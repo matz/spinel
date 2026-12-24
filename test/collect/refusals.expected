@@ -1248,11 +1248,23 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_read_given_an_object_that_changes_it.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_read_given_an_object_that_changes_it.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_read_whose_method_changes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_read_whose_method_changes_its_state.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_read_whose_method_changes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_read_whose_method_changes_its_state.rb:13: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_sent_const_get_hands_out_a_constant.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_sent_const_get_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -1355,6 +1367,12 @@ spinel: test/reject/class_macro_after_an_inject_that_changes_an_element.rb:10: M
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_inject_that_changes_an_element.rb [promote] rc=1
 spinel: test/reject/class_macro_after_an_inject_that_changes_an_element.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_object_of_its_state_changes_it.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_object_of_its_state_changes_it.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_an_object_of_its_state_changes_it.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_object_of_its_state_changes_it.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb [default] rc=1
 spinel: test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)

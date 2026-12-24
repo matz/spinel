@@ -56,6 +56,7 @@
    an object the loop made (such a String, an Array) is written at one place
    only, since each place's node is a new object (ct_objects_written_once).
    Anything else leaves the loop as written. */
+#include "sp_strtab.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -1314,8 +1315,7 @@ struct CtMacroFacts {
   CtRan *ran;
   unsigned char *changed;
   int n, cap;
-  char **made;
-  int nmade, cmade;
+  SpStrSet made;
   /* a macro call left as written whose run the evaluator followed, and
      the instance variables of self it writes when it runs */
   int *scall; CtIvs *sw; int nscall, cscall;
@@ -1329,6 +1329,10 @@ struct CtMacroFacts {
   /* the constant nodes by leaf name, for the table loops the walk runs
      (ct_const_idx), made when the first loop asks */
   CtConstIdx *cidx;
+  /* the names code of the program's calls on another receiver, those it
+     spells anywhere, as a method it defines is, and those that are both
+     (ct_ivs_far); far_cls: the last class one of them reaches, + 1 */
+  SpStrSet fars, spelled; const char **both; int nboth, cboth, far_count, far_cls; unsigned char far;
 };
 
 /* The nodes [0, count) of the walk's map that write, target, read or
@@ -1460,11 +1464,18 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
   free(f->scall); free(f->sw);
   ct_ivs_free(&f->c_st);
   for (int i = 0; i < f->n; i++) { free((char *)f->ran[i].cls); free((char *)f->ran[i].meth); }
-  for (int i = 0; i < f->nmade; i++) free(f->made[i]);
   ct_const_idx_free(f->cidx);
-  free(f->ran); free(f->changed); free(f->parent); free(f->made); free(f);
+  sp_strset_free_owned(&f->fars); sp_strset_free_owned(&f->spelled); for (int i = 0; i < f->nboth; i++) free((char *)f->both[i]);
+  free(f->both);
+  free(f->ran); free(f->changed); free(f->parent); sp_strset_free_owned(&f->made); free(f);
 }
 
+/* put name nm in set s, one of f's two, and among both where the other has it */
+static void ct_far_add(struct CtMacroFacts *f, SpStrSet *s, const char *nm) {
+  if (!nm || !sp_strset_add_copy(s, nm, 64) || !sp_strset_has(s == &f->fars ? &f->spelled : &f->fars, nm)) return;
+  SP_VEC_ENSURE(f->both, f->cboth, f->nboth + 1, 16);
+  f->both[f->nboth++] = sp_xstrdup(nm);
+}
 /* does the program change one of the core methods `ran[0..n)`, each
    answer kept for the rest of the walk? A method of that name a macro
    defined since the map was made counts as a change */
@@ -1480,7 +1491,7 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
 
 static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
-    if (name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
+    if (sp_strset_has(&f->made, ran[i].meth)) return 1;
     int k = 0;
     while (k < f->n && !(sp_streq(f->ran[k].cls, ran[i].cls) && sp_streq(f->ran[k].meth, ran[i].meth))) k++;
     if (k == f->n) {
@@ -2641,11 +2652,8 @@ static int ct_name_unasked(void *arg, const char *name) {
 }
 static int ct_name_made(void *arg, const char *name) {
   struct CtMacroFacts *mf = arg;
-  if (mf->nmade == mf->cmade) {
-    mf->cmade = mf->cmade * 2 + 8;
-    mf->made = sp_xrealloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
-  }
-  mf->made[mf->nmade++] = sp_xstrdup(name);
+  sp_strset_add_copy(&mf->made, name, 64);
+  ct_far_add(mf, &mf->spelled, name);
   return 1;
 }
 
@@ -3438,8 +3446,9 @@ static int ct_ivs_core_changed(CtIvsRun *u, int rv, int args, const char *nm) {
     const char *runs;
     for (int j = 0; !in && (runs = ct_elem_runs(nm, j)); j++) {
       /* (`sum` starts from an Integer or its argument, `["a"] | [1]` asks
-         1.eql?("a"); `==` and `<=>` are asked of what the receiver holds) */
-      if (!held && !sp_streq(nm, "sum") && (args < 0 || sp_streq(runs, "==") || sp_streq(runs, "<=>"))) continue;
+         1.eql?("a"), and `["a"].include?(1)` 1 == "a" where an Integer has a
+         to_str; `<=>` is asked of what the receiver holds) */
+      if (!held && !sp_streq(nm, "sum") && (args < 0 || sp_streq(runs, "<=>"))) continue;
       if (C[i].k == MV_STR && sp_streq(nm, "join")) continue;   /* (join takes a String as it is) */
       CtRan ran = { C[i].cls, runs };
       if (ct_ran_changed(u->c, u->f, &ran, 1)) in = CT_GOES_IN;
@@ -3512,9 +3521,100 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
   }
   u->other -= other;
 }
+/* Is accessor call id one a block of the class's own body makes of its `@x`
+   (`[1].each { |n| @x = n }`), which is followed where the block stands? */
+static int ct_civ_of_own_body(struct CtMacroFacts *f, const NodeTable *nt, int id) {
+  int p = id < f->count ? f->parent[id] : -1;
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = p < f->count ? f->parent[p] : -1;
+  int h = p >= 0 && nt_kind(nt, p) != NK_DefNode ? nt_ref(nt, p, "constant_path") : -1, rv = nt_ref(nt, id, "receiver");
+  return h >= 0 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && ct_eq(nt_str(nt, h, "name"), nt_str(nt, rv, "name"));
+}
+/* the calls of code id, but those of a def, block or lambda in it */
+static NtWalkAction ct_ivs_far_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  struct CtMacroFacts *f = (struct CtMacroFacts *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return NT_WALK_SKIP;
+  int e = k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1;
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : e >= 0 && nt_kind(nt, e) == NK_SymbolNode ? nt_str(nt, e, "value") : NULL;
+  if (!nm) return NT_WALK_CONTINUE;
+  if (k == NK_CallNode) {
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return NT_WALK_CONTINUE;
+    if (is_class_ivar_accessor_name(nm) && ct_civ_of_own_body(f, nt, id)) return NT_WALK_CONTINUE;
+    const char *sent = call_sent_name(nt, id, NULL);
+    if (is_send_family(nm) && sent) nm = sent;
+  }
+  if (is_send_family(nm) || is_method_object_maker(nm) || is_ivar_access(nm) || is_eval_exec_family(nm) || is_class_ivar_accessor_name(nm)) f->far = 1;
+  else ct_far_add(f, &f->fars, nm);
+  return NT_WALK_CONTINUE;
+}
+static void ct_ivs_far_code(struct CtMacroFacts *f, const NodeTable *nt, int id) {
+  if (id >= 0 && !f->far) nt_walk_preorder(nt, id, ct_ivs_far_cb, f);
+}
+/* The names that code of the program's, run by a call that does not say so,
+   calls on another receiver: those in a def, a block or a lambda (`def to_s =
+   Base.list << 1`). far: one of them may be any name, or reads or writes an
+   ivar by name. Nodes added since the last question are read then */
+static void ct_ivs_far_names(Compiler *c, struct CtMacroFacts *f) {
+  const NodeTable *nt = c->nt;
+  if (nt->count < f->far_count) f->far_count = 0;
+  for (int id = f->far_count; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *w = k == NK_DefNode ? nt_str(nt, id, "name") : ct_lit_name(nt, id);
+    ct_far_add(f, &f->spelled, w);
+    if (w && k == NK_SymbolNode) {   /* (`attr_accessor :x` makes x= too) */
+      char set[256];
+      if (snprintf(set, sizeof set, "%s=", w) < (int)sizeof set) ct_far_add(f, &f->spelled, set);
+      else f->far = 1;
+    }
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) {
+      ct_ivs_far_code(f, nt, nt_ref(nt, id, "body"));
+      ct_ivs_far_code(f, nt, nt_ref(nt, id, "parameters"));
+    }
+  }
+  f->far_count = nt->count;
+}
+/* may such code reach the state of the class followed */
+static int ct_ivs_far(Compiler *c, struct CtMacroFacts *f) {
+  if (!f || f->s_cls < 0 || f->far || f->far_cls == f->s_cls + 1) return 1;
+  ct_ivs_far_names(c, f);
+  /* (a name the program does not spell the class has only where it may have
+     any: asked once, by one no program has) */
+  int is = f->far || elab_method_at(c, f->s_cls, " ", 1, f->s_p, NULL) != ELAB_NO;
+  for (int i = 0; i < f->nboth && !is; i++) is = elab_method_at(c, f->s_cls, f->both[i], 1, f->s_p, NULL) != ELAB_NO;
+  if (is) f->far_cls = f->s_cls + 1;
+  return is;
+}
+/* Does code id read an ivar of the class (CT_READS), and may it run any
+   method (CT_RUNS)? Only what is listed runs none: `"#{x}"`, `[*x]`, a
+   `case` and `a, b = x` each run one without a call */
+enum { CT_READS = 1, CT_RUNS = 2 };
+static NtWalkAction ct_ivs_reads_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  int *what = (int *)ud;
+  int civ = 0;
+  switch (nt_kind(nt, id)) {
+  case NK_DefNode: return NT_WALK_SKIP;
+  case NK_InstanceVariableReadNode: *what |= CT_READS; break;
+  case NK_CallNode: civ = ct_civ_access(nt, id, NULL, 0); *what |= civ == CT_CIV_SET ? 0 : civ ? CT_READS : CT_RUNS; break;
+  case NK_StatementsNode: case NK_ParenthesesNode: case NK_ArgumentsNode: case NK_ArrayNode: case NK_SelfNode:
+  case NK_InstanceVariableWriteNode: case NK_LocalVariableWriteNode: case NK_LocalVariableReadNode:
+  case NK_ConstantWriteNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_StringNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: break;
+  default: *what |= CT_RUNS; break;
+  }
+  return NT_WALK_CONTINUE;
+}
 static void ct_ivs_after(Compiler *c, struct CtMacroFacts *f, int id, int deep, int goes, CtIvs *st) {
   CtIvsRun u = { c, f, st, deep, 0, 0 };
+  int what = 0;
+  if (id < 0) return;
   ct_ivs_run(&u, id, goes);
+  /* a method that runs with an ivar's object at hand, or on it, may change
+     any of the state where some code does so by the class's name */
+  nt_walk_preorder(c->nt, id, ct_ivs_reads_cb, &what);
+  if (what == (CT_READS | CT_RUNS) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
 }
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);
@@ -3734,7 +3834,7 @@ static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n) 
   struct CtMacroFacts *f = h ? ct_macro_facts(c, h) : NULL;
   int obj = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < n; i++) {
-    if (f && name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
+    if (f && sp_strset_has(&f->made, ran[i].meth)) return 1;
     int k = ran[i].cls ? comp_builtin_class_named(c, ran[i].cls) : -1;
     if (k < 0) k = obj;
     if (k >= 0 && elab_method_at(c, k, ran[i].meth, 0, at->p, NULL) != ELAB_NO) return 1;

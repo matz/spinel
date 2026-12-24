@@ -444,7 +444,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
       mi = cplan_reopen_target(c, cplan_user(c, node));
     /* (a bare call in top-level code of a method a module main extends holds, `extend M; g(x)`) */
-    if (mi < 0 && !io_bi && r < 0 && comp_main_extend_defines(c, node, nm)) mi = comp_included_method_index(c, nm, node);
+    if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
+      int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
+      if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id])) mi = em;
+    }
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
     if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);

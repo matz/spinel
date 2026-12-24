@@ -1656,7 +1656,7 @@ class Date
         h
       end
     else
-      { year:, month:, day:, wday:, yday: }
+      { year:, month:, day:, yday:, wday: }
     end
   end
 

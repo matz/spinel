@@ -44922,6 +44922,79 @@ static void mas_program_names(MixSplit *m, int *own) {
     if (taken && !anh_has(&m->other, taken)) anh_add(&m->other, taken);
   }
 }
+/* A class or module body's `include(c ? M : N)` (or extend) is the if/else
+   form: the ternary node is that statement already, once each branch's
+   constant is the argument of its own call. */
+static int mixin_ternary_arm(const NodeTable *nt, int stmts) {
+  int n = 0;
+  const int *b = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &n) : NULL;
+  return n == 1 ? b[0] : -1;
+}
+static int mixin_ternary_constants(const NodeTable *nt, int t, int depth) {
+  if (t < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, t);
+  if (nt_is_const_ref_kind(k)) return 1;
+  if (k != NK_IfNode) return 0;
+  int sub = nt_ref(nt, t, "subsequent");
+  return sub >= 0 && nt_kind(nt, sub) == NK_ElseNode &&
+         mixin_ternary_constants(nt, mixin_ternary_arm(nt, nt_ref(nt, t, "statements")), depth + 1) &&
+         mixin_ternary_constants(nt, mixin_ternary_arm(nt, nt_ref(nt, sub, "statements")), depth + 1);
+}
+static void mixin_ternary_calls(NodeTable *nt, int t, int call) {
+  int arm[2] = { nt_ref(nt, t, "statements"), nt_ref(nt, nt_ref(nt, t, "subsequent"), "statements") };
+  for (int a = 0; a < 2; a++) {
+    int e = mixin_ternary_arm(nt, arm[a]);
+    if (nt_kind(nt, e) == NK_IfNode) { mixin_ternary_calls(nt, e, call); continue; }
+    int made = fwd_new_node_like(nt, call, "CallNode");
+    int args = fwd_new_node_like(nt, call, "ArgumentsNode");
+    nt_node_set_str(nt, made, "name", nt_str(nt, call, "name"));
+    nt_node_set_ref(nt, made, "receiver", -1);
+    nt_node_set_ref(nt, made, "block", -1);
+    nt_node_set_arr(nt, args, "arguments", &e, 1);
+    nt_node_set_ref(nt, made, "arguments", args);
+    nt_node_set_arr(nt, arm[a], "body", &made, 1);
+  }
+}
+int desugar_mixin_ternary_arg(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    if (!nt_is_module_body_kind(nt_kind(nt, id))) continue;
+    int body = nt_ref(nt, id, "body");
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    for (int i = 0; ; i++) {
+      int bn = 0;
+      const int *bb = nt_arr(nt, body, "body", &bn);
+      if (i >= bn) break;
+      int st = bb[i];
+      if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) continue;
+      const char *nm = nt_str(nt, st, "name");
+      if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend"))) continue;
+      int ac = 0;
+      const int *av = nt_call_args(nt, st, &ac);
+      int t = ac == 1 ? av[0] : -1, holder = nt_ref(nt, st, "arguments");
+      const char *key = "arguments";
+      while (t >= 0 && nt_kind(nt, t) == NK_ParenthesesNode) {
+        holder = nt_ref(nt, t, "body");
+        key = "body";
+        t = mixin_ternary_arm(nt, holder);
+      }
+      if (t < 0 || nt_kind(nt, t) != NK_IfNode || !mixin_ternary_constants(nt, t, 0)) continue;
+      mixin_ternary_calls(nt, t, st);
+      nt_node_set_arr(nt, holder, key, NULL, 0);   /* (the parent map keeps a node under its first holder) */
+      bb = nt_arr(nt, body, "body", &bn);   /* the node table may have moved */
+      int *out = sp_xmalloc(sizeof(int) * (size_t)bn);
+      memcpy(out, bb, sizeof(int) * (size_t)bn);
+      out[i] = t;
+      nt_node_set_arr(nt, body, "body", out, bn);
+      free(out);
+      changed = 1;
+    }
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_mixin_args_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hooked = 0;

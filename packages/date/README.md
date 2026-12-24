@@ -50,6 +50,8 @@ The changes that fix that commit's answers, to be offered upstream:
 - `step` by 0 yields the date until the block leaves, where upstream raises;
 - `ajd` answers an Integer where it is whole;
 - Date has the private `hour`, `min`, `minute`, `sec` and `second`;
+- `strptime` with `%U` or `%W` refuses a week whose day is in another year
+  ("invalid date");
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
 - the Hashes of `_parse`, `_iso8601`, `_rfc3339` and `deconstruct_keys(nil)`

@@ -8275,6 +8275,60 @@ int is_method_obj_call(Compiler *c, int node) {
    chain it took (-1 for main's or none) and its side (1: the class
    methods), as an alias's owner is asked (method_obj_alias_owner) and a
    Method of a copy renders the class (method_obj_from_class). */
+/* The object a method node's chain was bound to: the argument of the nearest `bind` (or bind_call) on it, a
+   local written once followed to its value; -1 where there is none */
+static int method_bound_object(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  for (int n = node, hops = 0; n >= 0 && hops < 32; hops++) {
+    if (nt_kind(nt, n) == NK_LocalVariableReadNode) {
+      const char *vn = nt_str(nt, n, "name");
+      const Scope *sc = comp_scope_of(c, n);
+      int val = -1, writes = 0;
+      for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+        const char *wn = nt_str(nt, w, "name");
+        if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
+        val = nt_ref(nt, w, "value");
+        writes++;
+      }
+      n = writes == 1 ? val : -1;
+      continue;
+    }
+    if (nt_kind(nt, n) != NK_CallNode) break;
+    const char *nm = nt_str(nt, n, "name");
+    int argc = 0;
+    const int *av = call_args(nt, n, &argc);
+    if (nm && argc >= 1 && (sp_streq(nm, "bind") || sp_streq(nm, "bind_call"))) return av[0];
+    if (!nm || (!sp_streq(nm, "call") && !sp_streq(nm, "[]") && !sp_streq(nm, "super_method") &&
+                !sp_streq(nm, "unbind") && !nt_name_is(nt, n, SYM_DUP) && !nt_name_is(nt, n, SYM_CLONE)))
+      break;
+    n = nt_ref(nt, n, "receiver");
+  }
+  return -1;
+}
+/* A module's method that calls super runs, bound to an object of a class the module is mixed into, as that
+   class's copy: the module's own body has no superclass to reach */
+int method_bound_copy(Compiler *c, int node, int mi) {
+  const NodeTable *nt = c->nt;
+  if (mi < 0) return mi;
+  const Scope *m = &c->scopes[mi];
+  if (m->is_cmethod || m->class_id < 0 || m->def_node < 0 || !comp_class_is_module(c, &c->classes[m->class_id])) return mi;
+  int obj = method_bound_object(c, node);
+  if (obj < 0) return mi;
+  TyKind t = infer_type(c, obj);
+  if (!ty_is_object(t) || !(nt_subtree_has_kind(nt, m->def_node, NK_SuperNode) ||
+                            nt_subtree_has_kind(nt, m->def_node, NK_ForwardingSuperNode))) return mi;
+  /* (a module that defines the name again leaves the capture's version with no copy to tell it by) */
+  for (int i = 0; i < c->nscopes; i++)
+    if (i != mi && c->scopes[i].class_id == m->class_id && !c->scopes[i].is_cmethod && sp_streq(c->scopes[i].name, m->name)) return mi;
+  for (int k = ty_object_class(t); k >= 0; k = c->classes[k].parent)
+    for (int i = 0; i < c->nscopes; i++) {
+      const Scope *s = &c->scopes[i];
+      if (s->class_id == k && s->def_node == m->def_node && !s->is_cmethod && s->origin_module_ci == m->class_id + 1 &&
+          sp_streq(s->name, m->name))   /* (a copy a later include keeps as a shadow is not emitted for a bound call) */
+        return i;
+    }
+  return mi;
+}
 static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   const NodeTable *nt = c->nt;
   int k = -1, side = 0;
@@ -8285,6 +8339,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     int mi = imn >= 0 ? method_obj_lookup(c, imn, NULL, NULL) : -1;
+    mi = method_bound_copy(c, nt_ref(nt, node, "receiver"), mi);
     return mi >= 0 ? cplan_super_method_target(c, mi) : -1;
   }
   const char *sym = method_sym_arg(c, node);

@@ -14599,6 +14599,27 @@ static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
   return 'o';
 }
 
+/* Does the boxed == run class cls's == with an Array as CRuby does: the ==, or
+   the one-parameter <=> Comparable#== asks, takes a value of any kind? */
+static int eq_boxed_takes_array(Compiler *c, int cls) {
+  int mi = cplan_op_hook(c, cls, "==", 1).mi, own = mi >= 0;
+  if (!own) mi = cplan_op_hook(c, cls, "<=>", 1).mi;
+  if (mi < 0) return 1;
+  Scope *m = &c->scopes[mi];
+  if (m->nparams < 1 || (!own && (m->nparams != 1 || m->rest_idx >= 0))) return 0;
+  if (m->rest_idx == 0) return 1;
+  LocalVar *p = scope_local(m, m->pnames[0]);
+  return !p || p->type == TY_UNKNOWN || p->type == TY_POLY;
+}
+/* The C test that == operand node of type t is nil at run time, into b; 0
+   where its slot holds none (a literal, a value object) or it is boxed. */
+static int eq_operand_nil_test(Compiler *c, int node, TyKind t, Buf *b) {
+  if (nt_kind(c->nt, node) == NK_ArrayNode || eq_empty_array_literal(c, node) || comp_ty_value_obj(c, t) ||
+      repr_of(c, node).kind == RK_BOXED) return 0;
+  buf_puts(b, "("); emit_expr(c, node, b); buf_puts(b, ") == NULL");
+  return 1;
+}
+
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
    argument layout and callback handling remain those of the user call. */
@@ -15116,16 +15137,24 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
                  cplan_method_vis(c, -1, oc, "to_ary", 0, NULL) == SP_VIS_PUBLIC;
       if ((oc >= 0 && !conv) ||
           (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)))) {
+        /* two slots that both hold nil are equal */
+        Buf na = {0}, nb = {0};
+        if (eq_operand_nil_test(c, recv, rt, &na) && eq_operand_nil_test(c, argv[0], a0, &nb)) {
+          int ta = ++g_tmp, tb = ++g_tmp;
+          buf_printf(b, "({ sp_bool _t%d = %s, _t%d = %s; %s(_t%d && _t%d); })", ta, na.p, tb, nb.p, eq ? "" : "!", ta, tb);
+          free(na.p); free(nb.p);
+          return 1;
+        }
+        free(na.p); free(nb.p);
         buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (");
         emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", eq ? 0 : 1);
         return 1;
       }
-      /* (not for a to_ary that is a reader, or an == with no parameter, which
-         the boxed == does not run) */
+      /* (not for a to_ary that is a reader, or an == the boxed == does not run
+         with an Array) */
       if (conv) {
         char msg[512];
-        int em = cplan_op_hook(c, oc, "==", 1).mi;
-        if (cplan_to_ary_hook(c, oc, msg, sizeof msg).mi >= 0 && (em < 0 || c->scopes[em].nparams > 0)) {
+        if (cplan_to_ary_hook(c, oc, msg, sizeof msg).mi >= 0 && eq_boxed_takes_array(c, oc)) {
           emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
           return 1;
         }

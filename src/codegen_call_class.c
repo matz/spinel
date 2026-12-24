@@ -1403,6 +1403,45 @@ static int emit_respond_to_object_cells(Compiler *c, int id, int recv, TyKind rt
   if (boxed) buf_puts(b, ")");
   return 1;
 }
+/* respond_to?(qm) on a builtin's value or an instance, where a version of qm on its chain (a reopened Object's, its
+   own class's) may not have run where the call does, `class Object; def m = 1 if c; end; 1.respond_to?(:m)`: the
+   version cells, after the receiver runs. Not where the builtin answers the name itself. */
+static int emit_respond_to_chain_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                       const int *argv, Buf *b) {
+  NodeKind ak = argc >= 2 ? nt_kind(c->nt, argv[1]) : NK_FalseNode;
+  if (recv < 0 || argc > 2 || (ak != NK_TrueNode && ak != NK_FalseNode) || ty_is_untyped(rt) || rt == TY_CLASS ||
+      rt == TY_BOOL || rt == TY_IO || builtin_name_below_object(qm))
+    return 0;
+  if (repr_of(c, recv).may_nil || repr_has_opt(c, recv)) return 0;
+  int k = -1, oc = comp_core_class(c, CORE_OBJECT);
+  if (ty_is_object(rt)) {
+    /* (an instance of a class none of whose chain ahead of Object answers the name, nor of its subclasses: Object's) */
+    int nd = 0;
+    k = ty_object_class(rt);
+    if (k < 0 || k == oc || cplan_class_answers_ahead_of_object(c, id, k, qm)) return 0;
+    const int *ds = comp_descendants(c, k, &nd);
+    for (int i = 0; i < nd; i++) if (cplan_class_answers_ahead_of_object(c, id, ds[i], qm)) return 0;
+    k = oc;
+  }
+  else {
+    const char *bn = builtin_class_of_type(rt);
+    int core = bn ? core_of_type(rt) : -1;
+    if (!bn || builtin_method_known(bn, qm) || core_method_vis(bn, qm, 1, NULL) > 0) return 0;
+    k = core >= 0 ? comp_core_class(c, core) : -1;
+    if (k < 0) k = oc;
+  }
+  CplanCells cs;
+  if (k < 0 || !cplan_presence_cells(c, id, k, 0, qm, ak == NK_TrueNode ? 7 : 1, &cs) || !cplan_cells_testable(c, &cs) ||
+      cplan_cells_fixed(&cs))
+    return 0;
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");
+  emit_expr_for_effect(c, recv, b);
+  buf_puts(b, "); ");
+  emit_class_cells_answer(c, &cs, cs.els, b);
+  buf_puts(b, boxed ? "; }))" : "; })");
+  return 1;
+}
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
@@ -1586,6 +1625,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       return 1;
     }
     if (qm && emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
+    if (qm && emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
     if (qm) {
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
       int ans = rto.ans;
@@ -5473,6 +5513,16 @@ static int anon_struct_recv_ci(Compiler *c, int recv) {
 /* Push class CI's constant names (its ancestors' too when INHERIT) onto the
    PolyArray _t<TA>, as Module#constants lists them. SKIP_ERRNO leaves out
    CRuby's errno names (ENOENT), which sp_errno_constants() pushed already. */
+/* The program class ci holds as its constant shown (`class Line` in its body, `Geo::Line = Struct.new`), whose
+   creation flag says whether its header or write has run, or -1 */
+static int listed_const_class(Compiler *c, int ci, const char *shown) {
+  for (int k = 0; shown && k < c->nclasses; k++) {
+    if (c->classes[k].enclosing_class != ci || !an_class_presence_is_read(c, k)) continue;
+    const char *rn = class_ruby_name(c, k), *leaf = rn ? strrchr(rn, ':') : NULL;
+    if (rn && sp_streq(leaf ? leaf + 1 : rn, shown)) return k;
+  }
+  return -1;
+}
 static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
   /* (the list has no fixed size: a full buffer is read again at twice the size) */
   int cap = 128, n;
@@ -5491,6 +5541,11 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     /* a constant not assigned yet is not listed */
     HolderRef ch;
     if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
+    /* (a class or module: once its header or the write that makes it has run) */
+    else {
+      int kc = listed_const_class(c, ci, shown[k]);
+      if (kc >= 0) buf_printf(b, " if (sp_class_present_%d)", kc);
+    }
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");

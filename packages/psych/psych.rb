@@ -1362,9 +1362,35 @@ module Psych
   # columns, and collections indent two spaces, a sequence under a key at
   # the key's own column.
   class SpEmitter
-    BEST_WIDTH = 80
-
-    def initialize(resolver)
+    # The options are Psych.dump's, read as libyaml's emitter reads them: an
+    # indentation outside 2..9 is 2, and a width no wider than two
+    # indentations is 80.
+    def initialize(resolver, options)
+      if (options.key?(:indentation) && options[:indentation].nil?) || (options.key?(:line_width) && options[:line_width].nil?)
+        raise TypeError, "no implicit conversion from nil to integer"
+      end
+      @best_indent = options[:indentation] || 2
+      @best_indent = 2 if @best_indent < 2 || @best_indent > 9
+      width = options[:line_width]
+      if width && width < -1
+        raise ArgumentError, "Invalid line_width #{width}, must be non-negative or -1 for unlimited."
+      end
+      @fold_over = width == -1 ? nil : width
+      @best_width = width || 0
+      if @best_width < 0
+        @best_width = 2_147_483_647
+      elsif @best_width <= @best_indent * 2
+        @best_width = 80
+      end
+      @stringify_names = options[:stringify_names] ? true : false
+      @version = nil
+      @version = "1.1" if options[:header]
+      if options.key?(:version)
+        v = options[:version]
+        @version = v.is_a?(Array) ? v.join(".") : v.is_a?(String) ? v : "1.1"
+        raise "incompatible %YAML directive" unless @version == "1.1" || @version == "1.2"
+      end
+      raise NotImplementedError, "canonical: true is not supported in Spinel's psych dump" if options[:canonical]
       @out = +""
       @column = 0
       @whitespace = true
@@ -1406,9 +1432,9 @@ module Psych
     def increase_indent(flow, indentless)
       @indents << @indent
       if @indent < 0
-        @indent = flow ? 2 : 0
+        @indent = flow ? @best_indent : 0
       elsif !indentless
-        @indent += 2
+        @indent += @best_indent
       end
     end
 
@@ -1417,6 +1443,10 @@ module Psych
     end
 
     def document(obj)
+      if @version
+        put("%YAML #{@version}")
+        put_break
+      end
       write_indicator("---", true, false, false)
       node(obj, root: true)
       write_indent
@@ -1459,6 +1489,7 @@ module Psych
     def block_mapping(hash, _in_mapping)
       increase_indent(false, false)
       hash.each do |k, v|
+        k = k.to_s if @stringify_names && k.is_a?(Symbol)
         write_indent
         if k.is_a?(Hash) || k.is_a?(Array)
           raise NotImplementedError, "a collection as a mapping key is not supported in Spinel's psych dump"
@@ -1520,6 +1551,8 @@ module Psych
         return
       elsif o == "y" || o == "Y" || o == "n" || o == "N"
         style = "\""
+      elsif !@fold_over.nil? && o.length > @fold_over
+        style = ">"
       elsif o.match?(/^[^[:word:]][^"]*$/)
         style = "\""
       elsif !@res.tokenize(o).is_a?(String) || o.match?(/\A0[0-7]*[89]/)
@@ -1536,12 +1569,13 @@ module Psych
         style = "'" if value.empty? && simple_key
       end
       style = "\"" if style == "'" && !a[:single]
-      style = "\"" if style == "|" && (!a[:block] || simple_key)
+      style = "\"" if (style == "|" || style == ">") && (!a[:block] || simple_key)
       increase_indent(true, false)
       case style
       when "plain" then write_plain(value, !simple_key)
       when "'" then write_single(value, !simple_key)
       when "\"" then write_double(value, !simple_key)
+      when ">" then write_folded(value)
       else write_literal(value)
       end
       decrease_indent
@@ -1635,7 +1669,7 @@ module Psych
       chars = value.chars
       chars.each_with_index do |c, i|
         if space_char?(c)
-          if allow_breaks && !spaces && @column > BEST_WIDTH && chars[i + 1] != " "
+          if allow_breaks && !spaces && @column > @best_width && chars[i + 1] != " "
             write_indent
           else
             put(c)
@@ -1659,7 +1693,7 @@ module Psych
       last = chars.size - 1
       chars.each_with_index do |c, i|
         if space_char?(c)
-          if allow_breaks && !spaces && @column > BEST_WIDTH && i != 0 && i != last && chars[i + 1] != " "
+          if allow_breaks && !spaces && @column > @best_width && i != 0 && i != last && chars[i + 1] != " "
             write_indent
           else
             put(c)
@@ -1703,7 +1737,7 @@ module Psych
           end
           spaces = false
         elsif space_char?(c)
-          if allow_breaks && !spaces && @column > BEST_WIDTH && i != 0 && i != last
+          if allow_breaks && !spaces && @column > @best_width && i != 0 && i != last
             write_indent
             put("\\") if chars[i + 1] == " "
           else
@@ -1718,11 +1752,11 @@ module Psych
       write_indicator("\"", false, false, false)
     end
 
-    def write_literal(value)
-      write_indicator("|", true, false, false)
-      chars = value.chars
+    # yaml_emitter_write_block_scalar_hints, and the break after them
+    def block_header(indicator, chars)
+      write_indicator(indicator, true, false, false)
       hint = +""
-      hint << "2" if space_char?(chars[0]) || break_char?(chars[0])
+      hint << @best_indent.to_s if space_char?(chars[0]) || break_char?(chars[0])
       if !break_char?(chars[-1])
         hint << "-"
       elsif chars.size == 1 || break_char?(chars[-2])
@@ -1732,6 +1766,42 @@ module Psych
       put_break
       @indention = true
       @whitespace = true
+    end
+
+    def write_folded(value)
+      chars = value.chars
+      block_header(">", chars)
+      breaks = true
+      leading_spaces = true
+      chars.each_with_index do |c, i|
+        if break_char?(c)
+          if !breaks && !leading_spaces && c == "\n"
+            k = i
+            k += 1 while k < chars.size && break_char?(chars[k])
+            put_break unless blankz?(chars[k])
+          end
+          put_break
+          @indention = true
+          breaks = true
+        else
+          if breaks
+            write_indent
+            leading_spaces = c == " " || c == "\t"
+          end
+          if !breaks && c == " " && chars[i + 1] != " " && @column > @best_width
+            write_indent
+          else
+            put(c)
+          end
+          @indention = false
+          breaks = false
+        end
+      end
+    end
+
+    def write_literal(value)
+      chars = value.chars
+      block_header("|", chars)
       breaks = true
       chars.each do |c|
         if break_char?(c)
@@ -1751,7 +1821,7 @@ module Psych
   def self.dump(o, io = nil, options = {})
     options = io if io.is_a?(Hash)
     resolver = SpResolver.new(["Symbol"], [], false, true, true)
-    text = SpEmitter.new(resolver).document(o)
+    text = SpEmitter.new(resolver, options).document(o)
     if io && !io.is_a?(Hash)
       io.write(text)
       return io
@@ -1760,18 +1830,19 @@ module Psych
   end
 
   def self.safe_dump(o, io = nil, permitted_classes: [], permitted_symbols: [], **options)
-    sp_check_dump(o, permitted_classes.map { |c| c.to_s }, permitted_symbols.map { |s| s.to_s })
+    sp_check_dump(o, permitted_classes.map { |c| c.to_s }, permitted_symbols.map { |s| s.to_s },
+                  options[:stringify_names] ? true : false)
     dump(o, io, options)
   end
 
-  def self.sp_check_dump(o, classes, symbols)
+  def self.sp_check_dump(o, classes, symbols, stringify)
     if o.is_a?(Hash)
       o.each do |k, v|
-        sp_check_dump(k, classes, symbols)
-        sp_check_dump(v, classes, symbols)
+        sp_check_dump(k, classes, symbols, stringify) unless stringify && k.is_a?(Symbol)
+        sp_check_dump(v, classes, symbols, stringify)
       end
     elsif o.is_a?(Array)
-      o.each { |x| sp_check_dump(x, classes, symbols) }
+      o.each { |x| sp_check_dump(x, classes, symbols, stringify) }
     elsif o.is_a?(Symbol)
       unless classes.include?("Symbol") || symbols.include?(o.to_s)
         raise DisallowedClass.new("dump", "Symbol(#{o.inspect})")

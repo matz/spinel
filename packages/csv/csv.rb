@@ -811,7 +811,9 @@ class CSV
   end
 
   class FileRowScanner
-    def initialize(file, col_sep, quote_char, skip_blanks, liberal)
+    # bom: a UTF-8 byte order mark ahead of the first row is not data, for a
+    # file CSV opened itself.
+    def initialize(file, col_sep, quote_char, skip_blanks, liberal, bom: false)
       @file = file
       @chunk_size = 32_768
       buf = file.read(@chunk_size)
@@ -820,12 +822,18 @@ class CSV
         @eof = true
         @scanner = nil
       else
-        buf.force_encoding(file.external_encoding)
+        buf.force_encoding(file.external_encoding || Encoding::UTF_8)
+        buf = buf.byteslice(3, buf.bytesize - 3) if bom && buf.getbyte(0) == 0xEF && buf.start_with?("\uFEFF")
         @buf = buf
         @eof = file.eof?
         @scanner = RowScanner.new(@buf, col_sep, quote_char, skip_blanks, liberal,
                                   partial: !@eof)
       end
+    end
+
+    # the chunk being scanned, for row_sep's auto detection
+    def buf
+      @buf
     end
 
     def lineno
@@ -848,13 +856,21 @@ class CSV
           @buf = @buf.byteslice(used, left)
           scanner.reset(@buf, partial: false)
         else
-          part.force_encoding(@file.external_encoding)
+          part.force_encoding(@file.external_encoding || Encoding::UTF_8)
           @buf = left == 0 ? part : @buf.byteslice(used, left) + part
           @eof = @file.eof?
           scanner.reset(@buf, partial: !@eof)
         end
       end
     end
+  end
+
+  # The rows of a String, or of an IO read as they are asked for.
+  def self.scanner_for(src, col_sep, quote_char, skip_blanks, liberal, bom = false)
+    if src.nil? || src.is_a?(String) || !src.respond_to?(:read)
+      return RowScanner.new(src, col_sep, quote_char, skip_blanks, liberal)
+    end
+    FileRowScanner.new(src, normalize_col_sep(col_sep), normalize_quote_char(quote_char), skip_blanks, liberal, bom: bom)
   end
 
   def self.split_rows(str, col_sep, quote_char, skip_blanks, liberal = false)
@@ -1093,11 +1109,11 @@ class CSV
                  skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
     conv = FieldsConverter.for(converters)
     hconv = FieldsConverter.for(header_converters, true)
-    src = (block_given? || !converters.nil?) && !str.frozen? ? str.dup : str
+    src = (block_given? || !converters.nil?) && str.is_a?(String) && !str.frozen? ? str.dup : str
     hdrs = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
     hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
-    scanner = RowScanner.new(src, col_sep, quote_char, skip_blanks, liberal_parsing)
+    scanner = scanner_for(src, col_sep, quote_char, skip_blanks, liberal_parsing)
 
     if hdrs.nil? && !infer
       out = []
@@ -1138,7 +1154,7 @@ class CSV
     hconv = FieldsConverter.for(header_converters, true)
     explicit = parse_header_list(headers, col_sep, quote_char)
     infer = headers == true || headers == :first_row || (headers.is_a?(String) && explicit.nil?)
-    scanner = RowScanner.new(str, col_sep, quote_char, skip_blanks, liberal_parsing)
+    scanner = scanner_for(str, col_sep, quote_char, skip_blanks, liberal_parsing)
     if infer
       hdrs = scanner.next_row
       return nil if hdrs.nil?
@@ -1158,7 +1174,9 @@ class CSV
 
   def self.read(path, col_sep: ",", quote_char: "\"", headers: false,
                 skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
-    parse(File.read(path), col_sep: col_sep, quote_char: quote_char,
+    text = File.read(path)
+    text = text.byteslice(3, text.bytesize - 3) if text.start_with?("\uFEFF")
+    parse(text, col_sep: col_sep, quote_char: quote_char,
           headers: headers, skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
           liberal_parsing: liberal_parsing)
   end
@@ -1170,9 +1188,16 @@ class CSV
          liberal_parsing: liberal_parsing)
   end
 
-  def self.foreach(path, col_sep: ",", quote_char: "\"", headers: false,
+  def self.foreach(path, mode = "r", col_sep: ",", quote_char: "\"", headers: false,
                    skip_blanks: false, converters: nil, header_converters: nil, liberal_parsing: false)
-    file = File.open(path)
+    unless block_given?
+      return Enumerator.new do |y|
+        foreach(path, mode, col_sep: col_sep, quote_char: quote_char, headers: headers, skip_blanks: skip_blanks,
+                            converters: converters, header_converters: header_converters,
+                            liberal_parsing: liberal_parsing) { |row| y << row }
+      end
+    end
+    file = File.open(path, mode)
     begin
       col_sep = normalize_col_sep(col_sep)
       quote_char = normalize_quote_char(quote_char)
@@ -1182,7 +1207,7 @@ class CSV
       hdrs = convert_row(hdrs, hconv) unless hdrs.nil?
       hstate = hdrs.nil? ? nil : header_index_state(hdrs)
       want_hdrs = headers == true || headers == :first_row || (headers.is_a?(String) && hdrs.nil?)
-      scanner = FileRowScanner.new(file, col_sep, quote_char, skip_blanks, liberal_parsing)
+      scanner = FileRowScanner.new(file, col_sep, quote_char, skip_blanks, liberal_parsing, bom: true)
       while (r = scanner.next_row)
         if want_hdrs
           hdrs = convert_row(r, hconv, nil, scanner.lineno)
@@ -1298,44 +1323,67 @@ class CSV
   end
 
   # CSV.generate { |csv| csv << row } -- the accumulated string.
-  def self.generate(str = "", col_sep: ",", quote_char: "\"", row_sep: "\n",
+  def self.generate(str = +"", col_sep: ",", quote_char: "\"", row_sep: "\n",
                     force_quotes: false, quote_empty: true,
                     headers: false, write_headers: nil)
-    csv = new(String.new(str), col_sep: col_sep, quote_char: quote_char,
+    csv = new(str, col_sep: col_sep, quote_char: quote_char,
               row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
-              headers: headers, write_headers: write_headers)
-    yield csv
+              headers: headers)
     # the rows go onto the String handed in, which the call answers
-    return csv.string if str.frozen?
-    str.replace(csv.string)
+    csv.append_to(str, write_headers)
+    yield csv
+    str
   end
 
   # CSV.open(path, "w") { |csv| csv << row } / CSV.open(path) { |csv| csv.each }
+  # The file is open for the block, or until #close when there is none.
   def self.open(path, mode = "r", col_sep: ",", quote_char: "\"", row_sep: :auto,
                 force_quotes: false, quote_empty: true, headers: false,
                 write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                 liberal_parsing: false)
-    reading = mode.start_with?("r")
-    data = reading ? File.read(path) : String.new
-    csv = new(data, col_sep: col_sep, quote_char: quote_char,
-              row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
-              headers: headers, write_headers: reading ? nil : write_headers,
-              skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
-              liberal_parsing: liberal_parsing)
-    result = yield csv
-    File.write(path, csv.string) unless reading
-    result
+    file = File.open(path, mode)
+    begin
+      csv = new(file, col_sep: col_sep, quote_char: quote_char,
+                row_sep: row_sep, force_quotes: force_quotes, quote_empty: quote_empty,
+                headers: headers, write_headers: write_headers,
+                skip_blanks: skip_blanks, converters: converters, header_converters: header_converters,
+                liberal_parsing: liberal_parsing)
+      csv.skip_bom
+    rescue ::Exception
+      file.close
+      raise
+    end
+    return csv unless block_given?
+    begin
+      yield csv
+    ensure
+      csv.close
+    end
   end
 
   # ---- instance ----
 
-  # A reader over `data` (a String), and a writer accumulating into it.
-  def initialize(data = "", col_sep: ",", quote_char: "\"", row_sep: :auto,
+  # A reader over `data` and a writer into it: a String, whose rows go over
+  # what it holds from its start (as csv's StringIO writes them), or an IO.
+  def initialize(data, col_sep: ",", quote_char: "\"", row_sep: :auto,
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil, header_converters: nil,
                  liberal_parsing: false)
     raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
-    @string = String.new(data)
+    if data.is_a?(String)
+      @string = data
+      @io = nil
+    elsif data.respond_to?(:read) || data.respond_to?(:write)
+      @string = ""
+      @io = data
+    else
+      raise TypeError, "no implicit conversion of #{data.class} into String"
+    end
+    @write_pos = 0
+    @peeked = nil
+    @closed = false
+    @bom = false
+    @scanner = nil
     @liberal_parsing = liberal_parsing
     @col_sep = col_sep
     @quote_char = quote_char
@@ -1372,7 +1420,6 @@ class CSV
     @skip_blanks = skip_blanks
     @converters = FieldsConverter.new(converters)
     @header_converters = FieldsConverter.new(header_converters, true)
-    @raw_rows = nil
     @pos = 0
     @header_state = nil
     @write_lineno = nil
@@ -1382,7 +1429,46 @@ class CSV
   end
 
   def string
-    @string
+    return @string if @io.nil?
+    @io.string
+  end
+
+  # generate's writer: after what the String holds.
+  def append_to(str, write_headers) # :nodoc:
+    @write_pos = str.bytesize
+    @write_headers = write_headers
+    write_line(@write_header_list) if write_headers && !@write_header_list.nil?
+  end
+
+  def skip_bom # :nodoc:
+    @bom = true
+  end
+
+  def to_io
+    @io
+  end
+
+  def path
+    @io.respond_to?(:path) ? @io.path : nil
+  end
+
+  def flush
+    @io.flush unless @io.nil?
+    self
+  end
+
+  def close
+    @closed = true
+    @io.close unless @io.nil?
+    nil
+  end
+
+  def closed?
+    @io.nil? ? @closed : @io.closed?
+  end
+
+  def encoding
+    (@io.nil? ? @string.encoding : @io.external_encoding) || Encoding::UTF_8
   end
 
   # the readers answer the normalized separators and raise on
@@ -1402,8 +1488,13 @@ class CSV
     quote_char
     return "" if @row_sep.nil?
     return @row_sep.to_s unless @row_sep == :auto
-    cr = @string.byteindex("\r")
-    lf = @string.byteindex("\n")
+    text = @string
+    unless @io.nil? || !@write_lineno.nil?
+      sc = open_scanner
+      text = sc.buf if sc.is_a?(FileRowScanner)
+    end
+    cr = text.byteindex("\r")
+    lf = text.byteindex("\n")
     return "\n" if cr.nil? || (!lf.nil? && lf < cr)
     lf == cr + 1 ? "\r\n" : "\r"
   end
@@ -1415,7 +1506,10 @@ class CSV
   end
 
   def inspect
-    s = "#<CSV io_type:StringIO encoding:#{@string.encoding} lineno:#{lineno} col_sep:#{col_sep.inspect} row_sep:#{row_sep.inspect}"
+    type = @io.nil? ? "StringIO" : @io.equal?($stdout) ? "$stdout" : @io.equal?($stdin) ? "$stdin" : @io.equal?($stderr) ? "$stderr" : @io.class.to_s
+    at = path
+    type += " io_path:#{at.inspect}" unless at.nil?
+    s = +"#<CSV io_type:#{type} encoding:#{encoding} lineno:#{lineno} col_sep:#{col_sep.inspect} row_sep:#{row_sep.inspect}"
     quote = quote_char
     s << " quote_char:#{quote.inspect}" unless quote.nil?
     s << " skip_blanks:true" if @skip_blanks
@@ -1456,22 +1550,60 @@ class CSV
     @header_converters.add(name.nil? ? block : name)
   end
 
-  def shift
-    if @raw_rows.nil?
-      @raw_rows = CSV.split_rows(@string.dup, @col_sep, @quote_char, @skip_blanks,
-                                 @liberal_parsing)
-      if @infer_headers && !@raw_rows.empty?
-        @read_headers = CSV.convert_row(@raw_rows[0], @header_converters, nil, 1)
-        @header_state = CSV.header_index_state(@read_headers)
-        @pos = 1
-      end
+  # The rows are scanned as they are asked for, so an error is raised at its
+  # own row. A String is read from where the last write ended, and the next
+  # write goes to its end, as with StringIO's one position.
+  def open_scanner
+    sc = @scanner
+    return sc unless sc.nil?
+    raise IOError, "not opened for reading" if @closed
+    src = @io
+    if @io.nil?
+      src = @write_pos == 0 ? @string.dup : @string.byteslice(@write_pos, @string.bytesize) || +""
+      @write_pos = @string.bytesize
     end
+    @scanner = CSV.scanner_for(src, @col_sep, @quote_char, @skip_blanks, @liberal_parsing, @bom)
+  end
+
+  # The next row as it was read, past an inferred header row.
+  def next_fields
+    unless @peeked.nil?
+      r = @peeked
+      @peeked = nil
+      return r
+    end
+    scanner = open_scanner
+    if @infer_headers && @read_headers.nil?
+      first = scanner.next_row
+      return nil if first.nil?
+      @pos += 1
+      @read_headers = CSV.convert_row(first, @header_converters, nil, 1)
+      @header_state = CSV.header_index_state(@read_headers)
+    end
+    scanner.next_row
+  end
+
+  # Is there no row left? A row that cannot be read is still one.
+  def eof?
+    return false unless @peeked.nil?
+    @peeked = next_fields
+    @peeked.nil?
+  rescue MalformedCSVError
+    false
+  end
+
+  def eof
+    eof?
+  end
+
+  def shift
+    row = next_fields
     if !@read_headers.nil? && (@header_state.nil? || !@header_state.matches?(@read_headers))
       @header_state = CSV.header_index_state(@read_headers.dup)
     end
-    return nil if @pos >= @raw_rows.size
+    return nil if row.nil?
     @pos += 1
-    fields = CSV.convert_row(@raw_rows[@pos - 1], @converters, @read_headers, @pos)
+    fields = CSV.convert_row(row, @converters, @read_headers, @pos)
     return fields if @read_headers.nil?
     CSV::Row.new(@read_headers, fields, header_state: @header_state)
   end
@@ -1485,18 +1617,18 @@ class CSV
   end
 
   def each
+    return to_enum(:each) unless block_given?
     while (r = shift)
       yield r
     end
     nil
   end
 
+  # The rows left, as a Table when there are headers.
   def read
-    out = []
-    while (r = shift)
-      out << r
-    end
-    out
+    out = to_a
+    return out unless @infer_headers || !@read_headers.nil?
+    CSV::Table.new(out, headers: @read_headers)
   end
 
   def readlines
@@ -1504,24 +1636,41 @@ class CSV
   end
 
   def to_a
-    read
+    out = []
+    while (r = shift)
+      out << r
+    end
+    out
   end
 
   def rewind
-    @raw_rows = nil
+    @scanner = nil
+    @peeked = nil
+    @write_pos = 0
+    @io.rewind unless @io.nil?
     @read_headers = nil if @infer_headers
     @header_state = nil
     @pos = 0
     @write_lineno = 0 unless @write_lineno.nil?
-    self
+    0
   end
 
   def write_line(fields)
-    @string << CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
-                                 row_sep: @row_sep, force_quotes: @force_quotes,
-                                 quote_empty: @quote_empty)
+    line = CSV.generate_line(fields, col_sep: @col_sep, quote_char: @quote_char,
+                             row_sep: @row_sep, force_quotes: @force_quotes,
+                             quote_empty: @quote_empty)
+    if !@io.nil?
+      @io.write(line)
+    elsif @closed || @string.frozen?
+      raise IOError, "not opened for writing"
+    elsif @write_pos == @string.bytesize
+      @string << line
+      @write_pos += line.bytesize
+    else
+      @string.bytesplice(@write_pos, [line.bytesize, @string.bytesize - @write_pos].min, line)
+      @write_pos += line.bytesize
+    end
     @write_lineno = (@write_lineno || 0) + 1
-    @raw_rows = [] if @raw_rows.nil?
   end
 
   def <<(row)

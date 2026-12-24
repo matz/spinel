@@ -183,6 +183,7 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
   {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"bsearch_index", PF_ARRAY, 0, 0, 0},
   {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},

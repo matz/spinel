@@ -10042,6 +10042,8 @@ sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
    said here, from the receiver */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
+  /* bsearch_index is Array's alone, no walk every collection has */
+  if (strcmp(m, "bsearch_index") == 0 && !sp_enum_ary_recv(v)) sp_raise_poly_nomethod(m, v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "reverse_each") != 0)
     return sp_orange_each_enum(v, strcmp(m, "each_entry") == 0 ? SPL("each_entry") : SPL("each"));
   /* an Integer Range open at either end walks back as it is pulled

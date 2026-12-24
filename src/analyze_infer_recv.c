@@ -1956,7 +1956,7 @@ int poly_blockless_walk_enum_name(const char *name) {
   return sp_streq(name, "sort_by") || sp_streq(name, "group_by") || sp_streq(name, "min_by") ||
          sp_streq(name, "max_by") || sp_streq(name, "minmax_by") || sp_streq(name, "partition") ||
          sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map") ||
-         sp_streq(name, "find_index");
+         sp_streq(name, "find_index") || sp_streq(name, "bsearch_index");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */

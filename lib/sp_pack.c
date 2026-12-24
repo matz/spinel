@@ -928,8 +928,10 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     if (sl == 0) return;
     static const char UU[] =
       "`!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
+    /* the count is the bytes a line takes, a multiple of 3 up to 63; less than 3 or none is 45 */
+    size_t per = count < 3 ? 45 : count > 63 ? 63 : (size_t)(count / 3 * 3);
     size_t groups = sl / 3 + (sl % 3 ? 1 : 0);
-    size_t lines = (sl - 1) / 45 + 1;
+    size_t lines = (sl - 1) / per + 1;
     if (groups > SIZE_MAX / 4 || lines > (SIZE_MAX - groups * 4) / 2) {
       free(*buf);
       sp_oom_die();
@@ -940,7 +942,7 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     size_t pos = 0;
     while (pos < sl) {
       size_t ll = sl - pos;
-      if (ll > 45) ll = 45;
+      if (ll > per) ll = per;
       *dst++ = (char)(ll + 0x20);
       const unsigned char *p = (const unsigned char *)(s + pos);
       size_t i = 0;
@@ -2163,6 +2165,7 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
     /* `#` comments to the end of the line */
     if (spec == '#') { while (p < pend && *p != '\n') p++; continue; }
     int big = 0;
+    const char *cp = p;
     int64_t count = pk_parse_count_mods(spec, &p, &big, NULL);
     /* `%` prefixes a checksum request, which CRuby 4 no longer accepts (#3553) */
     if (spec == '%') sp_raise_cls("ArgumentError", "% is not supported");
@@ -2177,8 +2180,9 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
       continue;
     }
     if (spec == '@') {
-      size_t abs = count < 0 ? slen : (size_t)count;
-      if ((count >= 0 && (uint64_t)count > slen) || abs > slen)
+      /* (a bare @ is @0, and @* counts what remains past the position, as CRuby does) */
+      size_t abs = p == cp ? 0 : count < 0 ? slen - off : (size_t)count;
+      if ((count >= 0 && p != cp && (uint64_t)count > slen) || abs > slen)
         sp_raise_cls("ArgumentError", "@ outside of string");
       off = abs;
       continue;

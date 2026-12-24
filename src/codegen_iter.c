@@ -5041,7 +5041,7 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
   }
   if (ok && as_value) {
     buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); (", t, rb.p ? rb.p : "sp_box_nil()", t);
-    emit_penum_kind_test(nt_str(c->nt, id, "name"), b, t);
+    emit_penum_kind_test(c, id, nt_str(c->nt, id, "name"), b, t);
     emit_arysub_own_name_exclusions(c, id, nt_str(c->nt, id, "name"), b, t);
     buf_printf(b, ") ? %s : ({ %s %s; }); })", ib.p ? ib.p : "sp_box_nil()", dp.p ? dp.p : "",
                db.p ? db.p : "sp_box_nil()");
@@ -5050,7 +5050,7 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
     emit_indent(b, indent); buf_puts(b, "{\n");
     emit_indent(b, indent + 1);
     emit_root_rbval(b, t, rb.p, "\n");
-    emit_indent(b, indent + 1); buf_puts(b, "if ("); emit_penum_kind_test(nt_str(c->nt, id, "name"), b, t);
+    emit_indent(b, indent + 1); buf_puts(b, "if ("); emit_penum_kind_test(c, id, nt_str(c->nt, id, "name"), b, t);
     emit_arysub_own_name_exclusions(c, id, nt_str(c->nt, id, "name"), b, t);
     buf_puts(b, ") {\n");
     buf_puts(b, ib.p ? ib.p : "");

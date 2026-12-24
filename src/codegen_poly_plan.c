@@ -132,13 +132,16 @@ static long g_pa_trial_kept, g_pa_trial_dropped;
 /* (codegen_internal.h) the kinds sp_poly_enum_proc walks, and a Float Range,
    which it answers with the TypeError a walk of one raises (without it the
    Range fell to the user-class switch's NoMethodError) */
-void emit_penum_kind_test(const char *name, Buf *b, int tv) {
+void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv) {
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(_t%d.cls_id) || sp_poly_is_hash_kind(_t%d.cls_id) || "
                 "_t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE || _t%d.cls_id == SP_BUILTIN_ENUMERATOR || "
                 "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE || _t%d.cls_id == SP_BUILTIN_OBJ_RANGE",
              tv, tv, tv, tv, tv, tv, tv, tv);
-  /* an IO walks its lines for Enumerable's names; it has no index */
-  if (!name || !sp_streq(name, "index")) buf_printf(b, " || sp_poly_io_lines_p(_t%d)", tv);
+  /* an IO walks its lines for Enumerable's names, unless the program's
+     reopening of IO or File has the method; it has no index */
+  if ((!name || !sp_streq(name, "index")) && an_builtin_reopen_owner(c, id, CORE_IO, name) < 0 &&
+      an_builtin_reopen_owner(c, id, CORE_FILE, name) < 0)
+    buf_printf(b, " || sp_poly_io_lines_p(_t%d)", tv);
   buf_puts(b, ")");
 }
 /* (codegen_internal.h) an Array (or Hash) subclass instance is boxed as its
@@ -2162,7 +2165,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
          user-class switch's NoMethodError (#4840). So does a String Range
          (a Range of Symbols too), over its members. */
       buf_puts(b, "if (");
-      emit_penum_kind_test(name, b, tv);
+      emit_penum_kind_test(c, id, name, b, tv);
       emit_arysub_own_name_exclusions(c, id, name, b, tv);
       /* (an Array or a Hash whose reopening, or a module it prepends, has the method takes that method's arm) */
       if (an_builtin_reopen_owner(c, id, CORE_ARRAY, name) >= 0) buf_printf(b, " && !sp_poly_is_array_kind(_t%d.cls_id)", tv);

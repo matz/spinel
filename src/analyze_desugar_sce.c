@@ -5876,9 +5876,100 @@ static int fw_build_recv(NodeTable *nt, const char *s, size_t n, int at) {
   return res;
 }
 
+/* `name.length == 0` for a local of a forwarding def */
+static int fw_empty_test(NodeTable *nt, const char *name, int at) {
+  int zero = fw_new_at(nt, "IntegerNode", at);
+  nt_node_set_int(nt, zero, "value", 0);
+  int len = fw_new_call(nt, fw_new_lvar(nt, name, at), "length", -1, 0, at);
+  return fw_new_call(nt, len, "==", zero, 0, at);
+}
+
+static int fw_new_if(NodeTable *nt, int pred, int yes, int no, int at) {
+  int f = fw_new_at(nt, "IfNode", at);
+  nt_node_set_ref(nt, f, "predicate", pred);
+  nt_node_set_ref(nt, f, "statements", fw_new_stmts(nt, yes, at));
+  int el = fw_new_at(nt, "ElseNode", at);
+  nt_node_set_ref(nt, el, "statements", fw_new_stmts(nt, no, at));
+  nt_node_set_ref(nt, f, "subsequent", el);
+  return f;
+}
+
+/* `r.meth(*_fw_a, **_fw_k, &_fw_b)`, with the parts asked for */
+static int fw_forward_call(NodeTable *nt, const char *r, size_t rl, const char *meth,
+                           int args, int kw, int blk, int at) {
+  int av[2], n = 0;
+  if (args) {
+    int sp = fw_new_at(nt, "SplatNode", at);
+    nt_node_set_ref(nt, sp, "expression", fw_new_lvar(nt, "_fw_a", at));
+    av[n++] = sp;
+  }
+  if (kw) {
+    int as = fw_new_at(nt, "AssocSplatNode", at), kh = fw_new_at(nt, "KeywordHashNode", at);
+    nt_node_set_ref(nt, as, "value", fw_new_lvar(nt, "_fw_k", at));
+    nt_node_set_arr(nt, kh, "elements", &as, 1);
+    av[n++] = kh;
+  }
+  int call = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, n ? av[0] : -1, 0, at);
+  if (n > 1) nt_node_set_arr(nt, nt_ref(nt, call, "arguments"), "arguments", av, n);
+  if (blk) {
+    int ba = fw_new_at(nt, "BlockArgumentNode", at);
+    nt_node_set_ref(nt, ba, "expression", fw_new_lvar(nt, "_fw_b", at));
+    if (!kw) nt_node_set_int(nt, ba, "fwd_non_nil", 1);   /* (the arm of block_given?) */
+    nt_node_set_ref(nt, call, "block", ba);
+  }
+  return call;
+}
+
+/* Is `id` a call's or a super's list of arguments that hands keywords on? */
+static int fw_args_have_keywords(const NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  return nt_argv_has(nt, av, ac, NT_ARG_KEYWORDS | NT_ARG_FORWARDING);
+}
+
+/* The names the program may hand keywords to, which a forward of one of
+   them takes as `**_fw_k` (every forward would, at the cost of a Hash per
+   call): a call with keywords, a send of a name with them, a name read as
+   a Method, and a def with keywords, whose bare super hands them on. `any`
+   where the name is not in the text. The table is read once: a later ask
+   reads the nodes added since. */
+static struct { const NodeTable *nt; int read, any; ANameHash names; } fw_kw;
+static int fw_name_takes_keywords(const NodeTable *nt, const char *name) {
+  if (fw_kw.nt != nt || fw_kw.read > nt->count) {
+    anh_free(&fw_kw.names);
+    fw_kw.nt = nt; fw_kw.read = 0; fw_kw.any = 0;
+  }
+  for (; fw_kw.read < nt->count; fw_kw.read++) {
+    int id = fw_kw.read;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode) {
+      int pn = nt_ref(nt, id, "parameters"), kn = 0;
+      if (pn < 0 || nt_int(nt, id, "fw_from", -1) >= 0) continue;
+      nt_arr(nt, pn, "keywords", &kn);
+      if (kn > 0 || nt_ref(nt, pn, "keyword_rest") >= 0) anh_add(&fw_kw.names, nt_str(nt, id, "name"));
+      continue;
+    }
+    if (k == NK_SuperNode) { if (fw_args_have_keywords(nt, id)) fw_kw.any = 1; continue; }
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn) continue;
+    int kws = fw_args_have_keywords(nt, id);
+    if (kws) anh_add(&fw_kw.names, cn);
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || !is_send_or_method(cn)) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *tn = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (tn) { if (kws || sp_streq(cn, "method")) anh_add(&fw_kw.names, tn); }
+    else if (kws) fw_kw.any = 1;
+  }
+  return fw_kw.any || anh_has(&fw_kw.names, name);
+}
+
 /* Synthesize one forwarding DefNode: `als` delegating to `meth` of `r`. */
 static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *meth, size_t ml,
                         const char *als, size_t al, int single, int at) {
+  int kw = fw_name_takes_keywords(nt, als);
   int d = fw_new_at(nt, "DefNode", at);
   nt_node_set_str(nt, d, "name", als);
   if (at >= 0) nt_node_set_int(nt, d, "fw_from", at);
@@ -5904,52 +5995,28 @@ static int fw_build_def(NodeTable *nt, const char *r, size_t rl, const char *met
        counts are its own) */
     if (ml == al && memcmp(meth, als, al) == 0 && rl > 0 && (r[0] == '@' || r[0] == '_' || (r[0] >= 'a' && r[0] <= 'z')))
       nt_node_set_int(nt, d, "fw_same", 1);
-    int blk = (ml == 4 && memcmp(meth, "each", 4) == 0) || (ml > 5 && memcmp(meth, "each_", 5) == 0);
-    if (blk) {
+    /* a block goes on under any method name: the target of `map` or `sum`
+       takes it, and one that takes none ignores it, as in CRuby. No call
+       written as an operator (`q << 1`, `q[0]`) has one. */
+    int takes = fw_word_char(als[0]) || (unsigned char)als[0] >= 0x80;
+    if (takes) {
       int bp = fw_new_at(nt, "BlockParameterNode", at);
       nt_node_set_str(nt, bp, "name", "_fw_b");
       nt_node_set_ref(nt, ps, "block", bp);
-      nt_node_set_str(nt, d, "locals", "_fw_a,_fw_b");
-    } else {
-      nt_node_set_str(nt, d, "locals", "_fw_a");
     }
+    if (kw) {
+      int kr = fw_new_at(nt, "KeywordRestParameterNode", at);
+      nt_node_set_str(nt, kr, "name", "_fw_k");
+      nt_node_set_ref(nt, ps, "keyword_rest", kr);
+    }
+    nt_node_set_str(nt, d, "locals", kw ? (takes ? "_fw_a,_fw_k,_fw_b" : "_fw_a,_fw_k") : takes ? "_fw_a,_fw_b" : "_fw_a");
     int arm[2] = { -1, -1 };
-    for (int wb = 0; wb < 1 + blk; wb++) {
-      int zero = fw_new_at(nt, "IntegerNode", at);
-      nt_node_set_int(nt, zero, "value", 0);
-      int len = fw_new_call(nt, fw_new_lvar(nt, "_fw_a", at), "length", -1, 0, at);
-      int pred = fw_new_call(nt, len, "==", zero, 0, at);
-      int c0 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, -1, 0, at);
-      int sp = fw_new_at(nt, "SplatNode", at);
-      nt_node_set_ref(nt, sp, "expression", fw_new_lvar(nt, "_fw_a", at));
-      int c1 = fw_new_call(nt, fw_build_recv(nt, r, rl, at), meth, sp, 0, at);
-      if (wb) {
-        int cs[2] = { c0, c1 };
-        for (int k = 0; k < 2; k++) {
-          int ba = fw_new_at(nt, "BlockArgumentNode", at);
-          nt_node_set_ref(nt, ba, "expression", fw_new_lvar(nt, "_fw_b", at));
-          nt_node_set_ref(nt, cs[k], "block", ba);
-        }
-      }
-      int f = fw_new_at(nt, "IfNode", at);
-      nt_node_set_ref(nt, f, "predicate", pred);
-      nt_node_set_ref(nt, f, "statements", fw_new_stmts(nt, c0, at));
-      int el = fw_new_at(nt, "ElseNode", at);
-      nt_node_set_ref(nt, el, "statements", fw_new_stmts(nt, c1, at));
-      nt_node_set_ref(nt, f, "subsequent", el);
-      arm[wb] = f;
+    for (int wb = 0; wb < 1 + takes; wb++) {
+      int none = fw_forward_call(nt, r, rl, meth, 0, 0, wb, at), some = fw_forward_call(nt, r, rl, meth, 1, 0, wb, at);
+      arm[wb] = fw_new_if(nt, fw_empty_test(nt, "_fw_a", at), none, some, at);
     }
-    if (blk) {
-      int g = fw_new_at(nt, "IfNode", at);
-      nt_node_set_ref(nt, g, "predicate", fw_new_call(nt, -1, "block_given?", -1, 1, at));
-      nt_node_set_ref(nt, g, "statements", fw_new_stmts(nt, arm[1], at));
-      int ge = fw_new_at(nt, "ElseNode", at);
-      nt_node_set_ref(nt, ge, "statements", fw_new_stmts(nt, arm[0], at));
-      nt_node_set_ref(nt, g, "subsequent", ge);
-      body = g;
-    } else {
-      body = arm[0];
-    }
+    body = takes ? fw_new_if(nt, fw_new_call(nt, -1, "block_given?", -1, 1, at), arm[1], arm[0], at) : arm[0];
+    if (kw) body = fw_new_if(nt, fw_empty_test(nt, "_fw_k", at), body, fw_forward_call(nt, r, rl, meth, 1, 1, takes, at), at);
   }
   nt_node_set_ref(nt, d, "body", fw_new_stmts(nt, body, at));
   return d;

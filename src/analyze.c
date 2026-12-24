@@ -8895,7 +8895,8 @@ int desugar_sym_to_proc_lambda_at(Compiler *c, LowerCtx *lc, int id) {
    call is no site here. */
 enum { BAM_VARIADIC = -2 };
 /* Is blk a bound Method wrapper's own `&__bam_b` (bam_blk_fwd), which the
-   `if (__bam_b)` arm it rides in on proves given? */
+   `if (__bam_b)` arm it rides in on proves given, or a delegator's `&_fw_b`,
+   which its block_given? arm does (fw_forward_call)? */
 static int string_edit_ignores_block(const NodeTable *nt, int id, const char *name);
 int an_block_param_written(Compiler *c, const Scope *s, const char *xn);
 /* `&v` of a local that is not the method's unwritten block: the call stays whole, as only that form converts it where
@@ -44064,12 +44065,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   /* ...and a bound Method wrapper's own `&__bam_b`, proved non-nil by the
      `if (__bam_b)` arm it rides in on: `m.call(*a, &b)` hands the block to
      m at every count, so each arm takes it -- the kept-splat call splats
-     the rest array where a typed operand slot reads a value instead */
+     the rest array where a typed operand slot reads a value instead. A
+     delegator's `&_fw_b` (fw_build_def) is under block_given? alike */
   if (blk >= 0 && !subst && nt_kind(nt, blk) == NK_BlockArgumentNode && !fwd_blk) {
     int bx = nt_ref(nt, blk, "expression");
     const char *bn = bx >= 0 ? nt_str(nt, bx, "name") : NULL;
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
-        bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
+        ((bn && sp_streq(bn, "__bam_b")) || splat_bam_block(nt, blk))) fwd_blk = 1;
   }
   /* ...and the block step, upto and downto run, read of a local: each arm runs it */
   if (blk >= 0 && splat_counts_block(nt, cnm, blk)) fwd_blk = 1;

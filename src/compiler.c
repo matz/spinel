@@ -4203,6 +4203,12 @@ int comp_arysub_self_result(Compiler *c, int id, int hash) {
   /* Time's conversions in place answer the Time they changed: the instance */
   if (hash == 3) {
     const char *n = nt_str(c->nt, id, "name");
+    /* clamp between two of the receiver's own class gives one of the three */
+    int ac = 0; const int *av = nt_call_args(c->nt, id, &ac);
+    int recv = nt_ref(c->nt, id, "receiver");
+    if (n && sp_streq(n, "clamp") && ac == 2 && recv >= 0 && comp_ntype(c, av[0]) == comp_ntype(c, recv) &&
+        comp_ntype(c, av[1]) == comp_ntype(c, recv))
+      return !comp_time_reopen_defines(c, n);
     /* (not a name the program's reopen of Time defines: its own method answers) */
     return n && (sp_streq(n, "utc") || sp_streq(n, "gmtime") || sp_streq(n, "localtime") || sp_streq(n, "__sp_time_set")) &&
            (sp_streq(n, "__sp_time_set") || !comp_time_reopen_defines(c, n));

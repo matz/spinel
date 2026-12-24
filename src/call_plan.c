@@ -35347,6 +35347,8 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
     }
   }
+  /* (a Time subclass instance is a pointer that may hold nil, whatever decided the answer) */
+  if (resolved && recv >= 0 && comp_ty_is_timesub(c, rt)) rto.nil_obj = 1;
   if (resolved) rto.ans = yes;
   return rto;
 }

@@ -11052,6 +11052,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
      return any type -- honored via the sp_obj_hash_hook for keys). */
   if (sp_streq(name, "hash") && recv >= 0 && argc == 0 && !ty_is_object(rt) &&
       !(rt == TY_POLY && cplan_boxed_own_arm(c, name, 0))) { *out = TY_INT; return 1; }
+  /* clamp between bounds of the receiver's own Time subclass gives one of the three: an object of it */
   if (sp_streq(name, "between?") && argc == 2 && (rt == TY_STRING || ty_is_numeric(rt))) { *out = TY_BOOL; return 1; }
   if ((sp_streq(name, "between?") ? argc == 2 : sp_streq(name, "clamp") && (argc == 1 || argc == 2)) && ty_is_hash(rt) &&
       cplan_hash_comparable(c))

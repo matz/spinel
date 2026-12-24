@@ -17564,12 +17564,16 @@ static void emit_basicobject_singleton_to_a_wrappers(Compiler *c, Buf *b) {
     free(call.p); free(boxed.p);
   }
 }
-/* The switch of a conversion hook: on the value's class, which for a Hash
-   subclass's instance, boxed as its Hash, is the class its box reads back
+/* The switch of a conversion hook: on the value's class, which for a Hash or
+   Time subclass's instance, boxed as its builtin, is the class its box reads back
    (sp_bsub_cls_of; -1, the default arm, for a plain Hash) */
+static unsigned char program_bsub_flags(Compiler *c);
 static void emit_hook_cls_switch(Compiler *c, Buf *b) {
-  if (program_has_arysub(c) && program_has_hashsub(c))
-    buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
+  int f = program_has_arysub(c) ? program_bsub_flags(c) : 0;
+  const char *hash = (f & 1) ? "sp_poly_is_hash_kind(v.cls_id)" : NULL, *time = (f & 4) ? "v.cls_id == SP_BUILTIN_TIME" : NULL;
+  if (hash || time)
+    buf_printf(b, "  switch ((v.tag == SP_TAG_OBJ && (%s%s%s)) ? sp_bsub_cls_of(v) : v.cls_id) {\n",
+               hash ? hash : "", hash && time ? " || " : "", time ? time : "");
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {

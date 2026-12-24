@@ -18851,9 +18851,21 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   buf_printf(b, " _t%d; ", tr);
   for (int q = 0; q < nk; q++) {
     buf_printf(b, "%sif (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) { ", q ? "else " : "", tv, tv, ks[q]);
+    /* Each arm evaluates the arguments for its binding and the fallback
+       below evaluates them for the ordinary call: only the taken branch
+       may run them. What an argument hoists into the statement's prelude
+       would run ahead of the branch, beside the fallback's own copy, so
+       an argument with a side effect ran twice. Hold each branch's
+       prelude inside the branch. */
+    Buf apre = {0}, ab = {0};
+    CgPre sv_pre = cg_pre_enter(&apre, g_indent);
     for (int i = 0; i < argc; i++) {
-      emit_root_boxed_node(c, argv[i], atmp[i], " ", b);
+      emit_root_boxed_node(c, argv[i], atmp[i], " ", &ab);
     }
+    cg_pre_leave(sv_pre);
+    if (apre.p) buf_puts(b, apre.p);
+    if (ab.p) buf_puts(b, ab.p);
+    free(apre.p); free(ab.p);
     Buf cb; TyKind mret = TY_UNKNOWN; int mret_h = 0;
     if (!poly_native_arm_call(c, ks[q], name, argc, argv, atmp, aty, NULL, tv, &cb, &mret, &mret_h)) {
       buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", name, tv);
@@ -18866,13 +18878,18 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
     free(cb.p);
     buf_puts(b, "} ");
   }
-  buf_printf(b, "else _t%d = ", tr);
+  Buf epre = {0}, eb = {0};
+  CgPre sv_epre = cg_pre_enter(&epre, g_indent);
   view_bind_temp(recv, tv);
   int sv = g_poly_native_node; g_poly_native_node = id;
-  emit_call(c, id, b);
+  emit_call(c, id, &eb);
   g_poly_native_node = sv;
   view_unbind(g_argov.n - 1);
-  buf_printf(b, "; _t%d; })", tr);
+  cg_pre_leave(sv_epre);
+  buf_printf(b, "else { ");
+  if (epre.p) buf_puts(b, epre.p);
+  buf_printf(b, "_t%d = %s; } _t%d; })", tr, eb.p ? eb.p : "sp_box_nil()", tr);
+  free(epre.p); free(eb.p);
   return 1;
 }
 

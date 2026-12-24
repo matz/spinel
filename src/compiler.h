@@ -542,6 +542,7 @@ typedef struct {
   TyKind ctr_join;  /* (#10930) the kind the group's join gave the slot last
                        round: a round that re-derives the slot and joins it
                        to the same kind again is no change */
+  int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
 } LocalVar;
 
 /* Record a binding's type. */

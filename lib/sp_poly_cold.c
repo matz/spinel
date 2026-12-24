@@ -17186,7 +17186,37 @@ sp_RbVal sp_poly_casecmp(sp_RbVal v, sp_RbVal o, int q) {
   return sp_box_int(sp_str_casecmp(a, bs));
 }
 
+/* An object of the program's as the limit of Integer#upto (up) or #downto: the last Integer CRuby's
+   walk reaches, which stops at the first one `> limit` (`< limit` going down). The object orders the
+   Integers itself, through its coerce, so the limit is searched for by the same comparison, outward
+   from 0 and then between the two sides: at most two for each bit of the word, before the walk,
+   rather than one for each value. An object that cannot be compared raises the comparison's
+   ArgumentError here, as the walk's first one does. */
+static int sp_int_past_obj(sp_int n, sp_RbVal v, int up) {
+  return up ? sp_poly_gt(sp_box_int(n), v) : sp_poly_lt(sp_box_int(n), v);
+}
+sp_int sp_int_obj_walk_limit(sp_RbVal v, int up) {
+  SP_GC_ROOT_RBVAL(v);
+  int past0 = sp_int_past_obj(0, v, up);
+  /* outward: toward the walk's end while a value is within, away from it while one is past */
+  int right = up ? !past0 : past0;
+  sp_int near = 0, far = right ? 1 : -1;
+  while (sp_int_past_obj(far, v, up) == past0) {
+    near = far;
+    if (far == (right ? INTPTR_MAX : INTPTR_MIN)) return far;
+    far = right ? (far > INTPTR_MAX / 2 ? INTPTR_MAX : far * 2) : (far < INTPTR_MIN / 2 ? INTPTR_MIN : far * 2);
+  }
+  sp_int in = past0 ? far : near, out = past0 ? near : far;
+  while (up ? out - in > 1 : in - out > 1) {
+    sp_int mid = in + (out - in) / 2;
+    if (sp_int_past_obj(mid, v, up)) out = mid;
+    else in = mid;
+  }
+  return in;
+}
+
 sp_int sp_poly_walk_limit(sp_RbVal v, int up) {
+  if (sp_poly_is_user_obj(v)) return sp_int_obj_walk_limit(v, up);
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_FLT) {
     sp_float f = v.v.f;
@@ -22104,8 +22134,10 @@ sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_fi
   return sp_Enumerator_new_from(v);
 }
 sp_int sp_int_step_lim(sp_RbVal v, int up) {
+  if (sp_poly_is_user_obj(v)) return sp_int_obj_walk_limit(v, up);
   if (v.tag == SP_TAG_INT) return v.v.i;
   if (v.tag == SP_TAG_FLT) return sp_flt_range_bound(v.v.f, up);
+  if (sp_poly_is_rational(v) && v.v.p) return up ? sp_rational_floor_i(sp_poly_as_rational(v)) : sp_rational_ceil_i(sp_poly_as_rational(v));
   if (v.tag == SP_TAG_BIGINT) return sp_bigint_sign(sp_poly_as_bigint(v)) > 0 ? INTPTR_MAX : INTPTR_MIN;
   sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(v)));
   return 0;

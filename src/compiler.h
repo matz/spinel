@@ -1588,6 +1588,10 @@ typedef struct {
     int *reopen, nreopen, nclasses;
     unsigned shape;
   } exc_classes;
+  struct {
+    const char **names;
+    int n, built;
+  } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */

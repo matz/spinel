@@ -2777,6 +2777,15 @@ int is_numeric_coerce_op(const char *op) {
     "div", "modulo", "remainder", "quo", "fdiv", "divmod", NULL};
   return str_in(op, set);
 }
+/* A named division (or Integer#pow) of a number by a boxed operand, which may
+   be an object with #coerce where the program defines one: the runtime entry
+   asks it, and the answer is the pair's. */
+int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at) {
+  static const char *const set[] = { "div", "divmod", "quo", "fdiv", NULL };
+  if (at != TY_POLY || !op) return 0;
+  if (!str_in(op, set) && !(sp_streq(op, "pow") && (rt == TY_INT || rt == TY_BIGINT))) return 0;
+  return an_user_defines_method(c, "coerce");
+}
 /* 1 if class k defines a #coerce whose SHAPE the protocol can use: one
    that a call passing the other operand binds (conv_takes_one_arg). Nothing
    here consults reachability or the return type, because compute_reachable runs long after the type fixpoint -- a predicate
@@ -8779,25 +8788,32 @@ static int unbound_capture_name(const char *name) {
 
 /* Parameter inference and held dispatch need the same capture sites.
    unbind keeps the function of the Method it was called on. super_method
-   selects a new function, so retain that call as the lookup site. */
+   selects a new function, so retain that call as the lookup site. An unbind
+   of a Method no node names (read out of a container, a parameter, a call's
+   result) can hold any the program captures. */
 int an_unbound_method_captures(Compiler *c, int **out) {
   if (an_calls_named_first(c, "unbind") < 0 && an_calls_named_first(c, "super_method") < 0)
     return an_calls_named_if(c, is_instance_method_name, c->nt->count, out);
   int *ids, count = an_calls_named_if(c, unbound_capture_name, c->nt->count, &ids);
-  int n = 0, cap = 0;
+  int n = 0, cap = 0, erased = 0;
   *out = NULL;
   for (int i = 0; i < count; i++) {
     int id = ids[i], recv = nt_ref(c->nt, id, "receiver");
     const char *name = nt_str(c->nt, id, "name");
     if (is_unbind_name(name)) {
-      int *nodes, nn = method_recv_nodes(c, recv, &nodes);
-      for (int j = 0; j < nn; j++) mrn_push(out, &n, &cap, nodes[j]);
-      free(nodes);
+      if (recv >= 0 && !append_method_nodes(c, recv, out, &n, &cap)) {
+        TyKind t = infer_type(c, recv);
+        erased |= t == TY_METHOD || t == TY_POLY;
+      }
     }
     else if (!is_super_method_name(name) || method_expr_kind(c, recv) == MK_UNBOUND)
       mrn_push(out, &n, &cap, id);
   }
   free(ids);
+  static const char *const makers[] = { "method", "public_method" };
+  for (int q = 0; erased && q < 2; q++)
+    for (int id = an_calls_named_first(c, makers[q]); id >= 0; id = an_calls_named_next(id))
+      if (is_method_obj_call(c, id)) mrn_push(out, &n, &cap, id);
   return n;
 }
 
@@ -8839,6 +8855,11 @@ int an_unbound_alternatives(Compiler *c, int site, int **out) {
       }
     }
     break;
+  }
+  /* (one that yields, or takes a block, by the proc form its Method holds) */
+  for (int i = 0; i < kept; i++) {
+    int pf = scope_proc_form_of(c, (*out)[i]);
+    if (pf >= 0) (*out)[i] = pf;
   }
   return kept;
 }
@@ -9218,6 +9239,16 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
+/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
+static int name_paren_tail(const NodeTable *nt, int n) {
+  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(nt, n, "body"), cnt = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt < 1) return -1;
+    n = st[cnt - 1];
+  }
+  return n;
+}
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
 static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
@@ -9232,7 +9263,9 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
     if (cn && (sp_streq(cn, "+") || sp_streq(cn, "<<") || sp_streq(cn, "concat"))) {
       int r = nt_ref(nt, n, "receiver"), an = 0;
       const int *av = nt_call_args(nt, n, &an);
-      int rs = r >= 0 && nt_kind(nt, r) == NK_StringNode, as = an == 1 && av && nt_kind(nt, av[0]) == NK_StringNode;
+      /* (either side in parentheses is the value of its last statement: `s << (log; "x")`) */
+      int rv = r >= 0 ? name_paren_tail(nt, r) : -1, a0 = an == 1 && av ? name_paren_tail(nt, av[0]) : -1;
+      int rs = rv >= 0 && nt_kind(nt, rv) == NK_StringNode, as = a0 >= 0 && nt_kind(nt, a0) == NK_StringNode;
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }
   }

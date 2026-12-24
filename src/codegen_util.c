@@ -433,6 +433,8 @@ void ucall_report(Compiler *c) {
     const UcallObs *o = id < g_ucobs_cap ? &g_ucobs[id] : NULL;
     int seen = o && o->seen;
     if (inf->via == UC_NONE && !seen) continue;
+    /* (a call in the value of a constant the C does not build, cg_prune_unread_pure_consts) */
+    if (!seen && cg_const_node_pruned(id)) continue;
     const char *nm = nt_str(c->nt, id, "name");
     char cg[256], in[256];
     ucall_scope_name(c, seen ? o->mi : -1, cg, sizeof cg);
@@ -9702,6 +9704,8 @@ static int cp_program_has_const_reflection(Compiler *c) {
   return 0;
 }
 
+int cg_program_has_const_reflection(Compiler *c) { return cp_program_has_const_reflection(c); }
+
 /* Strictly an unconditional statement in a file top level or a class/module
    body chain reaching a file's ProgramNode: never inside a branch, loop,
    method, block, singleton class, or value-returning expression. */
@@ -9825,6 +9829,7 @@ static int cp_is_wellknown_float_or_math_const(Compiler *c, int id) {
 }
 
 static int cp_expr_is_pure(Compiler *c, int id, int depth);
+int cg_expr_is_pure(Compiler *c, int id) { return cp_expr_is_pure(c, id, 0); }
 
 static int cp_hash_key_pure(Compiler *c, int id, int site, int depth) {
   const NodeTable *nt = c->nt;
@@ -10262,7 +10267,8 @@ void cg_prune_unread_pure_consts(Compiler *c) {
       int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
       if (crecv >= 0 && !cp_static_class_path_pure(c, crecv, 0)) continue;
     }
-    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0)) continue;
+    /* (or a value the analysis left unbuilt, an_dead_const_write: its lambdas are made, not run) */
+    if (!cp_expr_is_pure(c, nt_ref(nt, w, "value"), 0) && !an_dead_const_write(w)) continue;
     pruned[i] = 1;
     any_cand = 1;
   }

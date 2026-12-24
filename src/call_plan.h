@@ -2725,6 +2725,9 @@ typedef enum { CM_NONE, CM_NAMEERROR, CM_NOMETHOD, CM_NOMETHOD_SELF, CM_PRIVATE_
    (elab_call_meet): an undef of a module ci extends, made after the extend, among them? The tables keep the
    module's method for the calls before it. */
 int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name);
+/* The class method `name` that a removal or an undef has taken from cls where call id runs, so that the call raises: the
+   raise keeps the type the method's call had. -1 where the call raises for no such reason. */
+int cplan_cmethod_gone(Compiler *c, int id, int cls, const char *name);
 int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
 /* Does an undef of `name` on class cls's chain stop call id, an instance
    call on a cls receiver (comp_is_undeffed_in_chain), with no version entry
@@ -3285,6 +3288,7 @@ int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod
 int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm *arms);
 void cplan_record_held_methods(Compiler *c);
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n);
+int cplan_fn_compared(const Compiler *c, int mi);   /* a held UnboundMethod is told by mi's function: one definition */
 /* The class capture id's receiver is, which CP_ABSENT_RECV's NameError names, or -1 where it cannot tell: self in an
    instance method (ie_receiverless_self_class), or a receiver held as an object pointer (repr_of: RK_PTR); the
    class its type names where nothing inherits from it, else, with *read, the class read from the head of the object
@@ -3905,6 +3909,9 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
 int an_poly_builtin_owner(Compiler *c, int id, const char *name);
 /* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
 int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
+/* Does a boxed receiver's scan with a block at call id run String#scan alone: no class of the program has a scan, or
+   none the receiver may hold has one (comp_poly_candidates_at) and no String reopening does (analyze_infer.c)? */
+int an_poly_scan_block_builtin(Compiler *c, int id);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */
@@ -4011,7 +4018,7 @@ typedef struct {
    operator/comparison/hash hooks, plain `[]=` absence, `attr_reader :hash`). */
 CplanClassHook cplan_to_io_hook(Compiler *c, int host, int op, int k);
 CplanClassHook cplan_succ_hook(Compiler *c, int k);
-CplanClassHook cplan_infinite_hook(Compiler *c, int k);
+CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name);
 int cplan_range_linear_hook(Compiler *c, int k, CplanClassHook *out);
 CplanClassHook cplan_write_hook(Compiler *c, int k);
 CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar);

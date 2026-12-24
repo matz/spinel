@@ -6680,11 +6680,17 @@ sp_int sp_File_seek(sp_File *f, sp_int off, sp_int whence) {
      never depend on the platform's SEEK_SET/CUR/END numbering. fseeko/ftello
      take off_t rather than fseek's long, so offsets past 2GB survive even
      where long is 32-bit. */
-  int w = (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END : SEEK_SET;
+  int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END :
+#ifdef SEEK_DATA
+          (whence == 3) ? SEEK_DATA : (whence == 4) ? SEEK_HOLE :
+#endif
+          -1;
   /* a refused seek is the descriptor's error, not a -1 return: a negative
      absolute offset is Errno::EINVAL in CRuby, and a caller that rescues
-     Errno read the -1 as a successful seek (#4623) */
-  if (fseeko(f->fp, (off_t)off, w) != 0) sp_file_raise_errno("seek", f->path ? f->path : "");
+     Errno read the -1 as a successful seek (#4623); so is a whence that
+     names no position */
+  if (w == -1) { errno = EINVAL; sp_file_raise_errno("rb_io_seek", f->path ? f->path : ""); }
+  if (fseeko(f->fp, (off_t)off, w) != 0) sp_file_raise_errno("rb_io_seek", f->path ? f->path : "");
   return 0;
 }
 

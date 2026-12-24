@@ -7434,6 +7434,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  if (SP_UNLIKELY(e->is_aseq)) {
+    extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    sp_aseq_size_nobeg_chk(e);
+  }
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */
   if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))

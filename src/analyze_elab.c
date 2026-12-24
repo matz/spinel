@@ -26537,6 +26537,83 @@ static void lr_feat_blk_put(Compiler *c, int node) {
   free(ids);
 }
 
+/* Does node reach self, as a method body may: self, an instance or class
+   variable, a receiverless call, a yield, a super, a nested def? */
+static int lr_feat_reads_self(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  if (depth > 64) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SelfNode || k == NK_YieldNode || nt_is_super_kind(k) || k == NK_DefNode ||
+      k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+      k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_ClassVariableReadNode || k == NK_ClassVariableWriteNode ||
+      k == NK_ForwardingArgumentsNode || k == NK_ForwardingParameterNode) return 1;
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_reads_self(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* Is def node dn one of the program's top level: a statement of the root, or
+   of a root `class Object` body (where the top level's defs are hoisted)? */
+static int lr_def_at_toplevel(const NodeTable *nt, int dn) {
+  int root = nt->root_id, st = root >= 0 ? nt_ref(nt, root, "statements") : -1, sn = 0;
+  const int *ss = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+  for (int i = 0; i < sn; i++) {
+    if (ss[i] == dn) return 1;
+    if (nt_kind(nt, ss[i]) != NK_ClassNode) continue;
+    int cp = nt_ref(nt, ss[i], "constant_path"), b = nt_ref(nt, ss[i], "body"), bn = 0;
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), "Object")) continue;
+    const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++) {
+      if (bb[j] == dn) return 1;
+      /* (hoisted as `private def ...`) */
+      int an = nt_kind(nt, bb[j]) == NK_CallNode && nt_ref(nt, bb[j], "receiver") < 0 ? nt_ref(nt, bb[j], "arguments") : -1, ac = 0;
+      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+      for (int a = 0; a < ac; a++)
+        if (av[a] == dn) return 1;
+    }
+  }
+  return 0;
+}
+/* Is `nm` a method the program defines once, at its top level, with a body
+   that does not reach self: a receiverless call of it answers the same in
+   the includer's body, where the splice runs it, as in the hook */
+static int lr_feat_toplevel_selfless(const NodeTable *nt, const char *nm) {
+  if (!nm) return 0;
+  int dn = 0, found = -1;
+  const int *defs = nt_nodes_of_kind(nt, NK_DefNode, &dn);
+  for (int i = 0; i < dn; i++) {
+    const char *n = nt_str(nt, defs[i], "name");
+    if (n && sp_streq(n, nm)) { if (found >= 0) return 0; found = defs[i]; }
+  }
+  if (found < 0 || nt_ref(nt, found, "receiver") >= 0 || !lr_def_at_toplevel(nt, found)) return 0;
+  int body = nt_ref(nt, found, "body"), pars = nt_ref(nt, found, "parameters");
+  return !lr_feat_reads_self(nt, body, 0) && !lr_feat_reads_self(nt, pars, 0);
+}
+/* Does node, a hook's body, call with no receiver a method the program's top
+   level defines that may reach self? Copied into the mixing class's body the
+   call's self would be that class, where in the hook it is the module */
+static int lr_hook_calls_self_toplevel(const NodeTable *nt, int node, int depth) {
+  if (node < 0 || depth > 256) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) {
+    const char *nm = nt_str(nt, node, "name");
+    int dn = 0;
+    /* (self there is a Module, whose own methods come before a top-level one: `class_eval "..."` beside a
+       Kernel#class_eval) */
+    const int *defs = nm && !builtin_module_method_known(nm) ? nt_nodes_of_kind(nt, NK_DefNode, &dn) : NULL;
+    for (int i = 0; i < dn; i++)
+      if (nt_ref(nt, defs[i], "receiver") < 0 && sp_streq(nt_str(nt, defs[i], "name"), nm) &&
+          lr_def_at_toplevel(nt, defs[i]))
+        return !lr_feat_toplevel_selfless(nt, nm);
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_hook_calls_self_toplevel(nt, ch, depth + 1)) return 1;
+  return 0;
+}
 /* Does node hold a super or a return of the hook's (ret: a return only),
    a write of its parameter, or a call the walk does not place? */
 static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, int own);
@@ -26550,7 +26627,8 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
   /* (a receiverless call where self is the module: one the walk places) */
   if (!ret && !own && k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && lr_feat_bare(nt_str(nt, node, "name")) < 0 &&
       !incl_self_ivar_call(nt, node) &&
-      !(c->lrec && elab_has_singleton_method(c, c->lrec->feat.mod, nt_str(nt, node, "name"), c->lrec->feat.p)))
+      !(c->lrec && elab_has_singleton_method(c, c->lrec->feat.mod, nt_str(nt, node, "name"), c->lrec->feat.p)) &&
+      !lr_feat_toplevel_selfless(nt, nt_str(nt, node, "name")))
     return 1;
   if (k == NK_ReturnNode) return 1;
   /* (a block of defs run on the parameter, which is a raise by now: desugar_class_new_blocks) */
@@ -26930,7 +27008,8 @@ int lr_mixin_body_site(const NodeTable *nt, int node, int frame) {
    incl_hook_acts_on_param answered it, -1 not asked). A live super is the
    caller's to ask: it depends on the point of the firing. */
 int lr_hook_body_copies(const NodeTable *nt, int dn, int hb, const char *param, int acts) {
-  return param && !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts);
+  return param && !nt_int(nt, dn, "cond_lone_disp", 0) && !incl_hook_called(nt, hb, param, acts) &&
+         !lr_hook_calls_self_toplevel(nt, hb, 0);
 }
 /* ...and whether a hook's body hb holds a super, live or not */
 int lr_hook_has_super(const NodeTable *nt, int hb) { return lr_node_has_super(nt, hb); }
@@ -27643,7 +27722,23 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
         unsupported_feature(c, node, "a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in");
       free(iv);
       if (hb >= 0 && param && target_cls >= 0) lr_feat_scan_unproven_deps(r, nt, hb, target_cls, node, param);
+      int spans0 = out ? out->n : 0;
       lr_feat_left_raise(c, v, node, hb, is_builder, sole, p, out);
+      /* (the module's own hook, `def self.append_features(base)`, that calls a
+         top-level method reaching self, which the deps record does not make: its
+         body would not run at all, where CRuby runs it, so the statement raises
+         NotImplementedError where it would have) */
+      if ((self_hook || sclass_hook) && out && out->n == spans0 && lr_hook_calls_self_toplevel(nt, hb, 0) &&
+          v->mod >= 0 && v->mod < c->nclasses) {
+        const char *mn = class_ruby_name(c, v->mod);
+        char msg[384];
+        snprintf(msg, sizeof msg, "%s.%s cannot be expanded where %s is mixed in, and is not run",
+                 mn ? mn : "the module", v->name, mn ? mn : "the module");
+        int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+        int *ids = sp_xmalloc(sizeof(int));
+        ids[0] = ast_call_args(nt, -1, "raise", ea, 2);
+        lr_span_add(out, ids, 1, NULL, NULL);
+      }
       return 0;
     }
   }

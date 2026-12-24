@@ -1311,6 +1311,7 @@ void emit_lowered_yield(Compiler *c, int id, Buf *b) {
   free(ref.p);
 }
 
+static TyKind builtin_yield_self_pair(Compiler *c, int arg, int *item_step);
 /* The call of a block proc `ref` with the yielded args. A splat, or a
    trailing `**h` that passes nothing when empty, makes the count dynamic:
    the args are collected into an array and spread at run time. */
@@ -1325,6 +1326,32 @@ void emit_proc_yield(Compiler *c, const char *ref, int yargc, const int *yargv, 
     int ta = emit_spread_args_kw(c, yargv, yargc, kwp, sizeof kwp);
     buf_printf(b, "sp_proc_yield_spread(%s, sp_box_poly_array(_t%d), %s)", ref, ta, kwp);
     return;
+  }
+  /* (a builtin that hands its block every value of a step of a receiver
+     known only at run time, builtin_yield_self_pair, forwarding the step
+     it took to the program's block: a step that yielded several values
+     is spread into them, as the block binds the values of an
+     Enumerator's step) */
+  {
+    int item = 0;
+    TyKind st = yargc == 1 && nt_kind(c->nt, yargv[0]) == NK_LocalVariableReadNode
+                ? builtin_yield_self_pair(c, yargv[0], &item) : TY_UNKNOWN;
+    if (st != TY_UNKNOWN && !item) {
+      /* (the generator's pack of the step's values, or its empty step:
+         told apart by the value itself, where the receiver is out of
+         reach in the block's Proc) */
+      Buf vb; memset(&vb, 0, sizeof vb);
+      emit_boxed(c, yargv[0], &vb);
+      const char *v = vb.p ? vb.p : "sp_box_nil()";
+      buf_printf(b, "(sp_yielded_packed(SP_PAIR_PACKED, %s) ? (void)sp_proc_yield_spread(%s, sp_box_poly_array(sp_yielded_args(SP_PAIR_PACKED, %s)), 1) : (void)",
+                 v, ref, v);
+      free(vb.p);
+      buf_printf(b, "sp_proc_yield(%s, ", ref);
+      c->proc_arg_src = pf_src;
+      emit_proc_call_args(c, -1, yargc, yargv, b, 1);
+      buf_puts(b, ")");
+      return;
+    }
   }
   int empty_tmp = g_cg.loop.enum_item_empty_tmp > 0 && yargc == 1 ? g_cg.loop.enum_item_empty_tmp : 0;
   if (empty_tmp) buf_printf(b, "(_t%d ? sp_proc_yield(%s, 0, NULL) : ", empty_tmp, ref);
@@ -9594,6 +9621,21 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   TyKind rt = rr.as_ty;
 
   IterWalk walk = {id, recv, block, body, p0_orig, p0};
+  /* An Integer's upto, downto or step to an object of a class with no
+     #coerce: the walk's first comparison fails, CRuby's ArgumentError naming
+     the object's class (its #to_int is not asked) */
+  if ((op == ITER_OP_UPTO || op == ITER_OP_DOWNTO || op == ITER_OP_STEP) && rt == TY_INT &&
+      repr_of(c, recv).kind != RK_BOXED) {
+    int ac; const int *av = call_args(c->nt, id, &ac);
+    if (ac == 1 && av && num_arg_cannot_coerce(c, id, av[0])) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");\n");
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, ");\n");
+      emit_indent(b, indent);
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"comparison of Integer with %s failed\");\n",
+                 class_ruby_name(c, ty_object_class(repr_as_ty(c, av[0]))));
+      return 1;
+    }
+  }
   if (rt == TY_RANGE && range_enum_redispatch(c, id) && g_argov.n < MAX_ARG_OVERRIDE)
     return emit_range_redispatch(c, &walk, op, rr, b, indent);
   if (rt == TY_STR_RANGE && is_range_member_walk(name))
@@ -9655,8 +9697,23 @@ void emit_scan_kept_match(int t, Buf *b, char *end, size_t n) {
    empty for any other scan. */
 void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n) {
   step[0] = 0;
-  if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
+  int mark = (int)nt_int(c->nt, id, "scan_rtcheck", 0);
+  if (!mark) return;
   int tl = ++g_tmp;
+  if (mark == 2) {
+    /* (the subject's String itself, held across the turns) */
+    int th = ++g_tmp;
+    Buf hb; memset(&hb, 0, sizeof hb);
+    emit_strbuf_handle_of(c, recv, &hb);
+    emit_indent(pre, indent);
+    emit_root_ptr(pre, "sp_String", th, hb.p ? hb.p : "NULL", "\n");
+    free(hb.p);
+    emit_indent(pre, indent);
+    buf_printf(pre, "int64_t _t%d = sp_str_byte_len(sp_strbuf_read(_t%d));\n", tl, th);
+    snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(sp_strbuf_read(_t%d)) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",
+             th, tl);
+    return;
+  }
   Buf rb; memset(&rb, 0, sizeof rb);
   /* (a boxed subject, the String arm of a dispatch, is read as its String) */
   if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);

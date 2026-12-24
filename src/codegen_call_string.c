@@ -598,6 +598,10 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
       emit_expr(c, recv, b);
       buf_printf(b, ", \"%s\")", name);
     }
+    /* (and a typed one) */
+    else if (name[4] == '!') {
+      buf_puts(b, "sp_poly_recv_s_mut("); emit_boxed(c, recv, b); buf_puts(b, ", \"gsub!\")");
+    }
     else emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
     emit_boxed(c, argv[0], b);
@@ -735,7 +739,10 @@ no_gsub_enum:
       }
     }
     else if ((mop == MOP_MATCH_P || mop == MOP_MATCH) && ty_is_string(rt) &&
-             repr_as_ty(c, argv[0]) == TY_STRING) {
+             (repr_as_ty(c, argv[0]) == TY_STRING ||
+              /* (an object's to_str gives the source, emit_str_expr) */
+              (argc == 1 && ty_is_object(repr_as_ty(c, argv[0])) && nt_ref(nt, id, "block") < 0 &&
+               obj_tree_has_to_str(c, argv[0], repr_as_ty(c, argv[0]))))) {
       int mp = mop == MOP_MATCH_P;
       /* ...and with the position to start at (`s.match("c", 3)`): the
          receiver, the pattern and the position run in order, a nil receiver

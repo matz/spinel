@@ -9298,7 +9298,12 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
     if ((sp_streq(name, "denominator") || sp_streq(name, "size")) && argc == 0) { *out = TY_INT; return 1; }
     if (sp_streq(name, "nonzero?") && argc == 0) { *out = TY_POLY; return 1; }   /* self or nil */
     if (is_fdiv_name(name) && argc == 1) { *out = TY_FLOAT; return 1; }
-    if (sp_streq(name, "pow") && argc == 1) { *out = TY_BIGINT; return 1; }
+    /* pow by a Float, a Rational or a Complex answers what that makes it, as ** does */
+    if (sp_streq(name, "pow") && argc == 1) {
+      TyKind et = infer_type(c, argv[0]);
+      *out = et == TY_FLOAT || et == TY_RATIONAL || et == TY_COMPLEX ? TY_POLY : TY_BIGINT;
+      return 1;
+    }
     /* A Float operand divides in floats, as CRuby converts the Bignum to its
        nearest double: modulo and remainder answer a Float, and div the
        Integer floor of the Float quotient, which may or may not fit a word */
@@ -9307,7 +9312,7 @@ static int infer_operator_call(Compiler *c, int id, const NodeTable *nt, const c
     if (sp_streq(name, "div") && argc == 1 && infer_type(c, argv[0]) == TY_FLOAT) { *out = TY_POLY; return 1; }
     /* modulo by a divisor known only at run time answers what its kind
        makes it, as `%` does (a Rational's is a Rational) */
-    if (is_modulo_name(name) && argc == 1 && infer_type(c, argv[0]) == TY_POLY)
+    if (is_modulo_name(name) && argc == 1 && (infer_type(c, argv[0]) == TY_POLY || infer_type(c, argv[0]) == TY_RATIONAL))
       { *out = TY_POLY; return 1; }
     /* modulo/%/remainder/modular-pow stay Bignum; divmod is a [q, r] pair;
        #[] is a single bit (0/1) (#2594) */

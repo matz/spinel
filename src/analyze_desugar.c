@@ -68320,6 +68320,333 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 static int plain_begin_unwrap(NodeTable *nt, int body);
 static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped);
 static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
+/* A call with no receiver (or `self.`) in a `class << self` body is made on the singleton class, which has Module's,
+   Class's and Object's methods and none of the class's own: the call raises as CRuby's does. Run as written it would
+   find the class method of that name. */
+typedef struct { ANameHash named, reached, written, meta, attrs; int any, off; } SclassSelf;
+/* Is this class body or constant one whose methods the singleton class has? */
+static int sclass_self_root(const char *cn) {
+  return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "Module") || sp_streq(cn, "Class") ||
+                sp_streq(cn, "BasicObject"));
+}
+/* named: the class side's (`def self.x`, a def or an attr in a `class << self`); reached: a def, attr or definer of a
+   root class or of a module, which the singleton class may have; meta: one a body defines on its singleton class
+   itself (`def self.x`, a nested `class << self`); any: a definer of a name no literal tells; off: a mixin in or on a
+   singleton class, or a method_missing, with which no call is judged.  holder: 0 a root class or the top level, 1
+   another class, 2 a module, 3 a singleton class body */
+static void sclass_self_names(const NodeTable *nt, int n, int holder, int sc, SclassSelf *s, int depth) {
+  if (n < 0 || depth > 2000) return;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) {
+    const char *nm = nt_str(nt, n, "name");
+    if (!nm) return;
+    int rv = nt_ref(nt, n, "receiver");
+    if (sp_streq(nm, "method_missing")) s->off = 1;
+    if (sc > 1 || (sc && rv >= 0 && nt_kind(nt, rv) == NK_SelfNode)) anh_add(&s->meta, nm);
+    else if (holder == 3 || rv >= 0) anh_add(&s->named, nm);
+    else if (holder == 0 || holder == 2) {
+      anh_add(&s->reached, nm);
+    }
+  }
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    const char *cn = class_def_bare_name(nt, n);
+    holder = sclass_self_root(cn) ? 0 : k == NK_ModuleNode ? 2 : 1;
+  }
+  else if (k == NK_SingletonClassNode) { holder = 3; sc++; }
+  else if (k == NK_AliasMethodNode && !sc) {
+    int nw = nt_ref(nt, n, "new_name");
+    const char *a = nw >= 0 && nt_kind(nt, nw) == NK_SymbolNode ? nt_str(nt, nw, "value") : NULL;
+    if (a) anh_add(&s->reached, a);
+    else s->any = 1;
+  }
+  else if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int recv = nt_ref(nt, n, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    const char *rn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL;
+    int sent = nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && ac > 0;
+    const char *did = sent ? vis_arg_name(nt, av[0]) : nm;
+    int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    if (did && (sp_streq(did, "include") || sp_streq(did, "extend") || sp_streq(did, "prepend")) &&
+        ((sc && own) || (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
+                         sp_streq(nt_str(nt, recv, "name"), "singleton_class"))))
+      s->off = 1;
+    /* (`X.class_eval`, `Module.new`: the block's defs are X's, or a module's) */
+    if (nm && nt_ref(nt, n, "block") >= 0 &&
+        (sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_eval") ||
+         sp_streq(nm, "module_exec") || ((sp_streq(nm, "new") || sp_streq(nm, "refine")) && rn && sp_streq(rn, "Module"))))
+      holder = sclass_self_root(rn) ? 0 : 2;
+    /* a definer in or on a root class or a module; `X.send(:define_method)` on whatever X is */
+    int there = !sc && (sclass_self_root(rn) || sent || (own && (holder == 0 || holder == 2)));
+    int rd = did && (sp_streq(did, "attr_reader") || sp_streq(did, "attr_accessor") || sp_streq(did, "attr"));
+    int wr = did && (sp_streq(did, "attr_writer") || sp_streq(did, "attr_accessor"));
+    int def = did && (sp_streq(did, "define_method") || sp_streq(did, "alias_method"));
+    for (int i = sent; there && (rd || wr || def) && i < ac; i++) {
+      const char *to = vis_arg_name(nt, av[i]);
+      if (!to) { if (!def || i == sent) s->any = 1; }
+      else {
+        if (rd || def) anh_add(&s->reached, to);
+        if (wr) anh_add(&s->written, to);
+      }
+      if (def) break;
+    }
+    if (sc && nm && is_define_singleton_method_name(nm) && ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode)
+      anh_add(&s->meta, nt_str(nt, av[0], "value"));
+    int brd = holder == 3 && recv < 0 && rd;
+    for (int i = 0; brd && i < ac; i++) {
+      const char *an = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+      if (an) anh_add(sc > 1 ? &s->meta : &s->named, an);
+      if (an && sc == 1) anh_add(&s->attrs, an);
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    sclass_self_names(nt, ch, holder, sc, s, depth + 1);
+}
+/* Is the node the constant of a class the singleton class is an instance of? */
+static int sclass_self_root_const(const NodeTable *nt, int n) {
+  return n >= 0 && nt_is_const_ref_kind(nt_kind(nt, n)) && sclass_self_root(nt_str(nt, n, "name"));
+}
+/* Does the program give such a class another constant, or name a hook of method lookup by a literal (a definer may
+   take it)? No call is judged then. */
+static int sclass_self_renamed(const NodeTable *nt) {
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_ConstantPathWriteNode : NK_ConstantWriteNode, w)
+      if (sclass_self_root_const(nt, nt_ref(nt, w, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_MultiWriteNode, w) {
+    int v = nt_ref(nt, w, "value"), n = 0;
+    const int *el = v >= 0 && nt_kind(nt, v) == NK_ArrayNode ? nt_arr(nt, v, "elements", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (sclass_self_root_const(nt, el[i])) return 1;
+  }
+  for (int pass = 0; pass < 2; pass++)
+    NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, l) {
+      const char *v = vis_arg_name(nt, l);
+      if (v && (sp_streq(v, "method_missing") || sp_streq(v, "respond_to_missing?"))) return 1;
+    }
+  return 0;
+}
+/* A class method of Object, Module, Class, BasicObject or Kernel is the singleton class's too: its names are reached.
+   `side` is 1 in the body of such a class and 2 on its class side */
+static void sclass_self_root_side(const NodeTable *nt, int n, int side, SclassSelf *s, int depth) {
+  if (n < 0 || depth > 2000) return;
+  NodeKind k = nt_kind(nt, n);
+  const char *given = NULL;
+  if (k == NK_ClassNode || k == NK_ModuleNode) side = sclass_self_root(class_def_bare_name(nt, n));
+  else if (k == NK_SingletonClassNode) {
+    int e = nt_ref(nt, n, "expression");
+    side = side == 2 || sclass_self_root_const(nt, e) || (side == 1 && nt_kind(nt, e) == NK_SelfNode) ? 2 : 0;
+  }
+  else if (k == NK_DefNode) {
+    int rv = nt_ref(nt, n, "receiver");
+    if (rv < 0 ? side == 2 : sclass_self_root_const(nt, rv) || (side && nt_kind(nt, rv) == NK_SelfNode))
+      given = nt_str(nt, n, "name");
+  }
+  else if (k == NK_AliasMethodNode && side == 2) {
+    int nw = nt_ref(nt, n, "new_name");
+    if (nw >= 0 && nt_kind(nt, nw) == NK_SymbolNode) given = nt_str(nt, nw, "value");
+    else s->any = 1;
+  }
+  else if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int recv = nt_ref(nt, n, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, n, &ac);
+    int own = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
+    int sent = nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && ac > 0;
+    const char *did = sent ? vis_arg_name(nt, av[0]) : nm;
+    /* (`X.singleton_class`: its methods are X's class methods) */
+    int sing = 0;
+    if (recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "name") &&
+        sp_streq(nt_str(nt, recv, "name"), "singleton_class")) {
+      int of = nt_ref(nt, recv, "receiver");
+      sing = sclass_self_root_const(nt, of) || (side && (of < 0 || nt_kind(nt, of) == NK_SelfNode));
+    }
+    int on = sing || (own && side == 2);
+    int one = did && is_define_singleton_method_name(did) && (sclass_self_root_const(nt, recv) || (own && side));
+    int def = did && (sp_streq(did, "define_method") || sp_streq(did, "alias_method"));
+    int rd = did && (sp_streq(did, "attr_reader") || sp_streq(did, "attr_accessor") || sp_streq(did, "attr"));
+    int wr = did && (sp_streq(did, "attr_writer") || sp_streq(did, "attr_accessor"));
+    for (int i = sent; (one || (on && (def || rd || wr))) && i < ac; i++) {
+      const char *to = vis_arg_name(nt, av[i]);
+      if (!to) { if (!(one || def) || i == sent) s->any = 1; }
+      else {
+        if (one || def || rd) anh_add(&s->reached, to);
+        if (wr) anh_add(&s->written, to);
+      }
+      if (one || def) break;
+    }
+    if (nm && nt_ref(nt, n, "block") >= 0 &&
+        (sp_streq(nm, "class_eval") || sp_streq(nm, "class_exec") || sp_streq(nm, "module_eval") ||
+         sp_streq(nm, "module_exec")))
+      side = sing ? 2 : sclass_self_root_const(nt, recv) ? 1 : side;
+  }
+  if (given) {
+    anh_add(&s->reached, given);
+    if (sp_streq(given, "respond_to_missing?")) s->off = 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);)
+    sclass_self_root_side(nt, ch, side, s, depth + 1);
+}
+/* Is `nm`, sent by the body to itself, a method the program defines and the singleton class lacks?  2: one it may have
+   by a top-level or root-class def */
+static int sclass_self_misses(const SclassSelf *s, const char *nm) {
+  size_t len = nm ? strlen(nm) : 0;
+  char base[256];
+  if (len > 1 && len < sizeof base && nm[len - 1] == '=') {
+    memcpy(base, nm, len - 1);
+    base[len - 1] = 0;
+    if (anh_has(&s->written, base)) return 2;
+  }
+  if (!nm || !anh_has(&s->named, nm) || anh_has(&s->meta, nm) || cb_module_own_name(nm) || mm_object_builtin_answers(nm))
+    return 0;
+  static const char *const own[] = { "new", "allocate", "attr", "attr_accessor", "attr_reader", "attr_writer",
+    "define_method", "include", "extend", "prepend", "private", "public", "protected", "module_function",
+    "private_constant", "public_constant", "alias_method", "remove_method", "undef_method", "private_class_method",
+    "public_class_method", "refine", "using", "const_get", "const_set", "const_defined?", "raise", "lambda", "proc",
+    NULL };
+  if (str_in(nm, own)) return 0;
+  return s->any || anh_has(&s->reached, nm) ? 2 : 1;
+}
+static int sclass_self_raise(NodeTable *nt, int call, const char *nm, const char *cls, const char *lead) {
+  int ac = 0; const int *av0 = nt_call_args(nt, call, &ac);
+  /* (the name a send was given is no argument of the method; it is a literal, which runs nothing) */
+  const char *by = nt_str(nt, call, "name");
+  int named = by && (sp_streq(by, "send") || sp_streq(by, "__send__") || sp_streq(by, "public_send"));
+  if (named && ac > 0) { av0++; ac--; }
+  if (ac > 16) return 0;
+  int av[16];
+  for (int i = 0; i < ac; i++) {
+    NodeKind k = nt_kind(nt, av0[i]);
+    if (k == NK_SplatNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode) return 0;
+    av[i] = av0[i];
+  }
+  int base = nt->count;
+  char msg[512];
+  /* (`method` looks on the singleton class's own singleton class, which the message quotes) */
+  int quoted = sp_streq(lead, "undefined method") && nt_name_is(nt, call, SYM_METHOD);
+  snprintf(msg, sizeof msg, "%s '%s' for class %s", lead, nm, quoted ? "'#<Class:" : "");
+  int insp = ast_call(nt, nt_new_node(nt, "SelfNode"), "inspect", -1);
+  int text = ast_call(nt, ast_str(nt, msg), "+", ast_args(nt, &insp, 1));
+  nt_mark_builtin_call(nt, insp); nt_mark_builtin_call(nt, text);
+  if (quoted) {
+    int tail = ast_str(nt, ">'");
+    text = ast_call(nt, text, "+", ast_args(nt, &tail, 1));
+    nt_mark_builtin_call(nt, text);
+  }
+  /* (a NoMethodError holds the arguments, which run here) */
+  int with[3] = { text, ast_sym(nt, nm), -1 }, nw = 2;
+  if (sp_streq(cls, "NoMethodError")) {
+    with[2] = nt_new_node(nt, "ArrayNode");
+    nt_node_set_arr(nt, with[2], "elements", av, ac);
+    nw = 3;
+  }
+  int exc = ast_call(nt, ast_const_read(nt, cls), "new", ast_args(nt, with, nw));
+  int rz = ast_call(nt, -1, "raise", ast_args(nt, &exc, 1));
+  int body[18], nb = 0;
+  for (int i = 0; nw == 2 && i < ac; i++) body[nb++] = av[i];
+  body[nb++] = rz;
+  body[nb++] = nt_new_node(nt, "NilNode");   /* (a condition reads the parentheses too) */
+  long long line = nt_int(nt, call, "node_line", 0), file = nt_int(nt, call, "node_file", 0);
+  nt_node_reset_keep_loc(nt, call, "ParenthesesNode");
+  nt_node_set_ref(nt, call, "body", ast_stmts(nt, body, nb));
+  for (int j = base; j < nt->count; j++) {
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  return 1;
+}
+static int sclass_self_walk(NodeTable *nt, int n, const SclassSelf *s, int depth) {
+  if (n < 0 || depth > 2000) return 0;
+  NodeKind k = nt_kind(nt, n);
+  /* (defined? asks, and calls nothing; a block or a lambda may run with another self) */
+  if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_DefinedNode) return 0;
+  int changed = 0;
+  int ch;
+  int kids[64], nk = 0, *ks = kids, cap = 64;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) {
+    if (nk == cap) {
+      int *more = sp_xmalloc(sizeof(int) * (size_t)cap * 2);
+      memcpy(more, ks, sizeof(int) * (size_t)nk);
+      if (ks != kids) free(ks);
+      ks = more; cap *= 2;
+    }
+    ks[nk++] = ch;
+  }
+  for (int i = 0; i < nk; i++) changed |= sclass_self_walk(nt, ks[i], s, depth + 1);
+  if (ks != kids) free(ks);
+  if (k != NK_CallNode) return changed;
+  int recv = nt_ref(nt, n, "receiver");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return changed;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || nt_str(nt, n, "alias_absent")) return changed;
+  int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+  const char *lit = NULL;
+  if (ac >= 1 && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode))
+    lit = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+  if (lit && !anh_has(&s->named, nm) && !anh_has(&s->reached, nm)) {
+    int m = sclass_self_misses(s, lit);
+    if (m == 1 && sp_streq(nm, "respond_to?")) {
+      if (ac != 1) return changed;
+      nt_node_reset_keep_loc(nt, n, "FalseNode");
+      return 1;
+    }
+    int sends = sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send");
+    if (m == 1 && sends && ac > 1 && anh_has(&s->attrs, lit)) return changed;
+    if (m == 1 && (sends || (sp_streq(nm, "method") && ac == 1)) && nt_ref(nt, n, "block") < 0)
+      return sclass_self_raise(nt, n, lit, sends ? "NoMethodError" : "NameError",
+                               "undefined method") | changed;
+  }
+  int m = sclass_self_misses(s, nm);
+  /* (a top-level or root-class def of the name is what CRuby finds: left as written) */
+  if (m != 1) return changed;
+  /* (an attribute reader given an argument is left refused: built, the class's own reader takes one unchecked) */
+  if (ac > 0 && anh_has(&s->attrs, nm)) return changed;
+  int vcall = recv < 0 && ac == 0 && nt_int(nt, n, "vcall", 0);
+  return sclass_self_raise(nt, n, nm, vcall ? "NameError" : "NoMethodError",
+                           vcall ? "undefined local variable or method" : "undefined method") | changed;
+}
+int desugar_sclass_self_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int any = 0;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    if (nt_kind(nt, nt_ref(nt, d, "expression")) == NK_SelfNode ||
+        nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, d, "expression")))) any = 1;
+  }
+  if (!any) return 0;
+  SclassSelf s; memset(&s, 0, sizeof s);
+  for (int i = 0; i < (nt->nfile_roots ? nt->nfile_roots : 1); i++) {
+    sclass_self_names(nt, nt_root(nt, i), 0, 0, &s, 0);
+    sclass_self_root_side(nt, nt_root(nt, i), 0, &s, 0);
+  }
+  if (s.off || sclass_self_renamed(nt)) {
+    anh_free(&s.named); anh_free(&s.reached); anh_free(&s.written); anh_free(&s.meta); anh_free(&s.attrs);
+    return 0;
+  }
+  const int *par = comp_parent_map(c);
+  int changed = 0, n0 = nt->count, nd = 0, *ds = sp_xmalloc(sizeof(int) * (size_t)(n0 + 1));
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    int e = nt_ref(nt, d, "expression"), in_def = 0, in_class = 0;
+    for (int p = par[d]; p >= 0 && !in_def; p = par[p]) {
+      in_def = nt_kind(nt, p) == NK_DefNode;
+      in_class |= nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode;
+    }
+    /* (main's singleton class has the includes: left as it is) */
+    if (!in_def && ((nt_kind(nt, e) == NK_SelfNode && in_class) ||
+                    (nt_is_const_ref_kind(nt_kind(nt, e)) && const_node_class_index(c, e) >= 0))) ds[nd++] = d;
+  }
+  for (int i = 0; i < nd; i++) {
+    int body = nt_ref(nt, ds[i], "body"), bn = 0, extends = 0;
+    const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int j = 0; j < bn; j++)
+      if (nt_kind(nt, bb[j]) == NK_CallNode && !strcmp(nt_str(nt, bb[j], "name") ? nt_str(nt, bb[j], "name") : "", "extend")) extends = 1;
+    if (!extends) changed |= sclass_self_walk(nt, body, &s, 0);
+  }
+  free(ds);
+  anh_free(&s.named); anh_free(&s.reached); anh_free(&s.written); anh_free(&s.meta); anh_free(&s.attrs);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
 /* ...and one in a module's body that holds a bare module_function
    (`begin module_function end`): the word applies to the defs after it in
    the body, which the passes read from the body's own statements */

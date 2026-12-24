@@ -25187,7 +25187,7 @@ static void emit_reopen_primitive_call_o(Compiler *c, int id, CplanReopenArm arm
     buf_drain_to(&pre, b);
     if (box_ret && method_is_void(m)) buf_printf(b, "(void)(%s); sp_box_nil(); }); })", call.p);
     else if (box_ret) {
-      emit_boxed_repr(c, repr_rendered(c, m->ret, 0), call.p, b);
+      emit_boxed_ret_call(c, m, call.p, b);   /* (an optional number's return through its own boxer) */
       buf_puts(b, "; }); })");
     }
     else buf_printf(b, "%s; }); })", call.p);

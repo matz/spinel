@@ -205,15 +205,17 @@ static sp_Exception *fx_fiber_exc(int argc, sp_RbVal *argv) {
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, &m);
   } else if (fx_is_string(argv[0])) {
     e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, argv);
-  } else if (argv[0].tag == SP_TAG_CLASS) {
+  } else if (fx_is_exc(argv[0])) {
+    e = argc > 1 ? fx_send(argv[0], "exception", 1, argv + 1) : argv[0];
+  } else if (argv[0].tag == SP_TAG_CLASS && fx_class_value(argv[0]) && fx_is_exc_class(fx_class_value(argv[0]))) {
     e = fx_exc_of_class(argv[0], argc, argv);
   } else {
+    fx_exc_from_object(argc, argv);
     e = argv[0];
-    if (argc > 1 && fx_is_exc(e)) e = fx_send(e, "exception", 1, argv + 1);
   }
   /* NULL: a return or break out of new or exception goes on, with no raise */
   if (L.ctl != FX_CTL_NONE) return NULL;
-  if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception class/object expected");
+  if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception object expected");
   SP_GC_ROOT_RBVAL(e);
   fx_exc_given_bt(e, argc, argv);
   if (L.ctl != FX_CTL_NONE) return NULL;
@@ -1028,11 +1030,23 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       return 1;
     }
     if (FX_IS("raise")) {
+      if (!sp_Thread_alive(t)) { *out = sp_box_nil(); return 1; }   /* (its arguments are not looked at) */
       sp_Exception *e = fx_fiber_exc(argc, argv);
       if (!e) { *out = sp_box_nil(); return 1; }
       SP_GC_ROOT(e);
       sp_Thread_raise(t, e->cls_name, sp_exc_message(e), e);
       *out = sp_box_nil();
+      return 1;
+    }
+    /* a thread that waits for the walker lock waits for its turn to run, and does not sleep. The lock is asked
+       about after the state, as the thread can start to wait for it in between. */
+    if (argc == 0 && (FX_IS("stop?") || FX_IS("status"))) {
+      const int stop = name[2] == 'o';
+      sp_RbVal v = stop ? sp_box_bool(sp_Thread_stop_p(t)) : sp_Thread_status(t);
+      if (stop ? v.v.b : fx_is_string(v)) {
+        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup("run"));
+      }
+      *out = v;
       return 1;
     }
     /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot

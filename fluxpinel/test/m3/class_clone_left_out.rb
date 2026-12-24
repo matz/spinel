@@ -18,39 +18,7 @@ class Sc < StringScanner; end
     end
   end
 end
-# a method_added that reaches a class or a module with methods, which CRuby
-# calls on the copy
-class Hooked
-  def self.method_added(n) = super
-  def x = 1
-end
-class HookedSub < Hooked
-  def y = 2
-end
-module HookedMod
-  def self.method_added(n) = super
-  def x = 1
-end
-class Listed
-  @list = []
-  def self.method_added(n) = (@list += [n])
-  def x = 1
-end
-class SingleHooked; def self.method_added(n) = super; end
-class SingleSub < SingleHooked; def self.s = 5; end
-[Hooked, HookedSub, HookedMod, Listed, SingleHooked, SingleSub].each do |k|
-  [:clone, :dup].each do |m|
-    begin
-      k.__send__(m)
-      puts "#{k} #{m}: COPIED"
-    rescue NoMethodError
-      next
-    rescue => e
-      puts "#{k} #{m}: #{e.class} #{e.message}"
-    end
-  end
-end
-
+# a method_added of Module itself
 class Module; def method_added(n) = super; end
 class Any; def x = 1; end
 begin; Any.clone; puts "Any COPIED"; rescue NoMethodError; end

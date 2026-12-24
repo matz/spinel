@@ -762,6 +762,7 @@ static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_blockless_name(const char *name);
+static void fx_exc_from_object(int argc, sp_RbVal *argv);   /* exc.c */
 static void fx_recv_size_attach(sp_Enumerator *e);
 static int fx_toenum_with_object(sp_RbVal r, sp_RbVal memo, const FxBlock *blk, sp_RbVal *out);
 static sp_RbVal fx_to_enum_b(sp_RbVal recv, int argc, sp_RbVal *argv, const FxBlock *blk);
@@ -833,6 +834,7 @@ static int fx_ostruct_responds(sp_RbVal r, const char *name);
 static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
 
 /* time.c */
+static void fx_time_zones_mark(void);
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
@@ -890,6 +892,8 @@ static int fx_bt_builtin_enter(const char *cls, const char *name, int singleton)
 static void fx_bt_builtin_exit(int *d);
 static int fx_rs_has_row(const char *name);
 static int fx_rs_instance(const char *cls, const char *mn);
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn);
+static int fx_rs_exc_listed(sp_RbVal r);
 static int fx_rs_class_own(const char *cls, const char *mn);
 static int fx_rs_private(const char *cls, const char *mn);
 static int fx_rs_private_defined(const FxClass *k, const char *mn, int inherit);
@@ -976,6 +980,7 @@ static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
 static int fx_singleton_frozen(sp_RbVal v);
 static int fx_is_regexp(sp_RbVal v);   /* re.c */
+static int fx_exc_is(sp_RbVal v, const char *name);   /* exc.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

@@ -39,3 +39,5 @@ string/string#sub/2	the row leaves $~ as it is; CRuby sets it for a String patte
 string/string#to_s/0	the row answers the receiver; an instance of a subclass of String answers a plain String
 string/string#to_str/0	the row answers a new String; CRuby answers the receiver itself
 symbol/symbol#[]/2	the row reads both arguments as Integers; CRuby takes a Regexp and a group too
+thread/thread#status/0	the row answers that a thread sleeps while it waits for the walker lock; the hand-written method answers as for a running one
+thread/thread#stop?/0	the row answers that a thread sleeps while it waits for the walker lock; the hand-written method answers as for a running one

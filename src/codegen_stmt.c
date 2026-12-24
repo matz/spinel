@@ -8532,7 +8532,8 @@ static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int
          its parameter before it collects */
       if (repr_of(c, conds[k]).kind == RK_BOXED || repr_of(c, conds[k]).as_ty == TY_METHOD ||
           repr_of(c, conds[k]).as_ty == TY_PROC || when_obj_arm_dispatches(c, conds[k], pt, subj_nil) ||
-          (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0)) return 1;
+          (repr_of(c, conds[k]).as_ty == TY_MATCHDATA && cplan_matchdata_target(c, conds[k], "===") >= 0) ||
+          (repr_as_ty(c, conds[k]) == TY_EXCEPTION && exc_own_eq_name(c, "==="))) return 1;   /* (an exception's own === or == too) */
       /* `when *x` of anything but a typed Array boxes x and spreads it at
          run time (sp_case_splat_match), which allocates */
       if (nt_kind(nt, conds[k]) == NK_SplatNode) {
@@ -9358,12 +9359,14 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
     char oref[24], sref[24];
     int os = case_subject_oint(t, pt, oref, sizeof oref);
     snprintf(sref, sizeof sref, "_t%d", t);
-    Buf pb = {0}, sb = {0};
-    emit_boxed(c, cond, &pb);
+    int tp = ++g_tmp;
+    Buf sb = {0};
     if (os) buf_printf(&sb, "%s(%s)", oint_box(pt), oref);
     else emit_boxed_text(c, pt, sref, &sb);
-    buf_printf(b, "sp_poly_case_eq(%s, %s)", pb.p ? pb.p : "sp_box_nil()", sb.p);
-    free(pb.p); free(sb.p);
+    /* (the operand rooted before the subject is boxed) */
+    buf_puts(b, "({ "); emit_root_boxed_node(c, cond, tp, " ", b);
+    buf_printf(b, "sp_poly_case_eq(_t%d, %s); })", tp, sb.p);
+    free(sb.p);
   }
   /* a Range of Times covers a Time, and a boxed subject by its class */
   else if (repr_of(c, cond).as_ty == TY_TIME_RANGE) {

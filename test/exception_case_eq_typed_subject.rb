@@ -42,3 +42,24 @@ end
 x, y, z = get(IOError), get(My), get(Eq)
 p x === 1, y === 1, z === 1, z == :sym
 p x != 1, y != 1, z != 1, [x, z].map { |v| v != 1 }
+# The subject is held while the exception's === runs and allocates, for the
+# arms after it.
+class Busy < StandardError
+  def ===(o)
+    o = nil
+    50.times { |i| "junk #{i}" * 3 }
+    false
+  end
+end
+b = get(Busy)
+20.times do |i|
+  case "sub" + i.to_s
+  when b then p :hit
+  when "sub7" then p :seven
+  when "sub19" then p :last
+  end
+  case [i, i + 1]
+  when b, get(Busy, "m" * 50) then p :hit
+  when [7, 8] then p :pair
+  end
+end

@@ -14719,7 +14719,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
       (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
     return sp_poly_case_eq_callable(pat, e);
   /* (and a rescued exception's own ===) */
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_EXCEPTION && sp_user_binop_hook) {
+  if (pat.tag == SP_TAG_OBJ && (pat.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(pat.cls_id)) && sp_user_binop_hook) {
     sp_bool h = FALSE;
     r = sp_user_binop_hook("===", pat, e, &h);
     if (h) return r;

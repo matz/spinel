@@ -10,3 +10,6 @@ true
 :ex
 :own
 [:ex, :own]
+:seven
+:pair
+:last

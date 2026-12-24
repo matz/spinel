@@ -33,3 +33,11 @@ begin
 rescue => e
   p e
 end
+
+# a blockless search on an Enumerator: an Enumerator of no size over it
+en = [3, 1, 2].each
+p en.find
+p en.detect.size
+p en.find.each { _1 < 3 }
+p en.take_while.each { _1 > 2 }
+p (1..Float::INFINITY).each.find.each { _1 > 4 }

@@ -6351,7 +6351,7 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
     if (live && !an_poly_class_live(c, k)) continue;
     /* (of every class's: not a module nothing can place, whose method no
        object answers) */
-    if (every && an_module_unplaced(c, k)) continue;
+    if (every && an_module_unplaced(c, k)) { refused = 1; continue; }
     /* the method the call plan binds on k, which the dispatch's arm
        calls (cplan_cand_target): for a name with versions, a version or
        rcls's entry, whose else arm's answer joins the union */
@@ -6426,8 +6426,9 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
       r = found ? ty_unify(r, rt2) : rt2; found = 1;
     }
   }
-  /* (where every method of the name refused the arguments, the call is
-     still the dispatch's boxed slot, which its raising arms leave nil) */
+  /* (where every method of the name refused the arguments, or is a module's
+     nothing can place, the call is still the dispatch's boxed slot, which
+     its raising arms leave nil) */
   if (!found && refused) { r = TY_POLY; found = 1; }
   /* The dispatch also answers a receiver that is a Class through the class
      methods of the name (the SP_TAG_CLASS arms), into the same result

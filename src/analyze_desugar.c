@@ -28078,6 +28078,7 @@ static void dmo_eval_text_note(const NodeTable *nt, int call, DmoBindFacts *f) {
   }
 }
 static const char *sym_or_str_literal_read(const NodeTable *nt, int node);
+static const char *sym_or_str_no_nul(const NodeTable *nt, int node);
 static const DmoBindFacts *dmo_bind_facts(const NodeTable *nt) {
   static DmoBindFacts f; static const NodeTable *fnt; static int fcount = -1;
   if (fnt != nt || nt->count < fcount) { memset(&f, 0, sizeof f); fnt = nt; fcount = 0; }
@@ -28132,17 +28133,17 @@ static const char *sym_or_str_literal_read(const NodeTable *nt, int node) {
   int an; const int *av = nt_call_args(nt, node, &an);
   if (!nm || !sp_streq(nm, "[]") || h < 0 || nt_kind(nt, h) != NK_HashNode || an != 1) return NULL;
   NodeKind kk = nt_kind(nt, av[0]);
-  const char *key = sym_or_str_literal(nt, av[0]);
+  const char *key = sym_or_str_no_nul(nt, av[0]);
   if (!key) return NULL;
   int en; const int *els = nt_arr(nt, h, "elements", &en);
   const char *found = NULL;
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, els[e]) != NK_AssocNode) return NULL;
     int ek = nt_ref(nt, els[e], "key"), ev = nt_ref(nt, els[e], "value");
-    const char *etext = sym_or_str_literal(nt, ek);
+    const char *etext = sym_or_str_no_nul(nt, ek);
     if (!etext) return NULL;
     /* (every value a literal: dropping the Hash drops no work it does) */
-    const char *vtext = sym_or_str_literal(nt, ev);
+    const char *vtext = sym_or_str_no_nul(nt, ev);
     if (!vtext) return NULL;
     if (nt_kind(nt, ek) != kk || !sp_streq(etext, key)) continue;
     if (found) return NULL;

@@ -81,6 +81,7 @@ module Zlib
     native_func :inflate,    [:string, :int],       :string, "sp_zlib_inflate"
     native_func :inflate_part, [:string, :int, :int, :string], :string, "sp_zlib_inflate_part"
     native_func :inflate_at, [:int],                :int,    "sp_zlib_inflate_at"
+    native_func :inflate_used, [],                  :int,    "sp_zlib_inflate_used"
     native_func :deflate,    [:string, :int, :int], :string, "sp_zlib_deflate"
     # A Deflate's encoder (Zlib::DeflateState), and the calls on it
     native_func :deflater_run, [:any, :string, :int, :string, :int], :string, "sp_zlib_deflater_run"
@@ -937,7 +938,7 @@ module Zlib
     #   p run { |x| x == 7 }   #=> true
     #   p run { |x| x * 3 }    #=> true, where CRuby says 21
     def self.open(path)
-      r = new(File.open(path.to_s, "rb"))
+      r = new(File.open(path, "rb"))
       return r unless block_given?
       result = nil
       begin
@@ -961,7 +962,41 @@ module Zlib
       result
     end
 
-    # The whole stream is inflated on first use and read from memory: @data
+    # What the members of `io`, one after another, hold: a binary String, or
+    # with a block nil, once it was handed each line.
+    def self.zcat(io)
+      out = String.new
+      gz = new(io)
+      while true
+        if block_given?
+          gz.each { |line| yield line }
+        else
+          out << gz.read.b
+        end
+        rest = gz.unused
+        break if rest.nil?
+        gz = new(Member.new(rest))
+      end
+      block_given? ? nil : out
+    end
+
+    # What #zcat reads a member after the first from: the bytes left
+    class Member
+      def initialize(bytes)
+        @bytes = bytes
+        @at = 0
+      end
+
+      def read(n = nil)
+        return nil if n && @at >= @bytes.bytesize
+        s = @bytes.byteslice(@at, n || @bytes.bytesize - @at)
+        @at += s.bytesize
+        s
+      end
+    end
+
+    # The header is read and checked at once, as CRuby's; the rest of the
+    # stream is inflated on first use and read from memory: @data
     # is what is left to read (with what #ungetc pushed back in front of
     # @at), @at the read index into it, @pos the position CRuby reports
     # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
@@ -970,6 +1005,7 @@ module Zlib
     def initialize(io, **options)
       @io = io
       @raw = nil
+      @used = 0
       @inflated = nil
       @data = nil
       @at = 0
@@ -980,6 +1016,46 @@ module Zlib
       @sync = false
       # where the gzip member starts in the IO: rewind goes back there
       @start = io.respond_to?(:pos) ? io.pos : 0
+      # the furthest @pos before bytes were pushed back
+      @top = 0
+      @head = String.new
+      __check_header
+    end
+
+    def __check_header
+      __head(10, "not in gzip format")
+      magic = @head.getbyte(0) == 0x1f && @head.getbyte(1) == 0x8b
+      raise Zlib::GzipFile::Error, "not in gzip format" unless magic
+      how = @head.getbyte(2)
+      raise Zlib::GzipFile::Error, "unsupported compression method #{how}" if how != 8
+      flags = @head.getbyte(3)
+      raise Zlib::GzipFile::Error, "multi-part gzip file is not supported" if flags & 2 != 0
+      raise Zlib::GzipFile::Error, "encrypted gzip file is not supported" if flags & 0x20 != 0
+      if flags & 0xc0 != 0   # (a signed char in CRuby)
+        raise Zlib::GzipFile::Error, "unknown flags 0x#{(flags < 128 ? flags & 0xc0 : 0xffffff00 | (flags & 0xc0)).to_s(16)}"
+      end
+      if flags & 4 != 0
+        __head(2)
+        __head(@head.getbyte(10) | (@head.getbyte(11) << 8))
+      end
+      __head_string if flags & 8 != 0
+      __head_string if flags & 16 != 0
+    end
+
+    # `n` bytes more of the header
+    def __head(n, short = "unexpected end of file")
+      while n > 0
+        s = @io.read(n)
+        raise Zlib::GzipFile::Error, short if s.nil? || s.empty?
+        @head << s.b
+        n -= s.bytesize
+      end
+    end
+
+    # a name or a comment, up to its NUL
+    def __head_string
+      __head(1)
+      __head(1) until @head.getbyte(@head.bytesize - 1) == 0
     end
 
     def __open_check
@@ -988,13 +1064,16 @@ module Zlib
 
     def data
       __open_check
-      @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+      if @inflated.nil?
+        @inflated = Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+        @used = Native.inflate_used
+      end
       @data ||= @inflated
     end
 
     # the compressed bytes, read once
     def __raw
-      @raw ||= @io.read
+      @raw ||= @head + (@io.read || "").b
     end
 
     # bytes taken from the read index on
@@ -1063,6 +1142,7 @@ module Zlib
       @data = @inflated
       @at = 0
       @pos = 0
+      @top = 0
       @lineno = 0
       0
     end
@@ -1198,21 +1278,41 @@ module Zlib
     # push a String's bytes (an Integer: that character, or that byte) back
     # in front of the read position; the reported position goes back too
     def ungetc(c)
-      return nil if c.nil?
-      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)   # an Integer is a byte, as CRuby's
+      return ungetbyte(c) if c.is_a?(Integer)   # an Integer is a byte, as CRuby's
+      unless c.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{c.nil? ? "nil" : c.class} into String"
+      end
+      __unget(c.to_str)
       nil
     end
 
     def ungetbyte(c)
-      return nil if c.nil?
-      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)
+      raise TypeError, "no implicit conversion from nil to integer" if c.nil?
+      __unget(c.is_a?(String) ? c.byteslice(0, 1) : (Zlib.__flush_mode(c, 0) & 0xff).chr)
       nil
     end
 
     def __unget(s)
       d = data
+      @top = @pos if @pos > @top
       @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
       @pos -= s.bytesize
+    end
+
+    # the CRC-32 of what was read so far
+    def crc
+      __open_check
+      n = @pos > @top ? @pos : @top
+      n > 0 ? Zlib.crc32(@inflated.byteslice(0, n)) : 0
+    end
+
+    # The input past the member's end once all of it was read, nil before
+    # and when there is none. The whole input is read here, where CRuby has
+    # read 2048 bytes at a time: the IO's position goes with it either way.
+    def unused
+      return nil if @closed || !eof?
+      return nil if @used >= __raw.bytesize
+      __raw.byteslice(@used, __raw.bytesize - @used)
     end
 
     # The header's fields: the modification time, the name and comment if it
@@ -1296,7 +1396,7 @@ module Zlib
 
   class GzipWriter
     def self.open(path, level = Zlib::DEFAULT_COMPRESSION)
-      w = new(File.open(path.to_s, "wb"), level)
+      w = new(File.open(path, "wb"), level)
       return w unless block_given?
       result = nil
       begin

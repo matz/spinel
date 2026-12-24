@@ -4053,6 +4053,8 @@ int cplan_to_json_in_chain(Compiler *c, int cid);
    class-side default methods, and blank-slate universal-name checks. */
 int cplan_builtin_inspect_hook(Compiler *c, int core_slot);
 CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message);
+/* The #inspect of exception class i that the program defines and the run can reach; mi -1 for none. */
+CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i);
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name);
 int cplan_class_answers_universal(Compiler *c, int k, const char *name);
 /* Which #each a Range walk meets at this site. Only the Ruby method

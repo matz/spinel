@@ -3354,6 +3354,18 @@ static int ct_ivs_rgoes(const char *nm, int blk, int goes) {
   for (size_t i = 0; goes == CT_GOES && i < sizeof itself / sizeof *itself; i++) if (sp_streq(nm, itself[i])) return CT_GOES;
   return goes || blk >= 0 ? CT_GOES_IN : 0;
 }
+/* Is call nm on an object an ivar may hold (an Array, a Hash or a String)
+   one the program changes? Its name does not say what it does then: it may
+   change its receiver, whether or not its answer is used. `!=` runs `==` */
+static int ct_ivs_core_changed(CtIvsRun *u, const char *nm) {
+  static const char *const cls[] = { "Array", "Hash", "String" };
+  if (!u->f) return 1;
+  for (size_t i = 0; i < sizeof cls / sizeof *cls; i++) {
+    CtRan ran[2] = { { cls[i], nm }, { cls[i], "==" } };
+    if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return 1;
+  }
+  return 0;
+}
 static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
   const NodeTable *nt = u->c->nt;
   if (id < 0) return;
@@ -3391,8 +3403,9 @@ static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
       }
     }
     /* (a String's to_s is the String) */
-    if (rv >= 0 && ct_readonly_call(nm)) rgoes = ct_ivs_rgoes(nm, blk, goes);
-    else if (rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"))) rgoes = CT_GOES_IN;
+    int ro = rv >= 0 && ct_readonly_call(nm);
+    int op = rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"));
+    if ((ro || op) && !ct_ivs_core_changed(u, nm)) rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
     /* (p answers its argument) */
     if (rv < 0 && is_stmt_output_name(nm) && !an_user_defines_method(u->c, nm)) agoes = sp_streq(nm, "p") ? goes : 0;
     here = blk < 0 || ct_ivs_block_runs_here(u->c, id);

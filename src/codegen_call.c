@@ -16406,6 +16406,19 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
      it walks (`"a".upto("c")` walks `("a".."c")`) */
   int self_src = enum_walk ? -1 : nt_int(nt, id, "enum_self_result", -1);
   if (self_src >= 0) { self_ret = 1; wrecv = self_src; }
+  /* ...and one over the `obj.__enum_to_a` hop (an Enumerable class's
+     reverse_each, each_with_index) answers obj, not the hop's Array, as
+     emit_iter_value_expr does without a break: obj bound once, the hop
+     reading the binding */
+  int hop_bound = 0;
+  if (self_ret && !enum_walk && wrecv >= 0 && nt_kind(nt, wrecv) == NK_CallNode) {
+    const char *hn = nt_str(nt, wrecv, "name");
+    int objn = nt_ref(nt, wrecv, "receiver");
+    if (objn >= 0 && ((hn && sp_streq(hn, "__enum_to_a")) || nt_str(nt, wrecv, "enum_recv"))) {
+      hop_bound = iter_recv_bind_once(c, objn);
+      wrecv = objn;
+    }
+  }
   int sv_ig = c->an.infer_ignore_brk; c->an.infer_ignore_brk = 1;
   TyKind normal_ty = self_ret ? repr_as_ty(c, wrecv) : cg_natural_type(c, id);
   c->an.infer_ignore_brk = sv_ig;
@@ -16541,6 +16554,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   g_cg.loop.brk_call = around.brk_call; g_cg.loop.brk_outer = around.brk_outer;
   view_pop(c, vw);
   if (spilled_argov) view_unbind(g_argov.n - 1);
+  if (hop_bound) view_unbind(g_argov.n - 1);
   free(inner.p); free(boxed.p);
   char thrown[32]; snprintf(thrown, sizeof thrown, "sp_brk_throw(_brklt%d", tS);
   if (light && body.p && strstr(body.p, thrown)) {

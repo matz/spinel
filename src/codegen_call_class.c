@@ -4472,6 +4472,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
+      if (emit_reopened_new_arm(c, id, ci, argc, atmp, 1, 0, rt2, kv, b)) continue;
       if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
@@ -4514,6 +4515,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
+      if (emit_reopened_new_arm(c, id, ci, 0, NULL, 1, 0, rt2, kv, b)) continue;
       if (is_builtin_reopen(c->classes[ci].name)) continue;
       /* A MODULE has no `new`, and no constructor is emitted for one: giving it
          an arm called an sp_<Module>_new that nothing defines, and the program
@@ -4698,6 +4700,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     for (int ci = 0; ci < c->nclasses; ci++) {
       /* a class of the program's the receiver may hold (not one its fact
          says it never is: `k < Base ? k : nil`) */
+      if (emit_reopened_new_arm(c, id, ci, argc, atmp, 1, 0, rt2, kv, b)) continue;
       if (!cplan_new_arm_class(c, recv, ci)) continue;
       const unsigned char *only = poly_new_only_for(id);
       if (only && !only[ci]) continue;
@@ -6718,6 +6721,13 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
   TyKind rt = repr_as_ty(c, id);
   if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+}
+/* A builtin's class method in a form no arm of the split took, on a class value (cplan_cls_value_builtin_untaken) */
+int emit_call_cls_value_untaken(Compiler *c, int id, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!cplan_cls_value_builtin_untaken(c, id, name)) return 0;
+  emit_cls_value_nomethod(c, id, nt_ref(c->nt, id, "receiver"), NULL, name, b);
+  return 1;
 }
 /* Where `id` stands under `root`: 0 not there (a copy's node, an include's or
    an extend's, stands elsewhere), 1 reached as root runs, 2 in the body of a

@@ -10674,8 +10674,11 @@ static int cvb_value_builtins(Compiler *c, int *bval, int cap) {
     if (r >= 0 && r < nt->count) recv_of[r] = 1;
   }
   int nb = 0;
-  for (int n = comp_kind_first(c, NK_ConstantReadNode); n >= 0; n = comp_kind_next(c, n)) {
-    if (nt_kind(nt, n) != NK_ConstantReadNode || recv_of[n]) continue;
+  /* (`::Regexp` stays a path where a class body of the program defines a Regexp) */
+  for (int path = 0; path < 2; path++)
+  for (int n = comp_kind_first(c, path ? NK_ConstantPathNode : NK_ConstantReadNode); n >= 0; n = comp_kind_next(c, n)) {
+    if (nt_kind(nt, n) != (path ? NK_ConstantPathNode : NK_ConstantReadNode) || recv_of[n]) continue;
+    if (path && nt_ref(nt, n, "parent") >= 0) continue;
     const char *nm = nt_str(nt, n, "name");
     if (!nm || (!builtin_class_id(nm) && !is_builtin_class_name(nm) && !is_builtin_module_name(nm))) continue;
     int k = const_node_class_index(c, n);
@@ -10775,6 +10778,14 @@ static int cvb_class_unanswered(Compiler *c, const char *m) {
   comp_cmethod_candidates(c, m, &ncc);
   return ncc == 0 && !builtin_object_method_known(m) && !builtin_method_answers("Class", m, 0);
 }
+/* ...and only as one of Kernel's private methods (`k.rand`, `k.srand`): a
+   builtin that has the class method takes an arm, and any other Class
+   value raises CRuby's NoMethodError for a private method */
+static int cvb_class_private_only(Compiler *c, const char *m) {
+  int ncc = 0;
+  comp_cmethod_candidates(c, m, &ncc);
+  return ncc == 0 && kernel_private_method(m) && !builtin_instance_method_known("Module", m) && !builtin_instance_method_known("Class", m);
+}
 /* A Module reflection the dispatch of a class value lacks: a boxed one's
    has no singleton_class? or singleton_methods, a Class-typed one's no
    singleton_methods, which only a constant's call lists (cls_typed: the
@@ -10863,13 +10874,11 @@ static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char
 /* The count Kernel's function nm expects, as CRuby's ArgumentError words
    it, where argc is fewer than it takes; NULL where argc is enough. */
 /* `raise ArgumentError, "wrong number of arguments (given argc, expected <expected>)"` */
-static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
+static int cvb_raise(Compiler *c, const char *cls, const char *msg) {
   NodeTable *nt = (NodeTable *)c->nt;
-  char msg[96];
-  snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", argc, expected);
-  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, "ArgumentError");
+  int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, cls);
   int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode");
-  nt_node_set_str(nt, ec, "name", "ArgumentError");
+  nt_node_set_str(nt, ec, "name", cls);
   if (shadowed) nt_node_set_ref(nt, ec, "parent", -1);
   int ra[2] = { ec, nt_new_frozen_str_like(nt, -1, msg) }, rargs = nt_new_node(nt, "ArgumentsNode"), raise = fwd_new_call(nt, -1, "raise", -1);
   nt_node_set_arr(nt, rargs, "arguments", ra, 2);
@@ -10877,6 +10886,11 @@ static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
   nt_node_set_int(nt, raise, "kernel_recv", 1);
   nt_mark_builtin_call(nt, raise);
   return raise;
+}
+static int cvb_argument_error(Compiler *c, int argc, const char *expected) {
+  char msg[96];
+  snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", argc, expected);
+  return cvb_raise(c, "ArgumentError", msg);
 }
 
 /* Check a fixed argument list before replacing its receiver with a
@@ -11097,6 +11111,77 @@ static int cvb_try_convert_consts(Compiler *c) {
   free(calls); free(to);
   return nr > 0;
 }
+/* Does a program class have the class method m, where the facts say the
+   Class value of node recv may be a builtin's? */
+static int cvb_program_cmethod(Compiler *c, int recv, const char *m) {
+  const ClsSet *s = cls_fact_node(c, recv);
+  if (!s || s->all || !cls_fact_may_be_builtin_class(c, recv)) return 0;
+  int ncc = 0;
+  comp_cmethod_candidates(c, m, &ncc);
+  return ncc > 0;
+}
+/* Does the call written on builtin bn's constant not take keyword hash kwh as CRuby does: Regexp's timeout:, and
+   keywords the run gives (`**h`), which a Class-typed receiver's call may hold (cls)? */
+static int cvb_keywords_unsupported(const NodeTable *nt, const char *bn, const char *m, int kwh, int cls) {
+  return (cls && !nt_kwh_symbol_keys(nt, kwh)) || (sp_streq(bn, "Regexp") && (sp_streq(m, "compile") || sp_streq(m, "linear_time?")));
+}
+/* A copy of keyword hash kwh as the Hash it makes, which converts a `**` operand */
+static int kwh_hash_copy(NodeTable *nt, int kwh) {
+  int en = 0, cp = nt_clone_subtree(nt, kwh);
+  const int *el = nt_arr(nt, cp, "elements", &en);
+  int hash = nt_new_node(nt, "HashNode"), *ev = sp_xmalloc(sizeof(int) * (size_t)(en + 1));
+  for (int e = 0; e < en; e++) ev[e] = el[e];
+  nt_node_set_arr(nt, hash, "elements", ev, en);
+  free(ev);
+  return hash;
+}
+/* Can running node n be seen: an effect, a call, which may raise (`1 / 0`), a keyword Hash that converts a `**`
+   operand, or a read of a class variable or constant that may not be set? */
+static int arg_runs_seen(Compiler *c, int n) {
+  static const NodeKind kinds[] = { NK_CallNode, NK_AssocSplatNode, NK_ClassVariableReadNode, NK_ConstantReadNode, NK_ConstantPathNode };
+  if (subtree_has_side_effect(c, n)) return 1;
+  for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++)
+    if (nt_kind(c->nt, n) == kinds[i] || nt_subtree_has_kind(c->nt, n, kinds[i])) return 1;
+  return 0;
+}
+/* Copies of the values in arguments list args (-1: none) that can be seen to run, in order, into *out (the caller's to
+   free): what CRuby evaluates ahead of a call that raises. Keywords run as the Hash they make, which converts a `**`
+   operand, and a splat as the Array it makes; a block and `...` are left out. The count. */
+int args_seen_copies(Compiler *c, int args, int **out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int argc = 0, n = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
+  int *src = sp_xmalloc(sizeof(int) * (size_t)(argc + 1));   /* (one more for the caller's own) */
+  for (int a = 0; a < argc; a++) {
+    NodeKind ak = nt_kind(nt, av[a]);
+    int of = ak == NK_SplatNode ? nt_ref(nt, av[a], "expression") : -1;
+    if (ak == NK_SplatNode && of < 0) continue;
+    if (ak != NK_BlockArgumentNode && ak != NK_ForwardingArgumentsNode &&
+        (arg_runs_seen(c, av[a]) || (of >= 0 && !ty_is_array(infer_type(c, of))))) src[n++] = av[a];
+  }
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, src[i]) == NK_SplatNode) {
+      int el = nt_clone_subtree(nt, src[i]);
+      src[i] = nt_new_node(nt, "ArrayNode");
+      nt_node_set_arr(nt, src[i], "elements", &el, 1);
+    }
+    else src[i] = nt_kind(nt, src[i]) == NK_KeywordHashNode ? kwh_hash_copy(nt, src[i]) : nt_clone_subtree(nt, src[i]);
+  }
+  *out = src;
+  return n;
+}
+/* arm, a raise, behind the arguments of args list args that can be seen to run */
+static int arm_after_args(Compiler *c, int args, int arm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int *pre = NULL, np = args_seen_copies(c, args, &pre);
+  if (np) {
+    pre[np++] = arm;
+    arm = nt_new_node(nt, "ParenthesesNode");
+    nt_node_set_ref(nt, arm, "body", ast_stmts(nt, pre, np));
+  }
+  free(pre);
+  return arm;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -11120,16 +11205,22 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* (not an arm of a run-time name's const_get, whose candidates are the program's: desugar_dynamic_const_get_arms) */
   const char *carg = nt_int(nt, id, "dyn_arm", 0) ? NULL : cvb_const_arg(nt, nm, argc, argv);
   int tryc = cvb_try_convert_value(c, id, nm);
-  if (rty != TY_POLY && !(cls_typed && (carg || reflect || tryc || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
-  /* not a keyword hash with a `**h`: that one the boxed dispatch already counts as the run time's arguments; plain
-     pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
+  int prv = cls_typed && !carg && !reflect && cvb_class_private_only(c, nm);
+  /* (a program class has the class method too: its dispatch is the last arm, past the builtin the value may hold) */
+  int beside = cls_typed && !carg && !reflect && !prv && !is_new_name(nm) && !is_time_ctor_name(nm) &&
+               isalpha((unsigned char)nm[0]) && cvb_program_cmethod(c, recv, nm);
+  if (rty != TY_POLY && !(cls_typed && (carg || reflect || tryc || prv || beside || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
+  /* not a keyword hash with a `**h` on a boxed value: that one the boxed dispatch already counts as the run time's
+     arguments; plain pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
   int kwh = nt_argv_kwh(nt, argv, argc);
   /* (a splat, `m.sqrt(*a)`, on a boxed value only: its count is the run's, so an arm is each builtin's class method
      of the name, which the constant's call, `Math.sqrt(*a)`, checks as CRuby does) */
   int splat = nt_argv_has_splat(nt, argv, argc);
   if (splat && (rty != TY_POLY || kwh >= 0 || reflect || carg)) return 0;
-  if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh)) ||
+  if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh) &&
+                    (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;
+  int npos = argc - (kwh >= 0 && is_time_ctor_name(nm));
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
   /* a Kernel function given a count of arguments it does not take (spawn, exec, load, select, putc with none, a
      dataset's `select` of six columns): its arm is CRuby's ArgumentError, written out, as the call would lose its
@@ -11148,6 +11239,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
+    /* (nor one the program gives that class method, where the dispatch runs the program's: a Class value's, Complex's
+       makers by `extend`, and one whose arm would refuse the keywords) */
+    int own_k = bn ? comp_builtin_class_named(c, bn) : -1;
+    int own_t = own_k >= 0 ? call_target(c, id, own_k, nm, CT_CMETHOD, NULL) : -1;
+    if (own_t >= 0 && (beside || (sp_streq(bn, "Complex") && c->scopes[own_t].is_extend_copy == 1) ||
+                       (kwh >= 0 && cvb_keywords_unsupported(nt, bn, nm, kwh, cls_typed)))) continue;
     /* (past a receiver other than a local's read, only a builtin whose
        method takes the call's count, or one whose object the facts say the
        value may hold: another's arm is only its ArgumentError, where the
@@ -11157,10 +11254,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (bn && (splat ? cvb_builtin_takes(bn, nm) && !cvb_builtin_class_side_reopened(c, bn) :
                reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                /* (a value typed a Class is no instance: a class method its instances share the name of, as
-                  Complex.polar with Complex#polar, is the arm; not `new` nor `[]`, which have their own) */
-               (cls_typed && cvb_class_value_cmethod(c, bn, nm) && !is_new_name(nm) && isalpha((unsigned char)nm[0])) ||
-               (cvb_builtin_takes_for(c, rs0, bn, nm, argc) &&
-                (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
+                  Complex.polar with Complex#polar, is the arm) */
+               ((cls_typed && isalpha((unsigned char)nm[0]) ? cvb_class_value_cmethod(c, bn, nm)
+                            : cvb_builtin_takes_for(c, rs0, bn, nm, npos)) &&
+                (nt_kind(nt, recv) == NK_LocalVariableReadNode || cls_typed || builtin_cmethod_takes_argc(bn, nm, npos) ||
                  cvb_may_hold_builtin_object(c, rs0, bn))))) {
       if (na >= cap) {
         int ncap = cap ? cap * 2 : 32;
@@ -11182,7 +11279,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      the Class object of a builtin an arm names that the program reopens:
      the builtin part of `[Only].first` is the nil of an empty read, and an
      arm for `String.new` there refused the program's argument (#11154) */
-  const ClsSet *rs = (cls_typed && !carg) ? NULL : cls_fact_node(c, recv);
+  const ClsSet *rs = (cls_typed && !carg && !beside) ? NULL : cls_fact_node(c, recv);
   if (rs && (rs->all || (rs->n == 0 && !rs->bv && !rs->os && !rs->bc && !cls_bk_any(rs)))) rs = NULL;
   if (rs) {
     int held = rs->bv && rs->bc;
@@ -11298,9 +11395,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   int keep;
   /* (a class with a try_convert of its own beside those: its call is the dispatch's) */
   int answered = tryc && !cvb_class_unanswered(c, nm);
-  if ((cls_typed && !carg && !answered) || (const_own && (cls_typed || !cvb_name_written(nt, nm)))) {
+  if ((cls_typed && !carg && !beside && !answered) || (const_own && (cls_typed || !cvb_name_written(nt, nm)))) {
     char head[160];
-    snprintf(head, sizeof head, "undefined method '%s' for ", nm);
+    snprintf(head, sizeof head, prv ? "private method '%s' called for " : "undefined method '%s' for ", nm);
     int em = ast_str(nt, head);
     nt_node_set_int(nt, em, "disp_recv_desc", 1);
     int ea = nt_new_node(nt, "ArrayNode");
@@ -11353,7 +11450,31 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm;
-    if (kernel_count && armk[i] < 0 && sp_streq(arms[i], "Kernel")) arm = cvb_argument_error(c, argc, kernel_count);
+    if (kernel_count && armk[i] < 0 && sp_streq(arms[i], "Kernel"))
+      arm = arm_after_args(c, nt_ref(nt, id, "arguments"), cvb_argument_error(c, argc, kernel_count));
+    else if (kwh >= 0 && armk[i] < 0 && cvb_keywords_unsupported(nt, arms[i], nm, kwh, cls_typed)) {
+      char msg[160];
+      snprintf(msg, sizeof msg, "spinel: %s.%s with these keywords is not supported", arms[i], nm);
+      arm = cvb_raise(c, "NotImplementedError", msg);
+      int *pre = NULL, np = args_seen_copies(c, nt_ref(nt, id, "arguments"), &pre);
+      if (sp_streq(arms[i], "Regexp")) {   /* (a keyword it does not have is CRuby's ArgumentError) */
+        int hash = np && arg_runs_seen(c, kwh) ? pre[--np] : kwh_hash_copy(nt, kwh);
+        int va[4] = { hash, ast_str(nt, "timeout"), ast_str(nt, ""), ast_int(nt, 1) };
+        nt_mark_builtin_call(nt, pre[np++] = ast_call_args(nt, -1, "__kw_verify", va, 4));
+      }
+      /* (a predicate's value stays true or false, as the method it is in was typed from the call) */
+      int val = nm[strlen(nm) - 1] == '?' ? nt_new_node(nt, "FalseNode") : -1;
+      if (np || val >= 0) {
+        int *body = sp_xmalloc(sizeof(int) * (size_t)(np + 2));
+        for (int q = 0; q < np; q++) body[q] = pre[q];
+        body[np++] = arm;
+        if (val >= 0) body[np++] = val;
+        arm = nt_new_node(nt, "ParenthesesNode");
+        nt_node_set_ref(nt, arm, "body", ast_stmts(nt, body, np));
+        free(body);
+      }
+      free(pre);
+    }
     else {
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
@@ -61799,7 +61920,14 @@ int desugar_missing_cvalue_calls(Compiler *c) {
       int k = m - nc;
       all_mod = k >= 0 && k < nc && comp_class_is_module(c, &c->classes[k]);
     }
-    if (!all_mod && (builtin_method_answers("Class", nm, 0) || builtin_cmethod_name_any(nm))) continue;
+    /* (a builtin's class method answers only a class under a builtin) */
+    int from_builtin = !all_mod && builtin_method_answers("Class", nm, 0);
+    if (!all_mod && !from_builtin && builtin_cmethod_name_any(nm))
+      for (int m = cls_set_next(rs, -1); !from_builtin && m >= 0; m = cls_set_next(rs, m)) {
+        int k = m - nc;
+        from_builtin = k < 0 || k >= nc || class_builtin_parent(c, k) != -116;
+      }
+    if (from_builtin) continue;
     if (rs->bv) {
       /* (a builtin the core table does not list, where no builtin class has a method of the name and no
          reopened builtin defines it, or a hook, past a core one's, which the split call reaches on its value:

@@ -20692,9 +20692,22 @@ static int cls_mm_reaches(Compiler *c, int id, const PolyCand *mm) {
     return !(mm->mi >= 0 && mm->mi < c->nscopes && c->scopes[mm->mi].is_cmethod);
   return is_descendant(c, site, k);
 }
+static int cls_value_program_silent(Compiler *c, int id, const char *name);
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name) {
+  return name && !cls_builtin_answers(name) && cls_value_program_silent(c, id, name);
+}
+/* ...or only a builtin's class method of the name does, in a form no arm took (`k.compile("a") { }`, `k.rect(*v)`) or on
+   a value that is no such builtin: NoMethodError where the call runs, as for a name no class has */
+int cplan_cls_value_builtin_untaken(Compiler *c, int id, const char *name) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (!name || recv < 0 || comp_ntype(c, recv) != TY_CLASS || nt_is_const_ref_kind(nt_kind(c->nt, recv)) ||
+      nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  return builtin_cmethod_name_any(name) && !builtin_object_method_known(name) && !builtin_method_answers("Class", name, 0) &&
+         !builtin_method_answers("Module", name, 0) && cls_value_program_silent(c, id, name);
+}
+/* No class or object of the program answers call id of the name on a class value, nor a hook of its */
+static int cls_value_program_silent(Compiler *c, int id, const char *name) {
   int n = 0;
-  if (!name || cls_builtin_answers(name)) return 0;
   const PolyCand *pc = comp_cmethod_candidates(c, name, &n);
   for (int i = 0; i < n; i++)
     if (!cplan_before_record_alias(c, id, pc[i].cls, name) && !ct_cmethod_gone_at(c, id, pc[i].cls, name)) return 0;

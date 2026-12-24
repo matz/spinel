@@ -571,7 +571,7 @@ module Enumerable
       end
       out
     else
-      __take_while_enum
+      __enum_named(__take_while_enum, self)
     end
   end
 
@@ -585,7 +585,7 @@ module Enumerable
       end
       out
     else
-      __drop_while_enum
+      __enum_named(__drop_while_enum, self)
     end
   end
 

@@ -19305,6 +19305,7 @@ static int sp_enum_method_op(const char *m) {
   return -1;
 }
 
+int sp_enum_is_named(const sp_Enumerator *e);   /* sp_cold.c */
 int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
   const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
@@ -19318,6 +19319,8 @@ int sp_enum_collector_op(sp_RbVal v) {
   if (((e->sub_pat.tag == SP_TAG_OBJ && (e->sub_pat.cls_id == SP_BUILTIN_REGEX || e->sub_pat.cls_id >= 0)) || sp_rbval_is_string(e->sub_pat)) &&
       (strncmp(m, "gsub(", 5) == 0 || strncmp(m, "gsub!(", 6) == 0))
     return SP_ENUM_GSUB_OP;
+  /* (a blockless map, group_by... over an Enumerator makes its answer as it is walked) */
+  if (gen && sp_enum_is_named(e)) return SP_ENUM_GEN_OP;
   int op = sp_enum_method_op(m);
   return op < 0 && gen ? SP_ENUM_GEN_OP : op;
 }
@@ -23471,7 +23474,7 @@ void sp_endless_range_gen(sp_Fiber *f) {
    (sp_enum_fresh_run), so #next on one does not move the other; its size is
    nil, as an enum_for given no size block answers; its each answers what the
    receiver's each answers, and it inspects as built on the receiver. */
-typedef struct { sp_Enumerator *src; sp_bool sized; /* its size is src's, which raises */ } sp_reenum_cap;
+typedef struct { sp_Enumerator *src; } sp_reenum_cap;
 static void sp_reenum_cap_scan(void *p) {
   sp_gc_mark(p);
   sp_reenum_cap *cap = (sp_reenum_cap *)p;
@@ -23495,9 +23498,14 @@ static void sp_reenum_gen(sp_Fiber *f) {
     return;
   }
 }
-/* the Enumerator that to_enum, enum_for or each made e over, at any level: e itself for another */
+/* the Enumerator that to_enum, enum_for, each or a blockless map or the like made e over, at any level: e itself for
+   another */
 sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e) {
-  while (e && e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
+  while (e) {
+    sp_Enumerator *src = e->gen == sp_reenum_gen ? ((const sp_reenum_cap *)e->gen_cap)->src : sp_enum_collector_src(e);
+    if (!src) break;
+    e = src;
+  }
   return e;
 }
 sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
@@ -23513,15 +23521,11 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   return w;
 }
 /* The size of an upto, downto or step held to raise when it runs compares
-   its bounds too, and raises the same, as does that of a map or select
-   built on it. A count of arguments the method does not take and a missing
+   its bounds too, and raises the same (a map's or select's built on it asks
+   it, sp_enum_named_src). A count of arguments the method does not take and a missing
    each are not asked. */
 static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
-  /* (find, find_index, ..., at any level: no size to compute) */
-  for (;; e = ((const sp_reenum_cap *)e->gen_cap)->src) {
-    if (e->size_nil || sp_enum_meth_sizeless(e)) return FALSE;
-    if (e->gen != sp_reenum_gen || !((const sp_reenum_cap *)e->gen_cap)->sized) break;
-  }
+  if (e->size_nil || sp_enum_meth_sizeless(e)) return FALSE;   /* (no size to compute) */
   if (e->gen == sp_enum_cmp_raise_gen) return TRUE;
   if (e->gen != sp_enum_raise_gen) return FALSE;
   const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
@@ -23529,7 +23533,6 @@ static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
 }
 void sp_enum_raise_size_ck(const sp_Enumerator *e) {
   if (!sp_enum_size_raises(e)) return;
-  while (e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
   if (e->gen == sp_enum_cmp_raise_gen) {
     const sp_enum_cmp_raise_cap *cap = (const sp_enum_cmp_raise_cap *)e->gen_cap;
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(cap->lim)));
@@ -23556,22 +23559,6 @@ sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons) {
   m = sp_bigint_mul(m, den);
   num = sp_bigint_add(num, m);
   return sp_bigint_sign(num) < 0 ? sp_box_int(0) : sp_box_brat_norm(num, den);
-}
-sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
-  SP_GC_ROOT(e);
-  if (!e) return e;
-  sp_bool raises = sp_enum_size_raises(e);
-  sp_RbVal n = raises ? sp_box_nil() : sp_Enumerator_size(e);
-  SP_GC_ROOT_RBVAL(n);
-  sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
-  SP_GC_ROOT(cap);
-  cap->src = e; cap->sized = raises;
-  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, sp_box_nil());
-  SP_GC_ROOT(w);
-  w->size = n;   /* (as the size Proc answered it: the constructor's conversion is Enumerator.new's) */
-  w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
-  w->yields_pair = e->yields_pair;
-  return w;
 }
 void sp_long_range_gen(sp_Fiber *f) {
   sp_long_range_cap *cap = (sp_long_range_cap *)f->user_data;
@@ -23677,7 +23664,21 @@ sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_cls("NoMethodError", sp_nomethod_msg("each", v));
   return NULL;
 }
+/* A boxed receiver's blockless walk m: an Enumerator's is a new one over it, which walks nothing yet */
+sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
+  sp_Enumerator *e = sp_poly_each_enum(v, m);
+  if (strcmp(m, "take_while") != 0 && strcmp(m, "drop_while") != 0) return sp_enum_named(e, m);
+  /* (the block's answers decide what is kept: the generator over the walk, made from v) */
+  SP_GC_ROOT(e);
+  sp_Enumerator *w = sp_enum_reenum_named(e, m);
+  sp_gc_wb((void *)w);
+  w->source = v;
+  return w;
+}
 sp_Enumerator *sp_poly_blockless_enum(sp_RbVal v, const char *m, sp_bool hash_filter) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
   if (v.tag != SP_TAG_OBJ || !v.v.p || v.cls_id == SP_BUILTIN_STRBUF)
     sp_raise_cls("NoMethodError", sp_nomethod_msg(m, v));
   /* a user object with no #each answers the NoMethodError of the call (it
@@ -27689,4 +27690,117 @@ sp_float sp_poly_step_to_f(sp_RbVal v) {
 
 sp_int sp_poly_is_exact_string(sp_RbVal v) {
   return (sp_int)(sp_rbval_is_string(v) && !sp_poly_is_str_subclass(v));
+}
+
+/* The collectors whose blockless Enumerator answers from the fed values (sp_enum_named_pull) */
+enum { SP_COL_MAP, SP_COL_FLAT_MAP, SP_COL_FILTER_MAP, SP_COL_SELECT, SP_COL_REJECT, SP_COL_PARTITION, SP_COL_GROUP_BY,
+       SP_COL_SORT_BY, SP_COL_MIN_BY, SP_COL_MAX_BY, SP_COL_MINMAX_BY };
+int sp_enum_collector_number(const char *meth);
+int sp_enum_collector_number(const char *meth) {
+  static const struct { const char *name; int op; } ops[] = {
+    { "map", SP_COL_MAP }, { "collect", SP_COL_MAP }, { "flat_map", SP_COL_FLAT_MAP }, { "collect_concat", SP_COL_FLAT_MAP },
+    { "filter_map", SP_COL_FILTER_MAP }, { "select", SP_COL_SELECT }, { "filter", SP_COL_SELECT }, { "find_all", SP_COL_SELECT },
+    { "reject", SP_COL_REJECT }, { "partition", SP_COL_PARTITION }, { "group_by", SP_COL_GROUP_BY }, { "sort_by", SP_COL_SORT_BY },
+    { "min_by", SP_COL_MIN_BY }, { "max_by", SP_COL_MAX_BY }, { "minmax_by", SP_COL_MINMAX_BY },
+  };
+  for (size_t i = 0; i < sizeof ops / sizeof ops[0]; i++) if (!strcmp(meth, ops[i].name)) return ops[i].op;
+  return -1;
+}
+/* (nil beside nil ties, as its <=> answers 0: a walk that feeds nothing answers nil for every element) */
+static sp_int sp_col_cmp(sp_RbVal a, sp_RbVal b) { return a.tag == SP_TAG_NIL && b.tag == SP_TAG_NIL ? 0 : sp_poly_cmp_ck(a, b); }
+/* What the answers are kept in: a group_by's Hash, or the Array of them */
+sp_RbVal sp_enum_collect_memo(int op);
+sp_RbVal sp_enum_collect_memo(int op) {
+  return op == SP_COL_GROUP_BY ? sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH) : sp_box_poly_array(sp_PolyArray_new());
+}
+/* An element put under its key in a group_by's Hash (a String key is copied) */
+static void sp_col_group(sp_PolyPolyHash *h, sp_RbVal key, sp_RbVal item) {
+  SP_GC_ROOT(h); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(item);
+  key = sp_enum_with_index_copy(2, key);
+  sp_RbVal g = h->len ? sp_PolyPolyHash_get(h, key) : sp_box_nil(); SP_GC_ROOT_RBVAL(g);
+  if (g.tag == SP_TAG_NIL) {
+    g = sp_box_poly_array(sp_PolyArray_new());
+    sp_PolyPolyHash_set(h, key, g);
+  }
+  sp_PolyArray_push((sp_PolyArray *)g.v.p, item);
+}
+/* A min_by, max_by or minmax_by keeps the least and the most of the items alone */
+static void sp_col_extreme(int op, sp_PolyArray *items, sp_PolyArray *answers, sp_RbVal v) {
+  SP_GC_ROOT(items); SP_GC_ROOT(answers); SP_GC_ROOT_RBVAL(v);
+  sp_RbVal item = items->data[items->len - 1]; SP_GC_ROOT_RBVAL(item);
+  if (!answers->len) {
+    sp_PolyArray_push(items, item);
+    sp_PolyArray_push(answers, v);
+    sp_PolyArray_push(answers, v);
+    return;
+  }
+  int least = op != SP_COL_MAX_BY && sp_col_cmp(v, answers->data[0]) < 0;
+  int most = op != SP_COL_MIN_BY && sp_col_cmp(v, answers->data[1]) > 0;
+  sp_PolyArray_pop(items);
+  if (least) { sp_PolyArray_set(items, 0, item); sp_PolyArray_set(answers, 0, v); }
+  if (most) { sp_PolyArray_set(items, 1, item); sp_PolyArray_set(answers, 1, v); }
+}
+/* The block's answer v to the last of the items, taken before the source goes on. Taking it may raise (a comparison, a
+   to_ary, a key's hash): the source's run is closed then, so its ensure runs. */
+void sp_enum_collect_answer(int op, sp_PolyArray *items, sp_RbVal memo, sp_RbVal v, sp_Enumerator *source, sp_Fiber *fiber);
+void sp_enum_collect_answer(int op, sp_PolyArray *items, sp_RbVal memo, sp_RbVal v, sp_Enumerator *source, sp_Fiber *fiber) {
+  SP_GC_ROOT(items); SP_GC_ROOT_RBVAL(memo); SP_GC_ROOT_RBVAL(v); SP_GC_ROOT(source); SP_GC_ROOT(fiber);
+  int extreme = op == SP_COL_MIN_BY || op == SP_COL_MAX_BY || op == SP_COL_MINMAX_BY;
+  if (!extreme && op != SP_COL_FLAT_MAP && op != SP_COL_GROUP_BY) { sp_PolyArray_push((sp_PolyArray *)memo.v.p, v); return; }
+  const char *ecls = NULL, *emsg = NULL; void *eobj = NULL;
+  SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
+  sp_exc_check_depth();
+  sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;
+  sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    if (extreme) sp_col_extreme(op, items, (sp_PolyArray *)memo.v.p, v);
+    else if (op == SP_COL_GROUP_BY) sp_col_group((sp_PolyPolyHash *)memo.v.p, v, sp_PolyArray_pop(items));
+    else sp_PolyArray_push((sp_PolyArray *)memo.v.p, sp_enum_with_index_copy(1, v));
+    sp_exc_top--;
+    return;
+  }
+  sp_exc_top--;
+  sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];
+  int raised = sp_unwind_kind == SP_UNWIND_NONE;
+  if (raised) { emsg = sp_exc_msg[sp_exc_top]; ecls = sp_exc_cls[sp_exc_top]; eobj = sp_exc_obj[sp_exc_top]; }
+  sp_enum_run_close(source, fiber);
+  if (!raised) sp_unwind_resume();
+  sp_pending_exc_obj = eobj;
+  sp_raise_cls(ecls, emsg);
+}
+/* What the collector makes of the elements and the block's answers to them */
+sp_RbVal sp_enum_collected(int op, sp_PolyArray *items, sp_RbVal memo);
+sp_RbVal sp_enum_collected(int op, sp_PolyArray *items, sp_RbVal memo) {
+  if (op == SP_COL_GROUP_BY) return memo;
+  sp_PolyArray *answers = (sp_PolyArray *)memo.v.p;
+  SP_GC_ROOT(items); SP_GC_ROOT(answers);
+  sp_int n = items->len < answers->len ? items->len : answers->len;
+  if (op == SP_COL_SORT_BY) return sp_box_poly_array(sp_PolyArray_by_keys_ck(items, answers));
+  if (op == SP_COL_MIN_BY || op == SP_COL_MAX_BY || op == SP_COL_MINMAX_BY) {
+    sp_RbVal least = n ? items->data[0] : sp_box_nil(), most = n ? items->data[1] : sp_box_nil();
+    if (op != SP_COL_MINMAX_BY) return op == SP_COL_MIN_BY ? least : most;
+    sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+    sp_PolyArray_push(pair, least);
+    sp_PolyArray_push(pair, most);
+    return sp_box_poly_array(pair);
+  }
+  sp_PolyArray *out = sp_PolyArray_new(), *rest = NULL; SP_GC_ROOT(out); SP_GC_ROOT(rest);
+  if (op == SP_COL_PARTITION) rest = sp_PolyArray_new();
+  for (sp_int i = 0; i < n; i++) {
+    sp_RbVal a = answers->data[i];
+    int yes = sp_poly_truthy(a);
+    if (op == SP_COL_MAP || (op == SP_COL_FILTER_MAP && yes)) sp_PolyArray_push(out, a);
+    else if (op == SP_COL_FLAT_MAP) {
+      if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))
+        for (sp_int j = 0; j < sp_poly_arr_len(a); j++) sp_PolyArray_push(out, sp_poly_arr_get(a, j));
+      else sp_PolyArray_push(out, a);
+    }
+    else if (op == SP_COL_REJECT ? !yes : op != SP_COL_FILTER_MAP && yes) sp_PolyArray_push(out, items->data[i]);
+    else if (rest) sp_PolyArray_push(rest, items->data[i]);
+  }
+  if (!rest) return sp_box_poly_array(out);
+  sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, sp_box_poly_array(out));
+  sp_PolyArray_push(pair, sp_box_poly_array(rest));
+  return sp_box_poly_array(pair);
 }

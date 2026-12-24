@@ -301,6 +301,16 @@ sp_Enumerator *sp_enum_ary_walk(sp_Enumerator *e) {
   sp_enum_ary_sync(e);
   return e;
 }
+/* A copy of an Enumerator over an Array for a walk of its own that reads the Array with sp_enum_ary_pull, or NULL */
+sp_Enumerator *sp_enum_ary_fresh(sp_Enumerator *e) {
+  if (!e->str_tail || !sp_enum_str(e)->has_ary) return NULL;
+  SP_GC_ROOT(e);
+  e = sp_enum_str_dup(e);
+  e->cursor = 0; e->peeked = FALSE; e->peek_val = sp_box_nil(); e->gen_finished = FALSE;
+  e->feed = sp_box_nil(); e->has_feed = FALSE;
+  sp_enum_str(e)->ary_run = NULL; sp_enum_str(e)->ary_win = NULL;
+  return e;
+}
 /* The #size of an Enumerator over an Array, from the Array's length now,
    as CRuby's size functions count it: the elements, or the slices or
    windows they make */

@@ -16256,12 +16256,22 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         /* (a method_missing is handed what misses anywhere: not the names only a class the receiver never holds
            defines, whose arm would raise NoMethodError as the dispatch's default does) */
         if (fwd_name && !cls_fact_unbounded(c, recv)) {
+          /* (what a class it may hold answers, an inherited method and an attribute among them) */
+          ANameHash held_names; memset(&held_names, 0, sizeof held_names);
+          for (int k = 0; k < c->nclasses; k++) {
+            if (comp_class_is_module(c, &c->classes[k]) || cls_fact_excludes(c, recv, k)) continue;
+            char **kn = NULL; int nk = dsend_receiver_names(c, k, 0, &kn);
+            for (int j = 0; j < nk; j++) { if (!anh_has(&held_names, kn[j])) anh_add(&held_names, kn[j]); else free(kn[j]); }
+            free(kn);
+          }
           int w = 0;
           for (int k = 0; k < nown; k++) {
-            if (dsend_name_only_outside(c, id, recv, own[k])) free(own[k]);
+            if (!anh_has(&held_names, own[k]) && dsend_name_only_outside(c, id, recv, own[k])) free(own[k]);
             else own[w++] = own[k];
           }
           nown = w;
+          for (int k = 0; k < held_names.n; k++) free((char *)held_names.key[k]);
+          anh_free(&held_names);
         }
         /* none of them takes this many arguments: no arm would be left, so
            keep the literals' arms (and their NoMethodError) as before */

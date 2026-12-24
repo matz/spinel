@@ -6612,6 +6612,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_spaceship_answer(sp_RbVal u) 
 /* The body, inlined where a hot loop compares (a sort's comparator); the
    function below is the one every other caller shares */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b);
+sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b);   /* below: the boxed relational operators */
 static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b);
 /* An infinite Float's <=> against a program object: flo_cmp asks the object
@@ -6705,6 +6706,8 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      as Array#<=> does: their == finds the same NaN equal to itself */
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
     return sp_oint_nil();
+  /* Module#<=> asks no == of the class, and a number none of a class */
+  if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b) ? sp_oint_of(0) : sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
   if (sp_poly_rb_equal_nan_apart(a, b)) return sp_oint_of(0);

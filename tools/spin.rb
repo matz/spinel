@@ -2189,8 +2189,8 @@ def cmd_test(prj, files, regen, extra)
   nproc = 1 if nproc < 1
   stale = 0
   cached.each { |c| stale += 1 unless c }
-  # The compiler splits a generated unit of 4 MB or more into one part per
-  # core and compiles the parts at once (src/main.c, SPLIT_AUTO_BYTES). Inside
+  # The compiler splits a generated unit of 4 MB or more and compiles its parts
+  # at once, one a core as far as the memory goes (src/main.c, SPLIT_AUTO_BYTES). Inside
   # the slots xargs already fills, that nests: 4 large tests on 4 cores ran
   # 16 cc1 at once, each part re-reading the shared header and holding its
   # own few hundred MB, for no gain on cores that were already busy. When

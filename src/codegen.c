@@ -6335,10 +6335,22 @@ static void fi_callees(Compiler *c, int callnode, int *out, int *n, int max);
    with or without a block: the callee's body becomes the caller's, so a
    rescue or an ensure there lowers through setjmp in the caller, and gcc
    refuses always_inline on it (Net::HTTP#get, whose request has both). A
-   call whose callees cannot all be listed is taken as one. */
-static int fi_spliced_unforceable(Compiler *c, int body) {
-  enum { FI_SPL_CALLS = 256, FI_SPL_CALLEES = 32 };
+   `loop` or a `catch` there does as well, and so does a setjmp any number of
+   splices down: Net::HTTP#request hands its block on to the method that has
+   the rescue. `seen` holds the scopes already looked at, for a yielding
+   method that calls itself. A call whose callees cannot all be listed is
+   taken as one. */
+static int fi_spliced_setjmp(Compiler *c, int body, char *seen, int depth);
+static int fi_splice_setjmp(Compiler *c, int si, char *seen, int depth) {
+  if (!c->scopes[si].yields || seen[si]) return 0;
+  seen[si] = 1;
+  return scope_emits_setjmp(c, si) || fi_body_setjmp(c, c->scopes[si].body, 0) ||
+         fi_spliced_setjmp(c, c->scopes[si].body, seen, depth + 1);
+}
+static int fi_spliced_setjmp(Compiler *c, int body, char *seen, int depth) {
+  enum { FI_SPL_CALLS = 256, FI_SPL_CALLEES = 32, FI_SPL_DEPTH = 64 };
   int calls[FI_SPL_CALLS], cal[FI_SPL_CALLEES], nc = 0;
+  if (depth > FI_SPL_DEPTH) return 1;
   g_fi_trunc = 0;
   fi_collect_calls(c, body, calls, &nc, FI_SPL_CALLS, 0);
   if (g_fi_trunc) return 1;
@@ -6352,13 +6364,20 @@ static int fi_spliced_unforceable(Compiler *c, int body) {
     if (cnm && sp_streq(cnm, "new"))
       for (int si = 0; si < c->nscopes; si++) {
         Scope *m = &c->scopes[si];
-        if (!m->name || m->is_cmethod || !m->yields || !sp_streq(m->name, "initialize")) continue;
-        if (fi_body_setjmp(c, m->body, 0)) return 1;
+        if (!m->name || m->is_cmethod || !sp_streq(m->name, "initialize")) continue;
+        if (fi_splice_setjmp(c, si, seen, depth)) return 1;
       }
     for (int j = 0; j < n2; j++)
-      if (c->scopes[cal[j]].yields && fi_body_setjmp(c, c->scopes[cal[j]].body, 0)) return 1;
+      if (fi_splice_setjmp(c, cal[j], seen, depth)) return 1;
   }
   return 0;
+}
+static int fi_spliced_unforceable(Compiler *c, int body) {
+  char *seen = (char *)calloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  if (!seen) return 1;
+  int r = fi_spliced_setjmp(c, body, seen, 0);
+  free(seen);
+  return r;
 }
 
 /* Set when the walk below stopped early. A truncated call list under-counts,

@@ -5176,6 +5176,9 @@ static int cg_cands_for_recv(Compiler *c, const CgCands *cs, int rk, int self, c
     const CgCand *cd = &cs->v[i];
     if (cd->path) continue;
     ok0[i] = ok[i] = !known || cg_cand_owned(c, cd, vis);
+    /* (or one a module RK includes under a condition brings: the arm's literal read asks where the include ran,
+       as `K::NAME` does) */
+    if (!ok[i] && rk >= 0 && rk < c->nclasses && class_const_by_may_mixin(c, rk, cd->name) >= 0) ok0[i] = ok[i] = 1;
   }
   /* the classes below RK, the deepest first: a constant a class holds
      again below another answers by the nearer one */

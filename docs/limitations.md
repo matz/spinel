@@ -638,7 +638,8 @@ subclass of it.
 
 **Constructors.** `TCPServer.new(port)` / `TCPServer.new(host, port)`,
 `TCPSocket.new(host, port)`, `UDPSocket.new`, `UNIXServer.new(path)`,
-`UNIXSocket.new(path)`. Each class's `.open` without a block is its `.new`.
+`UNIXSocket.new(path)`. Each class's `.open` is its `.new`, and with a block closes
+the socket after it.
 `TCPSocket.new(host, port, connect_timeout: seconds)` gives up on a connect
 nothing answers after that long and raises `IO::TimeoutError`, as CRuby does;
 `nil` is no limit. The seconds are one deadline for every address the name
@@ -744,9 +745,8 @@ before each `read(2)`.
   `exception: false` forms) is supported.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
-- Missing class methods: `.open` with a block (which closes the socket when
-  the block returns), and `Socket.tcp` / `Socket.unix` with one (both are
-  refused at compile time), `.gethostbyname`, `Socket.getservbyname`.
+- Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at
+  compile time), `.gethostbyname`, `Socket.getservbyname`.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
   `TCPSocket.new` has no four-argument local-address form.
 - A class Spinel recognizes but has not implemented reports the missing

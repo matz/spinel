@@ -2458,6 +2458,11 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
              rt, raise_fn("sp_raise_exc"), rt);
   /* (a String message is kept as its handle, sp_raise_poly_msg_h) */
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
+  /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
+     raises, anything else, a class too, is CRuby's "exception object expected") */
+  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
+                  "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
 }
 

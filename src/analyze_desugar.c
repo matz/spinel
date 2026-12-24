@@ -32474,6 +32474,143 @@ static int cdef_group_name_alone(const NodeTable *nt, const CondDef *g, int ng, 
   }
   return 1;
 }
+/* Does class body cls hold, as a statement of its own, a def of instance method name, bare or under a visibility
+   word (`private def m`)? */
+static int cdef_body_defines(const NodeTable *nt, int cls, const char *name) {
+  int body = class_def_body(nt, cls), n = 0;
+  const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int d = b[i];
+    if (nt_kind(nt, d) == NK_CallNode && nt_ref(nt, d, "receiver") < 0) {
+      const char *w = nt_str(nt, d, "name");
+      int an = 0; const int *av = nt_call_args(nt, d, &an);
+      if (an == 1 && w && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected"))) d = av[0];
+    }
+    if (nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), name)) return 1;
+  }
+  return 0;
+}
+/* The class or module body the definition at id is written in, -1 at the top level. *guarded is set where something
+   on the way out (a condition, a rescue, a def, a block) may keep it from running */
+static int cdef_outer_class(const NodeTable *nt, const int *parent, int id, int *guarded) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode) return p;
+    if (k == NK_StatementsNode || k == NK_ProgramNode || (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0)) continue;
+    *guarded = 1;
+  }
+  return -1;
+}
+/* Do the definitions at a and b open one class, by the bare names they and the bodies around them are written with?
+   (One written under a path, `class A::B`, is not told: 0) */
+static int cdef_same_class(const NodeTable *nt, const int *parent, int a, int b) {
+  int g = 0;
+  for (; a >= 0 && b >= 0 && a != b; a = cdef_outer_class(nt, parent, a, &g), b = cdef_outer_class(nt, parent, b, &g)) {
+    const char *an = class_def_bare_name(nt, a), *bn = class_def_bare_name(nt, b);
+    if (!an || !bn || !sp_streq(an, bn)) return 0;
+  }
+  return a == b;
+}
+/* Has the definition at a been entered by the time the one at b runs, by their places in the innermost statement list
+   that holds both, or as one around b? -1 where no list holds both: files the program requires */
+static int cdef_runs_ahead(const NodeTable *nt, const int *parent, int a, int b) {
+  for (int x = a, p = parent[a]; p >= 0; x = p, p = parent[p]) {
+    int y = b;
+    while (y >= 0 && parent[y] != p) y = parent[y];
+    if (y < 0) continue;
+    if (x == y) return x == a && a != b;
+    if (nt_kind(nt, p) != NK_StatementsNode) return 0;
+    int n = 0;
+    const int *body = nt_arr(nt, p, "body", &n);
+    for (int i = 0; i < n; i++)
+      if (body[i] == x || body[i] == y) return body[i] == x;
+    return 0;
+  }
+  return a == b ? 0 : -1;
+}
+/* The definition the bare constant cn, written as the superclass in the class header at from, names: that of the
+   innermost body around the header that holds one by then, as CRuby looks it up. -1 where the program defines none
+   there, -2 where the bodies do not tell: one written under a path, one of another file or under a condition while
+   a second may be the one, or none but at the top level while another body has one, which an include or an enclosing
+   class's own ancestor may bring (a builtin's name at the top level is Object's own constant, ahead of those) */
+static int cdef_superclass_def(const NodeTable *nt, const int *parent, int from, const char *cn) {
+  int g = 0, others = 0, o = cdef_outer_class(nt, parent, from, &g), nested = o >= 0;
+  /* the nearest one known to run ahead, and the nearest one that may: one of another file, whose order is not known,
+     or under a condition. d is how many bodies out it is, so two of one d are one class */
+  int best = -1, bestd = 1 << 30, untimed = -1, untimedd = 1 << 30, two = 0;
+  for (int id = 0; id < nt->count; id++) {
+    if (!(class_def_is_class(nt, id) || class_def_is_module(nt, id)) || !sp_streq(class_def_name(nt, id), cn)) continue;
+    if (!class_def_bare_name(nt, id)) return -2;
+    int io = cdef_outer_class(nt, parent, id, &g), d = 0, e = o, guarded = 0;
+    for (; e >= 0 && !(io >= 0 && cdef_same_class(nt, parent, io, e)); e = cdef_outer_class(nt, parent, e, &g)) d++;
+    if (e < 0 && io >= 0) { others = 1; continue; }   /* (in a body that is not around the header) */
+    int ahead = cdef_runs_ahead(nt, parent, id, from);
+    if (!ahead) continue;
+    for (int u = id; u >= 0; u = cdef_outer_class(nt, parent, u, &guarded)) ;
+    if (ahead > 0 && !guarded) {
+      if (d < bestd) best = id, bestd = d;
+      continue;
+    }
+    if (untimed >= 0 && d != untimedd) two = 1;
+    if (d < untimedd) untimed = id, untimedd = d;
+  }
+  int builtin = is_builtin_class_name(cn) || is_builtin_exception_name(cn);
+  /* (one nearer than the known one may be the class; with none known, the only one is, but for a builtin's name, which
+     the builtin has where it runs later) */
+  if (best >= 0 && untimedd < bestd) return -2;
+  if (best < 0 && untimed >= 0) {
+    if (two || (builtin && cdef_outer_class(nt, parent, untimed, &g) >= 0)) return -2;
+    best = untimed;
+  }
+  int top = best >= 0 && cdef_outer_class(nt, parent, best, &g) < 0;
+  if (others && nested && (best < 0 || top)) return -2;
+  if (others && best < 0 && !builtin) return -2;
+  return best;
+}
+/* Does a superclass of the class at cls answer instance method name whatever the run does: a class of the program's
+   whose body defines it under no condition (1), or a builtin class, Object at the last, with a method of the
+   name (2)? 0 where none does or the class bodies do not tell (a superclass written as an expression, two that
+   disagree, one cdef_superclass_def does not tell) */
+static int cdef_parent_answers(NodeTable *nt, int cls, const char *name) {
+  const int *parent = nt_parents(nt);
+  const char *cn = class_def_name(nt, cls);
+  int from = cls;   /* the class header that names cn its superclass */
+  for (int depth = 0; cn && depth < 64; depth++) {
+    const char *sup = NULL;
+    int header = -1;
+    int first = depth ? cdef_superclass_def(nt, parent, from, cn) : cls, g = 0, defines = 0, untold = 0;
+    if (first == -2 || (first >= 0 && !class_def_is_class(nt, first))) return 0;
+    for (int id = 0; first >= 0 && id < nt->count; id++) {
+      if (!class_def_is_class(nt, id) || !sp_streq(class_def_name(nt, id), cn)) continue;
+      if (id != first && (!class_def_bare_name(nt, id) || !class_def_bare_name(nt, first))) return 0;
+      if (!cdef_same_class(nt, parent, first, id)) continue;
+      int guarded = 0;
+      for (int o = id; o >= 0; o = cdef_outer_class(nt, parent, o, &guarded)) ;
+      if (depth && !guarded && cdef_body_defines(nt, id, name)) defines = 1;
+      int sc = class_def_super(nt, id);
+      if (sc < 0) continue;
+      const char *sn = nt_kind(nt, sc) == NK_ConstantReadNode ? nt_str(nt, sc, "name") : NULL;
+      if (!sn || (depth && guarded) || (sup && !sp_streq(sup, sn))) untold = 1;
+      sup = sn;
+      if (header < 0 || cdef_runs_ahead(nt, parent, id, header) > 0) header = id;
+    }
+    if (defines) return 1;
+    if (untold) return 0;
+    if (!sup) {
+      const char *an;
+      int top = first < 0 || cdef_outer_class(nt, parent, first, &g) < 0, builtin = depth && top;
+      if (is_initialize_hook_name(name)) return 0;
+      if (builtin && is_builtin_exception_name(cn) && builtin_owns_instance_method("Exception", name)) return 2;
+      if (builtin && is_builtin_class_name(cn))
+        for (int i = 0; (an = builtin_ancestor_at(cn, i)) != NULL; i++)
+          if (builtin_method_known(an, name)) return 2;
+      return is_object_method_name(name) && !(top && sp_streq(cn, "BasicObject")) ? 2 : 0;
+    }
+    from = header;
+    cn = sup;
+  }
+  return 0;
+}
 /* Is every def of group g (ng of them) under a run-time condition (CondDef.cond)? One that is not defines the name
    whichever way the conditions go */
 static int cdef_group_all_cond(const CondDef *g, int ng) {
@@ -32584,7 +32721,14 @@ int desugar_conditional_defs(Compiler *c) {
        nothing else answers: none of them may have run, where the dispatcher still answers the name. The refusal
        reads the name alone, whatever the question's receiver, so only a name no other def of the program and no
        builtin has: cdef_group_name_alone) */
-    if (ng == 1 || (!cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
+    /* a class whose superclass answers the name: where no arm ran, that method does (a builtin's not for one that
+       takes a block, whose answer beside the arms' would type their yields, nor through the rest of arms of several
+       arities), so a question about the name is true either way */
+    int parent = !g[0].cm && g[0].cls >= 0 && class_def_is_class(nt, g[0].cls) && !oa_name_may_be_removed(c, base)
+                   ? cdef_parent_answers(nt, g[0].cls, base) : 0;
+    if (parent == 2 && (blk || ar < 0)) parent = 0;
+    int lone_at = ng == 1 && !parent;
+    if (lone_at || (ng > 1 && !cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
                     cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
@@ -32598,7 +32742,7 @@ int desugar_conditional_defs(Compiler *c) {
                                class_def_is_module(nt, g[0].cls) ? "module" : "class", cn);
     else snprintf(msg, sizeof msg, "undefined method '%s' for an instance of %s", base, cn);
     snprintf(sel, sizeof sel, "$__cond_def%d", ++groups);
-    if (ng == 1 && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
+    if (lone_at && !g[0].cm) snprintf(lsel[nlone - 1], sizeof lsel[nlone - 1], "%s", sel);
     DispArm *arm = malloc(sizeof(DispArm) * (size_t)ng);
     char (*nm)[512] = sp_xmalloc(sizeof *nm * (size_t)ng);
     if (!arm || !nm) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
@@ -32659,6 +32803,7 @@ int desugar_conditional_defs(Compiler *c) {
     /* (and a class method of a reopened builtin class the builtin has, `def self.new` in `class Thread`: the
        builtin's, on the class) */
     int bcm = g[0].cm && cn && cdef_def_in_builtin_class(c, &g[0]) && (builtin_cmethod_known(cn, base) || sp_streq(base, "new"));
+    if (bclass || bcm || kfn) parent = 0;
     if ((bclass || bcm) && !blk) {
       els = disp_self_call(nt, base, ar, blk);
       /* (the class side's call names the class, as a call of the builtin written in the program does) */
@@ -32670,7 +32815,7 @@ int desugar_conditional_defs(Compiler *c) {
       nt_mark_builtin_call(nt, els);
       nt_set_kernel_fn_call(nt, els);
     }
-    else if (g[0].cm && is_module_hook_name(base)) els = disp_super_call(nt, ar, blk);
+    else if ((g[0].cm && is_module_hook_name(base)) || parent) els = disp_super_call(nt, ar, blk);
     /* (an instance method of a module runs on an object of a class that has it: the message names that object; so
        does one of a class, which runs on its subclasses' objects too, a reopened Numeric's on an Integer) */
     else if (!g[0].cm) {
@@ -32706,7 +32851,7 @@ int desugar_conditional_defs(Compiler *c) {
     nt_node_set_int(nt, def, "cond_lone_disp", 1);
     /* (its else arm raises NoMethodError; a variable-like call's twin raises
        NameError: ver_vcall_twins) */
-    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk)) nt_node_set_int(nt, def, "cond_raise_els", 1);
+    if (!(g[0].cm && is_module_hook_name(base)) && !((bclass || bcm) && !blk) && !parent) nt_node_set_int(nt, def, "cond_raise_els", 1);
     /* the arms in order: the dispatcher links the first, each arm the next
        (the readers of the record walk them, no scan of every def) */
     nt_node_set_int(nt, def, "cond_first_arm", g[0].def);

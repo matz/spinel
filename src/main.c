@@ -647,7 +647,7 @@ static void usage(void) {
     "              only one of 128 MB or more, its parts one after another)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
     "              the biggest first (default: M = N; parts of about 4 MB when\n"
-    "              --jobs is not given)\n"
+    "              --jobs is not given, of about 20 MB with --jobs=1)\n"
     "  --incremental  Development build: compile the C in units, reuse the cached\n"
     "              objects of units whose text did not change (not with -S, --emit-*)\n"
     "  --unit-bytes=N[K|M]  With --incremental: the target size of one unit\n"

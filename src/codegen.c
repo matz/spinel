@@ -34666,6 +34666,7 @@ char *codegen_program(const NodeTable *nt) {
   if (rbs) {
     write_program_report(g_opt_emit_rbs, rbs);
     free(b.p);
+    if (g_plan_check) ucall_report(c);   /* (ahead of the free: the report at exit reads c) */
     comp_free(c);
     return sp_xstrdup("");
   }

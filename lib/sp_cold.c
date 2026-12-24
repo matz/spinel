@@ -4323,8 +4323,14 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
-  fseek(f->fp, (long)off, whence == 1 ? SEEK_CUR : whence == 2 ? SEEK_END : SEEK_SET);
-  return (sp_int)ftell(f->fp);
+  int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END :
+#ifdef SEEK_DATA
+          (whence == 3) ? SEEK_DATA : (whence == 4) ? SEEK_HOLE :
+#endif
+          -1;
+  if (w == -1) { errno = EINVAL; sp_io_raise_path_errno(f, "rb_io_sysseek"); }
+  if (sp_io_seek(f, (off_t)off, w) != 0) sp_io_raise_path_errno(f, "rb_io_sysseek");
+  return sp_File_tell(f);   /* (with a use of the stream) */
 }
 /* A blocking flock may be waiting on another thread of this program,
    and that thread may need a GC before it can unlock. So we leave the

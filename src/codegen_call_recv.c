@@ -16672,6 +16672,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_push(c, recv, TY_STRING);
   if (boxed) view_push(c, id, TY_STRING);
   StrTransform transform = {0};
+  int boxed_watch = 0;
   int arg_mark = -1;
   if (is_substitution_bang(bang)) {
     int argc;
@@ -16686,6 +16687,14 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
       buf_printf(g_pre, "(void)sp_poly_recv_s(_t%d, \"%s\");", tvb, bang);
       if (str_bang_frozen_first(bang)) buf_printf(g_pre, " sp_poly_str_modify_chk(_t%d);", tvb);
       buf_puts(g_pre, "\n");
+      /* the loop watches the box's handle: the block's own change raises "string modified" */
+      transform.handle = ++g_tmp; transform.bytes = ++g_tmp; transform.length = ++g_tmp;
+      boxed_watch = 1;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_String *_t%d = sp_poly_recv_strbuf(_t%d, \"%s\"); SP_GC_ROOT(_t%d); "
+                        "const char *_t%d = sp_String_cstr(_t%d); SP_GC_ROOT_STR(_t%d); size_t _t%d = sp_str_byte_len(_t%d);\n",
+                 transform.handle, tvb, bang, transform.handle, transform.bytes, transform.handle, transform.bytes,
+                 transform.length, transform.bytes);
     }
     transform.own_match = sub_bang_reenters(c, id, recv, argc, argv);
     emit_indent(g_pre, g_indent);
@@ -16695,6 +16704,12 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   emit_str_transform(c, id, bang, &transform, 1, &nbb);
   view_unwind(v);
   if (arg_mark >= 0) view_unbind(arg_mark);
+  if (boxed_watch) {
+    /* (a sub! makes one pass: the change its block made is told after it) */
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
+               transform.handle, transform.length);
+  }
   /* Read the receiver when the bang method runs. An earlier argument
      can change the same object, as in m(s.upcase!, s.downcase!).
      A hoisted transform may already need the bytes in its prelude. */

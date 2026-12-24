@@ -2170,6 +2170,40 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "_t%d = sp_String_cstr(_t%d); _t%d = sp_str_byte_len(_t%d);\n",
                transform->bytes, transform->handle, transform->length, transform->bytes);
   }
+  /* sub! and gsub! refuse a frozen receiver before the block runs (a boxed one was judged by the bang) */
+  if (transform && transform->handle) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);\n", transform->handle, transform->handle);
+  }
+  else if (transform && recv_r.kind != RK_BOXED) {
+    int tf = ++g_tmp;
+    Buf fb = {0}; emit_expr(c, recv, &fb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "const char *_t%d = %s; if (_t%d && sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d);\n",
+               tf, fb.p ? fb.p : "NULL", tf, tf, tf);
+    free(fb.p);
+  }
+  /* gsub raises when its block changes the receiver, as the bang forms do: a variable's handle is watched */
+  int twh = 0, twl = 0;
+  if (!transform && !once && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, recv))) {
+    Buf hb = {0};
+    twh = trv;
+    if (!twh && recv_r.kind == RK_BOXED) {
+      buf_puts(&hb, "sp_poly_recv_strbuf("); emit_expr(c, recv, &hb); buf_printf(&hb, ", \"%s\")", name);
+      twh = ++g_tmp;
+    }
+    else if (!twh && strbuf_recv_handle(c, id, recv, &hb)) twh = ++g_tmp;
+    if (twh && twh != trv) {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptr(g_pre, "sp_String", twh, hb.p, "\n");
+    }
+    free(hb.p);
+    if (twh) {
+      twl = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "size_t _t%d = sp_str_byte_len(sp_String_cstr(_t%d));\n", twl, twh);
+    }
+  }
   emit_indent(g_pre, g_indent);
   if (trv) {
     if (tsm)
@@ -2312,6 +2346,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
                transform->handle, transform->bytes, transform->handle, transform->length);
+  }
+  if (twh) {
+    emit_indent(g_pre, g_indent + 1);
+    /* (by the length alone: CRuby lets an edit that keeps the buffer and the length pass) */
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
+               twh, twl);
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */

@@ -382,7 +382,7 @@ static void plan_put_value(Compiler *c, int so, TyKind ret, TyKind from, const c
 }
 /* A setsockopt level, option name or value in temp t of type ty: an Integer as
    given, another type boxed through conv (sp_sock_level_arg(,
-   sp_sock_optname_arg(level, or sp_sock_optval( ) */
+   sp_sock_optname_arg(level, or ( for the value as it is) */
 static void plan_sockopt_name(Compiler *c, TyKind ty, int h, int t, const char *conv, Buf *b) {
   char tn[24];
   snprintf(tn, sizeof tn, "_t%d", t);
@@ -4108,8 +4108,9 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       char conv[48];
       snprintf(conv, sizeof conv, "sp_sock_optname_arg(_t%d, ", tl);
       plan_sockopt_name(c, atmp_ty[1], T->atmp_h && T->atmp_h[1], atmp[1], conv, b);
-      buf_printf(b, "; sp_sock_setsockopt((sp_File *)_t%d.v.p, _t%d, _t%d, ", tv, tl, opt);
-      plan_sockopt_name(c, atmp_ty[2], T->atmp_h && T->atmp_h[2], atmp[2], "sp_sock_optval(", b);
+      buf_printf(b, "; sp_sock_setsockopt%s((sp_File *)_t%d.v.p, _t%d, _t%d, ",
+                 atmp_ty[2] == TY_INT ? "" : "_poly", tv, tl, opt);
+      plan_sockopt_name(c, atmp_ty[2], T->atmp_h && T->atmp_h[2], atmp[2], "(", b);
       buf_printf(b, "); _t%d = ", tr);
       if (ret == TY_POLY) buf_puts(b, "sp_box_int(0)");
       else if (ret == TY_INT) buf_puts(b, "0");

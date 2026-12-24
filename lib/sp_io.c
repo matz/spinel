@@ -5321,23 +5321,6 @@ sp_int sp_sock_shutdown(sp_File *f, sp_int how) {SP_GC_ROOT(f);
   if (rc != 0) sp_sock_raise_errno("shutdown(2)");
   return 0;
 }
-/* A setsockopt value as the int the option takes: an Integer, true/false as
-   1/0, or the option's packed bytes ([1].pack("i")), as CRuby accepts it. */
-sp_int sp_sock_optval(sp_RbVal v) {
-  if (v.tag == SP_TAG_INT) return v.v.i;
-  if (v.tag == SP_TAG_BOOL) return v.v.i != 0;
-  const char *bytes = sp_rbval_string_bytes(v);
-  if (bytes) {
-    int n = 0;
-    if (sp_str_byte_len(bytes) != sizeof n)
-      sp_raise_cls("ArgumentError", "only an int-sized packed option value is supported");
-    memcpy(&n, bytes, sizeof n);
-    return n;
-  }
-  sp_raise_cls("TypeError", "no implicit conversion into Integer");
-  return 0;
-}
-
 /* A setsockopt or getsockopt level or option name as the int it names: an
    Integer, or a Symbol or String with or without its prefix (:TCP and
    :IPPROTO_TCP, :NODELAY and :TCP_NODELAY), as CRuby's rsock_level_arg and
@@ -5413,13 +5396,46 @@ sp_int sp_sock_shutdown_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
   return how;
 }
 
-sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {SP_GC_ROOT(f);
-  extern int sp_net_setsockopt_int(int fd, int level, int optname, int value);
+static sp_int sp_sock_setsockopt_bytes(sp_File *f, sp_int level, sp_int opt, const void *data, socklen_t len) {SP_GC_ROOT(f);
   sp_sock_require(f, "setsockopt");
-  int rc = sp_net_setsockopt_int(sp_io_fd_use(f), (int)level, (int)opt, (int)value);
+  int rc = setsockopt(sp_io_fd_use(f), (int)level, (int)opt, data, len);
+  int err = errno;
   sp_io_fd_unuse(f);
-  if (rc != 0) sp_sock_raise_errno("setsockopt(2)");
+  if (rc != 0) { errno = err; sp_sock_raise_errno("setsockopt(2)"); }
   return 0;
+}
+sp_int sp_sock_setsockopt(sp_File *f, sp_int level, sp_int opt, sp_int value) {SP_GC_ROOT(f);
+  int n = sp_sock_int_arg(value);
+  return sp_sock_setsockopt_bytes(f, level, opt, &n, (socklen_t)sizeof n);
+}
+/* The same with any value, as CRuby's bsock_setsockopt reads it: an Integer,
+   true and false as 1 and 0, and otherwise a String's bytes as they are, of
+   any length, which setsockopt(2) refuses where the option takes another. */
+sp_int sp_sock_setsockopt_poly(sp_File *f, sp_int level, sp_int opt, sp_RbVal v) {SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_INT) return sp_sock_setsockopt(f, level, opt, v.v.i);
+  if (v.tag == SP_TAG_BOOL) return sp_sock_setsockopt(f, level, opt, v.v.i != 0);
+  const char *bytes = sp_poly_arg_str_chk_slow(v);
+  SP_GC_ROOT_STR(bytes);
+  return sp_sock_setsockopt_bytes(f, level, opt, bytes, (socklen_t)sp_str_byte_len(bytes));
+}
+/* The packed sockaddr an address argument gives: an Addrinfo's, or a String
+   as it is, as CRuby's SockAddrStringValue takes it */
+const char *sp_sock_addr_arg(sp_RbVal v) {SP_GC_ROOT_RBVAL(v);
+  extern const char *sp_addrinfo_to_sockaddr(sp_Addrinfo *a);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ADDRINFO && v.v.p)
+    return sp_addrinfo_to_sockaddr((sp_Addrinfo *)v.v.p);
+  return sp_poly_arg_str_chk_slow(v);
+}
+/* setsockopt(option): the level, name and bytes of a Socket::Option */
+sp_int sp_sock_setsockopt_option(sp_File *f, sp_RbVal v) {SP_GC_ROOT(f); SP_GC_ROOT_RBVAL(v);
+  extern const char *sp_poly_class_name(sp_RbVal v);
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_SOCKOPT || !v.v.p)
+    sp_raise_cls("NoMethodError", v.tag == SP_TAG_NIL ? "undefined method 'level' for nil"
+                 : sp_sprintf("undefined method 'level' for an instance of %s", sp_poly_class_name(v)));
+  sp_SockOpt *o = (sp_SockOpt *)v.v.p;
+  const char *data = o->data;
+  SP_GC_ROOT_STR(data);
+  return sp_sock_setsockopt_bytes(f, o->level, o->optname, data, (socklen_t)sp_str_byte_len(data));
 }
 extern sp_SockOpt *sp_sockopt_new(sp_int family, sp_int level, sp_int optname, const char *data);
 sp_SockOpt *sp_sock_getsockopt(sp_File *f, sp_int level, sp_int opt) {SP_GC_ROOT(f);
@@ -5948,7 +5964,7 @@ static const char *sp_sock_accepted_kind(sp_File *f) {
 /* The peer of a connection a Socket accepted, as the Addrinfo CRuby's
    Socket#accept pairs it with: an IP address and port, or a UNIX path
    (empty for an unbound client), of the connection's socket type. */
-static sp_RbVal sp_sock_peer_addrinfo(sp_File *conn) {SP_GC_ROOT(conn);
+static sp_RbVal sp_sock_peer_addrinfo(int fd) {
   extern int sp_net_sock_name(int fd, int peer, void *out, int cap);
   extern int sp_net_unpack_sockaddr_in(const void *sa, int salen, char *ipbuf, int cap);
   extern int sp_net_unpack_sockaddr_un(const void *sa, int salen, char *pathbuf, int cap);
@@ -5958,10 +5974,8 @@ static sp_RbVal sp_sock_peer_addrinfo(sp_File *conn) {SP_GC_ROOT(conn);
   char buf[256];
   int st = 0;
   socklen_t sl = sizeof st;
-  int fd = sp_io_fd_use(conn);
   int n = sp_net_sock_name(fd, 1, &ss, (int)sizeof ss);
   if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &st, &sl) != 0) st = SOCK_STREAM;
-  sp_io_fd_unuse(conn);
   if (n <= 0) return sp_box_addrinfo(sp_addrinfo_empty(st));
   int port = sp_net_unpack_sockaddr_in(&ss, n, buf, (int)sizeof buf);
   if (port >= 0)
@@ -5979,7 +5993,8 @@ sp_RbVal sp_sock_accept_answer(sp_File *srv, sp_File *conn) {SP_GC_ROOT(srv); SP
   sp_RbVal io = sp_box_nullable_obj(conn, SP_BUILTIN_IO);
   if (!conn || !srv || strcmp(sp_io_kind_name(srv), "Socket") != 0) return io;
   SP_GC_ROOT_RBVAL(io);
-  sp_RbVal ai = sp_sock_peer_addrinfo(conn);
+  sp_RbVal ai = sp_sock_peer_addrinfo(sp_io_fd_use(conn));
+  sp_io_fd_unuse(conn);
   SP_GC_ROOT_RBVAL(ai);
   sp_PolyArray *pair = sp_PolyArray_new();
   SP_GC_ROOT(pair);
@@ -6540,24 +6555,24 @@ sp_oint sp_sock_connect_nb_sa(sp_File *f, const char *sa, sp_int salen, sp_bool 
   return sp_oint_of(-1);
 }
 
-/* TCPServer#accept: one accept(2) that does not wait first, as CRuby's does,
+/* The accept of TCPServer#accept and #sysaccept: one accept(2) that does not wait first, as CRuby's does,
    so a socket that is not listening raises at once (EINVAL, EOPNOTSUPP),
    where the readable park never ends on it. Without a pending connection,
    park cooperatively -- a blocking accept would stall the whole green-thread
-   scheduler -- then wrap the new descriptor. Only a socket handle answers
-   it. */
-sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
+   scheduler -- then answer the new descriptor. Only a socket handle answers
+   the method. */
+static int sp_sock_accept_fd(sp_File *f, const char *method) {SP_GC_ROOT(f);
   extern int sp_net_accept_unless(int sfd, const unsigned char *cancel);
   if (!f || !f->is_sock)
     sp_raise_cls("NoMethodError",
-                 sp_sprintf("undefined method 'accept' for an instance of %s", sp_io_kind_name(f)));
+                 sp_sprintf("undefined method '%s' for an instance of %s", method, sp_io_kind_name(f)));
   SP_IO_OPEN(f);
   {
     int lfd = fileno(sp_io_use(f));
     int fd = sp_sock_try_accept(lfd);
     int e = errno;
     sp_io_unuse(f);
-    if (fd >= 0) return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
+    if (fd >= 0) return fd;
     errno = e;
     if (!sp_sock_would_block()) sp_sock_raise_errno("accept(2)");
   }
@@ -6575,7 +6590,27 @@ sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
     sp_io_unuse(f); errno = e; }
   if (fd < 0 && SP_ATOMIC_LOAD(&f->closed, __ATOMIC_RELAXED)) sp_raise_cls("IOError", "stream closed in another thread");
   if (fd < 0) sp_sock_raise_errno("accept(2)");
+  return fd;
+}
+sp_File *sp_sock_accept(sp_File *f) {SP_GC_ROOT(f);
+  int fd = sp_sock_accept_fd(f, "accept");
   return sp_io_fdopen_sock(fd, sp_sock_accepted_kind(f));
+}
+/* sysaccept: the connection's descriptor alone, which the caller owns, and
+   for a Socket the pair [descriptor, Addrinfo] */
+sp_int sp_sock_sysaccept(sp_File *f) {SP_GC_ROOT(f);
+  return sp_sock_accept_fd(f, "sysaccept");
+}
+sp_RbVal sp_sock_sysaccept_answer(sp_File *f) {SP_GC_ROOT(f);
+  int fd = sp_sock_accept_fd(f, "sysaccept");
+  if (strcmp(sp_io_kind_name(f), "Socket") != 0) return sp_box_int(fd);
+  sp_RbVal ai = sp_sock_peer_addrinfo(fd);
+  SP_GC_ROOT_RBVAL(ai);
+  sp_PolyArray *pair = sp_PolyArray_new();
+  SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, sp_box_int(fd));
+  sp_PolyArray_push(pair, ai);
+  return sp_box_poly_array(pair);
 }
 
 /* `#<File:/etc/passwd>` for a path-backed handle, `#<IO:<STDOUT>>` for a

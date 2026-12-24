@@ -386,6 +386,14 @@ int emit_strbuf_io_read(Compiler *c, int id, Buf *b) {
 static void emit_io_read_overcount(Compiler *c, const char *name, const char *r, const int *argv, int argc,
                                    const char *expected, Buf *b);
 
+/* An address argument as its packed sockaddr: a String, or the bytes of an
+   Addrinfo (sp_sock_addr_arg) */
+static void emit_sockaddr_expr(Compiler *c, int node, Buf *b) {
+  TyKind t = repr_as_ty(c, node);
+  if (t != TY_ADDRINFO && t != TY_POLY) { emit_str_expr(c, node, b); return; }
+  buf_puts(b, "sp_sock_addr_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
+}
+
 /* send(data, flags[, dest_sockaddr | host, port]) of the socket in C
    expression r: the typed arm's, and a boxed receiver's when its value is a
    socket (emit_dynamic_send). The flags reach send(2) / sendto(2). A packed
@@ -396,7 +404,9 @@ void emit_io_socket_send_call(Compiler *c, const char *r, int argc, const int *a
   buf_printf(b, "({ const char *_t%d = ", tsd); emit_str_expr(c, argv[0], b);
   if (argc == 3) {
     int tsa = ++g_tmp;
-    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", tsd, tsa); emit_str_expr_nilable(c, argv[2], b);
+    buf_printf(b, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", tsd, tsa);
+    if (repr_as_ty(c, argv[2]) == TY_ADDRINFO) emit_sockaddr_expr(c, argv[2], b);
+    else emit_str_expr_nilable(c, argv[2], b);
     buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_sock_send_sa(%s, _t%d, (sp_int)sp_str_byte_len(_t%d), ",
                tsa, r, tsd, tsd);
     emit_int_expr(c, argv[1], b);
@@ -437,7 +447,7 @@ typedef enum {
   SOCK_OP_ADDR_OBJ, SOCK_OP_GETNAME, SOCK_OP_CONNECT_NB, SOCK_OP_SETSOCKOPT,
   SOCK_OP_GETSOCKOPT, SOCK_OP_RECV, SOCK_OP_SEND, SOCK_OP_ACCEPT,
   SOCK_OP_ACCEPT_NB, SOCK_OP_ADDR_ARR, SOCK_OP_DNRL, SOCK_OP_SET_DNRL,
-  SOCK_OP_SHUTDOWN,
+  SOCK_OP_SHUTDOWN, SOCK_OP_SYSACCEPT,
 } SockOp;
 
 typedef struct { const char *name; SockOp op; const char *fn; int flag; } SockArm;
@@ -461,6 +471,7 @@ static const SockArm *sock_arm_find(const char *name) {
     { "send",                   SOCK_OP_SEND,       NULL,              0 },
     { "accept",                 SOCK_OP_ACCEPT,     NULL,              0 },
     { "accept_nonblock",        SOCK_OP_ACCEPT_NB,  NULL,              0 },
+    { "sysaccept",              SOCK_OP_SYSACCEPT,  NULL,              0 },
     { "addr",                   SOCK_OP_ADDR_ARR,   NULL,              0 },
     { "peeraddr",               SOCK_OP_ADDR_ARR,   NULL,              1 },
     { "do_not_reverse_lookup",  SOCK_OP_DNRL,       NULL,              0 },
@@ -489,7 +500,7 @@ static int boxed_socket_opt(const NodeTable *nt, const SockArm *sa, int argc, co
   int pos = argc - (nt_argv_kwh(nt, argv, argc) >= 0);
   switch (sa->op) {
   case SOCK_OP_CONNECT_NB: return pos >= 1 && argc <= 3;
-  case SOCK_OP_SETSOCKOPT: return argc == 3;
+  case SOCK_OP_SETSOCKOPT: return argc == 3 || (argc >= 1 && argc <= 2 && pos == argc && !nt_argv_has_splat(nt, argv, argc));
   case SOCK_OP_GETSOCKOPT: return argc == 2;
   default: return 0;
   }
@@ -506,7 +517,8 @@ static int boxed_socket_opt(const NodeTable *nt, const SockArm *sa, int argc, co
    positional operands and before the call converts any of them, and its
    check comes after theirs. So pre then takes, in that order, the operands'
    values (argv[0..strlen(conv))), the switch's, each operand's conversion
-   (conv[i]: 'i' an Integer, 's' a String, 'w' write_nonblock's data) and the
+   (conv[i]: 'i' an Integer, 's' a String, 'a' an address, 'w'
+   write_nonblock's data) and the
    switch's, and op[i] names the converted operand ('w': its bytes and
    their count, for sp_sock_write_nb_n). With a literal switch
    or none, or no operand to order it after, pre stays empty and op[i] is
@@ -537,7 +549,8 @@ static int emit_nonblock_exc(Compiler *c, const NodeTable *nt, const char *name,
       snprintf(op[i], 32, "_t%d, _t%d", t, tn);
       continue;
     }
-    else buf_printf(pre, "const char *_t%d = sp_poly_arg_str_chk(_t%d); SP_GC_ROOT(_t%d); ", t, held[i], t);
+    else buf_printf(pre, "const char *_t%d = %s(_t%d); SP_GC_ROOT(_t%d); ", t,
+                    conv[i] == 'a' ? "sp_sock_addr_arg" : "sp_poly_arg_str_chk", held[i], t);
     snprintf(op[i], 32, "_t%d", t);
   }
   tx = ++g_tmp;
@@ -611,7 +624,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
     Buf x = {0}, pre = {0};
     char op[2][32];
     int no_exc = (pos9 == 1 || pos9 == 2) &&
-                 emit_nonblock_exc(c, nt, sa->name, argv, argc, pos9 == 1 ? "s" : "si", op, &pre, &x);
+                 emit_nonblock_exc(c, nt, sa->name, argv, argc, pos9 == 1 ? "a" : "si", op, &pre, &x);
     if (pos9 == 1) {
       /* 1-arg form: a packed sockaddr String. Mirror the 2-arg
          shape: `exception: false` swaps the IO::WaitWritable raise
@@ -621,7 +634,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
       if (no_exc) {
         int tn = ++g_tmp;
         buf_printf(b, "({ %sconst char *_t%d = ", pre.p ? pre.p : "", ts);
-        emit_nonblock_operand(c, op[0], argv[0], 's', b);
+        if (op[0][0]) buf_puts(b, op[0]); else emit_sockaddr_expr(c, argv[0], b);
         buf_printf(b, "; sp_oint _n%d = sp_sock_connect_nb_sa(%s, _t%d,", tn, r, ts);
         buf_printf(b, " (sp_int)sp_str_byte_len(_t%d), %s);", ts, x.p);
         buf_printf(b, " _n%d.nil", tn);
@@ -630,7 +643,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
       }
       else {
         buf_printf(b, "({ const char *_t%d = ", ts);
-        emit_str_expr(c, argv[0], b);
+        emit_sockaddr_expr(c, argv[0], b);
         buf_printf(b, "; sp_sock_connect_nb_sa(%s, _t%d,"
                       " (sp_int)sp_str_byte_len(_t%d), 1).v; })",   /* exception: true never answers nil */
                       r, ts, ts);
@@ -661,9 +674,24 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
   case SOCK_OP_SETSOCKOPT:
   case SOCK_OP_GETSOCKOPT: {
     int is_set = sa->op == SOCK_OP_SETSOCKOPT;
+    /* setsockopt(option), a Socket::Option, and the count CRuby refuses */
+    if (is_set && boxed_socket_opt(nt, sa, argc, argv) && argc < 3) {
+      int file = ++g_tmp, arg[2];
+      buf_puts(b, "({ "); emit_root_ptr(b, "sp_File", file, r, " ");
+      Buf *saved_pre = g_pre;
+      g_pre = b;
+      for (int i = 0; i < argc; i++)
+        arg[i] = hold_operand(c, argv[i], TY_POLY, 1, ++g_tmp, 1, " ", b);
+      g_pre = saved_pre;
+      if (argc == 1) buf_printf(b, "sp_sock_setsockopt_option(_t%d, _t%d); })", file, arg[0]);
+      else buf_printf(b, "(void)_t%d; (void)_t%d; sp_raise_cls(\"ArgumentError\", "
+                         "\"wrong number of arguments (given 2, expected 3)\"); (sp_int)0; })", arg[0], arg[1]);
+      return 1;
+    }
     if (argc != (is_set ? 3 : 2)) return 0;
     TyKind level = repr_as_ty(c, argv[0]), opt = repr_as_ty(c, argv[1]);
-    if (level == TY_POLY || opt == TY_POLY || ty_is_object(level) || ty_is_object(opt)) {
+    if (level == TY_POLY || opt == TY_POLY || ty_is_object(level) || ty_is_object(opt) ||
+        (is_set && repr_as_ty(c, argv[2]) != TY_INT)) {
       int file = ++g_tmp, arg[3], lv = ++g_tmp, key = ++g_tmp;
       buf_puts(b, "({ "); emit_root_ptr(b, "sp_File", file, r, " ");
       Buf *saved_pre = g_pre;
@@ -674,7 +702,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
       buf_printf(b, "SP_IO_OPEN(_t%d); sp_int _t%d = sp_sock_level_arg(_t%d); ", file, lv, arg[0]);
       buf_printf(b, "sp_int _t%d = sp_sock_optname_arg(_t%d, _t%d); ", key, lv, arg[1]);
       if (!is_set) buf_printf(b, "sp_sock_getsockopt(_t%d, _t%d, _t%d); })", file, lv, key);
-      else buf_printf(b, "sp_sock_setsockopt(_t%d, _t%d, _t%d, sp_sock_optval(_t%d)); })", file, lv, key, arg[2]);
+      else buf_printf(b, "sp_sock_setsockopt_poly(_t%d, _t%d, _t%d, _t%d); })", file, lv, key, arg[2]);
       return 1;
     }
     int tl = ++g_tmp, tf = ++g_tmp;
@@ -684,8 +712,7 @@ static int emit_io_socket_opt_call(Compiler *c, const NodeTable *nt, const SockA
     emit_sockopt_optname(c, tl, argv[1], b);
     if (is_set) {
       buf_puts(b, ", ");
-      if (repr_as_ty(c, argv[2]) == TY_INT) emit_int_expr(c, argv[2], b);
-      else { buf_puts(b, "sp_sock_optval("); emit_boxed(c, argv[2], b); buf_puts(b, ")"); }
+      emit_int_expr(c, argv[2], b);
     }
     buf_puts(b, "); })");
     return 1;
@@ -800,7 +827,8 @@ static int sock_poly_matches(const NodeTable *nt, const SockArm *sa, int argc, c
   case SOCK_OP_ADDR_ARR:   return argc <= 1 && nosplat;
   case SOCK_OP_DNRL:       return argc == 0;
   case SOCK_OP_SET_DNRL:   return argc == 1;
-  case SOCK_OP_ACCEPT:     return argc == 0;
+  case SOCK_OP_ACCEPT:
+  case SOCK_OP_SYSACCEPT:  return argc == 0;
   case SOCK_OP_ACCEPT_NB:  return boxed_accept_nb_ok(nt, sa, argc, argv);
   case SOCK_OP_SHUTDOWN:   return argc <= 1 && nosplat;
   case SOCK_OP_SEND:       return socket_send_call(nt, sa, argc, argv);
@@ -868,6 +896,9 @@ static int emit_poly_socket_arm(Compiler *c, int id, const NodeTable *nt, const 
       buf_printf(b, "SP_GC_ROOT(_t%d); sp_sock_accept_answer(_t%d, sp_sock_accept(_t%d)); })", tio2, tio2, tio2);
     else buf_printf(b, "sp_sock_accept(_t%d); })", tio2);
     return 1;
+  case SOCK_OP_SYSACCEPT:
+    buf_printf(b, "sp_sock_sysaccept%s(_t%d); })", program_makes_socket_class(c) ? "_answer" : "", tio2);
+    return 1;
   case SOCK_OP_SHUTDOWN:
     buf_printf(b, "SP_GC_ROOT(_t%d); sp_sock_shutdown(_t%d, ", tio2, tio2);
     if (argc == 1) emit_shutdown_how(c, argv[0], b); else buf_puts(b, "2");
@@ -905,6 +936,10 @@ static int emit_io_socket_typed(Compiler *c, int id, const NodeTable *nt, const 
                  ts, r, ts, ts, ts);
     }
     else buf_printf(b, "sp_sock_accept(%s)", r);
+    return 1;
+  case SOCK_OP_SYSACCEPT:
+    if (argc != 0) return 0;
+    buf_printf(b, "sp_sock_sysaccept%s(%s)", program_makes_socket_class(c) ? "_answer" : "", r);
     return 1;
   case SOCK_OP_ADDR_ARR:
     if (argc == 0) { buf_printf(b, "sp_sock_addr(%s, %d)", r, sa->flag); return 1; }
@@ -946,7 +981,7 @@ static int emit_io_socket_typed(Compiler *c, int id, const NodeTable *nt, const 
     if (argc == 1 && !nt_argv_has_splat(nt, argv, argc)) {
       int ts = ++g_tmp;
       buf_printf(b, "({ const char *_t%d = ", ts);
-      emit_str_expr(c, argv[0], b);
+      emit_sockaddr_expr(c, argv[0], b);
       buf_printf(b, "; %s_sa(%s, _t%d, (sp_int)sp_str_byte_len(_t%d)); })", sa->fn, r, ts, ts);
       return 1;
     }

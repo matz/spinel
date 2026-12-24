@@ -32,8 +32,11 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   return NULL;
 }
 
+static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta);
+static void fx_display_note(const FxMethod *m);
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
+  fx_display_note(m);
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
   if (m->name == const_added) fx_const_added_seen = 1;
@@ -3304,7 +3307,7 @@ static const char *fx_obj_text(int cls_id, void *p, const char *name) {
     sp_RbVal r = sp_box_nil();
     if (fx_location_core(obj, name, 0, NULL, NULL, &r)) return sp_poly_to_s(r);
   }
-  const char *s = fx_main_like(obj) ? NULL : fx_user_string(obj, name);
+  const char *s = fx_main_like(obj) ? NULL : SP_PP_USER(fx_user_string(obj, name));
   if (s) return s;
   return name[0] == 't' ? fx_default_to_s(cls_id, p) : fx_default_inspect(cls_id, p);
 }
@@ -3323,7 +3326,118 @@ static sp_RbVal fx_bsub_text(FxClass *k, void *p, const char *name, int *found) 
   }
   sp_RbVal v = sp_box_obj(p, fx_bsub_cls_id(k));
   SP_GC_ROOT_RBVAL(v);
-  return sp_box_str_new(sp_poly_to_s(fx_invoke(m, v, 0, NULL)));
+  return sp_box_str_new(SP_PP_USER(sp_poly_to_s(fx_invoke(m, v, 0, NULL))));
+}
+
+/* The builtin value whose own to_s ('t') or inspect ('i') runs now, or 0: the hook below leaves it to the runtime once */
+static SP_TLS sp_RbVal fx_display_own;
+static SP_TLS char fx_display_skip;
+
+static sp_RbVal fx_display_builtin(sp_RbVal v, char which) {
+  fx_display_own = v;
+  fx_display_skip = which;
+  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  fx_display_skip = 0;
+  return r;
+}
+
+/* The inspect, or the to_s, that the program gives a builtin value (sp_builtin_display_fn): by a subclass, by a
+   method of the object alone, or by the builtin class opened again. */
+static sp_RbVal fx_display_text(sp_RbVal v, int inspect, int *found) {
+  const sp_sym s = sp_sym_intern(inspect ? "inspect" : "to_s");
+  FxClass *k = fx_lookup_class(v);
+  FxMethod *m = k ? fx_find_method(k, s) : NULL;
+  if (!m) return sp_box_nil();
+  /* one of Object or Kernel comes after that of the builtin class */
+  const char *on = m->owner->name;
+  if (m->owner == L.object || !strcmp(on, "Kernel") || !strcmp(on, "BasicObject")) {
+    const FxClass *b = fx_builtin_method_owner(fx_class_of(v), s, 0);
+    if (b && b != L.object && strcmp(b->name, "Kernel")) return sp_box_nil();
+  }
+  SP_GC_ROOT_RBVAL(v);
+  *found = 1;
+  return sp_box_str_new(SP_PP_USER(sp_poly_to_s(fx_invoke(m, v, 0, NULL))));
+}
+
+static sp_RbVal (*fx_display_kernel)(sp_RbVal v, int inspect, int *found);
+static int fx_display_plain;   /* a builtin class or a module has such a method, so an Integer or nil can have it */
+
+static sp_RbVal fx_hook_display(sp_RbVal v, int inspect, int *found) {
+  if (v.tag != SP_TAG_OBJ && !fx_display_plain && !fx_display_kernel && !fx_is_string(v)) {
+    *found = 0;
+    return v;
+  }
+  const int own = fx_display_skip == (inspect ? 'i' : 't') && fx_display_own.tag == v.tag && fx_display_own.v.p == v.v.p;
+  fx_display_skip = 0;
+  *found = 0;
+  /* a class and an object of the program have hooks of their own, a String is its to_s, and pp lays out an Array, a
+     Hash, a Range and a MatchData itself */
+  if (own || v.tag == SP_TAG_CLASS || fx_is_fx_object(v) || (!inspect && fx_is_string(v)) ||
+      (v.tag == SP_TAG_OBJ && sp_pp_printing && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
+                                                      sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MATCHDATA)))
+    goto runtime;
+  /* (a value of a builtin class itself, with no method of its own) */
+  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
+  sp_RbVal r = sp_box_nil();
+  if (!(v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))) FX_HOOKED(r = fx_display_text(v, inspect, found));
+  if (!*found && fx_display_kernel) r = fx_display_kernel(v, inspect, found);
+  if (*found) return r;
+runtime:
+  /* the runtime writes the to_s of these by sp_poly_inspect, which is not their inspect of the program */
+  if (!inspect && v.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MUTEX ||
+                                          v.cls_id == SP_BUILTIN_QUEUE || v.cls_id == SP_BUILTIN_CONDVAR)) {
+    fx_display_own = v;
+    fx_display_skip = 'i';
+  }
+  return sp_box_nil();
+}
+
+/* The KeyError of a fetch, with the receiver and the key. An error in the inspect of the key leaves the default text
+   of the key, and an inspect of more than 65 characters is cut, as in CRuby. */
+static __attribute__((noreturn)) void fx_key_missing(sp_RbVal r, sp_RbVal key) {
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(key);
+  const char *text = NULL;
+  SP_GC_ROOT_STR(text);
+  if (key.tag != SP_TAG_OBJ) text = sp_poly_inspect(key);
+  else {
+    const int depth = fx_fs()->depth, catch_top = sp_catch_top, brk_top = sp_brk_top;
+    sp_proc_home *ret_head = sp_proc_ret_head;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      text = sp_poly_inspect(key);
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      if (sp_unwind_kind == SP_UNWIND_NONE && !strcmp(fx_caught().cls, "FiberKillSignal")) fx_reraise(fx_caught());
+      sp_catch_top = catch_top;
+      sp_brk_top = brk_top;
+      sp_proc_ret_head = ret_head;
+      sp_unwind_kind = SP_UNWIND_NONE;
+      text = sp_sprintf("#<%s:0x%016llx>", fx_class_of(key)->name, (unsigned long long)(uintptr_t)key.v.p);
+    }
+  }
+  size_t chars = 0, cut = 0;
+  for (size_t i = 0; text[i]; i++)
+    if (((unsigned char)text[i] & 0xC0) != 0x80 && ++chars == 63) cut = i;
+  if (chars > 65) text = sp_sprintf("%.*s...", (int)cut, text);
+  sp_exc_stage_recv(r);
+  sp_exc_stage_key(key);
+  sp_raise_cls("KeyError", sp_sprintf("key not found: %s", text));
+}
+
+/* The hook costs a call for each value that the runtime writes, so it is there only once the program has such a method. */
+static void fx_display_note(const FxMethod *m) {
+  static sp_sym inspect = -1, to_s = -1;
+  if (inspect < 0) { inspect = sp_sym_intern("inspect"); to_s = sp_sym_intern("to_s"); }
+  if (m->name != inspect && m->name != to_s) return;
+  const FxClass *k = m->owner;
+  while (k && !k->is_module && !k->singleton && k->cls_id >= FX_CLS_BASE && k != L.object) k = k->super;
+  if (!k || (k == L.object && m->owner != L.object)) return;
+  if (k == m->owner && !k->singleton) fx_display_plain = 1;
+  if (sp_builtin_display_fn == fx_hook_display) return;
+  fx_display_kernel = sp_builtin_display_fn;
+  sp_builtin_display_fn = fx_hook_display;
 }
 
 /* The hooks answer a String box and set *found, as the runtime asks

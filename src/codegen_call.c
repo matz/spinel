@@ -7997,10 +7997,30 @@ int poly_pred_kind(const char *name, int argc) {
 
 /* Can the value of node, held as t, be a nil that t's slot keeps as NULL
    (a Symbol's as its nil id)? A user object's is asked by its own arms. */
+/* (a Time is nil only in a local no write has reached, or one a write of
+   which stores such a local or nil: `y = x`; the value of `(a; x)` is x's) */
+static int time_read_may_be_nil(Compiler *c, int node, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d < 16 && nt_kind(nt, node) == NK_ParenthesesNode; d++) {
+    int body = nt_ref(nt, node, "body"), cnt = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
+    if (cnt < 1) return 1;
+    node = st[cnt - 1];
+  }
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_NilNode) return 1;
+  if (k != NK_LocalVariableReadNode || depth > 8) return 0;
+  const char *nm = nt_str(nt, node, "name");
+  if (du_read_maybe_unset(c, node, nm)) return 1;
+  Scope *sc = comp_scope_of(c, node);
+  int si = sc ? (int)(sc - c->scopes) : -1;
+  for (int w = si >= 0 && nm ? comp_lvw_first_valued(c, si, nm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, si, nm))
+    if (nt_kind(nt, w) == NK_LocalVariableWriteNode && time_read_may_be_nil(c, nt_ref(nt, w, "value"), depth + 1))
+      return 1;
+  return 0;
+}
 int class_test_null_nil(Compiler *c, int node, TyKind t) {
-  /* (a Time is nil only in a local no write has reached) */
-  if (t == TY_TIME)
-    return nt_kind(c->nt, node) == NK_LocalVariableReadNode && du_read_maybe_unset(c, node, nt_str(c->nt, node, "name"));
+  if (t == TY_TIME) return time_read_may_be_nil(c, node, 0);
   return (t == TY_SYMBOL || (ty_null_is_nil(t) && !ty_is_object(t))) &&
          node_may_be_null_nil(c, node) && nt_kind(c->nt, node) != NK_SymbolNode && repr_of(c, node).may_nil;
 }

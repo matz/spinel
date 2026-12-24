@@ -38770,6 +38770,13 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     /* (an Integer one read before any write has run, as a Float one) */
     return g && (g->type == TY_FLOAT || g->type == TY_INT) && !gvar_seeded_before_read(c, rn);
   }
+  /* A constant typed nil holds nothing else, as such a global does, by name
+     or by path. */
+  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
+    const char *cn = const_key_at(c, v);
+    LocalVar *k = cn ? comp_const(c, cn) : NULL;
+    if (k && k->type == TY_NIL) return 1;
+  }
   /* A constant holds nil where a write of it can leave one: it is boxed so
      only after inference (widen_nullable_keyed_hash_literals), and a
      parameter it is the default of, or a method answering it, would keep

@@ -2679,8 +2679,8 @@ int poly_block_call_needs_dispatch(Compiler *c, int id);
    kind (cplan_each_split, outside either of its arms)? (codegen_iter.c) */
 int each_split_applies(Compiler *c, int id);
 /* The condition the dispatch's enum-proc arm tests `_t<tv>` with: an Array,
-   Hash, Range, String Range or Enumerator (codegen_poly_plan.c) */
-void emit_penum_kind_test(Buf *b, int tv);
+   Hash, Range, String Range, Enumerator or an IO's lines (codegen_poly_plan.c) */
+void emit_penum_kind_test(Compiler *c, int id, const char *name, Buf *b, int tv);
 int poly_struct_walks(Compiler *c, int id, int k, const char *name);
 /* the `&& ...` that keeps an Array (or Hash) subclass instance whose class answers
    `name` itself out of a builtin arm's test of `_t<tv>` (codegen_poly_plan.c) */

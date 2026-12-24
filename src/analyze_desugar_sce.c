@@ -3236,6 +3236,191 @@ static void dmu_own_rename(NodeTable *nt, int node, const DmuOwn *o, const char 
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dmu_own_rename(nt, _ch, o, pfx); }
 }
+/* `st`, a statement of a class body, and the statement lists of its branches: an `if`'s, `unless`'s or
+   `case`'s, at any depth. A loop there defines where its branch runs. */
+static void dmu_branch_lists(const NodeTable *nt, int st, int **out, int *no) {
+  if (st < 0) return;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_StatementsNode) {
+    xc_push(out, no, st);
+    int n = 0; const int *b = nt_arr(nt, st, "body", &n);
+    for (int i = 0; i < n; i++) dmu_branch_lists(nt, b[i], out, no);
+  }
+  else if (k == NK_IfNode || k == NK_UnlessNode || k == NK_WhenNode || k == NK_ElseNode) {
+    dmu_branch_lists(nt, nt_ref(nt, st, "statements"), out, no);
+    if (k == NK_IfNode) dmu_branch_lists(nt, nt_ref(nt, st, "subsequent"), out, no);
+    if (k == NK_UnlessNode) dmu_branch_lists(nt, nt_ref(nt, st, "else_clause"), out, no);
+  }
+  else if (k == NK_CaseNode) {
+    int n = 0; const int *w = nt_arr(nt, st, "conditions", &n);
+    for (int i = 0; i < n; i++) dmu_branch_lists(nt, w[i], out, no);
+    dmu_branch_lists(nt, nt_ref(nt, st, "else_clause"), out, no);
+  }
+}
+
+static int dmu_visibility_word(const char *m) {
+  return visibility_of_name(m) || sp_streq(m, "private_class_method") || sp_streq(m, "public_class_method") ||
+         sp_streq(m, "module_function");
+}
+static const char *dmu_literal_name(const NodeTable *nt, int id) {
+  if (id < 0) return NULL;
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+}
+/* the elements of the literal Array a statement loops over, -1 where it is no such loop */
+static int dmu_loop_elements(const NodeTable *nt, int st, const int **el) {
+  if (nt_kind(nt, st) != NK_CallNode) return -1;
+  int blk = nt_ref(nt, st, "block"), r = nt_ref(nt, st, "receiver");
+  if (blk < 0 || r < 0 || nt_kind(nt, r) != NK_ArrayNode) return -1;
+  int n = 0; *el = nt_arr(nt, r, "elements", &n);
+  return n;
+}
+/* The names the visibility words of the class bodies spell, each opening of a class together: NULL where a word's
+   argument is no literal. A bare word is asked of the body it stands in (dmu_bare_ahead). */
+typedef struct { const char *cls, *name; } DmuVis;
+typedef struct { DmuVis *v; int n, cap; } DmuVisList;
+static const char *dmu_vis_class(const NodeTable *nt, int node) {
+  const char *k = class_def_name(nt, node), *seg;
+  if (!k) return "";
+  seg = strrchr(k, ':');
+  return seg ? seg + 1 : k;
+}
+/* The argument a visibility word's names start at, -1 for any other call (`send(:private, :b)`: the word is the
+   first argument, which may be computed) */
+static int dmu_vis_from(const NodeTable *nt, int node) {
+  if (nt_kind(nt, node) != NK_CallNode) return -1;
+  const char *m = nt_str(nt, node, "name");
+  int r = nt_ref(nt, node, "receiver"), an = 0;
+  if (!m || (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !nt_is_const_ref_kind(nt_kind(nt, r)))) return -1;
+  if (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send")) {
+    const int *av = nt_call_args(nt, node, &an);
+    const char *w = an > 0 ? dmu_literal_name(nt, av[0]) : NULL;
+    return an > 0 && (!w || dmu_visibility_word(w)) ? 1 : -1;
+  }
+  return dmu_visibility_word(m) ? 0 : -1;
+}
+static void dmu_vis_gather(const NodeTable *nt, int node, const char *cls, DmuVisList *out) {
+  if (node < 0 || nt_is_class_or_mod_kind(nt_kind(nt, node))) return;
+  int from = dmu_vis_from(nt, node), an = 0;
+  if (from >= 0) {
+    const int *av = nt_call_args(nt, node, &an);
+    for (int a = from; a < an; a++) {
+      SP_VEC_ENSURE(out->v, out->cap, out->n + 1, 16);
+      out->v[out->n].cls = cls;
+      out->v[out->n++].name = nt_kind(nt, av[a]) == NK_DefNode ? nt_str(nt, av[a], "name") : dmu_literal_name(nt, av[a]);
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) dmu_vis_gather(nt, ch, cls, out);
+}
+static int dmu_vis_cmp(const void *a, const void *b) {
+  const DmuVis *x = a, *y = b;
+  int d = strcmp(x->cls, y->cls);
+  return d ? d : strcmp(x->name ? x->name : "", y->name ? y->name : "");
+}
+static void dmu_vis_build(const NodeTable *nt, DmuVisList *out) {
+  for (int id = 0; id < nt->count; id++)
+    if (class_def_opens_frame(nt, id)) dmu_vis_gather(nt, class_def_body(nt, id), dmu_vis_class(nt, id), out);
+  if (out->n > 1) qsort(out->v, (size_t)out->n, sizeof *out->v, dmu_vis_cmp);
+}
+/* May a word of class cls name `name` (any name, for NULL)? */
+static int dmu_vis_names(const DmuVisList *w, const char *cls, const char *name) {
+  int lo = 0, hi = w->n;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(w->v[mid].cls, cls) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= w->n || !sp_streq(w->v[lo].cls, cls)) return 0;
+  if (!name || !w->v[lo].name) return 1;   /* (a word of no literal sorts first) */
+  DmuVis key = { cls, name };
+  return bsearch(&key, w->v, (size_t)w->n, sizeof *w->v, dmu_vis_cmp) != NULL;
+}
+/* May a word of class cls name a method loop `node` defines? el and ne are the elements of the loop node stands
+   in, var its variable; *defines counts the definers met */
+static int dmu_loop_named(const NodeTable *nt, int node, const DmuVisList *w, const char *cls, const int *el, int ne,
+                          const char *var, int *defines) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode) { ++*defines; return dmu_vis_names(w, cls, nt_str(nt, node, "name")); }
+  if (k == NK_CallNode) {
+    const char *m = nt_str(nt, node, "name");
+    if (m && is_define_method_name(m)) {
+      int an = 0;
+      const int *av = nt_call_args(nt, node, &an);
+      const char *name = an > 0 ? dmu_literal_name(nt, av[0]) : NULL;
+      const char *read = an > 0 && nt_kind(nt, av[0]) == NK_LocalVariableReadNode ? nt_str(nt, av[0], "name") : NULL;
+      ++*defines;
+      if (name || !read || !var || ne <= 0 || !sp_streq(read, var)) return dmu_vis_names(w, cls, name);
+      for (int e = 0; e < ne; e++)
+        if (dmu_vis_names(w, cls, dmu_literal_name(nt, el[e]))) return 1;
+      return 0;
+    }
+    int blk = nt_ref(nt, node, "block"), r = nt_ref(nt, node, "receiver");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode) {
+      int bp = nt_ref(nt, blk, "parameters");
+      int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+      int rn = 0; const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+      var = rn == 1 ? nt_str(nt, rq[0], "name") : NULL;
+      ne = r >= 0 && nt_kind(nt, r) == NK_ArrayNode ? (el = nt_arr(nt, r, "elements", &ne), ne) : -1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (dmu_loop_named(nt, ch, w, cls, el, ne, var, defines)) return 1;
+  return 0;
+}
+/* Does a bare word of the body stand ahead of (or in) one of the loops marked? */
+static int dmu_bare_ahead(const NodeTable *nt, int node, const int *loops, int nloops, int *bare) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  int from = dmu_vis_from(nt, node), an = 0;
+  if (from >= 0) {
+    nt_call_args(nt, node, &an);
+    if (an <= from) *bare = 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (dmu_bare_ahead(nt, ch, loops, nloops, bare)) return 1;
+  for (int i = 0; *bare && i < nloops; i++)
+    if (loops[i] == node) return 1;
+  return 0;
+}
+/* Can something of class frame `id` set the visibility of a method a loop in one of its branches (lists but the
+   first) defines? Those loops stay as written then. */
+static int dmu_branch_visibility(const NodeTable *nt, int id, const int *lists, int nlists, const DmuVisList *w) {
+  const char *cls = dmu_vis_class(nt, id);
+  if (nt_kind(nt, id) == NK_SingletonClassNode) return 1;
+  int *loops = NULL, nloops = 0, kept = 0;
+  for (int l = 1; l < nlists && !kept; l++) {
+    int n = 0; const int *st = nt_arr(nt, lists[l], "body", &n);
+    for (int i = 0; i < n && !kept; i++) {
+      int blk = nt_kind(nt, st[i]) == NK_CallNode ? nt_ref(nt, st[i], "block") : -1;
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+      int defines = 0;
+      xc_push(&loops, &nloops, st[i]);
+      kept = dmu_loop_named(nt, st[i], w, cls, NULL, -1, NULL, &defines) || (!defines && dmu_vis_names(w, cls, NULL));
+    }
+  }
+  int bare = 0;
+  if (nloops && !kept) kept = dmu_bare_ahead(nt, class_def_body(nt, id), loops, nloops, &bare);
+  free(loops);
+  return kept;
+}
+/* Does the loop's body choose what it defines (a condition outside the define_methods' blocks)? A copy in a
+   branch of the class body would not keep the choice, so such a loop stays as written. */
+static int dmu_chooses(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_AndNode || k == NK_OrNode ||
+      k == NK_WhileNode || k == NK_UntilNode) return 1;
+  if (k == NK_BlockNode) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) if (dmu_chooses(nt, ch)) return 1;
+  return 0;
+}
+
 /* A copy of the loop's body stands one block out: a local outside the loop's block, nest the blocks between, is one
    scope nearer */
 static void dmu_lift_locals(NodeTable *nt, int node, int nest) {
@@ -3544,6 +3729,8 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
   dmu_runs_code = -1;
   dmu_freeze_kept = -1;
   dmu_reflect_grows = 1;   /* (1: gathered whole at the first ask) */
+  DmuVisList vis = { 0 };
+  dmu_vis_build(nt, &vis);
   /* (a round unrolls each loop of a body that stands alone, one of the others; a loop leaves the program as
      it is unrolled, so a round with nothing to unroll comes) */
   for (;;) {
@@ -3557,8 +3744,14 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
     DmuConsts dc = { 0 };
     for (int id = 0; id < n0; id++) {
       if (!class_def_opens_frame(nt, id) && !((want & DMU_DEFINES) && nt_kind(nt, id) == NK_SingletonClassNode && dmu_class_self(nt, comp_parent_map(c), id))) continue;
-      int body = class_def_body(nt, id);
-      if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+      int frame = class_def_body(nt, id);
+      if (frame < 0 || nt_kind(nt, frame) != NK_StatementsNode) continue;
+      int *lists = NULL, nlists = 0;
+      dmu_branch_lists(nt, frame, &lists, &nlists);
+      /* (the loops of a body whose branches set visibility stay as they are) */
+      if (nlists > 1 && dmu_branch_visibility(nt, id, lists, nlists, &vis)) nlists = 1;
+      for (int l = 0; l < nlists; l++) {
+      int body = lists[l];
       int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
       int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
       if (bn > 0) memcpy(bb, bb0, sizeof(int) * (size_t)bn);
@@ -3567,7 +3760,9 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
       int *wv = NULL, cwv = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (bb[i] < n0 && (!hit || dmu_stands_alone(nt, bb[i], named)) && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        int blk = l && nt_kind(nt, bb[i]) == NK_CallNode ? nt_ref(nt, bb[i], "block") : -1;
+        int chooses = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && dmu_chooses(nt, nt_ref(nt, blk, "body"));
+        if (!chooses && bb[i] < n0 && (!hit || dmu_stands_alone(nt, bb[i], named)) && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
           for (int m = 0; m + 1 < np && !named; m++) named = dmu_mentions_const(nt, part[m]);   /* (the last is the table) */
           hit = 1;
@@ -3584,6 +3779,8 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
       anh_free(&wn); free(wv);
       if (hit) { nt_node_set_arr(nt, body, "body", out, no); any = changed = 1; }
       free(out); free(bb);
+      }
+      free(lists);
     }
     free(recv_of);
     dmu_consts_free(&dc);
@@ -3596,6 +3793,7 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
   dmu_reflect_grows = 0;
   dmu_macro_names = NULL;
   anh_free(&macros);
+  free(vis.v);
   return changed;
 }
 int desugar_table_loop_const_sets(Compiler *c) { return dmu_unroll_loops(c, DMU_CONST_SETS); }

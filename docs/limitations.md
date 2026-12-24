@@ -158,11 +158,8 @@ closes the connection, where CRuby raises `EOFError` and leaves the server
 waiting for the rest. And a request with a `body_stream` is not sent again
 after its connection fails, where CRuby sends an idempotent one again
 with what is left of the stream. Go's `Transport` and Crystal do the same.
-A program whose stream and `Content-Length` agree sees no difference. `URI` parses into URI::HTTP, HTTPS, FTP, File, WS, WSS, MailTo or Generic
-by scheme, but there is no URI::LDAP and no scheme registry to add a class
-to (`URI.register_scheme`, `URI.scheme_list`). `#route_to`/`#route_from`,
-`URI.extract`, `URI.regexp` and `#find_proxy` are absent, and the component
-writers do not validate what they are given. An https request needs the
+A program whose stream and `Content-Length` agree sees no difference. `URI` parses into URI::HTTP, HTTPS, FTP, File, WS, WSS, MailTo, LDAP, LDAPS
+or Generic by scheme, and there is no `URI.parser=`. An https request needs the
 `openssl` package below; `require "net/https"` loads both, as in CRuby.
 
 **TLS / `openssl`.** The `openssl` package binds the system libssl and

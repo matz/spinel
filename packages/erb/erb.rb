@@ -12,23 +12,32 @@
 # is its own result, through result and run too, and ERB::Util's escapes
 # need no eval and answer as CRuby's.
 class ERB
+  VERSION = "6.0.7"
+
+  def self.version = VERSION
+
   def initialize(input, trim_mode: nil, eoutvar: "_erbout")
-    @input = input
+    # A copy: CRuby compiles the template here, so a later change to the
+    # caller's String does not reach it.
+    @input = input.dup
     # Only "-" is supported; "<>", ">" and "%" change the output in
     # ways this renderer does not reproduce.
     unless trim_mode.nil? || trim_mode == "-"
       raise NotImplementedError, "ERB trim_mode #{trim_mode.inspect}: only \"-\" is supported"
     end
     @trim = trim_mode == "-"
-    @filename = ""
+    @encoding = input.encoding
+    @filename = nil
     @lineno = 0
   end
 
-  attr_reader :filename
-  attr_accessor :lineno
+  attr_reader :encoding
+  attr_accessor :filename, :lineno
 
-  def filename=(name)
-    @filename = name
+  # erb.location = [filename, lineno]
+  def location=((filename, lineno))
+    @filename = filename
+    @lineno = lineno if lineno
   end
 
   def src
@@ -37,7 +46,8 @@ class ERB
 
   def result(_binding = nil)
     raise NotImplementedError, "ERB#result needs eval; render with result_with_hash" if @input.include?("<%")
-    @input
+    # a String of the caller's own, never the template
+    @input.dup
   end
 
   def run(b = nil)
@@ -45,7 +55,32 @@ class ERB
     nil
   end
 
+  # The words `<%= word %>` reads as Ruby's own and not as a local.
+  RESERVED = %w[
+    BEGIN END __ENCODING__ __FILE__ __LINE__ alias and begin break case class
+    def defined? do else elsif end ensure false for if in module next nil not
+    or redo rescue retry return self super then true undef unless until when
+    while yield
+  ]
+  LOCAL_NAME = /\A[a-z_[^\x00-\x7F]][a-zA-Z0-9_[^\x00-\x7F]]*\z/
+
+  # The Hash's values by the name of the local each is bound to. A key that
+  # cannot name one is refused, as the binding CRuby sets them in refuses it.
+  private def template_locals(vars)
+    locals = {}
+    vars.keys.each do |key|
+      unless key.is_a?(Symbol) || key.is_a?(String)
+        raise TypeError, "#{key.inspect} is not a symbol nor a string"
+      end
+      name = key.to_s
+      raise NameError, "wrong local variable name '#{name}' for ERB" unless name.match?(LOCAL_NAME)
+      locals[name] = vars[key]
+    end
+    locals
+  end
+
   def result_with_hash(vars)
+    locals = template_locals(vars)
     s = @input
     out = (+"").force_encoding(s.encoding)
     # Every delimiter the scan looks for (`<%`, `%>`, `-`, the newline
@@ -93,7 +128,7 @@ class ERB
       text.force_encoding(s.encoding) if restore_enc
       out << text
       close = scan.byteindex("%>", inner_start)
-      raise SyntaxError, "#{@filename}: unterminated ERB tag" if close.nil?
+      raise SyntaxError, "#{@filename || "(erb)"}: unterminated ERB tag" if close.nil?
       body = scan.byteslice(inner_start, close - inner_start)
       i = close + 2
       # `-%>`: the newline after the tag goes
@@ -117,16 +152,25 @@ class ERB
         next
       elsif body.start_with?("=")
         name = body[1, body.length - 1].strip
-        unless name.match?(/\A[a-z_][a-zA-Z0-9_]*\z/)
+        # a word of the language is no local, whatever the Hash holds
+        if RESERVED.include?(name)
+          case name
+          when "nil" then next
+          when "true", "false" then out << name
+          when "self" then out << "main"
+          when "__FILE__", "__LINE__", "__ENCODING__"
+            raise NotImplementedError, "ERB tag <%#{body}%> needs eval; a compiled program renders <%= name %> from result_with_hash only"
+          else raise SyntaxError, "ERB tag <%#{body}%>: unexpected '#{name}'"
+          end
+          next
+        end
+        unless name.match?(LOCAL_NAME)
           raise NotImplementedError, "ERB tag <%#{body}%> needs eval; a compiled program renders <%= name %> from result_with_hash only"
         end
-        if vars.key?(name.to_sym)
-          out << vars[name.to_sym].to_s
-        elsif vars.key?(name)
-          out << vars[name].to_s
-        else
-          raise NameError, "undefined local variable or method '#{name}' for an instance of ERB"
+        unless locals.key?(name)
+          raise NameError, "undefined local variable or method '#{name}' for main"
         end
+        out << locals[name].to_s
       else
         raise NotImplementedError, "ERB tag <%#{body}%> needs eval; a compiled program renders <%= name %> from result_with_hash only"
       end

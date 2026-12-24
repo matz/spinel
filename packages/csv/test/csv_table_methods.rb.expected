@@ -1,0 +1,95 @@
+#<CSV::Table mode:col_or_row row_count:4>
+name,qty
+foo,1
+bar,2
+baz,
+
+#<CSV::Table mode:col row_count:4>
+name,qty
+foo,1
+bar,2
+baz,
+
+:col_or_row
+#<CSV::Table mode:col_or_row row_count:10>
+n
+1
+2
+3
+4
+5
+[{"name" => "foo", "qty" => "1"}, {"name" => "bar", "qty" => "2"}]
+"baz"
+["1", "2", nil]
+[nil, nil, nil]
+nil
+:col
+["1", "2", nil]
+["foo", "bar", "baz"]
+3
+"name"
+["foo", "bar", "baz"]
+"qty"
+["1", "2", nil]
+:row
+{"name" => "bar", "qty" => "2"}
+:col_or_row
+TypeError
+name,qty,new
+x,7,0
+p,q,r
+s,t
+["name", "qty", "new"]
+name,qty
+foo,5
+bar,5
+baz,5
+7
+[["name", "qty"], ["foo", "1"], ["bar", "2"], ["baz", nil], ["k", 4], ["m"], ["l", 5], ["n", 6]]
+{"name" => "foo", "qty" => "1"}
+["bar", "baz", "k", "m", "l", "n"]
+[{"qty" => "2"}, {"qty" => 4}]
+[["qty"], [nil], [], [5], [6]]
+[["foo", "bar", "baz"], ["1", "2", nil]]
+name,qty
+foo,1
+bar,2
+qty
+1
+2
+
+{"name" => "foo", "qty" => "1"}
+3
+[["name", ["foo", "bar", "baz"]], ["qty", ["1", "2", nil]]]
+3
+2
+{"name" => "foo", "qty" => "1"}
+2
+["foo", "bar", "baz"]
+[{"name" => "foo", "qty" => "1"}, {"name" => "baz", "qty" => nil}]
+2
+[["1", "foo"], ["2", "bar"], [nil, "baz"]]
+[["1"], ["2"], [nil]]
+"foo"
+"bar"
+nil
+true
+true
+false
+false
+foo,1
+bar,2
+baz,
+name;qty
+foo;1
+name,qty
+foo,1
+bar,2
+name,qty
+[["a", "b"], [1, 2], [1, 2]]
+[]
+["q"]
+"q\n"
+["name", "qty", "extra"]
+[1, 1, 1]
+[{"name" => "foo", "qty" => "1", "extra" => 1}, {"name" => "bar", "qty" => "2", "extra" => 1}, {"name" => "baz", "qty" => nil, "extra" => 1}]

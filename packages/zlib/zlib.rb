@@ -1286,11 +1286,10 @@ module Zlib
 
     # closes the IO too, unless #finish already ended the stream (then a no-op)
     def close
-      return nil if @finished
-      __open_check
+      return nil if @closed
       @closed = true
-      @io.close
-      nil
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 
@@ -1462,8 +1461,15 @@ module Zlib
       @flush_owed = false
     end
 
-    # With sync on, the write is deflated with SYNC_FLUSH, as CRuby's.
-    def write(str)
+    # Answers how many bytes it wrote. With sync on, each write is deflated
+    # with SYNC_FLUSH, as CRuby's.
+    def write(*strs)
+      size = 0
+      strs.each { |str| size += __write(str) }
+      size
+    end
+
+    def __write(str)
       __open_check
       s = str.to_s
       __pay_flush
@@ -1476,7 +1482,7 @@ module Zlib
     end
 
     def <<(str)
-      write(str)
+      __write(str)
       self
     end
 
@@ -1495,24 +1501,40 @@ module Zlib
       self
     end
 
-    def puts(str = "")
-      s = str.to_s
-      write(s.end_with?("\n") ? s : "#{s}\n")
+    # A line for each argument, an Array's elements each their own.
+    def puts(*args)
+      __write("\n") if args.empty?
+      args.each { |a| __puts(a, []) }
       nil
+    end
+
+    # `within` holds the Arrays being written, to stop at one inside itself
+    def __puts(a, within)
+      list = a.is_a?(Array) ? a : (a.respond_to?(:to_ary) ? a.to_ary : nil)
+      if list.nil?
+        s = a.to_s
+        return __write(s.end_with?("\n") ? s : "#{s}\n")
+      end
+      return __write("[...]\n") if within.any? { |w| w.equal?(list) }
+      within.push(list)
+      list.each { |e| __puts(e, within) }
+      within.pop
+      0
     end
 
     def print(*args)
-      args.each { |a| write(a.to_s) }
+      args.each { |a| __write(a) }
       nil
     end
 
-    def printf(fmt, *args)
-      write(format(fmt, *args))
+    def printf(fmt = (raise ArgumentError, "too few arguments"), *args)
+      __write(format(fmt, *args))
       nil
     end
 
     def putc(c)
-      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s.byteslice(0, 1))   # one byte, as CRuby's
+      raise TypeError, "no implicit conversion from nil to integer" if c.nil?
+      __write(c.is_a?(String) ? c.byteslice(0, 1) : (Zlib.__flush_mode(c, 0) & 0xff).chr)   # one byte, as CRuby's
       c
     end
 
@@ -1551,14 +1573,13 @@ module Zlib
       @io
     end
 
-    # finishes the member and closes the IO; a no-op after #finish. (The IO
-    # #finish answers is closed as it comes, with no local between: a local
-    # typed apart from #finish's boxed answer made C that did not compile in
-    # a large program.)
+    # finishes the member and closes the IO, which is the answer; a no-op
+    # after #finish or another #close
     def close
       return nil if @finished
-      finish.close
-      nil
+      finish
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 end

@@ -928,8 +928,10 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     if (sl == 0) return;
     static const char UU[] =
       "`!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_";
+    /* the count is the bytes a line takes, a multiple of 3 up to 63; less than 3 or none is 45 */
+    size_t per = count < 3 ? 45 : count > 63 ? 63 : (size_t)(count / 3 * 3);
     size_t groups = sl / 3 + (sl % 3 ? 1 : 0);
-    size_t lines = (sl - 1) / 45 + 1;
+    size_t lines = (sl - 1) / per + 1;
     if (groups > SIZE_MAX / 4 || lines > (SIZE_MAX - groups * 4) / 2) {
       free(*buf);
       sp_oom_die();
@@ -940,7 +942,7 @@ static void pk_str_bytes_directive(char spec, int64_t count, const char *s, size
     size_t pos = 0;
     while (pos < sl) {
       size_t ll = sl - pos;
-      if (ll > 45) ll = 45;
+      if (ll > per) ll = per;
       *dst++ = (char)(ll + 0x20);
       const unsigned char *p = (const unsigned char *)(s + pos);
       size_t i = 0;

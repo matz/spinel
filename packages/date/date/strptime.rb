@@ -279,6 +279,8 @@ class Date
           hash[:sec_fraction] = Rational(n, 10**(str_sc.pos - osi))
 
         when 110, 116 # 'n', 't'
+          # (at the end of the string any conversion fails, these too)
+          throw(:sp_fail) if str_sc.eos?
           str_sc.pos = sp_run(str, str_sc.pos, ' ', hash)
 
         when 80, 112 # 'P', 'p'

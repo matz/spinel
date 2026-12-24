@@ -2090,6 +2090,17 @@ int builtin_owns_instance_method(const char *cls, const char *m) {
   const BmtMemSlot *s = bmt_mem_find(t, 0, m, sp_strhash(m));
   return s && s->has && (!must || (s->flags & must));
 }
+/* See builtin_names.h. */
+int builtin_core_method_name(const char *m) {
+  if (!bmt_ht_built) bmt_tables_init();
+  if (!m) return 0;
+  unsigned h = sp_strhash(m);
+  for (size_t i = 0; i < sizeof BUILTIN_METHOD_TABLES / sizeof *BUILTIN_METHOD_TABLES; i++) {
+    const BmtMemSlot *s = bmt_mem_find(&BUILTIN_METHOD_TABLES[i], 0, m, h);
+    if (s && s->has && (!s->flags || (s->flags & 1))) return 1;
+  }
+  return 0;
+}
 /* Does builtin class or module cls own public instance method m itself, in a library the program has? */
 int builtin_owns_public_instance_method(const char *cls, const char *m) {
   const BuiltinMethodTable *t = bmt_find(cls);

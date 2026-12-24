@@ -2798,10 +2798,12 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         }
         if (sn_hold) {
           tsh = ++g_tmp;
+          /* (the handle first: what it hoists runs ahead of the declaration) */
+          Buf hb; memset(&hb, 0, sizeof hb);
+          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_String *_t%d = ", tsh);
-          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), g_pre);
-          buf_printf(g_pre, "; SP_GC_ROOT(_t%d);\n", tsh);
+          buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsh, hb.p ? hb.p : "NULL", tsh);
+          free(hb.p);
           buf_printf(&rsn, "_t%d ? sp_String_cstr(_t%d) : (const char *)NULL", tsh, tsh);
         }
         else if (sn_late != 2) {

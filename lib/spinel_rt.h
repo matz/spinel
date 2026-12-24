@@ -10459,6 +10459,8 @@ extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
    its answer, boxed, in *out (set by sp_tu_init) */
 static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
+/* the gap test of a call no arm was written for (sp_poly_cold.c) */
+sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm);
 /* is_a?/instance_of? for a poly value against a RUNTIME class value `cls` (a
    method param or other non-literal). The class's name drives the check: exact
    name match for instance_of? (and same-class is_a?), plus the builtin-ancestry

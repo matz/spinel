@@ -9242,6 +9242,16 @@ sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn) { v = sp_arr_res(v);
   if (sp_bsub_cls_fn && sp_class_kind_of_name_fn) { int k = sp_bsub_cls_fn(v); if (k >= 0) return (sp_bool)sp_class_kind_of_name_fn(k, cn); }
   return FALSE;
 }
+/* The gap test of a call the compiler wrote no arm for (emit_gap_not_implemented): where v is of one of the
+   builtin classes in cls (names, each ended by a NUL, the list by an empty one), all of which have method nm,
+   NotImplementedError naming the class and the method; any other value is answered as it is, for the miss that
+   follows. */
+sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm) {
+  for (const char *k = cls; *k; k += strlen(k) + 1)
+    if (sp_poly_kind_of_builtin(v, k))
+      sp_raise_cls("NotImplementedError", sp_sprintf("spinel: %s#%s is not supported on a value of any class", k, nm));
+  return v;
+}
 
 sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
   if (sp_poly_io_lines_p(v)) return sp_io_lines_count((sp_File *)v.v.p, 1, x);

@@ -976,6 +976,11 @@ int an_boxed_bang_enum(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
   if (!nm || is_hash_transform(nm)) return 0;
+  /* (one that only drops items stores no value of the block's into the receiver: held, it is the same Enumerator
+     the typed receiver's is, and a boxed receiver of no class that has the name raises where it is built) */
+  if ((sp_streq(nm, "select!") || sp_streq(nm, "filter!") || sp_streq(nm, "reject!") || sp_streq(nm, "keep_if") ||
+       sp_streq(nm, "delete_if")) && !an_user_defines_or_reads(c, nm))
+    return 1;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");

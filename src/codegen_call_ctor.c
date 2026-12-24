@@ -162,6 +162,7 @@ static int emit_native_share_ctor(Compiler *c, int id, int ci, const NativeMetho
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     if (ai == 0) buf_puts(b, hb.p);
+    else if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (ffi_spec_to_ty(m->args[ai]) == TY_STRING) emit_str_expr(c, argv[ai], b);
     else emit_expr(c, argv[ai], b);
   }

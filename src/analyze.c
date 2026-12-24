@@ -36157,6 +36157,30 @@ int scalar_nil_only_call(Compiler *c, int id, TyKind rt) {
    once for the call, over every site of a yield, and
    emit_nullable_scalar_nil_only asks again inside a spliced block, where
    comp_ntype answers that site's type. The two answers must be one. */
+/* A conversion or a boolean operator of nil's own on an object, which may be nil, whose class has no method of the
+   name: nil has a value there, and an object raises its class's NoMethodError */
+int nil_object_own_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver");
+  /* (self is no nil: a bare name keeps its NameError) */
+  if (!nm || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) return 0;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
+  static const char *const conv[] = { "to_a", "to_h", "to_i", "to_f", "to_c", "to_r", NULL };
+  int hit = sp_streq(nm, "rationalize") ? argc <= 1 : is_bit_op(nm) ? argc == 1 : argc == 0 && str_in(nm, conv);
+  if (!hit) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || comp_ty_value_obj(c, rt)) return 0;
+  int cid = ty_object_class(rt), nil = comp_builtin_class_named(c, "NilClass");
+  if (nil >= 0 && call_target(c, id, nil, nm, 0, NULL) >= 0) return 0;
+  if (call_target(c, id, cid, nm, 0, NULL) >= 0 || call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  if (call_attr_target(c, id, cid, nm, CT_ATTR, NULL)) return 0;
+  if (comp_subclass_answers(c, cid, nm) || comp_chain_builtin_answers(c, cid, nm)) return 0;
+  return call_target(c, id, cid, "method_missing", 0, NULL) < 0;
+}
+
 int nullable_scalar_nil_only_call(Compiler *c, int id) {
   int recv = id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_ref(c->nt, id, "receiver") : -1;
   if (recv < 0) return 0;

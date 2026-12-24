@@ -6531,12 +6531,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
         id < c->node_cap && c->poly_builtin_ty[id] == TY_UNKNOWN)
       comp_set_poly_builtin_ty(c, id, bt);
     if (!ty_is_unknown_or_void(bt) && bt != r) { *out = TY_POLY; return 1; }
-    /* (a name the rules re-derived answer nothing for, of a shape no row reads (`t.to_a(*a)`, a splat beside a
+    /* (a call with a splat the rules re-derived answer nothing for, a shape no row reads (`t.to_a(*a)` beside a
        program class's own `to_a(*)`), where the method tables say a builtin class the receiver may hold has it:
        the dispatch's builtin arm answers too, into the same slot, so the call is boxed. Typed from the program's
        methods alone, the slot was the program's answer and the builtin arm had no room: an Array raised
        NoMethodError) */
-    if (ty_is_unknown_or_void(bt) && r != TY_POLY && poly_recv_builtin_has(c, recv, name)) { *out = TY_POLY; return 1; }
+    if (ty_is_unknown_or_void(bt) && r != TY_POLY && nt_argv_has(nt, argv, argc, NT_ARG_SPLAT) &&
+        poly_recv_builtin_has(c, recv, name)) { *out = TY_POLY; return 1; }
   }
   if (found) { *out = r; return 1; }
   /* Every user method of a container-read name is still unsettled -- one

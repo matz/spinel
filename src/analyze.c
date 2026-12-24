@@ -12849,6 +12849,14 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
     if (run) mm_helper_reach(c, had), mm_helper_reach(c, cplan_missing_guard(c, had));
     return had;
   }
+  int wbody;
+  if (cplan_capture_uses_default_missing(c, k)) {
+    char head[300];
+    snprintf(head, sizeof head, "undefined method '%s' for an instance of ", sym);
+    wbody = disp_raise_no_method_self(c, sym, head, 1, -1, 0);
+  } else {
+    wbody = disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE);
+  }
   /* the capture's test, include_private passed in */
   int ask = nt_new_node(nt, "CallNode"), qargs = nt_new_node(nt, "ArgumentsNode");
   int qav[2] = { nt_new_node(nt, "SymbolNode"), nt_new_node(nt, "LocalVariableReadNode") };
@@ -12876,7 +12884,7 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
   LocalVar *plv = scope_local(&c->scopes[qs], "__rtm_p");
   if (plv) { lv_set_type(plv, TY_BOOL); plv->rbs_seeded = 1; }   /* (no call of the program passes it) */
   /* the Method's target */
-  int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE));
+  int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, wbody);
   nt_node_set_int(nt, wdef, "runs_from", id + 1);   /* (its body runs where the Method is called: past the capture) */
   nt_node_set_str(nt, wdef, "bam_sym", sym);   /* its #name and #original_name */
   nt_node_set_int(nt, wdef, "mm_test", qs + 1);
@@ -12884,7 +12892,7 @@ static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int s
   int ws = synth_def_scope(c, k, wname, wdef, run), mmi = call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL);
   /* (a forwarder of its block, inlined where what it hands the block to
      is, as the yield marking before this pass decided for the others) */
-  { c->scopes[ws].yields = c->scopes[mmi].yields; comp_touch_scope(c->scopes[ws].idx); }
+  { c->scopes[ws].yields = mmi >= 0 && c->scopes[mmi].yields; comp_touch_scope(c->scopes[ws].idx); }
   return ws;
 }
 

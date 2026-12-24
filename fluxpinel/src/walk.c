@@ -3709,6 +3709,23 @@ static sp_RbVal fx_frozen_literal(const uint8_t *p, size_t len) {
   return str;
 }
 
+/* Whether the literal n is a BINARY String: a high \x escape in a US-ASCII
+   source, or a literal of a BINARY source with no \u escape. */
+static int fx_lit_binary(const pm_node_t *n) {
+  if (!fx_other_encodings || PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_UTF8_ENCODING)) return 0;
+  return PM_NODE_FLAG_P(n, PM_STRING_FLAGS_FORCED_BINARY_ENCODING) ||
+         fx_source_of(n)->parser.encoding == PM_ENCODING_ASCII_8BIT_ENTRY;
+}
+
+static sp_RbVal fx_binary_literal(const pm_string_t *s) {
+  size_t len = pm_string_length(s);
+  char *d = sp_str_alloc(len);
+  if (len) memcpy(d, pm_string_source(s), len);
+  d[len] = 0;
+  sp_str_mark_binary(d);
+  return sp_box_str_new(d);
+}
+
 /* The collector keeps the Strings of the table (fx_hook_mark). */
 static void fx_lit_mark(void) {
   for (size_t i = 0; i < fx_lits.cap; i++)
@@ -3751,7 +3768,7 @@ static sp_RbVal fx_interpolate(FxFrame *f, const pm_node_list_t *parts) {
     const pm_node_t *p = parts->nodes[i];
     if (PM_NODE_TYPE_P(p, PM_STRING_NODE)) {
       const pm_string_t *s = &((const pm_string_node_t *)p)->unescaped;
-      v = fx_new_string(pm_string_source(s), pm_string_length(s));
+      v = fx_lit_binary(p) ? fx_binary_literal(s) : fx_new_string(pm_string_source(s), pm_string_length(s));
     } else if (PM_NODE_TYPE_P(p, PM_EMBEDDED_STATEMENTS_NODE)) {
       v = fx_eval_stmts(f, ((const pm_embedded_statements_node_t *)p)->statements);
       if (L.ctl != FX_CTL_NONE) return sp_box_nil();
@@ -5101,6 +5118,10 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     return sp_box_float(((const pm_float_node_t *)n)->value);
   case PM_STRING_NODE: {
     const pm_string_t *s = &((const pm_string_node_t *)n)->unescaped;
+    if (fx_lit_binary(n)) {
+      sp_RbVal v = fx_binary_literal(s);
+      return fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN) ? sp_poly_neg_chk(v) : v;
+    }
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))
       return fx_frozen_literal(pm_string_source(s), pm_string_length(s));
     return fx_new_string(pm_string_source(s), pm_string_length(s));
@@ -5469,6 +5490,8 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     return fx_re_literal(f, n);
+  case PM_SOURCE_ENCODING_NODE:
+    return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->parser.encoding->name));
   case PM_SOURCE_FILE_NODE: {
     const pm_string_t *s = &((const pm_source_file_node_t *)n)->filepath;
     if (fx_lit_frozen_p(n, PM_STRING_FLAGS_FROZEN))

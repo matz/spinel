@@ -29992,6 +29992,18 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     /* setter */
     const char *fk = comp_class_is_module(c, cls) ? "Module" : "Class";
     const char *fn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : cls->name;
+    /* a splat for the value (`K.public_send(:x=, *args)`): its one element,
+       boxed, after the count check; the store below reads _t<te> for it */
+    int te = -1;
+    if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_SplatNode &&
+        nt_ref(c->nt, argv[0], "expression") >= 0) {
+      int ta = ++g_tmp;
+      te = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", te, ta);
+      emit_boxed(c, nt_ref(c->nt, argv[0], "expression"), b);
+      buf_printf(b, "); sp_arity_check(_t%d->len, 1, 1, NULL); _t%d->data[0]; }); SP_GC_ROOT_RBVAL(_t%d); ",
+                 ta, ta, te);
+    }
     if (comp_is_sg_civ(cls, base)) {
       const char *ivn = ivar_name_of(base);
       HolderRef h;
@@ -30008,10 +30020,13 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       if (ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, ci, ivi)) {
         int tv = ++g_tmp;
         buf_printf(b, "({ %s _t%d = ", oint_ctype(ivt), tv);
-        if (argc < 1) buf_puts(b, oint_nil(ivt)); else emit_oint_expr(c, argv[0], ivt, b);
+        if (te >= 0) buf_printf(b, "%s(_t%d)", oint_unbox(ivt), te);
+        else if (argc < 1) buf_puts(b, oint_nil(ivt)); else emit_oint_expr(c, argv[0], ivt, b);
         buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d%s; })",
                    ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, tv,
-                   (argc >= 1 && !nullable_int_value(c, argv[0])) ? ".v" : "");
+                   (te >= 0 ? !repr_opt_producer(c, id)
+                            : argc >= 1 && !nullable_int_value(c, argv[0])) ? ".v" : "");
+        if (te >= 0) buf_puts(b, "; })");
         free(setf.p);
         return 1;
       }
@@ -30019,7 +30034,13 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       buf_puts(b, "({ ");
       emit_repr_ctype(c, repr_rendered(c, ivt, ivt_h), b);
       buf_printf(b, " _t%d = ", tv);
-      if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
+      if (te >= 0 && ivt == TY_BIGINT) buf_printf(b, "sp_poly_as_bigint_or_nil(_t%d)", te);
+      else if (te >= 0 && ivt != TY_POLY) {
+        char vn[32]; snprintf(vn, sizeof vn, "_t%d", te);
+        emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), vn, b);
+      }
+      else if (te >= 0) buf_printf(b, "_t%d", te);
+      else if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);
       else if (!ivt_h && repr_as_ty(c, argv[0]) == ivt) emit_expr(c, argv[0], b);
       else if (ivt == TY_BIGINT) {   /* (a boxed nil is the slot's NULL) */
@@ -30033,15 +30054,18 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       }
       buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d; })",
                  ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, tv);
+      if (te >= 0) buf_puts(b, "; })");
       free(setf.p);
       return 1;
     }
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-    if (argc >= 1) emit_boxed(c, argv[0], b);
+    if (te >= 0) buf_printf(b, "_t%d", te);
+    else if (argc >= 1) emit_boxed(c, argv[0], b);
     else buf_puts(b, "sp_box_nil()");
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); sg_%s_%s = _t%d; _t%d; })",
                tv, ci, fk, fn ? fn : "?", cn, base, tv, tv);
+    if (te >= 0) buf_puts(b, "; })");
     return 1;
   }
   /* getter -- through the alias table, so `class << self; alias_method

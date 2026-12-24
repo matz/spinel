@@ -22320,7 +22320,7 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
   int scalar = ct == TY_INT || ct == TY_FLOAT || ct == TY_BIGINT || ct == TY_RATIONAL || ct == TY_COMPLEX || ct == TY_STRING ||
                ct == TY_SYMBOL || ct == TY_BOOL;
   if ((ct == TY_MATCHDATA && cplan_matchdata_target(c, cond, "===") >= 0) || (ct == TY_EXCEPTION && exc_own_eq_name(c, "===")) ||
-      (subj_t == TY_EXCEPTION && scalar && !exc_converts(c))) {
+      (subj_t == TY_EXCEPTION && scalar && !(ct == TY_STRING && exc_has_to_str(c)))) {
     int tc = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, cond, tc, " ", b);
     buf_printf(b, "sp_poly_case_eq(_t%d, ", tc);

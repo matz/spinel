@@ -7546,6 +7546,20 @@ int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   return gone;
 }
+/* Does the chain of cls hold one version of the method, whatever the point it
+   is asked at? The table's answer is then the only one there is, though
+   another class's method of the name makes the name one with versions. A call
+   (id) that may run ahead of the version has another: none. */
+static int one_version_on_chain(Compiler *c, int id, int cls, int side, const char *name) {
+  int first = 0, body = 0, late = 0;
+  return cls >= 0 && ver_chain_count(c, cls, side, name, &first, &body, &late) == 1 && !body && (id < 0 ? late != 2 : late < 2);
+}
+/* --method-table-check's line for an answer the tables gave, unless it is the only one there is */
+static void table_answer_note(Compiler *c, int id, int op, int cls, unsigned flags, const char *name, int why, MtOrigin origin) {
+  if ((why == MLW_UNASKED || why == MLW_UNPLACED) && !(flags & CT_TOP) &&
+      one_version_on_chain(c, id, cls, (flags & CT_CMETHOD) != 0, name)) return;
+  mtab_table(c, id, op, cls, flags, name, why, origin);
+}
 int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *name, unsigned side, MethodLookup *ml) {
   MethodLookup own = { .def_class = -1 }, *m = ml ? ml : &own;
   *m = (MethodLookup){ .kind = ML_NONE, .def_class = -1 };
@@ -7585,7 +7599,7 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
   m->def_class = dc;
   if (tm < 0) m->kind = ML_NONE;
   else if (!planned && !undef && !ct_versioned(c, tm, name)) m->kind = ML_METHOD;   /* (a window the plan declined, or an undef it cannot place, stays declined) */
-  else if (g_method_table_check) mtab_table(c, site, op, cls, side, name, m->why, table_only ? MTO_TABLE : MTO_AT);
+  else if (g_method_table_check) table_answer_note(c, site, op, cls, side, name, m->why, table_only ? MTO_TABLE : MTO_AT);
   return tm;
 }
 /* See call_plan.h. */
@@ -7982,7 +7996,7 @@ static int cplan_hook_target_ctor(Compiler *c, int id, int ci, const char *name,
   *m = (MethodLookup){ .kind = tm >= 0 ? ML_TABLE : ML_NONE, .why = MLW_UNASKED, .def_class = dc };
   /* (a siteless ask, which every reader of a class's constructions makes with id -1, answers the table's method:
      for a name with versions that is an unasked table line, as call_target's no-site ask reports one) */
-  if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) mtab_table(c, id, NTI_NONE, ci, 0, name, MLW_UNASKED, MTO_SITELESS);
+  if (g_method_table_check && id < 0 && tm >= 0 && ct_versioned(c, tm, name)) table_answer_note(c, id, NTI_NONE, ci, 0, name, MLW_UNASKED, MTO_SITELESS);
   if (tm < 0) hook_none_held(c, ci, name, m);
   if (tm < 0 || id < 0 || undef) return tm;
   /* (one version on the chain: the table's, the only one a site meets
@@ -13303,9 +13317,24 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     r = c->ts_site[id] - 1;
   if (r >= 0) IMEMO_DEP_SCOPE(r);
   if (open) mtab_leave(c);
-  if (g_method_table_check && ml->kind == ML_TABLE) mtab_table(c, id, NTI_NONE, cls, flags, name, ml->why, unasked_from);
+  if (g_method_table_check && ml->kind == ML_TABLE) table_answer_note(c, id, NTI_NONE, cls, flags, name, ml->why, unasked_from);
   if (long_setter) free(long_setter);
   return r;
+}
+/* See call_plan.h. */
+int cplan_table_method(Compiler *c, int cls, const char *name, unsigned flags) {
+  mtab_enter(c);
+  int mi = call_target(c, -1, cls, name, flags, NULL);
+  mtab_leave(c);
+  return mi;
+}
+/* See call_plan.h. */
+int cplan_may_answer(Compiler *c, int cls, const char *name) {
+  if (cplan_table_method(c, cls, name, 0) >= 0) return 1;
+  mtab_enter(c);
+  int undef = comp_is_undeffed_in_chain(c, cls, name);
+  mtab_leave(c);
+  return undef;
 }
 /* See call_plan.h. */
 int call_attr_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *out) {
@@ -15845,8 +15874,8 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
   /* a method the tables answer for self, which the record proves is not
      defined where the call runs: a class's class methods, main's (and a
      class body's receiverless call's) top-level functions */
-  int cm = ci >= 0 && call_target(c, -1, ci, name, CT_CMETHOD, NULL) >= 0;
-  int top = (ci < 0 || recv < 0) && call_target(c, -1, -1, name, CT_TOP, NULL) >= 0;
+  int cm = ci >= 0 && cplan_table_method(c, ci, name, CT_CMETHOD) >= 0;
+  int top = (ci < 0 || recv < 0) && cplan_table_method(c, -1, name, CT_TOP) >= 0;
   int oc = top && ci < 0 ? comp_core_class(c, CORE_OBJECT) : -1;
   MethodLookup cl = { .def_class = -1 }, tl = { .def_class = -1 };   /* (ML_OBJECT: Object's method answers the call; ML_BUILTIN: the builtin's) */
   /* (an undef the record finds in force on the class side where the call runs, an extended module's among them,
@@ -19050,12 +19079,12 @@ static int version_of_entry(Compiler *c, int e, int got);
 int cplan_scope_runs_on(Compiler *c, int e, int k) {
   if (!cplan_scope_runs_only_inherited(c, e)) return 1;
   const Scope *s = &c->scopes[e];
-  int got = call_target(c, s->def_node, k, s->name, 0, NULL);
+  int got = cplan_table_method(c, k, s->name, 0);
   /* (an entry, which its class's table answer reaches by the pins of its arms and else arms, is the self of every class
      that table answers for; a method of the roots every object has, which a program class's lookup does not walk on
      to, cplan_root_scope, is the self of every class whose lookup finds none) */
   if (got == e || (got < 0 && cplan_root_scope(c, e)) ||
-      (s->entry == ENTRY_DISPATCH && got == call_target(c, s->def_node, s->class_id, s->name, 0, NULL)))
+      (s->entry == ENTRY_DISPATCH && got == cplan_table_method(c, s->class_id, s->name, 0)))
     return 1;
   if (version_of_entry(c, e, got)) return 1;
   const SelfOnlyFacts *f = self_only_facts(c);
@@ -19194,7 +19223,7 @@ static int bare_selves_walk(Compiler *c, int k, int cls_side, int e, int *out, i
     /* (a class method runs on no class whose class-side lookup of its name is another method: a copy of it made for
        that class, specialize_cmethod_for, or the class's own) */
     if (e >= 0 && cls_side) {
-      int got = call_target(c, -1, j, c->scopes[e].name, CT_CMETHOD, NULL);
+      int got = cplan_table_method(c, j, c->scopes[e].name, CT_CMETHOD);
       if (got != e && !version_of_entry(c, e, got)) continue;
     }
     /* (nor on one that would run it through such a copy, made where a call on the class reaches it: no copy, no
@@ -26996,6 +27025,15 @@ int cplan_module_call_on_class(Compiler *c, int id) {
   return s && s->is_cmethod && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && nt_ref(nt, id, "block") < 0 &&
          builtin_module_method_known(nm) && !an_user_defines_method(c, nm) && !vis_decl_call(c, id);
 }
+/* Is the declared visibility the only answer there is: the chain of ci holds
+   no method of the name, or one version of it no word changes? A question
+   asked of every class of the program meets mostly such classes. */
+static int one_visibility_on_chain(Compiler *c, int ci, int sg, const char *name) {
+  int first = 0, body = 0, late = 0;
+  if (elab_method_vis_unplaced(c, name) || elab_vis_word_on_chain(c, ci, sg, name)) return 0;
+  int n = ver_chain_count(c, ci, sg, name, &first, &body, &late);
+  return n == 0 || (n == 1 && first && !body && late != 2);
+}
 /* See call_plan.h. */
 int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, int *at) {
   int sg = (flags & CPV_CMETHOD) != 0, root = (flags & CPV_ROOT) != 0, here = -1, asked = 0;
@@ -27049,7 +27087,11 @@ int cplan_method_vis(Compiler *c, int id, int ci, const char *name, int flags, i
   mtab_leave(c);
   if (here >= 0) return here;
   /* (a name whose visibility the record may tell apart, which it did not: the declared one is the table's last word) */
-  if (asked && g_method_table_check) mtab_table(c, id, NTI_NONE, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS, MTO_AT);
+  if (asked && g_method_table_check && !one_visibility_on_chain(c, ci, sg, name) &&
+      /* (a name the program gives no method and no word, `nil?` on Object: the
+         declared visibility is the only one it ever has) */
+      (!root || ctor || elab_method_versions(c, name) || elab_method_vis_varies(c, name) || elab_method_vis_unplaced(c, name)))
+    mtab_table(c, id, NTI_NONE, ci, sg ? CT_CMETHOD : 0, name, MLW_VIS, MTO_AT);
   return vis;
 }
 

@@ -1693,13 +1693,13 @@ int infer_arysub_call(Compiler *c, int id, TyKind *out) {
 }
 
 /* Object receivers: the user-object face of infer_call */
-/* The type an attr reader `name` answers on class `cid`, when a reader (not an
+/* The type an attr reader `name` answers on class `cid` where call `id` runs, when a reader (not an
    explicit `def` at an equal-or-more-derived class, #3909) wins the member
    arbitration: the ivar's type in the class that defines the reader, through
    any alias. */
-int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out) {
+int attr_reader_ty(Compiler *c, int id, int cid, const char *name, TyKind *out) {
   MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, name, 0, &ml)) return 0;
+  if (!call_attr_target(c, id, cid, name, 0, &ml)) return 0;
   int rdcls = ml.def_class;
   const char *rname = comp_resolve_alias(c, cid, name);
   ClassInfo *rci = (rdcls >= 0 && rdcls < c->nclasses) ? &c->classes[rdcls] : &c->classes[cid];
@@ -1881,7 +1881,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       if (sp_streq(name, "remove_instance_variable") && argc == 1 && a0k != NK_SplatNode) { *out = TY_POLY; return 1; }
     }
     /* attr reader (resolve alias so `alias v access_token` returns @access_token type) */
-    if (attr_reader_ty(c, cid, name, out)) {
+    if (attr_reader_ty(c, id, cid, name, out)) {
       /* a def in a subclass overrides the reader for that subclass, as on
          self (infer_call): the call answers what either may */
       int base_mi = call_target(c, id, cid, name, 0, NULL);
@@ -1912,7 +1912,7 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          handed back the raw argument (`def x=(v) = super` under
          --int-overflow=promote). */
       MethodLookup wml = { .def_class = -1 };
-      int writer = argc >= 1 && call_attr_target(c, -1, cid, base, CT_WRITER, &wml);
+      int writer = argc >= 1 && call_attr_target(c, id, cid, base, CT_WRITER, &wml);
       int wcid = wml.def_class < 0 ? cid : wml.def_class;
       int wivx = writer ? comp_attr_ivar_index(&c->classes[wcid], base) : -1;
       if (base != local) free(base);

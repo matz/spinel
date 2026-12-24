@@ -10734,7 +10734,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       int imi = call_target(c, id, iec, name, 0, NULL);
       if (imi >= 0) { *out = an_user_call(c, id, imi, UC_IE, iec); return 1; }
       TyKind at;
-      if (argc == 0 && attr_reader_ty(c, iec, name, &at)) { *out = at; return 1; }
+      if (argc == 0 && attr_reader_ty(c, id, iec, name, &at)) { *out = at; return 1; }
       /* (Object's own is every object's, as the implicit-self arm above has it; a yielding one given a block
          answers what its proc form does) */
       int oc = comp_core_class(c, CORE_OBJECT);
@@ -10748,7 +10748,7 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       TyKind t, at;
       /* (an accessor answers as the one-class arm above takes it) */
       if (imi >= 0) t = method_call_ret(c, imi, id);
-      else if (argc == 0 && attr_reader_ty(c, pk[i], name, &at)) t = at;
+      else if (argc == 0 && attr_reader_ty(c, id, pk[i], name, &at)) t = at;
       else continue;
       pr = pr == TY_UNKNOWN ? t : ty_unify(pr, t);
     }
@@ -13773,7 +13773,7 @@ static int infer_kernel_output(Compiler *c, int id, const NodeTable *nt, const c
     int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
     TyKind at;
     for (int i = 0; i < npk; i++)
-      if (call_target(c, id, pk[i], name, 0, NULL) >= 0 || (argc == 0 && attr_reader_ty(c, pk[i], name, &at)))
+      if (call_target(c, id, pk[i], name, 0, NULL) >= 0 || (argc == 0 && attr_reader_ty(c, id, pk[i], name, &at)))
         return 0;
   }
   /* Kernel#p returns its argument (one arg; several return the array), so it

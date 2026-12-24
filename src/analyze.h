@@ -807,6 +807,9 @@ int elab_method_edit_unrecorded(Compiler *c, const char *name);
    do the methods its versions give have more than one visibility (a
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
+/* May a visibility word name the method on the chain of cls (sg: its singleton's), whatever the point: a word in an
+   ancestor's body, or any word of the name where the record does not hold the chain? */
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name);
 /* ...is every entry of `name` a def or a visibility word that runs whenever
    the program does (on a straight-line path, under no condition, not cut
    short by a raise, in no body), so that the record's answer at a point is

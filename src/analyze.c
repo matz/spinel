@@ -1415,7 +1415,7 @@ static void cr_live_value(CrLive *lv, int k) {
 static void cr_live_call(CrLive *lv, int k, const char *nm) {
   Compiler *c = lv->c;
   cr_live_class(lv, k);
-  int mi = nm && nm[0] ? call_target(c, -1, k, nm, CT_CMETHOD, NULL) : -1;
+  int mi = nm && nm[0] ? cplan_table_method(c, k, nm, CT_CMETHOD) : -1;
   const char *tn = mi >= 0 && c->scopes[mi].name && !sp_streq(c->scopes[mi].name, nm) ? c->scopes[mi].name : NULL;
   for (int h = 0; k >= 0 && k < c->nclasses && h <= c->nclasses; k = c->classes[k].parent, h++) {
     char key[512];
@@ -12139,7 +12139,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (ocid >= 0) {
         char *base = setter_base_of(sym, NULL, 0);
         MethodLookup aml = { .def_class = -1 };
-        if (call_attr_target(c, -1, ocid, base ? base : sym, base ? CT_WRITER : 0, &aml)) {
+        if (call_attr_target(c, id, ocid, base ? base : sym, base ? CT_WRITER : 0, &aml)) {
           obj_accessor = 1;
           owner_ci = aml.def_class;
           if (base) binop = 1;
@@ -12151,7 +12151,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
          wrapper below, whose body call dispatches on the receiver as a direct
          call does, with the builtin's owner and arity */
       if (bsm) obj_accessor = 0, sub_bcls = bsm;
-      else if (!obj_accessor && ocid >= 0 && call_target(c, -1, ocid, sym, 0, NULL) < 0) {
+      else if (!obj_accessor && ocid >= 0 && call_target(c, id, ocid, sym, CT_CAPTURE, NULL) < 0) {
         int bp = class_builtin_parent(c, ocid);
         for (int i = 0; bp != -116 && builtin_class_at(i); i++)
           if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) { sub_bcls = builtin_class_at(i)->name; break; }
@@ -12162,7 +12162,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
         if (!sub_bcls) {
           const char *rn = comp_resolve_alias(c, ocid, sym);
           if (rn && !sp_streq(rn, sym) && builtin_object_method_known(rn) &&
-              call_target(c, -1, ocid, rn, 0, NULL) < 0 && cplan_root_method(c, id, "Object", rn, NULL) < 0) {
+              call_target(c, id, ocid, rn, CT_CAPTURE, NULL) < 0 && cplan_root_method(c, id, "Object", rn, NULL) < 0) {
             sub_bcls = "Object";
             alias_nm = sym;
             sym = rn;
@@ -12171,7 +12171,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
       /* (a binding a package's native class declares, StringIO#read: the wrapper's body call is the direct call,
          which the binding serves) */
-      if (!obj_accessor && !sub_bcls && ocid >= 0 && call_target(c, -1, ocid, sym, 0, NULL) < 0) {
+      if (!obj_accessor && !sub_bcls && ocid >= 0 && call_target(c, id, ocid, sym, CT_CAPTURE, NULL) < 0) {
         int nk = comp_native_answer_class(c, ocid, sym);
         if (nk >= 0 && bam_native_arity(c, nk, sym, NULL)) native_ci = nk;
       }
@@ -33217,7 +33217,7 @@ static int scope_seeds_ivar(Compiler *c, int mi, const char *ivname) {
    a version that does not leaves it nil too. */
 static int ctor_writes_ivar(Compiler *c, int ci, const char *ivname) {
   for (int k = ci; k >= 0; k = c->classes[k].parent) {
-    int mi = call_target(c, -1, k, "initialize", CT_OWN, NULL);
+    int mi = cplan_table_method(c, k, "initialize", CT_OWN);
     if (mi < 0 || c->scopes[mi].def_node < 0) continue;
     int ms[VER_MAX_ARMS], whole, n = cplan_new_initializers(c, k, ms, VER_MAX_ARMS, &whole), all = n > 0 && whole;
     for (int i = 0; i < n && all; i++) all = c->scopes[ms[i]].def_node >= 0 && scope_seeds_ivar(c, ms[i], ivname);
@@ -41463,7 +41463,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
            assign. Asking only the Float once let `A.new(nil).x > 0` of an
            Integer ivar compare its nil as a number. */
         MethodLookup rml = { .def_class = -1 };
-        if (ty_is_object(rt) && call_attr_target(c, -1, ty_object_class(rt), cn, 0, &rml)) {
+        if (ty_is_object(rt) && call_attr_target(c, v, ty_object_class(rt), cn, 0, &rml)) {
           int k = rml.def_class >= 0 ? rml.def_class : ty_object_class(rt);
           SP_NAME(ivbn);
           const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, ty_object_class(rt), cn));
@@ -41565,7 +41565,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       Scope *cs = comp_scope_of(c, v);
       int scid = cs ? cs->class_id : -1;
       MethodLookup rml = { .def_class = -1 };
-      if (scid >= 0 && call_attr_target(c, -1, scid, cn, 0, &rml)) {
+      if (scid >= 0 && call_attr_target(c, v, scid, cn, 0, &rml)) {
         int k = rml.def_class >= 0 ? rml.def_class : scid;
         SP_NAME(ivbn);
         const char *ivb = sp_namef(&ivbn, "@%s", comp_resolve_alias(c, scid, cn));

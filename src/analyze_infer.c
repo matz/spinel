@@ -549,25 +549,16 @@ static int builtin_write_ignores_block(const char *nm) {
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
-/* The Array / Hash / String reads that leave a block they are given unused,
-   so the call answers as it would without one, and the named divisions of
-   the numeric classes, none of which takes a block (a builtin's Method
-   hands its block on to them: desugar_builtin_method_obj), and the mutators
-   above. String's and Symbol's start_with? and end_with? leave it unused as
-   well, and so do the copies that run none: compact, rotate, flatten,
-   transpose, rehash, and Enumerable's lazy and chain, and assoc, rassoc,
-   sample, deconstruct and to_ary. */
+/* The builtin methods that leave a block they are given unused, so the call answers as it would without one:
+   the names some builtin class's instance method of ignores it and none runs or keeps it, as CRuby was seen to
+   (builtin_name_ignores_block, the generated BAB rows: first, include?, fdiv, to_s, lazy, start_with?), and the
+   mutators above. */
 int builtin_read_ignores_block(const char *nm) {
-  static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
-    "start_with?", "end_with?", "strip", "lstrip", "rstrip",
-    "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
-    "assoc", "rassoc", "sample", "deconstruct", "to_ary",
-    "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "to_s", "inspect", "digits", "to_r", "dump", "ord", "hex", "oct", "bytesize", "to_sym", "intern", "to_str",
-    "encoding", "valid_encoding?", "ascii_only?", "to_c", NULL };
-  for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
-  return builtin_write_ignores_block(nm);
+  /* (and the few the probe leaves unproved: transpose and bytesplice, whose fresh receiver given the pool's
+     arguments raises, and Enumerable's lazy and chain, whose Enumerator the probe does not see into) */
+  static const char *const unproved[] = { "transpose", "bytesplice", "lazy", "chain", NULL };
+  for (int k = 0; nm && unproved[k]; k++) if (sp_streq(nm, unproved[k])) return 1;
+  return builtin_name_ignores_block(nm) || builtin_write_ignores_block(nm);
 }
 
 /* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
@@ -657,7 +648,8 @@ int call_ignored_block_drops(Compiler *c, int id) {
     if (bt != TY_PROC && bt != TY_NIL && !own) return 0;
   }
   if (builtin_write_ignores_block(name) && !call_block_arg_callable(c, id)) return 0;
-  if (comp_name_answered(c, name, 0)) return 0;
+  /* (a class method of the name too: the boxed value may be the class, `[C, [1]].each { |o| o.length { 3 } }`) */
+  if (comp_name_answered_any_side(c, name)) return 0;
   return call_block_reaches_no_method_missing(c, id);
 }
 /* Does the block of call id, a builtin's name no class of the program answers, reach no method_missing of the

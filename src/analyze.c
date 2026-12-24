@@ -35266,7 +35266,13 @@ static void pf_settle_blk_cell_clones(Compiler *c) {
    sp_file_world_* answer an sp_oint. */
 int file_stat_nil_call(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  /* (a block the builtin leaves unused is none: `v.size { }` and `v.size(&b)` are the blockless call, as their
+     emission reads them) */
+  if (nt_ref(nt, v, "block") >= 0) {
+    const char *bn = nt_str(nt, v, "name");
+    if (!bn || !builtin_ignores_block_at(c, v, bn)) return 0;
+  }
   const char *nm = nt_str(nt, v, "name");
   int rc = nt_ref(nt, v, "receiver");
   if (!nm || rc < 0) return 0;

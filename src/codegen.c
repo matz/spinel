@@ -2315,6 +2315,19 @@ void emit_split_pre(Compiler *c, int node, void (*emit)(Compiler *, int, Buf *),
    the sp_RbVal lands in the typed slot raw. */
 const char *past_open_parens(const char *s) {
   while (*s == '(') s++;
+  /* (and past the visibility-edit check a call site runs ahead of its call, `(SP_UNLIKELY(sp_dedit_c[N]) && g ?
+     sp_dedit_vis_check(...) : (void)0), call`, emit_dedit_site: the call's text is what follows) */
+  if (strncmp(s, "SP_UNLIKELY(sp_dedit_c[", 23) == 0) {
+    int d = 0;
+    for (const char *q = s; *q; q++) {
+      if (*q == '"') { for (q++; *q && *q != '"'; q++) if (*q == '\\' && q[1]) q++; if (!*q) break; continue; }
+      if (*q == '(') d++;
+      else if (*q == ')' && --d < 0) {
+        if (q[1] == ',' && q[2] == ' ') return past_open_parens(q + 3);
+        break;
+      }
+    }
+  }
   return s;
 }
 
@@ -22591,6 +22604,12 @@ static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, co
   if (g_plan_check && smi >= 0) cplan_served("super");
   cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
   if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
+  /* (a shadow whose C function answers nothing, where the super's value is read as one: `u = (super)` in a
+     reopened builtin's prepended initialize) */
+  TyKind svt = repr_as_ty(c, id);
+  int vwrap = smi >= 0 && !c->scopes[smi].yields && method_is_void(&c->scopes[smi]) && svt != TY_UNKNOWN &&
+              !ty_is_nil_or_void(svt);
+  if (vwrap) buf_puts(b, "((void)(");
   /* A replaced shadow has its own versioned C name, as the entry's arms do. */
   if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
   else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
@@ -22607,6 +22626,7 @@ static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, co
   emit_reopen_self_arg(c, id, smi, b);
   if (smi >= 0) {
     emit_super_call_tail(c, id, s, smi, 1, b);
+    if (vwrap) buf_printf(b, "), %s)", svt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, svt));
     return;
   }
   /* A shadow without a scope has no parameter layout to read. */

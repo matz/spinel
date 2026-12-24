@@ -2563,7 +2563,7 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     const PolyBinOp *po = find_poly_binop(name);
     const char *pfn = NULL;
     if (po) {
-      if (po->flags & PBO_POW) pfn = poly_pow_fn(rt);
+      if (po->flags & PBO_POW) pfn = poly_pow_fn(repr_has_opt(c, recv) ? TY_POLY : rt);   /* (a number that may be nil has no `**` then) */
       /* The named divisions belong here too -- but only for a receiver that has
          no arm of its own. A Rational answered NoMethodError for `quo` the
          moment the other operand was boxed, for a name its own `/` already

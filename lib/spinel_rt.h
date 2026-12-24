@@ -1928,6 +1928,35 @@ static inline sp_File *sp_poly_to_file(sp_RbVal v); /* defined below; IO.select'
 void sp_poly_puts(sp_RbVal v);
 static SP_O0_INLINE sp_bool sp_poly_nil_p(sp_RbVal v) { return v.tag == SP_TAG_NIL; }
 static SP_O0_INLINE sp_bool sp_poly_truthy(sp_RbVal v) { return !(v.tag == SP_TAG_NIL || (v.tag == SP_TAG_BOOL && !v.v.b)); }
+static inline sp_bool sp_PolyArray_all_truthy(const sp_PolyArray *a) {
+  if (!a) return TRUE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (!sp_poly_truthy(d[i])) return FALSE;
+  return TRUE;
+}
+static inline sp_bool sp_PolyArray_any_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  for (sp_int i = 0; i < n; i++)
+    if (sp_poly_truthy(d[i])) return TRUE;
+  return FALSE;
+}
+static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
+  if (!a) return FALSE;
+  const sp_RbVal *d = a->data;
+  sp_int n = a->len;
+  sp_bool seen = FALSE;
+  for (sp_int i = 0; i < n; i++) {
+    if (sp_poly_truthy(d[i])) {
+      if (seen) return FALSE;
+      seen = TRUE;
+    }
+  }
+  return seen;
+}
 /* Regexp.new's option argument where its type is not known until run time: an
    Integer is option bits, and anything else truthy is IGNORECASE. CRuby makes
    that choice from the VALUE, so a caller that cannot see the type statically
@@ -11655,6 +11684,9 @@ static SP_O0_INLINE sp_File *sp_io_wait_writable_timeout(sp_File *f, sp_RbVal va
   return sp_io_wait_timeout(f, value, 1);
 }
 sp_RbVal sp_io_wait_timeout_value(sp_File *f, sp_RbVal value, sp_int kind, sp_bool explicit_wait);
+/* IO#wait with its arguments in an array, and #wait of a boxed receiver */
+sp_RbVal sp_io_wait_args(sp_File *f, sp_PolyArray *a);
+sp_RbVal sp_poly_wait_args(sp_RbVal v, sp_PolyArray *a);
 /* A boxed Thread's #report_on_exception; another receiver raises NoMethodError. */
 static SP_O0_INLINE sp_bool sp_poly_thread_report(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_THREAD && v.v.p) return sp_Thread_get_report((sp_thread *)v.v.p);
@@ -13415,6 +13447,13 @@ sp_PolyArray *sp_sock_ifaddr_rows(void);
 const char *sp_addrinfo_ip_address(sp_Addrinfo *a);
 sp_int sp_addrinfo_ip_port(sp_Addrinfo *a);
 const char *sp_addrinfo_unix_path(sp_Addrinfo *a);
+sp_PolyArray *sp_addrinfo_ip_unpack(sp_Addrinfo *a);
+sp_RbVal sp_addrinfo_ipv6_to_ipv4(sp_Addrinfo *a);
+/* Addrinfo#bind, #listen, #connect, #connect_to and #connect_from (lib/sp_io.c) */
+sp_File *sp_addrinfo_bind(sp_Addrinfo *a);
+sp_File *sp_addrinfo_listen(sp_Addrinfo *a, sp_RbVal backlog);
+sp_File *sp_addrinfo_connect(sp_Addrinfo *a, sp_RbVal opts);
+sp_File *sp_addrinfo_connect_args(sp_Addrinfo *a, int from, int argc, sp_RbVal x, sp_RbVal y, sp_RbVal z);
 sp_PolyArray *sp_sock_getnameinfo(sp_RbVal sa, sp_RbVal flags);
 sp_File *sp_io_wait_events(sp_File *f, double timeout, sp_int kind);
 sp_RbVal sp_io_select(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout);

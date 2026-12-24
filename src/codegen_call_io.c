@@ -2311,7 +2311,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       }
       switch (ia->op) {
       case IO_WAIT:
-        if (argc <= 2) { emit_io_wait(c, name, argc, argv, r, b); free(rb.p); return 1; }
+        if (argc <= 2 || sp_streq(name, "wait")) { emit_io_wait(c, name, argc, argv, r, b); free(rb.p); return 1; }
         break;
       case IO_READ:
         if (nt_argv_has_splat(nt, argv, argc)) {

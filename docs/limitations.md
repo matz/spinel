@@ -635,7 +635,8 @@ subclass of it.
 
 **Constructors.** `TCPServer.new(port)` / `TCPServer.new(host, port)`,
 `TCPSocket.new(host, port)`, `UDPSocket.new`, `UNIXServer.new(path)`,
-`UNIXSocket.new(path)`. Each class's `.open` without a block is its `.new`.
+`UNIXSocket.new(path)`. Each class's `.open` is its `.new`, and with a block closes
+the socket after it.
 `TCPSocket.new(host, port, connect_timeout: seconds)` gives up on a connect
 nothing answers after that long and raises `IO::TimeoutError`, as CRuby does;
 `nil` is no limit. The seconds are one deadline for every address the name
@@ -691,7 +692,9 @@ address or options; they answer a `Socket`, as CRuby's do).
 
 **Addrinfo.** `Addrinfo.tcp` / `.udp` / `.ip` (a host name resolved to its first address) / `.unix`, and `#ip_address`,
 `#ip_port`, `#afamily`, `#pfamily`, `#socktype`, `#protocol`, `#unix_path`,
-`#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`.
+`#ipv4?`, `#ipv6?`, `#unix?`, `#ip?`, `#to_sockaddr`, `#inspect`, `#ip_unpack`,
+`#ipv6_to_ipv4`, `#canonname`, `#getnameinfo`, `#family_addrinfo`, and
+`#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`, which answer a `Socket`.
 `#local_address` and `#remote_address` answer one.
 
 **Socket::Option.** What `#getsockopt` returns: `#int`, `#bool`, `#level`,
@@ -731,19 +734,17 @@ before each `read(2)`.
 - Only the **integer-valued** socket options are reachable, so
   `Socket::Option` carries an int rather than a byte string: `#data` and
   `#unpack` are missing, and `SO_LINGER` cannot be read back.
-- `Addrinfo` covers the address itself, not the resolver surface:
-  `Addrinfo.getaddrinfo`, `#getnameinfo`, `#canonname`, `#bind`, `#connect`,
-  `#listen` are missing. `Socket.getaddrinfo` returns CRuby's
-  array-of-arrays form, which is the usual way in.
+- `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
+  answer the `Socket`; their block forms, which close it after the block, are
+  refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
 - `#recvfrom_nonblock`, `#sendmsg` and `#recvmsg` are missing; the rest of
   the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
   `#recv_nonblock`, `#read_nonblock`, `#write_nonblock`, and their
   `exception: false` forms) is supported.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
-- Missing class methods: `.open` with a block (which closes the socket when
-  the block returns), and `Socket.tcp` / `Socket.unix` with one (both are
-  refused at compile time), `.gethostbyname`, `Socket.getservbyname`.
+- Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at
+  compile time), `.gethostbyname`, `Socket.getservbyname`.
 - `TCPServer.new` takes no backlog argument (the listen backlog is fixed);
   `TCPSocket.new` has no four-argument local-address form.
 - A class Spinel recognizes but has not implemented reports the missing

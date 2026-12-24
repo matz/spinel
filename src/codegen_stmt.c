@@ -6828,6 +6828,11 @@ static int emit_pm_bind_container_poly(Compiler *c, PmCx *px, int spat, const ch
 static void emit_pm_bind_pattern(Compiler *c, PmCx *px, int pat, const char *src_poly, int indent, Buf *b, Scope *sc) {
   const NodeTable *nt = c->nt;
   NodeKind pk = nt_kind(nt, pat);
+  if (pk == NK_LocalVariableTargetNode) {
+    const char *lnm = nt_str(nt, pat, "name");
+    if (lnm) emit_pm_typed_assign(c, sc, lnm, src_poly, b, indent);
+    return;
+  }
   /* A top-level `<pattern> => name` binds the whole scrutinee to name, then
      recurses into the inner pattern. */
   if (pk == NK_CapturePatternNode) {
@@ -6837,7 +6842,7 @@ static void emit_pm_bind_pattern(Compiler *c, PmCx *px, int pat, const char *src
       const char *lnm = nt_str(nt, tgt, "name");
       if (lnm) emit_pm_typed_assign(c, sc, lnm, src_poly, b, indent);
     }
-    emit_pm_bind_container_poly(c, px, nt_ref(nt, pat, "value"), src_poly, indent, b, sc);
+    emit_pm_bind_pattern(c, px, nt_ref(nt, pat, "value"), src_poly, indent, b, sc);
     return;
   }
   emit_pm_bind_container_poly(c, px, pat, src_poly, indent, b, sc);
@@ -6959,7 +6964,7 @@ static void emit_pm_bind_hash_poly(Compiler *c, PmCx *px, int pat, const char *h
     buf_printf(b, ", &_t%d);\n", tf);
     char ve[24]; snprintf(ve, sizeof ve, "_t%d", tv);
     if (lnm) emit_pm_typed_assign(c, sc, lnm, ve, b, indent + 1);
-    if (sub >= 0) emit_pm_bind_container_poly(c, px, sub, ve, indent + 1, b, sc);
+    if (sub >= 0) emit_pm_bind_pattern(c, px, sub, ve, indent + 1, b, sc);
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
   /* `**rest`: a copy of the hash without the listed keys */
@@ -7739,6 +7744,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     int arm_guard = -1, arm_guard_negate = 0;
     pat = pm_unwrap_guard(nt, pat, &arm_guard, &arm_guard_negate);
     pk = nt_kind(nt, pat);
+    /* `P => a => b` matches as P alone; the names are bound once it has */
+    int caps = pat;
+    while (pk == NK_CapturePatternNode) {
+      pat = nt_ref(nt, pat, "value");
+      pk = nt_kind(nt, pat);
+    }
     if (pk == NK_NONE) continue;
 
     emit_indent(b, indent); buf_puts(b, "{\n");
@@ -8173,6 +8184,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     int guard = arm_guard;
     int array_pat = -1;
 
+    for (int cp = caps; cp >= 0 && nt_kind(nt, cp) == NK_CapturePatternNode; cp = nt_ref(nt, cp, "value")) {
+      int tgt = nt_ref(nt, cp, "target");
+      if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
+        emit_pattern_bind(c, id, pred, nt_str(nt, tgt, "name"), pt, t, body_indent, b);
+    }
+
     if (pk == NK_LocalVariableTargetNode) {
       const char *lnm = nt_str(nt, pat, "name");
       emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
@@ -8192,17 +8209,6 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         }
       }
     }
-    else if (pk == NK_CapturePatternNode) {
-      int tgt = nt_ref(nt, pat, "target");
-      if (tgt >= 0 &&
-          nt_kind(nt, tgt) == NK_LocalVariableTargetNode) {
-        const char *lnm = nt_str(nt, tgt, "name");
-        emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
-      }
-      int val = nt_ref(nt, pat, "value");
-      if (val >= 0 && nt_kind(nt, val) == NK_ArrayPatternNode)
-        array_pat = val;
-    }
     else if (pk == NK_ArrayPatternNode) {
       array_pat = pat;
     }
@@ -8221,33 +8227,38 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
           int key = nt_ref(nt, elms[i], "key");
           int vpat = nt_ref(nt, elms[i], "value");
           if (key < 0) continue;
+          /* a typed value's `=> a => b` binds each name in turn (a boxed one's chain is walked below) */
+          for (int vp = vpat, one = 1; one || vp >= 0; one = 0,
+               vp = hvt != TY_POLY && vp >= 0 && nt_kind(nt, vp) == NK_CapturePatternNode &&
+                    pm_target_name(nt, nt_ref(nt, vp, "value")) ? nt_ref(nt, vp, "value") : -1) {
           /* resolve the bound local name: shorthand uses the key symbol */
           const char *lnm = NULL;
           int vsub = -1;   /* nested container value pattern to descend into */
-          if (vpat < 0 || (nt_kind(nt, vpat) == NK_ImplicitNode)) {
+          if (vp < 0 || (nt_kind(nt, vp) == NK_ImplicitNode)) {
             if (nt_kind(nt, key) == NK_SymbolNode) lnm = nt_str(nt, key, "value");
           }
-          else if (nt_kind(nt, vpat) == NK_LocalVariableTargetNode) {
-            lnm = nt_str(nt, vpat, "name");
+          else if (nt_kind(nt, vp) == NK_LocalVariableTargetNode) {
+            lnm = nt_str(nt, vp, "name");
           }
-          else if (nt_kind(nt, vpat) == NK_CapturePatternNode) {
-            int tgt = nt_ref(nt, vpat, "target");
+          else if (nt_kind(nt, vp) == NK_CapturePatternNode) {
+            int tgt = nt_ref(nt, vp, "target");
             if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
               lnm = nt_str(nt, tgt, "name");
-            vsub = nt_ref(nt, vpat, "value");
+            vsub = nt_ref(nt, vp, "value");
           }
-          else vsub = vpat;
+          else vsub = vp;
           /* a nested container value ({a: {b:}}, {data: [*, y, *]}) binds its
              inner names from the fetched value through the poly binders */
           if (vsub >= 0 && hvt == TY_POLY && nt_type(nt, vsub) &&
               (nt_kind(nt, vsub) == NK_HashPatternNode ||
                nt_kind(nt, vsub) == NK_ArrayPatternNode ||
-               nt_kind(nt, vsub) == NK_FindPatternNode)) {
+               nt_kind(nt, vsub) == NK_FindPatternNode || nt_kind(nt, vsub) == NK_CapturePatternNode ||
+               nt_kind(nt, vsub) == NK_LocalVariableTargetNode)) {
             Buf vg; memset(&vg, 0, sizeof vg);
             buf_printf(&vg, "sp_%sHash_get(_t%d, ", hn, arm_t);
             emit_hash_key(c, key, ty_hash_key(arm_pt), &vg); buf_puts(&vg, ")");
             emit_indent(b, body_indent); buf_puts(b, "{\n");
-            emit_pm_bind_container_poly(c, px, vsub, vg.p, body_indent + 1, b, hsc);
+            emit_pm_bind_pattern(c, px, vsub, vg.p, body_indent + 1, b, hsc);
             emit_indent(b, body_indent); buf_puts(b, "}\n");
             free(vg.p);
           }
@@ -8280,6 +8291,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
             emit_indent(b, body_indent);
             pm_bind_lhs(c, id, lnm, b); buf_printf(b, "sp_%sHash_get(_t%d, ", hn, arm_t);
             emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
+          }
           }
         }
         /* `**rest`: copy every pair whose key is not among the listed ones */
@@ -8379,14 +8391,16 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
       const int *posts = nt_arr(nt, array_pat, "posts", &npost);
       for (int i = 0; i < apn; i++) {
         /* `Class => x`: the class check ran in the arm condition; bind x */
-        const char *lnm = pm_target_name(nt, reqs[i]);
-        if (!lnm) continue;
+        for (int el = reqs[i]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+        const char *lnm = pm_target_name(nt, el);
+        if (!lnm) break;
         emit_indent(b, body_indent);
         pm_bind_lhs(c, id, lnm, b);
         LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
         char gx[64]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, %dLL", arm_t, i);
         emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
         buf_puts(b, ";\n");
+        }
       }
       if (rest_nid >= 0 &&
           nt_kind(nt, rest_nid) == NK_SplatNode) {
@@ -8412,14 +8426,16 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
       }
       /* posts bind from the tail: post j is at index len - (npost - j). */
       for (int j = 0; j < npost; j++) {
-        const char *lnm = pm_target_name(nt, posts[j]);
-        if (!lnm) continue;
+        for (int el = posts[j]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+        const char *lnm = pm_target_name(nt, el);
+        if (!lnm) break;
         emit_indent(b, body_indent);
         pm_bind_lhs(c, id, lnm, b);
         LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
         char gx[80]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, _t%d->len - %lldLL", arm_t, arm_t, (long long)(npost - j));
         emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
         buf_puts(b, ";\n");
+        }
       }
       }
     }

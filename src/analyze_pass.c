@@ -2055,22 +2055,23 @@ static int infer_case_pattern_locals(Compiler *c) {
       int bind_lv_node = -1;
       int array_pat = -1;
       TyKind array_scrutinee = TY_UNKNOWN;
+      /* in PATTERN => var: each name of `P => a => b` takes the subject, and P is typed as if written alone */
+      for (; pk == NK_CapturePatternNode; pk = nt_kind(nt, pat)) {
+        int tgt = nt_ref(nt, pat, "target");
+        if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode && scrutinee_t != TY_UNKNOWN) {
+          const char *lnm = nt_str(nt, tgt, "name");
+          LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
+          if (lv && !lv->is_param && !lv->is_block_param) {
+            unsigned char rfe0 = lv->range_float_end;
+            slot_take(c, lv, scrutinee_t, pred);
+            if (lv->range_float_end != rfe0) changed = 1;
+          }
+        }
+        pat = nt_ref(nt, pat, "value");
+      }
       if (pk == NK_LocalVariableTargetNode) {
         /* in x */
         bind_lv_node = pat;
-      }
-      else if (pk == NK_CapturePatternNode) {
-        /* in PATTERN => var */
-        int tgt = nt_ref(nt, pat, "target");
-        if (tgt >= 0 &&
-            nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
-          bind_lv_node = tgt;
-        /* inner ArrayPatternNode also gets element-level types */
-        int val = nt_ref(nt, pat, "value");
-        if (val >= 0 &&
-            nt_kind(nt, val) == NK_ArrayPatternNode) {
-          array_pat = val; array_scrutinee = pm_deconstruct_arr_ty(c, scrutinee_t);
-        }
       }
       else if (pk == NK_ArrayPatternNode) {
         /* in [first, *rest] or in Array(head, *tail) */
@@ -2096,20 +2097,25 @@ static int infer_case_pattern_locals(Compiler *c) {
             changed |= pm_seed_locals_poly(c, ms, ptgt);
             continue;
           }
-          int btgt = ptgt;  /* `k: PAT => v` binds v to the value */
-          if (nt_kind(nt, ptgt) == NK_CapturePatternNode) {
-            int cv = nt_ref(nt, ptgt, "value");
-            if (pm_is_container_pat(nt, cv)) changed |= pm_seed_locals_poly(c, ms, cv);
-            btgt = nt_ref(nt, ptgt, "target");
-            if (btgt < 0 || nt_kind(nt, btgt) == NK_NONE) continue;
+          /* `k: PAT => v` binds v to the value, and `k: PAT => u => v` both */
+          for (int one = ptgt; one >= 0;) {
+            int btgt = one;
+            one = -1;
+            if (nt_kind(nt, btgt) == NK_CapturePatternNode) {
+              int cv = nt_ref(nt, btgt, "value");
+              if (pm_is_container_pat(nt, cv)) changed |= pm_seed_locals_poly(c, ms, cv);
+              else if (nt_kind(nt, cv) == NK_CapturePatternNode || nt_kind(nt, cv) == NK_LocalVariableTargetNode) one = cv;
+              btgt = nt_ref(nt, btgt, "target");
+              if (btgt < 0 || nt_kind(nt, btgt) == NK_NONE) continue;
+            }
+            if (nt_kind(nt, btgt) != NK_LocalVariableTargetNode) continue;
+            const char *lnm = nt_str(nt, btgt, "name");
+            LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
+            if (!lv || lv->is_param || lv->is_block_param) continue;
+            TyKind et = (vt != TY_UNKNOWN && vt != TY_NIL) ? vt : TY_POLY;
+            TyKind mg = ty_unify(lv->type, et);
+            if (mg != lv->type) lv_set_type(lv, mg);   /* reset slot: the sweep reports */
           }
-          if (nt_kind(nt, btgt) != NK_LocalVariableTargetNode) continue;
-          const char *lnm = nt_str(nt, btgt, "name");
-          LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-          if (!lv || lv->is_param || lv->is_block_param) continue;
-          TyKind et = (vt != TY_UNKNOWN && vt != TY_NIL) ? vt : TY_POLY;
-          TyKind mg = ty_unify(lv->type, et);
-          if (mg != lv->type) lv_set_type(lv, mg);   /* reset slot: the sweep reports */
         }
         /* `**rest` binds a Hash: a name another arm binds an Array (`*rest`)
            holds either, so it is boxed */
@@ -25635,13 +25641,17 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
         const int *body = st >= 0 ? nt_arr(nt, st, "body", &bn) : NULL;
         pat = bn > 0 ? body[0] : -1;
       }
-      if (pat >= 0 && nt_kind(nt, pat) == NK_CapturePatternNode) pat = nt_ref(nt, pat, "target");
-      if (pat < 0 || nt_kind(nt, pat) != NK_LocalVariableTargetNode) continue;
-      const char *nm = nt_str(nt, pat, "name");
-      LocalVar *lv = nm ? scope_local(comp_scope_of(c, conds[k]), nm) : NULL;
-      if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-      TyKind m = ty_unify(lv->type, t);
-      if (m != lv->type) { lv_set_type(lv, m); changed = 1; }
+      while (pat >= 0) {
+        int cap = nt_kind(nt, pat) == NK_CapturePatternNode;
+        int tgt = cap ? nt_ref(nt, pat, "target") : pat;
+        pat = cap ? nt_ref(nt, pat, "value") : -1;
+        if (tgt < 0 || nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
+        const char *nm = nt_str(nt, tgt, "name");
+        LocalVar *lv = nm ? scope_local(comp_scope_of(c, conds[k]), nm) : NULL;
+        if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+        TyKind m = ty_unify(lv->type, t);
+        if (m != lv->type) { lv_set_type(lv, m); changed = 1; }
+      }
     }
   }
   return changed;

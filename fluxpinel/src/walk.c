@@ -1889,7 +1889,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
    it; "(eval)" for a frame with no call yet. */
 static const char *fx_eval_source_name(const FxFrame *f) {
   const pm_node_t *at = f->fs->tr[f->depth].at;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 
@@ -1898,7 +1898,7 @@ static const char *fx_eval_source_name(const FxFrame *f) {
 static const char *fx_eval_source_name_top(void) {
   FxFrameStack *s = fx_fs();
   const pm_node_t *at = s->depth > 0 ? s->tr[s->depth - 1].at : NULL;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 

@@ -514,6 +514,14 @@ spinel: test/reject/block_prepend_kernel_module.rb:5: prepend of the builtin mod
 spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
 == test/reject/body_alias_captured_redefinition.rb [promote] rc=1
 spinel: test/reject/body_alias_captured_redefinition.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
+== test/reject/body_alias_method_run_by_alias.rb [default] rc=1
+spinel: test/reject/body_alias_method_run_by_alias.rb:6: Module#alias_method in a method body is not supported where a send or an alias runs that body: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/body_alias_method_run_by_alias.rb [promote] rc=1
+spinel: test/reject/body_alias_method_run_by_alias.rb:6: Module#alias_method in a method body is not supported where a send or an alias runs that body: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/body_alias_method_run_by_send.rb [default] rc=1
+spinel: test/reject/body_alias_method_run_by_send.rb:7: Module#alias_method in a method body is not supported where a send or an alias runs that body: the method it defines would be found before that body runs (see docs/limitations.md)
+== test/reject/body_alias_method_run_by_send.rb [promote] rc=1
+spinel: test/reject/body_alias_method_run_by_send.rb:7: Module#alias_method in a method body is not supported where a send or an alias runs that body: the method it defines would be found before that body runs (see docs/limitations.md)
 == test/reject/body_alias_reducer_capture.rb [default] rc=1
 spinel: test/reject/body_alias_reducer_capture.rb:6: Module#alias_method in a method body is supported only when its target resolves to a single fixed method of the program (see docs/limitations.md)
 == test/reject/body_alias_reducer_capture.rb [promote] rc=1
@@ -744,6 +752,42 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_proc_block_arg.rb [promote] rc=1
 spinel: test/reject/class_eval_proc_block_arg.rb:8: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_proc_module_aliased_class_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_aliased_class_new.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_aliased_class_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_aliased_class_new.rb:3: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_extended_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_extended_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_extended_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_extended_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_initialize.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_initialize.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_initialize.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_initialize.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_new_yield.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_new_yield.rb:12: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_new_yield.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_new_yield.rb:12: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_object_nested_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_object_nested_new.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_object_nested_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_object_nested_new.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_path_write.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_path_write.rb:5: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_path_write.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_path_write.rb:5: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_sclass_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_sclass_new.rb:5: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_sclass_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_sclass_new.rb:5: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_self_prepend_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_module_self_prepend_new.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_module_self_prepend_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_module_self_prepend_new.rb:4: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_own_module_new.rb [default] rc=1
+spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
+== test/reject/class_eval_proc_own_module_new.rb [promote] rc=1
+spinel: test/reject/class_eval_proc_own_module_new.rb:10: a class_eval given a Proc (`&b`) in a program with a def in a block that may become one: the def would not land in the class; pass a literal block instead
 == test/reject/class_eval_respond_guard_alias_receiver.rb [default] rc=1
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:4: warning: uninitialized constant Box::S: defined nowhere in the program (raises NameError when reached)
 spinel: test/reject/class_eval_respond_guard_alias_receiver.rb:8: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
@@ -3536,20 +3580,12 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty7
 spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
-== test/reject/macro_hook_send.rb [default] rc=1
-spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_hook_send.rb [promote] rc=1
-spinel: test/reject/macro_hook_send.rb:7: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [promote] rc=1
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
-== test/reject/macro_mention_send.rb [default] rc=1
-spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
-== test/reject/macro_mention_send.rb [promote] rc=1
-spinel: test/reject/macro_mention_send.rb:9: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [default] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
 == test/reject/macro_named_by_string.rb [promote] rc=1

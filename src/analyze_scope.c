@@ -7185,7 +7185,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
                 sp_streq(cn, "Symbol") || sp_streq(cn, "Time") ||
-                sp_streq(cn, "Array") || sp_streq(cn, "Hash"));
+                sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
    name -- before node `at`? */

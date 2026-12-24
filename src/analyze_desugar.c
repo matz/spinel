@@ -43628,7 +43628,7 @@ static int alias_builtin_forwarder(NodeTable *nt, int s, const char *nw, const c
    forwarder (prim_alias_rewrite_stmt): the primitives, and Hash and Array,
    whose values reach a reopening's methods by the same dispatch on class */
 static int alias_fwd_builtin(const char *cls) {
-  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array"};
+  static const char *const names[] = {"Symbol", "String", "Integer", "Float", "Hash", "Array", "Range"};
   for (size_t i = 0; cls && i < sizeof names / sizeof names[0]; i++)
     if (sp_streq(cls, names[i])) return 1;
   return 0;

@@ -9368,9 +9368,18 @@ static int lr_frame_body(const NodeTable *nt, int fnode) {
    that frame's list that always runs there, an include, prepend or extend of
    a module of the program or a core module? */
 
+static int lr_stmt_in_begin(Compiler *c, int body, int node, int branch);
 static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int fc, int sg, int nested) {
   const NodeTable *nt = x->c->nt;
   int recv = nt_ref(nt, node, "receiver");
+  /* (an include or a prepend of a `class << K` body that may not run, under a condition of the body or in a body
+     that may not run, on a class of the program: no copy of the module's is guarded by whether it ran, so the
+     statement raises NotImplementedError where it runs, sg_mixin_may_not_run, register_extends) */
+  if (!nested && !x->unplaced && sg && (!m->applied || m->cond) && cls >= 0 && cls < x->c->nclasses &&
+      m->open >= 0 && nt_kind(nt, m->open) == NK_SingletonClassNode && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) &&
+      (m->kind == LR_EXTEND || m->kind == LR_SG_PREPEND) && !is_extend_name(nt_str(nt, node, "name")) &&
+      elab_mixin_module(x->c, m) >= 0 && elab_mixin_module(x->c, m) < x->c->nclasses && lr_stmt_in_begin(x->c, lr_frame_body(nt, m->open), node, 1))
+    nt_node_set_int((NodeTable *)nt, node, "sg_mixin_may_not_run", cls + 1);
   if (nested || x->unplaced || !m->applied || m->cond || cls < 0 || cls >= x->c->nclasses) return 0;
   const char *cn = x->c->classes[cls].name;
   if (!cn) return 0;
@@ -9439,6 +9448,24 @@ static int lr_foreign_mixin(ElabRec *x, int node, const LrMixin *m, int cls, int
   int body = lr_frame_body(nt, m->open), bn = 0;
   const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
   for (int i = 0; i < bn; i++) if (bb[i] == node) return 1;
+  /* (a singleton's mixin in a begin of the `class << K` body, its statements or its ensure clause: it runs where the
+     body does, once at most) */
+  return sg && lr_stmt_in_begin(x->c, body, node, 0);
+}
+/* Is statement node reached from the statement list body only through begins (their statements, a rescue clause,
+   an else or an ensure clause), and where branch, the arms of conditions (if, unless, a ternary, `&&`, `||`,
+   parentheses): no loop or block between? */
+static int lr_stmt_in_begin(Compiler *c, int body, int node, int branch) {
+  if (body < 0) return 0;
+  int n = 0;
+  const int *par = elab_node_parents(c, &n);
+  for (int q = node < n ? par[node] : -1, d = 0; q >= 0 && q < n && d < 64; q = par[q], d++) {
+    if (q == body) return 1;
+    NodeKind k = nt_kind(c->nt, q);
+    if (k == NK_StatementsNode || k == NK_BeginNode || k == NK_EnsureNode || k == NK_RescueNode || k == NK_ElseNode) continue;
+    if (branch && (k == NK_IfNode || k == NK_UnlessNode || k == NK_ParenthesesNode || k == NK_AndNode || k == NK_OrNode)) continue;
+    return 0;
+  }
   return 0;
 }
 

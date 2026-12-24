@@ -28518,9 +28518,11 @@ static void mark_empty_array_operands(Compiler *c) {
        into an sp_int slot, which did not compile (#4295). A plain method's
        parameter already reads it as a container; give the proc parameter the
        same poly layout. `.()` and `f[x]` parse to the same names. */
+    /* (a boxed receiver that may be a Proc too: `s = ->(acc) { acc.concat(["x"]) }; s = "s" if c; s.call([])`) */
     if (an > 0 && nm && !recv_empty &&
         is_call_or_yield(nm) &&
-        infer_type(c, recv) == TY_PROC) {
+        (infer_type(c, recv) == TY_PROC ||
+         (recv >= 0 && infer_type(c, recv) == TY_POLY && cls_fact_may_hold_builtin(c, recv, CORE_PROC)))) {
       for (int k = 0; k < an; k++) {
         int ek = empty_array_operand(c, av[k]);
         if (ek >= 0 && c->arr_want[ek] == TY_UNKNOWN)

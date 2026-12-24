@@ -17581,8 +17581,13 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
       int vobj = comp_ty_value_obj(c, ty_object(defc));
       Buf targs = {0}, tpre = {0};
       obj_to_a_call_args(c, mi, &tpre, &targs);   /* qualified in cplan_to_a_hook */
-      snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
-               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
+      /* (a reopened builtin's method, Range's own __enum_to_a for a subclass instance, takes self boxed:
+         infer_builtin_self) */
+      if (defc != i && class_is_builtin_class_reopen(c, defc) && infer_builtin_self(c, defc) == TY_POLY)
+        snprintf(callx, sizeof callx, "%s(v%s)", mc_method(c, &c->scopes[mi]), targs.p ? targs.p : "");
+      else
+        snprintf(callx, sizeof callx, vobj ? "%s(*(sp_%s *)v.v.p%s)" : "%s((sp_%s *)v.v.p%s)",
+                 mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, targs.p ? targs.p : "");
       if (tpre.len) buf_printf(b, "      %s\n", tpre.p);
       free(targs.p); free(tpre.p);
       buf_puts(b, "      return ");

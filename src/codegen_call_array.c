@@ -1063,7 +1063,18 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Array#minmax without a block */
+static int emit_op_array_minmax_pair(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_minmax(Compiler *c, const BopCtx *x, Buf *b) {
+  /* (a call the analysis holds boxed, on a receiver only its dispatch arm sees as an Array, `__send__(:minmax)`
+     beside a class of the program's own minmax: the pair, boxed) */
+  if (repr_of(c, x->id).kind != RK_BOXED || !ty_is_array(x->rt)) return emit_op_array_minmax_pair(c, x, b);
+  Buf pb = {0};
+  if (!emit_op_array_minmax_pair(c, x, &pb)) { free(pb.p); return 0; }
+  emit_boxed_text(c, x->rt, pb.p ? pb.p : "NULL", b);
+  free(pb.p);
+  return 1;
+}
+static int emit_op_array_minmax_pair(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = x->name;
   int id = x->id, recv = x->recv, argc;

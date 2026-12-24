@@ -55031,6 +55031,50 @@ static void an_work_step(Compiler *c, const char *name, void (*step)(Compiler *)
   step(c);
   nt_work_step(name, w);
 }
+/* A class the runtime compares by itself for `!=`, and an exception class. */
+static int an_ne_skips_eq(const char *cn) {
+  static const char *const K[] = { "Array", "Hash", "Time", "Range", "Object", "Proc", "Method", "Regexp",
+                                   "Rational", "Complex", NULL };
+  for (int i = 0; K[i]; i++)
+    if (sp_streq(cn, K[i])) return 1;
+  size_t n = strlen(cn);
+  return (n >= 5 && sp_streq(cn + n - 5, "Error")) || (n >= 9 && sp_streq(cn + n - 9, "Exception")) ||
+         sp_streq(cn, "StopIteration");
+}
+
+/* `a != b` -> `!(a == b)`, where the program reopens such a class with `==`
+   and names neither `!=` nor `!`: BasicObject#!= negates `==`. */
+static void desugar_not_equal(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = nt->count, found = 0;
+  for (int id = 0; id < n; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (nm && (sp_streq(nm, "!=") || sp_streq(nm, "!"))) return;
+    if ((k != NK_ClassNode && k != NK_ModuleNode) || found) continue;
+    int cp = nt_ref(nt, id, "constant_path"), body = nt_ref(nt, id, "body"), bn = 0;
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!cn || body < 0 || (k == NK_ModuleNode ? !sp_streq(cn, "Kernel") : !an_ne_skips_eq(cn))) continue;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bb[i]) == NK_DefNode && nt_name_is(nt, bb[i], SYM_EQ) && nt_ref(nt, bb[i], "receiver") < 0) found = 1;
+  }
+  if (!found) return;
+  for (int id = 0; id < n; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "!=")) continue;
+    int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0;
+    if (args >= 0) nt_arr(nt, args, "arguments", &an);
+    if (recv < 0 || an != 1 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int eq = ast_call(nt, recv, "==", args);
+    if (eq < 0) return;
+    nt_copy_loc(nt, eq, id);
+    nt_node_set_str(nt, id, "name", "!");
+    nt_node_set_ref(nt, id, "receiver", eq);
+    nt_node_set_ref(nt, id, "arguments", -1);
+  }
+  comp_grow_node_arrays(c);
+}
+
 static void an_phase_desugar_register(Compiler *c) {
   ct_table_each_memo_reset();
   elab_lambda_hdrs_reset();
@@ -55163,6 +55207,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_method_defined_conds(c);  /* unless String.method_defined?(:m) -> unless true */
   AN_STEP_V("desugar_builtin_reopen_self_cmethods", desugar_builtin_reopen_self_cmethods(c)); /* self.sqrt in an Integer class method -> Integer.sqrt */
   AN_STEP_V("desugar_engine_branches", desugar_engine_branches(c));
+  AN_STEP_V("desugar_not_equal", desugar_not_equal(c));   /* a != b -> !(a == b), where a builtin class's == is the program's */
   AN_STEP_V("desugar_socket_constants", desugar_socket_constants(c));           /* Socket::Constants::X -> Socket::X */
   AN_STEP_V("desugar_file_constants", desugar_file_constants(c));               /* File::Constants::X, IO::X -> File::X */
   lower_run(c, &lc, LW_PAREN_DEF_BODY);            /* def m = (a; b) -> def m; a; b; end */

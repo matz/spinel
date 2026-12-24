@@ -20492,8 +20492,9 @@ sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise) {
   if (r.tag == SP_TAG_BIGINT) {
     sp_Bigint *bg = (sp_Bigint *)r.v.p;
     if (sp_bigint_fits_int(bg)) return sp_oint_of((sp_int)sp_bigint_to_int(bg));
-    if (raise) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-    return sp_oint_nil();
+    /* (the conversion succeeded: exception: false answers the Integer, which
+       an sp_oint cannot hold, so it raises as the raising form does, not nil) */
+    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   }
   return sp_oint_of(sp_poly_to_i(r));
 }

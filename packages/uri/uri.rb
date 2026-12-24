@@ -539,8 +539,10 @@ module URI
       end
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :registry, :path, :opaque, :query, :fragment].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :registry, :path, :opaque, :query, :fragment]
+      COMPONENT
     end
 
     def component
@@ -765,8 +767,10 @@ module URI
       80
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query, :fragment].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :query, :fragment]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -818,14 +822,18 @@ module URI
   class FTP < Generic
     attr_reader :typecode
 
+    TYPECODE = ["a", "i", "d"].freeze
+    TYPECODE_PREFIX = ";type="
     DEFAULT_PORT = 21
 
     def self.default_port
       21
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :typecode].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :typecode]
+      COMPONENT
     end
 
     # Keywords, a Hash or [userinfo, host, port, path, typecode]; the path
@@ -906,8 +914,10 @@ module URI
   # A file URI has a host and a path and nothing else: "localhost" and no
   # host are both "", there is no port, and a userinfo cannot be set.
   class File < Generic
+    COMPONENT = [:scheme, :host, :path].freeze
+
     def self.component
-      [:scheme, :host, :path]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -974,8 +984,10 @@ module URI
       80
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :query]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -1008,8 +1020,10 @@ module URI
     HEADER_REGEXP = /\A(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*(?:&(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*)*\z/
     EMAIL_REGEXP = /\A[a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z/
 
+    COMPONENT = [:scheme, :to, :headers].freeze
+
     def self.component
-      [:scheme, :to, :headers]
+      COMPONENT
     end
 
     # Keywords, a Hash or [to, headers]: +to+ a String or an Array of
@@ -1159,8 +1173,10 @@ module URI
       389
     end
 
+    COMPONENT = [:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions].freeze
+
     def self.component
-      [:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions]
+      COMPONENT
     end
 
     # Keywords, a Hash or [host, port, dn, attributes, scope, filter,

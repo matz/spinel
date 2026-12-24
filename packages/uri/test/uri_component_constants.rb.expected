@@ -1,0 +1,15 @@
+[:scheme, :userinfo, :host, :port, :registry, :path, :opaque, :query, :fragment]
+[:scheme, :userinfo, :host, :port, :path, :query, :fragment]
+[:scheme, :userinfo, :host, :port, :path, :query, :fragment]
+[:scheme, :userinfo, :host, :port, :path, :typecode]
+[:scheme, :host, :path]
+[:scheme, :to, :headers]
+[:scheme, :userinfo, :host, :port, :path, :query]
+[:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions]
+true
+true
+[:scheme, :userinfo, :host, :port, :path, :query, :fragment]
+["a", "i", "d"]
+";type="
+nil
+nil

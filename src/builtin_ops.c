@@ -2364,7 +2364,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_PROC, "frozen?",         0,   0, BF_ANY,      TY_BOOL,       BOPE_TEMPLATE, "(($r)->frozen)", 0 },
   { TY_PROC,   "source_location", 0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_PROC_SOURCE_LOCATION, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_PROC, "inspect",         0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_inspect($r)", 0 },
-  { TY_PROC, "to_s",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_inspect($r)", 0 },
+  { TY_PROC, "to_s",            0,   0, BF_ANY,      TY_STRING,     BOPE_TEMPLATE, "sp_proc_to_s($r)", 0 },
   { TY_PROC, "freeze",          0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "({ sp_Proc *_t$t = $r; _t$t->frozen = TRUE; _t$t; })", 0 },
   { TY_PROC, "dup",             0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 0)", 0 },
   { TY_PROC, "clone",           0,   0, BF_ANY,      TY_PROC,       BOPE_TEMPLATE, "sp_proc_dup($r, 1)", 0, 0, BOPF_KEYWORDS },

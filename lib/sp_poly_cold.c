@@ -3678,7 +3678,7 @@ sp_RbVal sp_builtin_class_new(int kind, sp_int argc, const sp_RbVal *av, sp_Proc
   }
   case 'H': {
     sp_dyn_new_arity(argc, blk ? 0 : 1);
-    sp_PolyPolyHash *h = blk ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, blk)
+    sp_PolyPolyHash *h = blk ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, sp_default_proc_chk(blk))
                        : argc ? sp_PolyPolyHash_new_with_default(av[0]) : sp_PolyPolyHash_new();
     return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
   }

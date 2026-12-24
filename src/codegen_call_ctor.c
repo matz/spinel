@@ -5482,7 +5482,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   Buf pb; memset(&pb, 0, sizeof pb);
   if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
   int tp = ++g_tmp;
-  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d) : sp_PolyPolyHash_new(); })",
+  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)sp_default_proc_chk(_t%d)) : sp_PolyPolyHash_new(); })",
              tp, pb.p, tp, tp, tp);
   free(pb.p);
   return 1;

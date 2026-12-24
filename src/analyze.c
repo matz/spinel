@@ -429,12 +429,14 @@ static void an_note_written_names(Compiler *c) {
       case NK_StringNode: {
         const char *sv = nt_str(nt, id, "content");
         if (sv && is_definition_hook_name(sv)) c->writes_hook_name = 1;
+        if (sv && sp_streq(sv, "default_proc")) c->reads_default_proc = 1;
         an_written_add(&g_string_names, sv);
         break;
       }
       case NK_SymbolNode: {
         const char *nm = nt_str(nt, id, "value");
         if (nm && is_definition_hook_name(nm)) c->writes_hook_name = 1;
+        if (nm && sp_streq(nm, "default_proc")) c->reads_default_proc = 1;
         an_written_add(&g_symbol_names, nm);
         an_written_add(&g_written, nm);
         an_written_add(&g_written_twice, nm);
@@ -477,6 +479,8 @@ static void an_note_written_names(Compiler *c) {
         break;
       }
       case NK_CallNode: {
+        const char *called = nt_str(nt, id, "name");
+        if (called && sp_streq(called, "default_proc")) c->reads_default_proc = 1;
         int how = an_by_name_how(nt_str(nt, id, "name"));
         if (!how || how == AN_WORD) break;
         int an = 0, blk = nt_ref(nt, id, "block");
@@ -58239,6 +58243,44 @@ static void fwd_edge_add(int **from, int **to, int *n, int *cap, int f, int t) {
   (*from)[*n] = f; (*to)[*n] = t; (*n)++;
 }
 
+/* Does some call give a method named nm a block that names a local of the code
+   around it, or returns from there? The methods that hand their own block on
+   to it are added to names[0..*n), each name once. */
+static int a_call_gives_framed_block(Compiler *c, const char *nm, const char **names, int *n) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_CallNode, NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 3; k++) {
+    NT_FOREACH_KIND(nt, kinds[k], p) {
+      int in = c->nscope[p], blk = nt_ref(nt, p, "block");
+      const Scope *s = in >= 1 && in < c->nscopes ? &c->scopes[in] : NULL;
+      const char *to = s ? s->name : NULL;
+      if (k == 0) { to = nt_str(nt, p, "name"); if (to && sp_streq(to, "new")) to = "initialize"; }
+      if (blk < 0 || !to || !sp_streq(to, nm)) continue;
+      if (nt_kind(nt, blk) == NK_BlockNode) {
+        if (an_block_captures(nt, blk, 0) || nt_subtree_has_kind(nt, blk, NK_ReturnNode)) return 1;
+        continue;
+      }
+      const char *given = nt_str(nt, nt_ref(nt, blk, "expression"), "name");
+      if (!given || !s || !s->name || !s->blk_param || !sp_streq(given, s->blk_param)) continue;
+      int seen = 0;
+      for (int i = 0; i < *n && !seen; i++) seen = sp_streq(names[i], s->name);
+      if (!seen) names[(*n)++] = s->name;
+    }
+  }
+  return 0;
+}
+/* Does method scope si get such a block, from a call of its own or through
+   methods that hand theirs on? By the method's name: a call of another's of
+   that name counts. */
+static int a_block_given_needs_frame(Compiler *c, int si) {
+  if (si < 1 || si >= c->nscopes || !c->scopes[si].name) return 0;
+  const char **names = sp_xmalloc(sizeof *names * (size_t)c->nscopes);
+  int n = 0, needs = 0;
+  names[n++] = c->scopes[si].name;
+  for (int i = 0; i < n && !needs; i++) needs = a_call_gives_framed_block(c, names[i], names, &n);
+  free(names);
+  return needs;
+}
 static void an_phase_block_inline(Compiler *c) {
   AN_STEP_V("desugar_begin_args", desugar_begin_args(c));
   AN_STEP_V("desugar_diverging_args", desugar_diverging_args(c));
@@ -58313,14 +58355,21 @@ static void an_phase_block_inline(Compiler *c) {
   /* `Fiber.new(&blk)` / `Thread.new(&blk)` keep the block in the fiber
      (sp_Fiber_new_callable), which reads it as a value: that forward is an
      escape, so the method keeps a real &blk rather than being yield-inlined
-     with no slot for it. */
+     with no slot for it. So does `Hash.new(&blk)`, whose default runs once
+     the method has returned, where a block given names its caller's locals:
+     inlined, they had no cells. Any other block stays inlined, a function
+     that costs no Proc. Two hashes made from one block then share its Proc
+     where CRuby makes two, so a program that can read them back keeps the
+     inlined form too. */
   NT_FOREACH_KIND(c->nt, NK_CallNode, p) {
     const char *cn = nt_str(c->nt, p, "name");
     int r = nt_ref(c->nt, p, "receiver"), bk = nt_ref(c->nt, p, "block");
     if (!cn || !sp_streq(cn, "new") || r < 0 || bk < 0) continue;
     if (nt_kind(c->nt, r) != NK_ConstantReadNode || nt_kind(c->nt, bk) != NK_BlockArgumentNode) continue;
     const char *rn = nt_str(c->nt, r, "name");
-    if (!rn || (!sp_streq(rn, "Fiber") && !sp_streq(rn, "Thread"))) continue;
+    if (!rn) continue;
+    if (!sp_streq(rn, "Fiber") && !sp_streq(rn, "Thread") &&
+        (!sp_streq(rn, "Hash") || c->reads_default_proc || !a_block_given_needs_frame(c, c->nscope[p]))) continue;
     int e = nt_ref(c->nt, bk, "expression");
     if (e >= 0 && e < c->nt->count) blk_arg_expr[e] = 0;
   }

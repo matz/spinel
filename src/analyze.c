@@ -4472,6 +4472,7 @@ void qualify_colliding_reads(Compiler *c) {
       if ((!nt_is_const_ref_kind(k)) || (qc_def_cpath && qc_def_cpath[i])) continue;
       const char *w = nt_str(nt, i, "name");
       int ci = elab_class_named(c, &nx, i);
+      if (ci < 0) ci = elab_declared_class_read(c, i);
       const char *cn = ci >= 0 ? c->classes[ci].name : NULL;
       if (!cn || !w || sp_streq(cn, w) || !sp_streq(qc_c_leaf(cn), w)) continue;
       if (nrn == crn) {

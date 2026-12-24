@@ -4557,7 +4557,16 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_has_nil((sp_IntArray *)_t%d.v.p)%s; break;", tr, ibo, tv, ibc);
       buf_printf(b, " case SP_BUILTIN_FLT_ARRAY: _t%d = %ssp_FloatArray_has_nil((sp_FloatArray *)_t%d.v.p)%s; break;", tr, ibo, tv, ibc);
       break;
-    default: break;
+    default:
+      /* an object compares with a numeric Range's ends by its <=> and #coerce */
+      if (ty_is_object(at) && is_membership_alias(name)) {
+        char tn8[24]; snprintf(tn8, sizeof tn8, "_t%d", atmp[0]);
+        Buf ab8; memset(&ab8, 0, sizeof ab8); emit_poly_temp_boxed(c, T, 0, tn8, &ab8);
+        buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab8.p ? ab8.p : "sp_box_nil()", ibc);
+        buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab8.p ? ab8.p : "sp_box_nil()", ibc);
+        free(ab8.p);
+      }
+      break;
     }
     /* A String Range: a String argument is a member by succession, anything
        else is not one, and an open Range raises CRuby's TypeError either way

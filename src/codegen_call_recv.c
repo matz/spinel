@@ -2647,7 +2647,9 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     /* (and so is a number of another kind than an Integer array's element, which
        its sp_int slot would truncate: `[1, 2].count(1.5)`) */
     int cboxed = (catr.kind == RK_BOXED || cat == TY_NIL || obj_cmp || own_eqq ||
-                  int_needle_other_num(c, rt, argv[0]));
+                  int_needle_other_num(c, rt, argv[0]) ||
+                  /* (or a Float array's: a Rational, a Bignum, a Complex) */
+                  (rt == TY_FLOAT_ARRAY && (cat == TY_RATIONAL || cat == TY_BIGINT || catr.big || cat == TY_COMPLEX)));
     /* an Integer or Float needle is read as its oint: a nil one counts the
        nil elements */
     int cscalar = !cboxed && elem_nil_sentinel(c, recv, rt);
@@ -3603,11 +3605,12 @@ else {
        of elem_mismatch): only an Integer or Float compares. A Rational or
        a bare {} needle broke the C build inside emit_float_expr, and a
        boxed needle rides the tag-guarded helper instead of a lenient
-       to-f coercion. Bignum, Rational and Complex miss where CRuby's ==
-       can match -- the Int arm fails the C build on those same shapes. */
+       to-f coercion. A Bignum, a Rational and a Complex go boxed as well:
+       CRuby's == can match them. */
     /* (a user object whose class compares goes boxed too: sp_FloatArray_delete_any
        compares an object by Ruby's ==) */
-    int df_boxed = rt == TY_FLOAT_ARRAY && (ty_is_untyped(a0) || value_obj_compares(c, argv[0]));
+    int df_boxed = rt == TY_FLOAT_ARRAY && (ty_is_untyped(a0) || value_obj_compares(c, argv[0]) ||
+                                            a0 == TY_RATIONAL || a0 == TY_COMPLEX || a0 == TY_BIGINT);
     /* a user object whose class compares is deleted by its own == from an
        Integer or Float Array (sp_*Array_delete_eq). From a String Array it
        is not there unless it has #to_str: String#== asks nothing else of it.
@@ -3806,11 +3809,12 @@ else {
       a0 != TY_INT && a0 != TY_FLOAT && a0 != TY_UNKNOWN && a0 != TY_POLY) elem_mismatch = 1;
   /* ... except a number of another kind that == can still find: a Rational
      in either array (`[1, 2].include?(2r)` is true), a Bignum (a Float
-     one holds `2.0**70`). Integer#== and Float#== compare those by value,
+     one holds `2.0**70`), a Complex with a zero imaginary part.
+     Integer#== and Float#== compare those by value,
      so the needle goes boxed into the general Array's scan, which does --
      unless the program defines its own == there, which the scan skips. */
   int num_needle = argc == 1 && (ty_is_num_array(rt)) &&
-                   (a0 == TY_RATIONAL || a0 == TY_BIGINT) && !program_defines_num_eq(c, id, rt, a0);
+                   (a0 == TY_RATIONAL || a0 == TY_BIGINT || a0 == TY_COMPLEX) && !program_defines_num_eq(c, id, rt, a0);
   /* ... and a user object whose class defines ==: Integer#== and Float#==
      hand the compare to the object's own ==, which the same scan calls --
      unless the program redefines Integer#== or Float#== (refused below) */

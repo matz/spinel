@@ -21049,9 +21049,9 @@ sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
   return e;
 }
 /* Float Array#delete of a boxed needle: a Float, an Integer or nil by the
-   typed delete, an object (a program's, a Rational) by Ruby's == */
+   typed delete, an object (a program's, a Rational) or a Bignum by Ruby's == */
 sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
+  return v.tag == SP_TAG_OBJ || v.tag == SP_TAG_BIGINT ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
 }
 /* (the forward scan reads the length again after each ==, which may grow
    or shrink the array, as CRuby's rb_ary_index does) */

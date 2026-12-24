@@ -257,6 +257,9 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
   nt_replace_child(nt, par, id, paren);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  /* (C's arm is the constant's call: a builtin subclass's maker, `Row.new("s")` for a String's, is lowered as the
+     written one was, by the pass that ran before this arm existed) */
+  an_rewrite_array_subclass_new(c, id);
 }
 /* A call on a local the program writes a class and other values to (`k = Row; ... k = 5 if c`), of a name that one
    class with no subclass has only as a singleton alias of a builtin's class method (`class << Row; alias saved []`),
@@ -9670,6 +9673,32 @@ static int cvb_redo_raises(Compiler *c) {
   cvb_redo.n = k;
   return changed;
 }
+/* Does program class k take an arm of cvb_split for call id's nm, a class
+   below a builtin whose class method of that name makes or finds its
+   value (`class Row < String`, `k.new("s")`; a Time's `k.at(0)`; an
+   Array's `k[1, 2]`), whose Class object the facts rs say the receiver
+   may be? The dispatch of a class value makes such a class as a program
+   class, whose initialize took no argument, or finds no method of the
+   name; the call on its constant answers by the builtin's maker. Not a
+   class with a class method of its own of the name, which the dispatch
+   finds. */
+static int cvb_builtin_sub_takes(Compiler *c, int id, const ClsSet *rs, int k, const char *nm) {
+  static const char *const roots[] = { "String", "Array", "Hash", "Range", "Time", NULL };
+  const ClassInfo *ki = &c->classes[k];
+  if (!rs || k >= c->cls_fact_ncls || !cls_set_has(rs, k + c->cls_fact_ncls)) return 0;
+  if (!ki->name || ki->is_builtin_const || ki->is_struct || ki->is_data || ki->is_singleton_of || comp_class_is_module(c, ki)) return 0;
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, k, &self);
+  if (!root || self || !builtin_cmethod_known(root, nm)) return 0;
+  /* (a maker only: `try_convert` and the rest answer no value of the class, which the dispatch reads as it did) */
+  static const char *const makers[] = { "new", "[]", "at", "now", "mktime", "local", "utc", "gm", NULL };
+  int mk = 0;
+  for (int i = 0; makers[i] && !mk; i++) mk = sp_streq(makers[i], nm);
+  if (!mk) return 0;
+  int known = 0;
+  for (int i = 0; roots[i] && !known; i++) known = sp_streq(roots[i], root);
+  return known && call_target(c, id, k, nm, CT_CMETHOD, NULL) < 0;
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -9737,7 +9766,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       time_arm |= sp_streq(bn, "Time");
     }
   }
-  if (na == 0 && !reflect) { free(arms); free(armk); return 0; }
+  /* (and a program class below a builtin, cvb_builtin_sub_takes, by its constant) */
+  int nsub = 0;
+  for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
+  if (na == 0 && !reflect && !nsub) { free(arms); free(armk); return 0; }
   int nbarm = na;
   /* nor a value whose class set lists no builtin Class object (`bc`), nor
      the Class object of a builtin an arm names that the program reopens:
@@ -9754,7 +9786,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
          c->nclasses past it) */
       held = k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls);
     }
-    if (!held && !reflect) { free(arms); free(armk); return 0; }
+    if (!held && !reflect && !nsub) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
   int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
@@ -9776,15 +9808,17 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     armk[na] = k;
     arms[na++] = kn;
   }
-  if (na == 0 && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
+  if (na == 0 && !nsub && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
     if (was_cls_split) nt_node_set_int(nt, id, "cvb_split", 1);
     free(arms); free(armk); return 0;
   }
   int ntime0 = na;
-  /* a Time subclass is no program class with the maker either: carry its class id on the synthetic read */
-  for (int k = 0; time_arm && k < c->nclasses; k++) {
-    if (!comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time")) continue;
-    if (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) continue;
+  /* a Time subclass is no program class with the maker either, nor one below another builtin
+     (cvb_builtin_sub_takes): carry its class id on the synthetic read */
+  for (int k = 0; (time_arm || nsub) && k < c->nclasses; k++) {
+    int sub = nsub && cvb_builtin_sub_takes(c, id, rs0, k, nm);
+    if (!sub && (!time_arm || !comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time"))) continue;
+    if (!sub && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) continue;
     if (na >= cap) {
       int ncap = cap ? cap * 2 : 32;
       arms = sp_xrealloc(arms, sizeof *arms * (size_t)ncap);
@@ -18727,9 +18761,12 @@ int desugar_array_at(Compiler *c) {
     if (rt == TY_TIME || rt == TY_CLASS || ty_is_object(rt)) continue;
     if (user_cat && !ty_is_array(rt)) continue;
     /* a call or a local not typed yet may answer a Class (`klass.at(s)`,
-       Time's maker; a block parameter over [Time, Stamp]): a later round,
-       with its type, decides */
-    if (rt == TY_UNKNOWN && (nt_kind(nt, recv) == NK_CallNode || nt_kind(nt, recv) == NK_LocalVariableReadNode)) continue;
+       Time's maker; a block parameter over [Time, Stamp]; an ivar an
+       initialize writes a Time subclass to): a later round, with its type,
+       decides */
+    NodeKind rk = nt_kind(nt, recv);
+    if (rt == TY_UNKNOWN && (rk == NK_CallNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode ||
+                             rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode)) continue;
     /* Array#at takes an index, never a Range: rewriting it to #[] handed the
        slice form a call CRuby answers with a TypeError (#3924). */
     { TyKind aat = infer_type(c, argv[0]);

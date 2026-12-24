@@ -20617,6 +20617,8 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
 /* The call whose visibility refusal emit_root_vis_refusal has already written ahead of the call itself: its
    own emission refuses nothing (-1 for none) */
 static int g_vis_skip_call = -1;
+static int g_vis_force_call = -1;   /* (a call refused as private whatever the table says: emit_forwarding_vis_guard's closed form) */
+static int g_vis_force_cm = -1;     /* (...as a class method of this class's, where the table says public) */
 /* Emit the root/Object-reopening visibility refusal decided by cplan_call_vis
    (CVR_ROOT). */
 static void emit_root_vis_refusal(Compiler *c, int id, const CplanVisRefusal *vr, int guard, Buf *b) {
@@ -20768,6 +20770,18 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
   if (id == g_vis_skip_call) return 0;
   int vflags = (guard ? CVIS_GUARD : 0) | (sn_guard_pending(c, id) ? CVIS_SN_PENDING : 0);
   cplan_call_vis(c, id, vflags, &vr);
+  if (id == g_vis_force_call && g_vis_force_cm >= 0 && vr.kind == CVR_NONE && vr.plain && vr.vnm) {
+    vr.kind = CVR_CMETHOD;
+    vr.vcid = g_vis_force_cm;
+    vr.cname = NULL;
+    vr.vis = SP_VIS_PRIVATE;
+  }
+  else if (id == g_vis_force_call && g_vis_force_cm < 0 && (vr.kind == CVR_NONE || vr.kind == CVR_INSTANCE) && vr.plain &&
+           vr.vcid >= 0 && vr.vnm) {
+    vr.kind = CVR_INSTANCE;
+    vr.vis = SP_VIS_PRIVATE;
+    vr.at_main = 0;
+  }
   if (vr.kind == CVR_NONE) return 0;
   if (vr.kind == CVR_ROOT) { emit_root_vis_refusal(c, id, &vr, guard, b); return 1; }
   if (vis_override >= 0) vr.vis = vis_override;
@@ -21171,6 +21185,96 @@ int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent) 
   free(cond.p); free(closed.p); free(cpre.p);
   return r;
 }
+/* ...pcond, a protected word's test, made to hold only where self, which a superclass's method runs with, is no
+   instance of class owner (protected_self_cond); 0 where it cannot be told */
+static int forwarding_self_cond(Compiler *c, int id, int owner, int rcv, char *pcond, size_t cap) {
+  Buf t = {0};
+  int r = protected_self_cond(c, id, owner, rcv, &t) && strlen(pcond) + t.len + 8 < cap;
+  if (r) {
+    char *was = sp_xstrdup(pcond);
+    snprintf(pcond, cap, "(%s && %s)", was, t.p);
+    free(was);
+  }
+  free(t.p);
+  return r;
+}
+/* The refusal (vis) of call id that emit_forwarding_vis_guard writes under a word's cells, into closed with the
+   statements it hoists into cpre: a class method's of class cm_cls where cm_cls >= 0 */
+static void forwarding_closed_form(Compiler *c, int id, int cm_cls, int forced, int vis, Buf *closed, Buf *cpre) {
+  Buf *sv_pre = g_pre;
+  g_pre = cpre;
+  int sv_force = g_vis_force_call, sv_cm = g_vis_force_cm;
+  g_vis_force_call = forced ? id : sv_force;
+  g_vis_force_cm = forced ? cm_cls : sv_cm;
+  emit_vis_refusal_x(c, id, closed, 0, vis);
+  g_vis_force_call = sv_force;
+  g_vis_force_cm = sv_cm;
+  g_pre = sv_pre;
+}
+/* A private or protected refusal that a word on an inherited method makes only once it has run
+   (cplan_forwarding_vis_cond): the refusal under the word's cells, the call as written otherwise */
+static int emit_forwarding_vis_guard(Compiler *c, int id, Buf *b) {
+  if (g_vis_skip_call == id || g_prot_guard_id == id || sn_guard_pending(c, id)) return 0;
+  CplanVisRefusal vr;
+  cplan_call_vis(c, id, 0, &vr);
+  char cond[256], pcond[512];
+  /* (the table's answer, the last word's, may be public: a run before it meets a private word's; a class method's
+     the same, its receiver a class constant) */
+  int cm = vr.kind == CVR_CMETHOD, cm_cls = -1;
+  if (vr.kind == CVR_NONE && vr.plain && !vr.at_main && vr.vrecv >= 0 && vr.vcid < 0 && vr.vnm) {
+    cm_cls = class_recv_static_ci(c, vr.vrecv);
+    if (cm_cls >= 0 && cm_cls < c->nclasses) cm = 1, vr.vcid = cm_cls;
+    else cm_cls = -1;
+  }
+  if (cm ? vr.cname != NULL : !(vr.kind == CVR_NONE || (vr.kind == CVR_INSTANCE && vr.protected_guard < 0 &&
+                                                         (vr.vis == SP_VIS_PRIVATE || vr.vis == SP_VIS_PROTECTED))))
+    return 0;
+  int pself = -1;
+  if (!vr.plain || vr.at_main || vr.vcid < 0 || vr.vcid >= c->nclasses || !vr.vnm ||
+      !(cm ? cplan_cforwarding_vis_cond : cplan_forwarding_vis_cond)(c, id, vr.vcid, vr.vnm, cond, sizeof cond, pcond,
+                                                                    sizeof pcond, &pself)) return 0;
+  if (pself >= 0 && !forwarding_self_cond(c, id, pself, vr.vcid, pcond, sizeof pcond)) return 0;
+  /* (forced where the table's answer is none: the instance's, or a class method's on cm_cls) */
+  int forced = cm ? cm_cls >= 0 : 1;
+  Buf closed = {0}, cpre = {0}, open = {0}, opre = {0};
+  if (cond[0] && pcond[0]) {
+    Buf c1 = {0}, p1 = {0}, c2 = {0}, p2 = {0};
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PRIVATE, &c1, &p1);
+    forwarding_closed_form(c, id, cm_cls, forced, SP_VIS_PROTECTED, &c2, &p2);
+    emit_indent(&cpre, g_indent + 1); buf_printf(&cpre, "if (%s) {\n", cond);
+    if (p1.p) buf_puts(&cpre, p1.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c1.p ? c1.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "} else {\n");
+    if (p2.p) buf_puts(&cpre, p2.p);
+    emit_indent(&cpre, g_indent + 2); buf_printf(&cpre, "(void)%s;\n", c2.p ? c2.p : "0");
+    emit_indent(&cpre, g_indent + 1); buf_puts(&cpre, "}\n");
+    buf_puts(&closed, "0");
+    free(c1.p); free(p1.p); free(c2.p); free(p2.p);
+    char both[800];
+    snprintf(both, sizeof both, "(%s || %s)", cond, pcond);
+    Buf *sv_pre = g_pre;
+    g_pre = &opre;
+    int sv_skip = g_vis_skip_call;
+    g_vis_skip_call = id;
+    emit_call(c, id, &open);
+    g_vis_skip_call = sv_skip;
+    g_pre = sv_pre;
+    emit_protected_self_split(both, &closed, &cpre, &open, &opre, b);
+    free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+    return 1;
+  }
+  forwarding_closed_form(c, id, cm_cls, forced, cond[0] ? SP_VIS_PRIVATE : SP_VIS_PROTECTED, &closed, &cpre);
+  Buf *sv_pre = g_pre;
+  g_pre = &opre;
+  int sv_skip = g_vis_skip_call;
+  g_vis_skip_call = id;
+  emit_call(c, id, &open);
+  g_vis_skip_call = sv_skip;
+  g_pre = sv_pre;
+  emit_protected_self_split(cond[0] ? cond : pcond, &closed, &cpre, &open, &opre, b);
+  free(closed.p); free(cpre.p); free(open.p); free(opre.p);
+  return 1;
+}
 static int emit_protected_self_guard(Compiler *c, int id, Buf *b) {
   Buf cond = {0}, closed = {0}, cpre = {0}, open = {0}, opre = {0};
   if (!protected_self_closed(c, id, &cond, &closed, &cpre)) { free(cond.p); free(closed.p); free(cpre.p); return 0; }
@@ -21245,6 +21349,28 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
     int sv_pd3 = g_prot_declared; g_prot_declared = id;
     int vis = plain ? method_vis_for_caller(c, id, k, vnm) : cplan_method_vis(c, id, k, vnm, 0, NULL);
     g_prot_declared = sv_pd3;
+    /* (a word on an inherited method that a run of the call may come before: refused once a private one has run) */
+    char fcond[256], fpcond[512];
+    int fself = -1;
+    int fwd = plain && cplan_forwarding_vis_cond(c, id, k, vnm, fcond, sizeof fcond, fpcond, sizeof fpcond, &fself) &&
+              (fself < 0 || forwarding_self_cond(c, id, fself, k, fpcond, sizeof fpcond));
+    if (fwd) {
+      /* (each refusal its own test: a private word's, a protected one's where the caller's self is no kind_of the
+         word's class) */
+      const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+      for (int pv = 0; pv < 2; pv++) {
+        const char *fc = pv ? fpcond : fcond;
+        if (!fc[0]) continue;
+        char head[200]; snprintf(head, sizeof head, "%s method '%s' called for an instance of ",
+                                 pv ? "protected" : "private", vnm);
+        buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
+        buf_printf(b, " && %s) { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", fc, tv);
+        char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
+        if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
+        buf_puts(b, "); } ");
+      }
+      continue;
+    }
     if (vis == SP_VIS_PUBLIC || cplan_guarded_call_visibility(c, id, k, vnm)) continue;
     const char *vrn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
     {
@@ -27107,6 +27233,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_pinned_vis_raise(c, id, b)) return;
+  if (emit_forwarding_vis_guard(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_range_literal_cover)) return;
   if (emit_call_on_missing_builtin_path(c, id, b)) return;

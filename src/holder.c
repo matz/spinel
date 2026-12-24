@@ -390,7 +390,7 @@ int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
     return 1;
   case HK_IVAR:
     if (!b) return 1;
-    if (h->cls_slot) buf_printf(b, "civ_%s_%s", c->classes[h->cid].name, iv_c(h->name + 1));
+    if (h->cls_slot) buf_printf(b, "civ_%s_%s", comp_class_sym(&c->classes[h->cid]), iv_c(h->name + 1));
     else buf_printf(b, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(h->name + 1));
     return 1;
   case HK_GVAR:
@@ -405,7 +405,7 @@ int holder_slot_buf(Compiler *c, const HolderRef *h, Buf *b) {
     return 1;
   }
   case HK_CVAR:
-    if (b) buf_printf(b, "cvar_%s_%s", c->classes[h->cid].name, h->name + 2);
+    if (b) buf_printf(b, "cvar_%s_%s", comp_class_sym(&c->classes[h->cid]), h->name + 2);
     return 1;
   default:
     return 0;

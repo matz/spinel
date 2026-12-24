@@ -18680,7 +18680,10 @@ static int unused_block_read(TyKind rt, const char *nm) {
     "member?", "value?", "has_value?", "keys", "values", "dig", "to_s", "inspect", "frozen?", NULL };
   static const char *const str[] = { "size", "length", "empty?", "bytesize", "include?",
     "start_with?", "end_with?", "upcase", "downcase", "strip", "to_s", "inspect", "frozen?", NULL };
-  const char *const *t = ty_is_array(rt) ? ary : ty_is_hash(rt) ? hsh : rt == TY_STRING ? str : NULL;
+  /* (a Method's readers: `m.super_method { }` is m's parent Method) */
+  static const char *const mth[] = { "super_method", "owner", "arity", "name", "original_name", "receiver",
+    "unbind", "parameters", "source_location", "to_s", "inspect", "frozen?", NULL };
+  const char *const *t = ty_is_array(rt) ? ary : ty_is_hash(rt) ? hsh : rt == TY_STRING ? str : rt == TY_METHOD ? mth : NULL;
   for (int k = 0; t && t[k]; k++) if (sp_streq(nm, t[k])) return 1;
   return 0;
 }
@@ -18692,7 +18695,9 @@ int desugar_unused_block_arg(Compiler *c) {
     "first", "last", "take", "drop", "at", "dig", "slice", "values_at", "pack", "reverse",
     "rotate", "compact", "flatten", "to_a", "to_s", "inspect", "frozen?",
     "key?", "has_key?", "value?", "has_value?", "keys", "values",
-    "bytesize", "start_with?", "end_with?", "upcase", "downcase", "strip", NULL };
+    "bytesize", "start_with?", "end_with?", "upcase", "downcase", "strip",
+    "super_method", "owner", "arity", "name", "original_name", "receiver", "unbind", "parameters",
+    "source_location", NULL };
   int *calls, ncalls = an_calls_named_any(c, ALL_UBR, nt->count, &calls);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
@@ -18708,8 +18713,11 @@ int desugar_unused_block_arg(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
     TyKind rt = infer_type(c, recv);
+    /* (super_method is only a Method's and an UnboundMethod's, whatever the receiver's type says: a boxed one's too,
+       `[m].first.super_method { }`) */
+    if (sp_streq(nm, "super_method") && !an_user_defines_method(c, nm)) rt = TY_METHOD;
     if (!unused_block_read(rt, nm)) continue;
-    const char *cn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : "String";
+    const char *cn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : rt == TY_METHOD ? "Method" : "String";
     int ci = comp_builtin_class_named(c, cn);
     int mi = ci >= 0 ? call_target(c, id, ci, nm, 0, NULL) : -1;
     if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&

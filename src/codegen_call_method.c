@@ -4069,7 +4069,8 @@ static void emit_bm_self_keep_close(Compiler *c, int recv, int set_cls, TyKind s
      box is the handle's own and nothing allocates before the Method is
      rooted) */
   char st[48];
-  if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
+  if (!self_tmp) snprintf(st, sizeof st, "self");   /* (a bare capture's self, emit_method_obj_target's self_sub) */
+  else if (self_box_ty == TY_STRING) snprintf(st, sizeof st, "((sp_String *)_t%d)", self_tmp);
   else snprintf(st, sizeof st, "_t%d", self_tmp);
   buf_puts(b, ", (");
   emit_boxed_repr(c, repr_rendered(c, self_box_ty, self_box_ty == TY_STRING), st, b);
@@ -4867,7 +4868,16 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        name shares, and a typed one its owner's alias group, which a held
        Method finds its own written name in (sp_bm_set_group) */
     int grp = held || ident != NULL;
-    int set_cls = self_rooted && !held && self_box_ty != TY_UNKNOWN;
+    /* (a bare `method(:m)` in an instance method of a builtin subclass, `class SafeBuffer < String`: self's struct
+       starts with the builtin's value, not a class id, so the Method keeps the box's class too, which #receiver and
+       a super_method's bind read back) */
+    int self_sub = 0;
+    if (recv < 0 && self_bound && self_box_ty == TY_UNKNOWN) {
+      Scope *hs = comp_scope_of(c, id);
+      int sk = hs && !hs->is_cmethod ? hs->class_id : -1;
+      if (sk >= 0 && sk < c->nclasses && c->classes[sk].ary_root > 0) { self_box_ty = ty_object(sk); self_sub = 1; }
+    }
+    int set_cls = (self_rooted || self_sub) && !held && self_box_ty != TY_UNKNOWN;
     /* (Class#new's Method keeps the class it was taken from, its receiver: the capture's own constant is gone,
        bam_class_new) */
     int ctor_cls = bam_ctor_class(c, mi);

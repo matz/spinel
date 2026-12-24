@@ -1961,6 +1961,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
   }
+  /* a Bignum === a Float, or the other way round: Integer#=== and Float#=== are ==, decided exactly */
+  if (recv >= 0 && argc == 1 && is_case_eq(name) &&
+      emit_float_bigint_cmp(c, recv, argv[0], "==", b)) return 1;
   /* true/false receiver: equal?/eql?/=== are value identity */
   if (recv >= 0 && rt == TY_BOOL && argc == 1 &&
       (is_eql_or_equal(name) || is_case_eq(name))) {

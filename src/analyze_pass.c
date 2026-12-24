@@ -26280,28 +26280,56 @@ static void bind_record_members(Compiler *c, int id, int recv, int *changed) {
   }
 }
 
-static int bind_class_receiver(Compiler *c, int id, int recv, const char *name, int *changed) {
+typedef struct {
+  TyKind rt;
+  unsigned long ty_edits, nt_edits;
+  unsigned nt_ver;
+  int valid;
+} IptRecvTy;
+
+static inline TyKind ipt_recv_ty(Compiler *c, int recv, IptRecvTy *r) {
   const NodeTable *nt = c->nt;
-  NodeKind kind = nt_kind(nt, recv);
-  int mi = class_reopen_cmethod(c, id, recv, name);
-  if (mi >= 0) { *changed |= bind_call_params(c, id, mi); return 1; }
+  if (!r->valid || r->ty_edits != comp_ty_edits || r->nt_edits != nt->edits || r->nt_ver != nt->version) {
+    unsigned long e0 = comp_ty_edits, ne0 = nt->edits;
+    unsigned nv0 = nt->version;
+    r->rt = infer_type(c, recv);
+    r->ty_edits = e0;
+    r->nt_edits = ne0;
+    r->nt_ver = nv0;
+    r->valid = (comp_ty_edits == e0 && nt->edits == ne0 && nt->version == nv0);
+  }
+  return r->rt;
+}
+
+static int bind_class_receiver(Compiler *c, int id, int recv, NodeKind kind, const char *name,
+                               IptRecvTy *rty, int *changed) {
+  const NodeTable *nt = c->nt;
+  int is_const = nt_is_const_ref_kind(kind);
+  int is_new = is_new_name(name);
+  if (!is_const && !is_new &&
+      !(is_aref_name(name) && (c->has_record || (kind == NK_CallNode && class_def_is_record_call(nt, recv)))))
+    return 0;
+  if (is_const) {
+    int mi = class_reopen_cmethod(c, id, recv, name);
+    if (mi >= 0) { *changed |= bind_call_params(c, id, mi); return 1; }
+  }
   int ci = param_class_receiver(c, recv, kind, name);
   if (ci >= 0) { bind_known_class(c, id, ci, name, changed); return 1; }
-  if (is_new_name(name) && kind == NK_ConstantReadNode && cplan_exc_reopened(c, "initialize", -1)) {
+  if (is_new && kind == NK_ConstantReadNode && cplan_exc_reopened(c, "initialize", -1)) {
     int n; const int *args = nt_call_args(nt, id, &n);
-    mi = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), n, args);
+    int mi = exc_builtin_reopen_initialize(c, id, nt_str(nt, recv, "name"), n, args);
     if (mi >= 0) *changed |= bind_call_params(c, id, mi);
   }
   if (kind == NK_SelfNode) {
-    if (is_new_name(name)) {
+    if (is_new) {
       Scope *s = comp_scope_of(c, id);
       if (s && s->is_cmethod && s->class_id >= 0 && c->classes[s->class_id].is_struct)
         *changed |= struct_new_types_members(c, id, s->class_id);
     }
   }
-  else if (nt_type(nt, recv) && cplan_as_new(c, id, -1)) bind_record_members(c, id, recv, changed);
+  else if (kind != NK_NONE && cplan_as_new(c, id, -1)) bind_record_members(c, id, recv, changed);
   /* An instance can define its own ordinary method named new. */
-  return is_new_name(name) && !ty_is_object(infer_type(c, recv));
+  return is_new && !ty_is_object(ipt_recv_ty(c, recv, rty));
 }
 
 /* A bare `new` at id in a class method s runs on self, a class that may be
@@ -26649,13 +26677,13 @@ static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, 
 /* For klass.new(*args) any element can reach each positional slot
    from the first splat on. Each reachable initialize gets the call.
    A record without one gets the elements as its members. */
-static int bind_splat_constructor(Compiler *c, int id, int recv, int aref, int *changed) {
+static int bind_splat_constructor(Compiler *c, int id, int recv, int aref, IptRecvTy *rty, int *changed) {
   const NodeTable *nt = c->nt;
   int nargs; const int *av = nt_call_args(nt, id, &nargs);
   int first_splat = 0;
   while (first_splat < nargs && nt_kind(nt, av[first_splat]) != NK_SplatNode) first_splat++;
   if (first_splat == nargs) return 0;
-  TyKind rt = infer_type(c, recv);
+  TyKind rt = ipt_recv_ty(c, recv, rty);
   if (rt != TY_CLASS && rt != TY_POLY) return 0;
   const ClsSet *fwd_rec = aref ? NULL : forwarded_record_new_classes(c, recv, av, nargs, NULL);
   for (int k = 0; k < c->nclasses; k++) {
@@ -26696,35 +26724,48 @@ static void bind_boxed_record_aref(Compiler *c, int id, int *changed) {
 
 /* A class value can reach class-side methods on several classes. An
    instance's [] can still be an ordinary call after binding record arms. */
-static int bind_dynamic_class_call(Compiler *c, int id, int recv, const char *name, int *changed) {
-  CplanAccessorArms a = cplan_accessor_arms(c, id);
-  for (int k = 0; k < a.n; k++) *changed |= bind_call_params(c, id, a.arm[k].mi);
-  free(a.arm);
-  if (a.n) return 1;
-
-  if (nt_is_const_ref_kind(nt_kind(c->nt, recv)) || class_var_static_ci(c, recv) >= 0) return 0;
-  int omi = class_body_self_cmethod(c, id, recv, name);
-  if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }
-  int aref = c->has_record && is_aref_name(name) && infer_type(c, recv) == TY_POLY;
-  int splat = (is_new_name(name) || aref) && bind_splat_constructor(c, id, recv, aref, changed);
+static int bind_dynamic_class_call(Compiler *c, int id, int recv, NodeKind rk, const char *name,
+                                   IptRecvTy *rty, int *changed) {
+  if (rk == NK_CallNode) {
+    CplanAccessorArms a = cplan_accessor_arms(c, id);
+    for (int k = 0; k < a.n; k++) *changed |= bind_call_params(c, id, a.arm[k].mi);
+    free(a.arm);
+    if (a.n) return 1;
+  }
+  if (nt_is_const_ref_kind(rk)) return 0;
+  if (rk == NK_SelfNode) {
+    int omi = class_body_self_cmethod(c, id, recv, name);
+    if (omi >= 0) { *changed |= bind_call_params(c, id, omi); return 1; }
+  }
+  TyKind rt = ipt_recv_ty(c, recv, rty);
+  int is_new = is_new_name(name);
+  int is_rec_aref = c->has_record && is_aref_name(name);
+  if (rt != TY_CLASS && !(rt == TY_POLY && (is_new || is_rec_aref))) return 0;
+  if ((rk == NK_LocalVariableReadNode || rk == NK_CallNode) && class_var_static_ci(c, recv) >= 0) return 0;
+  int aref = is_rec_aref && rt == TY_POLY;
+  int splat = (is_new || aref) && bind_splat_constructor(c, id, recv, aref, rty, changed);
   if (!splat && cplan_as_new(c, id, -1)) {
-    TyKind rt = infer_type(c, recv);
-    if (rt == TY_CLASS || rt == TY_POLY) *changed |= bind_dynamic_new_initializers(c, id);
+    TyKind nrt = ipt_recv_ty(c, recv, rty);
+    if (nrt == TY_CLASS || nrt == TY_POLY) *changed |= bind_dynamic_new_initializers(c, id);
   }
   if (aref && !splat) bind_boxed_record_aref(c, id, changed);
-  TyKind crt = infer_type(c, recv);
+  TyKind crt = ipt_recv_ty(c, recv, rty);
   /* (a boxed receiver may hold a class too: its `new` switch calls the
      class's own self.new as a typed one does, dnew_share) */
-  if (crt == TY_CLASS || (crt == TY_POLY && is_new_name(name))) {
+  if (crt == TY_CLASS || (crt == TY_POLY && is_new)) {
     int bound_any = 0;
     /* (`self.class` holds its method's class or one below it: that class's method, inherited or not, and
        those the classes below define) */
     int root = comp_self_class_root(c, recv), nd = 0;
     const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
-    for (int q = 0; q < (root >= 0 ? nd + 1 : c->nclasses); q++) {
-      int k = root < 0 ? q : q < nd ? ds[q] : root;
+    int use_ccs = root < 0 && name && !ct_version_named(c, name) && !cplan_pinned(c, id) && an_alias_first(c, name) < 0;
+    int ncc = 0;
+    const PolyCand *ccs = use_ccs ? comp_cmethod_candidates(c, name, &ncc) : NULL;
+    int nloop = root >= 0 ? nd + 1 : use_ccs ? ncc : c->nclasses;
+    for (int q = 0; q < nloop; q++) {
+      int k = root >= 0 ? (q < nd ? ds[q] : root) : use_ccs ? ccs[q].cls : q;
       /* (a class the call cannot reach binds nothing) */
-      int cmi = is_new_name(name) && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
+      int cmi = is_new && (cls_fact_excludes_class_value(c, recv, k) || !dynamic_new_may_reach(c, id, k)) ? -1
               : cplan_cmethod_target(c, id, k, name, k == root ? 0 : CT_OWN);
       if (cmi >= 0) { *changed |= bind_call_params(c, id, cmi); bound_any = 1; }
     }
@@ -26917,10 +26958,12 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
       bind_bare_call(c, id, name, &changed);
       continue;
     }
-    if (bind_dynamic_class_call(c, id, recv, name, &changed)) continue;
-    if (bind_class_receiver(c, id, recv, name, &changed)) continue;
+    NodeKind rk = nt_kind(nt, recv);
+    IptRecvTy rty = { .rt = TY_UNKNOWN, .valid = 0 };
+    if (bind_dynamic_class_call(c, id, recv, rk, name, &rty, &changed)) continue;
+    if (bind_class_receiver(c, id, recv, rk, name, &rty, &changed)) continue;
     /* obj.method -> instance method params */
-    TyKind rt = infer_type(c, recv);
+    TyKind rt = ipt_recv_ty(c, recv, &rty);
     if (name && sp_streq(name, "with") && bind_with_call(c, id, rt, &changed)) continue;
     if (c->an.final_bind_pass && ty_is_untyped(rt) && name)
       changed |= widen_untyped_call(c, id, recv, name, &fb_idx);

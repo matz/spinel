@@ -1763,12 +1763,12 @@ int reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own)
    which register_extends makes on it, as on each class and module of the
    program's */
 int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
-  int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   if (!name) return -1;
+  if (recv >= 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return -1;
+  int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   int is_mod = 0;
   if (recv >= 0) {
-    NodeKind rk = nt_kind(c->nt, recv);
-    const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
+    const char *cn = nt_str(c->nt, recv, "name");
     /* (a path naming a builtin whole, `Errno::ENOENT` or `File::Stat`: its leaf is no builtin's name) */
     const char *qn = cn ? const_reopen_builtin_name(c, recv) : NULL;
     if (qn) cn = qn;

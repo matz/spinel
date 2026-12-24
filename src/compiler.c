@@ -4513,17 +4513,10 @@ int comp_trampoline_kind(Compiler *c, int mi) {
 int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
   *out = NULL;
   const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, call_id);
-  if (k != NK_CallNode) return 0;
-  if (nt_ref(nt, call_id, "block") >= 0) return 0;
-  if (nt_ref(nt, call_id, "arguments") >= 0) return 0;
-  const char *nm = nt_str(nt, call_id, "name");
-  if (!nm) return 0;
-  if (name_is_plain_setter(nm)) return 0;
-  int recv = nt_ref(nt, call_id, "receiver");
+  int recv = comp_sg_reader_call_recv(nt, call_id);
   if (recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (!nt_is_const_ref_kind(rk)) return 0;
+  const char *nm = nt_str(nt, call_id, "name");
+  if (!nm || name_is_plain_setter(nm)) return 0;
   int ci = const_node_class_index(c, recv);
   if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm)) return 0;
 

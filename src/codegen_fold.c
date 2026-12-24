@@ -3882,7 +3882,10 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   }
   int is_float = (rt == TY_FLOAT) || repr_as_ty(c, sv[0]) == TY_FLOAT ||
                  (sc >= 2 && repr_as_ty(c, sv[1]) == TY_FLOAT);
-  if (rt == TY_INT && !is_float && repr_of(c, sv[0]).kind == RK_BOXED) return emit_step_boxed_limit(c, recv, sv, sc, b);
+  /* (a limit that is an object of the program's is compared, as CRuby's
+     step compares it, not converted by its to_int: the boxed form) */
+  if (rt == TY_INT && !is_float && (repr_of(c, sv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, sv[0]))))
+    return emit_step_boxed_limit(c, recv, sv, sc, b);
   int tr = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
   if (!is_float) {
     buf_printf(b, "({ sp_int _t%d = ", tl);

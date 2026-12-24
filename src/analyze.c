@@ -28545,6 +28545,27 @@ static void oa_check_escapes(Compiler *c, OaCtx *ctx, OaSpelled *named) {
 }
 
 static int narrow_object_arrays(Compiler *c);
+/* A method that returns a local took the local's table kind for its return.
+   Where the pass after the fixpoint gives the local its boxed Array back,
+   the return follows it: no inference round is left to do that. */
+static void settle_returned_tables(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!ty_is_ptr_array(sc->ret) || sc->ret_oa_pin != TY_UNKNOWN || sc->ret_rbs_seeded || sc->body < 0) continue;
+    int last = sc->body, bn = 1;
+    while (last >= 0 && bn > 0) {
+      NodeKind k = nt_kind(nt, last);
+      int inner = k == NK_IfNode ? nt_ref(nt, last, "statements") : k == NK_StatementsNode ? last : -1;
+      if (inner < 0) break;
+      const int *bb = nt_arr(nt, inner, "body", &bn);
+      last = bn > 0 ? bb[bn - 1] : -1;
+    }
+    if (last < 0 || nt_kind(nt, last) != NK_LocalVariableReadNode) continue;
+    LocalVar *lv = scope_local(sc, nt_str(nt, last, "name"));
+    if (lv && lv->type == TY_POLY_ARRAY) scope_set_ret(sc, TY_POLY_ARRAY);
+  }
+}
 static int narrow_object_arrays_framed(Compiler *c) {
   AnProgramSlots ps;
   an_program_slots_note(c, &ps);
@@ -41956,6 +41977,30 @@ static int ivar_nullable_across_parents(Compiler *c) {
 }
 
 /* Propagate nilable-scalar marks through ivar writes, setters, and Struct/Data paths. */
+/* The ivar write `id` (`@x = v`, `@x &&= v`, `@x ||= v`) of a value that can be nil marks the slot. 1 when a
+   slot changed. */
+static int ivar_write_nullable(Compiler *c, int id) {
+  int v = nt_ref(c->nt, id, "value");
+  if (v < 0) return 0;
+  Scope *s = comp_scope_of(c, id);
+  int cid = s ? s->class_id : -1;
+  /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
+  if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
+  /* (a write in a block of a class body, `Struct.new(:a) do @v = nil end`, is that class's) */
+  int bcid = -1;
+  if (cid < 0 && s && !s->is_cmethod && holder_ivar_side(c, id, &bcid) == IVS_CLASS) cid = bcid;
+  if (cid < 0) cid = c->toplevel_class;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  int iv = comp_ivar_index(ci, nt_str(c->nt, id, "name"));
+  if (iv < 0 || ci->ivar_nullable_int[iv]) return 0;
+  if (!ty_is_int_or_float(ci->ivar_types[iv])) return 0;
+  if (!nullable_int_value(c, v) && infer_type(c, v) != TY_POLY) return 0;
+  ci->ivar_nullable_int[iv] = 1;
+  comp_touch_class(ci->idx);
+  return 1;
+}
+
 static int mark_nullable_ivar_struct_round(Compiler *c) {
   const NodeTable *nt = c->nt;
   MethodLookup ml = { .def_class = -1 };
@@ -41964,21 +42009,9 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
      including the attr_reader a caller goes through (`W.new(r.p_).v`). The
      slot keeps its scalar C type, its nil in its nil byte, so only the
      boxing has to know (#3505). */
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
-    int v = nt_ref(nt, id, "value");
-    if (v < 0) continue;
-    Scope *s = comp_scope_of(c, id);
-    int cid = s ? s->class_id : -1;
-    /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
-    if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
-    if (cid < 0) cid = c->toplevel_class;
-    if (cid < 0 || cid >= c->nclasses) continue;
-    ClassInfo *ci = &c->classes[cid];
-    int iv = comp_ivar_index(ci, nt_str(nt, id, "name"));
-    if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-    if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
-    if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
-  }
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) changed |= ivar_write_nullable(c, id);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableAndWriteNode, id) changed |= ivar_write_nullable(c, id);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableOrWriteNode, id) changed |= ivar_write_nullable(c, id);
   /* ... and through a multiple assignment: a target the right side can
      leave nil (`@@g, @@h = 7`, `bx.v, bx.w = nil, 6`, `o.x, o.y = 3`)
      holds that nil -- a class variable, an ivar, an attribute's ivar */
@@ -59795,6 +59828,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
   g_oa_after_fixpoint = 1;
   AN_STEP_V("narrow_object_arrays", narrow_object_arrays_framed(c));
   g_oa_after_fixpoint = 0;
+  AN_STEP_V("settle_returned_tables", settle_returned_tables(c));
   AN_STEP_V("narrow_locals_from_arrays", narrow_locals_from_arrays(c));
   /* after the locals: a parameter can be fed an element the local rule has
      just narrowed, and both read the settled array types */

@@ -35028,7 +35028,7 @@ LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
   if (!ty_is_object(wt)) return NULL;
   /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
      subject in that form or steps aside) */
-  int mi = cplan_implied_target(c, wn, cond, ty_object_class(wt), "===", 0, NULL);
+  int mi = cplan_eqq_method(c, wn, cond, ty_object_class(wt), NULL);
   if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
   if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
   return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
@@ -35042,7 +35042,7 @@ static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
   if (ty_is_unknown_or_void(st)) return 0;
   int changed = 0;
   for (int k = cls_set_next(cs, -1); k >= 0 && k < c->nclasses; k = cls_set_next(cs, k)) {
-    int mi = cplan_implied_target(c, wn, cond, k, "===", 0, NULL);
+    int mi = cplan_eqq_method(c, wn, cond, k, NULL);
     /* (a version entry's arms are bound where the entry is) */
     if (mi < 0 || c->scopes[mi].entry || !eqq_takes_one(c, mi)) continue;
     if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);

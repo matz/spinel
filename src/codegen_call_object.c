@@ -3105,8 +3105,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            class the way CRuby does -- a Regexp matches, a Range covers, a
            Class tests membership. Plain equality answered false for all of
            them (#3963). */
-        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body) */
-        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) ? "" : "_match", tp3);
+        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body but a
+           quantifier's) */
+        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) && !scope_is_quantifier_body(c, comp_scope_of(c, id)) ? "" : "_match", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
       emit_unbox_text(c, repr_as_ty(c, id), pb3.p ? pb3.p : "sp_box_nil()", b);

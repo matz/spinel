@@ -7621,7 +7621,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   }
   if (quant) {
     char hit[96];
-    if (iargc == 1) snprintf(hit, sizeof hit, "sp_poly_case_eq(_t%d, _t%d)", tneedle, tv);
+    if (iargc == 1) snprintf(hit, sizeof hit, "%s(_t%d, _t%d)", pattern_eqq_fn(), tneedle, tv);
     else snprintf(hit, sizeof hit, "sp_poly_truthy(_t%d)", tv);
     emit_indent(g_pre, din);
     if (q_all) buf_printf(g_pre, "if (!%s) { _t%d = FALSE; break; }\n", hit, tres);
@@ -8073,7 +8073,7 @@ int emit_predicate_expr(Compiler *c, int id, Buf *b) {
     int bodyIndentP = g_indent + 1;
     if (tpat >= 0) {
       char cond[96];
-      snprintf(cond, sizeof cond, "sp_poly_case_eq(_t%d, sp_poly_each_elem(_t%d, _t%d))", tpat, trecv, ti);
+      snprintf(cond, sizeof cond, "%s(_t%d, sp_poly_each_elem(_t%d, _t%d))", pattern_eqq_fn(), tpat, trecv, ti);
       emit_indent(g_pre, bodyIndentP);
       emit_pred_cond(g_pre, PRED_BOOL, cond, tacc, is_all);
       if (!is_all) {

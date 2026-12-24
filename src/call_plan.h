@@ -916,6 +916,8 @@ int cplan_kernel_row(Compiler *c, int id, const char *name);
    reflection that answers an Array (ancestors, included_modules,
    subclasses: poly_class_reflect_arm) */
 int cplan_poly_reflect_array_arm(Compiler *c, int id);
+/* 1 when name is a reflection a boxed class value may answer (codegen_poly_plan.c) */
+int poly_is_cls_reflect_name(const char *name);
 /* Does the call id on a known class (recv) run the program's own class
    method of a Class or Module reflection name (superclass, ancestors,
    instance_methods, ...) in place of the builtin? Not when that method, and

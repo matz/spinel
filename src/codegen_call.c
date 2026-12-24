@@ -2950,6 +2950,13 @@ static int emit_cls_value_switch(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* does the dispatch's result slot take what the builtin superclass or
+   allocate answers, and is what the answer calls generated? */
+static int poly_cls_reflect_answers(Compiler *c, int id, const char *name, TyKind ret) {
+  if (name[0] == 's') return ret == TY_POLY || ret == TY_CLASS;
+  return ret == TY_POLY && g_cgp.gen_cls_answers && nt_ref(c->nt, id, "block") < 0;
+}
+
 int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const int *htmp,
                                const PolyKw *kw, int tv, int tr, TyKind ret, int blk_tmp, Buf *b) {
@@ -3162,6 +3169,25 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
      `def self.inspect` in one module left every other class raising
      NoMethodError from `k.inspect` (minitest's mu_pp). The re-entry
      declines where the builtin has no such method, keeping the raise. */
+  /* (Class#superclass and #allocate can raise for a module, so the builtin
+     re-entry below declines them: a class without the method of its own
+     takes them here) */
+  else if (!rdef8 && argc == 0 && an == 0 && (sp_streq(name, "superclass") || sp_streq(name, "allocate")) &&
+           cplan_class_value_builtin_answers(c, name, 1) && poly_cls_reflect_answers(c, id, name, ret)) {
+    buf_puts(b, " default: ");
+    Buf ans = {0};
+    if (name[0] == 's') emit_boxed_superclass(c, tv, 1, &ans);
+    else buf_printf(&ans, "sp_cls_allocate(_t%d)", tv);
+    if (tr < 0) buf_printf(b, "%s;", ans.p);
+    else {
+      buf_printf(b, "_t%d = ", tr);
+      if (ret == TY_POLY && name[0] == 's') buf_printf(b, "sp_box_class(%s)", ans.p);
+      else buf_puts(b, ans.p);
+      buf_puts(b, ";");
+    }
+    buf_puts(b, " break;");
+    free(ans.p);
+  }
   else if (!rdef8 && !(kw && kw->kwh >= 0) && argc == an &&
            emit_poly_cls_value_builtin(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, blk_tmp, ret, tv, tr, b))
     ;
@@ -19978,7 +20004,7 @@ int emit_hash_new_arg_guard_boxed(Compiler *c, int id, Buf *b) {
 /* (compared in place, not built: sp_Range has sp_int bounds and a Bignum end has nowhere to live; ahead of every
    arm that holds the receiver first, which would build the Range to hold it) */
 /* (Range's own reopening or a module it prepends, not any class's: a `===` of the program's elsewhere leaves Range#=== as it is) */
-static int range_redefines(Compiler *c, int id, const char *name) {
+int range_redefines(Compiler *c, int id, const char *name) {
   int rci = comp_core_class(c, CORE_RANGE);
   if (rci < 0) return 0;
   MethodLookup ml = { .def_class = -1 };
@@ -24109,6 +24135,8 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   /* (and only a call the program wrote, as emit_unrouted_gap's: an arm a rewrite builds is guarded by a test that
      may never pass, a count the method does not take among them) */
   if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || g_arm.dsend || !an_written_call(c, id)) return 0;
+  /* (an rfind walked as a find keeps the miss: with an ifnone no emitter writes, it is CRuby's NoMethodError) */
+  if (nt_int(c->nt, id, "rfind", 0)) return 0;
   /* (a name every object has, Object's or BasicObject's, is left to the miss: the sites that build such a call from
      several attempts rebuild the miss's own text, a reflection hook's TypeError among them) */
   if (builtin_method_answers("Object", nm, 1) || builtin_method_answers("BasicObject", nm, 1)) return 0;
@@ -31468,6 +31496,25 @@ static void emit_singleton_bind_check(Compiler *c, int owner, int obj, int to, B
   buf_puts(b, "break; default: sp_raise_cls(\"TypeError\", \"singleton method called for a different object\"); } ");
 }
 
+/* Is scope s an instance method of a reopened builtin class (not Object's,
+   which any value binds to)? Its owner is told by a test of the value's type. */
+static int builtin_class_method(Compiler *c, int s) {
+  int cid = c->scopes[s].class_id;
+  return cid >= 0 && !c->scopes[s].is_cmethod && is_builtin_reopen(c->classes[cid].name) &&
+         !comp_class_is_module(c, &c->classes[cid]) && !sp_streq(c->classes[cid].name, "Object") &&
+         !sp_streq(c->classes[cid].name, "BasicObject");
+}
+/* Is scope s a method of a reopened builtin whose self is not a box or an
+   object pointer: a number, a Symbol, a String, a Range, a Time, nil? */
+static int builtin_unboxed_self(Compiler *c, int s) {
+  int cid = c->scopes[s].class_id;
+  if (cid < 0 || c->scopes[s].is_cmethod || !is_builtin_reopen(c->classes[cid].name)) return 0;
+  switch (repr_self_kind_for(c, cid, s)) {
+    case SA_SELF_STRBUF: case SA_SELF_STR_BYTES: case SA_SELF_INT: case SA_SELF_FLOAT: case SA_SELF_SYM:
+    case SA_SELF_NIL: case SA_SELF_BOOL: case SA_SELF_RANGE: case SA_SELF_TIME: return 1;
+    default: return 0;
+  }
+}
 /* One target's arm of emit_bind_call_boxed: obj (the boxed `_t<to>`) must be
    an instance of the target's owner, of a subclass of it, else CRuby's
    TypeError; then the target runs with it as self, the arguments after obj
@@ -31499,6 +31546,17 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
       return;
     }
   }
+  else if (builtin_class_method(c, target)) {
+    char obj[32]; snprintf(obj, sizeof obj, "_t%d", to);
+    buf_puts(b, "if (!(");
+    if (!emit_poly_isa_test(c, c->classes[cid].name, cid, obj, 0, b))
+      unsupported(c, id, "checking the owner of a held builtin method");
+    buf_printf(b, ")) sp_raise_cls(\"TypeError\", \"bind argument must be an instance of %s\"); ", cn);
+    /* (an Integer method's self is a machine integer, which a Bignum is not) */
+    if (tm_abi.self_kind == SA_SELF_INT)
+      buf_printf(b, "if (%s.tag == SP_TAG_BIGINT) sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an Integer method "
+                    "on a Bignum is not modeled\"); ", obj);
+  }
   else if (boxed_self) {
     int any = 0;
     for (int k = 0; k < c->nclasses; k++) {
@@ -31527,6 +31585,16 @@ static void emit_bind_call_arm(Compiler *c, int id, int target, const int *argv,
   char selfp[96];
   if (singleton_ci) snprintf(selfp, sizeof selfp, "sp_unbox_class(_t%d)", to);
   else if (cid < 0) selfp[0] = 0;
+  else if (builtin_unboxed_self(c, target)) {
+    char obj[32]; snprintf(obj, sizeof obj, "_t%d", to);
+    Buf u; memset(&u, 0, sizeof u);
+    ScopeSelfKind sk = tm_abi.self_kind;
+    if (sk == SA_SELF_STRBUF) buf_printf(&u, "sp_poly_recv_strbuf(%s, \"bind_call\")", obj);
+    else if (sk == SA_SELF_NIL) buf_puts(&u, "0");
+    else emit_unbox_text(c, infer_builtin_self(c, cid), obj, &u);
+    snprintf(selfp, sizeof selfp, "%s", u.p);
+    free(u.p);
+  }
   else if (boxed_self) snprintf(selfp, sizeof selfp, "_t%d", to);
   else if (tm_abi.self_kind == SA_SELF_VOBJ) snprintf(selfp, sizeof selfp, "(*(sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
   else snprintf(selfp, sizeof selfp, "((sp_%s *)_t%d.v.p)", c->classes[cid].c_name, to);
@@ -31665,8 +31733,15 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
   int dispatch = held || nheld > 1 || !targets[0].singleton_ci;
   for (int i = 0; i < nheld; i++) {
-    if (dispatch)
-      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
+    if (dispatch) {
+      int ti = targets[i].mi;
+      buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s", tu, mc_method(c, &c->scopes[ti]));
+      /* (a Method taken from a builtin value holds its __bam_ wrapper: it is known by its name and owner) */
+      if (!targets[i].singleton_ci && builtin_class_method(c, ti))
+        buf_printf(b, " || (%s.cls_id == %d && !strcmp(((sp_BoundMethod *)_t%d.v.p)->name, \"%s\"))",
+                   owner, c->scopes[ti].class_id, tu, c->scopes[ti].name);
+      buf_puts(b, ") { ");
+    }
     if (targets[i].forwarded) {
       int mi = targets[i].mi;
       buf_printf(b, "if (!(sp_poly_is_a(_t%d, %s)", to, owner);

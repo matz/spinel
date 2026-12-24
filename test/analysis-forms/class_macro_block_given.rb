@@ -1,4 +1,4 @@
-# The class-body macro form declines: a block that asks block_given?.
+# The class-body macro form takes a block that asks block_given?, false where no call of the macro passes one.
 class Base
   def self.mk(n) = define_method(n) { block_given? }
 end

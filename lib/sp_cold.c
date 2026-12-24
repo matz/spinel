@@ -3969,7 +3969,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
       sp_gets_tls_return(buf, bcap);
     }
     if (bin) sp_str_mark_binary(r);   /* a socket's line is BINARY */
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* fast path 2: gets(nil) with no limit reads remaining stream in bulk. */
@@ -3985,7 +3985,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     }
     if (!r || sp_str_byte_len(r) == 0) return NULL;
     if (bin) sp_str_mark_binary((char *)r);
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* fast path 3: multi-byte separator (e.g. "\r\n", paragraph mode "" -> "\n\n",
@@ -4088,7 +4088,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     }
     if (!r) return NULL;
     if (bin) sp_str_mark_binary(r);
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* Fiber-local stack buffer for short lines, spilling to GC-managed memory
@@ -4185,7 +4185,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   char *r = sp_str_alloc(len);
   if (len) memcpy(r, buf, len);
   if (bin) sp_str_mark_binary(r);
-  f->lineno++;
+  sp_last_lineno = ++f->lineno;
   return r;
 }
 sp_StrArray *sp_File_readlines_sep(sp_File *f, const char *sep, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);

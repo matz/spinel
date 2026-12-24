@@ -19247,6 +19247,21 @@ static int widen_hash_arg_for_store_at(Compiler *c, int arg, TyKind hk, TyKind h
    (widen_boxed_slot_ways, widen_boxed_call_head, widen_boxed_call_tail); the kinds differ at the container
    itself, and in the calls that answer their receiver. */
 typedef struct { int is_hash; TyKind elem, hk, hv; } BoxedStoreKind;
+/* Set while a Hash's walk follows the methods a call may run by its name alone (widen_boxed_call_tail): most are
+   methods the receiver never has (`h.merge(x)` over URI::Generic's), so a parameter reached there is left as it is.
+   Widened, it widened the Hash of every call that may run the method, and one that cannot widen was refused where
+   nothing stores into it; the store itself raises TypeError where it does not fit, as for a value no walk follows.
+   wbhs_by_name_stops counts the parameters left, whose walk is not to be remembered as one that found nothing. */
+static int wbhs_by_name, wbhs_by_name_stops;
+static int wbhs_stops_at_param(Compiler *c, int v) {
+  if (!wbhs_by_name || nt_kind(c->nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(c->nt, v, "name");
+  Scope *sc = nm ? comp_scope_of(c, v) : NULL;
+  const LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
+  if (!lv || !lv->is_param || lv->is_block_param) return 0;
+  wbhs_by_name_stops++;
+  return 1;
+}
 static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, int depth, int *done);
 static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, int depth);
@@ -19255,7 +19270,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   TyKind vt = infer_type(c, v);
   NodeKind k = nt_kind(nt, v);
   if (ty_is_hash(vt) || k == NK_HashNode) {
-    if (vt == TY_POLY_POLY_HASH) return 0;
+    if (vt == TY_POLY_POLY_HASH || wbhs_stops_at_param(c, v)) return 0;
     TyKind folded = vt;
     TyKind sk = hk != TY_UNKNOWN ? hk : (ty_is_hash(vt) ? ty_hash_key(vt) : TY_UNKNOWN);
     TyKind sv = hv != TY_UNKNOWN ? hv : (ty_is_hash(vt) ? ty_hash_val(vt) : TY_UNKNOWN);
@@ -19332,6 +19347,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
   if (own && wbhs_local_seen(lv, hk, hv, depth)) return 0;
   if (wb_active_has(WBA_H_LOCAL, si, lv, hk, hv, depth)) return 0;
   unsigned lgen = wbas_gen;
+  int stops = wbhs_by_name_stops;
   int pushed = wb_active_push(WBA_H_LOCAL, si, lv, hk, hv, depth);
   int ch = 0;
   if (lv->is_block_param) {
@@ -19345,7 +19361,7 @@ static int widen_boxed_store_hash_sources_1(Compiler *c, int v, TyKind hk, TyKin
     }
   }
   wb_active_pop(pushed);
-  if (!ch && own) wbhs_local_note(lv, hk, hv, depth, lgen);
+  if (!ch && own && wbhs_by_name_stops == stops) wbhs_local_note(lv, hk, hv, depth, lgen);
   return ch;
 }
 static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind hv, int depth) {
@@ -19359,11 +19375,12 @@ static int widen_boxed_store_hash_sources(Compiler *c, int v, TyKind hk, TyKind 
   int ch = 0;
   if (!wbhs_seen(v, hk, hv, depth) && !wb_active_has(WBA_H_NODE, v, NULL, hk, hv, depth)) {
     unsigned gen = wbas_gen;
+    int stops = wbhs_by_name_stops;
     int pushed = wb_active_push(WBA_H_NODE, v, NULL, hk, hv, depth);
     ch = widen_boxed_store_hash_sources_1(c, v, hk, hv, depth);
     wb_active_pop(pushed);
     if (ch) wbas_touch();
-    else wbhs_note(c, v, hk, hv, depth, gen);
+    else if (wbhs_by_name_stops == stops) wbhs_note(c, v, hk, hv, depth, gen);
   }
   if (depth == 0 && !wbas_shared) wbas_touch();
   return ch;
@@ -19372,6 +19389,7 @@ static int widen_hash_arg_for_store_at(Compiler *c, int arg, TyKind hk, TyKind h
   const NodeTable *nt = c->nt;
   if (depth > 6) return 0;
   arg = nt_paren_single(c->nt, arg);
+  if (wbhs_stops_at_param(c, arg)) return 0;
   TyKind at = infer_type(c, arg);
   if (nt_kind(nt, arg) == NK_LocalVariableReadNode) {
     const char *an = nt_str(nt, arg, "name");
@@ -20586,6 +20604,7 @@ static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, i
      instance of the class itself runs it. */
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
   if (!nm || r < 0 || !(crt == TY_POLY || crt == TY_CLASS || ty_is_object(crt))) return 0;
+  wbhs_by_name += bk->is_hash;
   /* (the methods of the name off the scopes-by-name index, ascending as the
      scan of every scope was: a Rails application has 118,000 scopes, and
      the walk asked at every unresolved call it reached) */
@@ -20602,6 +20621,7 @@ static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, i
       if (am >= 0) ch |= widen_method_value_sources_k(c, v, am, bk, depth, 1);
     }
   }
+  wbhs_by_name -= bk->is_hash;
   return ch;
 }
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
@@ -20754,6 +20774,19 @@ static int widen_method_value_sources(Compiler *c, int v, int mi, TyKind elem, i
   return widen_method_value_sources_k(c, v, mi, &bk, depth, each_body);
 }
 /* (a Hash's walk takes the values as they are: the pins and the lifts are an Array's) */
+/* The Hash the parameter `pk` a method answers holds at a call that hands it no argument as written: the call's
+   braceless keywords (`h.merge(b: 1)` over `def merge(other) = other`) are a Hash made there, so the store widens
+   that one. Taken as the parameter itself, the store widened it for every caller, and a Hash some unrelated call
+   hands a method of the name was refused where nothing stores into it. -1 where the call gives a required
+   parameter nothing: the body never runs there. Else the leaf as it was. */
+static int param_leaf_hash(Compiler *c, Scope *m, const int *argv, int argc, int pk, int leaf) {
+  ArgLayout L;
+  call_layout(c, m, argv, argc, &L);
+  if (pk < L.n && L.from[pk] == ARG_KWH) leaf = L.kwh;
+  else if (pk < L.n && L.from[pk] == ARG_DEFAULT && m->pdefault[pk] < 0) leaf = -1;
+  arg_layout_free(&L);
+  return leaf;
+}
 static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedStoreKind *bk, int depth, int each_body) {
   const NodeTable *nt = c->nt;
   TyKind elem = bk->elem;
@@ -20777,7 +20810,10 @@ static int widen_method_value_sources_k(Compiler *c, int v, int mi, const BoxedS
     }
     int pk = unassigned_param_read(c, m, lv[i]);
     int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
-    if (arg < 0) continue;
+    if (arg < 0) {
+      if (pk >= 0 && bk->is_hash) lv[i] = param_leaf_hash(c, m, aargv, aargc, pk, lv[i]);
+      continue;
+    }
     LocalVar *pl = scope_local(m, m->pnames[pk]);
     if (pl && pl->type == TY_POLY) boxed_param = 1;
     else tread[i] = lv[i];

@@ -42233,6 +42233,13 @@ static void nn_marks_moved(Compiler *c, NnMarkSig *g) {
   int n = nn_gvar_marks(c);
   if (n != g->gv) { g->gv = n; comp_touch_global(); }
 }
+/* A mark set in a round: its owner moves now, as nn_marks_moved would move it at the round's end, so that an answer
+   the round derives after it, reading the mark (nullable_int_value), is not kept on the slot as it was before */
+static void nn_mark_now(Compiler *c, NnMarkSig *g, const Scope *s) {
+  int i = s ? (int)(s - c->scopes) : -1;
+  if (i >= 0 && i < c->nscopes && i < g->nscopes) { comp_touch_scope(i); g->scope[i] = nn_scope_marks(&c->scopes[i]); }
+  else comp_touch_global();
+}
 static void mark_nullable_int_locals(Compiler *c) {
   const NodeTable *nt = c->nt;
   int *cm_cls = NULL, cm_cap = 0;
@@ -42345,14 +42352,14 @@ static void mark_nullable_int_locals(Compiler *c) {
       int tail = scope_body_last(c, mi);
       /* a body with rescue / else / ensure clauses: any arm's value */
       if (tail < 0 && s->body >= 0 && nt_kind(nt, s->body) == NK_BeginNode) tail = s->body;
-      if (tail >= 0 && nullable_int_value(c, tail)) { s->ret_nullable_int = 1; changed = 1; continue; }
+      if (tail >= 0 && nullable_int_value(c, tail)) { s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1; continue; }
       /* A singleton override delegates to its parent on #dup or before the
          definition runs: if the parent returns a nullable Integer/Float of
          the same kind, the override must return sp_oint/sp_ofloat too. */
       if (ty_is_int_or_float(s->ret) && s->class_id >= 0 && !c->classes[s->class_id].is_value_type) {
         const Scope *ps = sg_override_parent(c, s);
         if (ps && ps->ret == s->ret && (ps->ret_nullable_int || ps->ret_rbs_nilable)) {
-          s->ret_nullable_int = 1; changed = 1;
+          s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1;
         }
       }
     }
@@ -42366,7 +42373,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *s = &c->scopes[rmi];
       if (s->ret_nullable_int || (!ty_is_int_or_float(s->ret) &&
           !((ty_is_untyped(s->ret)) && s->yields))) continue;
-      if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; changed = 1; }
+      if (nullable_int_value(c, id)) { s->ret_nullable_int = 1; nn_mark_now(c, &nn_sig, s); changed = 1; }
     }
     if (sg_override_nullable_rets(c)) changed = 1;
     for (int id = 0; id < nt->count; id++) {
@@ -42385,7 +42392,7 @@ static void mark_nullable_int_locals(Compiler *c) {
          (`z = f(nil)` answering poly) can be nil too, and unboxes into the
          slot with it */
       if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) {
-        lv->nullable_int = 1; changed = 1;
+        lv->nullable_int = 1; nn_mark_now(c, &nn_sig, sc); changed = 1;
       }
     }
     /* A proc's Integer / Float parameter: a call with fewer arguments, or a
@@ -42399,7 +42406,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         if (!pn) break;
         LocalVar *plv = ps ? scope_local(ps, pn) : NULL;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-        plv->nullable_int = 1; changed = 1;
+        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, ps); changed = 1;
       }
     }
     /* A global written from such a value carries it to every reader, just as
@@ -42411,7 +42418,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       const char *rn = gn ? comp_resolve_gvar(c, gn + 1) : NULL;
       LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
       if (v < 0 || !g || (!ty_is_int_or_float(g->type)) || g->nullable_int) continue;
-      if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { g->nullable_int = 1; changed = 1; }
+      if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { g->nullable_int = 1; comp_touch_global(); nn_sig.gv = nn_gvar_marks(c); changed = 1; }
     }
     /* A PARAMETER whose DEFAULT is the nil literal carries nil on
        every defaulted call even when each explicit call site passes a real
@@ -42431,7 +42438,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         /* ... and so does any default that can be nil (`b = xs.first`, an
            ivar initialize never assigns): the slot holds its nil beside the value */
         if (nt_kind(nt, dv2) != NK_NilNode && !nullable_int_value(c, dv2)) continue;
-        p2->nullable_int = 1; changed = 1;
+        p2->nullable_int = 1; nn_mark_now(c, &nn_sig, sc2); changed = 1;
       }
     }
     /* A block's optional or keyword parameter whose default can be nil
@@ -42447,7 +42454,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         LocalVar *pv = ps ? scope_local(ps, pn) : NULL;
         if (!pv || (!ty_is_int_or_float(pv->type)) || pv->nullable_int) continue;
         if (nt_kind(nt, dv) != NK_NilNode && !nullable_int_value(c, dv)) continue;
-        pv->nullable_int = 1; changed = 1;
+        pv->nullable_int = 1; nn_mark_now(c, &nn_sig, ps); changed = 1;
       }
     }
     /* An int/float ARRAY local holding such a value hands it to every element
@@ -42508,7 +42515,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
         if (!plv || (plv->type != TY_INT && plv->type != TY_FLOAT && plv->type != TY_POLY) ||
             plv->nullable_int) continue;
-        plv->nullable_int = 1; changed = 1;
+        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
       }
     }
     changed |= mark_block_param_arrays(c);
@@ -42531,7 +42538,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         int src = pk ? zv[pk - 1] : recv;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int ||
             (!(zip && pk) && !nullable_int_elem_expr(c, src) && infer_type(c, src) != TY_POLY)) continue;
-        plv->nullable_int = 1; changed = 1;
+        plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
       }
     }
     /* `h.fetch(k) { |key| }`, `h.delete(k) { |key| }`: a missing key is handed to the block, so a key
@@ -42551,7 +42558,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       const char *pnm = block_param_name(c, blk, 0);
       LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
       if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-      plv->nullable_int = 1; changed = 1;
+      plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1;
     }
     /* a nil value stored into a typed Integer-valued Hash, and the walks that
        bind it (D3b-ii) */
@@ -42570,7 +42577,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       Scope *bsc = pnm ? comp_scope_of(c, blk) : NULL;
       LocalVar *plv = bsc ? scope_local(bsc, pnm) : NULL;
       if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
-      if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; changed = 1; }
+      if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
     }
     /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
     NT_FOREACH_KIND(nt, NK_CaseNode, id) {
@@ -42582,7 +42589,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         for (int j = 0; j < wc; j++) {
           LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
           if (!plv || plv->rbs_seeded || !ty_is_int_or_float(plv->type) || plv->nullable_int) continue;
-          plv->nullable_int = 1; changed = 1;
+          plv->nullable_int = 1; nn_mark_now(c, &nn_sig, NULL); changed = 1;
         }
       }
     }
@@ -42628,7 +42635,7 @@ static void mark_nullable_int_locals(Compiler *c) {
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
         int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
-        if (any_nil || past_n || (pk > 0 && !full_rows)) { plv->nullable_int = 1; changed = 1; }
+        if (any_nil || past_n || (pk > 0 && !full_rows)) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
       }
     }
     changed |= nullable_table_row_params(c);

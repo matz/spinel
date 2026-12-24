@@ -165,6 +165,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
 static int fx_no_builtin_method(const FxClass *k, const char *name);
 static int fx_row_singleton(const char *cls, const char *name);
 static int fx_row_own_singleton(const char *cls, const char *name);
+static int fx_row_method(const char *cls, const char *name);
 static int fx_kernel_private(const char *name);
 static int fx_object_method_name(const char *name);
 
@@ -243,6 +244,31 @@ static int fx_class_hook_name(const FxClass *k, const char *name) {
 static int fx_builtin_anc_has(const FxClass *k, sp_sym name);
 static int fx_undef_in(const FxClass *k, sp_sym name, int singleton);
 static int fx_basic_private(const char *name);
+/* Whether CRuby has a builtin method of the name for the class or module k itself. */
+static int fx_builtin_smethod(const FxClass *k, const char *name) {
+  const sp_sym s = sp_sym_intern(name);
+  while (k && k->cls_id >= FX_CLS_BASE && !k->is_module) k = k->super;
+  if (!k) k = L.object;
+  if (fx_row_own_singleton(k->name, name)) return 1;   /* (ahead of Class and Module: Struct.new) */
+  if (fx_undef_in(fx_builtin("Module"), s, 0) || (!k->is_module && fx_undef_in(fx_builtin("Class"), s, 0))) return 0;
+  /* (Class undefines what is for a module alone, and some classes have no new or allocate) */
+  static const char *const of_module[] = { "refine", "module_function", "append_features", "prepend_features", "extend_object", NULL };
+  for (int i = 0; !k->is_module && of_module[i]; i++) if (!strcmp(name, of_module[i])) return 0;
+  /* (private ones, which no program calls) */
+  static const char *const hidden[][2] = { { "ObjectSpace", "count_objects" }, { "ObjectSpace", "garbage_collect" },
+                                            { "ObjectSpace", "_id2ref" }, { "Random", "state" }, { "Random", "left" },
+                                            { "Rational", "convert" }, { "Complex", "convert" }, { "Time", "_load" } };
+  for (size_t i = 0; i < sizeof hidden / sizeof hidden[0]; i++)
+    if (!strcmp(k->name, hidden[i][0]) && !strcmp(name, hidden[i][1])) return 1;
+  if (k && k->cls_id >= FX_CLS_BASE) return fx_row_method("Module", name);
+  if (k && (!strcmp(name, "new") || !strcmp(name, "allocate"))) {
+    static const char *const no_allocate[] = { "Module", "Rational", "Complex", NULL };
+    for (int i = 0; name[0] == 'a' && no_allocate[i]; i++) if (!strcmp(k->name, no_allocate[i])) return 0;
+    if (!fx_rs_responds(fx_class_box(k), name)) return 0;
+  }
+  return fx_row_singleton(k ? k->name : "Object", name);
+}
+
 /* undef and undef_method: an entry that stops the lookup of name at k, so
    the method of a superclass or a builtin method is no longer there.
    NameError when k has no such method to undefine. */
@@ -257,10 +283,10 @@ static void fx_undef(FxClass *k, int singleton, sp_sym name) {
   /* a name that the module or an ancestor already undefines is missing too, as CRuby finds the undef entry */
   const int missing = k->is_module && !singleton ? !m && (fx_undef_in(k, name, 0) || !fx_builtin_anc_has(k, name))
                     : !m && (fx_undef_in(k, name, singleton) ||
-                             ((singleton ? strcmp(n, "const_added") != 0 || hidden : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
+                             ((singleton ? hidden || (strcmp(n, "const_added") && !fx_builtin_smethod(k, n)) : fx_no_builtin_method(k, n)) && !fx_object_method_name(n) && !fx_kernel_private(n)));
   if (missing)
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n,
-                                         k->is_module ? "module" : "class", k->name));
+                                         k->is_module && !singleton ? "module" : "class", k->name));
   fx_table_put(singleton ? &k->smethods : &k->methods, fx_method_new(FX_M_UNDEF, name, NULL, 0, k));
   L.nundefs++;
   if (!singleton && fx_fast_name(name)) fx_fast_dirty = 1;

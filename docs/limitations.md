@@ -1097,6 +1097,23 @@ the reopening does. CRuby runs the core method until the reopening has run.
 So `p 1 + 2` ahead of the reopening above prints what the new `+` answers,
 where CRuby prints `3`. Answering per point would give one name two targets.
 
+#### A constant that takes a class from an `if` or `case` is decided at compile time
+
+`Impl = if ... end` and `Impl = case when ... end` make `Impl` the class of the
+branch taken, also as a superclass (`class K < Impl`), when the branches ahead
+of it are ruled out by fixed conditions. A condition is fixed when it is a
+`RUBY_ENGINE` or `RUBY_VERSION` comparison, or a call with no argument of a
+module's method whose body is such a condition (`def on_cruby? = RUBY_ENGINE ==
+"ruby"`), joined with `!`, `&&` and `||`. The method is read when the program
+defines its name once, with `def self.name`, `module_function`, `extend self`
+or an `extend` in the module's body, ahead of the constant. It is not read
+where another module, class or constant shares the module's last name, or where
+a `define_method`, `alias_method`, `remove_method` or `undef_method` with a
+computed name may reach the module's singleton. A file that a branch requires is left out
+when the condition is a `RUBY_ENGINE` or `RUBY_VERSION` comparison; a file that
+a branch guarded by a method call requires is still loaded. A superclass whose
+condition is not fixed is refused.
+
 #### A `RUBY_ENGINE` or `RUBY_VERSION` comparison is decided at compile time
 
 A comparison of `RUBY_ENGINE` or `RUBY_VERSION` with a String literal
@@ -1110,7 +1127,10 @@ The comparison is compiled as a run-time call in a program that changes the
 operator where the compiler can read the change: a `def`, `alias` or `undef`
 of the operator in a reopened core class, a `prepend` into String,
 `define_method`, `alias_method`, `undef_method`, `remove_method` or a
-`class_eval` family call on a core class, and `define_method(:==)` or
+`class_eval` family call on a core class (a `class_eval` or `module_eval` with a
+block and no argument that holds only method definitions counts when one of them
+is an operator), and
+`define_method(:==)` or
 `alias_method(:==, ...)` with the literal name on a receiver that may be
 String. `private :==` or `protected :==` in a reopened core class is such a
 change too: the comparison raises NoMethodError, as in CRuby. Beside a module mixed into a core class by `include` or `extend`

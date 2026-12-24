@@ -34950,7 +34950,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     return;
   }
 
-  int sn_first = recv >= 0 && nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id && repr_of(c, id).kind == RK_BOXED;
+  /* (a Proc or curried receiver can be nil and its intrinsics below answer a plain C value, so the nil
+     guard goes first) */
+  int sn_first = recv >= 0 && nt_safe_nav(nt, id) && g_cg.arm.sn_skip != id &&
+                 (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, recv) == TY_PROC || repr_as_ty(c, recv) == TY_CURRY);
   if (!sn_first && emit_socket_option_cmethod(c, b, name, recv, argc, argv)) return;
   if (!sn_first && emit_or_take_back(c, id, b, emit_numeric_coerce_call)) return;
   if (!sn_first && emit_or_take_back(c, id, b, emit_complex_rational_call)) return;

@@ -10261,7 +10261,8 @@ int desugar_public_send_recv(Compiler *c) {
     if (newargs < 0) continue;
     nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
     nt_node_set_str(nt, id, "name", namebuf);
-    nt_node_set_ref(nt, id, "arguments", newargs);
+    /* (no arguments left is none, as a call written without them: `o.__send__(:to_proc)` is `o.to_proc`) */
+    nt_node_set_ref(nt, id, "arguments", nrest ? newargs : -1);
     /* (the literal that named the method is the call's name now, no longer a symbol the program holds:
        bare_gets_scan) */
     nt_node_set_int(nt, argv[0], "send_named", 1);

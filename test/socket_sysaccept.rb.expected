@@ -1,0 +1,51 @@
+unbound: Errno::EINVAL: Invalid argument - accept(2)
+not listening: Errno::EINVAL: Invalid argument - accept(2)
+0
+true
+true
+Addrinfo
+"127.0.0.1"
+true
+"hi"
+2
+"127.0.0.1"
+true
+true
+true
+a file: NoMethodError: undefined method 'sysaccept' for an instance of File
+IO::EINPROGRESSWaitWritable
+0
+true
+no address: TypeError: no implicit conversion of nil into String
+an Integer: TypeError: no implicit conversion of Integer into String
+linger: 0
+64
+int linger: Errno::EINVAL: Invalid argument - setsockopt(2)
+empty: Errno::EINVAL: Invalid argument - setsockopt(2)
+short: Errno::EINVAL: Invalid argument - setsockopt(2)
+four bytes: 0
+true
+false: 0
+false
+nil: TypeError: no implicit conversion of nil into String
+Symbol: TypeError: no implicit conversion of Symbol into String
+Float: TypeError: no implicit conversion of Float into String
+option: 0
+true
+ttl: 0
+200
+linger option: 0
+[true, 10]
+two: ArgumentError: wrong number of arguments (given 2, expected 3)
+three: TypeError: no implicit conversion of Socket::Option into Integer
+boxed: 0
+boxed option: 0
+boxed bytes: 0
+[true, 7]
+false
+3
+"one"
+3
+"two"
+5
+"three"

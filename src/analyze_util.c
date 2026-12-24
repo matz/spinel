@@ -2770,6 +2770,15 @@ int is_numeric_coerce_op(const char *op) {
     "div", "modulo", "remainder", "quo", "fdiv", "divmod", NULL};
   return str_in(op, set);
 }
+/* A named division (or Integer#pow) of a number by a boxed operand, which may
+   be an object with #coerce where the program defines one: the runtime entry
+   asks it, and the answer is the pair's. */
+int numeric_coerce_boxed_op(Compiler *c, const char *op, TyKind rt, TyKind at) {
+  static const char *const set[] = { "div", "divmod", "quo", "fdiv", NULL };
+  if (at != TY_POLY || !op) return 0;
+  if (!str_in(op, set) && !(sp_streq(op, "pow") && (rt == TY_INT || rt == TY_BIGINT))) return 0;
+  return an_user_defines_method(c, "coerce");
+}
 /* 1 if class k defines a #coerce whose SHAPE the protocol can use: one
    that a call passing the other operand binds (conv_takes_one_arg). Nothing
    here consults reachability or the return type, because compute_reachable runs long after the type fixpoint -- a predicate

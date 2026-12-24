@@ -2373,6 +2373,19 @@ void compute_reachable(Compiler *c, int typed) {
         MARK_NAME("coerce");
         break;
       }
+    /* A number's named division by an object, and Integer#pow, ask the coerced pair for operators the call does not
+       name (sp_poly_named_div_obj) */
+    if (SN_FIRST("coerce") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+        const char *nm = nt_str(c->nt, id, "name");
+        if (!nm) continue;
+        if (sp_streq(nm, "pow")) { MARK_NAME("**"); continue; }
+        int dm = sp_streq(nm, "divmod");
+        if (!dm && !sp_streq(nm, "div") && !sp_streq(nm, "quo") && !sp_streq(nm, "fdiv")) continue;
+        MARK_NAME("/");
+        if (dm || sp_streq(nm, "div")) MARK_NAME("floor");
+        if (dm) { MARK_NAME("*"); MARK_NAME("-"); }
+      }
     while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 

@@ -27888,6 +27888,8 @@ static const char *numeric_coerce_fn(const char *op, TyKind *answers) {
   if (sp_streq(op, "remainder")) return "sp_poly_remainder";
   if (sp_streq(op, "quo")) return "sp_poly_quo";
   if (sp_streq(op, "divmod")) return "sp_poly_divmod";
+  if (sp_streq(op, "pow")) return "sp_poly_pow";
+  if (sp_streq(op, "fdiv")) return "sp_poly_fdiv_v";   /* (a Float's is `/`, which answers what the pair does) */
   *answers = TY_BOOL;
   if (sp_streq(op, "<")) return "sp_poly_lt";
   if (sp_streq(op, ">")) return "sp_poly_gt";
@@ -27895,8 +27897,6 @@ static const char *numeric_coerce_fn(const char *op, TyKind *answers) {
   if (sp_streq(op, ">=")) return "sp_poly_ge";
   *answers = TY_INT;
   if (sp_streq(op, "<=>")) return "sp_poly_spaceship";
-  *answers = TY_FLOAT;
-  if (sp_streq(op, "fdiv")) return "sp_poly_fdiv";
   return NULL;
 }
 
@@ -27957,11 +27957,11 @@ static int emit_numeric_coerce_call(Compiler *c, int id, Buf *b) {
   }
 
   if (argc != 1) return 0;
-  if (!coercing_object_arg(c, argv[0]) &&
+  if (!coercing_object_arg(c, argv[0]) && !numeric_coerce_boxed_op(c, name, rt, repr_as_ty(c, argv[0])) &&
       !(is_cmp_op(name) && ty_is_object(repr_as_ty(c, argv[0])))) return 0;
   TyKind answers;
   const char *fn = numeric_coerce_fn(name, &answers);
-  if (!fn) return 0;
+  if (!fn || (sp_streq(name, "pow") && rt != TY_INT && rt != TY_BIGINT)) return 0;
 
   int tr = ++g_tmp, to = ++g_tmp;
   Repr rr = repr_of(c, id);

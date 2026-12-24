@@ -4702,6 +4702,7 @@ static const struct { const char *name; int ar; } hook_op_table[] = {
   { "hash", 0 },
   { "+", 1 }, { "-", 1 }, { "*", 1 }, { "/", 1 }, { "%", 1 }, { "**", 1 },
   { "<<", 1 }, { ">>", 1 }, { "&", 1 }, { "|", 1 }, { "^", 1 },
+  { "div", 1 }, { "divmod", 1 }, { "quo", 1 }, { "fdiv", 1 },
   { "<", 1 }, { ">", 1 }, { "<=", 1 }, { ">=", 1 }, { "<=>", 1 },
   { "==", 1 }, { "!=", 1 }, { "[]", 1 }, { "===", 1 },
   { "eql?", 1 }, { "coerce", 1 },
@@ -35127,10 +35128,11 @@ CplanClassHook cplan_succ_hook(Compiler *c, int k) {
   return h;
 }
 
-/* The #infinite? of class k that takes no argument, which an infinite Float's <=>
-   asks of its operand before #coerce (CRuby's flo_cmp). */
-CplanClassHook cplan_infinite_hook(Compiler *c, int k) {
-  CplanClassHook h = hook_target_raw(c, -1, -1, k, "infinite?", 0);
+/* The method `name` of class k that takes no argument: the #infinite? an infinite
+   Float's <=> asks of its operand before #coerce (CRuby's flo_cmp), and the
+   #floor of a coerced quotient (Numeric#div). */
+CplanClassHook cplan_unary_hook(Compiler *c, int k, const char *name) {
+  CplanClassHook h = hook_target_raw(c, -1, -1, k, name, 0);
   if (h.mi < 0) return h;
   /* (one whose parameters all have defaults is called with none, as
      rb_check_funcall calls it; the dispatch fills them) */

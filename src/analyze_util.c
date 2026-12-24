@@ -8218,6 +8218,11 @@ int comp_name_is_private_helper(Compiler *c, const char *m) {
    helper on one class (ThreadGroup's `__remove`) and a program's method on
    another, so the answer is the resolved method's, not the name's. */
 int comp_method_is_private_helper(Compiler *c, int cid, const char *m) {
+  /* (or the to_ary desugar_missing_to_ary makes, which the conversions reach as any other) */
+  if (m && cid >= 0 && sp_streq(m, "to_ary")) {
+    int ami = call_target(c, -1, cid, m, 0, NULL), d = ami >= 0 ? c->scopes[ami].def_node : -1;
+    return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
+  }
   if (!m || m[0] != '_' || m[1] != '_') return 0;
   /* the member an instance reaches: a reader the program declares nearer
      than the helper is its own (call_target) */
@@ -8280,6 +8285,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
       if (dm_names_scope(c, si, m)) return 0;
   if (comp_name_is_private_helper(c, m)) return 1;
   if (sp_streq(m, "__enum_to_a")) return 1;
+  /* (spaced as the names below are) */
+  if (sp_streq(m, MISSING_TO_STR_NAME)) return 1;
   /* a class's copy of its initialize as a method, for its own calls of it
      (desugar_explicit_initialize_calls) */
   if (sp_streq(m, "__spinel_reinit")) return 1;

@@ -1474,6 +1474,17 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       switch (dc->op) {
       case DESC_POS_SET: {
         int po = repr_opt_producer(c, id);
+        Repr pr = repr_of(c, id);
+        /* (an assignment's value is its operand as written: 1.7, not 1) */
+        if (theld[0] && call_is_setter_assign(nt, id) && (pr.kind == RK_BOXED || pr.as_ty != TY_INT)) {
+          char on[32]; snprintf(on, sizeof on, "_t%d", theld[0]);
+          buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); ", tio2, targ[0]);
+          if (pr.kind == RK_BOXED) buf_puts(b, on);
+          else if (po) emit_unbox_nilable_text(c, pr.as_ty, on, b);
+          else emit_unbox_text(c, pr.as_ty, on, b);
+          buf_puts(b, "; })");
+          break;
+        }
         buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); %s_t%d%s; })", tio2, targ[0],
                    po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
         break;

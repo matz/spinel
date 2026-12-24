@@ -11086,6 +11086,49 @@ static void bam_retarget(NodeTable *nt, int id, const char *sym, const char *wna
   nt_node_set_str(nt, av[0], "value", wname);
 }
 
+/* Is n a `method` call on the local `nm` of scope sc? */
+static int bam_method_of_local(Compiler *c, int n, const char *nm, int sc) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || !nt_name_is(nt, n, SYM_METHOD)) return 0;
+  int r = nt_ref(nt, n, "receiver");
+  const char *rn = r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode ? nt_str(nt, r, "name") : NULL;
+  return rn && c->nscope[r] == sc && sp_streq(rn, nm);
+}
+/* Is sym a method true or false has without the program? */
+static int bam_bool_builtin_name(const char *sym) {
+  static const char *const owners[] = { "TrueClass", "FalseClass", "Object", "Kernel" };
+  for (int i = 0; i < 4; i++)
+    if (builtin_method_known(owners[i], sym)) return 1;
+  return builtin_object_method_known(sym);
+}
+/* Must a true or false receiver's Method of the program's def (scope rd) be
+   left to the boxed lookup? Where a `&x.method(...)` boxes the local, the
+   name is a builtin's too, Object and the receiver's class both define it,
+   or the def takes a block, the wrapper's call would not be the def's. */
+static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
+  const NodeTable *nt = c->nt;
+  if (bam_bool_builtin_name(sym)) return 1;
+  /* (a `&b` def of Object's takes the boxed self, and builds; the class's own does not) */
+  if (c->scopes[rd].blk_param && c->scopes[rd].class_id != comp_core_class(c, CORE_OBJECT)) return 1;
+  int object_def = 0, bool_def = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *k = &c->scopes[s];
+    if (!k->name || k->is_cmethod || k->class_id < 0 || !sp_streq(k->name, sym)) continue;
+    if (k->class_id == comp_core_class(c, CORE_OBJECT)) object_def = 1;
+    else if (is_boolean_class_name(c->classes[k->class_id].name)) bool_def = 1;
+  }
+  if (object_def && bool_def) return 1;
+  const char *nm = recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+  if (!nm) return 0;
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba)
+    if (bam_method_of_local(c, nt_ref(nt, ba, "expression"), nm, c->nscope[recv])) return 1;
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *wn = nt_str(nt, w, "name");
+    if (wn && !strncmp(wn, "__fwdc_", 7) && bam_method_of_local(c, nt_ref(nt, w, "value"), nm, c->nscope[recv])) return 1;
+  }
+  return 0;
+}
+
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -11512,6 +11555,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* (a true's or false's own method is TrueClass's or FalseClass's: a
          receiver of either class, where nothing tells which, has both) */
       const char *bool_cls = rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
+      /* (a local's one write, for a name of the program's: a builtin's keeps its answers) */
+      if (rt == TY_BOOL && !bool_cls && !bam_bool_builtin_name(sym)) bool_cls = bool_value_class(nt, local_sole_write(c, recv));
       bclasses = rt == TY_BOOL ? (bool_cls ? bool_cls : "TrueClass FalseClass") : bcls;
       /* TrueClass/FalseClass define the logical operators (#2835) */
       int bool_op = rt == TY_BOOL &&
@@ -11547,8 +11592,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
          positive?) are the class's through the module or the superclass,
          which the class's own table leaves out */
       if (bcls && !bool_op && !bown) {
-        int rd = rt == TY_BOOL ? -1 : cplan_builtin_reopen_def(c, id, bcls, sym, NULL);
+        /* (a true-or-false receiver may be of either class: the def both of them meet) */
+        int rd = cplan_builtin_reopen_def(c, id, rt != TY_BOOL ? bcls : bool_cls ? bool_cls : "TrueClass", sym, NULL);
+        if (rt == TY_BOOL && !bool_cls && rd != cplan_builtin_reopen_def(c, id, "FalseClass", sym, NULL)) rd = -1;
         if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) rd = -1;
+        if (rd >= 0 && rt == TY_BOOL && bam_bool_def_unfit(c, recv, sym, rd)) rd = -1;
         if (rd < 0 && !bpriv) continue;
         if (rd >= 0) {
           reopen_def = 1;
@@ -11568,6 +11616,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
         have_arity = 1;
       }
       if (rt == TY_NIL && sub_bcls) owner_name = "NilClass";
+      /* (a def the program gave TrueClass or FalseClass is that class's) */
+      if (rt == TY_BOOL && reopen_def && !owner_name) owner_name = c->classes[c->scopes[reopen_scope].class_id].name;
       if (!owner_name && sub_bcls) owner_name = builtin_super_owner(bcls, sym, 0);
       /* (a private one, `Array.instance_method(:initialize)`: the class or module the private method facts
          name, and its arity) */
@@ -11646,6 +11696,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int unreached = unb_cand && bam_unbound_unreached(c, id);
     /* (a site passing keywords: the wrapper takes any count and the keywords, and hands both on) */
     int sites_kw = bam_sites_kw && !binop;
+    /* (more arguments than a true or false receiver's fixed count, which its wrapper would drop: the NameError it
+       was) */
+    if (rt == TY_BOOL && reopen_def && sites >= 0 && sites != BAM_VARIADIC) {
+      const Scope *bs = &c->scopes[reopen_scope];
+      if (bs->rest_idx < 0 && bs->nrequired == bs->nparams && sites > bs->nparams) continue;
+    }
     if (passed == 2 && !reopen_def) passed = 0;
     /* an Array or a String, or an instance of a subclass of either, whose [] takes a start and a length too */
     int slice_recv = ty_is_array(rt) || rt == TY_STRING || (sub_bcls && (sp_streq(sub_bcls, "Array") || sp_streq(sub_bcls, "String")));

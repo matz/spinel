@@ -17,7 +17,7 @@
 17 Errno::EISDIR: Is a directory @ apply2files - dir
 18 File::Stat
 19 File::Stat
-20 4096
+20 Class
 21 Time
 22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (dir, nodir/z)
 23 Errno::EISDIR: Is a directory @ rb_file_s_truncate - dir
@@ -53,7 +53,7 @@
 16 Errno::ENOTDIR: Not a directory @ dir_s_rmdir - file.txt
 18 File::Stat
 19 File::Stat
-20 1
+20 Class
 21 Time
 22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (file.txt, nodir/z)
 23 0

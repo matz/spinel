@@ -33,7 +33,7 @@ Dir.chdir(Dir.mktmpdir) do
     t(17) { File.delete(a) } unless a == "file.txt"
     t(18) { File.stat(a) }
     t(19) { File.lstat(a) }
-    t(20) { File.size(a) }
+    t(20) { File.size(a).class }   # (a directory's size is the file system's)
     t(21) { File.mtime(a) }
     t(22) { File.rename(a, "nodir/z") }
     t(23) { File.truncate(a, 0) }

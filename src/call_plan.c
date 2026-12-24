@@ -11385,7 +11385,23 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
   }
   /* a Method's capture (method, instance_method, an alias) takes a private
      instance method too, as a receiverless call does: a module function */
-  if (flags & CT_CMETHOD) return comp_cmethod_in_chain(c, cls, name, def_class);
+  if (flags & CT_CMETHOD) {
+    int dc = -1, mi = comp_cmethod_in_chain(c, cls, name, &dc);
+    /* (a class-side accessor of a class below the method's, `class << self; attr_reader :m` in a subclass, comes
+       first on the chain: no method, the accessor's; not where the method is itself the accessor's, whose name the
+       class's subclasses list as theirs) */
+    int def = mi >= 0 && dc >= 0 && c->scopes[mi].def_node >= 0 && nt_kind(c->nt, c->scopes[mi].def_node) == NK_DefNode &&
+              !comp_is_sg_reader(&c->classes[dc], name) && !comp_is_sg_writer(&c->classes[dc], name);
+    for (int k = cls, g = 0; def && k >= 0 && k != dc && g <= c->nclasses; k = c->classes[k].parent, g++)
+      if ((comp_is_sg_reader(&c->classes[k], name) || comp_is_sg_writer(&c->classes[k], name)) &&
+          !c->classes[k].has_cm_undef_remove) {   /* (one a remove_method may take away: the record's, as before) */
+        *attr = 1;
+        if (def_class) *def_class = k;
+        return -1;
+      }
+    if (def_class) *def_class = dc;
+    return mi;
+  }
   if (flags & CT_CAPTURE) return comp_self_method_in_chain(c, cls, name, def_class);
   if (flags & CT_ATTR) {
     int adc = -1;

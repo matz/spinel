@@ -15991,6 +15991,16 @@ static void emit_ctor_param_roots(Compiler *c, int init, Buf *b) {
       emit_gc_root_lv_lines(c, pt, pr.handle, s->pnames[i], "  ", b);
   }
 }
+/* A Bignum parameter may be the Integer the call site turned into one for
+   this call, which nothing else holds: rooted before the object is
+   allocated. The call site holds the other heap arguments. */
+static void emit_ctor_bigint_roots(Compiler *c, int init, Buf *b) {
+  if (init < 0) return;
+  Scope *s = &c->scopes[init];
+  for (int i = 0; i < s->nparams; i++)
+    if (s->pnames[i] && scope_param_type(c, s, i) == TY_BIGINT)
+      emit_gc_root_lv_lines(c, TY_BIGINT, 0, s->pnames[i], "  ", b);
+}
 static void anon_name_expr(char *out, size_t cap, int ci);
 
 /* Does a class get a constructor (sp_X_new)? One no object of which can
@@ -16471,10 +16481,12 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
     }
   }
   else if (ci->ary_root > 0) {
+    emit_ctor_bigint_roots(c, init, b);
     emit_ctor_srange_roots(c, init, b);
     buf_printf(b, "  sp_%s *self = sp_%s__alloc();\n  SP_GC_ROOT(self);\n", ci->c_name, ci->c_name);
   }
   else {
+  emit_ctor_bigint_roots(c, init, b);
   emit_ctor_srange_roots(c, init, b);
   if (ci->cext_extension)
     buf_printf(b, "  sp_%s *self = (sp_%s *)sp_cext_allocate(&_sp_cext_%d, %d, %d);\n",
@@ -16529,7 +16541,9 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
   /* (a site class's three take the class id first: emit_ctor_rt_param) */
   int rt = cplan_rt_site(c, cid);
   emit_ctor_signature(c, cid, init, CTOR_ENTRY_BLK, 1, b);
-  buf_printf(b, " {\n  sp_%s *self = sp_%s_new_noinit(", ci->c_name, ci->c_name);
+  buf_puts(b, " {\n");
+  emit_ctor_bigint_roots(c, init, b);
+  buf_printf(b, "  sp_%s *self = sp_%s_new_noinit(", ci->c_name, ci->c_name);
   if (rt) buf_puts(b, s->nparams ? "_sp_rt, " : "_sp_rt");
   for (int i = 0; i < s->nparams; i++) buf_printf(b, "%slv_%s", i ? ", " : "", s->pnames[i]);
   buf_puts(b, ");\n  SP_GC_ROOT(self);\n");

@@ -7441,6 +7441,26 @@ static int desugar_transform_wait(Compiler *c) {
   return changed;
 }
 
+/* The lines desugar_enum_chain_shapes made of a blockless each_line
+   (marked el_wait) for its String's walk: once the receiver is typed, an
+   IO's, or a boxed value's, which may be one, is each_line again, the
+   Enumerator of its lines that IO answers (IO has no lines). */
+static int desugar_lines_wait(Compiler *c) {
+  if (g_infer_optimistic) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (nt_int(nt, id, "el_wait", 0) != 1) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0) continue;
+    TyKind t = infer_type(c, recv);
+    if (t == TY_UNKNOWN) continue;
+    nt_node_set_int(nt, id, "el_wait", 2);
+    if (t == TY_IO || t == TY_POLY) { nt_node_set_str(nt, id, "name", "each_line"); changed = 1; }
+  }
+  return changed;
+}
+
 /* The nodes from `base` on, made for call `id`: once the scopes are known
    (`late`) they take the call's scope and line. */
 static void hash_brackets_adopt(Compiler *c, int id, int base, int late) {
@@ -8765,10 +8785,13 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
       comp_grow_node_arrays(c);
       return;
     }
+    /* (each_line's, which an IO answers as well: desugar_lines_wait) */
+    int el = sp_streq(rn, "each_line");
     nt_node_set_str(nt, recv, "name",
                     sp_streq(rn, "each_char") ? "chars" :
-                    sp_streq(rn, "each_line") ? "lines" :
+                    el ? "lines" :
                     sp_streq(rn, "each_byte") ? "bytes" : "codepoints");
+    if (el) nt_node_set_int(nt, recv, "el_wait", 1);
     int eachn = an_interpose_recv_call(c, id, "each", -1);
     if (eachn < 0) return;
     /* with a block the call answers the String, not the pieces the walk
@@ -8812,7 +8835,9 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
             sp_streq(nm, "find") || sp_streq(nm, "detect") || sp_streq(nm, "count") ||
             sp_streq(nm, "sum") || sp_streq(nm, "each_with_index") ||
             sp_streq(nm, "partition") || sp_streq(nm, "group_by"))) {
-    nt_node_set_str(nt, recv, "name", sp_streq(rn, "each_char") ? "chars" : "lines");
+    int el = sp_streq(rn, "each_line");
+    nt_node_set_str(nt, recv, "name", el ? "lines" : "chars");
+    if (el) nt_node_set_int(nt, recv, "el_wait", 1);   /* (desugar_lines_wait) */
   }
   else if ((is_lazy_force(nm)) && sp_streq(rn, "take") &&
            nt_ref(nt, id, "block") < 0) {
@@ -56629,7 +56654,8 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
        Expose both splat conversions before choosing what to hold. */
     ch |= AN_PASS("desugar_to_hash_splat", desugar_to_hash_splat(c));            /* f(**obj) -> f(**obj.to_hash) */
     ch |= AN_PASS("desugar_hash_merge_fold", desugar_hash_merge_fold(c));       /* h.merge(a, b) -> h.merge(a).merge(b) (a program merge elsewhere) */
-    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));       /* transform_keys!{ } and the like where the program may own the name */
+    ch |= AN_PASS("desugar_transform_wait", desugar_transform_wait(c));
+    ch |= AN_PASS("desugar_lines_wait", desugar_lines_wait(c));             /* f.each_line.map { } on an IO: each_line again */       /* transform_keys!{ } and the like where the program may own the name */
     ch |= AN_PASS("desugar_kernel_array_conv", desugar_kernel_array_conv(c));    /* Array(h) -> Array(h.to_ary) (Hash/String subclass's own) */
     ch |= AN_PASS("desugar_splat_to_a", desugar_splat_to_a(c));               /* [*h] -> [*h.to_a] (Hash, user #to_a) */
     ch |= AN_PASS("desugar_to_proc_block_arg", desugar_to_proc_block_arg(c));        /* &obj (user to_proc) -> &(obj.to_proc) hoisted once */

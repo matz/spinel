@@ -2029,6 +2029,8 @@ sp_oint sp_poly_Integer_ex(sp_RbVal v, sp_int base, int raise);  /* fwd: Kernel#
 sp_ofloat sp_poly_Float_ex(sp_RbVal v, int raise);
 static inline int sp_poly_is_hash_kind(int cls_id);
 const char *sp_poly_inspect(sp_RbVal v);
+/* a builtin handle interpolated: its inspect, or nil's "" */
+static inline const char *sp_poly_handle_to_s(sp_RbVal v) { return v.tag == SP_TAG_NIL ? sp_str_empty : sp_poly_inspect(v); }
 /* the no-match raise of a case/in and a rightward `=>` (lib/sp_poly_cold.c) */
 SP_NORETURN SP_COLD void sp_pm_raise_nomatch(sp_RbVal subj, const char *detail, int key_err);
 const char *sp_pm_eqq_msg(const char *pat, sp_RbVal v);
@@ -5397,6 +5399,15 @@ static SP_UNUSED void sp_poly_match_recv_chk(sp_RbVal a) {
       (a.tag == SP_TAG_OBJ && a.cls_id < 0 && a.cls_id != SP_BUILTIN_REGEX && !sp_rbval_is_string(a)))
     sp_raise_poly_nomethod("=~", a);
 }
+/* ...and its operand beside a String or a Symbol: `"a" =~ x` is `x =~ "a"` for one that is no Regexp. own: a class of
+   the program's defines =~, so an object and a class pass */
+static SP_UNUSED void sp_poly_match_operand_chk(sp_RbVal a, sp_RbVal b, int own) {
+  if (!sp_rbval_is_string(a) && a.tag != SP_TAG_SYM) return;
+  if (b.tag == SP_TAG_NIL || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_REGEX)) return;
+  if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) sp_raise_cls("TypeError", "type mismatch: String given");
+  if (own && ((b.tag == SP_TAG_OBJ && b.cls_id >= 0) || b.tag == SP_TAG_CLASS)) return;
+  sp_raise_poly_nomethod("=~", b);
+}
 /* ...for a method called with no argument (`x.size` on a boxed nil): the
    NoMethodError's receiver is the value and its args an empty list, as the
    typed nil receiver's (sp_nil_recv) */
@@ -8475,6 +8486,12 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
 #else
   (void)put; (void)e;   /* only EAGAIN has a rest to write, and such a stdout never gives it */
 #endif
+}
+/* Kernel#putc of a String: its first character, nothing for an empty one */
+static SP_UNUSED void sp_putc_str(const char *s) {
+  if (!s) sp_raise_nil_to_int(0);
+  size_t len = sp_str_byte_len(s);
+  if (len) sp_stdout_put(s, sp_str_putc_len(s, len), 0);
 }
 static SP_O0_INLINE void sp_puts_line(const char *s) {
   sp_stdout_put(s, s ? strlen(s) : 0, 1);
@@ -12836,12 +12853,20 @@ static SP_O0_INLINE sp_bool sp_exc_highlight_check(sp_RbVal v) {
   sp_raise_cls("ArgumentError", sp_sprintf("expected true or false as highlight: %s", text));
   return FALSE;
 }
+/* a keyword's value out of the rendering's keyword hash, nil when absent */
+static SP_O0_INLINE sp_RbVal sp_exc_kw_opt(sp_RbVal kw, sp_RbVal key) {
+  sp_bool found = FALSE;
+  sp_RbVal v = sp_poly_hash_get_pair_val(kw, key, &found);
+  return found ? v : sp_box_nil();
+}
 /* full_message's keywords, as CRuby reads them: highlight true or false
    (nil, or not given: whether stderr is a terminal), order :top or :bottom
    (nil, or not given: :top) */
-static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const char *msg,
-                                          const sp_raise_site_t *site, sp_RbVal hl, sp_RbVal order) {
-  SP_GC_ROOT(e); SP_GC_ROOT_STR(msg); SP_GC_ROOT_RBVAL(hl); SP_GC_ROOT_RBVAL(order);
+static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const sp_raise_site_t *site, sp_RbVal kw) {
+  if (kw.tag == SP_TAG_NIL) return sp_exc_full_render(e, site, -1, 0, kw);
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(kw);
+  sp_RbVal hl = sp_exc_kw_opt(kw, sp_box_sym(sp_sym_intern("highlight"))); SP_GC_ROOT_RBVAL(hl);
+  sp_RbVal order = sp_exc_kw_opt(kw, sp_box_sym(sp_sym_intern("order"))); SP_GC_ROOT_RBVAL(order);
   int h = hl.tag == SP_TAG_NIL ? -1 : (sp_exc_highlight_check(hl) ? 1 : 0);
   int bottom = 0;
   if (order.tag != SP_TAG_NIL) {
@@ -12852,7 +12877,7 @@ static SP_O0_INLINE const char *sp_exc_full_message_kw(sp_Exception *e, const ch
       sp_raise_cls("ArgumentError", sp_sprintf("expected :top or :bottom as order: %s", text));
     }
   }
-  return sp_exc_full_render(e, msg, site, h, bottom);
+  return sp_exc_full_render(e, site, h, bottom, kw);
 }
 static sp_RbVal sp_exc_reason_acc(sp_Exception *e);
 static sp_RbVal sp_exc_tag_acc(sp_Exception *e);
@@ -12870,18 +12895,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_exc_acc_m(sp_RbVal v, const char *which) {
 /* full_message on a boxed value: an exception renders with the place the
    call stands (site) for one never raised; another value fails as the
    accessor's call does */
-static SP_O0_INLINE sp_RbVal sp_poly_exc_full_message(sp_RbVal v, const sp_raise_site_t *site) {
+static SP_O0_INLINE sp_RbVal sp_poly_exc_full_message(sp_RbVal v, const sp_raise_site_t *site, sp_RbVal kw) {
   if (!(v.tag == SP_TAG_OBJ && v.v.p &&
         (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id))))
     return sp_poly_exc_acc_m(v, "full_message");
   sp_Exception *e = (sp_Exception *)v.v.p; SP_GC_ROOT(e);
-  return sp_box_str_new(sp_exc_full_render(e, sp_exc_message(e), site, -1, 0));
-}
-/* a keyword's value out of the rendering's keyword hash, nil when absent */
-static SP_O0_INLINE sp_RbVal sp_exc_kw_opt(sp_RbVal kw, sp_RbVal key) {
-  sp_bool found = FALSE;
-  sp_RbVal v = sp_poly_hash_get_pair_val(kw, key, &found);
-  return found ? v : sp_box_nil();
+  return sp_box_str_new(sp_exc_full_message_kw(e, site, kw));
 }
 static SP_O0_INLINE sp_RbVal sp_exc_reason_acc(sp_Exception *e) {
   sp_exc_acc_gate(e, SP_BCLS_LOCALJUMPERROR, "LocalJumpError", "reason");

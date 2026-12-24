@@ -970,9 +970,29 @@ static void emit_poly_native_arm_n(Compiler *c, int id, const char *name, const 
     if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
     return;
   }
-  if (!kw_pos || has_splat_arg || !c->classes[k].instantiated) return;
+  if (has_splat_arg || !c->classes[k].instantiated) return;
   Buf cb; TyKind mret = TY_UNKNOWN;
   int mret_h = 0;
+  if (!kw_pos) {
+    /* keywords of literal Symbol keys, held one temp each for the user arms: a
+       binding takes them as the one Hash of its last argument (`gets(chomp: true)`) */
+    int *at = sp_xmalloc(sizeof(int) * (size_t)argc);
+    TyKind *aty = sp_xmalloc(sizeof(TyKind) * (size_t)argc);
+    unsigned char *ah = sp_xcalloc((size_t)argc, 1);
+    for (int a = 0; a < pos_argc; a++) { at[a] = atmp[a]; aty[a] = atmp_ty[a]; ah[a] = U->atmp_h ? U->atmp_h[a] : 0; }
+    at[pos_argc] = ++g_tmp; aty[pos_argc] = TY_SYM_POLY_HASH;
+    if (poly_native_arm_call(c, k, name, argc, argv, at, aty, ah, tv, &cb, &mret, &mret_h)) {
+      buf_printf(b, " case %d: { sp_SymPolyHash *_t%d = ", k, at[pos_argc]);
+      emit_kwh_sym_hash(c, U->kw, NULL, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); ", at[pos_argc]);
+      int pconv = emit_poly_native_arm_stmt(c, cb.p, mret, mret_h, ret, plan_slot_oint(c, id, ret), tr, is_setter_val, b);
+      buf_puts(b, " break; }");
+      free(cb.p);
+      if (g_plan_check) pa_observe(PA_NATIVE, k, -1, mret, pconv);
+    }
+    free(at); free(aty); free(ah);
+    return;
+  }
   if (kwall < 0) {
     if (!poly_native_arm_call(c, k, name, argc, argv, atmp, atmp_ty, U->atmp_h, tv, &cb, &mret, &mret_h)) return;
     buf_printf(b, " case %d: ", k);
@@ -3042,8 +3062,8 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
        itself (#9269) */
     int nk = comp_native_binding_class(c, k, name);
     if (nk >= 0) {
-      if (kw_pos && !has_splat_arg && c->classes[k].instantiated) {
-        for (int n = pos_argc; n <= argc; n++) {
+      if (!has_splat_arg && c->classes[k].instantiated) {
+        for (int n = kw_pos ? pos_argc : argc; n <= argc; n++) {
           int nmi = comp_native_method_find(c, nk, name, n, 0);
           if (nmi >= 0 && native_takes(&c->native_methods[nmi], n)) { ncand++; break; }
         }
@@ -4531,7 +4551,11 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          container cases. Typed arrays match only when the boxed arg's tag
          fits the element type (a Set difference against an Array literal
          reaches these; a mismatched tag is simply not a member). */
-      buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_cover_poly((sp_Range *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
+      /* include?/member? on (nil..nil) raises for a non-linear value,
+         where cover? answers true (sp_range_include_poly) */
+      buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %s%s((sp_Range *)_t%d.v.p, _t%d)%s; break;",
+                 tr, ibo, is_membership_alias(name) ? "sp_range_include_poly" : "sp_range_cover_poly",
+                 tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       /* a boxed nil finds the typed array's nil elements */
       /* a boxed value of another kind (a Float against Integers, an
@@ -4570,6 +4594,17 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       else emit_poly_temp_boxed(c, T, 0, tn7, &ab7);
       buf_printf(b, " case SP_BUILTIN_STR_RANGE: _t%d = %ssp_srange_include_poly(sp_srange_value(_t%d.v.p), %s)%s; break;",
                  tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+      /* A numeric Range read out of a container, asked about a value of a
+         kind the switch above has no Range arm for (nil, a String, a
+         Symbol, ...): (nil..nil) raises CRuby's TypeError for such a
+         value and a bounded Range answers false, where the default arm
+         answered false for both. A Float Range answers false. */
+      if (at != TY_INT && at != TY_FLOAT && at != TY_RATIONAL && at != TY_BIGINT && at != TY_POLY) {
+        buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;",
+                   tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+        buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;",
+                   tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+      }
       free(ab7.p); }
     else buf_printf(b, " case SP_BUILTIN_STR_RANGE: sp_raise_poly_nomethod(\"%s\", _t%d); break;", name, tv);
     /* PolyArray: box the arg for runtime comparison */

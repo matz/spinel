@@ -978,6 +978,9 @@ int elab_definer_hook_live(Compiler *c, int cls, int sg, const char *form);
    applied `[lits].each` unrolls (dm_each_inner)? 1 for one at no point,
    which the record leaves to its body */
 int elab_def_applied(Compiler *c, int def);
+/* Is the alias or alias_method statement node, in a class body, surely reached where the body runs (a begin body's with a
+   rescue clause too, where nothing ahead of it may raise), so that the registration makes its method? */
+int elab_alias_runs(Compiler *c, int node);
 /* has def node `def` run wherever its class exists: a def the load phase applies whenever its body runs
    (elab_def_applied), in the one body that opens its class, after only defs on self, under a header that fires no
    hook of the program's and with no method_added hook of the program's, so that no code runs between the class's

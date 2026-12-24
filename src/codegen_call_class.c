@@ -3161,7 +3161,8 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     if (nt_is_const_ref_kind(rty_nv_k))
       nvmod = key_name(c, recv);
     int nvi = nvmod ? comp_native_find(c, nvmod, name) : -1;
-    if (nvi >= 0) {
+    /* (a splatted call binds the def that stands for the function) */
+    if (nvi >= 0 && !nt_argv_has_splat(nt, argv, argc)) {
       const char *feat = c->native_funcs[nvi].feat;
       if (!feat || !feat[0] || sp_feature_enabled(feat)) {
         NativeFunc *nf = &c->native_funcs[nvi];

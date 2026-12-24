@@ -155,22 +155,23 @@ static int exc_detailed_user_below(Compiler *c, int id, int base, int nocase) {
 
 /* Keep receiver/keyword evaluation ahead of the builtin rendering. Wherever
    a user detailed_message could answer, the arm steps aside and the call
-   keeps the existing route. */
+   keeps the existing route. None answers a super into Exception's own
+   (cplan_builtin_call). */
 static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, const int *argv, Buf *b) {
   if (recv < 0 || argc != 1 || nt_kind(c->nt, argv[0]) != NK_KeywordHashNode) return 0;
   TyKind rt = repr_as_ty(c, recv);
-  int reopened = cplan_exc_reopened(c, "detailed_message", -1);
+  int own = cplan_builtin_call(c, id), reopened = !own && cplan_exc_reopened(c, "detailed_message", -1);
   if (rt == TY_POLY) {
-    if (!g_arm.builtin_arm && user_defines_or_reads(c, "detailed_message")) return 0;
+    if (!own && !g_arm.builtin_arm && user_defines_or_reads(c, "detailed_message")) return 0;
     /* a reader's class (the keyword is an argument the reader does not
        take) or a native binding's has no case of its own in the dispatch,
        whose default arm would answer for it */
-    if (exc_detailed_user_below(c, id, -1, 1)) return 0;
+    if (!own && exc_detailed_user_below(c, id, -1, 1)) return 0;
   }
   else if (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt))) {
-    if (reopened || exc_detailed_user_below(c, id, ty_object_class(rt), 0)) return 0;
+    if (reopened || (!own && exc_detailed_user_below(c, id, ty_object_class(rt), 0))) return 0;
   }
-  else if (rt != TY_EXCEPTION || reopened || exc_detailed_user_below(c, id, -1, 0)) return 0;
+  else if (rt != TY_EXCEPTION || reopened || (!own && exc_detailed_user_below(c, id, -1, 0))) return 0;
   int tr = ++g_tmp;
   Buf rb = {0}; emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);
@@ -290,6 +291,19 @@ static void emit_exc_gated_acc(Compiler *c, int recv, const char *m, const char 
   buf_puts(b, "))");
 }
 
+/* full_message's keywords as a boxed Hash in a rooted temporary; the runtime
+   reads highlight: and order: out of it */
+static int emit_full_message_keywords(Compiler *c, int kwh) {
+  g_cgp.uses_symbols = 1;
+  return emit_merged_keyword_hash(c, kwh);
+}
+/* its last arguments: the place the call stands, and the keywords (kh, 0 for none) */
+static void emit_full_message_tail(Compiler *c, int id, int kh, Buf *b) {
+  if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
+  if (kh) buf_printf(b, ", _t%d)", kh);
+  else buf_puts(b, ", sp_box_nil())");
+}
+
 static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int full,
                                  int argc, const int *argv, Buf *b) {
   int t;
@@ -304,23 +318,17 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", t);
   }
-  const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
   if (!full) {
+    const char *mfn = exc_has_user_msg_override(c) ? "sp_user_exc_message" : "sp_exc_message";
     buf_printf(b, "sp_exc_detailed_text(_t%d, %s(_t%d))", t, mfn, t);
     return;
   }
   /* full_message: its keywords (evaluated after the receiver) and, for an
-     exception never raised, the place the call stands */
-  char hl[160] = "sp_box_nil()", od[160] = "sp_box_nil()";
-  if (argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
-    int kh = emit_merged_keyword_hash(c, argv[0]);
-    g_cgp.uses_symbols = 1;
-    snprintf(hl, sizeof hl, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "highlight"));
-    snprintf(od, sizeof od, "sp_exc_kw_opt(_t%d, sp_box_sym(%d))", kh, comp_sym_intern(c, "order"));
-  }
-  buf_printf(b, "sp_exc_full_message_kw((sp_Exception *)_t%d, %s(_t%d), ", t, mfn, t);
-  if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
-  buf_printf(b, ", %s, %s)", hl, od);
+     exception never raised, the place the call stands; the runtime asks for
+     the text (#message, or the program's own detailed_message) */
+  int kh = argc == 1 && nt_kind(c->nt, argv[0]) == NK_KeywordHashNode ? emit_full_message_keywords(c, argv[0]) : 0;
+  buf_printf(b, "sp_exc_full_message_kw((sp_Exception *)_t%d, ", t);
+  emit_full_message_tail(c, id, kh, b);
 }
 
 static int exc_poly_acc_known(Compiler *c, const char *m) {
@@ -532,6 +540,23 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      class defines the name (which would need the poly method dispatch)
      (#3120, #3122). That dispatch's builtin default arm, for a receiver
      none of those classes own, lands here too. */
+  /* full_message(highlight:, order:) on a boxed value */
+  if (mk == EXCM_FULL_MESSAGE && recv >= 0 && argc == 1 && nt_kind(nt, argv[0]) == NK_KeywordHashNode &&
+      nt_ref(nt, id, "block") < 0 && repr_as_ty(c, recv) == TY_POLY &&
+      (g_arm.builtin_arm || !(user_defines_or_reads(c, name) || cls_value_owns_name(c, id, name)))) {
+    int tr = ++g_tmp;
+    Buf rb = expr_buf(c, recv);
+    emit_indent(g_pre, g_indent);
+    emit_root_rbval(g_pre, tr, rb.p, "\n");
+    free(rb.p);
+    int kh = emit_full_message_keywords(c, argv[0]);
+    int unwrap = repr_of(c, id).as_ty == TY_STRING;
+    if (unwrap) buf_puts(b, "sp_poly_to_s(");
+    buf_printf(b, "sp_poly_exc_full_message(_t%d, ", tr);
+    emit_full_message_tail(c, id, kh, b);
+    if (unwrap) buf_puts(b, ")");
+    return 1;
+  }
   if (argc == 0 && nt_ref(nt, id, "block") < 0 &&
       (exc_poly_acc_known(c, name) || (exc_um_skip == id && exc_um_only_acc(name))) &&
       repr_as_ty(c, recv) == TY_POLY) {
@@ -553,20 +578,14 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         return 1;
       }
       /* the renderings read the overridden #message, as the typed receiver's do */
-      if ((mk == EXCM_FULL_MESSAGE || mk == EXCM_DETAILED_MESSAGE) &&
-          exc_has_user_msg_override(c)) {
+      if (mk == EXCM_DETAILED_MESSAGE && exc_has_user_msg_override(c)) {
         int t = ++g_tmp;
         buf_printf(b, "({ sp_RbVal _t%d = ", t);
         emit_expr(c, recv, b);
         buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Exception *_e%d = (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
                       "(_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id)))"
                       " ? (sp_Exception *)_t%d.v.p : NULL; ", t, t, t, t, t, t, t);
-        if (mk == EXCM_FULL_MESSAGE) {
-          buf_printf(b, "_e%d ? sp_exc_full_render(_e%d, sp_user_exc_message(_e%d), ", t, t, t);
-          if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
-          buf_puts(b, ", -1, 0)");
-        }
-        else buf_printf(b, "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))", t, t, t);
+        buf_printf(b, "_e%d ? sp_exc_detailed_text(_e%d, sp_user_exc_message(_e%d))", t, t, t);
         buf_printf(b, " : sp_poly_to_s(sp_poly_exc_acc_m(_t%d, \"%s\")); })", t, name);
         return 1;
       }
@@ -580,8 +599,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         buf_puts(b, "sp_poly_exc_full_message(");
         emit_expr(c, recv, b);
         buf_puts(b, ", ");
-        if (!emit_source_site(c, id, "full_message", b)) buf_puts(b, "NULL");
-        buf_puts(b, ")");
+        emit_full_message_tail(c, id, 0, b);
       } else {
         buf_printf(b, "sp_poly_exc_acc_m(");
         emit_expr(c, recv, b);

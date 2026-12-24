@@ -196,7 +196,11 @@ class CGI
   end
 
   def self.unescapeHTML(string)
-    out = +""
+    out = (+"").force_encoding(string.encoding)
+    # The numbers below this name a character: in a binary String only the
+    # ASCII ones do, and the last codepoint is left as written, as CRuby's
+    # extension leaves it.
+    limit_cp = string.encoding == Encoding::BINARY ? 0x80 : 0x10FFFF
     n = string.bytesize
     start = 0
     i = 0
@@ -228,7 +232,7 @@ class CGI
             break
           end
           cp = cp * (hex ? 16 : 10) + v
-          if cp > 0x10FFFF
+          if cp >= limit_cp
             valid = false
             break
           end

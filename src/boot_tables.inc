@@ -99,6 +99,9 @@ static const char *const sp_gen_boot_builtins_weak_key_map[] = {
 static const char *const sp_gen_boot_builtins_weak_map[] = {
   "c:ObjectSpace::WeakMap"
 };
+static const char *const sp_gen_boot_detailed_message[] = {
+  "c:Spinel__DetailedMessage", "l:__sp_detailed_message"
+};
 static const char *const sp_gen_boot_io_buffer[] = {
   "c:IO::Buffer", "c:IOBufferPackage"
 };
@@ -141,6 +144,7 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },
+  { "detailed_message", sp_gen_boot_detailed_message, 2 },
   { "io/buffer", sp_gen_boot_io_buffer, 2 },
   { "set", sp_gen_boot_set, 1 },
   { "time", sp_gen_boot_time, 13 },

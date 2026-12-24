@@ -12240,7 +12240,9 @@ static void emit_fiber_new_here(Compiler *c, int id, Buf *b, int as_gen, int siz
      staged as #exit_value, exactly as a proc outliving its home does. */
   g_cg.fn.proc_return_home = "-1"; g_cg.fn.proc_toplevel_return = 0;
   RenPark ren_sv = ren_park(0);   /* as a proc body: park the caller's renames */
-  g_cg.yield.block_id = blk; g_cg.yield.block_nren = 0;
+  /* (no block is spliced here: the body's own is not the one yield and block_given? name, which is the enclosing
+     method's, captured) */
+  g_cg.yield.block_id = -1; g_cg.yield.block_nren = 0;
   /* g_block_param_name is the name of the &block a body calls through
      (`blk.call(x)`, `blk[x]`), which is_block_call splices the active block
      for. A Thread.new / Fiber.new block's own first parameter is not that: it

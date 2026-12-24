@@ -6649,6 +6649,9 @@ void sp_File_put_byte(sp_File *f, int c) {SP_GC_ROOT(f);
   char b[2] = { 0, (char)c };
   sp_File_write_len(f, b + 1, 1);
 }
+void sp_File_put_char(sp_File *f, const char *s, size_t len) {
+  sp_File_write_len(f, s, sp_str_putc_len(s, len));
+}
 void sp_File_print(sp_File *f, const char *s) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
   if (!s || !s[0]) return;
   sp_io_check_writable(f);

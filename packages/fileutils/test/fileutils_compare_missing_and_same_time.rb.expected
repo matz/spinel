@@ -1,0 +1,13 @@
+true
+false
+Errno::ENOENT: No such file or directory @ rb_file_s_size - missing
+Errno::ENOENT: No such file or directory @ rb_file_s_size - missing
+true
+false
+true
+true
+false
+true
+false
+false
+true

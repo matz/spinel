@@ -1,0 +1,28 @@
+own false {}
+own true {}
+own false {order: :top}
+own false {foo: 1}
+m (Plain)
+NilText
+"\e[1;4mNilText\e[m\n"
+EmptyText
+SymText
+"one\ntwo\n\n"
+private
+made false
+not asked
+module's
+own false {}
+own false {order: :top}
+b (Plain)
+b (Plain)
+k (KeyError)
+k (KeyError)
+undefined method 'full_message' for an instance of Integer
+expected true or false as highlight: 3
+outer (Plain)
+own false {}
+Traceback (most recent call last):
+own false {order: :bottom}
+outer (Plain)
+inside

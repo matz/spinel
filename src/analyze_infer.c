@@ -170,6 +170,9 @@ int an_poly_raw_argc(const char *name) {
    afresh and reports where it would have differed (`make imemo-shadow-test`). */
 static unsigned g_imemo_gen = 0;
 static unsigned g_imemo_clean = 1;
+static int g_imemo_probe_seen;
+static unsigned g_imemo_grp_gen;
+static const NodeTable *g_imemo_nt;
 static unsigned long g_imemo_edits = 0;
 static unsigned *g_imemo_stamp = NULL;
 static TyKind *g_imemo_val = NULL;
@@ -257,19 +260,24 @@ void imemo_dep_edits(void) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g
 #define IMEMO_KEY_GROUP_MIN (INT_MAX / 2)
 /* (a group is a candidate list's (comp_pc_group_ver), or a list of scopes
    of its own: g_grp_sc[i], g_grp_scn[i] where g_grp[i] is NULL) */
-static const void **g_grp; static int **g_grp_sc, *g_grp_scn; static int g_grp_n, g_grp_cap, g_grp_sc_cap;
+static const void **g_grp; static int **g_grp_sc, *g_grp_scn; static unsigned long *g_grp_ver, *g_grp_at; static int g_grp_n, g_grp_cap, g_grp_sc_cap;
 static int imemo_group_add(const void *ent, int *sc, int scn) {
   if (g_grp_n >= IMEMO_KEY_GROUP_TOP - IMEMO_KEY_GROUP_MIN) { free(sc); return -1; }
   SP_VEC_ENSURE(g_grp, g_grp_cap, g_grp_n + 1, 256);
   if (g_grp_sc_cap < g_grp_cap) {
     g_grp_sc = sp_xrealloc(g_grp_sc, sizeof *g_grp_sc * (size_t)g_grp_cap);
     g_grp_scn = sp_xrealloc(g_grp_scn, sizeof *g_grp_scn * (size_t)g_grp_cap);
-    for (int i = g_grp_sc_cap; i < g_grp_cap; i++) { g_grp_sc[i] = NULL; g_grp_scn[i] = 0; }
+    g_grp_ver = sp_xrealloc(g_grp_ver, sizeof *g_grp_ver * (size_t)g_grp_cap);
+    g_grp_at = sp_xrealloc(g_grp_at, sizeof *g_grp_at * (size_t)g_grp_cap);
+    for (int i = g_grp_sc_cap; i < g_grp_cap; i++) {
+      g_grp_sc[i] = NULL; g_grp_scn[i] = 0; g_grp_ver[i] = 0; g_grp_at[i] = 0;
+    }
     g_grp_sc_cap = g_grp_cap;
   }
   g_grp[g_grp_n] = ent;
   free(g_grp_sc[g_grp_n]);
   g_grp_sc[g_grp_n] = sc; g_grp_scn[g_grp_n] = scn;
+  g_grp_at[g_grp_n] = 0;
   return IMEMO_KEY_GROUP_TOP - g_grp_n++;
 }
 int imemo_group_key(const void *ent) { return imemo_group_add(ent, NULL, 0); }
@@ -280,18 +288,29 @@ int imemo_group_key_scopes(const int *sc, int n, int stride) {
   return imemo_group_add(NULL, v, n);
 }
 static unsigned long imemo_group_ver(int i) {
-  if (g_grp[i]) return comp_pc_group_ver(g_grp[i]);
+  unsigned long mv = comp_owner_moves + 1;
+  if (g_grp_at[i] == mv && mv != 0) return g_grp_ver[i];
   unsigned long v = 0;
-  for (int k = 0; k < g_grp_scn[i]; k++) {
-    int s = g_grp_sc[i][k];
-    unsigned long w = s >= 0 && s < comp_scope_ver_cap ? comp_scope_ver[s] : comp_global_ver;
-    if (w > v) v = w;
+  if (g_grp[i]) v = comp_pc_group_ver(g_grp[i]);
+  else {
+    for (int k = 0; k < g_grp_scn[i]; k++) {
+      int s = g_grp_sc[i][k];
+      unsigned long w = (unsigned)s < (unsigned)comp_scope_ver_cap ? comp_scope_ver[s] : comp_global_ver;
+      if (w > v) v = w;
+    }
   }
+  g_grp_ver[i] = v;
+  g_grp_at[i] = mv;
   return v;
 }
-void imemo_group_reset(void) { g_grp_n = 0; }
+void imemo_group_reset(void) { g_grp_n = 0; g_imemo_grp_gen++; }
 void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], key); } }
-static unsigned long imemo_owner_ver(int key) {
+static unsigned long imemo_owner_ver_cold(int key) {
+  if (key == -1) return comp_global_ver;
+  if (key < -1) {
+    unsigned k = (unsigned)(-(key + 2));
+    return k < (unsigned)comp_class_ver_cap ? comp_class_ver[k] : comp_global_ver;
+  }
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
   if (key == IMEMO_KEY_EDITS) return g_imemo_edit_ver;
@@ -301,10 +320,11 @@ static unsigned long imemo_owner_ver(int key) {
     unsigned long v = imemo_struct_ver(), m = imemo_group_ver(i);
     return v > m ? v : m;
   }
-  if (key == -1) return comp_global_ver;
-  if (key >= 0) return key < comp_scope_ver_cap ? comp_scope_ver[key] : comp_global_ver;
-  int k = -(key + 2);
-  return k < comp_class_ver_cap ? comp_class_ver[k] : comp_global_ver;
+  return comp_global_ver;
+}
+static inline unsigned long imemo_owner_ver(int key) {
+  if ((unsigned)key < (unsigned)comp_scope_ver_cap) return comp_scope_ver[key];
+  return imemo_owner_ver_cold(key);
 }
 /* does node id's kept answer still stand? */
 static int imemo_deps_hold(int id) {
@@ -438,6 +458,7 @@ static void table_lv_forget_since(unsigned long at);
 void infer_memo_forget_since(unsigned long at) {
   for (int id = 0; id < g_imemo_cap; id++)
     if (g_imemo_stamp[id] && g_imemo_deps[id].at >= at) g_imemo_stamp[id] = 0;
+  for (int i = 0; i < g_grp_n; i++) g_grp_at[i] = 0;
   table_lv_forget_since(at);
 }
 static void imemo_mode_init(void) {
@@ -11009,7 +11030,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (recv >= 0 && argc == 1 &&
       is_bit_op(name) &&
       infer_type(c, recv) == TY_INT && infer_type(c, argv[0]) == TY_BIGINT) { *out = TY_BIGINT; return 1; }
-  if ((sp_streq(name, "match?") || sp_streq(name, "!~")) && recv >= 0) { *out = TY_BOOL; return 1; }
+  if ((sp_streq(name, "match?") || sp_streq(name, "!~")) && recv >= 0) {
+    if (sp_streq(name, "!~") && argc == 1 && ty_is_string(infer_type(c, recv))) an_bop_find_arg(c, id, TY_STRING, name, argc, argv, 0);   /* (codegen reads the row) */
+    *out = TY_BOOL; return 1;
+  }
   if (sp_streq(name, "match") && recv >= 0 && (argc == 1 || argc == 2)) {
     NodeKind rrk = nt_kind(nt, recv), ark = argc > 0 ? nt_kind(nt, argv[0]) : NK_NONE;
     if ((rrk == NK_RegularExpressionNode) ||
@@ -11120,7 +11144,12 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       TyKind saved_blv = blv ? blv->type : TY_UNKNOWN;
       if (blv && rt != TY_UNKNOWN) lv_set_storage_type(blv, rt);
       g_infer_blv_pin++;
+      /* (the builtin-only answer is asked of this call: a call in its block
+         still reaches the program's own methods) */
+      int only_was = an_builtin_only;
+      an_builtin_only = 0;
       TyKind result = then_block_value_ty(c, bdy, infer_type(c, bbb[bbn - 1]));
+      an_builtin_only = only_was;
       g_infer_blv_pin--;
       if (blv) lv_set_storage_type(blv, saved_blv);
       { *out = result; return 1; }
@@ -18113,7 +18142,9 @@ static int any_method_named(Compiler *c, const char *name) {
 #define INFER_CHAIN_STEP 64
 static int imemo_answered(int id) {
   if (id >= g_imemo_cap || !g_imemo_stamp[id]) return 0;
-  return g_imemo_stamp[id] == g_imemo_gen || (g_imemo_mode == IMEMO_ROUND && imemo_deps_hold(id));
+  unsigned st = g_imemo_stamp[id];
+  return st == g_imemo_gen ||
+         (g_imemo_mode == IMEMO_ROUND && ((!g_nt_probe_depth && st >= g_imemo_clean) || imemo_deps_hold(id)));
 }
 __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
@@ -18190,24 +18221,36 @@ TyKind infer_type(Compiler *c, int id) {
     nt_edited_reset(ent);
     nt_seen_count = ent->count;
   }
-  unsigned long edits = infer_memo_edits(c);
-  if (edits != g_imemo_edits) {
-    g_imemo_edits = edits;
-    /* the last generation stands for its own successor until the wrap */
-    g_imemo_clean = g_imemo_gen + 1 ? g_imemo_gen + 1 : g_imemo_gen;
-  }
+  unsigned long edits = infer_memo_edits(c) + (unsigned long)comp_table_gen + (unsigned long)comp_vis_gen +
+                        (unsigned long)c->scope_edit_gen + (unsigned long)g_imemo_grp_gen + g_imemo_recursion_cuts;
+  int in_probe = g_nt_probe_depth > 0;
   if (g_infer_depth == 0 && ++g_imemo_gen == 0) {
     if (g_imemo_stamp)
       memset(g_imemo_stamp, 0, sizeof(unsigned) * (size_t)g_imemo_cap);
     g_imemo_gen = 1;
     g_imemo_clean = 1;
   }
+  if (edits != g_imemo_edits || in_probe != g_imemo_probe_seen || g_imemo_c != c || g_imemo_nt != c->nt) {
+    g_imemo_edits = edits;
+    g_imemo_probe_seen = in_probe;
+    g_imemo_c = c;
+    g_imemo_nt = c->nt;
+    if (g_infer_depth == 0) {
+      g_imemo_clean = g_imemo_gen;
+    } else if (g_imemo_gen == UINT_MAX) {
+      if (g_imemo_stamp)
+        memset(g_imemo_stamp, 0, sizeof(unsigned) * (size_t)g_imemo_cap);
+      g_imemo_gen = 1;
+      g_imemo_clean = 2;
+    } else {
+      g_imemo_clean = g_imemo_gen + 1;
+    }
+  }
   /* an inference deeper than the record stack holds records nothing: its
      answer, and its asker's, depend on the program (kept only while no
      table changes at all, the rule before owners). It still asks the memo:
      a long chain past the stack's depth re-inferred each link below once
      per asker, exponential in the chain's length (#4467) */
-  g_imemo_c = c;
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
   int kept = 0;
@@ -18215,12 +18258,23 @@ TyKind infer_type(Compiler *c, int id) {
   ImemoDeps kept_d = { 0, 0, {0} };
   if (memo_ok && id < g_imemo_cap) {
     unsigned st = g_imemo_stamp[id];
-    if (st == g_imemo_gen) {
+    if (st == g_imemo_gen || (g_imemo_mode == IMEMO_ROUND && !in_probe && st >= g_imemo_clean)) {
       imemo_rec_merge(id); return g_imemo_val[id];
     }
-    /* an answer of an earlier tree, kept while the owners it read stand */
-    if (st && g_imemo_mode != IMEMO_TREE && imemo_deps_hold(id)) {
-      if (g_imemo_mode == IMEMO_ROUND) { imemo_rec_merge(id); return g_imemo_val[id]; }
+    /* an answer of an earlier tree, kept while the owners it read stand;
+       promoting its stamp into the clean range lets later queries before the
+       next edit hit st >= g_imemo_clean in O(1) without re-walking its deps.
+       At depth > 0 we promote to g_imemo_clean (strictly < g_imemo_gen) so a
+       mid-tree edit or probe cannot hit st == g_imemo_gen. */
+    int clean_hit = !in_probe && st >= g_imemo_clean;
+    if (st && g_imemo_mode != IMEMO_TREE && (clean_hit || imemo_deps_hold(id))) {
+      if (g_imemo_mode == IMEMO_ROUND) {
+        if (!in_probe) {
+          if (g_infer_depth == 0) g_imemo_stamp[id] = g_imemo_gen;
+          else if (g_imemo_clean < g_imemo_gen) g_imemo_stamp[id] = g_imemo_clean;
+        }
+        imemo_rec_merge(id); return g_imemo_val[id];
+      }
       kept = 1; kept_t = g_imemo_val[id]; kept_d = g_imemo_deps[id];
     }
   }
@@ -18492,6 +18546,7 @@ void analyze_infer_caches_free(const Compiler *c) {
   free(g_imemo_stamp); free(g_imemo_val); free(g_imemo_deps);
   g_imemo_stamp = NULL; g_imemo_val = NULL; g_imemo_deps = NULL;
   g_imemo_cap = 0; g_imemo_gen = 0; g_imemo_clean = 1; g_imemo_edits = 0;
+  g_imemo_c = NULL; g_imemo_nt = NULL; g_imemo_probe_seen = 0;
   free(g_bomemo_stamp); free(g_bomemo_recv); free(g_bomemo_val); free(g_bomemo_deps);
   g_bomemo_stamp = NULL; g_bomemo_recv = NULL; g_bomemo_val = NULL; g_bomemo_deps = NULL;
   g_bomemo_cap = 0; g_bomemo_gen = 1; g_bomemo_edits = 0;

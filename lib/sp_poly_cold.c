@@ -997,16 +997,16 @@ void sp_poly_puts(sp_RbVal v)
     int found = 0;
     SP_GC_ROOT_RBVAL(v);
     const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
-    if (found && us) { sp_puts_line(us); return; }
+    if (found && us) { sp_puts_str_line(us); return; }
   }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
     case SP_TAG_FLT: sp_puts_line(sp_float_to_s(v.v.f)); break;
     case SP_TAG_BOOL: puts(v.v.b ? "true" : "false"); break;
     case SP_TAG_NIL: putchar('\n'); break;
-    case SP_TAG_SYM: sp_puts_line(sp_sym_to_s((sp_sym)v.v.i)); break;
+    case SP_TAG_SYM: sp_puts_str_line(sp_sym_to_s((sp_sym)v.v.i)); break;
     case SP_TAG_ENCODING: sp_puts_line(v.v.s ? v.v.s : sp_str_empty); break;
-    case SP_TAG_CLASS: sp_puts_line(sp_class_val_user(v, sp_class_user_to_s_fn)); break;
+    case SP_TAG_CLASS: sp_puts_cstr_line(sp_class_val_user(v, sp_class_user_to_s_fn)); break;
     case SP_TAG_BIGINT: sp_puts_line(sp_bigint_to_s((sp_Bigint *)v.v.p)); break;
     case SP_TAG_OBJ: {
       /* MRI's `puts arr` iterates an Array, printing one element per
@@ -1019,7 +1019,7 @@ void sp_poly_puts(sp_RbVal v)
       /* (a Range subclass instance whose class defines the method) */
       if (sp_poly_is_range_kind(v.cls_id)) {
         const char *rs = sp_poly_rangesub_display(v, 0);
-        if (rs) { sp_puts_line(rs); break; }
+        if (rs) { sp_puts_str_line(rs); break; }
       }
       /* an Array of Integers or Floats where the program reopens a builtin's
          #to_s: each element through it, as the Array of the poly arm writes
@@ -1058,13 +1058,13 @@ void sp_poly_puts(sp_RbVal v)
           sp_IntArray *_a = (sp_IntArray *)v.v.p;
           for (sp_int _i = 0; _i < _a->len; _i++) {
             const char *_s = sp_sym_to_s((sp_sym)_a->data[_a->start + _i]);
-            sp_puts_line(_s);
+            sp_puts_str_line(_s);
           }
           break;
         }
         case SP_BUILTIN_RANGE: sp_puts_line(sp_range_str(*(sp_Range *)v.v.p)); break;
         case SP_BUILTIN_FLOAT_RANGE: sp_puts_line(sp_frange_inspect(*(sp_FloatRange *)v.v.p)); break;
-        case SP_BUILTIN_STR_RANGE: sp_puts_line(sp_srange_to_s(sp_srange_value(v.v.p))); break;
+        case SP_BUILTIN_STR_RANGE: sp_puts_str_line(sp_srange_to_s(sp_srange_value(v.v.p))); break;
         /* a Time subclass instance, boxed as its Time, shows through its
            class's to_s (an override of its own included) */
         case SP_BUILTIN_TIME: sp_puts_str_line(sp_poly_time_display(v, 0, NULL)); break;
@@ -1097,7 +1097,7 @@ void sp_poly_puts(sp_RbVal v)
         default: {
           sp_RbVal a = sp_poly_puts_operand(v);
           if (a.v.p != v.v.p) { sp_poly_puts(a); break; }
-          sp_puts_line(sp_poly_to_s(v)); break;
+          sp_puts_str_line(sp_poly_to_s(v)); break;
         }
       }
       break;
@@ -9753,6 +9753,31 @@ void sp_exc_bt_locs_set(sp_RbVal v, sp_RbVal locs) {
   e->has_bt_locs = 1;
 }
 
+/* The program's detailed_message (packages/detailed_message): what it answers
+   for e, or the class's name for an answer that is no String or is empty, as
+   CRuby shows it. */
+extern void *sp_exc_detailed_proc;   /* lib/sp_exc.c */
+static const char *sp_exc_detailed_run(sp_Exception *e, int highlight, sp_RbVal opts) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(opts);
+  sp_int slots[3] = { 0, 0, 0 };
+  _sp_proc_poly_args[0] = sp_box_obj(e, SP_BUILTIN_EXCEPTION);
+  _sp_proc_poly_args[1] = sp_box_bool(highlight != 0);
+  _sp_proc_poly_args[2] = opts;
+  sp_RbVal v = sp_poly_callable_call(sp_box_obj(sp_exc_detailed_proc, SP_BUILTIN_PROC), 3, slots);
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_rbval_is_string(v)) {
+    const char *s = sp_poly_to_s(v);
+    SP_GC_ROOT_STR(s);
+    if (sp_str_byte_len(s)) return sp_exc_cat(1, s);   /* (a copy: a handle's buffer can change) */
+  }
+  const char *cn = sp_exc_cls_display(sp_exc_class_name(e)); SP_GC_ROOT_STR(cn);
+  return highlight ? sp_exc_cat(3, SPL("\033[1;4m"), cn, SPL("\033[m")) : cn;
+}
+void sp_exc_detailed_install(sp_RbVal call) {
+  sp_exc_detailed_proc = call.v.p;
+  sp_user_exc_detailed_fn = sp_exc_detailed_run;
+}
+
 sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) { v = sp_arr_res(v);
   /* a user exception subclass boxes under its own class id; its object is
      an sp_Exception all the same */
@@ -9798,7 +9823,7 @@ sp_RbVal sp_poly_exc_acc(sp_RbVal v, const char *which) { v = sp_arr_res(v);
     return e->cause ? sp_box_obj(e->cause, SP_BUILTIN_EXCEPTION) : sp_box_nil();
   if (!strcmp(which, "full_message")) {
     SP_GC_ROOT(e);
-    return sp_box_str_new(sp_exc_full_text(e, sp_exc_message(e)));
+    return sp_box_str_new(sp_exc_full_text(e));
   }
   if (!strcmp(which, "detailed_message")) {
     SP_GC_ROOT(e);
@@ -15885,6 +15910,8 @@ sp_RbVal sp_poly_blk_conv(sp_RbVal v, int user_ok) {
                                v.cls_id == SP_BUILTIN_METHOD)))
     return v;
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return sp_box_obj(sp_poly_hash_to_proc(v), SP_BUILTIN_PROC);
+  /* (Enumerator::Yielder#to_proc: a Proc that yields its arguments) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_YIELDER) return sp_yielder_to_proc(v);
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal a = sp_box_nil();
     SP_GC_ROOT_RBVAL(v);
@@ -20660,6 +20687,7 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
+    if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_a_call(x);   /* Time#to_a */
     /* An existing poly array is returned as-is, preserving object identity as
        CRuby's Array(arr) does. A typed array cannot be returned directly (the
        result is a poly array), so its elements are copied. */

@@ -2855,7 +2855,10 @@ void compute_instantiated(Compiler *c, int early) {
            and the float it returns widened an unrelated hot loop's Struct
            field reads to poly (#4460). */
         Scope *encl = comp_scope_of(c, id);
-        if (ci >= 0 && (!encl || encl->reachable)) c->classes[ci].instantiated = 1;
+        /* (an `allocate` of the program's own is a method like any other, and
+           makes no object of the class or module it is called on) */
+        int own = ci >= 0 && sp_streq(name, "allocate") && cplan_own_allocate(c, id, ci);
+        if (ci >= 0 && !own && (!encl || encl->reachable)) c->classes[ci].instantiated = 1;
         /* a constant holding a class value (`K = make`) is a Class value
            known only at run time, as a variable's below; ahead of the
            fixpoint, one whose writes may hold a class (no slot type yet) */

@@ -3749,6 +3749,7 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
 int exc_um_only_acc(const char *name);
 int exc_own_acc(Compiler *c, const char *name);
 int exc_um_reentered(int id);
+int exc_um_state_reader(int id, const char *name);
 int emit_value_recv_call(Compiler *c, int id, Buf *b);
 int range_has_boxed_bound(Compiler *c, int range);
 void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, Buf *b);

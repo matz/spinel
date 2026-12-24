@@ -29,6 +29,7 @@ src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
 src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
+src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name

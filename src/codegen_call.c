@@ -25095,6 +25095,22 @@ static int operand_binds_boxed_to_s(Compiler *c, int id, int v) {
 static int operand_raises(Compiler *c, int v) {
   return cvar_read_raises(c, nt_paren_single(c->nt, v));
 }
+/* May operand v raise on a class variable it reads, itself or in a literal
+   built of one (`[@@x]`, `{a: @@x}`, `"#{@@x}"`)? It is bound ahead, so the
+   operands before it run first and the call is not made. */
+static int operand_may_raise_cvar(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  v = nt_paren_single(nt, v);
+  if (cvar_read_may_raise(c, v)) return 1;
+  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  if (k != NK_ArrayNode && k != NK_HashNode && k != NK_KeywordHashNode && k != NK_AssocNode && k != NK_AssocSplatNode &&
+      k != NK_SplatNode && k != NK_RangeNode && k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode &&
+      k != NK_EmbeddedStatementsNode && k != NK_EmbeddedVariableNode && k != NK_StatementsNode) return 0;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, v); nt_child_next(nt, &ci, &ch); )
+    if (operand_may_raise_cvar(c, ch)) return 1;
+  return 0;
+}
 /* held[i]: is operand[i] a new heap value only the C argument list would
    hold -- one that allocates where it stands, of a reference type, not a
    container literal the arms take as written, not a shared String's handle
@@ -25119,11 +25135,11 @@ static void operands_held_for_later(Compiler *c, const int *operand, int nop, in
     /* A class argument a fold discards still runs its read effect,
        even when no later operand allocates. */
     if (i >= has_recv && !ran && an_const_read_keeps_class(c, v) && subtree_has_side_effect(c, v)) held[i] = 1;
-    /* So does a read that raises where it runs (cvar_read_raises): the
+    /* So does a read that may raise where it runs (cvar_read_may_raise): the
        operands ahead of it run first, then it raises, and the call is not
        made, whatever order its arm would make it in (File.open opened the
        file before it read its `encoding:`). */
-    int raises = i >= has_recv && !ran && operand_raises(c, v);
+    int raises = i >= has_recv && !ran && operand_may_raise_cvar(c, v);
     if (raises) held[i] = 1;
     /* An operand ahead of such a read that can raise itself (`1 / n`, which
        runs no code and is no effect of its own) is held too: the read is

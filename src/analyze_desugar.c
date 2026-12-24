@@ -15842,8 +15842,86 @@ static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) 
     if (d != cls && is_descendant(c, d, cls) && call_target(c, id, d, nm, CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
-/* Is self the class at `send`: in a `def self.` method, or a `def` written in a `class << self` body. A
-   Module's instance method that a class takes on is none: self there is whichever class calls it */
+/* The modules whose instance methods may take self as their extender: each
+   `extend` of one stands in a module body (`module I18n; extend Base`), and no
+   body that extends it calls a method of it, which would be a macro run as the
+   body is. Held by class, so an alias names its module. Asked once for the
+   tree */
+static struct { const NodeTable *nt; int count, n; unsigned ver; unsigned char *held, *off; } g_dsx;
+static void dsx_off(Compiler *c, int call) {
+  int ac = 0; const int *av = nt_call_args(c->nt, call, &ac);
+  for (int i = 0; i < ac; i++) {
+    int k = const_node_class_index(c, av[i]);
+    if (k >= 0 && k < g_dsx.n) g_dsx.off[k] = 1;
+  }
+}
+static int dsend_module_extends_modules(Compiler *c, int mod_node) {
+  const NodeTable *nt = c->nt;
+  if (g_dsx.nt != nt || g_dsx.count != nt->count || g_dsx.ver != nt->version || g_dsx.n != c->nclasses) {
+    free(g_dsx.held); free(g_dsx.off);
+    g_dsx.n = c->nclasses;
+    g_dsx.held = sp_xcalloc((size_t)g_dsx.n + 1, 1);
+    g_dsx.off = sp_xcalloc((size_t)g_dsx.n + 1, 1);
+    unsigned char *body_extend = sp_xcalloc((size_t)nt->count + 1, 1);   /* (the extends found as a module body's statement) */
+    ANameIndex called = { 0 };   /* a name a body calls, with a module it extends */
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      int body = nt_ref(nt, m, "body"), n = 0, took[8], nt_took = 0;
+      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, st[i]) != NK_CallNode || !sp_streq(nt_str(nt, st[i], "name"), "extend")) continue;
+        int r = nt_ref(nt, st[i], "receiver"), ac = 0;
+        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+        body_extend[st[i]] = 1;
+        const int *av = nt_call_args(nt, st[i], &ac);
+        for (int a = 0; a < ac; a++) {
+          int self = nt_kind(nt, av[a]) == NK_SelfNode;
+          int k = self ? comp_class_of_def(c, m) : const_node_class_index(c, av[a]);
+          if (k < 0 || k >= g_dsx.n) continue;
+          g_dsx.held[k] = 1;
+          if (self) continue;
+          if (nt_took < 8) took[nt_took++] = k;
+          else g_dsx.off[k] = 1;   /* (past what one body records: as master) */
+        }
+      }
+      for (int i = 0; nt_took && i < n; i++) {
+        if (nt_kind(nt, st[i]) != NK_CallNode || sp_streq(nt_str(nt, st[i], "name"), "extend")) continue;
+        int r = nt_ref(nt, st[i], "receiver");
+        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+        for (int t = 0; t < nt_took; t++) ani_add(&called, nt_str(nt, st[i], "name"), took[t]);
+      }
+    }
+    /* a module defining what a body that extends it calls serves it as a macro */
+    ani_sort(&called);
+    if (called.n)
+      NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+        int k = comp_class_of_def(c, m), body = nt_ref(nt, m, "body"), n = 0;
+        if (k < 0 || k >= g_dsx.n || !g_dsx.held[k] || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+        const int *st = nt_arr(nt, body, "body", &n);
+        for (int i = 0; i < n; i++) {
+          const char *dn = nt_kind(nt, st[i]) == NK_DefNode ? nt_str(nt, st[i], "name") : NULL;
+          for (int e = dn ? ani_first(&called, dn) : called.n; e < called.n && sp_streq(called.e[e].name, dn); e++)
+            if (called.e[e].v == k) g_dsx.off[k] = 1;
+        }
+      }
+    ani_free(&called);
+    /* an extend anywhere else gives the module to a class or an object */
+    for (int id = an_calls_named_first(c, "extend"); id >= 0; id = an_calls_named_next(id))
+      if (!body_extend[id]) dsx_off(c, id);
+    static const char *const sends[] = { "send", "__send__", "public_send" };
+    for (int q = 0; q < 3; q++)
+      for (int id = an_calls_named_first(c, sends[q]); id >= 0; id = an_calls_named_next(id)) {
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        if (ac > 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "extend")) dsx_off(c, id);
+      }
+    free(body_extend);
+    g_dsx.nt = nt; g_dsx.count = nt->count; g_dsx.ver = nt->version;
+  }
+  int k = comp_class_of_def(c, mod_node);
+  return k >= 0 && k < g_dsx.n && g_dsx.held[k] && !g_dsx.off[k];
+}
+/* Is self the class at `send`: in a `def self.` method, a `def` written in a `class << self` body, or a
+   module's instance method that only modules extend, as one of them holds it. A method of `class Module`
+   that a class takes on is none: self there is whichever class calls it */
 static int dsend_in_cmethod(Compiler *c, int send) {
   const Scope *s = comp_scope_of(c, send);
   if (an_in_def_self(c, send)) return 1;
@@ -15856,7 +15934,9 @@ static int dsend_in_cmethod(Compiler *c, int send) {
       int e = nt_ref(c->nt, p, "expression");
       return e >= 0 && nt_kind(c->nt, e) == NK_SelfNode;
     }
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) return 0;
+    if (k == NK_ModuleNode)
+      return !is_builtin_reopen(c->classes[s->class_id].name) && dsend_module_extends_modules(c, p);
+    if (k == NK_ClassNode || k == NK_DefNode) return 0;
   }
   return 0;
 }
@@ -35272,6 +35352,84 @@ static void bi_self_to_local(NodeTable *nt, BiRoots *br, int root, const char *c
    Enumerable's native methods). */
 static char **g_enum_reopen_names = NULL;
 static int g_enum_reopen_names_n = 0;
+/* Set where a call may run ahead of a reopening of Enumerable, where CRuby still has the builtin's method. */
+static int g_enum_reopen_late;
+/* Does the program define a method CRuby calls on its own at a definition or a require? */
+static int enum_prog_has_hooks(const NodeTable *nt, int requires_only) {
+  static const char *const hooks[] = { "require", "require_relative", "inherited", "included", "extended", "prepended",
+                                       "method_added", "const_added", "singleton_method_added", "const_missing" };
+  int from = 0, to = requires_only ? 2 : (int)(sizeof hooks / sizeof *hooks);
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    for (int i = from; i < to; i++)
+      if (sp_streq(nt_str(nt, d, "name"), hooks[i])) return 1;
+  static const char *const definers[] = { "define_method", "define_singleton_method" };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(sp_streq(cn, definers[0]) || sp_streq(cn, definers[1]))) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = from; an && i < to; i++)
+      if (nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), hooks[i])) return 1;
+  }
+  return 0;
+}
+static int enum_own_reopening(const NodeTable *nt, int n) {
+  if (nt_kind(nt, n) != NK_ModuleNode || nt_int(nt, n, "node_bi", 0)) return 0;
+  int cp = nt_ref(nt, n, "constant_path");
+  return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Enumerable");
+}
+static const int *enum_body(const NodeTable *nt, int stmts, int *n) {
+  *n = 0;
+  return stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", n) : NULL;
+}
+/* does statement n only define: a def, or a class or module of definitions under a constant superclass? */
+static int enum_defines_only(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode) return 1;
+  if (k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  int sup = k == NK_ClassNode ? nt_ref(nt, n, "superclass") : -1, m = 0;
+  if (sup >= 0 && !nt_is_const_ref_kind(nt_kind(nt, sup))) return 0;
+  int body = nt_ref(nt, n, "body");
+  const int *st = enum_body(nt, body, &m);
+  if (body >= 0 && !st) return 0;
+  for (int i = 0; i < m; i++)
+    if (!enum_defines_only(nt, st[i])) return 0;
+  return 1;
+}
+/* The statements of file f in the order they run: counts the reopenings of Enumerable that only definitions and
+   requires stand ahead of. 0 once another statement runs. */
+static int enum_leading(const NodeTable *nt, int f, char *seen, int defs_ok, int *ahead) {
+  int n = 0;
+  const int *st = enum_body(nt, nt_ref(nt, nt_root(nt, f), "statements"), &n);
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_LoadNode) {
+      const char *m = nt_str(nt, st[i], "method");
+      int t = (int)nt_int(nt, st[i], "target_file", -1);
+      if (!m || !(sp_streq(m, "require") || sp_streq(m, "require_relative")) || t < 0 || t >= nt_nroots(nt)) return 0;
+      if (seen[t] || nt_file_tier(nt, t) == SP_LIB_BUILTIN || nt_file_tier(nt, t) == SP_LIB_PACKAGE) continue;
+      seen[t] = 1;
+      if (!enum_leading(nt, t, seen, defs_ok, ahead)) return 0;
+    }
+    else if (enum_own_reopening(nt, st[i])) {
+      if (!defs_ok || !enum_defines_only(nt, st[i])) return 0;
+      ++*ahead;
+    }
+    else if (!defs_ok || !enum_defines_only(nt, st[i])) return 0;
+  }
+  return 1;
+}
+/* May a call run ahead of a reopening of Enumerable? */
+static int enum_reopen_is_late(const NodeTable *nt) {
+  int all = 0, ahead = 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, md) all += enum_own_reopening(nt, md);
+  if (!all || enum_prog_has_hooks(nt, 1) || nt_nroots(nt) < 1) return 1;
+  NT_FOREACH_KIND(nt, NK_PreExecutionNode, pre) return 1;
+  char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
+  seen[0] = 1;
+  (void)enum_leading(nt, 0, seen, !enum_prog_has_hooks(nt, 0), &ahead);
+  free(seen);
+  return ahead < all;
+}
+
 static void enum_reopen_name_add(const char *nm) {
   if (!nm) return;
   for (int i = 0; i < g_enum_reopen_names_n; i++) if (sp_streq(g_enum_reopen_names[i], nm)) return;
@@ -35789,6 +35947,7 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
 }
 
 int desugar_builtins(Compiler *c) {
+  g_enum_reopen_late = enum_reopen_is_late(c->nt);
   if (g_enum_keep) { nt_free(g_enum_keep); g_enum_keep = NULL; }
   if (sp_builtin_enum_names_n == 0) return 0;
   BiRoots br = { .n = 0 };
@@ -39438,6 +39597,15 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (ce >= 0 && nt_kind(nt, ce) != NK_SymbolNode && infer_type(c, ce) == TY_UNKNOWN) continue;
     }
     TyKind rt = infer_type(c, recv);
+    /* a reopened Enumerable's method of a name an Array, Hash or Range takes from Enumerable is
+       the call's, with or without a block: the typed emitters' blockless
+       forms below are the builtin's */
+    int prog_takes = 0;
+    if (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE) {
+      int pc = (int)nt_int(nt, id, "enum_copy", -1);
+      prog_takes = !g_enum_reopen_late && pc >= 0 && pc < nt->count && nt_pass_flag(nt, pc, NT_PF_ENUM_PROG_DEF) &&
+                  !enum_recv_class_owns(c, id, rt, nt_str(nt, id, "orig_name") ? nt_str(nt, id, "orig_name") : name);
+    }
     /* an Integer, a String or nil has no Enumerable at all: a call renamed
        to the builtin's name (detect to find) takes back the name it was
        written with, the one a top-level method a send reaches answers
@@ -39522,22 +39690,22 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        #each, or a value known only at run time) still needs the Ruby
        computation for its blockless form. */
     if (sp_streq(name, "minmax") && nt_ref(nt, id, "block") < 0 &&
-        (ty_is_array(rt) || ty_is_hash(rt))) continue;
+        (ty_is_array(rt) || ty_is_hash(rt)) && !prog_takes) continue;
     /* `count` with neither a block nor an argument is a size query -- the
        Array/Hash/Range/Enumerator typed emitters answer it in O(1), and a
        plain Enumerable-includer with no `size` of its own still needs the
        O(n) walk CRuby's Enumerable#count itself does, which the definition
        below does not special-case; both stay on the existing emitter. */
-    if (sp_streq(name, "count") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "count") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* cycle without a block answers an Enumerator (an endless one without a
        count) that the emitter builds; the definition covers the block form */
-    if (sp_streq(name, "cycle") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "cycle") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* any?/all?/none?/one? without a block ask about each element's own
        truthiness (or, with one argument, a `===` pattern), never the
        block's; both stay on the existing emitter, the way a blockless,
        argumentless count does. */
     if (is_quantifier(name) &&
-        nt_ref(nt, id, "block") < 0) continue;
+        nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* find_index without a block is either the value-argument form
        (`find_index(v)`, its own arity/emitter arm) or the blockless
        Enumerator form (`find_index` alone); the generic def has no
@@ -39547,7 +39715,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        against and called an out-of-line clone that was never emitted
        (undefined reference at link time). Only the block form is a
        rewrite target. */
-    if (sp_streq(name, "find_index") && nt_ref(nt, id, "block") < 0) continue;
+    if (sp_streq(name, "find_index") && nt_ref(nt, id, "block") < 0 && !prog_takes) continue;
     /* find_index(v) { } is the value form too: CRuby ignores the block
        (with a warning), and the definition has no parameter for v. A
        program's own find_index (an Enumerable reopen) keeps the call. */
@@ -39573,8 +39741,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        (`[1, 2, 3].inject(&:+)`). */
     if (is_reduce_alias(name)) {
       int blk9 = nt_ref(nt, id, "block");
-      if (blk9 < 0) continue;
-      if (nt_kind(nt, blk9) == NK_BlockArgumentNode) {
+      if (blk9 < 0 && !prog_takes) continue;
+      if (blk9 >= 0 && nt_kind(nt, blk9) == NK_BlockArgumentNode) {
         int ex9 = nt_ref(nt, blk9, "expression");
         if (ex9 < 0 || nt_kind(nt, ex9) == NK_SymbolNode) continue;
       }
@@ -39596,7 +39764,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
        name, see is_array_enum_method), so it falls through to the definition's
        `Enumerator.new` else-arm instead. */
     if (sp_streq(name, "each_with_index") && nt_ref(nt, id, "block") < 0 &&
-        !ty_is_object(rt)) continue;
+        !ty_is_object(rt) && !prog_takes) continue;
     /* each_with_index on an Enumerator receiver (`arr.each.each_with_index
        { }`, `5.downto(3).each_with_index { }`) is CRuby's native
        Enumerator#each_with_index, not Enumerable#each_with_index: it answers
@@ -60938,6 +61106,126 @@ static int biv_attr_defs(NodeTable *nt, int call, int **defs, int *nd) {
     }
   }
   return 1;
+}
+
+/* An ivar in a `class << self` or `class << Const` body is the singleton class's own, which the class object
+   does not share: each is made a global of the singleton's name. A def, and a block that runs under another
+   self, keep theirs. */
+static int sgiv_block_keeps_self(const char *m) {
+  static const char *const it[] = { "each", "each_with_index", "each_pair", "each_key", "each_value", "map", "times",
+    "upto", "downto", "reverse_each", "select", "reject", "inject", "reduce", "each_with_object", "tap", NULL };
+  return m && str_in(m, it);
+}
+/* The global's name: `pre`, which no global of the program starts with, then the owner and the ivar, each `_` and
+   `:` escaped, so that no two pairs (`A::B` and `A__B`) make one name. */
+static void sgiv_esc(char *out, size_t cap, size_t *o, const char *s) {
+  for (; *s && *o + 3 < cap; s++) {
+    if (*s == ':' && s[1] == ':') { out[(*o)++] = '_'; out[(*o)++] = 'q'; s++; }
+    else if (*s == '_') { out[(*o)++] = '_'; out[(*o)++] = 'u'; }
+    else out[(*o)++] = *s;
+  }
+  out[*o] = 0;
+}
+static char sgiv_pre[64];
+static void sgiv_name(char *out, size_t cap, const char *owner, const char *iv) {
+  size_t o = (size_t)snprintf(out, cap, "%s", sgiv_pre);
+  sgiv_esc(out, cap, &o, owner);
+  if (o + 3 < cap) { out[o++] = '_'; out[o++] = 'i'; }
+  sgiv_esc(out, cap, &o, iv + 1);
+}
+static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  const char *gk = k == NK_InstanceVariableReadNode ? "GlobalVariableReadNode"
+                 : k == NK_InstanceVariableWriteNode ? "GlobalVariableWriteNode"
+                 : k == NK_InstanceVariableOperatorWriteNode ? "GlobalVariableOperatorWriteNode"
+                 : k == NK_InstanceVariableOrWriteNode ? "GlobalVariableOrWriteNode"
+                 : k == NK_InstanceVariableAndWriteNode ? "GlobalVariableAndWriteNode"
+                 : k == NK_InstanceVariableTargetNode ? "GlobalVariableTargetNode" : NULL;
+  int dv = k == NK_DefinedNode ? nt_ref(nt, id, "value") : -1;
+  if (dv >= 0 && nt_kind(nt, dv) == NK_InstanceVariableReadNode) {
+    /* (a global would be called one: `unless $g.nil?` names the ivar, so one set to nil reads undefined) */
+    sgiv_walk(nt, dv, owner);
+    int isnil = fwd_new_node_like(nt, id, "CallNode"), str = fwd_new_node_like(nt, id, "StringNode");
+    int st = fwd_new_node_like(nt, id, "StatementsNode");
+    nt_node_set_str(nt, isnil, "name", "nil?");
+    nt_node_set_ref(nt, isnil, "receiver", dv);
+    nt_node_set_str(nt, str, "content", "instance-variable");
+    nt_node_set_arr(nt, st, "body", &str, 1);
+    nt_node_reset_keep_loc(nt, id, "UnlessNode");
+    nt_node_set_ref(nt, id, "predicate", isnil);
+    nt_node_set_ref(nt, id, "statements", st);
+    return;
+  }
+  char gn[512];
+  if (gk && nt_str(nt, id, "name")) {
+    sgiv_name(gn, sizeof gn, owner, nt_str(nt, id, "name"));
+    nt_node_set_type(nt, id, gk);
+    nt_node_set_str(nt, id, "name", gn);
+  }
+  if (k == NK_CallNode) {
+    const char *m = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    /* instance_variable_get(:@v) and _set on the singleton class itself */
+    if (m && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && ac >= 1 && nt_kind(nt, av[0]) == NK_SymbolNode &&
+        ((sp_streq(m, "instance_variable_get") && ac == 1) || (sp_streq(m, "instance_variable_set") && ac == 2))) {
+      const char *iv = nt_str(nt, av[0], "value");
+      if (iv && iv[0] == '@' && iv[1] != '@') {
+        int val = ac == 2 ? av[1] : -1;
+        sgiv_name(gn, sizeof gn, owner, iv);
+        nt_node_reset_keep_loc(nt, id, val < 0 ? "GlobalVariableReadNode" : "GlobalVariableWriteNode");
+        nt_node_set_str(nt, id, "name", gn);
+        if (val >= 0) { nt_node_set_ref(nt, id, "value", val); sgiv_walk(nt, val, owner); }
+        return;
+      }
+    }
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) {
+    if (ch >= 0 && k == NK_CallNode && nt_kind(nt, ch) == NK_BlockNode && !sgiv_block_keeps_self(nt_str(nt, id, "name")))
+      continue;
+    sgiv_walk(nt, ch, owner);
+  }
+}
+static void sgiv_sclasses(NodeTable *nt, int id, const char *cref, int in_def, int *changed) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  char sub[384];
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    char path[256]; int rooted = 0;
+    if (pre_nt_const_path_str(nt, nt_ref(nt, id, "constant_path"), path, sizeof path, &rooted)) {
+      snprintf(sub, sizeof sub, "%s%s%s", rooted ? "" : cref, !rooted && cref[0] ? "::" : "", path);
+      cref = sub;
+    }
+    in_def = 0;
+  }
+  else if (k == NK_DefNode) in_def = 1;
+  else if (k == NK_SingletonClassNode && !in_def) {
+    int x = nt_ref(nt, id, "expression");
+    const char *owner = x < 0 ? NULL : nt_kind(nt, x) == NK_SelfNode && cref[0] ? cref
+                      : nt_kind(nt, x) == NK_ConstantReadNode && !cref[0] ? nt_str(nt, x, "name") : NULL;
+    if (owner) { sgiv_walk(nt, nt_ref(nt, id, "body"), owner); *changed = 1; }
+    return;   /* (a singleton body nested in this one keeps the old reading) */
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) sgiv_sclasses(nt, ch, cref, in_def, changed);
+}
+int desugar_singleton_body_ivars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0, changed = 0;
+  nt_nodes_of_kind(nt, NK_SingletonClassNode, &n);
+  if (!n) return 0;
+  snprintf(sgiv_pre, sizeof sgiv_pre, "$__sg");
+  for (int id = 0; id < nt->count; id++) {
+    const char *ty = nt_type(nt, id), *nm = ty && !strncmp(ty, "GlobalVariable", 14) ? nt_str(nt, id, "name") : NULL;
+    size_t l = strlen(sgiv_pre);
+    if (nm && !strncmp(nm, sgiv_pre, l) && l + 2 < sizeof sgiv_pre) { strcat(sgiv_pre, "g"); id = -1; }
+  }
+  sgiv_sclasses(nt, nt->root_id, "", 0, &changed);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 
 static int biv_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }

@@ -8552,6 +8552,13 @@ sp_bool sp_poly_re_linear_time(sp_RbVal v) {
 
 sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) return sp_box_poly_array(sp_PolyArray_new());
+  /* a Time splats as its to_a: a subclass's own, else the ten fields */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal a = sp_obj_to_a_fn ? sp_obj_to_a_fn(v) : sp_box_nil();
+    if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return a;
+    return sp_box_poly_array(sp_poly_to_a_call(v));
+  }
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return v;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA && v.v.p) return sp_box_poly_array(sp_MatchData_to_a((sp_MatchData *)v.v.p));
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) {
@@ -20797,7 +20804,7 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
-    if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_a_call(x);   /* Time#to_a */
+    if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_poly_array(sp_splat_to_array(x));   /* Time#to_a */
     /* An existing poly array is returned as-is, preserving object identity as
        CRuby's Array(arr) does. A typed array cannot be returned directly (the
        result is a poly array), so its elements are copied. */

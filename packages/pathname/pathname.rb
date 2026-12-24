@@ -14,6 +14,8 @@
 # toplevel method at the end of this file, spelled the way BigDecimal() and
 # URI() are.
 
+require "find"
+
 class Pathname
   include Comparable
 
@@ -39,19 +41,32 @@ class Pathname
     new(Dir.pwd)
   end
 
-  # Every path matching the glob pattern, as Pathnames. A Float flags value
-  # is truncated, as CRuby truncates it; a flags value that is neither an
-  # Integer nor a Float raises TypeError (a Rational or an object with
-  # #to_int is not accepted). Dir.glob owns the flags' matching semantics.
-  def self.glob(pattern, flags = 0)
+  # Every path matching the glob pattern (or any of a list of them), as
+  # Pathnames, under `base:` when it is given; with a block, yields them and
+  # answers nil. A Float flags value is truncated, as CRuby truncates it; a
+  # flags value that is neither an Integer nor a Float raises TypeError (a
+  # Rational or an object with #to_int is not accepted). Dir.glob owns the
+  # flags' matching semantics.
+  def self.glob(pattern, flags = 0, base: nil, sort: true)
+    paths = glob_strings(pattern, flags, base, sort).map { |x| new(x) }
+    return paths unless block_given?
+    paths.each { |x| yield x }
+    nil
+  end
+
+  def self.glob_strings(pattern, flags, base, sort)
     flags = flags.to_i if flags.is_a?(Float)
     unless flags.is_a?(Integer)
       raise TypeError, "no implicit conversion from nil to integer" if flags.nil?
       what = flags == true || flags == false ? flags.to_s : flags.class.to_s
       raise TypeError, "no implicit conversion of #{what} into Integer"
     end
-    paths = Dir.glob("#{pattern}", flags)
-    paths.map { |x| new(x) }
+    dir = base ? File.path(base) : ""
+    out = []
+    [pattern].flatten.each do |pat|
+      Dir.glob(File.path(pat), flags, base: dir, sort: sort).each { |x| out.push(x) }
+    end
+    out
   end
 
   # ---- conversion and identity ----
@@ -671,52 +686,28 @@ class Pathname
     directory? ? Dir.empty?(@path) : File.zero?(@path)
   end
 
-  # Glob rooted at this directory.
-  # CRuby globs relative to the receiver and joins each match back on with
-  # `+`, whose one collapse that matters here is a receiver of "." vanishing:
-  # `Pathname.new(".").glob("a/*.rs")` answers "a/top.rs", not "./a/top.rs".
-  # A trailing separator or "/." on the receiver folds the same way ("a/" and
-  # "a/." both answer "a/top.rs"), and anything else -- "./a" included -- is
-  # kept as written, since `+` keeps it too. Joining the pattern onto the
-  # folded receiver gives exactly those strings without going through `+`.
-  # A match naming the receiver's own "." entry (File::FNM_DOTMATCH, or a
-  # "." pattern) is `self + "."`, which `+` folds to the receiver.
-  def glob(pattern, flags = 0)
-    base = @path
-    base = base[0, base.length - 2] while base.length > 2 && base.end_with?("#{SEPARATOR}.")
-    base = base[0, base.length - 1] while base.length > 1 && base.end_with?(SEPARATOR)
-    prefix = base.end_with?(SEPARATOR) ? base : "#{base}#{SEPARATOR}"
-    # CRuby globs in the receiver's directory and answers `self + match` for
-    # each match, so its "." entries fold the way #+ folds them
-    # (`"./."` is the receiver, `"./.hidden"` is `<base>/.hidden`)
-    here = base == "." || base == "" || pattern.start_with?(SEPARATOR)
-    full = here ? pattern : "#{prefix}#{pattern}"
-    Pathname.glob(full, flags).map { |x| self + (here ? x.to_s : x.to_s[prefix.length..]) }
+  # Glob rooted at this directory: each match under it, joined on with `+`,
+  # whose folding matters here for a receiver of "." (which vanishes) and a
+  # match of "." (which is the receiver).
+  def glob(pattern, flags = 0, sort: true)
+    paths = Pathname.glob_strings(pattern, flags, @path, sort).map { |x| self + x }
+    return paths unless block_given?
+    paths.each { |x| yield x }
+    nil
   end
 
-  # Every path under this one, receiver first, depth first. A symlinked
-  # directory is yielded but not descended into, so a link back up the tree
-  # cannot loop.
-  #
-  # Written against an explicit stack rather than recursing. The recursive
-  # spelling -- `child.find { |x| yield x }` -- is a method that both yields
-  # and calls itself through a block forwarding that yield, which Spinel
-  # cannot inline and silently emitted as a walk that never descended.
-  def find
-    stack = [self]
-    until stack.empty?
-      cur = stack.pop
-      yield cur
-      next unless cur.directory? && !cur.symlink?
-
-      kids = cur.children
-      i = kids.length - 1
-      while i >= 0            # reversed, so the stack pops them in order
-        stack.push(kids[i])
-        i -= 1
-      end
+  # Every path under this one, receiver first, depth first, by Find.find: a
+  # missing receiver is ENOENT, Find.prune skips a directory, and a symlinked
+  # directory is yielded but not descended into. Under "." the paths come
+  # without the "./".
+  def find(ignore_error: true)
+    return to_enum(:find, ignore_error: ignore_error) unless block_given?
+    if @path == "."
+      Find.find(@path, ignore_error: ignore_error) { |f| yield Pathname.new(f.delete_prefix("./")) }
+    else
+      Find.find(@path, ignore_error: ignore_error) { |f| yield Pathname.new(f) }
     end
-    self
+    nil
   end
 
   # ---- mutation ----

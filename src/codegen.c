@@ -5532,13 +5532,13 @@ void emit_cm_civ_picks(Compiler *c, int si, int pop, Buf *b) {
     for (int set = 0; set < 2; set++) {
       if (set && !civ_defined_probed(c, di->ivars[j])) break;
       const char *sf = set ? "__set" : "";
-      if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", di->name, iv, sf); continue; }
-      buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", di->name, iv, sf,
-                 di->name, iv, sf, di->name, iv, sf);
+      if (pop) { buf_printf(b, "#pragma pop_macro(\"civ_%s_%s%s\")\n", comp_class_sym(di), iv, sf); continue; }
+      buf_printf(b, "#pragma push_macro(\"civ_%s_%s%s\")\n#undef civ_%s_%s%s\n#define civ_%s_%s%s (*(", comp_class_sym(di), iv, sf,
+                 comp_class_sym(di), iv, sf, comp_class_sym(di), iv, sf);
       for (int f = 0; f < nf; f++)
-        buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? &civ_%s_%s%s : ", fam[f], c->classes[fam[f]].name, iv, sf);
-      if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", di->name, iv, sf);
-      else buf_printf(b, "&civ_%s_%s%s))\n", di->name, iv, sf);
+        buf_printf(b, "!_sp_cls.name && _sp_cls.cls_id == %d ? &civ_%s_%s%s : ", fam[f], comp_class_sym(&c->classes[fam[f]]), iv, sf);
+      if (civ_slot_per_builtin(c, d)) buf_printf(b, "&civ_%s_%s%s__tab[SP_CIV_SLOT(_sp_cls)]))\n", comp_class_sym(di), iv, sf);
+      else buf_printf(b, "&civ_%s_%s%s))\n", comp_class_sym(di), iv, sf);
     }
   }
   free(fam);
@@ -16651,6 +16651,11 @@ void emit_obj_alloc_expr(Compiler *c, int cid, const char *rtid, Buf *b) {
   ClassInfo *ci = &c->classes[cid];
   int is_val = comp_ty_value_obj(c, ty_object(cid));
   int t = ++g_tmp;
+  if (class_is_exc_reopen(c, cid)) {   /* no initialize has set a message: the class's name, and no #errno */
+    buf_printf(b, "({ sp_Exception *_t%d = sp_exc_new(\"%s\", (&(\"\\xff\" \"%s\")[1])); _t%d->xkey = sp_box_nil(); _t%d; })",
+               t, ci->name, ci->name, t, t);
+    return;
+  }
   if (class_is_exc_subclass(c, cid)) {
     /* an exception is built on sp_Exception's storage, as its constructor
        builds it: the name, parent and message the raise machinery reads */
@@ -17298,13 +17303,14 @@ static void emit_cls_answers_dispatch(Compiler *c, Buf *b) {
               "  switch (sp_cls_answers_id(v)) {\n");
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (is_builtin_reopen(ci->name) || ci->is_native_class || !ci->instantiated ||
-        comp_class_is_module(c, ci)) continue;
+    int xr = class_is_exc_reopen(c, i);
+    if (!xr && (is_builtin_reopen(ci->name) || ci->is_native_class || !ci->instantiated ||
+                comp_class_is_module(c, ci))) continue;
     Buf ax; memset(&ax, 0, sizeof ax);
     /* (a class made at run time takes its site's arm, and its instance is its own) */
     emit_obj_alloc_expr(c, i, "(v).cls_id", &ax);
     buf_printf(b, "    case %d: return ", i);
-    emit_boxed_text(c, ty_object(i), ax.p ? ax.p : "0", b);
+    emit_boxed_text(c, xr ? TY_EXCEPTION : ty_object(i), ax.p ? ax.p : "0", b);
     buf_puts(b, ";\n");
     free(ax.p);
   }
@@ -31087,6 +31093,10 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
         buf_printf(b, "  case %d: return c.name ? ((sp_Class){-116}) : sp_builtin_superclass(((sp_Class){%d}));\n", i, rbid);
         continue;
       }
+      if (class_is_exc_reopen(c, i)) {   /* (an exception with no id, Errno::ENOENT: by its name) */
+        buf_printf(b, "  case %d: return c.name ? ((sp_Class){-116}) : sp_class_superclass(((sp_Class){-1,\"%s\"}));\n", i, c->classes[i].name);
+        continue;
+      }
       if (is_builtin_reopen(c->classes[i].name)) continue;
       int par = c->classes[i].parent;
       if (par >= 0 && !comp_queue_wrapper(c, par)) {
@@ -33451,8 +33461,8 @@ static void emit_static_root(Compiler *c, TyKind t, int handle, const char *name
 }
 
 static void emit_singleton_slot(const ClassInfo *ci, const char *name, Buf *b, Buf *mk) {
-  buf_printf(b, "static sp_RbVal sg_%s_%s = {SP_TAG_NIL, 0, {0}};\n", ci->name, name);
-  if (!g_gc_none) buf_printf(mk, "  sp_mark_rbval(sg_%s_%s);\n", ci->name, name);
+  buf_printf(b, "static sp_RbVal sg_%s_%s = {SP_TAG_NIL, 0, {0}};\n", comp_class_sym(ci), name);
+  if (!g_gc_none) buf_printf(mk, "  sp_mark_rbval(sg_%s_%s);\n", comp_class_sym(ci), name);
 }
 
 static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
@@ -33464,7 +33474,7 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
       Repr slot = repr_of_cvar(c, i, j);
       TyKind t = slot.as_ty == TY_UNKNOWN ? TY_INT : slot.as_ty;
       int optional = slot.kind == RK_OPT;
-      buf_setf(&name, "cvar_%s_%s", ci->name, ci->cvars[j] + 2);
+      buf_setf(&name, "cvar_%s_%s", comp_class_sym(ci), ci->cvars[j] + 2);
       buf_puts(b, "static ");
       if (optional) buf_puts(b, oint_ctype(t)); else emit_storage_ctype(c, t, b);
       buf_printf(b, " %s = %s;\n", name.p, static_slot_init(t, optional));
@@ -33488,7 +33498,7 @@ static void emit_class_statics(Compiler *c, Buf *b, Buf *mk) {
       emit_civ_slot_decl(c, i, iv, optional ? oint_ctype(t) : NULL, t, static_slot_init(t, optional), b);
       /* A reopening of Class can share Module's table, marked there. */
       if (table && holder_shared_module_ivar(c, i, iv) >= 0) continue;
-      buf_setf(&name, "civ_%s_%s%s", ci->name, iv_c(iv + 1), table ? "__tab[_ci]" : "");
+      buf_setf(&name, "civ_%s_%s%s", comp_class_sym(ci), iv_c(iv + 1), table ? "__tab[_ci]" : "");
       emit_static_root(c, t, repr_storage_is_handle(t), name.p, table, mk);
     }
   }

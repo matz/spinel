@@ -15134,6 +15134,7 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
         const char *qn = class_ruby_name(c, uci);
         if (qn) ename = qn;
       }
+      else if (class_is_exc_reopen(c, rci)) ename = c->classes[rci].name;   /* (`X = KeyError; rescue X`) */
       /* use hierarchy-aware check for exception classes */
       int is_exc_cls = (ename && is_exc_name(ename)) ||
                        (uci >= 0 && class_is_exc_subclass(c, uci));
@@ -17980,7 +17981,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     TyKind cvt = c->classes[cid].cvar_types[cx];
     emit_indent(b, indent);
     emit_cvar_set_flag(c, cid, nm, 0, b);
-    buf_printf(b, "cvar_%s_%s = ", c->classes[cid].name, nm + 2);
+    buf_printf(b, "cvar_%s_%s = ", comp_class_sym(&c->classes[cid]), nm + 2);
     if (cvar_is_oint(c, cid, cx)) masgn_conv_o(c, cvt, vt, val, b);
     else masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     buf_puts(b, ";\n");
@@ -20170,7 +20171,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       if (cv_idx < 0) { unsupported(c, id, "multiple assignment class variable target unregistered"); continue; }
       emit_indent(b, indent);
       emit_cvar_set_flag(c, cv_cid, cnm, 0, b);
-      buf_printf(b, "cvar_%s_%s = ", c->classes[cv_cid].name, cnm + 2);
+      buf_printf(b, "cvar_%s_%s = ", comp_class_sym(&c->classes[cv_cid]), cnm + 2);
       TyKind cvt = cvh.r.as_ty;
       TyKind valt = tmpts ? tmpts[i] : repr_as_ty(c, els[i]);
       if (cvt == TY_POLY && valt != TY_POLY) emit_boxed_tmp_h(c, valt, tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
@@ -21314,7 +21315,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       }
       cls_slot = 1;
       emit_indent(b, indent);
-      buf_printf(b, "civ_%s_%s = ", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
+      buf_printf(b, "civ_%s_%s = ", comp_class_sym(&c->classes[g_cg.self.class_body_id]), iv_c(nm + 1));
     }
     /* Top-level method (class_id<0, not cmethod): use Toplevel pseudo-class global. */
     else if (cws && cws->class_id < 0 && !cws->is_cmethod &&
@@ -21329,7 +21330,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       emit_indent(b, indent);
       if (cws && cws->is_cmethod && cws->class_id >= 0) {
         cls_slot = 1;
-        buf_printf(b, "civ_%s_%s = ", c->classes[cws->class_id].name, iv_c(nm + 1));
+        buf_printf(b, "civ_%s_%s = ", comp_class_sym(&c->classes[cws->class_id]), iv_c(nm + 1));
       }
     }
     const char *vty = nt_type(nt, v);

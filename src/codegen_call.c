@@ -21527,9 +21527,10 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   if (!rcn && const_node_class_ref(c, recv) == CLASS_REF_NONE &&
       (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
     rcn = nt_str(nt, recv, "name");
-  /* (a captured alias's name ahead of its statement is no builtin's, also on a class with no id: Random) */
-  if (!rcn || (builtin_class_id(rcn) == 0 && !nt_int(nt, id, "cm_alias_early", 0))) return 0;
   int rci = const_node_class_index(c, recv);
+  /* (a captured alias's name ahead of its statement is no builtin's, also on a class with no id: Random;
+     nor is a missing one a reopened Errno::ENOENT's) */
+  if (!rcn || (builtin_class_id(rcn) == 0 && !nt_int(nt, id, "cm_alias_early", 0) && !class_is_exc_reopen(c, rci))) return 0;
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;
 }
 
@@ -30278,6 +30279,7 @@ void emit_push_format_arg_list(Compiler *c, const int *argv, int argc, int tpa, 
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name,
                             int argc, const int *argv, Buf *b) {
   ClassInfo *cls = &c->classes[ci];
+  cn = comp_class_sym(cls);
   /* the plan's answer: the slot, or no accessor here, or the def or entry
      the call binds to, which the caller's call emits */
   const char *base = NULL;

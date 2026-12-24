@@ -1192,6 +1192,7 @@ int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint 
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
+int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);

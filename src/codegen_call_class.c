@@ -4730,6 +4730,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       nt_type(nt, recv) &&
       (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int acid = const_node_class_index(c, recv);
+    if (class_is_exc_reopen(c, acid) && !cplan_own_allocate(c, id, acid)) { emit_obj_alloc_expr(c, acid, "0", b); return 1; }
     /* (a reopened builtin's constant is the builtin, as the inference
        reads it) */
     if (acid >= 0 && is_builtin_reopen(c->classes[acid].name)) acid = -1;
@@ -5059,11 +5060,11 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
-  if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
+  if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", comp_class_sym(cls), base); return; }
   const char *ivn = NULL;
   char ref[600];
   ivn = ivar_name_of(base);
-  snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
+  snprintf(ref, sizeof ref, "civ_%s_%s", comp_class_sym(cls), iv_c(base));
   HolderRef h;
   int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   TyKind t = ivi >= 0 ? h.r.as_ty : TY_POLY;
@@ -5323,7 +5324,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     TyKind at = atmp_ty ? atmp_ty[0] : TY_POLY;
     int ah = atmp_h ? atmp_h[0] : 0;
     if (!comp_is_sg_civ(cls, base)) {
-      buf_printf(b, "sg_%s_%s = ", cls->name, base);
+      buf_printf(b, "sg_%s_%s = ", comp_class_sym(cls), base);
       if (at == TY_POLY) buf_puts(b, src);
       else emit_boxed_repr(c, repr_rendered(c, at, ah), src, b);
       buf_puts(b, "; ");
@@ -5334,7 +5335,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
       int ivt_h = h.r.handle;
       int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
-      buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
+      buf_printf(b, "civ_%s_%s = ", comp_class_sym(cls), iv_c(base));
       if (so) {
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
@@ -5370,7 +5371,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       }
       buf_puts(b, "; ");
       if (civ_defined_probed(c, ivn))
-        buf_printf(b, "civ_%s_%s__set = 1; ", cls->name, iv_c(base));
+        buf_printf(b, "civ_%s_%s__set = 1; ", comp_class_sym(cls), iv_c(base));
     }
   }
   if (tr >= 0) {
@@ -5451,6 +5452,8 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
   }
+  if (class_is_exc_reopen(c, ci) && !strncmp(c->classes[ci].name, "Errno::", 7))   /* (its number, no write of the program's) */
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(\"Errno\")));", ta);
   /* (a module a body of the chain mixes in where the run decides, `include
      P if c`, `1.times { prepend P }`: its constants are listed once the
      class's ancestors hold it) */
@@ -5561,7 +5564,7 @@ static int emit_cvar_list_push(Compiler *c, int cid, int ta, Buf *b) {
     HolderRef ch;
     if (!holder_cvar(c, owner, names[i], &ch)) owner = owners[i];
     if (holder_cvar(c, owner, names[i], &ch) && cvar_defined_probed(c, names[i]))
-      buf_printf(b, " if (cvar_%s_%s__set)", c->classes[owner].name, names[i] + 2);
+      buf_printf(b, " if (cvar_%s_%s__set)", comp_class_sym(&c->classes[owner]), names[i] + 2);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, names[i]);
     buf_puts(b, ")));");
@@ -5659,7 +5662,7 @@ static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, in
     int owner = comp_cvar_owner(c, cid, names[i]);
     HolderRef ch;
     if (!holder_cvar(c, owner, names[i], &ch)) { owner = owners[i]; if (!holder_cvar(c, owner, names[i], &ch)) continue; }
-    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[owner].name, names[i] + 2);
+    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", comp_class_sym(&c->classes[owner]), names[i] + 2);
     buf_printf(b, "(%s__set && strcmp(_t%d, ", ref, tn);
     emit_str_literal(b, names[i]);
     buf_puts(b, ") == 0) ? ");
@@ -5748,7 +5751,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
        its methods, comp_cvar_owner's, but is none of the class's ancestors:
        asked of the class, the variable is not there) */
     if (cvi >= 0 && ccid != rcid && !is_cvar_set_name(name) && !cvar_owner_is_ancestor(c, rcid, ccid)) cvi = -1;
-    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[ccid].name, cvn + 2);
+    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", comp_class_sym(&c->classes[ccid]), cvn + 2);
     if (is_cvar_defined_name(name)) {
       if (cvi >= 0) buf_printf(b, "(%s__set != 0)", ref);
       else buf_puts(b, "0");
@@ -6838,6 +6841,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* a reopened builtin class: the builtin's own superclass */
       int rbid = reopened_builtin_chain_id(c, ci);
       if (rbid) { emit_cv_canon(c, b, "sp_builtin_superclass(((sp_Class){%d}))", rbid); return 1; }
+      if (class_is_exc_reopen(c, ci)) { buf_printf(b, "sp_class_superclass(((sp_Class){-1,\"%s\"}))", c->classes[ci].name); return 1; }
       /* the builtin above it: the row the generated sp_class_superclass
          table carries, by name for an id-less exception (LoadError) */
       const char *bpn = class_builtin_superclass_name(c, ci);

@@ -9949,6 +9949,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     NodeKind rk = nt_kind(nt, recv);
     if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
+      if (class_is_exc_reopen(c, ci) && !cplan_own_allocate(c, id, ci)) { *out = TY_EXCEPTION; return 1; }
       /* (a reopened builtin's constant is the builtin: Hash.allocate in a
          program that reopens Hash is the builtin's empty Hash) */
       if (ci >= 0 && is_builtin_reopen(c->classes[ci].name)) ci = -1;

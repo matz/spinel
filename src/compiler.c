@@ -2156,6 +2156,7 @@ static char *sp_class_c_name(const Compiler *c, const char *name) {
     if (!m) return sp_xstrdup(name);
     m[0] = 'u'; m[1] = '_'; memcpy(m + 2, name, n + 1);
   }
+  for (char *p = m; p && *p; p++) if (*p == ':') *p = '_';   /* (`Errno::ENOENT`) */
   if (!m || strlen(m) <= SP_CLASS_C_NAME_MAX) return m;
   char *s = malloc(SP_CLASS_C_NAME_MAX + 1);
   if (!s) return m;
@@ -2296,6 +2297,7 @@ int comp_class_in_namespace(const Compiler *c, int k) {
   return e >= 0 && e != comp_core_class(c, CORE_OBJECT);
 }
 
+const char *comp_class_sym(const ClassInfo *ci) { return ci->name && ci->c_name && strchr(ci->name, ':') ? ci->c_name : ci->name; }
 ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   SP_VEC_ENSURE(c->classes, c->cclasses, c->nclasses + 1, 8);
   ClassInfo *ci = &c->classes[c->nclasses++];
@@ -2309,7 +2311,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   ci->name = name ? sp_xstrdup(name) : NULL;
   class_hash_add(c, ci->idx);
   ci->c_name = sp_class_c_name(c, name);
-  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
+  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name) || is_builtin_exception_name(name);
   /* Creation is where a builtin's name becomes a class id. The fill moves
      to the class entity later (#9898); the first class of this name answers
      until then. */

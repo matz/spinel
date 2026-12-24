@@ -4711,6 +4711,31 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       wpt = pl ? repr_of_slot(c, pl).as_ty : TY_UNKNOWN;
       wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
       if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
+      if (pl && repr_of_slot(c, pl).kind == RK_BOXED) wpt = TY_UNKNOWN;
+    }
+    /* (a builtin's wrapper, its self a reference-backed builtin's value (an Enumerator the program's to_enum
+       answers, held beside the block's value): that value binds through it, unboxed, as an instance's does) */
+    const char *bid = wk < 0 && !ty_is_object(wpt) && wpt != TY_UNKNOWN && ty_null_is_nil(wpt) ? ty_nullable_builtin_id(wpt) : NULL;
+    if (bid && !strncmp(bid, "SP_BUILTIN_", 11)) {
+      int t = ++g_tmp, n0 = g_argov.n;
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", t);
+      Buf ub = {0};
+      emit_unbox_text(c, wpt, tn, &ub);
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %s) ? ", t, t, t, bid);
+      view_bind(recv, "%s", ub.p ? ub.p : tn);
+      int vw = view_push(c, recv, wpt);
+      int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
+      view_pop(c, vw);
+      view_unbind(n0);
+      free(ub.p);
+      if (!ok) buf_puts(b, "(sp_BoundMethod *)0");
+      buf_printf(b, " : ({ sp_raise_cls(\"NameError\", sp_nomethod_class_msg("); 
+      emit_str_literal(b, usym);
+      buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
+      return 1;
     }
     if (wk >= 0) {
       int t = ++g_tmp, n0 = g_argov.n;

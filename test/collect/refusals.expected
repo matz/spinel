@@ -141,33 +141,43 @@ spinel: test/collect/inline_depth_after_refusals.rb:407: unsupported call: node 
 spinel: test/collect/inline_depth_after_refusals.rb:413: unsupported call: node N (CallNode `instance`) recv=ConstantPathNode/ty48 argc=0
 spinel: 66 refusals, nothing written
 == test/reject/alias_guard_definer_alias_sent.rb [default] rc=1
+spinel: test/reject/alias_guard_definer_alias_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_alias_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_alias_sent.rb [promote] rc=1
+spinel: test/reject/alias_guard_definer_alias_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_alias_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_called_before.rb [default] rc=1
+spinel: test/reject/alias_guard_definer_called_before.rb:7: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_called_before.rb:13: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_called_before.rb [promote] rc=1
+spinel: test/reject/alias_guard_definer_called_before.rb:7: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_called_before.rb:13: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_public_sent.rb [default] rc=1
+spinel: test/reject/alias_guard_definer_caller_public_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_public_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_public_sent.rb [promote] rc=1
+spinel: test/reject/alias_guard_definer_caller_public_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_public_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent.rb [default] rc=1
+spinel: test/reject/alias_guard_definer_caller_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent.rb [promote] rc=1
+spinel: test/reject/alias_guard_definer_caller_sent.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent.rb:7: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent_in_method.rb [default] rc=1
+spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_guard_definer_caller_sent_in_method.rb [promote] rc=1
+spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:2: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/alias_guard_definer_caller_sent_in_method.rb:8: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written
 == test/reject/alias_kept_shadowed_by_prepend.rb [default] rc=1
@@ -3651,9 +3661,11 @@ spinel: test/reject/macro_hidden_define.rb:10: unsupported call: node N (CallNod
 spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant Calc::SIZE: defined nowhere in the program (raises NameError when reached)
 spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [default] rc=1
+spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [promote] rc=1
+spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/macro_named_by_string.rb [default] rc=1

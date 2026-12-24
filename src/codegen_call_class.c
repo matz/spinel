@@ -2122,6 +2122,25 @@ static int emit_const_set_call(Compiler *c, int id, Buf *b, int recv, int argc, 
                  ty_name(cv->type), ty_name(repr_as_ty(c, argv[1])));
       unsupported_feature(c, id, csbuf);
     }
+    TyKind crt = repr_as_ty(c, recv);
+    if (!cs_qm && nt_kind(c->nt, argv[0]) != NK_SplatNode && (crt == TY_CLASS || nt_is_const_ref_kind(nt_kind(c->nt, recv)))) {
+      /* a name only the run gives, on a class or module: NotImplementedError where the call runs, after its operands,
+         naming the name (one with no leading capital is CRuby's NameError first) */
+      int r = ++g_tmp, n = ++g_tmp, v = ++g_tmp;
+      int boxed = repr_of(c, id).kind == RK_BOXED;
+      buf_puts(b, "({ ");
+      emit_root_boxed_node(c, recv, r, " ", b);
+      buf_printf(b, "(void)_t%d; sp_RbVal _t%d = ", r, n);
+      emit_boxed(c, argv[0], b);
+      buf_printf(b, "; __auto_type _t%d = ", v);
+      if (boxed) emit_boxed(c, argv[1], b); else emit_expr(c, argv[1], b);
+      buf_printf(b, "; const char *_s%d = sp_poly_to_s(_t%d); if (!(_s%d[0] >= 'A' && _s%d[0] <= 'Z')) "
+                    "sp_raise_cls(\"NameError\", sp_sprintf(\"wrong constant name %%s\", _s%d)); "
+                    "char _m%d[320]; snprintf(_m%d, sizeof _m%d, \"spinel: const_set of a name known only at run time "
+                    "(%%s) is not supported; see docs/limitations.md\", _s%d); "
+                    "sp_raise_cls(\"NotImplementedError\", _m%d); _t%d; })", n, n, n, n, n, n, n, n, n, n, v);
+      return 1;
+    }
   }
   return 0;
 }

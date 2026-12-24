@@ -30972,6 +30972,15 @@ static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   nt_node_set_ref(nt, id, "arguments", args);
 }
 
+/* Does call nm (a presence reader with ac arguments av) answer the same for lone def `name` whether its branch ran or
+   not? So for one of the names Ruby makes private by itself, which the builtin has on every object
+   (`respond_to_missing?`, `initialize`): respond_to? does not see it or sees the builtin's, and method_defined? and its
+   kin through the chain find the builtin's, private either way */
+static int cdef_reader_same_either_way(const NodeTable *nt, const char *nm, int ac, const int *av, const char *name) {
+  if (!is_implicitly_private_name(name)) return 0;
+  if (is_respond_to_name(nm)) return 1;
+  return ac < 2 || nt_kind(nt, av[1]) == NK_TrueNode;
+}
 static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int nlone) {
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
@@ -30983,8 +30992,8 @@ static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int n
     NodeKind ak = nt_kind(nt, av[0]);
     const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                     ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!q) hit = 1;
-    for (int j = 0; j < nlone && !hit; j++) hit = sp_streq(q, lone[j]);
+    for (int j = 0; j < nlone && !hit; j++)
+      hit = (!q || sp_streq(q, lone[j])) && !cdef_reader_same_either_way(nt, nm, ac, av, lone[j]);
     if (hit) cdef_refuse(nt, id, "cond_def_reflect");
   }
 }
@@ -32378,6 +32387,9 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
+  /* (a class's own respond_to_missing?: Kernel's, which a class object reaches too, answers false where it did not run;
+     a module's keeps the dispatcher, which answers Kernel's false there) */
+  if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));

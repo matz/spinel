@@ -6056,6 +6056,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
+      /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
+         as CRuby's NameError; analyze_const marks the flag read) */
+      int kc = -1;
+      if (!def && nt_kind(nt, arm) != NK_ConstantReadNode && at == TY_CLASS && (rk >= 0 || rk == CG_OBJECT) &&
+          !const_get_resolve(c, rk, nm, &kc) && kc >= 0 && an_class_presence_is_read(c, kc))
+        buf_printf(b, " && sp_class_present_%d", kc);
       /* an arm on a class below self's answers when self is it or below it */
       const char *bl = ts >= 0 ? nt_str(nt, arm, "dyn_arm_below") : NULL;
       if (bl) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));

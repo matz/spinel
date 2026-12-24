@@ -1390,6 +1390,8 @@ int exc_has_user_msg_override(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
+/* codegen_call.c: is arg of call id an object whose class has no #coerce? */
+int num_arg_cannot_coerce(Compiler *c, int id, int arg);
 int visible_cls_id(Compiler *c, int k);
 int iof_skip_has(const char *skip, int k);
 int visible_as_target(Compiler *c, int k, int target);

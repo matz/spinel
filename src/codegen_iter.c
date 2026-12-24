@@ -6388,6 +6388,21 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
    to go on) */
 static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt, int block, const char *name, int recv, int body, const char *p0_orig, const char *p0, TyKind rt) {
   uint8_t op = iter_op_of(name);
+  /* An Integer's upto, downto or step to an object of a class with no
+     #coerce: the walk's first comparison fails, CRuby's ArgumentError naming
+     the object's class (its #to_int is not asked) */
+  if ((op == ITER_OP_UPTO || op == ITER_OP_DOWNTO || op == ITER_OP_STEP) && rt == TY_INT &&
+      repr_of(c, recv).kind != RK_BOXED) {
+    int ac; const int *av = call_args(nt, id, &ac);
+    if (ac == 1 && av && num_arg_cannot_coerce(c, id, av[0])) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");\n");
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, ");\n");
+      emit_indent(b, indent);
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"comparison of Integer with %s failed\");\n",
+                 class_ruby_name(c, ty_object_class(repr_as_ty(c, av[0]))));
+      return 1;
+    }
+  }
   /* ("a".."e").each { |s| ... } -- a string-endpoint range has no int sp_Range
      representation, so materialize the succ-sequence as a StrArray and loop over
      it. The block param is shadow-typed String for the body. */

@@ -15448,7 +15448,7 @@ static void emit_array_splice_1(Compiler *c, int id, int recv, TyKind rt,
 /* Is arg of call id an object whose class has no #coerce (the call plan's
    answer, which inference asks too)? A number's arithmetic with it raises
    TypeError. */
-static int num_arg_cannot_coerce(Compiler *c, int id, int arg) {
+int num_arg_cannot_coerce(Compiler *c, int id, int arg) {
   TyKind t = repr_of(c, arg).as_ty;
   return ty_is_object(t) && cplan_implied_target(c, id, arg, ty_object_class(t), "coerce", 0, NULL) < 0;
 }
@@ -15732,6 +15732,25 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
      of the numeric arms, which would read a Float stride as Float arithmetic. */
   if (rt == TY_STR_RANGE && recv >= 0 && emit_builtin_op_tmp(c, id, recv, rt, name, ++g_tmp, b)) return 1;
 
+  /* An Integer's or a Float's div, modulo, divmod, pow, ceildiv, fdiv, quo or
+     remainder given an object of a class with no #coerce: CRuby's coerce
+     failure, which names the object's class; its #to_int is not asked */
+  if (recv >= 0 && argc == 1 && (rt == TY_INT || rt == TY_FLOAT) && !repr_of(c, recv).big &&
+      num_arg_cannot_coerce(c, id, argv[0]) &&
+      (sp_streq(name, "div") || sp_streq(name, "modulo") || sp_streq(name, "divmod") || sp_streq(name, "fdiv") ||
+       sp_streq(name, "remainder") || sp_streq(name, "quo") ||
+       (rt == TY_INT && (sp_streq(name, "pow") || sp_streq(name, "ceildiv"))))) {
+    const char *into = rt == TY_INT ? "Integer" : "Float";
+    Repr rr = repr_of(c, id);
+    if (rr.kind == RK_BOXED) {
+      int ta = ++g_tmp;
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
+      buf_printf(b, "); sp_RbVal _t%d = ", ta); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s can't be coerced into %s\", sp_cmperr_desc(_t%d))); sp_box_nil(); })", into, ta);
+    }
+    else emit_coerce_type_error(c, recv, argv[0], into, c_type_name(rr.as_ty) ? c_type_name(rr.as_ty) : "sp_int", b);
+    return 1;
+  }
   if (recv >= 0 && argc == 1 && !ty_is_object(rt) && !ty_is_array(rt) &&
       int_arith_fn(name)) {
     /* An Integer/Bignum arith op coerces its argument via coerce/to_int; a

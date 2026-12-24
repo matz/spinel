@@ -13334,8 +13334,12 @@ static int desugar_symbol_string_methods(Compiler *c) {
     }
     /* symbol-to-symbol comparisons need BOTH sides as text */
     if (an_interpose_recv_call(c, id, "to_s", -1) < 0) continue;
-    /* symbol ARGUMENTS to the comparisons also read as their names */
-    int argsn = nt_ref(nt, id, "arguments");
+    /* symbol ARGUMENTS to the comparisons also read as their names; to the
+       others but =~ (start_with?(:a), match(:a), [:a]) a Symbol is the String
+       method's TypeError, as it is CRuby's */
+    int cmp_form = sp_streq(nm, "<=>") || sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") ||
+                   sp_streq(nm, ">=") || sp_streq(nm, "between?") || sp_streq(nm, "=~");
+    int argsn = cmp_form ? nt_ref(nt, id, "arguments") : -1;
     int an = 0;
     const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     for (int j = 0; j < an && j < 8; j++) {

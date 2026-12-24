@@ -3303,6 +3303,21 @@ else {
     emit_kind_array_fetch(c, id, b, recv, argc, argv, rt, k);
     { *out = 1; return 1; }
   }
+  /* unshift, prepend and insert of another kind onto a fresh typed Array (an_push_widens_fresh): into the general
+     Array it becomes. A negative index takes each value at the same place, after the one before. */
+  if ((is_prepend_alias(name) || sp_streq(name, "insert")) && an_push_widens_fresh(c, id)) {
+    int first = sp_streq(name, "insert") ? 1 : 0, t = ++g_tmp, ti = ++g_tmp, vbase = g_tmp + 1;
+    g_tmp += argc;
+    buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_fresh_lift_recv(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti);
+    if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+    buf_puts(b, "; ");
+    for (int a = first; a < argc; a++) emit_root_boxed_node(c, argv[a], vbase + a, " ", b);
+    for (int a = first; a < argc; a++)
+      buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + %d, _t%d); ", t, ti, ti, ti, a - first, vbase + a);
+    buf_printf(b, "_t%d; })", t);
+    { *out = 1; return 1; }
+  }
   if ((is_prepend_alias(name)) && argc >= 1) {
     int t = ++g_tmp;
     /* the hoisted receiver is rooted across its arguments unless a slot

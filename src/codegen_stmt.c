@@ -26787,7 +26787,8 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   /* onto a fresh typed Array given another kind (an_push_widens_fresh): the
      value form rebuilds it as the general Array; the statement drops it */
   if (pushing == CP_PUSH_LIFT_LITERAL ||
-      ((pushing == CP_PUSH_SPECIAL || sp_streq(name, "concat")) && argc >= 1 && an_push_widens_fresh(c, id))) {
+      ((pushing == CP_PUSH_SPECIAL || sp_streq(name, "concat") || sp_streq(name, "insert") || is_prepend_alias(name)) &&
+       argc >= 1 && an_push_widens_fresh(c, id))) {
     emit_indent(b, indent); buf_puts(b, "(void)"); emit_expr_for_effect(c, id, b); buf_puts(b, ";\n");
     return 1;
   }

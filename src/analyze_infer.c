@@ -12870,8 +12870,8 @@ static int is_poly_exc_boxed_call(Compiler *c, int id, const char *name, int arg
   return (argc == 0 && is_poly_exc_boxed_accessor(c, id, name)) || (argc <= 1 && sp_streq(name, "exception"));
 }
 
-/* A push onto a typed Array a builtin call just built (`s.scan(/\d+/) << 99`,
-   `str.split << x`), given an element of another kind the typed Array cannot
+/* A push, unshift, prepend or insert onto a typed Array a builtin call just built
+   (`s.scan(/\d+/) << 99`, `str.split << x`), given an element of another kind the typed Array cannot
    hold: no variable holds the Array to widen, so the push answers the general
    Array it becomes (the codegen rebuilds the fresh Array as one,
    emit_push_lift). 1 for such a call. */
@@ -12881,7 +12881,9 @@ int an_push_widens_fresh(Compiler *c, int id) {
   int push = nt_name_has(nt, id, BN_P_IS_PUSH_ALIAS);
   const char *nm = nt_str(nt, id, "name");
   int cat = !push && nm && sp_streq(nm, "concat");
-  if (!nm || !(push || cat)) return 0;
+  /* (unshift, prepend and insert take values as push does, insert after its index) */
+  int ins = !push && nm && sp_streq(nm, "insert");
+  if (!nm || !(push || cat || ins || is_prepend_alias(nm))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
   TyKind rt = infer_type(c, recv);
@@ -12922,7 +12924,11 @@ int an_push_widens_fresh(Compiler *c, int id) {
     }
     return other;
   }
-  for (int k = 0; k < ac; k++) {
+  if (ins && ac < 2) return 0;
+  /* (a splat behind a value of another kind would go in as one element) */
+  for (int k = 0; !push && !cat && k < ac; k++)
+    if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
+  for (int k = ins ? 1 : 0; k < ac; k++) {
     if (nt_kind(nt, av[k]) == NK_SplatNode) return 0;
     TyKind at = infer_type(c, av[k]);
     int scalar = at == TY_INT || at == TY_FLOAT || at == TY_STRING || at == TY_SYMBOL || at == TY_BOOL ||

@@ -2261,6 +2261,7 @@ int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
 int an_boxed_bang_enum(Compiler *c, int id);   /* boxed receiver uses the builtin Enumerator */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
+int an_program_makes_bigint(Compiler *c);   /* a boxed value may be a Bignum in the default mode */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */
 int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */

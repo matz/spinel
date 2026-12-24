@@ -14351,6 +14351,10 @@ sp_float sp_poly_math_log_base(sp_RbVal v, sp_RbVal base) {
   return (log2(x) + (sp_float)n) / (lb + (sp_float)nb);
 }
 
+sp_RbVal sp_poly_to_i_keep_big(sp_RbVal v) { v = sp_arr_res(v);
+  if (v.tag == SP_TAG_BIGINT) return v;
+  return sp_box_int(sp_poly_to_i_meth(v));
+}
 sp_RbVal sp_poly_to_i_meth_v(sp_RbVal v) { v = sp_arr_res(v);
   /* true, false, a Symbol, an Array, a Hash and a Range have no #to_i, as
      the sp_int form (sp_poly_to_i_meth) already says; this boxed form

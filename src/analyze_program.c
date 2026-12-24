@@ -1094,8 +1094,9 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    walked, 0 for none. bodies: the walk is of a body a call may run.
    marked: per root, 1 << load once its list is marked (prog_rescue_mark_in).
    edits: the program may take a method away or run a definition hook (prog_alias_quiet); may: the walk is inside a
-   statement that does not run for sure, where no declaration counts as quiet. */
-typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure; } LoadSrc;
+   statement that does not run for sure, where no declaration counts as quiet; definer: the program may give a
+   define_method of its own, whose call may raise. */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1418,7 +1419,7 @@ static int prog_alias_names(const NodeTable *nt, int st, const char **nw, const 
 /* The names the statements of a rescued begin's list have made so far, and not taken away since: a def's, an alias's
    and an attr_reader's in `plain`, an attr_writer's (without its `=`) in `writers` */
 typedef struct { ANameHash at; char *on; int cap; } DeclNames;
-typedef struct { DeclNames plain, writers; } DeclIndex;
+typedef struct { DeclNames plain, writers; int definer; } DeclIndex;
 static void prog_names_set(DeclNames *d, const char *nm) {
   int i = anh_find(&d->at, nm);
   if (i < 0) {
@@ -1446,6 +1447,12 @@ static int prog_index_has(const DeclIndex *x, const char *want) {
   int on = prog_names_on(&x->writers, base);
   free(base);
   return on;
+}
+/* The name a `define_method(:name) { }` with a literal name and block of its own defines, or NULL */
+static const char *prog_define_method_literal(const NodeTable *nt, int st) {
+  int ac = 0, b = nt_ref(nt, st, "block");
+  const int *av = nt_call_args(nt, st, &ac);
+  return ac == 1 && b >= 0 && nt_kind(nt, b) == NK_BlockNode ? vis_arg_name(nt, av[0]) : NULL;
 }
 /* The index after statement st */
 static void prog_index_add(DeclIndex *x, const NodeTable *nt, int st) {
@@ -1476,6 +1483,10 @@ static void prog_index_add(DeclIndex *x, const NodeTable *nt, int st) {
     const char *nm = nt_str(nt, st, "name");
     int reads = nm && (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_accessor"));
     int writes = nm && (sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"));
+    if (nm && sp_streq(nm, "define_method")) {
+      const char *a = prog_define_method_literal(nt, st);
+      if (a) prog_names_set(&x->plain, a);
+    }
     if (!reads && !writes) return;
     int ac = 0;
     const int *av = nt_call_args(nt, st, &ac);
@@ -1559,8 +1570,12 @@ static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int 
   const int *av = NULL;
   if (nt_kind(nt, st) == NK_UndefNode) av = nt_arr(nt, st, "names", &ac);
   else {
-    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return 0;
     const char *nm = nt_str(nt, st, "name");
+    /* (main has no define_method) */
+    if (nm && sp_streq(nm, "define_method"))
+      return !x->definer && place == PROG_IN_BODY && prog_define_method_literal(nt, st) != NULL;
+    if (nt_ref(nt, st, "block") >= 0) return 0;
     av = nt_call_args(nt, st, &ac);
     /* (main has `public` and `private` alone of these: it has no protected and no attr_*) */
     if (place == PROG_AT_TOP && !(nm && (sp_streq(nm, "private") || sp_streq(nm, "public")))) return 0;
@@ -1589,6 +1604,14 @@ static int prog_decl_word(const char *n) {
     if (sp_streq(n, words[i])) return 1;
   return 0;
 }
+/* May a define_method be one of the program's: a def of the name, or a literal of it, which an alias or a
+   define_method may take? */
+static int prog_own_definer(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *n = nt_str(nt, d, "name"); if (n && sp_streq(n, "define_method")) return 1; }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *n = nt_str(nt, y, "value"); if (n && sp_streq(n, "define_method")) return 1; }
+  NT_FOREACH_KIND(nt, NK_StringNode, t) { const char *n = vis_arg_name(nt, t); if (n && sp_streq(n, "define_method")) return 1; }
+  return 0;
+}
 /* May code of the program's run at a declaration, or may one raise for a frozen class (alias_unsure)? A definition
    hook (hooks), or a declaration word that is a method of the program's own: a def of the name anywhere, a module's
    too, or a literal of it, which a define_method or an alias may take. */
@@ -1603,9 +1626,9 @@ static int prog_decl_unsure(const Compiler *c, int hooks) {
 /* Does the list take a method away (`undef`, undef_method, remove_method) where one of its statements may raise?
    No declaration counts as quiet in it then: what an undef that only starts for sure took away is still there, and
    a clause run for a later raise answers for the list as far as it ran. */
-static int prog_list_undefines(const NodeTable *nt, const int *v, int m, int place) {
+static int prog_list_undefines(const NodeTable *nt, const int *v, int m, int place, int definer) {
   int takes = 0, raises = 0;
-  DeclIndex x = {0};
+  DeclIndex x = { .definer = definer };
   for (int i = 0; i < m; i++) {
     const char *nm = nt_kind(nt, v[i]) == NK_CallNode ? nt_str(nt, v[i], "name") : NULL;
     if (nt_kind(nt, v[i]) == NK_UndefNode || (nm && (sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")))) takes = 1;
@@ -1618,8 +1641,8 @@ static int prog_list_undefines(const NodeTable *nt, const int *v, int m, int pla
 static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
   NodeTable *nt = (NodeTable *)s->c->nt;
   int place = m > 0 ? prog_decl_place(s->c, v[0]) : 0;
-  int i = 0, decl = !load && !s->may && !s->unsure && !prog_list_undefines(nt, v, m, place);
-  DeclIndex x = {0};
+  int i = 0, decl = !load && !s->may && !s->unsure && !prog_list_undefines(nt, v, m, place, s->definer);
+  DeclIndex x = { .definer = s->definer };
   for (; i < m && (load ? !prog_load_src(s, v[i])
                        : prog_stmt_quiet(nt, v[i]) || prog_alias_quiet(s, v, i, &x) || (decl && prog_decl_quiet(nt, v[i], &x, place))); i++) {
     prog_rescue_put(nt, v[i], PROG_RS_SURE);
@@ -1719,6 +1742,7 @@ static void prog_note_rescues(Compiler *c) {
   }
   src.edits = prog_edits_methods(c, hooks);
   src.unsure = prog_decl_unsure(c, hooks);
+  src.definer = prog_own_definer(nt);
   src.idx = scc;
   src.low = scc + nt_nroots(nt) + 1;
   src.stk = scc + 2 * (nt_nroots(nt) + 1);

@@ -55205,6 +55205,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
+  AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */
   AN_STEP_V("desugar_cond_include_aliases", desugar_cond_include_aliases(c));   /* module M; def a; alias b a; end (M included under a condition) -> def b, a copy of a */
   AN_STEP_V("desugar_body_word_value", desugar_body_word_value(c));   /* class K; x = private -> class K; private; x = nil */
   AN_STEP_V("desugar_vis_word_args", desugar_vis_word_args(c));   /* class K; private (nil; :m) / n = :m; private n -> private :m */
@@ -61905,6 +61906,19 @@ static void vt_freeze_marks(Compiler *c, int id) {
         c->classes[q2].freeze_observed = 1;
       }
 }
+/* A Data instance is frozen: an ivar write in a method of the class, `initialize` aside, raises, although the
+   program may call no freeze or frozen? of its own */
+static void vt_data_write_marks(Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableAndWriteNode &&
+      k != NK_InstanceVariableOperatorWriteNode && k != NK_InstanceVariableTargetNode) return;
+  Scope *s = comp_scope_of(c, id);
+  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || is_initialize_name(s->name)) return;
+  ClassInfo *ci = &c->classes[s->class_id];
+  if (ci->is_data && !ci->freeze_observed)
+    for (int q = 0; q < c->nclasses; q++)
+      if (q == s->class_id || is_descendant(c, q, s->class_id)) c->classes[q].freeze_observed = 1;
+}
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and
      slot may hold nil, from the settled types, ahead of the layout choice
@@ -61970,6 +61984,7 @@ static void an_phase_value_types(Compiler *c) {
      message the object's inspect) */
   for (int id = 0; id < c->nt->count; id++)
     if (nt_kind(c->nt, id) == NK_CallNode) vt_freeze_marks(c, id);
+  for (int id = 0; id < c->nt->count; id++) vt_data_write_marks(c, id);
   /* --ext-class: the host can freeze any object it gets (a script's
      `obj.freeze`), one of a class the list leaves out too, and no call of
      the program tells */
@@ -64128,6 +64143,7 @@ void analyze_program(Compiler *c) {
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;
+  (void)rt_declares_plainly(c);   /* (kept from here: the program as written) */
   /* Lower `&:name` -> `{ |_spx| _spx.name }` and `def m(...)` with bare
      `super` in Hash/Array subclasses on the NodeTable before registration,
      so written-name/symbol tracking and pruning see

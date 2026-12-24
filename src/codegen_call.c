@@ -16039,6 +16039,21 @@ void emit_array_repeat_chk(Compiler *c, int node, int tn, int ta, Buf *b) {
   else buf_printf(b, "; _t%d = sp_ary_times_chk(_t%d, _t%d->len);", tn, tn, ta);
 }
 
+/* `str + x`'s raise for an operand that is no String, begun: the receiver and the operand run, and a nil receiver has no
+   `+` to refuse the operand. The caller writes the TypeError and closes the statement expression. */
+static void emit_string_add_refused(Compiler *c, int recv, int arg, Buf *b) {
+  if (recv_never_nil(c, recv)) {
+    buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+    if (arg >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); "); }
+    return;
+  }
+  int t = ++g_tmp;
+  buf_printf(b, "({ const char *_t%d = ", t); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", t);
+  if (arg >= 0) { buf_puts(b, "(void)("); emit_expr_for_effect(c, arg, b); buf_puts(b, "); "); }
+  buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"+\"); ", t);
+}
+
 static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
   const NodeTable *nt = c->nt;
   /* `str + <non-string>` is a TypeError in CRuby (no implicit conversion);
@@ -16056,16 +16071,15 @@ static void emit_string_add_bytes(Compiler *c, int recv, int arg, Buf *b) {
       at9 == TY_RANGE ? "Range" : NULL;
     if (at9 == TY_BOOL) {
       /* true/false name the value at run time */
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %s into String\", (");
-      emit_expr(c, arg, b);
-      buf_puts(b, ") ? \"true\" : \"false\")); (&(\"\\xff\")[1]); })");
+      int tb = ++g_tmp;
+      emit_string_add_refused(c, recv, -1, b);
+      buf_printf(b, "int _t%d = !!(", tb); emit_expr(c, arg, b);
+      buf_printf(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into String\", _t%d ? \"true\" : \"false\")); (&(\"\\xff\")[1]); })", tb);
       return;
     }
     if (acn9) {
-      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); (void)(");
-      emit_expr_for_effect(c, arg, b);
-      buf_printf(b, "); sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (&(\"\\xff\")[1]); })", acn9);
+      emit_string_add_refused(c, recv, arg, b);
+      buf_printf(b, "sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into String\"); (&(\"\\xff\")[1]); })", acn9);
       return;
     }
   }
@@ -32429,6 +32443,44 @@ void intern_super_respond_names(Compiler *c) {
   }
 }
 
+/* The builtin names of MatchData or NilClass that a declaration of the program decides, ahead of the builtin's own
+   surface: an undef or a remove_method answers false, a private or protected one include_all. The class's own
+   declarations decide first; Object's and a module's only for a name the builtin class does not define itself.
+   Appends the tests of _q to `gone` and `hidden`. */
+static void super_respond_declared(Compiler *c, int cid, Buf *gone, Buf *hidden) {
+  const char *cn = c->classes[cid].name;
+  int obj = comp_core_class(c, CORE_OBJECT), kern = comp_core_class(c, CORE_KERNEL);
+  RespondNames seen = {0};
+  for (int pass = 0; pass < 2; pass++)
+    for (int k = 0; k < c->nclasses; k++) {
+      int own = k == cid;
+      if (own != (pass == 0)) continue;
+      if (!own && k != obj && k != kern && !comp_mixes_in(c, cid, k, 1) && !(obj >= 0 && comp_mixes_in(c, obj, k, 1)))
+        continue;
+      const ClassInfo *ci = &c->classes[k];
+      for (int q = 0; q < ci->nundefs + ci->nremoves + ci->nvis; q++) {
+        int removed = q >= ci->nundefs && q < ci->nundefs + ci->nremoves;
+        int v = q >= ci->nundefs + ci->nremoves ? q - ci->nundefs - ci->nremoves : -1;
+        const char *nm = v >= 0 ? ci->vis_names[v] : removed ? ci->removes[q - ci->nundefs] : ci->undefs[q];
+        if (!own) {   /* (the class's own def of the name, which a module's copy is not, goes first) */
+          mtab_enter(c);   /* (a name's presence, no call target) */
+          int mi = comp_method_in_class(c, cid, nm), mk = comp_method_in_class(c, k, nm);
+          mtab_leave(c);
+          if (removed || core_method_vis(cn, nm, 0, NULL) > 0 || (mi >= 0 && (mk < 0 || c->scopes[mi].def_node != c->scopes[mk].def_node)))
+            continue;
+        }
+        int before = seen.n;
+        respond_names_add(&seen, nm);
+        if (seen.n == before || (v >= 0 && ci->vis_kinds[v] == SP_VIS_PUBLIC)) continue;
+        Buf *to = v >= 0 ? hidden : gone;
+        buf_puts(to, to->len ? " || !strcmp(_q, " : "!strcmp(_q, ");
+        emit_str_literal(to, nm);
+        buf_puts(to, ")");
+      }
+    }
+  sp_owned_strlist_free(&seen);
+}
+
 /* `super` inside a user-defined respond_to?(m, include_all = false) that no
    ancestor defines is Object#respond_to? for this object: a switch over the
    interned name, each arm the method-table answer for the object's runtime
@@ -32553,6 +32605,19 @@ void emit_super_respond_to(Compiler *c, int id, Scope *s, Buf *b) {
   free(ans);
   free(cls);
   buf_printf(b, " default: _r%d = 0; }", t);
+  /* MatchData's and NilClass's own respond_to?: super answers their builtin names too */
+  if (respond_to_self_boxes(c, c->classes[cid].name)) {
+    char self[96];
+    if (sp_streq(c->classes[cid].name, "NilClass")) snprintf(self, sizeof self, "sp_box_nil()");
+    else snprintf(self, sizeof self, "sp_box_nullable_obj((void *)%s, SP_BUILTIN_MATCHDATA)", g_cg.self.self);
+    Buf gone = {0, 0, 0}, hidden = {0, 0, 0};
+    super_respond_declared(c, cid, &gone, &hidden);
+    buf_printf(b, " { const char *_q = sp_sym_to_s(_s%d); ", t);
+    if (gone.len) buf_printf(b, "if (%s) _r%d = 0; else ", gone.p, t);
+    if (hidden.len) buf_printf(b, "if (%s) _r%d = _i%d; else ", hidden.p, t, t);
+    buf_printf(b, "if (!_r%d) _r%d = sp_poly_responds_builtin(%s, _q); }", t, t, self);
+    free(gone.p); free(hidden.p);
+  }
   /* a builtin value that reached Object's respond_to? answers its own surface too */
   if (rootself)
     buf_printf(b, " if (!_r%d && _c%d < 0) _r%d = sp_poly_responds_builtin(%s, sp_sym_to_s(_s%d)) || sp_class_value_responds(%s, sp_sym_to_s(_s%d), _i%d);",

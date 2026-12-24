@@ -1007,6 +1007,61 @@ static int emit_nil_recv_arms(Compiler *c, const NodeTable *nt, const char *name
   return 0;
 }
 
+static const char *const nil_compare_ops[] = { "<", "<=", ">", ">=" };
+
+/* the operators a definition or an alias of `name` may give nil, a bit each: all for `<=>` and method_missing */
+static unsigned nil_compare_bits(const char *name) {
+  if (sp_streq(name, "<=>") || sp_streq(name, "method_missing")) return 15;
+  for (int i = 0; i < 4; i++) if (sp_streq(name, nil_compare_ops[i])) return 1u << i;
+  return 0;
+}
+
+/* (a name that cannot be read is taken for every one) */
+static unsigned nil_alias_bits(const NodeTable *nt, int name) {
+  if (name < 0 || (nt_kind(nt, name) != NK_SymbolNode && nt_kind(nt, name) != NK_StringNode)) return 15;
+  const char *n = nt_str(nt, name, nt_kind(nt, name) == NK_StringNode ? "content" : "value");
+  return n ? nil_compare_bits(n) : 15;
+}
+
+/* The relational operators the program may give nil: all where it reopens NilClass, else those Object or Kernel
+   defines, or an alias anywhere names */
+static unsigned nil_compare_given(Compiler *c) {
+  if (comp_builtin_class_named(c, "NilClass") >= 0) return 15;
+  unsigned given = 0;
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) given |= nil_alias_bits(nt, nt_ref(nt, id, "new_name"));
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    if (!m) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    int first = 0;
+    if (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send")) {
+      const char *sent = an > 0 ? nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_StringNode ? "content" : "value") : NULL;
+      if (!sent || !sp_streq(sent, "alias_method")) continue;
+      first = 1;
+    }
+    else if (!sp_streq(m, "alias_method")) continue;
+    if (first < an) given |= nil_alias_bits(nt, av[first]);
+  }
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (!s->name || !s->def_node) continue;
+    unsigned bits = nil_compare_bits(s->name);
+    if (!bits || comp_scope_is_prelude(c, i)) continue;
+    const char *cn = s->class_id >= 0 ? c->classes[s->class_id].name : NULL;
+    if (s->class_id < 0 || (cn && (sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject"))))
+      given |= bits;
+  }
+  return given;
+}
+
+/* whether the program may give nil the relational operator `op`. The answer for the four is kept: nothing an
+   emission does adds a definition or an alias */
+static int program_gives_nil_compare(Compiler *c, const char *op) {
+  if (!c->nil_compare_given) c->nil_compare_given = 16 | nil_compare_given(c);
+  return (c->nil_compare_given & nil_compare_bits(op)) != 0;
+}
+
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   if (emit_compare_lead_arms(c, id, name, recv, argc, argv, rt, b)) return 1;
   if (emit_builtin_recv_cmp_raise(c, name, recv, argc, argv, rt, b)) return 1;
@@ -1266,7 +1321,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int boxed_out = repr_of(c, id).kind == RK_BOXED;
       Buf rb = expr_buf(c, recv);
       if (boxed_out) buf_puts(b, "sp_box_oint("); else oint_unwrap_open(c, id, TY_INT, b);
-      emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, b);
+      emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, NULL, b);
       buf_printf(b, "({ int _t%d = sp_str_cmp_bytes(_t%d, _t%d);"
                     " sp_oint_of((sp_int)((_t%d > 0) - (_t%d < 0))); }) : sp_oint_nil(); })",
                  tc, tr, ts, tc, tc);
@@ -1624,8 +1679,19 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       int imm = sat == TY_INT || sat == TY_FLOAT || sat == TY_NIL || sat == TY_BOOL || sat == TY_SYMBOL;
       int cls = lk == NK_ArrayNode || lk == NK_HashNode ||
                 (!imm && sat != TY_STRING && sat != TY_POLY && !ty_is_object(sat) && !ty_is_unknown_or_void(sat));
+      /* (a nil String raises for the operator itself, unless the program gives nil one) */
+      int nilchk = !recv_never_nil(c, recv) && !program_gives_nil_compare(c, name);
       if (imm || cls) {
-        buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+        if (!nilchk) { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); }
+        else {
+          int tr = ++g_tmp, to = ++g_tmp;
+          buf_printf(b, "({ const char *_t%d = ", tr); emit_expr(c, recv, b);
+          buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_RbVal _t%d = ", tr, to); emit_boxed(c, argv[0], b);
+          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); sp_raise_cls(\"ArgumentError\", sp_sprintf("
+                        "\"comparison of String with %%s failed\", %s(_t%d))); (_Bool)0; })",
+                     to, tr, name, cls ? "sp_cmperr_desc" : "sp_poly_inspect", to);
+          return 1;
+        }
         buf_printf(b, "), sp_raise_cls(\"ArgumentError\", sp_sprintf("
                       "\"comparison of String with %%s failed\", %s(", cls ? "sp_cmperr_desc" : "sp_poly_inspect");
         emit_boxed(c, argv[0], b);
@@ -1644,7 +1710,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (ty_is_object(sat)) {
         int tr, to, ts;
         Buf rb = expr_buf(c, recv);
-        emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, b);
+        emit_str_cmp_prologue(c, rb.p ? rb.p : "", argv[0], &tr, &to, &ts, nilchk ? name : NULL, b);
         buf_printf(b, "sp_str_cmp_bytes(_t%d, _t%d) %s 0"
                       " : (sp_raise_cls(\"ArgumentError\", sp_sprintf("
                       "\"comparison of String with %%s failed\","
@@ -1662,12 +1728,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       if (a0 >= 0 && nt_kind(c->nt, a0) == NK_CallNode) {
         int tr = ++g_tmp;
         buf_printf(b, "({ __auto_type _t%d = (", tr); emit_expr(c, recv, b);
-        buf_printf(b, "); SP_GC_ROOT(_t%d); (sp_str_cmp_bytes(_t%d, ", tr, tr); emit_expr(c, argv[0], b);
+        buf_printf(b, "); SP_GC_ROOT(_t%d); (%s(_t%d, ", tr, nilchk ? "sp_str_rel_bytes" : "sp_str_cmp_bytes", tr);
+        emit_expr(c, argv[0], b);
+        if (nilchk) buf_printf(b, ", \"%s\"", name);
         buf_printf(b, ") %s 0); })", name);
         return 1;
       }
-      buf_puts(b, "(sp_str_cmp_bytes(");
+      buf_printf(b, "(%s(", nilchk ? "sp_str_rel_bytes" : "sp_str_cmp_bytes");
       emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b);
+      if (nilchk) buf_printf(b, ", \"%s\"", name);
       buf_printf(b, ") %s 0)", name);
       return 1;
     }

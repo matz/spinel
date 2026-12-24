@@ -1016,6 +1016,7 @@ extern CgFaceLive g_face_live;
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */
@@ -2141,7 +2142,7 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
-                           int *tr, int *to, int *ts, Buf *b);
+                           int *tr, int *to, int *ts, const char *nil_op, Buf *b);
 /* 1 iff any class defines a usable #to_int / #to_str -- see codegen.c. id and
    op as obj_conv_method's. */
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);

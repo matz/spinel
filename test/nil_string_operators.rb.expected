@@ -1,0 +1,45 @@
+NoMethodError
+"undefined method '+' for nil"
+NoMethodError
+"undefined method '+' for nil"
+NoMethodError
+"undefined method '+' for nil"
+NoMethodError
+"undefined method '+' for nil"
+NoMethodError
+"undefined method '+' for nil"
+NoMethodError
+"undefined method '<' for nil"
+NoMethodError
+"undefined method '>' for nil"
+NoMethodError
+"undefined method '<=' for nil"
+NoMethodError
+"undefined method '>=' for nil"
+NoMethodError
+"undefined method '<' for nil"
+side
+NoMethodError
+"undefined method '<' for nil"
+"bx"
+true
+side
+true
+true
+TypeError
+"no implicit conversion of Integer into String"
+ArgumentError
+"comparison of String with 1 failed"
+"boom"
+in
+NoMethodError
+"undefined method '<' for nil"
+side
+NoMethodError
+"undefined method '>' for nil"
+in
+NoMethodError
+"undefined method '<=' for nil"
+in
+NoMethodError
+"undefined method '>=' for nil"

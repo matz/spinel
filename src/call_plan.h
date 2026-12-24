@@ -3316,6 +3316,9 @@ int cplan_instance_bind_call(Compiler *c, int id);
    Where a removal leaves no target, the class named by NameError, else -1. */
 int cplan_fixed_instance(Compiler *c, int id, const char *sym);
 int cplan_missing_instance_class(Compiler *c, int id);
+/* Is capture id a `method` / `public_method` of a name no object has
+   (an_name_never_made): CRuby's NameError whatever the receiver is? */
+int cplan_capture_never_made(Compiler *c, int id);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
@@ -3900,6 +3903,12 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls);
    still are not). */
 typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
+/* Does class cls give method nm, which it inherits, a visibility word and no definition of its own? */
+int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
+/* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for
+   each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
+typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
+int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
@@ -4094,6 +4103,8 @@ typedef struct {
   int exc;
 } CplanRespondTo;
 
+int respond_to_self_boxes(Compiler *c, const char *cn);
+int rt_declares_plainly(Compiler *c);
 int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
 /* First capture whose live visibility answers this builtin probe, or -1. */
 int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only);

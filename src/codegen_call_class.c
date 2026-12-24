@@ -1973,6 +1973,21 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
   return 0;
 }
 
+/* A query on self in a class method that takes its class for its lists and queries alone: where a class it may run on
+   gives a method it inherits a visibility word, and the query may run before the word, the superclass's visibility. */
+static void md_later_word_arms(Compiler *c, int id, int recv, int mask, const char *key, Buf *b) {
+  const Scope *s = comp_scope_of(c, id);
+  if ((recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) || !s || !s->is_cmethod || s->class_id < 0 ||
+      cmethod_takes_self_cls(c, s) != CM_SELF_LIST) return;
+  CplanLaterWord *lw = NULL;
+  int n = cplan_query_later_words(c, id, s->class_id, mask, &lw);
+  for (int i = 0; i < n; i++) {
+    buf_printf(b, "%s%d && _md_inherit && sp_str_eq_cstr(_md_name, ", key, lw[i].cls);
+    emit_str_literal(b, lw[i].name);
+    buf_printf(b, ") ? %d : ", lw[i].ans);
+  }
+  free(lw);
+}
 static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *name, int recv,
                                      int argc, const int *argv, TyKind rt) {
   const NodeTable *nt = c->nt;
@@ -2036,12 +2051,13 @@ static int emit_method_defined_query(Compiler *c, int id, Buf *b, const char *na
       CplanPresList pl;
       char cn[24];
       snprintf(cn, sizeof cn, "_c%d", t);
+      char key[96], ck[64];
+      snprintf(key, sizeof key, "!sp_class_sclass_p(_c%d) && %s == ", t, class_value_key(c, -1, cn, ck, sizeof ck));
       if (cplan_presence_list(c, id, rt, &pl)) {
-        char key[96], ck[64];
-        snprintf(key, sizeof key, "!sp_class_sclass_p(_c%d) && %s == ", t, class_value_key(c, -1, cn, ck, sizeof ck));
         emit_presence_arms(c, &pl, key, b);
         cplan_presence_list_free(&pl);
       } else md_site_vis_arms(c, id, recv, md_inherit, mask, cn, b);
+      md_later_word_arms(c, id, recv, mask, key, b);
       buf_puts(b, "-1); })");
       if (boxed) buf_puts(b, ")");
       return 1;
@@ -6062,7 +6078,7 @@ static int cls_value_row_default(Compiler *c, int id, int recv, const char *name
 /* (a name of class cls's list whose own history the run decides: more than one version, an alias or
    a method body's def, a late or open version, or a visibility word; the names refl_cand_note leaves
    out are skipped) */
-typedef struct { Compiler *c; int cls, any; } OwnListVersioned;
+typedef struct { Compiler *c; int cls, any; const ElabWindow *w; } OwnListVersioned;   /* (w: the list's runs, where known) */
 static void own_list_versioned_note(void *ud, const char *nm, int vis) {
   OwnListVersioned *v = ud;
   ElabVersion vs[2];
@@ -6070,11 +6086,31 @@ static void own_list_versioned_note(void *ud, const char *nm, int vis) {
   int n = elab_history_versions(v->c, v->cls, 0, nm, vs, 2);
   LrKind k = n == 1 ? vs[0].v->kind : LR_OPAQUE;
   if (n != 1 || (k != LR_DEF && k != LR_READER && k != LR_WRITER) || vs[0].v->body ||
-      elab_versions_late(v->c, nm, vs, n) == 2 || elab_history_open(v->c, v->cls, 0, nm) ||
+      (elab_versions_late(v->c, nm, vs, n) == 2 && !(v->w && (elab_def_before_window(v->c, v->w, vs[0].v->node) || elab_def_with_class(v->c, vs[0].v->node)))) ||
+      elab_history_open(v->c, v->cls, 0, nm) ||
       elab_history_vis_word(v->c, v->cls, 0, nm))
     v->any = 1;
 }
 
+/* (...of those whose cells list id does not read, a late one placed by its def, or whose visibility a word may change
+   between two runs of the list) */
+typedef struct { OwnListVersioned ver; int id, mask; } OwnListUnread;
+static void own_list_unread_note(void *ud, const char *nm, int vis) {
+  OwnListUnread *v = ud;
+  CplanCells cs;
+  if (v->ver.any) return;
+  if (vis >= 0 && elab_history_vis_word(v->ver.c, v->ver.cls, 0, nm)) v->ver.any = 1;
+  else if (!cplan_list_cells(v->ver.c, v->id, v->ver.cls, CT_OWN, nm, v->mask, &cs)) own_list_versioned_note(&v->ver, nm, vis);
+}
+
+/* (a word of class cls of a visibility mask lists, on a method it inherits: CRuby lists the name as the class's own from
+   there on, the table does not) */
+static int own_list_inherited_word(Compiler *c, int cls, int mask) {
+  const ClassInfo *k = &c->classes[cls];
+  for (int i = 0; i < k->nvis; i++)
+    if ((core_bit_of_vis(k->vis_kinds[i]) & mask) && cplan_word_on_inherited(c, cls, k->vis_names[i])) return 1;
+  return 0;
+}
 /* ClassName.{,public_,private_,protected_}instance_methods(false):
    compile-time sym array of own methods, filtered by visibility. CRuby's
    `instance_methods` is public+protected; the prefixed forms narrow to a
@@ -6126,12 +6162,24 @@ static int emit_class_own_instance_methods(Compiler *c, int id, Buf *b, const No
     if (nks > 0 && !dyn) nks = 1, ks[0] = ci;
     /* (a method that neither takes its receiving class nor has it at the site, in a class with a class below
        it that can receive the call, a `class << self` def or an extended module's method: left to raise) */
-    if (nks > 0 && !dyn && !at_site) { int nd = 0; comp_descendants(c, ci, &nd); if (nd > 0) nks = 0; }
+    if (nks > 0 && !dyn && !at_site && (cplan_rt_site(c, ci) || comp_new_receivers(c, ci) > 0)) nks = 0;
     /* (a list with such a name is left to raise where this arm reads no cell: one the cells answer reads them,
        refl_at) */
     OwnListVersioned ver = { c, -1, 0 };
     for (int i = 0; i < nks && !ver.any && !cm_cells; i++) ver.cls = ks[i], cplan_list_candidates(c, ks[i], CT_OWN, own_list_versioned_note, &ver);
-    if (ver.any) nks = 0;
+    /* (...and where the method takes its class for its lists alone, has a class below that no call
+       reaches, or is a module's, of the names it reads no cell of) */
+    ElabWindow w;
+    OwnListUnread un = { { c, -1, 0, elab_call_window(c, id, &w) == ELAB_YES && !w.never ? &w : NULL }, id, im_pub | im_prot << 1 | im_priv << 2 };
+    int below = 0;
+    if (ci >= 0) comp_descendants(c, ci, &below);
+    if (cm_cells && nks > 0 && (list_module_method(c, id) || (!dyn && !at_site && below > 0) || cmethod_takes_self_cls(c, comp_scope_of(c, id)) == CM_SELF_LIST))
+      for (int i = 0; i < nks && !un.ver.any; i++) {
+        un.ver.cls = ks[i];
+        un.ver.any = own_list_inherited_word(c, ks[i], un.mask);
+        if (!un.ver.any) cplan_list_candidates(c, ks[i], CT_OWN, own_list_unread_note, &un);
+      }
+    if (ver.any || un.ver.any) nks = 0;
     if (nks > 0) {
       int rt = ++g_tmp;
       buf_printf(b, "({ sp_PolyArray *_t%d = NULL; ", rt);

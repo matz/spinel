@@ -457,6 +457,8 @@ sp_bool sp_File_closed_p(sp_File *f);
    expression's; #autoclose='s emitter keeps its own operand. */
 sp_int  sp_File_lineno(sp_File *f);
 sp_int  sp_File_set_lineno(sp_File *f, sp_int n);
+/* $.: the line number of the last line a reader took */
+extern sp_int sp_last_lineno;
 sp_bool sp_File_sync_p(sp_File *f);
 sp_bool sp_File_set_sync(sp_File *f, sp_bool on);
 sp_bool sp_File_autoclose_p(sp_File *f);

@@ -1,0 +1,20 @@
+[:base]
+[[[:extra], true, true]]
+false
+false
+[:one]
+[:two]
+[false, false]
+[false, false]
+[false, false]
+[:late, :one, :read]
+[:two]
+[true, false]
+[true, false]
+[:first]
+[:first, :second]
+[:named, false]
+[:named, false]
+[:value, :value=]
+[]
+true

@@ -22568,6 +22568,12 @@ static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, co
   if (g_plan_check && smi >= 0) cplan_served("super");
   cplan_check_missing(c, id, smi, st->class_id, shadow, 0, "super");
   if (g_plan_check && smi >= 0) ucall_observe(c, id, smi, st->class_id, 0);
+  /* (a shadow whose C function answers nothing, where the super's value is read as one: `u = (super)` in a
+     reopened builtin's prepended initialize) */
+  TyKind svt = repr_as_ty(c, id);
+  int vwrap = smi >= 0 && !c->scopes[smi].yields && method_is_void(&c->scopes[smi]) && svt != TY_UNKNOWN &&
+              !ty_is_nil_or_void(svt);
+  if (vwrap) buf_puts(b, "((void)(");
   /* A replaced shadow has its own versioned C name, as the entry's arms do. */
   if (smi >= 0) buf_puts(b, mc_method(c, &c->scopes[smi]));
   else buf_printf(b, "sp_%s_%s", c->classes[st->class_id].c_name, mc(shadow));
@@ -22584,6 +22590,7 @@ static void emit_super_shadow(Compiler *c, int id, Scope *s, const Scope *st, co
   emit_reopen_self_arg(c, id, smi, b);
   if (smi >= 0) {
     emit_super_call_tail(c, id, s, smi, 1, b);
+    if (vwrap) buf_printf(b, "), %s)", svt == TY_POLY ? "sp_box_nil()" : default_value_from_compiler(c, svt));
     return;
   }
   /* A shadow without a scope has no parameter layout to read. */

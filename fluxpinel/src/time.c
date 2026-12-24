@@ -274,6 +274,26 @@ static sp_Time *fx_time_civil(int is_utc, int is_new, int argc, sp_RbVal *argv, 
   return t;
 }
 
+/* An object of the program as a number of seconds, as CRuby's num_exact
+   reads it: its to_r when it has a to_int too, else its to_int. Another
+   value is itself. */
+static sp_RbVal fx_time_exact(sp_RbVal v) {
+  if (!fx_is_fx_object(v) || fx_timesub_of(fx_bsub_unview(v))) return v;
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal n = sp_box_nil();
+  if (fx_responds(v, "to_r")) {
+    n = fx_send(v, "to_r", 0, NULL);
+    SP_GC_ROOT_RBVAL(n);
+    if (!fx_responds(v, "to_int")) n = sp_box_nil();
+  } else if (fx_responds(v, "to_int")) {
+    n = fx_send(v, "to_int", 0, NULL);
+    if (n.tag != SP_TAG_INT && n.tag != SP_TAG_BIGINT) n = sp_box_nil();   /* (an Integer alone) */
+  }
+  if (n.tag != SP_TAG_INT && n.tag != SP_TAG_BIGINT && !sp_poly_is_rat_kind(n))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", fx_class_of(v)->name));
+  return n;
+}
+
 /* Time.at: the positional arguments as one list, which sp_time_at_args
    reads as codegen gives it a splat. */
 static sp_Time *fx_time_at(int argc, sp_RbVal *argv) {
@@ -283,7 +303,7 @@ static sp_Time *fx_time_at(int argc, sp_RbVal *argv) {
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", fx_class_of(argv[0])->name));
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
-  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+  for (int i = 0; i < argc; i++) sp_PolyArray_push(a, i < 2 ? fx_time_exact(argv[i]) : argv[i]);
   return sp_time_at_args(sp_box_poly_array(a));
 }
 

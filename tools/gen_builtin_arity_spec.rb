@@ -191,6 +191,7 @@ CLASS_TARGETS = {
   "Process" => %w[getpriority setpriority getrlimit setrlimit getsid kill clock_gettime clock_getres pid ppid
                   uid gid euid egid setproctitle times spawn waitpid2 wait2 wait waitpid
                   exec last_status],
+  "Module"  => %w[nesting],
   "Regexp"  => %w[new escape quote try_convert last_match union],
   "Random"  => %w[new rand srand],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],

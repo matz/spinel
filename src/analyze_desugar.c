@@ -9398,7 +9398,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      the arms does not answer: `nil.singleton_methods`) */
   if (sp_streq(nm, "singleton_methods") && !carg && !const_own)
     keep = disp_choose(nt, fwd_new_call(nt, nt_clone_subtree(nt, recv), "nil?", -1), nt_new_node(nt, "ArrayNode"), keep);
-  int tail = keep;
+  int tail = keep, nest[4], nnest = 0;
   for (int i = na - 1; i >= 0; i--) {
     int kc = ast_const_read(nt, arms[i]);
     /* (a builtin's arm names the builtin, not a class of that leaf the
@@ -9422,6 +9422,8 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
+    /* (and the one that makes `Module.nesting` the lexical list, once the arm stands where the call did) */
+    if (armk[i] < 0 && sp_streq(arms[i], "Module") && sp_streq(nm, "nesting") && nnest < 4) nest[nnest++] = arm;
     int test = fwd_new_call(nt, nt_clone_subtree(nt, recv), "equal?", kc);
     nt_mark_builtin_call(nt, test);   /* the compiler's identity test: a program's own `equal?` on the value's class does not answer it */
     int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
@@ -9475,6 +9477,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int j = base; hoist >= 0 && j < nt->count; j++)
     if (nt_kind(nt, j) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, j, "name"), tname))
       cls_fact_same(c, j, held_recv);
+  for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
   free(arms); free(armk);
   return 1;
 }

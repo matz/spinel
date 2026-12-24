@@ -4326,6 +4326,12 @@ spinel: 1 refusal, nothing written
 == test/reject/respond_to_missing_blank_slate_kernel_below.rb [promote] rc=1
 spinel: test/reject/respond_to_missing_blank_slate_kernel_below.rb:13: a def under a condition only the run time decides, in a class without Kernel, called on a subclass that includes Kernel, is not supported: Kernel's method answers in front of the def whether the branch ran or not, and the def's entry stands for the def; see docs/limitations.md
 spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_forwarder_enumerated.rb [default] rc=1
+spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_forwarder_enumerated.rb [promote] rc=1
+spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
 == test/reject/retry_in_ensure.rb [default] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1

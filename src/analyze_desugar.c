@@ -28233,9 +28233,12 @@ static int fwd_call_counts_but(const NodeTable *nt, const char *name, int kw_one
 int fwd_call_counts(const NodeTable *nt, const char *name, int kw_one, int *lo, int *hi) {
   return fwd_call_counts_but(nt, name, kw_one, -1, lo, hi);
 }
+static int fwd_enumerated(const NodeTable *nt, const char *nm);
 int fwd_fixed_call_arity(const NodeTable *nt, const char *name) {
   int lo, hi;
   if (!fwd_call_counts(nt, name, 0, &lo, &hi)) return -1;
+  /* (respond_to? calls a respond_to_missing? no call names, with the name and include_all) */
+  if (lo > hi && sp_streq(name, "respond_to_missing?") && !fwd_enumerated(nt, name)) return 2;
   return lo > hi ? -2 : lo == hi ? lo : -1;
 }
 /* The shape a forwarding `call` in `def` reaches: `super` the parent's

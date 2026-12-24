@@ -10454,6 +10454,8 @@ static void emit_method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk,
   int handle = sk == SA_SELF_STRBUF;
   TyKind t = handle || sk == SA_SELF_STR_BYTES ? TY_STRING
            : sk == SA_SELF_BOXED ? TY_POLY : builtin_self_pointer_type(sk);
+  /* (a reopened Enumerator's self is a collected struct its caller may hold no other way) */
+  if (sk == SA_SELF_PTR && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_ENUMERATOR)) t = TY_ENUMERATOR;
   if (t == TY_VOID) return;
   if (!handle) {
     if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return;

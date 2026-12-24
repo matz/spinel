@@ -1130,6 +1130,10 @@ int elab_in_record_kept_block(Compiler *c, int id);
    block kept, assumed to run now, given to a call the record cannot read,
    or run later) or in an END body, with no def or lambda between */
 int elab_in_unplaced_block(Compiler *c, int id);
+/* ...and whether every block around node id, up to the first def or lambda, runs where its call does, for certain or
+   taken to by its call's name (ELAB_BLK_NOW, ELAB_BLK_ASSUMED), and none is kept to run at a time the syntax does not
+   tell, with no END body between */
+int elab_runs_at_once(Compiler *c, int id);
 void elab_window_open(Compiler *c, ElabWindow *w);
 /* the versions of cls's method `name` (singleton when sg) a call running
    over window w can reach, each once, into out[0..cap) (NULL: none): the

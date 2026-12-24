@@ -7926,6 +7926,39 @@ static void alias_register_cond_record_index(Compiler *c, const ElabEntry *a, in
   free(m);
 }
 
+/* An alias under a condition the run decides that the conditional defs' lowering could not make a copy of a plain def
+   (cdef_cond_alias_copies marks it cond_alias_uncopied): the registration leaves it to the run time, which makes no
+   method of it. Refused, where no applied entry makes the name either (an alias the lowering bound to the arm of a
+   def under the same condition beside one that ran) and it raises no NameError of its own (alias_absent). */
+static void alias_refuse_uncopied(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  ElabEntry *e = NULL;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    if (!nt_int(nt, id, "cond_alias_uncopied", 0) || nt_str(nt, id, "alias_absent")) continue;
+    if (!e) e = elab_entries(c, 1u << LR_DEF | 1u << LR_DEFINE_METHOD | 1u << LR_ALIAS | 1u << LR_READER | 1u << LR_WRITER, &n);
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    const char *nm = nn >= 0 ? vis_arg_name(nt, nn) : NULL, *om = on >= 0 ? vis_arg_name(nt, on) : NULL;
+    int made = 0;
+    for (int i = 0; i < n && !made; i++) made = e[i].node == id || (nm && e[i].name && sp_streq(e[i].name, nm));
+    /* (or the alias tables bind it: a Struct or Data class's `[]`, alias_register_cond_record_index) */
+    for (int k = 0; k < c->nclasses && !made; k++)
+      for (int i = 0; i < c->classes[k].naliases && !made; i++) made = c->classes[k].alias_node[i] == id;
+    if (made || !nm || !om) continue;
+    char msg[600], orig[256];
+    /* (the original's name, where the lowering made it an arm's, `m#__cond2`) */
+    snprintf(orig, sizeof orig, "%.*s", (int)strcspn(om, "#"), om);
+    om = orig;
+    snprintf(msg, sizeof msg, "`alias %s %s` under a condition only the run time decides (an if, a case, a loop, a block "
+             "or an operand of && or ||) is not supported unless it can stand as a copy of a plain def of `%s` above it "
+             "in the same body: not of a def whose body calls super or __method__, not where the branch changes the "
+             "default visibility, and not of an accessor, a builtin or an inherited method but a top-level "
+             "superclass's plain def; alias it unconditionally (see docs/limitations.md)", nm, om, om);
+    unsupported_feature(c, id, msg);
+  }
+  free(e);
+}
+
 /* Each class side's aliases and the top level's (on the Toplevel
    pseudo-class, made only when there is one), found through the load
    record (elab_entries): `alias`, `alias_method` also wrapped in a
@@ -7974,6 +8007,7 @@ void register_aliases(Compiler *c) {
   free(acc);
   free(inh);
   free(a);
+  alias_refuse_uncopied(c);
   mtab_leave(c);
 }
 

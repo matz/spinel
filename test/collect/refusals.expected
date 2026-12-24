@@ -2394,6 +2394,10 @@ spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that 
 spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_include_on_its_line.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
+== test/reject/cond_alias_of_method_name_reader.rb [default] rc=1
+spinel: test/reject/cond_alias_of_method_name_reader.rb:7: `alias b a` under a condition only the run time decides (an if, a case, a loop, a block or an operand of && or ||) is not supported unless it can stand as a copy of a plain def of `a` above it in the same body: not of a def whose body calls super or __method__, not where the branch changes the default visibility, and not of an accessor, a builtin or an inherited method but a top-level superclass's plain def; alias it unconditionally (see docs/limitations.md)
+== test/reject/cond_alias_of_method_name_reader.rb [promote] rc=1
+spinel: test/reject/cond_alias_of_method_name_reader.rb:7: `alias b a` under a condition only the run time decides (an if, a case, a loop, a block or an operand of && or ||) is not supported unless it can stand as a copy of a plain def of `a` above it in the same body: not of a def whose body calls super or __method__, not where the branch changes the default visibility, and not of an accessor, a builtin or an inherited method but a top-level superclass's plain def; alias it unconditionally (see docs/limitations.md)
 == test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
 spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written

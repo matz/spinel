@@ -337,6 +337,7 @@ static void emit_match_block_tail(Compiler *c, int id, int tm, int tr2, Buf *b) 
 }
 
 static void emit_numeric_match_nomethod(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
+  if (sp_streq(name, "!~")) name = "=~";   /* (Kernel#!~ calls =~) */
   const char *tn = rt == TY_FLOAT ? "Float" : "Integer";
   const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -362,8 +363,9 @@ static void emit_poly_eq_tilde_body(int tv, const char *pat, Buf *b) {
   buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_re_match_poly(%s, sp_rbval_string_bytes(_t%d))"
                 " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(%s, sp_sym_to_s((sp_sym)_t%d.v.i))"
                 " : _t%d.tag == SP_TAG_NIL ? sp_box_nil()"
+                " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), sp_box_nil())"
                 " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), sp_box_nil()))",
-             tv, pat, tv, tv, pat, tv, tv, tv);
+             tv, pat, tv, tv, pat, tv, tv, tv, tv, tv);
 }
 
 static void emit_poly_ne_tilde(Compiler *c, int id, const char *pat, int recv, int root, Buf *b) {
@@ -378,8 +380,9 @@ static void emit_poly_ne_tilde(Compiler *c, int id, const char *pat, int recv, i
   buf_printf(b, " (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(%s, sp_rbval_string_bytes(_t%d)) < 0"
                 " : _t%d.tag == SP_TAG_SYM ? sp_re_match(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
                 " : _t%d.tag == SP_TAG_NIL ? 1"
+                " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), 0)"
                 " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), 0)); })",
-             tv, pat, tv, tv, pat, tv, tv, tv);
+             tv, pat, tv, tv, pat, tv, tv, tv, tv, tv);
   if (boxed) buf_puts(b, ")");
 }
 
@@ -647,6 +650,7 @@ no_gsub_enum:
         }
         break;
       case MOP_NE_TILDE:
+        if (rt != TY_STRING && !rpoly) break;
         /* poly receiver `poly !~ /re/`: nil !~ is always true, a string tests the
            negated match; any other tag has no =~ so !~ raises NoMethodError. A
            non-poly (string) receiver keeps the direct negated-match emit. */
@@ -941,6 +945,7 @@ no_gsub_enum:
                 emit_poly_ne_tilde(c, id, rp.p, recv, 1, b);
                 free(rp.p); return 1;
               }
+              if (rt != TY_STRING) break;
               buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, recv, b); buf_puts(b, ") < 0)");
               free(rp.p); return 1;
             }

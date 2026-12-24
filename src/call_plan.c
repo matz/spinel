@@ -10708,7 +10708,8 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
        override too. The common root fallback cannot see that word. */
     out->form = PRL_BOXED;
     for (int k = 0; k < c->nclasses; k++) {
-      if (root_guard_hides(c, k, qm)) continue;
+      /* (a class the receiver's elements are never of has no arm: ct_landing_classes keeps no cell for it) */
+      if (root_guard_hides(c, k, qm) || cls_fact_excludes(c, recv, k)) continue;
       PresenceKind pk = presence_at(c, id, k, CT_REACH, qm, &pr);
       if (pk == PR_CELLS && cplan_presence_cells(c, id, k, CT_REACH, qm, mask, &cs))
         presence_arm(c, out, k, &cs, -1);

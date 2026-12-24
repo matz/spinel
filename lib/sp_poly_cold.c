@@ -997,16 +997,16 @@ void sp_poly_puts(sp_RbVal v)
     int found = 0;
     SP_GC_ROOT_RBVAL(v);
     const char *us = sp_strface_b_box(sp_builtin_display_fn(v, 0, &found));
-    if (found && us) { sp_puts_line(us); return; }
+    if (found && us) { sp_puts_str_line(us); return; }
   }
   switch (v.tag) {
     case SP_TAG_INT: printf("%lld\n", (long long)v.v.i); break;
     case SP_TAG_FLT: sp_puts_line(sp_float_to_s(v.v.f)); break;
     case SP_TAG_BOOL: puts(v.v.b ? "true" : "false"); break;
     case SP_TAG_NIL: putchar('\n'); break;
-    case SP_TAG_SYM: sp_puts_line(sp_sym_to_s((sp_sym)v.v.i)); break;
+    case SP_TAG_SYM: sp_puts_str_line(sp_sym_to_s((sp_sym)v.v.i)); break;
     case SP_TAG_ENCODING: sp_puts_line(v.v.s ? v.v.s : sp_str_empty); break;
-    case SP_TAG_CLASS: sp_puts_line(sp_class_val_user(v, sp_class_user_to_s_fn)); break;
+    case SP_TAG_CLASS: sp_puts_cstr_line(sp_class_val_user(v, sp_class_user_to_s_fn)); break;
     case SP_TAG_BIGINT: sp_puts_line(sp_bigint_to_s((sp_Bigint *)v.v.p)); break;
     case SP_TAG_OBJ: {
       /* MRI's `puts arr` iterates an Array, printing one element per
@@ -1019,7 +1019,7 @@ void sp_poly_puts(sp_RbVal v)
       /* (a Range subclass instance whose class defines the method) */
       if (sp_poly_is_range_kind(v.cls_id)) {
         const char *rs = sp_poly_rangesub_display(v, 0);
-        if (rs) { sp_puts_line(rs); break; }
+        if (rs) { sp_puts_str_line(rs); break; }
       }
       /* an Array of Integers or Floats where the program reopens a builtin's
          #to_s: each element through it, as the Array of the poly arm writes
@@ -1058,13 +1058,13 @@ void sp_poly_puts(sp_RbVal v)
           sp_IntArray *_a = (sp_IntArray *)v.v.p;
           for (sp_int _i = 0; _i < _a->len; _i++) {
             const char *_s = sp_sym_to_s((sp_sym)_a->data[_a->start + _i]);
-            sp_puts_line(_s);
+            sp_puts_str_line(_s);
           }
           break;
         }
         case SP_BUILTIN_RANGE: sp_puts_line(sp_range_str(*(sp_Range *)v.v.p)); break;
         case SP_BUILTIN_FLOAT_RANGE: sp_puts_line(sp_frange_inspect(*(sp_FloatRange *)v.v.p)); break;
-        case SP_BUILTIN_STR_RANGE: sp_puts_line(sp_srange_to_s(sp_srange_value(v.v.p))); break;
+        case SP_BUILTIN_STR_RANGE: sp_puts_str_line(sp_srange_to_s(sp_srange_value(v.v.p))); break;
         /* a Time subclass instance, boxed as its Time, shows through its
            class's to_s (an override of its own included) */
         case SP_BUILTIN_TIME: sp_puts_str_line(sp_poly_time_display(v, 0, NULL)); break;
@@ -1097,7 +1097,7 @@ void sp_poly_puts(sp_RbVal v)
         default: {
           sp_RbVal a = sp_poly_puts_operand(v);
           if (a.v.p != v.v.p) { sp_poly_puts(a); break; }
-          sp_puts_line(sp_poly_to_s(v)); break;
+          sp_puts_str_line(sp_poly_to_s(v)); break;
         }
       }
       break;

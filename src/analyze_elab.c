@@ -344,6 +344,7 @@ struct LoadRecord {
   int *cref; int ncref, ccref; struct { unsigned long hgen; unsigned shape, pgen, const_ver, par_ver; int nclasses; } cref_of;   /* [ncref] by node: elab_class_ref_at's answer - LR_BUILTIN + 1 and its core + 2, 0 for not asked yet, and the state it is of */
   ANameHash path_w_names; struct { unsigned const_ver; int count, ndropped; unsigned char built; } path_w_of;   /* lr_path_names_none: all constant-path write/target/dropped leaf names */
   int *sghist_head, *sghist_next; int sghist_ncls, sghist_nhist; unsigned long sghist_hgen;   /* per-class singleton history lists for elab_singleton_made */
+  unsigned char *removes; int removes_ncls, removes_nhist; unsigned long removes_hgen;   /* elab_class_removes: 1 its instance side, 2 its class side */
   struct LrSgMaker { int node, cls; unsigned char sure; } *sgm; int nsgm, csgm;   /* lr_sg_makers, with the modules a singleton chain may hold (any of them: sgchain_any) */
   unsigned char *sgchain; int sgchain_any; struct { int recorded, nclasses; unsigned ver; } sgm_of;
   /* elab_class_unsettled's answers from the record, the tables and the
@@ -22371,6 +22372,45 @@ static int lr_hist_holds(const LrHist *h, int node) {
     if (h->v[j].node == node || (node < 0 && (h->v[j].kind == LR_UNDEF || h->v[j].kind == LR_REMOVE))) return 1;
   return 0;
 }
+/* Does the extend at node bring method own, which nothing removes, so that it has not run where own is on no version? */
+static int lr_extend_brings(Compiler *c, int node, const char *own) {
+  if (nt_kind(c->nt, node) != NK_CallNode || !nt_str(c->nt, node, "name") || !is_extend_name(nt_str(c->nt, node, "name"))) return 0;
+  int n; const int *av = nt_call_args(c->nt, node, &n);
+  for (int i = 0; i < n; i++) {
+    int m = nt_is_const_ref_kind(nt_kind(c->nt, av[i])) ? class_recv_static_ci(c, av[i]) : -1;
+    const LrHist *h = m >= 0 ? lr_hist(c->lrec, m, 0, own, 0) : NULL;
+    if (!h || lr_hist_holds(h, -1)) continue;
+    for (int v = 0; v < h->n; v++) if (h->v[v].kind <= LR_COPY) return 1;
+  }
+  return 0;
+}
+int elab_class_removes(Compiler *c, int cls, int sg) {
+  LoadRecord *r = elab_fresh(c);
+  if (cls < 0 || cls >= c->nclasses) return 0;
+  if (!r->removes || r->removes_hgen != r->hgen || r->removes_nhist != r->nhist || r->removes_ncls != c->nclasses) {
+    free(r->removes);
+    r->removes = sp_xmalloc((size_t)c->nclasses);
+    memset(r->removes, 0, (size_t)c->nclasses);
+    for (int i = 0; i < r->nhist; i++) {
+      int a = r->hist[i].a;
+      if (a >= 0 && a < c->nclasses && lr_hist_holds(&r->hist[i], -1)) r->removes[a] |= r->hist[i].b ? 2 : 1;
+    }
+    r->removes_hgen = r->hgen; r->removes_nhist = r->nhist; r->removes_ncls = c->nclasses;
+  }
+  return (r->removes[cls] & (sg ? 2 : 1)) != 0;
+}
+int elab_begin_extend_brings(Compiler *c, int cls, const char *own) {
+  LoadRecord *r = elab_fresh(c);
+  const int *par = comp_parent_map(c);
+  if (!r->recorded || !par || !own) return 0;
+  lr_sg_makers(c);
+  for (int i = 0; i < r->nsgm; i++) {
+    if (r->sgm[i].cls != cls || !lr_extend_brings(c, r->sgm[i].node, own)) continue;
+    for (int n = par[r->sgm[i].node]; n >= 0 && !nt_is_module_body_kind(nt_kind(c->nt, n)); n = par[n])
+      if (nt_kind(c->nt, n) == NK_BeginNode) return 1;
+  }
+  return 0;
+}
 int elab_singleton_made(Compiler *c, int cls, int at, const char *own) {
   LoadRecord *r = elab_fresh(c);
   if (cls < 0 || cls >= c->nclasses) return ELAB_UNKNOWN;
@@ -22389,7 +22429,8 @@ int elab_singleton_made(Compiler *c, int cls, int at, const char *own) {
   /* (own's history, where none of its versions removes the method: its forms, and another name's made at one of
      them, `module_function :m, :n`, have not run where none of own's versions is live) */
   const LrHist *oh = own ? lr_hist(r, cls, 1, own, 0) : NULL;
-  if (oh && lr_hist_holds(oh, -1)) oh = NULL;
+  int undone = oh && lr_hist_holds(oh, -1);
+  if (undone) oh = NULL;
   /* lazy per-class index of singleton histories (h->a >= 0 && h->b != 0) */
   if (!r->sghist_head || r->sghist_hgen != r->hgen || r->sghist_nhist != r->nhist || r->sghist_ncls != c->nclasses) {
     int nc = c->nclasses, nh = r->nhist;
@@ -22424,6 +22465,7 @@ int elab_singleton_made(Compiler *c, int cls, int at, const char *own) {
   for (int i = 0; i < r->nsgm && o != ELAB_YES; i++) {
     const struct LrSgMaker *m = &r->sgm[i];
     if ((m->cls != cls && m->cls != LR_SG_ANY) || (oh && lr_hist_holds(oh, m->node))) continue;
+    if (m->cls == cls && own && !undone && lr_extend_brings(c, m->node, own)) continue;
     int w = lr_sg_when(c, m->node, 0, m->sure, p);
     if (w == ELAB_YES && m->cls == LR_SG_ANY) w = ELAB_UNKNOWN;
     if (w != ELAB_NO || late) o = w == ELAB_NO ? ELAB_UNKNOWN : w;
@@ -32720,6 +32762,7 @@ void elab_free(Compiler *c) {
   free(r->names); free(r->cb_names); free(r->defs); free(r->accs); free(r->als); free(r->dms); free(r->hc_names); free(r->reopens); free(r->refl); free(r->anon_blocks); free(r->anon_jr);
   anh_free(&r->path_w_names);
   free(r->sghist_head); free(r->sghist_next);
+  free(r->removes);
   for (int i = 0; i < r->nsrcw; i++) free(r->srcw[i].name);
   free(r->srcw); free(r->srcw_by_node); free(r->srcw_nx); free(r->srcw_first); free(r->srcw_last); anh_free(&r->srcw_names);
   free(r->cs_calls);

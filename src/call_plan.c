@@ -8874,7 +8874,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
      entry's cells (cplan_cmethod_presence) asks only where it does not
      hold, and an instance-side reader leaves a class-side capture on the
      entry. */
-  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg)) {
+  if ((flags & CT_CAPTURE) && p.region < 0 && elab_method_reflected(c, name, sg) && !(sg && conditional_guard_method_side(c, rcls, 1, name) >= 0)) {
     ml->kind = ML_TABLE;
     ml->why = MLW_UNPLACED;
     ml->n = 0;
@@ -10168,7 +10168,7 @@ static int cplan_presence_asks(Compiler *c, int id, int cls, const char *name) {
   return id >= 0 && cls >= 0 &&
          (ct_version_named(c, name) || conditional_guard_method_side(c, cls, 1, name) >= 0) &&
          (ver_cside_reads(c, cls, name) || !cplan_cmethod_later(c, id, cls, name)) &&
-         !respond_to_missing_cmethod_answers(c, id, cls) && (!elab_method_reflected(c, name, 1) || ver_cside_reads(c, cls, name));
+         !respond_to_missing_cmethod_answers(c, id, cls) && (!elab_method_reflected(c, name, 1) || ver_cside_reads(c, cls, name) || conditional_guard_method_side(c, cls, 1, name) >= 0);
 }
 static int ver_entry_vis(const Compiler *c, int scope) {
   for (int i = 0; i < c->nver_entries; i++)
@@ -10967,6 +10967,14 @@ int cplan_cells_testable(Compiler *c, const CplanCells *cs) {
     LocalVar *v = cs->vis[i][0] ? comp_gvar(c, cs->vis[i] + 1) : NULL;
     if (cs->vis[i][0] && (!v || (repr_slot_kind(c, v) != RK_SCALAR && repr_slot_kind(c, v) != RK_BOXED) || cplan_cell_dropped(c, v))) return 0;
   }
+  return 1;
+}
+/* See call_plan.h. */
+int cplan_class_guarded_cells(Compiler *c, int cls, const char *name, int mask, CplanCells *out) {
+  if (!cplan_guarded_presence_side(c, -1, cls, 1, name, 0, out)) return 0;
+  mask_presence_cells(out, mask);
+  if (!out->n || !cplan_cells_testable(c, out)) return 0;
+  for (int i = 0; i < out->n; i++) if (cplan_cell_dropped(c, comp_gvar(c, out->cell[i] + 1))) return 0;
   return 1;
 }
 /* ...one arm of list l: class k's answer, from cells *cs where some (PRA_CELLS, or the answer they fix) or
@@ -16871,7 +16879,8 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
   }
   if (!mod) return sg ? CP_ABSENT_SG : nd && entry ? CP_ABSENT_RECV : CP_ABSENT_INST;
   int made = elab_singleton_made(c, cls, id, name);
-  return made == ELAB_YES ? CP_ABSENT_SG : made == ELAB_NO ? CP_ABSENT_MODULE : CP_ABSENT_UNTOLD;
+  /* (an extend a rescue may have skipped: its NameError is raised, by the likelier of the two names) */
+  return made == ELAB_YES ? CP_ABSENT_SG : made == ELAB_NO || elab_begin_extend_brings(c, cls, name) ? CP_ABSENT_MODULE : CP_ABSENT_UNTOLD;
 }
 /* Is a class method `name` of cls one that no def, alias or define_method
    of the program makes (no version of the name), where the record proves

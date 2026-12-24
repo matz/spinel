@@ -14831,8 +14831,9 @@ typedef struct {
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
 /* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
-   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and plain `begin`: no block,
-   rescue or other construct between? */
+   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and the clauses of a begin: no
+   block or other construct between? (The cell is set after the extend in its own list, so an extend a rescue skips
+   sets none.) */
 static int ext_under_branches(Compiler *c, int stmt, int body) {
   const int *par = comp_parent_map(c);
   if (!par || body < 0) return 0;
@@ -14840,15 +14841,11 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
     if (n == body) return 1;
     switch (nt_kind(c->nt, n)) {
       case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
-      case NK_AndNode: case NK_OrNode: break;
+      case NK_AndNode: case NK_OrNode:
+      case NK_BeginNode: case NK_RescueNode: case NK_EnsureNode: break;
       /* (a loop of the body's own: an extend run once or more mixes the module in once, one never run not at all,
          as one under a condition) */
       case NK_WhileNode: case NK_UntilNode: case NK_ForNode: break;
-      /* (a plain `begin ... end`, the body of `begin ... end while c`) */
-      case NK_BeginNode:
-        if (nt_ref(c->nt, n, "rescue_clause") >= 0 || nt_ref(c->nt, n, "ensure_clause") >= 0 ||
-            nt_ref(c->nt, n, "else_clause") >= 0) return 0;
-        break;
       default: return 0;
     }
   }
@@ -14877,6 +14874,22 @@ static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
   nt_node_set_arr(nt, list, "body", nb, bn);
   free(nb);
   nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+}
+/* Is extend stmt of ci in a begin with a rescue, an else or an ensure, where the program removes a method of its
+   module mod or of ci's class side? (The record then follows no removal past the begin: the extend is left out, as
+   any under a construct it does not read.) */
+static int ext_begin_removed(Compiler *c, int stmt, int body, int ci, int mod) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int in = 0;
+  for (int n = par ? par[stmt] : -1; n >= 0 && n != body && !in; n = par[n])
+    in = nt_kind(nt, n) == NK_BeginNode && (nt_ref(nt, n, "rescue_clause") >= 0 || nt_ref(nt, n, "else_clause") >= 0 ||
+                                            nt_ref(nt, n, "ensure_clause") >= 0);
+  if (!in) return 0;
+  if (mod < 0 || elab_class_removes(c, ci, 1) || elab_class_removes(c, mod, 0)) return 1;
+  for (int i = 0; i < c->classes[mod].nincluded_mods; i++)
+    if (elab_class_removes(c, c->classes[mod].included_mods[i], 0)) return 1;
+  return 0;
 }
 static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
   int nmx = 0;
@@ -14907,6 +14920,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
                                            "the class body (see docs/limitations.md)");
       if (mx[i].body <= 0 && (mx[i].kind != LR_EXTEND || !ext_under_branches(c, mx[i].node, fbody))) continue;
+      if (mx[i].body <= 0 && ext_begin_removed(c, mx[i].node, fbody, ci, elab_mixin_module(c, &mx[i]))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }

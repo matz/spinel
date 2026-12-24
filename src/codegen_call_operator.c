@@ -1870,6 +1870,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
                     "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
                     "sp_class_eq(sp_poly_get_class(_t%d), _t%d)", t, t, t, t, k, t, k);
+      /* (the compiler's name of a class each run of a `Class.new` site makes afresh, which only the
+         compiler's own tests name: an instance of any class the site made, by the box's site id) */
+      NodeKind ak = nt_kind(nt, argv[0]);
+      int kc = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
+      if (kc >= 0 && cplan_rt_site(c, kc) && sp_streq(nt_str(nt, argv[0], "name"), c->classes[kc].name))
+        buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, kc);
       /* A boxed receiver keeps its singleton class id. Count it with
          its visible class unless the singleton itself answers the call. */
       int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;

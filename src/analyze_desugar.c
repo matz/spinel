@@ -48165,29 +48165,63 @@ static int alias_exc_reopen_has(const NodeTable *nt, const char *root, const cha
     if (!sp_streq(a, cls) && is_builtin_exception_name(a) && alias_class_defines(nt, a, meth, n0)) return 1;
   return 0;
 }
-/* Does a module of the program define meth in its body? */
-static int alias_exc_module_defines(const NodeTable *nt, const char *meth, int n0) {
+/* May including the module named mn give meth: a module of the program of that
+   name makes it in its body, or mixes others in? One the program does not
+   write with `module` (`M = Module.new`) may, but for the builtins. */
+static int alias_exc_module_gives(const NodeTable *nt, const char *mn, const char *meth, int n0) {
+  int seen = 0;
   for (int m = 0; m < n0; m++) {
     if (nt_kind(nt, m) != NK_ModuleNode) continue;
-    int body = nt_ref(nt, m, "body"), n = 0;
-    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    int cp = nt_ref(nt, m, "constant_path"), body = nt_ref(nt, m, "body"), n = 0;
+    const char *nm = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!nm || !sp_streq(nm, mn)) continue;
+    seen = 1;
+    if (body < 0) continue;
+    if (nt_kind(nt, body) != NK_StatementsNode) return 1;
+    const int *st = nt_arr(nt, body, "body", &n);
     for (int k = 0; k < n; k++) {
-      const char *nw = nt_kind(nt, st[k]) == NK_DefNode ? nt_str(nt, st[k], "name") : NULL, *od = NULL;
-      if (!nw) alias_pair_names(nt, st[k], &nw, &od);
-      if (nw && sp_streq(nw, meth)) return 1;
+      const char *nw = NULL, *od = NULL;
+      NodeKind sk = nt_kind(nt, st[k]);
+      if (sk == NK_DefNode) nw = nt_str(nt, st[k], "name");
+      else alias_pair_names(nt, st[k], &nw, &od);
+      if (nw) { if (sp_streq(nw, meth)) return 1; continue; }
+      if (sk == NK_IfNode || sk == NK_UnlessNode) return 1;
+      const char *cn = sk == NK_CallNode ? nt_str(nt, st[k], "name") : NULL;
+      if (!cn) continue;
+      if (sp_streq(cn, "include") || sp_streq(cn, "prepend")) return 1;
+      int ac = 0;
+      const int *av = nt_call_args(nt, st[k], &ac);
+      for (int i = 0; i < ac; i++) {   /* (attr_reader, define_method, or a def under `private`) */
+        const char *v = nt_kind(nt, av[i]) == NK_DefNode ? nt_str(nt, av[i], "name") : sym_or_str_literal(nt, av[i]);
+        if (v && sp_streq(v, meth)) return 1;
+      }
     }
+  }
+  return !seen && !sp_streq(mn, "Comparable") && !sp_streq(mn, "Enumerable") && !sp_streq(mn, "Kernel");
+}
+/* May the modules call mixes in (`include A, B`) give meth? */
+static int alias_exc_mix_gives(const NodeTable *nt, int call, const char *meth, int n0) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, call, &ac);
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_SymbolNode) continue;   /* (`send(:include, M)`) */
+    const char *mn = nt_kind(nt, av[i]) == NK_ConstantReadNode || nt_kind(nt, av[i]) == NK_ConstantPathNode ? nt_str(nt, av[i], "name") : NULL;
+    if (!mn || alias_exc_module_gives(nt, mn, meth, n0)) return 1;
   }
   return 0;
 }
-/* Is a module mixed into class cn, in a body of it or by `cn.include M`? */
-static int alias_exc_mixes(const NodeTable *nt, const char *cn, int n0) {
+/* May a module mixed into class cn, in a body of it or by `cn.include M`, give meth? */
+static int alias_exc_mixes(const NodeTable *nt, const char *cn, const char *meth, int n0) {
   for (int m = 0; m < n0; m++) {
     if (nt_kind(nt, m) == NK_CallNode) {
       const char *nm = nt_str(nt, m, "name");
-      int r = nt_ref(nt, m, "receiver");
-      if (nm && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), cn) &&
-          (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "send") ||
-           sp_streq(nm, "public_send") || sp_streq(nm, "__send__"))) return 1;
+      int r = nt_ref(nt, m, "receiver"), ac = 0;
+      if (!nm || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name"), cn)) continue;
+      if (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__")) {
+        const int *av = nt_call_args(nt, m, &ac);
+        nm = ac > 0 ? sym_or_str_literal(nt, av[0]) : NULL;
+      }
+      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) && alias_exc_mix_gives(nt, m, meth, n0)) return 1;
       continue;
     }
     const char *c = class_def_is_class(nt, m) ? class_def_name(nt, m) : NULL;
@@ -48195,17 +48229,16 @@ static int alias_exc_mixes(const NodeTable *nt, const char *cn, int n0) {
     const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
     for (int k = 0; k < n; k++) {
       const char *nm = nt_kind(nt, st[k]) == NK_CallNode ? nt_str(nt, st[k], "name") : NULL;
-      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"))) return 1;
+      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend")) && alias_exc_mix_gives(nt, st[k], meth, n0)) return 1;
     }
   }
   return 0;
 }
 /* May a module mixed into cls, or into a class above it, give meth? */
 static int alias_exc_mixin_gives(const NodeTable *nt, const char *cls, const char *root, const char *meth, int n0) {
-  if (!alias_exc_module_defines(nt, meth, n0)) return 0;
   const char *a = cls;
   for (int hop = 0; a && hop < 16 && !is_builtin_exception_name(a); hop++) {
-    if (alias_exc_mixes(nt, a, n0)) return 1;
+    if (alias_exc_mixes(nt, a, meth, n0)) return 1;
     const char *sup = NULL;
     for (int m = 0; m < n0 && !sup; m++) {
       const char *cn = class_def_is_class(nt, m) ? class_def_name(nt, m) : NULL;
@@ -48215,7 +48248,7 @@ static int alias_exc_mixin_gives(const NodeTable *nt, const char *cls, const cha
     a = sup;
   }
   for (int i = 0; (a = builtin_ancestor_at(root, i)); i++)
-    if (alias_exc_mixes(nt, a, n0)) return 1;
+    if (alias_exc_mixes(nt, a, meth, n0)) return 1;
   return 0;
 }
 /* `alias_method :old, :message` in an exception class, of Exception's own

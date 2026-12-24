@@ -1,0 +1,13 @@
+[1, false]
+[Under, "s", [2], 3]
+10
+[:other, Apart, nil]
+TypeError
+"singleton method called for a different object"
+"singleton method called for a different object"
+[Under, 7, [], 0]
+[:later, 7]
+"wrong number of arguments (given 2, expected 1)"
+[R, 5, 2]
+[R, "a", 1]
+[Q, 2.5, 1]

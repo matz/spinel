@@ -30849,12 +30849,13 @@ void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *s
   view_unwind(args_mark);
 }
 
-/* Dispatch a boxed value or a Method without a single static target.
+/* Dispatch a boxed value or a Method without a single static target
+   (held: the targets are all the program captures, not this one's own).
    Snapshot the receiver before the arguments, then check the unbound flag
    and dispatch by function. Each arm checks its owner's receiver type.
    A builtin with no compiled arm raises NotImplementedError. */
 static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv, int argc,
-                                  const CplanHeldMethod *targets, int nheld, Buf *b) {
+                                  const CplanHeldMethod *targets, int nheld, int held, Buf *b) {
   if (!nheld) return 0;
   int tu = ++g_tmp, to = ++g_tmp, tr = ++g_tmp;
   buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tu, " ", b);
@@ -30875,7 +30876,7 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
   Repr slot = emit_bind_call_slot(c, id, tr, b);
   char owner[80];
   snprintf(owner, sizeof owner, "((sp_BoundMethod *)_t%d.v.p)->owner", tu);
-  int dispatch = nheld > 1 || !targets[0].singleton_ci;
+  int dispatch = held || nheld > 1 || !targets[0].singleton_ci;
   for (int i = 0; i < nheld; i++) {
     if (dispatch)
       buf_printf(b, "if (((sp_BoundMethod *)_t%d.v.p)->fn == (sp_int)(uintptr_t)&%s) { ", tu, mc_method(c, &c->scopes[targets[i].mi]));
@@ -30901,7 +30902,7 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
     if (dispatch) buf_puts(b, " }\nelse ");
   }
   if (dispatch)
-    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind_call of an UnboundMethod held in a variable, of a builtin method or one no arm is made for, is not modeled\"); ");
   buf_printf(b, "_t%d; })", tr);
   view_unwind(args_mark);
   return 1;
@@ -30916,7 +30917,7 @@ int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc
   else if (r.as_ty != TY_METHOD || cplan_method_call(c, id).mi >= 0) return 0;
   int nheld;
   const CplanHeldMethod *targets = cplan_held_methods(c, &nheld);
-  return emit_bind_call_methods(c, id, recv, argv, argc, targets, nheld, b);
+  return emit_bind_call_methods(c, id, recv, argv, argc, targets, nheld, 1, b);
 }
 
 /* `um.bind_call(obj, args...)` on a known capture. A singleton method
@@ -30932,7 +30933,7 @@ int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, c
     if (nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
     CplanHeldMethod targets[2 * (VER_MAX_ARMS + 1)];
     int n = cplan_singleton_bind_targets(c, plan, targets);
-    return emit_bind_call_methods(c, id, recv, argv, argc, targets, n, b);
+    return emit_bind_call_methods(c, id, recv, argv, argc, targets, n, 0, b);
   }
   int target = plan->mi;
   if (target < 0 || plan->dispatch == CP_SWITCH) return 0;

@@ -4481,11 +4481,13 @@ static int emit_bind_held(Compiler *c, int id, int recv, const int *argv, int ar
   buf_printf(b, "sp_BoundMethod *_t%d = (sp_BoundMethod *)_t%d.v.p; ", source, tu);
   BopCtx x = {0}; x.id = id; x.recv = recv;
   for (int i = 0; i < n; i++) {
+    /* (a singleton method's bind has no typed form to share: the error below) */
+    if (targets[i].singleton_ci) continue;
     buf_printf(b, "if (_t%d->fn == (sp_int)(uintptr_t)&%s) _t%d = ", source, mc_method(c, &c->scopes[targets[i].mi]), tr);
     if (!emit_method_bind_target(c, &x, b, targets[i].mi, targets[i].capture, source)) { buf_erase(b, start, b->len - start); return 0; }
     buf_puts(b, ";\nelse ");
   }
-  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method, is not modeled\"); ");
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: bind of an UnboundMethod held in a variable, of a builtin method or one no arm is made for, is not modeled\"); ");
   if (repr_of(c, id).kind == RK_BOXED) {
     char tt[24]; snprintf(tt, sizeof tt, "_t%d", tr);
     emit_boxed_text(c, TY_METHOD, tt, b);

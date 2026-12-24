@@ -15590,6 +15590,15 @@ int cplan_bind_call_entry(Compiler *c, int id, int cls, int mi, CplanInstanceArm
   return 1;
 }
 
+/* The name every parent of capture mn's Method is written by: its own, or
+   its receiver's where mn is a super_method. NULL where an alias of the name
+   can add a step to the parent chain, even one of the same name. */
+static const char *singleton_parent_name(Compiler *c, int mn) {
+  int origin = nt_name_is(c->nt, mn, SYM_SUPER_METHOD) ? method_receiver_lookup(c, mn) : mn;
+  const char *name = origin >= 0 ? method_sym_arg(c, origin) : NULL;
+  return name && !an_aliases_name(c, name, NULL) ? name : NULL;
+}
+
 /* A held method needs an addressable function. Use the same rule for
    captures, prototypes and bodies, including live proc-form clones. */
 int scope_is_emitted(Compiler *c, int s) {
@@ -15598,17 +15607,32 @@ int scope_is_emitted(Compiler *c, int s) {
            scope_is_shadowed(c, s) || comp_scope_copied_away(c, s));
 }
 
-static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *seen, int mi, int capture) {
-  if (mi < 0 || seen[mi]) return;
+static int singleton_bind_target(Compiler *c, int mn, int mi, const char *name, CplanHeldMethod *out);
+/* parent: mi is no method the capture itself takes, but one a super_method
+   of the Method it made can answer. */
+static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *seen, int mi, int capture, int parent) {
+  if (mi < 0) return;
   const Scope *s = &c->scopes[mi];
+  CplanHeldMethod t = { .mi = mi, .capture = capture };
+  if (s->is_cmethod) {
+    /* The function tells a singleton method, and its one owner whom it
+       binds to. A function captured as two owners' method (an alias in a
+       subclass) tells neither, and keeps the dispatch's explicit error. */
+    const char *name = parent || nt_name_is(c->nt, capture, SYM_SUPER_METHOD) ? singleton_parent_name(c, capture) : NULL;
+    if (parent && !name) return;
+    if (!singleton_bind_target(c, parent ? -1 : capture, mi, name, &t)) return;
+    for (int i = 0; seen[mi] && i < m->nheld; i++)
+      if (m->held[i].mi == mi && m->held[i].singleton_ci != t.singleton_ci) m->held[i].singleton_ci = -1;
+  }
+  if (seen[mi]) return;
   if (s->class_id < 0 && (!bam_builtin_sym(c, mi, NULL) || bam_poly_wrapper(c, mi))) return;
-  if (s->is_cmethod || s->entry || !scope_is_emitted(c, mi)) return;
+  if (s->entry || !scope_is_emitted(c, mi)) return;
   seen[mi] = 1;
   if (m->nheld == m->cheld) {
     m->cheld = m->cheld ? 2 * m->cheld : 8;
     m->held = sp_xrealloc(m->held, (size_t)m->cheld * sizeof *m->held);
   }
-  m->held[m->nheld++] = (CplanHeldMethod){ .mi = mi, .capture = capture };
+  m->held[m->nheld++] = t;
 }
 
 /* The table alone can name a later installation. Prove a fixed
@@ -15633,29 +15657,30 @@ int cplan_singleton_bind_targets(Compiler *c, const CallPlan *p, CplanHeldMethod
   else if (!cplan_singleton_capture_fixed(c, p->method_node, p->mi)) return 0;
   int mn = p->method_node;
   const char *name = NULL;
-  if (nt_name_is(c->nt, mn, SYM_SUPER_METHOD)) {
-    int origin = method_receiver_lookup(c, mn);
-    name = origin >= 0 ? method_sym_arg(c, origin) : NULL;
-    /* Even a same-name alias can add a step to the parent chain. */
-    if (!name || an_aliases_name(c, name, NULL)) return 0;
-  }
+  if (nt_name_is(c->nt, mn, SYM_SUPER_METHOD) && !(name = singleton_parent_name(c, mn))) return 0;
   int to[2 * (VER_MAX_ARMS + 1)];
   to[0] = p->mi;
   int n = p->dispatch == CP_SWITCH ? cplan_method_held(c, p->mi, mn, to) : 1;
-  for (int i = 0; i < n; i++) {
-    int sg, mi = to[i];
-    const char *builtin;
-    if (mi < 0 || !c->scopes[mi].is_cmethod || !scope_is_emitted(c, mi)) return 0;
-    int owner = cplan_method_owner(c, mn, mi, 0, &sg, &builtin);
-    if (!sg || owner < 0 || c->classes[owner].is_builtin_const || cplan_rt_site(c, owner)) return 0;
-    int src = proc_form_source(c, mi);
-    const Scope *body = &c->scopes[src >= 0 ? src : mi];
-    const char *defined = comp_scope_def_name(c, body);
-    if (name && (!defined || !sp_streq(name, defined))) return 0;
-    if (!an_singleton_bind_shared(c, body)) return 0;
-    out[i] = (CplanHeldMethod){ .mi = mi, .capture = mn, .singleton_ci = owner + 1 };
-  }
+  for (int i = 0; i < n; i++)
+    if (!singleton_bind_target(c, mn, to[i], name, &out[i])) return 0;
   return n;
+}
+
+/* One function a singleton capture mn (-1: a parent of one) can hold, and
+   the class it binds to. With name, the method must be written by it. */
+static int singleton_bind_target(Compiler *c, int mn, int mi, const char *name, CplanHeldMethod *out) {
+  int sg;
+  const char *builtin;
+  if (mi < 0 || !c->scopes[mi].is_cmethod || !scope_is_emitted(c, mi)) return 0;
+  int owner = cplan_method_owner(c, mn, mi, 0, &sg, &builtin);
+  if (!sg || owner < 0 || c->classes[owner].is_builtin_const || cplan_rt_site(c, owner)) return 0;
+  int src = proc_form_source(c, mi);
+  const Scope *body = &c->scopes[src >= 0 ? src : mi];
+  const char *defined = comp_scope_def_name(c, body);
+  if (name && (!defined || !sp_streq(name, defined))) return 0;
+  if (!an_singleton_bind_shared(c, body)) return 0;
+  *out = (CplanHeldMethod){ .mi = mi, .capture = mn, .singleton_ci = owner + 1 };
+  return 1;
 }
 
 /* Collect once after representation settles, before any emitter opens
@@ -15676,12 +15701,14 @@ void cplan_record_held_methods(Compiler *c) {
     if (bind || cplan_versioned_capture(c, mi)) {
       int *overrides;
       int nf = an_unbound_alternatives(c, id, &overrides);
-      for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id);
+      for (int j = 0; j < nf; j++) held_method_add(c, m, seen, overrides[j], id, 1);
       free(overrides);
       if (mi >= 0) {
+        /* (a singleton capture that can name a later definition proves no function) */
+        if (c->scopes[mi].is_cmethod && !cplan_versioned_capture(c, mi) && !cplan_singleton_capture_fixed(c, id, mi)) continue;
         int to[2 * (VER_MAX_ARMS + 1)];
         int count = cplan_method_held(c, mi, id, to);
-        for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id);
+        for (int j = 0; j < count; j++) held_method_add(c, m, seen, to[j], id, 0);
         continue;
       }
     }
@@ -15691,9 +15718,13 @@ void cplan_record_held_methods(Compiler *c) {
     int count = instance_targets(c, id, repr_of(c, recv).as_ty, &targets, forwarded);
     /* A capture exists even when its parent is not representable.
        The super_method plan distinguishes such a parent from nil. */
-    for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id);
+    for (int j = 0; j < count; j++) held_method_add(c, m, seen, targets[j], id, 0);
     free(targets);
   }
+  int kept = 0;
+  for (int i = 0; i < m->nheld; i++)
+    if (m->held[i].singleton_ci >= 0) m->held[kept++] = m->held[i];
+  m->nheld = kept;
   for (int i = 0; i < m->nheld; i++) m->held[i].forwarded = forwarded[m->held[i].mi];
   free(forwarded);
   free(seen);

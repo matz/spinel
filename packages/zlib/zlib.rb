@@ -304,18 +304,21 @@ module Zlib
     #
     # `buffer` is a String the output replaces the bytes of, and the answer.
     def inflate(str, buffer: nil)
-      unless buffer.nil? || buffer.respond_to?(:to_str)
-        raise TypeError, "no implicit conversion of #{buffer.class} into String"
-      end
-      out = inflate_output(str)
-      unless buffer.nil?
-        encoding = buffer.encoding
-        buffer.replace(out).force_encoding(encoding)
-        return buffer unless block_given?
-      end
+      out = buffer.nil? ? inflate_output(str) : inflate_into(str, buffer)
       return out unless block_given?
       yield out unless out.empty?
       nil
+    end
+
+    # (apart from #inflate, whose body goes to every call of it)
+    def inflate_into(str, buffer)
+      unless buffer.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{buffer.class} into String"
+      end
+      into = buffer.to_str
+      encoding = into.encoding
+      into.replace(inflate_output(str)).force_encoding(encoding)
+      into
     end
 
     # The rest of the output, then the input that came after the stream. A

@@ -855,6 +855,7 @@ static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", 
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  if (fx_is_stat(r)) return fx_rs_instance("File::Stat", name);
   if (fx_is_numeric_obj(r))
     for (int i = 0; fx_numeric_names[i]; i++)
       if (!strcmp(name, fx_numeric_names[i])) return 1;
@@ -1632,6 +1633,8 @@ static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal
                              sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  /* (a File::Stat has the methods of a stream in the table of the runtime) */
+  if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
   if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
       !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))

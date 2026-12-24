@@ -927,6 +927,7 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv);
 static void fx_gvar_set(const char *name, sp_RbVal v);
 static void fx_gvar_alias(sp_sym from, const char *old);
 static int fx_is_io(sp_RbVal v);
+static int fx_is_stat(sp_RbVal v);
 static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);

@@ -637,6 +637,7 @@ static const struct {
      which is Enumerable */
   { "IO", "Object", "Enumerable", 0 },
   { "File", "IO", NULL, 0 },
+  { "File::Stat", "Object", "Comparable", 0 },
   { "BasicSocket", "IO", NULL, 0 },
   { "IPSocket", "BasicSocket", NULL, 0 },
   { "TCPSocket", "IPSocket", NULL, 0 },
@@ -4148,11 +4149,11 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   }
   /* Comparable#between? and #clamp from the operators, which answer from
      <=> (fx_comparable) */
-  if (argc == 2 && fx_is_fx_object(r) && !strcmp(name, "between?") && fx_is_a(r, fx_builtin("Comparable"))) {
+  if (argc == 2 && (fx_is_fx_object(r) || fx_is_stat(r)) && !strcmp(name, "between?") && fx_is_a(r, fx_builtin("Comparable"))) {
     *out = sp_box_bool(!sp_poly_truthy(fx_send(r, "<", 1, &argv[0])) && !sp_poly_truthy(fx_send(r, ">", 1, &argv[1])));
     return 1;
   }
-  if ((argc == 1 || argc == 2) && fx_is_fx_object(r) && !strcmp(name, "clamp") && fx_is_a(r, fx_builtin("Comparable"))) {
+  if ((argc == 1 || argc == 2) && (fx_is_fx_object(r) || fx_is_stat(r)) && !strcmp(name, "clamp") && fx_is_a(r, fx_builtin("Comparable"))) {
     *out = fx_object_clamp(r, argc, argv);
     return 1;
   }
@@ -5594,6 +5595,15 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       /* the builtin classes and modules, which Object answers by name
          (fx_builtin) and keeps in no table */
       if (c == L.object) fx_builtin_const_names(a);
+      /* and the nested ones (Process::Status) */
+      else if (c->cls_id < 0) {
+        const size_t len = strlen(c->name);
+        for (int j = 0; j < FX_NBUILTIN_CLASSES; j++) {
+          const char *full = fx_builtin_class_names[j];
+          if (strncmp(full, c->name, len) || strncmp(full + len, "::", 2) || strstr(full + len + 2, "::")) continue;
+          if (!fx_const_gone(c, sp_sym_intern(full + len + 2))) fx_names_push(a, sp_sym_intern(full + len + 2));
+        }
+      }
       /* the classes of the kernel under a class or module of the kernel */
       else if (fx_kernel_cls(c->cls_id)) fx_kernel_const_names(c, a);
       /* the classes of Errno, which fx_builtin makes at their first use */

@@ -1,0 +1,46 @@
+["AF_INET", ["127.0.0.1", "80"], "PF_INET", "SOCK_STREAM", "IPPROTO_TCP", nil, nil]
+#<Addrinfo: 127.0.0.1:80 TCP>
+true
+true
+["AF_INET6", ["::1", "53"], "PF_INET6", "SOCK_DGRAM", "IPPROTO_UDP", nil, nil]
+#<Addrinfo: [::1]:53 UDP>
+true
+true
+["AF_INET", ["127.0.0.1", "0"], "PF_INET", 0, 0, nil, nil]
+#<Addrinfo: 127.0.0.1>
+true
+true
+["AF_UNIX", "foo", "PF_UNIX", "SOCK_STREAM", 0, nil, nil]
+#<Addrinfo: UNIX foo SOCK_STREAM>
+true
+true
+["AF_UNIX", "foo", "PF_UNIX", "SOCK_DGRAM", 0, nil, nil]
+#<Addrinfo: UNIX foo SOCK_DGRAM>
+true
+true
+["AF_INET", ["127.0.0.1", "80"], "PF_INET", "SOCK_STREAM", "IPPROTO_TCP", nil, "host"]
+#<Addrinfo: 127.0.0.1:80 TCP (host)>
+true
+true
+["AF_INET", ["127.0.0.1", "80"], "PF_UNSPEC", 0, 0, nil, nil]
+#<Addrinfo: 127.0.0.1:80>
+true
+true
+[true, "after"]
+99
+SocketError: unknown IP protocol: 99
+SocketError: unknown socktype: 77
+TypeError: unexpected address family
+#<Addrinfo: 127.0.0.1:80 TCP (:http)>
+#<Addrinfo: 127.0.0.1:80 TCP>
+0
+TypeError: no implicit conversion of Symbol into String
+81
+80
+true
+true
+true
+true
+true
+NameError: uninitialized constant Socket::SOCK_NONE
+NameError: uninitialized constant Socket::SOCK_NONE

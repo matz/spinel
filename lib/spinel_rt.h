@@ -13468,6 +13468,7 @@ sp_File *sp_io_for_fd(sp_int fd, const char *mode, sp_bool autoclose);
 sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
 /* Addrinfo.tcp / .udp / .ip: a host name resolved (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_resolve(const char *host, sp_int port, sp_int stype);
+sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype);
 /* Addrinfo#ipv4_loopback? and the other address classes, by index (lib/sp_io.c) */
 sp_bool sp_addrinfo_is(sp_Addrinfo *a, int which);
 /* Addrinfo#family_addrinfo and Addrinfo.getaddrinfo (lib/sp_io.c) */
@@ -13484,6 +13485,9 @@ sp_int sp_sock_port_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
 /* Addrinfo.new(sockaddr, family, socktype, protocol) (lib/sp_io.c) */
 sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_RbVal proto);
+sp_PolyArray *sp_addrinfo_mdump(sp_Addrinfo *a);
+sp_RbVal sp_addrinfo_mdump_boxed(sp_RbVal v);
+sp_RbVal sp_addrinfo_mload(sp_RbVal data);
 const char *sp_addrinfo_inspect(sp_Addrinfo *a);
 const char *sp_addrinfo_inspect_sockaddr(sp_Addrinfo *a);
 sp_Addrinfo *sp_addrinfo_unix(const char *path, sp_int stype);

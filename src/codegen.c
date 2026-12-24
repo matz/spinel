@@ -25610,6 +25610,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
     buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
+    if (sp_feature_required("socket"))
+      buf_puts(b, "  sp_marshal_v.addrinfo_dump = sp_addrinfo_mdump_boxed;\n  sp_marshal_v.addrinfo_load = sp_addrinfo_mload;\n");
   }
   if (g_cgp.gen_obj_hash)
     buf_puts(b, "  sp_obj_to_hash_fn = sp_obj_to_hash;\n");

@@ -4368,6 +4368,22 @@ sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype) {
 }
 sp_int sp_sock_port_arg(sp_RbVal v) { return sp_sock_port_arg_st(v, 0); }
 
+/* sp_addrinfo_resolve of a boxed port: an Integer, digits, nil for 0, or a
+   service's name, which #inspect shows after the host as CRuby's does */
+sp_Addrinfo *sp_addrinfo_resolve_port(const char *host, sp_RbVal port, sp_int stype) {SP_GC_ROOT_STR(host);SP_GC_ROOT_RBVAL(port);
+  extern const char *sp_poly_arg_str_chk_slow(sp_RbVal v);
+  if (port.tag != SP_TAG_INT && port.tag != SP_TAG_NIL && !sp_rbval_is_string(port))
+    port = sp_box_str_new(sp_poly_arg_str_chk_slow(port));
+  sp_Addrinfo *a = sp_addrinfo_resolve(host, sp_sock_port_arg_st(port, stype), stype);
+  const char *s = sp_rbval_is_string(port) ? sp_rbval_string_bytes(port) : "";
+  if (s[strspn(s, "0123456789")]) {
+    SP_GC_ROOT(a);
+    const char *cn = sp_sprintf("%s:%s", a->canon ? a->canon : "", s);
+    sp_gc_wb((void *)a); a->canon = sp_str_retained(cn);
+  }
+  return a;
+}
+
 /* An AF_UNIX Addrinfo of the path's bytes, NULs and all (an abstract name
    is "\0name"), longer than sun_path refused as CRuby refuses it */
 static sp_Addrinfo *sp_addrinfo_unix_bytes(const char *p, size_t n, sp_int stype) {
@@ -4598,6 +4614,96 @@ sp_Addrinfo *sp_addrinfo_from(sp_RbVal sa, sp_RbVal family, sp_RbVal stype, sp_R
   a->protocol = pr;
   return a;
 }
+/* Addrinfo#marshal_dump: [family, [address, port] or the path, protocol
+   family, socket type, protocol, canonical name, the name #inspect shows],
+   the numbers by their constants' names, as CRuby's */
+static const char *sp_sock_const_name(const char *prefix, sp_int v);
+static void sp_mdump_push(sp_PolyArray *r, const char *prefix, sp_int v, const char *what) {
+  SP_GC_ROOT(r);
+  const char *n = sp_sock_const_name(prefix, v);
+  if (!n) sp_raise_cls("SocketError", sp_sprintf("unknown %s: %lld", what, (long long)v));
+  sp_PolyArray_push(r, sp_box_str_new(sp_sprintf("%s%s", prefix, n)));
+}
+static sp_RbVal sp_mdump_bytes(const char *s) {
+  char *b = (char *)sp_str_from_bytes(s, (size_t)sp_str_byte_len(s));
+  sp_str_mark_binary(b);
+  return sp_box_str_new(b);
+}
+sp_PolyArray *sp_addrinfo_mdump(sp_Addrinfo *a) {
+  SP_GC_ROOT(a);
+  if (a->afamily != AF_UNIX && a->afamily != AF_INET && a->afamily != AF_INET6)
+    sp_raise_cls("SocketError", "getnameinfo: ai_family not supported");
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  sp_mdump_push(r, "AF_", a->afamily, "address family");
+  if (a->afamily == AF_UNIX) sp_PolyArray_push(r, sp_mdump_bytes(a->ip));
+  else {
+    sp_PolyArray *hp = sp_PolyArray_new();
+    sp_PolyArray_push(r, sp_box_poly_array(hp));
+    sp_PolyArray_push(hp, sp_mdump_bytes(a->ip));
+    sp_PolyArray_push(hp, sp_mdump_bytes(sp_sprintf("%lld", (long long)a->port)));
+  }
+  sp_mdump_push(r, "PF_", a->pfamily, "protocol family");
+  if (a->socktype) sp_mdump_push(r, "SOCK_", a->socktype, "socktype"); else sp_PolyArray_push(r, sp_box_int(0));
+  if (a->protocol && (a->pfamily == PF_INET || a->pfamily == PF_INET6))
+    sp_mdump_push(r, "IPPROTO_", a->protocol, "IP protocol");
+  else sp_PolyArray_push(r, sp_box_int(a->protocol));
+  sp_PolyArray_push(r, a->canonname ? sp_box_str_new(a->canonname) : sp_box_nil());
+  sp_PolyArray_push(r, a->canon ? sp_box_str_new(a->canon) : sp_box_nil());
+  return r;
+}
+/* ...and the Addrinfo Marshal.load makes of one: each number by its name or as it is */
+static sp_int sp_mload_const(sp_RbVal v, const char *prefix, const char *what) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (!sp_rbval_is_string(v)) sp_raise_cls("TypeError", "no implicit conversion into String");
+  const char *n = sp_rbval_string_bytes(v);
+  if (strncmp(n, prefix, strlen(prefix)) != 0 || !sp_sock_const_defined(n))
+    sp_raise_cls("TypeError", sp_sprintf("unexpected %s", what));
+  return sp_sock_const(n);
+}
+/* (Marshal.load makes every Array it reads a boxed PolyArray) */
+static int sp_mload_is_array(sp_RbVal v) { return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY && v.v.p; }
+sp_RbVal sp_addrinfo_mload(sp_RbVal d) {
+  extern sp_Addrinfo *sp_addrinfo_new(const char *ip, sp_int port, sp_int stype, sp_int is_unix);
+  extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
+  SP_GC_ROOT_RBVAL(d);
+  if (!sp_mload_is_array(d)) sp_raise_cls("TypeError", "no implicit conversion into Array");
+  sp_RbVal e[7];   /* (d holds them) */
+  for (int i = 0; i < 7; i++) e[i] = sp_poly_index_poly(d, sp_box_int(i));
+  sp_int af = sp_mload_const(e[0], "AF_", "address family"), pf = sp_mload_const(e[2], "PF_", "protocol family");
+  sp_int st = sp_mload_const(e[3], "SOCK_", "socktype"), pr = sp_mload_const(e[4], "IPPROTO_", "protocol");
+  sp_Addrinfo *a;
+  if (af == AF_UNIX) {
+    if (!sp_rbval_is_string(e[1])) sp_raise_cls("TypeError", "no implicit conversion into String");
+    a = sp_addrinfo_unix_bytes(((const struct sp_String_s *)e[1].v.p)->data, (size_t)((const struct sp_String_s *)e[1].v.p)->len, st);
+  }
+  else {
+    if (!sp_mload_is_array(e[1])) sp_raise_cls("TypeError", "no implicit conversion into Array");
+    sp_RbVal h = sp_poly_index_poly(e[1], sp_box_int(0)), p = sp_poly_index_poly(e[1], sp_box_int(1));
+    if (!sp_rbval_is_string(h) || !sp_rbval_is_string(p)) sp_raise_cls("TypeError", "no implicit conversion into String");
+    sp_net_addr_row row;
+    int port = sp_net_service_port(sp_rbval_string_bytes(p), 0);
+    if (port < 0 || sp_net_getaddrinfo_hints(sp_rbval_string_bytes(h), port, (int)(pf ? pf : af), 0, 0, AI_NUMERICHOST, &row, 1) <= 0) {
+      sp_sock_raise_if_unresolved("getaddrinfo");
+      sp_raise_cls("SocketError", "getaddrinfo: no address");
+    }
+    const char *ip = sp_str_from_bytes(row.ip, strlen(row.ip));
+    SP_GC_ROOT_STR(ip);
+    a = sp_addrinfo_new(ip, port, st, 0);
+  }
+  SP_GC_ROOT(a);
+  a->pfamily = pf; a->protocol = pr;
+  if (sp_rbval_is_string(e[5])) {
+    const char *s = sp_sprintf("%s", sp_rbval_string_bytes(e[5]));
+    sp_gc_wb((void *)a); a->canonname = sp_str_retained(s);
+  }
+  if (sp_rbval_is_string(e[6])) {
+    const char *s = sp_sprintf("%s", sp_rbval_string_bytes(e[6]));
+    sp_gc_wb((void *)a); a->canon = sp_str_retained(s);
+  }
+  return sp_box_addrinfo(a);
+}
+sp_RbVal sp_addrinfo_mdump_boxed(sp_RbVal v) { return sp_box_poly_array(sp_addrinfo_mdump((sp_Addrinfo *)v.v.p)); }
 /* Socket.getaddrinfo(host, port [, family [, socktype]]): a family or socktype
    of 0 (nil) leaves it unrestricted, as in CRuby. */
 sp_PolyArray *sp_sock_getaddrinfo(const char *host, sp_int port, sp_int family, sp_int socktype) {SP_GC_ROOT_STR(host);

@@ -737,7 +737,7 @@ before each `read(2)`.
   `#unpack` are missing, and `SO_LINGER` cannot be read back.
 - `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
   answer the `Socket`; their block forms, which close it after the block, are
-  refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
+  refused. `Addrinfo.foreach` is missing.
 - `#recvfrom_nonblock`, `#sendmsg` and `#recvmsg` are missing; the rest of
   the non-blocking family (`#accept_nonblock`, `#connect_nonblock`,
   `#recv_nonblock`, `#read_nonblock`, `#write_nonblock`, and their

@@ -35004,6 +35004,8 @@ int infer_block_params(Compiler *c) {
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
+      /* (and boxed where a write typed it first, `[1].each { v = 2 }` in the body: the body binds it boxed) */
+      else if (lv->type != TY_POLY && lv_widen(lv, TY_POLY)) changed = 1;
     }
   }
 

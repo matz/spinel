@@ -36901,22 +36901,34 @@ static TyKind chk_type(Compiler *c, int v) {
   TyKind t = comp_ntype(c, v);
   return t == TY_UNKNOWN ? infer_type(c, v) : t;
 }
-/* the program defines a `name` a caller may use in class cls's own reopening */
-static int chk_own_def(Compiler *c, const char *cls, const char *name) {
+/* The `name` the program defines in class cls's own reopening: 0 for none,
+   2 for one that is private or protected where call id runs, else 1. */
+static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
+  int any = 0, shown = 0;
+  for (int i = 0; i < chk_n; i++) {
+    if (!sp_streq(chk_pairs[i][0], cls) || !sp_streq(chk_pairs[i][1], name)) continue;
+    any = 1;
+    if (!sp_streq(chk_pairs[i][2], "private") && !sp_streq(chk_pairs[i][2], "protected")) shown = 1;
+  }
+  if (!shown) return any ? 2 : 0;
   /* (a bare `private` ahead of it is in the class's own table) */
   int k = comp_class_at_ruby_path(c, cls);
-  if (k >= 0 && call_answers(c, -1, k, name, 0, NULL) && cplan_method_vis(c, -1, k, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
-  for (int i = 0; i < chk_n; i++)
-    if (sp_streq(chk_pairs[i][0], cls) && sp_streq(chk_pairs[i][1], name) &&
-        !sp_streq(chk_pairs[i][2], "private") && !sp_streq(chk_pairs[i][2], "protected")) return 1;
+  return k >= 0 && call_answers(c, id, k, name, 0, NULL) && cplan_method_vis(c, id, k, name, 0, NULL) != SP_VIS_PUBLIC ? 2 : 1;
+}
+/* Has a value of class cls a public to_str of the program's? The nearest
+   def decides: a private one of cls's hides Object's. */
+static int chk_public_to_str(Compiler *c, int id, const char *cls) {
+  const char *const from[] = { cls, "Object", "Kernel", "BasicObject" };
+  for (int i = 0; i < 4; i++) {
+    int d = chk_own_def(c, id, from[i], "to_str");
+    if (d) return d == 1;
+  }
   return 0;
 }
-static int chk_own_or_base_def(Compiler *c, const char *cls, const char *name) {
-  return chk_own_def(c, cls, name) || chk_own_def(c, "Object", name) || chk_own_def(c, "Kernel", name) || chk_own_def(c, "BasicObject", name);
-}
-/* ... and exception class k, by a def on its chain or one of a reopened builtin class above it */
-static int chk_exc_def(Compiler *c, int k, const char *name) {
-  if (call_answers(c, -1, k, name, 0, NULL)) return cplan_method_vis(c, -1, k, name, 0, NULL) == SP_VIS_PUBLIC;
+/* ... and exception class k's `name`, by a def on its chain or one of a
+   reopened builtin class above it (chk_own_def's answers) */
+static int chk_exc_def(Compiler *c, int id, int k, const char *name) {
+  if (call_answers(c, id, k, name, 0, NULL)) return cplan_method_vis(c, id, k, name, 0, NULL) == SP_VIS_PUBLIC ? 1 : 2;
   const char *root = NULL, *a;
   for (int q = k, hop = 0; q >= 0 && !root && hop < 32; hop++) {
     if (class_is_exc_reopen(c, q)) { root = c->classes[q].name; break; }
@@ -36924,8 +36936,17 @@ static int chk_exc_def(Compiler *c, int k, const char *name) {
     root = sc >= 0 ? superclass_builtin_exc_name(c, c->nt, sc) : NULL;
     q = sc >= 0 ? const_node_class_index(c, sc) : -1;
   }
-  for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) if (is_exc_name(a) && chk_own_def(c, a, name)) return 1;
+  for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
+    int d = is_exc_name(a) ? chk_own_def(c, id, a, name) : 0;
+    if (d) return d;
+  }
   return 0;
+}
+/* Does String#== ask the == the program gives builtin class cls? Where its
+   value has a public to_str, and whatever the =='s visibility. (Time's is
+   Comparable's, which asks the String's <=>, with none of its own too.) */
+static int chk_str_eq_asks(Compiler *c, int id, const char *cls) {
+  return chk_public_to_str(c, id, cls) && (sp_streq(cls, "Time") || chk_own_def(c, id, cls, "=="));
 }
 /* String#== hands an operand that has a public to_str to the operand's own
    ==. Refuse call `id`, a compare of a String (or of a String Array's or
@@ -36937,19 +36958,19 @@ static void refuse_str_eq_operand(Compiler *c, int id, int v) {
   const char *cls = t == TY_PROC ? "Proc" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : chk_class_of(t);
   if (t == TY_EXCEPTION) {
     int both = 0;
-    for (int k = 0; k < c->nclasses && !both; k++)
-      both = (class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, k, "==") &&
-             (chk_exc_def(c, k, "to_str") || chk_own_or_base_def(c, "Exception", "to_str"));
+    for (int k = 0; k < c->nclasses && !both; k++) {
+      if ((!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)) || !chk_exc_def(c, id, k, "==")) continue;
+      int d = chk_exc_def(c, id, k, "to_str");
+      both = d ? d == 1 : chk_public_to_str(c, id, "Exception");
+    }
     if (!both) return;
     cls = "Exception";
   }
   else {
-    /* (true or false: a literal's own class, else either) */
+    /* (a literal true or false is of its own class, another Boolean of either) */
     NodeKind vk = nt_kind(c->nt, v);
-    if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_own_def(c, "TrueClass", "==")))) cls = "FalseClass";
-    /* (Time's == is Comparable's, which asks the String's <=>) */
-    if (!cls || sp_streq(cls, "String") || !chk_own_or_base_def(c, cls, "to_str") ||
-        (!sp_streq(cls, "Time") && !chk_own_def(c, cls, "=="))) return;
+    if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_str_eq_asks(c, id, "TrueClass")))) cls = "FalseClass";
+    if (!cls || sp_streq(cls, "String") || !chk_str_eq_asks(c, id, cls)) return;
   }
   char msg[320];
   snprintf(msg, sizeof msg, "comparing a String with a value of class %s, for which the program defines to_str, "

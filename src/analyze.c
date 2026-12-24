@@ -45228,7 +45228,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      counts each class that has the method takes, and for a value of any
      other class the call's NoMethodError. The marks find the raise, the
      splat's length and the dispatch, whose first arm takes the fewest) */
-  int arity_marks = given_n >= 0 && recv >= 0 && !odyn && ctor < 0 && nuser == 0 && !idx && variadic != 2 &&
+  int arity_marks = given_n >= 0 && recv >= 0 && ctor < 0 && nuser == 0 && !idx && variadic != 2 &&
                     hi - fixed >= (lo - fixed < 0 ? 0 : lo - fixed);
   if (arity_marks) {
     nt_node_set_int(nt, arm, "sdl_raise", 1);

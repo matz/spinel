@@ -37524,6 +37524,15 @@ int desugar_boxed_splat_arity_raise(Compiler *c) {
     if (fixed > 0) { int fx = hwi_new_int(nt, fixed); cnt = spl_call(nt, cnt, "+", &fx, 1, -1); }
     int other = nt_clone_subtree(nt, first);
     nt_node_set_ref(nt, other, "block", -1);
+    /* (a value of none of those classes may have the name all the same, a Set's take through Enumerable: it
+       keeps the raise) */
+    {
+      int ask[2] = { ast_sym(nt, nm), nt_new_node(nt, "TrueNode") };
+      nt_node_set_str(nt, ask[0], "unescaped", nm);
+      int has = spl_call(nt, nt_clone_subtree(nt, recv), "respond_to?", ask, 2, -1);
+      nt_mark_builtin_call(nt, has);
+      other = disp_choose(nt, has, nt_clone_subtree(nt, rz), other);
+    }
     for (int k = ncls - 1; k >= 0; k--) {
       int l = 0, h = 0; const char *le = NULL, *he = NULL;
       int bounded = builtin_class_arity_spec(cls[k], nm, &l, &h, &le, &he) && he;

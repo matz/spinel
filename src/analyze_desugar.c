@@ -7206,10 +7206,12 @@ static int env_enum_method(const char *n) {
    in codegen poisoned the node-type cache (`!~` bool vs `=~` any, see #3018's
    note), a fresh node types independently (#3019). Receivers without a user
    `=~` (regex operands, bool/nil raises) keep their dedicated paths. */
+static void mark_subtree_ids(const NodeTable *nt, int id, unsigned char *mark);
 int desugar_user_not_match(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
+  int changed = 0, own = -1;
   int n0 = nt->count;
+  unsigned char *asked = NULL;   /* (nodes a defined? reads, which it does not run) */
   static const char *const calls_of[] = { "!~", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
   for (int q = 0; q < ncalls; q++) {
@@ -7219,17 +7221,35 @@ int desugar_user_not_match(Compiler *c) {
     if (!nm || !sp_streq(nm, "!~")) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0) continue;
+    int an = 0; nt_call_args(nt, id, &an);
+    if (an != 1 || nt_ref(nt, id, "block") >= 0) continue;
+    if (!asked) {
+      asked = calloc((size_t)n0 + 1, 1);
+      if (!asked) break;
+      NT_FOREACH_KIND(nt, NK_DefinedNode, d) mark_subtree_ids(nt, nt_ref(nt, d, "value"), asked);
+    }
+    if (asked[id]) continue;
     TyKind rt = infer_type(c, recv);
-    if (!ty_is_object(rt)) continue;
-    int cid = ty_object_class(rt);
-    if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) continue;
-    if (call_target(c, id, cid, "!~", CT_METHODS, NULL) >= 0) continue;  /* user !~ wins */
+    int cid = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (cid >= 0 && call_target(c, id, cid, "!~", CT_METHODS, NULL) >= 0) continue;  /* user !~ wins */
+    if (cid < 0 || call_target(c, id, cid, "=~", CT_METHODS, NULL) < 0) {
+      /* Kernel#!~ is `!(a =~ b)`: where the program has no !~ of its own, and the receiver is none that keeps
+         its own match (a String, a Symbol, a Regexp, nil, true or false) */
+      if (rt == TY_UNKNOWN || rt == TY_STRING || rt == TY_REGEX || rt == TY_NIL || rt == TY_BOOL) continue;
+      /* (a Symbol against a Regexp has no !~ arm, and its =~ does) */
+      if (rt == TY_SYMBOL) { int na = 0; const int *nv = nt_call_args(nt, id, &na); if (infer_type(c, nv[0]) != TY_REGEX) continue; }
+      if (own < 0) own = an_user_defines_method(c, "!~");
+      if (own) continue;
+      /* (a boxed receiver's own =~ is not reached by every operand: left as it was) */
+      if (cid < 0 && rt == TY_POLY && an_user_defines_method(c, "=~")) continue;
+    }
     if (an_interpose_recv_call(c, id, "=~", nt_ref(nt, id, "arguments")) < 0) continue;
     nt_node_set_str(nt, id, "name", "!");
     nt_node_set_ref(nt, id, "arguments", -1);
     changed = 1;
   }
   free(calls);
+  free(asked);
   return changed;
 }
 

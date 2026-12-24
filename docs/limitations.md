@@ -1630,7 +1630,7 @@ flonum (`-0.0`, a NaN, an infinity, a magnitude past 2**256 or below
 separately made objects and `true` for one, and a Hash or a Set under
 `compare_by_identity` keeps two equal such keys made apart as one entry
 (CRuby keeps two). A NaN is so a value too: an Array's `include?`,
-`index`, `rindex`, `count` and `delete`, a Hash key and a Hash's `value?`,
+`index`, `rindex`, `count`, `delete`, `uniq` and the set operations, a Hash key and a Hash's `value?`,
 `key` and `rassoc` find a NaN of the same bits, which finds the one NaN
 object CRuby finds and also a NaN computed apart (`0.0 / 0.0` twice),
 which CRuby misses. `Array#==`, `Array#eql?`, `Hash#==` and `Hash#eql?`

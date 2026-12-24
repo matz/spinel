@@ -9612,7 +9612,20 @@ static int cvb_new_block_call(const NodeTable *nt, int id) {
 }
 /* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
 static int cvb_block_kept(const NodeTable *nt, int id) {
-  return nt_ref(nt, id, "block") >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
+  int blk = nt_ref(nt, id, "block");
+  /* (a bound Method wrapper's `&__bam_b`: a read, which each arm's copy of the call reads again) */
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b")) return 0;
+  return blk >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
+}
+/* Is recv a bound Method wrapper's receiver (`__bam_r[0]`), and nm a class method the program gives builtin bn?
+   The wrapper reads its receiver out of the Method, where the class facts do not follow it. */
+static int cvb_bam_redefined(Compiler *c, int recv, const char *bn, const char *nm) {
+  const NodeTable *nt = c->nt;
+  int r = nt_kind(nt, recv) == NK_CallNode ? nt_ref(nt, recv, "receiver") : -1;
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, r, "name"), "__bam_r")) return 0;
+  int k = comp_builtin_class_named(c, bn);
+  return k >= 0 && call_target(c, -1, k, nm, CT_CMETHOD, NULL) >= 0;
 }
 /* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
 static int cvb_kwh_spreads(const NodeTable *nt, int kwh) {
@@ -9696,7 +9709,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
        call on what is no such builtin is far more likely -- IO.write with
        one argument beside an IO's write -- but CRuby's ArgumentError for
        `@m.kill` on Process) */
-    if (bn && (reflect || carg ||
+    if (bn && (reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                (cvb_builtin_takes_for(c, rs0, bn, nm, argc) &&
                 (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
                  cvb_may_hold_builtin_object(c, rs0, bn))))) {

@@ -28378,8 +28378,35 @@ static int builtin_reopen_call_closed(Compiler *c, int id) {
   int ci = cplan_builtin_reopen_vis_class(c, id, repr_as_ty(c, recv), nm);
   return ci >= 0 && !cplan_has_method_missing(c, id, ci, 0);
 }
-/* Does the program define, alias, undefine or otherwise write the method name `name` on anything (a def, or a Symbol
-   or String of it that is no send's)? */
+/* Does a call of this name write or remove a method by the name it is handed? */
+static int method_writer_call(const NodeTable *nt, int call) {
+  static const char *const W[] = { "define_method", "define_singleton_method", "alias_method", "undef_method",
+                                   "remove_method", "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
+  const char *m = nt_str(nt, call, "name");
+  if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+    int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+    m = ac > 0 && nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value")
+      : ac > 0 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  }
+  for (int i = 0; m && W[i]; i++) if (sp_streq(m, W[i])) return 1;
+  /* (a Struct's or a Data's member is a method it writes) */
+  int recv = nt_ref(nt, call, "receiver");
+  const char *rn = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) ? nt_str(nt, recv, "name") : NULL;
+  return m && rn && ((sp_streq(rn, "Struct") && sp_streq(m, "new")) || (sp_streq(rn, "Data") && sp_streq(m, "define")));
+}
+/* Is a method written under a name read at run time, which any literal may then be? */
+static int program_writes_computed_name(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_CallNode, call) {
+    if (!method_writer_call(nt, call)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, call, &ac);
+    const char *m = nt_str(nt, call, "name");
+    int at = sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send") ? 1 : 0;
+    if (at < ac && nt_kind(nt, av[at]) != NK_SymbolNode && nt_kind(nt, av[at]) != NK_StringNode) return 1;
+  }
+  return 0;
+}
+/* Does the program define, alias, undefine or otherwise write the method name `name` on anything (a def, `alias`,
+   `undef`, or a Symbol or String of it that such a call is handed)? */
 static int program_writes_method_name(Compiler *c, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   const int *up = nt_parents(nt);
@@ -28395,9 +28422,10 @@ static int program_writes_method_name(Compiler *c, const char *name) {
       if (args < 0 || (av && av[0] == n && k2 != NK_SymbolNode)) continue;
       return 1;
     }
-    const char *m = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
-    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) continue;
-    return 1;
+    NodeKind ck = nt_kind(nt, call);
+    if (ck == NK_AliasMethodNode || ck == NK_UndefNode || (ck == NK_CallNode && method_writer_call(nt, call)) ||
+        program_writes_computed_name(nt))
+      return 1;
   }
   return 0;
 }
@@ -28434,12 +28462,23 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
   if (!kernel && !sp_streq(name, "class_eval") && !sp_streq(name, "module_eval")) return 0;
   if (argc > (kernel ? 4 : 3) || nt_safe_nav(nt, id) ||
       nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
+  if (eval_name_written(c, name)) return 0;
   if (kernel ? nt_str(nt, id, "vis_enforce") || (nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) || !recv_has_kernel(c, recv)
              : !nt_is_const_ref_kind(nt_kind(nt, recv)) || infer_type(c, recv) != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
     return 0;
-  if (eval_name_written(c, name)) return 0;
-  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
-  for (int i = 0; i < argc; i++) { buf_puts(b, "(void)("); emit_expr(c, av[i], b); buf_puts(b, "); "); }
+  /* (each runs in turn, what it hoists with it: the receiver, then the arguments) */
+  buf_puts(b, "({ ");
+  for (int i = -1; i < argc; i++) {
+    Buf pre = {0}, val = {0};
+    Buf *sv_pre = g_pre;
+    g_pre = &pre;
+    if (i < 0) emit_expr_for_effect(c, recv, &val);
+    else emit_expr(c, av[i], &val);
+    g_pre = sv_pre;
+    if (pre.p) buf_puts(b, pre.p);
+    buf_printf(b, "(void)(%s); ", val.p ? val.p : "0");
+    free(pre.p); free(val.p);
+  }
   buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s of a runtime string is not supported\"); %s; })",
              name, raise_tail_value_node(c, id));
   return 1;

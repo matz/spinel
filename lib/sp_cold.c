@@ -6119,7 +6119,7 @@ sp_Enumerator *sp_loop_enum(void) {
 /* IO codepoints, bytes, chars and lines are read when the Enumerator is
    walked, retaining its source. */
 enum { SP_IO_EACH_CODEPOINT, SP_IO_EACH_BYTE, SP_IO_EACH_CHAR, SP_IO_EACH_LINE, SP_IO_REVERSE_LINE };
-typedef struct { sp_File *io; int kind; const char *sep; sp_bool chomp; } sp_IOCodepointCap;
+typedef struct { sp_File *io; int kind; const char *sep; sp_bool chomp; sp_int limit; } sp_IOCodepointCap;
 static void sp_io_codepoint_scan(void *p) {
   sp_gc_mark(((sp_IOCodepointCap *)p)->io);
   if (((sp_IOCodepointCap *)p)->sep) sp_mark_string(((sp_IOCodepointCap *)p)->sep);
@@ -6132,7 +6132,7 @@ static void sp_io_codepoint_gen(sp_Fiber *f) {
   }
   else if (cap->kind == SP_IO_EACH_LINE) {
     /* the separator is "\n", another String, or NULL (nil: to the end) */
-    while ((text = sp_File_gets_sep(cap->io, cap->sep, 0, cap->chomp)) != NULL)
+    while ((text = sp_File_gets_sep(cap->io, cap->sep, cap->limit, cap->chomp)) != NULL)
       sp_Fiber_yield(sp_box_obj(sp_String_new_shared(text), SP_BUILTIN_STRBUF));
   }
   else if (cap->kind == SP_IO_REVERSE_LINE) {
@@ -6159,16 +6159,21 @@ sp_Enumerator *sp_io_each_enumerator(sp_File *io, const char *meth) {SP_GC_ROOT(
   sp_Enumerator *e = sp_Enumerator_new_gen(sp_io_codepoint_gen, cap, sp_box_nil());
   return sp_enum_with_src(e, sp_box_obj(io, SP_BUILTIN_IO), meth);
 }
-/* each_line with a separator (NULL for nil) and chomp, read as it is walked;
-   its rewind seeks the stream back to its start as the other IO walks do */
-sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp) {SP_GC_ROOT(io);SP_GC_ROOT_STR(sep);
+/* each_line with a separator (NULL for nil), a limit (0 for none) and chomp,
+   read as it is walked; its rewind seeks the stream back to its start as the
+   other IO walks do */
+sp_Enumerator *sp_io_line_enumerator_lim(sp_File *io, const char *sep, sp_int limit, sp_bool chomp) {SP_GC_ROOT(io);SP_GC_ROOT_STR(sep);
   sp_Enumerator *e = sp_io_each_enumerator(io, SPL("each_line"));
   SP_GC_ROOT(e);
   sp_IOCodepointCap *cap = (sp_IOCodepointCap *)e->gen_cap;
   sp_gc_wb((void *)cap);
   cap->sep = sep;
   cap->chomp = chomp;
+  cap->limit = limit;
   return e;
+}
+sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp) {
+  return sp_io_line_enumerator_lim(io, sep, 0, chomp);
 }
 /* a boxed IO walked as an Enumerable: its each_line Enumerator, boxed (a
    seedless inject or reduce, builtins/enumerable.rb, takes its seed from

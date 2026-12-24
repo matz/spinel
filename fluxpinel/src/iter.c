@@ -21,10 +21,32 @@ typedef struct {
   int walk;               /* src is a walker (sp_enum_walker_boxed) */
   sp_PolyPolyHash *hash;  /* a Hash: src itself, or a poly copy of a typed one */
   sp_int i, last;
+  int mark;               /* the frame of a Hash on the path of the walks, which holds the
+                             next place (sp_hash_iter_relocate), or -1 */
 } FxSeq;
 
+/* A Hash that a block walks: a new key raises, and a delete moves the place
+   of the walk. */
+static int fx_hash_walk(const void *h) {
+  return h ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, h, NULL) : -1;
+}
+static void fx_hash_walked(int *mark) {
+  if (*mark >= 0) sp_poly_recur_pop(*mark);
+}
+#define FX_HASH_WALK(m, h) int SP_CLEANUP(fx_hash_walked) m = fx_hash_walk(h)
+
+/* The next entry of h for the walk of the frame mark: its slot, or -1 at the end. */
+static sp_int fx_hash_step(sp_PolyPolyHash *h, int mark) {
+  const sp_int n = SP_HLEN(h);
+  const sp_int i = sp_poly_recur_stack[mark].hash_next;
+  if (i >= n) return -1;
+  sp_poly_recur_stack[mark].hash_next = i + 1;
+  return h->order[i];
+}
+
 /* The caller roots a FxSeq with this, after fx_seq_open. */
-#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src)
+#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src); \
+  FX_HASH_WALK(fx_seq_mark, (s).hash); (s).mark = fx_seq_mark
 
 static int fx_is_range(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p;
@@ -138,8 +160,8 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->hash) {
-    if (s->i >= SP_HLEN(s->hash)) return 0;
-    sp_int slot = s->hash->order[s->i++];
+    const sp_int slot = fx_hash_step(s->hash, s->mark);
+    if (slot < 0) return 0;
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
     return 1;
   }
@@ -682,6 +704,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 0 && FX_IS("reverse_each")) {
     acc = fx_seq_array(r);
+    /* (from here on a Hash is not walked, its Array is) */
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     for (sp_int i = acc->len - 1; i >= 0; i--) {
       fx_y1(blk, acc->data[i]);
       FX_STOP();
@@ -816,6 +841,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 0 && (FX_IS("sort_by") || FX_IS("sort"))) {
     acc = fx_seq_array(r);
+    if (name[4] != '_') { fx_hash_walked(&fx_seq_mark); fx_seq_mark = -1; }
     sp_PolyArray *keys = NULL;
     SP_GC_ROOT(keys);
     if (name[4] == '_') {
@@ -901,6 +927,8 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       fx_y1(blk, sp_box_poly_array(acc));
       FX_STOP();
     }
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     if (!cons && win->len) {
       fx_y1(blk, sp_box_poly_array(win));
       FX_STOP();

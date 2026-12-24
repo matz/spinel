@@ -2551,7 +2551,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     ((FxMethodValue *)out->v.p)->at = e;
   }
   /* a class method: the one that the class of r keeps, not an instance method of Class */
-  if (m && m->single && r.tag == SP_TAG_CLASS && m == fx_find_smethod(fx_class_value(r), s)) ((FxMethodValue *)out->v.p)->sing = 1;
+  if (m && (m->single || (m->home && m->home_single)) && r.tag == SP_TAG_CLASS && m == fx_find_smethod(fx_class_value(r), s)) ((FxMethodValue *)out->v.p)->sing = 1;
   return 1;
 }
 
@@ -3247,7 +3247,8 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   sp_String *o = sp_String_new(mv->bm.unbound ? "#<UnboundMethod: " : "#<Method: ");
   SP_GC_ROOT(o);
   int meta = !mv->bm.unbound && m && mv->recv.tag == SP_TAG_CLASS && fx_find_smethod(fx_class_value(mv->recv), mv->name) == m;
-  int single = !mv->bm.unbound && m && m->owner && (m->owner->singleton || meta);
+  /* (an alias in the singleton class of an object is that object's, wherever the method comes from) */
+  int single = !mv->bm.unbound && m && m->owner && (m->owner->singleton || meta || (m->home && m->home->singleton));
   /* a builtin singleton method of a class (Array.try_convert): its owner is the singleton class of the class */
   const FxClass *bo = !mv->bm.unbound && !m && mv->recv.tag == SP_TAG_CLASS ? fx_method_value_owner(mv) : NULL;
   if (bo && bo->singleton && bo->attached) single = 1;
@@ -3301,7 +3302,8 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     if (FX_IS("bind") && argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (FX_IS("bind_call") && argc < 1) fx_arity_error(argc, 1, 0, 1);
     if (argc >= 1 && (FX_IS("bind") || FX_IS("bind_call"))) {
-      const FxClass *k = fx_method_value_owner(mv);
+      FxClass *in = mv->m ? (FxClass *)mv->m->home : NULL;
+      const FxClass *k = in ? (mv->m->home_single ? fx_meta_of(in) : in) : fx_method_value_owner(mv);
       if (mv->sing ? !fx_method_value_bindable_class(argv[0], k) : !fx_method_value_bindable(argv[0], k)) {
         if (mv->sing || k->singleton) sp_raise_cls("TypeError", "singleton method called for a different object");
         sp_raise_cls("TypeError", sp_sprintf("bind argument must be an instance of %s", k->name));
@@ -3378,6 +3380,12 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   }
   if (FX_IS("receiver")) { *out = mv->recv; return 1; }
   if (FX_IS("super_method")) { *out = fx_method_value_super(mv); return 1; }
+  /* (an alias of an inherited method: the class of the alias, while a super goes on from the method's) */
+  if (FX_IS("owner") && mv->m && mv->m->home) {
+    FxClass *in = (FxClass *)mv->m->home;
+    *out = fx_class_box(mv->m->home_single ? fx_meta_of(in) : in);
+    return 1;
+  }
   if (FX_IS("owner")) { *out = fx_class_box(fx_method_value_owner(mv)); return 1; }
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */

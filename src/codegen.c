@@ -6057,11 +6057,15 @@ static int mih_reaches_builtin(Compiler *c, int id) {
   return comp_plain_class(c, k) && c->classes[k].core_slot < 0;
 }
 /* (a call of every method of name nm, counted on the name's first scope) */
-static void mih_count_name(Compiler *c, const char *nm) {
+static void mih_count_name(Compiler *c, const char *nm, int arm) {
   unsigned h = sp_strhash(nm) & (unsigned)(c->mih.cap - 1);
   while (c->mih.head[h] >= 0 && !sp_streq(c->scopes[c->mih.head[h]].name, nm))
     h = (h + 1) & (unsigned)(c->mih.cap - 1);
-  if (c->mih.head[h] >= 0) c->mih.calls[c->mih.head[h]]++;
+  int f = c->mih.head[h];
+  if (f < 0) return;
+  c->mih.calls[f]++;
+  /* (a name's first two arms count together) */
+  if (arm && ++c->mih.arms[f] > 1) c->mih.arm_copies += c->mih.arms[f] == 2 ? 2 : 1;
 }
 /* Node id's counts: a call counts for every method of its name, and where the plan binds it to a method of another
    name (cplan_user: a prepended or hidden copy, an alias's target), the one the emitter calls, for that method too; a
@@ -6072,7 +6076,7 @@ static void mih_count_node(Compiler *c, int id) {
   const char *nm = k == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
   if (k == NK_CallNode ? !nm || mih_reaches_builtin(c, id) : k != NK_SuperNode && k != NK_ForwardingSuperNode) return;
   if (scope_entry_unwritten(c, comp_scope_of(c, id))) return;
-  if (nm) mih_count_name(c, nm);
+  if (nm) mih_count_name(c, nm, nt_int(c->nt, id, "dyn_arm", 0) != 0);
   int mi = cplan_user(c, id).mi;
   if (mi >= 0 && mi < c->mih.nscopes && (!nm || (c->scopes[mi].name && !sp_streq(c->scopes[mi].name, nm))))
     c->mih.bound[mi]++;
@@ -6082,9 +6086,12 @@ static void mih_count_calls(Compiler *c) {
   int ns = c->nscopes;
   free(c->mih.calls);
   free(c->mih.bound);
+  free(c->mih.arms);
   c->mih.calls = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
   c->mih.bound = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
-  if (!c->mih.calls || !c->mih.bound) return;
+  c->mih.arms = (int *)calloc((size_t)(ns > 0 ? ns : 1), sizeof(int));
+  c->mih.arm_copies = 0;
+  if (!c->mih.calls || !c->mih.bound || !c->mih.arms) return;
   int cap = 1; while (cap < ns * 2 + 8) cap <<= 1;
   free(c->mih.head); free(c->mih.first);
   int *head = c->mih.head = (int *)malloc(sizeof(int) * (size_t)cap);
@@ -6133,7 +6140,7 @@ static int method_inline_hint(Compiler *c, Scope *s) {
     }
     mih_count_calls(c);
   }
-  if (!c->mih.nodes || !c->mih.calls || !c->mih.bound) return 0;
+  if (!c->mih.nodes || !c->mih.calls || !c->mih.bound || !c->mih.arms) return 0;
   int si = (int)(s - c->scopes);
   if (si < 0 || si >= c->mih.nscopes) return 0;
   int limit = 90;
@@ -6856,6 +6863,17 @@ static int fi_all_calls(Compiler *c, int body, int **buf, int *cap, int *nc) {
   }
 }
 
+/* Is scope si called from the arms of computed sends alone, more than one, in
+   a program where the forcing would copy such bodies into more than
+   FI_ARM_COPIES arms? A send that isn't lowered through one function has an
+   arm for each method it may reach, so 200 small methods and 11 sends made
+   2,200 copies, and the C compiler took 24 s where it takes 10 s without
+   them. (method_inline_hint has counted the calls) */
+static int fi_many_arm_copies(Compiler *c, int si) {
+  enum { FI_ARM_COPIES = 256 };
+  int f = c->mih.first[si];
+  return c->mih.arm_copies > FI_ARM_COPIES && f >= 0 && c->mih.arms[f] > 1 && c->mih.arms[f] == c->mih.calls[f] && !c->mih.bound[si];
+}
 static void fi_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   fi_memo_reset(1);
@@ -6883,6 +6901,7 @@ static void fi_build(Compiler *c) {
     if (fi_callee_defaults_unforceable(c, m->body)) continue;
     if (fi_spliced_unforceable(c, m->body, spliced, 0)) continue;
     if (fi_body_has_loop(c, m->body, 0)) continue;
+    if (fi_many_arm_copies(c, si)) continue;
     /* A default moved into a method of its own (#4900) calls back into the
        method whose default it is, and that call emits the default -- a call
        to the helper -- in place: the helper calls itself in C through a

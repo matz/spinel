@@ -29,10 +29,17 @@ static sp_PolyArray *fx_ary_args(int argc, sp_RbVal *argv) {
 }
 
 /* Array#transpose: CRuby's IndexError when the rows differ in length. */
+/* Whether v can answer the conversion: an object of the program with the method, or with a method_missing. */
+static int fx_may_convert(sp_RbVal v, const char *name) {
+  if (!fx_is_fx_object(v)) return 0;
+  FxClass *k = fx_lookup_class(v);
+  return fx_find_method(k, sp_sym_intern(name)) || fx_find_method(k, sp_sym_intern("method_missing"));
+}
+
 /* The to_ary of an object of the program, or v: a block with two parameters,
    flat_map, <=> and transpose take the elements. */
 static sp_RbVal fx_to_ary_of(sp_RbVal v) {
-  if (!fx_is_fx_object(v) || !fx_find_method(fx_lookup_class(v), sp_sym_intern("to_ary"))) return v;
+  if (!fx_may_convert(v, "to_ary")) return v;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal a = fx_try_convert_by(v, "to_ary", "Array", fx_is_array);
   return a.tag == SP_TAG_NIL ? v : a;

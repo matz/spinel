@@ -4976,6 +4976,53 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
   return changed;
 }
 
+/* The same for every ivar another write made the general Array (`@c = [1, "s"]`, an instance_variable_set): a parameter
+   it is assigned hands over its callers' Array itself, not a copy converted to the slot's kind. */
+static int ivar_node_class(Compiler *c, int id);
+/* Does a call by the name of method s pass its parameter pn a parameter an RBS signature types (or one handed on from
+   there)? Its caller's Array cannot widen, and a widened parameter would be refused it. */
+static int param_from_rbs_caller(Compiler *c, Scope *s, const char *pn, int depth) {
+  const NodeTable *nt = c->nt;
+  int pi = -1;
+  for (int i = 0; i < s->nparams; i++) if (s->pnames[i] && sp_streq(s->pnames[i], pn)) pi = i;
+  if (pi < 0 || !s->name || depth > 8) return 0;
+  const char *cn = sp_streq(s->name, "initialize") ? "new" : s->name;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, cn)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (pi >= n || nt_kind(nt, av[pi]) != NK_LocalVariableReadNode) continue;
+    /* (a call on an object of a class apart from the method's runs another) */
+    int r = nt_ref(nt, id, "receiver"), rc = -1;
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) rc = const_node_class_index(c, r);
+    else if (r >= 0 && ty_is_object(infer_type(c, r))) rc = ty_object_class(infer_type(c, r));
+    if (rc >= 0 && s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]) &&
+        !is_descendant(c, rc, s->class_id) && !is_descendant(c, s->class_id, rc)) continue;
+    Scope *as = comp_scope_of(c, av[pi]);
+    const char *an = nt_str(nt, av[pi], "name");
+    LocalVar *al = as && an ? scope_local(as, an) : NULL;
+    if (!al || !al->is_param) continue;
+    if (al->rbs_seeded || (as != s && param_from_rbs_caller(c, as, an, depth + 1))) return 1;
+  }
+  return 0;
+}
+static int widen_general_ivar_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, wi) {
+    Scope *ws = comp_scope_of(c, wi);
+    int wv = nt_ref(nt, wi, "value"), cls = ivar_node_class(c, wi);
+    if (!ws || cls < 0 || unassigned_param_read(c, ws, wv) < 0) continue;
+    int iv = comp_ivar_index(&c->classes[cls], nt_str(nt, wi, "name"));
+    TyKind t = infer_type(c, wv);
+    if (iv < 0 || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY ||
+        ty_is_ptr_array(t) || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
+    changed |= widen_arg_array(c, wv);
+  }
+  return changed;
+}
+
 /* The same for a global or class variable whose slot is `slot`: each write of a method's own parameter to it
    (`$g = a`, `@@h = a`) widens the Arrays the parameter's callers pass. */
 static int widen_named_array_params(Compiler *c, TyRef slot) {
@@ -9836,6 +9883,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       changed |= retype_ivar_empty_hash_literals(c, &ivw_ix, watch_cls, watch_nm, *slot);
   }
   wbas_share_end();
+  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c);
   return changed | any;
 }
 

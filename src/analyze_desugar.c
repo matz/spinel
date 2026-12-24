@@ -18752,6 +18752,166 @@ int desugar_array_empty_brackets(Compiler *c) {
   return changed;
 }
 
+/* Is `name` a parameter of the def the node is written in (a class macro's `define_method(name)`)? Its values are
+   the call sites', whose literals are asked about on their own. */
+static int dmb_name_is_def_param(const NodeTable *nt, const int *parent, int id, int name) {
+  if (nt_kind(nt, name) != NK_LocalVariableReadNode) return 0;
+  int p = parent[id];
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode) p = parent[p];
+  int params = p >= 0 ? nt_ref(nt, p, "parameters") : -1;
+  if (params < 0) return 0;
+  static const char *const lists[] = { "requireds", "optionals" };
+  for (int l = 0; l < 2; l++) {
+    int n = 0;
+    const int *v = nt_arr(nt, params, lists[l], &n);
+    for (int i = 0; i < n; i++)
+      if (sp_streq(nt_str(nt, v[i], "name"), nt_str(nt, name, "name"))) return 1;
+  }
+  return 0;
+}
+/* May the program have a predicate of either name of its own? Besides a def or an alias, any Symbol or String
+   spelling one may hand it to a definer (define_singleton_method, a `send`, a delegator, a Struct member), and a
+   definer given a computed name may make either. (method_missing is not asked for a bare call: Kernel has both.) */
+static int dmb_program_may_define(const NodeTable *nt) {
+  if (yic_program_defines_block_given(nt)) return 1;
+  int *parent = an_parent_map(nt), may = !parent;
+  for (int id = 0; id < nt->count && !may; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_is_str_or_sym_kind(k)) {
+      if (yic_names_block_given(yic_literal_name(nt, id))) may = 1;
+      continue;
+    }
+    const char *m = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!m) continue;
+    int an = 0, at = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an > 0 && is_send_family(m)) {
+      /* (a `send` of a computed selector with a name and a body may be a definer's) */
+      if (!(m = yic_literal_name(nt, av[0]))) {
+        if (an > 2 || (an == 2 && nt_ref(nt, id, "block") >= 0)) may = 1;
+        continue;
+      }
+      at = 1;
+    }
+    if (an > at && (is_define_method_name(m) || is_define_singleton_method_name(m) || is_alias_method_name(m)) &&
+        !yic_literal_name(nt, av[at]) && !dmb_name_is_def_param(nt, parent, id, av[at])) may = 1;
+  }
+  free(parent);
+  return may;
+}
+/* `block_given?` in node's subtree, in the frame node stands in, is false */
+static int dmb_answer_false(Compiler *c, int node) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+  const char *nm = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?")) && nt_ref(nt, node, "receiver") < 0 &&
+      nt_ref(nt, node, "arguments") < 0 && nt_ref(nt, node, "block") < 0) {
+    int line = (int)nt_int(nt, node, "node_line", 0), file = (int)nt_int(nt, node, "node_file", 0);
+    nt_node_reset(nt, node, "FalseNode");
+    if (line) nt_node_set_int(nt, node, "node_line", line);
+    if (file) nt_node_set_int(nt, node, "node_file", file);
+    return 1;
+  }
+  int changed = 0;
+  for (int i = 0; i < nt_num_refs(nt, node); i++) changed |= dmb_answer_false(c, nt_ref_at(nt, node, i));
+  for (int i = 0; i < nt_num_arrs(nt, node); i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, node, i, &n);
+    for (int j = 0; j < n; j++) changed |= dmb_answer_false(c, v[j]);
+  }
+  return changed;
+}
+/* a `super` of the method's own under node: one in a define_method block is the defined method's */
+static int dmb_has_own_super(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  const char *m = k == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  int skip = m && (is_define_method_name(m) || is_define_singleton_method_name(m)) ? nt_ref(nt, node, "block") : -1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (ch != skip && dmb_has_own_super(nt, ch)) return 1;
+  return 0;
+}
+/* The names of the methods a call may hand a block, gathered once: a call of the name which passes one, a Symbol
+   or String of the name, and a `super` in a method of the name. A computed `send` or `method` may be any name. */
+typedef struct { const char **names; int n, cap, any; } DmbBlockNames;
+static int dmb_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static void dmb_block_names(const NodeTable *nt, DmbBlockNames *out) {
+  for (int id = 0; id < nt->count && !out->any; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *name = NULL;
+    if (k == NK_SymbolNode || k == NK_StringNode)
+      name = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+    else if (k == NK_DefNode) {
+      if (dmb_has_own_super(nt, id)) name = nt_str(nt, id, "name");
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, id, "name");
+      if (!m) continue;
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (nt_ref(nt, id, "block") >= 0) name = m;
+      for (int a = 0; a < an && !name; a++)
+        if (nt_kind(nt, av[a]) == NK_ForwardingArgumentsNode) name = m;
+      if ((is_send_family(m) || sp_streq(m, "method") || sp_streq(m, "public_method") ||
+           sp_streq(m, "instance_method")) && an > 0 && !nt_is_str_or_sym_kind(nt_kind(nt, av[0])))
+        out->any = 1;
+    }
+    if (!name) continue;
+    SP_VEC_ENSURE(out->names, out->cap, out->n + 1, 16);
+    out->names[out->n++] = name;
+  }
+  if (out->n > 1) qsort(out->names, (size_t)out->n, sizeof *out->names, dmb_name_cmp);
+}
+/* Can no call hand the def named `name` a block? (a name Ruby calls itself leaves that unknown) */
+static int dmb_no_call_passes_block(const DmbBlockNames *b, const char *name) {
+  if (!name || b->any || sp_streq(name, "initialize") || sp_streq(name, "each") || sp_streq(name, "method_missing"))
+    return 0;
+  return !b->n || !bsearch(&name, b->names, (size_t)b->n, sizeof *b->names, dmb_name_cmp);
+}
+/* A `define_method` block asks `block_given?` of the frame it is written in, which the method made from it does
+   not see: a class body's and the top level's have no block, and neither has a def's which no call hands one. */
+int desugar_define_method_block_given(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "block_given?") < 0 && an_calls_named_first(c, "iterator?") < 0) return 0;
+  /* (a method of either name is the program's own predicate: the scopes are not all registered yet) */
+  if (dmb_program_may_define(nt)) return 0;
+  int changed = 0, *parent = NULL, gathered = 0;
+  DmbBlockNames passed = { 0 };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int blk = nt_ref(nt, id, "block");
+    if (!nm || (!is_define_method_name(nm) && !is_define_singleton_method_name(nm))) continue;
+    if (blk < 0) {
+      /* (`define_method(:m, -> { })`, `lambda { }` or `proc { }` as the body) */
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      if (an != 2) continue;
+      if (nt_kind(nt, av[1]) == NK_LambdaNode) blk = av[1];
+      else if (nt_kind(nt, av[1]) == NK_CallNode && nt_ref(nt, av[1], "receiver") < 0 && nt_str(nt, av[1], "name") &&
+               (sp_streq(nt_str(nt, av[1], "name"), "lambda") || sp_streq(nt_str(nt, av[1], "name"), "proc")))
+        blk = nt_ref(nt, av[1], "block");
+    }
+    if (blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_LambdaNode)) continue;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    int p = parent[id];
+    while (p >= 0 && nt_kind(nt, p) != NK_DefNode && !class_def_opens_frame(nt, p)) p = parent[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_DefNode) {
+      if (!gathered) { dmb_block_names(nt, &passed); gathered = 1; }
+      if (!dmb_no_call_passes_block(&passed, nt_str(nt, p, "name"))) continue;
+    }
+    /* (a parameter's default is evaluated in the same frame) */
+    changed |= dmb_answer_false(c, nt_ref(nt, blk, "parameters"));
+    changed |= dmb_answer_false(c, nt_ref(nt, blk, "body"));
+  }
+  free(passed.names);
+  free(parent);
+  return changed;
+}
+
 int desugar_array_at(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (an_calls_named_first(c, "at") < 0) return 0;

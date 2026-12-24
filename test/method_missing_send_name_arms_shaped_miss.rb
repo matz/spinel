@@ -1,5 +1,7 @@
 # The same send on an object that has a method_missing hands it the name it
-# computes, which no literal spells: `f.send("#{name}=", v)`.
+# computes, which no call misses by name: `f.send("#{name}=", v)`. The
+# forwarding send keeps an arm for each literal the program spells.
+WRITERS = [:title=, :depth=]
 class Row
   attr_accessor :title, :depth
 end
@@ -17,3 +19,4 @@ f = Fwd.new(r)
 p r.title, r.depth
 f.assign("tit" + "le", 5)
 p r.title
+p WRITERS.size

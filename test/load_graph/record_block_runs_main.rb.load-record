@@ -1,4 +1,4 @@
-load record: 16 points, 1 regions
+load record: 18 points, 1 regions
 r0 #0 f0 ProgramNode line 8
 r0 #1 f0 ClassNode S line 8
 r0 #2 f0 LocalVariableWriteNode held line 9
@@ -6,15 +6,17 @@ r0 #2 f0 LocalVariableWriteNode held line 9
 r0 #4 f0 CallNode p line 10
 r0 #5 f0 CallNode p line 11
 r0 #6 f0 RescueModifierNode line 12
-r0 #7 f0 CallNode each line 13
-  r0 #8 f0 CallNode p line 13
-r0 #9 f0 CallNode tap line 14
-  r0 #10 f0 CallNode p line 14
-r0 #11 f0 LocalVariableWriteNode pr line 15
-r0 #12 f0 CallNode at_exit line 16
-r0 #13 f0 DefNode z line 17
-r0 #14 f0 CallNode p line 18
-r0 #15 f0 CallNode p line 19
+  r0 #7 f0 CallNode z line 12
+r0 #8 f0 CallNode each line 13
+  r0 #9 f0 CallNode p line 13
+r0 #10 f0 CallNode tap line 14
+  r0 #11 f0 CallNode p line 14
+r0 #12 f0 LocalVariableWriteNode pr line 15
+r0 #13 f0 CallNode at_exit line 16
+r0 #14 f0 DefNode z line 17
+r0 #15 f0 CallNode p line 18
+r0 #16 f0 CallNode p line 19
+  r0 #17 f0 CallNode z line 19
 block map line 9: later
 block map line 11: assumed
 block select line 12: assumed
@@ -26,14 +28,14 @@ block map line 19: assumed
 class S: body#1
 entity S: owner main leaf S
 const S: write#1
-S.z: def#13 end=yes
-post: after #15
+S.z: def#14 end=yes
+post: after #17
 extent block map line 9: from=#2 sure=never count=many kept=yes
 extent block map line 11: from=#5 sure=never count=many kept=yes
 extent block select line 12: from=#6 sure=never count=many kept=yes
-extent block each line 13: from=#7 sure=#7 count=once kept=no
-extent block tap line 14: from=#9 sure=#9 count=once kept=no
-extent block proc line 15: from=#14 sure=never count=once kept=yes
+extent block each line 13: from=#8 sure=#8 count=once kept=no
+extent block tap line 14: from=#10 sure=#10 count=once kept=no
+extent block proc line 15: from=#15 sure=never count=once kept=yes
 extent block at_exit line 16: from=post sure=never count=once kept=yes
 extent def z line 17: from=#3 sure=never count=many kept=no
-extent block map line 19: from=#15 sure=never count=many kept=yes
+extent block map line 19: from=#16 sure=never count=many kept=yes

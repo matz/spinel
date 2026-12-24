@@ -12161,7 +12161,14 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         if (ak) {
           /* the index converts as Array#dig's does: a boxed key (one read
              out of a mixed Array) is unboxed, a non-Integer raises */
-          buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+          /* (an Integer or Float element past the end is nil, beside the value) */
+          TyKind oe = mt == TY_INT_ARRAY ? TY_INT : mt == TY_FLOAT_ARRAY ? TY_FLOAT : TY_UNKNOWN;
+          if (oe != TY_UNKNOWN) {
+            oint_open(c, id, oe, b);
+            buf_printf(b, "sp_%sArray_oget(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+            oint_close(c, id, b);
+          }
+          else { buf_printf(b, "sp_%sArray_get(%s, ", ak, fld); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")"); }
         }
         else {
           buf_puts(b, "sp_poly_dig_step_key(");

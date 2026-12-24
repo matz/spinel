@@ -1890,6 +1890,8 @@ int inline_block_re_frame(int blk);
 int subtree_touches_match_regs(Compiler *c, int id);
 int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
+int scope_is_quantifier_body(Compiler *c, const Scope *m);
+const char *pattern_eqq_fn(void);
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);

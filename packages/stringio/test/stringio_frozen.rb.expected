@@ -1,0 +1,70 @@
+string FrozenError can't modify frozen StringIO: #<StringIO:X>
+string= FrozenError can't modify frozen StringIO: #<StringIO:X>
+pos FrozenError can't modify frozen StringIO: #<StringIO:X>
+tell FrozenError can't modify frozen StringIO: #<StringIO:X>
+size FrozenError can't modify frozen StringIO: #<StringIO:X>
+length FrozenError can't modify frozen StringIO: #<StringIO:X>
+lineno FrozenError can't modify frozen StringIO: #<StringIO:X>
+lineno= FrozenError can't modify frozen StringIO: #<StringIO:X>
+write FrozenError can't modify frozen StringIO: #<StringIO:X>
+write0 ok 0
+write2 FrozenError can't modify frozen StringIO: #<StringIO:X>
+<< FrozenError can't modify frozen StringIO: #<StringIO:X>
+puts0 FrozenError can't modify frozen StringIO: #<StringIO:X>
+puts FrozenError can't modify frozen StringIO: #<StringIO:X>
+print FrozenError can't modify frozen StringIO: #<StringIO:X>
+putc FrozenError can't modify frozen StringIO: #<StringIO:X>
+putc1 FrozenError can't modify frozen StringIO: #<StringIO:X>
+printf FrozenError can't modify frozen StringIO: #<StringIO:X>
+flush FrozenError can't modify frozen StringIO: #<StringIO:X>
+fsync FrozenError can't modify frozen StringIO: #<StringIO:X>
+sync FrozenError can't modify frozen StringIO: #<StringIO:X>
+sync= FrozenError can't modify frozen StringIO: #<StringIO:X>
+read FrozenError can't modify frozen StringIO: #<StringIO:X>
+read1 FrozenError can't modify frozen StringIO: #<StringIO:X>
+read0 FrozenError can't modify frozen StringIO: #<StringIO:X>
+readn FrozenError can't modify frozen StringIO: #<StringIO:X>
+gets FrozenError can't modify frozen StringIO: #<StringIO:X>
+gets1 FrozenError can't modify frozen StringIO: #<StringIO:X>
+readline FrozenError can't modify frozen StringIO: #<StringIO:X>
+readlines FrozenError can't modify frozen StringIO: #<StringIO:X>
+getc FrozenError can't modify frozen StringIO: #<StringIO:X>
+getbyte FrozenError can't modify frozen StringIO: #<StringIO:X>
+readbyte FrozenError can't modify frozen StringIO: #<StringIO:X>
+readchar FrozenError can't modify frozen StringIO: #<StringIO:X>
+rewind FrozenError can't modify frozen StringIO: #<StringIO:X>
+seek FrozenError can't modify frozen StringIO: #<StringIO:X>
+truncate FrozenError can't modify frozen StringIO: #<StringIO:X>
+eof? FrozenError can't modify frozen StringIO: #<StringIO:X>
+close FrozenError can't modify frozen StringIO: #<StringIO:X>
+closed? FrozenError can't modify frozen StringIO: #<StringIO:X>
+close_read FrozenError can't modify frozen StringIO: #<StringIO:X>
+close_write FrozenError can't modify frozen StringIO: #<StringIO:X>
+closed_read? FrozenError can't modify frozen StringIO: #<StringIO:X>
+closed_write? FrozenError can't modify frozen StringIO: #<StringIO:X>
+ungetc FrozenError can't modify frozen StringIO: #<StringIO:X>
+ungetcn FrozenError can't modify frozen StringIO: #<StringIO:X>
+ungetbyte FrozenError can't modify frozen StringIO: #<StringIO:X>
+binmode FrozenError can't modify frozen StringIO: #<StringIO:X>
+isatty FrozenError can't modify frozen StringIO: #<StringIO:X>
+reopen FrozenError can't modify frozen StringIO: #<StringIO:X>
+external_encoding FrozenError can't modify frozen StringIO: #<StringIO:X>
+internal_encoding ok nil
+set_encoding FrozenError can't modify frozen StringIO: #<StringIO:X>
+each_line FrozenError can't modify frozen StringIO: #<StringIO:X>
+each_char FrozenError can't modify frozen StringIO: #<StringIO:X>
+each_byte FrozenError can't modify frozen StringIO: #<StringIO:X>
+each_cp FrozenError can't modify frozen StringIO: #<StringIO:X>
+readpartial FrozenError can't modify frozen StringIO: #<StringIO:X>
+readpartial -1 FrozenError can't modify frozen StringIO: #<StringIO:X>
+read_nonblock -1 FrozenError can't modify frozen StringIO: #<StringIO:X>
+sysread FrozenError can't modify frozen StringIO: #<StringIO:X>
+syswrite FrozenError can't modify frozen StringIO: #<StringIO:X>
+fileno FrozenError can't modify frozen StringIO: #<StringIO:X>
+pid FrozenError can't modify frozen StringIO: #<StringIO:X>
+inspect ok String
+frozen? ok true
+eof FrozenError can't modify frozen StringIO: #<StringIO:X>
+dup FrozenError can't modify frozen StringIO: #<StringIO:X>
+can't modify frozen Named: #<Named:X>
+not opened for reading

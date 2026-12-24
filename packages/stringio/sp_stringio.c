@@ -15,9 +15,20 @@
 #include <sched.h>
 #endif
 
+const char *sp_poly_class_name(sp_RbVal v);   /* the runtime's: a boxed object's class name */
+static SP_NORETURN void sio_raise_frozen(sp_StringIO *s) {
+  const char *cn = sp_poly_class_name(sp_box_obj(s, (int)s->cls_id));
+  char msg[160];
+  snprintf(msg, sizeof msg, "can't modify frozen %s: #<%s:0x%016lx>", cn, cn, (unsigned long)(uintptr_t)s);
+  sp_raise_cls("FrozenError", msg);
+  __builtin_unreachable();
+}
 /* The core of an initialized StringIO. A subclass's instance has none until
-   its initialize calls super: CRuby raises IOError on its use. */
+   its initialize calls super: CRuby raises IOError on its use. A frozen one
+   takes no call that asks for it, a read of its position included, as
+   CRuby's get_strio refuses it. */
 static inline sp_StringIO_core *sio_sh(sp_StringIO *s) {
+  if (sp_gc_is_frozen(s)) sio_raise_frozen(s);
   if (!s->sh) sp_raise_cls("IOError", "uninitialized stream");
   return s->sh;
 }
@@ -217,7 +228,6 @@ sp_StringIO *sp_StringIO_new_si(sp_int cls_id, const char *init, sp_int flags) {
   sio_open_flags(s, init, flags);
   return s;
 }
-const char *sp_poly_class_name(sp_RbVal v);   /* the runtime's: a boxed object's class name */
 static const char *sio_src_name(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) return "nil";
   if (v.tag == SP_TAG_BOOL) return v.v.b ? "true" : "false";
@@ -1080,12 +1090,7 @@ sp_String *sp_StringIO_string_h(sp_StringIO *s) {SP_GC_ROOT(s);
    takes one first, so that the bytes are shared too. */
 sp_StringIO *sp_StringIO_dup(sp_StringIO *s) {SP_GC_ROOT(s);
   /* CRuby's initialize_copy checks the frozen state, so a frozen StringIO has no copy */
-  if (sp_gc_is_frozen(s)) {
-    char msg[160];
-    snprintf(msg, sizeof msg, "can't modify frozen %s: #<%s:0x%016lx>", sp_poly_class_name(sp_box_obj(s, (int)s->cls_id)),
-             sp_poly_class_name(sp_box_obj(s, (int)s->cls_id)), (unsigned long)(uintptr_t)s);
-    sp_raise_cls("FrozenError", msg);
-  }
+  if (sp_gc_is_frozen(s)) sio_raise_frozen(s);
   sp_StringIO_string_h(s);
   sio_sync(s);
   sp_StringIO *d = (sp_StringIO *)sp_gc_alloc(sizeof(sp_StringIO), NULL, sp_StringIO_scan_gc);

@@ -3944,8 +3944,16 @@ static void emit_boxed_public_capture_closed(Compiler *c, int id, const char *sy
     if (arms[i].mi < 0 || c->scopes[arms[i].mi].is_cmethod) continue;
     int vis = cplan_method_vis(c, id, k, sym, 0, NULL);
     if (vis != SP_VIS_PRIVATE && vis != SP_VIS_PROTECTED) continue;
-    if (!open) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (_t%d.cls_id) {", tv, tv);
-    open = 1;
+    /* (an exception subclass's object boxes as the builtin exception: its class is by name) */
+    if (!open) {
+      int exc = 0;
+      for (int j = i; j < n && !exc; j++) exc = class_is_exc_subclass(c, arms[j].cls) && vis_words_always_run(c);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (", tv);
+      if (exc) buf_printf(b, "_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : _t%d.cls_id", tv, tv, tv);
+      else buf_printf(b, "_t%d.cls_id", tv);
+      buf_puts(b, ") {");
+    }
+open = 1;
     buf_printf(b, " case %d: sp_exc_stage_recv(sp_box_class((sp_Class){%d})); sp_exc_stage_name(", k, k);
     emit_str_literal(b, sym);
     buf_puts(b, "); sp_raise_cls(\"NameError\", (&(\"\\xff\" \"method '\" \"");

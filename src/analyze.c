@@ -8907,6 +8907,12 @@ static int splat_blk_other_local(Compiler *c, int id, int blk) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (!an_call_blk_is_own_param(c, id) || an_block_param_written(c, comp_scope_of(c, id), nt_str(nt, bx, "name")));
 }
+/* `step(*args, &b)`, `upto(*args, &b)`, `downto(*args, &b)`: a walk by the numbers given, b a local? */
+static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
+  int bx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
+         (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
+}
 static int splat_bam_block(const NodeTable *nt, int blk) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
 }
@@ -33315,6 +33321,14 @@ static int pf_in_class_dispatch(Compiler *c, const Scope *src) {
     if (k == src->class_id) continue;
     if (!is_descendant(c, k, src->class_id) && !is_descendant(c, src->class_id, k)) continue;
     if (comp_method_in_class(c, k, src->name) >= 0) return 1;
+    /* (an alias bound by name in a class below stands as that class's own method: over src's, or as src under the
+       name of another method above) */
+    const ClassInfo *kc = &c->classes[k];
+    for (int i = 0; i < kc->naliases; i++) {
+      if (!kc->alias_new[i] || !kc->alias_old[i] || (kc->alias_sg && kc->alias_sg[i]) || !is_descendant(c, k, src->class_id)) continue;
+      if (sp_streq(kc->alias_new[i], src->name) ||
+          (sp_streq(kc->alias_old[i], src->name) && comp_method_in_chain(c, kc->parent, kc->alias_new[i], NULL) >= 0)) return 1;
+    }
   }
   return 0;
 }
@@ -38770,6 +38784,13 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     /* (an Integer one read before any write has run, as a Float one) */
     return g && (g->type == TY_FLOAT || g->type == TY_INT) && !gvar_seeded_before_read(c, rn);
   }
+  /* A constant typed nil holds nothing else, as such a global does, by name
+     or by path. */
+  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
+    const char *cn = const_key_at(c, v);
+    LocalVar *k = cn ? comp_const(c, cn) : NULL;
+    if (k && k->type == TY_NIL) return 1;
+  }
   /* A constant holds nil where a write of it can leave one: it is boxed so
      only after inference (widen_nullable_keyed_hash_literals), and a
      parameter it is the default of, or a method answering it, would keep
@@ -41334,6 +41355,96 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
   }
   changed |= ivar_nullable_across_parents(c);
+  /* an ivar remove_instance_variable names reads nil after the removal */
+  ANameHash removed = {0};
+  for (int i = 0; i < c->pres.n; i++)
+    if (c->pres.flags[i] & PRES_REMOVED) anh_add(&removed, c->pres.names[i]);
+  for (int k = 0; removed.n && k < c->nclasses; k++)
+    for (int iv = 0; iv < c->classes[k].nivars; iv++)
+      if (anh_has(&removed, c->classes[k].ivars[iv])) changed |= ivar_slot_mark_nullable(&c->classes[k], iv);
+  anh_free(&removed);
+  return changed;
+}
+/* May pattern pat match nil? A number, a range or a number's class does not. */
+static int pattern_matches_nil(const NodeTable *nt, int pat) {
+  if (pat < 0) return 0;
+  switch (nt_kind(nt, pat)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_RangeNode: return 0;
+    case NK_ConstantReadNode: {
+      const char *cn = nt_str(nt, pat, "name");
+      return !(cn && (sp_streq(cn, "Integer") || sp_streq(cn, "Float") || sp_streq(cn, "Numeric")));
+    }
+    case NK_AlternationPatternNode: return pattern_matches_nil(nt, nt_ref(nt, pat, "left")) || pattern_matches_nil(nt, nt_ref(nt, pat, "right"));
+    case NK_CapturePatternNode: return pattern_matches_nil(nt, nt_ref(nt, pat, "value"));
+    default: return 1;
+  }
+}
+/* Pattern pat without its guard, or -1 */
+static int pattern_unguarded(const NodeTable *nt, int pat) {
+  if (pat >= 0 && (nt_kind(nt, pat) == NK_IfNode || nt_kind(nt, pat) == NK_UnlessNode)) {
+    int n = 0;
+    const int *b = nt_arr(nt, nt_ref(nt, pat, "statements"), "body", &n);
+    pat = n == 1 ? b[0] : -1;
+  }
+  return pat;
+}
+/* The target an unguarded pattern (`x`, `P => x`) binds its whole subject
+   to, or -1 */
+static int pattern_whole_target(const NodeTable *nt, int pat) {
+  if (pat >= 0 && nt_kind(nt, pat) == NK_CapturePatternNode) pat = nt_ref(nt, pat, "target");
+  return pat >= 0 && nt_kind(nt, pat) == NK_LocalVariableTargetNode ? pat : -1;
+}
+static LocalVar *target_local(Compiler *c, int t) {
+  Scope *s = comp_scope_of(c, t);
+  const char *nm = nt_str(c->nt, t, "name");
+  return s && nm ? scope_local(s, nm) : NULL;
+}
+/* A pattern that binds its whole subject binds the subject's nil: mark the
+   local, where it has the subject's type. A pattern does not widen a
+   parameter, so a parameter is marked only where each target of its name
+   binds a whole subject of the parameter's type. */
+static int mark_nullable_pattern_locals(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_CaseMatchNode, NK_MatchRequiredNode, NK_MatchPredicateNode };
+  int changed = 0, np = 0, cp = 0, *params = NULL;
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
+    int is_case = kinds[k] == NK_CaseMatchNode, sub = nt_ref(nt, id, is_case ? "predicate" : "value"), nw = 1;
+    const int *whens = is_case ? nt_arr(nt, id, "conditions", &nw) : NULL;
+    TyKind st = sub >= 0 ? infer_type(c, sub) : TY_UNKNOWN;
+    if (!ty_is_int_or_float(st) || !nullable_int_value(c, sub)) continue;
+    for (int w = 0; w < nw; w++) {
+      int pat = pattern_unguarded(nt, nt_ref(nt, is_case ? whens[w] : id, "pattern")), t = pattern_whole_target(nt, pat);
+      LocalVar *tl = t >= 0 ? target_local(c, t) : NULL;
+      if (!tl || tl->type != st || tl->nullable_int) continue;
+      if (nt_kind(nt, pat) == NK_CapturePatternNode && !pattern_matches_nil(nt, pat)) continue;
+      if (tl->is_param || tl->is_block_param) {
+        SP_VEC_ENSURE(params, cp, np + 1, 8);
+        params[np++] = t;
+      }
+      else { tl->nullable_int = 1; changed = 1; }
+    }
+  }
+  if (!np) return changed;
+  char *whole = sp_xcalloc((size_t)nt->count, 1);
+  for (int k = 0; k < 3; k++) NT_FOREACH_KIND(nt, kinds[k], id) {
+    int is_case = kinds[k] == NK_CaseMatchNode, sub = nt_ref(nt, id, is_case ? "predicate" : "value"), nw = 1;
+    const int *whens = is_case ? nt_arr(nt, id, "conditions", &nw) : NULL;
+    for (int w = 0; w < nw && sub >= 0; w++) {
+      int t = pattern_whole_target(nt, pattern_unguarded(nt, nt_ref(nt, is_case ? whens[w] : id, "pattern")));
+      LocalVar *tl = t >= 0 ? target_local(c, t) : NULL;
+      if (tl && tl->type == infer_type(c, sub)) whole[t] = 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LocalVariableTargetNode, t) {
+    LocalVar *tl = whole[t] ? NULL : target_local(c, t);
+    if (tl) tl->pat_part = 1;
+  }
+  free(whole);
+  for (int i = 0; i < np; i++) {
+    LocalVar *tl = target_local(c, params[i]);
+    if (!tl->pat_part && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
+  }
+  free(params);
   return changed;
 }
 
@@ -41446,6 +41557,8 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         int tmi = call_target(c, id, c->toplevel_includes[k], cn, 0, NULL);
         if (tmi >= 0 && tmi != mi) changed |= mark_nullable_params_of_call(c, id, tmi);
       }
+    else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 && class_body_self_cmethod(c, id, recv, cn) >= 0)
+      changed |= mark_nullable_params_of_call(c, id, class_body_self_cmethod(c, id, recv, cn));
     /* a class value, boxed or not (`[Q, R].each { |o| o.cm(k: nil) }`),
        binds the class method of the name any class has */
     else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&
@@ -41638,6 +41751,7 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       if (tl && (ty_is_int_or_float(tl->type)) && !tl->nullable_int) { tl->nullable_int = 1; changed = 1; }
     }
   }
+  changed |= mark_nullable_pattern_locals(c);
   *cm_cls_p = cm_cls;
   *cm_cap_p = cm_cap;
   return changed;
@@ -43834,7 +43948,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        (splat_bam_block), which each arm takes (fwd_blk below); another
        block keeps the call whole, for the forwards that split it by the
        block (lower_transform_keys_mapping) */
-    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) &&
+    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) && !splat_counts_block(nt, cnm, blk) &&
               (!string_edit_ignores_block(nt, id, cnm) || splat_blk_other_local(c, id, blk))) ||
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
@@ -43914,6 +44028,8 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     if (bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
         bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
   }
+  /* ...and the block step, upto and downto run, read of a local: each arm runs it */
+  if (blk >= 0 && splat_counts_block(nt, cnm, blk)) fwd_blk = 1;
   int dyn_blk = 0;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) {
     /* A dynamic send's arm for a splat_builtin_range name carries the send's
@@ -44328,6 +44444,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     nt_node_set_int(nt, arm, "sdl_raise", 1);
     nt_node_set_int(nt, given_n, "sdl_given", 1);
   }
+  int raise_arm = given_n >= 0 && recv >= 0 && !odyn && variadic != 2 && blk < 0 && fixed == argc - 1 && sp_streq(cnm, "[]") ? arm : -1;
   int is_bcall = cplan_builtin_call(c, id);
   if (variadic == 2) {
     /* any other count keeps the splat call (see splat_builtin_range) */
@@ -44484,6 +44601,13 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
     arm = ifn;
   }
   if (arity_marks) nt_node_set_int(nt, arm, "sdl_disp", fixed + 1);
+  /* (a receiver that turns out a Proc or a Method takes the splat whole: desugar_callable_index_splat) */
+  if (raise_arm >= 0) {
+    nt_node_set_int(nt, raise_arm, "sdl_idx_raise", 1);
+    nt_node_set_int(nt, given_n, "sdl_idx_given", 1);
+    nt_node_set_int(nt, arm, "sdl_idx", sp_at + 1);
+    nt_node_set_int(nt, arm, "sdl_idx_fixed", fixed);
+  }
   pre[npre++] = arm;
   if (aw_val >= 0) pre[npre++] = nt_clone_subtree(nt, fargs[aw_val]);
   int stmts = ast_stmts(nt, pre, npre);
@@ -44804,7 +44928,7 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
            either: splat_bam_block) */
         ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
           !splat_static_len_known(c, id, argv[sp_at]) && !string_edit_ignores_block(nt, id, cnm) &&
-          !splat_bam_block(nt, nt_ref(nt, id, "block"))) ||
+          !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block"))) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and
@@ -55791,6 +55915,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_to_proc_block_arg", desugar_to_proc_block_arg(c));        /* &obj (user to_proc) -> &(obj.to_proc) hoisted once */
     ch |= AN_PASS("desugar_proc_expr_block_arg", desugar_proc_expr_block_arg(c));      /* &(a >> b) -> hoisted temp */
     ch |= AN_PASS("desugar_builtin_splat_forward", desugar_builtin_splat_forward(c));    /* @a.m(*args, &blk) on a builtin -> one fixed arity per args.size */
+    ch |= AN_PASS("desugar_callable_index_splat", desugar_callable_index_splat(c));    /* pr[*a] split by a's length, pr a Proc or a Method -> pr.call(*a) */
     ch |= AN_PASS("desugar_boxed_splat_arity_raise", desugar_boxed_splat_arity_raise(c));    /* a splat's count no arm takes, on a boxed receiver -> its class's raise */
     ch |= AN_PASS("desugar_boxed_lazy_ignored_block", desugar_boxed_lazy_ignored_block(c));    /* t.lazy(&b) on a boxed t, b a Proc or nil -> t.lazy */
     ch |= AN_PASS("desugar_scrub_bang_block", desugar_scrub_bang_block(c));    /* s.scrub!(r) { } -> (t = s; t.replace(t.scrub(r) { })) */

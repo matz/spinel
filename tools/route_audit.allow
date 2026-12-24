@@ -26,6 +26,7 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 
 # which classes answer a name, over every class: a poly receiver's arms
 src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
+src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written

@@ -701,13 +701,18 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
 }
 
 /* obj.class can select a program singleton method when the class object
-   carries a program class id. Exceptions instead carry their class by name. */
+   carries a program class id. Exceptions instead carry their class by name.
+   No object's class is a module, so a module's own `to_s(value)` is not one
+   it can select. */
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   int own = type == TY_POLY || (ty_is_object(type) && !class_is_exc_subclass(c, ty_object_class(type))) ||
             ((ty_is_string(type)) && program_has_strsub(c));
+  if (!own) return 0;
   int count = 0;
-  if (own) comp_cmethod_candidates(c, name, &count);
-  return count != 0;
+  const PolyCand *cands = comp_cmethod_candidates(c, name, &count);
+  for (int i = 0; i < count; i++)
+    if (!comp_class_is_module(c, &c->classes[cands[i].cls])) return 1;
+  return 0;
 }
 
 /* Does call id enforce visibility: public_send, or a call with an explicit
@@ -11769,6 +11774,10 @@ static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigne
   int any = 0;
   for (int k = cls; k >= 0 && !any; k = c->classes[k].parent)
     any = c->classes[k].nremoves && name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
+  /* (or a module's, which the chain may include: the record reads whether it does) */
+  for (int k = 0; k < c->nclasses && !any && !(flags & CT_OWN); k++)
+    any = comp_class_is_module(c, &c->classes[k]) && c->classes[k].nremoves &&
+          name_list_has(c->classes[k].removes, c->classes[k].nremoves, name);
   if (!any) return 0;
   int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN, own = 0;
   LoadPoint p = elab_point_of(c, id);
@@ -11959,6 +11968,12 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (r >= 0 && ct_removed_at(c, id, cls, name, flags)) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
+  }
+  /* (...and an accessor an undef or a remove_method has taken away there, `attr_accessor :a; remove_method :a=`:
+     the table keeps it, as for a method) */
+  else if (r < 0 && ml->kind == ML_ATTR && id >= 0 && !(flags & (CT_CMETHOD | CT_TOP)) &&
+           (ct_removed_at(c, id, cls, name, flags) || cplan_undef_before(c, id, cls, name))) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
   }
   /* (a variable-like call of a conditional def's dispatcher or an open history's entry: its twin, ver_vcall_twins) */
   const Scope *rs = r >= 0 ? &c->scopes[r] : NULL;
@@ -14348,7 +14363,14 @@ int cplan_cmethod_undef_at(Compiler *c, int id, int ci, const char *name) {
   if (id < 0 || ci < 0 || ci >= c->nclasses || !name || !elab_name_has_undef(c, name) || ct_meet_after(c, id)) return 0;
   int framed = elab_plan_enter(c, id);
   LoadPoint p = elab_point_of(c, id);
-  int st = !elab_in_unplaced_block(c, id) && elab_cmethod_stops_at(c, ci, name, p);
+  int st = elab_cmethod_stops_at(c, ci, name, p);
+/* a block a method of the program's is given may run later than its point: the undef stops the call where it
+   holds at the load's end too */
+if (st && elab_in_unplaced_block(c, id)) {
+  ElabWindow w = { .from = p };
+  if (elab_in_record_kept_block(c, id)) st = 0;
+  else { elab_window_open(c, &w); st = elab_cmethod_stops_at(c, ci, name, w.to); }
+}
   if (framed) elab_plan_leave(c);
   return st;
 }

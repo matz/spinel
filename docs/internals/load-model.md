@@ -970,7 +970,11 @@ versions of, as a `respond_to?` of that name does (`presence_asks`):
 `cplan_list_cells` gives them, one list for each class a boxed receiver
 may hold (`emit_value_methods_reflection`,
 `emit_poly_object_methods_reflection`), and a `respond_to?` of a name only
-the run knows reads them per class (`cplan_respond_runtime_cells`). A module's own instance side takes no entry, so
+the run knows reads them per class (`cplan_respond_runtime_cells`). Such a `respond_to?` on a value that is no
+constant and no self, and a `method_defined?` of a name only the run knows, meet each instance-side history as a
+call of its name there would (`lr_dynamic_respond_query`, `lr_dynamic_method_query`, `lr_late_make`'s `query`): a
+def or an accessor a later reopening makes is late for them, so it is a version whose cell tells, and is not in
+the final tables' answer before it runs. A module's own instance side takes no entry, so
 its list reads the cells of its chain's versions (`presence_module_cells`). A
 list is not answered by `respond_to_missing?`, so it reads the cells in a
 program that defines it. The readers that still answer from the final

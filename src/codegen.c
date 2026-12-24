@@ -13051,6 +13051,18 @@ static void inline_block_re_frame_set(int blk, int v) {
   }
   g_blk_rf[blk] = v;
 }
+/* Is m Enumerable's grep or grep_v? CRuby's is a C function, with no frame of
+   its own: given a block, each === it asks sets its caller's $~, which the
+   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was. */
+static int scope_is_builtin_grep(Compiler *c, Scope *m) {
+  const char *nm = m->name;
+  if (!nm || !comp_scope_is_prelude(c, (int)(m - c->scopes))) return 0;
+  /* (`__enum_grep__0`: a call's own copy) */
+  if (strncmp(nm, "__enum_", 7) == 0) nm += 7;
+  if (strncmp(nm, "grep", 4) != 0) return 0;
+  nm += strncmp(nm + 4, "_v", 2) == 0 ? 6 : 4;
+  return !*nm || strncmp(nm, "__", 2) == 0;
+}
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din) {
   int tag = frame.tag, blk = frame.block;
   int si = (int)(m - c->scopes);
@@ -13060,7 +13072,8 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      block to another that matches, itself spliced, left that call's $1 in
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
-  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0) {
+  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
+      !(blk >= 0 && scope_is_builtin_grep(c, m))) {
     int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);
@@ -13992,7 +14005,8 @@ static ProcReceiver proc_receiver(Compiler *c, Scope *bs, int create, int body) 
     g_cg.self.ie_rself_on = sv_on;
   }
   int rself_boxed = rself_src.p && (from_boxed || own_proc || (g_cg.self.self && text_names_ident(rself_src.p, g_cg.self.self)));
-  const char *self_cls = cap_self ? c->classes[scls].c_name : NULL;
+  /* (a reopened exception class has no struct of its own: its methods take the sp_Exception) */
+  const char *self_cls = !cap_self ? NULL : class_is_exc_reopen(c, scls) ? "Exception" : c->classes[scls].c_name;
   /* a reopened Integer's, Float's, Symbol's or true/false/nil's self is a
      scalar (emit_method_signature): captured by value, with nothing to mark */
   const char *self_sc = NULL;
@@ -19150,6 +19164,12 @@ static void emit_display_overrides(Compiler *c, Buf *b) {
       }
       if (mi < 0 || !c->scopes[mi].reachable || def < 0) continue;
       if (comp_class_is_module(c, &c->classes[def])) def = k;
+      /* (the version in force where the program runs, as the conversion bridges call it: a def made after an
+         object is shown leaves the text above it there, the entry's else arm) */
+      {
+        CplanClassHook lh = conv_live_hook(c, k, inspect ? "inspect" : "to_s", (CplanClassHook){ mi, def });
+        if (lh.mi != mi && !c->scopes[lh.mi].yields) { mi = lh.mi; def = lh.def_class; }
+      }
       snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(def)) ? "*" : "", c->classes[def].c_name);
       if (display_self_boxed(c, def, k)) {
         /* (a reopened Array's or Hash's, for a subclass instance: self boxed as the class boxes) */
@@ -30904,6 +30924,7 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
        its name, so every two of them would compare equal by id */
     buf_puts(b, "    if(sp_class_eq(cur,anc))return 1;\n");
     buf_puts(b, "    if(cur.cls_id==-117)break;\n"); /* BasicObject: root */
+    buf_puts(b, "    if(_i==0&&sp_class_is_module_val(cur))break;\n"); /* a module has no superclass */
     buf_puts(b, "    sp_Class next=cur.cls_id>=0?sp_class_superclass(cur):sp_builtin_superclass(cur);\n");
     buf_puts(b, "    if(sp_class_eq(next,cur))break;\n");
     buf_puts(b, "    cur=next;\n");

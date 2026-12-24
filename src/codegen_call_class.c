@@ -253,9 +253,24 @@ static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
   emit_object_reopen_responds(c, k, NULL, pb, vb);
   /* a name every object answers that the class makes private or protected with no def of its own: only the
      include_all answers it (the builtin surface is not asked, _h) */
+  /* ...and a builtin method a reopening of its builtin class makes private or protected with no def of its own
+     (`class Integer; private :to_s; end`): its value answers it to include_all alone (the builtin surface below is
+     not asked, _h); an Object method is the loop's below */
+  if (c->classes[k].is_builtin_const) {
+    int ns = 0;
+    const ElabSurface *sv = elab_class_surface(c, k, 0, &ns);
+    for (int i = 0; i < ns; i++) {
+      int vat = -1;
+      if (sv[i].vis < 0 || sv[i].vis == SP_VIS_PUBLIC || sv[i].undef || is_object_method_name(sv[i].name)) continue;
+      if (call_target(c, -1, k, sv[i].name, CT_METHODS, NULL) < 0 &&
+          cplan_method_vis(c, -1, k, sv[i].name, 0, &vat) != SP_VIS_PUBLIC && vat >= 0) {
+        buf_puts(vb, "\""); emit_c_escaped(vb, sv[i].name); buf_puts(vb, "\", ");
+      }
+    }
+  }
   for (int u = 0; respond_universal[u]; u++) {
     int vat = -1;
-    if (c->classes[k].instantiated && !cplan_undefined(c, k, 0, respond_universal[u]) &&
+    if ((c->classes[k].instantiated || c->classes[k].is_builtin_const) && !cplan_undefined(c, k, 0, respond_universal[u]) &&
         call_target(c, -1, k, respond_universal[u], CT_METHODS, NULL) < 0 &&
         cplan_method_vis(c, -1, k, respond_universal[u], 0, &vat) != SP_VIS_PUBLIC && vat >= 0) {
       buf_puts(vb, "\""); emit_c_escaped(vb, respond_universal[u]); buf_puts(vb, "\", ");
@@ -340,9 +355,21 @@ static void emit_respond_guard(void *ud, const char *name) {
   buf_printf(g->b, " & (_a%d ? 7 : 1)) != 0) : ", g->tmp);
 }
 /* ...a name of a class's chain whose versions the plan's cells answer (cplan_respond_runtime_cells), as the
-   literal respond_to? of it there answers: `(_k == class && name == _q) ? answer : `, ahead of the lists below,
-   which hold every def of the program */
-typedef struct { Buf *b; int tmp, ia; } RespondCells;   /* ia: its include_all, 0 absent or false, 1 true, 2 the run's */
+   literal respond_to? of it there answers, ahead of the lists below, which hold every def of the program: Object's
+   as `(name == _q && no class ahead of Object has it) ? answer : `, every other class's in its case of one switch
+   over the value's class (arms), `if (name == _q) _c = answer;`, so a run asks the names of its class alone */
+typedef struct { Buf *b; int tmp, ia; Buf *arms; } RespondCells;   /* ia: its include_all, 0 absent or false, 1 true, 2 the run's; arms: one Buf per class */
+/* the switch the arms make, `(_c = ({ ...switch... })) >= 0 ? _c : `, into b; nothing where no class has one */
+static int emit_respond_arm_switch(Compiler *c, const RespondCells *g, Buf *b) {
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = g->arms[k].len > 0;
+  if (!any) return 0;
+  buf_printf(b, "(_c%d = ({ int _w%d = -1; switch (_k%d) {", g->tmp, g->tmp, g->tmp);
+  for (int k = 0; k < c->nclasses; k++)
+    if (g->arms[k].len) buf_printf(b, " case %d: %s break;", k, g->arms[k].p);
+  buf_printf(b, " } _w%d; })) >= 0 ? _c%d : ", g->tmp, g->tmp);
+  return 1;
+}
 static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, void *ud) {
   RespondCells *g = ud;
   CplanCells pub, all;
@@ -358,17 +385,19 @@ static void emit_respond_cells(Compiler *c, int id, const char *name, int cls, v
       if (k != cls && cplan_class_answers_ahead_of_object(c, id, k, name)) buf_printf(g->b, " && _k%d != %d", g->tmp, k);
     buf_puts(g->b, ") ? ");
   }
-  else {
-    buf_printf(g->b, "(_k%d == %d && !strcmp(_q%d, \"", g->tmp, cls, g->tmp);
-    emit_c_escaped(g->b, name);
-    buf_puts(g->b, "\")) ? ");
+  Buf *o = cls == comp_core_class(c, CORE_OBJECT) && !builtin_name_below_object(name) ? g->b : &g->arms[cls];
+  if (o != g->b) {
+    buf_printf(o, " %sif (!strcmp(_q%d, \"", o->len ? "else " : "", g->tmp);
+    emit_c_escaped(o, name);
+    buf_puts(o, "\")) _w");
+    buf_printf(o, "%d = ", g->tmp);
   }
-  if (g->ia == 2) buf_printf(g->b, "(_a%d ? ", g->tmp);
-  if (g->ia != 0) emit_cells_answer(c, &all, g->b);
-  if (g->ia == 2) buf_puts(g->b, " : ");
-  if (g->ia != 1) emit_cells_answer(c, &pub, g->b);
-  if (g->ia == 2) buf_puts(g->b, ")");
-  buf_puts(g->b, " : ");
+  if (g->ia == 2) buf_printf(o, "(_a%d ? ", g->tmp);
+  if (g->ia != 0) emit_cells_answer(c, &all, o);
+  if (g->ia == 2) buf_puts(o, " : ");
+  if (g->ia != 1) emit_cells_answer(c, &pub, o);
+  if (g->ia == 2) buf_puts(o, ")");
+  buf_puts(o, o == g->b ? " : " : ";");
 }
 /* respond_to? asked at run time, by the name's string: each class's own
    methods by the value's class, then what every object has. */
@@ -450,10 +479,15 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     }
   }
   /* (the plan answers for each class and name whether the reader reads its cells: cplan_respond_runtime_each) */
+  int arm_switch = 0;
   if (!literal) {
     NodeKind iak = argc >= 2 ? nt_kind(nt, argv[1]) : NK_FalseNode;
-    RespondCells cells = { &guarded, tv, iak == NK_TrueNode ? 1 : iak == NK_FalseNode || iak == NK_NilNode ? 0 : 2 };
+    RespondCells cells = { &guarded, tv, iak == NK_TrueNode ? 1 : iak == NK_FalseNode || iak == NK_NilNode ? 0 : 2,
+                           sp_xcalloc((size_t)(c->nclasses > 0 ? c->nclasses : 1), sizeof(Buf)) };
     cplan_respond_runtime_each(c, id, emit_respond_cells, &cells);
+    arm_switch = emit_respond_arm_switch(c, &cells, &guarded);
+    for (int k = 0; k < c->nclasses; k++) free(cells.arms[k].p);
+    free(cells.arms);
   }
   /* boxed when the call is typed so (an IO's is, see the fold above) */
   int boxed = repr_of(c, id).kind == RK_BOXED;
@@ -513,6 +547,7 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
       free(uh.p);
     }
   if (hides) buf_printf(b, "sp_bool _h%d = 0; ", tv);
+  if (arm_switch) buf_printf(b, "int _c%d; ", tv);
   /* The static table stores C names. An embedded NUL must not match
      a prefix here. The hook still receives the complete Symbol. */
   if (!literal) buf_printf(b, "!memchr(_n%d, 0, sp_str_byte_len(_n%d)) && (", tv, tv);
@@ -8167,6 +8202,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           else if (cret == TY_POLY && wr.kind != RK_BOXED && want != TY_UNKNOWN &&
                    is_scalar_ret(want) && !ty_is_nil_or_void(want))
             emit_unbox_text(c, want, dc, b);
+          /* (a call read as a value that may be nil, as the switch below wraps its arms) */
+          else if (wr.kind != RK_BOXED && oint_kind(cret) && !method_is_void(&c->scopes[defmi]) &&
+                   !method_ret_is_oint(&c->scopes[defmi]) &&
+                   repr_has_opt(c, id))
+            buf_printf(b, "%s(%s)", oint_of(cret), dc);
           else buf_puts(b, dc);
           free(dcb.p);
         }
@@ -8212,10 +8252,11 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           /* the value in the slot the inference gave the call: boxed where
              that slot is a box and the arms agreed on a plain type (#8645) */
           Repr want2r = repr_of(c, id);
-          if (want2r.kind == RK_BOXED && unified != TY_POLY && !oarms) {
+          if (want2r.kind == RK_BOXED && unified != TY_POLY) {
             char rv[24]; snprintf(rv, sizeof rv, "_t%d", rtmp);
             buf_puts(b, " } ");
-            emit_boxed_repr(c, repr_rendered(c, unified, unified_h), rv, b);
+            if (oarms) buf_printf(b, "%s(%s)", oint_box(unified), rv);
+            else emit_boxed_repr(c, repr_rendered(c, unified, unified_h), rv, b);
             buf_puts(b, "; })");
           }
           else buf_printf(b, " } _t%d; })", rtmp);

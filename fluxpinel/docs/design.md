@@ -2103,7 +2103,10 @@ code can hold any of the 12 forms. The walker reads all 12 forms.
   sets a C default proc that calls the block, and the hash marks the
   `FxProc` through `dproc_self` (`src/hash.c`).
 - **Typed Hash.** A method that reads a typed Hash takes a poly copy
-  (`sp_poly_as_poly_poly_hash`). A method that changes one stops as a gap.
+  (`sp_poly_as_poly_poly_hash`). `[]=` and `store` put a pair of the
+  kinds of the Hash in place (`sp_poly_set_poly`), and a pair of another
+  kind raises `TypeError`. Each other method that changes one stops as a
+  gap.
 - **Array.** Codegen emits most methods of Array at the call site, so the
   table has no wrapper for them. `src/array.c` calls the helpers that the
   AOT code calls on a boxed Array (`sp_poly_sort`, `sp_poly_splice` and

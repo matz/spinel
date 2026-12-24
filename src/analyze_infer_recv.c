@@ -981,6 +981,13 @@ int fold_block_may_answer_nil(Compiler *c, int blk) {
 }
 
 /* Array receivers: the array face of infer_call */
+/* Is receiver node recv another call's too? The arms of a send of a computed name share one, and must
+   read it as the send does. */
+static int literal_shared_by_calls(const NodeTable *nt, int recv, int id) {
+  NT_FOREACH_KIND(nt, NK_CallNode, n)
+    if (n != id && nt_ref(nt, n, "receiver") == recv) return 1;
+  return 0;
+}
 /* What a reduce or an inject on Array kind rt answers (infer_array_call's
    arm), its own function so a narrowed Array of one class, whose element
    the fold binds as its sp_X *, takes the same rule (infer_call). */
@@ -1252,6 +1259,20 @@ int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out) {
        guard an argument's kind (an index, a count, slice!'s Range) */
     {
       const BuiltinOp *op = array_call_row(c, id, name, argc, argv, block >= 0);
+      /* insert, unshift, prepend and fill on a literal given a value its typed
+         slots cannot hold: the literal is built as the general Array */
+      if ((is_prepend_alias(name) || sp_streq(name, "insert") || sp_streq(name, "fill")) && argc && block < 0 &&
+          nt_kind(nt, recv) == NK_ArrayNode && recv < c->node_cap && c->arr_want && ty_is_prim_array(rt) &&
+          !nt_argv_has_splat(nt, argv, argc) && !literal_shared_by_calls(nt, recv, id)) {
+        int from = sp_streq(name, "insert") ? 1 : 0, to = sp_streq(name, "fill") ? 1 : argc;
+        for (int i = from; i < to; i++) {
+          TyKind at = infer_type(c, argv[i]);
+          if (at == TY_UNKNOWN || at == TY_NIL || at == ty_array_elem(rt)) continue;
+          comp_set_arr_want(c, recv, TY_POLY_ARRAY);
+          *out = TY_POLY_ARRAY;
+          return 1;
+        }
+      }
       /* A mutator still returns self when a literal receiver needs
          wider element slots. Record the row before refining its type. */
       if (is_array_push_family(name) && argc && nt_kind(nt, recv) == NK_ArrayNode &&

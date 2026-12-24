@@ -1,0 +1,4 @@
+class Hold
+  @x: String
+  @z: String?
+end

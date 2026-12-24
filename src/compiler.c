@@ -1782,6 +1782,32 @@ static int range_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) 
   return leaf->kind == VPK_GAVE_UP ? 1 : 0;
 }
 
+/* The writes of `iv` that can store a Range: a literal of another kind cannot. The list of the last name asked
+   is kept while the node table stands, so K reads through one reader do not walk its K writes each. */
+static int ivar_range_writes(const NodeTable *nt, const char *iv, const int **out, const char **stable) {
+  static const NodeTable *seen;
+  static unsigned long edits;
+  static char name[256];
+  static int *v, n, cap;
+  static const char *written;   /* (the name as a write node has it, which outlives the caller's) */
+  if (seen != nt || edits != nt->edits || !sp_streq(name, iv)) {
+    seen = nt; edits = nt->edits; n = 0;
+    int nw = 0;
+    const IvwEntry *e = ivar_writes_named(nt, iv, &nw);
+    snprintf(name, sizeof name, "%s", iv);
+    written = nw ? nt_str(nt, e[0].id, "name") : NULL;
+    for (int i = 0; i < nw; i++) {
+      int val = nt_ref(nt, e[i].id, "value");
+      if (val < 0 || range_never_lit(nt, val)) continue;
+      SP_VEC_ENSURE(v, cap, n + 1, 8);
+      v[n++] = val;
+    }
+  }
+  *out = v;
+  *stable = written;
+  return n;
+}
+
 static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -1815,7 +1841,30 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     if (recv >= 0 && nm && str_in(nm, elem_rd) && array_src_holds_range(w, c, recv, depth + 1))
       return VO_STOP_1;
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) mi = comp_self_call_mi(c, node, nm);
-    else if (ty_is_object(comp_ntype(c, recv))) mi = call_target(c, node, ty_object_class(comp_ntype(c, recv)), nm, 0, NULL);
+    else if (ty_is_object(comp_ntype(c, recv))) {
+      int k = ty_object_class(comp_ntype(c, recv));
+      mi = call_target(c, node, k, nm, 0, NULL);
+      int an = 0; nt_call_args(nt, node, &an);
+      /* an attribute reader has no scope: what its variable's writes store */
+      if (mi < 0 && nm && !an && call_attr_target(c, node, k, nm, 0, NULL)) {
+        char iv[256];
+        const int *vals = NULL;
+        const char *wn = NULL;
+        if (snprintf(iv, sizeof iv, "@%s", nm) >= (int)sizeof iv) return VO_STOP_0;
+        int nv = ivar_range_writes(nt, iv, &vals, &wn), hit = 0;
+        if (!nv) return VO_STOP_0;
+        VoFrame fr;
+        VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, wn), depth, &fr);
+        if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
+        /* (a copy: the walk may ask for another name) */
+        int *own = sp_xmalloc(sizeof(int) * (size_t)nv);
+        memcpy(own, vals, sizeof(int) * (size_t)nv);
+        for (int i = 0; i < nv && !hit; i++) hit = vo_walk_node(w, own[i], depth + 1) != 0;
+        free(own);
+        if (vo_pred_leave(vo_walk_memo(w), &fr, hit)) return VO_STOP_1;
+      }
+    }
+    else mi = class_recv_user_cmethod(c, node, recv, nm);
     if (mi >= 0 && mi < c->nscopes && imemo_dep_on) imemo_dep_scope(mi);   /* (its ret_range) */
     return (mi >= 0 && mi < c->nscopes && c->scopes[mi].ret_range) ? VO_STOP_1 : VO_STOP_0;
   }
@@ -2074,6 +2123,11 @@ static int sp_name_collides_runtime(const char *n) {
        literal's handle, Enumerable#sum's state, an eql? set, a require's
        candidate file, a wide proc call's arguments, a String enumerator */
     "StringLiteral", "SumState", "EqlSet", "LoadCand", "ProcWide", "EnumStr",
+    "Addrinfo", "ChunkKeyRole", "CondVar", "CplxPart", "CplxWord", "DsendClass", "DsendRow", "DsendTable",
+    "DsymTab", "EnumDirect", "EnumRunStep", "FiberStorageHashOps", "GsubWalk", "HOrd", "InjectOp",
+    "IntBsearch", "MethodDef", "ObjPtrArray", "ObjRange", "PolyModeOps", "RangeSub", "RtClass",
+    "StringLineWalk", "SymArray", "TimeFrac", "TimeMar", "TimeRange",
+    "IntArrayPtrArray", "FloatArrayPtrArray", "StrArrayPtrArray", "SymArrayPtrArray", "PolyArrayPtrArray",
     /* Classes the runtime builds in C. A reopening is refused, but a NEW class
        of that name (`App::Mutex`, or OpenStruct without require "ostruct")
        would clash with the runtime's C names. The builtin-name checks read
@@ -2634,10 +2688,12 @@ int comp_cvar_owner(const Compiler *c, int cid, const char *name) {
       if (m >= 0 && m < c->nclasses && comp_cvar_index(&c->classes[m], name) >= 0) return m;
     }
   }
-  /* and the modules it extends, whose methods `extend` copies in as the
-     class's class methods (`class Template; extend Handlers`): they read
-     the module's variable as well */
-  for (int p = cid; p >= 0; p = c->classes[p].parent) {
+  /* A module it extends gives the class none of its variables. Under a
+     prepended module, which is not looked up here, the extended one's is
+     still taken. */
+  int prepends = 0;
+  for (int p = cid; p >= 0; p = c->classes[p].parent) prepends |= c->classes[p].nprepended_mods > 0;
+  for (int p = cid; prepends && p >= 0; p = c->classes[p].parent) {
     const ClassInfo *ci = &c->classes[p];
     for (int i = ci->nextended_mods - 1; i >= 0; i--) {
       int m = ci->extended_mods[i];

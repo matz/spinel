@@ -494,7 +494,9 @@ static int emit_isa_runtime_flag_class(Compiler *c, const NodeTable *nt, const c
       /* is_a?(Queue) is true for both (SizedQueue < Queue); instance_of? and
          is_a?(SizedQueue) read the bound. */
       if (!want_sized && !is_instance_of_query(name))
-        buf_printf(b, "; (void)_t%d; (sp_bool)1; })", tq3);
+        buf_printf(b, class_test_null_nil(c, recv, eff_rt) ? "; (sp_bool)(_t%d != NULL); })" : "; (void)_t%d; (sp_bool)1; })", tq3);
+      else if (class_test_null_nil(c, recv, eff_rt))
+        buf_printf(b, "; (sp_bool)(_t%d && (sp_Queue_max(_t%d) > 0) == %d); })", tq3, tq3, want_sized ? 1 : 0);
       else
         buf_printf(b, "; (sp_bool)((sp_Queue_max(_t%d) > 0) == %d); })", tq3, want_sized ? 1 : 0);
       return 1;
@@ -2584,6 +2586,21 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     if (emit_builtin_recv_cmp_raise(c, name, recv, argc, argv, rt, b)) return 1;
     const RelOp *ro = find_rel_op(name);
     const char *cfn = ro ? ro->poly_fn : NULL;
+    /* a program's class whose operator answers one kind other than a bool (a query's `column < value`), beside a boxed
+       argument: the dispatch's answer, unboxed to the call's own type */
+    Repr rel = repr_of(c, id);
+    if (cfn && rel.kind != RK_BOXED && ty_is_object(rt) && rel.as_ty != TY_BOOL && !ty_is_nil_void_or_unknown(rel.as_ty) &&
+        user_defines_or_reads(c, name)) {
+      char lead[16]; snprintf(lead, sizeof lead, "\"%s\", ", name);
+      int aic = c->args_in_call;
+      Buf call; memset(&call, 0, sizeof call);
+      emit_poly_call2_ordered(c, "sp_poly_relop_v", lead, recv, argv[0], &call);
+      int handle = native_handle_wanted(c, id) || repr_native_call_handle(c, id);
+      emit_unbox_repr(c, repr_rendered(c, rel.as_ty, handle), call.p ? call.p : "sp_box_nil()", b);
+      free(call.p);
+      c->args_in_call = aic;
+      return 1;
+    }
     /* a user operator that answers a non-bool goes through the dispatch */
     if (cfn && repr_of(c, id).kind == RK_BOXED && user_defines_or_reads(c, name)) {
       char lead[16]; snprintf(lead, sizeof lead, "\"%s\", ", name);

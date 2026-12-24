@@ -2506,7 +2506,8 @@ int poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const 
           LocalVar *kp = e >= 0 ? scope_local(ks, kpn) : NULL;
           TyKind kpt = kp ? kp->type : TY_POLY;
           if (e >= 0 && !ty_is_untyped(kpt) && kw->kwty[e] != TY_POLY &&
-              kw->kwty[e] != TY_UNKNOWN && kpt != kw->kwty[e]) incompat8 = 1;
+              kw->kwty[e] != TY_UNKNOWN && kpt != kw->kwty[e] &&
+              !(kpt == TY_BIGINT && kw->kwty[e] == TY_INT)) incompat8 = 1;
           continue;
         }
         LocalVar *pp = kpn ? scope_local(ks, kpn) : NULL;
@@ -5191,6 +5192,20 @@ static void emit_dynamic_send_table_call(Compiler *c, int id, int rnode, int t, 
    dispatch, reached through other calls (emit_dynamic_send) */
 #define DSEND_REENTRY_MAX 1024
 
+/* (does the program spell the `i`th of those names? Asked once a name: the answer reads each Symbol and
+   String, and a send per site asked it of each name) */
+static int dsend_kernel_fn_spelled(Compiler *c, int i, const char *nm) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = 0;
+  static signed char memo[64];
+  if (memo_nt != c->nt || memo_n != c->nt->count) {
+    memo_nt = c->nt; memo_n = c->nt->count;
+    memset(memo, 0, sizeof memo);
+  }
+  if (i >= (int)sizeof memo) return elab_name_spelled(c, nm, -1, 0);
+  if (!memo[i]) memo[i] = elab_name_spelled(c, nm, -1, 0) ? 1 : -1;
+  return memo[i] > 0;
+}
 /* A computed send's default, reached where the receiver's class has no method of the name: Kernel's private function
    of the name answers it there, as send reaches a private method, and one given fewer arguments than it takes
    raises CRuby's ArgumentError rather than a NoMethodError for a private method (`obj.__send__(:load)`). Only the
@@ -5203,7 +5218,7 @@ static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, i
   const char *nm;
   for (int i = 0; (nm = kernel_fn_counted_at(i)); i++) {
     const char *exp = kernel_fn_too_few(nm, nargs);
-    if (!exp || !elab_name_spelled(c, nm, -1, 0)) continue;
+    if (!exp || !dsend_kernel_fn_spelled(c, i, nm)) continue;
     buf_printf(b, "if (_t%d == %d) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected %s)\"); ",
                t, comp_sym_intern(c, nm), nargs, exp);
   }
@@ -7857,18 +7872,30 @@ int poly_pred_kind(const char *name, int argc) {
   return 0;
 }
 
+/* Can the value of node, held as t, be a nil that t's slot keeps as NULL
+   (a Symbol's as its nil id)? A user object's is asked by its own arms. */
+int class_test_null_nil(Compiler *c, int node, TyKind t) {
+  /* (a Time is nil only in a local no write has reached) */
+  if (t == TY_TIME)
+    return nt_kind(c->nt, node) == NK_LocalVariableReadNode && du_read_maybe_unset(c, node, nt_str(c->nt, node, "name"));
+  return (t == TY_SYMBOL || (ty_null_is_nil(t) && !ty_is_object(t))) &&
+         node_may_be_null_nil(c, node) && nt_kind(c->nt, node) != NK_SymbolNode && repr_of(c, node).may_nil;
+}
+/* Is a class test of nil against cn only known at run time: a module that a
+   reopened builtin class (Object, NilClass) includes? */
+int nil_class_test_asks(Compiler *c, const char *cn, int mod, int exact) {
+  return mod >= 0 && !exact && ty_matches_class(c, TY_NIL, cn, mod, exact) < 0 && builtin_reopen_includes_module(c, mod);
+}
 /* A class test (is_a?, kind_of?, instance_of?, Class ===) of an Integer,
-   Float or String value, or of an Array or Hash that can be nil. Such a slot
-   can hold nil (its nil flag, NULL for a String), which the static type
+   Float or String value, or of another builtin's that can be nil. Such a slot
+   can hold nil (its nil flag, or NULL), which the static type
    cannot say, so the test reads that nil
    the way `nil?` does: nil is a NilClass and not an Integer, and only the
    universal classes hold for both. A literal is never nil and keeps the
    constant. Answers 0 (nothing emitted) for any other operand or class. */
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b) {
   const NodeTable *nt = c->nt;
-  /* (a typed Array or Hash holds nil as NULL where the nil fact says it can
-     be nil: a seeded nilable return, an ivar set later) */
-  int ptr = ((ty_is_array(t) || ty_is_hash(t)) && repr_of(c, node).may_nil) || t == TY_METHOD;
+  int ptr = t == TY_METHOD || class_test_null_nil(c, node, t);
   if ((t != TY_INT && t != TY_FLOAT && t != TY_STRING && !ptr) || !cn) return 0;
   NodeKind nk = nt_kind(nt, node);
   if (nk == NK_IntegerNode || nk == NK_FloatNode || nk == NK_StringNode) return 0;
@@ -7884,14 +7911,14 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   }
   int nilyes = ty_matches_class(c, TY_NIL, cn, mod, exact);
   if (nilyes < 0) {
-    if (mod >= 0 && !exact && builtin_reopen_includes_module(c, mod)) {
+    if (nil_class_test_asks(c, cn, mod, exact)) {
       g_cgp.needs_class_machinery = 1;
       int tn = ++g_tmp;
       buf_puts(b, "({ "); emit_res_ctype(c, t, oint_kind(t), b); buf_printf(b, " _t%d = ", tn);
       if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
       buf_puts(b, "; ");
       if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
-      else buf_printf(b, "_t%d == NULL", tn);
+      else buf_printf(b, t == TY_SYMBOL ? "_t%d == (sp_sym)-1" : "_t%d == NULL", tn);
       buf_printf(b, " ? sp_poly_is_a(sp_box_nil(), ((sp_Class){%d, NULL})) : %d; })", mod, yes);
       return 1;
     }
@@ -7904,7 +7931,7 @@ int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int 
   if (oint_kind(t)) emit_oint_expr(c, node, t, b); else emit_expr(c, node, b);
   buf_printf(b, "; %s(", nilyes ? "" : "!");
   if (oint_kind(t)) buf_printf(b, "_t%d.nil", tn);
-  else buf_printf(b, "_t%d == NULL", tn);
+  else buf_printf(b, t == TY_SYMBOL ? "_t%d == (sp_sym)-1" : "_t%d == NULL", tn);
   buf_puts(b, "); })");
   return 1;
 }
@@ -8921,6 +8948,11 @@ static ArmArgEffect emit_poly_kw_param(Compiler *c, Scope *ms, int a, const Poly
     /* a String keyword the arm holds as the shared handle */
     else if (at == TY_STRING && kpt_h)
       emit_poly_kw_handle(kw, e_found, tn, pa);
+    /* an Integer into a keyword that also takes a Bignum is made one, and held */
+    else if (kpt == TY_BIGINT && at == TY_INT) {
+      buf_printf(pa, "sp_bigint_new_int(%s)", tn);
+      effect = AA_ROOT;
+    }
     else { emit_obj_upcast_prefix(c, kpt, at, pa); buf_puts(pa, tn); }
   }
   else effect = AA_MISSING;  /* Use the same default path as a positional. */
@@ -19156,13 +19188,35 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does class ci answer size: a method of the program's, or a Struct's own (a class above it may be the Struct)? */
+static int class_answers_size(Compiler *c, int id, int ci) {
+  if (call_answers(c, id, ci, "size", 0, NULL)) return 1;
+  if (cplan_undef_stops(c, id, ci, "size")) return 0;
+  for (int k = ci, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++)
+    if (c->classes[k].is_struct && !c->classes[k].is_data) return 1;
+  return 0;
+}
+/* Is call id on the member Array (__enum_to_a) of an object whose class has no
+   size? Enumerable's blockless call answers an Enumerator with no size then. */
+static int enum_over_sizeless_obj(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), an = 0;
+  /* (a builtins/ copy, `__enum_group_by(ary)`, takes the Array first) */
+  const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
+                ? nt_call_args(c->nt, id, &an) : NULL;
+  if (av && an > 0) recv = av[0];
+  const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
+  int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, recv, "receiver") : -1;
+  TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
+  return ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
+         !class_answers_size(c, id, ty_object_class(it));
+}
 /* A blockless call on a String Range, or on a Range of the program's
    objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
    to the same call on the Range's member Array (range_enum_nosize): when it
    answers an Enumerator, that Enumerator has no size, as the Range's own is
    nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
-  if (!nt_int(c->nt, id, "range_enum_nosize", 0) || repr_as_ty(c, id) != TY_ENUMERATOR ||
+  if ((!nt_int(c->nt, id, "range_enum_nosize", 0) && !enum_over_sizeless_obj(c, id)) || repr_as_ty(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_call_unwrapped(c, id, &nb);
@@ -19907,7 +19961,7 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
 static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b) {
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
-    if (!c->classes[k].is_native_class && call_answers(c, id, k, "size", 0, NULL))
+    if (!c->classes[k].is_native_class && class_answers_size(c, id, k))
       buf_printf(b, " && _t%d.cls_id != %d", tv, k);
   buf_printf(b, ") _t%d->size_nil = TRUE; ", te);
 }
@@ -20047,12 +20101,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       const char *lab = nt_str(nt, id, "enum_label");
       buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); ", sp_streq(name, "rindex"), te, lab ? lab : name);
       /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
-      { const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
-        int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(nt, recv, "receiver") : -1;
-        TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
-        if (ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
-            !call_answers(c, id, ty_object_class(it), "size", 0, NULL))
-          buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
+      if (enum_over_sizeless_obj(c, id)) buf_printf(b, "_t%d->size_nil = TRUE; ", te);
       buf_printf(b, "_t%d; })", te);
       return 1;
     }
@@ -20812,8 +20861,33 @@ static void emit_object_reopen_vis_precheck(Compiler *c, int id, int tv, const c
 }
 /* the boxed value _t<tv> is an instance of class k: an Array, Hash, String
    or Time subclass instance is boxed as its builtin (#7449) */
+/* Does every private, protected and public of the program run when its class body does: none in a branch, a block
+   or a method? Where one may not run, the class's table does not tell what is private. Asked once. */
+int vis_words_always_run(Compiler *c) {
+  static const Compiler *seen;
+  static int always;
+  if (seen == c) return always;
+  seen = c; always = 1;
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  static const char *const words[] = { "private", "protected", "public" };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!always || !nm || nt_ref(nt, id, "receiver") >= 0 ||
+        !(sp_streq(nm, words[0]) || sp_streq(nm, words[1]) || sp_streq(nm, words[2]))) continue;
+    for (int p = par[id]; p >= 0 && always; p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      always = k == NK_StatementsNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+               k == NK_ProgramNode;
+    }
+  }
+  return always;
+}
 static void vis_precheck_key(Compiler *c, int k, int tv, Buf *b) {
   if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(_t%d) == %d", tv, k);
+  else if (class_is_exc_subclass(c, k) && vis_words_always_run(c))   /* boxed as the builtin exception: its class is by name */
+    buf_printf(b, "_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_EXCEPTION ? sp_exc_user_cls_id(_t%d) : _t%d.cls_id) == %d",
+               tv, tv, tv, tv, k);
   else buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d", tv, tv, k);
 }
 /* A protected method of class k's chain that call id may reach from a method whose class is a proper ancestor of the
@@ -28158,8 +28232,9 @@ void emit_adapter_arg_static(Compiler *c, int node, char kind, Buf *out) {
 /* Emit a boxed runtime value as one typed-array adapter argument. */
 void emit_adapter_arg_boxed(const char *v, char kind, Buf *out) {
   if (kind == 's') {
-    buf_printf(out, "({ sp_RbVal _ade = %s; if (!sp_rbval_is_string(_ade))"
-                    " sp_raise_typed_elem(_ade, \"String\"); (sp_int)(uintptr_t)"
+    /* (nil is a String slot's NULL handle, which the typed Array holds) */
+    buf_printf(out, "({ sp_RbVal _ade = %s; if (_ade.tag != SP_TAG_NIL && !sp_rbval_is_string(_ade))"
+                    " sp_raise_typed_elem(_ade, \"String\"); _ade.tag == SP_TAG_NIL ? (sp_int)0 : (sp_int)(uintptr_t)"
                     "(sp_String *)_ade.v.p; })", v);
   }
   else if (kind == 'v') {
@@ -29591,6 +29666,9 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
       if (argc < 1) buf_puts(b, ivt == TY_POLY ? "sp_box_nil()" : ivt_h ? "NULL" : "0");
       else if (ivt == TY_POLY) emit_boxed(c, argv[0], b);
       else if (!ivt_h && repr_as_ty(c, argv[0]) == ivt) emit_expr(c, argv[0], b);
+      else if (ivt == TY_BIGINT) {   /* (a boxed nil is the slot's NULL) */
+        buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      }
       else {
         Buf ab2; memset(&ab2, 0, sizeof ab2);
         emit_boxed(c, argv[0], &ab2);

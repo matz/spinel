@@ -4463,7 +4463,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   else if (repr_of(c, id).kind == RK_BOXED && acc_ty != TY_POLY) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     Buf bx; memset(&bx, 0, sizeof bx);
-    emit_boxed_text(c, acc_ty, accn, &bx);
+    emit_boxed_repr(c, repr_rendered(c, acc_ty, acc_h), accn, &bx);
     if (seedless_num)
       buf_printf(b, "(sp_%sArray_length(_t%d) > 0 ? %s : sp_box_nil()); })", k, ta, bx.p ? bx.p : accn);
     else buf_printf(b, "%s; })", bx.p ? bx.p : accn);
@@ -14902,9 +14902,10 @@ else {
 
 /* Number of distinct implementations of call `call`'s `name` across cid's
    subtree (cid + all descendants). >1 means a self/obj call needs runtime
-   dispatch. */
+   dispatch. A subclass's alias may name another method of the class that
+   defines `name`, so the methods are told apart, not only their classes. */
 int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
-  int impls[256], n = 0;
+  int impls[256], mis[256], n = 0;
   if (cid < 0 || cid >= c->nclasses) return 0;
   /* cid and its descendants (comp_descendants, less the unreferenced ones
      is_descendant leaves out), not every class with its parent chain: the
@@ -14915,10 +14916,11 @@ int dispatch_impl_count(Compiler *c, int call, int cid, const char *name) {
     int k = di < 0 ? cid : ds[di];
     if (di >= 0 && c->classes[k].unreferenced) continue;
     MethodLookup ml = { .def_class = -1 };
-    if (cplan_method_target(c, call, k, name, 0, &ml) < 0) continue;
+    int mi = cplan_method_target(c, call, k, name, 0, &ml);
+    if (mi < 0) continue;
     int seen = 0;
-    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class) seen = 1;
-    if (!seen && n < 256) impls[n++] = ml.def_class;
+    for (int j = 0; j < n; j++) if (impls[j] == ml.def_class && mis[j] == mi) seen = 1;
+    if (!seen && n < 256) { impls[n] = ml.def_class; mis[n++] = mi; }
   }
   return n;
 }

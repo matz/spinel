@@ -1878,6 +1878,7 @@ const char *sp_re_inspect_str(void *vpat) {
   if (f & SP_RE_F_DOTALL)     sp_String_append(b, "m");
   if (f & SP_RE_F_IGNORECASE) sp_String_append(b, "i");
   if (f & SP_RE_F_EXTENDED)   sp_String_append(b, "x");
+  if (f & SP_RE_F_NOENCODING) sp_String_append(b, "n");
   return sp_re_encoding_kind(vpat) == 2 ? sp_str_as_binary(b->data) : b->data;
 }
 

@@ -10261,6 +10261,13 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
   return sp_rbval_is_string(v) || v.tag == SP_TAG_CLASS ||
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
+/* clone's freeze: value as sp_poly_clone_freeze takes it */
+static inline int sp_clone_freeze_kw(sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return -1;
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  return sp_poly_truthy(f) ? 1 : 0;
+}
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
   int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {

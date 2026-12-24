@@ -10456,6 +10456,8 @@ static void emit_method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk,
   int handle = sk == SA_SELF_STRBUF;
   TyKind t = handle || sk == SA_SELF_STR_BYTES ? TY_STRING
            : sk == SA_SELF_BOXED ? TY_POLY : builtin_self_pointer_type(sk);
+  /* (a reopened Enumerator's self is a collected struct its caller may hold no other way) */
+  if (sk == SA_SELF_PTR && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_ENUMERATOR)) t = TY_ENUMERATOR;
   if (t == TY_VOID) return;
   if (!handle) {
     if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return;
@@ -14305,6 +14307,8 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   /* (the caller's lowered context, for a block of the caller's that a
      spliced method made a proc: its yields reach the caller's block) */
   if (caller_lowered) { g_cg.fn.current_scope_is_lowered = 1; g_cg.fn.lowered_blk_name = caller_lbn; }
+  /* (a proc a spliced method was given is a local of the function around: none of this one's) */
+  g_cg.yield.proc_ref = NULL;
   /* the proc body is a function of its own: a conversion in it is held in
      front of its own statement, not in the call whose operands were being
      collected when the block met it (#8525) */
@@ -33997,6 +34001,8 @@ static void emit_program_layouts(Compiler *c, Buf *b) {
   /* class structs + GC scan functions. Forward-declare every typedef first so
      a class struct may embed a pointer to a class defined later. */
   for (int i = 0; i < c->nclasses; i++) {
+    /* (a reopened builtin exception's self is the runtime's sp_Exception: a call may name it by the class) */
+    if (class_is_exc_reopen(c, i) && !sp_streq(c->classes[i].name, "Exception")) buf_printf(b, "typedef sp_Exception sp_%s;\n", c->classes[i].c_name);
     if (is_builtin_reopen(c->classes[i].name)) continue;
     if (c->classes[i].is_native_class) continue;  /* forward-declared with the native externs */
     if (class_is_exc_subclass(c, i) && comp_inst_ivar_count(&c->classes[i]) == 0)

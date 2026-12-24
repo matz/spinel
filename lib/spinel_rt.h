@@ -10966,17 +10966,32 @@ static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
   SP_GC_ROOT_RBVAL(value);
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
-  if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) ||
-      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
-    sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
+  if (!sp_str_valid_encoding(name))
+    sp_raise_cls("EncodingError", sp_sprintf("invalid symbol in encoding UTF-8 :%s", sp_str_inspect(name)));
+  if (name[0] != '@' || !sp_sym_plain_name_p(name + 1, FALSE) || sp_str_byte_len(name) != strlen(name)) {
+    /* NameError#name is the name as passed, a Symbol or a String */
+    const char *msg = sp_sprintf("'%s' is not allowed as an instance variable name", name);
+    if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name);
+    else sp_exc_stage_name_str(name);
+    sp_raise_cls("NameError", msg);
+  }
   return name;
+}
+/* A String name interned ahead of the check: NameError#name answers the String (s + 1; 0 is none) */
+static SP_TLS sp_sym sp_ivar_str_name;
+static inline sp_sym sp_ivar_str_sym(const char *name) {
+  sp_sym s = sp_sym_intern(name);
+  sp_ivar_str_name = s + 1;
+  return s;
 }
 /* The same check for a name already a Symbol: one that has passed is kept, as a Symbol's name never changes */
 static inline void sp_ivar_sym_check(sp_sym s) {
   static sp_sym passed[64];   /* s + 1; 0 is empty */
   unsigned at = (unsigned)s & 63u;
   if (s >= 0 && passed[at] == s + 1) return;   /* (-1: no name) */
-  sp_ivar_name_check(sp_box_str_new(sp_sym_to_s(s)));
+  int str = sp_ivar_str_name == s + 1;
+  sp_ivar_str_name = 0;
+  sp_ivar_name_check(str ? sp_box_str_new(sp_sym_to_s(s)) : sp_box_sym(s));
   passed[at] = s + 1;
 }
 /* class_variable_get / _defined? of a computed name: CRuby's TypeError and
@@ -14840,6 +14855,10 @@ sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors);
    `unknown keywords: :k, "s"`, each key inspected, once the arguments are
    evaluated. An empty `**{}` passes nothing. */
 void sp_enum_product_kw_check(sp_RbVal kw);
+/* Regexp.new's keywords, once the arguments are evaluated: `timeout:` is
+   ignored, as the engine has no match timeout, and another key raises CRuby's
+   ArgumentError */
+void sp_re_new_kw_check(sp_RbVal kw);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
 sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);

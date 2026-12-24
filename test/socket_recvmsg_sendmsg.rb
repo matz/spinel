@@ -1,3 +1,4 @@
+# spinel: int64
 # BasicSocket#recvmsg, #sendmsg and their _nonblock forms: the message, the
 # sender's Addrinfo and the flags; a message longer than the first buffer; a
 # destination; the would-block answers; and the errors in CRuby's order.

@@ -1,3 +1,4 @@
+# spinel: int64
 require "socket"
 
 # TCPSocket.gethostbyname, Socket.gethostbyname and Socket.gethostbyaddr:

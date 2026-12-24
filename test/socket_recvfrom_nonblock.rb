@@ -1,3 +1,4 @@
+# spinel: int64
 # Socket#recvfrom_nonblock and UDPSocket#recvfrom_nonblock: the payload and
 # its sender, or the would-block answer; flags, an output buffer, and the
 # errors in CRuby's order.

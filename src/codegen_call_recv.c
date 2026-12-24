@@ -418,7 +418,7 @@ static int program_defines_num_eq(Compiler *c, int id, TyKind rt, TyKind nk) {
   return program_defines_elem_eq(c, id, rt) || (nk == TY_RATIONAL && program_defines_rational_eq(c, id));
 }
 
-/* The general Array's == scan over the typed Integer or Float Array held in
+/* The general Array's == scan over the typed Integer, Float or String Array held in
    `_t<ta>`, for the boxed needle `_t<tv>`: include? (`inc`) or index/rindex
    (`rev`), answered as a bool or a boxed position. A tag the typed search
    does not compare (a Rational, a Bignum, a Float into an Integer Array)
@@ -428,8 +428,9 @@ static int program_defines_num_eq(Compiler *c, int id, TyKind rt, TyKind nk) {
 static void emit_typed_arr_scan(Compiler *c, int id, TyKind rt, int ta, int tv, int inc, int rev, Buf *b) {
   const char *miss = inc ? "FALSE" : "sp_box_nil()";
   if (program_defines_elem_eq(c, id, rt)) { buf_puts(b, miss); return; }
-  const char *bk = rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY" : "SP_BUILTIN_FLT_ARRAY";
-  /* a String, Symbol, true, false or nil is never == to a number: no walk */
+  const char *bk = rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY" : rt == TY_STR_ARRAY ? "SP_BUILTIN_STR_ARRAY" : "SP_BUILTIN_FLT_ARRAY";
+  /* (a String Array's needle here is a user object, never one of these)
+     a String, Symbol, true, false or nil is never == to a number: no walk */
   buf_printf(b, "(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_BOOL || _t%d.tag == SP_TAG_NIL)"
                 " ? %s : ", tv, tv, tv, tv, miss);
   if (program_defines_rational_eq(c, id))
@@ -3852,9 +3853,10 @@ else {
                    (a0 == TY_RATIONAL || a0 == TY_BIGINT || a0 == TY_COMPLEX || needle_compares_boxed(c, argv[0], ty_array_elem(rt))) &&
                    !program_defines_num_eq(c, id, rt, a0);
   /* ... and a user object whose class defines ==: Integer#== and Float#==
-     hand the compare to the object's own ==, which the same scan calls --
-     unless the program redefines Integer#== or Float#== (refused below) */
-  int obj_needle = argc == 1 && (ty_is_num_array(rt)) && elem_mismatch &&
+     hand the compare to the object's own ==, which the same scan calls,
+     and String#== does where the object has a to_str --
+     unless the program redefines the elements' == (refused below) */
+  int obj_needle = argc == 1 && (ty_is_num_array(rt) || (rt == TY_STR_ARRAY && ty_is_object(a0))) && elem_mismatch &&
                    value_obj_defines_eq(c, argv[0]) && !program_defines_elem_eq(c, id, rt);
   if ((num_needle || obj_needle) && (is_index_query(name) || is_membership_alias(name))) {
     /* the receiver held across the needle, which may allocate */
@@ -3869,10 +3871,10 @@ else {
     free(nb.p);
     { *out = 1; return 1; }
   }
-  /* ... where the program redefines Integer#== or Float#==, which the scan
+  /* ... where the program redefines the elements' ==, which the scan
      does not call, a user object with its own == is refused, as the delete
      and count arms refuse it */
-  if (elem_mismatch && (ty_is_num_array(rt)) &&
+  if (elem_mismatch && (ty_is_num_array(rt) || (rt == TY_STR_ARRAY && ty_is_object(a0))) &&
       (is_index_query(name) || is_membership_alias(name)) && value_obj_defines_eq(c, argv[0])) {
     unsupported_feature(c, id, is_index_query(name) ? "Array#index of a user object defining == in a typed Array"
                                                     : "Array#include? of a user object defining == in a typed Array");

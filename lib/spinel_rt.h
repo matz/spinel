@@ -1529,8 +1529,7 @@ SP_CONSTRUCTOR static void sp_gc_install_tu_hooks(void) {
 #endif
 
 /* `$+` / `$LAST_PAREN_MATCH` -- contents of the highest-indexed group
-   that participated in the match. Walks sp_re_captures[] from 9 down
-   and returns the first non-NULL entry. NULL when no group matched
+   that participated in the match (sp_re_last_paren_match). NULL when no group matched
    (codegen ternary falls back to ""). Matches CRuby's behaviour:
    for /(a)(b)?/ matching "a", $+ is "a"; for /(a)(b)/ matching "ab",
    $+ is "b". */
@@ -3576,7 +3575,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
   if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
   if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
   sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));
-  return i == 0 ? sp_re_match_str : (i >= 1 && i <= 9 ? sp_re_captures[i] : NULL);
+  return i == 0 ? sp_re_match_str : sp_re_capture(i);
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
@@ -10618,6 +10617,8 @@ typedef struct {
 } sp_hash_cursor;
 sp_PolyArray *sp_hash_snapshot_begin(sp_RbVal h, sp_hash_cursor *cursor);
 int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, sp_RbVal *out_v);
+/* The [key, value] Array of a Hash entry; the caller keeps both rooted */
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value);
 /* Merge every pair of one boxed hash into another, whatever variants the two
    hold: the destination's variant decides how each key is stored, and a key
    it cannot represent is skipped rather than mistyped. Backs the splatted
@@ -15947,6 +15948,15 @@ static SP_O0_INLINE sp_RbVal sp_curry_call_poly_blk(sp_Curry *c, sp_int argc, co
   if (!c) return sp_box_nil();
   SP_GC_ROOT(c); SP_GC_ROOT(blk);
   for (sp_int i = 0; i < argc; i++) c = sp_curry_apply(c, args[i]);
+  return sp_curry_settle(c, blk);
+}
+/* The same over the arguments a call with a splat gathered; blk is NULL
+   where it has no block */
+static SP_O0_INLINE sp_RbVal sp_curry_call_ary(sp_Curry *c, sp_PolyArray *args, sp_Proc *blk) {
+  if (!c) return sp_box_nil();
+  SP_GC_ROOT(blk);
+  c = sp_curry_apply_ary(c, args);
+  SP_GC_ROOT(c);
   return sp_curry_settle(c, blk);
 }
 /* The same over the call that entered: its n boxed arguments on the side

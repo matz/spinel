@@ -1138,11 +1138,10 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       /* a negative group counts back from the last match's last group */
       if (idx < 0) {
         int tg = ++g_tmp;
-        buf_printf(b, "({ sp_int _t%d = sp_re_group_nth(%lldLL); _t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL; })",
-                   tg, idx, tg, tg, tg);
+        buf_printf(b, "({ sp_int _t%d = sp_re_group_nth(%lldLL); sp_re_capture(_t%d); })", tg, idx, tg);
         return 1;
       }
-      buf_puts(b, "NULL");
+      buf_printf(b, "sp_re_capture(%lldLL)", idx);
       return 1;
     }
     /* a name selects a named group of the pattern that last matched; it was
@@ -1178,8 +1177,8 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     int tv = ++g_tmp;
     emit_indent(g_pre, g_indent);
     { Buf ib_; memset(&ib_, 0, sizeof ib_); emit_int_expr(c, argv[0], &ib_); buf_printf(g_pre, "sp_int _t%d = %s;\n", tv, ib_.p ? ib_.p : "0"); free(ib_.p); }
-    buf_printf(b, "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL))",
-               tv, tv, tv, tv, tv);
+    buf_printf(b, "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : sp_re_capture(_t%d))",
+               tv, tv, tv);
     return 1;
   }
   case RCA_ESCAPE: {
@@ -2490,13 +2489,13 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " const char *_t%d = sp_re_match(", th); str_mut_pattern(c, re, argv[0], b);
     buf_printf(b, ", %s) >= 0"
                   " ? ((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str"
-                  "    : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL)) : NULL;",
-               cs.p, tn, tn, tn, tn, tn);
-    buf_printf(b, " if (_t%d && _t%d >= 0 && _t%d <= 9) {"
+                  "    : sp_re_capture(_t%d)) : NULL;",
+               cs.p, tn, tn, tn);
+    buf_printf(b, " if (_t%d) {"
                   " sp_int _b = sp_re_caps[2 * _t%d], _e = sp_re_caps[2 * _t%d + 1];"
                   " sp_String_splice_bytes(_t%d, _b, _e - _b, NULL, 0, 0, 1); }"
                   " _t%d; })",
-               th, tn, tn, tn, tn, t, th);
+               th, tn, tn, t, th);
   }
   else {
     /* slice!(i), slice!(start, len), slice!(range): the part removed, by

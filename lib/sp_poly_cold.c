@@ -2263,6 +2263,13 @@ int sp_hash_snapshot_value(sp_RbVal h, sp_hash_cursor *cursor, sp_RbVal raw_k, s
   return 1;
 }
 
+sp_RbVal sp_poly_entry_pair(sp_RbVal key, sp_RbVal value) {
+  sp_PolyArray *pair = sp_PolyArray_new(); SP_GC_ROOT(pair);
+  sp_PolyArray_push(pair, key);
+  sp_PolyArray_push(pair, value);
+  return sp_box_poly_array(pair);
+}
+
 static int sp_poly_hash_find_live_by_raw_key(sp_RbVal h, sp_int hint_idx, sp_RbVal raw_k, sp_RbVal *out_v)
 {
   if (h.tag != SP_TAG_OBJ || !h.v.p) return 0;
@@ -2588,8 +2595,7 @@ sp_RbVal sp_poly_slice_or_call(sp_RbVal v, sp_RbVal a, sp_RbVal b)
       if (sp_re_match(pattern, subject ? subject : sp_str_empty) < 0) return sp_box_nil();
       sp_int n = sp_re_group_nth(b.v.i);
       if (n == 0) return sp_box_str_new(sp_re_match_str);
-      if (n >= 1 && n <= 9) return sp_box_str_new(sp_re_captures[n]);
-      return sp_box_nil();
+      return sp_box_str_new(sp_re_capture(n));
     }
     if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) {
       const char *name = b.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)b.v.i)

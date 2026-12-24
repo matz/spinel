@@ -1755,6 +1755,18 @@ static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt
   return 1;
 }
 
+/* The body of an all?/any?/none?/one? loop over a pattern, `test` the C
+   condition that the element matches, and (_answer) the loop's answer from the
+   counter in temp tc: each stops once it is decided, as CRuby's does, so the pattern is
+   asked no more and $~ is left by the element that decided. all? counts its
+   miss. */
+void emit_quantifier_test(const char *name, const char *test, int tc, Buf *b) {
+  if (sp_streq(name, "one?")) buf_printf(b, " if ((%s) && ++_t%d > 1) break;", test, tc);
+  else buf_printf(b, " if (%s(%s)) { _t%d++; break; }", sp_streq(name, "all?") ? "!" : "", test, tc);
+}
+void emit_quantifier_answer(const char *name, int tc, Buf *b) {
+  buf_printf(b, " _t%d %s; })", tc, sp_streq(name, "one?") ? "== 1" : sp_streq(name, "any?") ? "> 0" : "== 0");
+}
 /* A poly (mixed-element) Array receiver: its elements are boxed sp_RbVal (emit_typed_array_call's arms, in their order) */
 static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind res, int *out) {
   /* poly (mixed-element) array methods: elements are boxed sp_RbVal */
@@ -1895,14 +1907,16 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* #count is the exception: it counts elements EQUAL to its argument,
        where the predicates match a PATTERN with === (#3817) */
     if (sp_streq(name, "count"))
-      buf_printf(b, " if (sp_poly_rb_equal(sp_PolyArray_get(_t%d, _t%d), _t%d)) _t%d++;", ta, ti, tv, tc);
-    else
-      buf_printf(b, " if (sp_poly_case_eq(_t%d, sp_PolyArray_get(_t%d, _t%d))) _t%d++;", tv, ta, ti, tc);
-    if (sp_streq(name, "all?"))        buf_printf(b, " _t%d == sp_PolyArray_length(_t%d); })", tc, ta);
-    else if (sp_streq(name, "any?"))   buf_printf(b, " _t%d > 0; })", tc);
-    else if (sp_streq(name, "none?"))  buf_printf(b, " _t%d == 0; })", tc);
-    else if (sp_streq(name, "one?"))   buf_printf(b, " _t%d == 1; })", tc);
-    else                              buf_printf(b, " _t%d; })", tc);
+      buf_printf(b, " if (sp_poly_rb_equal(sp_PolyArray_get(_t%d, _t%d), _t%d)) _t%d++; _t%d; })", ta, ti, tv, tc, tc);
+    else {
+      TyKind pk = repr_as_ty(c, argv[0]);
+      Buf t = {0};
+      buf_printf(&t, "sp_poly_case_eq%s(_t%d, sp_PolyArray_get(_t%d, _t%d))",
+                 pk == TY_REGEX || pk == TY_POLY ? "_match" : "", tv, ta, ti);
+      emit_quantifier_test(name, t.p, tc, b);
+      emit_quantifier_answer(name, tc, b);
+      free(t.p);
+    }
     { *out = 1; return 1; }
   }
   if (sp_streq(name, "count") && argc == 0 && nt_ref(nt, id, "block") >= 0) {
@@ -2519,11 +2533,11 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
     buf_printf(b, "({ sp_StrArray *_t%d = %s;", ta, ra.p ? ra.p : "NULL"); free(ra.p);
     buf_printf(b, " sp_int _t%d = 0;", tc);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++)", ti, ti, ta, ti);
-    buf_printf(b, " if (sp_re_match(%s, sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))) >= 0) _t%d++;", re_pat_name(rei), ta, ti, tc);
-    if (sp_streq(name, "all?"))       buf_printf(b, " _t%d == sp_StrArray_length(_t%d); })", tc, ta);
-    else if (sp_streq(name, "any?"))  buf_printf(b, " _t%d > 0; })", tc);
-    else if (sp_streq(name, "none?")) buf_printf(b, " _t%d == 0; })", tc);
-    else                              buf_printf(b, " _t%d == 1; })", tc);
+    Buf t = {0};
+    buf_printf(&t, "sp_re_match(%s, sp_strbuf_read(sp_StrArray_get_e(_t%d, _t%d))) >= 0", re_pat_name(rei), ta, ti);
+    emit_quantifier_test(name, t.p, tc, b);
+    emit_quantifier_answer(name, tc, b);
+    free(t.p);
     { *out = 1; return 1; }
   }
   if (is_quantifier_or_count(name) &&
@@ -8531,8 +8545,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[1], b);
     buf_printf(b, "; sp_re_match(%s, %s) >= 0 ? "
-                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL)) : NULL; })",
-               re_pat_name(pi), r, tn, tn, tn, tn, tn);
+                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : sp_re_capture(_t%d)) : NULL; })",
+               re_pat_name(pi), r, tn, tn, tn);
   }
   /* The same three forms with the Regexp arriving as a VALUE -- a
      parameter, a constant, a local -- whose class the type already
@@ -8567,8 +8581,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     buf_printf(b, "({ mrb_regexp_pattern *_t%d = ", tp); emit_expr(c, argv[0], b);
     buf_printf(b, "; sp_int _t%d = ", tn); emit_int_expr(c, argv[1], b);
     buf_printf(b, "; _t%d && sp_re_match(_t%d, %s) >= 0 ? "
-                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL)) : NULL; })",
-               tp, tp, r, tn, tn, tn, tn, tn);
+                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : sp_re_capture(_t%d)) : NULL; })",
+               tp, tp, r, tn, tn, tn);
   }
   else if ((is_slice_alias(name)) && argc == 1 &&
            repr_as_ty(c, argv[0]) == TY_RANGE &&

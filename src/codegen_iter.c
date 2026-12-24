@@ -7962,10 +7962,13 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
     int thash = 0, titer = 0, walk_key = 0;
+    /* `each { |pair| }`: the same walk, the entry bound whole */
+    int whole = p0 && npp_poly == 1 && pv_half < 0 && !is_rev && !is_ewi && !gather &&
+                (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR) && !block_lone_rest(c, block);
     /* (and each_key / each_value of one parameter: a block that deletes the entry it is given walks on
        through the rest, as the typed walk does) */
     if (!is_ewi && !gather && ((npp_poly >= 2 && (op == ITER_OP_EACH || op == ITER_OP_EACH_PAIR)) ||
-                               (npp_poly == 1 && pv_half >= 0 && !tpair && !block_lone_rest(c, block)))) {
+                               (npp_poly == 1 && pv_half >= 0 && !tpair && !block_lone_rest(c, block)) || whole)) {
       thash = ++g_tmp;
       emit_indent(b, indent);
       buf_printf(b, "int _t%d = _t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id);\n", thash, ta, ta);
@@ -8061,7 +8064,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         buf_puts(b, ";\n");
       }
     }
-    else if (thash) {
+    else if (thash && !whole) {
       emit_poly_hash_pair_or_splat(c, block, ta, ti, thash, walk_key, pv_half, b, indent);
       emit_transform_entry(c, block, NULL, ta, ti, b, indent + 1);
     }
@@ -8133,22 +8136,37 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       Scope *e0s = comp_scope_of(c, block);
       LocalVar *e0lv = e0s ? scope_local(e0s, block_param_name(c, block, 0)) : NULL;
       TyKind e0t = (e0lv && e0lv->type != TY_UNKNOWN) ? e0lv->type : TY_POLY;
-      char src[128];
-      if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem))",
-                          tpair, ta, ti, tpair);
+      char src[192], elem[96];
+      snprintf(elem, sizeof elem, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
+      if (whole) {
+        /* a Hash's entry, by the key it had when the walk began: none where the block has deleted it */
+        int ten = ++g_tmp;
+        emit_indent(b, indent + 1);
+        emit_root_rbval(b, ten, NULL, "\n");
+        emit_indent(b, indent + 1);
+        buf_printf(b, "if (_t%d) { _t%d = _keys%d->data[_t%d]; if (!sp_hash_snapshot_value(_t%d, &_cur%d, _t%d, &_t%d)) continue;"
+                      " _t%d = sp_poly_entry_pair(_t%d, _t%d); }\n",
+                   thash, walk_key, ti, ti, ta, ti, walk_key, ten, ten, walk_key, ten);
+        int stepped = tpair ? tpair : forwarded_pair;
+        emit_indent(b, indent + 1);
+        if (stepped) buf_printf(b, "else _t%d = sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem);\n", ten, ta, ti, stepped);
+        else buf_printf(b, "else _t%d = %s;\n", ten, elem);
+        snprintf(elem, sizeof elem, "_t%d", ten);
+      }
+      else if (tpair || forwarded_pair)
+        snprintf(elem, sizeof elem, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)", ta, ti, tpair ? tpair : forwarded_pair);
+      if (tpair) snprintf(src, sizeof src, "sp_yielded_first(_t%d, %s)", tpair, elem);
       else if (forwarded_pair && forwarded_item) {
         int traw = ++g_tmp;
         item_empty_tmp = ++g_tmp;
         emit_indent(b, indent + 1);
-        emit_root_rbvalf(b, traw, "\n", "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)", ta, ti, forwarded_pair);
+        emit_root_rbvalf(b, traw, "\n", "%s", elem);
         emit_indent(b, indent + 1);
         buf_printf(b, "int _t%d = sp_poly_is_empty_step(_t%d);\n", item_empty_tmp, traw);
         snprintf(src, sizeof src, "(_t%d ? sp_box_nil() : sp_enum_step_item(_t%d, _t%d))",
                  item_empty_tmp, forwarded_pair, traw);
       }
-      else if (forwarded_pair) snprintf(src, sizeof src, "sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem)",
-                                       ta, ti, forwarded_pair);
-      else snprintf(src, sizeof src, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);
+      else snprintf(src, sizeof src, "%s", elem);
       emit_indent(b, indent + 1);
       emit_block_param_from_boxed(c, p0, e0t, src, e0lv, b);
     }

@@ -1875,6 +1875,8 @@ void emit_inlined_local_decl(Compiler *c, LocalVar *lv, const char *rn, Buf *b, 
 void emit_pd_cell_alias_into(Compiler *c, LocalVar *plv, const char *uniq, Buf *b, int indent);
 InlineMatchFrame emit_inlined_locals(Compiler *c, Scope *m, int tag, Buf *b, int din,
                                      int blk, const int *argv, int argc);
+void emit_quantifier_test(const char *name, const char *test, int tc, Buf *b);
+void emit_quantifier_answer(const char *name, int tc, Buf *b);
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din);
 /* The `$~` frame of the spliced method literal block `blk` was passed to, as
    its tag + 1 (0: the method has none, so the block already runs in its

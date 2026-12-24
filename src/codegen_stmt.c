@@ -3852,6 +3852,19 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   }
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
+  /* an empty `[]` / `{}` / `Array.new` no use has typed is truthy; a `new` still runs, which may be private or
+     have a `capacity:` of its own */
+  if (ty_is_unknown_or_void(t) && an_bare_empty_container(c, id)) {
+    if (nt_kind(c->nt, nt_paren_single(c->nt, id)) != NK_CallNode) buf_puts(b, "1");
+    else {
+      /* (built as the empty container it is: the call has no type of its own) */
+      buf_puts(b, "((void)(");
+      if (!emit_empty_literal_as(c, id, an_empty_container_kind(c, id) == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH, b))
+        emit_expr_for_effect(c, id, b);
+      buf_puts(b, "), 1)");
+    }
+    return;
+  }
   if (emit_cond_andor(c, id, t, b)) return;
   if (tr.kind == RK_BOXED) { buf_puts(b, "sp_poly_truthy("); emit_expr(c, id, b); buf_puts(b, ")"); return; }
   if (t == TY_NIL)  { buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return; }

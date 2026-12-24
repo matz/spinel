@@ -21919,10 +21919,24 @@ static int cplan_call_shape_op(const char *name) {
   return CRCS_NONE;
 }
 
+/* See call_plan.h. */
+int cplan_handle_reopen_mi(Compiler *c, int id, TyKind rt, const char *name) {
+  const char *cls = rt == TY_RANDOM ? "Random" : "Enumerator";
+  int ci = comp_core_class(c, rt == TY_RANDOM ? CORE_RANDOM : CORE_ENUMERATOR);
+  int mi = ci >= 0 && name ? call_target(c, id, ci, name, 0, NULL) : -1;
+  if (mi < 0 || !cplan_reopen_def_public(c, id, mi, name)) return -1;
+  /* (in a Method's wrapper the question is its maker's: bam_site) */
+  const Scope *ws = comp_scope_of(c, id);
+  int made = ws && ws->def_node >= 0 ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) : 0;
+  int site = made ? made - 1 : id;
+  return cplan_builtin_reopen_def(c, site, cls, name, builtin_method_owner(cls, name)) == mi ? mi : -1;
+}
+
 /* May call `id` take a reopening's own method of its name ahead of the
    builtin arms (emit_call_body)? One without a block may; so may one with a
    literal block whose String method of the program's own yields, or a
-   non-yielding reopen of Array/Hash/Range/String/Symbol/IO. */
+   non-yielding reopen of Array/Hash/Range/String/Symbol/IO/Random, or of
+   Enumerator#with_index. */
 static int reopen_override_block_ok(Compiler *c, int id, const char *nm) {
   int blk = nt_ref(c->nt, id, "block");
   if (blk < 0) return 1;
@@ -21936,8 +21950,10 @@ static int reopen_override_block_ok(Compiler *c, int id, const char *nm) {
         return !c->scopes[ami].yields || ((ty_is_array(rt) || ty_is_obj_array(rt)) && sp_streq(nm, "concat"));
     }
     if (nm && rt == TY_IO) return cplan_io_block(c, id, nm).overrides;
-    if (nm && (rt == TY_STRING || rt == TY_SYMBOL)) {
-      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : CORE_STRING);
+    /* (of an Enumerator's names, with_index: the others reach the program's method through the plan) */
+    if (nm && (rt == TY_STRING || rt == TY_SYMBOL || rt == TY_RANDOM ||
+               (rt == TY_ENUMERATOR && sp_streq(nm, "with_index")))) {
+      int sci = comp_core_class(c, rt == TY_SYMBOL ? CORE_SYMBOL : rt == TY_STRING ? CORE_STRING : core_of_type(rt));
       MethodLookup ml = { .def_class = -1 };
       int smi = sci >= 0 ? call_target(c, id, sci, nm, 0, &ml) : -1;
       if (smi >= 0 && ml.def_class == sci && c->scopes[smi].name && sp_streq(c->scopes[smi].name, nm) &&
@@ -21974,6 +21990,11 @@ CplanReopenArm cplan_reopen_arm(Compiler *c, int id) {
   int reopen_ok = reopen_override_block_ok(c, id, nm);
   if (!reopen_ok && !(blk >= 0 && nt_int(nt, blk, "fwd_non_nil", 0))) return none;
   TyKind rt = repr_as_ty(c, recv);
+  if (rt == TY_RANDOM || rt == TY_ENUMERATOR) {
+    int hmi = cplan_handle_reopen_mi(c, id, rt, nm);
+    if (hmi < 0 || (!reopen_ok && c->scopes[hmi].yields)) return none;
+    return (CplanReopenArm){ REOPEN_PRIMITIVE, hmi, c->scopes[hmi].class_id, rt };
+  }
   const char *oc = ty_is_string(rt) ? "String"
                  : rt == TY_INT ? "Integer"
                  : rt == TY_FLOAT ? "Float"

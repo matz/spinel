@@ -20368,16 +20368,18 @@ static void emit_zsuper_param(Compiler *c, Scope *s, Scope *pm, const ZSuper *z,
 
 /* Can the bare super fill a parameter of pm from its default: one this
    method's like-named keyword, or its positional by the static layout, does
-   not supply? */
+   not supply? 2 where such a default may allocate. */
 static int zsuper_may_default(Compiler *c, Scope *s, Scope *pm, const ZSuper *z) {
+  int may = 0;
   for (int i = 0; i < pm->nparams; i++) {
     if (!pm->pdefault || pm->pdefault[i] < 0 || !pm->pnames[i]) continue;
     int kw = callee_param_is_declared_kwarg(c, pm, pm->pnames[i]);
     if (kw && callee_param_is_declared_kwarg(c, s, pm->pnames[i])) continue;
     if (!kw && z->gather < 0 && z->L.from[i] == ARG_NODE) continue;
-    return 1;
+    if (poly_arm_default_allocates(c, pm, i)) return 2;
+    may = 1;
   }
-  return 0;
+  return may;
 }
 
 static void emit_zsuper_params(Compiler *c, Scope *s, Scope *pm, const char *sep0, Buf *b, int ctor) {
@@ -20388,10 +20390,11 @@ static void emit_zsuper_params(Compiler *c, Scope *s, Scope *pm, const char *sep
      is (#4431): spelled at the super, it named this method's variable, of
      this method's type, which a parameter of the parent's type then boxed
      wrongly. */
-  /* A constructor allocates before initialize sees its arguments. Bind and
-     root defaults first so later allocations cannot collect their results. */
-  int pd = pm->nparams <= 64 && (ctor || default_refs_earlier_param(c, pm)) &&
-           zsuper_may_default(c, s, pm, &z);
+  /* A constructor allocates before initialize sees its arguments, and a
+     default that allocates collects what an earlier argument made. Bind and
+     root the parameters first so later allocations cannot collect them. */
+  int may = pm->nparams <= 64 ? zsuper_may_default(c, s, pm, &z) : 0;
+  int pd = may && (ctor || (may == 2 && pm->nparams > 1) || default_refs_earlier_param(c, pm));
   int uid = pd ? ++g_tmp : 0, ren_base = g_ren.n;
   for (int i = 0; i < pm->nparams; i++) {
     buf_puts(b, i == 0 ? sep0 : ", ");

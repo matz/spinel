@@ -21180,7 +21180,13 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
   else if (kwh >= 0) emit_boxed(c, kwh, b);
   else buf_puts(b, "sp_box_nil()");
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d);", th);
-  int keyed = cls->is_data || cls->kw_init > 0;
+  /* Data#initialize takes a sole positional Hash as the keywords */
+  if (cls->is_data)
+    buf_printf(b, " if ((_t%d.tag == SP_TAG_NIL || sp_poly_length(_t%d) == 0) && sp_PolyArray_length(_t%d) == 1) { "
+                  "sp_RbVal _h = sp_PolyArray_get(_t%d, 0); "
+                  "if (_h.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_h.cls_id)) { _t%d = _h; _t%d->len = 0; } }",
+               th, th, ta, ta, th, ta);
+  int keyed = cls->is_data || cls->kw_init > 0, kw = kwh >= 0 || cls->is_data;
   const char *hash_given = kwh >= 0 ? "_t%d.tag != SP_TAG_NIL && sp_poly_length(_t%d) > 0" : "0";
   if (keyed) {
     buf_printf(b, " sp_int _t%d = sp_PolyArray_length(_t%d);", tl, ta);
@@ -21195,7 +21201,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
       Buf ml; memset(&ml, 0, sizeof ml);
       for (int a = 0; a < cls->nmembers; a++) buf_printf(&ml, "%s\"%s\"", a ? ", " : "", cls->ivars[a] + 1);
       if (cls->nmembers == 0) buf_puts(&ml, "\"\"");
-      if (kwh >= 0) {
+      if (kw) {
         buf_printf(b, " if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_check(_t%d, (const char *const[]){%s}, %d, NULL, 1); "
                       "else (void)sp_kw_splat_check(sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH), "
                       "(const char *const[]){%s}, %d, NULL, 1);", th, th, th, ml.p, cls->nmembers, ml.p, cls->nmembers);
@@ -21242,7 +21248,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     const char *mname = cls->ivars[a] + 1;
     Buf ev; memset(&ev, 0, sizeof ev);
     buf_printf(&ev, "(_t%d ? ", tk);
-    if (kwh >= 0) {
+    if (kw) {
       if (cls->is_data) {
         /* sp_kw_splat_check above already verified every member is present;
            sp_kw_member_val uses CRuby's last-key-wins order across Symbol and
@@ -21429,7 +21435,7 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
      drop the whole hash into the first (scalar) member slot. */
   int kwh = (!is_fwd && an == 1 && sargv &&
              nt_kind(c->nt, sargv[0]) == NK_KeywordHashNode) ? sargv[0] : -1;
-  if (!is_fwd && struct_super_spreads(c, args_id)) {
+  if (!is_fwd && struct_super_spreads(c, cls, args_id)) {
     Buf sb; memset(&sb, 0, sizeof sb);
     emit_struct_super_spread(c, cls, sargv, an, &sb);
     buf_printf(b, "((void)%s, %s)", sb.p, struct_super_value(c, id));

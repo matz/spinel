@@ -83,8 +83,8 @@ module Digest
 
     def new = clone.reset
 
-    def digest(string = nil)
-      unless string.nil?
+    def digest(string = (own = true; nil))
+      unless own
         reset
         update(string)
         value = finish
@@ -103,9 +103,16 @@ module Digest
 
     # unpack1 and pack answer a boxed String unless interpolated; #to_s is
     # #hexdigest, so typing it as String keeps boxed #to_s calls typed too.
-    def hexdigest(string = nil) = "#{digest(string).unpack1("H*")}"
+    # A nil that is passed is an argument like any other, which #update
+    # refuses, so an absent one is told by its default having run.
+    def hexdigest(string = (own = true; nil))
+      "#{(own ? digest : digest(string)).unpack1("H*")}"
+    end
     def hexdigest! = "#{digest!.unpack1("H*")}"
-    def base64digest(string = nil) = "#{[digest(string)].pack("m0")}"
+    # base64digest is Ruby in CRuby too, and takes nil as absent.
+    def base64digest(string = nil)
+      "#{[string.nil? ? digest : digest(string)].pack("m0")}"
+    end
     def base64digest! = "#{[digest!].pack("m0")}"
 
     def to_s = hexdigest
@@ -195,8 +202,8 @@ module Digest
       end
     end
 
-    def digest(string = nil)
-      unless string.nil?
+    def digest(string = (own = true; nil))
+      unless own
         reset
         update(string)
         value = finish

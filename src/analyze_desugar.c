@@ -56960,6 +56960,10 @@ int desugar_missing_method_calls(Compiler *c) {
     for (int i = 0; i < ncl; i++) mm_copy_note(nt, r, clones[i], 0);
     if (replacement != id) mm_copy_note(nt, id, replacement, 0);
     mm_copy_facts(c, nt->count);
+    /* (a dynamic send runs its receiver and arguments once ahead of its arms: a copy in an arm is read as what it
+       copies is, dsend_bind_copies) */
+    for (int k = 0; dyn && k < mm_copy_hi && mm_copy_mark + k < nt->count; k++)
+      if (mm_copy_of[k] >= 0 && mm_copy_mark + k != replacement) nt_node_set_int(nt, mm_copy_mark + k, "dsend_copy_of", mm_copy_of[k] + 1);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
       mm_relower_sends(c, nt, mi, nm);

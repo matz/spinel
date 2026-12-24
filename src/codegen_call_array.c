@@ -1033,7 +1033,7 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
   /* (an operand converted at run time, desugar_array_op_to_ary, is: after the frozen check) */
   int operand = argv[0];
   if (nt_kind(nt, operand) == NK_CallNode && nt_ref(nt, operand, "receiver") < 0 &&
-      sp_streq(nt_str(nt, operand, "name"), "__ary_operand"))
+      cplan_builtin_call(c, operand) && sp_streq(nt_str(nt, operand, "name"), "__ary_operand"))
     operand = call_args(nt, operand, &argc)[0];
   if (rt == TY_POLY_ARRAY) {
     if (operand != argv[0]) {

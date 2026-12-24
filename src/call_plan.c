@@ -1947,8 +1947,17 @@ int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
   return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
          (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
 }
+/* `e == x` or `e != x` in a program one of whose exception classes, or whose
+   reopening of a builtin one, defines ==: the class the value has at run
+   time picks the method, or Exception's comparison. */
+static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
+  return argc == 1 && id >= 0 && (sp_streq(name, "==") || sp_streq(name, "!=")) &&
+         nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id) &&
+         (exc_subclass_defines(c, "==") || cplan_exc_reopened(c, "==", -1));
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
+  if (exc_own_eq_call(c, id, name, argc)) return 1;
   if (exc_surface_name(name)) return exc_state_reader(c, id, name, argc) && exc_subclass_defines(c, name);
   /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
   if (!exc_subclass_defines(c, name))

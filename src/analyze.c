@@ -33321,6 +33321,14 @@ static int pf_in_class_dispatch(Compiler *c, const Scope *src) {
     if (k == src->class_id) continue;
     if (!is_descendant(c, k, src->class_id) && !is_descendant(c, src->class_id, k)) continue;
     if (comp_method_in_class(c, k, src->name) >= 0) return 1;
+    /* (an alias bound by name in a class below stands as that class's own method: over src's, or as src under the
+       name of another method above) */
+    const ClassInfo *kc = &c->classes[k];
+    for (int i = 0; i < kc->naliases; i++) {
+      if (!kc->alias_new[i] || !kc->alias_old[i] || (kc->alias_sg && kc->alias_sg[i]) || !is_descendant(c, k, src->class_id)) continue;
+      if (sp_streq(kc->alias_new[i], src->name) ||
+          (sp_streq(kc->alias_old[i], src->name) && comp_method_in_chain(c, kc->parent, kc->alias_new[i], NULL) >= 0)) return 1;
+    }
   }
   return 0;
 }

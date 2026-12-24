@@ -3117,11 +3117,27 @@ int ie_mixed_class_target(Compiler *c, int id) {
 int ie_caller_class_value(Compiler *c, int id) {
   int target = ie_class_eval_target(c, id);
   if (target >= -1) return target;
-  if (ie_class_of(c, id) != -1) return -1;
+  int icl = ie_class_of(c, id);
+  /* (a block the map runs on the self of a call of its own whose class it did not tell, `instance_exec { }` with
+     no receiver: that call's self, where the call is the builtin's, as the walk below reads it) */
+  if (icl <= -2) {
+    int call = -2 - icl, blk = call < c->nt->count && nt_kind(c->nt, call) == NK_CallNode ? nt_ref(c->nt, call, "block") : -1;
+    int recv = blk >= 0 ? nt_ref(c->nt, call, "receiver") : -2;
+    if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockNode && (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) &&
+        is_instance_eval_family(nt_str(c->nt, call, "name"))) {
+      target = ie_class_block_caller(c, call, blk);
+      if (target >= -1) return target;
+    }
+  }
+  if (icl != -1) return -1;
   int n;
   const int *par = elab_node_parents(c, &n);
   for (int at = id; at >= 0 && at < n; at = par[at]) {
     if (nt_is_class_mod_def_kind(nt_kind(c->nt, at))) break;
+    /* (an instance_eval block spliced where its call was, `(body).itself`: self there is the class the splice
+       names, an unknown one where it names none) */
+    if (nt_kind(c->nt, at) == NK_ParenthesesNode && nt_int(c->nt, at, "self_rebound", 0))
+      return nt_int(c->nt, at, "self_rebound_cls", 0) - 1;
     if (nt_kind(c->nt, at) != NK_BlockNode && nt_kind(c->nt, at) != NK_LambdaNode) continue;
     int call = par[at];
     /* Creating a Proc does not invoke its block. For a single-use &pr,

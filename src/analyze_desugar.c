@@ -61676,8 +61676,8 @@ static int sgiv_block_keeps_self(const char *m) {
 }
 /* The global's name: `pre`, which no global of the program starts with, then the owner and the ivar, each `_` and
    `:` escaped, so that no two pairs (`A::B` and `A__B`) make one name. */
-static void sgiv_esc(char *out, size_t cap, size_t *o, const char *s) {
-  for (; *s && *o + 3 < cap; s++) {
+static void sgiv_esc(char *out, size_t *o, const char *s) {
+  for (; *s; s++) {
     if (*s == ':' && s[1] == ':') { out[(*o)++] = '_'; out[(*o)++] = 'q'; s++; }
     else if (*s == '_') { out[(*o)++] = '_'; out[(*o)++] = 'u'; }
     else out[(*o)++] = *s;
@@ -61685,11 +61685,15 @@ static void sgiv_esc(char *out, size_t cap, size_t *o, const char *s) {
   out[*o] = 0;
 }
 static char sgiv_pre[64];
-static void sgiv_name(char *out, size_t cap, const char *owner, const char *iv) {
-  size_t o = (size_t)snprintf(out, cap, "%s", sgiv_pre);
-  sgiv_esc(out, cap, &o, owner);
-  if (o + 3 < cap) { out[o++] = '_'; out[o++] = 'i'; }
-  sgiv_esc(out, cap, &o, iv + 1);
+static void sgiv_name_node(NodeTable *nt, int id, const char *owner, const char *iv) {
+  size_t o = strlen(sgiv_pre);
+  char *out = sp_xmalloc(o + 2 * (strlen(owner) + strlen(iv)) + 3);
+  memcpy(out, sgiv_pre, o);
+  sgiv_esc(out, &o, owner);
+  out[o++] = '_'; out[o++] = 'i';
+  sgiv_esc(out, &o, iv + 1);
+  nt_node_set_str(nt, id, "name", out);
+  free(out);
 }
 static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
   if (id < 0) return;
@@ -61716,11 +61720,9 @@ static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
     nt_node_set_ref(nt, id, "statements", st);
     return;
   }
-  char gn[512];
   if (gk && nt_str(nt, id, "name")) {
-    sgiv_name(gn, sizeof gn, owner, nt_str(nt, id, "name"));
     nt_node_set_type(nt, id, gk);
-    nt_node_set_str(nt, id, "name", gn);
+    sgiv_name_node(nt, id, owner, nt_str(nt, id, "name"));
   }
   if (k == NK_CallNode) {
     const char *m = nt_str(nt, id, "name");
@@ -61732,9 +61734,8 @@ static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
       const char *iv = nt_str(nt, av[0], "value");
       if (iv && iv[0] == '@' && iv[1] != '@') {
         int val = ac == 2 ? av[1] : -1;
-        sgiv_name(gn, sizeof gn, owner, iv);
         nt_node_reset_keep_loc(nt, id, val < 0 ? "GlobalVariableReadNode" : "GlobalVariableWriteNode");
-        nt_node_set_str(nt, id, "name", gn);
+        sgiv_name_node(nt, id, owner, iv);
         if (val >= 0) { nt_node_set_ref(nt, id, "value", val); sgiv_walk(nt, val, owner); }
         return;
       }
@@ -61747,28 +61748,148 @@ static void sgiv_walk(NodeTable *nt, int id, const char *owner) {
     sgiv_walk(nt, ch, owner);
   }
 }
-static void sgiv_sclasses(NodeTable *nt, int id, const char *cref, int in_def, int *changed) {
+/* The program's constants by their full path, over every file: a class or module, or a constant written
+   (with the constant it is written as, when it is another's alias). `up` is the lexical scope around one */
+typedef struct SgivCref { const char *path; const struct SgivCref *up; } SgivCref;
+typedef struct { const char *path, *rhs; const SgivCref *cref; int rooted; } SgivConst;
+typedef struct { SgivConst *v; int n, cap; void **mem; int nmem, memcap; const char **tails; int ntails; } SgivConsts;
+static void *sgiv_hold(SgivConsts *t, void *p) {
+  SP_VEC_ENSURE(t->mem, t->memcap, t->nmem + 1, 64);
+  return t->mem[t->nmem++] = p;
+}
+static const char *sgiv_join(SgivConsts *t, const char *a, const char *b, size_t blen) {
+  size_t al = strlen(a), sep = al ? 2 : 0;
+  char *p = sgiv_hold(t, sp_xmalloc(al + sep + blen + 1));
+  memcpy(p, a, al); memcpy(p + al, "::", sep); memcpy(p + al + sep, b, blen); p[al + sep + blen] = 0;
+  return p;
+}
+/* a constant node's path as written, however long; NULL for any other node */
+static const char *sgiv_path(SgivConsts *t, const NodeTable *nt, int id, int *rooted) {
+  *rooted = 0;
+  if (id < 0) return NULL;
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) return NULL;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm) return NULL;
+  if (k == NK_ConstantReadNode) return nm;
+  int par = nt_ref(nt, id, "parent");
+  if (par < 0) { *rooted = 1; return nm; }
+  const char *head = sgiv_path(t, nt, par, rooted);
+  return head ? sgiv_join(t, head, nm, strlen(nm)) : NULL;
+}
+static const SgivCref *sgiv_open(SgivConsts *t, const NodeTable *nt, int id, const SgivCref *cr) {
+  int rooted;
+  const char *p = sgiv_path(t, nt, nt_ref(nt, id, "constant_path"), &rooted);
+  if (!p) return cr;
+  SgivCref *in = sgiv_hold(t, sp_xmalloc(sizeof *in));
+  in->path = rooted ? p : sgiv_join(t, cr->path, p, strlen(p));
+  in->up = cr;
+  return in;
+}
+static void sgiv_add(SgivConsts *t, const char *path, const char *rhs, const SgivCref *cr, int rooted) {
+  SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 64);
+  SgivConst e = { path, rhs, cr, rooted };
+  t->v[t->n++] = e;
+}
+static void sgiv_consts(SgivConsts *t, const NodeTable *nt, int id, const SgivCref *cr) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
-  char sub[384];
+  if (k == NK_DefNode) return;
   if (k == NK_ClassNode || k == NK_ModuleNode) {
-    char path[256]; int rooted = 0;
-    if (pre_nt_const_path_str(nt, nt_ref(nt, id, "constant_path"), path, sizeof path, &rooted)) {
-      snprintf(sub, sizeof sub, "%s%s%s", rooted ? "" : cref, !rooted && cref[0] ? "::" : "", path);
-      cref = sub;
-    }
-    in_def = 0;
+    const SgivCref *in = sgiv_open(t, nt, id, cr);
+    if (in != cr) sgiv_add(t, in->path, NULL, cr, 0);
+    cr = in;
   }
+  else if (k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode) {
+    int rooted = 0, vr = 0;
+    const char *nm = k == NK_ConstantWriteNode ? nt_str(nt, id, "name")
+                     : sgiv_path(t, nt, nt_ref(nt, id, "target"), &rooted);
+    const char *rhs = sgiv_path(t, nt, nt_ref(nt, id, "value"), &vr);
+    if (nm) sgiv_add(t, rooted ? nm : sgiv_join(t, cr->path, nm, strlen(nm)), rhs, cr, vr);
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) sgiv_consts(t, nt, ch, cr);
+}
+/* by path, an alias ahead of the other entries of its path */
+static int sgiv_const_cmp(const void *a, const void *b) {
+  const SgivConst *x = a, *y = b;
+  int d = strcmp(x->path, y->path);
+  if (d) return d;
+  if (!x->rhs != !y->rhs) return x->rhs ? -1 : 1;
+  return x->rhs ? strcmp(x->rhs, y->rhs) : 0;
+}
+static const SgivConst *sgiv_find(const SgivConsts *t, const char *path) {
+  int lo = 0, hi = t->n;
+  while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(t->v[mid].path, path) < 0) lo = mid + 1; else hi = mid; }
+  return lo < t->n && sp_streq(t->v[lo].path, path) ? &t->v[lo] : NULL;
+}
+static const char *sgiv_resolve(SgivConsts *t, const char *name, const SgivCref *cr, int rooted, int depth);
+/* the path with each aliased segment replaced by what it names */
+static const char *sgiv_canon(SgivConsts *t, const char *path, int depth) {
+  const char *cur = "";
+  for (const char *s = path; *s; ) {
+    const char *e = strstr(s, "::");
+    size_t l = e ? (size_t)(e - s) : strlen(s);
+    const char *cand = sgiv_join(t, cur, s, l);
+    const SgivConst *a = sgiv_find(t, cand);
+    if (a && a->rhs && depth < 8) {
+      const char *to = sgiv_resolve(t, a->rhs, a->cref, a->rooted, depth + 1);
+      cur = sgiv_canon(t, to ? to : a->rhs, depth + 1);
+    }
+    else cur = cand;
+    s += l + (e ? 2 : 0);
+  }
+  return cur;
+}
+/* The full path a constant written as `name` in `cr` is found at lexically, or NULL */
+static const char *sgiv_resolve(SgivConsts *t, const char *name, const SgivCref *cr, int rooted, int depth) {
+  const char *e = strstr(name, "::");
+  size_t hl = e ? (size_t)(e - name) : strlen(name);
+  for (; cr && !rooted && cr->up; cr = cr->up) {
+    const char *head = sgiv_join(t, cr->path, name, hl);
+    if (sgiv_find(t, head) || (depth < 8 && sgiv_find(t, sgiv_join(t, sgiv_canon(t, cr->path, depth + 1), name, hl))))
+      return sgiv_join(t, cr->path, name, strlen(name));
+  }
+  return sgiv_find(t, sgiv_join(t, "", name, hl)) ? name : NULL;
+}
+/* Is there a constant of this name in some class or module? One inherited from a superclass is found
+   before the top level's. (The last segments are sorted once, when first asked) */
+static int sgiv_tail_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static int sgiv_nested_named(SgivConsts *t, const char *name) {
+  if (!t->tails) {
+    t->tails = sgiv_hold(t, sp_xmalloc(sizeof *t->tails * (size_t)(t->n + 1)));
+    for (int i = 0; i < t->n; i++) {
+      const char *p = t->v[i].path, *last = NULL;
+      for (const char *q = p; (q = strstr(q, "::")); q += 2) last = q + 2;
+      if (last) t->tails[t->ntails++] = last;
+    }
+    qsort(t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp);
+  }
+  return bsearch(&name, t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp) != NULL;
+}
+static void sgiv_sclasses(SgivConsts *t, NodeTable *nt, int id, const SgivCref *cr, int in_def, int *changed) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ClassNode || k == NK_ModuleNode) { cr = sgiv_open(t, nt, id, cr); in_def = 0; }
   else if (k == NK_DefNode) in_def = 1;
   else if (k == NK_SingletonClassNode && !in_def) {
-    int x = nt_ref(nt, id, "expression");
-    const char *owner = x < 0 ? NULL : nt_kind(nt, x) == NK_SelfNode && cref[0] ? cref
-                      : nt_kind(nt, x) == NK_ConstantReadNode && !cref[0] ? nt_str(nt, x, "name") : NULL;
-    if (owner) { sgiv_walk(nt, nt_ref(nt, id, "body"), owner); *changed = 1; }
+    int x = nt_ref(nt, id, "expression"), rooted = 0;
+    const char *owner = NULL, *nm = sgiv_path(t, nt, x, &rooted);
+    if (x >= 0 && nt_kind(nt, x) == NK_SelfNode) owner = cr->up ? cr->path : NULL;
+    else if (nm) {
+      owner = sgiv_resolve(t, nm, cr, rooted, 0);
+      /* (at the top level a name of no constant here is a builtin's) */
+      if (!cr->up) owner = owner ? owner : nm;
+      else if (owner && !rooted && sp_streq(owner, nm) && sgiv_nested_named(t, nm)) owner = NULL;
+    }
+    if (owner) {
+      sgiv_walk(nt, nt_ref(nt, id, "body"), sgiv_canon(t, owner, 0));
+      *changed = 1;
+    }
     return;   /* (a singleton body nested in this one keeps the old reading) */
   }
   NtChildIter it = nt_children(nt, id);
-  for (int ch; nt_child_next(nt, &it, &ch); ) sgiv_sclasses(nt, ch, cref, in_def, changed);
+  for (int ch; nt_child_next(nt, &it, &ch); ) sgiv_sclasses(t, nt, ch, cr, in_def, changed);
 }
 int desugar_singleton_body_ivars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -61781,7 +61902,13 @@ int desugar_singleton_body_ivars(Compiler *c) {
     size_t l = strlen(sgiv_pre);
     if (nm && !strncmp(nm, sgiv_pre, l) && l + 2 < sizeof sgiv_pre) { strcat(sgiv_pre, "g"); id = -1; }
   }
-  sgiv_sclasses(nt, nt->root_id, "", 0, &changed);
+  SgivConsts t = { 0 };
+  static const SgivCref top = { "", NULL };
+  for (int r = 0; r < nt_nroots(nt); r++) sgiv_consts(&t, nt, nt_root(nt, r), &top);
+  qsort(t.v, (size_t)t.n, sizeof *t.v, sgiv_const_cmp);
+  for (int r = 0; r < nt_nroots(nt); r++) sgiv_sclasses(&t, nt, nt_root(nt, r), &top, 0, &changed);
+  for (int i = 0; i < t.nmem; i++) free(t.mem[i]);
+  free(t.mem); free(t.v);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

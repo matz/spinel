@@ -10043,7 +10043,10 @@ sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
   /* bsearch_index is Array's alone, no walk every collection has */
-  if (strcmp(m, "bsearch_index") == 0 && !sp_enum_ary_recv(v)) sp_raise_poly_nomethod(m, v);
+  if (strcmp(m, "bsearch_index") == 0) {
+    if (!sp_enum_ary_recv(v)) sp_raise_poly_nomethod(m, v);
+    return sp_enum_ary_new(v, SP_ENUM_ARY_BSEARCH, 0, SPL("bsearch_index"));
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "reverse_each") != 0)
     return sp_orange_each_enum(v, strcmp(m, "each_entry") == 0 ? SPL("each_entry") : SPL("each"));
   /* an Integer Range open at either end walks back as it is pulled
@@ -16864,7 +16867,8 @@ sp_RbVal sp_enum_value_walk_stop(sp_Enumerator *e, int *ok) {
     }
     return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
   }
-  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index")) return sp_box_nil();
+  if (!strcmp(m, "find") || !strcmp(m, "detect") || !strcmp(m, "find_index") ||
+      !strcmp(m, "bsearch_index")) return sp_box_nil();
   if (!strcmp(m, "min_by") || !strcmp(m, "max_by")) return n > 0 ? it->data[0] : sp_box_nil();
   if (!strcmp(m, "minmax_by")) {
     sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);

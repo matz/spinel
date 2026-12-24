@@ -289,7 +289,8 @@ enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
    out as a derived one's are, by sp_enum_der_items, so their kinds are the
    same numbers; has_ary tells the two apart) */
 enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_SLICES,
-       SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV };
+       SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV,
+       SP_ENUM_ARY_BSEARCH };
 /* An Enumerator over the Array arr (boxed) that reads it as it is walked:
    its items, laid out from the Array as the kind (SP_ENUM_ARY_*) lays them
    out (the offset or the group size arg), again whenever the Array has

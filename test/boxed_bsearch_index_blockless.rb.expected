@@ -37,3 +37,23 @@ NoMethodError: undefined method 'bsearch_index' for nil
 NilClass
 NoMethodError: undefined method 'bsearch_index' for nil
 4
+5
+[5, 7]
+[5]
+2
+5
+5
+7
+nil
+[[5, 0], [7, 1]]
+3.5
+[3.5, 9]
+[3.5]
+2
+3.5
+3.5
+9
+nil
+[[3.5, 0], [9, 1]]
+5
+[5, 7]

@@ -30,3 +30,19 @@ x = ARGV.empty? ? [1, 3, 5, 7] : "s"
 e = x.bsearch_index
 x << 9
 p e.each { |v| v >= 8 }
+
+# read with no block, the search takes the upper half each time, as every answer is nil
+def steps(x)
+  p x.bsearch_index.next, x.bsearch_index.to_a, x.bsearch_index.first(1), x.bsearch_index.count
+  e = x.bsearch_index
+  p e.peek, e.next, e.next
+  begin
+    e.next
+  rescue StopIteration => s
+    p s.result
+  end
+  p x.bsearch_index.with_index.to_a
+end
+steps([1, 3, 5, 7])
+steps([[2, 3.5, 9], 1][0])
+p [1, 3, 5, 7].bsearch_index.next, [1, 3, 5, 7].bsearch_index.to_a

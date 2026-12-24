@@ -6596,6 +6596,13 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   if (SP_UNLIKELY(sp_poly_complex_cmp_p(a, b))) return sp_poly_complex_cmp(a, b);
   sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (comparable) return sp_oint_of(cmp);
+  /* an Array converts the other side through its #to_ary, as Array#<=> does */
+  if (sp_poly_is_user_obj(b) && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) {
+    SP_GC_ROOT_RBVAL(a);
+    b = sp_poly_ary_operand(b); SP_GC_ROOT_RBVAL(b);
+    if (sp_poly_is_user_obj(b)) return sp_oint_nil();
+    return sp_poly_spaceship(a, b);
+  }
   if (a.tag == b.tag &&
       (a.tag == SP_TAG_NIL || (a.tag == SP_TAG_BOOL && a.v.b == b.v.b)))
     return sp_oint_of(0);

@@ -18938,6 +18938,7 @@ sp_PolyArray *sp_PolyArray_replace_from(sp_PolyArray *dst, sp_RbVal src) {
   SP_GC_ROOT(dst);
   SP_GC_ROOT_RBVAL(src);
   if (dst->frozen) { sp_raise_frozen_array_at(dst, SP_BUILTIN_POLY_ARRAY); return dst; }
+  src = sp_poly_ary_arg_ck(src);   /* (a program object through its #to_ary) */
   if (src.tag == SP_TAG_OBJ && src.v.p == (void *)dst) return dst;
   sp_gc_wb((void *)dst);
   sp_int n = sp_poly_arr_len(src);

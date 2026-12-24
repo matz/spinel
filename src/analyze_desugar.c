@@ -6118,9 +6118,10 @@ int desugar_compose_method_operand(Compiler *c) {
    program object whose class answers #to_ary with an Array: CRuby converts
    such an operand through to_ary, so the call takes `w.to_ary` at the AST,
    where the object operand raised NoMethodError (#7407 converts a boxed one
-   at run time). Only when to_ary is known to answer an Array, which is when
-   the conversion and the call agree. An Array subclass instance is an Array
-   already and keeps its own elements. */
+   at run time). A to_ary known to answer an Array is called as it is; one
+   that may answer another value converts at run time (__ary_operand), which
+   checks the answer. An Array subclass instance is an Array already and
+   keeps its own elements. */
 int desugar_array_op_to_ary(Compiler *c) {
   int n_to_ary = -1;
   const int *resp = comp_name_responders(c, "to_ary", 0, &n_to_ary);
@@ -6183,10 +6184,20 @@ int desugar_array_op_to_ary(Compiler *c) {
     /* (CRuby calls to_ary with no argument: one whose parameters are all
        optional takes the call as well, its defaults run) */
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (mi < 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    if (mi < 0) continue;
     if (c->scopes[mi].nparams != 0 &&
         (dn < 0 || nt_kind(nt, dn) != NK_DefNode || !def_params_all_optional(nt, nt_ref(nt, dn, "parameters")))) continue;
     int base = nt->count;
+    if (!ty_is_array(c->scopes[mi].ret)) {
+      /* (concat converts its operands in codegen; an answer not typed yet waits) */
+      if (root || c->scopes[mi].ret == TY_UNKNOWN || sp_streq(nm, "concat")) continue;
+      int conv = ast_call_args(nt, -1, sp_streq(nm, "<=>") ? "__ary_operand_try" : "__ary_operand", &av[0], 1);
+      nt_mark_builtin_call(nt, conv);
+      nt_node_set_ref(nt, id, "arguments", ast_args(nt, &conv, 1));
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     int tp = nt_new_node(nt, "CallNode");
     int na = nt_new_node(nt, "ArgumentsNode");
     if (tp < 0 || na < 0) continue;

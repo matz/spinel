@@ -32553,7 +32553,7 @@ static int reopen_pf_raw_self(Compiler *c, int ci) {
          ci == comp_core_class(c, CORE_SYMBOL) || ci == comp_core_class(c, CORE_FIBER) ||
          ci == comp_core_class(c, CORE_THREAD) || ci == comp_core_class(c, CORE_NILCLASS) ||
          (ci == comp_core_class(c, CORE_RANGE) && !g_range_self_boxed) || ci == comp_core_class(c, CORE_TIME) ||
-         ci == comp_core_class(c, CORE_MATCHDATA) ||
+         ci == comp_core_class(c, CORE_MATCHDATA) || ci == comp_core_class(c, CORE_ENUMERATOR) ||
          ci == comp_core_class(c, CORE_TRUECLASS) || ci == comp_core_class(c, CORE_FALSECLASS);
 }
 /* Does the load record put the include of the module `mi` is a copy from
@@ -32656,7 +32656,9 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
   if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
       pci != comp_core_class(c, CORE_MATCHDATA) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
-    unsupported_feature(c, id, "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
+    unsupported_feature(c, id, pci == comp_core_class(c, CORE_ENUMERATOR)
+                        ? "a yielding method of a reopened Enumerator that hands its block an Array or Hash is not supported by AOT compilation"
+                        : "a yielding method of a reopened Integer, Float, Symbol, Random, Range, Time or NilClass that hands its block an Array or Hash is not supported by AOT compilation");
   if (reopen_self_defaults(c, mi) || reopen_call_leaves_self_default(c, id, mi)) {
     emit_reopen_pf_call(c, id, recv, pf, NULL, box_fn, b);
     return 1;

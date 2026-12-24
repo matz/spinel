@@ -10502,7 +10502,8 @@ static void emit_method_self_root(Compiler *c, const Scope *s, ScopeSelfKind sk,
   if (t == TY_VOID) return;
   if (!handle) {
     if (s->class_id < 0 || s->is_cmethod || s->def_node < 0) return;
-    int body = nt_ref(c->nt, s->def_node, "body");
+    /* (a define_method's body is its block's: the scope's own) */
+    int body = t == TY_ENUMERATOR ? s->body : nt_ref(c->nt, s->def_node, "body");
     if (body < 0 || !subtree_may_allocate(c, body)) return;
   }
   buf_puts(b, "    ");

@@ -628,12 +628,19 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   SP_GC_ROOT_RBVAL(m);
   SP_GC_ROOT_RBVAL(v);
   int64_t slen = (int64_t)sp_str_byte_len(s), pos = 0;
-  int caps[64], matched = 0;
+  /* (room for the groups of the pattern: up to 31 fit in fix) */
+  const int ncaps = sp_re_ncaps(pat);
+  int fix[SP_RE_INLINE_CAPS];
+  int *wide = ncaps > SP_RE_INLINE_CAPS ? (int *)sp_gc_alloc(sizeof(int) * (size_t)ncaps, NULL, NULL) : NULL;
+  SP_GC_ROOT(wide);
+  int *caps = wide ? wide : fix;
+  int matched = 0;
   sp_re_kept_match last = {0};
   SP_GC_ROOT_STR(last.str);
+  SP_GC_ROOT(last.big);
   sp_re_clear_last_match();
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, s, slen, pos, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, slen, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     int b = caps[0], e = caps[1];
@@ -735,13 +742,18 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
   const int64_t len = (int64_t)sp_str_byte_len(s);
   /* last: the start of the search of the last match */
   int64_t pos = 0, last = -1;
-  int caps[64];
+  /* (room for the groups of the pattern: up to 31 fit in fix) */
+  const int ncaps = sp_re_ncaps(pat);
+  int fix[SP_RE_INLINE_CAPS];
+  int *wide = ncaps > SP_RE_INLINE_CAPS ? (int *)sp_gc_alloc(sizeof(int) * (size_t)ncaps, NULL, NULL) : NULL;
+  SP_GC_ROOT(wide);
+  int *caps = wide ? wide : fix;
   while (pos <= len) {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, pos, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, len, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     sp_re_set_last_match(pat, s, caps, n);
-    int pairs = (n > 64 ? 64 : n) / 2;
+    int pairs = (n > ncaps ? ncaps : n) / 2;
     if (pairs <= 1) {
       v = fx_new_string_like(s, (const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
     } else {
@@ -765,7 +777,7 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_clear_last_match();
   } else {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, last, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, len, last, caps, ncaps, sp_str_is_binary(s));
     if (n > 0 && caps[0] >= 0) sp_re_set_last_match(pat, s, caps, n);
     else sp_re_clear_last_match();
   }

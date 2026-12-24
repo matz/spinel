@@ -10574,8 +10574,11 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   size_t enc_scanned = 0;
   int out_non_ascii = 0;
   int matched = 0;
-  int64_t pos = 0; int caps[64];
-  int lastcaps[64], lastn = 0;   /* the last match, for `$~` */
+  int64_t pos = 0;
+  const int ncaps = sp_re_ncaps(pat);
+  SP_RE_CAPS(caps, ncaps);
+  SP_RE_CAPS(lastcaps, ncaps);   /* the last match, for `$~` */
+  int lastn = 0;
   #define GSH_GROW(need) do { size_t _nc = (need); \
     if (out == out_sb) { char *_o = (char *)malloc(_nc); memcpy(_o, out, olen); out = _o; } \
     else out = (char *)realloc(out, _nc); \
@@ -10599,10 +10602,10 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = sp_re_exec_ck(pat, str, slen, pos, caps, 64, 0);
+    int n = sp_re_exec_ck(pat, str, slen, pos, caps, ncaps, 0);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
-    if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
+    if (sp_re_track_last) { lastn = n > ncaps ? ncaps : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
     size_t before = (size_t)(caps[0] - pos);
     size_t mlen = (size_t)(caps[1] - caps[0]);
     const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
@@ -10669,8 +10672,9 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
-  int caps[64];
-  int n = sp_re_exec_ck(pat, str, slen, 0, caps, 64, 0);
+  const int ncaps = sp_re_ncaps(pat);
+  SP_RE_CAPS(caps, ncaps);
+  int n = sp_re_exec_ck(pat, str, slen, 0, caps, ncaps, 0);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);
@@ -11366,7 +11370,7 @@ void sp_mark_rt_roots(void) {
   SP_RT_PHASE("globals:regex");
   sp_mark_string(sp_re_last_str);
   for (int i = 0; i < 10; i++) sp_mark_string(sp_re_captures[i]);
-  for (int i = 0; i < 22; i++) sp_mark_string(sp_re_captures_hi[i]);
+  sp_re_mark_late_groups();
   sp_mark_string(sp_re_match_str);
   sp_mark_string(sp_re_match_pre);
   sp_mark_string(sp_re_match_post);

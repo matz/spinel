@@ -137,7 +137,7 @@ void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, B
 /* the inspect a value-form p or pp prints with (pp_leaves_own_inspect) */
 /* The line p writes an inspect result with: its byte count where the program has an inspect of its own, which
    may answer a String with a NUL byte in it (emit_p_one's, as a statement); a builtin inspect escapes the byte */
-static const char *p_line_fn(Compiler *c) {
+const char *p_line_fn(Compiler *c) {
   return any_class_defines(c, "inspect") ? "sp_p_line" : "sp_puts_line";
 }
 static const char *p_inspect_fn(Compiler *c, const char *name) {

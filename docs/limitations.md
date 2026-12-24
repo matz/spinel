@@ -1666,15 +1666,13 @@ Building the regexp engine with `-DRE_NO_UNICODE_CASE` or
 together, folds ASCII alone, and a non-ASCII literal then matches literally
 under `/i` too.
 
-**A pattern may have at most 31 capture groups.** The match registers `$~`
-and `$1`..`$9` are built from hold that many, and so does the frame that saves
-them across a call to a method that matches, so a wider pattern is refused
-with `too many capture groups are specified` rather than compiled and then
-truncated to what fits. CRuby has no ceiling here. 31 is where the registers
-sit rather than where a program is likely to need to stop: of the 8,135 regexp
-literals in CRuby 4.0.4's stdlib and bundled gems, the widest has 8 capture
-groups. `(?:...)` costs nothing against it, and a named group counts as one.
-The refusal is at compile time for a literal and at run time for a pattern
+**A pattern has at most 10,000 capture groups.** CRuby takes 32,767, where a
+match here would need gigabytes of memory. A larger pattern is refused with
+`too many capture groups are specified`. A group that a `\g` call runs, and
+each group of a name given to several that a `\k` reads, has to be numbered
+below 32; CRuby has no such bound, and the message is `too many capture groups
+for a \g call`, or `... for a backreference to a name of several groups`. The
+refusals are made at compile time for a literal and at run time for a pattern
 built there.
 
 **A regexp literal is compiled when the program is.** A pattern the engine

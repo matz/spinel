@@ -9692,7 +9692,8 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
 /* _t<t>, the match a gsub or a scan puts back into the registers when its
    block has run for the last time (sp_re_kept_match) */
 void emit_kept_match(int t, Buf *b) {
-  buf_printf(b, "sp_re_kept_match _t%d; _t%d.str = NULL; _t%d.gen = 0; SP_GC_ROOT_STR(_t%d.str);", t, t, t, t);
+  buf_printf(b, "sp_re_kept_match _t%d; _t%d.str = NULL; _t%d.gen = 0; SP_GC_ROOT_STR(_t%d.str);"
+                " _t%d.big = NULL; SP_GC_ROOT(_t%d.big);", t, t, t, t, t, t);
 }
 
 /* ...for a scan that took its matches before the first turn, so `$~` is the

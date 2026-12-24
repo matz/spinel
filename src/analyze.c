@@ -44124,6 +44124,9 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
   }
   return 0;
 }
+static int splat_find_name(const char *name) {
+  return sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "rfind");
+}
 /* The counts CRuby's tables give every class with a builtin instance
    method of this name, where they are few (find_index, assoc, casecmp,
    divmod), for a blockless call `id` the list above leaves out. 0 for a name no builtin has,
@@ -44174,7 +44177,11 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   }
   /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
      `m.call { }` of a Method of reduce taking none) */
-  if (!builtin_name_arity_span(name, splat_bam_block(nt, nt_ref(nt, id, "block")), &l, &h) || h < 0 || h > l + 3) return 0;
+  int with_block = splat_bam_block(nt, nt_ref(nt, id, "block"));
+  /* (a find with no block is an Enumerator the call with its splat makes: an arm of one count has no form for a boxed
+     receiver) */
+  if (!with_block && splat_find_name(name)) return 0;
+  if (!builtin_name_arity_span(name, with_block, &l, &h) || h < 0 || h > l + 3) return 0;
   if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
   if (lo) *lo = l;
   if (hi) *hi = h;
@@ -44217,7 +44224,9 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
       !(with_block && nt_ref(c->nt, id, "receiver") < 0 &&
         (builtin_kernel_fn_span(name, 0, &l, &h) || kernel_fn_few_counts(name, &l, &h)))) return 0;
   int v = 0;
-  if (h < 0 || h > l + 3) { h = l + 3; v = 2; }
+  /* (a find with no block has an arm for each count: its receiver may be an Array, which raises ArgumentError past one
+     argument, or have no find, which raises NoMethodError) */
+  if (h < 0 || h > l + 3 || (!with_block && splat_find_name(name))) { h = l + 3; v = 2; }
   if (lo) *lo = l;
   if (hi) *hi = h;
   if (variadic) *variadic = v;

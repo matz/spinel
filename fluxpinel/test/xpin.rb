@@ -204,8 +204,8 @@ def section_packages(checks, root, prefix, sources)
   out, err, st = run(built, "bin/app.rb", dir: dir)
   checks << ["deps: the binary calls the C code of the package", st.success? && out == "16\ndeps=16\nfalse\n", out + err]
   out, err, st = run(RUBY, "-I", File.join(root, "pkg/gauge"), "bin/app.rb", dir: dir)
-  checks << ["deps: the interpreter alone has no such C code",
-             !st.success? && err.include?("FFI function sp_gauge_scale not found"), out + err]
+  checks << ["deps: the interpreter alone compiles the C code of the package",
+             st.success? && out == "16\ndeps=16\nfalse\n", out + err]
   out, err, st = run(XPIN, "check", dir: dir)
   checks << ["check: a project with packages only",
              st.success? && out.start_with?("step 1: the project has packages, and no native part of its own\n" \

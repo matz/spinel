@@ -13384,6 +13384,31 @@ static sp_Time *sp_time_new_list(sp_int argc, const sp_RbVal *av) {
   sp_time_frac_set(t, &ns);
   return t;
 }
+/* Time.at(*args, **kw): `in:` re-reads the time in its zone, as the literal
+   form does (emit_time_class_arms); nil leaves it local */
+sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw) {
+  SP_GC_ROOT_RBVAL(args);
+  SP_GC_ROOT_RBVAL(kw);
+  sp_PolyArray *keys = sp_poly_keys(kw);
+  SP_GC_ROOT(keys);
+  /* the count is checked ahead of the keys, and the keys the form lacks are named together */
+  sp_int argc = sp_poly_length(args);
+  if (argc < 1 || argc > 3) (void)sp_timev_at_args(args);
+  sp_RbVal zone = sp_box_nil();
+  const char *unknown = "";
+  sp_int cnt = 0;
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal k = keys->data[i];
+    if (k.tag == SP_TAG_SYM && !strcmp(sp_sym_to_s((sp_sym)k.v.i), "in")) { zone = sp_poly_get_sym(kw, (sp_sym)k.v.i); continue; }
+    unknown = sp_sprintf("%s%s%s", unknown, cnt++ ? ", " : "", sp_poly_inspect(k));
+  }
+  if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
+  SP_GC_ROOT_RBVAL(zone);
+  sp_Time *t = sp_time_ref(sp_timev_at_args(args));
+  if (zone.tag == SP_TAG_NIL) return t;
+  SP_GC_ROOT(t);
+  return sp_time_in_zone_v(t, zone, 0);
+}
 /* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
    reads the fields, or re-reads the current time or a string that carries
    none, as the static forms do (emit_time_civil_ctor); `precision:` is

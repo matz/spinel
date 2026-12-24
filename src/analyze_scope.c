@@ -7338,6 +7338,98 @@ static void alias_mark_sg(ClassInfo *cls, int s, int singleton) {
   for (int i = 0; i < cls->naliases; i++)
     if (cls->alias_node[i] == s) { cls->alias_sg[i] = 1; comp_class_shape_changed(); }
 }
+static int alias_visibility_word(const char *m) {
+  return m && (sp_streq(m, "private") || sp_streq(m, "protected") || sp_streq(m, "public") ||
+               sp_streq(m, "private_class_method") || sp_streq(m, "public_class_method"));
+}
+/* may the operand be the name? What is no literal is read only at run time */
+static int alias_visibility_operand(const NodeTable *nt, int v, const char *name) {
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_DefNode) return 0;
+  if (k == NK_SymbolNode) return sp_streq(nt_str(nt, v, "value"), name);
+  if (k == NK_StringNode) return sp_streq(nt_str(nt, v, "content"), name);
+  int n = 0; const int *el = NULL;
+  if (k == NK_ArrayNode) el = nt_arr(nt, v, "elements", &n);
+  else {
+    /* `private attr_reader(:x)`, `private alias_method(:a, :b)`: the names these are given */
+    const char *m = k == NK_CallNode && nt_ref(nt, v, "receiver") < 0 ? nt_str(nt, v, "name") : NULL;
+    if (!m || !(sp_streq(m, "attr") || sp_streq(m, "attr_reader") || sp_streq(m, "attr_writer") ||
+                sp_streq(m, "attr_accessor") || sp_streq(m, "alias_method") || sp_streq(m, "define_method"))) return 1;
+    el = nt_call_args(nt, v, &n);
+  }
+  for (int i = 0; i < n; i++)
+    if (alias_visibility_operand(nt, el[i], name)) return 1;
+  return 0;
+}
+/* Mark the statements of the body of each class or module other than cls, and
+   of a `class << self` there. */
+static void alias_mark_elsewhere(const NodeTable *nt, const char *cls, char *mark) {
+  for (int m = 0; m < nt->count; m++) {
+    NodeKind k = nt_kind(nt, m);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int path = nt_ref(nt, m, "constant_path"), body = nt_ref(nt, m, "body");
+    if (path < 0 || body < 0 || (nt_kind(nt, path) == NK_ConstantReadNode && sp_streq(nt_str(nt, path, "name"), cls))) continue;
+    int n = 0; const int *bb = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++) {
+      mark[bb[i]] = 1;
+      int sg = nt_kind(nt, bb[i]) == NK_SingletonClassNode && nt_kind(nt, nt_ref(nt, bb[i], "expression")) == NK_SelfNode
+             ? nt_ref(nt, bb[i], "body") : -1;
+      int sn = 0; const int *sb = sg >= 0 ? nt_arr(nt, sg, "body", &sn) : NULL;
+      for (int j = 0; j < sn; j++) mark[sb[j]] = 1;
+    }
+  }
+}
+/* does a visibility call of the program, or one sent, change cls's method of the name? */
+static int alias_visibility_named(const NodeTable *nt, const char *cls, const char *name) {
+  char *elsewhere = NULL;   /* (made at the first call that asks) */
+  int named = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    int first = 0;
+    if (m && is_send_family(m) && ac > 0) {
+      NodeKind wk = nt_kind(nt, av[0]);
+      const char *word = wk == NK_SymbolNode ? nt_str(nt, av[0], "value") : wk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (word) { m = word; first = 1; }
+    }
+    if (!alias_visibility_word(m)) continue;
+    for (int k = first; k < ac && !named; k++) {
+      if (!alias_visibility_operand(nt, av[k], name)) continue;
+      if (first || nt_ref(nt, id, "receiver") >= 0) { named = 1; continue; }
+      if (!elsewhere) {
+        elsewhere = sp_xcalloc((size_t)nt->count, 1);
+        alias_mark_elsewhere(nt, cls, elsewhere);
+      }
+      named = !elsewhere[id];
+    }
+    if (named) break;
+  }
+  free(elsewhere);
+  return named;
+}
+/* Can the builtin class method nw, captured as saved, be rebound to the program's method mi (`alias_method :at,
+   :at_with`)? Time.at takes what a wrapper forwards, as Active Support writes it; another builtin's call runs right
+   only where the wrapper's parameters are all required ones. A name bound again (a restore, a wrapper of the
+   wrapper), a visibility call on the saved name and a wrapped `new`, which a class held as a value would
+   run past, are not supported. */
+static int alias_rebind_supported(Compiler *c, const ClassInfo *cls, const char *nw, const char *saved, int mi) {
+  const NodeTable *nt = c->nt;
+  for (int i = 0; i < cls->naliases; i++)
+    if (sp_streq(cls->alias_new[i], nw)) return 0;
+  if (alias_visibility_named(nt, cls->name, saved) || sp_streq(nw, "new")) return 0;
+  if (sp_streq(cls->name, "Time") && sp_streq(nw, "at")) return 1;
+  if ((sp_streq(cls->name, "Struct") && sp_streq(nw, "new")) ||
+      (sp_streq(cls->name, "Process") && sp_streq(nw, "clock_gettime"))) return 0;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1;
+  if (def < 0) return 0;
+  int pn = nt_ref(nt, def, "parameters");
+  if (pn < 0) return 1;
+  if (nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "keyword_rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return 0;
+  int no = 0, nk = 0, np = 0;
+  nt_arr(nt, pn, "optionals", &no); nt_arr(nt, pn, "keywords", &nk); nt_arr(nt, pn, "posts", &np);
+  return no + nk + np == 0;
+}
+
 static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const char *od, int s, int singleton) {
   alias_refuse_early_call(c, cls, nw, s, singleton);
   int cid = cls->name ? (int)(cls - c->classes) : -1;
@@ -7353,7 +7445,8 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
       unsupported_feature(c, s, msg);
     }
     for (int i = 0; i < cls->naliases; i++)
-      if (cls->alias_builtin[i] == 2 && sp_streq(cls->alias_old[i], nw)) {
+      if (cls->alias_builtin[i] == 2 && sp_streq(cls->alias_old[i], nw) &&
+          !alias_rebind_supported(c, cls, nw, cls->alias_new[i], comp_cmethod_in_class(c, cid, od))) {
         char msg[512];
         snprintf(msg, sizeof msg, "%s.%s: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md", cls->name, nw);
         unsupported_feature(c, s, msg);

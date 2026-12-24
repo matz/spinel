@@ -2256,7 +2256,7 @@ typedef struct {
   struct VerVisAfter { int node, cell, v, elem, cls, entry; } *ver_vis_after;
   int nver_vis_after;
   /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
-     cplan_top_def_live_cell_var), one per call and cell: the history's name,
+     cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
      (call_plan.c, ver_cells_put) */
@@ -2277,16 +2277,21 @@ typedef struct {
   unsigned char *ver_kern_has;   /* [nclasses] 1 for a class some include of the list writes the cell of */
   /* the chains a typed call may meet with no version made yet, whose
      entry is not asked for that yet (call_plan.c, ver_absent_note); mm:
-     where the call runs, method_missing is on the chain (1), is not (2),
-     or both (ver_mm_at) */
+     whether the method_missing the call reaches has run where it runs
+     (MmOwner.run: MM_RAN, MM_NOT_RUN, or both, MM_UNKNOWN) */
   struct VerLate { char *name; int cls, sg, mi, ar, mm, span, face; } *ver_late;   /* span: a call past the build that spans versions; face: the entry's it binds (VF_*) */
   int nver_late;
+  /* the late entries a method_missing owner's ask found its hook's chain needs (cplan_mm_owner: a pure query
+     keeps them, by the call's node), noted only where a reader lowers the call through the hook's cells
+     (cplan_mm_request) */
+  struct MmLate { int site; struct VerLate l; } *mm_late;
+  int nmm_late, cap_mm_late;
   int nver_refl;   /* the public histories whose name reflection does not answer (call_plan.c, ver_refl_named), the private ones in nver_refl_priv: a public list names none of those */
   int nver_refl_priv, nver_bycount;   /* ...and the histories held by count, whose versions carry the mark (ver_named_make) */
-  int ncond_disp;  /* the dispatchers defs under a run-time condition are lowered to (analyze_desugar.c; call_plan.c, ver_list_held) */
+  int ncond_disp;  /* the dispatchers defs under a run-time condition are lowered to (analyze_desugar.c; call_plan.c, ver_list_held), and the histories of a method_missing under one, which only the cells tell has run (call_plan.c, ver_refl_count) */
   char **rsc_names;   /* the names a class or module body defines, which `::Name` must not be read as the bare Name for (analyze_desugar.c, desugar_root_scoped_constants) */
   int n_rsc_names;
-  int nvcall_twins;   /* the VF_VCALL twins ver_vcall_twins made: call_target asks for one only when there are any */
+  int nvcall_twins;   /* the twins made, VF_VCALL (ver_vcall_twins) and VF_PRIVATE (ver_named_face_twin, ver_disp_face_twins): call_target asks for one only when there are any */
   int has_removes;    /* 1 once any class records a remove_method (comp_add_remove): ct_removed_at skips chain walks when 0 */
   int has_main_split; /* 1 once bare_main_split tags a node with "main_split": call_target / ct_lookup skip nt_int scan when 0 */
   /* the thunks of class methods taking their receiving class (cmethod_takes_self_cls) a
@@ -2295,7 +2300,7 @@ typedef struct {
   struct BmtCls { int mi, cls, ok, tmin, tmax; char *name; } *bmt_cls;
   int nbmt_cls;
   struct CondGroups *cond_groups;   /* the conditional-def groups formed ahead of the lowering, until it has run (analyze_desugar.c) */
-  int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to (call_plan.c, feature_limit) */
+  int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to, and those method_missing histories of main's, a module's, Object's or BasicObject's (call_plan.c, feature_limit, ver_refl_count) */
   /* the open histories no reader names yet, sorted by name (call_plan.c,
      ver_named_one): made once a call names one, taken 1 when asked for and
      2 once made (ver_entries_demand) */

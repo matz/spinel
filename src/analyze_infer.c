@@ -12237,7 +12237,7 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
      answer nil where they remove nothing */
   if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_walk_or_with_index(name) &&
       (an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) &&
-      an_fwd_block_never_nil(c, id))
+      !an_fwd_block_may_be_nil(c, id))
     { *out = rt; return 1; }
   /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`
      (desugar_iter_splat_args), in the copy of a method inlined at a call
@@ -18183,9 +18183,7 @@ static int any_method_named(Compiler *c, const char *name) {
   static const Compiler *kc;
   static int kn = -1;
   static unsigned kidx, kedit;
-  if (builtin_instance_name_known(name) || builtin_object_method_known(name) || builtin_module_method_known(name) ||
-      builtin_cmethod_name_any(name))
-    return 1;
+  if (builtin_name_answered_any(name)) return 1;
   if (kc != c || kn != c->nscopes || kidx != comp_scope_index_gen() || kedit != c->scope_edit_gen) {
     sp_strint_free_refs(&names);
     for (int si = 1; si < c->nscopes; si++)

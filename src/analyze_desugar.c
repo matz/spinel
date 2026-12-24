@@ -32948,7 +32948,10 @@ static CdefGroup cdef_take_group(const NodeTable *nt, CondDef *v, int n, int i, 
    it to the load record? A Kernel row's name, respond_to_missing?, answers behind an instance-side def in a class
    or module body only; where the class has no Kernel, NoMethodError does, which the record tells once it holds
    the class's chain (ver_named_kind). An instance method of the builtin class the body reopens,
-   `class Array; if c; def size`, has Array's own size for its else */
+   `class Array; if c; def size`, has Array's own size for its else. The method_missing hook is BasicObject's for
+   every object, as its owner answers it (cplan_mm_hook_def): where the def has not run, its error names the method
+   the call missed, for the call's reason; only in place of the dispatcher the lowering would make, not for a def
+   it does not lower (bad), which stays the record's as it was */
 /* ...is def d, another def of the lone class method g0's name, one no call of the name on g0's class reaches:
    a `def self.<name>` in the body of another program class, which only that class and its subclasses answer,
    where g0's class has no superclass but Object (every opening of it names none, and no constant write makes it)?
@@ -32981,8 +32984,9 @@ static int cdef_other_class_side_unreached(Compiler *c, const NodeTable *nt, con
   }
   return 1;
 }
-/* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran? */
-static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base) {
+/* Does a method other than the defs of group g (ng of them, g[0] its first) answer base where none of them ran?
+   bad: the lowering makes no dispatcher of them, or the question is not a lone def's (the method_missing hook's rule) */
+static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g, int ng, const char *base, int bad) {
   const CondDef *g0 = &g[0];
   /* (cdef_name_inherited's defs, but those another class side holds that no call on g0's class reaches) */
   int other = 0;
@@ -33000,7 +33004,7 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
   if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
-                                      cdef_builtin_reopen_answers(c, g0->cls, base)));
+                                      (!bad && cplan_mm_hook_def(base, g0->cm)) || cdef_builtin_reopen_answers(c, g0->cls, base)));
 }
 /* Forms the groups of v into c->cond_groups, which takes v, and decides which the lowering leaves to the load
    record: a lone def in a class a condition defines, and one another method answers, is marked cond_lone (what
@@ -33070,7 +33074,7 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        which the conversion's entry answers with none made, VF_IMPLIED, where the dispatcher's else arm would raise
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
-    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
+    if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base, r->bad)) r->left = 2;
     /* (not one whose superclass answers the name, which the dispatcher's super runs where the def did not: a
        question about it is true either way, cdef_parent_answers) */
     if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base) &&
@@ -34058,7 +34062,7 @@ int desugar_conditional_defs(Compiler *c) {
                    ? cdef_parent_answers(nt, g[0].cls, base) : 0;
     if (parent == 2 && (blk || ar < 0)) parent = 0;
     int lone_at = ng == 1 && !parent;
-    if (lone_at || (ng > 1 && !cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base) &&
+    if (lone_at || (ng > 1 && !cdef_group_exhaustive(nt, g, ng) && cdef_group_all_cond(g, ng) && !cdef_lone_answered(c, nt, g, ng, base, 1) &&
                     cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
@@ -34128,7 +34132,8 @@ int desugar_conditional_defs(Compiler *c) {
                                              "__method__", "__callee__", "__dir__", "local_variables", NULL };
     int kfn_ok = 1;
     for (int q = 0; kfn_frame[q]; q++) if (sp_streq(base, kfn_frame[q])) kfn_ok = 0;
-    int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) &&
+    /* (nor method_missing, which is BasicObject's and no function of Kernel's) */
+    int kfn = kfn_ok && !g[0].cm && !blk && is_object_method_name(base) && !cplan_mm_hook_def(base, g[0].cm) &&
               (!cn || sp_streq(cn, "Kernel") || sp_streq(cn, "Object"));
     /* (and a class method of a reopened builtin class the builtin has, `def self.new` in `class Thread`: the
        builtin's, on the class) */
@@ -53707,6 +53712,79 @@ static int mms_proc_writes(Compiler *c, const NodeTable *nt, int id, const char 
   { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) if (mms_proc_writes(c, nt, _ch, nm)) return 1; }
   return 0;
 }
+/* BasicObject#method_missing's message for a call that found no method (MM_WHY_NONE) of name `qname` (a read, copied
+   for each use) on an instance of class cls, made over `plain` (the "undefined method" one): "private method '...'
+   called" or "protected method ..." where the name is one of self's class's private or protected methods. The
+   class's own query answers a name no private or protected def under a run-time condition makes; such a def's name
+   (elab_hidden_names) is told by the run's version cells instead (cplan_mm_hidden_vis), as the query would answer
+   as if the def ran. Where the cells cannot tell one, the plain message for every name. *sub: whether a subclass's
+   line holds such a name too (elab_hidden_names) */
+static int mms_vis_message_of(Compiler *c, NodeTable *nt, int like, int cls, int qname, int mname, int kc, int plain, int *sub) {
+  const char **hidden;
+  int nh = elab_hidden_names(c, cls, &hidden, sub);
+  for (int h = 0; h < nh; h++)
+    if (cplan_mm_hidden_vis(c, cls, hidden[h], -1, -1, -1) < 0) nh = -1;
+  if (nh < 0) { free(hidden); return plain; }
+  int vmsg[2];
+  const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
+  for (int v = 0; v < 2; v++)
+    vmsg[v] = mms_message(nt, like, nt_new_frozen_str_like(nt, like, vis[v][1]), nt_clone_subtree(nt, mname),
+                          mms_receiver(c, cls, 0, 1), kc);
+  int *told = sp_xmalloc(sizeof *told * (size_t)(nh ? nh : 1));
+  for (int h = 0; h < nh; h++) told[h] = cplan_mm_hidden_vis(c, cls, hidden[h], vmsg[1], vmsg[0], plain);
+  int em = plain;
+  for (int v = 0; v < 2; v++) {
+    int k = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "class", -1);
+    if (kc) nt_mark_builtin_call(nt, k);
+    int q = fwd_new_call(nt, k, vis[v][0], v ? qname : nt_clone_subtree(nt, qname));
+    /* (Module's own query: a class's override of it does not run for the message) */
+    nt_mark_builtin_call(nt, q);
+    nt_node_set_int(nt, q, "mm_vis_query", 1);
+    em = disp_choose(nt, q, vmsg[v], em);
+  }
+  for (int h = nh - 1; h >= 0; h--) {
+    int sym = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", hidden[h]);
+    comp_sym_intern(c, hidden[h]);
+    int is = fwd_new_call(nt, nt_clone_subtree(nt, qname), "==", sym);
+    nt_mark_builtin_call(nt, is);
+    em = disp_choose(nt, is, told[h], em);
+  }
+  free(told);
+  free(hidden);
+  return em;
+}
+/* ...for an object of cls or of a subclass: where a subclass's line holds more such names, or its own
+   version of one (elab_hidden_name_replaced), the class of self chooses the message, `self.is_a?(K) ? <K's> : ...`, the deepest class first (a subclass no constant names keeps the plain
+   message for every name) */
+static int mms_vis_message(Compiler *c, NodeTable *nt, int like, int cls, int qname, int mname, int kc, int plain) {
+  const char **own, **hidden;
+  int sub, ns = 0, *ks = NULL, n0 = elab_hidden_names(c, cls, &own, &sub);
+  for (int k = 0; (sub || n0) && k < c->nclasses; k++) {
+    if (k == cls || !is_descendant(c, k, cls)) continue;
+    int ksub, nk = sub ? elab_hidden_names(c, k, &hidden, &ksub) : 0;
+    if (sub) free(hidden);
+    if (nk <= n0 && !elab_hidden_name_replaced(c, cls, k, own, n0)) continue;
+    ks = sp_xrealloc(ks, sizeof *ks * (size_t)(ns + 1));
+    ks[ns++] = k;
+  }
+  free(own);
+  for (int i = 0; i < ns; i++)   /* (ancestors first: the deepest is asked first, outermost) */
+    for (int j = i + 1; j < ns; j++)
+      if (is_descendant(c, ks[i], ks[j])) { int t = ks[i]; ks[i] = ks[j]; ks[j] = t; }
+  int em = mms_vis_message_of(c, nt, like, cls, ns ? nt_clone_subtree(nt, qname) : qname, mname, kc,
+                              ns ? nt_clone_subtree(nt, plain) : plain, &sub);
+  for (int i = 0; i < ns; i++) {
+    int kconst = sus_class_const(c, ks[i]), ksub;
+    if (kconst < 0) { free(ks); return plain; }
+    int test = fwd_new_call(nt, fwd_new_node_like(nt, like, "SelfNode"), "is_a?", kconst);
+    nt_mark_builtin_call(nt, test);   /* (the compiler's test: a program's own is_a? is not asked) */
+    em = disp_choose(nt, test, mms_vis_message_of(c, nt, like, ks[i], nt_clone_subtree(nt, qname), mname, kc,
+                                                  nt_clone_subtree(nt, plain), &ksub), em);
+  }
+  free(ks);
+  return em;
+}
 /* `__mm_why`, the reason the last call of a method_missing for a call that
    found no method set (sp_exc_mm_why) */
 static int mms_why_read(NodeTable *nt) {
@@ -53715,9 +53793,9 @@ static int mms_why_read(NodeTable *nt) {
   return rd;
 }
 /* `<reason> == why ? <then> : <els>`, of the reason as read (mms_why_read)
-   and held (a local read, read again) */
+   and held: reason, a read of the held local, is the test's own */
 static int mms_why_is(NodeTable *nt, int like, int reason, int why, int then, int els) {
-  int q = fwd_new_call(nt, nt_clone_subtree(nt, reason), "==", nt_new_int(nt, why));
+  int q = fwd_new_call(nt, reason, "==", nt_new_int(nt, why));
   nt_mark_builtin_call(nt, q);
   int ts = fwd_new_node_like(nt, like, "StatementsNode"), es = fwd_new_node_like(nt, like, "StatementsNode");
   int el = fwd_new_node_like(nt, like, "ElseNode"), ifn = fwd_new_node_like(nt, like, "IfNode");
@@ -53926,8 +54004,6 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
   /* (the wording is the called name's, as received: CRuby's reason for the miss. A body that writes the first
      parameter has it read at entry into a local of its own) */
   const char *recv_nm = !s->is_cmethod && rn > 0 && nt_kind(nt, req[0]) == NK_RequiredParameterNode ? nt_str(nt, req[0], "name") : NULL;
-  /* (a private or protected def under a run-time condition: reflection answers as if it ran, so the plain message) */
-  if (recv_nm && elab_hidden_may_not_run(c, s->class_id)) recv_nm = NULL;
   int body = s->body, entry = -1;
   char entry_nm[128] = "";
   if (recv_nm && subtree_writes_var(c, body, recv_nm, VW_LOCAL)) {
@@ -54023,8 +54099,8 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
     /* (held before the message is made, which may run a method of the program's that runs a method_missing and
        sets the reason again: the message and the error read the reason one call left) */
     int kc = blank || own_class, why = -1, whold = mms_hold(c, nt, sp, "w", mms_why_read(nt), &why);
-    int head = mms_why_is(nt, sp, why, MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
-                          mms_why_is(nt, sp, why, MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
+    int head = mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, nt_new_frozen_str_like(nt, sp, "undefined local variable or method '"),
+                          mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_SUPER, nt_new_frozen_str_like(nt, sp, "super: no superclass method '"),
                                      nt_new_frozen_str_like(nt, sp, "undefined method '")));
     MmsReceiver receiver = mms_receiver(c, s->class_id, s->is_cmethod, 0);
     int em = mms_message(nt, sp, head, nt_clone_subtree(nt, nmsg), receiver, kc);
@@ -54032,27 +54108,13 @@ static int mms_rewrite(Compiler *c, Scope *s, int dry) {
       /* (for another call only: a variable-like call or a super calls a private or protected method, so its
          miss is never one of those) */
       int plain = mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, "undefined method '"), nt_clone_subtree(nt, nmsg), receiver, kc);
-      const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
-      for (int v = 0; v < 2; v++) {
-        int k = fwd_new_call(nt, fwd_new_node_like(nt, sp, "SelfNode"), "class", -1);
-        if (kc) nt_mark_builtin_call(nt, k);
-        int ifn = fwd_new_node_like(nt, sp, "IfNode"), el = fwd_new_node_like(nt, sp, "ElseNode");
-        int q = fwd_new_call(nt, k, vis[v][0], entry >= 0 ? mms_local(nt, sp, entry_nm, dep[i]) : mms_local(nt, sp, recv_nm, dep[i]));
-        /* (Module's own query: a class's override of it does not run for the message) */
-        nt_mark_builtin_call(nt, q);
-        nt_node_set_int(nt, q, "mm_vis_query", 1);
-        nt_node_set_ref(nt, ifn, "predicate", q);
-        nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, mms_message(nt, sp, nt_new_frozen_str_like(nt, sp, vis[v][1]), nt_clone_subtree(nt, nmsg), mms_receiver(c, s->class_id, 0, 1), kc)));
-        nt_node_set_ref(nt, el, "statements", cdef_stmts(nt, plain));
-        nt_node_set_ref(nt, ifn, "subsequent", el);
-        plain = ifn;
-      }
-      em = mms_why_is(nt, sp, why, MM_WHY_NONE, plain, em);
+      int qname = mms_local(nt, sp, entry >= 0 ? entry_nm : recv_nm, dep[i]);
+      em = mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_NONE, mms_vis_message(c, nt, sp, s->class_id, qname, nmsg, kc, plain), em);
     }
     int msg = -1, held[2] = { whold, mms_hold(c, nt, sp, "m", em, &msg) };
     int raise = disp_raise_parts_named(c, NULL, name, msg, -1, list, 0, 0);
     int var_raise = disp_raise_parts_named(c, NULL, nt_clone_subtree(nt, name), nt_clone_subtree(nt, msg), -1, -1, 0, 1);
-    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, why, MM_WHY_VCALL, var_raise, raise));
+    raise = disp_ahead(nt, held, 2, mms_why_is(nt, sp, nt_clone_subtree(nt, why), MM_WHY_VCALL, var_raise, raise));
     if (guarded) raise = mms_symbol_guard(c, nt, sp, raise, nt_clone_subtree(nt, name), dep[i]);
     if (nh) raise = disp_ahead(nt, hold, nh, raise);
     nt_node_set_int(nt, raise, "mm_super_raise", 1);   /* (a hand-on to BasicObject's, as the super was: cplan_mm_answers) */
@@ -54159,27 +54221,16 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
   int enter = fwd_new_call(nt, -1, "__mm_why_enter", -1);
   nt_mark_builtin_call(nt, enter);
   int why_w = bmm_local_write(nt, "__bmm_w", mms_why_read(nt));
-  int why_rd = cdef_local(nt, "LocalVariableReadNode", "__bmm_w");
-  int head = mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
-                        mms_why_is(nt, -1, why_rd, MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
+  int head = mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_VCALL, nt_new_frozen_str_like(nt, -1, "undefined local variable or method '"),
+                        mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_SUPER, nt_new_frozen_str_like(nt, -1, "super: no superclass method '"),
                                    nt_new_frozen_str_like(nt, -1, "undefined method '")));
   MmsReceiver receiver = mms_receiver(c, cls, sg, 0);
   int em = mms_message(nt, -1, head, cdef_local(nt, "LocalVariableReadNode", name_var), receiver, kc);
-  if (!sg && !elab_hidden_may_not_run(c, cls)) {
+  if (!sg) {
     int plain = mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, "undefined method '"),
                             cdef_local(nt, "LocalVariableReadNode", name_var), receiver, kc);
-    const char *vis[2][2] = { { "protected_method_defined?", "protected method '" }, { "private_method_defined?", "private method '" } };
-    for (int v = 0; v < 2; v++) {
-      int k = fwd_new_call(nt, fwd_new_node_like(nt, -1, "SelfNode"), "class", -1);
-      if (kc) nt_mark_builtin_call(nt, k);
-      int q = fwd_new_call(nt, k, vis[v][0], cdef_local(nt, "LocalVariableReadNode", name_var));
-      nt_mark_builtin_call(nt, q);
-      nt_node_set_int(nt, q, "mm_vis_query", 1);
-      plain = disp_choose(nt, q, mms_message(nt, -1, nt_new_frozen_str_like(nt, -1, vis[v][1]),
-                                             cdef_local(nt, "LocalVariableReadNode", name_var), mms_receiver(c, cls, 0, 1), kc),
-                          plain);
-    }
-    em = mms_why_is(nt, -1, why_rd, MM_WHY_NONE, plain, em);
+    int name = cdef_local(nt, "LocalVariableReadNode", name_var);
+    em = mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_NONE, mms_vis_message(c, nt, -1, cls, name, name, kc, plain), em);
   }
   int msg_w = bmm_local_write(nt, "__bmm_m", em);
   int held[3] = { enter, why_w, msg_w };
@@ -54187,7 +54238,7 @@ int disp_basic_mm_raise(Compiler *c, int cls, int sg, int ar) {
                                      cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, list, 0, 0);
   int var_raise = disp_raise_parts_named(c, NULL, cdef_local(nt, "LocalVariableReadNode", name_var),
                                          cdef_local(nt, "LocalVariableReadNode", "__bmm_m"), -1, -1, 0, 1);
-  int body = disp_ahead(nt, held, 3, mms_why_is(nt, -1, why_rd, MM_WHY_VCALL, var_raise, raise));
+  int body = disp_ahead(nt, held, 3, mms_why_is(nt, -1, cdef_local(nt, "LocalVariableReadNode", "__bmm_w"), MM_WHY_VCALL, var_raise, raise));
   body = mms_symbol_guard(c, nt, -1, body, cdef_local(nt, "LocalVariableReadNode", name_var), 0);
   if (ar < 0) {
     int r0 = fwd_new_call(nt, cdef_local(nt, "LocalVariableReadNode", "__condr"), "[]", nt_new_int(nt, 0));
@@ -54543,7 +54594,7 @@ static void self_kfn_nil_guard(Compiler *c, NodeTable *nt, int id) {
    `(self.nil? ? nil : kfn(a))`, whose nil? is the compiler's own test
    (fwd_nil_test), as `&.` makes no call to test nil. */
 /* (a top-level def the lookup holds only as the run may not have made it yet where the call runs: the bare form
-   asks its version cell there, cplan_top_def_live_cell_var, as `self.` would; no class's own method of the name, and
+   asks its version cell there, cplan_top_def_live, as `self.` would; no class's own method of the name, and
    no method_missing, which the hold may stand for) */
 static int self_call_late_top(Compiler *c, int id, const char *nm, int self) {
   BareArm a = cplan_bare_arm(c, id, self);
@@ -54551,7 +54602,8 @@ static int self_call_late_top(Compiler *c, int id, const char *nm, int self) {
   for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s))
     if (c->scopes[s].class_id >= 0 || c->scopes[s].is_cmethod) return 0;
   if (an_scopes_named_first(c, METHOD_MISSING_NAME) >= 0) return 0;
-  return cplan_top_def_live_cell_var(c, id, nm) != NULL;
+  CplanTopLive lv;
+  return cplan_top_def_live(c, id, nm, &lv);
 }
 int desugar_self_kernel_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -55924,13 +55976,10 @@ int desugar_missing_method_calls(Compiler *c) {
   unsigned long long *mm_bits = sp_xcalloc((size_t)(mm_nwords > 0 ? mm_nwords : 1), sizeof(unsigned long long));
   int mm_any = 0, mm_any_builtin = 0, any_blank_slate = 0;
   for (int k = 0; k < nc; k++) {
-    int mu;
-    if (!mm_ver) mu = mm_user(c, -1, k);
-    else {
-      ElabVersion vs[VER_MAX_ARMS];
-      int nv = elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS);
-      mu = nv > 0 ? -2 : mm_user(c, -1, k);
-    }
+    /* (a class whose hook the split may call is asked again at each call, -2: whether the hook has run there is the
+       call's, MmOwner.run) */
+    ElabVersion vs[VER_MAX_ARMS];
+    int mu = (mm_ver && elab_chain_versions(c, k, 0, METHOD_MISSING_NAME, vs, VER_MAX_ARMS) > 0) || mm_user(c, -1, k) >= 0 ? -2 : -1;
     mm_cls_cache[k] = mu;
     if (mu != -1) {
       mm_any = 1;
@@ -56018,6 +56067,9 @@ int desugar_missing_method_calls(Compiler *c) {
        has a method_missing take it there, as CRuby sends a private call, cplan_root_word_closed) */
     if (object_answers && !bare && mm_any && cplan_root_word_closed_x(c, id, 1)) object_answers = 0;
     int top_closed = !object_answers && cplan_top_def_closed(c, id, nm);
+    /* (a hook that is only its super is none for such a call where the def is known to have run: the plan's closed raise
+       says what it would. Where only the run tells, the hook takes the call, and its super reads the cells) */
+    int top_told = top_closed && cplan_top_def_vis(c, id, nm) == SP_VIS_PRIVATE;
     if (object_answers && !str_missing) continue;
     int mark = nt->count;
     mm_copy_start(mark);
@@ -56213,7 +56265,7 @@ int desugar_missing_method_calls(Compiler *c) {
             if (cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
             own_vis = 1;
           }
-          if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
+          if (mu < 0 || (top_told && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
           if (nmiss >= 16) { nmiss = -1; break; }
           miss[nmiss++] = bk;
         }
@@ -56251,7 +56303,7 @@ int desugar_missing_method_calls(Compiler *c) {
             if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) { others = 1; continue; }
             own_vis = 1;
           }
-          if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
+          if (mu < 0 || (top_told && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) { others = 1; continue; }
           /* (a method declared private or protected that a run-time edit may open: method_missing's where the run
              has not, the call's where it has, vmiss) */
           if (vsite && mm_defines(c, id, k, nm) && !c->classes[k].is_singleton_of && !comp_class_anonymous(c, k)) {
@@ -56274,7 +56326,7 @@ int desugar_missing_method_calls(Compiler *c) {
               if (bk < 0 || bk >= c->nclasses || mu < 0 ||
                   mm_answers(c, id, bk, nm, 0) ||
                   (top_closed && cplan_class_name_entry(c, id, bk, nm) == SP_VIS_PUBLIC) ||
-                  (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu))))
+                  (top_told && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu))))
                 others = 1;
             }
           }
@@ -56292,7 +56344,7 @@ int desugar_missing_method_calls(Compiler *c) {
                 if (cplan_class_name_entry(c, id, k, nm) == SP_VIS_PUBLIC) continue;
                 own_vis = 1;
               }
-              if (mu < 0 || (top_closed && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) continue;
+              if (mu < 0 || (top_told && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) continue;
               if (nmiss >= 16) { nmiss = -1; break; }
               miss[nmiss++] = k;
             }
@@ -56330,8 +56382,8 @@ int desugar_missing_method_calls(Compiler *c) {
         for (int i = 0; i < nmiss; i++) dup |= miss[i] == nk;
         int mu = dup ? -1 : mm_user_cached(c, id, nk, mm_cls_cache);
         if (mu >= 0 && !mm_answers(c, id, nk, nm, 0) &&
-            !(top_closed && (cplan_class_name_entry(c, id, nk, nm) != -1 || cplan_mm_is_default(c, mu) ||
-                             mm_super_renames(c, mu)))) {
+            !(top_closed && cplan_class_name_entry(c, id, nk, nm) != -1) &&
+            !(top_told && (cplan_mm_is_default(c, mu) || mm_super_renames(c, mu)))) {
           nil_arm = 1;
           others = 1;
           bk_only = 0;

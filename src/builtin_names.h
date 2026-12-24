@@ -173,6 +173,9 @@ int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
 int builtin_cmethod_known_any(const char *name);
 int builtin_cmethod_name_any(const char *name);
+/* Does some builtin class or module answer this name, for its instances or itself (`Time.now`), whether or not
+   the program requires its library? */
+int builtin_name_answered_any(const char *name);
 int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
 /* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
    chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */

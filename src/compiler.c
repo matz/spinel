@@ -825,6 +825,8 @@ void comp_free(Compiler *c) {
   ver_memo_drop(c);
   for (int i = 0; i < c->nver_late; i++) free(c->ver_late[i].name);
   free(c->ver_late); c->ver_late = NULL; c->nver_late = 0;
+  for (int i = 0; i < c->nmm_late; i++) free(c->mm_late[i].l.name);
+  free(c->mm_late); c->mm_late = NULL; c->nmm_late = c->cap_mm_late = 0;
   ver_hold_free(c);
   ver_active_free(c);
   name_owners_free(c);

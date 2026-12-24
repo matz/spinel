@@ -1380,7 +1380,13 @@ void emit_yield_proc_call_h(Compiler *c, int site, TyKind result_ty, int result_
     if (guarded) { if (!as_expr) buf_puts(b, ";\n"); return; }
   }
   Buf recv = {0};
-  if (literal >= 0) {
+  /* (a `b.call` on the spliced method's block parameter at a site with no block runs the proc forwarded to it, a
+     real proc that is nil where the caller had no block: the call raises NoMethodError then, as `nil.call` does,
+     where a `yield` raises LocalJumpError. Whether it may be nil is the forwarding call's fact, the splice's
+     (an_fwd_block_may_be_nil), unless a `&.` arm around the site has tested it already) */
+  int fwd = inline_splice_call();
+  int fwd_may_nil = g_cg.arm.sn_skip != site && fwd >= 0 && is_blockless_block_param_call(c, site) && an_fwd_block_may_be_nil(c, fwd);
+  if (literal >= 0 || fwd_may_nil) {
     buf_puts(&recv, "sp_proc_recv(");
     if (g_cg.arm.sn_skip == site) emit_expr(c, nt_ref(nt, site, "receiver"), &recv);
     else buf_puts(&recv, g_cg.yield.proc_ref);
@@ -8649,7 +8655,7 @@ static int step_bind_recv(Compiler *c, int id, int recv, const char *cty, void (
    element types, read as an Array only after it: `xs = []; xs.each(&pr)`)?
    The callable is the method's block parameter or a Proc, Method or Curry
    value (`&->(x) { }`, `&method(:puts)`). Only where the
-   callable is never nil (an_fwd_block_never_nil, a guard such as `return
+   callable is never nil (an_fwd_block_may_be_nil, a guard such as `return
    to_enum unless block` included): with none the call answers as written
    blockless (an Enumerator, a count, a sum), which the driver does not
    build, and the call stays unrouted. Any other local or instance variable typed as a callable, or boxed,
@@ -8672,7 +8678,7 @@ int fwd_typed_ary_to_driver(Compiler *c, int id) {
   /* (the driver takes no positional argument: `a.each(1, &blk)` is not its call) */
   if (recv < 0 || nt_ref(c->nt, id, "arguments") >= 0 ||
       !ty_is_array(repr_as_ty(c, recv)) ||
-      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && an_fwd_block_never_nil(c, id)) &&
+      (!((an_fwd_block_is_named_param(c, id) || an_fwd_block_callable_value(c, id)) && !an_fwd_block_may_be_nil(c, id)) &&
        !fwd_block_typed_callable(c, id)))
     return 0;
   return repr_of(c, recv).kind != RK_BOXED;
@@ -8968,7 +8974,7 @@ static int emit_forwarded_iteration(Compiler *c, int id, int irecv, const char *
   emit_indent(b, indent);
   emit_root_ptr(b, "sp_Proc", tp0, pb0.p, "\n");
   free(pb0.p);
-  if (repr_of(c, irecv).kind != RK_BOXED && !an_fwd_block_never_nil(c, id)) { emit_indent(b, indent); emit_fwd_proc_nil_check(tp0, inm, b); buf_puts(b, "\n"); }
+  if (repr_of(c, irecv).kind != RK_BOXED && an_fwd_block_may_be_nil(c, id)) { emit_indent(b, indent); emit_fwd_proc_nil_check(tp0, inm, b); buf_puts(b, "\n"); }
   Buf rb0; memset(&rb0, 0, sizeof rb0); emit_boxed(c, irecv, &rb0);
   /* a Class value in the slot (`@k.each(&pr)`, each a method of K's
      singleton class): the class-side arms of the poly dispatch take it

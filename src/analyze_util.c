@@ -10732,7 +10732,10 @@ int list_chain_shape(const NodeTable *nt, int id) {
 int list_own_object_shape(const NodeTable *nt, int id) {
   int ac = 0;
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-  if (!nm || nt_ref(nt, id, "block") >= 0 || !is_chain_method_list(nm) || is_instance_method_list(nm) || method_list_vis_mask(nm) != 1 << SP_VIS_PUBLIC)
+  int vm = nm ? method_list_vis_mask(nm) : 0;
+  /* (one visibility's list: methods(false) is the singleton methods alone) */
+  if (!nm || nt_ref(nt, id, "block") >= 0 || !is_chain_method_list(nm) || is_instance_method_list(nm) ||
+      (vm != 1 << SP_VIS_PUBLIC && vm != 1 << SP_VIS_PRIVATE && vm != 1 << SP_VIS_PROTECTED))
     return 0;
   const int *av = call_args(nt, id, &ac);
   return ac == 1 && (nt_kind(nt, av[0]) == NK_FalseNode || nt_kind(nt, av[0]) == NK_NilNode);

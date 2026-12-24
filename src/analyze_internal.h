@@ -891,8 +891,8 @@ int list_cmethod_class(Compiler *c, int id);
    also with a flag the run decides), and no block; 0 for any other (its own methods' form, `(false)`, reads the
    tables) */
 int list_chain_shape(const NodeTable *nt, int id);
-/* ...and `x.public_methods(false)`, an object's list of its class's own public methods (the plan reads their cells as
-   it reads a chain's) */
+/* ...and `x.public_methods(false)`, an object's list of its class's own public methods, or its private_methods(false)
+   or protected_methods(false) (the plan reads their cells as it reads a chain's) */
 int list_own_object_shape(const NodeTable *nt, int id);
 /* May a respond_to? answer for a name other than by the methods: the program
    defines respond_to_missing? (a method_missing is no answer: respond_to?

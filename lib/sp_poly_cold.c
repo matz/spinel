@@ -22265,6 +22265,7 @@ void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v) { p = sp_arr_res(p);
   if (a->len != 2) sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)a->len));
   *k = a->data[0]; *v = a->data[1];
 }
+void sp_to_h_pair_chk(sp_RbVal p) { sp_RbVal k, v; sp_to_h_pair(p, &k, &v); }
 sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id)))
     sp_raise_cls("TypeError", "deconstruct_keys must return Hash");

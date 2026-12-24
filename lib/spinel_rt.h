@@ -14637,6 +14637,9 @@ sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args);
    else materializes as sp_poly_to_a_call does, and to_ary is Array's alone. */
 /* The key and value of a to_h block's answer, which must be a pair */
 void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v);
+/* ...its checks alone, on one answer of an Enumerable#to_h block as the
+   walk takes it */
+void sp_to_h_pair_chk(sp_RbVal p);
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
 sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v);

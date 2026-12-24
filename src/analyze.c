@@ -6533,7 +6533,16 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int push = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
       bst[nbst++] = es_if(nt, test, &push, 1);
     }
-    else if (kind == ES_MAP || kind == ES_TO_H) {
+    else if (kind == ES_TO_H) {
+      /* each answer is a pair as the block gives it, before the walk goes
+         on: a bad one raises there, not after the later steps have run */
+      bst[nbst++] = te_lvwrite(nt, "__enum_v", es_yield(nt, es_elem(nt, yarity, packed, 1)));
+      int chk = te_call(nt, -1, "__enum_pair_chk", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+      nt_mark_builtin_call(nt, chk);
+      bst[nbst++] = chk;
+      bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, te_lvread(nt, "__enum_v")), -1);
+    }
+    else if (kind == ES_MAP) {
       int y = es_yield(nt, es_elem(nt, yarity, packed, 1));
       bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, y), -1);
     }

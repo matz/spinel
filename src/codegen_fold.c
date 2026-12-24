@@ -4463,7 +4463,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
   else if (repr_of(c, id).kind == RK_BOXED && acc_ty != TY_POLY) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     Buf bx; memset(&bx, 0, sizeof bx);
-    emit_boxed_text(c, acc_ty, accn, &bx);
+    emit_boxed_repr(c, repr_rendered(c, acc_ty, acc_h), accn, &bx);
     if (seedless_num)
       buf_printf(b, "(sp_%sArray_length(_t%d) > 0 ? %s : sp_box_nil()); })", k, ta, bx.p ? bx.p : accn);
     else buf_printf(b, "%s; })", bx.p ? bx.p : accn);

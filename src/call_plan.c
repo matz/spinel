@@ -701,13 +701,18 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
 }
 
 /* obj.class can select a program singleton method when the class object
-   carries a program class id. Exceptions instead carry their class by name. */
+   carries a program class id. Exceptions instead carry their class by name.
+   No object's class is a module, so a module's own `to_s(value)` is not one
+   it can select. */
 int cplan_class_reader_overridden(Compiler *c, TyKind type, const char *name) {
   int own = type == TY_POLY || (ty_is_object(type) && !class_is_exc_subclass(c, ty_object_class(type))) ||
             ((ty_is_string(type)) && program_has_strsub(c));
+  if (!own) return 0;
   int count = 0;
-  if (own) comp_cmethod_candidates(c, name, &count);
-  return count != 0;
+  const PolyCand *cands = comp_cmethod_candidates(c, name, &count);
+  for (int i = 0; i < count; i++)
+    if (!comp_class_is_module(c, &c->classes[cands[i].cls])) return 1;
+  return 0;
 }
 
 /* Does call id enforce visibility: public_send, or a call with an explicit

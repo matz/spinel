@@ -19176,13 +19176,35 @@ static int emit_splat_to_a_check_wrap(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* Does class ci answer size: a method of the program's, or a Struct's own (a class above it may be the Struct)? */
+static int class_answers_size(Compiler *c, int id, int ci) {
+  if (call_answers(c, id, ci, "size", 0, NULL)) return 1;
+  if (cplan_undef_stops(c, id, ci, "size")) return 0;
+  for (int k = ci, n = 0; k >= 0 && n < c->nclasses; k = c->classes[k].parent, n++)
+    if (c->classes[k].is_struct && !c->classes[k].is_data) return 1;
+  return 0;
+}
+/* Is call id on the member Array (__enum_to_a) of an object whose class has no
+   size? Enumerable's blockless call answers an Enumerator with no size then. */
+static int enum_over_sizeless_obj(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), an = 0;
+  /* (a builtins/ copy, `__enum_group_by(ary)`, takes the Array first) */
+  const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
+                ? nt_call_args(c->nt, id, &an) : NULL;
+  if (av && an > 0) recv = av[0];
+  const char *rn = recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
+  int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(c->nt, recv, "receiver") : -1;
+  TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
+  return ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
+         !class_answers_size(c, id, ty_object_class(it));
+}
 /* A blockless call on a String Range, or on a Range of the program's
    objects, that desugar_str_range_methods or desugar_obj_range_via_a lowered
    to the same call on the Range's member Array (range_enum_nosize): when it
    answers an Enumerator, that Enumerator has no size, as the Range's own is
    nil. The Enumerators built on it inherit that (sp_enum_inherit_size). */
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
-  if (!nt_int(c->nt, id, "range_enum_nosize", 0) || repr_as_ty(c, id) != TY_ENUMERATOR ||
+  if ((!nt_int(c->nt, id, "range_enum_nosize", 0) && !enum_over_sizeless_obj(c, id)) || repr_as_ty(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
   emit_call_unwrapped(c, id, &nb);
@@ -19927,7 +19949,7 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
 static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b) {
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
-    if (!c->classes[k].is_native_class && call_answers(c, id, k, "size", 0, NULL))
+    if (!c->classes[k].is_native_class && class_answers_size(c, id, k))
       buf_printf(b, " && _t%d.cls_id != %d", tv, k);
   buf_printf(b, ") _t%d->size_nil = TRUE; ", te);
 }
@@ -20067,12 +20089,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       const char *lab = nt_str(nt, id, "enum_label");
       buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); ", sp_streq(name, "rindex"), te, lab ? lab : name);
       /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
-      { const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
-        int inner = rn && strncmp(rn, "__enum_to_a", 11) == 0 ? nt_ref(nt, recv, "receiver") : -1;
-        TyKind it = inner >= 0 ? repr_as_ty(c, inner) : TY_UNKNOWN;
-        if (ty_is_object(it) && !c->classes[ty_object_class(it)].is_native_class &&
-            !call_answers(c, id, ty_object_class(it), "size", 0, NULL))
-          buf_printf(b, "_t%d->size_nil = TRUE; ", te); }
+      if (enum_over_sizeless_obj(c, id)) buf_printf(b, "_t%d->size_nil = TRUE; ", te);
       buf_printf(b, "_t%d; })", te);
       return 1;
     }
@@ -28203,8 +28220,9 @@ void emit_adapter_arg_static(Compiler *c, int node, char kind, Buf *out) {
 /* Emit a boxed runtime value as one typed-array adapter argument. */
 void emit_adapter_arg_boxed(const char *v, char kind, Buf *out) {
   if (kind == 's') {
-    buf_printf(out, "({ sp_RbVal _ade = %s; if (!sp_rbval_is_string(_ade))"
-                    " sp_raise_typed_elem(_ade, \"String\"); (sp_int)(uintptr_t)"
+    /* (nil is a String slot's NULL handle, which the typed Array holds) */
+    buf_printf(out, "({ sp_RbVal _ade = %s; if (_ade.tag != SP_TAG_NIL && !sp_rbval_is_string(_ade))"
+                    " sp_raise_typed_elem(_ade, \"String\"); _ade.tag == SP_TAG_NIL ? (sp_int)0 : (sp_int)(uintptr_t)"
                     "(sp_String *)_ade.v.p; })", v);
   }
   else if (kind == 'v') {

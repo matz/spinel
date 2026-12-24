@@ -373,6 +373,15 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       !(infer_type(c, argv[0]) == TY_FLOAT && infer_type(c, argv[1]) == TY_FLOAT) &&
       (infer_type(c, argv[0]) == TY_INT || infer_type(c, argv[0]) == TY_FLOAT) &&
       (infer_type(c, argv[1]) == TY_INT || infer_type(c, argv[1]) == TY_FLOAT)) { *out = TY_POLY; return 1; }
+  /* a String's clamp with a bound that is an object of the program's (not a
+     String's subclass) compares by <=> at run time, and may answer that
+     bound itself: boxed */
+  if (rt == TY_STRING && sp_streq(name, "clamp") && argc == 2) {
+    for (int j = 0; j < 2; j++) {
+      TyKind bt = infer_type(c, argv[j]);
+      if (ty_is_object(bt) && !comp_ary_is_str(c, ty_object_class(bt))) { *out = TY_POLY; return 1; }
+    }
+  }
   if (rt == TY_INT && sp_streq(name, "divmod") && argc == 1 &&
       comp_ntype(c, argv[0]) == TY_FLOAT) { *out = TY_POLY_ARRAY; return 1; }
   if (rt == TY_INT && sp_streq(name, "modulo") && argc == 1 &&

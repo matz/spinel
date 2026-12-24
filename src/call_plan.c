@@ -22115,19 +22115,9 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
     break;
   }
 
-  case CRCS_DATA_WITH: {
-    TyKind rt = repr_as_ty(c, recv);
-    if (ty_is_object(rt)) {
-      int cid = ty_object_class(rt);
-      if (cid >= 0 && cid < c->nclasses && c->classes[cid].is_struct && c->classes[cid].is_data &&
-          !call_answers(c, -1, cid, name, 0, NULL)) {
-        int wargc = 0; const int *wargv = nt_call_args(nt, id, &wargc);
-        if (wargc > 0 && (nt_argv_kwh(nt, wargv, wargc) < 0 || wargc > 1))
-          why = "Data#with with a positional argument (keywords only)";
-      }
-    }
-    break;
-  }
+  /* (Data#with given a positional argument raises CRuby's ArgumentError
+     where it is emitted: no refusal) */
+  case CRCS_DATA_WITH: break;
 
   case CRCS_IVAR_SET:
   case CRCS_IVAR_GET: {

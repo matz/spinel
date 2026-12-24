@@ -9594,6 +9594,21 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   TyKind rt = rr.as_ty;
 
   IterWalk walk = {id, recv, block, body, p0_orig, p0};
+  /* An Integer's upto, downto or step to an object of a class with no
+     #coerce: the walk's first comparison fails, CRuby's ArgumentError naming
+     the object's class (its #to_int is not asked) */
+  if ((op == ITER_OP_UPTO || op == ITER_OP_DOWNTO || op == ITER_OP_STEP) && rt == TY_INT &&
+      repr_of(c, recv).kind != RK_BOXED) {
+    int ac; const int *av = call_args(c->nt, id, &ac);
+    if (ac == 1 && av && num_arg_cannot_coerce(c, id, av[0])) {
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");\n");
+      emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, av[0], b); buf_puts(b, ");\n");
+      emit_indent(b, indent);
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"comparison of Integer with %s failed\");\n",
+                 class_ruby_name(c, ty_object_class(repr_as_ty(c, av[0]))));
+      return 1;
+    }
+  }
   if (rt == TY_RANGE && range_enum_redispatch(c, id) && g_argov.n < MAX_ARG_OVERRIDE)
     return emit_range_redispatch(c, &walk, op, rr, b, indent);
   if (rt == TY_STR_RANGE && is_range_member_walk(name))

@@ -2410,6 +2410,10 @@ static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray 
   }
   sp_exc_print_uncaught_detail(cls, msg, class_only, detail);
 }
+/* (an embedder's own at_exit loop reports with it) */
+void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
+  sp_exc_write_uncaught(cls, msg, bt, 0, NULL);
+}
 /* The C stack ran out, or a handler stack did (sp_stack_too_deep). Either
    one CAN be rescued: the frames that filled the stack are about to be
    unwound, and the handler that catches it sits in one of them.
@@ -2521,6 +2525,19 @@ static void sp_exc_report_message(void *data) {
   sp_ExcReport *report = data;
   if (sp_user_exc_detailed_fn) report->detail = sp_user_exc_detailed_fn(report->exception, isatty(2) ? 1 : 0, sp_box_nil());
   else report->text = sp_user_exc_message_fn(report->exception);
+}
+
+/* Ask the program for the report's text; 1 when its method raised. */
+static int sp_exc_run_report(const char *cls, sp_ExcReport *report) {
+#ifdef SP_EXC_ABORT
+  sp_exc_reporting_class = cls;
+  sp_exc_report_message(report);
+  sp_exc_reporting_class = NULL;
+  return 0;
+#else
+  (void)cls;
+  return sp_exc_protect(sp_exc_report_message, report);
+#endif
 }
 
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
@@ -2739,7 +2756,8 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* A reporting callback can itself raise. Keep the original exception
      and report its class when its message cannot be rendered. */
   int report_failed = 0;
-  const char *detail = NULL; SP_GC_ROOT_STR(detail);
+  /* what a program's detailed_message is asked of, once the hooks have run */
+  sp_Exception *detailed = NULL; SP_GC_ROOT(detailed);
   if (sp_user_exc_message_fn || sp_user_exc_detailed_fn) {
     sp_Exception *pending = sp_pending_exc_obj;
     SP_GC_ROOT(pending);
@@ -2757,18 +2775,14 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
         (sp_exc_cls_matches(cls, "KeyError") || sp_exc_cls_matches(cls, "NameError") || sp_exc_cls_matches(cls, "FrozenError"))) {
       e->has_key = 0; e->has_recv = 0;
     }
-    sp_ExcReport report = { e, NULL, NULL };
-    sp_pending_exc_obj = NULL;
-#ifdef SP_EXC_ABORT
-    sp_exc_reporting_class = cls;
-    sp_exc_report_message(&report);
-    sp_exc_reporting_class = NULL;
-#else
-    report_failed = sp_exc_protect(sp_exc_report_message, &report);
-#endif
-    sp_pending_exc_obj = pending;
-    if (report.text) msg = sp_msg_heapify(report.text);
-    detail = report.detail;
+    if (sp_user_exc_detailed_fn) detailed = e;
+    else {
+      sp_ExcReport report = { e, NULL, NULL };
+      sp_pending_exc_obj = NULL;
+      report_failed = sp_exc_run_report(cls, &report);
+      sp_pending_exc_obj = pending;
+      if (report.text) msg = sp_msg_heapify(report.text);
+    }
   }
 #if SP_BT_AVAILABLE
   if (_bt_keep_n > 0) memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n);
@@ -2784,11 +2798,17 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
        and a SIGSEGV keep theirs. The process then ends by the signal. */
     int signo = sp_exc_signal_of(cls, msg, ending);
     int quiet = signo && signo != SIGSEGV && (!strcmp(cls, "SignalException") || signo == SIGPIPE);
+    sp_ExcReport shown = { detailed, NULL, NULL };
+    if (detailed && !quiet) {
+      sp_pending_exc_obj = NULL;
+      report_failed = sp_exc_run_report(cls, &shown);
+    }
+    SP_GC_ROOT_STR(shown.detail);
 #if SP_BT_AVAILABLE
     if (_bt_keep_n > 0) { memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n); sp_bt_n = _bt_keep_n; }
-    if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed, detail);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed, shown.detail);
 #else
-    if (!quiet) sp_exc_write_uncaught(cls, msg, NULL, report_failed, detail);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, NULL, report_failed, shown.detail);
 #endif
     sp_exc_resignal(signo);
 #ifdef SP_EXC_ABORT
@@ -3193,13 +3213,14 @@ SP_COLD int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(v
         sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
         if (!ebt) ebt = sp_backtrace_captured();
         SP_GC_ROOT(ebt);
-        sp_ExcReport report = { eobj, NULL, NULL };
+        sp_ExcReport report = { NULL, NULL, NULL };
         int failed = 0;
-        if (eobj && sp_user_exc_detailed_fn) {
-          void *cause = sp_pending_cause; SP_GC_ROOT(cause);
+        if (sp_user_exc_detailed_fn) {
+          /* the object and its cause as the hooks after this one read them */
+          eobj = sp_exc_ending_obj(ecls ? ecls : "RuntimeError", emsg, eobj, sp_pending_cause);
+          report.exception = eobj;
           sp_pending_exc_obj = NULL;
-          failed = sp_exc_protect(sp_exc_report_message, &report);
-          sp_pending_cause = cause;
+          failed = sp_exc_run_report(ecls ? ecls : "RuntimeError", &report);
         }
         SP_GC_ROOT_STR(report.detail);
         sp_exc_write_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt, failed, report.detail);

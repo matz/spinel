@@ -12233,6 +12233,7 @@ void sp_fin_run_exit(void);   /* lib/sp_gc.c: finalizers still registered at exi
 /* Print an uncaught exception in CRuby's tail format. Factored out because two
    places print it now: the end of sp_raise_cls, and a hook whose own exception
    reached the drain's protect frame. */
+void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt);   /* lib/sp_exc.c */
 int sp_exc_signal_of(const char *cls, const char *msg, void *ending);   /* lib/sp_cold.c */
 void sp_exc_resignal(int no);   /* lib/sp_cold.c */
 void sp_raise_stack_overflow(void);   /* lib/sp_exc.c */

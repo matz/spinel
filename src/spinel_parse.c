@@ -5328,15 +5328,18 @@ static void sp_names_detailed_message(SpNamesWalk *w) {
   sp_names_add(w->s, "l:", target, sizeof target - 1);
 }
 /* `define_method(:detailed_message)`, `alias_method :detailed_message, :x`,
-   also through send */
+   also through send. (Not a reader of the name: called with highlight: it can
+   only raise.) */
 static void sp_names_detailed_message_call(SpNamesWalk *w, const pm_call_node_t *cn) {
   if (!cn->arguments) return;
   const pm_node_list_t *a = &cn->arguments->arguments;
   size_t at = 0;
-  if (!sp_pm_name_is(w->p, cn->name, "define_method") && !sp_pm_name_is(w->p, cn->name, "alias_method")) {
+  if (sp_pm_name_is(w->p, cn->name, "send") || sp_pm_name_is(w->p, cn->name, "__send__") ||
+      sp_pm_name_is(w->p, cn->name, "public_send")) {
     if (a->size == 0 || !(sp_names_literal(a->nodes[0], "define_method") || sp_names_literal(a->nodes[0], "alias_method"))) return;
     at = 1;
   }
+  else if (!sp_pm_name_is(w->p, cn->name, "define_method") && !sp_pm_name_is(w->p, cn->name, "alias_method")) return;
   if (a->size > at && sp_names_literal(a->nodes[at], "detailed_message")) sp_names_detailed_message(w);
 }
 

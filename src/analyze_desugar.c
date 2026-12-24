@@ -7001,6 +7001,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
    takes two, the member and its value: its emitter splices the body per
    member, and a Proc built no pair (the C build stopped). */
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
+static int fwd_local_may_nil(Compiler *c, int cx);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
@@ -7130,6 +7131,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
         LocalVar *blv = scope_local_intern(es, en);
         if (blv && blv->is_block_param) continue;
       }
+      /* (so is a local that may hold that block or a nil, `t = b`: the forward tests it where the call runs) */
+      if (!own && !reduce && !iterp && !srec && fwd_local_may_nil(c, ex)) continue;
     }
 
     int base = nt->count;
@@ -40100,10 +40103,37 @@ static int bx_call_keywords_fit(const NodeTable *nt, int pn, int kwh) {
    where CRuby sends it to the String. A call to another of the container's methods
    (bx_copy) or a Kernel function that ignores self is fine. Kept on the
    copy (bx_self_free: 1 yes, 2 no). */
+static int bx_subtree_self_free(Compiler *c, int copy, int depth);
+/* A receiverless call of a top-level def of the program's: CRuby sends it
+   to the receiver, which finds the def on Object, the same method main's
+   call finds. It is the same call where the def's body reads no self
+   either (bx_subtree_self_free), and no class of the program's or core
+   class a receiver may be of has a method of the name. */
+static int bx_toplevel_call_self_free(Compiler *c, const char *cn, int depth) {
+  if (!cn || depth > 4) return 0;
+  int top = -1;
+  for (int i = 1; i < c->nscopes; i++) {
+    const Scope *sc = &c->scopes[i];
+    if (!sc->name || sc->def_node < 0 || !sp_streq(sc->name, cn)) continue;
+    if (sc->class_id >= 0 || sc->is_cmethod || top >= 0) return 0;
+    top = i;
+  }
+  if (top < 0) return 0;
+  for (int r = 0; bx_cmp_recv_cls[r]; r++)
+    if (core_method_vis(bx_cmp_recv_cls[r], cn, 0, NULL) > 0) return 0;
+  int body = nt_ref(c->nt, c->scopes[top].def_node, "body");
+  return body < 0 || bx_subtree_self_free(c, body, depth + 1);
+}
 static int bx_copy_self_free(Compiler *c, int copy) {
   NodeTable *nt = (NodeTable *)c->nt;
   int known = (int)nt_int(nt, copy, "bx_self_free", 0);
   if (known) return known == 1;
+  int ok = bx_subtree_self_free(c, copy, 0);
+  nt_node_set_int(nt, copy, "bx_self_free", ok ? 1 : 2);
+  return ok;
+}
+static int bx_subtree_self_free(Compiler *c, int copy, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
   static const char *const self_free[] = { "raise", "puts", "p", "print", "format", "sprintf",
                                            "block_given?", "loop", "lambda", "proc", NULL };
   int n = 0, ok = 1;
@@ -40131,14 +40161,13 @@ static int bx_copy_self_free(Compiler *c, int copy) {
       while (cn && self_free[k] && !sp_streq(cn, self_free[k])) k++;
       /* the program's own String#p (or Object#format) answers in CRuby,
          not Kernel's */
-      if (!cn || !self_free[k] || bx_kernel_name_own(c, cn)) ok = 0;
+      if (!cn || ((!self_free[k] || bx_kernel_name_own(c, cn)) && !bx_toplevel_call_self_free(c, cn, depth))) ok = 0;
       break;
     }
     default: break;
     }
   }
   free(ids);
-  nt_node_set_int(nt, copy, "bx_self_free", ok ? 1 : 2);
   return ok;
 }
 

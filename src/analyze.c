@@ -10154,6 +10154,46 @@ static int bam_local_partly_typed(Compiler *c, int r) {
   }
   return 0;
 }
+/* Is r a local of the scope whose every write is an empty `{}` (through
+   parentheses) or a read of itself (`h = (h)`)? No store types such a Hash
+   by the time its Method is made, so its type is still unknown there; it is
+   the boxed Hash codegen holds it as, and its Method takes the wrapper a
+   boxed receiver's does. */
+static int bam_paren_value(const NodeTable *nt, int v) {
+  while (v >= 0 && nt_kind(nt, v) == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body");
+    if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode) {
+      int bn = 0; const int *bb = nt_arr(nt, b, "body", &bn);
+      if (bn != 1) return -1;
+      b = bb[0];
+    }
+    v = b;
+  }
+  return v;
+}
+static int bam_local_empty_hash_only(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0)) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int sc = c->nscope[r];
+  if (!nm || sc < 0 || sc >= c->nscopes) return 0;
+  for (int i = 0; i < c->scopes[sc].nparams; i++)
+    if (c->scopes[sc].pnames[i] && sp_streq(c->scopes[sc].pnames[i], nm)) return 0;
+  int any = 0;
+  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (!sp_streq(nt_str(nt, w, "name"), nm) || c->nscope[w] != sc) continue;
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || nt_int(nt, w, "depth", 0)) return 0;
+    int v = bam_paren_value(nt, nt_ref(nt, w, "value"));
+    if (v < 0) return 0;
+    NodeKind vk = nt_kind(nt, v);
+    int en = -1;
+    if (vk == NK_HashNode) nt_arr(nt, v, "elements", &en);
+    else if (vk == NK_LocalVariableReadNode && !nt_int(nt, v, "depth", 0) && sp_streq(nt_str(nt, v, "name"), nm)) en = 0;
+    if (en != 0) return 0;
+    any = 1;
+  }
+  return any;
+}
 enum { BAM_KERN_CTOR = 2 };   /* (kern: the wrapper of a class's `new`, Class#new on kcls) */
 static int bam_make_kernel_wrapper(Compiler *c, int id, const char *ksym, int kcls, int kern) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -11093,6 +11133,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int ren = -1;
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
     if (ren == 0) rt_of[q] = TY_POLY_ARRAY;
+    if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_local_empty_hash_only(c, r)) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];

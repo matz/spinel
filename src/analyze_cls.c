@@ -4632,6 +4632,13 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
          later (ver_late_make) returns ML_TABLE here; before that version is
          installed, Object's builtin answers the call too. */
       if (!CF_UT(mi) || (ml.kind == ML_TABLE && !class_is_blank_slate(c, k) && object_public_method_name(nm))) builtin = 1;
+      /* a singleton's override runs its parent's method through its own C
+         function until its def has run, and in a #dup of the object
+         (emit_method's early-call arm): the call's value is that one's too */
+      if (ci->is_singleton_of && !ci->is_value_type && !is_w && mi < c->nscopes) {
+        const Scope *ps = sg_override_parent(c, &c->scopes[mi]);
+        if (ps) (void)CF_UT((int)(ps - c->scopes));
+      }
       continue;
     }
     if (ml.kind == ML_ATTR) {

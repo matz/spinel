@@ -2049,9 +2049,9 @@ static VoAction non_int_value_node(VoWalk *w, int node, int depth, void *ud) {
     const char *nm = nt_str(nt, node, "name");
     int recv = nt_ref(nt, node, "receiver");
     static const char *const elem_rd[] = { "[]", "at", "fetch", "first", "last", "sample", NULL };
-    /* (Object.new, BasicObject.new: no Integer is made by new) */
-    if (nm && (sp_streq(nm, "new") || sp_streq(nm, "allocate"))) return VO_STOP_1;
-    if (recv < 0 || !nm || !str_in(nm, elem_rd)) return VO_STOP_0;
+    /* A boxed call result can still be an object even if every use
+       expects an integer. Only element reads have a source proof below. */
+    if (recv < 0 || !nm || !str_in(nm, elem_rd)) return VO_STOP_1;
     if (array_src_holds_non_int(w, c, recv, depth + 1)) return VO_STOP_1;
     if (sp_streq(nm, "fetch")) {
       /* a miss answers the default or the block's value */

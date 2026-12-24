@@ -4309,7 +4309,7 @@ int block_may_set_match(Compiler *c, int block) {
 
 int args_perform_match(Compiler *c, const int *argv, int argc) {
   for (int i = 0; i < argc; i++)
-    if (subtree_performs_match(c, argv[i])) return 1;
+    if (subtree_performs_match(c, argv[i]) || (g_cgp.reads_match_regs && subtree_reads_match_regs(c, argv[i]))) return 1;
   return 0;
 }
 

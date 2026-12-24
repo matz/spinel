@@ -401,9 +401,9 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   int cargc; const int *cargv = nt_call_args(nt, id, &cargc);
   g_indent++;
   int ran_first = emit_args_before_binding(c, m, cargv, cargc, b);
-  /* arguments that match write the caller's registers: they run ahead of the frame */
+  /* arguments that match or read captures use the caller's registers: they run ahead of the frame */
   if (!ran_first && args_perform_match(c, cargv, cargc)) {
-    emit_args_before(c, cargv, cargc, NULL, 0, b);
+    emit_args_before_match_regs(c, cargv, cargc, b);
     ran_first = 1;
   }
   g_indent--;

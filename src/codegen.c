@@ -19594,6 +19594,12 @@ static int marshal_sg_raises(Compiler *c, int i) {
   return c->classes[i].is_singleton_of && sg_has_own_method(c, i);
 }
 /* the rows of class i, ahead of the table; 1 when it has one */
+/* A Struct.new class a local holds and no constant write names: it has no
+   name to dump under (CRuby: can't dump anonymous class), and none a
+   stream can name it by */
+static int marshal_nameless(Compiler *c, int i) {
+  return c->classes[i].is_anon_struct && !comp_class_anonymous(c, i);
+}
 static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   ClassInfo *ci = &c->classes[i];
   if (marshal_sg_raises(c, i)) {
@@ -19672,6 +19678,7 @@ static int emit_marshal_class_row(Compiler *c, int i, MarRows *R, Buf *b) {
   if (nmem >= 0) flags |= 32 | (ci->is_data ? 64 : 0);
   buf_printf(b, "static const sp_mar_cls sp_mar_c_%d = { ", i);
   if (comp_class_anonymous(c, i)) buf_printf(b, "NULL, &sp_class_assigned_name_%d, ", i);
+  else if (marshal_nameless(c, i)) buf_puts(b, "NULL, NULL, ");
   else buf_printf(b, "\"%s\", NULL, ", mname);
   buf_printf(b, "%d, %d, %d, %d, ", flags, repr_dyn_cls(c, ty_object(i)) ? 1 : 0, niv, nmem >= 0 ? nmem : 0);
   if (ranked) buf_printf(b, "__builtin_offsetof(sp_%s, cls_id), __builtin_offsetof(sp_%s, _sp_ord), ", ci->c_name, ci->c_name);
@@ -19808,8 +19815,9 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     "}\n",
     c->n_cext_extensions ? "  _sp_cext_marshal_check(cls_id, p);\n" : "",
     c->nclasses > 0 ? c->nclasses : 1, anon_load,
-    any_anon ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", "
-               "sp_class_display((sp_Class){cls_id})));\n" : "",
+    any_anon ? (c->has_anonymous_classes
+                ? "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_display((sp_Class){cls_id})));\n"
+                : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
   buf_printf(b,
@@ -20046,7 +20054,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   int any_anon = 0;
   for (int i = 0; i < c->nclasses; i++) {
     has[i] = class_has_obj_arm(c, i) ? (unsigned char)emit_marshal_class_row(c, i, &R, &rows) : 0;
-    any_anon |= has[i] && !marshal_sg_raises(c, i) && comp_class_anonymous(c, i);
+    any_anon |= has[i] && !marshal_sg_raises(c, i) && (comp_class_anonymous(c, i) || marshal_nameless(c, i));
   }
   /* the conversion pairs, then the pool, the rows and the table */
   for (int k = 0; k < R.nk; k++) emit_marshal_kind_fns(c, R.kinds[k], k, b);
@@ -20073,7 +20081,7 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   int nn = 0, nanon = 0;
   buf_puts(b, "static const int sp_mar_anon[] = {");
   for (int i = 0; i < c->nclasses; i++) {
-    if (!has[i] || marshal_sg_raises(c, i) || class_is_exc_subclass(c, i)) continue;
+    if (!has[i] || marshal_sg_raises(c, i) || class_is_exc_subclass(c, i) || marshal_nameless(c, i)) continue;
     if (comp_class_anonymous(c, i)) { buf_printf(b, " %d,", i); nanon++; continue; }
     names[2 * nn] = class_ruby_name(c, i) ? class_ruby_name(c, i) : c->classes[i].name;
     names[2 * nn + 1] = (const char *)(intptr_t)i;

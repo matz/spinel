@@ -11789,11 +11789,18 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* no arguments: CRuby answers the receiver itself, not a copy */
     if (wargc == 0) { emit_expr(c, recv, b); { *out = 1; return 1; } }
     int wkwh = nt_argv_kwh(nt, wargv, wargc);
-    /* Data#with takes keyword arguments only; a positional argument (the only
-       arg, or one alongside the keyword hash) is refused by the plan (CRF_CALL_SHAPE). */
+    /* Data#with takes keyword arguments only: a positional argument (the only
+       arg, or one beside the keyword hash) is CRuby's ArgumentError counting
+       the positional ones, once the receiver and the arguments have run */
     if (wkwh < 0 || wargc > 1) {
-      refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
-      { *out = 0; return 1; }
+      int npos = wkwh >= 0 ? wargc - 1 : wargc;
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+      for (int k = 0; k < wargc; k++) { buf_puts(b, "(void)("); emit_boxed(c, wargv[k], b); buf_puts(b, "); "); }
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); ", npos);
+      if (repr_of(c, id).kind == RK_BOXED) buf_puts(b, "sp_box_nil(); })");
+      else if (comp_ty_value_obj(c, repr_as_ty(c, id))) buf_printf(b, "(sp_%s){0}; })", sc->c_name);
+      else buf_printf(b, "(sp_%s *)NULL; })", sc->c_name);
+      { *out = 1; return 1; }
     }
     int scid = (int)(sc - c->classes);
     int wimi = cplan_hook_target(c, -1, scid, "initialize", NULL);

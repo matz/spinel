@@ -15215,6 +15215,9 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   }
   else if (par_nm && is_io_class_name(par_nm) && builtin_io_par(c, par_id))
     grp = sp_streq(par_nm, "File") ? SC_FILE : SC_IO;
+  /* the wire format's version, the one Marshal.dump writes */
+  else if (par_nm && sp_streq(par_nm, "Marshal"))
+    return sp_streq(nm, "MAJOR_VERSION") || sp_streq(nm, "MINOR_VERSION") ? TY_INT : TY_UNKNOWN;
   else if (par_nm && sp_streq(par_nm, "Process")) {
     if (process_rlimit_const(nm) || process_clock_const(nm)) return TY_INT;
     grp = SC_PROCESS;

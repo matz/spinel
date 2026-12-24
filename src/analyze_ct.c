@@ -1326,9 +1326,9 @@ struct CtMacroFacts {
      (ct_const_idx), made when the first loop asks */
   CtConstIdx *cidx;
   /* the instance variables the last statements asked about may touch
-     (ct_macro_touches): each by its node, while the table has t_edits */
-  struct CtTouch *touch; int ntouch, ctouch; unsigned long t_edits;
-  CtConstIdx *didx;   /* the defs of the map by name */
+     (ct_macro_touches): each by its node, until the next edit */
+  struct CtTouch *touch; int ntouch, ctouch;
+  struct CtTab *tab;   /* what each method of the program touches (CtTab) */
 };
 typedef struct CtTouch { int stmt, cls, n, cap, any; const char **iv; unsigned char *wr; } CtTouch;
 
@@ -1362,21 +1362,6 @@ static void ct_idx_push(int **v, int *n, int *cap, int id) {
   if (*n == *cap) { *cap = *cap ? *cap * 2 : 4; *v = sp_xrealloc(*v,
                                                                  sizeof **v * (size_t)*cap); }
   (*v)[(*n)++] = id;
-}
-static CtConstIdx *ct_def_idx(const NodeTable *nt) {
-  CtConstIdx *x = sp_xcalloc(1, sizeof *x);
-  int n = 0;
-  const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);
-  for (x->cap = 64; x->cap < 2 * n + 2; ) x->cap *= 2;
-  x->name = sp_xcalloc((size_t)x->cap, sizeof *x->name); x->ids = sp_xcalloc((size_t)x->cap, sizeof *x->ids);
-  x->nid = sp_xcalloc((size_t)x->cap, sizeof *x->nid); x->cid = sp_xcalloc((size_t)x->cap, sizeof *x->cid);
-  for (int i = 0; i < n; i++) {
-    const char *nm = nt_str(nt, v[i], "name");
-    if (!nm) continue;
-    int k = ct_idx_slot(x, nm, 1);
-    ct_idx_push(&x->ids[k], &x->nid[k], &x->cid[k], v[i]);
-  }
-  return x;
 }
 static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
   CtConstIdx *x = sp_xcalloc(1, sizeof *x);
@@ -1470,6 +1455,7 @@ static void ct_ivs_free(CtIvs *s) {
   memset(s, 0, sizeof *s);
 }
 
+static void ct_tab_free(struct CtTab *t);
 void ct_macro_facts_free(struct CtMacroFacts *f) {
   if (!f) return;
   for (int i = 0; i < f->nscall; i++) ct_ivs_free(&f->sw[i]);
@@ -1477,7 +1463,7 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
   ct_ivs_free(&f->c_st);
   for (int i = 0; i < f->n; i++) { free((char *)f->ran[i].cls); free((char *)f->ran[i].meth); }
   for (int i = 0; i < f->nmade; i++) free(f->made[i]);
-  ct_const_idx_free(f->cidx); ct_const_idx_free(f->didx);
+  ct_const_idx_free(f->cidx); ct_tab_free(f->tab);
   for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
   free(f->touch);
   free(f->ran); free(f->changed); free(f->parent); free(f->made); free(f);
@@ -1526,50 +1512,123 @@ static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt 
 static int ct_macro_sends_computed(void *host, int stmt) {
   return elab_stmt_sends_computed(((CtMacroHost *)host)->c, stmt);
 }
-/* The walk of the code a statement may run, for the instance variables it
-   names where self may be the class whose body the macro runs in. Methods
-   are followed by name, whatever the receiver; own[i] is 0 where only calls
-   on a self that is not the class name nm[i], and a name found to be called
-   on another value too is added again. kept: in a block a method may keep or
-   run with another self. above: the last names of the class and those above
-   it, open where one is not known. rebinds: the program hands a block or a
-   proc to a call that runs it with another self. every: a computed send on a
-   self that is not the class, which may run any method on it */
-typedef struct {
-  Compiler *c; struct CtMacroFacts *f; CtTouch *t;
-  const char **nm; unsigned char *own; int n, cap, runs, kept;
-  const char **above; int nabove, cabove, open, rebinds, every;
-} CtTouchWalk;
+/* ---- what the program's methods touch, for ct_macro_touches ----
+   Made once for the program: each name with the defs, the aliases and the
+   accessors that answer it, and for each piece of code run by a name or
+   kept (a root: a def, a lambda, a block a method may keep) the names it
+   calls and the instance variables it names (CtSum). A macro call follows
+   names through the table. What an expansion adds is put in, and a root an
+   edit falls in is read again (ct_tab_update); an edit that changes more
+   than the code of a root has the table made again. */
+/* self is the class whose body the macro runs in: never, always, or where
+   that class is under the constant cn */
+typedef struct { enum { CT_OWN_NO, CT_OWN_YES, CT_OWN_IF } k; const char *cn; } CtOwn;
+/* nm: name << 2 | CT_CALL_*. OWN: self may be the class there, so its method
+   is; IFDEF: a name held as a value, which counts where a def has it. wr:
+   CT_IV_* */
+enum { CT_CALL_OWN = 1, CT_CALL_IFDEF = 2, CT_IV_WRITE = 1, CT_IV_SPELLED = 2 };
+typedef struct { int *nm, n, cap; const char **iv; unsigned char *wr; int niv, civ; unsigned char done, any, every, runs; } CtSum;
+/* kept: may run at any call. sum: with self another object, and the class */
+typedef struct { int node, name; unsigned char kept; CtOwn own; CtSum sum[2]; } CtRoot;
+typedef struct { int *v, n, cap; } CtIds;
+/* alias: the names it stands for, -1 for a computed one; attr: of tab->attr */
+typedef struct { const char *nm; CtIds def, alias, attr; const BopCallback *cb; int ncb; } CtName;
+typedef struct { const char *iv; CtOwn own; } CtAttr;
+typedef struct { int cls, open; const char **above; int n, cap; } CtChain;
+typedef struct { const char *cn; int yes; } CtExt;
+struct CtTab {
+  NodeTable *nt; unsigned long edits; int count;   /* the table it was made for, and up to where */
+  CtName *nm; int nnm, cnm, *slot, cslot;
+  CtRoot *root; int nroot, croot;
+  CtIds kept, any_alias;          /* any_alias: the old names of an alias_method whose new one is computed */
+  CtAttr *attr; int nattr, cattr;
+  CtChain *chain; int nchain, cchain;
+  CtExt *ext; int next, cext;     /* ct_touch_extended's answers */
+  unsigned char *cat; int *root_of, ccat;   /* per node: CT_CAT_*, and its root + 1 */
+  char **made; int nmade, cmade;  /* the spellings no node has */
+  int rebinds, lazy;              /* rebinds: a block or a proc is run with another self. lazy: an iteration's block is kept too */
+  unsigned char *seen; int cseen;
+};
+enum { CT_CAT_DEF = 1, CT_CAT_ROOT = 2, CT_CAT_ATTR = 4, CT_CAT_ALIAS = 8, CT_CAT_MIX = 16, CT_CAT_REBIND = 32, CT_CAT_HEAD = 64, CT_CAT_LAZY = 128 };
+static void ct_ids_add(CtIds *x, int v) { SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 4); x->v[x->n++] = v; }
+/* the name's entry, made where the table has none */
+static int ct_tab_name(struct CtTab *t, const char *nm) {
+  if (2 * (t->nnm + 1) > t->cslot) {
+    t->cslot = t->cslot ? t->cslot * 2 : 256;
+    t->slot = sp_xrealloc(t->slot, sizeof *t->slot * (size_t)t->cslot);
+    memset(t->slot, 0, sizeof *t->slot * (size_t)t->cslot);
+    for (int i = 0; i < t->nnm; i++) {
+      unsigned h = sp_strhash(t->nm[i].nm) & (unsigned)(t->cslot - 1);
+      while (t->slot[h]) h = (h + 1) & (unsigned)(t->cslot - 1);
+      t->slot[h] = i + 1;
+    }
+  }
+  unsigned h = sp_strhash(nm) & (unsigned)(t->cslot - 1);
+  for (; t->slot[h]; h = (h + 1) & (unsigned)(t->cslot - 1)) if (sp_streq(t->nm[t->slot[h] - 1].nm, nm)) return t->slot[h] - 1;
+  SP_VEC_ENSURE(t->nm, t->cnm, t->nnm + 1, 128);
+  CtName *x = &t->nm[t->nnm];
+  memset(x, 0, sizeof *x);
+  x->nm = nm; x->ncb = bop_name_callbacks(nm, &x->cb);
+  t->slot[h] = ++t->nnm;
+  return t->nnm - 1;
+}
+static const char *ct_tab_spell(struct CtTab *t, const char *pre, const char *nm, const char *post) {
+  size_t a = strlen(pre), b = strlen(nm), c = strlen(post);
+  char *p = sp_xmalloc(a + b + c + 1);
+  memcpy(p, pre, a); memcpy(p + a, nm, b); memcpy(p + a + b, post, c + 1);
+  SP_VEC_ENSURE(t->made, t->cmade, t->nmade + 1, 16);
+  return t->made[t->nmade++] = p;
+}
+static int ct_tab_defined(struct CtTab *t, const char *nm) { return nm && t->nm[ct_tab_name(t, nm)].def.n > 0; }
+static void ct_sum_free(CtSum *s) { free(s->nm); free(s->iv); free(s->wr); memset(s, 0, sizeof *s); }
+static void ct_tab_free(struct CtTab *t) {
+  if (!t) return;
+  nt_watch_stop(t->nt);
+  for (int i = 0; i < t->nnm; i++) { free(t->nm[i].def.v); free(t->nm[i].alias.v); free(t->nm[i].attr.v); }
+  for (int i = 0; i < t->nroot; i++) { ct_sum_free(&t->root[i].sum[0]); ct_sum_free(&t->root[i].sum[1]); }
+  for (int i = 0; i < t->nchain; i++) free(t->chain[i].above);
+  for (int i = 0; i < t->nmade; i++) free(t->made[i]);
+  free(t->nm); free(t->slot); free(t->root); free(t->kept.v); free(t->any_alias.v); free(t->attr); free(t->chain); free(t->ext);
+  free(t->cat); free(t->root_of); free(t->made); free(t->seen); free(t);
+}
+/* The walk that reads one piece of code into s. kept: in a block a method
+   may keep or run with another self. */
+typedef struct { Compiler *c; struct CtMacroFacts *f; struct CtTab *t; CtSum *s; int kept; } CtTouchWalk;
 static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *in);
 static void ct_touch_iv(CtTouchWalk *w, const char *iv, int wr) {
-  CtTouch *t = w->t;
-  if (!iv) { t->any = 1; return; }
-  for (int i = 0; i < t->n; i++) if (sp_streq(t->iv[i], iv)) { t->wr[i] |= (unsigned char)wr; return; }
-  if (t->n == t->cap) {
-    t->cap = t->cap ? t->cap * 2 : 8;
-    t->iv = sp_xrealloc(t->iv, sizeof *t->iv * (size_t)t->cap); t->wr = sp_xrealloc(t->wr, (size_t)t->cap);
+  CtSum *s = w->s;
+  if (!iv) { s->any = 1; return; }
+  for (int i = 0; i < s->niv; i++)
+    if (((s->wr[i] ^ wr) & CT_IV_SPELLED) == 0 && sp_streq(s->iv[i], iv)) { s->wr[i] |= (unsigned char)wr; return; }
+  if (s->niv == s->civ) {
+    s->civ = s->civ ? s->civ * 2 : 4;
+    s->iv = sp_xrealloc(s->iv, sizeof *s->iv * (size_t)s->civ); s->wr = sp_xrealloc(s->wr, (size_t)s->civ);
   }
-  t->iv[t->n] = iv; t->wr[t->n++] = (unsigned char)wr;
+  s->iv[s->niv] = iv; s->wr[s->niv++] = (unsigned char)wr;
+}
+/* ...the one an accessor or a setter named nm spells: where a node has it */
+static void ct_touch_spelled(CtTouchWalk *w, const char *nm, int wr) {
+  ct_touch_iv(w, ct_tab_spell(w->t, "@", nm, ""), CT_IV_SPELLED | (wr ? CT_IV_WRITE : 0));
 }
 /* the table's own text of p, NULL where no node has it */
 static const char *ct_interned(const NodeTable *nt, const char *p) {
   SpSymId y = nt_sym_lookup(nt, p, strlen(p));
   return y == SP_SYM_NONE ? NULL : nt_sym_cstr(nt, y);
 }
-static void ct_touch_self_name(CtTouchWalk *w, const char *nm, int own) {
+static void ct_touch_call(CtTouchWalk *w, const char *nm, int how) {
   if (!nm) return;
-  for (int i = 0; i < w->n; i++) if (w->own[i] >= own && sp_streq(w->nm[i], nm)) return;
-  if (w->n == w->cap) {
-    w->cap = w->cap ? w->cap * 2 : 32;
-    w->nm = sp_xrealloc(w->nm, sizeof *w->nm * (size_t)w->cap); w->own = sp_xrealloc(w->own, (size_t)w->cap);
-  }
-  w->nm[w->n] = nm; w->own[w->n++] = (unsigned char)own;
+  CtSum *s = w->s;
+  int v = ct_tab_name(w->t, nm) << 2 | how;
+  for (int i = 0; i < s->n; i++) if (s->nm[i] == v) return;
+  SP_VEC_ENSURE(s->nm, s->cap, s->n + 1, 8);
+  s->nm[s->n++] = v;
 }
-static void ct_touch_name(CtTouchWalk *w, const char *nm) { ct_touch_self_name(w, nm, 1); }
-static void ct_touch_above_add(CtTouchWalk *w, const char *cn) {
-  if (!cn) { w->open = 1; return; }
-  SP_VEC_ENSURE(w->above, w->cabove, w->nabove + 1, 8);
-  w->above[w->nabove++] = cn;
+static void ct_touch_self_name(CtTouchWalk *w, const char *nm, int own) { ct_touch_call(w, nm, own ? CT_CALL_OWN : 0); }
+static void ct_touch_name(CtTouchWalk *w, const char *nm) { ct_touch_call(w, nm, CT_CALL_OWN); }
+static void ct_chain_add(CtChain *h, const char *cn) {
+  if (!cn) { h->open = 1; return; }
+  SP_VEC_ENSURE(h->above, h->cap, h->n + 1, 8);
+  h->above[h->n++] = cn;
 }
 /* Does the program give the constant name cn to a value other than by a
    header (`K = Base`)? */
@@ -1590,35 +1649,46 @@ static int ct_touch_same(const char *a, const char *b) {
   size_t n = x ? (size_t)(x - a) : strlen(a), m = y ? (size_t)(y - b) : strlen(b);
   return n == m && strncmp(a, b, n) == 0;
 }
-/* The names of the class the macro runs in and of those above it, by the
-   superclasses the headers name: the class table has no parents yet */
-static void ct_touch_chain(CtTouchWalk *w) {
+/* The last names of class cls and of those above it, by the superclasses the
+   headers name: the class table has no parents yet. open: one is not known */
+static const CtChain *ct_touch_chain(CtTouchWalk *w, int cls) {
+  struct CtTab *t = w->t;
   const NodeTable *nt = w->c->nt;
-  const char *full = class_ruby_name(w->c, w->t->cls);
+  for (int i = 0; i < t->nchain; i++) if (t->chain[i].cls == cls) return &t->chain[i];
+  SP_VEC_ENSURE(t->chain, t->cchain, t->nchain + 1, 8);
+  CtChain *c = &t->chain[t->nchain++];
+  memset(c, 0, sizeof *c);
+  c->cls = cls;
+  const char *full = class_ruby_name(w->c, cls);
   int nh = 0;
   const int *h = nt_nodes_of_kind(nt, NK_ClassNode, &nh);
-  ct_touch_above_add(w, full ? ct_leaf(full) : NULL);
-  for (int k = 0; k < w->nabove && !w->open; k++) {
-    if (ct_touch_assigned(w, w->above[k])) { w->open = 1; return; }   /* (Base = Class.new(Top)) */
+  ct_chain_add(c, full ? ct_leaf(full) : NULL);
+  for (int k = 0; k < c->n && !c->open; k++) {
+    if (ct_touch_assigned(w, c->above[k])) { c->open = 1; return c; }   /* (Base = Class.new(Top)) */
     for (int i = 0; i < nh; i++) {
       const char *hn = nt_str(nt, nt_ref(nt, h[i], "constant_path"), "name");
       int sup = nt_ref(nt, h[i], "superclass");
-      if (sup < 0 || !hn || !ct_touch_same(hn, w->above[k])) continue;
+      if (sup < 0 || !hn || !ct_touch_same(hn, c->above[k])) continue;
       if (nt_kind(nt, sup) == NK_CallNode) sup = nt_ref(nt, sup, "receiver");   /* (Struct.new(:a), Data.define) */
       const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
       int had = 0;
-      for (int j = 0; j < w->nabove && sn; j++) had |= sp_streq(w->above[j], sn);
-      if (!had) ct_touch_above_add(w, sn);
+      for (int j = 0; j < c->n && sn; j++) had |= sp_streq(c->above[j], sn);
+      if (!had) ct_chain_add(c, sn);
     }
   }
-  ct_touch_above_add(w, "Object"); ct_touch_above_add(w, "BasicObject");
+  ct_chain_add(c, "Object"); ct_chain_add(c, "BasicObject");
+  return c;
 }
-/* May a class or module body whose constant's last name is cn be that of the
-   class the macro runs in, or of one above it? */
-static int ct_touch_above(CtTouchWalk *w, const char *cn) {
-  if (!cn || w->open) return 1;
-  for (int i = 0; i < w->nabove; i++) if (ct_touch_same(w->above[i], cn)) return 1;
-  return ct_touch_assigned(w, cn);
+static CtOwn ct_own(int yes) { return (CtOwn){ yes ? CT_OWN_YES : CT_OWN_NO, NULL }; }
+/* self in a class or module body whose constant's last name is cn, or in its
+   singleton methods: the class, where that is it or one above it */
+static CtOwn ct_touch_above(CtTouchWalk *w, const char *cn) {
+  return !cn || ct_touch_assigned(w, cn) ? ct_own(1) : (CtOwn){ CT_OWN_IF, cn };
+}
+static int ct_own_in(CtOwn o, const CtChain *h) {
+  if (o.k != CT_OWN_IF || h->open) return o.k != CT_OWN_NO;
+  for (int i = 0; i < h->n; i++) if (ct_touch_same(h->above[i], o.cn)) return 1;
+  return 0;
 }
 /* The name a call sends, NULL for a computed one; *used: the arguments
    before those of the method sent */
@@ -1626,16 +1696,17 @@ static const char *ct_touch_sent(const NodeTable *nt, int id, int *used) {
   const char *nm = nt_str(nt, id, "name"), *sent = call_sent_name(nt, id, used);
   return sent ? sent : is_send_family(nm) ? NULL : nm;
 }
+/* the calls that may give a module's methods to a class (from "send" on: by the name sent) */
+static const char *const ct_touch_by[] = { "extend", "include", "prepend", "extend_object", "append_features", "prepend_features", "send", "public_send", "__send__", "try" };
 /* May a class run the instance methods of the module whose last name is cn:
    does the program extend something with it, or mix it into a singleton class
    or into a module of which that holds? */
-static int ct_touch_extended(CtTouchWalk *w, const char *cn, int depth) {
-  static const char *const by[] = { "extend", "include", "prepend", "extend_object", "append_features", "prepend_features", "send", "public_send", "__send__", "try" };
+static int ct_touch_extends(CtTouchWalk *w, const char *cn, int depth) {
   const NodeTable *nt = w->c->nt;
   if (!cn || depth > 8 || sp_streq(cn, "Kernel") || ct_touch_assigned(w, cn)) return 1;
   if (an_calls_named_first(w->c, "bind") >= 0 || an_calls_named_first(w->c, "bind_call") >= 0) return 1;
-  for (size_t b = 0; b < sizeof by / sizeof *by; b++)
-    for (int j = an_calls_named_first(w->c, by[b]); j >= 0; j = an_calls_named_next(j)) {
+  for (size_t b = 0; b < sizeof ct_touch_by / sizeof *ct_touch_by; b++)
+    for (int j = an_calls_named_first(w->c, ct_touch_by[b]); j >= 0; j = an_calls_named_next(j)) {
       int used = 0, an = 0;
       const char *sent = ct_touch_sent(nt, j, &used);
       const int *av = nt_call_args(nt, j, &an);
@@ -1659,76 +1730,79 @@ static int ct_touch_extended(CtTouchWalk *w, const char *cn, int depth) {
       while (x >= 0 && x < w->f->count && !nt_is_class_or_mod_kind(nt_kind(nt, x)) && nt_kind(nt, x) != NK_SingletonClassNode && nt_kind(nt, x) != NK_DefNode && nt_kind(nt, x) != NK_BlockNode) x = w->f->parent[x];
       if (x < 0 || x >= w->f->count || !nt_is_class_or_mod_kind(nt_kind(nt, x))) return 1;
       const char *in = nt_str(nt, nt_ref(nt, x, "constant_path"), "name");
-      if (nt_kind(nt, x) == NK_ModuleNode) { if (!sp_streq(in, cn) && ct_touch_extended(w, in, depth + 1)) return 1; }
+      if (nt_kind(nt, x) == NK_ModuleNode) { if (!sp_streq(in, cn) && ct_touch_extends(w, in, depth + 1)) return 1; }
       else if (!in || sp_streq(in, "Object") || sp_streq(in, "BasicObject") || sp_streq(in, "Module") || sp_streq(in, "Class")) return 1;
     }
   return 0;
 }
-/* Does the program hand a block or a proc to a call that runs it with
+static int ct_touch_extended(CtTouchWalk *w, const char *cn) {
+  struct CtTab *t = w->t;
+  if (!cn) return 1;
+  for (int i = 0; i < t->next; i++) if (sp_streq(t->ext[i].cn, cn)) return t->ext[i].yes;
+  int yes = ct_touch_extends(w, cn, 0);
+  SP_VEC_ENSURE(t->ext, t->cext, t->next + 1, 8);
+  t->ext[t->next++] = (CtExt){ cn, yes };
+  return yes;
+}
+/* Does the call at id hand a block or a proc to one that runs it with
    another self, or makes it a method (`define_method(:flip, &FLIP)`)? */
-static int ct_touch_rebinds(Compiler *c) {
-  const NodeTable *nt = c->nt;
-  int n = 0;
-  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
-  for (int i = 0; i < n; i++) {
-    int used = 0, an = 0, b = nt_ref(nt, v[i], "block"), given = b >= 0 && nt_kind(nt, b) != NK_BlockNode;
-    const char *sent = ct_touch_sent(nt, v[i], &used);
-    if (!sent) { if (given) return 1; continue; }
-    int defs = is_define_method_name(sent) || sp_streq(sent, "define_singleton_method");
-    if (!defs && !is_eval_exec_family(sent)) continue;
-    nt_call_args(nt, v[i], &an);
-    if (given || (defs && an - used > 1)) return 1;
-  }
-  return 0;
+static int ct_touch_rebinds(const NodeTable *nt, int id) {
+  int used = 0, an = 0, b = nt_ref(nt, id, "block"), given = b >= 0 && nt_kind(nt, b) != NK_BlockNode;
+  const char *sent = ct_touch_sent(nt, id, &used);
+  if (!sent) return given;
+  int defs = is_define_method_name(sent) || sp_streq(sent, "define_singleton_method");
+  if (!defs && !is_eval_exec_family(sent)) return 0;
+  nt_call_args(nt, id, &an);
+  return given || (defs && an - used > 1);
 }
 /* May self be the class the macro runs in, in the def or block at id? Not in
    an instance method of a class, which an instance runs (a module's, or a
    top-level one, a class may), nor in a class's or a module's own body and
    singleton methods where the class is not under it */
-static int ct_touch_own_as(CtTouchWalk *w, int id, int inst) {   /* inst: passed a def on no receiver */
+static CtOwn ct_touch_own_as(CtTouchWalk *w, int id, int inst) {   /* inst: passed a def on no receiver */
   const NodeTable *nt = w->c->nt;
   for (int x = id; x >= 0; x = x < w->f->count ? w->f->parent[x] : -1) {
-    if (x >= w->f->count) return 1;
+    if (x >= w->f->count) return ct_own(1);
     NodeKind k = nt_kind(nt, x);
     if (k == NK_DefNode) {
       int r = nt_ref(nt, x, "receiver");
-      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return !nt_is_const_ref_kind(nt_kind(nt, r)) || ct_touch_above(w, nt_str(nt, r, "name"));
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return nt_is_const_ref_kind(nt_kind(nt, r)) ? ct_touch_above(w, nt_str(nt, r, "name")) : ct_own(1);
       inst = r < 0;
     }
     else if (k == NK_SingletonClassNode) {
-      if (nt_kind(nt, nt_ref(nt, x, "expression")) != NK_SelfNode) return 1;
+      if (nt_kind(nt, nt_ref(nt, x, "expression")) != NK_SelfNode) return ct_own(1);
       inst = 0;
     }
     else if (k == NK_BlockNode && x != id) {
       int q = x < w->f->count ? w->f->parent[x] : -1;
       const char *bn = q >= 0 && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
-      if (!bn || is_self_rebinding_call(bn) || sp_streq(bn, "new")) return 1;
+      if (!bn || is_self_rebinding_call(bn) || sp_streq(bn, "new")) return ct_own(1);
       if (is_define_method_name(bn)) inst = 1;
     }
     else if (nt_is_class_or_mod_kind(k)) {
       const char *cn = nt_str(nt, nt_ref(nt, x, "constant_path"), "name");
       if (!inst) return ct_touch_above(w, cn);
-      if (k == NK_ModuleNode) return ct_touch_extended(w, cn, 0);
-      return !cn || sp_streq(cn, "Class") || sp_streq(cn, "Module") || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || ct_touch_assigned(w, cn);
+      if (k == NK_ModuleNode) return ct_own(ct_touch_extended(w, cn));
+      return ct_own(!cn || sp_streq(cn, "Class") || sp_streq(cn, "Module") || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || ct_touch_assigned(w, cn));
     }
   }
-  return inst || w->rebinds;   /* (main's own code: a top-level def is every object's) */
+  return ct_own(inst || w->t->rebinds);   /* (main's own code: a top-level def is every object's) */
 }
-static int ct_touch_own(CtTouchWalk *w, int id) { return ct_touch_own_as(w, id, 0); }
+static CtOwn ct_touch_own(CtTouchWalk *w, int id) { return ct_touch_own_as(w, id, 0); }
 /* ...in the block of the define_method call at id: one in a method (a macro)
    makes an instance's, one in a module's body a method the class may have.
    One of a singleton class (`Base.singleton_class.define_method`) makes a
    method of the class itself */
-static int ct_touch_made(CtTouchWalk *w, int id) {
+static CtOwn ct_touch_made(CtTouchWalk *w, int id) {
   const NodeTable *nt = w->c->nt;
   int sc = nt_ref(nt, id, "receiver");
   if (sc >= 0 && nt_kind(nt, sc) == NK_CallNode && sp_streq(nt_str(nt, sc, "name"), "singleton_class")) {
     int of = nt_ref(nt, sc, "receiver");
     if (of < 0 || nt_kind(nt, of) == NK_SelfNode) return ct_touch_own(w, id);
-    return !nt_is_const_ref_kind(nt_kind(nt, of)) || ct_touch_above(w, nt_str(nt, of, "name"));
+    return nt_is_const_ref_kind(nt_kind(nt, of)) ? ct_touch_above(w, nt_str(nt, of, "name")) : ct_own(1);
   }
-  for (int x = id; x >= 0 && x < w->f->count; x = w->f->parent[x]) if (nt_kind(nt, x) == NK_DefNode) return 0;
-  return id < w->f->count && ct_touch_own_as(w, id, 1);
+  for (int x = id; x >= 0 && x < w->f->count; x = w->f->parent[x]) if (nt_kind(nt, x) == NK_DefNode) return ct_own(0);
+  return id < w->f->count ? ct_touch_own_as(w, id, 1) : ct_own(0);
 }
 /* (a call whose block is kept, or runs as a method: not where it stands) */
 static int ct_touch_defines(const char *nm) { return is_define_method_name(nm) || sp_streq(nm, "define_singleton_method"); }
@@ -1745,20 +1819,19 @@ static void ct_touch_kids(CtTouchWalk *w, int id, int own, int top, const char *
    the run reads (ct_residual_takes). in: the method the code stands in */
 static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *in) {
   const NodeTable *nt = w->c->nt;
-  if (id < 0 || w->t->any) return;
+  if (id < 0 || w->s->any) return;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
   if (k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_EmbeddedStatementsNode || k == NK_SplatNode || k == NK_AssocSplatNode ||
       k == NK_MultiWriteNode || k == NK_RescueNode || k == NK_ForNode || k == NK_YieldNode || k == NK_AliasMethodNode ||
-      k == NK_MatchRequiredNode || k == NK_MatchPredicateNode || k == NK_UndefNode) w->runs = 1;
+      k == NK_MatchRequiredNode || k == NK_MatchPredicateNode || k == NK_UndefNode) w->s->runs = 1;
   if (nt_kind_traits(k) & NTK_IVAR) {
     if (own && !top) ct_touch_iv(w, nt_str(nt, id, "name"), k != NK_InstanceVariableReadNode);
   }
   else if (k == NK_SymbolNode || k == NK_StringNode) {
     /* (a name handed on: &:flip, method(:flip), inject(:<<), send("flip")) */
     const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
-    int n = 0;
-    if (v && w->f->didx && ct_const_idx_ids(w->f->didx, v, &n)) ct_touch_name(w, v);
+    ct_touch_call(w, v, CT_CALL_OWN | CT_CALL_IFDEF);
   }
   else if (nt_kind_traits(k) & NTK_SUPER) ct_touch_self_name(w, in, own || w->kept);
   if (nt_kind_traits(k) & NTK_OP_W) ct_touch_name(w, nt_str(nt, id, "binary_operator"));
@@ -1768,16 +1841,11 @@ static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *
   }
   else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallTargetNode) {
     const char *nm = nt_str(nt, id, "name"), *rn = nt_str(nt, id, "read_name"), *wn = nt_str(nt, id, "write_name");
-    if (!nm && !(rn && wn)) { w->t->any = 1; return; }
+    if (!nm && !(rn && wn)) { w->s->any = 1; return; }
     ct_touch_name(w, nm); ct_touch_name(w, rn); ct_touch_name(w, wn);
     if (nm && !wn && !strchr(nm, '=')) {
-      size_t l = strlen(nm);
-      char *b = sp_xmalloc(l + 2);
-      memcpy(b, nm, l); b[l] = '='; b[l + 1] = 0;
-      const char *s = ct_interned(nt, b);   /* (none: no def, no attr_writer call's name) */
-      free(b);
-      ct_touch_name(w, s);
-      if (own || !top) { SP_NAME(iv); const char *p = sp_namef(&iv, "@%s", nm), *q = ct_interned(nt, p); if (q) ct_touch_iv(w, q, 1); }
+      ct_touch_name(w, ct_tab_spell(w->t, "", nm, "="));
+      if (own || !top) ct_touch_spelled(w, nm, 1);
     }
   }
   else if (k == NK_CallNode) {
@@ -1785,26 +1853,22 @@ static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *
     const int *av = nt_call_args(nt, id, &an);
     const char *nm = nt_str(nt, id, "name"), *sent = call_sent_name(nt, id, &used);
     int blk = nt_ref(nt, id, "block");
-    if (!nm) { w->t->any = 1; return; }
+    if (!nm) { w->s->any = 1; return; }
     int rcv = nt_ref(nt, id, "receiver"), on = own || w->kept || (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode);
     ct_touch_self_name(w, nm, on);
-    if (own && strncmp(nm, "__spinel_civset_", 16) == 0) {   /* (`@x = v` of a module's proc, rewritten) */
-      SP_NAME(iv);
-      const char *p = sp_namef(&iv, "@%s", nm + 16), *q = ct_interned(nt, p);
-      if (q) ct_touch_iv(w, q, 1);
-    }
-    if (!sent) { if (is_send_family(nm)) { if (on) w->t->any = 1; else w->every = 1; } sent = nm; }
+    if (own && strncmp(nm, "__spinel_civset_", 16) == 0) ct_touch_spelled(w, nm + 16, 1);   /* (`@x = v` of a module's proc, rewritten) */
+    if (!sent) { if (is_send_family(nm)) { if (on) w->s->any = 1; else w->s->every = 1; } sent = nm; }
     ct_touch_self_name(w, sent, on);
     if ((is_ivar_access(sent) || is_ivar_reflection_name(sent)) && (own || (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode))) {
       const char *lit = used < an ? vis_arg_name(nt, av[used]) : NULL;
       if (lit || is_ivar_set_name(sent) || is_ivar_access(sent)) ct_touch_iv(w, lit, is_ivar_set_name(sent) || is_ivar_remove_name(sent) || !lit);
     }
-    if (is_eval_exec_family(sent) && blk < 0) w->t->any = 1;
+    if (is_eval_exec_family(sent) && blk < 0) w->s->any = 1;
     int inner = own || (blk >= 0 && is_eval_exec_family(sent));
     for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) {
       int x = nt_ref_at(nt, id, i);
       if (x == blk && nt_kind(nt, x) == NK_BlockNode && ct_touch_defines(sent)) continue;   /* (a root of its own) */
-      int dn = 0, keeps = x == blk && nt_kind(nt, x) == NK_BlockNode && (!ct_readonly_call(sent) || ct_const_idx_ids(w->f->didx, sent, &dn));
+      int keeps = x == blk && nt_kind(nt, x) == NK_BlockNode && (!ct_readonly_call(sent) || ct_tab_defined(w->t, sent));
       w->kept += keeps;
       ct_touch_code(w, x, x == blk ? inner : own, x == blk && inner && !own ? 0 : top, in);
       w->kept -= keeps;
@@ -1812,6 +1876,208 @@ static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *
     return;
   }
   ct_touch_kids(w, id, own, top, in);
+}
+/* What the table holds of the node at id: CT_CAT_* */
+static int ct_tab_cat(struct CtTab *t, int id) {
+  const NodeTable *nt = t->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return CT_CAT_DEF;
+  if (k == NK_LambdaNode) return CT_CAT_ROOT;
+  if (k == NK_AliasMethodNode) return CT_CAT_ALIAS;
+  if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return CT_CAT_HEAD;
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm) return 0;
+  int cat = ct_touch_rebinds(nt, id) ? CT_CAT_REBIND : 0, b = nt_ref(nt, id, "block");
+  const char *sent = call_sent_name(nt, id, NULL), *bn = sent ? sent : nm;
+  if (sp_streq(nm, "alias_method")) cat |= CT_CAT_ALIAS;
+  if (sp_streq(nm, "lazy")) cat |= CT_CAT_LAZY;
+  if (is_attr_name(nm) && nt_ref(nt, id, "receiver") < 0) cat |= CT_CAT_ATTR;
+  if (sp_streq(nm, "bind") || sp_streq(nm, "bind_call")) cat |= CT_CAT_MIX;
+  for (size_t i = 0; i < sizeof ct_touch_by / sizeof *ct_touch_by; i++)
+    if (sp_streq(nm, ct_touch_by[i]))
+      for (size_t j = 0; j < 6; j++) if (!sent || i < 6 || sp_streq(sent, ct_touch_by[j])) cat |= CT_CAT_MIX;
+  if (is_method_object_maker(bn)) cat |= CT_CAT_ROOT;
+  else if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && (t->lazy || !ct_readonly_call(bn) || ct_tab_defined(t, bn))) cat |= CT_CAT_ROOT;
+  return cat;
+}
+/* Puts the node at id into the table, by its cat */
+static void ct_tab_add(CtTouchWalk *w, int id) {
+  struct CtTab *t = w->t;
+  const NodeTable *nt = t->nt;
+  int cat = t->cat[id] = (unsigned char)ct_tab_cat(t, id), an = 0;
+  if (cat & (CT_CAT_DEF | CT_CAT_ROOT)) {
+    CtRoot x = { .node = id, .name = -1 };
+    const char *nm = nt_str(nt, id, "name");
+    if (cat & CT_CAT_DEF) {
+      if (!nm) return;
+      x.own = ct_touch_own(w, id); x.name = ct_tab_name(t, nm);
+      ct_ids_add(&t->nm[x.name].def, t->nroot);
+    }
+    else {
+      const char *sent = nm ? call_sent_name(nt, id, NULL) : NULL, *bn = sent ? sent : nm;
+      int b = nt_ref(nt, id, "block");
+      x.kept = 1;
+      if (!bn) x.own = ct_own(1);   /* (a lambda: define_method(:flip, &FLIP), which may be a def by now) */
+      else if (is_method_object_maker(bn)) x.own = t->rebinds ? ct_own(1) : ct_touch_own(w, id);
+      else if (sp_streq(bn, "define_method")) x.own = ct_touch_made(w, id);
+      else x.own = t->rebinds || is_eval_exec_family(bn) || sp_streq(bn, "proc") || sp_streq(bn, "lambda") ? ct_own(1) : ct_touch_own(w, b);
+      ct_ids_add(&t->kept, t->nroot);
+    }
+    SP_VEC_ENSURE(t->root, t->croot, t->nroot + 1, 64);
+    t->root[t->nroot++] = x;
+    t->root_of[id] = t->nroot;
+  }
+  if (cat & CT_CAT_ALIAS) {
+    int call = nt_kind(nt, id) == NK_CallNode;
+    const int *av = call ? nt_call_args(nt, id, &an) : NULL;
+    if (call && an != 2) return;
+    const char *to = vis_arg_name(nt, call ? av[0] : nt_ref(nt, id, "new_name")), *of = vis_arg_name(nt, call ? av[1] : nt_ref(nt, id, "old_name"));
+    if (!call && (!to || !of)) return;
+    int o = of ? ct_tab_name(t, of) : -1;
+    int n = to ? ct_tab_name(t, to) : -1;
+    ct_ids_add(n >= 0 ? &t->nm[n].alias : &t->any_alias, o);
+  }
+  if (cat & CT_CAT_ATTR) {
+    const int *av = nt_call_args(nt, id, &an);
+    CtOwn own = ct_touch_own_as(w, id, 1);   /* may the class have the accessor? */
+    for (int j = 0; j < an && own.k != CT_OWN_NO; j++) {
+      const char *lit = vis_arg_name(nt, av[j]);
+      if (!lit) continue;
+      SP_VEC_ENSURE(t->attr, t->cattr, t->nattr + 1, 32);
+      t->attr[t->nattr] = (CtAttr){ ct_tab_spell(t, "@", lit, ""), own };
+      int rd = ct_tab_name(t, lit), wr = ct_tab_name(t, ct_tab_spell(t, "", lit, "="));
+      ct_ids_add(&t->nm[rd].attr, t->nattr << 1);
+      ct_ids_add(&t->nm[wr].attr, t->nattr++ << 1 | 1);
+    }
+  }
+}
+static void ct_tab_cover(struct CtTab *t) {
+  int had = t->ccat, n = t->nt->count;
+  if (n <= had) return;
+  SP_VEC_ENSURE(t->cat, t->ccat, n, 1024);
+  t->root_of = sp_xrealloc(t->root_of, sizeof *t->root_of * (size_t)t->ccat);
+  memset(t->cat + had, 0, (size_t)(t->ccat - had)); memset(t->root_of + had, 0, sizeof *t->root_of * (size_t)(t->ccat - had));
+}
+/* The program's table, made whole */
+static void ct_tab_make(CtTouchWalk *w) {
+  static const NodeKind kinds[] = { NK_DefNode, NK_LambdaNode, NK_AliasMethodNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode, NK_CallNode };
+  NodeTable *nt = (NodeTable *)w->c->nt;
+  ct_tab_free(w->f->tab);
+  struct CtTab *t = w->t = w->f->tab = sp_xcalloc(1, sizeof *t);
+  t->nt = nt; t->count = nt->count;
+  ct_tab_cover(t);
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n && !t->rebinds; i++) t->rebinds = ct_touch_rebinds(nt, v[i]);
+  t->lazy = an_calls_named_first(w->c, "lazy") >= 0;
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++) {   /* (the defs first: the names a kept block's call may run) */
+    v = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) ct_tab_add(w, v[i]);
+  }
+  nt_watch_start(nt);
+}
+/* Reads again the roots an edit of the node at id falls in; 0 where it
+   changed what a node is to the table, or a part of it no root holds: a
+   header, the receiver of a def, the arguments of an attr_reader */
+static int ct_tab_edited(struct CtTab *t, const int *par, int id) {
+  const NodeTable *nt = t->nt;
+  for (int x = id, from = -1; x >= 0; from = x, x = par[x]) {
+    int cat = x < t->count ? t->cat[x] : 0;
+    if (x < t->count && ct_tab_cat(t, x) != cat) return 0;
+    if (!cat) continue;
+    int in = from >= 0 && (from == nt_ref(nt, x, "body") || (cat == CT_CAT_ROOT && from == nt_ref(nt, x, "block")) ||
+                           ((cat == CT_CAT_DEF || nt_kind(nt, x) == NK_LambdaNode) && from == nt_ref(nt, x, "parameters")));
+    if (!in) return 0;
+    if (cat == CT_CAT_HEAD) return 1;
+    CtRoot *r = t->root_of[x] ? &t->root[t->root_of[x] - 1] : NULL;
+    if (r) { ct_sum_free(&r->sum[0]); ct_sum_free(&r->sum[1]); }
+    if (cat == CT_CAT_DEF) return 1;
+  }
+  return 1;
+}
+/* Brings the table up to the node table's edits: 0 to make it again */
+static int ct_tab_update(CtTouchWalk *w) {
+  struct CtTab *t = w->t;
+  NodeTable *nt = t->nt;
+  int was = t->count, mixes = 0;
+  if (nt->watch_over || nt->count < was) return 0;
+  if (nt->nwatched) {
+    const int *par = nt_parents(nt);
+    for (int i = 0; i < nt->nwatched; i++) if (nt->watched[i] < was && !ct_tab_edited(t, par, nt->watched[i])) return 0;
+  }
+  ct_tab_cover(t);
+  for (int pass = 0; pass < 2; pass++)   /* (the defs first) */
+    for (int id = was; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if ((k == NK_DefNode) != !pass) continue;
+      if (k == NK_ClassNode) return 0;
+      if (!pass) {
+        /* (a method of an iteration's name: a block given to a call of it is kept now) */
+        const char *nm = nt_str(nt, id, "name");
+        if (ct_readonly_call(nm) && !ct_tab_defined(t, nm)) return 0;
+      }
+      ct_tab_add(w, id);
+      if (((t->cat[id] & CT_CAT_REBIND) && !t->rebinds) || ((t->cat[id] & CT_CAT_LAZY) && !t->lazy)) return 0;
+      mixes |= t->cat[id] & CT_CAT_MIX;
+    }
+  for (int i = 0; i < t->next && mixes; i++) if (!t->ext[i].yes && ct_touch_extends(w, t->ext[i].cn, 0)) return 0;
+  t->count = nt->count;
+  nt_watch_start(nt);
+  return 1;
+}
+/* what the code of root r touches, with self the class or not */
+static const CtSum *ct_root_sum(CtTouchWalk *w, CtRoot *r, int own) {
+  const NodeTable *nt = w->c->nt;
+  CtSum *s = &r->sum[own];
+  if (s->done) return s;
+  s->done = 1; w->s = s; w->kept = r->kept;
+  int used = 0, an = 0;
+  if (nt_kind(nt, r->node) != NK_CallNode) ct_touch_kids(w, r->node, own, 0, r->name >= 0 ? w->t->nm[r->name].nm : NULL);
+  else {
+    const char *sent = call_sent_name(nt, r->node, &used);
+    if (!is_method_object_maker(sent ? sent : nt_str(nt, r->node, "name"))) ct_touch_kids(w, nt_ref(nt, r->node, "block"), own, 0, NULL);
+    else {   /* (a Method kept before: its name is run by `call`, `===`, `bind_call`) */
+      const int *av = nt_call_args(nt, r->node, &an);
+      const char *lit = used < an ? vis_arg_name(nt, av[used]) : NULL;
+      int rcv = nt_ref(nt, r->node, "receiver");
+      if (lit) ct_touch_name(w, lit);
+      else if (used < an) { if ((rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) && !own) s->every = 1; else s->any = 1; }
+    }
+  }
+  w->kept = 0;
+  return s;
+}
+/* An ask of the table: the names reached (seen: 1, 2 as the class's own),
+   and what they touch */
+typedef struct { struct CtTab *t; CtTouch *out; CtIds work; int every; } CtAsk;
+static void ct_ask_name(CtAsk *a, int nm, int own) {
+  NT_WORK();   /* (an ask's step, which the scale test counts) */
+  struct CtTab *t = a->t;
+  if (nm >= t->cseen) {
+    int had = t->cseen;
+    SP_VEC_ENSURE(t->seen, t->cseen, t->nnm > nm ? t->nnm : nm + 1, 256);
+    memset(t->seen + had, 0, (size_t)(t->cseen - had));
+  }
+  if (t->seen[nm] > own) return;
+  t->seen[nm] = (unsigned char)(own + 1);
+  ct_ids_add(&a->work, nm << 1 | own);
+}
+static void ct_ask_iv(CtAsk *a, const char *iv, int wr) {
+  CtTouch *o = a->out;
+  if ((wr & CT_IV_SPELLED) && !(iv = ct_interned(a->t->nt, iv))) return;
+  wr &= CT_IV_WRITE;
+  for (int i = 0; i < o->n; i++) if (sp_streq(o->iv[i], iv)) { o->wr[i] |= (unsigned char)wr; return; }
+  if (o->n == o->cap) {
+    o->cap = o->cap ? o->cap * 2 : 8;
+    o->iv = sp_xrealloc(o->iv, sizeof *o->iv * (size_t)o->cap); o->wr = sp_xrealloc(o->wr, (size_t)o->cap);
+  }
+  o->iv[o->n] = iv; o->wr[o->n++] = (unsigned char)wr;
+}
+static void ct_ask_sum(CtAsk *a, const CtSum *s) {
+  a->out->any |= s->any; a->every |= s->every;
+  for (int i = 0; i < s->n; i++)
+    if (!(s->nm[i] & CT_CALL_IFDEF) || a->t->nm[s->nm[i] >> 2].def.n) ct_ask_name(a, s->nm[i] >> 2, s->nm[i] & CT_CALL_OWN);
+  for (int i = 0; i < s->niv; i++) ct_ask_iv(a, s->iv[i], s->wr[i]);
 }
 /* Methods called where no call names them: by puts, interpolation, ==, a
    splat, dup, a definition */
@@ -1824,107 +2090,67 @@ static int ct_macro_touches(void *host, int stmt, const char *const **names, con
   CtMacroHost *m = host;
   const NodeTable *nt = m->c->nt;
   struct CtMacroFacts *f = ct_macro_facts(m->c, m->h);
-  if (!f->didx || f->t_edits != nt->edits) {
+  CtTouchWalk w = { .c = m->c, .f = f, .t = f->tab };
+  if (!f->tab || f->tab->edits != nt->edits) {
     for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
-    f->ntouch = 0; f->t_edits = nt->edits;
-    ct_const_idx_free(f->didx);
-    f->didx = ct_def_idx(nt);
+    f->ntouch = 0;
+    if (!f->tab || !ct_tab_update(&w)) ct_tab_make(&w);
+    f->tab->edits = nt->edits;
   }
   for (int i = 0; i < f->ntouch; i++)
     if (f->touch[i].stmt == stmt && f->touch[i].cls == m->cls) { *names = f->touch[i].iv; *written = f->touch[i].wr; return f->touch[i].any ? -1 : f->touch[i].n; }
   SP_VEC_ENSURE(f->touch, f->ctouch, f->ntouch + 1, 16);
-  CtTouch *t = &f->touch[f->ntouch++];
-  memset(t, 0, sizeof *t);
-  t->stmt = stmt; t->cls = m->cls;
-  CtTouchWalk w = { .c = m->c, .f = f, .t = t };
-  ct_touch_chain(&w);
-  w.rebinds = ct_touch_rebinds(m->c);
+  CtTouch *o = &f->touch[f->ntouch++];
+  memset(o, 0, sizeof *o);
+  o->stmt = stmt; o->cls = m->cls;
+  struct CtTab *t = f->tab;
+  const CtChain *in = ct_touch_chain(&w, m->cls);
+  CtAsk a = { .t = t, .out = o };
+  CtSum s = {0};
+  w.s = &s;
   ct_touch_code(&w, stmt, 1, 1, NULL);
+  ct_ask_sum(&a, &s);
   const char *sn = nt_kind(nt, stmt) == NK_CallNode ? nt_str(nt, stmt, "name") : NULL;
-  int calls = w.n > 0 || w.runs, defines = sn && nt_ref(nt, stmt, "receiver") < 0 && (ct_touch_defines(sn) || is_attr_name(sn));
-  if (defines) { ct_touch_name(&w, "method_added"); ct_touch_name(&w, "singleton_method_added"); }
-  else if (calls) {
-    for (size_t i = 0; i < sizeof ct_touch_implied / sizeof *ct_touch_implied; i++) ct_touch_name(&w, ct_touch_implied[i]);
+  if (sn && nt_ref(nt, stmt, "receiver") < 0 && (ct_touch_defines(sn) || is_attr_name(sn))) {
+    ct_ask_name(&a, ct_tab_name(t, "method_added"), 1); ct_ask_name(&a, ct_tab_name(t, "singleton_method_added"), 1);
+  }
+  else if (a.work.n || s.runs) {
+    for (size_t i = 0; i < sizeof ct_touch_implied / sizeof *ct_touch_implied; i++) ct_ask_name(&a, ct_tab_name(t, ct_touch_implied[i]), 1);
     /* the blocks kept before, which any call may run: a lambda, and a block
        of a call but a builtin iteration's, whose code runs where it stands */
-    int n = 0;
-    w.kept = 1;
-    const int *v = nt_nodes_of_kind(nt, NK_LambdaNode, &n);
-    for (int i = 0; i < n && !t->any; i++) ct_touch_kids(&w, v[i], 1, 0, NULL);   /* (define_method(:flip, &FLIP), which may be a def by now) */
-    int lazy = an_calls_named_first(m->c, "lazy") >= 0;   /* (then an iteration's block is kept too) */
-    v = nt_nodes_of_kind(nt, NK_CallNode, &n);
-    for (int i = 0; i < n && !t->any; i++) {
-      int b = nt_ref(nt, v[i], "block"), dn = 0;
-      const char *bn = nt_str(nt, v[i], "name"), *sent = call_sent_name(nt, v[i], NULL);
-      if (sent) bn = sent;
-      if (is_method_object_maker(bn)) {   /* (a Method kept before: its name is run by `call`, `===`, `bind_call`) */
-        int used = 0, an = 0;
-        call_sent_name(nt, v[i], &used);
-        const int *av = nt_call_args(nt, v[i], &an);
-        if (used < an) { const char *lit = vis_arg_name(nt, av[used]); int rcv = nt_ref(nt, v[i], "receiver");
-          if (lit) ct_touch_name(&w, lit);
-          else if ((rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) && !w.rebinds && !ct_touch_own(&w, v[i])) w.every = 1;
-          else t->any = 1; }
-        continue;
-      }
-      if (b < 0 || nt_kind(nt, b) != NK_BlockNode) continue;
-      if (!lazy && ct_readonly_call(bn) && !ct_const_idx_ids(f->didx, bn, &dn)) continue;
-      ct_touch_kids(&w, b, sp_streq(bn, "define_method") ? ct_touch_made(&w, v[i]) : w.rebinds || is_eval_exec_family(bn) || sp_streq(bn, "proc") || sp_streq(bn, "lambda") || ct_touch_own(&w, b), 0, NULL);
+    for (int i = 0; i < t->kept.n && !o->any; i++) {
+      CtRoot *r = &t->root[t->kept.v[i]];
+      ct_ask_sum(&a, ct_root_sum(&w, r, ct_own_in(r->own, in)));
     }
-    w.kept = 0;
   }
-  int na = 0;
-  const int *acs = nt_nodes_of_kind(nt, NK_CallNode, &na);
-  for (int i = 0, all = 0; !t->any; i++) {
-    int n = 0;
-    if (i == w.n) {
-      if (!w.every || all) break;
+  ct_sum_free(&s);
+  for (int i = 0, all = 0; !o->any; i++) {
+    if (i == a.work.n) {
+      if (!a.every || all) break;
       all = 1;
-      const int *v = nt_nodes_of_kind(nt, NK_DefNode, &n);
-      for (int j = 0; j < n; j++) ct_touch_self_name(&w, nt_str(nt, v[j], "name"), 0);
-      if (i == w.n) break;
-      n = 0;
+      for (int j = 0; j < t->nnm; j++) if (t->nm[j].def.n) ct_ask_name(&a, j, 0);
+      if (i == a.work.n) break;
     }
-    const char *nm = w.nm[i];
-    int on = w.own[i];
-    const BopCallback *cb = NULL;
-    for (int j = 0, nc = bop_name_callbacks(nm, &cb); j < nc; j++) ct_touch_name(&w, cb[j].name);
-    const int *d = ct_const_idx_ids(f->didx, nm, &n);
-    for (int j = 0; j < n && !t->any; j++) ct_touch_kids(&w, d[j], on && ct_touch_own(&w, d[j]), 0, nm);
-    int al = 0;
-    const int *a = nt_nodes_of_kind(nt, NK_AliasMethodNode, &al);
-    for (int j = 0; j < al; j++)
-      if (sp_streq(vis_arg_name(nt, nt_ref(nt, a[j], "new_name")), nm)) ct_touch_self_name(&w, vis_arg_name(nt, nt_ref(nt, a[j], "old_name")), on);
-    for (int j = an_calls_named_first(m->c, "alias_method"); j >= 0; j = an_calls_named_next(j)) {
-      int an = 0;
-      const int *av = nt_call_args(nt, j, &an);
-      const char *lit = an == 2 ? vis_arg_name(nt, av[0]) : NULL;
-      if (an == 2 && (!lit || sp_streq(lit, nm))) { if (vis_arg_name(nt, av[1])) ct_touch_self_name(&w, vis_arg_name(nt, av[1]), on); else t->any = 1; }
+    int nm = a.work.v[i] >> 1, on = a.work.v[i] & 1;
+    for (int j = 0; j < t->nm[nm].ncb; j++) ct_ask_name(&a, ct_tab_name(t, t->nm[nm].cb[j].name), 1);
+    for (int j = 0; j < t->nm[nm].def.n && !o->any; j++) {
+      CtRoot *r = &t->root[t->nm[nm].def.v[j]];
+      ct_ask_sum(&a, ct_root_sum(&w, r, on && ct_own_in(r->own, in)));
+    }
+    for (int q = 0; q < 2; q++) {
+      const CtIds *al = q ? &t->any_alias : &t->nm[nm].alias;
+      for (int j = 0; j < al->n; j++) if (al->v[j] < 0) o->any = 1; else ct_ask_name(&a, al->v[j], on);
+    }
+    /* ...and the accessors of the name */
+    for (int j = 0; j < t->nm[nm].attr.n && on; j++) {
+      const CtAttr *x = &t->attr[t->nm[nm].attr.v[j] >> 1];
+      if (ct_own_in(x->own, in)) ct_ask_iv(&a, x->iv, CT_IV_SPELLED | (t->nm[nm].attr.v[j] & 1));
     }
   }
-  /* ...and the accessors of the names called */
-  for (int i = 0; i < na && !t->any; i++) {
-    const char *an = nt_str(nt, acs[i], "name");
-    int ac = 0;
-    const int *av = is_attr_name(an) && nt_ref(nt, acs[i], "receiver") < 0 ? nt_call_args(nt, acs[i], &ac) : NULL;
-    int mine = -1;   /* may the class have the accessor? */
-    for (int j = 0; j < ac; j++) {
-      const char *lit = vis_arg_name(nt, av[j]);
-      if (!lit) continue;
-      for (int q = 0; q < w.n; q++) {
-        size_t l = strlen(lit);
-        if (!w.own[q] || strncmp(w.nm[q], lit, l) != 0 || (w.nm[q][l] && strcmp(w.nm[q] + l, "=") != 0)) continue;
-        if (mine < 0) mine = ct_touch_own_as(&w, acs[i], 1);
-        if (!mine) break;
-        SP_NAME(iv);
-        const char *p = sp_namef(&iv, "@%s", lit), *s = ct_interned(nt, p);
-        if (s) ct_touch_iv(&w, s, w.nm[q][l] == '=');
-      }
-    }
-  }
-  free(w.nm); free(w.own); free(w.above);
-  *names = t->iv; *written = t->wr;
-  return t->any ? -1 : t->n;
+  for (int i = 0; i < a.work.n; i++) t->seen[a.work.v[i] >> 1] = 0;
+  free(a.work.v);
+  *names = o->iv; *written = o->wr;
+  return o->any ? -1 : o->n;
 }
 static int ct_macro_core(void *host, const char *meth) {
   CtMacroHost *m = host;

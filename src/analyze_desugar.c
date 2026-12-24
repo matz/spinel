@@ -14715,7 +14715,7 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const NodeTable *nt = c->nt;
   if (si < 0 || si >= c->nscopes) return 0;
   const Scope *sc = &c->scopes[si];
-  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->is_cmethod || sc->nparams < 1 || sc->def_node < 0 ||
+  if (!sc->name || !sp_streq(sc->name, "method_missing") || sc->nparams < 1 || sc->def_node < 0 ||
       !sc->pnames[0]) return 0;
   const char *vn = sc->pnames[0];
   int ps = nt_ref(nt, sc->def_node, "parameters"), nr = 0;
@@ -14739,6 +14739,15 @@ static int dsend_is_mm_name_param(Compiler *c, int arg) {
   int si = c->nscope[arg];
   return vn && dsend_mm_scope_keeps_name(c, si) && sp_streq(c->scopes[si].pnames[0], vn);
 }
+static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
+/* May send id, by a computed name, hand a method_missing a name: call it by that name, or miss on an object that has
+   one? Not `send("#{name}=", v)` on a self whose class and subclasses have none. (self alone: another receiver's type
+   may widen after this is asked) */
+static int dsend_computed_reaches_mm(Compiler *c, int id, int name) {
+  int recv = nt_ref(c->nt, id, "receiver"), mm, guard;
+  return dsend_may_spell(c, name, "method_missing", 0) || nt_kind(c->nt, recv) != NK_SelfNode ||
+         dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) != 0;
+}
 /* The names a method_missing's name parameter can hold (dsend_is_mm_name_param): those the program's calls of
    method_missing hand it as literals, the missing-method splits' among them. A call handing a method_missing's own
    name on (a forwarding send's arm, an explicit call or super with it) adds none past these. Any other name, or a
@@ -14748,7 +14757,7 @@ static int dsend_is_mm_name_param(Compiler *c, int arg) {
 static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
   const NodeTable *nt = c->nt;
   *names = NULL; *n = 0;
-  if (!dsend_is_mm_name_param(c, arg)) return 0;
+  if (!dsend_is_mm_name_param(c, arg) || c->scopes[c->nscope[arg]].is_cmethod) return 0;
   int ok = 1, cap = 0;
   ANameHash seen; memset(&seen, 0, sizeof seen);
   NT_FOREACH_KIND(nt, NK_SymbolNode, sy) {
@@ -14780,7 +14789,8 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n) {
       }
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
-    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0]))) ok = 0;
+    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) &&
+        dsend_computed_reaches_mm(c, id, av[0])) ok = 0;
   }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
     if (!ok) break;

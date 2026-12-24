@@ -36958,6 +36958,7 @@ static int nn_polls_run_code;    /* a trap handler or a finalizer can run at a p
 static int nn_hash_procs;        /* a Hash may hold a default proc (Hash.new with a block, default_proc=) */
 static int nn_no_local_slots;    /* binding's local_variable_set, or a reopened Array */
 static int nn_numeric_reopened;  /* a class a number's or nil's operator may come from is reopened */
+static int nn_operators_open;    /* ... and may answer an operator nn_used or nn_operands_nonnil reads (nn_operators_answered), or the record holds no class of it */
 static unsigned nn_user_named;   /* bits of nn_named[] the program defines a method for */
 
 static LocalVar *nn_local_of(Compiler *c, int id) {
@@ -37443,29 +37444,51 @@ static void nn_used_slot(Compiler *c, int r, NNF *f) {
   if (k == NK_InstanceVariableReadNode) nn_addiv(f, nn_ivar(nt_str(nt, r, "name")));
   else if (k == NK_LocalVariableReadNode) nn_add(f, nn_local_of(c, r));
 }
+/* The operators on a number that raise on a nil receiver, and on a nil
+   operand (nn_used) */
+static const char *const nn_recv_raises[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "<", "<=", ">", ">=",
+                                              "-@", "~", NULL };
+static const char *const nn_opnd_raises[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "<", "<=",
+                                              ">", ">=", NULL };
+/* May the program's reopenings answer one of nn_used's operators, on nil or on a
+   number, ahead of the builtin's method (elab_reopen_answers)? So may the
+   methods an operator or an index calls on a nil it is handed, and
+   method_missing. A reopening that holds other names only leaves the nil's
+   raise as it is. A def at main's top level or a module it includes gives
+   nil the method too, which elab_reopen_answers does not read
+   (elab_main_answers). */
+static int nn_operators_answered(Compiler *c) {
+  static const char *const hooks[] = { "coerce", "to_int", METHOD_MISSING_NAME, NULL };
+  static const char *const *const names[] = { nn_recv_raises, nn_opnd_raises, hooks };
+  static const char *const classes[] = { "NilClass", "Integer", "Float" };
+  for (int k = 0; k < 3; k++)
+    for (int s = 0; s < 3; s++)
+      for (int i = 0; names[s][i]; i++)
+        if (elab_reopen_answers(c, classes[k], names[s][i])) return 1;
+  for (int s = 0; s < 3; s++)
+    for (int i = 0; names[s][i]; i++)
+      if (elab_main_answers(c, names[s][i])) return 1;
+  return 0;
+}
 /* A call that raises on a nil it is handed: the receiver of an arithmetic
    or ordering operator on a number (nil answers & | ^, so not those), an
    operand of one, or an Integer or Float array's index. A slot read
    directly there is non-nil once the call has returned. `&.` answers nil
    for a nil receiver instead of raising, and a program that reopens a
    class nil's or a number's operator can come from may answer for a nil
-   too (nn_numeric_reopened): neither proves anything. */
+   too (nn_operators_open): neither proves anything. */
 static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
   const NodeTable *nt = c->nt;
-  static const char *const recv_raises[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "<", "<=", ">", ">=",
-                                             "-@", "~", NULL };
-  static const char *const opnd_raises[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "<", "<=",
-                                             ">", ">=", NULL };
   /* a local operand of these is nn_operands_nonnil's */
   static const char *const local_ops[] = { "<", "<=", ">", ">=", "+", "-", "*", "/", NULL };
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_numeric_reopened)
+  if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_operators_open)
     return;
   TyKind rt = comp_ntype(c, recv);
   int num = ty_is_int_or_float(rt);
   int lops = nn_name_in(nm, local_ops);
-  if (num && nn_name_in(nm, recv_raises)) {
+  if (num && nn_name_in(nm, nn_recv_raises)) {
     /* the receiver was read before the arguments ran: a write of it there,
        or a call that may write it, means the slot no longer holds the
        value read (the kill log from amark on tells) */
@@ -37487,7 +37510,7 @@ static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
     }
   }
   int idx = (ty_is_num_array(rt)) && sp_streq(nm, "[]");
-  if (!(num && nn_name_in(nm, opnd_raises)) && !idx) return;
+  if (!(num && nn_name_in(nm, nn_opnd_raises)) && !idx) return;
   int an; const int *av = nt_call_args(nt, call, &an);
   if (an != 1) return;
   TyKind at = comp_ntype(c, av[0]);
@@ -37585,7 +37608,7 @@ static void nn_operands_nonnil(Compiler *c, int id, NNF *f, int ctx, int amark) 
   int recv = nt_ref(nt, id, "receiver");
   int ca = nt_ref(nt, id, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-  if (f->bot || nn_numeric_reopened || !nn_name_in(nm, ops) || recv < 0 || an != 1 ||
+  if (f->bot || nn_operators_open || !nn_name_in(nm, ops) || recv < 0 || an != 1 ||
       nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id))
     return;
   TyKind rt = comp_ntype(c, recv), at = comp_ntype(c, av[0]);
@@ -38433,8 +38456,12 @@ static void nn_global_flags_sync(Compiler *c) {
        `+` a method that takes a nil (nn_operands_nonnil) */
     static const int reopen[] = { CORE_NILCLASS, CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE,
                                   CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-    nn_numeric_reopened = 0;
-    for (int i = 0; reopen[i] >= 0; i++) if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
+    nn_numeric_reopened = nn_operators_open = 0;
+    for (int i = 0; reopen[i] >= 0; i++) {
+      if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
+      if (elab_core_class_unrecorded(c, reopen[i])) nn_operators_open = 1;
+    }
+    if (!nn_operators_open) nn_operators_open = nn_operators_answered(c);
     nn_nattrs = 0;
     nn_polls_run_code = 0;
     nn_hash_procs_static = 0;

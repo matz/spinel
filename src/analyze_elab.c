@@ -4841,7 +4841,9 @@ static int lr_header_nested(const NodeTable *nt, const int *par, int n) {
    name the header makes its class under (lr_reopened), taken before the
    walk: a reference to one before its header waits for the class
    (LR_LATER). So does a Thread or a Fiber an attr declaration names: the
-   walk makes its reopening there (handle_attr_form). */
+   walk makes its reopening there (handle_attr_form). A header out of the
+   tree is none: a reopened Kernel whose body held only defs, which are
+   Object's now (desugar_kernel_reopen). */
 static void lr_reopens_take(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
@@ -4862,7 +4864,7 @@ static void lr_reopens_take(Compiler *c) {
         }
       }
       if (!nm || !(is_builtin_class_name(nm) || is_builtin_module_const_name(nm))) continue;
-      if (pass < 2 && lr_header_nested(nt, par, n)) continue;
+      if (pass < 2 && (par[n] < 0 || lr_header_nested(nt, par, n))) continue;
       r->reopens = lr_grow(r->reopens, &r->creopens, r->nreopens, sizeof *r->reopens);
       r->reopens[r->nreopens++] = sp_xstrdup(nm);
     }
@@ -16673,16 +16675,20 @@ static int lr_ro_own(void *ud, int cls, int sg) {
    reopening is such an ancestor; main's top level, which defines into the
    same table, is read where the call is bound (lr_target_runs_block). An
    empty reopening (`class Object; end`), or one that holds other names,
-   leaves the builtin's answer. Before the record is made every reopening
-   counts, as it did. */
+   leaves the builtin's answer. A header may reopen the class under another
+   name (`N = NilClass; class N`), which r->reopens does not list: the
+   record's class for the builtin tells of it (lr_reopening_of), where the
+   class registered for one may come of a `def Array.m` that reopens nothing
+   (elab_core_class_unrecorded).
+   Before the record is made every reopening r->reopens lists counts. */
 static int lr_reopen_answers(Compiler *c, const char *cls, const char *name) {
   LoadRecord *r = c->lrec;
-  if (!r || !r->nreopens) return 0;
-  if (!r->recorded || !cls || !name) return 1;
+  if (!r) return 0;
+  if (!r->recorded || !cls || !name) return r->nreopens > 0;
   const char *a;
   for (int i = 0; (a = builtin_ancestor_at(cls, i)); i++) {
-    if (lr_reopened(r, a)) {
-      int k = lr_reopening_of(r, a);
+    int k = lr_reopening_of(r, a);
+    if (lr_reopened(r, a) || k >= LR_MAIN) {
       LrVers_ v = { c, name, NULL, 0, 0 };
       LrWalker w = { .own = lr_ro_own, .mixin = lr_vv_mixin, .tail_end = LR_TAIL_N };
       if (k < LR_MAIN || lr_walk_one(c, &w, &v, k, 0, 0)) return 1;
@@ -16742,6 +16748,22 @@ int elab_autoload_shadow(Compiler *c, int id) {
    prepend or an extend can put ahead), with no versions. */
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name) {
   return lr_reopen_answers(c, cls, name);
+}
+/* ...and may main's top level answer it, as a method every value has: by a
+   def there, or by a module it includes, in a block or under a condition too? */
+int elab_main_answers(Compiler *c, const char *name) {
+  if (!c->lrec || !c->lrec->recorded) return 1;
+  LrVers_ v = { c, name, NULL, 0, 0 };
+  LrWalker w = { .own = lr_ro_own, .mixin = lr_vv_mixin, .tail_end = LR_TAIL_N };
+  return lr_walk_one(c, &w, &v, LR_MAIN, 0, 0) != 0;
+}
+/* Does the program have a class for builtin slot (CORE_*) that the record
+   holds as no reopening: made for its singleton (`def Integer.m`, `class <<
+   Integer`) or for a method captured from it? elab_reopen_answers reads none
+   of its entries, though such a singleton method may define an instance
+   method (`class << Integer; def m = define_method(:+) { }`). */
+int elab_core_class_unrecorded(Compiler *c, int slot) {
+  return comp_core_class(c, slot) >= 0 && lr_core(c->lrec, slot) < LR_MAIN;
 }
 /* Does a reopening of a builtin the program makes hold a method entry or a
    mixin, which a builtin's call of a hook may reach (or is it one the

@@ -1387,6 +1387,7 @@ int emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKi
                            int *blk_tmp0, Buf *b) {
   const NodeTable *nt = c->nt;
   int done = 0;
+  if (exc_um_state_reader(id, name)) return 0;
   { int obj_cls = comp_core_class(c, CORE_OBJECT);
     MethodLookup ml = { .def_class = -1 };
     int obj_mi = obj_cls >= 0 ? cplan_method_target(c, id, obj_cls, name, 0, &ml) : -1;
@@ -2485,7 +2486,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
      program classes: any other exception reads it through the runtime's
      gated accessor, whose own NoMethodError answers a class off the gate
      (a File#path or Thread#status default would take it otherwise) */
-  if (!obj_default_done && exc_um_reentered(id) && exc_um_only_acc(name)) {
+  if (!obj_default_done && exc_um_reentered(id) && (exc_um_only_acc(name) || exc_um_state_reader(id, name))) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_EXC_ACC, -1, TY_UNKNOWN, PC_SAME);
     char ev[64]; snprintf(ev, sizeof ev, "sp_poly_exc_acc_m(_t%d, \"%s\")", tv, name);
     buf_printf(b, " default: _t%d = ", tr);

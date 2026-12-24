@@ -342,6 +342,10 @@ static int exc_poly_acc_known(Compiler *c, const char *m) {
    (exc_user_method_name), -1 outside it */
 static int exc_um_skip = -1;
 int exc_um_reentered(int id) { return id >= 0 && id == exc_um_skip; }
+/* ...where the default is Exception's own backtrace or cause, which a lookup finds ahead of Object's */
+int exc_um_state_reader(int id, const char *name) {
+  return exc_um_reentered(id) && (sp_streq(name, "backtrace") || sp_streq(name, "cause"));
+}
 int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (recv < 0) return 0;
   ExcMethod mk = exc_method_kind(name);
@@ -659,6 +663,8 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
            self (`"RT:" + super`) */
         buf_puts(b, "); ");
         if (operand_may_allocate(c, recv)) buf_printf(b, "SP_GC_ROOT(_t%d); ", xt);
+        /* (nil: an absent #cause, $! outside a rescue) */
+        buf_printf(b, "if (!_t%d) sp_raise_nomethod(sp_nomethod_msg(\"%s\", sp_box_nil())); ", xt, name);
         char xcls[48]; snprintf(xcls, sizeof xcls, "_t%d->cls_name", xt);
         int pk = emit_exc_reopen_pick_head(c, xr, xn, xcls, b);
         /* a runtime class none of them is above has no such method, or the runtime's reader */

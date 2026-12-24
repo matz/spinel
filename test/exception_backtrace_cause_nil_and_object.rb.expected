@@ -1,0 +1,5 @@
+:mine
+nil
+:obj
+undefined method 'backtrace' for nil
+nil

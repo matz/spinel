@@ -5826,6 +5826,7 @@ void sp_struct_key_miss(sp_RbVal key, sp_int nmembers, int dig) {
                                         key.v.i < 0 ? "small" : "large", (long long)nmembers));
 }
 
+int sp_array_own_to_int; /* the program's Array has a #to_int: an Array index is left to the arms below */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(recv); idx = sp_arr_res(idx);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the key, ahead of the arms below that would read it as an index */
@@ -5865,6 +5866,18 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
     }
     sp_float f = sp_poly_to_f(idx);
     if (f > -9.2e18 && f < 9.2e18) return sp_poly_index_poly(recv, sp_box_int((sp_int)f));
+  }
+  /* a Float index into a String, a Symbol or an Array is its to_int too, and an Array is no index of a
+     String or a Symbol but through the program's #to_int (an Array receiver converts it below) */
+  if (SP_UNLIKELY(idx.tag == SP_TAG_FLT || (idx.tag == SP_TAG_OBJ && sp_poly_is_array_kind(idx.cls_id) &&
+                                            !sp_array_own_to_int && (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))) &&
+      (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))) {
+    if (idx.tag != SP_TAG_FLT) {
+      SP_GC_ROOT_RBVAL(recv);
+      return sp_poly_index_poly(recv, sp_box_int(sp_poly_arg_int_chk(idx)));
+    }
+    sp_float_arg_check(idx.v.f);
+    return sp_poly_index_poly(recv, sp_box_int((sp_int)idx.v.f));
   }
   if (SP_UNLIKELY(idx.tag == SP_TAG_FLT) && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_MATCHDATA) {
     sp_float_arg_check(idx.v.f);
@@ -21451,6 +21464,49 @@ sp_bool sp_str_start_with_boxed(const char *s, sp_RbVal pat) {
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_start_with((mrb_regexp_pattern *)pat.v.p, s);
   return sp_str_start_with(s, sp_poly_arg_str_chk(pat));
+}
+/* A blockless gsub or gsub! whose pattern is neither a String nor a Regexp: CRuby returns the Enumerator and each
+   walk of it raises the TypeError. */
+typedef struct { sp_RbVal pat, src; int bang; } sp_BadGsubCap;
+static void sp_bad_gsub_scan(void *p) {
+  sp_BadGsubCap *cap = (sp_BadGsubCap *)p;
+  sp_mark_rbval(cap->pat);
+  sp_mark_rbval(cap->src);
+}
+/* gsub! looks at the receiver again when it is walked, which may have been frozen since */
+static void sp_bad_gsub_gen(sp_Fiber *f) {
+  sp_BadGsubCap *cap = (sp_BadGsubCap *)f->user_data;
+  if (cap->bang) (void)sp_poly_recv_s_mut(cap->src, "gsub!");
+  sp_scan_bad_pattern(cap->pat);
+}
+/* neither a String, a Regexp nor a program's object, which may convert */
+int sp_poly_no_pattern(sp_RbVal pat) {
+  return !(sp_rbval_is_string(pat) || (pat.tag == SP_TAG_OBJ && (pat.cls_id == SP_BUILTIN_REGEX || pat.cls_id >= 0)));
+}
+/* byteindex's and byterindex's boxed needle beside an offset: the offset is range-checked and its character boundary
+   tested before the needle converts, as CRuby does; one out of range answers nil whatever the needle is */
+const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle) {
+  if (!s) return sp_str_empty;
+  sp_int bl = (sp_int)sp_str_byte_len(s);
+  if (pos < 0) pos += bl;
+  if (pos < 0 || (pos > bl && !reverse)) return sp_str_empty;
+  sp_str_byte_pos_check(s, bl, pos > bl ? bl : pos);
+  return sp_poly_arg_str_chk(needle);
+}
+/* src is the receiver as it is, judged here, once the pattern has run */
+sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth) {
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(pat);
+  int bang = strchr(meth, '!') != NULL;
+  if (bang) (void)sp_poly_recv_s_mut(src, meth);
+  else (void)sp_poly_recv_s(src, meth);
+  sp_BadGsubCap *cap = (sp_BadGsubCap *)sp_gc_alloc(sizeof(sp_BadGsubCap), NULL, sp_bad_gsub_scan);
+  SP_GC_ROOT(cap);
+  cap->pat = pat;
+  cap->src = src;
+  cap->bang = bang;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_bad_gsub_gen, cap, sp_box_nil());
+  SP_GC_ROOT(e);
+  return sp_enum_set_insp(e, src, meth, 1, pat);
 }
 sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
   if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }

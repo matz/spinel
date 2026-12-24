@@ -4013,6 +4013,9 @@ int emit_srange_walk_open(Compiler *c, int recv, int stride, int is_step, char *
 int srange_member_hop(Compiler *c, int n);
 /* The receiver a blockless Enumerator maker boxes as its source: the Integer Range behind its to_a hop, else the receiver (codegen_call.c) */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b);
+/* Marks the Enumerator temp te, made of the boxed receiver temp tv by the blockless Enumerable call id, sizeless
+   where the receiver is an object of a program's class with no size (codegen_call.c) */
+void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b);
 int emit_srange_hop_row(Compiler *c, int id, int r, const char *name, Buf *b);
 /* `_t<tmp>` when the node was already evaluated into that temp, else the node */
 void emit_node_or_tmp(Compiler *c, int node, int tmp, Buf *b);

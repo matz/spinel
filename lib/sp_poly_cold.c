@@ -16682,7 +16682,18 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
 }
 
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
+  /* a program's Enumerable: its #each run only as far as the cycle is read, where it can be, and its items otherwise
+     (its size, where the class has none, is the call's to say: emit_user_nosize_mark) */
+  if (sp_poly_is_user_obj(v)) {
+    sp_RbVal g = sp_poly_user_gen(v); SP_GC_ROOT_RBVAL(g);
+    sp_Enumerator *u = g.tag == SP_TAG_OBJ ? sp_Enumerator_cycle_gen((sp_Enumerator *)g.v.p)
+                                           : sp_Enumerator_new_cycle_endless(v);
+    SP_GC_ROOT(u);
+    if (g.tag == SP_TAG_OBJ) u->size = sp_box_float(INFINITY);
+    return sp_enum_with_src(u, v, SPL("cycle"));
+  }
   /* a generator or endless Enumerator is cycled as it is pulled: draining
      it first never returns for an endless one */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR &&
@@ -22266,6 +22277,8 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
        v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)))
     return;
+  /* (a program's object whose class reaches Enumerable) */
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_poly_kind_of_builtin(v, "Enumerable")) return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
 sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {

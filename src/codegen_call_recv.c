@@ -21110,22 +21110,38 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       else if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) break;
       if (cplan_core_method(c, id, CORE_OBJECT, name) >= 0 ||
           (!g_arm.builtin_arm && cplan_poly_user_answer(c, id, name, argc))) break;
-      if (!argc) {
-        Buf cb = {0};
-        buf_puts(&cb, "sp_poly_cycle("); emit_boxed(c, recv, &cb); buf_puts(&cb, ")");
-        if (boxed_cycle) emit_boxed_text(c, TY_ENUMERATOR, cb.p, b);
-        else buf_puts(b, cb.p);
-        free(cb.p);
-        return 1;
+      /* (a program's Enumerable: the Enumerator's size is the receiver's own, none where its class has none) */
+      int sized = 0;
+      for (int k = 0; k < c->nclasses && !sized; k++) sized = !c->classes[k].is_native_class && comp_enum_reaches(c, k);
+      Buf cb = {0};
+      int tv = 0, te = 0;
+      if (sized) {
+        tv = ++g_tmp; te = ++g_tmp;
+        buf_puts(&cb, "({ "); emit_root_boxed_node(c, recv, tv, " ", &cb);
+        buf_printf(&cb, "sp_Enumerator *_t%d = ", te);
       }
-      Buf rcn;
-      int ccn = hold_recv_open(c, recv, TY_POLY, b, &rcn);
-      buf_printf(b, "sp_poly_cycle_n(%s, ", rcn.p);
-      if (repr_of(c, argv[0]).as_ty == TY_INT) emit_int_expr(c, argv[0], b);
-      else { buf_printf(b, "sp_poly_cycle_count(%s, ", rcn.p); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
-      buf_puts(b, ")");
+      Buf rcn = {0};
+      int ccn = 0;
+      if (sized) buf_printf(&rcn, "_t%d", tv);
+      else if (argc) ccn = hold_recv_open(c, recv, TY_POLY, &cb, &rcn);
+      else emit_boxed(c, recv, &rcn);
+      buf_printf(&cb, "%s(%s", argc ? "sp_poly_cycle_n" : "sp_poly_cycle", rcn.p);
+      if (argc) {
+        buf_puts(&cb, ", ");
+        if (repr_of(c, argv[0]).as_ty == TY_INT) emit_int_expr(c, argv[0], &cb);
+        else { buf_printf(&cb, "sp_poly_cycle_count(%s, ", rcn.p); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")"); }
+      }
+      buf_puts(&cb, ")");
       free(rcn.p);
-      if (ccn) buf_puts(b, "; })");
+      if (ccn) buf_puts(&cb, "; })");
+      if (sized) {
+        buf_puts(&cb, "; ");
+        emit_user_nosize_mark(c, id, tv, te, &cb);
+        buf_printf(&cb, "_t%d; })", te);
+      }
+      if (boxed_cycle) emit_boxed_text(c, TY_ENUMERATOR, cb.p, b);
+      else buf_puts(b, cb.p);
+      free(cb.p);
       return 1;
     }
     case PC_MERGE:

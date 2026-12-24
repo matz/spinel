@@ -36233,8 +36233,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
     const char *kwn = an == prefix + 2 && tkw < 0 && !nt_int(nt, id, "spl_kw_kept", 0) ? spl_kwsplat_local(nt, av[an - 1]) : NULL;
     if ((an != 1 && tkw < 0 && !kwn) || nt_kind(nt, av[prefix]) != NK_SplatNode) continue;
     int sv = nt_ref(nt, av[prefix], "expression");
-    if (sv < 0 || nt_kind(nt, sv) != NK_LocalVariableReadNode) continue;
-    const char *rest = nt_str(nt, sv, "name");
+    if (sv < 0) continue;
+    const char *rest = nt_kind(nt, sv) == NK_LocalVariableReadNode ? nt_str(nt, sv, "name") : NULL;
     Scope *ms = comp_scope_of(c, id);
     if (kwn && (!ms || ms->kwrest_idx < 0 || ms->kwrest_idx >= ms->nparams || !ms->pnames ||
                 !ms->pnames[ms->kwrest_idx] || !sp_streq(ms->pnames[ms->kwrest_idx], kwn))) continue;
@@ -36245,7 +36245,8 @@ int desugar_builtin_splat_forward(Compiler *c) {
                sp_streq(key_name(c, recv), "Time") &&
                /* (a reopen of Time leaves Time.new alone unless it defines its own) */
                (comp_core_class(c, CORE_TIME) < 0 || cplan_user_new(c, id, comp_core_class(c, CORE_TIME)) < 0) &&
-               sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && rest && ms && ty_is_array(infer_type(c, sv));
+               sp_streq(nm, "new") && nt_ref(nt, id, "block") < 0 && ms;
+    if (!tnew && !rest) continue;
     if (!tnew && (tkw >= 0 || !comp_scope_rest_param_is(ms, rest))) continue;
     if (tkw >= 0 && (c->nscope[id] < 0 || c->nscope[id] >= c->nscopes)) continue;
     /* the block: none, the method's own (`&block`, or the yielding literal
@@ -36332,7 +36333,16 @@ int desugar_builtin_splat_forward(Compiler *c) {
     }
     int pack = -1;
     char packed[64];
-    if (pack_kw) {
+    /* Time.new dispatches on the expanded count. Materialize the
+       splat once when the operand is not already an array local. */
+    if (tnew && (!rest || !ty_is_array(infer_type(c, sv)))) {
+      snprintf(packed, sizeof packed, "_sptm%s", comp_node_tag(c, id));
+      scope_local_intern(ms, packed);
+      nt_node_set_int(nt, sv, "splat_value", 1);
+      pack = hwi_lwrite(nt, packed, av[0], -1);
+      rest = packed;
+    }
+    else if (pack_kw) {
       snprintf(packed, sizeof packed, "_spkw%s", comp_node_tag(c, id));
       scope_local_intern(comp_scope_of(c, id), packed);
       /* The prefix runs before the splat. An empty keyword hash contributes no element. */

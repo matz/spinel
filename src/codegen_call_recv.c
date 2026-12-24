@@ -16607,9 +16607,21 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   view_push(c, recv, TY_STRING);
   if (boxed) view_push(c, id, TY_STRING);
   StrTransform transform = {0};
+  int arg_mark = -1;
   if (is_substitution_bang(bang)) {
     int argc;
     const int *argv = call_args(nt, id, &argc);
+    /* a block form's loop runs ahead of the statement and reads the box's bytes: the receiver is judged before it,
+       once the arguments have run (a box that is no String has none) */
+    if (sb_block_hoists(c, id)) {
+      int code = 0;
+      for (int a = 0; a < argc && !code; a++) code = order_runs_code(c, argv[a]);
+      if (code) arg_mark = sb_shim_args_first(c, id, g_pre, g_indent);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)sp_poly_recv_s(_t%d, \"%s\");", tvb, bang);
+      if (str_bang_frozen_first(bang)) buf_printf(g_pre, " sp_poly_str_modify_chk(_t%d);", tvb);
+      buf_puts(g_pre, "\n");
+    }
     transform.own_match = sub_bang_reenters(c, id, recv, argc, argv);
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "sp_re_sub_matched = 0;\n");
@@ -16617,6 +16629,7 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
   Buf nbb = {0};
   emit_str_transform(c, id, bang, &transform, 1, &nbb);
   view_unwind(v);
+  if (arg_mark >= 0) view_unbind(arg_mark);
   /* Read the receiver when the bang method runs. An earlier argument
      can change the same object, as in m(s.upcase!, s.downcase!).
      A hoisted transform may already need the bytes in its prelude. */

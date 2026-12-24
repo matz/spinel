@@ -14413,8 +14413,11 @@ int cplan_bind_call_rt_owner(Compiler *c, int id) {
   return t >= 0 && !c->scopes[t].is_cmethod && cplan_rt_site(c, c->scopes[t].class_id) ? k : -1;
 }
 static int cplan_rt_class_method_object(Compiler *c, int id, int recv) {
+  /* (an arm of a run-time name's capture, desugar_dynamic_method, stands for the call it is an arm of: that call's
+     use is the Method's) */
+  int of = (int)nt_int(c->nt, id, "dyn_of", -1), use = of >= 0 && of < c->nt->count ? of : id;
   return recv >= 0 && comp_ntype(c, recv) == TY_CLASS && cplan_class_value_may_be_rt(c, recv) &&
-         (cplan_method_value_runs(c, comp_parent_map(c), id, MVU_MAY, 1) & MVR_RUNS);
+         (cplan_method_value_runs(c, comp_parent_map(c), use, MVU_MAY, 1) & MVR_RUNS);
 }
 int cplan_stmt_at_evaluation(Compiler *c, int node) {
   if (!c->has_rt_classes || node < 0 || !nt_int(c->nt, node, "rt_body_call", 0)) return 0;

@@ -4910,6 +4910,7 @@ static int dsend_binding_arm(const NodeTable *nt, int arm) {
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
    cannot be emitted. */
+static int user_cmethod_named(Compiler *c, const char *name);
 static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen, int *nseen, const char *miss, Buf *b) {
   const NodeTable *nt = c->nt;
   TyKind at = repr_as_ty(c, arm);
@@ -4953,8 +4954,11 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
     if (cplan_user(c, arm).mi < 0 && !(nt_int(nt, arm, "kernel_recv", 0) && nt_ref(nt, arm, "receiver") < 0)) return;
     at = TY_NIL;
   }
-  /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family) */
-  if (mo && method_obj_target_mi(c, arm) < 0) {
+  /* (a name only self's subclasses define is the subclasses' capture: method_obj_self_family; a name no method of the
+     program's has, a builtin's capture, `Foo.method(:new)`, is the arm as it resolved) */
+  int arm_recv = nt_ref(nt, arm, "receiver");
+  int cls_arm = arm_recv >= 0 && repr_as_ty(c, arm_recv) == TY_CLASS;
+  if (mo && method_obj_target_mi(c, arm) < 0 && (!cls_arm || an_user_defines_method(c, nm) || user_cmethod_named(c, nm))) {
     int *fc = NULL, *fm = NULL, nf = method_obj_self_family(c, arm, &fc, &fm);
     free(fc); free(fm);
     if (!nf) return;

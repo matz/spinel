@@ -66,13 +66,22 @@ static int fwd_callable_arity(Compiler *c, int ex, FwdShape *shape) {
   else if (exk == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, ex, "name");
     Scope *sc = vn ? comp_scope_of(c, ex) : NULL;
+    /* (every write's: a local given callables of other shapes answers none, which the run asks) */
     for (int w = 0; vn && w < nt->count; w++) {
       NodeKind wk = nt_kind(nt, w);
       if (wk != NK_LocalVariableWriteNode) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
-      if (val >= 0 && is_proc_create(c, val)) { create = val; break; }
+      if (val < 0 || !is_proc_create(c, val)) continue;
+      if (create < 0) { create = val; continue; }
+      int p0 = a_proc_params_node(c, create), p1 = a_proc_params_node(c, val);
+      int r0 = 0, r1 = 0;
+      if (p0 >= 0) nt_arr(nt, p0, "requireds", &r0);
+      if (p1 >= 0) nt_arr(nt, p1, "requireds", &r1);
+      if (p0 < 0 || p1 < 0 || r0 != r1 || is_lambda_create(c, create) != is_lambda_create(c, val) ||
+          params_arity(nt, p0) != params_arity(nt, p1))
+        return -1;
     }
   }
   if (create < 0) return -1;
@@ -10366,7 +10375,10 @@ int desugar_public_send_recv(Compiler *c) {
     /* `r.send(:max, n) { cmp }` is max(n) with a block now, which the load
        stage's lowering serves (by sort) and the call's emitter does not:
        the lowering is asked at the call, as at a written one */
-    if ((sp_streq(namebuf, "max") || sp_streq(namebuf, "min")) && nt_ref(nt, id, "block") >= 0)
+    /* (and so is the transform the bang forms splice back with replace) */
+    if ((((sp_streq(namebuf, "max") || sp_streq(namebuf, "min")) ||
+          sp_streq(namebuf, "transform_values!") || sp_streq(namebuf, "transform_keys!")) && nt_ref(nt, id, "block") >= 0) ||
+        sp_streq(namebuf, "transform_keys"))
       lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, id);
     changed = 1;
   }

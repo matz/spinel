@@ -3697,6 +3697,14 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
+  /* the wire format's version, the one Marshal.dump writes (lib/sp_marshal.c) */
+  if (par_nm && sp_streq(par_nm, "Marshal")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"MAJOR_VERSION", "((sp_int)4)", SC_RAW},
+      {"MINOR_VERSION", "((sp_int)8)", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
+  }
   if (par_nm && sp_streq(par_nm, "Process")) {
     static const BuiltinScopedConstRow rows[] = {
       {"CLOCK_MONOTONIC",          "((sp_int)CLOCK_MONOTONIC)",          SC_RAW},

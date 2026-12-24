@@ -2716,6 +2716,11 @@ static void compute_reachable_once(Compiler *c, int typed) {
     if (has_kint) { MARK_CONV("to_int"); MARK_CONV("to_str"); MARK_CONV("to_i"); }
     if (has_dkey || has_kenc) MARK_CONV("to_str");
     if (has_kcap) MARK_CONV("to_int");
+    /* a program's own #to_int is the conversion every Integer slot of a
+       builtin asks (a step's limit, bytesplice's length, with_index's offset),
+       which no call names: the slots' emitters call it where it is defined */
+    int has_own_to_int = SN_FIRST("to_int") >= 0;
+    if (has_own_to_int) MARK_CONV("to_int");
     if (has_kflt || has_unum) MARK_CONV("to_f");
     if (c->uses_kw_to_hash) {
       MARK_CONV("to_hash");
@@ -2731,7 +2736,7 @@ static void compute_reachable_once(Compiler *c, int typed) {
     if (c->uses_rat_conv) { MARK_CONV("to_r"); MARK_CONV("to_int"); }
     if (c->uses_c_conv) MARK_CONV("to_c");
     #undef MARK_CONV
-    if (has_kint || has_kcap || has_kenc || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
+    if (has_kint || has_kcap || has_own_to_int || has_kenc || has_kflt || has_unum || has_dkey || c->uses_kw_to_hash || c->uses_blk_conv || c->uses_re_conv ||
         c->uses_rat_conv || c->uses_c_conv)
       while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
@@ -13484,6 +13489,34 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
         continue;
       }
     }
+    /* `src.lazy.<stages>.eager.m`: over a finite source the Enumerator eager
+       answers walks the forced chain, so a method that answers the same on
+       an Array as on an Enumerator reads the chain's to_a */
+    {
+      static const char *const SAME_ON_ARRAY[] = {
+        "map", "collect", "flat_map", "collect_concat", "select", "filter", "find_all", "reject",
+        "filter_map", "sort", "sort_by", "min", "max", "min_by", "max_by", "minmax", "sum", "count",
+        "include?", "member?", "first", "take", "drop", "take_while", "drop_while", "group_by",
+        "partition", "tally", "to_a", "entries", "to_h", "uniq", "zip", "reduce", "inject", "find",
+        "detect", "find_index", "each_with_object", "all?", "any?", "none?", "one?", "chunk_while",
+        "slice_when", "to_set", NULL };
+      for (int up = id, depth = 0; depth < 16; depth++) {
+        int call = an_lazy_next_call(nt, up);
+        const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+        if (!cn) break;
+        if (sp_streq(cn, "eager")) {
+          int use = an_lazy_next_call(nt, call);
+          const char *un = use >= 0 ? nt_str(nt, use, "name") : NULL;
+          if (nt_ref(nt, call, "block") < 0 && nt_ref(nt, call, "arguments") < 0 && un && str_in(un, SAME_ON_ARRAY)) {
+            nt_node_set_str(nt, call, "name", "to_a");
+            changed = 1;
+          }
+          break;
+        }
+        if (!lazy_stage_name(cn) && !is_with_index_alias(cn)) break;
+        up = call;
+      }
+    }
     /* A chain the pipeline fuses whole into an `each { }` stays lazy, its
        with_index too: the pipeline runs each item through the stages into
        the block as it comes and hands the block what the Lazy hands it (a
@@ -13545,6 +13578,14 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       if (!cn) break;
       for (int i = 0; stateful[i]; i++) if (sp_streq(cn, stateful[i])) { hit = 1; break; }
       if (is_each_window(cn)) windowed = 1;
+      /* a with_index after a stage reads the enumerator of the Array that
+         stage answers once the chain is eager (`lazy.map { }.with_index`
+         is `map { }.each.with_index`): Array has no with_index */
+      if (sp_streq(cn, "with_index") && node != id && nt_ref(nt, call, "receiver") == node) {
+        int base0 = nt->count, ec = te_call(nt, node, "each", -1, -1);
+        nt_node_set_ref(nt, call, "receiver", ec);
+        comp_stamp_scope_from(c, base0, call);
+      }
       if (!hit && is_each_window(cn) && nt_ref(nt, call, "block") < 0 && an_lazy_past_window(nt, call)) hit = 1;
       /* with_index attaches to an enumerator, not to the bare array */
       if (hit && sp_streq(cn, "with_index")) hit = 2;
@@ -13642,8 +13683,12 @@ static int desugar_symbol_string_methods(Compiler *c) {
     }
     /* symbol-to-symbol comparisons need BOTH sides as text */
     if (an_interpose_recv_call(c, id, "to_s", -1) < 0) continue;
-    /* symbol ARGUMENTS to the comparisons also read as their names */
-    int argsn = nt_ref(nt, id, "arguments");
+    /* symbol ARGUMENTS to the comparisons also read as their names; to the
+       others but =~ (start_with?(:a), match(:a), [:a]) a Symbol is the String
+       method's TypeError, as it is CRuby's */
+    int cmp_form = sp_streq(nm, "<=>") || sp_streq(nm, "<") || sp_streq(nm, "<=") || sp_streq(nm, ">") ||
+                   sp_streq(nm, ">=") || sp_streq(nm, "between?") || sp_streq(nm, "=~");
+    int argsn = cmp_form ? nt_ref(nt, id, "arguments") : -1;
     int an = 0;
     const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     for (int j = 0; j < an && j < 8; j++) {
@@ -48380,7 +48425,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
        parameter is what `new` passes) */
     const char *vn = nt_str(nt, node, "name");
     int si = psb_node_scope(c, node), cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
-    if (!vn || cls < 0) return;
+    if (!vn || si < 0 || si >= c->nscopes) return;   /* (main's, at the top level, -1) */
     psb_collect_ivar(c, vn, cls, elems, s, depth);
     return;
   }

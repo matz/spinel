@@ -2702,7 +2702,11 @@ sp_RbVal sp_poly_copy(sp_RbVal v, int keep_frozen, int clone)
      would corrupt the original. */
   if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) {
     switch (v.cls_id) {
-      case SP_BUILTIN_POLY_ARRAY: v.v.p = sp_PolyArray_dup((sp_PolyArray *)v.v.p); break;
+      case SP_BUILTIN_POLY_ARRAY: {
+        sp_PolyArray *a = (sp_PolyArray *)v.v.p, *r = sp_PolyArray_dup(a);
+        if (keep_frozen && a->frozen) r->frozen = 1;
+        v.v.p = r; break;
+      }
       case SP_BUILTIN_INT_ARRAY: {
         sp_IntArray *a = (sp_IntArray *)v.v.p; SP_GC_ROOT(a);
         sp_IntArray *r = sp_IntArray_new();
@@ -6328,6 +6332,12 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
           sp_oint r = sp_IntArray_delete_o((sp_IntArray *)recv.v.p, (sp_int)key.v.f);
           return r.nil ? sp_box_nil() : sp_box_int(r.v);
         }
+        /* a Rational, a Complex, a Bignum or a program object is compared
+           by Ruby's ==, element by element (`[1, 2].delete(2r)`) */
+        if (recv.cls_id == SP_BUILTIN_INT_ARRAY && (key.tag == SP_TAG_OBJ || key.tag == SP_TAG_BIGINT)) {
+          sp_oint r = sp_IntArray_delete_eq((sp_IntArray *)recv.v.p, key);
+          return r.nil ? sp_box_nil() : sp_box_int(r.v);
+        }
         if (key.tag != (recv.cls_id == SP_BUILTIN_INT_ARRAY ? SP_TAG_INT : SP_TAG_SYM))
           return sp_box_nil();
         sp_oint r = sp_IntArray_delete_o((sp_IntArray *)recv.v.p, key.v.i);
@@ -6345,6 +6355,7 @@ sp_RbVal sp_poly_delete_key(sp_RbVal recv, sp_RbVal key) { recv = sp_arr_res(rec
           sp_FloatArray_delete_nil((sp_FloatArray *)recv.v.p);
           return sp_box_nil();
         }
+        if (key.tag == SP_TAG_OBJ || key.tag == SP_TAG_BIGINT) return sp_box_ofloat(sp_FloatArray_delete_eq((sp_FloatArray *)recv.v.p, key));
         if (key.tag != SP_TAG_FLT && key.tag != SP_TAG_INT) return sp_box_nil();
         return sp_box_ofloat(sp_FloatArray_delete_o((sp_FloatArray *)recv.v.p,
                                                     key.tag == SP_TAG_FLT ? key.v.f : (sp_float)key.v.i));  /* the element, not the key: -0.0 differs */
@@ -9157,6 +9168,10 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
+  /* (the containers that ask it, uniq, the set operations and a Struct's
+     members, find the same NaN by its bits, as rb_eql finds it by identity) */
+  if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
+    return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
   return sp_eql_strict_inner(a, b, 0);
 }
 
@@ -14620,11 +14635,36 @@ sp_RbVal sp_poly_fdiv_v(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_coerce_binop("fdiv", a, b, &_u)) return _u; }
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX && a.v.p) {
     sp_Complex ca = *(sp_Complex *)a.v.p;
+    /* by a Rational, each part's own fdiv (f_divide): an exact part's is the
+       exact quotient, so an exact 0 stays 0.0 whatever the divisor's sign */
+    if (sp_poly_is_rat_kind(b)) {
+      sp_float pf[2];
+      for (int k = 0; k < 2; k++) {
+        sp_int i; sp_float f; sp_Rational r;
+        int kind = sp_complex_part(ca, k, &i, &f, &r);
+        sp_RbVal p = kind == 0 ? sp_box_int(i) : kind == 1 ? sp_box_float(f) : sp_box_rational(r);
+        SP_GC_ROOT_RBVAL(p);
+        pf[k] = sp_poly_fdiv(p, b);
+      }
+      return sp_box_complex(sp_complex_new(pf[0], pf[1], SP_CPLX_RE_F | SP_CPLX_IM_F));
+    }
     if (b.tag == SP_TAG_INT || b.tag == SP_TAG_FLT || b.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(b))
       return sp_box_complex(sp_complex_div_real(ca, sp_poly_to_f_with_rational(b)));
     if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
       return sp_box_complex(sp_complex_fdiv(ca, *(sp_Complex *)b.v.p));
     sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into Complex", sp_cmperr_desc(b)));
+  }
+  /* a Float or a Rational given a Complex: Float#fdiv is its quo, the
+     Complex quotient, and Rational#fdiv converts the quotient to a Float
+     (nurat_fdiv), which only a real one is */
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p) {
+    /* (not sp_poly_div, whose Integer pair depends on the overflow mode) */
+    sp_Complex cb = *(sp_Complex *)b.v.p;
+    if (a.tag == SP_TAG_FLT) return sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), cb));
+    if (sp_poly_is_rat_kind(a)) {
+      sp_RbVal q = sp_box_complex(sp_complex_div_c(sp_poly_as_complex(a), cb)); SP_GC_ROOT_RBVAL(q);
+      return sp_box_float(sp_poly_to_f(q));
+    }
   }
   return sp_box_float(sp_poly_fdiv(a, b));
 }
@@ -19728,6 +19768,9 @@ int sp_poly_user_include(sp_RbVal recv, sp_RbVal x) {
   SP_GC_ROOT_RBVAL(x);
   SP_POLY_IO_AS_LINES(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_DIR) return sp_poly_dir_include(recv, x);
+  /* an Array of any kind reached here when the needle is not one its own arm
+     reads (a typed Complex into a boxed Integer Array): Ruby's == per element */
+  if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id)) return sp_poly_arr_include_eq(recv, x);
   /* an Enumerator stops at the first hit, so an endless one answers too */
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR && recv.v.p)
     return !sp_enum_find_index_val(recv, x).nil;
@@ -21071,9 +21114,9 @@ sp_ofloat sp_FloatArray_delete_eq(sp_FloatArray *a, sp_RbVal v) {
   return e;
 }
 /* Float Array#delete of a boxed needle: a Float, an Integer or nil by the
-   typed delete, an object (a program's, a Rational) by Ruby's == */
+   typed delete, an object (a program's, a Rational) or a Bignum by Ruby's == */
 sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
-  return v.tag == SP_TAG_OBJ ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
+  return v.tag == SP_TAG_OBJ || v.tag == SP_TAG_BIGINT ? sp_FloatArray_delete_eq(a, v) : sp_FloatArray_delete_key(a, v);
 }
 /* (the forward scan reads the length again after each ==, which may grow
    or shrink the array, as CRuby's rb_ary_index does) */
@@ -24220,11 +24263,26 @@ sp_int sp_poly_cmp_ck(sp_RbVal a, sp_RbVal b) {
   return r;
 }
 
+sp_float sp_rational_fdiv_q(sp_Rational a, sp_Rational b) {
+  if (b.num == 0) return sp_rational_to_f(a) / 0.0;
+  if (a.num == 0) return 0.0;   /* (the exact 0, whatever the divisor's sign) */
+  int64_t x, y;
+  if (!__builtin_mul_overflow((int64_t)a.num, (int64_t)b.den, &x) &&
+      !__builtin_mul_overflow((int64_t)a.den, (int64_t)b.num, &y))
+    return sp_int_fdiv(x, y);
+  sp_Bigint *bx = sp_bigint_mul(sp_bigint_new_int(a.num), sp_bigint_new_int(b.den)); SP_GC_ROOT(bx);
+  sp_Bigint *by = sp_bigint_mul(sp_bigint_new_int(a.den), sp_bigint_new_int(b.num)); SP_GC_ROOT(by);
+  return sp_bigint_fdiv(bx, by);
+}
+
 sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_coerce_binop("fdiv", a, b, &_u)) return sp_poly_to_f(_u); }
   if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) &&
       b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
     return sp_int_fdiv_complex(sp_poly_to_f(a), sp_poly_as_complex(b));
+  /* (a Rational's: the quotient's Float, RangeError naming the quotient) */
+  if (sp_poly_is_rat_kind(a) && b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p)
+    return sp_complex_to_f(sp_complex_div_c(sp_poly_as_complex(a), *(sp_Complex *)b.v.p));
   /* (two Integers: the exact quotient, as the typed Integer#fdiv) */
   if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return sp_int_fdiv(a.v.i, b.v.i);
   if ((a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT) && (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT) &&
@@ -24238,6 +24296,19 @@ sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b) {
   /* Rational#fdiv divides by 0.0 for a zero divisor of either sign */
   sp_bool rat = sp_poly_is_rat_kind(a);
   sp_poly_div_operand(&a, &b, NULL);
+  /* two exact numbers with a Rational: the exact quotient as a Float
+     (nurat_fdiv, which an Integer's coerces to), rounded once, where the two
+     Floats' quotient rounds three times */
+  if ((rat || sp_poly_is_rat_kind(b)) && sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b) && !sp_poly_zero_p(b)) {
+    SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+    sp_Bigint *an, *ad, *bn, *bd;
+    sp_poly_to_brat(a, &an, &ad); SP_GC_ROOT(an); SP_GC_ROOT(ad);
+    sp_poly_to_brat(b, &bn, &bd); SP_GC_ROOT(bn); SP_GC_ROOT(bd);
+    sp_Bigint *x = sp_bigint_mul(an, bd); SP_GC_ROOT(x);
+    sp_Bigint *y = sp_bigint_mul(ad, bn); SP_GC_ROOT(y);
+    if (sp_bigint_sign(x) == 0) return 0.0;   /* (the exact 0, whatever the divisor's sign) */
+    return sp_bigint_fdiv(x, y);
+  }
   sp_float n = sp_poly_to_f_with_rational(a), d = sp_poly_to_f_with_rational(b);
   return n / (rat && d == 0 ? 0.0 : d);
 }
@@ -25068,6 +25139,7 @@ sp_RbVal sp_poly_divmod_m(sp_RbVal a, sp_RbVal b, int ov) {
   SP_POLY_COERCE_NUM("divmod");
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a))
     sp_raise_poly_nomethod("divmod", a);
+  sp_poly_complex_divisor(a, b, "divmod");
   if (SP_UNLIKELY(sp_poly_is_rat_kind(a) && sp_poly_is_user_obj(b))) sp_poly_div_operand_fail(a, b, NULL);
   sp_poly_div_operand(&a, &b, NULL);
   SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
@@ -25135,6 +25207,7 @@ sp_RbVal sp_poly_div_m_ops(sp_RbVal a, sp_RbVal b, int ov) {
   SP_POLY_COERCE_NUM("div");
   if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a))
     sp_raise_poly_nomethod("div", a);
+  sp_poly_complex_divisor(a, b, a.tag == SP_TAG_FLT ? "floor" : "div");   /* (Float#div floors the quotient) */
   sp_poly_div_operand(&a, &b, NULL);
   if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) &&
       sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b))
@@ -25264,6 +25337,23 @@ sp_RbVal sp_poly_pow_m(sp_RbVal a, sp_RbVal b, int ov) {
       return sp_box_complex(sp_complex_pow_c(ca, sp_poly_as_complex(b)));
     if (b.tag == SP_TAG_FLT)
       return sp_box_complex(sp_complex_pow_f(ca, b.v.f));
+    if (b.tag == SP_TAG_BIGINT && b.v.p) {
+      sp_Bigint *e = (sp_Bigint *)b.v.p;
+      if (sp_bigint_pow_exp_fits(e)) return sp_poly_pow_m(a, sp_box_int((sp_int)sp_bigint_to_int(e)), ov);
+      sp_Bigint *m = sp_bigint_mod(e, sp_bigint_new_int(8)); SP_GC_ROOT(m);
+      return sp_box_complex(sp_complex_pow_bigexp(ca, sp_bigint_to_double(e), (int)sp_bigint_to_int(m)));
+    }
+  }
+  /* a Bignum ** a Complex: Complex(a, 0) ** b, whose real part is the
+     Bignum's Float where the power turns it (log and atan2 read no more);
+     a whole exponent keeps the part exact, past what a part holds */
+  if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p && a.tag == SP_TAG_BIGINT) {
+    sp_Complex w = *(sp_Complex *)b.v.p;
+    int real_w = sp_complex_im_f(w) == 0.0 && !sp_complex_im_is_f(w);
+    if (real_w && sp_complex_re_f(w) == 0.0) return sp_box_complex(sp_complex_ii(1, 0));
+    if (real_w && (sp_complex_re_is_i(w) || (sp_complex_re_is_r(w) && w.re_den == 1)))
+      sp_raise_cls("RangeError", "Complex part out of sp_int range");
+    return sp_box_complex(sp_complex_pow_c(sp_complex_new(sp_poly_to_f(a), 0.0, SP_CPLX_RE_F), w));
   }
   /* a real number ** a Complex: Complex(a, 0) ** b, as CRuby coerces it */
   if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p &&

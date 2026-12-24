@@ -2163,6 +2163,7 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
     /* `#` comments to the end of the line */
     if (spec == '#') { while (p < pend && *p != '\n') p++; continue; }
     int big = 0;
+    const char *cp = p;
     int64_t count = pk_parse_count_mods(spec, &p, &big, NULL);
     /* `%` prefixes a checksum request, which CRuby 4 no longer accepts (#3553) */
     if (spec == '%') sp_raise_cls("ArgumentError", "% is not supported");
@@ -2177,8 +2178,9 @@ static sp_PolyArray *uk_unpack(const char *str, const char *fmt, sp_int byteoff,
       continue;
     }
     if (spec == '@') {
-      size_t abs = count < 0 ? slen : (size_t)count;
-      if ((count >= 0 && (uint64_t)count > slen) || abs > slen)
+      /* (a bare @ is @0, and @* counts what remains past the position, as CRuby does) */
+      size_t abs = p == cp ? 0 : count < 0 ? slen - off : (size_t)count;
+      if ((count >= 0 && p != cp && (uint64_t)count > slen) || abs > slen)
         sp_raise_cls("ArgumentError", "@ outside of string");
       off = abs;
       continue;

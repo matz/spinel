@@ -243,6 +243,9 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
 /* Self-free public top-level def bound as Object's fallback for boxed dispatch,
    or -1 when none applies (or a blank slate exists). */
 int cplan_root_top_default(Compiler *c, int id, const char *name);
+/* Does a zero-argument boxed call's default arm split between the root method (cplan_root_default) and the builtin
+   default: a builtin answers the name ahead of Object? (freeze has a guard of its own: emit_poly_obj_default_own_guard) */
+int cplan_root_split0(Compiler *c, int id, TyKind ret);
 /* the most classes cplan_root_default lists ahead, the cap its callers pass */
 #define CPLAN_ROOT_AHEAD 16
 /* The method of the program's that p binds directly to a call on a builtin
@@ -3795,6 +3798,8 @@ int root_reopen_defines(Compiler *c, int id, const char *qm);
    (root_reopen_defines is 0 for every call where they do not) */
 int root_reopen_holds(Compiler *c, const char *qm);
 PresenceKind presence_at(Compiler *c, int id, int cls, unsigned side, const char *qm, CplanPresence *pr);   /* what class cls holds of qm where call id runs (the call plan: cplan_presence; the final tables alone for a super or no id) */
+int root_guard_classes(Compiler *c, const char *qm, const char **out);   /* the guard classes Object's marked method qm is for, into out (6 at most) */
+int root_name_both(Compiler *c, const char *qm);   /* the program defines qm in a builtin class or a module and in Object, Kernel or BasicObject too: a boxed call of it keeps to the plain default */
 int root_guard_admits(Compiler *c, int k, const char *qm, const char *bcls);   /* may a value of builtin class bcls (NULL: a program object) call Object's method qm, which a guard class's reopening gave Object */
 int root_guard_marked(Compiler *c, const char *qm);   /* Object's method qm was moved from a guard class's reopening */
 int root_guard_hides(Compiler *c, int cid, const char *qm);   /* the name program class cid reaches is Object's method moved from a guard class: no instance of cid is a receiver of it */

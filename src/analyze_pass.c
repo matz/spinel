@@ -33213,6 +33213,70 @@ static int const_recv_cmethod_mi(Compiler *c, int call, int recv, const char *na
   return cid >= 0 ? call_target(c, call, cid, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* The method `super` at u hands method mi's block on to: -1 where u gives a
+   block of its own. */
+static int super_block_target(Compiler *c, int mi, int u) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  int ba = nt_ref(nt, u, "block");
+  if (ba >= 0) {
+    int bx = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
+    if (nt_kind(nt, ba) != NK_BlockArgumentNode || (bx >= 0 && (!m->blk_param || nt_kind(nt, bx) != NK_LocalVariableReadNode ||
+        !nt_str(nt, bx, "name") || !sp_streq(nt_str(nt, bx, "name"), m->blk_param)))) return -1;
+  }
+  int t = cplan_super_target(c, u, m, NULL);
+  return t != mi ? t : -1;
+}
+
+/* Per method, the distinct methods its supers hand its block on to, each with
+   one such super. Made once for a program's shape: asked per call, a walk of
+   the supers grew with the calls times the supers. */
+typedef struct { int t, u, next; } SuperBlk;
+static struct {
+  SuperBlk *e;
+  int *head, n, cap, ns;
+  unsigned long long key[4];
+} g_sblk;
+static int super_block_first(Compiler *c, int mi) {
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  unsigned long long key[4] = { nt_kind_gen(c->nt, NK_SuperNode) + ((unsigned long long)nt_kind_gen(c->nt, NK_ForwardingSuperNode) << 32),
+                                (unsigned long long)c->nscope_rewrites, comp_class_shape_gen(), (unsigned long long)c->ver_built };
+  if (!g_sblk.head || g_sblk.ns != c->nscopes || memcmp(key, g_sblk.key, sizeof key) != 0) {
+    free(g_sblk.head);
+    g_sblk.ns = c->nscopes;
+    g_sblk.head = sp_xmalloc(sizeof(int) * (size_t)(g_sblk.ns + 1));
+    memset(g_sblk.head, -1, sizeof(int) * (size_t)(g_sblk.ns + 1));
+    g_sblk.n = 0;
+    memcpy(g_sblk.key, key, sizeof key);
+    for (int i = 0; i < 2; i++)
+      NT_FOREACH_KIND(c->nt, sk[i], u) {
+        int si = (int)(comp_scope_of(c, u) - c->scopes);
+        if (si < 0 || si >= g_sblk.ns) continue;
+        int t = super_block_target(c, si, u), k = g_sblk.head[si];
+        if (t < 0) continue;
+        while (k >= 0 && g_sblk.e[k].t != t) k = g_sblk.e[k].next;
+        if (k >= 0) continue;
+        if (g_sblk.n == g_sblk.cap) {
+          g_sblk.cap = g_sblk.cap ? g_sblk.cap * 2 : 16;
+          g_sblk.e = sp_xrealloc(g_sblk.e, sizeof *g_sblk.e * (size_t)g_sblk.cap);
+        }
+        g_sblk.e[g_sblk.n] = (SuperBlk){ t, u, g_sblk.head[si] };
+        g_sblk.head[si] = g_sblk.n++;
+      }
+  }
+  return mi >= 0 && mi < g_sblk.ns ? g_sblk.head[mi] : -1;
+}
+
+/* Does method mi's block reach a yield or a &blk through a super? */
+static int super_reaches_yield(Compiler *c, int mi, int depth) {
+  if (depth > 4) return 0;
+  for (int k = super_block_first(c, mi); k >= 0; k = g_sblk.e[k].next) {
+    int t = g_sblk.e[k].t;
+    if (cplan_forwarded_yield_target(c, t) >= 0 || super_reaches_yield(c, t, depth + 1)) return 1;
+  }
+  return 0;
+}
+
 /* Every place the block `call` hands to method ymi is called -- a yield, a
    `blk.call` (block_sites), through a pure `...` forwarder
    (cplan_forwarded_yield_target), and through a call ymi hands its own `&blk` on
@@ -33222,8 +33286,14 @@ static int method_obj_body_sites(Compiler *c, int ymi, int call, int depth,
                                 int (*visit)(Compiler *, int, const int *, int, void *), void *ctx) {
   const NodeTable *nt = c->nt;
   int y = cplan_forwarded_yield_target(c, ymi);
-  if (y < 0) return 0;
   int changed = 0;
+  /* (the walk below may remake the index, so the next entry is read first) */
+  for (int k = super_block_first(c, y >= 0 ? y : ymi), next; k >= 0; k = next) {
+    int t = g_sblk.e[k].t, u = g_sblk.e[k].u;
+    next = g_sblk.e[k].next;
+    changed |= method_obj_block_sites_each(c, t, u, depth + 1, visit, ctx);
+  }
+  if (y < 0) return changed;
   const int *sites = NULL;
   int ns = block_sites(c, y, &sites);
   for (int k = 0; k < ns; k++) {
@@ -34423,7 +34493,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (io_block || (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0)) {
+    if (io_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;

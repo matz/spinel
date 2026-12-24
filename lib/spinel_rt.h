@@ -10623,6 +10623,12 @@ static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
 /* the gap test of a call no arm was written for (sp_poly_cold.c) */
 sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm, int argc);
+/* Is v of one of the kinds given as bits: its tag's in `tags` (SP_TAG_OBJ's for an instance of a program class), a
+   builtin object's -cls_id in `kinds`? */
+static SP_INLINE SP_UNUSED sp_bool sp_poly_kind_in(sp_RbVal v, unsigned tags, unsigned long long kinds) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0) return (tags >> v.tag) & 1;
+  return v.cls_id > -64 && ((kinds >> -v.cls_id) & 1);
+}
 /* is_a?/instance_of? for a poly value against a RUNTIME class value `cls` (a
    method param or other non-literal). The class's name drives the check: exact
    name match for instance_of? (and same-class is_a?), plus the builtin-ancestry

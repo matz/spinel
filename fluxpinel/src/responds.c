@@ -403,6 +403,24 @@ static int fx_row_singleton(const char *cls, const char *name) {
   return fx_row_method(module ? "Module" : "Class", name);
 }
 
+/* Whether CRuby has the method above the builtin class cls: in a superclass or a module of one. */
+static int fx_builtin_above(const char *cls, const char *name) {
+  static const char *const numeric[] = { "%", "<", "<=", ">", ">=", "coerce", "div", "divmod", "fdiv", "modulo", "quo",
+                                         "remainder", NULL };
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row || fx_kernel_private(name) || !strcmp(name, "id2name")) return 1;   /* (or a class that the table does not have) */
+  for (const FxRespondRow *r = row; r; r = r->super ? fx_rs_row(r->super) : NULL) {
+    if (r != row && fx_row_method(r->name, name)) return 1;
+    for (int i = 0; r->anc[i]; i++)
+      if (strcmp(r->anc[i], cls) && fx_row_method(r->anc[i], name)) return 1;
+    if (!strcmp(r->name, "Array") || !strcmp(r->name, "Hash") || !strcmp(r->name, "Range"))
+      if (!strcmp(name, "include?") || !strcmp(name, "member?")) return 1;   /* of Enumerable */
+  }
+  if (!strcmp(cls, "Integer") || !strcmp(cls, "Float") || !strcmp(cls, "Rational") || !strcmp(cls, "Complex"))
+    for (int i = 0; numeric[i]; i++) if (!strcmp(name, numeric[i])) return 1;
+  return 0;
+}
+
 /* Whether CRuby has a builtin method of name among the entries that a
    super from m searches. Such a super never reaches method_missing. */
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,

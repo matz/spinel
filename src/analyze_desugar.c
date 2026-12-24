@@ -59690,21 +59690,35 @@ static void mo_take_cond_arms(NodeTable *nt, int n0, int n, int **out, int *nout
 
 /* Where the branch of a def under a condition of a name the guard class's builtin has did not run, the builtin's
    method answers (`class Regexp; case x when 1 then def source`): `self.m(a, b)` past Object's method, for a def of
-   required parameters alone; NotImplementedError for any other, -1 when the builtin has no method of the name. */
+   required parameters alone; NotImplementedError for any other, -1 when neither the builtin nor a class above it below Object has the name. */
 /* (A name a program's module among g's ancestors also defines, `module Comparable; def m` beside `class Complex;
    def m`, called on a Complex ahead of the reopening: CRuby answers with the module's method, this raises
    NoMethodError. `Comparable.instance_method(:m).bind_call(self)` here does not reach it, a program module's
    method being compiled for a Complex only where the call names it; an else that calls a Complex copy of the
    module's method would.) */
-static int mo_builtin_else(NodeTable *nt, int d, const char *g, const char *mname) {
-  if (!builtin_owns_instance_method(g, mname)) return -1;
+/* does g's builtin, or a class above it below Object that takes the def's n required arguments, have mname? */
+static int mo_builtin_has(Compiler *c, const char *g, const char *mname, int n) {
+  if (builtin_owns_instance_method(g, mname)) return 1;
+  if (root_name_both(c, mname) || !builtin_answers_ahead_of(g, mname, "Object")) return 0;
+  int lo = -1, hi = -1;
+  const char *le, *he;
+  return builtin_class_arity_spec(g, mname, &lo, &hi, &le, &he) && n >= lo && n <= hi;
+}
+/* the count of def d's parameters where all are plain required ones, else -1 */
+static int mo_required_count(const NodeTable *nt, int d) {
   int pn = nt_ref(nt, d, "parameters"), rn = 0, on = 0, qn = 0, kn = 0;
-  const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
-  if (pn >= 0) { nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn); }
-  int plain = pn < 0 || (!on && !qn && !kn && nt_ref(nt, pn, "rest") < 0 && nt_ref(nt, pn, "keyword_rest") < 0 &&
-                         nt_ref(nt, pn, "block") < 0);
+  if (pn < 0) return 0;
+  const int *rs = nt_arr(nt, pn, "requireds", &rn);
+  nt_arr(nt, pn, "optionals", &on); nt_arr(nt, pn, "posts", &qn); nt_arr(nt, pn, "keywords", &kn);
+  int plain = !on && !qn && !kn && nt_ref(nt, pn, "rest") < 0 && nt_ref(nt, pn, "keyword_rest") < 0 && nt_ref(nt, pn, "block") < 0;
   for (int i = 0; plain && i < rn; i++) plain = nt_kind(nt, rs[i]) == NK_RequiredParameterNode && nt_str(nt, rs[i], "name");
-  if (!plain) {
+  return plain ? rn : -1;
+}
+static int mo_builtin_else(Compiler *c, NodeTable *nt, int d, const char *g, const char *mname) {
+  if (!mo_builtin_has(c, g, mname, mo_required_count(nt, d))) return -1;
+  int pn = nt_ref(nt, d, "parameters"), rn = 0;
+  const int *rs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (mo_required_count(nt, d) < 0) {
     char msg[300];
     snprintf(msg, sizeof msg, "%s#%s defined under a condition that did not run: the builtin method it would "
                               "override is not reached from here", g, mname);
@@ -59772,7 +59786,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         nt_node_set_ref(nt, wk, "value", fwd_new_node_like(nt, d, "TrueNode"));
         nt_node_set_str(nt, d, "mo_cond_mark", mark);
         keep[nk++] = wk;
-        if (!builtin_owns_instance_method(g, nt_str(nt, d, "name"))) {
+        if (!mo_builtin_has(c, g, nt_str(nt, d, "name"), mo_required_count(nt, d))) {
           SP_VEC_ENSURE(rtq, crtq, nrtq + 1, 8);
           rtq[nrtq].name = nt_str(nt, d, "name"); rtq[nrtq].g = g; rtq[nrtq].mark = nt_str(nt, d, "mo_cond_mark");
           nrtq++;
@@ -59832,6 +59846,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       }
       int ifn = fwd_new_node_like(nt, d, "IfNode");
       int pred = mo_guard_pred(nt, d, g);
+      nt_node_set_int(nt, pred, "mo_isa", 1);   /* (tested by kind: emit_guard_kind_test) */
       if (cmark) {
         int both = fwd_new_node_like(nt, d, "AndNode"), rd = fwd_new_node_like(nt, d, "GlobalVariableReadNode");
         nt_node_set_str(nt, rd, "name", cmark);
@@ -59848,7 +59863,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
       nt_node_set_ref(nt, ifn, "statements", st);
       int els = fwd_new_node_like(nt, d, "ElseNode");
       int est = fwd_new_node_like(nt, d, "StatementsNode");
-      int rc, bel = cmark && prev < 0 ? mo_builtin_else(nt, d, g, mname) : -1, last = ifn;
+      int rc, bel = cmark && prev < 0 ? mo_builtin_else(c, nt, d, g, mname) : -1, last = ifn;
       /* (a def under a condition of a builtin's name: the builtin's method, for a value of the class alone. A
          later def's branch goes in front of it, ahead of the earlier ones) */
       if (bel >= 0) {
@@ -62607,6 +62622,57 @@ static void mo_fold_defaults(Compiler *c, NodeTable *nt, int odef, const int *ov
       nt_node_set_ref(nt, io[j], "value", tail);
     }
   }
+}
+
+/* The names the program defines both in a builtin class, or in a module, and in Object, at the top level, in Kernel or
+   in BasicObject (or a module and one of the others), before a pass moves a def (root_name_both). A def that a pass has yet to make of an
+   alias, an accessor or a define_method counts as one. */
+static void both_note(SpStrSet *side, SpStrSet *both, int k, const char *nm) {
+  if (!nm || !*nm) return;
+  sp_strset_add_copy(&side[k], nm, 64);
+  for (int j = 0; j < 3; j++) if (j != k && sp_strset_has(&side[j], nm)) sp_strset_add_copy(both, nm, 16);
+}
+static void both_walk(NodeTable *nt, int id, SpStrSet *side, SpStrSet *both, int k) {
+  if (id < 0) return;
+  NodeKind nk = nt_kind(nt, id);
+  if (nt_is_class_or_mod_kind(nk) || nk == NK_SingletonClassNode) return;
+  if (nk == NK_DefNode) {
+    if (nt_ref(nt, id, "receiver") < 0 && !nt_int(nt, id, "node_bi", 0)) both_note(side, both, k, nt_str(nt, id, "name"));
+    return;
+  }
+  if (nk == NK_AliasMethodNode) both_note(side, both, k, yic_literal_name(nt, nt_ref(nt, id, "new_name")));
+  else if (nk == NK_CallNode) {
+    static const char *const mk[] = { "define_method", "alias_method", "attr_reader", "attr_accessor", "attr_writer", "attr", "delegate", "def_delegator", "def_delegators", NULL };
+    const char *cn = nt_str(nt, id, "name");
+    int hit = 0;
+    for (int i = 0; cn && mk[i] && !hit; i++) hit = sp_streq(cn, mk[i]);
+    int ac = 0; const int *av = hit ? nt_call_args(nt, id, &ac) : NULL;
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_SymbolNode || ak == NK_StringNode) both_note(side, both, k, yic_literal_name(nt, av[i]));
+    }
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); ) both_walk(nt, ch, side, both, k);
+}
+int note_root_names_both(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  SpStrSet side[3] = {{0}};   /* a builtin class's, a module's, Object's or Kernel's */
+  if (!c->both_names) c->both_names = sp_xcalloc(1, sizeof(SpStrSet));
+  int n0 = nt->count;
+  for (int m = 0; m < n0; m++) {
+    int mod = nt_kind(nt, m) == NK_ModuleNode;
+    /* (a top-level def is Object's, which a `public` there opens to a call with a receiver) */
+    if (nt_kind(nt, m) == NK_ProgramNode && !nt_int(nt, m, "node_bi", 0)) both_walk(nt, m, side, c->both_names, 2);
+    if ((!mod && nt_kind(nt, m) != NK_ClassNode) || nt_int(nt, m, "node_bi", 0)) continue;
+    const char *cn = class_def_key(c, m);
+    if (!cn) continue;
+    int root = sp_streq(cn, "Object") || sp_streq(cn, "Kernel") || sp_streq(cn, "BasicObject");
+    if (!root && !mod && builtin_core_class_slot(cn) < 0 && !is_builtin_class_name(cn)) continue;
+    both_walk(nt, class_def_body(nt, m), side, c->both_names, root ? 2 : mod ? 1 : 0);
+  }
+  for (int j = 0; j < 3; j++) sp_strset_free_owned(&side[j]);
+  return 0;
 }
 
 int desugar_object_method_builtin_overrides(Compiler *c) {

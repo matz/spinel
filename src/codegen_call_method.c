@@ -4840,12 +4840,12 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     buf_puts(b, mi >= 0 || bop || priv ? "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new_d(" : "sp_bm_set_thunk(sp_bm_set_abi(sp_bound_method_new(");
     if (self_rooted) buf_printf(b, "_t%d", self_tmp);
     else if (recv >= 0 && repr_as_ty(c, recv) == TY_CLASS) buf_puts(b, "NULL");
-    /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float a private builtin binds: one bound here
-       has no wrapper, so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
+    /* (a Range, a Complex or a Rational is a value, not a pointer the self slot takes, nor a Float: one bound here
+       has no wrapper (a private builtin's, or a name Float lacks), so the bind raises; its receiver runs for its effects -- as a statement ahead of the constructor, whose
        other argument holds the raise, as C does not order a call's arguments) */
     /* (nor is a receiver with no value, one that raises first (`a.method(:m)` with `a` undefined): it runs as a
        statement too, and the self slot is never read) */
-    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || (priv && repr_as_ty(c, recv) == TY_FLOAT) ||
+    else if (recv >= 0 && (bm_value_struct_ty(repr_as_ty(c, recv)) || repr_as_ty(c, recv) == TY_FLOAT ||
                            ty_is_nil_void_or_unknown(repr_as_ty(c, recv))) &&
              repr_of(c, recv).kind != RK_BOXED) {
       Buf rv; memset(&rv, 0, sizeof rv);

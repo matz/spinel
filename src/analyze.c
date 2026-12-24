@@ -32672,6 +32672,11 @@ static int narrow_params_from_arrays(Compiler *c) {
     }
   }
 
+  /* So is a call of initialize by its name (`made.send(:initialize, n, x)`,
+     lowered to the call): more than one class defines one, so no unique
+     scope answers it below. */
+  if (an_calls_named_first(c, "initialize") >= 0 && !anh_has(&supern, "initialize")) anh_add(&supern, "initialize");
+
   /* The unique scope of each method name, hashed once: resolving it per call
      site scanned every scope, and a pass over every call site grew
      quadratically with the program (scale-test). */
@@ -32703,7 +32708,16 @@ static int narrow_params_from_arrays(Compiler *c) {
       if (un && sp_streq(un, "new")) {
         static ACallTargets ctg;
         an_call_targets_of(c, u, &ctg);
-        for (int k = 0; k < ctg.n && ntg < 2; k++) tgt[ntg++] = ctg.v[k];
+        /* (a class with a `new` of its own hands initialize what that
+           method passes, not what this call does) */
+        int nr = nt_ref(nt, u, "receiver");
+        int nci = nr >= 0 && nt_is_const_ref_kind(nt_kind(nt, nr)) ? const_node_class_index(c, nr) : -1;
+        int own_new = nci >= 0 && cplan_user_new(c, u, nci) >= 0;
+        for (int k = 0; k < ctg.n && ntg < 2; k++) {
+          int cm = ctg.v[k];
+          if (own_new && cm >= 0 && cm < c->nscopes && !c->scopes[cm].is_cmethod) continue;
+          tgt[ntg++] = cm;
+        }
       }
       else if (byname >= 0) tgt[ntg++] = byname;
     }

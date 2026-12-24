@@ -9240,10 +9240,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   if (argc > 16 || nt_argv_has_splat(nt, argv, argc) || (nt_argv_kwh(nt, argv, argc) >= 0 && !cvb_mask_call(nt, id)) ||
       bop_class_answers(nm, argc, 0)) return 0;
   for (int a = 0; a < argc; a++) if (nt_kind(nt, argv[a]) == NK_BlockArgumentNode) return 0;
-  /* a Kernel function given fewer arguments than it takes (spawn, exec, load, select, putc with none): its
-     arm is CRuby's ArgumentError, written out, as the call would lose its receiver (desugar_kernel_recv)
-     to a bare call no lowering takes -- a program's own `rel.spawn` or `item.load` was refused */
-  const char *kernel_short = kernel_fn_too_few(nm, argc);
+  /* a Kernel function given a count of arguments it does not take (spawn, exec, load, select, putc with none, a
+     dataset's `select` of six columns): its arm is CRuby's ArgumentError, written out, as the call would lose its
+     receiver (desugar_kernel_recv) to a bare call no lowering takes -- a program's own `rel.spawn` or `item.load`
+     was refused */
+  const char *kernel_count = kernel_fn_miscounted(nm, argc);
   const char **arms = NULL;
   int *armk = NULL;
   int na = 0, cap = 0, time_arm = 0;
@@ -9414,7 +9415,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     int kc2 = nt_clone_subtree(nt, kc);
     if (kref != CLASS_REF_NONE) comp_node_set_class(c, kc2, kref);
     int arm;
-    if (kernel_short && armk[i] < 0 && sp_streq(arms[i], "Kernel")) arm = cvb_argument_error(c, argc, kernel_short);
+    if (kernel_count && armk[i] < 0 && sp_streq(arms[i], "Kernel")) arm = cvb_argument_error(c, argc, kernel_count);
     else {
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);

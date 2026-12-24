@@ -3879,6 +3879,18 @@ const char *kernel_fn_too_few(const char *m, int argc) {
     if (sp_streq(m, kernel_fn_counts[i].name)) return argc < kernel_fn_counts[i].min ? kernel_fn_counts[i].expected : NULL;
   return NULL;
 }
+/* ...or where argc is not a count it takes, too many as well: the last number of `expected` ("1..4", "1") is the
+   most, and none ("1+") no limit */
+const char *kernel_fn_miscounted(const char *m, int argc) {
+  const char *few = kernel_fn_too_few(m, argc);
+  if (few) return few;
+  for (size_t i = 0; m && i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0]; i++) {
+    if (!sp_streq(m, kernel_fn_counts[i].name)) continue;
+    const char *e = kernel_fn_counts[i].expected, *dots = strstr(e, "..");
+    return !strchr(e, '+') && argc > atoi(dots ? dots + 2 : e) ? e : NULL;
+  }
+  return NULL;
+}
 /* The i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_fn_counted_at(int i) {
   return i >= 0 && (size_t)i < sizeof kernel_fn_counts / sizeof kernel_fn_counts[0] ? kernel_fn_counts[i].name : NULL;

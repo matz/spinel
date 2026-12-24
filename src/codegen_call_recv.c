@@ -8697,6 +8697,15 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
                  re_pat_name(pi), r, re_pat_name(pi), tnm);
     }
   }
+  else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0 && repr_as_ty(c, argv[1]) == TY_POLY) {
+    /* s[/re/, k] with k boxed: once the pattern matches, a String or a Symbol names a group, anything else is
+       the index its Integer conversion gives (sp_re_last_group_v, as CRuby reads the backref after the search) */
+    int pi = re_lit_index(c, argv[0]);
+    int tk = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tk); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_re_match(%s, %s) >= 0 ? sp_re_last_group_v(_t%d) : NULL; })",
+               tk, re_pat_name(pi), r, tk);
+  }
   else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0) {
     /* s[/re/, n] -> capture group n (0 = whole match), or nil */
     int pi = re_lit_index(c, argv[0]);

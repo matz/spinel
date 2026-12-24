@@ -9356,6 +9356,20 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
+    /* (a builtin module the class or one above it includes: its methods, by the runtime's table, past the program's
+       own and Kernel's rows, for a name the run time gives) */
+    static const char *const refl_bmods[] = { "Comparable", "Enumerable", NULL };
+    for (int q = 0; refl_bmods[q]; q++) {
+      int inc = 0;
+      for (int u = k, n = 0; !inc && u >= 0 && u < c->nclasses && n < c->nclasses; u = c->classes[u].parent, n++) {
+        inc = q == 0 ? comp_comparable_reaches(c, u) : comp_enum_reaches(c, u);
+        if (u == c->classes[u].parent) break;
+      }
+      if (!inc) continue;
+      buf_printf(&rows, "      if (inherit) { int _vo = 0; int _bv = sp_core_method_vis(\"%s\", name, 0, &_vo); "
+                        "if (_bv > 0) return (_bv & mask) != 0; }\n", refl_bmods[q]);
+      nrows++;
+    }
     if (nrows) {
       buf_printf(b, "    case %d:\n", k);
       buf_puts(b, rows.p);

@@ -26743,6 +26743,9 @@ static int bool_side_unanswered(Compiler *c, int id) {
          !reopened_owns(c, id, "Object", nm) && !reopened_owns(c, id, "Kernel", nm) &&
          !reopened_owns(c, id, "BasicObject", nm) && !toplevel_def(c, id, nm);
 }
+/* (the call's block as the proc temp a side's `&b` takes where its method keeps the block without yielding:
+   hoisted once for both sides, emit_call_bool_sides) */
+static int g_bool_side_proc;
 static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int boxed, int ow, Buf *b) {
   Buf nb; memset(&nb, 0, sizeof nb);
   TyKind t;
@@ -26794,6 +26797,7 @@ static void emit_bool_side(Compiler *c, int id, int recv, int tb, int mi, int bo
     ArmDflt sv_arm = arm_dflt_enter(self, &c->scopes[mi]);
     emit_args_filled(c, mi, nt_ref(c->nt, id, "arguments"), ", ", &nb);
     arm_dflt_leave(sv_arm);
+    if (g_bool_side_proc && c->scopes[mi].blk_param && c->scopes[mi].blk_param[0]) buf_printf(&nb, ", _t%d", g_bool_side_proc);
     buf_puts(&nb, ")");
     /* (boxed, the method's answer is boxed as its own return is: an
        Integer or Float that can be nil keeps its nil) */
@@ -26855,15 +26859,16 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   if (id != g_cg.loop.brk_skip_id && call_breaks(c, id)) return 0;
   /* (a call with a block reaches a yielding side's method through its
      proc form, which only a yielding method has: one that keeps its `&b`
-     without yielding stays on the old path) */
-  if (nt_ref(c->nt, id, "block") >= 0) {
-    int ytm, yfm;
-    if (cplan_bool_sides(c, id, &ytm, &yfm) &&
-        ((ytm >= 0 && !c->scopes[ytm].yields && c->scopes[ytm].blk_param && c->scopes[ytm].blk_param[0]) ||
-         (yfm >= 0 && !c->scopes[yfm].yields && c->scopes[yfm].blk_param && c->scopes[yfm].blk_param[0]))) return 0;
-  }
+     without yielding takes the block as a proc, made once for both sides) */
   const CallPlan pl = cplan_user(c, id);
   if (pl.via != UC_REOPEN || pl.dispatch != CP_SWITCH || !cplan_bool_sides(c, id, &tmi, &fmi)) return 0;
+  int bblk = nt_ref(c->nt, id, "block");
+  int keeps = (tmi >= 0 && !c->scopes[tmi].yields && c->scopes[tmi].blk_param && c->scopes[tmi].blk_param[0]) ||
+              (fmi >= 0 && !c->scopes[fmi].yields && c->scopes[fmi].blk_param && c->scopes[fmi].blk_param[0]);
+  /* (a block argument other than a literal block, `&pr`, stays on the old path) */
+  if (keeps && (bblk < 0 || nt_kind(c->nt, bblk) != NK_BlockNode)) return 0;
+  int sv_bsp = g_bool_side_proc;
+  g_bool_side_proc = keeps ? hoist_block_proc(c, bblk) : 0;
   Repr result = repr_of(c, id);
   int handle = result.kind != RK_BOXED && result.as_ty == TY_STRING;
   int boxed = result.kind == RK_BOXED || handle;
@@ -26876,6 +26881,7 @@ static int emit_call_bool_sides(Compiler *c, int id, Buf *b) {
   Buf fpre; memset(&fpre, 0, sizeof fpre); g_pre = &fpre;
   emit_bool_side(c, id, recv, tb, fmi, boxed, ow, &fv);
   g_pre = sv;
+  g_bool_side_proc = sv_bsp;
   /* each side's own hoisted lines run inside its branch */
   if (handle) buf_puts(b, "sp_poly_as_strbuf(");
   buf_printf(b, "({ int _t%d = ", tb);

@@ -42834,6 +42834,18 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
   /* A PARAMETER bound from such a value carries nil into the callee,
      where boxing it (`other.inspect`, `x == other`) has the same problem the
      local marking exists to prevent. */
+  /* (so does the value of a conditional attribute write, `o.n &&= nil`, which the writer takes: a call of no call
+     node, infer_conditional_writer_param) */
+  static const NodeKind cwk[] = { NK_CallAndWriteNode, NK_CallOrWriteNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, cwk[q], id) {
+      int wr = nt_ref(nt, id, "receiver"), wv = nt_ref(nt, id, "value");
+      const char *wn = nt_str(nt, id, "name");
+      TyKind wrt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
+      if (wv < 0 || !wn || !ty_is_object(wrt)) continue;
+      int wmi = call_target(c, id, ty_object_class(wrt), wn, CT_WRITER, NULL);
+      if (wmi >= 0) changed |= mark_nullable_params_of_args(c, &wv, 1, wmi);
+    }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int recv = nt_ref(nt, id, "receiver");
     int mi = recv < 0 ? comp_self_call_mi(c, id, nt_str(nt, id, "name"))

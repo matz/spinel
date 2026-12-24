@@ -20113,7 +20113,8 @@ static int infer_hash_aset_call(Compiler *c, int id) {
   for (int j = 0; j < (merge ? ac : 1); j++) {
     TyKind t = merge ? infer_type(c, av[j]) : TY_UNKNOWN;
     TyKind hk = merge ? ty_hash_key(t) : infer_type(c, av[0]);
-    TyKind hv = merge ? ty_hash_val(t) : infer_type(c, av[1]);
+    /* (a yield whose blocks answer different kinds stores any of them: the node's own type is one block's) */
+    TyKind hv = merge ? ty_hash_val(t) : yield_aware_elem_ty(c, av[1]);
     if (hk == TY_UNKNOWN || hv == TY_UNKNOWN) continue;
     for (int i = 0; i < f->memo[m].nhash; i++) changed |= widen_hash_arg_for_store(c, f->memo[m].hash[i], hk, hv);
   }

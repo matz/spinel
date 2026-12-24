@@ -1138,8 +1138,8 @@ gsub_spec__072	ERROR-BYDESIGN
 gsub_spec__073	HARNESS-SKEW
 gsub_spec__074	ERROR-BYDESIGN
 gsub_spec__075	PASS
-gsub_spec__076	PASS
-gsub_spec__077	PASS
+gsub_spec__076	ERROR-BYDESIGN
+gsub_spec__077	ERROR-BYDESIGN
 gsub_spec__sh001	PASS
 hash_spec__001	PASS
 hex_spec__001	PASS

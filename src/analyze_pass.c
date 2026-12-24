@@ -43,6 +43,7 @@ static int boxed_store_widens(int how, int fit, TyKind arr) {
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+int value_reads_attr_slot(Compiler *c, int v);
 
 /* True when `recv` reads an ivar/local that has at least one direct write of a
    numeric scalar (an Integer/Float literal, or a numeric-inferred value). Used
@@ -1484,13 +1485,15 @@ static const NodeKind ivn_write_kinds[5] = {
   NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode};
 
 static void ivn_reset(IvnSet *v) {
+  /* (the set's own copies: inherit_members frees and replaces a class's ivar names) */
+  for (int i = 0; i < v->names.n; i++) free((char *)v->names.key[i]);
   anh_free(&v->names); free(v->head); free(v->cls); free(v->next);
   memset(v, 0, sizeof *v);
 }
 
 static void ivn_note(IvnSet *v, const char *nm, int cls) {
   int k = anh_find(&v->names, nm);
-  if (k < 0) { anh_add(&v->names, nm); k = anh_find(&v->names, nm); }
+  if (k < 0) { anh_add(&v->names, sp_xstrdup(nm)); k = anh_find(&v->names, nm); }
   if (k >= v->hcap) {
     int nc = v->hcap ? v->hcap * 2 : 64;
     while (nc <= k) nc *= 2;
@@ -2187,6 +2190,8 @@ static int infer_case_pattern_locals(Compiler *c) {
           const char *lnm = nt_str(nt, el, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
           if (!lv || lv->is_param || lv->is_block_param) continue;
+          /* A numeric array holds nil in a gap, which the element may bind */
+          if (ty_is_num_array(array_scrutinee) && !lv->rbs_seeded) lv->nullable_int = 1;
           /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
              binding is poly -- not int. TY_INT here reinterpreted a boxed
              element's bits and produced garbage. An object scrutinee's elements
@@ -4968,6 +4973,53 @@ static int widen_ivar_array_params(Compiler *c, const IvarWriteIndex *ivw, int c
     if (!ws || ws->class_id != cls) continue;
     int wv = nt_ref(nt, wi, "value");
     if (unassigned_param_read(c, ws, wv) >= 0) changed |= widen_arg_array(c, wv);
+  }
+  return changed;
+}
+
+/* The same for every ivar another write made the general Array (`@c = [1, "s"]`, an instance_variable_set): a parameter
+   it is assigned hands over its callers' Array itself, not a copy converted to the slot's kind. */
+static int ivar_node_class(Compiler *c, int id);
+/* Does a call by the name of method s pass its parameter pn a parameter an RBS signature types (or one handed on from
+   there)? Its caller's Array cannot widen, and a widened parameter would be refused it. */
+static int param_from_rbs_caller(Compiler *c, Scope *s, const char *pn, int depth) {
+  const NodeTable *nt = c->nt;
+  int pi = -1;
+  for (int i = 0; i < s->nparams; i++) if (s->pnames[i] && sp_streq(s->pnames[i], pn)) pi = i;
+  if (pi < 0 || !s->name || depth > 8) return 0;
+  const char *cn = sp_streq(s->name, "initialize") ? "new" : s->name;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, cn)) continue;
+    int n = 0;
+    const int *av = nt_call_args(nt, id, &n);
+    if (pi >= n || nt_kind(nt, av[pi]) != NK_LocalVariableReadNode) continue;
+    /* (a call on an object of a class apart from the method's runs another) */
+    int r = nt_ref(nt, id, "receiver"), rc = -1;
+    if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) rc = const_node_class_index(c, r);
+    else if (r >= 0 && ty_is_object(infer_type(c, r))) rc = ty_object_class(infer_type(c, r));
+    if (rc >= 0 && s->class_id >= 0 && !comp_class_is_module(c, &c->classes[s->class_id]) &&
+        !is_descendant(c, rc, s->class_id) && !is_descendant(c, s->class_id, rc)) continue;
+    Scope *as = comp_scope_of(c, av[pi]);
+    const char *an = nt_str(nt, av[pi], "name");
+    LocalVar *al = as && an ? scope_local(as, an) : NULL;
+    if (!al || !al->is_param) continue;
+    if (al->rbs_seeded || (as != s && param_from_rbs_caller(c, as, an, depth + 1))) return 1;
+  }
+  return 0;
+}
+static int widen_general_ivar_params(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, wi) {
+    Scope *ws = comp_scope_of(c, wi);
+    int wv = nt_ref(nt, wi, "value"), cls = ivar_node_class(c, wi);
+    if (!ws || cls < 0 || unassigned_param_read(c, ws, wv) < 0) continue;
+    int iv = comp_ivar_index(&c->classes[cls], nt_str(nt, wi, "name"));
+    TyKind t = infer_type(c, wv);
+    if (iv < 0 || c->classes[cls].ivar_types[iv] != TY_POLY_ARRAY || !ty_is_array(t) || t == TY_POLY_ARRAY ||
+        ty_is_ptr_array(t) || param_from_rbs_caller(c, ws, nt_str(nt, wv, "name"), 0)) continue;
+    changed |= widen_arg_array(c, wv);
   }
   return changed;
 }
@@ -9790,15 +9842,24 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     /* #10058: a local a boxed push makes the general Array (`c = r; c << x` with x of a kind the run time
        decides) holds what its writes assign, which are that Array and no copy of it: the Arrays they can be
        widen where they are built (widen_arg_array), or the push went into a converted copy and was lost */
-    if (slot_lv && is_push && vt == TY_POLY && !slot_lv->is_param && ty_is_array(before) && before != TY_POLY_ARRAY &&
+    if (slot_lv && is_push && vt != TY_UNKNOWN && !slot_lv->is_param && ty_is_array(before) && before != TY_POLY_ARRAY &&
         !ty_is_ptr_array(before) && *slot == TY_POLY_ARRAY && !g_infer_optimistic) {
       int lsid = comp_scope_of(c, recv) ? (int)(comp_scope_of(c, recv) - c->scopes) : -1;
       const char *lnm = nt_str(nt, recv, "name");
+      int held = 0;
       for (int w = lsid >= 0 && lnm ? comp_lvw_first_valued(c, lsid, lnm) : -1; w >= 0; w = comp_lvw_next_valued(c, w, lsid, lnm)) {
         if (nt_kind(nt, w) != NK_LocalVariableWriteNode) continue;
         int wv = nt_ref(nt, w, "value");
-        if (wv >= 0 && ty_is_array(infer_type(c, wv)) && infer_type(c, wv) != TY_POLY_ARRAY) changed |= widen_arg_array(c, wv);
+        if (wv >= 0 && ty_is_array(infer_type(c, wv)) && infer_type(c, wv) != TY_POLY_ARRAY) {
+          int wc = widen_arg_array(c, wv);
+          changed |= wc;
+          if (!wc && value_reads_attr_slot(c, wv)) held = 1;
+        }
       }
+      /* (a reader's value that cannot widen where it is held, the receiver being perhaps a builtin's that answers the
+         name: the local stays the Array the slot is, and the push that does not fit is its TypeError; a converted copy
+         would take the push where the slot never sees it) */
+      if (held) lv_set_type(slot_lv, before);
     }
     /* An ivar hash the write does not fit widens to the poly-keyed variant,
        with the literals the ivar is assigned, as a write through its getter
@@ -9832,6 +9893,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       changed |= retype_ivar_empty_hash_literals(c, &ivw_ix, watch_cls, watch_nm, *slot);
   }
   wbas_share_end();
+  if (!g_infer_optimistic) changed |= widen_general_ivar_params(c);
   return changed | any;
 }
 
@@ -10643,8 +10705,9 @@ static TyKind local_write_ty(Compiler *c, int id, int stashed, LocalVar *lv_hint
     TyKind ct = cur ? lv_prior(cur, stashed) : TY_UNKNOWN; /* old type */
     if (ct == TY_STRING) newt = TY_STRING;
     /* A boxed addend can promote the accumulator at run time as well. */
-    else if (ty_is_numeric(ct) && (ty_is_numeric(vt) || vt == TY_POLY))
+    else if (ty_is_numeric(ct) && (ty_is_numeric(vt) || vt == TY_POLY || op_assign_widens(nt, id, vt)))
       newt = infer_op_assign_type(c, ct, id);
+    else if (op_assign_boxes_rational(nt, id, ct, vt)) newt = TY_POLY;
     /* `cmd += ["-c", dir]` with elements of another kind: a poly Array, as
        the binary `cmd = cmd + [...]` gives (infer_type's op-write rule) */
     else if (ty_is_array(ct) && ty_is_array(vt) && vt != ct &&
@@ -17062,6 +17125,22 @@ static int class_at_or_above(Compiler *c, int a, int k) {
   for (int x = a; x >= 0; x = c->classes[x].parent) if (x == k) return 1;
   return 0;
 }
+/* Is v a call of an attribute reader of a class the receiver may hold (`obj.items` with obj's class facts naming the
+   class, or a typed object's), the read of an ivar slot another holder still reaches? */
+int value_reads_attr_slot(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver");
+  if (!nm || r < 0) return 0;
+  TyKind rt = infer_type(c, r);
+  if (ty_is_object(rt)) return call_attr_target(c, -1, ty_object_class(rt), nm, 0, NULL);
+  const ClsSet *s = cls_fact_node(c, r);
+  if (!s || s->all) return 0;
+  for (int m = cls_set_next(s, -1); m >= 0; m = cls_set_next(s, m))
+    if (m < c->nclasses && call_attr_target(c, -1, m, nm, 0, NULL)) return 1;
+  return 0;
+}
 /* The classes whose attribute reader `nm` a read on receiver r may read,
    where the class facts say r may hold objects of more than one class
    (`o = cond ? k : q; o.v`): for each class of the set, the highest class
@@ -17069,7 +17148,8 @@ static int class_at_or_above(Compiler *c, int a, int k) {
    it shares, into sl (malloc'd, as many as the set has members), and their
    count. 0 for a set the facts do not bound, a Class object among its
    members, a builtin among them where a builtin may answer the name
-   (bop_any_answers; one that does not raises NoMethodError, reading no
+   (bop_instance_answers: a builtin's instance method, not a class method
+   such as Thread.list; one that does not raises NoMethodError, reading no
    slot), or a class of the set the name reaches another method of. A
    class of the set that answers the name by nothing, not by a
    method_missing and not as a builtin's method, raises NoMethodError too
@@ -17080,14 +17160,14 @@ static int class_at_or_above(Compiler *c, int a, int k) {
    too. With CT_WRITER in fl, the same for the attribute's writer. */
 static int recv_fact_attr_classes(Compiler *c, int r, const char *nm, unsigned fl, IvarSlots *sl) {
   const ClsSet *s = cls_fact_node(c, r);
-  if (!s || s->all || s->n == 0 || s->os || ((s->bv || cls_bk_any(s)) && bop_any_answers(nm))) return 0;
+  if (!s || s->all || s->n == 0 || s->os || ((s->bv || cls_bk_any(s)) && bop_instance_answers(nm))) return 0;
   int n = 0;
   int *out = sp_xmalloc(sizeof(int) * (size_t)s->n);
   sl->cls = out;
   for (int m = cls_set_next(s, -1); m >= 0; m = cls_set_next(s, m)) {
     if (m >= c->cls_fact_ncls || !cls_fact_bounded(c, m)) return 0;
     if (!call_attr_target(c, -1, m, nm, fl, NULL)) {
-      if (call_answers(c, -1, m, nm, fl, NULL) || call_target(c, -1, m, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || bop_any_answers(nm)) return 0;
+      if (call_answers(c, -1, m, nm, fl, NULL) || call_target(c, -1, m, METHOD_MISSING_NAME, CT_METHODS, NULL) >= 0 || bop_instance_answers(nm)) return 0;
       continue;
     }
     int top = m, i = 0;
@@ -34279,7 +34359,9 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
           else found = km;
         }
         if (several) return changed | block_params_box(c, block) | 2;
-        mi = found;
+        /* (the proc form's yields: it takes its parameters boxed) */
+        int pfm = found >= 0 ? scope_proc_form_of(c, found) : -1;
+        mi = pfm >= 0 ? pfm : found;
       }
       int recv_is_const = nt_is_const_ref_kind(nt_kind(nt, recv));
       /* Class.method { ... }: look up the class method. This is where the
@@ -35492,6 +35574,11 @@ int infer_block_params(Compiler *c) {
               sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
               sp_streq(name, "select!") || sp_streq(name, "filter!") ||
               sp_streq(name, "reject!") ||
+              /* the block of a boxed value's to_h, which the runtime walks as a proc (__to_h_blk,
+                 sp_poly_to_h_blk): an Array's element, a Hash's key and value, boxed. Left off, a param no other
+                 site typed took the Array its body's `e << x` reads it as, and the Integer the walk handed it was
+                 read as an Array pointer */
+              sp_streq(name, "__to_h_blk") ||
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */
@@ -35635,6 +35722,19 @@ static int scope_value_may_be_range(Compiler *c, int s) {
 /* Does this method's body end in a call that resolves to nothing -- no user
    method, no reader, no builtin the emitter knows? Codegen answers such a call
    with a NoMethodError raise, so the method never returns a value. */
+/* Is the tail of scope s a call of == or != the nullable marks typed poly (infer_call: an Integer or Float
+   reopening's method on a receiver that may be nil)? */
+static int scope_tail_nil_equality(Compiler *c, int s) {
+  const NodeTable *nt = c->nt;
+  int body = c->scopes[s].body;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  if (bn <= 0 || nt_kind(nt, bb[bn - 1]) != NK_CallNode) return 0;
+  int last = bb[bn - 1], recv = nt_ref(nt, last, "receiver");
+  const char *nm = nt_str(nt, last, "name");
+  return recv >= 0 && nm && is_eq_or_ne(nm) && infer_type(c, last) == TY_POLY &&
+         ty_is_int_or_float(infer_type(c, recv)) && nullable_int_value(c, recv);
+}
 static int scope_tail_unresolved_call(Compiler *c, int s) {
   const NodeTable *nt = c->nt;
   int body = c->scopes[s].body;
@@ -36620,9 +36720,12 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      Under promote a number's return does not box here either: what boxed
      its body is promote's own widening, which leaves a Bignum or a Float
      return as it is (an_phase_late_widen). */
+  /* (nor where the tail is an Integer or Float reopening's == or != the marks boxed: nil's boolean beside the
+     method's value, infer_call; under promote too, where the method answers a number) */
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
+      !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret)))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

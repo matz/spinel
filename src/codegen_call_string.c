@@ -337,6 +337,7 @@ static void emit_match_block_tail(Compiler *c, int id, int tm, int tr2, Buf *b) 
 }
 
 static void emit_numeric_match_nomethod(Compiler *c, int id, const char *name, int recv, TyKind rt, Buf *b) {
+  if (sp_streq(name, "!~")) name = "=~";   /* (Kernel#!~ calls =~) */
   const char *tn = rt == TY_FLOAT ? "Float" : "Integer";
   const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
   buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
@@ -362,8 +363,9 @@ static void emit_poly_eq_tilde_body(int tv, const char *pat, Buf *b) {
   buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_re_match_poly(%s, sp_rbval_string_bytes(_t%d))"
                 " : _t%d.tag == SP_TAG_SYM ? sp_re_match_poly(%s, sp_sym_to_s((sp_sym)_t%d.v.i))"
                 " : _t%d.tag == SP_TAG_NIL ? sp_box_nil()"
+                " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), sp_box_nil())"
                 " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), sp_box_nil()))",
-             tv, pat, tv, tv, pat, tv, tv, tv);
+             tv, pat, tv, tv, pat, tv, tv, tv, tv, tv);
 }
 
 static void emit_poly_ne_tilde(Compiler *c, int id, const char *pat, int recv, int root, Buf *b) {
@@ -378,8 +380,9 @@ static void emit_poly_ne_tilde(Compiler *c, int id, const char *pat, int recv, i
   buf_printf(b, " (sp_bool)(sp_rbval_is_string(_t%d) ? sp_re_match(%s, sp_rbval_string_bytes(_t%d)) < 0"
                 " : _t%d.tag == SP_TAG_SYM ? sp_re_match(%s, sp_sym_to_s((sp_sym)_t%d.v.i)) < 0"
                 " : _t%d.tag == SP_TAG_NIL ? 1"
+                " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX ? (sp_raise_cls(\"TypeError\", \"no implicit conversion of Regexp into String\"), 0)"
                 " : (sp_raise_nomethod(sp_nomethod_msg(\"=~\", _t%d)), 0)); })",
-             tv, pat, tv, tv, pat, tv, tv, tv);
+             tv, pat, tv, tv, pat, tv, tv, tv, tv, tv);
   if (boxed) buf_puts(b, ")");
 }
 
@@ -658,6 +661,7 @@ no_gsub_enum:
         }
         break;
       case MOP_NE_TILDE:
+        if (rt != TY_STRING && !rpoly) break;
         /* poly receiver `poly !~ /re/`: nil !~ is always true, a string tests the
            negated match; any other tag has no =~ so !~ raises NoMethodError. A
            non-poly (string) receiver keeps the direct negated-match emit. */
@@ -747,8 +751,8 @@ no_gsub_enum:
         buf_printf(&mb, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], &mb);
         buf_puts(&mb, "; ");
         if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
-        buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0), _t%d, _t%d); })",
-                   mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, ts, tr, tp);
+        buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0), _t%d, _t%d); })",
+                   mp ? "sp_re_match_p_at" : "sp_re_matchdata_at", ts, ts, tr, tp);
         if (mp && repr_of(c, id).kind == RK_BOXED) emit_boxed_text(c, TY_BOOL, mb.p, b);
         else if (mp) buf_puts(b, mb.p);
         else emit_matchdata_as_call(c, id, mb.p, b);
@@ -764,13 +768,13 @@ no_gsub_enum:
         /* (match? with a receiver that can be nil holds it and tests it once
            the pattern has run, ahead of the compile: nil's NoMethodError, not
            the pattern's RegexpError) */
-        int tr = mp && !recv_never_nil(c, recv) ? ++g_tmp : 0;
+        int tr = !recv_never_nil(c, recv) && (mp || nt_kind(nt, argv[0]) != NK_StringNode) ? ++g_tmp : 0;
         if (tr) { buf_printf(b, "({ const char *_t%d = ", tr); emit_expr(c, recv, b); buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tr); }
         buf_printf(b, "({ const char *_t%d = ", ts); emit_str_expr(c, argv[0], b);
         buf_puts(b, "; ");
-        if (tr) { nil_recv_check("match?", tr, b); buf_puts(b, " "); }
-        buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0); ",
-                   ts, ts, ts, ts);
+        if (tr) { nil_recv_check(mp ? "match?" : "match", tr, b); buf_puts(b, " "); }
+        buf_printf(b, "mrb_regexp_pattern *_t%dp = re_compile(_t%d, (int64_t)sp_str_byte_len(sp_re_pattern_src(_t%d)), 0); ",
+                   ts, ts, ts);
         buf_printf(b, "%s(_t%dp, ", fn, ts);
         if (tr) buf_printf(b, "_t%d); }); })", tr);
         else { emit_expr(c, recv, b); buf_puts(b, "); })"); }
@@ -952,6 +956,7 @@ no_gsub_enum:
                 emit_poly_ne_tilde(c, id, rp.p, recv, 1, b);
                 free(rp.p); return 1;
               }
+              if (rt != TY_STRING) break;
               buf_printf(b, "(sp_re_match(%s, ", rp.p); emit_expr(c, recv, b); buf_puts(b, ") < 0)");
               free(rp.p); return 1;
             }
@@ -2278,7 +2283,9 @@ int emit_op_string_insert(Compiler *c, const BopCtx *x, Buf *b) {
 int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
-  if (!bytesplice_form_ok(c, argv, argc)) return 0;
+  /* (four, which CRuby takes in no form: its ArgumentError where the splice would run, after the operands) */
+  int four = argc == 4 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+  if (!four && !bytesplice_form_ok(c, argv, argc)) return 0;
   int chk, t = str_mut_open(c, x, &chk, b), mark = g_argov.n;
   /* (a held boxed operand is bound too: the conversions below read the
      node, and must read the value its hold kept, not run it again. Every
@@ -2300,7 +2307,8 @@ int emit_op_string_bytesplice(Compiler *c, const BopCtx *x, Buf *b) {
   ConvHold *hold0 = g_conv.hold;
   g_conv.hold = NULL;
   buf_puts(b, " (void)");
-  emit_bytesplice_in_place(c, argv, argc, rs, h, b);
+  if (four) buf_puts(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 4, expected 2, 3, or 5)\")");
+  else emit_bytesplice_in_place(c, argv, argc, rs, h, b);
   buf_puts(b, ";");
   g_conv.hold = hold0;
   str_mut_self_answer(c, x, t, b);

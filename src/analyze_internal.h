@@ -931,6 +931,8 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out);
 int infer_arysub_call(Compiler *c, int id, TyKind *out);
 TyKind infer_op_assign_type(Compiler *c, TyKind lhs, int write);
+int op_assign_widens(const NodeTable *nt, int id, TyKind rhs);
+int op_assign_boxes_rational(const NodeTable *nt, int id, TyKind lhs, TyKind rhs);
 /* what an Integer power (`b ** e`, `b.pow(e)`, `x **= e`) is beyond a plain Integer, or TY_UNKNOWN; recv -1 for the op-write */
 TyKind infer_int_pow_type(Compiler *c, int id, int recv, int exp);
 int infer_array_call(Compiler *c, int id, TyKind rt, TyKind *out);
@@ -1143,6 +1145,7 @@ int an_class_includes_enumerable(Compiler *c, int ci);
 int method_body_next_to_return(NodeTable *nt, int id);
 int desugar_enumerable_via_to_a(Compiler *c);
 int desugar_public_method(Compiler *c);
+int desugar_lister_flag_arg(Compiler *c);
 int desugar_class_eval_value(Compiler *c);
 int desugar_instance_eval_builtin(Compiler *c);
 int desugar_kernel_conv_builtin_owned(Compiler *c);
@@ -1557,6 +1560,8 @@ int desugar_public_send_recv(Compiler *c);
 int desugar_class_value_builtin_cmethod(Compiler *c);
 int desugar_class_value_class_eval(Compiler *c);
 void an_rewrite_array_subclass_new(Compiler *c, int id);
+/* `Module.nesting` at call id, once it stands in the tree: the classes and modules whose bodies hold it (analyze.c) */
+void an_lower_module_nesting(Compiler *c, int id);
 int type_block_rest_params(Compiler *c);
 void check_block_rest_support(Compiler *c);
 int desugar_dynamic_send(Compiler *c);
@@ -1676,6 +1681,7 @@ int desugar_ie_stored_block_self_recv(Compiler *c);   /* instance method: instan
 int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
+int desugar_mixin_ternary_arg(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
@@ -1956,6 +1962,7 @@ int exc_um_only_acc(const char *name);
 int exc_own_acc(Compiler *c, const char *name);
 const char *exc_gated_acc_fn(const char *name);
 int exc_um_reentered(int id);
+int exc_um_state_reader(int id, const char *name);
 int an_exc_um_reentry(int id);
 /* Defined in codegen_fold.c; 1 if class `k` is `anc` or a descendant of it. */
 int is_descendant(Compiler *c, int k, int anc);

@@ -1340,14 +1340,17 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        (`[] <=> []` is 0) (#2984). */
     int rlit0 = nt_kind(nt, recv) == NK_ArrayNode;
     int alit0 = nt_kind(nt, argv[0]) == NK_ArrayNode;
+    /* (a typed Array that is nil, an unset attribute's, compares as nil does:
+       0 with nil, else nil) */
     if ((ty_is_array(lrt) || (rlit0 && lrt == TY_UNKNOWN)) &&
-        (ty_is_array(lat) || (alit0 && latr.untyped))) {
+        (ty_is_array(lat) || lat == TY_NIL || (alit0 && latr.untyped))) {
       int ta = ++g_tmp, tb = ++g_tmp, tk = ++g_tmp, tr = ++g_tmp;
       oint_unwrap_open(c, id, TY_INT, b);
       buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
       buf_printf(b, "; sp_RbVal _t%d = ", tb); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; sp_bool _t%d; sp_int _t%d = sp_poly_arr_cmp(_t%d, _t%d, &_t%d);"
-                    " _t%d ? sp_oint_of(_t%d) : sp_oint_nil(); })", tk, tr, ta, tb, tk, tk, tr);
+      buf_printf(b, "; sp_bool _t%d = 0; sp_int _t%d = 0; if (_t%d.tag == SP_TAG_NIL || _t%d.tag == SP_TAG_NIL)"
+                    " _t%d = _t%d.tag == _t%d.tag; else _t%d = sp_poly_arr_cmp(_t%d, _t%d, &_t%d);"
+                    " _t%d ? sp_oint_of(_t%d) : sp_oint_nil(); })", tk, tr, ta, tb, tk, ta, tb, tr, ta, tb, tk, tk, tr);
       oint_unwrap_close(c, id, b);
       return 1;
     }
@@ -1855,7 +1858,13 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
     int inst_of = is_instance_of_query(name);
-    if (builtin_rt)
+    /* (is_a? asks the class's ancestry, where a module of the program's a
+       reopened builtin includes is found: `{}.is_a?(m)`) */
+    if (builtin_rt && !inst_of) {
+      g_cgp.needs_class_machinery = 1;
+      buf_printf(b, "sp_poly_is_a(_t%d, _t%d); })", t, k);
+    }
+    else if (builtin_rt)
       buf_printf(b, "sp_poly_is_a_dyn(_t%d, sp_box_class(_t%d), %d); })",
                  t, k, inst_of);
     else if (inst_of) {
@@ -1864,6 +1873,12 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
                     "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
                     "sp_class_eq(sp_poly_get_class(_t%d), _t%d)", t, t, t, t, k, t, k);
+      /* (the compiler's name of a class each run of a `Class.new` site makes afresh, which only the
+         compiler's own tests name: an instance of any class the site made, by the box's site id) */
+      NodeKind ak = nt_kind(nt, argv[0]);
+      int kc = ak == NK_ConstantReadNode || ak == NK_ConstantPathNode ? const_node_class_index(c, argv[0]) : -1;
+      if (kc >= 0 && cplan_rt_site(c, kc) && sp_streq(nt_str(nt, argv[0], "name"), c->classes[kc].name))
+        buf_printf(b, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d)", t, t, kc);
       /* A boxed receiver keeps its singleton class id. Count it with
          its visible class unless the singleton itself answers the call. */
       int target = (int)nt_int(nt, id, "iof_rebound", 0) - 1;
@@ -2420,7 +2435,10 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           int ry = nt_paren_single(c->nt, recv);
           if (ry >= 0 && nt_kind(c->nt, ry) == NK_YieldNode && !ty_is_object(rt) &&
               (g_arm.builtin_arm || !user_defines_or_reads(c, "!"))) {
-            buf_puts(b, "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
+            /* (the call itself is boxed where a site's block gives a value whose
+               own `!` may answer anything) */
+            int bx = repr_of(c, id).kind == RK_BOXED;
+            buf_puts(b, bx ? "sp_box_bool(!sp_poly_truthy(" : "(!sp_poly_truthy("); emit_boxed(c, recv, b); buf_puts(b, "))");
             return 1;
           }
           if (rt == TY_BOOL) { buf_puts(b, "(!"); emit_expr(c, recv, b); buf_puts(b, ")"); }

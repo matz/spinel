@@ -1,0 +1,41 @@
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Float
+TypeError: type mismatch: String given
+NoMethodError: undefined method '=~' for an instance of Array
+NoMethodError: undefined method '=~' for an instance of Plain
+true
+TypeError: type mismatch: String given
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: type mismatch: String given
+TypeError: type mismatch: String given
+true
+false
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Hash
+NoMethodError: undefined method '=~' for an instance of Array
+NoMethodError: undefined method '=~' for an instance of Array
+TypeError: no implicit conversion of Regexp into String
+false
+TypeError: no implicit conversion of Regexp into String
+TypeError: no implicit conversion of Regexp into String
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: type mismatch: String given
+true
+NoMethodError: undefined method '=~' for an instance of Plain
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+TypeError: type mismatch: String given
+true
+NoMethodError: undefined method '=~' for an instance of Plain
+NoMethodError: undefined method '=~' for an instance of Integer
+NoMethodError: undefined method '=~' for an instance of Integer
+given
+TypeError: type mismatch: String given
+given
+TypeError: type mismatch: String given
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range
+NoMethodError: undefined method '=~' for an instance of Range

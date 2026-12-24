@@ -2170,6 +2170,40 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "_t%d = sp_String_cstr(_t%d); _t%d = sp_str_byte_len(_t%d);\n",
                transform->bytes, transform->handle, transform->length, transform->bytes);
   }
+  /* sub! and gsub! refuse a frozen receiver before the block runs (a boxed one was judged by the bang) */
+  if (transform && transform->handle) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "if (sp_String_is_immutable(_t%d)) sp_raise_frozen_str(_t%d->data);\n", transform->handle, transform->handle);
+  }
+  else if (transform && recv_r.kind != RK_BOXED) {
+    int tf = ++g_tmp;
+    Buf fb = {0}; emit_expr(c, recv, &fb);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "const char *_t%d = %s; if (_t%d && sp_str_is_frozen_val(_t%d)) sp_raise_frozen_str(_t%d);\n",
+               tf, fb.p ? fb.p : "NULL", tf, tf, tf);
+    free(fb.p);
+  }
+  /* gsub raises when its block changes the receiver, as the bang forms do: a variable's handle is watched */
+  int twh = 0, twl = 0;
+  if (!transform && !once && nt_is_lvar_or_ivar_read_kind(nt_kind(c->nt, recv))) {
+    Buf hb = {0};
+    twh = trv;
+    if (!twh && recv_r.kind == RK_BOXED) {
+      buf_puts(&hb, "sp_poly_recv_strbuf("); emit_expr(c, recv, &hb); buf_printf(&hb, ", \"%s\")", name);
+      twh = ++g_tmp;
+    }
+    else if (!twh && strbuf_recv_handle(c, id, recv, &hb)) twh = ++g_tmp;
+    if (twh && twh != trv) {
+      emit_indent(g_pre, g_indent);
+      emit_root_ptr(g_pre, "sp_String", twh, hb.p, "\n");
+    }
+    free(hb.p);
+    if (twh) {
+      twl = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "size_t _t%d = sp_str_byte_len(sp_String_cstr(_t%d));\n", twl, twh);
+    }
+  }
   emit_indent(g_pre, g_indent);
   if (trv) {
     if (tsm)
@@ -2312,6 +2346,12 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent + 1);
     buf_printf(g_pre, "if (SP_UNLIKELY(sp_String_cstr(_t%d) != _t%d || sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
                transform->handle, transform->bytes, transform->handle, transform->length);
+  }
+  if (twh) {
+    emit_indent(g_pre, g_indent + 1);
+    /* (by the length alone: CRuby lets an edit that keeps the buffer and the length pass) */
+    buf_printf(g_pre, "if (SP_UNLIKELY(sp_str_byte_len(sp_String_cstr(_t%d)) != _t%d)) sp_raise_cls(\"RuntimeError\", \"string modified\");\n",
+               twh, twl);
   }
   if (once) {
     /* (the tail by its byte count too: a NUL in it ended the C string) */
@@ -3842,7 +3882,10 @@ int emit_step_array_expr(Compiler *c, int id, Buf *b) {
   }
   int is_float = (rt == TY_FLOAT) || repr_as_ty(c, sv[0]) == TY_FLOAT ||
                  (sc >= 2 && repr_as_ty(c, sv[1]) == TY_FLOAT);
-  if (rt == TY_INT && !is_float && repr_of(c, sv[0]).kind == RK_BOXED) return emit_step_boxed_limit(c, recv, sv, sc, b);
+  /* (a limit that is an object of the program's is compared, as CRuby's
+     step compares it, not converted by its to_int: the boxed form) */
+  if (rt == TY_INT && !is_float && (repr_of(c, sv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, sv[0]))))
+    return emit_step_boxed_limit(c, recv, sv, sc, b);
   int tr = ++g_tmp, tl = ++g_tmp, ts = ++g_tmp, ti = ++g_tmp;
   if (!is_float) {
     buf_printf(b, "({ sp_int _t%d = ", tl);
@@ -6636,7 +6679,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     if (!nx2) emit_iter_step_lead(c, body2, bn2 - 1, g_pre, g_indent + 2);
     int saveIndent2 = g_indent; g_indent = g_indent + 2;
     Buf vb2; memset(&vb2, 0, sizeof vb2);
-    int tail_o2 = 0;
+    int tail_o2 = 0, vo2 = 0;
     if (spair >= 0 && bn2 >= 1) {
       /* the call with the second value, when this Enumerator yields two */
       int tv3 = ++g_tmp;
@@ -6673,12 +6716,16 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     else if (nx2) {
       int tv4 = ++g_tmp;
       char tvbuf4[24]; snprintf(tvbuf4, sizeof tvbuf4, "_t%d", tv4);
+      /* (a value that can be nil, a bare `next`, is held as its oint and pushed with it, as the typed walk's) */
+      vo2 = !res_poly2 && !is_flat2 && bv_value_may_be_nil(c, block, res_r2.elem);
       emit_indent(g_pre, g_indent);
       if (res_poly2) emit_root_rbval(g_pre, tv4, NULL, "\n");
+      else if (vo2) buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(res_r2.elem), tv4, oint_nil(res_r2.elem));
       else { emit_ctype(c, res_r2.elem, g_pre); buf_printf(g_pre, " _t%d = %s;\n", tv4, default_value_from_compiler(c, res_r2.elem)); }
       /* (one representation: the slot is the bytes face, as emit_ctype declares a
          String; a `next` or a tail that reads as the handle is stored as its bytes) */
-      BvDest bv = (!res_poly2 && res_r2.elem == TY_STRING) ? (BvDest){ .ty = TY_STRING } : BV_DEST_DEFAULT;
+      BvDest bv = vo2 ? (BvDest){ .ty = res_r2.elem, .oint = 1 } :
+                  (!res_poly2 && res_r2.elem == TY_STRING) ? (BvDest){ .ty = TY_STRING } : BV_DEST_DEFAULT;
       emit_block_value_into(c, block, tvbuf4, res_poly2, bv, g_indent);
       buf_puts(&vb2, tvbuf4);
     }
@@ -6691,6 +6738,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     g_indent = saveIndent2;
     emit_indent(g_pre, g_indent + 2);
     if (is_flat2) buf_printf(g_pre, "sp_PolyArray_flatten_into_n(_t%d, %s, 1);\n", tres2, vb2.p ? vb2.p : "sp_box_nil()");
+    else if (vo2) buf_printf(g_pre, "sp_%sArray_push_nilable(_t%d, %s);\n", rk2, tres2, vb2.p ? vb2.p : "");
     else { const char *sfx = nil_store_sfx(c, rk2, bn2 >= 1 ? bb2[bn2 - 1] : -1);
       const char *psfx = array_push_sfx(rk2, sfx);   /* (a String value of either face: the String Array holds the handle) */
       emit_elem_entry(g_pre, 0, array_kind_ty(rk2), rk2, "push", sfx); buf_printf(g_pre, "(_t%d, ", tres2);
@@ -7834,7 +7882,13 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tlen, ti);
   int bi = g_indent + 1;
   int nparam = 0; while (block_param_name(c, block, nparam)) nparam++;
-  if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
+  if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|` or `|a, *v|`, takes the element as one yielded value: bound to nothing, its reads
+       were nil) */
+    char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(0, sp_poly_each_elem(_t%d, _t%d))", trecv, ti);
+    emit_boxed_step_binds(c, block, vals, g_pre, bi, 0);
+  }
+  else if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
     /* a Hash receiver renders each entry as a boxed [k, v] pair, which a
        two-parameter block autosplats -- the same binding the spliced loops do */
     int te = ++g_tmp;
@@ -15426,7 +15480,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
       buf_puts(b, ") {");
       cold = 1;
     }
-    arm_texts_flush(at, nat, b);
+    arm_texts_flush(c, at, nat, b);
     free(at);
   }
   buf_puts(b, " default: ");
@@ -16539,7 +16593,7 @@ else {
       int nall = 0, call = 0;
       disp_uniform_arms(c, cid, name, held, pass, 1, sname, ctmp, np, atmp, atmp_ty, atmp_h, atmp_o,
                         slot, &all, &nall, &call);
-      arm_texts_flush(all, nall, &rb);
+      arm_texts_flush(c, all, nall, &rb);
       free(all);
       disp_uniform_default(c, cid, miss_id, name, m, defcls, sname, ctmp, np, atmp, slot, &rb);
       int *pid = sp_xmalloc(sizeof(int) * (size_t)(np + 1));
@@ -16575,7 +16629,7 @@ else {
       buf_puts(b, ") {");
       cold = 1;
     }
-    arm_texts_flush(at, nat, b);
+    arm_texts_flush(c, at, nat, b);
     free(at);
   }
   if (cold != 2) disp_uniform_default(c, cid, miss_id, name, m, defcls, selfptr, rtmp, np, atmp, slot, b);

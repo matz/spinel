@@ -1,0 +1,77 @@
+#<CSV::Row "a":1 "b":2 "c":3>
+#<CSV::Row id:1 nil:nil "é":"ü">
+[1, 2]
+3
+nil
+nil
+2
+3
+nil
+3
+3
+[1, 2]
+1
+nil
+2
+true
+false
+true
+false
+true
+true
+true
+false
+true
+false
+1
+0
+"zz"
+key not found: z
+[1, 3]
+[1, 2]
+[1, 2]
+[1]
+[3]
+[2, 3]
+#<CSV::Row "a":9 "b":7 "c":3 "z":8 nil:nil nil:6>
+6
+#<CSV::Row "a":1 "b":2 "c":3 nil:4 "d":5 "e":6 nil:7 "f":8>
+6
+["b", 2]
+["a", 1]
+[]
+nil
+#<CSV::Row "c":3 nil:4 "d":5 "e":6 nil:7 "f":8>
+3
+#<CSV::Row "a":1>
+Enumerator
+a1 b2 c3 
+[["a", 1], ["b", 2], ["c", 3]]
+["a", 1]
+3
+["a1", "b2", "c3"]
+[["a", 1], ["b", 2], ["c", 3]]
+false
+true
+["a", 1]
+["b", 2]
+#<CSV::Row "a":1 "b":2 "c":3>
+#<CSV::Row "a":100 "b":2 "c":3 "n":1>
+#<CSV::Row "a":1 "b":2 "c":3>
+true
+true
+false
+false
+6
+nil
+Integer does not have #dig method
+1;2;3
+"1","2","3"
+1
+"n"
+1
+[2, 3]
+#<CSV::Row "k":"x" "v":"1">
+true
+#<CSV::Row "k":"y" "v":"2">
+true

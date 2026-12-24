@@ -1543,6 +1543,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
 #endif
     else if (sp_streq(a, "--check-bop-arity")) { *exit_code = builtin_ops_arity_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--check-bop-callbacks")) { *exit_code = builtin_ops_callbacks_check() ? 1 : 0; return 1; }
+    else if (sp_streq(a, "--check-bop-features")) { *exit_code = builtin_ops_features_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--dump-traits"))  { g_dump_traits = 1; i++; }
     else if (sp_streq(a, "--emit-symbol-map")) { o->emit_symbol_map = 1; i++; }
     else if (table_mode_of(a))             { o->dump_ast = table_mode_of(a); i++; }

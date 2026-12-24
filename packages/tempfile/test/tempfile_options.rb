@@ -1,89 +1,31 @@
-# Tempfile's options as CRuby takes them: mode: flags ORed with
-# RDWR|CREAT|EXCL (a String mode is a NoMethodError from `|`), encoding:
-# passed to File.open, binmode:, anonymous: on create, the prefix/suffix
-# checks, a "./" directory joined without a doubled slash, and the
-# protected _close.
+# The options of new, open and create that reach File.open: one it does not
+# know is ignored. Each raised ArgumentError (unknown keyword).
 require "tempfile"
 
-t = Tempfile.create(mode: File::RDONLY)
-t.write("rw"); t.rewind
-puts t.read
-t.close
-File.unlink(t.path)
+p Tempfile.new("foo", textmode: true).class
+p Tempfile.new("foo", crlf_newline: true).class
+p Tempfile.new("foo", foo: 1).class
+p Tempfile.new("foo", anonymous: true).path.nil?
+p Tempfile.new("foo", external_encoding: "BINARY").external_encoding
+p Tempfile.new("foo", encoding: "UTF-8").external_encoding
+p Tempfile.new("foo", max_try: 0).class
+p Tempfile.open("foo", foo: 1) { |t| t.class }
+p Tempfile.open("foo", external_encoding: "BINARY") { |t| t.external_encoding }
+p Tempfile.create("foo", foo: 1) { |t| t.class }
+p Tempfile.create("foo", external_encoding: "BINARY") { |t| t.external_encoding }
+p Tempfile.create("foo", max_try: 0) { |t| t.class }
 
-begin
-  Tempfile.create(mode: "wb")
-rescue NoMethodError
-  puts "NoMethodError for a String mode"
+# flags: joins the open flags
+t = Tempfile.new("foo", flags: File::APPEND)
+t.write("ab")
+t.rewind
+t.write("cd")
+t.rewind
+p t.read
+Tempfile.create("foo", flags: File::APPEND) do |f|
+  f.write("ab")
+  f.rewind
+  f.write("cd")
+  f.rewind
+  p f.read
 end
-
-t = Tempfile.create(encoding: "ASCII-8BIT")
-puts t.external_encoding
-t.close
-File.unlink(t.path)
-
-t = Tempfile.new("enc", encoding: "ASCII-8BIT")
-puts t.external_encoding
-t.close!
-
-Tempfile.open("enc", Dir.tmpdir, binmode: true) do |f|
-  puts f.binmode?
-  puts f.external_encoding
-end
-
-t = Tempfile.create(anonymous: true)
-puts File.file?(t.path)
-t.write("still here"); t.rewind
-puts t.read
-t.close
-
-kept = nil
-answer = Tempfile.create(anonymous: true) do |f|
-  kept = f
-  File.file?(f.path)
-end
-puts answer
-puts kept.closed?
-
-t = Tempfile.create(anonymous: false)
-puts File.file?(t.path)
-t.close
-File.unlink(t.path)
-
-[:sym, [:sym], ["ok", :suf], 9].each do |bad|
-  begin
-    Tempfile.create(bad)
-  rescue ArgumentError => e
-    puts e.message
-  end
-end
-
-Tempfile.create(["a/b", "c/d"]) do |f|
-  base = File.basename(f.path)
-  puts base.start_with?("ab")
-  puts base.end_with?("cd")
-end
-
-Tempfile.create("dot", "./") do |f|
-  puts f.path.start_with?("./dot")
-end
-
-puts Tempfile.protected_instance_methods(false).include?(:_close)
-t = Tempfile.new("c")
-t.send(:_close)
-puts t.closed?
-puts File.file?(t.path)
-t.unlink
-
-# Tempfile#open reopens with the mode: flags and encoding: it was made with
-t = Tempfile.new("ap", mode: File::APPEND)
-t.write("A"); t.close
-t.open
-t.write("B"); t.close
-puts File.read(t.path)
-t.unlink
-t = Tempfile.new("enc", encoding: "ASCII-8BIT")
-t.close
-t.open
-puts t.external_encoding
-t.close!

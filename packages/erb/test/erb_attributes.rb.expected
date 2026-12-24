@@ -1,0 +1,16 @@
+nil
+0
+#<Encoding:UTF-8>
+"page.erb"
+7
+"other.erb"
+7
+"third.erb"
+7
+"last.erb"
+3
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+undefined method 'encoding' for nil
+undefined method 'encoding' for an instance of Integer
+undefined method 'encoding' for an instance of Array

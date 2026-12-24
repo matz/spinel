@@ -1548,6 +1548,20 @@ static int class_reads_index(Compiler *c, int id, int k, const char *name) {
    dispatch can serve both, so those emitters decline here and let it. Limited
    to the names the dispatch has a builtin arm for: declining any other would
    trade a wrong answer for a NoMethodError on a container receiver. */
+static int poly_recv_only_objects(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || nt_kind(c->nt, recv) != NK_SelfNode) return 0;
+  Scope *sc = comp_scope_of(c, id);
+  int k = sc && !sc->is_cmethod ? sc->class_id : -1;
+  if (k < 0 || k >= c->nclasses || k == comp_core_class(c, CORE_OBJECT) || comp_class_is_module(c, &c->classes[k]))
+    return 0;
+  for (int d = 0; d < c->nclasses; d++)
+    if ((d == k || is_descendant(c, d, k)) &&
+        (is_builtin_reopen(c->classes[d].name) || comp_enum_behind(c, d) ||
+         !is_plain_builtin_superclass(class_builtin_superclass(c, d))))
+      return 0;
+  return 1;
+}
 int poly_block_call_needs_dispatch(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") < 0) return 0;
@@ -1561,7 +1575,9 @@ int poly_block_call_needs_dispatch(Compiler *c, int id) {
   const char *name = nt_str(nt, id, "name");
   /* (and the Array iterators the dispatch's default arm re-enters:
      poly_ary_blk_default_name; that arm's own emission is the builtin's) */
-  if (!poly_enum_op_for(name)) {
+  /* the self of a program class's method is an object of the program's, which has no builtin
+     walk, whatever the name */
+  if (!poly_enum_op_for(name) && !poly_recv_only_objects(c, id)) {
     int args = nt_ref(nt, id, "arguments"), an = 0;
     if (args >= 0) (void)nt_arr(nt, args, "arguments", &an);
     if (!poly_ary_blk_default_name(name, an) || (view_builtin_arm_call(id))) return 0;
@@ -9912,6 +9928,7 @@ static int poly_recv_iter_name(const char *name) {
   return sp_streq(name, "each") || sp_streq(name, "each_pair") || sp_streq(name, "each_value") ||
          sp_streq(name, "each_key") || sp_streq(name, "each_with_index") || sp_streq(name, "reverse_each");
 }
+static int poly_recv_only_objects(Compiler *c, int id);
 static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const char *name,
                                         int argc, const int *argv, const int *atmp,
                                         const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind ret, int tv, int tr,
@@ -10371,6 +10388,9 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
                                      int label, Buf *b) {
   const NodeTable *nt = c->nt;
   if (recv < 0 || !name) return 0;
+  /* a program object has no builtin walk to fall to: a name Object lacks is its NoMethodError,
+     where the walk's block would be handed values its parameter was not typed for */
+  if (nt_ref(nt, id, "block") >= 0 && !is_object_method_name(name) && poly_recv_only_objects(c, id)) return 0;
   /* a `&b` forwarding the block of an inlined body whose caller passed none
      (resolve_forwarded_block, and no real proc the inline was handed): the
      call is blockless here, and its builtin answers as one (a Hash's

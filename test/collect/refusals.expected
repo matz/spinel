@@ -3338,10 +3338,6 @@ spinel: test/reject/include_module_from_expression.rb:9: `include` of a module n
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
 == test/reject/included_hook_return_in_define_method_args.rb [promote] rc=1
 spinel: test/reject/included_hook_return_in_define_method_args.rb:9: Module#define_method in a method body with a Proc or a Method for its body is not supported (see docs/limitations.md)
-== test/reject/inherited_alias_computed_define_method_redefined.rb [default] rc=1
-spinel: test/reject/inherited_alias_computed_define_method_redefined.rb:7: B#n: alias of an inherited method that A defines again after it is not supported; see docs/limitations.md
-== test/reject/inherited_alias_computed_define_method_redefined.rb [promote] rc=1
-spinel: test/reject/inherited_alias_computed_define_method_redefined.rb:7: B#n: alias of an inherited method that A defines again after it is not supported; see docs/limitations.md
 == test/reject/inherited_singleton_alias_super_into_extend.rb [default] rc=1
 spinel: test/reject/inherited_singleton_alias_super_into_extend.rb:13: B.n: alias of an inherited class method whose `super` reaches a module the class extends, behind a later definition of the name, is not supported; see docs/limitations.md
 == test/reject/inherited_singleton_alias_super_into_extend.rb [promote] rc=1

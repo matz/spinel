@@ -2278,12 +2278,15 @@ static int block_needs_argument_binding(Compiler *c, int blk) {
 }
 
 /* Does block `blk` take more than plain leading requireds: an optional, a
-   named rest, a post, a keyword or a `**`? A walk over a boxed receiver binds
+   rest (`|a, *|` too, which spreads an Array), a post, a keyword or a `**`? A walk over a boxed receiver binds
    such a block through emit_boxed_step_binds, and a plain one (a trailing
    comma's implicit rest among them) by its own reads. */
 int block_binds_gathered(Compiler *c, int blk) {
   const char *rest = block_rest_name(c, blk);
-  return (rest && *rest) || block_needs_argument_binding(c, blk);
+  int bp = nt_ref(c->nt, blk, "parameters");
+  int pn = bp >= 0 && nt_kind(c->nt, bp) == NK_BlockParametersNode ? nt_ref(c->nt, bp, "parameters") : -1;
+  int star = pn >= 0 && block_param_name(c, blk, 0) && nt_kind(c->nt, nt_ref(c->nt, pn, "rest")) == NK_RestParameterNode;
+  return (rest && *rest) || star || block_needs_argument_binding(c, blk);
 }
 
 /* Convert a lone yielded value through the block parameters' implied
@@ -3453,7 +3456,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
     buf_puts(b, "; ");
   }
   else if (as_expr && !nx_own && bn3 > 0 && !nx_tail_stmt &&
-           ((nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
+           (stmt_form_drops_value(c, bd3[bn3 - 1]) ||
+            (nt_kind(nt, bd3[bn3 - 1]) == NK_CallNode &&
              ((repr_of(c, bd3[bn3 - 1]).opt_producer && tail_iter_receiver(c, bd3[bn3 - 1]) < 0) ||
               sn_guard_pending(c, bd3[bn3 - 1]) ||
               (iter_fwd_proc_to_driver(c, bd3[bn3 - 1]) && !an_fwd_block_may_be_nil(c, bd3[bn3 - 1])) ||

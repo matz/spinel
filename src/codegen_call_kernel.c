@@ -1508,9 +1508,16 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
      emitter inside a statement-expression and yield the Ruby value (nil for
      warn/printf/p(), the argument for putc). */
   buf_puts(b, "({ ");
+  int mark = g_argov.n;
+  if (op == KOUT_PUTC) {   /* (its argument is written and answered: run once) */
+    CgPre sv = cg_pre_enter(b, 0);
+    hold_and_bind_pre(c, argv[0], 1);
+    cg_pre_leave(sv);
+  }
   emit_output_call(c, id, recv, b, 0);
-  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);  /* putc returns its arg */
+  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);
   else buf_puts(b, "sp_box_nil()");
+  view_unbind(mark);
   buf_puts(b, "; })");
   return 1;
 }

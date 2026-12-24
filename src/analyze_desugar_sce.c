@@ -1098,10 +1098,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
    a constant (`const_set(name, Class.new(Base))`), is unrolled; the table's
    constant is written once, in the body ahead of the loop, and read elsewhere
    only where nothing can change it (anywhere, frozen). The
-   loop's value, the table, is the last statement it leaves. A literal Array
-   with one define_method and one variable keeps collect_dm_each_unroll's
-   route, as before. The loops that set a constant unroll first
-   (desugar_table_loop_const_sets), ahead of the builder lowering that notes
+   loop's value, the table, is the last statement it leaves. The loops that
+   set a constant unroll first (desugar_table_loop_const_sets), ahead of the
+   builder lowering that notes
    what a `Class.new(parent)` held by a constant makes; the rest unroll late
    (desugar_table_loop_defines), once the steps between have put every body
    in place. A loop of the compile-time run's shape that sets a constant
@@ -1145,8 +1144,13 @@ static int dmu_lit_same(const NodeTable *nt, int a, int b) {
 }
 /* Does the program define Array#freeze or Hash#freeze again (a `freeze`
    that clears its receiver makes `[..].freeze` no table of its literals)? */
+/* (asked once for a pass that unrolls, as each loop over a frozen table asks: -1 not yet, -2 no pass keeps it) */
+static int dmu_freeze_kept = -2;
 static int dmu_freeze_redefined(const NodeTable *nt) {
-  return core_method_redefined(nt, "Array", "freeze") || core_method_redefined(nt, "Hash", "freeze");
+  if (dmu_freeze_kept >= 0) return dmu_freeze_kept;
+  int r = core_method_redefined(nt, "Array", "freeze") || core_method_redefined(nt, "Hash", "freeze");
+  if (dmu_freeze_kept == -1) dmu_freeze_kept = r;
+  return r;
 }
 /* the Hash or Array literal of literals v is, through a `.freeze`; -1 if
    none. *frozen: the table was frozen */
@@ -1398,12 +1402,17 @@ static const char *sce_lit_name(const NodeTable *nt, int id);
    the loops times the calls). What a call passes is read at each ask. */
 /* the calls that reach a constant by reflection */
 static const char *const DMU_REFLECT[] = { "const_get", "const_set", "remove_const", "const_source_location", NULL };
+/* (a pass that unrolls only adds copies and empties blocks: the list takes the new nodes) */
+static int dmu_reflect_grows = 0;
 static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   static const char *const *const R = DMU_REFLECT;
   static struct { const NodeTable *nt; int count, n, cap; unsigned ver, kver; int *ids; } ix;
-  if (ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
-    ix.n = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  int grown = dmu_reflect_grows == 2 && ix.nt == nt && ix.count <= nt->count;
+  if (grown || ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
+    int from = grown ? ix.count : 0;
+    if (!grown) ix.n = 0;
+    for (int id = from; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
       const char *nm = nt_str(nt, id, "name");
       /* (and the sends that may call one: dmu_const_reflected reads the name sent) */
       if (!nm || (!str_in(nm, R) && !sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send"))) continue;
@@ -1411,6 +1420,7 @@ static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
       ix.ids[ix.n++] = id;
     }
     ix.nt = nt; ix.count = nt->count; ix.ver = nt->version; ix.kver = nt->kind_retype_ver;
+    if (dmu_reflect_grows == 1) dmu_reflect_grows = 2;
   }
   *n = ix.n;
   return ix.ids;
@@ -3102,6 +3112,23 @@ static void dmu_own_rename(NodeTable *nt, int node, const DmuOwn *o, const char 
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dmu_own_rename(nt, _ch, o, pfx); }
 }
+/* A copy of the loop's body stands one block out: a local outside the loop's block, nest the blocks between, is one
+   scope nearer */
+static void dmu_lift_locals(NodeTable *nt, int node, int nest) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return;
+  if (k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k)) {
+    int d = (int)nt_int(nt, node, "depth", 0);
+    if (d > nest) nt_node_set_int(nt, node, "depth", d - 1);
+  }
+  int in = nest + (nt_is_block_kind(k));
+  for (int j = 0; j < nt_num_refs(nt, node); j++) dmu_lift_locals(nt, nt_ref_at(nt, node, j), in);
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) dmu_lift_locals(nt, nt_arr_at(nt, node, j, &an)[m], in);
+  }
+}
 static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -3201,11 +3228,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   }
   int bbody = nt_ref(nt, blk, "body");
   if (bbody < 0 || nt_kind(nt, bbody) != NK_StatementsNode) return 0;
-  /* a literal Array whose block is one define_method stays where it was */
   int sclass = nt_kind(nt, comp_parent_map(c)[body]) == NK_SingletonClassNode;
-  { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
-    if (!sclass && !hash && !windex && !tuple && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
-        nt_name_is(nt, ss[0], SYM_DEFINE_METHOD)) return 0; }
   if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
   DmuOwn own_l;
   if (!dmu_own_locals(nt, bbody, &own_l)) return 0;
@@ -3306,6 +3329,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       dmu_own_rename(nt, copy, &own_l, pfx);
     }
     dmu_fold_names(c, copy);
+    dmu_lift_locals(nt, copy, 0);
     int cn = 0; const int *cs = nt_arr(nt, copy, "body", &cn);
     for (int m = 0; m < cn; m++) xc_push(out, no, cs[m]);
     /* the statements are the class body's now: the copy, which no root
@@ -3349,6 +3373,26 @@ static int dmu_class_self(const NodeTable *nt, const int *par, int id) {
   }
   return 1;
 }
+/* Does node, or anything under it, read or write a constant? */
+static int dmu_mentions_const(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode || dmu_const_ref_name(nt, node)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) if (dmu_mentions_const(nt, ch)) return 1;
+  return 0;
+}
+/* May loop st be unrolled in the round that has unrolled another of its
+   body? Its table is written in place, so it asks nothing of the
+   constants; or it is a constant's and the copies made so far name none,
+   so what the round knows of the constants still holds. */
+static int dmu_stands_alone(const NodeTable *nt, int st, int named) {
+  if (nt_kind(nt, st) != NK_CallNode) return 0;
+  int r = nt_ref(nt, st, "receiver");
+  if (r < 0) return 0;
+  NodeKind k = nt_kind(nt, r);
+  return k == NK_ArrayNode || k == NK_HashNode || (!named && (k == NK_ConstantReadNode || k == NK_ConstantPathNode));
+}
 static int dmu_unroll_loops_run(Compiler *c, int want) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -3374,7 +3418,11 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
     dmu_macro_names = &macros;
   }
   dmu_runs_code = -1;
-  for (int round = 0; round < 8; round++) {
+  dmu_freeze_kept = -1;
+  dmu_reflect_grows = 1;   /* (1: gathered whole at the first ask) */
+  /* (a round unrolls each loop of a body that stands alone, one of the others; a loop leaves the program as
+     it is unrolled, so a round with nothing to unroll comes) */
+  for (;;) {
     int any = 0;
     int n0 = nt->count;
     /* the call each node is the receiver of */
@@ -3390,19 +3438,20 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
       int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
       int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
       if (bn > 0) memcpy(bb, bb0, sizeof(int) * (size_t)bn);
-      int *out = NULL, no = 0, hit = 0;
-      ANameHash wn = { 0 };   /* the constants the statements so far write, and each write (until the body's one hit: no loop is asked after it) */
+      int *out = NULL, no = 0, hit = 0, named = 0;   /* (named: the copies read or write a constant) */
+      ANameHash wn = { 0 };   /* the constants the statements so far write, and each write */
       int *wv = NULL, cwv = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        if (bb[i] < n0 && (!hit || dmu_stands_alone(nt, bb[i], named)) && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
+          for (int m = 0; m + 1 < np && !named; m++) named = dmu_mentions_const(nt, part[m]);   /* (the last is the table) */
           hit = 1;
           dmu_wide_free(&wx);   /* (the copies may set constants, and the statements moved) */
         }
         else xc_push(&out, &no, bb[i]);
         free(part);
-        if (!hit && nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name")) {
+        if (nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name")) {
           anh_add(&wn, nt_str(nt, bb[i], "name"));
           SP_VEC_ENSURE(wv, cwv, wn.n, 16);
           wv[wn.n - 1] = bb[i];
@@ -3419,6 +3468,8 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
   }
   /* a copy's name may read a constant beside the entry (`"#{n}_#{SUFFIX}"`) */
   if ((want & DMU_DEFINES) && changed) { changed |= dmu_const_names(c, &wx); dmu_wide_free(&wx); }
+  dmu_freeze_kept = -2;
+  dmu_reflect_grows = 0;
   dmu_macro_names = NULL;
   anh_free(&macros);
   return changed;

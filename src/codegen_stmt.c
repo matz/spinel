@@ -1055,6 +1055,14 @@ static int tail_output_has_value(const char *nm) {
                 sp_streq(nm, "rand") || sp_streq(nm, "srand") || sp_streq(nm, "putc"));
 }
 
+/* See codegen_internal.h. */
+int stmt_form_drops_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) == NK_LoadNode) return 1;
+  const char *nm = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+  return nm && (sp_streq(nm, "rand") || sp_streq(nm, "srand") || sp_streq(nm, "putc"));
+}
+
 static void system_refuse_unsupported(Compiler *c, int id, const int *argv, int argc);
 /* p or pp with a block its value form drops: as the last expression of a block or a method it answers its
    argument, as without one, where the statement form answers nothing */

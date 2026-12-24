@@ -24345,7 +24345,7 @@ static void cpoly_obj_default0(Compiler *c, int id, const char *name, TyKind ret
   int blk = nt_ref(c->nt, id, "block");
   int obj_pf = c->scopes[obj_mi].yields && blk >= 0
                ? scope_proc_form_of(c, obj_mi) : -1;
-  if (obj_pf >= 0 && (c->scopes[obj_pf].nparams != 0 || c->scopes[obj_pf].rest_idx >= 0)) obj_pf = -1;
+  if (obj_pf >= 0 && c->scopes[obj_pf].nrequired != 0) obj_pf = -1;
   if (obj_pf >= 0 && resolve_forwarded_block(c, blk) < 0) obj_pf = -1;
   char oexp[600];
   if (obj_pf >= 0) {

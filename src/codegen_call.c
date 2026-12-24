@@ -12325,7 +12325,11 @@ int emit_poly_native_arm_stmt(Compiler *c, const char *call, TyKind mret, int mr
   /* a writer in `x = v` is called for effect, as the user-class arms
      below call it: the value is v, and the setter form declares no
      result temp to assign */
-  if (mret == TY_NIL || is_setter_val) { buf_puts(b, call ? call : ""); conv = PC_VOID; }
+  if (mret == TY_NIL || is_setter_val) {
+    buf_puts(b, call ? call : ""); conv = PC_VOID;
+    /* a :void binding answers nil, which the result slot does not hold yet */
+    if (!is_setter_val && ret == TY_POLY) buf_printf(b, "; _t%d = sp_box_nil()", tr);
+  }
   else {
     buf_printf(b, "_t%d = ", tr);
     if (ret == TY_POLY && mret != TY_POLY) { emit_boxed_repr(c, repr_rendered(c, mret, mret_h), call, b); conv = PC_BOX; }
@@ -18446,7 +18450,7 @@ static int native_splat_call(Compiler *c, int id, int cid, const char *name, int
       buf_puts(&sw, ";");
     }
     buf_puts(&sw, " ");
-    emit_poly_native_arm_stmt(c, cb.p, voidret ? TY_NIL : mret, 0, ret, 0, tr, 0, &sw);
+    emit_poly_native_arm_stmt(c, cb.p, mret, 0, ret, 0, tr, voidret, &sw);
     buf_puts(&sw, " break; }");
     free(cb.p);
   }

@@ -8019,6 +8019,9 @@ static int lr_def_ahead(Compiler *c, int def, LoadPoint p) {
   for (; up >= 0; up = up < r->n ? par[up] : -1) {
     NodeKind k = nt_kind(c->nt, up);
     if (k == NK_ProgramNode) return 1;
+    /* (a begin with no rescue clause runs its statements once where it stands, as a branch does: no retry
+       runs them again) */
+    if (k == NK_BeginNode && nt_ref(c->nt, up, "rescue_clause") < 0) continue;
     if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && !lr_ahead_branch(k)) return 0;
   }
   return 0;

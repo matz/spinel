@@ -19293,9 +19293,9 @@ sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_
 
 /* builtins/socket_ancillary_data.rb's lambda, which makes a
    Socket::AncillaryData ("recv") and reads one's parts ("send"). The class
-   keeps it in an ivar, so nothing here has to mark it. */
-static sp_Proc *sp_sock_cmsg_proc;
-void sp_sock_cmsg_set_hook(sp_RbVal hook) { sp_sock_cmsg_proc = (sp_Proc *)hook.v.p; }
+   keeps it in an ivar, so nothing here has to mark it. (The variable is
+   sp_io.c's: this file can be compiled into the program as well.) */
+void sp_sock_cmsg_set_hook(sp_RbVal hook) { sp_sock_cmsg_proc = hook.v.p; }
 sp_RbVal sp_sock_cmsg_hook(const char *what, sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   if (!sp_sock_cmsg_proc) {
@@ -19310,7 +19310,7 @@ sp_RbVal sp_sock_cmsg_hook(const char *what, sp_RbVal v) {
   sp_int slot = (sp_int)(uintptr_t)q;
   _sp_proc_poly_args[0] = sp_box_poly_array(q);
   _sp_proc_poly_ret = sp_box_nil();
-  sp_proc_call(sp_sock_cmsg_proc, 1, &slot);
+  sp_proc_call((sp_Proc *)sp_sock_cmsg_proc, 1, &slot);
   return _sp_proc_poly_ret;
 }
 

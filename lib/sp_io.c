@@ -5762,6 +5762,9 @@ static const char *sp_cmsg_inspect(int family, int level, int type, const char *
 #endif
   return sp_sprintf("%s %s", h, sp_str_dump(d));
 }
+/* The sp_Proc sp_sock_cmsg_hook (sp_poly_cold.c) calls. */
+void *sp_sock_cmsg_proc;
+
 /* Socket.__sp_cmsg([operation, argument...]) */
 sp_RbVal sp_sock_cmsg(sp_RbVal q) {
   extern sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);

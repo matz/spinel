@@ -545,6 +545,7 @@ void sp_sock_msg_require(sp_File *f, const char *m);
 int sp_sock_own_family(sp_File *f);
 void sp_sock_cmsg_ids(int family, sp_RbVal level, sp_RbVal type, sp_int out[2]);
 void sp_sock_cmsg_set_hook(sp_RbVal hook);
+extern void *sp_sock_cmsg_proc;
 sp_RbVal sp_sock_cmsg_hook(const char *what, sp_RbVal v);
 sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl, sp_bool rights,
                          sp_bool nonblock, sp_bool exc, sp_bool *wait);

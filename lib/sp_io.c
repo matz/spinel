@@ -6907,6 +6907,8 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
      nil? and truthiness were right (#4316). A handle that is merely CLOSED is
      a different thing and keeps its own rendering below. */
   if (!f) return SPL("nil");
+  const char *stat = sp_stat_inspect(f);
+  if (stat) return stat;
   const char *p = f->path ? f->path : "";
   const char *cls = (p[0] && p[0] != '<') ? "File" : "IO";
   if (!f->fp || f->closed) return p[0] ? sp_sprintf("#<%s:%s (closed)>", cls, p)

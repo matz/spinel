@@ -5084,17 +5084,48 @@ static sp_bool sp_stat_group_member(gid_t gid) {
   free(groups);
   return found;
 }
-/* Whether the real uid may read, write or execute what st describes, given
+/* Whether the uid (the real or the effective one) may read, write or execute what st describes, given
    that access's owner, group and other bits, as CRuby's File::Stat tests it:
    root may read and write anything and execute what any x bit allows; else
    the owner's bits, a member's group bits, or the other bits decide. */
-static sp_bool sp_stat_real_access(const struct stat *st, mode_t usr, mode_t grp, mode_t oth) {
-  uid_t uid = getuid();
+static sp_bool sp_stat_access(uid_t uid, const struct stat *st, mode_t usr, mode_t grp, mode_t oth) {
   /* root: any read or write; an execute only where some x bit allows it */
   if (uid == 0) return usr != S_IXUSR || (st->st_mode & (usr | grp | oth)) != 0;
   if (uid == st->st_uid) return (st->st_mode & usr) != 0;
   if (sp_stat_group_member(st->st_gid)) return (st->st_mode & grp) != 0;
   return (st->st_mode & oth) != 0;
+}
+/* (dev_t is a signed int on macOS) */
+#define SP_DEV_BITS(d) (sizeof(d) == 4 ? (unsigned long long)(uint32_t)(d) : (unsigned long long)(d))
+/* File::Stat#inspect: the fields as CRuby lists them. NULL for a handle that is no File::Stat. */
+const char *sp_stat_inspect(sp_File *f) {SP_GC_ROOT(f);
+  struct stat st;
+  if (!sp_stat_handle_p(f) || sp_stat_read(f, &st) != 0) return NULL;
+#if defined(__APPLE__)
+  const struct timespec at[4] = { st.st_atimespec, st.st_mtimespec, st.st_ctimespec, st.st_birthtimespec };
+#elif defined(_WIN32)
+  const struct timespec at[3] = { { st.st_atime, 0 }, { st.st_mtime, 0 }, { st.st_ctime, 0 } };
+#else
+  const struct timespec at[3] = { st.st_atim, st.st_mtim, st.st_ctim };
+#endif
+  static const char *const names[] = { "atime", "mtime", "ctime", "birthtime" };
+  const char *s = sp_sprintf("#<File::Stat dev=0x%llx, ino=%llu, mode=0%lo, nlink=%llu, uid=%lu, gid=%lu, rdev=0x%llx, size=%lld",
+                             SP_DEV_BITS(st.st_dev), (unsigned long long)st.st_ino, (unsigned long)st.st_mode,
+                             (unsigned long long)st.st_nlink, (unsigned long)st.st_uid, (unsigned long)st.st_gid,
+                             SP_DEV_BITS(st.st_rdev), (long long)st.st_size);
+  SP_GC_ROOT_STR(s);
+#if !defined(_WIN32)
+  s = sp_sprintf("%s, blksize=%lld, blocks=%lld", s, (long long)st.st_blksize, (long long)st.st_blocks);
+#endif
+  for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+    sp_Time t = { 0, 0, 0 };
+    t.tv_sec = at[i].tv_sec;
+    t.tv_nsec = (int32_t)at[i].tv_nsec;
+    const char *text = sp_timev_inspect_v(t);
+    SP_GC_ROOT_STR(text);
+    s = sp_sprintf("%s, %s=%s", s, names[i], text);
+  }
+  return sp_sprintf("%s>", s);
 }
 /* The mode-derived predicates of File::Stat that no path helper covers. Kinds:
    0=pipe? 1=zero? 2=readable? 3=writable? 4=executable? 5=blockdev?
@@ -5107,14 +5138,14 @@ sp_int sp_stat_pred(sp_File *f, sp_int kind) {SP_GC_ROOT(f);
   switch (kind) {
     case 0: return S_ISFIFO(st.st_mode) ? 1 : 0;
     case 1: return st.st_size == 0 ? 1 : 0;
-    case 2: return (st.st_mode & (S_IRUSR | S_IRGRP | S_IROTH)) ? 1 : 0;
-    case 3: return (st.st_mode & (S_IWUSR | S_IWGRP | S_IWOTH)) ? 1 : 0;
-    case 4: return (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) ? 1 : 0;
+    case 2: return sp_stat_access(geteuid(), &st, S_IRUSR, S_IRGRP, S_IROTH);
+    case 3: return sp_stat_access(geteuid(), &st, S_IWUSR, S_IWGRP, S_IWOTH);
+    case 4: return sp_stat_access(geteuid(), &st, S_IXUSR, S_IXGRP, S_IXOTH);
     case 5: return S_ISBLK(st.st_mode) ? 1 : 0;
     case 6: return S_ISCHR(st.st_mode) ? 1 : 0;
-    case 8: return sp_stat_real_access(&st, S_IXUSR, S_IXGRP, S_IXOTH);
-    case 9: return sp_stat_real_access(&st, S_IRUSR, S_IRGRP, S_IROTH);
-    case 10: return sp_stat_real_access(&st, S_IWUSR, S_IWGRP, S_IWOTH);
+    case 8: return sp_stat_access(getuid(), &st, S_IXUSR, S_IXGRP, S_IXOTH);
+    case 9: return sp_stat_access(getuid(), &st, S_IRUSR, S_IRGRP, S_IROTH);
+    case 10: return sp_stat_access(getuid(), &st, S_IWUSR, S_IWGRP, S_IWOTH);
     default: return 0;
   }
 }

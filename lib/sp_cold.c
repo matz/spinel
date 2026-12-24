@@ -4269,7 +4269,24 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
     size_t n = sp_str_byte_len(bytes);
     for (size_t i = n; i > 0; i--) sp_io_ungetc(f, (unsigned char)bytes[i - 1]);
   }
-  else if (v.tag == SP_TAG_INT) sp_io_ungetc(f, (int)v.v.i);
+  /* an Integer is a codepoint of the encoding a read answers, as CRuby's
+     rb_enc_uint_chr makes it: UTF-8's bytes, a byte of ASCII-8BIT */
+  else if (v.tag == SP_TAG_INT) {
+    sp_int i = v.v.i;
+    if ((long long)i > (long long)UINT32_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'unsigned int'", (long long)i));
+    if (i < INT32_MIN)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'unsigned int'", (long long)i));
+    uint32_t cp = (uint32_t)i;
+    int bin = sp_File_reads_binary(f), ascii = !bin && f->ext_enc == 3;
+    const char *enc = bin ? "ASCII-8BIT" : ascii ? "US-ASCII" : "UTF-8";
+    if ((bin && cp > 0xff) || (ascii && cp > 0x7f) || (cp >= 0xD800 && cp <= 0xDFFF) || cp >= 0xFFFFFFFEu)
+      sp_raise_cls("RangeError", sp_sprintf("invalid codepoint 0x%X in %s", (unsigned)cp, enc));
+    if (cp > 0x10FFFF) sp_raise_cls("RangeError", sp_sprintf("%u out of char range", (unsigned)cp));
+    char u[4];
+    int n = bin || ascii ? (u[0] = (char)cp, 1) : sp_utf8_encode(cp, u);
+    for (int k = n; k > 0; k--) sp_io_ungetc(f, (unsigned char)u[k - 1]);
+  }
   return sp_box_nil();
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {

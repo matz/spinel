@@ -30972,6 +30972,15 @@ static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   nt_node_set_ref(nt, id, "arguments", args);
 }
 
+/* Does call nm (a presence reader with ac arguments av) answer the same for lone def `name` whether its branch ran or
+   not? So for one of the names Ruby makes private by itself, which the builtin has on every object
+   (`respond_to_missing?`, `initialize`): respond_to? does not see it or sees the builtin's, and method_defined? and its
+   kin through the chain find the builtin's, private either way */
+static int cdef_reader_same_either_way(const NodeTable *nt, const char *nm, int ac, const int *av, const char *name) {
+  if (!is_implicitly_private_name(name)) return 0;
+  if (is_respond_to_name(nm)) return 1;
+  return ac < 2 || nt_kind(nt, av[1]) == NK_TrueNode;
+}
 static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int nlone) {
   int n0 = nt->count;
   for (int id = 0; id < n0; id++) {
@@ -30983,8 +30992,8 @@ static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int n
     NodeKind ak = nt_kind(nt, av[0]);
     const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
                     ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    if (!q) hit = 1;
-    for (int j = 0; j < nlone && !hit; j++) hit = sp_streq(q, lone[j]);
+    for (int j = 0; j < nlone && !hit; j++)
+      hit = (!q || sp_streq(q, lone[j])) && !cdef_reader_same_either_way(nt, nm, ac, av, lone[j]);
     if (hit) cdef_refuse(nt, id, "cond_def_reflect");
   }
 }
@@ -32378,6 +32387,9 @@ static int cdef_lone_answered(Compiler *c, const NodeTable *nt, const CondDef *g
   /* (a module's own mixin hook: Module's answers where the def did not run) */
   if (g0->cm && (sp_streq(base, "append_features") || sp_streq(base, "prepend_features") || sp_streq(base, "extend_object")))
     return 1;
+  /* (a class's own respond_to_missing?: Kernel's, which a class object reaches too, answers false where it did not run;
+     a module's keeps the dispatcher, which answers Kernel's false there) */
+  if (g0->cm && g0->cls >= 0 && class_def_is_class(nt, g0->cls) && sp_streq(base, RESPOND_TO_MISSING_NAME)) return 1;
   return other || cdef_name_inherited_forms(nt, base) ||
          (g0->cls >= 0 && !g0->cm && (bop_kernel_answers(base, -1, 0) || is_initialize_name(base) ||
                                       cdef_builtin_reopen_answers(c, g0->cls, base)));
@@ -32398,12 +32410,45 @@ static int cdef_cond_in_body(Compiler *c, const NodeTable *nt, int d) {
   }
   return 0;
 }
+/* The presence readers of the program, read once for the defs cdef_form_groups forms: every name is asked (a method
+   list, or respond_to?, method_defined? and its kin naming a name only the run knows), or only the literal names
+   kept. A lone def of an asked name under a run-time condition is left to the load record, whose version cell the
+   readers read, instead of the dispatcher that answers for the name from the start. None in a program that lists an
+   object's private or protected methods (`o.private_methods`), which read no cell yet: the dispatcher's refusal
+   stands there (feature_limit) */
+typedef struct { int state, n; const char **names; } CdefReaders;   /* (state: -1 unread, 0 none, 1 every name, 2 names) */
+static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *base) {
+  if (rd->state < 0) {
+    rd->state = 2;
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      const char *nm = nt_str(nt, id, "name");
+      if (nm && (sp_streq(nm, "private_methods") || sp_streq(nm, "protected_methods"))) { rd->state = 0; break; }
+      int pq = nm ? is_method_presence_query(nm) : 0;
+      if (rd->state == 1 || pq == 0) continue;
+      if (pq >= 2) { rd->state = 1; continue; }
+      int args = nt_ref(nt, id, "arguments"), ac = 0;
+      const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
+      if (pq != 1 || ac < 1) continue;
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      if (!q) { rd->state = 1; continue; }
+      rd->names = sp_xrealloc(rd->names, sizeof *rd->names * (size_t)(rd->n + 1));
+      rd->names[rd->n++] = q;
+    }
+  }
+  if (rd->state < 2) return rd->state;
+  for (int i = 0; i < rd->n; i++)
+    if (sp_streq(rd->names[i], base)) return 1;
+  return 0;
+}
+static int cdef_parent_answers(NodeTable *nt, int cls, const char *name);
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
   cg->g = sp_xmalloc(sizeof(CondDef) * (size_t)(n > 0 ? n : 1));   /* (the groups partition the defs of v: each takes its next ng slots) */
   cg->gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int used = 0;
+  CdefReaders rd = { -1, 0, NULL };
   for (int i = 0; i < n; i++) {
     if (v[i].def < 0 || !v[i].cond) continue;
     cg->grp = sp_xrealloc(cg->grp, sizeof(CdefGroup) * (size_t)(cg->ngrp + 1));
@@ -32418,8 +32463,14 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
+    /* (not one whose superclass answers the name, which the dispatcher's super runs where the def did not: a
+       question about it is true either way, cdef_parent_answers) */
+    if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base) &&
+        !(g0->cls >= 0 && class_def_is_class(nt, g0->cls) && cdef_parent_answers(nt, g0->cls, r->base)))
+      r->left = 4;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
+  free(rd.names);
   c->cond_groups = cg;
 }
 static void cdef_free_groups(struct CondGroups *cg) {

@@ -3660,6 +3660,11 @@ void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, vo
 int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out);
 /* One class k's arm of cplan_class_value_presence_mask's list, for name qm: 0 where k has none */
 int cplan_class_value_arm(Compiler *c, int id, int k, const char *qm, int mask, CplanPresArm *arm);
+/* Does a value of class ci (a module's when mod) answer respond_to?(qm, true) by a builtin private method: Class's or
+   Module's own, or Object's (Kernel's puts), where neither the class's singleton nor Object undefines it? */
+int cplan_class_value_private_answers(Compiler *c, int ci, const char *qm, int mod);
+/* Does the record hold an undef of qm on the class side of ci's chain (a singleton's undef_method), wherever it runs? */
+int cplan_cside_undef_recorded(Compiler *c, int ci, const char *qm);
 /* Whether name answers on cls's chain where presence site id runs, as a
    call of the name there finds it, from call_target with CT_REACH (side: 0
    for an instance's chain, CT_CMETHOD for the class side, with CT_OWN for
@@ -3743,6 +3748,9 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
    (cplan_omit_absent). */
 typedef struct { char *name; int root, chain, mi, self_main; } CplanOmitCand;
 const CplanOmitCand *cplan_omit_candidates(Compiler *c, int *n);
+/* ...and for one with no root (a top-level def): the cells of main's def of it, every visibility counted, where a
+   respond_to? id of a name only the run knows may run before or after the def (main_unsure_hist); 0 for none */
+int cplan_respond_runtime_main_cells(Compiler *c, int id, const char *name, CplanCells *out);
 /* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent
    without the table asks the candidate already answers)? */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k);

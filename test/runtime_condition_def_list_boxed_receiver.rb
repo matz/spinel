@@ -1,6 +1,6 @@
-# spinel: reject-subclass: a method defined under a condition only the run time decides is not answered for
 # A boxed receiver that can hold an instance of the class with the
-# conditional def lists a method whose branch never ran (CRuby prints []): refused.
+# conditional def lists the method only once its branch has run (here it
+# never runs, and CRuby prints [] too).
 $on = ENV["SPINEL_TEST_UNSET_VARIABLE"].nil?
 class D
   def pv = 1 if !$on

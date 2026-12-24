@@ -299,6 +299,7 @@ static void fx_lock_init(void) {}
    waits, so a wait saves them and puts them back. */
 typedef struct {
   const void *kwhash;
+  const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
   int mm_why;
 } FxPark;

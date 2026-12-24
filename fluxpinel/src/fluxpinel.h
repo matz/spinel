@@ -552,12 +552,15 @@ static inline void fx_strs_insert(sp_StrArray *a, sp_int i, const char *s) {
 }
 
 /* fx_tu.c: FX_UNLOCKED keeps the call state of this thread over a wait */
+static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
+  p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
   p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
+  fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
   L.mm_why = p->mm_why;

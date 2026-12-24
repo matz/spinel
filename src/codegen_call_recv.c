@@ -1211,6 +1211,17 @@ static int fetch_fallback_block(Compiler *c, int id) {
 }
 static void emit_fetch_blk_param(Compiler *c, int id, int blk, TyKind kt, int tk, Buf *b) {
   const char *fp0 = block_param_name(c, blk, 0);
+  /* (a lone `|*r|` takes the key as an Array of the one value; it was left unbound, nil) */
+  const char *rn = !fp0 && block_lone_rest(c, blk) ? block_rest_name(c, blk) : NULL;
+  if (rn && *rn) {
+    char ktn[32]; snprintf(ktn, sizeof ktn, "_t%d", tk);
+    int ta = ++g_tmp;
+    buf_printf(b, "lv_%s = ({ sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); sp_PolyArray_push(_t%d, ",
+               rename_local(rn), ta, ta, ta);
+    emit_boxed_text(c, kt, ktn, b);
+    buf_printf(b, "); _t%d; }); ", ta);
+    return;
+  }
   if (!fp0) return;
   Scope *fbs = comp_scope_of(c, blk);
   LocalVar *flv = fbs ? scope_local(fbs, fp0) : NULL, *own = flv;
@@ -7934,7 +7945,6 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
   int tk = ++g_tmp, tb;
   const char *suffix = hash_okey_sfx(c, key, ty_hash_key(rt));
   int th = emit_hash_delete_operands(c, recv, key, rt, tk, &tb, b);
-  const char *param = block_param_name(c, block, 0);
   int tvv = ++g_tmp;
   buf_printf(b, "; sp_RbVal _t%d; if (sp_%sHash_has_key%s(_t%d, _t%d)) { _t%d = ",
              tvv, hn, suffix, th, tk, tvv);
@@ -7948,7 +7958,7 @@ static int emit_hash_delete_block(Compiler *c, int id, int recv, int key, int bl
   buf_printf(b, "; sp_%sHash_delete%s(_t%d, _t%d); }\nelse {", hn, suffix, th, tk);
   Buf dbind; memset(&dbind, 0, sizeof dbind);
   if (*suffix) emit_hash_blk_okey_param(c, block, tb, tk, &dbind);
-  else if (param) emit_fetch_blk_param(c, id, block, ty_hash_key(rt), tk, &dbind);   /* (the key, as fetch's block is handed it) */
+  else emit_fetch_blk_param(c, id, block, ty_hash_key(rt), tk, &dbind);   /* (the key, as fetch's block is handed it) */
   buf_printf(b, " _t%d = ", tvv);
   emit_fallback_block_value(c, block, dbind.p, 1, TY_POLY, b);
   free(dbind.p);

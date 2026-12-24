@@ -66,13 +66,22 @@ static int fwd_callable_arity(Compiler *c, int ex, FwdShape *shape) {
   else if (exk == NK_LocalVariableReadNode) {
     const char *vn = nt_str(nt, ex, "name");
     Scope *sc = vn ? comp_scope_of(c, ex) : NULL;
+    /* (every write's: a local given callables of other shapes answers none, which the run asks) */
     for (int w = 0; vn && w < nt->count; w++) {
       NodeKind wk = nt_kind(nt, w);
       if (wk != NK_LocalVariableWriteNode) continue;
       const char *wn = nt_str(nt, w, "name");
       if (!wn || !sp_streq(wn, vn) || comp_scope_of(c, w) != sc) continue;
       int val = nt_ref(nt, w, "value");
-      if (val >= 0 && is_proc_create(c, val)) { create = val; break; }
+      if (val < 0 || !is_proc_create(c, val)) continue;
+      if (create < 0) { create = val; continue; }
+      int p0 = a_proc_params_node(c, create), p1 = a_proc_params_node(c, val);
+      int r0 = 0, r1 = 0;
+      if (p0 >= 0) nt_arr(nt, p0, "requireds", &r0);
+      if (p1 >= 0) nt_arr(nt, p1, "requireds", &r1);
+      if (p0 < 0 || p1 < 0 || r0 != r1 || is_lambda_create(c, create) != is_lambda_create(c, val) ||
+          params_arity(nt, p0) != params_arity(nt, p1))
+        return -1;
     }
   }
   if (create < 0) return -1;

@@ -47909,7 +47909,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
        parameter is what `new` passes) */
     const char *vn = nt_str(nt, node, "name");
     int si = psb_node_scope(c, node), cls = si >= 0 && si < c->nscopes ? c->scopes[si].class_id : -1;
-    if (!vn || cls < 0) return;
+    if (!vn || si < 0 || si >= c->nscopes) return;   /* (main's, at the top level, -1) */
     psb_collect_ivar(c, vn, cls, elems, s, depth);
     return;
   }

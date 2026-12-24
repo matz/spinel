@@ -1896,7 +1896,15 @@ int emit_poly_uniq_block(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, din); buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tkey, kb.p ? kb.p : "sp_box_nil()"); free(kb.p);
     emit_indent(g_pre, din);
     buf_printf(g_pre, "if (sp_eqlset_insert(&_t%d, _t%d)) ", tseen, tkey);
-    emit_uniq_push(g_pre, rt, rk, numeric, tres, sel);
+    /* (an Enumerator's step read as the Array of its values, for a `|*r|` or `&:m` block: the element kept is
+       the step, its one value or the values packed, as CRuby's uniq keeps it) */
+    const char *hv = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "enum_yield_view") : NULL;
+    char unargs[96];
+    if (hv && sp_streq(hv, "args") && sp_streq(rk, "Poly") && !numeric) {
+      snprintf(unargs, sizeof unargs, "(sp_poly_length(%s) == 1 ? sp_poly_arr_get(%s, 0) : %s)", sel, sel, sel);
+      emit_uniq_push(g_pre, rt, rk, numeric, tres, unargs);
+    }
+    else emit_uniq_push(g_pre, rt, rk, numeric, tres, sel);
     if (use_shadow) { din--; emit_indent(g_pre, din); buf_puts(g_pre, "}\n"); }
     if (view >= 0) view_pop(c, view);
     emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");

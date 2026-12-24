@@ -1969,6 +1969,8 @@ static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
    too. The empty string is no options. */
 uint32_t sp_re_opts_from_str(const char *s);
 
+void sp_re_new_kw_check(sp_RbVal opts);
+void sp_re_new_kw_names(sp_RbVal opts);
 static SP_O0_INLINE uint32_t sp_re_opts_from_poly(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_re_opts_to_flags(v.v.i);
   if (sp_rbval_is_string(v)) return sp_re_opts_from_str(sp_rbval_string_bytes(v));
@@ -14996,10 +14998,6 @@ sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors);
    `unknown keywords: :k, "s"`, each key inspected, once the arguments are
    evaluated. An empty `**{}` passes nothing. */
 void sp_enum_product_kw_check(sp_RbVal kw);
-/* Regexp.new's keywords, once the arguments are evaluated: `timeout:` is
-   ignored, as the engine has no match timeout, and another key raises CRuby's
-   ArgumentError */
-void sp_re_new_kw_check(sp_RbVal kw);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
 sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);

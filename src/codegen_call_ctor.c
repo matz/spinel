@@ -5667,12 +5667,38 @@ static void emit_regexp_new_kw(Compiler *c, int kw) {
   if (kw < 0) return;
   Buf kb; memset(&kb, 0, sizeof kb);
   emit_boxed(c, kw, &kb);
+  int tk = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_re_new_kw_check(%s);\n", kb.p);
+  emit_root_rbval(g_pre, tk, kb.p, "\n");
   free(kb.p);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_names(_t%d);\n", tk);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_check(_t%d);\n", tk);
 }
 
+/* kwv is the keywords of the call, or -1: they are evaluated after the pattern and the options, and ahead of
+   the compile, so the pattern is held boxed and converted after them; their hash is left in _t<tk> */
+static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, int tk, Buf *b);
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  /* `timeout:` is no option: the arguments ahead of the keywords are counted, then the keywords checked */
+  int kw = nt_argv_kwh(c->nt, argv, argc), pos = argc - (kw >= 0);
+  if ((kw >= 0 || pos > 2) && !nt_argv_has_splat(c->nt, argv, pos)) {
+    if (pos < 1 || pos > 2) {
+      buf_puts(b, "({ ");
+      for (int i = 0; i < argc; i++) emit_arg_effect_stmt(c, argv[i], NULL, b);
+      buf_printf(b, "sp_raise_arity(%d, 1, 2, 0); (mrb_regexp_pattern *)0; })", pos);
+      return;
+    }
+    int tk = ++g_tmp;
+    emit_regexp_args(c, pos, argv, argv[pos], tk, b);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_re_new_kw_check(_t%d);\n", tk);
+    return;
+  }
+  emit_regexp_args(c, argc, argv, -1, -1, b);
+}
+static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, int tk, Buf *b) {
   int tp = ++g_tmp, ts = ++g_tmp;
   /* the keywords are no options argument */
   int kw = argc > 1 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[--argc] : -1;
@@ -5680,7 +5706,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      options (a second arg is ignored by CRuby in that case). Reading the
      source via sp_re_source avoids treating the pattern pointer as a
      C string (which yielded a garbage source, #2528). */
-  if (repr_as_ty(c, argv[0]) == TY_REGEX) {
+  if (kwv < 0 && repr_as_ty(c, argv[0]) == TY_REGEX) {
     Buf rv; memset(&rv, 0, sizeof rv);
     emit_expr(c, argv[0], &rv);
     /* the pattern once, and its source by its length: the source is the
@@ -5700,7 +5726,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      box is copied as above (the options it carries, any second argument
      ignored as CRuby ignores it), anything else reads as the String. It
      read as a String throughout, and a Regexp raised TypeError. */
-  if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  if (kwv >= 0 || repr_of(c, argv[0]).kind == RK_BOXED) {
     int tv = ++g_tmp;
     Buf bv; memset(&bv, 0, sizeof bv);
     emit_boxed(c, argv[0], &bv);
@@ -5718,6 +5744,15 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       free(ob.p);
     }
     emit_regexp_new_kw(c, kw);
+    if (kwv >= 0) {
+      Buf kb; memset(&kb, 0, sizeof kb);
+      emit_boxed(c, kwv, &kb);
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, tk, kb.p, "\n");
+      free(kb.p);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_re_new_kw_names(_t%d);\n", tk);
+    }
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);

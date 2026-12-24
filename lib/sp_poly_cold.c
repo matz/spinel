@@ -8149,9 +8149,10 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
     SP_GC_ROOT_RBVAL(recv);
     return sp_box_timev(sp_timev_shift_obj(*(sp_Time *)recv.v.p, arg, op[0] == '-'));
   }
+  /* (the conversion is String's or Array's own, named so for a subclass's receiver too) */
   if (sp_rbval_is_string(recv) || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into %s",
-                                         sp_convert_src_name(arg), rc));
+                                         sp_convert_src_name(arg), sp_rbval_is_string(recv) ? "String" : "Array"));
   sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", sp_cmperr_desc(arg), rc));
 }
 

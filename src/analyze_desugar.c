@@ -23927,6 +23927,7 @@ static int raise_value_own_exception(Compiler *c, int id, int npos) {
     int ex = fwd_new_call(nt, k, "exception", npos == 2 ? aav[1] : -1);
     nt_copy_loc(nt, ex, kept);
     nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
+    nt_node_set_int(nt, ex, "raise_exc_call", 1);   /* (an answer that is no exception: "exception object expected") */
     /* (a `cause:` keyword stays the raise's own) */
     int moved[2] = { ex, an > npos ? aav[an - 1] : -1 };
     nt_node_set_arr(nt, aa, "arguments", moved, an > npos ? 2 : 1);
@@ -24076,6 +24077,7 @@ static int raise_backtrace_arg(Compiler *c, int id, const int *av, int kw) {
   int ex = fwd_new_call(nt, xk, "exception", m);
   nt_copy_loc(nt, ex, id);
   nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
+  nt_node_set_int(nt, ex, "raise_exc_call", 1);   /* (an answer that is no exception: "exception object expected") */
   int sb = fwd_new_call(nt, rbt_var(c, nt, id, te, -1), "set_backtrace", bt);
   nt_copy_loc(nt, sb, id);
   int es[3] = { rbt_var(c, nt, id, te, ex), sb, rbt_var(c, nt, id, te, -1) };
@@ -24397,6 +24399,7 @@ int desugar_raise_own_exception(Compiler *c) {
       int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);
       nt_copy_loc(nt, ex, id);
       nt_set_ignore_visibility(nt, ex, 1);
+      nt_node_set_int(nt, ex, "raise_exc_call", 1);   /* (an answer that is no exception: "exception object expected") */
       int moved[2] = { ex, kw ? av[ac - 1] : -1 };
       nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
       comp_stamp_nodes_from(c, base, id);
@@ -24413,6 +24416,7 @@ int desugar_raise_own_exception(Compiler *c) {
     int ex = fwd_new_call(nt, av[0], "exception", npos == 2 ? av[1] : -1);
     nt_copy_loc(nt, ex, id);
     nt_set_ignore_visibility(nt, ex, 1);   /* raise calls a private one too */
+    nt_node_set_int(nt, ex, "raise_exc_call", 1);   /* (an answer that is no exception: "exception object expected") */
     int moved[2] = { ex, kw ? av[ac - 1] : -1 };
     nt_node_set_arr(nt, args, "arguments", moved, kw ? 2 : 1);
     comp_stamp_nodes_from(c, base, id);
@@ -24466,6 +24470,7 @@ int desugar_concurrency_raise_class(Compiler *c) {
     int ex = fwd_new_call(nt, av[0], "exception", -1);
     nt_copy_loc(nt, ex, id);
     nt_set_ignore_visibility(nt, ex, 1);
+    nt_node_set_int(nt, ex, "raise_exc_call", 1);   /* (an answer that is no exception: "exception object expected") */
     int moved[2] = { ex, kw };
     nt_node_set_arr(nt, args, "arguments", moved, kw >= 0 ? 2 : 1);
     if (rt == TY_THREAD || kw >= 0) {

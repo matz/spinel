@@ -627,7 +627,8 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
     if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
       /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
       buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
-    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL) {
+    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL ||
+               (repr_as_ty(c, argv[0]) == TY_POLY && repr_as_ty(c, id) == TY_POLY)) {
       /* a Rational exponent: the boxed power, a Rational for a whole one
          and a Float otherwise (the Integer read of the Rational raised to
          its truncation, 1 for 9.pow(1/2r)) */

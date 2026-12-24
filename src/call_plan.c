@@ -2958,6 +2958,14 @@ static int program_calls_with_block(Compiler *c, const char *name, int owner) {
       }
       else if (recv >= 0 && rt != TY_UNKNOWN && rt != TY_POLY && !send) continue;
       else if (recv >= 0 && owner >= 0 && ct_cls_fact_excludes_subtree(c, recv, owner, 0)) continue;
+      /* (a receiverless or self call in an instance method's own body runs on that class's object: a class
+         whose chain is not owner's reaches none of owner's methods) */
+      if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) {
+        const Scope *s = comp_scope_of(c, id);
+        if (s && !s->is_cmethod && s->class_id >= 0 && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode &&
+            nt_ref(nt, s->def_node, "receiver") < 0 && unrelated_record_class(c, s->class_id, owner))
+          continue;
+      }
       return 1;
     }
     if (nt_is_super_kind(k)) {

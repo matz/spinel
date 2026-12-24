@@ -10232,6 +10232,7 @@ int desugar_public_send_recv(Compiler *c) {
   int n0 = nt->count;
   static const char *const calls_of[] = { "public_send", "send", "__send__", NULL };
   int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  int *news = sp_xmalloc(sizeof(int) * (size_t)(ncalls > 0 ? ncalls : 1)), nnews = 0;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -10296,6 +10297,7 @@ int desugar_public_send_recv(Compiler *c) {
     nt_node_set_arr(nt, newargs, "arguments", rest, nrest);
     nt_node_set_str(nt, id, "name", namebuf);
     nt_node_set_ref(nt, id, "arguments", newargs);
+    if (sp_streq(namebuf, "new")) news[nnews++] = id;
     /* (the literal that named the method is the call's name now, no longer a symbol the program holds:
        bare_gets_scan) */
     nt_node_set_int(nt, argv[0], "send_named", 1);
@@ -10338,6 +10340,13 @@ int desugar_public_send_recv(Compiler *c) {
     changed = 1;
   }
   free(calls);
+  /* (`D.send(:new, 1)`: the positionals a Data's `new` hands on as keywords, which its pass ran too early for;
+     after the loop, so that the program is read once for them all) */
+  if (nnews) {
+    comp_grow_node_arrays(c);
+    desugar_data_positional_new_at(c, news, nnews, 1);
+  }
+  free(news);
   return changed;
 }
 

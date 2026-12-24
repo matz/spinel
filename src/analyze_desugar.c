@@ -16277,6 +16277,57 @@ static int dsend_name_kwless(Compiler *c, const char *name, ANameHash *kwdefs, i
 static int dsend_name_only_outside(Compiler *c, int id, int recv, const char *name);
 int g_dsend_fwd_arms;
 static int desugar_dynamic_send_inner(Compiler *c);
+/* `x.is_a?(1)`, kind_of? and instance_of? given a literal that is no class or module: CRuby's TypeError, after the
+   receiver runs. A typed receiver had no arm for it (NotImplementedError) and a boxed one answered false; so did a
+   send by a run-time name's arm (`v.send(n, 1)`). Not where the program defines the name, nor on a boxed receiver
+   where the program names BasicObject, whose instance answers NoMethodError instead. */
+static int kind_query_literal_nonclass(NodeKind k) {
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_NilNode ||
+         k == NK_TrueNode || k == NK_FalseNode || k == NK_ArrayNode || k == NK_HashNode || k == NK_RangeNode ||
+         k == NK_RationalNode || k == NK_ImaginaryNode || k == NK_InterpolatedStringNode;
+}
+int desugar_kind_query_nonclass(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "is_a?", "kind_of?", "instance_of?", NULL };
+  int changed = 0, basic = -1;
+  for (int q = 0; names[q]; q++) {
+    if (an_user_defines_method(c, names[q])) continue;
+    for (int id = an_calls_named_first(c, names[q]), next; id >= 0; id = next) {
+      next = an_calls_named_next(id);
+      if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+      int bl = nt_ref(nt, id, "block");
+      if (bl >= 0 && nt_kind(nt, bl) != NK_BlockNode) continue;
+      int ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      if (ac != 1 || !av || !kind_query_literal_nonclass(nt_kind(nt, av[0]))) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+      if (recv >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) {
+        if (basic < 0) {
+          basic = 0;
+          NT_FOREACH_KIND(nt, NK_ConstantReadNode, k) if (sp_streq(nt_str(nt, k, "name"), "BasicObject")) { basic = 1; break; }
+        }
+        if (basic) continue;
+      }
+      int base = nt->count;
+      int ea[2] = { ast_const_read(nt, "TypeError"), ast_str(nt, "class or module required") };
+      int rz = ast_call_args(nt, -1, "raise", ea, 2);
+      if (rz < 0) continue;
+      /* (a false after the raise, which never runs, keeps the query's type: an arm of no type is one the send's
+         codegen drops, emit_dynamic_send_arm) */
+      int body[3], nb = 0;
+      if (recv >= 0) body[nb++] = recv;
+      body[nb++] = rz;
+      body[nb++] = nt_new_node(nt, "FalseNode");
+      int st = ast_stmts(nt, body, nb);
+      sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+      nt_node_set_ref(nt, id, "body", st);
+      comp_stamp_nodes_from(c, base, id);
+      changed = 1;
+    }
+  }
+  return changed;
+}
 int desugar_dynamic_send(Compiler *c) {
   dsn_memo_begin(c);
   int changed = desugar_dynamic_send_inner(c);

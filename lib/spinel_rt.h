@@ -8459,6 +8459,12 @@ static inline void sp_stdout_put(const char *s, size_t n, int nl) {
   (void)put; (void)e;   /* only EAGAIN has a rest to write, and such a stdout never gives it */
 #endif
 }
+/* Kernel#putc of a String: its first character, nothing for an empty one */
+static SP_UNUSED void sp_putc_str(const char *s) {
+  if (!s) sp_raise_nil_to_int(0);
+  size_t len = sp_str_byte_len(s);
+  if (len) sp_stdout_put(s, sp_str_putc_len(s, len), 0);
+}
 static SP_O0_INLINE void sp_puts_line(const char *s) {
   sp_stdout_put(s, s ? strlen(s) : 0, 1);
 }

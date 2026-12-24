@@ -1953,6 +1953,10 @@ size_t sp_str_char_width(const char*s,size_t blen,size_t at){
   if (at >= blen) return 0;
   return sp_str_is_binary(s) ? 1 : sp_utf8_unit_len(s + at, blen - at);
 }
+/* The bytes putc writes of s, of blen bytes in all: its first character, one byte of a US-ASCII String */
+size_t sp_str_putc_len(const char *s, size_t blen) {
+  return blen && sp_str_ascii_name(s) ? 1 : sp_str_char_width(s, blen, 0);
+}
 /* each_char's step: the character at byte *at of s, and *at moved past it.
    Walking by byte keeps the loop linear; indexing the i-th character counted
    from the start of the string on every turn once a multibyte character made

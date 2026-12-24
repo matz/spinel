@@ -10922,6 +10922,14 @@ static SP_O0_INLINE const char *sp_ivar_name_check(sp_RbVal value) {
     sp_raise_cls("NameError", sp_sprintf("'%s' is not allowed as an instance variable name", name));
   return name;
 }
+/* The same check for a name already a Symbol: one that has passed is kept, as a Symbol's name never changes */
+static inline void sp_ivar_sym_check(sp_sym s) {
+  static sp_sym passed[64];   /* s + 1; 0 is empty */
+  unsigned at = (unsigned)s & 63u;
+  if (s >= 0 && passed[at] == s + 1) return;   /* (-1: no name) */
+  sp_ivar_name_check(sp_box_str_new(sp_sym_to_s(s)));
+  passed[at] = s + 1;
+}
 /* class_variable_get / _defined? of a computed name: CRuby's TypeError and
    NameError for one that is none */
 static SP_O0_INLINE const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klass) {

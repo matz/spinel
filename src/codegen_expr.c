@@ -1846,6 +1846,8 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
      nowhere: emit_unresolved_coerced writes the call's raise for the temp's
      type) */
   int vunk = vt == TY_UNKNOWN;
+  /* (a literal nil: the writer takes nil and the node answers it, not the 0 of the slot standing in) */
+  int vnil = nt_kind(nt, nt_paren_single(nt, v)) == NK_NilNode;
   /* TY_NIL joins them: emit_ctype spells it `void`, so a literal nil on the
      right declared a void temp. nil is a value here (`u.g ||= nil` is nil in
      CRuby), and the slot that has to hold it is the poly one. */
@@ -2009,6 +2011,7 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       /* a writer whose parameter can be nil takes the oint: the plain value
          lifted (`self.count ||= 0` on an Integer? writer) */
       if (vo) buf_puts(b, sw);
+      else if (vnil && pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "((void)%s, %s)", sw, oint_nil(vt));
       else if (pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "%s(%s)", oint_of(vt), sw);
       else emit_text_conversion(c, v, repr_rendered(c, vt, vt_h), repr_rendered(c, pt, pvr.handle), CO_HOLD, sw, "a conditional attribute writer's argument", b);
     }
@@ -2045,6 +2048,10 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       else if (want == TY_POLY) buf_printf(b, "%s(%s)", oint_box(vt), sw);
       else buf_printf(b, "%s(%s)", oint_arg(vt), sw);
       buf_puts(b, "; }); })");
+      return 1;
+    }
+    if (vnil && (wo || want == TY_POLY)) {
+      buf_printf(b, "((void)%s, %s); }); })", sw, wo ? oint_nil(want) : "sp_box_nil()");
       return 1;
     }
     if (wo) buf_printf(b, "%s(", oint_of(want));

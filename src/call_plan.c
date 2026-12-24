@@ -15524,6 +15524,17 @@ static void boxed_super_record(BoxedSupers *p, int capture, int fn, int parent, 
 /* An escaped Method and UnboundMethod can hold the same function.
    Keep one arm per (function, kind), including the parent of an
    earlier super_method. A builtin with no capture has no arm. */
+/* Is method mi the wrapper of a builtin's Method whose owner is Kernel, with no method of its name in BasicObject,
+   builtin or the program's: its super_method is nil wherever the receiver's class is. */
+static int bam_kernel_super_none(Compiler *c, int mi) {
+  const char *own = NULL;
+  if (!bam_is_wrapper(c, mi) || bam_owner(c, mi, &own) >= 0 || !own || !sp_streq(own, "Kernel")) return 0;
+  int dn = c->scopes[mi].def_node;
+  const char *sym = dn >= 0 ? nt_str(c->nt, dn, "bam_sym") : NULL;
+  if (!sym || builtin_method_known("BasicObject", sym)) return 0;
+  int bo = comp_builtin_class_named(c, "BasicObject");
+  return bo < 0 || call_target(c, -1, bo, sym, CT_METHODS, NULL) < 0;
+}
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
   int named = c->scopes[mi].entry == ENTRY_NAMED;
   if (named || (c->scopes[mi].entry && cplan_versioned_capture(c, mi))) {
@@ -15544,6 +15555,9 @@ static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int
      Keep an explicit refusal arm instead of falling through to a
      NoMethodError when only a sibling has a modeled parent. */
   if (ok <= 0 && comp_capture_def_scope(c, mi)) parent = CPLAN_SUPER_UNMODELED;
+  /* (a boxed Method of Kernel's own method: none is above it, as BasicObject, the one class past Kernel in any
+     lookup, has no method of the name) */
+  else if (ok < 0 && !p->typed && bam_kernel_super_none(c, mi)) parent = CPLAN_ARM_NONE;
   else if (!ok || (ok < 0 && !p->typed)) return ok;
   /* Typed captures end at the last compiled method, including on
      singleton classes and main. Boxed builtins keep their own path. */

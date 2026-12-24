@@ -40889,6 +40889,17 @@ static int bs_unshare_arm_block(Compiler *c, NodeTable *nt, int id, int blk) {
    when the list has more than one slot (or a slot and a rest); its length is
    known only at run time, so that prologue indexes it, behind an
    is_a?(Array) test when the element type does not settle it. */
+/* Does the Array answer `nm` on class cid and on each class below it? A
+   subclass's own method must keep the call from the Array's walk. */
+static int arysub_walk_is_arrays(Compiler *c, int id, int cid, const char *nm) {
+  if (!comp_arysub_name_is_array(c, id, cid, nm)) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, cid, &nd);
+  for (int i = 0; i < nd; i++)
+    if (!comp_arysub_name_is_array(c, id, ds[i], nm)) return 0;
+  return 1;
+}
+
 int desugar_builtin_iter_block_shapes(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -40944,6 +40955,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       argc--;
     }
     TyKind rt = infer_type(c, recv);
+    /* an Array subclass's own walk of a combination or permutation is the
+       Array's, where no class of the program's answers the name */
+    if (comp_ty_arysub_array(c, rt) && (sp_streq(nm, "combination") || sp_streq(nm, "permutation") ||
+                                        sp_streq(nm, "repeated_combination") || sp_streq(nm, "repeated_permutation")) &&
+        arysub_walk_is_arrays(c, id, ty_object_class(rt), nm))
+      rt = comp_ary_kind(c, ty_object_class(rt));
     if (nt_argv_has_splat(nt, av, argc)) {
       const IterRow *r = iter_row(BOP_ANY_ARRAY, nm, argc, IRF_GAP_SHAPE);
       if (!array_iter_all_arities(r)) continue;

@@ -40192,7 +40192,7 @@ static void wnh_collect_store_cand(Compiler *c, int id, int is_call, NodeKind sk
   int kv = av[0], vv = is_call ? av[1] : sk == NK_IndexOperatorWriteNode ? -1 : nt_ref(nt, id, "value");
   TyKind kt = ty_hash_key(ht), vt = ty_hash_val(ht);
   int kn = ((ty_is_int_or_float(kt)) && scalar_input_may_be_nil(c, kv)) ||
-           (kt == TY_STRING && nil_fact_written(c, kv));
+           (kt == TY_STRING && nil_fact_string_key(c, kv));
   int vn = vv >= 0 && (ty_is_int_or_float(vt)) && scalar_input_may_be_nil(c, vv);
   if (!kn && !vn) return;
   TyKind want = wnh_widened_kind(ht, kn, vn);
@@ -40212,11 +40212,13 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   WnhRetCand *p1_rets = NULL;
   int p1_rn = 0, p1_rcap = 0;
   WnhSlots p1_slots = { NULL, 0, 0 };
+  int *unset_ids = NULL;
+  int unset_n = 0, unset_cap = 0;
   NT_FOREACH_KIND(nt, NK_HashNode, id) {
     TyKind ht = comp_ntype(c, id);
     if (!ty_is_hash(ht)) continue;
     TyKind kt = ty_hash_key(ht), vt = ty_hash_val(ht);
-    int kn = 0, vn = 0;
+    int kn = 0, vn = 0, unset = 0;   /* (unset: the key's nil is only an unwritten ivar) */
     int n = 0; const int *els = nt_arr(nt, id, "elements", &n);
     for (int j = 0; j < n; j++) {
       if (nt_kind(nt, els[j]) != NK_AssocNode) continue;
@@ -40224,12 +40226,19 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
       /* (a boxed key or value -- a promote-widened local -- can be nil too) */
       if ((ty_is_int_or_float(kt)) && scalar_input_may_be_nil(c, k)) kn = 1;
       if (kt == TY_STRING && nil_fact_written(c, k)) kn = 1;
+      else if (kt == TY_STRING && nil_fact_string_key(c, k)) unset = 1;
       if ((ty_is_int_or_float(vt)) && scalar_input_may_be_nil(c, v)) vn = 1;
     }
+    int written = kn || vn;
+    if (unset) kn = 1;
     if (!kn && !vn) continue;
     TyKind want = wnh_widened_kind(ht, kn, vn);
     if (want == ht) continue;
     comp_set_ntype(c, id, want);
+    if (unset) {
+      SP_VEC_ENSURE(unset_ids, unset_cap, unset_n + 1, 8);
+      unset_ids[unset_n++] = id;
+    }
     /* the literal a method answers (`def f(v) = { "k" => v }`): queue for
        one batched return widening pass; any rejected literal reverts below */
     { Scope *ms = comp_scope_of(c, id);
@@ -40253,6 +40262,7 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
         continue;
       }
     }
+    if (!written && !nil_fact_printed(c, id)) { comp_set_ntype(c, id, ht); continue; }
     { Scope *ls = comp_scope_of(c, id); if (ls && ls->body >= 0) wnh_note(ls->body); }
   }
   if (p1_rn > 0) {
@@ -40298,6 +40308,14 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
   }
   free(p1);
   free(p1_slots.v);
+  /* (the ones still widened, not put back above) */
+  for (int i = 0; i < unset_n; i++) {
+    int id = unset_ids[i];
+    if (ty_hash_key(comp_ntype(c, id)) != TY_POLY || id >= c->nil_fact_n) continue;
+    if (!c->unset_key_lit) c->unset_key_lit = sp_xcalloc((size_t)c->nil_fact_n, 1);
+    c->unset_key_lit[id] = 1;
+  }
+  free(unset_ids);
   /* A method answering a Hash literal of a boxed kind its declared return
      is not (a parameter boxed by --int-overflow=promote after the types
      settled): the return follows the literal, as above */

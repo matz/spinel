@@ -1559,6 +1559,9 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
+                                   for a key that reads an unset ivar, which a later
+                                   inference keeps (nil facts name no such key) */
   unsigned char *scope_may_raise; /* [scope_may_raise_n] 1 if scope may raise or
                         non-locally unwind, 0 if provably nothrow (analyze_raise.c) */
   int scope_may_raise_n;

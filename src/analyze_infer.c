@@ -17295,9 +17295,11 @@ TyKind infer_uncached(Compiler *c, int id) {
         /* so does an Integer or Float key that can be nil (nil out of band:
            a typed key slot has no nil) */
         if ((ty_is_int_or_float(kt_elem)) && nullable_int_value(c, knode)) kt_elem = TY_POLY;
-        /* ... and a String key a nil the program writes reaches (a String
-           slot holds nil as NULL, which a String-keyed Hash has no room for) */
-        if (kt_elem == TY_STRING && nil_fact_written(c, knode)) kt_elem = TY_POLY;
+        /* ... and a String key a nil the program writes reaches, or an unset
+           ivar where the literal was widened for it (a String slot holds nil as
+           NULL, which a String-keyed Hash has no room for) */
+        if (kt_elem == TY_STRING && (nil_fact_written(c, knode) ||
+                                     (c->unset_key_lit && id < c->nil_fact_n && c->unset_key_lit[id]))) kt_elem = TY_POLY;
         kt = ty_unify(kt, kt_elem);
       }
       int vnode = nt_ref(nt, els[k], "value");

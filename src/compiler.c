@@ -860,6 +860,7 @@ void comp_free(Compiler *c) {
   c->pres.dyn = NULL; c->pres.ndyn = c->pres.cdyn = 0;
   c->pres.removes_any = c->pres.removes_unbounded = 0;
   free(c->nil_fact);
+  free(c->unset_key_lit);
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);

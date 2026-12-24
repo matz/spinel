@@ -129,7 +129,9 @@ static int fx_feature_required(const char *name) {
 
 static int fx_singleton_owner(const FxClass *c, sp_RbVal *out);
 
+static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
+  if (c->frozen) fx_raise_frozen(fx_class_box(c));
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
   m->single = singleton != 0;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
@@ -1883,6 +1885,10 @@ static void fx_name_nested(FxClass *c) {
 }
 
 static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
+  if (c->frozen) {
+    SP_GC_ROOT_RBVAL(v);
+    fx_raise_frozen(fx_class_box(c));
+  }
   /* an anonymous class takes the name of the first constant that holds it */
   FxClass *anon = fx_class_value(v);
   /* a temporary name stays until the module of the constant is named */
@@ -2182,7 +2188,7 @@ static sp_RbVal fx_cvar_get(FxClass *c, sp_sym name) {
 
 /* Writes the class variable where an ancestor holds it, else in c. */
 static void fx_cvar_set(FxClass *c, sp_sym name, sp_RbVal v) {
-  if (c->frozen) sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen #<Class:%s>", c->name));
+  if (c->frozen) fx_raise_frozen(fx_class_box(c));
   FxConst *k = fx_cvar_find(c, name, NULL);
   if (k) { k->value = v; return; }
   if (c->ncvars == c->cvars_cap) {
@@ -3050,6 +3056,10 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
                             sp_poly_class_name(self)));
 #endif
   if (fx_timesub_of(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
+  if (self.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(self);
+    if (k && k->frozen) fx_raise_frozen(self);
+  }
   sp_RbVal h = fx_ivar_holder(self);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) {
     /* a builtin value: the map of the runtime keeps the ivar, and a
@@ -4949,10 +4959,25 @@ static FxMethod *fx_module_copy(FxClass *k, const FxMethod *m) {
   return c;
 }
 
+/* Whether the call changes the class or module that it is made on, which a frozen one refuses. */
+static int fx_class_changes(const char *name, int argc) {
+  static const char *const names[] = { "define_method", "attr", "attr_reader", "attr_writer", "attr_accessor", "alias_method",
+    "undef_method", "remove_method", "private", "public", "protected", "module_function", "private_class_method",
+    "public_class_method", "remove_const", "const_set", "class_variable_set", "remove_class_variable", "autoload", NULL };
+  for (int i = 0; argc && names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k) return 0;
+  if (SP_UNLIKELY(k->frozen) && fx_class_changes(name, argc) && (k->is_module || strcmp(name, "module_function"))) {
+    if (!strstr(name, "_class_method")) fx_raise_frozen(r);
+    sp_exc_stage_recv(fx_class_box(fx_meta_of(k)));
+    sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Class: #<Class:%s>", k->name));
+  }
   if (argc == 0 && !blk && !strcmp(name, "singleton_class")) { *out = fx_class_box(fx_meta_of(k)); return 1; }
   if (argc == 0 && !strcmp(name, "singleton_class?")) { *out = sp_box_bool(k->singleton); return 1; }
   if (!k->is_module && !strcmp(name, "attached_object")) {

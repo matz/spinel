@@ -2160,6 +2160,8 @@ typedef struct {
        calls of another name the plan binds to each scope (bound), for the
        node table nt held ntcount nodes of and nscopes scopes */
     int *nodes, *calls, *bound, nscopes, ntcount;
+    int *arms;    /* ...and the calls among them that are arms of a computed send */
+    long arm_copies;   /* arms of the names with more than one */
     const NodeTable *nt;
   } mih;
   /* the classes a boxed receiver can be an instance of, per call, and the

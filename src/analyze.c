@@ -18685,6 +18685,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* the array's blockless #each yields the Enumerator; each_entry keeps its
          own name (array #each_entry with no block also materializes one) */
       if (sp_streq(nm, "each_entry")) nt_node_set_str(nt, id, "name", "each");
+      else nt_node_set_int(nt, id, "struct_own_each", 1);   /* (sized by its members, whatever its size is) */
       changed = 1;
       continue;
     }

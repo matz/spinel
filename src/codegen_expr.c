@@ -3592,6 +3592,13 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
+  if (par_nm && sp_streq(par_nm, "Marshal")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"MAJOR_VERSION", "((sp_int)4)", SC_RAW},
+      {"MINOR_VERSION", "((sp_int)8)", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
+  }
   /* Regexp option constants: CRuby's public bits (IGNORECASE=1, EXTENDED=2,
      MULTILINE=4) the same integers Regexp.new's option arg accepts, and the
      encoding bits Regexp#options reports (FIXEDENCODING=16, NOENCODING=32). */

@@ -104,9 +104,23 @@ typedef struct {
      class named has one, and the object it answers for the String */
   int      (*userdef_has)(const char *clsname);
   sp_RbVal (*userdef_load)(const char *clsname, sp_RbVal str);
+  /* a Regexp or a bare Object.new / BasicObject.new: its whole record; the Regexp of a record's source and
+     options (encoded: the record had an encoding ivar around it); a new bare object of that name (nil for
+     another name), and its ivars set from iv as obj_load's */
+  void     (*plain_dump)(sp_mar_buf *b, sp_RbVal v);
+  sp_RbVal (*regexp_new)(const char *src, sp_int len, int opts, int encoded);
+  sp_RbVal (*plain_new)(const char *clsname);
+  void     (*plain_set)(sp_RbVal o, sp_RbVal iv);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 
+/* the record of a Regexp of encoding kind `enc` (sp_re_encoding_kind), and the head of a bare object's */
+void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc);
+void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar);
+void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v);
+sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded);
+sp_RbVal sp_marv_plain_new(const char *clsname);
+void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv);
 const char *sp_marshal_dump(sp_RbVal v);
 sp_RbVal sp_marshal_load(const char *s, sp_int len);
 /* the same, with a call for each value once its record is read, whose

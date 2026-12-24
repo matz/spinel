@@ -17572,8 +17572,14 @@ static int bare_block_keeps_self(Compiler *c, int id) {
   return bs < 0 || (bn && !is_block_self_call(rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, bn));
 }
 /* See call_plan.h. */
+static int bare_rebound_class(Compiler *c, int id);
 int cplan_bare_one_self(Compiler *c, int id, int iec) {
   const Scope *sc = comp_scope_of(c, id);
+  if (iec < 0 && sc && (!sc->name || prog_is_top_scope(c, sc)) && cplan_bare_site(c, id)) {
+    int rb = bare_rebound_class(c, id);
+    if (rb >= 0) return bare_self_of_class(rb);
+    if (rb == -2) return BARE_SELF_ANY;
+  }
   if (iec >= 0 || (sc && !sc->name && self_class_body(c, id) >= 0)) return cplan_bare_self_at(c, id, iec, -1);
   if (!sc || sc->name || sc->class_id >= 0) return BARE_SELF_ANY;
   return bare_block_keeps_self(c, id) ? BARE_SELF_MAIN : BARE_SELF_ANY;
@@ -17697,10 +17703,34 @@ int cplan_module_runs_on_instances(Compiler *c, int k) {
   return 1;
 }
 /* See call_plan.h. */
+/* (the class a constant's class_eval block spliced in place runs on, its ParenthesesNode's self_rebound_cls, where the
+   call stands in that body outside any def, class body or block that may run with another self; -2 for a class the
+   tables hold no entry of, -1 elsewhere) */
+static int bare_rebound_class(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par) return -1;
+  int bsc = ct_block_self_call(c, id);
+  for (int p = par[id], hops = 0; p >= 0 && hops < nt->count; p = par[p], hops++) {
+    NodeKind k = nt_kind(nt, p);
+    if (p == bsc || k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return -1;
+    if (k == NK_ParenthesesNode && nt_int(nt, p, "self_rebound", 0)) {
+      long long rc = nt_int(nt, p, "self_rebound_cls", 0);
+      return rc > 0 && rc - 1 < c->nclasses ? (int)rc - 1 : -2;   /* (-2: a class the tables do not hold) */
+    }
+  }
+  return -1;
+}
 int cplan_bare_selves(Compiler *c, int id, int *out, int cap) {
   if (!cplan_bare_site(c, id)) return -1;
   const Scope *s = comp_scope_of(c, id);
   if (!s) return -1;
+  /* (a constant's class_eval block spliced into top-level code runs on that class alone) */
+  if ((!s->name || prog_is_top_scope(c, s)) && cap >= 1) {
+    int rb = bare_rebound_class(c, id);
+    if (rb >= 0) { out[0] = bare_self_of_class(rb); return 1; }
+    if (rb == -2) return -1;
+  }
   /* (an instance_eval block's: its receiver's class and the classes below,
      which the typed map holds) */
   int ieb = ie_block_self_class_of(c, id);

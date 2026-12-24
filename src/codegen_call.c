@@ -21814,7 +21814,11 @@ static void emit_missing_raise(Compiler *c, int m, int kind, const BareVisRaise 
 static int emit_bare_self_raise(Compiler *c, int id, int kind, Buf *b) {
   /* (an instance_eval arm's self is its receiver, a program object's where the text can name it; in another block
      that may run with another self, main's or the method's self is not the one it runs on) */
-  if (g_cg.self.ie_class_id >= 0 ? !ie_arm_self_is_object(c) : cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id))
+  /* (unless the code names the one class side it runs on, a constant's class_eval block's) */
+  BareRaiseSelf brs = g_cg.self.ie_class_id >= 0 ? (BareRaiseSelf){ BARE_SELF_ANY, -1, 0 } : cplan_bare_raise_self(c, id);
+  if (g_cg.self.ie_class_id >= 0 ? !ie_arm_self_is_object(c)
+                                 : cplan_block_self_call(c, id) >= 0 && !cplan_runs_on_main(c, id) &&
+                                   !(brs.fixed && brs.self != BARE_SELF_MAIN))
     return 0;
   /* A Class.new class can acquire a name after this method was
      compiled. Stage the actual self with the arguments, letting the
@@ -22875,7 +22879,10 @@ static int emit_unresolved_self(Compiler *c, int id, int recv, const char *name,
     emit_missing_each(c, id, name, argc, argv, b);
     return 1;
   }
-  if (nt_ref(nt, id, "block") >= 0 && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id)) return 0;
+  /* (a literal block never runs on a miss: `hy { }` meets the checks below as `hy` does; a block argument's
+     expression runs ahead of the lookup) */
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id)) return 0;
   /* Redirecting a bare identifier onto self preserves its vcall flag
      and the NameError a rescue observes (#3037). */
   if (!hash_self && nt_vcall(nt, id) && g_gate_raise && argc == 0) {

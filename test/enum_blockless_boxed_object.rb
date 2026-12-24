@@ -1,3 +1,4 @@
+# spinel: int64
 # A blockless Enumerable method on a boxed object of the program's
 class Pair
   include Enumerable

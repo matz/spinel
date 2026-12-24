@@ -51216,10 +51216,21 @@ int desugar_self_class_eval_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
+  int own_cvars = -1;
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
+    /* (a receiverless `class_variables` is `self.`'s, where the program has none of its own) */
+    if (sp_streq(nm, "class_variables") && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+        nt_ref(nt, id, "block") < 0) {
+      if (own_cvars < 0) own_cvars = program_defines_name(nt, n0, nm);
+      if (!own_cvars) {
+        nt_set_self_receiver(nt, id, fwd_new_node_like(nt, id, "SelfNode"));
+        changed = 1;
+      }
+      continue;
+    }
     int cls = is_class_eval_family(nm);
     int ins = is_instance_eval_family(nm);
     int r = nt_ref(nt, id, "receiver");

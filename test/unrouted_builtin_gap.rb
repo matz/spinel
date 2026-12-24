@@ -20,7 +20,7 @@ end
 class K
   def im = private_methods(trace(false))
   def self.cm = local_variables
-  attempt("class body") { class_variables }
+  attempt("class body") { local_variables }
 end
 
 attempt("main") { local_variables }

@@ -752,6 +752,7 @@ void comp_free(Compiler *c) {
   free(c->exc_classes.flags);
   free(c->exc_classes.reopen);
   free(c->cvar_unset.names);
+  free(c->cvar_written.names);
   codegen_util_caches_free(c);
   codegen_caches_free(c);
   codegen_call_caches_free(c);

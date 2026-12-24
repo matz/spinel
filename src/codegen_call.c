@@ -11594,6 +11594,13 @@ static void emit_poly_temp_as(Compiler *c, TyKind pt, int pt_h, const LocalVar *
     buf_printf(g_pre, "; SP_GC_ROOT(_t%d); ", t);
     buf_printf(pa, "_t%d", t);
   }
+  /* an Integer into an Integer parameter that may hold a Bignum: widened, as a direct call widens it, rooted
+     across the other parameters' reads */
+  else if (pt == TY_BIGINT && at == TY_INT) {
+    int t = ++g_tmp;
+    buf_printf(g_pre, "sp_Bigint *_t%d = sp_bigint_new_int(%s); SP_GC_ROOT(_t%d); ", t, tn, t);
+    buf_printf(pa, "_t%d", t);
+  }
   /* an Array of another kind into a seed-pinned typed Array parameter:
      boxed, then read back through the parameter's converting entry, as
      emit_array_store_value converts a store (cplan_arm_args_fit keeps the arm) */

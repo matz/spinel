@@ -24358,6 +24358,8 @@ int cplan_arm_args_fit(Compiler *c, Scope *ks, const ArgLayout *L, int pos_argc,
        Array is converted at the arm, as a direct call and a store convert it
        (seeded_array_kind_mismatch): dropping the arm raised NoMethodError */
     if (pv0 && pv0->rbs_seeded && seeded_array_kind_mismatch(pt0, at0)) continue;
+    /* an Integer into an Integer parameter that may hold a Bignum is widened at the arm, as a direct call widens it */
+    if (pt0 == TY_BIGINT && at0 == TY_INT) continue;
     int pc = pt0 != TY_POLY && pt0 != TY_UNKNOWN && pt0 != TY_NIL && pt0 != TY_VOID;
     int ac = at0 != TY_POLY && at0 != TY_UNKNOWN && at0 != TY_NIL && at0 != TY_VOID;
     if (pc && ac && pt0 != at0 &&

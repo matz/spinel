@@ -1,0 +1,19 @@
+NoMethodError
+"private method 'sec' called for an instance of Guarded"
+NoMethodError
+"protected method 'pro' called for an instance of Guarded"
+NoMethodError
+"private method 'sec' called for an instance of Guarded"
+1
+NoMethodError
+"private method 'sec' called for an instance of Sub"
+NoMethodError
+"protected method 'pro' called for an instance of Sub"
+NoMethodError
+"private method 'sec' called for an instance of Sub"
+1
+NoMethodError
+"private method 'sec' called for an instance of Sub"
+NameError
+3
+3

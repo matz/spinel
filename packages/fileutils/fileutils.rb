@@ -12,7 +12,7 @@
 #   and does nothing else. Both are per call; there is no FileUtils::Verbose
 #   / ::NoWrite / ::DryRun module to include.
 # * no `secure:` on rm_r
-# * no ln_sf, no chown, no cp_lr, and no owner: or group: on install
+# * no chown or chown_R, and no owner: or group: on install
 #
 # Every method takes a single path or a list of them, as CRuby's do, and
 # returns what CRuby's return (mkdir_p and friends answer the list they were
@@ -179,6 +179,10 @@ module FileUtils
     rm(list, force: true, verbose: verbose, noop: noop)
   end
 
+  def safe_unlink(list, verbose: nil, noop: nil)
+    rm(list, force: true, verbose: verbose, noop: noop)
+  end
+
   def remove(list, force: nil, verbose: nil, noop: nil)
     rm(list, force: force, verbose: verbose, noop: noop)
   end
@@ -209,6 +213,11 @@ module FileUtils
   def remove_entry(path, force = false)
     fu_rm_tree(path.to_s, force ? true : false)
     nil
+  end
+
+  def remove_dir(path, force = false)
+    raise Errno::ENOTDIR, File.path(path) unless force || File.directory?(path)
+    remove_entry(path, force)
   end
 
   def remove_entry_secure(path, force = false)
@@ -270,6 +279,53 @@ module FileUtils
     end
   end
 
+  # One entry, a whole tree when it is a directory, to exactly dest.
+  def copy_entry(src, dest, preserve = false, dereference_root = false, remove_destination = false)
+    s = dereference_root ? File.realpath(src) : File.path(src)
+    fu_copy_tree(s, File.path(dest), preserve ? true : false, remove_destination ? true : false)
+  end
+
+  def copy_stream(src, dest)
+    IO.copy_stream(src, dest)
+  end
+
+  # cp_r with hard links for the files: the directories are new, their files
+  # are the source's.
+  def cp_lr(src, dest, verbose: nil, noop: nil, dereference_root: true, remove_destination: false)
+    if verbose
+      flags = remove_destination ? " --remove-destination" : ""
+      fu_output_message("cp -lr#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}")
+    end
+    return nil if noop
+    fu_each_src_dest(src, dest) { |s, d| link_entry(s, d, dereference_root, remove_destination) }
+  end
+
+  def link_entry(src, dest, dereference_root = false, remove_destination = false)
+    s = File.path(src)
+    fu_link_tree(s, File.path(dest), dereference_root && File.directory?(s), remove_destination ? true : false)
+    nil
+  end
+
+  # `follow` is for the root only: a link inside the tree is linked as itself.
+  def fu_link_tree(src, dest, follow, remove_destination)
+    st = follow ? File.stat(src) : File.lstat(src)
+    File.unlink(dest) if remove_destination && File.file?(dest)
+    unless st.directory?
+      File.link(src, dest)
+      return nil
+    end
+    if !File.exist?(dest) && File.expand_path(File.dirname(dest)) == File.expand_path(src)
+      raise ArgumentError, "cannot link directory #{src} to itself #{dest}"
+    end
+    begin
+      Dir.mkdir(dest)
+    rescue SystemCallError
+      raise unless File.directory?(dest)
+    end
+    Dir.children(src).each { |e| fu_link_tree("#{src}/#{e}", "#{dest}/#{e}", false, remove_destination) }
+    nil
+  end
+
   # copy_file copies one file's contents to dest, which takes the source's
   # mode when it is created; preserve also copies the times, the owner and the
   # mode. Symbolic links are always followed.
@@ -283,17 +339,20 @@ module FileUtils
   # Yields each source with the path it goes to. A LIST always goes inside
   # dest, which must then be a directory (naming a file is the ENOENT or
   # ENOTDIR of "dest/name"); a single source goes inside only when dest is a
-  # directory. Answers the list, or the block's value for a single source.
-  def fu_each_src_dest0(src, dest)
+  # directory. `target_directory` false never looks inside dest, which one
+  # source at most can then have. Answers the list, or the block's value for a
+  # single source.
+  def fu_each_src_dest0(src, dest, target_directory = true)
     if src.is_a?(Array)
+      raise ArgumentError, "extra target #{fu_list(src)}" if !target_directory && src.size > 1
       src.each do |e|
         s = File.path(e)
-        yield s, File.join(File.path(dest), File.basename(s))
+        yield s, (target_directory ? File.join(File.path(dest), File.basename(s)) : File.path(dest))
       end
     else
       s = File.path(src)
       d = File.path(dest)
-      d = File.join(d, File.basename(s)) if File.directory?(d)
+      d = File.join(d, File.basename(s)) if target_directory && File.directory?(d)
       yield s, d
     end
   end
@@ -417,17 +476,69 @@ module FileUtils
     fu_list(list)
   end
 
-  def ln_s(src, dest, force: nil, verbose: nil, noop: nil)
-    fu_output_message("ln -s#{force ? 'f' : ''} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
+  def ln_s(src, dest, force: nil, relative: false, target_directory: true, verbose: nil, noop: nil)
+    if relative
+      return ln_sr(src, dest, target_directory: target_directory, force: force, verbose: verbose, noop: noop)
+    end
+    flags = "#{force ? 'f' : ''}#{target_directory ? '' : 'T'}"
+    fu_output_message("ln -s#{flags} #{(fu_list(src) + [dest.to_s]).join(' ')}") if verbose
     return nil if noop
-    fu_each_src_dest0(src, dest) do |s, d|
+    fu_each_src_dest0(src, dest, target_directory ? true : false) do |s, d|
       remove_file(d, true) if force
       File.symlink(s, d)
     end
   end
 
-  def symlink(src, dest, force: nil, verbose: nil, noop: nil)
-    ln_s(src, dest, force: force, verbose: verbose, noop: noop)
+  def symlink(src, dest, force: nil, relative: false, target_directory: true, verbose: nil, noop: nil)
+    ln_s(src, dest, force: force, relative: relative, target_directory: target_directory, verbose: verbose, noop: noop)
+  end
+
+  def ln_sf(src, dest, verbose: nil, noop: nil)
+    ln_s(src, dest, force: true, verbose: verbose, noop: noop)
+  end
+
+  # A link that names its target relative to the directory the link is in,
+  # through the names as given or, when that is shorter, the real ones.
+  def ln_sr(src, dest, target_directory: true, force: nil, verbose: nil, noop: nil)
+    flags = "#{force ? 'f' : ''}#{target_directory ? '' : 'T'}"
+    fu_each_src_dest0(src, dest, target_directory ? true : false) do |s, d|
+      dir = File.dirname(d)
+      link = fu_relative_names(fu_split_path(s), fu_split_path(dir))
+      real = begin
+        fu_relative_names(fu_split_path(File.realdirpath(s)), fu_split_path(File.realpath(dir)))
+      rescue SystemCallError
+        link
+      end
+      link = real if link.size > real.size
+      target = File.join(link)
+      fu_output_message("ln -s#{flags} #{target} #{d}") if verbose
+      next if noop
+      remove_file(d, true) if force
+      File.symlink(target, d)
+    end
+  end
+
+  # The names of a path, a leading "." or "/" first; ".." takes back the name
+  # before it unless that is a symbolic link.
+  def fu_split_path(path)
+    list = [path.start_with?("/") ? "/" : "."]
+    path.split("/").each do |name|
+      next if name.empty? || name == "."
+      if name == ".." && list.size > 1 && list.last != ".." && !File.symlink?(File.join(list))
+        list.pop
+      else
+        list << name
+      end
+    end
+    list
+  end
+
+  def fu_relative_names(target, base)
+    i = 0
+    i += 1 while i < target.size && i < base.size && target[i] == base[i]
+    names = [".."] * (base.size - i) + target[i..]
+    names.shift while names.size > 1 && names.first == "."
+    names
   end
 
   def ln(src, dest, force: nil, verbose: nil, noop: nil)

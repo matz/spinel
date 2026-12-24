@@ -2979,6 +2979,7 @@ static int fx_ivar_defined(sp_RbVal self, sp_sym name) {
 
 /* The FrozenError of a write to a frozen value, as CRuby words it. */
 static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self) {
+  SP_GC_ROOT_RBVAL(self);
   const char *msg = sp_sprintf("can't modify frozen %s: %s", fx_class_of(self)->name, sp_poly_inspect(self));
   sp_exc_stage_recv(self);
   sp_raise_cls("FrozenError", msg);
@@ -4328,7 +4329,8 @@ static sp_RbVal fx_define_proc_method(FxClass *k, int singleton, int vis, int ar
                                         const FxBlock *blk) {
   if (argc != 1 && argc != 2) fx_arity_error(argc, 1, 1, 0);
   sp_sym name = sp_sym_intern(fx_name_arg(argv[0]));
-  sp_RbVal body;
+  sp_RbVal body, of;
+  if ((argc == 2 || blk) && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
   if (argc == 2) {
     body = argv[1];
     if (fx_is_method_value(body)) return fx_define_from_method(k, singleton, vis, name, (const FxMethodValue *)body.v.p);
@@ -4607,7 +4609,8 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   if (name[0] != 's' && name[0] != 'd' && name[0] != 'e') return 0;
   if (argc == 0 && !blk && !strcmp(name, "singleton_class")) {
     if (r.tag == SP_TAG_CLASS && fx_class_value(r)) { *out = fx_class_box(fx_meta_of(fx_class_value(r))); return 1; }
-    /* an Integer, a Symbol, nil, true and false have none */
+    /* nil, true and false have their class for one; an Integer and a Symbol have none */
+    if (r.tag == SP_TAG_NIL || r.tag == SP_TAG_BOOL) { *out = fx_class_box(fx_class_of(r)); return 1; }
     if (r.tag != SP_TAG_OBJ || !r.v.p) sp_raise_cls("TypeError", "can't define singleton");
     *out = fx_class_box(fx_singleton_of(r, 1));
     return 1;
@@ -4670,6 +4673,7 @@ static int fx_singleton_core(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   }
   if (!strcmp(name, "define_singleton_method") && (argc == 1 || argc == 2)) {
     SP_GC_ROOT_RBVAL(r);
+    if ((argc == 2 || blk) && fx_singleton_frozen(r)) fx_raise_frozen(r);
     *out = fx_define_proc_method(fx_singleton_of(r, 1), 0, FX_VIS_PUBLIC, argc, argv, blk);
     return 1;
   }

@@ -649,6 +649,15 @@ static FxClass *fx_eval_method_target(const FxFrame *f, int *singleton) {
   return k;
 }
 
+/* Whether v takes no singleton method because it is frozen: for a def on it,
+   class << v, define_singleton_method, and define_method in its singleton
+   class. A Regexp and a String do take one: the runtime also calls each
+   Regexp and the String of Symbol#to_s frozen, which CRuby does not. */
+static int fx_singleton_frozen(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && !fx_is_regexp(v) && !fx_is_string(v) && sp_poly_frozen(v) &&
+         sp_poly_truthy(fx_send(v, "frozen?", 0, NULL));
+}
+
 static void fx_define(FxFrame *f, const pm_def_node_t *def) {
   sp_sym name = fx_sym(def->name);
   if (def->receiver) {
@@ -663,6 +672,8 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     }
     FxClass *k = fx_class_value(rv);
     int single = k != NULL;
+    if (rv.tag == SP_TAG_NIL || rv.tag == SP_TAG_BOOL) k = fx_class_of(rv);
+    if (!single && fx_singleton_frozen(rv)) fx_raise_frozen(rv);
     if (!k) k = fx_singleton_of(rv, 1);
     if (!k) sp_raise_cls("TypeError", "can't define singleton");
     FxMethod *sm = fx_method_new(FX_M_DEF, name, def, 0, k);
@@ -684,6 +695,9 @@ static void fx_define(FxFrame *f, const pm_def_node_t *def) {
     return;
   }
   FxClass *k = f->definee ? f->definee : f->cref;
+  /* in class << obj of a frozen object */
+  sp_RbVal of;
+  if (k->singleton && !k->attached && fx_singleton_owner(k, &of) && fx_singleton_frozen(of)) fx_raise_frozen(of);
   FxMethod *m = fx_method_new(FX_M_DEF, name, def, 0, k);
   m->lexical = f->cref;
   m->nest = fx_frame_nest(f);
@@ -3998,13 +4012,15 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   }
   /* class << obj: the body runs in the singleton class of the object, and
      its defs are the methods of that class */
-  k = fx_singleton_of(target, 1);
+  /* nil, true and false have their class for one */
+  int own_class = target.tag == SP_TAG_NIL || target.tag == SP_TAG_BOOL;
+  k = own_class ? fx_class_of(target) : fx_singleton_of(target, 1);
   if (!k) sp_raise_cls("TypeError", "can't define singleton");
   if (!n->body) return sp_box_nil();
   /* the body reads a constant from the scope where it is written, as a
      class body does. A frame with no scopes of its own reads the scope of
      the last `class << obj` that ran. */
-  k->lexical = f->cref;
+  if (!own_class) k->lexical = f->cref;
   FX_FRAME(of, &n->locals, fx_class_box(k), k);
   of.nest = fx_nest(k, fx_frame_nest(f));
   fx_frame_tag(&of, FX_TR_SCLASS, NULL, NULL, n->body, 0, 0);

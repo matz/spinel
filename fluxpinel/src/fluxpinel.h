@@ -967,6 +967,8 @@ static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
+static int fx_singleton_frozen(sp_RbVal v);
+static int fx_is_regexp(sp_RbVal v);   /* re.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

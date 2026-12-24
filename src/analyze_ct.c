@@ -3586,35 +3586,54 @@ static int ct_ivs_far(Compiler *c, struct CtMacroFacts *f) {
   if (is) f->far_cls = f->s_cls + 1;
   return is;
 }
-/* Does code id read an ivar of the class (CT_READS), and may it run any
-   method (CT_RUNS)? Only what is listed runs none: `"#{x}"`, `[*x]`, a
-   `case` and `a, b = x` each run one without a call */
-enum { CT_READS = 1, CT_RUNS = 2 };
+/* Does code id read an ivar of the class (CT_READS; CT_READS_HERE: in its own
+   text, not in a reader's it calls), may it run any method (CT_RUNS), and does
+   it keep a value under a name (CT_STORES)? Only what is listed runs none:
+   `"#{x}"`, `[*x]`, a `case` and `a, b = x` each run one without a call */
+enum { CT_READS = 1, CT_RUNS = 2, CT_READS_HERE = 4, CT_STORES = 8 };
+typedef struct { Compiler *c; struct CtMacroFacts *f; int what; } CtIvsReads;
 static NtWalkAction ct_ivs_reads_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
-  int *what = (int *)ud;
-  int civ = 0;
+  CtIvsReads *u = (CtIvsReads *)ud;
   switch (nt_kind(nt, id)) {
   case NK_DefNode: return NT_WALK_SKIP;
-  case NK_InstanceVariableReadNode: *what |= CT_READS; break;
-  case NK_CallNode: civ = ct_civ_access(nt, id, NULL, 0); *what |= civ == CT_CIV_SET ? 0 : civ ? CT_READS : CT_RUNS; break;
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+    u->what |= CT_READS | CT_READS_HERE; break;
+  case NK_InstanceVariableOperatorWriteNode: u->what |= CT_READS | CT_READS_HERE | CT_RUNS; break;   /* (`@x += 1` runs @x's +) */
+  case NK_CallNode: {
+    int civ = ct_civ_access(nt, id, NULL, 0), rv = nt_ref(nt, id, "receiver");
+    if (civ) { if (civ != CT_CIV_SET) u->what |= CT_READS | CT_READS_HERE; break; }
+    int d = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? ct_ivs_quiet_def(u->c, u->f, id) : -1;
+    if (d < 0) { u->what |= CT_RUNS; break; }
+    /* (the class's own reader does what its body does, and calls nothing on
+       self: `other.join` reads what `def self.other = @other` does) */
+    CtIvsReads in = { u->c, NULL, 0 };
+    nt_walk_preorder(nt, nt_ref(nt, d, "body"), ct_ivs_reads_cb, &in);
+    nt_walk_preorder(nt, nt_ref(nt, d, "parameters"), ct_ivs_reads_cb, &in);
+    u->what |= in.what & (CT_READS | CT_RUNS);
+    break;
+  }
+  case NK_LocalVariableWriteNode: case NK_ConstantWriteNode: u->what |= CT_STORES; break;
   case NK_StatementsNode: case NK_ParenthesesNode: case NK_ArgumentsNode: case NK_ArrayNode: case NK_SelfNode:
-  case NK_InstanceVariableWriteNode: case NK_LocalVariableWriteNode: case NK_LocalVariableReadNode:
-  case NK_ConstantWriteNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
+  case NK_ParametersNode: case NK_RequiredParameterNode: case NK_OptionalParameterNode:
+  case NK_InstanceVariableWriteNode: case NK_LocalVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode:
   case NK_StringNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: break;
-  default: *what |= CT_RUNS; break;
+  default: u->what |= CT_RUNS; break;
   }
   return NT_WALK_CONTINUE;
 }
 static void ct_ivs_after(Compiler *c, struct CtMacroFacts *f, int id, int deep, int goes, CtIvs *st) {
   CtIvsRun u = { c, f, st, deep, 0, 0 };
-  int what = 0;
+  CtIvsReads r = { c, f, 0 };
   if (id < 0) return;
   ct_ivs_run(&u, id, goes);
   /* a method that runs with an ivar's object at hand, or on it, may change
-     any of the state where some code does so by the class's name */
-  nt_walk_preorder(c->nt, id, ct_ivs_reads_cb, &what);
-  if (what == (CT_READS | CT_RUNS) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
+     any of the state where some code does so by the class's name: here, or in
+     a later statement that has the object by another name (`x = @other`, then
+     `x.join`) */
+  nt_walk_preorder(c->nt, id, ct_ivs_reads_cb, &r);
+  int runs = (r.what & CT_READS) && (r.what & CT_RUNS), lent = (r.what & CT_READS_HERE) && (r.what & CT_STORES);
+  if ((runs || lent) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
 }
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);

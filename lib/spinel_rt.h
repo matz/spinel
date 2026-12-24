@@ -4493,6 +4493,16 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_random_bytes_count(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
   return sp_poly_arg_int_chk(v);
 }
+/* IO#seek's whence: an Integer, or :SET, :CUR, :END, :DATA or :HOLE */
+static SP_O0_INLINE SP_UNUSED sp_int sp_io_whence(sp_RbVal v) {
+  if (v.tag == SP_TAG_SYM) {
+    static const char *const names[] = { "SET", "CUR", "END", "DATA", "HOLE" };
+    const char *s = sp_sym_to_s((sp_sym)v.v.i);
+    for (int i = 0; s && i < 5; i++) if (!strcmp(s, names[i])) return i;
+  }
+  if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
+  return sp_poly_arg_int_chk(v);
+}
 /* A boxed Random uses the same generator as a typed receiver. The Random
    class itself answers each of these names (rand, bytes, seed) from its
    default generator, as `Random.bytes(n)` written on the constant does. */

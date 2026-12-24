@@ -1818,7 +1818,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         if (argc < 1) { emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b); break; }
         buf_printf(b, "sp_File_seek(_t%d, ", tio2);
         emit_int_expr_offt(c, argv[0], b); buf_puts(b, ", ");
-        if (argc >= 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0");
+        if (argc >= 2) { buf_puts(b, "sp_io_whence("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
+        else buf_puts(b, "0");
         buf_puts(b, "); })");
         break;
       case PIO_PREAD:

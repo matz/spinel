@@ -8448,12 +8448,41 @@ static int mm_run_at(Compiler *c, int id, int ci, int cmethod) {
 }
 
 static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char *name, int entry);
+/* Does class or module cls answer `name` itself at ar arguments (blk: and a block): a class operation, or superclass,
+   which has no row there */
+static int ver_class_reader(Compiler *c, int cls, const char *name, int ar, int blk) {
+  return (ar >= 0 && bop_class_answers(name, ar, blk)) ||
+         (!ar && !blk && sp_streq(name, "superclass") && !comp_class_is_module(c, &c->classes[cls]));
+}
+/* Is each method of `name` a class's or module's class method, and are they more than a kept answer lists as its owners
+   (IMEMO_DEPS_MAX: the walk of them leaves it program-wide)? Kept for the last name asked: a Method's maker of a value
+   asks it for each class that has the name, and the walk of those made the two a product. */
+static int ct_name_many_cmethods(Compiler *c, const char *name) {
+  static char *kept;
+  static int many, stamp_n = -1;
+  static unsigned stamp_gen, stamp_edit, stamp_name;
+  if (!comp_scope_index_is_frozen()) return 0;
+  if (!kept || !sp_streq(kept, name) || stamp_n != c->nscopes || stamp_gen != comp_scope_index_gen() ||
+      stamp_edit != c->scope_edit_gen || stamp_name != c->scope_name_gen) {
+    int s = an_scopes_named_first(c, name), n = 0;
+    for (; s >= 0 && c->scopes[s].class_id >= 0 && c->scopes[s].is_cmethod; n++) s = an_scopes_named_next(c, name, s);
+    many = s < 0 && n > IMEMO_DEPS_MAX;
+    char *own = sp_xstrdup(name);
+    free(kept);
+    kept = own;
+    stamp_n = c->nscopes; stamp_gen = comp_scope_index_gen(); stamp_edit = c->scope_edit_gen; stamp_name = c->scope_name_gen;
+  }
+  if (many) IMEMO_DEP_GLOBAL();
+  return many;
+}
 static int ct_is_capture_call(Compiler *c, int id, unsigned flags) {
   return (flags & CT_CAPTURE) && id >= 0 && is_method_obj_call(c, id);
 }
 static int ct_capture_absent_keeps(Compiler *c, int id, int cls, int sg, const char *name, int entry) {
   int k = cplan_capture_names(c, id, cls, sg, name, entry);
-  return k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD;
+  /* (not a class's own reader, name or superclass, which the entry's else arm calls where no version is live: no
+     NameError) */
+  return (k == CP_ABSENT_NONE || k == CP_ABSENT_UNTOLD) && !(sg && entry && cls >= 0 && ver_class_reader(c, cls, name, 0, 0));
 }
 /* Does call id, asked with flags, make a Method of cls's `name` (side sg)
    that keeps the table's method on a chain a method body makes a version
@@ -15609,6 +15638,7 @@ static int method_owner_singleton(Compiler *c, int mi, int unbound) {
   return m->is_cmethod && !m->origin_module_ci && !m->is_cmethod_copy && m->class_id >= 0 && !unbound;
 }
 
+static int ver_else_runs_builtin(Compiler *c, int e);
 /* Method#owner of method mi as node mn makes the Method (-1: none): the
    class an alias was made in (method_obj_alias_owner), else for a
    builtin's wrapper that reaches the program's def of the name instead (a
@@ -15633,6 +15663,14 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
+  /* (a class's own reader behind an entry, held where no def of the name has run: Module's name, Class's superclass) */
+  const char *rn = comp_scope_user_name(m);
+  if (m->is_cmethod && m->class_id >= 0 && m->entry != ENTRY_NONE && rn && ver_class_reader(c, m->class_id, rn, 0, 0) &&
+      ver_else_runs_builtin(c, mi)) {
+    *bname = class_only_method(rn) ? "Class" :
+             is_class_name_name(rn) || is_to_s_name(rn) || is_inspect_name(rn) ? "Module" : builtin_method_owner("Module", rn);
+    if (*bname) return -1;
+  }
   *sg = method_owner_singleton(c, mi, unbound);
   /* (an include's copy of a module's copy: the module that defines it, however many includes deep) */
   int dm = m->is_include_copy ? mixin_def_module(c, &c->scopes[mi]) : -1;
@@ -16868,7 +16906,7 @@ static int cplan_capture_names(Compiler *c, int id, int cls, int sg, const char 
     /* (an instance's of a class others inherit from: its receiver's class, cplan_capture_recv_class) */
     if (nd && !(sg && nt_is_const_ref_kind(rk)) && (sg || cplan_capture_recv_class(c, id, &rd) < 0)) return 0;
   }
-  for (int s = an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
+  for (int s = ct_name_many_cmethods(c, name) ? -1 : an_scopes_named_first(c, name); s >= 0; s = an_scopes_named_next(c, name, s)) {
     int sc = c->scopes[s].class_id;
     if (sc < 0) return 0;
     int smod = comp_class_is_module(c, &c->classes[sc]);
@@ -30859,7 +30897,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
-  if (sg && cls >= 0 && ((ar >= 0 && bop_class_answers(name, ar, blk)) || elab_record_cmethod(c, cls, name) ||
+  if (sg && cls >= 0 && (ver_class_reader(c, cls, name, ar, blk) || elab_record_cmethod(c, cls, name) ||
                          ver_builtin_cside(c, cls, name, ar).answer == BSA_YES)) return VK_BUILTIN;
   /* (a class's `new`, asked late only where a def of it may not have run, lr_late_asked: with no version run, the
      class's constructor, at any count) */
@@ -33988,6 +34026,14 @@ static int ver_maker_entries(Compiler *c, unsigned char *capt) {
       CallPlan p = cplan_method_call(c, id);
       if (p.mi < 0) return 1;
       if (c->scopes[p.mi].entry != ENTRY_NONE) capt[p.mi] = 1;
+      /* (a boxed receiver's wrapper: a class value's arms copy the tests of its class method's entry, and its source
+         line those of each class's) */
+      int wd = c->scopes[p.mi].def_node;
+      const char *bs = wd >= 0 ? nt_str(nt, wd, "bam_sym") : NULL;
+      for (int k = bs && ct_version_named(c, bs) ? 0 : c->nclasses; k < c->nclasses; k++) {
+        int mi = cplan_cmethod_target(c, id, k, bs, CT_CAPTURE);
+        if (mi >= 0 && c->scopes[mi].entry != ENTRY_NONE) capt[mi] = 1;
+      }
       /* A saved Method may hold a subclass override. Its super_method
          copies the parent's entry tests without calling the entry. */
       if (!parents_read) continue;

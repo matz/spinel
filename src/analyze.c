@@ -9950,9 +9950,11 @@ const char *const *object_private_method_names(void);   /* codegen_call.c */
    the top level or in Object, Kernel or BasicObject, in a module (which a
    builtin may include), in a reopened builtin class or a subclass of one,
    or a singleton def on a value? A def in a class of the program's own is
-   its instances' alone: `class Q; def upcase` gives an Integer none. */
+   its instances' alone: `class Q; def upcase` gives an Integer none; so is
+   one in the reopened Class or Module, whose instances are classes, unless
+   classes count as values too (classes). */
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
-static int bam_def_may_reach_builtin(Compiler *c, const char *sym) {
+static int bam_def_may_reach_builtin(Compiler *c, const char *sym, int classes) {
   for (int s = an_scopes_named_first(c, sym); s >= 0; s = an_scopes_named_next(c, sym, s)) {
     const Scope *sc = &c->scopes[s];
     if (!sc->name || !sp_streq(sc->name, sym)) continue;
@@ -9963,6 +9965,7 @@ static int bam_def_may_reach_builtin(Compiler *c, const char *sym) {
       if (r >= 0 && nt_kind(c->nt, r) != NK_SelfNode) return 1;
       continue;
     }
+    if (!classes && (k == comp_core_class(c, CORE_CLASS_REOPEN) || k == module_reopen_class(c))) continue;
     const ClassInfo *ci = &c->classes[k];
     if (!ci->name || is_object_root(ci->name) || sp_streq(ci->name, "Kernel") || comp_class_is_module(c, ci) ||
         is_builtin_reopen(ci->name) || core_class_ancestors(ci->name) || class_builtin_superclass_name(c, k) ||
@@ -9971,12 +9974,12 @@ static int bam_def_may_reach_builtin(Compiler *c, const char *sym) {
   }
   return 0;
 }
-static int bam_poly_may_lack(Compiler *c, const char *sym) {
+static int bam_poly_may_lack(Compiler *c, const char *sym, int classes) {
   const char *const *priv = object_private_method_names();
   for (int u = 0; priv[u]; u++) if (sp_streq(priv[u], sym)) return 0;
   /* (a def counts where a builtin value can have it, bam_def_may_reach_builtin; an alias, an
      accessor or a binder call of the name, or a method_missing, wherever it is) */
-  if (!an_name_maker_free(c, sym, NB_MM | NB_NO_DEFS) || bam_def_may_reach_builtin(c, sym) ||
+  if (!an_name_maker_free(c, sym, NB_MM | NB_NO_DEFS) || bam_def_may_reach_builtin(c, sym, classes) ||
       !an_name_binder_free(c, RESPOND_TO_MISSING_NAME)) return 0;
   /* (any feature a require loads, resolved or not read; a core library
      the program's start loads is read, and its defs are in the binder facts) */
@@ -10020,7 +10023,7 @@ static int bam_obj_may_lack(Compiler *c, const char *sym) {
    any receiver. A writer's name is also made by an accessor or a Struct /
    Data member of its base name (`attr_accessor :state` makes `state=`). */
 int an_name_never_made(Compiler *c, const char *name) {
-  if (!name || !name[0] || core_method_name_any(name) || bop_core_name(name) || !bam_poly_may_lack(c, name)) return 0;
+  if (!name || !name[0] || core_method_name_any(name) || bop_core_name(name) || !bam_poly_may_lack(c, name, 1)) return 0;
   size_t n = strlen(name);
   if (n > 1 && name[n - 1] == '=') {
     char base[256];
@@ -12413,7 +12416,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* a super_method's: CRuby renders it with its owner alone (bam_super) */
     if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
     /* a boxed value's class may lack sym: the bind asks it (codegen) */
-    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_may_lack", 1);
+    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym, 0)) nt_node_set_int(nt, def, "bam_may_lack", 1);
     /* ...and an object of a class of the program's may (bam_obj_may_lack) */
     else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
     /* ...and where no object has it (an_name_never_made), a plain Object
@@ -44508,6 +44511,11 @@ static int splat_fw_same_scope(const NodeTable *nt, const Scope *s) {
   return dn && s->name && sp_streq(dn, s->name);
 }
 
+/* Is scope s the entry of a class's own reader, name or to_s, ahead of a later def? Its else arm is the
+   builtin's, and its versions tell the counts it takes. */
+static int splat_class_reader_entry(const Scope *s, const char *name) {
+  return (s->entry == ENTRY_TABLE || s->entry == ENTRY_DISPATCH) && s->is_cmethod && s->class_id >= 0 && bop_class_answers(name, 0, 0);
+}
 /* Is the splat call `id` of `name` one a method of the program's own of
    the name may take with counts other than the builtin's l..h? Its splat
    call reaches such a method as before, rather than the builtin's arms. A
@@ -44522,6 +44530,12 @@ static int splat_program_def_owns(Compiler *c, int id, const char *name, int l, 
     const Scope *s = &c->scopes[si];
     if (!s->name || !sp_streq(s->name, name) || splat_builtin_ctor_other_cnew(c, s, id)) continue;
     if (splat_fw_same_scope(nt, s)) continue;
+    if (splat_class_reader_entry(s, name)) {
+      int to[VER_MAX_ARMS + 1], n = ver_entry_targets(c, si, to, NULL), other = 0;
+      for (int k = 0; k < n && !other; k++)
+        other = to[k] >= 0 && (c->scopes[to[k]].entry != ENTRY_NONE || c->scopes[to[k]].nparams != h || l != h);
+      if (!other) continue;
+    }
     int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1, kn = 0;
     if (pn >= 0) nt_arr(nt, pn, "keywords", &kn);
     if (s->entry != ENTRY_NONE || s->rest_idx >= 0 || s->kwrest_idx >= 0 || kn > 0) return 1;
@@ -46009,7 +46023,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       /* (so does the dispatcher a def under a run-time condition is lowered to, desugar_conditional_defs: its arms
          are the methods `name#__condN` of its class) */
       int cdisp = s->def_node >= 0 && nt_int(nt, s->def_node, "cond_dispatch", 0) && s->entry == ENTRY_NONE;
-      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp) {
+      /* (and the entry of a class's own reader, name or to_s, ahead of a later def: its else arm is the builtin's,
+         whose counts lo and hi are) */
+      int crd = splat_class_reader_entry(s, cnm);
+      if (s->entry == ENTRY_DISPATCH || s->entry == ENTRY_NAMED || cdisp || crd) {
         /* A version/visibility dispatch entry gathers (*__condr, **__condk)
            only to forward to its real targets; check those targets instead of
            letting its synthetic kwrest/rest abort length dispatch. */

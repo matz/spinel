@@ -15424,7 +15424,7 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
       buf_puts(b, ") {");
       cold = 1;
     }
-    arm_texts_flush(at, nat, b);
+    arm_texts_flush(c, at, nat, b);
     free(at);
   }
   buf_puts(b, " default: ");
@@ -16537,7 +16537,7 @@ else {
       int nall = 0, call = 0;
       disp_uniform_arms(c, cid, name, held, pass, 1, sname, ctmp, np, atmp, atmp_ty, atmp_h, atmp_o,
                         slot, &all, &nall, &call);
-      arm_texts_flush(all, nall, &rb);
+      arm_texts_flush(c, all, nall, &rb);
       free(all);
       disp_uniform_default(c, cid, miss_id, name, m, defcls, sname, ctmp, np, atmp, slot, &rb);
       int *pid = sp_xmalloc(sizeof(int) * (size_t)(np + 1));
@@ -16573,7 +16573,7 @@ else {
       buf_puts(b, ") {");
       cold = 1;
     }
-    arm_texts_flush(at, nat, b);
+    arm_texts_flush(c, at, nat, b);
     free(at);
   }
   if (cold != 2) disp_uniform_default(c, cid, miss_id, name, m, defcls, selfptr, rtmp, np, atmp, slot, b);

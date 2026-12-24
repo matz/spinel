@@ -894,6 +894,8 @@ static int method_source_pos(Compiler *c, int mi, const char **file, int *line) 
   const NodeTable *nt = c->nt;
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1, known = 1;
   if (nt_int(nt, dn, "bam_native", 0) || nt_int(nt, dn, "bam_ctor", 0) || nt_int(nt, dn, "member_alias", 0)) return 0;
+  /* (a forwarder standing for an alias of a builtin CRuby writes in C, fwd_orig_name: none) */
+  if (dn >= 0 && nt_str(nt, dn, "fwd_orig_name")) return 0;
   if (bam_builtin_sym(c, mi, NULL)) {
     int src = (int)nt_int(nt, dn, "bam_src", -1);
     /* (a method_missing Method's is nil, as CRuby's) */
@@ -2358,9 +2360,13 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
   if (tg4 >= 0 && c->scopes[tg4].name) {
     /* (a forwarder def of an alias of an inherited method (alias_forwarder)
        is no def the program wrote: its scope's name stays the answer there,
+       or the name the forwarder records of the builtin it calls (fwd_orig_name),
        until the pass that makes the forwarder is deleted) */
     int fwd = c->scopes[tg4].def_node >= 0 && nt_int(c->nt, c->scopes[tg4].def_node, "alias_forwarder", 0);
-    const char *def_name = fwd ? nt_str(c->nt, c->scopes[tg4].def_node, "super_target") : method_def_name(c, tg4);
+    /* (a reader's forwarder records the builtin's name; a super forwarder, its super_target) */
+    const char *def_name = !fwd ? method_def_name(c, tg4) :
+      nt_str(c->nt, c->scopes[tg4].def_node, "fwd_orig_name") ? nt_str(c->nt, c->scopes[tg4].def_node, "fwd_orig_name") :
+      nt_str(c->nt, c->scopes[tg4].def_node, "super_target");
     /* a boxed receiver's wrapper (bam_poly_wrapper) stands for the def each
        class the receiver may be of has: an alias's is the name its def
        gives, by the class the held receiver has at run time */
@@ -5491,6 +5497,25 @@ static void emit_main_capture_absent_raise(Compiler *c, int id, Buf *b) {
   buf_puts(b, "\", (unsigned long long)(uintptr_t)sp_main_self().v.p));");
 }
 
+/* ...and for a name no object has, on whatever the receiver is at run
+   time: main's singleton class for main, else as sp_nomethod_class_msg */
+static void emit_capture_never_made_raise(Compiler *c, int id, int recv, Buf *b) {
+  const char *mn = method_sym_arg(c, id);
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  if (recv >= 0) emit_boxed(c, recv, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_printf(b, "; if (_t%d.v.p == sp_main_self().v.p) ", t);
+  emit_main_capture_absent_raise(c, id, b);
+  buf_puts(b, " sp_exc_stage_name(");
+  emit_str_literal(b, mn);
+  buf_puts(b, "); sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+  emit_str_literal(b, mn);
+  buf_printf(b, ", _t%d)); ", t);
+  emit_unread_value(c, id, b);
+  buf_puts(b, "; })");
+}
+
 /* See codegen_call_arms.h. (a pointer's NULL is cast to the C type: a
    Method's fields are read off the value, `.name`) */
 void emit_unread_value(Compiler *c, int id, Buf *b) {
@@ -5656,6 +5681,11 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     buf_puts(b, " ");
     emit_unread_value(c, id, b);
     buf_puts(b, "; })");
+    return 1;
+  }
+  /* (a name nothing has, which the plan's receiver rules left open) */
+  if (plan.mi < 0 && cplan_capture_never_made(c, id)) {
+    emit_capture_never_made_raise(c, id, recv, b);
     return 1;
   }
   return emit_capture_plan(c, id, b, nt, name, recv, argc, argv, plan);

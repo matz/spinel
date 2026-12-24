@@ -631,7 +631,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
        (nil $! outside a rescue) prints "nil". */
     int tv = ++g_tmp;
     buf_printf(b, "{ sp_Exception *_t%d = ", tv); emit_expr(c, arg, b);
-    buf_printf(b, "; sp_puts_line(sp_exc_inspect((void *)_t%d)); }\n", tv);
+    buf_printf(b, "; sp_p_line(sp_exc_inspect_v((void *)_t%d)); }\n", tv);
   }
   else if (ty_is_array(t) && array_kind(t)) {
     buf_printf(b, "sp_puts_line(sp_%sArray_inspect(", array_kind(t));
@@ -906,7 +906,7 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     /* boxed-path inspect: NULL prints nil, else #<Class: message> */
     int ev = ++g_tmp;
     buf_printf(b, "{ sp_Exception *_t%d = (sp_Exception *)(", ev); emit_expr(c, arg, b);
-    buf_printf(b, "); sp_puts_line(sp_exc_inspect((void *)_t%d)); }\n", ev);
+    buf_printf(b, "); sp_p_line(sp_exc_inspect_v((void *)_t%d)); }\n", ev);
   }
   else if (t == TY_FIBER || t == TY_THREAD) {
     buf_puts(b, t == TY_FIBER ? "sp_puts_line(sp_Fiber_inspect(" : "sp_puts_line(sp_Thread_inspect(");
@@ -1050,7 +1050,7 @@ int emit_output_spilled(Compiler *c, int id, const char *name, int argc, const i
                     sp_streq(name, "p") ? " sp_io_stdout_check_frozen();" : "");
     else
       buf_printf(b, "for (sp_int _i%d = 0; _i%d < _t%d->len; _i%d++) { "
-                       "sp_puts_line(%s(_t%d->data[_i%d])); }\n", t, t, t, t,
+                       "%s(%s(_t%d->data[_i%d])); }\n", t, t, t, t, p_line_fn(c),
                     pp_own ? "sp_pp_inspect" : "sp_poly_inspect", t, t);
   }
   emit_indent(b, indent); buf_puts(b, "}\n");
@@ -8753,6 +8753,11 @@ static void emit_case_subject_arg(Compiler *c, int site, Scope *method, TyKind p
    (statement and value position) read this one arm; when only the
    statement emitter had it, `r = case arr when [1, 2]` fell through to the
    pointer compare and took the else arm. */
+/* An Array or Hash literal, which is no String even where it is empty and so of no element type */
+static int when_is_container_lit(const Compiler *c, int cond) {
+  NodeKind k = nt_kind(c->nt, cond);
+  return k == NK_ArrayNode || k == NK_HashNode;
+}
 static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety);
 static int emit_case_container_eq(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
   if (!ty_is_array(pt) && !ty_is_obj_array(pt) && !ty_is_hash(pt)) return 0;
@@ -9955,7 +9960,7 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
                an Array. Passing the array pointer to sp_str_eq did not even
                typecheck; evaluate the arm for its effects and answer false. */
             TyKind wat = repr_of(c, conds[j]).as_ty;
-            if (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN) {
+            if (when_is_container_lit(c, conds[j]) || (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN)) {
               /* ...save an object whose class has its own ===, which may */
               if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
                 buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
@@ -10371,7 +10376,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
           /* an arm of another type can never be `===` a String (see the sibling
              arm above): evaluate it and answer false */
           TyKind wat2 = repr_of(c, conds[j]).as_ty;
-          if (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN) {
+          if (when_is_container_lit(c, conds[j]) || (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN)) {
             if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
               buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
             }
@@ -18588,6 +18593,22 @@ static int body_edit_version(Compiler *c, int id) {
   return nm && (is_remove_method_name(nm) || is_undef_method_name(nm)) &&
          cplan_body_remove_targets(c, id, &target, 1) > 0;
 }
+/* Is def the only definition of NilClass#== the program (class ci's body) makes, with no removal of it? */
+static int nil_eq_only_def(Compiler *c, int ci, int def) {
+  const char *nm = nt_str(c->nt, def, "name");
+  if (ci < 0 || ci != comp_core_class(c, CORE_NILCLASS) || !nm || !sp_streq(nm, "==") || nt_ref(c->nt, def, "receiver") >= 0) return 0;
+  for (int i = 0; i < c->nver_entries; i++)
+    if (c->ver_entries[i].cls == ci && !c->ver_entries[i].sg && sp_streq(c->ver_entries[i].name, "==")) return 0;
+  int own = 0;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id != ci || s->is_cmethod || !s->name || !sp_streq(s->name, "==")) continue;
+    if (s->def_node != def) return 0;
+    own = 1;
+  }
+  return own;
+}
+
 /* The statement list of a class body with rescue, else or ensure clauses
    (`class C; ...; rescue => e; ...; end`, a BeginNode body) and its class,
    while emit_class_body_stmts has emit_begin emit that body: emit_stmts
@@ -18620,6 +18641,7 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_stmt_or_defer(c, stmts[k], b, indent);
       /* (a def anew of a name a run-time edit may have changed, emit_dedit_redef) */
       else emit_dedit_redef(c, stmts[k], b, indent);
+      if (nil_eq_only_def(c, ci, stmts[k])) { emit_indent(b, indent); buf_puts(b, "sp_num_nil_eq = 1;\n"); }
       continue;
     }
     /* (an alias of a method nothing answers is skipped for what it makes, not
@@ -23178,6 +23200,52 @@ static int emit_parenthesized_jump(Compiler *c, int id, Buf *b, int indent) {
   return 0;
 }
 
+/* did the walk register a method for definer call id? */
+static int definer_registered(const Compiler *c, int id) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].def_node == id) return 1;
+  return 0;
+}
+
+/* is call id written in a method's body? */
+static int definer_in_def(Compiler *c, int id) {
+  const Scope *s = g_cg.self.class_body_id < 0 ? comp_scope_of(c, id) : NULL;
+  return s && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode;
+}
+
+/* may a one-statement loop's define_method be run, to raise (emit_definer_unrun)? One on another receiver, or
+   that the walk registered, is left out with its loop */
+static int definer_loop_runs(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1 || definer_registered(c, id)) return 0;
+  NodeKind k = nt_kind(nt, argv[0]);
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  if (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0))
+    return g_cg.self.class_body_id >= 0 || definer_in_def(c, id);
+  return nt_is_static_const_ref(nt, recv) && definer_in_def(c, id) && !an_user_method_reaches(c, "define_method", 1);
+}
+
+/* A define_method or define_singleton_method the walk registered no method for, whose name is computed or
+   that a lowered send made: nothing has run it, so its arguments run here and NotImplementedError is raised */
+static int emit_definer_unrun(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1) return 0;
+  NodeKind k = nt_kind(nt, argv[0]);
+  if ((k == NK_SymbolNode || k == NK_StringNode) && !nt_str(nt, id, "send_blind") && !nt_str(nt, id, "vis_enforce")) return 0;
+  /* (one at the top level is main's, which has no define_method) */
+  if (g_cg.self.class_body_id < 0 && !definer_in_def(c, id)) return 0;
+  if (definer_registered(c, id)) return 0;
+  char what[160];
+  snprintf(what, sizeof what, "%s with a name known only at run time, or through send,", nt_str(nt, id, "name"));
+  warn_unrouted_call(c, id, what);
+  for (int i = 0; i < argc; i++) emit_effect_stmt(c, argv[i], b, indent);
+  emit_indent(b, indent);
+  buf_printf(b, "sp_raise_unrouted(\"NotImplementedError\", \"spinel: %s is not supported\");\n", what);
+  return 1;
+}
+
 static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
 
@@ -23205,6 +23273,10 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
     if (cnm && is_define_method_name(cnm)) {
       int dm_recv = nt_ref(nt, id, "receiver");
       int is_dm = dm_recv < 0 || (nt_kind(nt, dm_recv) == NK_SelfNode && elab_def_scope_of(c, id) > 0);
+      /* (`K.define_method(name)` in a method body, with no define_method of the program's own) */
+      if (!is_dm && nt_is_static_const_ref(nt, dm_recv) && definer_in_def(c, id) &&
+          !an_user_method_reaches(c, "define_method", 1) && emit_definer_unrun(c, id, b, indent))
+        return;
       if (is_dm) {
         const Scope *dsc = g_cg.self.class_body_id < 0 ? comp_scope_of(c, id) : NULL;
         int dcls = g_cg.self.class_body_id >= 0 ? g_cg.self.class_body_id : (dsc ? dsc->class_id : -1);
@@ -23217,7 +23289,7 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
         }
       }
       if (is_dm) {
-        emit_env_store(c, id, b, indent);
+        if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
         return;
       }
     }
@@ -23232,13 +23304,17 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
                        an_dsm_call_runs_own_on_main(c, id);
     if (cnm && is_define_singleton_method_name(cnm) && !dsm_own_main) {
       int dsm_recv = nt_ref(nt, id, "receiver");
-      if (dsm_recv < 0) { emit_env_store(c, id, b, indent); return; }
+      if (dsm_recv < 0) {
+        if (!emit_definer_unrun(c, id, b, indent)) emit_env_store(c, id, b, indent);
+        return;
+      }
       NodeKind dsm_rk = nt_kind(nt, dsm_recv);
       if (dsm_rk == NK_SelfNode || nt_is_static_const_ref(nt, dsm_recv)) {
         /* A CLASS constant resolves to a class-method scope and emits nothing.
            An INSTANCE constant (`B = Box.new`) matches the same node type but
            is a singleton binding, and the statement is where its override
            starts (#4084) -- a no-op for anything analyze did not mark. */
+        if ((dsm_rk == NK_SelfNode || definer_in_def(c, id)) && emit_definer_unrun(c, id, b, indent)) return;
         emit_env_store(c, id, b, indent);
         emit_sg_activate(c, id, dsm_recv, b, indent);
         return;
@@ -23288,8 +23364,11 @@ static void emit_invocation_stmt(Compiler *c, int id, Buf *b, int indent, NodeKi
            emit_env_store) */
         int edi = ebn == 1 && nt_kind(nt, ebb[0]) == NK_CallNode ? elab_def_scope_of(c, ebb[0]) : -1;
         if (ebn == 1 && nt_kind(nt, ebb[0]) == NK_CallNode &&
-            nt_name_is(nt, ebb[0], SYM_DEFINE_METHOD) && !(edi > 0 && c->scopes[edi].env_host))
-          return;
+            nt_name_is(nt, ebb[0], SYM_DEFINE_METHOD) && !(edi > 0 && c->scopes[edi].env_host)) {
+          int en = 0; nt_arr(nt, rcv, "elements", &en);
+          if (en == 0 || !definer_loop_runs(c, ebb[0]))
+            return;
+        }
       }
     }
   }
@@ -23611,6 +23690,41 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
   else emit_class_definition(c, id, b, indent);
 }
 
+/* Has the subtree at id a `next` whose value is emitted boxed, or is a call
+   with no type? A Symbol or nil slot records its type only then. */
+int next_value_emitted_boxed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_NextNode) {
+    int n = 0; const int *v = nt_call_args(nt, id, &n);
+    if (n == 1) {
+      Repr r = repr_of(c, v[0]);
+      if (r.kind == RK_BOXED || (r.as_ty == TY_UNKNOWN && nt_kind(nt, v[0]) == NK_CallNode)) return 1;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
+    if (next_value_emitted_boxed(c, ch)) return 1;
+  return 0;
+}
+
+/* A `next` or `break` value emitted boxed, converted to the typed slot it
+   is stored in: the call that makes it may be one inference gave no type,
+   in an arm that cannot run. 0 for any other value or slot. */
+static int emit_jump_unboxed(Compiler *c, int node, TyKind slot, Buf *b) {
+  Repr r = repr_of(c, node);
+  if (slot == TY_UNKNOWN || slot == TY_POLY || ty_is_untyped(slot) ||
+      (r.kind != RK_BOXED && !(r.as_ty == TY_UNKNOWN && nt_kind(c->nt, node) == NK_CallNode)))
+    return 0;
+  Buf v; memset(&v, 0, sizeof v);
+  emit_boxed(c, node, &v);
+  /* (a bool slot holds whether the value is truthy) */
+  if (slot == TY_NIL) buf_printf(b, "((void)(%s), 0)", v.p);
+  else if (slot == TY_BOOL) buf_printf(b, "sp_poly_truthy(%s)", v.p);
+  else emit_unbox_text(c, slot, v.p, b);
+  free(v.p);
+  return 1;
+}
 static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty_k) {
   const NodeTable *nt = c->nt;
   if (ty_k == NK_BreakNode) {
@@ -23714,6 +23828,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
            the cast, by the slot's kind; not every value, as a nil one into a
            plain Integer slot would take an oint's nil there) */
         else if (slot_takes_subclass(c, g_cg.loop.break_ty, repr_as_ty(c, bvargs[0]))) emit_expr_slot(c, bvargs[0], g_cg.loop.break_ty, b);
+        else if (emit_jump_unboxed(c, bvargs[0], g_cg.loop.break_ty, b)) { }
         else emit_expr(c, bvargs[0], b);
         buf_puts(b, ";\n");
       }
@@ -23776,6 +23891,7 @@ static void emit_loop_jump_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
           buf_puts(b, "sp_strface_b_box("); emit_expr(c, nv[0], b); buf_puts(b, ")");
         }
         else if (g_cg.loop.next_oint && oint_kind(g_cg.loop.next_ty)) emit_oint_expr(c, nv[0], g_cg.loop.next_ty, b);
+        else if (emit_jump_unboxed(c, nv[0], g_cg.loop.next_ty, b)) { }
         else if (ty_is_int_or_float(g_cg.loop.next_ty)) {
           /* a plain slot never holds a nil: the backstop */
           if (node_may_be_nil(c, nv[0])) refuse_nil_store(c, nv[0], g_cg.loop.next_ty, "a `next` value into a plain slot");

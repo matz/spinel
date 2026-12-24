@@ -1330,6 +1330,7 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (argc >= 1 && argc <= 4 && fx_is_string(recv))
     for (int i = 0; i < argc; i++) objs |= fx_is_fx_object(argv[i]);
   if (!objs || !fx_str_takes_to_str(name)) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+  if (fx_re_is_subst(name) && (argc == 2 || (argc == 1 && blk))) return fx_re_subst_objs(recv, name, argc, argv, blk, out);
   int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
   int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
   /* (a search takes one or two arguments: a third is an ArgumentError

@@ -1699,7 +1699,7 @@ const char *sp_poly_inspect(sp_RbVal v)
         case SP_BUILTIN_BIG_RATIONAL:  return sp_brat_inspect((sp_BigRational *)v.v.p);
         case SP_BUILTIN_REGEX:     return sp_re_inspect_str(v.v.p);
         case SP_BUILTIN_MATCHDATA: return sp_MatchData_inspect((sp_MatchData *)v.v.p);
-        case SP_BUILTIN_EXCEPTION: return sp_exc_inspect(v.v.p);
+        case SP_BUILTIN_EXCEPTION: return sp_exc_inspect_v(v.v.p);
         case SP_BUILTIN_IO:        return sp_File_inspect((sp_File *)v.v.p);
         case SP_BUILTIN_STR_INT_HASH:  return sp_StrIntHash_inspect((sp_StrIntHash *)v.v.p);
         case SP_BUILTIN_STR_STR_HASH:  return sp_StrStrHash_inspect((sp_StrStrHash *)v.v.p);
@@ -6052,6 +6052,13 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
   if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
                                    sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  /* an index of a String or a Symbol that is no number and no Array (true, a Hash, a Class, ...) converts to an
+     Integer, or is its TypeError: it read as 0 */
+  if ((recv.tag == SP_TAG_SYM || sp_rbval_is_string(recv)) && idx.tag != SP_TAG_INT && idx.tag != SP_TAG_FLT &&
+      !(idx.tag == SP_TAG_OBJ && sp_poly_is_array_kind(idx.cls_id))) {
+    SP_GC_ROOT_RBVAL(recv);
+    i = sp_poly_arg_int_chk(idx);
+  }
   /* any other kind of key (a Float, nil, an Array, ...) is no key of a String-,
      Symbol- or Integer-keyed Hash: a miss, not a read of key 0 */
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id) &&
@@ -10108,6 +10115,14 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
   /* a program object (a Struct, a Set) inspects as itself, not as its members */
   if (sp_poly_is_user_obj(v)) sp_enum_set_insp(e, v, m, 0, sp_box_nil());
+  return sp_enum_src_size(e, v);
+}
+/* ...of the program's object v whose each the caller walked, the Array s (v itself where it did not) */
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
+  if (s.cls_id == v.cls_id) return sp_poly_each_enum(v, m);
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *e = sp_Enumerator_new_from(s);
+  sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   return sp_enum_src_size(e, v);
 }
 

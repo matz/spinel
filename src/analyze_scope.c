@@ -3325,6 +3325,12 @@ static int hook_always_copied(Compiler *c, int d, const char *param) {
       }
       if (!sp_streq(kn, mix) || !call_args_may_name(c, k, leaf)) continue;
       int st = par[k], frame = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? par[st] : -1;
+      /* (one under a condition or in a plain begin of the body, `include M if c`, the walk splices where it stands:
+         the frame is the body's) */
+      while (frame >= 0 && (nt_kind(nt, frame) == NK_IfNode || nt_kind(nt, frame) == NK_UnlessNode ||
+                            nt_kind(nt, frame) == NK_ElseNode || nt_kind(nt, frame) == NK_StatementsNode ||
+                            (nt_kind(nt, frame) == NK_BeginNode && nt_ref(nt, frame, "rescue_clause") < 0)))
+        frame = par[frame];
       if (frame < 0 || !lr_mixin_body_site(nt, k, frame) || class_def_builder(nt, frame) >= 0) ok = 0;
       else {
         int cp = class_def_path(nt, frame);

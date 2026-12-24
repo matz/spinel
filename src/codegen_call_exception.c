@@ -275,7 +275,7 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     {"freeze",  "((sp_Exception *)sp_gc_freeze((void *)(", ")))",        EXC_ACC_BASE},
     {"dup",     "sp_exc_dup((sp_Exception *)(",            "))",         EXC_ACC_BASE},
     {"clone",   "sp_exc_clone((sp_Exception *)(",          "))",         EXC_ACC_BASE},
-    {"inspect", "sp_exc_inspect((void *)(",                "))",         EXC_ACC_BASE | EXC_ACC_SUB},
+    {"inspect", "sp_exc_inspect_v((void *)(",              "))",         EXC_ACC_BASE | EXC_ACC_SUB},
     {"cause",   "((sp_Exception *)(",                      "))->cause",  EXC_ACC_SUB},
     {"cause",   "sp_exc_cause(",                           ")",          EXC_ACC_BASE | EXC_ACC_ANY_ARGC},
   };
@@ -285,7 +285,9 @@ static int emit_exc_acc_row(Compiler *c, int id, int recv, const char *m,
     if (argc != 0 && !(T[i].flags & EXC_ACC_ANY_ARGC)) continue;
     if (xc >= 0 && cplan_has_method(c, id, xc, m, 0)) return 0;
     if (exc_state_reader(c, id, m, argc) && cplan_user(c, id).mi >= 0 && cplan_user(c, id).via == UC_REOPEN) return 0;
-    buf_puts(b, T[i].pre);
+    /* (a super's is Exception's own, whatever the class defines) */
+    int own = sp_streq(m, "inspect") && cplan_builtin_call(c, id);
+    buf_puts(b, own ? "sp_exc_inspect((void *)(" : T[i].pre);
     emit_expr(c, recv, b);
     buf_puts(b, T[i].post);
     return 1;
@@ -776,7 +778,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       /* #<ClassName: message>, or "nil" for a nil $! (outside any rescue). */
       int t = hoist_exc_recv(c, recv);
       /* an empty message renders as the bare class name (#3713) */
-      buf_printf(b, "sp_exc_inspect((void *)_t%d)", t);
+      buf_printf(b, "%s((void *)_t%d)", cplan_builtin_call(c, id) ? "sp_exc_inspect" : "sp_exc_inspect_v", t);
       return 1;
     }
     case EXCM_CLASS: {  /* a Class carried by name (complete for every exception class) */
@@ -875,7 +877,11 @@ static int raise_const_read_early(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
   if (!nt_is_const_ref_kind(k)) return 0;
   HolderRef ch;
-  return holder_const_slot(c, node, const_key_at(c, node), &ch) && ch.lv->const_early;
+  if (holder_const_slot(c, node, const_key_at(c, node), &ch)) return ch.lv->const_early;
+  /* (a name the program defines nowhere, and no builtin's, `raise Ex, "m"`: the read raises its NameError first) */
+  const char *nm = k == NK_ConstantReadNode ? nt_str(c->nt, node, "name") : NULL;
+  return nm && const_node_class_index(c, node) < 0 && !holder_const(c, -1, nm, NULL) && !is_builtin_class_name(nm) &&
+         !is_exc_name(nm) && !const_node_match_class_name(c, node);
 }
 static const char *exc_const_class_name(Compiler *c, int node) {
   const char *n = const_node_match_class_name(c, node);

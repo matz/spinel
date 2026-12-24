@@ -892,6 +892,9 @@ int elab_scope_late(Compiler *c, const char *name, int scope);
    presence answers (refl_fixed). A respond_to? whose answer the version
    cells hold for a class method (sg) does not. */
 int elab_method_reflected(Compiler *c, const char *name, int sg);
+/* Does the program list the instance methods of a class the run gives, whose arms answer by the table: a reader on
+   the instance side then finds no cell of a placed method */
+int elab_lists_class_value(Compiler *c);
 int elab_reopen_answers(Compiler *c, const char *cls, const char *name);
 int elab_main_answers(Compiler *c, const char *name);
 int elab_core_class_unrecorded(Compiler *c, int slot);
@@ -1119,6 +1122,8 @@ int elab_call_window(Compiler *c, int id, ElabWindow *w);
 int elab_def_before_call(Compiler *c, int id, int def);
 /* ...the same against a window elab_call_window gave for the call: a caller that asks of many defs takes it once */
 int elab_def_before_window(Compiler *c, const ElabWindow *w, int def);
+/* Does cls's own history of `name` hold a visibility word that may run after window w opens? */
+int elab_vis_word_after(Compiler *c, int cls, int sg, const char *name, const ElabWindow *w);
 /* The calls that run the closure node id is in, with no def or block
    between (a lambda, `proc { }`), into sites[0..cap): the call that invokes
    it (is_proc_invoke), or each that invokes a read of the local it is
@@ -1182,6 +1187,11 @@ int elab_method_span(Compiler *c, int cls, const char *name, int sg, const ElabW
    (a version or a mixin that may not have run), which a window of any
    version (ELAB_SPAN_ANY) does not tell */
 int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const ElabWindow *w);
+/* Has class cls a class method `name`, its own or an extended module's, wherever call id may run on it: one made before
+   any statement that may run code of the program's, from where the class opens on, and never taken away? */
+int elab_cmethod_before_call(Compiler *c, int id, int cls, const char *name);
+/* Does class cls open only after call id has run for the last time? */
+int elab_class_after_call(Compiler *c, int id, int cls);
 /* ...over the whole load and after it, for an instance of cls: the
    versions of its instance method `name` an object with cls among its
    ancestors may meet from the first statement one may exist (lr_rta) on;
@@ -1973,6 +1983,8 @@ int enum_pair_spread_iter_name(const char *name);   /* a call whose block a step
 /* map and the selecting Enumerables, which a boxed Array answers a blockless
    call of with an Enumerator, as it does each (analyze_infer_recv.c) */
 int poly_blockless_enum_name(const char *name);
+/* Is a block_given? or an iterator?, bare or on self, in the subtree at node (no nested def's or class's)? */
+int an_subtree_asks_block_given(const NodeTable *nt, int node);
 int poly_blockless_walk_enum_name(const char *name);
 
 /* True when node `id`'s value, held in an unboxed scalar slot, can be the

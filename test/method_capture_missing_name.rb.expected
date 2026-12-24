@@ -1,0 +1,24 @@
+undefined method 'zz' for class 'K'
+:zz
+undefined method 'zz' for class 'L'
+:zz
+undefined method 'zz2' for class 'K'
+:zz2
+undefined method 'yy' for class '#<Class:K>'
+:yy
+undefined method 'pp2' for class 'K'
+:pp2
+undefined method 'qq' for class 'String'
+:qq
+undefined method 'qq2' for class 'NilClass'
+:qq2
+undefined method 'vv' for class 'K'
+:vv
+undefined method 'uu' for class '#<Class:K>'
+:uu
+undefined method 'iev' for class 'K'
+:iev
+recv
+undefined method 'se' for class 'K'
+:se
+0

@@ -7509,6 +7509,7 @@ void sp_File_set_binmode(sp_File *f) { SP_IO_OPEN(f); f->bin_flag = 1; f->ext_en
 /* The handle flags codegen used to read straight off the struct (#2792,
    #3131): a closed handle answers IOError for them as for everything else.
    #sync= keeps the flush a truthy value implies (#4229). */
+sp_int sp_last_lineno;
 sp_int sp_File_lineno(sp_File *f) { sp_io_check_readable(f); return f->lineno; }
 sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = n; return n; }
 sp_bool sp_File_sync_p(sp_File *f) { SP_IO_OPEN(f); return (f->is_sock || f->sync_on) ? 1 : 0; }

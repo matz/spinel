@@ -2020,6 +2020,9 @@ typedef struct {
   int uses_blk_conv;
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
+  /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
+  const char **capt_names;
+  int ncapt, ccapt, capt_state;
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
   int uses_time_conv;   /* a Time may be given an object's #to_r or #to_int (uses_rat_conv is set too) */
@@ -2554,6 +2557,8 @@ typedef struct {
   RfEnv *rf_envs;
   int nrf_envs, crf_envs;
   unsigned char class_cmp_held;  /* class_compare_overridden's one result: 0 not asked, 1 no, 2 yes */
+  /* codegen: the operators the program may give nil (program_gives_nil_compare), 0 until asked */
+  unsigned nil_compare_given;
 } Compiler;
 /* analyze_pass.c: a loop of the fixpoint that reads the container walks' typed answers past their generation.
    begin and iter answer and take whether it does; exit answers 1 where the loop may end, 0 where what it read
@@ -4007,6 +4012,7 @@ static inline int comp_ty_value_obj(const Compiler *c, TyKind t) {
 /* 1 for a call that hands out one ELEMENT of a container (see compiler.c). */
 int container_elem_read_p(const NodeTable *nt, int id);
 const char *poly_enum_op_for(const char *name);
+int enum_proc_blockless_enum(const char *name);
 int poly_blk_prearm_name(const char *name);
 /* 1 for an Array iterator outside the poly surface that a poly dispatch's
    default arm serves by re-entering the builtin call with the block, given

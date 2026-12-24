@@ -426,6 +426,13 @@ static void refuse_observe(const char *msg) {
   g_rf_node = -1;
 }
 
+/* --plan-check: codegen raises the planned refusal of call `id` where it
+   runs, which is the plan served. */
+void refuse_served_in_place(Compiler *c, int id, const char *msg) {
+  refuse_at(c, id);
+  refuse_observe(msg);
+}
+
 void ucall_report(Compiler *c) {
   refuse_report(c);
   ucall_resolver_report(c);
@@ -5101,6 +5108,13 @@ void emit_expr_slot(Compiler *c, int node, TyKind slot, Buf *b) {
       return;
     }
   }
+  /* (an Integer into a Bignum slot, the carrier of a block whose `next` answers one: `{ next 1 << 70 if c; 2 }`) */
+  if (node >= 0 && slot == TY_BIGINT && repr_of(c, node).kind != RK_BOXED && repr_as_ty(c, node) == TY_INT) {
+    buf_puts(b, "sp_bigint_new_int(");
+    emit_int_expr(c, node, b);
+    buf_puts(b, ")");
+    return;
+  }
   store_check(c, node, slot, "a value into a typed slot", b);
   int up = node >= 0 && repr_of(c, node).kind != RK_BOXED &&
            emit_obj_upcast_open(c, slot, repr_as_ty(c, node), b);
@@ -6954,6 +6968,14 @@ int exc_has_user_msg_override(Compiler *c) {
       if (cplan_exc_text_hook(c, i, k).mi >= 0) return 1;
     }
   }
+  return 0;
+}
+
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define #inspect (sp_user_exc_inspect)? */
+int exc_has_user_inspect(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++)
+    if ((class_is_exc_subclass(c, i) || class_is_exc_reopen(c, i)) && cplan_exc_inspect_hook(c, i).mi >= 0) return 1;
   return 0;
 }
 

@@ -9591,6 +9591,13 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       const char *key;
       LocalVar *cv = const_set_slot(c, id, cs_qm, &key) == CS_SLOT ? comp_const(c, key) : NULL;
       if (cv && cv->type != TY_UNKNOWN) { *out = cv->type; return 1; }
+      /* a name only the run gives raises NotImplementedError after its
+         operands, and is the value otherwise (emit_const_set's arm): typed
+         as it, a yield that reads it boxes it as its other answers */
+      if (!cs_qm && cs_ak != NK_SplatNode && (rt == TY_CLASS || nt_is_const_ref_kind(nt_kind(nt, recv)))) {
+        *out = infer_type(c, argv[1]);
+        return 1;
+      }
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "class_variables") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
@@ -9705,7 +9712,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
           TyKind rty = name[0] == 'm' ? TY_POLY_ARRAY : TY_POLY;
           if (uret != rty) uret = TY_POLY;
         }
-        if (!splat && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2 && uret != TY_BOOL)
+        if (((!splat && sp_streq(name, "respond_to?") && argc >= 1 && argc <= 2) || cplan_asks_respond_to_missing(c, id)) &&
+            uret != TY_BOOL)
           uret = TY_POLY;
         *out = uret == TY_UNKNOWN ? TY_POLY : uret;
         return 1;
@@ -9977,8 +9985,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     { *out = TY_POLY_ARRAY; return 1; }
 
   /* self.class.new(...) in a class no class inherits from -> an instance of it */
-  if (recv >= 0 && sp_streq(name, "new") && self_class_static_ci(c, recv) >= 0)
-    { *out = ty_object(self_class_static_ci(c, recv)); return 1; }
+  if (recv >= 0 && sp_streq(name, "new") && self_class_static_ci(c, recv) >= 0) {
+    int k = self_class_static_ci(c, recv);
+    *out = cplan_self_class_new_kind(c, id, k) ? TY_POLY : ty_object(k);
+    return 1;
+  }
 
   /* allocate on the class the method runs for: an instance of that class
      (a subclass's, typed as the base, as a bare `new` in a class method is) */
@@ -12304,6 +12315,12 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
+  /* (... and a walk that answers an Enumerator without a block, its block
+     argument one that may be nil: the answer is that Enumerator or the
+     walk's, boxed, emit_enum_proc_call) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) && !nt_safe_nav(nt, id) &&
+      enum_proc_blockless_enum(name) && poly_enum_op_for(name) && an_fwd_block_may_be_nil(c, id))
+    { *out = TY_POLY; return 1; }
   /* a poly receiver's walk of the iterator a forwarded `&blk` drives hands back the boxed receiver as the literal block's does */
   if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY && nt_ref(nt, id, "block") >= 0 &&
       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&
@@ -13986,6 +14003,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
         own = 1;
     if (!own) return TY_BOOL;
   }
+  /* ...and its ask of respond_to_missing?: a class with no such hook answers Kernel's false, beside another class's
+     hook that answers no Boolean */
+  if (recv >= 0 && rt == TY_POLY && cplan_asks_respond_to_missing(c, id))
+    for (int k = 0; k < c->nclasses; k++) {
+      int mi = call_target(c, id, k, name, CT_CMETHOD, NULL);
+      if (mi >= 0 && c->scopes[mi].ret != TY_BOOL) return TY_POLY;
+    }
   /* The call on that widened yield is a boxed carrier too, whatever the
      builtin answers on a poly receiver: each site emits its own kind's
      result (an sp_IntArray from one site's sort, an sp_StrArray from the
@@ -16849,6 +16873,9 @@ TyKind infer_uncached(Compiler *c, int id) {
     if (clamp_arg) {
       TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
       if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
+      /* ...and so does one on a receiver only known at run time, whose
+         clamp is the boxed one (no bounds are folded there) */
+      if (ct == TY_POLY) clamp_arg = 0;
     }
     if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
         (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))

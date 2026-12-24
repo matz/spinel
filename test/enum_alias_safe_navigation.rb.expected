@@ -1,0 +1,32 @@
+nil
+nil
+nil
+nil
+nil
+nil
+nil
+[[1]]
+nil
+[[3], [4]]
+[[1], [2]]
+[6]
+arg 10
+15
+nil
+nil
+[2, 3]
+arg 10
+13
+[2, 3]
+arg 10
+13
+undefined method 'collect2' for an instance of Integer
+blk
+[[1], [2]]
+arg 1
+4
+undefined method 'collect2' for nil
+arg 1
+undefined method 'fold' for an instance of Integer
+blk
+undefined method 'collect2' for an instance of Integer

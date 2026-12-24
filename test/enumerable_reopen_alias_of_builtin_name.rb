@@ -1,6 +1,4 @@
-# An alias, in a reopened Enumerable, of a method the body does not define
-# has no def to copy for an Array: its call on one is refused. (CRuby
-# prints [2], [2], [1] and [1].)
+# An alias, in a reopened Enumerable, of a def of the body and of a builtin method.
 module Enumerable
   def twice = map { |x| x * 2 }
   alias dbl twice

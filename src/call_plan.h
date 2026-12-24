@@ -1676,6 +1676,9 @@ typedef struct {
   enum { CF_NONE, CF_VISIBILITY, CF_UNSUPPORTED, CF_TOP_SELF, CF_ARITY, CF_CALL } kind;
 } CplanClsFallback;
 CplanClsFallback cplan_cls_value_fallback(Compiler *c, int id, const char *name, int argc, int splat);
+/* Is call id respond_to?'s own ask of respond_to_missing? (desugar_respond_to_missing), which a class with no such
+   hook answers false, Kernel's? (Not where a class's own respond_to? may have answered already.) */
+int cplan_asks_respond_to_missing(Compiler *c, int id);
 /* The alias that captures the original [] on this class, or -1. */
 int cplan_record_index_alias_node(Compiler *c, int cls, const char *name);
 int cplan_inherited_record_alias(Compiler *c, int id, int cls, const char *name);
@@ -2790,6 +2793,9 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon);
    every state the call may run in (ct_every_span)? The call then raises
    NoMethodError where it is. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
+/* May `self.class.new` at id, whose self.class is class k, answer a value that is no instance of k: 1 where a `new` of the
+   program's gives one, 2 where a module brings that `new` and the call may run before the mixin (refused); 0 no. */
+int cplan_self_class_new_kind(Compiler *c, int id, int k);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
 /* A conversion runs after the operator's argument. Can the load
@@ -3310,6 +3316,9 @@ int cplan_instance_bind_call(Compiler *c, int id);
    Where a removal leaves no target, the class named by NameError, else -1. */
 int cplan_fixed_instance(Compiler *c, int id, const char *sym);
 int cplan_missing_instance_class(Compiler *c, int id);
+/* Is capture id a `method` / `public_method` of a name no object has
+   (an_name_never_made): CRuby's NameError whatever the receiver is? */
+int cplan_capture_never_made(Compiler *c, int id);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
@@ -3547,9 +3556,11 @@ typedef struct {
 CplanSendArity cplan_send_arity(Compiler *c, int id);
 void cplan_send_arity_free(CplanSendArity *p);
 /* For a method, mi names the scope whose count and keywords apply.
-   For an accessor, mi is -1 and expected is its fixed count. Caller frees. */
-typedef struct { int cls, singleton, mi, expected; } CplanSendTarget;
-CplanSendTarget *cplan_send_arity_targets(Compiler *c, const CplanSendArity *p, const char *name, int *n);
+   For an accessor, mi is -1 and expected is its fixed count. vis is the
+   private or protected word that closes the method to a public_send, else
+   SP_VIS_PUBLIC. Caller frees. */
+typedef struct { int cls, singleton, mi, expected, vis; } CplanSendTarget;
+CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendArity *p, const char *name, int *n);
 
 /* Guard cell numbers gating class `ci`'s singleton-ancestry membership in
    module `mod` via method-body `extend`: returns 0 if `ci` (or a superclass)
@@ -3892,6 +3903,12 @@ CplanRtrLists *cplan_rtr_lists(Compiler *c, int cls);
    still are not). */
 typedef void (*CplanCandFn)(void *ud, const char *name, int vis);
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud);
+/* Does class cls give method nm, which it inherits, a visibility word and no definition of its own? */
+int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
+/* The visibility words on inherited methods that a query on self at id, in a class method of ci, may run before: for
+   each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
+typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
+int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
@@ -4086,6 +4103,8 @@ typedef struct {
   int exc;
 } CplanRespondTo;
 
+int respond_to_self_boxes(Compiler *c, const char *cn);
+int rt_declares_plainly(Compiler *c);
 int cplan_respond_to_user_defined(Compiler *c, int id, int recv);
 /* First capture whose live visibility answers this builtin probe, or -1. */
 int cplan_record_alias_presence(Compiler *c, int id, int recv, int ci, const char *name, int table_only);
@@ -4181,6 +4200,8 @@ int cplan_to_json_in_chain(Compiler *c, int cid);
    class-side default methods, and blank-slate universal-name checks. */
 int cplan_builtin_inspect_hook(Compiler *c, int core_slot);
 CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message);
+/* The #inspect of exception class i that the program defines and the run can reach; mi -1 for none. */
+CplanClassHook cplan_exc_inspect_hook(Compiler *c, int i);
 int cplan_struct_default_cmethod(Compiler *c, int cid, const char *name);
 int cplan_class_answers_universal(Compiler *c, int k, const char *name);
 /* Which #each a Range walk meets at this site. Only the Ruby method

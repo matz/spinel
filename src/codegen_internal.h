@@ -1016,6 +1016,7 @@ extern CgFaceLive g_face_live;
    the value in g_method_pr_var; a returning proc's body longjmps to the home
    frame named by g_proc_return_home (a C expr reading the proc's capture). */
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
+enum { CM_SELF_LIST = 2 };   /* (cmethod_takes_self_cls: for a bare list or query of the instance methods alone) */
 /* self, boxed, in method scope s of class s->class_id: a builtin's reopening holds it as the builtin's own value */
 void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b);
 /* A receiver value already known at the call site, independent of the static owner. */
@@ -1236,7 +1237,7 @@ typedef struct {
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
   int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor;
-  int has_dyn_syms, obj_range_used, iter_collect_emitted, obj_deconstruct_pm_proto;
+  int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
@@ -1362,6 +1363,7 @@ int reopened_builtin_chain_id(Compiler *c, int ci);
 int is_exc_name(const char *n);
 int class_is_exc_subclass(Compiler *c, int ci);
 int prim_reopened_eq(Compiler *c, TyKind rt, int id);
+int next_value_emitted_boxed(Compiler *c, int id);
 const char *const_read_name(Compiler *c, int id, SpName *out);   /* the name CRuby shows for the constant node id reads */
 int class_is_builtin_reopen(Compiler *c, int ci);   /* is_builtin_reopen of class ci, kept per class table */
 int super_reaches_exc_text(Compiler *c, int id, int reopen);
@@ -1388,6 +1390,7 @@ int emit_exc_reopen_pick_head(Compiler *c, const struct CplanExcArm *xr, int xn,
 void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *super_from, int box, int read_bytes, Buf *b);
 int class_has_subclass(Compiler *c, int ocid);
 int exc_has_user_msg_override(Compiler *c);
+int exc_has_user_inspect(Compiler *c);
 int exc_has_nonstring_msg_override(Compiler *c);
 int fi_fiber_stack_risk(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci);
@@ -2139,7 +2142,7 @@ void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi
 int emit_poly_method_dispatch(Compiler *c, int id, Buf *b);
 void emit_str_cmp_conv(Compiler *c, int node, int tmp, Buf *b);
 void emit_str_cmp_prologue(Compiler *c, const char *rtxt, int operand,
-                           int *tr, int *to, int *ts, Buf *b);
+                           int *tr, int *to, int *ts, const char *nil_op, Buf *b);
 /* 1 iff any class defines a usable #to_int / #to_str -- see codegen.c. id and
    op as obj_conv_method's. */
 int prog_has_conv_method(Compiler *c, int op, const char *conv, TyKind want);
@@ -3850,6 +3853,7 @@ int poly_name_cmethod_claimed(Compiler *c, const char *name);
    (sp_builtin_arity_spec_tbl)? 1 for a name the table has no row for. */
 int builtin_arity_admits(const char *cls, const char *name, int argc);
 void warn_unrouted_call(Compiler *c, int id, const char *what);   /* codegen_util.c */
+void refuse_served_in_place(Compiler *c, int id, const char *msg);
 int emitted_nomethod_token(const char *txt); /* codegen.c */
 int coerce_const_raise(const char *txt, const char *zero, Buf *b, int node); /* codegen.c */
 int emitted_no_method(const char *txt);      /* codegen.c */
@@ -3942,6 +3946,8 @@ int emit_output_call(Compiler *c, int id, int recv, Buf *b, int indent);
 int output_tail_drops_block(Compiler *c, int id);
 /* a bare rand, srand or putc, or a require: a call with a value that its statement form does not leave */
 int stmt_form_drops_value(Compiler *c, int id);
+/* The runtime printer of p's line: the counted one where a class of the program defines inspect, whose text may hold a NUL. */
+const char *p_line_fn(Compiler *c);
 void refuse_unredirected_output(Compiler *c, int id);   /* a bare print past a reassigned $stdout */
 int kernel_loop_body(Compiler *c, int id, int blk);   /* Kernel#loop's block body; refuses a `&x` left as written */
 void emit_system_call(Compiler *c, int id, const int *argv, int argc, Buf *b);
@@ -4160,6 +4166,7 @@ void emit_local_repr_ctype(Compiler *c, Repr slot, int vol, Buf *b);
 void emit_scope_decls(Compiler *c, Scope *s, Buf *b);
 void emit_scope_decls_ends(Compiler *c, Scope *s, Buf *b, size_t *ends);
 void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b);
+void emit_poly_iter_obj_walk(Compiler *c, int site, int tv, Buf *b);   /* the each alone, up to 1000000 values */
 void emit_poly_iter_obj_reject(Compiler *c, int call, int tv, const char *name, Buf *b);
 /* a boxed quantifier's element walk over _t<ta> (codegen_call_operator.c) */
 void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int tcnt, int ti,

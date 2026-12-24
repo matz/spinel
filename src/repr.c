@@ -439,10 +439,21 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        (`class Symbol; def mark = ...`) */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
       mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
+    /* (a Time, a Range and an exception call the reopening's method too) */
+    if (mi < 0 && !io_bi && r >= 0 && !cplan_builtin_call(c, node) &&
+        (rt == TY_TIME || rt == TY_RANGE || rt == TY_EXCEPTION)) {
+      int ci = comp_core_class(c, core_of_type(rt));
+      if (ci >= 0) mi = call_target(c, node, ci, nm, 0, NULL);
+    }
     /* ... or the one the plan binds to the call (a root class's, a poly
        receiver's included): its return form is the call's */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
       mi = cplan_reopen_target(c, cplan_user(c, node));
+    /* (a bare call in top-level code of a method a module main extends holds, `extend M; g(x)`) */
+    if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
+      int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
+      if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id])) mi = em;
+    }
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
     if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);

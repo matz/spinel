@@ -3787,6 +3787,15 @@ static SP_INLINE void *sp_bm_arg_ptr(void *p, sp_RbVal v, const char *want) {
   if (p || v.tag == SP_TAG_NIL) return p;
   sp_bm_arg_mismatch(v, want);
 }
+/* a builtin kind's box, by its class: the payload, TypeError for any other value */
+static SP_INLINE void *sp_bm_arg_box(sp_RbVal v, int cls, const char *want) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls && v.v.p) return v.v.p;
+  sp_bm_arg_mismatch(v, want);
+}
+static SP_INLINE sp_Class sp_bm_arg_class(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) return sp_unbox_class(v);
+  sp_bm_arg_mismatch(v, "Class");
+}
 static SP_INLINE sp_Proc *sp_bm_arg_proc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return (sp_Proc *)v.v.p;
   if (v.tag == SP_TAG_NIL) return NULL;
@@ -4896,6 +4905,13 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
   return sp_poly_rb_equal(a, b);
 }
+/* Set where the program's NilClass#== is defined, as the program runs: a number compared with nil asks it from
+   there on (num_equal). The generated unit's, as sp_cmp_builtin_open is. */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_num_nil_eq;
+#else
+sp_bool sp_num_nil_eq = 0;
+#endif
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object). An explicit
    != supplies its own answer, otherwise negate the truthiness of ==. */
@@ -4929,6 +4945,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
     }
     sp_RbVal r = sp_user_binop_hook("==", ua, b, &h);
     if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
+  }
+  if (SP_UNLIKELY(sp_num_nil_eq) && sp_user_binop_hook && b.tag == SP_TAG_NIL && sp_poly_tower_p(a)) {
+    sp_RbVal pn = b; pn.cls_id = SP_PRIM_CID_NIL;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("==", pn, a, &h);
+    if (h) return sp_box_bool(sp_poly_truthy(r) != (ne != 0));
   }
   return sp_box_bool(sp_poly_eq(a, b) != (ne != 0));
 }
@@ -10297,6 +10319,13 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
   return sp_rbval_is_string(v) || v.tag == SP_TAG_CLASS ||
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
+/* clone's freeze: value as sp_poly_clone_freeze takes it */
+static inline int sp_clone_freeze_kw(sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return -1;
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  return sp_poly_truthy(f) ? 1 : 0;
+}
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
   int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {
@@ -14072,6 +14101,7 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 /* a blockless each, each_entry or reverse_each on a boxed receiver, with
    no size over a String Range or one of the program's objects (sp_poly_cold.c) */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m);
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m);
 /* ...and on a Range of the program's objects, an endless one walked lazily
    by succ (sp_poly_cold.c) */
 sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m);

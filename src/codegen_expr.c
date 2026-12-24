@@ -6830,6 +6830,8 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
       buf_drain_to(&rpre, b);
       if (r_ret) buf_puts(b, rv.p ? rv.p : "");
       else if (r_jumps) buf_printf(b, "(void)(%s);", rv.p ? rv.p : "0");
+      /* (a fallback that only raises has no value of the slot's type) */
+      else if (rt != TY_POLY && rv.p && emitted_nomethod_token(rv.p)) buf_printf(b, "(void)(%s);", rv.p);
       else buf_printf(b, "_t%d = %s;", t, rv.p ? rv.p : "");
       free(rv.p);
     }

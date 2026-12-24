@@ -2386,6 +2386,15 @@ void compute_reachable(Compiler *c, int typed) {
         if (dm || sp_streq(nm, "div")) MARK_NAME("floor");
         if (dm) { MARK_NAME("*"); MARK_NAME("-"); }
       }
+    /* Integer#upto and #downto compare the Integers with a limit that is an object
+       (sp_int_obj_walk_limit): its coerce, and the operators of the pair that answers */
+    if (SN_FIRST("coerce") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+        const char *wn = nt_str(c->nt, id, "name");
+        if (!wn || !(is_upto_name(wn) || sp_streq(wn, "downto"))) continue;
+        MARK_NAME("coerce"); MARK_NAME("<=>"); MARK_NAME(">"); MARK_NAME("<");
+        break;
+      }
     while (qhead < qtail) { int s = queue[qhead++]; for (int ni = 0; ni < sc_n[s]; ni++) MARK_NAME(scope_calls[s][ni]); cr_live_scope(&lv, s, scope_calls[s], sc_n[s]); }
   }
 

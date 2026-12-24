@@ -6130,6 +6130,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_ceil(sp_RbVal v) { if (SP_UNLIKELY(v.tag ==
    and a Bignum one past the word is the counter's end. Anything else
    converts as an Integer argument. */
 sp_int sp_poly_walk_limit(sp_RbVal v, int up);
+sp_int sp_int_obj_walk_limit(sp_RbVal v, int up);
 static SP_O0_INLINE sp_RbVal sp_poly_round(sp_RbVal v) { if (SP_UNLIKELY(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && v.v.p)) return sp_box_timev(sp_timev_round_to(*(sp_Time *)v.v.p, 0, 2)); if (v.tag == SP_TAG_FLT) { sp_poly_flo_domain_ck(v.v.f); return sp_box_f_to_int(round(v.v.f)); } if (v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT) return v; if (sp_poly_is_rational(v)) return sp_box_int(sp_rational_round_i(sp_poly_as_rational(v))); if (sp_poly_is_brat(v) && v.v.p) return sp_box_bigint(sp_brat_round_b((sp_BigRational *)v.v.p)); sp_raise_poly_nomethod("round", v); }
 /* A Float digit count for sp_poly_round_n and sp_poly_prec_n: range-checked
    as sp_float_arg_i checks one where the receiver is a number. Any other

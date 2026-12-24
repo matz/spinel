@@ -46,8 +46,6 @@ Errno::ENOTCONN
 tcp: NoMethodError: undefined method 'recvfrom_nonblock' for an instance of TCPServer
 [true, true, false]
 integer 1099511627776 too big to convert to 'int'
-true
-true
 nil
 false
 true

@@ -10216,6 +10216,7 @@ static const char *bool_value_class(const NodeTable *nt, int n);
    private method fails, `(recv; raise NameError, "method 'format' for class 'Object' is private")`. A boxed
    receiver only where no class answers the name with a method of its own: else the wrapper's body chooses by
    the receiver's class (desugar_builtin_method_obj). */
+static int bam_native_arity(Compiler *c, int k, const char *sym, int *arity);
 static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (not a runtime name's arm, dyn_of, which its dispatch keys on the capture as it stands) */
@@ -10246,6 +10247,9 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
     int bp = class_builtin_parent(c, ocid);
     for (int i = 0; bp != -116 && builtin_class_at(i); i++)
       if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) return 0;
+    /* (a native class's binding of the name, StringIO#print, is the object's public method: the capture's) */
+    int nk = comp_native_answer_class(c, ocid, sym);
+    if (nk >= 0 && bam_native_arity(c, nk, sym, NULL)) return 0;
     cname = c->classes[ocid].name;
   }
   else {
@@ -10912,6 +10916,22 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
   return 0;
 }
 
+/* Does native class k bind instance method sym, and with arity its Method#arity: the fixed count where every binding
+   of the name takes the same one and no rest, -1 otherwise */
+static int bam_native_arity(Compiler *c, int k, const char *sym, int *arity) {
+  int lo = -1, hi = -1, rest = 0;
+  for (int i = 0; i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id != k || m->kind != 0 || !sp_streq(m->name, sym)) continue;
+    if (lo < 0 || m->nargs < lo) lo = m->nargs;
+    if (m->nargs > hi) hi = m->nargs;
+    rest |= m->rest;
+  }
+  if (lo < 0) return 0;
+  if (arity) *arity = lo == hi && !rest ? lo : -(lo + 1);
+  return 1;
+}
+
 /* the capture `id` of `sym` made a capture of the wrapper `wname` */
 static void bam_retarget(NodeTable *nt, int id, const char *sym, const char *wname) {
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -11073,6 +11093,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int attr_decl = -1;   /* the attr_* call an accessor's wrapper stands for */
     int owner_ci = -1;    /* the class declaring it, its Method's #owner */
     const char *sub_bcls = NULL;   /* a builtin subclass's instance: the builtin whose method the name is */
+    int native_ci = -1;   /* a package's native class whose binding answers the name (bam_native_arity) */
     TyKind rt;
     if (imcap) {
       /* Klass.instance_method(:sym): the receiver names the class whose
@@ -11103,6 +11124,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
       /* an accessor of a user class with no def of the name takes the
          wrapper an instance's Method of it takes (bam_user_attr_capture) */
       if (bam_user_attr_capture(c, id, k, sym)) rt = ty_object(k);
+      /* (a package's native class, or a class of the program a native class's binding answers the name for: its
+         instances' Method of the binding, unbound, as the object branch below makes it) */
+      else if (k >= 0 && k < c->nclasses && !c->classes[k].is_builtin_const && call_target(c, -1, k, sym, 0, NULL) < 0 &&
+               comp_native_answer_class(c, k, sym) >= 0 && bam_native_arity(c, comp_native_answer_class(c, k, sym), sym, NULL))
+        rt = ty_object(k);
       else {
         /* a user class keeps the capture's own resolution: an accessor of it
            binds at the bind site the way `Klass.instance_method(:m).bind_call`
@@ -11196,7 +11222,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
           }
         }
       }
-      if (!obj_accessor && !sub_bcls) continue;       /* real def / non-accessor: handled elsewhere */
+      /* (a binding a package's native class declares, StringIO#read: the wrapper's body call is the direct call,
+         which the binding serves) */
+      if (!obj_accessor && !sub_bcls && ocid >= 0 && call_target(c, -1, ocid, sym, 0, NULL) < 0) {
+        int nk = comp_native_answer_class(c, ocid, sym);
+        if (nk >= 0 && bam_native_arity(c, nk, sym, NULL)) native_ci = nk;
+      }
+      if (!obj_accessor && !sub_bcls && native_ci < 0) continue;       /* real def / non-accessor: handled elsewhere */
       if (obj_accessor) {
         /* the owner and the position of the accessor the bind site meets, as
            of the bind (cplan_accessor_met): a subclass's accessor lists hold
@@ -11353,6 +11385,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
              builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) ||
              json_core_to_json(sym)));
       if (own_def) bown = 0;
+      if (native_ci >= 0) {
+        bown = 1;
+        owner_name = class_ruby_name(c, native_ci);
+        have_arity = bam_native_arity(c, native_ci, sym, &sym_arity);
+      }
       MethodLookup rml = { .def_class = -1 };
       /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
       int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
@@ -11374,7 +11411,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
       cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
-      owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
+      if (native_ci < 0)
+        owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
       /* the arity column names no IO family method (they are File's
          call-count rows): the method tables still name sym's owner and the
          accepted-count row its arity */
@@ -11404,7 +11442,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
         have_arity = 1;
         if (!bclasses) bclasses = pcls;
       }
-      if (op_owner || pv || (bcls && builtin_method_arity(bcls, sym, &sym_arity))) have_arity = 1;
+      if (native_ci >= 0) ;
+      else if (op_owner || pv || (bcls && builtin_method_arity(bcls, sym, &sym_arity))) have_arity = 1;
       else if (sub_bcls) {
         int mn = -1, mx = -1;
         const char *le = NULL, *he = NULL;

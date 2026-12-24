@@ -31639,7 +31639,7 @@ int desugar_block_destructure_params_at(Compiler *c, LowerCtx *lc, int id) {
 
 /* The comparator block of a sort, sort!, min, max or minmax call `id`
    whose parameters gather the pair it is handed into a rest, `|*b|` or
-   `|x, *y|`: its BlockNode, and its ParametersNode in *pn_out; else -1.
+   `|x, *y|`, or such a block of a scan, which is handed one match: its BlockNode, and its ParametersNode in *pn_out; else -1.
    Not a block with optionals, keywords or a block parameter, nor a call
    of a name the program defines, whose block may be handed another count
    of values. */
@@ -31647,7 +31647,7 @@ static int cbr_block(Compiler *c, int id, int *pn_out) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || !(sp_streq(nm, "sort") || sp_streq(nm, "sort!") || sp_streq(nm, "min") ||
-               sp_streq(nm, "max") || sp_streq(nm, "minmax")))
+               sp_streq(nm, "max") || sp_streq(nm, "minmax") || (sp_streq(nm, "scan") && nt_ref(nt, id, "receiver") >= 0)))
     return -1;
   int blk = nt_ref(nt, id, "block");
   if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
@@ -31715,8 +31715,12 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
   int mw = nt_new_node(nt, "MultiWriteNode");
   if (mw < 0) return 0;
   if (!an_block_param_targets(nt, pn, mw)) return 0;
+  /* scan: `{ |*w| }` -> `{ |__m| *w = [__m] }`, and `{ |x, *w| }`, which
+     spreads a row of groups, `{ |__m| x, *w = __m }` */
+  int np = sp_streq(nt_str(nt, id, "name"), "scan") ? 1 : 2, rn = 0, pn2 = 0;
+  nt_arr(nt, pn, "requireds", &rn); nt_arr(nt, pn, "posts", &pn2);
   int reqs[2], reads[2];
-  for (int k = 0; k < 2; k++) {
+  for (int k = 0; k < np; k++) {
     char an[64]; snprintf(an, sizeof an, "__cmp%c_%s", 'a' + k, comp_node_tag(c, blk));
     reqs[k] = nt_new_node(nt, "RequiredParameterNode");
     reads[k] = nt_new_node(nt, "LocalVariableReadNode");
@@ -31725,9 +31729,9 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_int(nt, reqs[k], "desugared_param", DPN_NAMELESS);
     nt_node_set_str(nt, reads[k], "name", an);
   }
-  int arr = nt_new_node(nt, "ArrayNode");
+  int arr = np == 1 && rn + pn2 > 0 ? reads[0] : nt_new_node(nt, "ArrayNode");
   if (arr < 0) return 0;
-  nt_node_set_arr(nt, arr, "elements", reads, 2);
+  if (arr != reads[0]) nt_node_set_arr(nt, arr, "elements", reads, np);
   nt_node_set_ref(nt, mw, "value", arr);
   nt_node_set_int(nt, mw, "destr_splice", 1);
   /* prepend the assignment to the block's body */
@@ -31747,7 +31751,7 @@ int desugar_cmp_block_rest_at(Compiler *c, LowerCtx *lc, int id) {
     nt_node_set_ref(nt, blk, "body", st);
   }
   free(bb);
-  nt_node_set_arr(nt, pn, "requireds", reqs, 2);
+  nt_node_set_arr(nt, pn, "requireds", reqs, np);
   nt_node_set_arr(nt, pn, "posts", NULL, 0);
   nt_node_set_ref(nt, pn, "rest", -1);
   return 1;

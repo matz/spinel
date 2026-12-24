@@ -578,6 +578,11 @@ static sp_Complex sp_c_part(sp_Complex c, int im, double v, double den, int is_f
 /* An imaginary unit: i or j, in either case */
 static int sp_c_unit(char ch) { return ch == 'i' || ch == 'I' || ch == 'j' || ch == 'J'; }
 static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
+  /* (Kernel#Complex names an embedded NUL, as CRuby does) */
+  if (s && strict && strlen(s) != sp_str_byte_len(s)) {
+    if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
+    sp_raise_cls("ArgumentError", "string contains null byte");
+  }
   sp_Complex c = sp_complex_ii(0, 0);
   int parsed = 0;
   const char *fin = s;   /* first byte NOT consumed by the parse */
@@ -631,7 +636,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
      String#to_r has had that pair (sp_str_to_r / sp_str_to_r_strict) all
      along; to_c had only the strict half, and #to_c was pointed at it, so
      `"abc".to_c` raised where CRuby answers (0+0i). */
-  if (parsed && strict) { while (*fin == ' ' || *fin == '\t') fin++; if (*fin != '\0') parsed = 0; }
+  if (parsed && strict) { while (*fin == ' ' || (*fin >= '\t' && *fin <= '\r')) fin++; if (*fin != '\0') parsed = 0; }
   if (!s && strict) {
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
     sp_raise_cls("TypeError", "can't convert nil into Complex");
@@ -639,7 +644,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
   if (!parsed) {
     if (!strict) return sp_complex_new(0.0, 0.0, 0);
     if (sp_convert_soft) { sp_convert_failed = 1; return sp_complex_new(0.0, 0.0, 0); }
-    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s ? s : ""));
+    sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): %s", sp_str_inspect(s ? s : "")));
   }
   return c;
 }

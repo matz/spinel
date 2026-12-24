@@ -9,6 +9,7 @@
 #include <limits.h>   /* INT_MAX: the exponent CRuby reads */
 #include "sp_time.h"   /* sp_timev_inspect_v / sp_timev_to_s_v */
 #include "sp_range.h"  /* sp_range_inspect */
+#include "sp_str.h"    /* sp_str_inspect: the text a failed conversion names */
 
 /* Format a non-negative Float Complex-component magnitude the way MRI does:
    infinite and NaN values become the Ruby names Infinity/NaN (not C's
@@ -835,38 +836,50 @@ sp_Rational sp_str_to_r_strict(const char *s) { return sp_str_to_r_strict_ex(s, 
    exponent only has to be read. *nz is whether a digit is no zero: once the
    digits overflow they are no longer added up, so *num can be 0 for
    "0.00000000000000000001", which is no zero. */
+static int sp_rstrict_sep(const char *p, int prev) { return p[0] == '_' && prev && p[1] >= '0' && p[1] <= '9'; }
 static int sp_rstrict_number(const char **pp, sp_int *num, sp_int *den, int *ovf, int *nzp) {
   const char *p = *pp;
   int any = 0, nz = 0;
   *num = 0; *den = 1;
-  while ((*p >= '0' && *p <= '9') || *p == '_') {
+  /* (a `_` only between two digits, as CRuby reads one: "1__0", "_1" and
+     "1_" stop at it, and the text is then no number) */
+  for (int prev = 0; (*p >= '0' && *p <= '9') || sp_rstrict_sep(p, prev); p++) {
+    prev = *p != '_';
     if (*p != '_') { *ovf |= !*ovf && sp_rstrict_mul_add(num, 10, *p - '0'); any = 1; nz |= *p != '0'; }
-    p++;
   }
+  /* ("5." is 5; "5.e1" is no number: no exponent after a bare point) */
+  int bare_point = 0;
   if (*p == '.') {
     p++;
-    while ((*p >= '0' && *p <= '9') || *p == '_') {
+    bare_point = !(*p >= '0' && *p <= '9');
+    for (int prev = 0; (*p >= '0' && *p <= '9') || sp_rstrict_sep(p, prev); p++) {
+      prev = *p != '_';
       if (*p != '_') {
         *ovf |= !*ovf && (sp_rstrict_mul_add(num, 10, *p - '0') || sp_rstrict_mul_add(den, 10, 0));
         any = 1; nz |= *p != '0';
       }
-      p++;
     }
   }
   if (!any) return 0;
   *nzp = nz;
-  if (*p == 'e' || *p == 'E') {
+  if (!bare_point && (*p == 'e' || *p == 'E')) {
     const char *q = p + 1;
     int esign = 1, anye = 0, big = 0;
     /* in a long long, which holds an int's limits on a build whose sp_int
        is 32 bits: there INT_MAX + 1 was INT_MIN, and every negative exponent
        was past it */
     long long ev = 0;
-    if (*q == '+') q++; else if (*q == '-') { esign = -1; q++; }
-    while (*q >= '0' && *q <= '9') {
+    /* (a sign with no digit after it is read, as CRuby's reader takes
+       "1e+" for 1; a bare `e` is not) */
+    int esg = 0;
+    if (*q == '+') { q++; esg = 1; } else if (*q == '-') { esign = -1; q++; esg = 1; }
+    for (int prev = 0; (*q >= '0' && *q <= '9') || sp_rstrict_sep(q, prev); q++) {
+      prev = *q != '_';
+      if (*q == '_') continue;
       if (!big && (ev = ev * 10 + (*q - '0')) > (long long)INT_MAX + 1) big = 1;
-      q++; anye = 1;
+      anye = 1;
     }
+    if (!anye && esg && !(*q == '_')) p = q;
     if (anye) {
       if (big || ev > (esign > 0 ? (long long)INT_MAX : (long long)INT_MAX + 1)) {
         if (!nz) return 2;
@@ -886,12 +899,14 @@ static SP_COLD sp_Rational sp_rstrict_fail(const char *cls, const char *msg) {
 }
 static SP_COLD sp_Rational sp_rstrict_bad(const char *s) {
   if (sp_convert_soft) { sp_convert_failed = 1; return sp_rational_new(0, 1); }
-  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): \"%s\"", s));
+  sp_raise_cls("ArgumentError", sp_sprintf("invalid value for convert(): %s", sp_str_inspect(s)));
   return sp_rational_new(0, 1);
 }
 sp_Rational sp_str_to_r_strict_ex(const char *s, int *ovf_out) {SP_GC_ROOT_STR(s);
   const char *p = s;
   if (!p) return sp_rstrict_fail("TypeError", "can't convert nil into Rational");
+  /* (an embedded NUL is no number: the C prefix was read as one) */
+  if (strlen(s) != sp_str_byte_len(s)) return sp_rstrict_bad(s);
   while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == '\f' || *p == '\v') p++;
   sp_int sign = 1;
   if (*p == '+') p++;

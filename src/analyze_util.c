@@ -7920,8 +7920,26 @@ static int dm_names_scope(Compiler *c, int si, const char *m) {
   }
   return 0;
 }
+/* Is m the name of a scope the compiler wrote, a C extension's call stub
+   (`def __cext_dispatch_0`) or the detached code's, and of no def of the
+   program's? */
+static int name_is_compiler_scope(Compiler *c, const char *m) {
+  int found = 0;
+  if (m[0] != '_' || m[1] != '_') return 0;
+  for (int si = an_scopes_named_first(c, m); si >= 0; si = an_scopes_named_next(c, m, si)) {
+    const Scope *s = &c->scopes[si];
+    if (!scope_is_detached(s) && (s->def_node < 0 || !nt_int(c->nt, s->def_node, "cext_stub", 0))) return 0;
+    found = 1;
+  }
+  /* (a program's alias of such a name is the program's) */
+  for (int k = 0; found && k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], m)) return 0;
+  return found;
+}
 int name_is_synth_method(Compiler *c, const char *m) {
   if (!m) return 0;
+  if (name_is_compiler_scope(c, m)) return 1;
   /* the compiler's spaced names below (`__noarg to_s`, `__bind x`, `__smiv
      x=`, ...): no `def` can spell one, a define_method can, and the method
      that call makes is the program's (dm_names_scope) */

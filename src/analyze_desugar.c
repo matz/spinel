@@ -15605,8 +15605,86 @@ static int dsend_subclass_cmethod(Compiler *c, int id, int cls, const char *nm) 
     if (d != cls && is_descendant(c, d, cls) && call_target(c, id, d, nm, CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
-/* Is self the class at `send`: in a `def self.` method, or a `def` written in a `class << self` body. A
-   Module's instance method that a class takes on is none: self there is whichever class calls it */
+/* The modules whose instance methods may take self as their extender: each
+   `extend` of one stands in a module body (`module I18n; extend Base`), and no
+   body that extends it calls a method of it, which would be a macro run as the
+   body is. Held by class, so an alias names its module. Asked once for the
+   tree */
+static struct { const NodeTable *nt; int count, n; unsigned ver; unsigned char *held, *off; } g_dsx;
+static void dsx_off(Compiler *c, int call) {
+  int ac = 0; const int *av = nt_call_args(c->nt, call, &ac);
+  for (int i = 0; i < ac; i++) {
+    int k = const_node_class_index(c, av[i]);
+    if (k >= 0 && k < g_dsx.n) g_dsx.off[k] = 1;
+  }
+}
+static int dsend_module_extends_modules(Compiler *c, int mod_node) {
+  const NodeTable *nt = c->nt;
+  if (g_dsx.nt != nt || g_dsx.count != nt->count || g_dsx.ver != nt->version || g_dsx.n != c->nclasses) {
+    free(g_dsx.held); free(g_dsx.off);
+    g_dsx.n = c->nclasses;
+    g_dsx.held = sp_xcalloc((size_t)g_dsx.n + 1, 1);
+    g_dsx.off = sp_xcalloc((size_t)g_dsx.n + 1, 1);
+    unsigned char *body_extend = sp_xcalloc((size_t)nt->count + 1, 1);   /* (the extends found as a module body's statement) */
+    ANameIndex called = { 0 };   /* a name a body calls, with a module it extends */
+    NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+      int body = nt_ref(nt, m, "body"), n = 0, took[8], nt_took = 0;
+      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int i = 0; i < n; i++) {
+        if (nt_kind(nt, st[i]) != NK_CallNode || !sp_streq(nt_str(nt, st[i], "name"), "extend")) continue;
+        int r = nt_ref(nt, st[i], "receiver"), ac = 0;
+        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+        body_extend[st[i]] = 1;
+        const int *av = nt_call_args(nt, st[i], &ac);
+        for (int a = 0; a < ac; a++) {
+          int self = nt_kind(nt, av[a]) == NK_SelfNode;
+          int k = self ? comp_class_of_def(c, m) : const_node_class_index(c, av[a]);
+          if (k < 0 || k >= g_dsx.n) continue;
+          g_dsx.held[k] = 1;
+          if (self) continue;
+          if (nt_took < 8) took[nt_took++] = k;
+          else g_dsx.off[k] = 1;   /* (past what one body records: as master) */
+        }
+      }
+      for (int i = 0; nt_took && i < n; i++) {
+        if (nt_kind(nt, st[i]) != NK_CallNode || sp_streq(nt_str(nt, st[i], "name"), "extend")) continue;
+        int r = nt_ref(nt, st[i], "receiver");
+        if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
+        for (int t = 0; t < nt_took; t++) ani_add(&called, nt_str(nt, st[i], "name"), took[t]);
+      }
+    }
+    /* a module defining what a body that extends it calls serves it as a macro */
+    ani_sort(&called);
+    if (called.n)
+      NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+        int k = comp_class_of_def(c, m), body = nt_ref(nt, m, "body"), n = 0;
+        if (k < 0 || k >= g_dsx.n || !g_dsx.held[k] || body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+        const int *st = nt_arr(nt, body, "body", &n);
+        for (int i = 0; i < n; i++) {
+          const char *dn = nt_kind(nt, st[i]) == NK_DefNode ? nt_str(nt, st[i], "name") : NULL;
+          for (int e = dn ? ani_first(&called, dn) : called.n; e < called.n && sp_streq(called.e[e].name, dn); e++)
+            if (called.e[e].v == k) g_dsx.off[k] = 1;
+        }
+      }
+    ani_free(&called);
+    /* an extend anywhere else gives the module to a class or an object */
+    for (int id = an_calls_named_first(c, "extend"); id >= 0; id = an_calls_named_next(id))
+      if (!body_extend[id]) dsx_off(c, id);
+    static const char *const sends[] = { "send", "__send__", "public_send" };
+    for (int q = 0; q < 3; q++)
+      for (int id = an_calls_named_first(c, sends[q]); id >= 0; id = an_calls_named_next(id)) {
+        int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+        if (ac > 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "extend")) dsx_off(c, id);
+      }
+    free(body_extend);
+    g_dsx.nt = nt; g_dsx.count = nt->count; g_dsx.ver = nt->version;
+  }
+  int k = comp_class_of_def(c, mod_node);
+  return k >= 0 && k < g_dsx.n && g_dsx.held[k] && !g_dsx.off[k];
+}
+/* Is self the class at `send`: in a `def self.` method, a `def` written in a `class << self` body, or a
+   module's instance method that only modules extend, as one of them holds it. A method of `class Module`
+   that a class takes on is none: self there is whichever class calls it */
 static int dsend_in_cmethod(Compiler *c, int send) {
   const Scope *s = comp_scope_of(c, send);
   if (an_in_def_self(c, send)) return 1;
@@ -15619,7 +15697,9 @@ static int dsend_in_cmethod(Compiler *c, int send) {
       int e = nt_ref(c->nt, p, "expression");
       return e >= 0 && nt_kind(c->nt, e) == NK_SelfNode;
     }
-    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) return 0;
+    if (k == NK_ModuleNode)
+      return !is_builtin_reopen(c->classes[s->class_id].name) && dsend_module_extends_modules(c, p);
+    if (k == NK_ClassNode || k == NK_DefNode) return 0;
   }
   return 0;
 }

@@ -426,6 +426,7 @@ ViewMark hoist_dispatch_args(Compiler *c, int argsN, int hoist_plain);
    answer it through the scalar kinds' rows ahead of the NoMethodError. */
 typedef struct { int open, arms; ViewMark mark; } PolyKindArms;
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b);
+int poly_kind_arms_wanted(Compiler *c, int id);
 int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b);
 void poly_kind_arms_close(PolyKindArms *pa, Buf *b);
 void refl_class_singleton_methods(Compiler *c, int ci, int all, ReflNames *r);

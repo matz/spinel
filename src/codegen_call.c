@@ -23067,6 +23067,25 @@ static void emit_cls_tag_else_boxed(Compiler *c, int id, int tv, Buf *out) {
   free(apre.p); free(ab.p);
 }
 
+/* The classes, the name and the count a gap test asks (emit_gap_not_implemented), as sp_poly_gap_check's arguments after
+   the value, for the miss being emitted to ask behind its kinds' arms; NULL for none */
+static const char *g_gap_behind_arms;
+
+/* The message of a boxed miss, behind the gap test `gap` where one is asked */
+static void emit_missing_msg(Compiler *c, int id, const char *name, int recv, int plain, int argc, const int *argv,
+                             const char *gap, Buf *b) {
+  if (gap) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t);
+    emit_boxed(c, recv, b);
+    buf_puts(b, "; ");
+    if (program_has_arysub(c)) buf_printf(b, "if (sp_bsub_cls_of(_t%d) < 0) ", t);
+    buf_printf(b, "(void)sp_poly_gap_check(_t%d, %s); ", t, gap);
+  }
+  emit_gate_msg(c, id, name, NULL, recv, 0, plain, argc, argv, b);
+  if (gap) buf_puts(b, "; })");
+}
+
 /* Runtime class names come from the boxed receiver. Size the result slot
    for the call, including an unresolved call flowing to a scalar slot. */
 static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const char *name,
@@ -23079,6 +23098,8 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   int argc;
   const int *argv = call_args(nt, id, &argc);
   int plain = !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS);
+  const char *gap = g_gap_behind_arms;
+  g_gap_behind_arms = NULL;
   /* A desugared method_missing carries the original name as an argument. */
   const char *nm = cls_value_raise_name(nt, id, name);
   if (nm != name && argc > 0) { argv++; argc--; }
@@ -23106,7 +23127,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
     /* the arms answer boxed values, the miss among them, and the call's slot
        reads the one it holds */
     buf_puts(&arms, "sp_raise_nomethod(");
-    emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, &arms);
+    emit_missing_msg(c, id, nm, recv, plain, argc, argv, gap, &arms);
     buf_puts(&arms, ")");
     poly_kind_arms_close(&psa, &arms);
     if (rr.kind == RK_OPT && rr.opt_producer) buf_printf(b, "%s(%s)", oint_unbox(ret), arms.p);
@@ -23117,7 +23138,7 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
   if (arms.p) buf_puts(b, arms.p);
   free(arms.p);
   buf_puts(b, boxed ? "sp_raise_nomethod(" : "(sp_raise_cls(\"NoMethodError\", ");
-  emit_gate_msg(c, id, nm, NULL, recv, 0, plain, argc, argv, b);
+  emit_missing_msg(c, id, nm, recv, plain, argc, argv, gap, b);
   if (boxed) buf_puts(b, ")");
   else buf_printf(b, "), %s)", scalar ? default_value_from_compiler(c, ret) : dflt);
   poly_kind_arms_close(&psa, b);
@@ -23478,16 +23499,8 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
      CRuby's NoMethodError, and the sites that build it rebuild that) */
   if (one) { if (gap_public(c, id, one, nm)) own[no++] = one; }
   else {
-    /* (nor a boxed Integer or Float whose kind's row the miss's arms answer the call from, poly_kind_arms_open) */
-    int pac; const int *pav = call_args(c->nt, id, &pac);
-    (void)pav;
-    int pblk = nt_ref(c->nt, id, "block") >= 0;
-    for (int k = 0; gap_poly_classes[k] && no < 32; k++) {
-      const char *gc = gap_poly_classes[k];
-      if ((sp_streq(gc, "Integer") && poly_kind_row(c, TY_INT, nm, pac, pblk)) ||
-          (sp_streq(gc, "Float") && poly_kind_row(c, TY_FLOAT, nm, pac, pblk))) continue;
-      if (gap_public(c, id, gc, nm)) own[no++] = gc;
-    }
+    for (int k = 0; gap_poly_classes[k] && no < 32; k++)
+      if (gap_public(c, id, gap_poly_classes[k], nm)) own[no++] = gap_poly_classes[k];
   }
   if (!no) return 0;
   if (one) {
@@ -23500,6 +23513,29 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   /* (a block argument is taken as a Proc before the method is looked for, an Integer one being CRuby's TypeError,
      and the miss after the test takes it: the test would come ahead of it) */
   { int blk = nt_ref(c->nt, id, "block"); if (blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode) return 0; }
+  /* (a count CRuby's method of the class does not take is its ArgumentError, written `Class=expected`: where the
+     operands run nothing, as a literal's or a local's, so that raising ahead of them leaves nothing unrun) */
+  int gac; const int *gav = call_args(c->nt, id, &gac);
+  int inert = !nt_argv_has(c->nt, gav, gac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
+  for (int k = 0; inert && k < gac; k++) if (!order_operand_inert(c, id, gav[k], 0)) inert = 0;
+  int gblk = nt_ref(c->nt, id, "block") >= 0;
+  Buf ask; memset(&ask, 0, sizeof ask);
+  buf_puts(&ask, "\"");
+  for (int k = 0; k < no; k++) {
+    char eb[64];
+    const char *exp = inert ? builtin_arity_expected(own[k], nm, gblk, gac, eb, sizeof eb) : NULL;
+    if (exp) buf_printf(&ask, "%s=%s\\0", own[k], exp);
+    else buf_printf(&ask, "%s\\0", own[k]);
+  }
+  buf_printf(&ask, "\", \"%s\", %d", nm, gac);
+  /* (where the miss has an arm for a kind of value, the arm answers and the test is for the values left) */
+  if (poly_kind_arms_wanted(c, id)) {
+    g_gap_behind_arms = ask.p;
+    miss(c, id, b, ctx);
+    g_gap_behind_arms = NULL;
+    free(ask.p);
+    return 1;
+  }
   /* The test, then the miss, with the receiver held in _t<tv>. A miss that is the gate's NoMethodError token
      alone, `sp_raise_nomethod(<message>)`, keeps the token ahead (the sites that take a slot's value from it read
      the token there): the test runs where its message is made. */
@@ -23509,20 +23545,8 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   emit_boxed(c, recv, &head);
   buf_printf(&head, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
   if (program_has_arysub(c)) buf_printf(&head, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
-  /* (a count CRuby's method of the class does not take is its ArgumentError, written `Class=expected`: where the
-     operands run nothing, as a literal's or a local's, so that raising ahead of them leaves nothing unrun) */
-  int gac; const int *gav = call_args(c->nt, id, &gac);
-  int inert = !nt_argv_has(c->nt, gav, gac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
-  for (int k = 0; inert && k < gac; k++) if (!order_operand_inert(c, id, gav[k], 0)) inert = 0;
-  int gblk = nt_ref(c->nt, id, "block") >= 0;
-  buf_printf(&head, "(void)sp_poly_gap_check(_t%d, \"", tv);
-  for (int k = 0; k < no; k++) {
-    char eb[64];
-    const char *exp = inert ? builtin_arity_expected(own[k], nm, gblk, gac, eb, sizeof eb) : NULL;
-    if (exp) buf_printf(&head, "%s=%s\\0", own[k], exp);
-    else buf_printf(&head, "%s\\0", own[k]);
-  }
-  buf_printf(&head, "\", \"%s\", %d); ", nm, gac);
+  buf_printf(&head, "(void)sp_poly_gap_check(_t%d, %s); ", tv, ask.p);
+  free(ask.p);
   Buf mb; memset(&mb, 0, sizeof mb);
   int vs = view_bind(recv, "_t%d", tv);
   miss(c, id, &mb, ctx);

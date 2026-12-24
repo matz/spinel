@@ -33,6 +33,7 @@ try { re.options { 1 } }
 
 hash = vals[8]
 try { hash.to_hash { 1 } }
+try { hash.to_hash { 1 }.equal?(hash) }
 ary = vals[9]
 try { ary.union([3]) { 1 } }
 try { ary.intersection([2]) { 1 } }

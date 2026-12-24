@@ -1716,6 +1716,27 @@ static int poly_row_arm(Compiler *c, int id, int recv, TyKind k, const char *nam
   return ok;
 }
 
+/* Is the call's answer on a value of kind k the value itself, by a row whose text is its receiver ("$r")? The held value
+   is the answer then: a face may read a copy of it, as a typed Hash's to_hash did. */
+static int poly_kind_answers_held(TyKind k, const char *name, int argc, int blk) {
+  const BuiltinOp *op = bop_find(k == TY_POLY_ARRAY ? BOP_ANY_ARRAY : k == TY_POLY_POLY_HASH ? BOP_ANY_HASH : k, name, argc, blk);
+  return op && op->arg && (op->flags & BOPF_SELF) && sp_streq(op->arg, "$r");
+}
+
+/* Does poly_kind_arms_open open for call id: is there a kind whose row, or whose class's public method, it asks? */
+int poly_kind_arms_wanted(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || nt_ref(nt, id, "receiver") < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
+  int argc; const int *argv = call_args(nt, id, &argc);
+  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
+  int blk = nt_ref(nt, id, "block") >= 0;
+  for (const PolyRowKind *p = poly_row_kinds; p->cls; p++)
+    if (poly_kind_arm_wanted(id, p->kind) && (poly_kind_row(c, p->kind, name, argc, blk) || poly_kind_answers(c, p, name)))
+      return 1;
+  return 0;
+}
+
 /* A boxed value of one of poly_row_kinds reaches a call no target of the program and
    no family of the boxed dispatch answers. CRuby calls the value's own
    method, and the typed receiver of that kind answers it from its row, so
@@ -1730,15 +1751,10 @@ static int poly_row_arm(Compiler *c, int id, int recv, TyKind k, const char *nam
 int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   const NodeTable *nt = c->nt;
   memset(pa, 0, sizeof *pa);
+  if (!poly_kind_arms_wanted(c, id)) return 0;
   const char *name = nt_str(nt, id, "name");
-  int recv = nt_ref(nt, id, "receiver");
-  if (!name || recv < 0 || nt_call_has_block_arg(nt, id) || g_argov.n + 8 > MAX_ARG_OVERRIDE) return 0;
-  int argc; const int *argv = call_args(nt, id, &argc);
-  if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
-  int blk = nt_ref(nt, id, "block") >= 0, any = 0;
-  for (const PolyRowKind *p = poly_row_kinds; p->cls && !any; p++)
-    any = poly_kind_arm_wanted(id, p->kind) && (poly_kind_row(c, p->kind, name, argc, blk) || poly_kind_answers(c, p, name));
-  if (!any) return 0;
+  int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block") >= 0;
+  int argc; (void)call_args(nt, id, &argc);
   int tv = hoist_boxed_rooted(c, recv);
   pa->mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
@@ -1747,10 +1763,12 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   Buf ab; memset(&ab, 0, sizeof ab);
   for (const PolyRowKind *p = poly_row_kinds; p->cls; p++) {
     if (!poly_kind_arm_wanted(id, p->kind)) continue;
-    int row = poly_kind_row(c, p->kind, name, argc, blk) != NULL;
+    const BuiltinOp *row = poly_kind_row(c, p->kind, name, argc, blk);
     if (!row && !poly_kind_answers(c, p, name)) continue;
     Buf one; memset(&one, 0, sizeof one);
-    int ok = row && poly_row_arm(c, id, recv, p->kind, name, tv, &one);
+    int ok = poly_kind_answers_held(p->kind, name, argc, blk);
+    if (ok) buf_printf(&one, "_t%d", tv);
+    else ok = row && poly_row_arm(c, id, recv, p->kind, name, tv, &one);
     if (!ok) { free(one.p); memset(&one, 0, sizeof one); ok = poly_reentry_arm(c, id, p->kind, tv, &one); }
     if (ok) {
       buf_puts(&ab, "(");

@@ -9814,7 +9814,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
         TyKind tbefore = *tslot;
         /* A boxed value is exempt, as it is for an array element: the typed
            setter converts it at run time (#651). */
-        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) tvt = ty_hash_val(tbefore);
+        /* (one of a kind it cannot be, or of any, by what the value is, is
+           evidence as it is for a local's Hash: `r.data["k"] = y(x) { }`
+           with an Array) */
+        if (!is_push && tvt == TY_POLY && ty_is_hash(tbefore)) {
+          int fit = 0, how = vnode >= 0 && !is_splice ? boxed_store_of(c, vnode, &fit) : BOXED_STORE_NONE;
+          if (!(how == BOXED_STORE_ANY || (how == BOXED_STORE_KIND && vk_scalar_type(fit) != ty_hash_val(tbefore) &&
+                                           vk_scalar_type(fit) != TY_NIL)))
+            tvt = ty_hash_val(tbefore);
+        }
         /* (except a boxed value stored into an Array, which may be of any
            kind: it widens the Array, as it does a local's) */
         if (!is_push && boxed_st_widens(c, &bx, tbefore)) tvt = TY_POLY_ARRAY;

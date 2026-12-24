@@ -4587,25 +4587,59 @@ static int module_private_builtin(const char *nm) {
   for (int i = 0; names[i]; i++) if (sp_streq(nm, names[i])) return 1;
   return 0;
 }
+static int give_object_methods_a_class_self_at(Compiler *c, NodeTable *nt, int ob, int id) {
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || module_private_builtin(nm)) return 0;
+  Scope *osc = comp_scope_of(c, id);
+  if (!osc || osc->class_id < 0 || osc->class_id == ob || !osc->is_cmethod) return 0;
+  if (call_target(c, id, osc->class_id, nm, CT_CMETHOD, NULL) >= 0) return 0;
+  if (call_target(c, id, ob, nm, CT_OWN, NULL) < 0) return 0;
+  int selfn = nt_new_node(nt, "SelfNode");
+  if (selfn < 0) return 0;
+  nt_set_self_receiver(nt, id, selfn);
+  comp_grow_node_arrays(c);
+  c->nscope[selfn] = c->nscope[id];
+  return 1;
+}
 static int give_object_methods_a_class_self(Compiler *c) {
   int ob = comp_core_class(c, CORE_OBJECT);
   if (ob < 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || module_private_builtin(nm)) continue;
-    Scope *osc = comp_scope_of(c, id);
-    if (!osc || osc->class_id < 0 || osc->class_id == ob || !osc->is_cmethod) continue;
-    if (call_target(c, id, osc->class_id, nm, CT_CMETHOD, NULL) >= 0) continue;
-    if (call_target(c, id, ob, nm, CT_OWN, NULL) < 0) continue;
-    int selfn = nt_new_node(nt, "SelfNode");
-    if (selfn < 0) continue;
-    nt_set_self_receiver(nt, id, selfn);
-    comp_grow_node_arrays(c);
-    c->nscope[selfn] = c->nscope[id];
-    changed = 1;
+  if (comp_scope_index_is_frozen()) {
+    /* Only names defined directly on Object (or pinned calls) can match
+       call_target(..., ob, nm, CT_OWN, NULL) >= 0. */
+    const char **names = NULL;
+    int nn = 0, cap = 0;
+    for (int s = 0; s < c->nscopes; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (sc->class_id != ob || sc->is_cmethod || sc->attr_version || !sc->name || module_private_builtin(sc->name)) continue;
+      int dup = 0;
+      for (int j = 0; j < nn; j++) if (sp_streq(names[j], sc->name)) { dup = 1; break; }
+      if (!dup) {
+        SP_VEC_ENSURE(names, cap, nn + 2, 16);
+        names[nn++] = sc->name;
+      }
+    }
+    if (nn > 0) {
+      names[nn] = NULL;
+      int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+      for (int q = 0; q < ncalls; q++)
+        changed |= give_object_methods_a_class_self_at(c, nt, ob, calls[q]);
+      free(calls);
+      free(names);
+    }
+    for (int i = 0; i < c->nver_pins; i++) {
+      int id = c->ver_pins[i].node;
+      if (id >= 0 && id < n0 && (i == 0 || c->ver_pins[i - 1].node != id))
+        changed |= give_object_methods_a_class_self_at(c, nt, ob, id);
+    }
+    return changed;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    changed |= give_object_methods_a_class_self_at(c, nt, ob, id);
   }
   return changed;
 }
@@ -13789,13 +13823,16 @@ static int hash_new_capacity_pure(Compiler *c, int n, int depth) {
    the method called. An Array or nil literal is left as it is. */
 static int desugar_queue_new_items(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
-  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
+  if (!nt_sym_lookup(nt, "Queue", 5)) return 0;
+  int changed = 0, n0 = nt->count;
+  static const char *const new_names[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, new_names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_NEW)) continue;
     int r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 ? key_name(c, r) : NULL;
-    if (!nm || !sp_streq(nm, "new") || !rn || (!sp_streq(rn, "Queue") && !sp_streq(rn, "Thread::Queue")) ||
+    if (!rn || (!sp_streq(rn, "Queue") && !sp_streq(rn, "Thread::Queue")) ||
         nt_ref(nt, id, "block") >= 0) continue;
     int ci = const_node_class_index(c, r);
     if (ci >= 0 && !is_builtin_reopen(c->classes[ci].name)) continue;
@@ -13819,6 +13856,7 @@ static int desugar_queue_new_items(Compiler *c) {
     if (c->node_cbody) c->node_cbody[call] = c->node_cbody[id];
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -13835,10 +13873,12 @@ static int kwb_explicit_split(NodeTable *nt, const char *kname, const char *dflt
    method. */
 static int desugar_hash_new_capacity(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
-  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (!nt_name_is(nt, id, SYM_NEW)) continue;
+  int changed = 0, n0 = nt->count;
+  static const char *const new_names[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, new_names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_NEW)) continue;
     int argsn = nt_ref(nt, id, "arguments"), an = 0;
     const int *av = argsn >= 0 ? nt_arr(nt, argsn, "arguments", &an) : NULL;
     if (nt_argv_kwh(nt, av, an) < 0) continue;
@@ -13902,6 +13942,7 @@ static int desugar_hash_new_capacity(Compiler *c) {
     if (np) fwd_wrap_call(c, id, pre, np);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -14279,9 +14320,12 @@ static int bni_lower_alloc_init(Compiler *c, int id) {
 
 static int desugar_builtin_new_init_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
-  for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) {
-    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap) continue;
+  int changed = 0, n0 = nt->count;
+  static const char *const new_names[] = { "new", NULL };
+  int *calls, ncalls = an_calls_named_any(c, new_names, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || id >= c->node_cap || !nt_name_is(nt, id, SYM_NEW)) continue;
     int form = cplan_builtin_new_form(c, id);
     if (form == BNF_REFUSE) {
       if (bni_lower_alloc_init(c, id)) changed = 1;
@@ -14352,6 +14396,7 @@ static int desugar_builtin_new_init_args(Compiler *c) {
     free(pre);
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -15031,8 +15076,8 @@ static int desugar_class_literal_ctors(Compiler *c) {
 static int desugar_const_fall_out(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_ConstantReadNode) continue;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
+    if (id >= n0) break;
     int inner = -1, outer = -1, iw = -1, ow = -1;
     if (!elab_const_may_fall_out(c, id, &inner, &outer, &iw, &ow)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -23399,14 +23444,36 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
          with no round left to retype what was read out of the table. */
       int pinned = cl->ivar_int_table[iv];
       if (pinned && (!in_round || cl->ivar_oa_type[iv] != TY_UNKNOWN)) continue;
+      if (!pinned && cl->ivar_types[iv] != TY_POLY_ARRAY) continue;
+      const char *ivn = cl->ivars[iv];
+      if (!ivn || !ivn[0]) continue;
+      if (class_ivar_pinned(cl, ivn) || computed_ivar_set_at_or_under(c, ci)) continue;         /* an --rbs seed owns it */
+      /* this pass makes int tables only; a slot declared `Array[Array[Float]]`
+         is narrow_object_arrays' to decide, where the seed is evidence and
+         an int row against it is the contradiction reported after the
+         fixpoint rather than a table of the other kind (#4484) */
+      if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) continue;
+      const char *bare = ivn[0] == '@' ? ivn + 1 : ivn;
+      if (comp_is_reader(cl, bare) || comp_is_writer(cl, bare)) continue;
+      if (comp_is_sg_reader(cl, bare) || comp_is_sg_writer(cl, bare)) continue;
       if (!ivl) {
-        ivl = malloc(sizeof(int) * (size_t)(nt->count + 1));
+        static const NodeKind iv_kinds[5] = {
+          NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode,
+          NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableOrWriteNode,
+          NK_InstanceVariableAndWriteNode
+        };
+        const int *ka[5];
+        int kn[5], kp[5] = { 0 }, total = 0;
+        for (int k = 0; k < 5; k++) { ka[k] = nt_nodes_of_kind(nt, iv_kinds[k], &kn[k]); total += kn[k]; }
+        ivl = malloc(sizeof(int) * (size_t)(total + 1));
         if (!ivl) return narrowed;
-        for (int id = 0; id < nt->count; id++) {
-          NodeKind k = nt_kind(nt, id);
-          if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
-              k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
-              k == NK_InstanceVariableAndWriteNode) ivl[nivl++] = id;
+        /* Merge the 5 ascending per-kind arrays in ascending node-id order. */
+        while (nivl < total) {
+          int best = -1, best_id = INT_MAX;
+          for (int k = 0; k < 5; k++)
+            if (kp[k] < kn[k] && ka[k][kp[k]] < best_id) { best = k; best_id = ka[k][kp[k]]; }
+          ivl[nivl++] = best_id;
+          kp[best]++;
         }
         /* name -> its ivar nodes, ascending (chained in reverse, walked forward) */
         ivl_buckets = nivl > 0 ? nivl : 1;
@@ -23423,24 +23490,14 @@ static int narrow_int_table_ivars(Compiler *c, int in_round) {
           ivl_next[li] = ivl_head[b]; ivl_head[b] = li;
         }
         for (int u = 0; u < nt->count; u++) first_call[u] = -1;
-        for (int u = nt->count - 1; u >= 0; u--) {   /* descending: the lowest call wins */
-          if (nt_kind(nt, u) != NK_CallNode) continue;
+        int ncalls = 0;
+        const int *cids = nt_nodes_of_kind(nt, NK_CallNode, &ncalls);
+        for (int j = ncalls - 1; j >= 0; j--) {   /* descending: the lowest call wins */
+          int u = cids[j];
           int r = nt_ref(nt, u, "receiver");
           if (r >= 0 && r < nt->count) first_call[r] = u;
         }
       }
-      if (!pinned && cl->ivar_types[iv] != TY_POLY_ARRAY) continue;
-      const char *ivn = cl->ivars[iv];
-      if (!ivn || !ivn[0]) continue;
-      if (class_ivar_pinned(cl, ivn) || computed_ivar_set_at_or_under(c, ci)) continue;         /* an --rbs seed owns it */
-      /* this pass makes int tables only; a slot declared `Array[Array[Float]]`
-         is narrow_object_arrays' to decide, where the seed is evidence and
-         an int row against it is the contradiction reported after the
-         fixpoint rather than a table of the other kind (#4484) */
-      if (cl->ivar_oa_seed[iv] == SEED_OA_FLT_TABLE) continue;
-      const char *bare = ivn[0] == '@' ? ivn + 1 : ivn;
-      if (comp_is_reader(cl, bare) || comp_is_writer(cl, bare)) continue;
-      if (comp_is_sg_reader(cl, bare) || comp_is_sg_writer(cl, bare)) continue;
       int ok = 1, saw_table = 0;
       unsigned hb = sp_strhash(ivn);
       for (int li = ivl_head[hb % (unsigned)ivl_buckets]; li >= 0 && ok; li = ivl_next[li]) {

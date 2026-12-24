@@ -388,9 +388,32 @@ int desugar_builtin_class_var_recv(Compiler *c) {
      write, so each copy is met at most twice and the pass stays linear. A
      cycle of copies holds the class coming into it, and one nothing comes
      into is dynamic. */
+  static const NodeKind lvw_kinds[5] = {
+    NK_LocalVariableWriteNode, NK_LocalVariableTargetNode,
+    NK_LocalVariableOrWriteNode, NK_LocalVariableAndWriteNode,
+    NK_LocalVariableOperatorWriteNode
+  };
+  const int *karr[5];
+  int klen[5], kpos[5] = {0}, nw = 0, any_const = 0;
+  for (int k = 0; k < 5; k++) {
+    karr[k] = nt_nodes_of_kind(nt, lvw_kinds[k], &klen[k]);
+    int m = klen[k];
+    while (m > 0 && karr[k][m - 1] >= n0) m--;
+    klen[k] = m;
+    nw += m;
+    if (!any_const && local_write_binds_value(lvw_kinds[k])) {
+      for (int i = 0; i < m; i++) {
+        int val = nt_ref(nt, karr[k][i], "value");
+        NodeKind vk = val >= 0 ? nt_kind(nt, val) : NK_NONE;
+        if (vk == NK_ConstantReadNode || vk == NK_ConstantPathNode) { any_const = 1; break; }
+      }
+    }
+  }
+  if (nw == 0 || (!any_const && (!c->has_cm_builtin_alias || !c->has_record))) return 0;
+
   int nbuckets = 16;
-  while (nbuckets < n0) nbuckets <<= 1;
-  size_t nn = (size_t)(n0 > 0 ? n0 : 1);
+  while (nbuckets < nw * 2) nbuckets <<= 1;
+  size_t nn = (size_t)nw;
   char dyn_mark = 0, nil_mark = 0;
   const char *dyn = &dyn_mark, *nilw = &nil_mark;
   BcvLocals t = { sp_xmalloc((size_t)nbuckets * sizeof(int)), sp_xmalloc(nn * sizeof(int)),
@@ -398,40 +421,55 @@ int desugar_builtin_class_var_recv(Compiler *c) {
                   sp_xmalloc(nn * sizeof(char *)), sp_xmalloc(nn * sizeof(int)),
                   sp_xmalloc(nn * sizeof(int)), 0,
                   (unsigned)nbuckets - 1, sp_xmalloc(nn * sizeof(char *)), 0 };
+  int *writes = sp_xmalloc(nn * sizeof(int));
   int *wloc = sp_xmalloc(nn * sizeof(int)), *cnext = sp_xmalloc(nn * sizeof(int));
   int *queue = sp_xmalloc(nn * sizeof(int));
   unsigned char *inq = sp_xcalloc(nn, 1);
   /* (a local a nil literal is written to, or only conditionally written, besides its class: bcv_nil_guard) */
   unsigned char *hasnil = sp_xcalloc(nn, 1);
   unsigned char *uncond = sp_xcalloc(nn, 1);
-  const int *par = nt_parents(nt);
-  int ok = t.head && t.next && t.name && t.scope && t.fact && t.fact_ci && t.copies && t.rooted && wloc && cnext && queue && inq &&
-           hasnil && uncond;
+  const int *par = NULL;
+  int ok = t.head && t.next && t.name && t.scope && t.fact && t.fact_ci && t.copies && t.rooted &&
+           writes && wloc && cnext && queue && inq && hasnil && uncond;
   if (ok) {
     for (int i = 0; i < nbuckets; i++) t.head[i] = -1;
-    for (int w = 0; w < n0; w++) {
-      const char *wn = comp_is_local_write(nt_kind(nt, w)) ? nt_str(nt, w, "name") : NULL;
-      if (wn) wloc[w] = bcv_local(&t, wn, comp_scope_of(c, w), 1);
+    /* Merge the 5 sorted write-kind lists in ascending node order to preserve exact meet order. */
+    int nwr = 0;
+    for (;;) {
+      int best_k = -1, w = 0;
+      for (int k = 0; k < 5; k++) {
+        if (kpos[k] < klen[k] && (best_k < 0 || karr[k][kpos[k]] < w)) { best_k = k; w = karr[k][kpos[k]]; }
+      }
+      if (best_k < 0) break;
+      kpos[best_k]++;
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn) continue;
+      writes[nwr] = w;
+      wloc[nwr] = bcv_local(&t, wn, comp_scope_of(c, w), 1);
+      nwr++;
     }
     /* each write's own class; a copy is chained under the local it reads,
        and one of a local no write binds is dynamic */
-    for (int w = 0; w < n0; w++) {
-      if (!comp_is_local_write(nt_kind(nt, w)) || !nt_str(nt, w, "name")) continue;
+    for (int wi = 0; wi < nwr; wi++) {
+      int w = writes[wi];
       int wci = -1;
       const char *wc = bcv_write_class(c, &t, w, dyn, nilw, &wci);
-      /* (a parameter's: dynamic, bcv_write_to_param) */
-      if (bcv_write_to_param(nt, par, w)) wc = dyn, wci = -1;
-      if (wc == nilw) { hasnil[wloc[w]] = 1; continue; }
+      /* (a parameter's: dynamic, bcv_write_to_param; already dyn needs no check) */
+      if (wc != dyn) {
+        if (!par) par = nt_parents(nt);
+        if (bcv_write_to_param(nt, par, w)) wc = dyn, wci = -1;
+      }
+      if (wc == nilw) { hasnil[wloc[wi]] = 1; continue; }
       if (!wc) {
         int val = nt_ref(nt, w, "value");
         int src = bcv_local(&t, nt_str(nt, val, "name"), comp_scope_of(c, val), 0);
-        if (src >= 0) { cnext[w] = t.copies[src]; t.copies[src] = w; continue; }
+        if (src >= 0) { cnext[wi] = t.copies[src]; t.copies[src] = wi; continue; }
         wc = dyn; wci = -1;
       }
       int mci = -1;
-      t.fact[wloc[w]] = bcv_meet(t.fact[wloc[w]], t.fact_ci[wloc[w]], wc, wci, dyn, &mci);
-      t.fact_ci[wloc[w]] = mci;
-      if (wc != dyn && !bcv_write_is_conditional(nt, par, w)) uncond[wloc[w]] = 1;
+      t.fact[wloc[wi]] = bcv_meet(t.fact[wloc[wi]], t.fact_ci[wloc[wi]], wc, wci, dyn, &mci);
+      t.fact_ci[wloc[wi]] = mci;
+      if (wc != dyn && !bcv_write_is_conditional(nt, par, w)) uncond[wloc[wi]] = 1;
     }
     for (int l = 0; l < t.n; l++)
       if (t.fact[l] && t.fact[l] != dyn && !uncond[l]) hasnil[l] = 1;
@@ -451,8 +489,12 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       }
     }
 
-    for (int id = 0; id < n0; id++) {
-      if (nt_kind(nt, id) != NK_CallNode) continue;
+    int any_class = 0;
+    for (int l = 0; l < t.n; l++)
+      if (t.fact[l] && t.fact[l] != dyn) { any_class = 1; break; }
+    if (any_class || (c->has_cm_builtin_alias && c->has_record))
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id >= n0) break;
       int recv = nt_ref(nt, id, "receiver");
       if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || !nt_str(nt, recv, "name")) continue;
       int l = bcv_local(&t, nt_str(nt, recv, "name"), comp_scope_of(c, recv), 0);
@@ -503,7 +545,7 @@ int desugar_builtin_class_var_recv(Compiler *c) {
   }
   for (int i = 0; i < t.nrooted; i++) free(t.rooted[i]);
   free(t.head); free(t.next); free(t.name); free(t.scope); free(t.fact); free(t.fact_ci); free(t.copies); free(t.rooted);
-  free(wloc); free(cnext); free(queue); free(inq); free(hasnil); free(uncond);
+  free(writes); free(wloc); free(cnext); free(queue); free(inq); free(hasnil); free(uncond);
   return changed;
 }
 
@@ -18615,11 +18657,25 @@ static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int 
 }
 int desugar_enum_no_each_call(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  int range_cls = comp_core_class(c, CORE_RANGE);
   int changed = 0, n0 = nt->count;
   /* (the program's classes a boxed receiver may be an instance of: Enumerables with no each) */
   MrvAsked asked = {0};
   int cand[16], ncand = -1;
-  for (int id = 0; id < n0; id++) {
+  static const char *const ene_extra[] = {
+    "each", "chunk", "lazy", "collect_concat", "minmax_by", "take_while", "drop_while", NULL
+  };
+  int n_enum = 0;
+  while (builtin_enumerable_arity_name(n_enum)) n_enum++;
+  const char **ene_names = sp_xmalloc(sizeof(char *) * ((size_t)n_enum + sizeof(ene_extra) / sizeof(ene_extra[0])));
+  int nn = 0;
+  for (int i = 0; i < n_enum; i++) ene_names[nn++] = builtin_enumerable_arity_name(i);
+  for (int i = 0; ene_extra[i]; i++) ene_names[nn++] = ene_extra[i];
+  ene_names[nn] = NULL;
+  int *calls, ncalls = an_calls_named_any(c, ene_names, n0, &calls);
+  free(ene_names);
+  for (int q_idx = 0; q_idx < ncalls; q_idx++) {
+    int id = calls[q_idx];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
@@ -18654,7 +18710,6 @@ int desugar_enum_no_each_call(Compiler *c) {
     int ci = enum_no_each_call_class(c, id);
     int native = -1, resume = -1;
     RangeEachPlan live = RANGE_EACH_NATIVE;
-    int range_cls = comp_core_class(c, CORE_RANGE);
     if (range_cls >= 0 && lazy_enum && (form == ENE_NONE || form == ENE_GEN) &&
         infer_type(c, recv) == TY_RANGE && an_range_uses_each(c, id, nm) &&
         an_reopen_owner(c, id, CORE_RANGE) < 0 && !cplan_has_method_missing(c, id, range_cls, 0)) {
@@ -18978,6 +19033,7 @@ int desugar_enum_no_each_call(Compiler *c) {
     }
     changed = 1;
   }
+  free(calls);
   free(asked.ans);
   return changed;
 }
@@ -35452,8 +35508,27 @@ int nested_row_iter_call(Compiler *c, int id) {
    with the query's own emitters. */
 int desugar_quant_callable_pattern(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int changed = 0;
-  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  const char **names = NULL;
+  int nn = 0, ncap = 0;
+  const LowerRow *row;
+  for (int i = 0; (row = lower_row_at(i)) != NULL; i++) {
+    if (row->family != LR_QUANT_CALLABLE || !row->name || !row->target) continue;
+    if (call_target(c, -1, -1, row->target, CT_TOP | CT_SHARED, NULL) < 0) continue;   /* not spliced */
+    int dup = 0;
+    for (int j = 0; j < nn; j++) if (sp_streq(names[j], row->name)) { dup = 1; break; }
+    if (!dup) {
+      SP_VEC_ENSURE(names, ncap, nn + 2, 16);
+      names[nn++] = row->name;
+    }
+  }
+  if (nn == 0) { free(names); return 0; }
+  names[nn] = NULL;
+  int n0 = nt->count, changed = 0;
+  int *calls, ncalls = an_calls_named_any(c, names, n0, &calls);
+  free(names);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const LowerRow *r = lower_row_nt(nt, id, LR_QUANT_CALLABLE);
     if (!r) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -35472,7 +35547,7 @@ int desugar_quant_callable_pattern(Compiler *c) {
     if (call_target(c, -1, -1, r->target, CT_TOP | CT_SHARED, NULL) < 0) continue;   /* not spliced */
     int na[2] = { recv, av[0] };
     int nargs = nt_new_node(nt, "ArgumentsNode");
-    if (nargs < 0) return changed;
+    if (nargs < 0) { free(calls); return changed; }
     nt_node_set_arr(nt, nargs, "arguments", na, 2);
     nt_node_set_ref(nt, id, "arguments", nargs);
     nt_node_set_ref(nt, id, "receiver", -1);
@@ -35481,6 +35556,7 @@ int desugar_quant_callable_pattern(Compiler *c) {
     c->nscope[nargs] = c->nscope[id];
     changed = 1;
   }
+  free(calls);
   return changed;
 }
 
@@ -45171,6 +45247,16 @@ static int lerr_rescues_load_error_only(const NodeTable *nt, int rc, int shadowe
    naming LoadError alone. */
 int desugar_dead_load_error_rescue(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  /* Check the small BeginNode list first; shadowed=0 is a strict superset of
+     shadowed=1, so when no BeginNode rescues LoadError alone, skip the full
+     AST scan and name/const sorts completely. */
+  int any_begin = 0;
+  NT_FOREACH_KIND(nt, NK_BeginNode, id) {
+    int rc = nt_ref(nt, id, "rescue_clause");
+    if (rc < 0 || nt_ref(nt, id, "else_clause") >= 0 || nt_ref(nt, id, "ensure_clause") >= 0) continue;
+    if (lerr_rescues_load_error_only(nt, rc, 0)) { any_begin = 1; break; }
+  }
+  if (!any_begin) return 0;
   LerrCx cx = { 0 };
   cx.nt = nt;
   int changed = 0, hc = 0, ncap = 0, ccap = 0, shadowed = 0, hook_named = c->names_by_value;
@@ -53458,6 +53544,7 @@ static void bare_main_split(Compiler *c, NodeTable *nt, int id) {
   int on = nt_clone_subtree(nt, id), off = nt_clone_subtree(nt, id);
   nt_node_set_int(nt, on, "main_split", MSPLIT_MAIN);
   nt_node_set_int(nt, off, "main_split", MSPLIT_OTHER);
+  c->has_main_split = 1;
   int mn = fwd_new_node_like(nt, id, "SelfNode");
   nt_node_set_int(nt, mn, "main_self", 1);
   int test = fwd_new_call(nt, fwd_new_node_like(nt, id, "SelfNode"), "equal?", mn);
@@ -53574,11 +53661,13 @@ int desugar_bare_kernel_split(Compiler *c) {
   int *split = NULL, *ks = NULL, changed_cm = 0;
   for (int i = 0; i < n; i++) {
     int id = ids[i];
+    if (id >= c->parsed_nodes) break;
+    if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
-    if (!nm || nt_ref(nt, id, "receiver") >= 0 || nt_int(nt, id, "kernel_recv", 0) || nt_int(nt, id, "mm_split", 0) ||
+    if (!nm || (!is_kernel_module_function(nm) && !kernel_private_method(nm))) continue;
+    if (nt_int(nt, id, "kernel_recv", 0) || nt_int(nt, id, "mm_split", 0) ||
         nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) || nt_int(nt, id, "main_split", 0) ||
-        nt_int(nt, id, "bare_kernel_split", 0) || id >= c->parsed_nodes) continue;
-    if (!is_kernel_module_function(nm) && !kernel_private_method(nm)) continue;
+        nt_int(nt, id, "bare_kernel_split", 0)) continue;
     Scope *sc = comp_scope_of(c, id);
     int k = sc ? sc->class_id : -1;
     if (!sc || !sc->name || k < 0 || k >= c->nclasses || c->classes[k].core_slot >= 0 ||

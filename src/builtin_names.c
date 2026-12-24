@@ -1126,6 +1126,10 @@ int builtin_enumerable_arity(const char *m, int *out) {
     if (sp_streq(sp_enumerable_arity_tbl[i].m, m)) { *out = sp_enumerable_arity_tbl[i].a; return 1; }
   return 0;
 }
+const char *builtin_enumerable_arity_name(int i) {
+  int n = (int)(sizeof(sp_enumerable_arity_tbl) / sizeof(sp_enumerable_arity_tbl[0])) - 1;
+  return (i >= 0 && i < n) ? sp_enumerable_arity_tbl[i].m : NULL;
+}
 
 /* Enumerable's own methods on a builtin class that includes it and does
    not define the name itself: an Array's inject, group_by and to_set, a

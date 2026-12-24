@@ -4501,9 +4501,15 @@ const char *vis_word_literal(const NodeTable *nt, int id, int *arg) {
   return word;
 }
 const char *call_node_own_name(const NodeTable *nt, int id) {
-  const char *thread = nt_name_is(nt, id, SYM_NEW) ? nt_str(nt, id, "thread_ctor") : NULL;
-  if (thread) return thread;
-  return nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0) ? "[]" : nt_str(nt, id, "name");
+  /* Both thread_ctor and index_ctor (Struct/Data [] rewritten to new) only
+     live on nodes whose AST name is "new" (SYM_NEW); skip cold bag scans for
+     every other call. */
+  if (nt_name_is(nt, id, SYM_NEW)) {
+    const char *thread = nt_str(nt, id, "thread_ctor");
+    if (thread) return thread;
+    if (nt_kind(nt, id) == NK_CallNode && nt_int(nt, id, "index_ctor", 0)) return "[]";
+  }
+  return nt_str(nt, id, "name");
 }
 int call_node_names(Compiler *c, int id, const char *out[2]) {
   const NodeTable *nt = c->nt;
@@ -8746,6 +8752,18 @@ static inline unsigned ver_memo_hash(int id, int cls, SpSymId sym, unsigned flag
                  (flags * 0x27D4EB2Fu) ^ (sym * 0x517CC1B7u));
 }
 
+static inline const struct VerMemo *ver_memo_find(const Compiler *c, int id, int cls, SpSymId sym, unsigned flags, unsigned h) {
+  int cap = c->ver_memo_cap;
+  if (!cap) return NULL;
+  unsigned mask = (unsigned)(cap - 1);
+  const struct VerMemo *tab = c->ver_memo;
+  for (unsigned i = h & mask;; i = (i + 1) & mask) {
+    const struct VerMemo *m = &tab[i];
+    if (!m->name_sym) return NULL;
+    if (m->id == id && m->cls == cls && m->name_sym == sym && m->flags == flags) return m;
+  }
+}
+
 static struct VerMemo *ver_memo_slot(Compiler *c, int id, int cls, SpSymId sym, unsigned flags, unsigned h) {
   if (2 * (c->ver_memo_n + 1) > c->ver_memo_cap) {   /* grown past 1/2 full: every kept answer moves */
     struct VerMemo *old = c->ver_memo;
@@ -8799,20 +8817,18 @@ static int ct_version(Compiler *c, int id, int cls, const char *name, unsigned f
   SpSymId sym = memo ? ver_memo_sym(c, id, name) : SP_SYM_NONE;
   if (!sym) memo = 0;
   unsigned h = memo ? ver_memo_hash(id, cls, sym, flags) : 0;
-  struct VerMemo *m = memo ? ver_memo_slot(c, id, cls, sym, flags, h) : NULL;
-  if (m && m->name_sym) {
-    if (m->dc != -2) ml->def_class = m->dc;
-    ml->kind = m->kind; ml->why = m->why; ml->copies = m->copies; ml->n = m->n;
-    return m->vi;
+  const struct VerMemo *hit = memo ? ver_memo_find(c, id, cls, sym, flags, h) : NULL;
+  if (hit) {
+    if (hit->dc != -2) ml->def_class = hit->dc;
+    ml->kind = hit->kind; ml->why = hit->why; ml->copies = hit->copies; ml->n = hit->n;
+    return hit->vi;
   }
-  int n0 = c->ver_memo_n, cap0 = c->ver_memo_cap;
   int framed = elab_plan_enter(c, id), dc = ml->def_class;
   MethodLookup at = *ml;
   if (memo) at.def_class = -2;   /* (the class it answers, -2 for the table's) */
   int vi = ct_version_at(c, id, cls, name, flags, mi, &at);
   if (memo && !at.unsure) {
-    struct VerMemo *dst = (c->ver_memo_n == n0 && c->ver_memo_cap == cap0 && m && !m->name_sym)
-                        ? m : ver_memo_slot(c, id, cls, sym, flags, h);
+    struct VerMemo *dst = ver_memo_slot(c, id, cls, sym, flags, h);
     if (!dst->name_sym) c->ver_memo_n++;
     *dst = (struct VerMemo){ sym, id, cls, flags, vi, at.def_class, (unsigned char)at.kind, at.why, at.copies, at.n };
   }
@@ -11167,7 +11183,7 @@ static int ct_runs_on_main(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return 0;
   /* (the main arm of a split on self, cplan_main_split: it runs where self is main) */
-  if (nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN) return 1;
+  if (c->has_main_split && nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN) return 1;
   int ie = ct_block_self_call(c, id);
   const char *ien = ie >= 0 && nt_kind(c->nt, ie) == NK_CallNode ? nt_str(c->nt, ie, "name") : NULL;
   if (ie >= 0) return ien && is_instance_eval_family(ien) && ct_runs_on_main(c, ie) && ct_main_builtin_call(c, ie, ien);
@@ -11194,7 +11210,7 @@ static int ct_main_chain_class(Compiler *c, int k) {
    method may run on main (Object includes it, main extends it), an Object
    method on main too, and a top-level def on whatever object calls it. */
 static int ct_self_never_main(Compiler *c, int id) {
-  if (nt_int(c->nt, id, "main_split", 0) == MSPLIT_OTHER) return 1;
+  if (c->has_main_split && nt_int(c->nt, id, "main_split", 0) == MSPLIT_OTHER) return 1;
   const Scope *s = comp_scope_of(c, id);
   return ct_self_of_method(c, id, s) && (s->is_cmethod || !ct_main_chain_class(c, s->class_id));
 }
@@ -11203,7 +11219,7 @@ static int ct_main_own(Compiler *c, int id, const char *name);
 int cplan_main_split(Compiler *c, int id) {
   const char *nm = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
   const Scope *s = nm ? comp_scope_of(c, id) : NULL;
-  if (!s || nt_int(c->nt, id, "main_split", 0) || !cplan_bare_site(c, id) || !ct_self_of_method(c, id, s) || s->is_cmethod ||
+  if (!s || (c->has_main_split && nt_int(c->nt, id, "main_split", 0)) || !cplan_bare_site(c, id) || !ct_self_of_method(c, id, s) || s->is_cmethod ||
       !ct_main_chain_class(c, s->class_id))
     return -1;
   mtab_enter(c);   /* (the plan's own read: main's singleton method of the name, which the main arm takes) */
@@ -11612,7 +11628,7 @@ static int ct_lookup(Compiler *c, int id, int cls, const char *name, unsigned *f
   int own = si >= 0 && ct_runs_on_main(c, id) ? ct_main_own(c, id, name) : -1;
   /* (main's singleton comes first on main, ahead of Object's own method of the name: the main arm of a split on self
      finds none on its class, so the top-level ask that follows answers it) */
-  if (!(*flags & (CT_TOP | CT_CMETHOD)) && id >= 0 && nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN &&
+  if (c->has_main_split && !(*flags & (CT_TOP | CT_CMETHOD)) && id >= 0 && nt_int(c->nt, id, "main_split", 0) == MSPLIT_MAIN &&
       comp_main_method(c, name) >= 0 && ct_main_own(c, id, name) == 1)
     return -1;
   int attr = 0;
@@ -11934,18 +11950,21 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     }
   }
   /* (a no-site ask of a reader the call sites share, made while a node's frame is open: its read stays that node's) */
-  int open = !((flags & CT_SHARED) && id < 0 && mtab_framed(c));
+  int open = g_method_table_check && !((flags & CT_SHARED) && id < 0 && mtab_framed(c));
   if (open) mtab_enter(c);
   /* Resolve the fallback on the ancestor from the start, so both
      the table and the version checks consult the same owner. */
-  if ((flags & CT_CMETHOD) && !(flags & CT_OWN) && cplan_before_record_alias(c, id, cls, name) &&
+  if (c->has_cm_builtin_alias && (flags & CT_CMETHOD) && !(flags & CT_OWN) && cplan_before_record_alias(c, id, cls, name) &&
       !nt_int(c->nt, id, "record_alias_stopped", 0)) {
     int parent = record_alias_parent(c, cls);
     if (parent >= 0) cls = parent;
   }
-  flags = ct_vis_flags(c, id, name, flags);
+  /* Only ct_version and ct_guard consume CT_PUBLIC/CT_PROTECTED; defer
+     ct_vis_flags so the common non-versioned and miss paths skip ct_enf_byte
+     and elab_method_vis_varies completely. */
+  int vis_done = 0;
   *ml = (MethodLookup){ .def_class = dc0 };
-  if (ct_send_shadow(c, id, name) || ((flags & CT_CMETHOD) && cplan_before_record_alias(c, id, cls, name))) {
+  if (ct_send_shadow(c, id, name) || (c->has_cm_builtin_alias && (flags & CT_CMETHOD) && cplan_before_record_alias(c, id, cls, name))) {
     ml->kind = ML_NONE;
     r = -1;
   }
@@ -12009,7 +12028,11 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
          a point that may run any time after it (ct_after_point) takes the
          entry, whose cells tell at run time; with no entry, it raises too:
          nothing proves it runs after a def (MLW_RECORD) */
-      int vi = ver && ct_after_point(c, id) ? ct_version(c, id, cls, name, flags, mi, ml) : -1;
+      int vi = -1;
+      if (ver && ct_after_point(c, id)) {
+        if (!vis_done) { flags = ct_vis_flags(c, id, name, flags); vis_done = 1; }
+        vi = ct_version(c, id, cls, name, flags, mi, ml);
+      }
       if (vi >= 0 && c->scopes[vi].entry) r = vi;
       else {
         /* (but the core's hook, which a send reaches: ct_core_hook) */
@@ -12019,9 +12042,15 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
     }
     else {
       int asked = ver || (flags & CT_CAPTURE) || symbol_conversion_implies(c, id, cls, name, flags) || pos_front(c, mi);
-      if (asked) mi = ct_version(c, id, cls, name, flags, mi, ml);
+      if (asked) {
+        if (!vis_done) { flags = ct_vis_flags(c, id, name, flags); vis_done = 1; }
+        mi = ct_version(c, id, cls, name, flags, mi, ml);
+      }
       /* An alias's record already selected its captured definition. */
-      if (mi >= 0 && c->scopes[mi].mixin_guarded && sp_streq(name, c->scopes[mi].name)) r = ct_guard(c, id, mi, flags, ml);
+      if (mi >= 0 && c->scopes[mi].mixin_guarded && sp_streq(name, c->scopes[mi].name)) {
+        if (!vis_done) { flags = ct_vis_flags(c, id, name, flags); vis_done = 1; }
+        r = ct_guard(c, id, mi, flags, ml);
+      }
       else {
         if (mi >= 0 && c->scopes[mi].mixin_guarded && !asked) {   /* (neither the record nor the guard was asked) */
           ml->kind = ML_TABLE;

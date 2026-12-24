@@ -1,0 +1,6 @@
+nil
+3
+nil
+7
+"key not found: \"z\""
+{"a" => 1, "b" => 2, "n" => nil, "c" => 3}

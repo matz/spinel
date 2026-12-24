@@ -530,6 +530,8 @@ typedef struct {
                        values a block answers, left untyped by widen_block_key_cmp_params:
                        the runtime hands it any class, so the body-usage inferences leave
                        it alone and the method backstop boxes it after the fixpoint */
+  unsigned char pat_part; /* (parameter) a pattern or another target gives it more than a whole subject of its
+                       type, so its nil mark is left as the callers make it (mark_nullable_pattern_locals) */
   int owner;        /* the scope that holds the slot (Scope.idx), -1 for a global
                        or a constant: the owner its writes move (comp_touch_scope) */
   int *ctr_sites, nctr_sites;  /* (#10930) the allocation sites (indices
@@ -1557,6 +1559,9 @@ typedef struct {
                         (LocalVar.obj_elem_may_nil); read through repr_of's
                         elem_nil_marked */
   int nil_fact_n;
+  unsigned char *unset_key_lit; /* [nil_fact_n] the Hash literals widened to boxed keys
+                                   for a key that reads an unset ivar, which a later
+                                   inference keeps (nil facts name no such key) */
   unsigned char *scope_may_raise; /* [scope_may_raise_n] 1 if scope may raise or
                         non-locally unwind, 0 if provably nothrow (analyze_raise.c) */
   int scope_may_raise_n;
@@ -1583,6 +1588,10 @@ typedef struct {
     int *reopen, nreopen, nclasses;
     unsigned shape;
   } exc_classes;
+  struct {
+    const char **names;
+    int n, built;
+  } cvar_unset;   /* the class variables no body statement sets (codegen_util.c, cvar_surely_set) */
   struct CplanMemo *cplan_memo;   /* the call plans kept per node where the node is read as itself, and the storage the plans handed out point into (call_plan.c), made on first use */
   struct SendOwners *send_owners; int nsend_owners, csend_owners;   /* per send name, the builtin classes the tables give as answering it (cplan_send_split_owners) */
   struct RootAhead *root_ahead; int nroot_ahead, croot_ahead;   /* per name, the classes a builtin answers it for ahead of Object's (cplan_root_default) */
@@ -1596,6 +1605,7 @@ typedef struct {
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
+  char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
   /* [ts_site_cap] call node id -> 1 + the type clone it binds
      (make_type_clones, read by call_target), 0 for none */
   int *ts_site;
@@ -1744,6 +1754,9 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
+     or freezes what may be a class (prog_alias_unsure) */
+  int alias_unsure;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever
@@ -1995,6 +2008,7 @@ typedef struct {
   int uses_re_conv;
   /* the program calls Kernel#Rational and defines #to_r or #to_int: the bridge carries the #to_r row (8) and the
      #to_int one (0) a program object converts through (sp_poly_kernel_rational) */
+  int uses_time_conv;   /* a Time may be given an object's #to_r or #to_int (uses_rat_conv is set too) */
   int uses_rat_conv;
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
@@ -2248,7 +2262,7 @@ typedef struct {
   struct VerVisAfter { int node, cell, v, elem, cls, entry; } *ver_vis_after;
   int nver_vis_after;
   /* the visibility and liveness cells a call guard reads (CallPlan.vis_cell,
-     cplan_top_def_live_cell_var), one per call and cell: the history's name,
+     cplan_top_def_live), one per call and cell: the history's name,
      its cell, the call; written: its cell's writes are placed; live: reads
      the version cell (`$__spinel_ver_N`) for liveness rather than visibility
      (call_plan.c, ver_cells_put) */
@@ -2269,24 +2283,30 @@ typedef struct {
   unsigned char *ver_kern_has;   /* [nclasses] 1 for a class some include of the list writes the cell of */
   /* the chains a typed call may meet with no version made yet, whose
      entry is not asked for that yet (call_plan.c, ver_absent_note); mm:
-     where the call runs, method_missing is on the chain (1), is not (2),
-     or both (ver_mm_at) */
+     whether the method_missing the call reaches has run where it runs
+     (MmOwner.run: MM_RAN, MM_NOT_RUN, or both, MM_UNKNOWN) */
   struct VerLate { char *name; int cls, sg, mi, ar, mm, span, face; } *ver_late;   /* span: a call past the build that spans versions; face: the entry's it binds (VF_*) */
   int nver_late;
+  /* the late entries a method_missing owner's ask found its hook's chain needs (cplan_mm_owner: a pure query
+     keeps them, by the call's node), noted only where a reader lowers the call through the hook's cells
+     (cplan_mm_request) */
+  struct MmLate { int site; struct VerLate l; } *mm_late;
+  int nmm_late, cap_mm_late;
   int nver_refl;   /* the public histories whose name reflection does not answer (call_plan.c, ver_refl_named), the private ones in nver_refl_priv: a public list names none of those */
   int nver_refl_priv, nver_bycount;   /* ...and the histories held by count, whose versions carry the mark (ver_named_make) */
-  int ncond_disp;  /* the dispatchers defs under a run-time condition are lowered to (analyze_desugar.c; call_plan.c, ver_list_held) */
+  int ncond_disp;  /* the dispatchers defs under a run-time condition are lowered to (analyze_desugar.c; call_plan.c, ver_list_held), and the histories of a method_missing under one, which only the cells tell has run (call_plan.c, ver_refl_count) */
   char **rsc_names;   /* the names a class or module body defines, which `::Name` must not be read as the bare Name for (analyze_desugar.c, desugar_root_scoped_constants) */
   int n_rsc_names;
-  int nvcall_twins;   /* the VF_VCALL twins ver_vcall_twins made: call_target asks for one only when there are any */
+  int nvcall_twins;   /* the twins made, VF_VCALL (ver_vcall_twins) and VF_PRIVATE (ver_named_face_twin, ver_disp_face_twins): call_target asks for one only when there are any */
   int has_removes;    /* 1 once any class records a remove_method (comp_add_remove): ct_removed_at skips chain walks when 0 */
+  int has_main_split; /* 1 once bare_main_split tags a node with "main_split": call_target / ct_lookup skip nt_int scan when 0 */
   /* the thunks of class methods taking their receiving class (cmethod_takes_self_cls) a
      bind site stamps, one per (method scope, class) (emit_method_thunk): ok 0 where the
      trampoline declines */
   struct BmtCls { int mi, cls, ok, tmin, tmax; char *name; } *bmt_cls;
   int nbmt_cls;
   struct CondGroups *cond_groups;   /* the conditional-def groups formed ahead of the lowering, until it has run (analyze_desugar.c) */
-  int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to (call_plan.c, feature_limit) */
+  int ncond_lone_disp;  /* those of them a lone def at the top level, in a module or in Object or BasicObject is lowered to, and those method_missing histories of main's, a module's, Object's or BasicObject's (call_plan.c, feature_limit, ver_refl_count) */
   /* the open histories no reader names yet, sorted by name (call_plan.c,
      ver_named_one): made once a call names one, taken 1 when asked for and
      2 once made (ver_entries_demand) */
@@ -3040,6 +3060,12 @@ int        class_var_static_ci(Compiler *c, int node);  /* local holding one cla
 int        class_recv_static_ci(Compiler *c, int node); /* constant or local naming one class, or self in a class body */
 int        class_ivar_static_ci(Compiler *c, int node); /* ivar read in an instance method holding one class const (analyze_util.c) */
 int        class_body_self_ci(Compiler *c, int node);   /* the class a class body's self is (analyze_util.c) */
+/* the class method call id runs on a class body's self, recv: that one class's, not each class's of the
+   name; -1 for another receiver or none (analyze_util.c) */
+int        class_body_self_cmethod(Compiler *c, int id, int recv, const char *name);
+/* the class X where recv is `self.class` in an instance method of X, a class of the program: it can hold X
+   or a class below it; -1 for another receiver (compiler.c) */
+int        comp_self_class_root(Compiler *c, int recv);
 /* The Struct or Data class a class method call's receiver names at compile
    time: as class_recv_static_ci reads it, or `self` in a class method of
    the class (a version entry's else arm); -1 for none */
@@ -3730,6 +3756,10 @@ static inline int comp_capture_def_scope(const Compiler *c, int mi) {
   return nt_int(c->nt, dn, "capture_def_scope", 0);
 }
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
+int an_dead_const_write(int id);   /* the write of one */
+int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
+int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);

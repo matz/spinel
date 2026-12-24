@@ -299,6 +299,8 @@ static int rf_class_or_sub_undef_or_closed(RF *f, int id, int k, const char *nm,
   if (k < 0 || k >= c->nclasses || !nm || depth > 128) return 1;
   if (cplan_undefined(c, k, 0, nm)) return 1;
   if (check_vis && cplan_method_vis(c, id, k, nm, 0, NULL) != SP_VIS_PUBLIC) return 1;
+  /* (a word on an inherited method whose entry the run makes: closed once it has run, cplan_forwarding_vis_cond) */
+  if (check_vis && elab_forwarding_cell(c, k, nm, NULL) >= 0) return 1;
   if (f->cls_head) {
     for (int d = f->cls_head[k]; d >= 0; d = f->cls_next[d])
       if (rf_class_or_sub_undef_or_closed(f, id, d, nm, check_vis, depth + 1)) return 1;
@@ -307,7 +309,7 @@ static int rf_class_or_sub_undef_or_closed(RF *f, int id, int k, const char *nm,
   for (int d = 0; d < c->nclasses; d++) {
     if (d == k || !is_descendant(c, d, k)) continue;
     if (cplan_undefined(c, d, 0, nm)) return 1;
-    if (check_vis && cplan_method_vis(c, id, d, nm, 0, NULL) != SP_VIS_PUBLIC) return 1;
+    if (check_vis && (cplan_method_vis(c, id, d, nm, 0, NULL) != SP_VIS_PUBLIC || elab_forwarding_cell(c, d, nm, NULL) >= 0)) return 1;
   }
   return 0;
 }

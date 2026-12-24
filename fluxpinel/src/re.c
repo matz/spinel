@@ -198,6 +198,16 @@ static sp_RbVal fx_re_last(void) {
   return fx_re_md(sp_re_last_matchdata());
 }
 
+/* $~ = v: the match v, or nil, in the registers of the scope. */
+static void fx_re_set_last(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) { sp_re_clear_last_match(); return; }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_MATCHDATA || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected MatchData)", fx_conv_name(v)));
+  sp_MatchData *m = (sp_MatchData *)v.v.p;
+  if (m->pat) fx_re_md_set(m);
+  else sp_re_set_lit_match(m->source, m->caps[0], m->caps[1]);
+}
+
 /* $1, $2, ... */
 static sp_RbVal fx_re_nth(int n) {
   if (n <= 0) return sp_box_nil();

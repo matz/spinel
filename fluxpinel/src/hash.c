@@ -3,8 +3,8 @@
    A Hash that the walker makes is a spinel sp_PolyPolyHash (keys and
    values are sp_RbVal; the entries keep their insertion order). A Hash
    from the runtime can be a typed one (sp_StrIntHash, ...): the methods
-   that read take a poly copy, and the methods that change it stop as a
-   gap.
+   that read take a poly copy, []= and store write a pair of its kinds
+   in place, and the other methods that change it stop as a gap.
 
    The Enumerable methods of a Hash are in iter.c, which yields [key,
    value] pairs. This file has the methods that are special to Hash, and
@@ -82,14 +82,19 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (FX_IS("[]") && !blk) {
     sp_PolyPolyHash *h = sp_PolyPolyHash_new();
     SP_GC_ROOT(h);
-    if (argc == 1 && fx_is_hash(argv[0])) {
-      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(argv[0]);
+    /* one argument by its to_hash, or by its to_ary */
+    sp_RbVal from = argc == 1 ? fx_try_convert_by(argv[0], "to_hash", "Hash", fx_is_hash) : sp_box_nil();
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    if (argc == 1 && from.tag == SP_TAG_NIL) from = fx_try_convert_by(argv[0], "to_ary", "Array", fx_is_array);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    SP_GC_ROOT_RBVAL(from);
+    if (fx_is_hash(from)) {
+      sp_PolyPolyHash *o = sp_poly_as_poly_poly_hash(from);
       SP_GC_ROOT(o);
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
-    } else if (argc == 1 && fx_is_array(argv[0])) {
-      sp_int n = sp_poly_length(argv[0]);
-      for (sp_int i = 0; i < n; i++) {
-        sp_RbVal pair = sp_poly_arr_get(argv[0], i);
+    } else if (fx_is_array(from)) {
+      for (sp_int i = 0; i < sp_poly_length(from); i++) {
+        sp_RbVal pair = sp_poly_arr_get(from, i);
         sp_int pn = fx_is_array(pair) ? sp_poly_length(pair) : -1;
         if (pn < 1 || pn > 2)
           sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)(pn < 0 ? 0 : pn)));
@@ -156,7 +161,7 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
   if (m) {
     c = fx_invoke(m, v, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
-  } else if (!conv || !fx_try_convert_missing(v, "to_hash", &c)) {
+  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, &c)) {
     return x;
   } else if (L.ctl != FX_CTL_NONE) {
     return NULL;
@@ -316,17 +321,13 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     *out = fx_block_proc(&b);
     return 1;
   }
-  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
-  SP_GC_ROOT(h);
-  sp_RbVal v = sp_box_nil(), y = sp_box_nil();
-  SP_GC_ROOT_RBVAL(v);
-  SP_GC_ROOT_RBVAL(y);
-  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
+  /* A store comes ahead of the poly copy below: it writes the receiver in
+     place, and a copy for each store would take the time of all the
+     entries. */
   if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
     /* A Hash of the runtime whose keys are Strings or Symbols (the tree
        of JSON.parse, which the Ruby side of the json package writes back
-       into) takes a key of its kind in place. A key of another kind
-       would change the kind of the Hash, which stays a gap. */
+       into) takes a key of its kind in place. */
     if (r.cls_id == SP_BUILTIN_STR_POLY_HASH && fx_is_string(argv[0])) {
       if (sp_gc_is_frozen(r.v.p)) sp_raise_frozen_hash_at(r.v.p, r.cls_id);
       sp_StrPolyHash_set((sp_StrPolyHash *)r.v.p, sp_str_dup(sp_String_cstr((sp_String *)argv[0].v.p)), argv[1]);
@@ -339,10 +340,24 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       *out = argv[1];
       return 1;
     }
+    /* Each other typed Hash of the runtime takes a pair of its kinds in
+       place, as the AOT code stores into a boxed Hash. A pair of another
+       kind raises TypeError there. */
+    if (r.cls_id != SP_BUILTIN_POLY_POLY_HASH) {
+      sp_poly_set_poly(r, argv[0], argv[1]);
+      *out = argv[1];
+      return 1;
+    }
     sp_PolyPolyHash_set(fx_hash_mut(r, name), argv[0], argv[1]);
     *out = argv[1];
     return 1;
   }
+  sp_PolyPolyHash *h = sp_poly_as_poly_poly_hash(r);
+  SP_GC_ROOT(h);
+  sp_RbVal v = sp_box_nil(), y = sp_box_nil();
+  SP_GC_ROOT_RBVAL(v);
+  SP_GC_ROOT_RBVAL(y);
+  if (argc == 1 && FX_IS("[]")) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
   /* default(key): the answer of the default proc for the key, with no
      store of its own; the default value when there is no proc */
   if (argc == 1 && FX_IS("default")) {
@@ -528,7 +543,8 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
   }
   /* default_proc=: a Proc, or nil for none; the default value goes */
   if (argc == 1 && !blk && FX_IS("default_proc=")) {
-    sp_RbVal p = argv[0];
+    sp_RbVal p = fx_proc_in(argv[0]);
+    SP_GC_ROOT_RBVAL(p);
     if (p.tag != SP_TAG_NIL && !fx_is_proc(p))
       sp_raise_cls("TypeError", sp_sprintf("wrong default_proc type %s (expected Proc)", sp_poly_class_name(p)));
     sp_PolyPolyHash *m = fx_hash_mut(r, name);
@@ -702,7 +718,11 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     sp_PolyPolyHash *o = bang ? fx_hash_mut(r, name) : fx_hash_dup(h);
     SP_GC_ROOT(o);
     for (int a = 0; a < argc; a++) {
-      sp_PolyPolyHash *x = fx_hash_arg(argv[a]);
+      sp_RbVal env = sp_box_nil();
+      SP_GC_ROOT_RBVAL(env);
+      /* ENV has a to_hash, unless the program gave it one of its own */
+      if (fx_is_env(argv[a]) && !fx_find_hook(argv[a], "to_hash")) env = fx_env_hash();
+      sp_PolyPolyHash *x = fx_hash_arg(env.tag == SP_TAG_NIL ? argv[a] : env);
       if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
       if (bang) fx_hash_mut(r, name);   /* a to_hash can freeze the receiver */
       if (!x) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", fx_conv_name(argv[a])));
@@ -717,6 +737,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
           SP_GC_ROOT_RBVAL(args[2]);
           v = fx_yield(blk, 3, args);
           if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+          if (bang) fx_hash_mut(r, name);   /* so can the block */
         }
         sp_PolyPolyHash_set(o, k, v);
       }

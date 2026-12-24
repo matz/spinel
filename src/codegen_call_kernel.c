@@ -1460,6 +1460,13 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   case KOUT_WARN:
     /* a warn's messages rendered as one String, each as puts writes it, for
        the write desugar_std_stream_bare_warn sends it to */
+    if (nt_int(nt, id, "warn_text", 0) == 3) {
+      /* with keywords or a splat: the statement emitter leaves it in _wsink */
+      buf_puts(b, "({ const char *_wsink = NULL; ");
+      emit_output_call(c, id, recv, b, 0);
+      buf_puts(b, "_wsink; })");
+      return 1;
+    }
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
@@ -1508,9 +1515,16 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
      emitter inside a statement-expression and yield the Ruby value (nil for
      warn/printf/p(), the argument for putc). */
   buf_puts(b, "({ ");
+  int mark = g_argov.n;
+  if (op == KOUT_PUTC) {   /* (its argument is written and answered: run once) */
+    CgPre sv = cg_pre_enter(b, 0);
+    hold_and_bind_pre(c, argv[0], 1);
+    cg_pre_leave(sv);
+  }
   emit_output_call(c, id, recv, b, 0);
-  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);  /* putc returns its arg */
+  if (op == KOUT_PUTC) emit_expr(c, argv[0], b);
   else buf_puts(b, "sp_box_nil()");
+  view_unbind(mark);
   buf_puts(b, "; })");
   return 1;
 }

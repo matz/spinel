@@ -58,16 +58,31 @@ class CGI
     out
   end
 
+  # The String an argument converts to, as CRuby's implicit conversion
+  # takes it: a String, or anything with #to_str, private or not.
+  def self.string_arg(value)
+    case value
+    when String then return value
+    when nil, true, false then raise TypeError, "no implicit conversion of #{value.inspect} into String"
+    end
+    unless value.respond_to?(:to_str, true)
+      raise TypeError, "no implicit conversion of #{value.class} into String"
+    end
+    converted = value.__send__(:to_str)
+    return converted if converted.is_a?(String)
+    raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{converted.class})"
+  end
+
   def self.escape(string)
-    percent_escape(string, true)
+    percent_escape(string_arg(string), true)
   end
 
   def self.escapeURIComponent(string)
-    percent_escape(string, false)
+    percent_escape(string_arg(string), false)
   end
 
   def self.escape_uri_component(string)
-    percent_escape(string, false)
+    percent_escape(string_arg(string), false)
   end
 
   # -1 where the byte is not a hex digit, which is how a "%" that does
@@ -113,16 +128,6 @@ class CGI
     out.valid_encoding? ? out : out.force_encoding(string.encoding)
   end
 
-  # The String an argument converts to, as CRuby's implicit conversion
-  # takes it: a String, or anything with #to_str.
-  def self.string_arg(string)
-    return string if string.is_a?(String)
-    unless string.respond_to?(:to_str)
-      raise TypeError, "no implicit conversion of #{string.nil? ? "nil" : string.class} into String"
-    end
-    string.to_str
-  end
-
   def self.unescape(string, encoding = Encoding::UTF_8)
     percent_unescape(string_arg(string), true, Encoding.find(encoding))
   end
@@ -143,15 +148,15 @@ class CGI
   end
 
   def self.escapeHTML(string)
-    Native.html_escape(string)
+    Native.html_escape(string_arg(string))
   end
 
   def self.escape_html(string)
-    Native.html_escape(string)
+    Native.html_escape(string_arg(string))
   end
 
   def self.h(string)
-    Native.html_escape(string)
+    Native.html_escape(string_arg(string))
   end
 
   # A codepoint as UTF-8 bytes. `Integer#chr` takes no encoding here, so
@@ -196,7 +201,12 @@ class CGI
   end
 
   def self.unescapeHTML(string)
-    out = +""
+    string = string_arg(string)
+    out = (+"").force_encoding(string.encoding)
+    # The numbers below this name a character: in a binary String only the
+    # ASCII ones do, and the last codepoint is left as written, as CRuby's
+    # extension leaves it.
+    limit_cp = string.encoding == Encoding::BINARY ? 0x80 : 0x10FFFF
     n = string.bytesize
     start = 0
     i = 0
@@ -228,7 +238,7 @@ class CGI
             break
           end
           cp = cp * (hex ? 16 : 10) + v
-          if cp > 0x10FFFF
+          if cp >= limit_cp
             valid = false
             break
           end
@@ -306,5 +316,25 @@ class CGI
 
   def self.unescape_element(string, *elements)
     unescapeElement(string, *elements)
+  end
+
+  # The functions as a mixin, which a class or a helper module includes to
+  # call them bare (`include CGI::Escape`).
+  module Escape
+    def escape(string) = CGI.escape(string)
+    def escapeURIComponent(string) = CGI.escapeURIComponent(string)
+    def escape_uri_component(string) = CGI.escape_uri_component(string)
+    def escapeHTML(string) = CGI.escapeHTML(string)
+    def escape_html(string) = CGI.escape_html(string)
+    def h(string) = CGI.h(string)
+    def unescapeHTML(string) = CGI.unescapeHTML(string)
+    def unescape_html(string) = CGI.unescape_html(string)
+    def unescape(string, encoding = Encoding::UTF_8) = CGI.unescape(string, encoding)
+    def unescapeURIComponent(string, encoding = Encoding::UTF_8) = CGI.unescapeURIComponent(string, encoding)
+    def unescape_uri_component(string, encoding = Encoding::UTF_8) = CGI.unescape_uri_component(string, encoding)
+    def escapeElement(string, *elements) = CGI.escapeElement(string, *elements)
+    def unescapeElement(string, *elements) = CGI.unescapeElement(string, *elements)
+    def escape_element(string, *elements) = CGI.escape_element(string, *elements)
+    def unescape_element(string, *elements) = CGI.unescape_element(string, *elements)
   end
 end

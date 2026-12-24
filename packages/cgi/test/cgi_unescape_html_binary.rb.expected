@@ -1,0 +1,16 @@
+"&#xe9;\x7F&#128;"
+#<Encoding:BINARY (ASCII-8BIT)>
+"\xC3\xA9&#xe9;A"
+#<Encoding:BINARY (ASCII-8BIT)>
+"A<\xFF"
+#<Encoding:BINARY (ASCII-8BIT)>
+"&"
+#<Encoding:BINARY (ASCII-8BIT)>
+"plain"
+#<Encoding:BINARY (ASCII-8BIT)>
+"éé\u007F\u0080"
+#<Encoding:UTF-8>
+"\u{10FFFE}"
+#<Encoding:UTF-8>
+"&#x10ffff;&#1114111;&#x110000;"
+#<Encoding:UTF-8>

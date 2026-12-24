@@ -953,6 +953,16 @@ static int attr_name_defined(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* ...or a removal or a visibility word whose names attr_splat_expand spells out the same way: Module's own (the
+   program defines none of the name), which take a Symbol and a String alike. Where one is left with its splat it
+   stays the call it was. */
+static int splat_names_family(const NodeTable *nt, const char *nm) {
+  if (attr_family(nm)) return 1;
+  static const char *const words[] = { "remove_method", "undef_method", "private", "public", "protected", "module_function" };
+  for (size_t w = 0; nm && w < sizeof words / sizeof words[0]; w++)
+    if (sp_streq(nm, words[w])) return !attr_name_defined(nt, nm);
+  return 0;
+}
 /* the `*NAME` arguments of attr calls in the program: reads of NAME that
    leave the Array as it is. One already spelled out stays in the table, cut
    off from the call (marked attr_splat_done). */
@@ -1055,8 +1065,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
     const char *cn = ek == NK_ConstantReadNode ? nt_str(nt, e, "name") : NULL;
     const char *ln = ek == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
     const char **els = NULL;
+    /* (or the literal itself, `*%w[a b]`: a fresh Array no one else holds) */
     int en = cn ? sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, cn), &els) :
-             ln ? sce_local_elems(nt, body, i, ln, &els) : -1;
+             ln ? sce_local_elems(nt, body, i, ln, &els) : ek == NK_ArrayNode ? sce_array_elems(nt, e, &els) : -1;
     if (en < 0) { ok = 0; break; }
     for (int j = 0; j < en && ok; j++) {
       int sym = nt_new_node(nt, "SymbolNode");
@@ -1070,7 +1081,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
   }
   free(av);
   if (!any) { free(out); return 0; }
-  if (!ok) { free(out); nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
+  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
   nt_node_set_arr(nt, args, "arguments", out, no);
   free(out);
   return 1;
@@ -1087,10 +1098,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
    a constant (`const_set(name, Class.new(Base))`), is unrolled; the table's
    constant is written once, in the body ahead of the loop, and read elsewhere
    only where nothing can change it (anywhere, frozen). The
-   loop's value, the table, is the last statement it leaves. A literal Array
-   with one define_method and one variable keeps collect_dm_each_unroll's
-   route, as before. The loops that set a constant unroll first
-   (desugar_table_loop_const_sets), ahead of the builder lowering that notes
+   loop's value, the table, is the last statement it leaves. The loops that
+   set a constant unroll first (desugar_table_loop_const_sets), ahead of the
+   builder lowering that notes
    what a `Class.new(parent)` held by a constant makes; the rest unroll late
    (desugar_table_loop_defines), once the steps between have put every body
    in place. A loop of the compile-time run's shape that sets a constant
@@ -1134,8 +1144,13 @@ static int dmu_lit_same(const NodeTable *nt, int a, int b) {
 }
 /* Does the program define Array#freeze or Hash#freeze again (a `freeze`
    that clears its receiver makes `[..].freeze` no table of its literals)? */
+/* (asked once for a pass that unrolls, as each loop over a frozen table asks: -1 not yet, -2 no pass keeps it) */
+static int dmu_freeze_kept = -2;
 static int dmu_freeze_redefined(const NodeTable *nt) {
-  return core_method_redefined(nt, "Array", "freeze") || core_method_redefined(nt, "Hash", "freeze");
+  if (dmu_freeze_kept >= 0) return dmu_freeze_kept;
+  int r = core_method_redefined(nt, "Array", "freeze") || core_method_redefined(nt, "Hash", "freeze");
+  if (dmu_freeze_kept == -1) dmu_freeze_kept = r;
+  return r;
 }
 /* the Hash or Array literal of literals v is, through a `.freeze`; -1 if
    none. *frozen: the table was frozen */
@@ -1387,12 +1402,17 @@ static const char *sce_lit_name(const NodeTable *nt, int id);
    the loops times the calls). What a call passes is read at each ask. */
 /* the calls that reach a constant by reflection */
 static const char *const DMU_REFLECT[] = { "const_get", "const_set", "remove_const", "const_source_location", NULL };
+/* (a pass that unrolls only adds copies and empties blocks: the list takes the new nodes) */
+static int dmu_reflect_grows = 0;
 static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
   static const char *const *const R = DMU_REFLECT;
   static struct { const NodeTable *nt; int count, n, cap; unsigned ver, kver; int *ids; } ix;
-  if (ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
-    ix.n = 0;
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+  int grown = dmu_reflect_grows == 2 && ix.nt == nt && ix.count <= nt->count;
+  if (grown || ix.nt != nt || ix.count != nt->count || ix.ver != nt->version || ix.kver != nt->kind_retype_ver) {
+    int from = grown ? ix.count : 0;
+    if (!grown) ix.n = 0;
+    for (int id = from; id < nt->count; id++) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
       const char *nm = nt_str(nt, id, "name");
       /* (and the sends that may call one: dmu_const_reflected reads the name sent) */
       if (!nm || (!str_in(nm, R) && !sp_streq(nm, "send") && !sp_streq(nm, "__send__") && !sp_streq(nm, "public_send"))) continue;
@@ -1400,9 +1420,26 @@ static const int *dmu_reflect_calls(const NodeTable *nt, int *n) {
       ix.ids[ix.n++] = id;
     }
     ix.nt = nt; ix.count = nt->count; ix.ver = nt->version; ix.kver = nt->kind_retype_ver;
+    if (dmu_reflect_grows == 1) dmu_reflect_grows = 2;
   }
   *n = ix.n;
   return ix.ids;
+}
+/* Does def d only answer a literal or an instance variable (`def get = @zone`): whatever it runs on is left as it
+   is, and handed to no one? */
+static int dmu_def_answers_plain(const NodeTable *nt, int d) {
+  int b = nt_ref(nt, d, "body"), n = 0;
+  if (nt_ref(nt, d, "parameters") >= 0) return 0;
+  if (b < 0) return 1;
+  if (nt_kind(nt, b) != NK_StatementsNode) return 0;
+  const int *v = nt_arr(nt, b, "body", &n);
+  for (int i = 0; i < n; i++)
+    switch (nt_kind(nt, v[i])) {
+    case NK_InstanceVariableReadNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode:
+    case NK_SymbolNode: case NK_StringNode: break;
+    default: return 0;
+    }
+  return 1;
 }
 /* May a method the program defines under name m run on a constant's Array, Hash or String, or on a class: one of a module
    (which may be mixed in), of Object, of a block's class, of the file's top level, or a singleton one of an object?
@@ -1415,13 +1452,15 @@ static int dmu_def_reaches(const NodeTable *nt, const int *par, const char *m, i
     NT_FOREACH_KIND(nt, K[q], d) {
       const char *dn = NULL;
       int an = 0;
-      if (K[q] == NK_DefNode) dn = nt_str(nt, d, "name");
+      if (K[q] == NK_DefNode) dn = !cls && dmu_def_answers_plain(nt, d) ? NULL : nt_str(nt, d, "name");
       else if (K[q] == NK_AliasMethodNode) dn = sce_lit_name(nt, nt_ref(nt, d, "new_name"));
       else {
         /* (any call the name is spelled to: define_method, alias_method, a send of either, def_delegator) */
         const int *av = nt_call_args(nt, d, &an);
         for (int i = 0; i < an && !dn; i++) { const char *w = sce_lit_name(nt, av[i]); if (w && sp_streq(w, m)) dn = w; }
         if (dn && nt_name_is(nt, d, SYM_RESPOND_TO_P)) dn = NULL;
+        /* (a package's `native_share "new", ..` tells of a C function, and defines nothing) */
+        if (dn && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), "native_share") && !attr_name_defined(nt, "native_share")) dn = NULL;
       }
       if (!dn || !sp_streq(dn, m)) continue;
       /* (`Array.define_method(:m)`, as `def ARR.m`: on another object, wherever it is written) */
@@ -1481,6 +1520,17 @@ static int dmu_lit_arg_ok(const NodeTable *nt, const int *par, int a) {
   }
   return 1;
 }
+/* Does the program take a Method of a name it computes (`o.method(n)`)? */
+static int dmu_looks_up_computed(const NodeTable *nt) {
+  static const char *const M[] = { "method", "public_method", "singleton_method", "instance_method",
+    "public_instance_method", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, c) {
+    if (!str_in(nt_str(nt, c, "name"), M)) continue;
+    int an = 0; const int *av = nt_call_args(nt, c, &an);
+    if (an >= 1 && !sce_lit_name(nt, av[0])) return 1;
+  }
+  return 0;
+}
 /* Does the name a send computes come only from such literals: a required parameter, never written (a default
    included), of the one def of its name, which every call of that name passes one of (dmu_lit_arg_ok)? No literal
    spells the def's name, so no send calls it but by that name: one whose name the program computes takes it from
@@ -1510,16 +1560,60 @@ static int dmu_send_name_literal(const NodeTable *nt, const int *par, int a) {
     for (int i = 0; i <= at; i++) if (nt_kind(nt, av[i]) == NK_SplatNode || nt_kind(nt, av[i]) == NK_KeywordHashNode) return 0;
     if (!dmu_lit_arg_ok(nt, par, av[at])) return 0;
   }
-  static const char *const M[] = { "method", "public_method", "singleton_method", "instance_method",
-    "public_instance_method", NULL };
-  NT_FOREACH_KIND(nt, NK_CallNode, c) {
-    if (!str_in(nt_str(nt, c, "name"), M)) continue;
-    int an = 0; const int *av = nt_call_args(nt, c, &an);
-    if (an >= 1 && !sce_lit_name(nt, av[0])) return 0;
+  return !dmu_looks_up_computed(nt);
+}
+/* Does a send of v at id only forward what a method_missing was asked (`def method_missing(n, *a) = @t.send(n, *a)`):
+   its own name parameter, never written, its answer the method's own? A call elsewhere spells or computes the
+   name, and keeps the answer or not. A method_missing the program reaches by itself (a call or a Symbol of it, a
+   super with arguments, a Method of a name it computes) may be given any name. */
+static int dmu_send_forwards_missing(const NodeTable *nt, const int *par, int id, int v) {
+  static const char mm[] = "method_missing";
+  if (nt_kind(nt, v) != NK_LocalVariableReadNode) return 0;
+  const char *n = nt_str(nt, v, "name");
+  int b = par[id], d = b >= 0 ? par[b] : -1, bn = 0, rn = 0;
+  if (!n || d < 0 || nt_kind(nt, b) != NK_StatementsNode || nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "body") != b ||
+      !sp_streq(nt_str(nt, d, "name"), mm) || dmu_local_written_in(nt, par, d, n)) return 0;
+  const int *bv = nt_arr(nt, b, "body", &bn);
+  int ps = nt_ref(nt, d, "parameters");
+  const int *rq = ps >= 0 && nt_kind(nt, ps) == NK_ParametersNode ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  if (bn < 1 || bv[bn - 1] != id || rn < 1 || nt_kind(nt, rq[0]) != NK_RequiredParameterNode ||
+      !sp_streq(nt_str(nt, rq[0], "name"), n)) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, c) if (sp_streq(nt_str(nt, c, "name"), mm)) return 0;
+  /* (`when :method_missing` only compares) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y)
+    if (sp_streq(nt_str(nt, y, "value"), mm) && (par[y] < 0 || nt_kind(nt, par[y]) != NK_WhenNode)) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, y) if (sp_streq(nt_str(nt, y, "content"), mm)) return 0;
+  NT_FOREACH_KIND(nt, NK_SuperNode, z) {
+    int f = par[z];
+    while (f >= 0 && nt_kind(nt, f) != NK_DefNode) f = par[f];
+    if (f >= 0 && sp_streq(nt_str(nt, f, "name"), mm)) return 0;
   }
-  return 1;
+  return !dmu_looks_up_computed(nt);
 }
 static int dmu_answer_kept_at(const NodeTable *nt, const int *par, int id);
+/* Is Symbol k the key of a keyword that makes one of Ruby's own errors (`NoMethodError.new(msg, :m, receiver: x)`)?
+   Its `new` takes the name and hands it to no one, but where the program reopens the class or redefines `new`. */
+static int dmu_error_new_key(const NodeTable *nt, const int *par, int k) {
+  static const char *const E[] = { "NameError", "NoMethodError", "FrozenError", "KeyError", NULL };
+  int a = par[k], h = a >= 0 ? par[a] : -1, as = h >= 0 ? par[h] : -1, c = as >= 0 ? par[as] : -1;
+  if (c < 0 || nt_kind(nt, a) != NK_AssocNode || nt_ref(nt, a, "key") != k || nt_kind(nt, h) != NK_KeywordHashNode ||
+      nt_kind(nt, as) != NK_ArgumentsNode || nt_kind(nt, c) != NK_CallNode) return 0;
+  const char *m = nt_str(nt, c, "name");
+  int r = nt_ref(nt, c, "receiver");
+  if (!m || !sp_streq(m, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !str_in(nt_str(nt, r, "name"), E)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+    int cp = nt_ref(nt, d, "constant_path");
+    const char *n = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (n && (str_in(n, E) || sp_streq(n, "Exception") || sp_streq(n, "StandardError"))) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, d) if (str_in(nt_str(nt, d, "name"), E)) return 0;
+  /* (`NoMethodError.prepend(M)`, a send of it, a define_singleton_method: any call on one but its `new`) */
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    int q = nt_ref(nt, d, "receiver");
+    if (q >= 0 && nt_is_const_ref_kind(nt_kind(nt, q)) && str_in(nt_str(nt, q, "name"), E) && !nt_name_is(nt, d, SYM_NEW)) return 0;
+  }
+  return !dmu_def_reaches(nt, par, "new", 0);
+}
 /* Does the program read what a NameError holds and keep it (`e.receiver << x`, `e.args`, a send of either name,
    Symbol or String spelled, or of a name it computes from anything but literals)? A call of a name the receiver
    does not have hands the receiver and the arguments on that way. A read only tested or asked
@@ -1535,10 +1629,11 @@ static int dmu_error_read(const NodeTable *nt, const int *par) {
     if (str_in(m, DMU_ERROR_READS) && dmu_answer_kept_at(nt, par, id)) { r = 1; break; }
     if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
-      if (an < 1 || (!sce_lit_name(nt, av[0]) && !dmu_send_name_literal(nt, par, av[0]))) { r = 1; break; }
+      if (an < 1 || (!sce_lit_name(nt, av[0]) && !dmu_send_name_literal(nt, par, av[0]) &&
+                     !dmu_send_forwards_missing(nt, par, id, av[0]))) { r = 1; break; }
     }
   }
-  if (!r) NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (str_in(nt_str(nt, id, "value"), DMU_ERROR_READS)) { r = 1; break; }
+  if (!r) NT_FOREACH_KIND(nt, NK_SymbolNode, id) if (str_in(nt_str(nt, id, "value"), DMU_ERROR_READS) && !dmu_error_new_key(nt, par, id)) { r = 1; break; }
   if (!r) NT_FOREACH_KIND(nt, NK_StringNode, id) if (str_in(nt_str(nt, id, "content"), DMU_ERROR_READS)) { r = 1; break; }
   busy = 0;
   memo_nt = nt; memo_ver = nt->version; memo_count = nt->count; memo = r;
@@ -1568,6 +1663,52 @@ static int dmu_local_frame(const NodeTable *nt, const int *par, int id) {
   return a;
 }
 static int dmu_answer_kept(const NodeTable *nt, const int *par, int id, int depth);
+/* Is r always a String: a literal, or a `gsub(a, b)` or `sub(a, b)`, which only String has? */
+static int dmu_makes_string(const NodeTable *nt, int r) {
+  if (nt_kind(nt, r) == NK_StringNode || nt_kind(nt, r) == NK_InterpolatedStringNode) return 1;
+  const char *m = nt_kind(nt, r) == NK_CallNode ? nt_str(nt, r, "name") : NULL;
+  int an = 0; const int *av = m ? nt_call_args(nt, r, &an) : NULL;
+  if (!m || (!sp_streq(m, "gsub") && !sp_streq(m, "sub")) || nt_ref(nt, r, "receiver") < 0 || an != 2) return 0;
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) == NK_SplatNode) return 0;
+  return !attr_name_defined(nt, m);
+}
+/* Does r always make an Array of its own: a literal, or a String's split? One the program defines on another
+   object (`def self.split`) counts unless the receiver is a String. */
+static int dmu_makes_array(const NodeTable *nt, const int *par, int r) {
+  if (r < 0) return 0;
+  if (nt_kind(nt, r) == NK_ArrayNode) return 1;
+  const char *m = nt_kind(nt, r) == NK_CallNode ? nt_str(nt, r, "name") : NULL;
+  int o = m ? nt_ref(nt, r, "receiver") : -1;
+  return o >= 0 && sp_streq(m, "split") && nt_ref(nt, r, "block") < 0 && !ct_table_each_changed(nt, par, nt->count, "String", "split") &&
+         (dmu_makes_string(nt, o) || !attr_name_defined(nt, "split"));
+}
+/* Does an `each` call throw away its block's value (`list.each { |p| m = m.const_get(p) }`)? Array's own does.
+   An Enumerator's need not (`list.map.each { }` collects it), nor one the program defines, so the receiver is
+   an Array dmu_makes_array sees made, or a local every write of which is one. */
+static int dmu_each_drops_block_value(const NodeTable *nt, const int *par, int call) {
+  static const NodeKind W[] = { NK_LocalVariableOperatorWriteNode, NK_LocalVariableOrWriteNode,
+    NK_LocalVariableAndWriteNode, NK_LocalVariableTargetNode, NK_RequiredParameterNode, NK_OptionalParameterNode,
+    NK_RestParameterNode, NK_RequiredKeywordParameterNode, NK_OptionalKeywordParameterNode,
+    NK_KeywordRestParameterNode, NK_BlockParameterNode, NK_BlockLocalVariableNode };
+  if (!nt_name_is(nt, call, SYM_EACH) || ct_table_each_changed(nt, par, nt->count, "Array", "each")) return 0;
+  int r = nt_ref(nt, call, "receiver");
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode) return dmu_makes_array(nt, par, r);
+  const char *v = nt_str(nt, r, "name");
+  int frame = dmu_local_frame(nt, par, r), made = 0;
+  if (!v) return 0;
+  for (size_t q = 0; q < sizeof W / sizeof *W; q++)
+    NT_FOREACH_KIND(nt, W[q], w) {
+      const char *n = nt_str(nt, w, "name");
+      if (n && sp_streq(n, v) && dmu_local_frame(nt, par, w) == frame) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w) {
+    const char *n = nt_str(nt, w, "name");
+    if (!n || !sp_streq(n, v) || dmu_local_frame(nt, par, w) != frame) continue;
+    if (!dmu_makes_array(nt, par, nt_ref(nt, w, "value"))) return 0;
+    made = 1;
+  }
+  return made;
+}
 /* the locals dmu_answer_kept_at may still follow: a chain of copies fans out (`b = a; c = b`), and past the bound
    the answer counts as kept */
 static int dmu_local_budget;
@@ -1627,6 +1768,10 @@ static int dmu_answer_kept(const NodeTable *nt, const int *par, int id, int dept
       break;
     }
     case NK_ProgramNode: return 0;
+    case NK_BlockNode:
+      /* (the block's value, which its call's `each` throws away) */
+      return par[p] < 0 || nt_kind(nt, par[p]) != NK_CallNode || nt_ref(nt, par[p], "block") != p ||
+             !dmu_each_drops_block_value(nt, par, par[p]);
     case NK_BeginNode: case NK_ParenthesesNode: case NK_ElseNode: case NK_RescueNode: case NK_OrNode: break;
     case NK_AndNode: if (nt_ref(nt, p, "left") == id) return 0; break;
     case NK_IfNode: case NK_UnlessNode: if (nt_ref(nt, p, "predicate") == id) return 0; break;
@@ -3091,6 +3236,23 @@ static void dmu_own_rename(NodeTable *nt, int node, const DmuOwn *o, const char 
   }
   { int _ch; for (NtChildIter _ci = nt_children(nt, node); nt_child_next(nt, &_ci, &_ch); ) dmu_own_rename(nt, _ch, o, pfx); }
 }
+/* A copy of the loop's body stands one block out: a local outside the loop's block, nest the blocks between, is one
+   scope nearer */
+static void dmu_lift_locals(NodeTable *nt, int node, int nest) {
+  if (node < 0) return;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return;
+  if (k == NK_LocalVariableReadNode || nt_is_lvar_write_kind(k)) {
+    int d = (int)nt_int(nt, node, "depth", 0);
+    if (d > nest) nt_node_set_int(nt, node, "depth", d - 1);
+  }
+  int in = nest + (nt_is_block_kind(k));
+  for (int j = 0; j < nt_num_refs(nt, node); j++) dmu_lift_locals(nt, nt_ref_at(nt, node, j), in);
+  for (int j = 0; j < nt_num_arrs(nt, node); j++) {
+    int an = 0; nt_arr_at(nt, node, j, &an);
+    for (int m = 0; m < an; m++) dmu_lift_locals(nt, nt_arr_at(nt, node, j, &an)[m], in);
+  }
+}
 static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHash *wn, const int *wv, const int *recv_of, int n0, int body, int at, int st, int want, int *each_changed,
                           int **out, int *no) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -3190,11 +3352,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
   }
   int bbody = nt_ref(nt, blk, "body");
   if (bbody < 0 || nt_kind(nt, bbody) != NK_StatementsNode) return 0;
-  /* a literal Array whose block is one define_method stays where it was */
   int sclass = nt_kind(nt, comp_parent_map(c)[body]) == NK_SingletonClassNode;
-  { int sn = 0; const int *ss = nt_arr(nt, bbody, "body", &sn);
-    if (!sclass && !hash && !windex && !tuple && nt_kind(nt, r) == NK_ArrayNode && sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode &&
-        nt_name_is(nt, ss[0], SYM_DEFINE_METHOD)) return 0; }
   if (dmu_defines(nt, bbody, want) <= 0 || dmu_blocked(nt, bbody, names, rn, 0)) return 0;
   DmuOwn own_l;
   if (!dmu_own_locals(nt, bbody, &own_l)) return 0;
@@ -3295,6 +3453,7 @@ static int dmu_unroll_one(Compiler *c, DmuConsts *dc, DmuWide *wx, const ANameHa
       dmu_own_rename(nt, copy, &own_l, pfx);
     }
     dmu_fold_names(c, copy);
+    dmu_lift_locals(nt, copy, 0);
     int cn = 0; const int *cs = nt_arr(nt, copy, "body", &cn);
     for (int m = 0; m < cn; m++) xc_push(out, no, cs[m]);
     /* the statements are the class body's now: the copy, which no root
@@ -3338,6 +3497,26 @@ static int dmu_class_self(const NodeTable *nt, const int *par, int id) {
   }
   return 1;
 }
+/* Does node, or anything under it, read or write a constant? */
+static int dmu_mentions_const(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode || dmu_const_ref_name(nt, node)) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) if (dmu_mentions_const(nt, ch)) return 1;
+  return 0;
+}
+/* May loop st be unrolled in the round that has unrolled another of its
+   body? Its table is written in place, so it asks nothing of the
+   constants; or it is a constant's and the copies made so far name none,
+   so what the round knows of the constants still holds. */
+static int dmu_stands_alone(const NodeTable *nt, int st, int named) {
+  if (nt_kind(nt, st) != NK_CallNode) return 0;
+  int r = nt_ref(nt, st, "receiver");
+  if (r < 0) return 0;
+  NodeKind k = nt_kind(nt, r);
+  return k == NK_ArrayNode || k == NK_HashNode || (!named && (k == NK_ConstantReadNode || k == NK_ConstantPathNode));
+}
 static int dmu_unroll_loops_run(Compiler *c, int want) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -3363,7 +3542,11 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
     dmu_macro_names = &macros;
   }
   dmu_runs_code = -1;
-  for (int round = 0; round < 8; round++) {
+  dmu_freeze_kept = -1;
+  dmu_reflect_grows = 1;   /* (1: gathered whole at the first ask) */
+  /* (a round unrolls each loop of a body that stands alone, one of the others; a loop leaves the program as
+     it is unrolled, so a round with nothing to unroll comes) */
+  for (;;) {
     int any = 0;
     int n0 = nt->count;
     /* the call each node is the receiver of */
@@ -3379,19 +3562,20 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
       int bn = 0; const int *bb0 = nt_arr(nt, body, "body", &bn);
       int *bb = sp_xmalloc(sizeof(int) * (size_t)(bn > 0 ? bn : 1));
       if (bn > 0) memcpy(bb, bb0, sizeof(int) * (size_t)bn);
-      int *out = NULL, no = 0, hit = 0;
-      ANameHash wn = { 0 };   /* the constants the statements so far write, and each write (until the body's one hit: no loop is asked after it) */
+      int *out = NULL, no = 0, hit = 0, named = 0;   /* (named: the copies read or write a constant) */
+      ANameHash wn = { 0 };   /* the constants the statements so far write, and each write */
       int *wv = NULL, cwv = 0;
       for (int i = 0; i < bn; i++) {
         int *part = NULL, np = 0;
-        if (!hit && bb[i] < n0 && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
+        if (bb[i] < n0 && (!hit || dmu_stands_alone(nt, bb[i], named)) && dmu_unroll_one(c, &dc, &wx, &wn, wv, recv_of, n0, body, i, bb[i], want, each_changed, &part, &np)) {
           for (int m = 0; m < np; m++) xc_push(&out, &no, part[m]);
+          for (int m = 0; m + 1 < np && !named; m++) named = dmu_mentions_const(nt, part[m]);   /* (the last is the table) */
           hit = 1;
           dmu_wide_free(&wx);   /* (the copies may set constants, and the statements moved) */
         }
         else xc_push(&out, &no, bb[i]);
         free(part);
-        if (!hit && nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name")) {
+        if (nt_kind(nt, bb[i]) == NK_ConstantWriteNode && nt_str(nt, bb[i], "name")) {
           anh_add(&wn, nt_str(nt, bb[i], "name"));
           SP_VEC_ENSURE(wv, cwv, wn.n, 16);
           wv[wn.n - 1] = bb[i];
@@ -3408,6 +3592,8 @@ static int dmu_unroll_loops_run(Compiler *c, int want) {
   }
   /* a copy's name may read a constant beside the entry (`"#{n}_#{SUFFIX}"`) */
   if ((want & DMU_DEFINES) && changed) { changed |= dmu_const_names(c, &wx); dmu_wide_free(&wx); }
+  dmu_freeze_kept = -2;
+  dmu_reflect_grows = 0;
   dmu_macro_names = NULL;
   anh_free(&macros);
   return changed;
@@ -3651,7 +3837,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
         if (x < 0 || nt_kind(nt, x) != NK_SelfNode || sb < 0 || nt_kind(nt, sb) != NK_StatementsNode) continue;
         int sn = 0; const int *ss = nt_arr(nt, sb, "body", &sn);
         for (int j = 0; j < sn; j++) {
-          if (nt_kind(nt, ss[j]) != NK_CallNode || !attr_family(nt_str(nt, ss[j], "name"))) continue;
+          if (nt_kind(nt, ss[j]) != NK_CallNode || !splat_names_family(nt, nt_str(nt, ss[j], "name"))) continue;
           int rcv = nt_ref(nt, ss[j], "receiver");
           if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) continue;
           changed |= attr_splat_expand(nt, &consts, body, i, ss[j]);
@@ -3667,7 +3853,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
         bb = nt_arr(nt, body, "body", &bn);
         st = bb[i];
       }
-      if (nt_kind(nt, st) != NK_CallNode || !attr_family(nt_str(nt, st, "name"))) continue;
+      if (nt_kind(nt, st) != NK_CallNode || !splat_names_family(nt, nt_str(nt, st, "name"))) continue;
       if (!attr_splat_recv_ok(nt, nt_ref(nt, st, "receiver"))) continue;
       changed |= attr_splat_expand(nt, &consts, body, i, st);
       bb = nt_arr(nt, body, "body", &bn);   /* new nodes may have moved the table */
@@ -5312,7 +5498,8 @@ int cbs_path_text(const NodeTable *nt, int p, char *buf, size_t cap, int *rooted
    Hash#deep_transform_keys on a HashWithIndifferentAccess collects into
    one (bsc_new_on_class_value). */
 static int bsc_new_on_class_value(const NodeTable *nt, int call, const char *cn) {
-  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash")) && nt_ref(nt, call, "block") < 0;
+  int ac = 0; (void)nt_call_args(nt, call, &ac);
+  return (sp_streq(cn, "Array") || sp_streq(cn, "Hash") || (sp_streq(cn, "String") && !ac)) && nt_ref(nt, call, "block") < 0;
 }
 static int bsc_subclassed(Compiler *c, const char *cn) {
   const NodeTable *nt = c->nt;
@@ -5546,7 +5733,7 @@ static int tsc_ctor(const char *nm) {
   for (int i = 0; C[i]; i++) if (sp_streq(nm, C[i])) return 1;
   return 0;
 }
-typedef struct { const char *name[32]; const char *target[32]; int n; const char *defs[128]; int nd; } TscNames;
+typedef struct { const char *name[32]; const char *target[32]; int n; const char *defs[128]; int nd; const char *rebound[32]; int nb; } TscNames;
 static int tsc_defined(const TscNames *t, const char *nm) {
   for (int i = 0; i < t->nd; i++) if (sp_streq(t->defs[i], nm)) return 1;
   return 0;
@@ -5571,7 +5758,12 @@ static int tsc_walk(NodeTable *nt, int n, const TscNames *t) {
       if (r >= 0) {
         nt_node_set_str(nt, r, "name", "Time");
         nt_node_set_ref(nt, n, "receiver", r);
-        if (!sp_streq(tg, nm)) nt_node_set_str(nt, n, "name", tg);
+        if (!sp_streq(tg, nm)) {
+          nt_node_set_str(nt, n, "name", tg);
+          /* (an alias keeps the builtin where a second alias takes over the name) */
+          for (int k = 0; k < t->nb; k++)
+            if (sp_streq(t->rebound[k], tg)) { nt_mark_builtin_call(nt, n); break; }
+        }
         changed = 1;
       }
     }
@@ -5610,6 +5802,9 @@ static void tsc_collect(NodeTable *nt, int body, int in_sg, TscNames *t) {
           nt_kind(nt, av[0]) == NK_SymbolNode && nt_kind(nt, av[1]) == NK_SymbolNode && t->n < 32) {
         const char *nw = nt_str(nt, av[0], "value"), *od = nt_str(nt, av[1], "value");
         if (nw && od && tsc_ctor(od) && !tsc_defined(t, od)) { t->name[t->n] = nw; t->target[t->n] = od; t->n++; }
+        /* (`alias_method :at, :at_with`: the name is the program's from here) */
+        if (nw && tsc_ctor(nw) && t->nd < 128) t->defs[t->nd++] = nw;
+        if (nw && tsc_ctor(nw) && t->nb < 32) t->rebound[t->nb++] = nw;
       }
     }
   }

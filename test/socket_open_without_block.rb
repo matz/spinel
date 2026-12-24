@@ -41,3 +41,10 @@ p unix_server.class, unix_client.class
 unix_client.close
 unix_server.close
 File.delete(path)
+
+# reached by a literal name
+sent = TCPServer.send(:open, "127.0.0.1", 0)
+far = TCPSocket.public_send(:open, "127.0.0.1", sent.addr[1])
+p sent.class, far.class
+far.close
+sent.close

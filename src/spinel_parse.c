@@ -1294,6 +1294,15 @@ static int sp_pre_pm_is_core_op_owner(const pm_parser_t *p, const pm_node_t *cpa
   return sp_pre_pm_const_name(p, cpath, &nm, &len, 1) && sp_pre_is_core_op_owner(nm, len);
 }
 
+static int sp_pm_body_only_defs(const pm_node_t *body) {
+  if (!body) return 1;
+  if (PM_NODE_TYPE(body) != PM_STATEMENTS_NODE) return 0;
+  const pm_node_list_t *st = &((const pm_statements_node_t *)body)->body;
+  for (size_t i = 0; i < st->size; i++)
+    if (PM_NODE_TYPE(st->nodes[i]) != PM_DEF_NODE) return 0;
+  return 1;
+}
+
 typedef struct { const pm_parser_t *p; int hit; } SpPreOpScan;
 
 static bool sp_pre_pm_op_visit(const pm_node_t *node, void *data) {
@@ -1926,7 +1935,14 @@ static bool sp_pre_scan_visit(const pm_node_t *node, void *data) {
                 (ml == 10 && memcmp(mn, "class_eval", 10) == 0) ||
                 (ml == 11 && memcmp(mn, "module_eval", 11) == 0)) &&
                sp_pre_pm_is_core_op_owner(s->p, c->receiver)) {
-        s->ctx->core_ops_reopened = 1;
+        /* (`Object.class_eval do ... end` that only defines methods writes them where they can be read) */
+        if ((ml == 10 || ml == 11) && !c->arguments && c->block && PM_NODE_TYPE(c->block) == PM_BLOCK_NODE &&
+            sp_pm_body_only_defs(((const pm_block_node_t *)c->block)->body)) {
+          SpPreOpScan os = { s->p, 0 };
+          if (((const pm_block_node_t *)c->block)->body) pm_visit_node(((const pm_block_node_t *)c->block)->body, sp_pre_pm_op_visit, &os);
+          if (os.hit) s->ctx->core_ops_reopened = 1;
+        }
+        else s->ctx->core_ops_reopened = 1;
       }
       break;
     }
@@ -2765,7 +2781,25 @@ static int flatten_node(const pm_node_t *node) {
     pm_singleton_class_node_t *n = (pm_singleton_class_node_t *)node;
     N(SingletonClassNode);
     R("expression", sp_sclass_plain_expression(n->expression));
-    flat_scoped(id, "body", n->body);
+    /* A body with its own rescue, else or ensure clause (`class << K; ...;
+       rescue; ...; end`) is a BeginNode, where every pass reads a
+       StatementsNode: the begin is the one statement of a list made for it,
+       so the body runs and its defs are the singleton's, as with a `begin`
+       written inside the body. */
+    if (n->body && PM_NODE_TYPE(n->body) == PM_BEGIN_NODE) {
+      decl_push(id);
+      int beg = flatten(n->body);
+      decl_pop();
+      int stmts_id = node_counter++;
+      nt_put_kind(out_nt, stmts_id, NK_StatementsNode);
+      if (in_bi) emit_int(stmts_id, "node_bi", g_bi_base + 1);
+      int *body = malloc(sizeof(int));
+      if (!body) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
+      body[0] = beg;
+      nt_put_arr(out_nt, stmts_id, "body", body, 1);
+      nt_put_ref(out_nt, id, "body", stmts_id);
+    }
+    else flat_scoped(id, "body", n->body);
     break;
   }
   case PM_DEF_NODE:
@@ -5321,6 +5355,28 @@ static void sp_names_ruby_const_set(SpNamesWalk *w, const pm_call_node_t *cn) {
   if (a->size == at + 2 && sp_names_literal(a->nodes[at], "Ruby")) sp_names_add(w->s, "w:", "Ruby", 4);
 }
 
+/* A program that defines detailed_message, whichever way it is written, brings
+   in the call the runtime makes of it (packages/detailed_message). */
+static void sp_names_detailed_message(SpNamesWalk *w) {
+  static const char target[] = "__sp_detailed_message";
+  sp_names_add(w->s, "l:", target, sizeof target - 1);
+}
+/* `define_method(:detailed_message)`, `alias_method :detailed_message, :x`,
+   also through send. (Not a reader of the name: called with highlight: it can
+   only raise.) */
+static void sp_names_detailed_message_call(SpNamesWalk *w, const pm_call_node_t *cn) {
+  if (!cn->arguments) return;
+  const pm_node_list_t *a = &cn->arguments->arguments;
+  size_t at = 0;
+  if (sp_pm_name_is(w->p, cn->name, "send") || sp_pm_name_is(w->p, cn->name, "__send__") ||
+      sp_pm_name_is(w->p, cn->name, "public_send")) {
+    if (a->size == 0 || !(sp_names_literal(a->nodes[0], "define_method") || sp_names_literal(a->nodes[0], "alias_method"))) return;
+    at = 1;
+  }
+  else if (!sp_pm_name_is(w->p, cn->name, "define_method") && !sp_pm_name_is(w->p, cn->name, "alias_method")) return;
+  if (a->size > at && sp_names_literal(a->nodes[at], "detailed_message")) sp_names_detailed_message(w);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5332,6 +5388,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       const pm_call_node_t *cn = (const pm_call_node_t *)n;
       const pm_constant_t *nm = sp_pm_constant(w->p, cn->name);
       sp_names_ruby_const_set(w, cn);
+      sp_names_detailed_message_call(w, cn);
       if (cn->receiver && PM_NODE_TYPE(cn->receiver) == PM_CONSTANT_READ_NODE && cn->arguments &&
           cn->arguments->arguments.size >= 1 && nm->length == 3 && !memcmp(nm->start, "new", 3)) {
         const pm_constant_t *rc = sp_pm_constant(w->p, ((const pm_constant_read_node_t *)cn->receiver)->name);
@@ -5380,6 +5437,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
         const pm_string_t *str = &((const pm_symbol_node_t *)old)->unescaped;
         sp_names_add(w->s, "m:", (const char *)pm_string_source(str), pm_string_length(str));
       }
+      if (sp_names_literal(((const pm_alias_method_node_t *)n)->new_name, "detailed_message")) sp_names_detailed_message(w);
       break;
     }
     case PM_ALIAS_GLOBAL_VARIABLE_NODE:
@@ -5466,6 +5524,7 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
       w->def = ((const pm_def_node_t *)n)->name;
       /* Kernel#fork calls Process._fork even when an override omits super. */
       if (sp_pm_name_is(w->p, w->def, "_fork")) sp_names_const(w, "m:", w->def);
+      if (sp_pm_name_is(w->p, w->def, "detailed_message")) sp_names_detailed_message(w);
       pm_visit_child_nodes(n, sp_names_visit, w);
       w->def = was;
       return false;
@@ -8705,7 +8764,7 @@ SpCliOpts g_opt;
    into a node table (the caller frees it with nt_free), or NULL on error.
    `argv0` locates the stdlib for plain requires. */
 NodeTable *sp_parse_file(const char *source_file, const char *argv0) {
-  g_emit_end = (g_opt_emit_types || g_opt_warn_widen || g_opt_warn_boxed_builtin) ? 1 : 0;
+  g_emit_end = (g_opt_emit_types || g_opt_warn_widen || g_opt_warn_boxed_builtin || g_opt_warn_conditional_def) ? 1 : 0;
   /* `--strict-require` is the flag spelling of SPINEL_STRICT_REQUIRE. An env
      assignment cannot ride inside a flag string, and `spin flags` has to hand
      a caller's Makefile the same gate `spin build` compiles under. */

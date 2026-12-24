@@ -1,0 +1,2 @@
+test/exception_uncaught_detailed_message_errinfo.rb:7:in 'block in <main>': bang="late"
+test/exception_uncaught_detailed_message_errinfo.rb:9:in '<main>': bang="late"

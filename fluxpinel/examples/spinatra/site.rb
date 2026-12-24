@@ -15,7 +15,7 @@ before("/admin/*") do
   raise Forbidden, "no key" unless params["key"] == settings.admin_key
 end
 
-after { headers "x-posts" => POSTS.size.to_s }
+after { headers["x-posts"] = POSTS.size.to_s }
 
 get("/") do
   shown = POSTS.keys.first(settings.per_page).join(" ")

@@ -1,0 +1,50 @@
+---
+dev: &1
+  adapter: pg
+  pool: 5
+test: *1
+---
+- &1
+  - 1
+  - 2
+- *1
+- - 1
+  - 2
+---
+x: &1
+- a
+- b
+"y":
+  z: *1
+---
+- &2 []
+- &1 {}
+- *1
+- *2
+---
+- same
+- same
+---
+- &2
+  - &1
+    - i
+- *1
+- *2
+--- &1
+- 1
+- *1
+--- &1
+name: root
+self: *1
+true
+Psych::BadAlias: Tried to dump an aliased object
+---
+- &1
+  - 1
+  - 2
+- *1
+---
+- - 1
+- - 1
+Psych::BadAlias: Tried to dump an aliased object
+Psych::DisallowedClass: Tried to dump unspecified class: Range

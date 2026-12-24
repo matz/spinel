@@ -207,6 +207,27 @@ module FxKernel
     attrs.keys.map(&:to_s).sort.join(",") + " " + attrs[:name].to_s
   end
 
+  # Hashes with one kind of key and one kind of value: a script stores a
+  # pair of that kind, and the kernel reads it
+  class Tables
+    attr_reader :names, :counts, :squares, :labels
+
+    def initialize
+      @names = { "a" => "x" }
+      @counts = { "a" => 1 }
+      @squares = { 2 => 4 }
+      @labels = { 1 => "one" }
+    end
+
+    def show
+      "#{@names["b"]} #{@counts["b"] + 1} #{@squares[3] + 1} #{@labels[2]} " \
+        "#{@names.size} #{@counts.size} #{@squares.size} #{@labels.size}"
+    end
+  end
+
+  #: () -> Tables
+  def self.tables = Tables.new
+
   def self.ping(x) = x
   def self.add(a, b) = a + b
   def self.make(name) = Counter.new(name)
@@ -230,6 +251,58 @@ module FxKernel
   # a String as code at a place of the kernel, with the lexical scopes of
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
+
+  # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
+  # Proc of a script): the line after the call tells that the kernel went
+  # on, and the ensure tells that its frame ended.
+  def self.jump_eval_with(pr)
+    r = Fluxpinel.eval_with(self, "Object", "pr.call", ["pr"], [pr], "jump", 1)
+    puts "after eval_with: #{r.inspect}"
+  ensure
+    puts "ensure eval_with"
+  end
+
+  def self.jump_call(pr)
+    r = Fluxpinel.call(pr, "call", nil)
+    puts "after call: #{r.inspect}"
+  ensure
+    puts "ensure call"
+  end
+
+  def self.jump_eval(src)
+    r = Fluxpinel.eval(src)
+    puts "after eval: #{r.inspect}"
+  ensure
+    puts "ensure eval"
+  end
+
+  # the same with the block of the call, which the kernel hands on
+  def self.jump_block(&b)
+    r = Fluxpinel.call(b, "call", [1])
+    puts "after block: #{r.inspect}"
+  ensure
+    puts "ensure block"
+  end
+
+  def self.jump_each(&b) = Fluxpinel.eval_with(self, "Object", "[1, 2].each(&b)", ["b"], [b], "jump", 1)
+
+  # an ensure that ends the jump with a return of its own
+  def self.jump_ensure_return(pr)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    return 9
+  end
+
+  # an ensure that runs a script, which has a jump of its own
+  def self.jump_ensure_script(pr, obj)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    puts "ensure script: #{Fluxpinel.call(obj, "inner", nil).inspect}"
+  end
+
+  def self.yield_one(&b) = b.call(1)
+
+  def self.halt(v) = throw(:halt, v)
 
   # AOT code that drives a console session, as a socket server would
   #: (Array[String]) -> String

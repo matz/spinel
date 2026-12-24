@@ -1,0 +1,6 @@
+[:hooked, :zork, [1, "two"]]
+["undefined method 'zork' for an instance of String", :zork, [1, "two"]]
+[:range_hook, :zork]
+["undefined method 'zork' for an instance of Integer", :zork, [1, "two"]]
+[:hooked, :zork, []]
+["undefined method 'zork' for an instance of String", :zork, []]

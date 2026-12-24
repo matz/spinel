@@ -1,0 +1,14 @@
+"wrong number of arguments (given 0, expected 2+)"
+"wrong number of arguments (given 0, expected 2+)"
+"wrong number of arguments (given 2, expected 0..1)"
+"wrong number of arguments (given 2, expected 0..1)"
+UncaughtThrowError
+:t
+5
+"msg :t"
+"s"
+[1]
+"got s"
+:nope
+3
+"uncaught throw :nope"

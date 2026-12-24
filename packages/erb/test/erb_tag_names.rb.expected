@@ -1,0 +1,16 @@
+"[]"
+"[truefalse]"
+"[main]"
+SyntaxError
+SyntaxError
+"c"
+"1-matz"
+"2"
+"1"
+""
+NameError: undefined local variable or method 'missing' for main
+NameError: wrong local variable name '1a'
+NameError: wrong local variable name 'Name'
+NameError: wrong local variable name 'a b'
+TypeError: 5 is not a symbol nor a string
+TypeError: nil is not a symbol nor a string

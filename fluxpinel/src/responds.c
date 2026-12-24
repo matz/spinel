@@ -266,6 +266,13 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
         if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
+    /* the builtin classes with no new, and with no allocate, as CRuby 4.0 has them (a class of Data.define has new) */
+    static const char *const no_new[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+      "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+      "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+    static const char *const no_alloc[] = { "Complex", "MatchData", "Module", "Rational", "Refinement", NULL };
+    const char *const *none = !b ? NULL : !strcmp(mn, "new") ? no_new : !strcmp(mn, "allocate") ? no_alloc : NULL;
+    if (none && fx_rs_in(none, b->name) && (k == b || strcmp(b->name, "Data"))) return 0;
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
   }
   const char *name = sp_poly_class_name(r);
@@ -277,6 +284,31 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
     if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(fx_class_of(r));
   return b && fx_rs_instance(b->name, mn);
+}
+
+/* Whether the methods of the class of the exception r are known: a class of
+   the program, or a builtin one with a row (or one of Errno or Encoding: fx_rs_exc_responds).
+   Another builtin one, as Socket::ResolutionError, can have more of its own. */
+static int fx_rs_exc_listed(sp_RbVal r) {
+  const FxClass *k = fx_class_of(r);
+  while (k && k->cls_id >= 0) k = k->super;
+  return !k || fx_rs_has_row(k->name) || !strncmp(k->name, "Errno::", 7) || !strncmp(k->name, "Encoding::", 10);
+}
+
+/* Whether the exception r has the public method mn from a builtin class: the
+   nearest one with a row (SystemCallError for Errno::ENOENT). */
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn) {
+  /* the two of Encoding with fields have no row */
+  static const char *const both[] = { "destination_encoding", "destination_encoding_name", "source_encoding",
+                                      "source_encoding_name", NULL };
+  static const char *const invalid[] = { "error_bytes", "incomplete_input?", "readagain_bytes", NULL };
+  const int undef = fx_exc_is(r, "Encoding::UndefinedConversionError");
+  if (undef || fx_exc_is(r, "Encoding::InvalidByteSequenceError")) {
+    if (fx_rs_in(both, mn) || (undef ? !strcmp(mn, "error_char") : fx_rs_in(invalid, mn))) return 1;
+  }
+  for (const FxClass *k = fx_class_of(r); k; k = k->super)
+    if (k->cls_id < 0 && fx_rs_has_row(k->name)) return fx_rs_instance(k->name, mn);
+  return 0;
 }
 
 /* Whether CRuby has the class Errno::name, on any system. */

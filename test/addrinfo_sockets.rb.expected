@@ -1,0 +1,38 @@
+ip_unpack: ["127.0.0.1", 80]
+ip_unpack v6: ["::1", 80]
+ip_unpack unix: SocketError: need IPv4 or IPv6 address
+::192.168.1.1: ["192.168.1.1", 0, true, 1, 6]
+::ffff:1.2.3.4: ["1.2.3.4", 0, true, 1, 6]
+::1: nil
+::: nil
+fe80::1: nil
+1.2.3.4: nil
+unix to v4: nil
+canonname: nil
+canonname asked: nil
+canonname of a name: String
+getnameinfo: ["127.0.0.1", "80"]
+listen: [Socket, "127.0.0.1", true]
+connect: [Socket, true]
+connect timeout: true
+address: true 127.0.0.1
+host and port: true 127.0.0.1
+address, timeout: true 127.0.0.1
+host, port, timeout: true 127.0.0.1
+from address: true 127.0.0.1
+from host and port: true 127.0.0.1
+from, timeout: true 127.0.0.1
+bind: [Socket, "127.0.0.1", true]
+bind udp: [Socket, true]
+unix: [Socket, true]
+refused: Errno::ECONNREFUSED: Connection refused - connect(2) for 127.0.0.1:1
+listen udp: true
+bind elsewhere: [Errno::EADDRNOTAVAIL, " - bind(2) for 192.0.2.1"]
+no address: ArgumentError: no address specified
+mismatch: ArgumentError: Addrinfo type mismatch
+one argument: ArgumentError: IP address needs host and port but 1 arguments given
+bad keyword: ArgumentError: unknown keyword: :tiemout
+bad timeout: TypeError: can't convert String into time interval
+three arguments: ArgumentError: IP address needs host and port but 3 arguments given
+two paths: ArgumentError: UNIX socket needs single path argument but 2 arguments given
+path: "second"

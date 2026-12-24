@@ -397,26 +397,80 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   if (*guard) *hook = candidate;
   return !exc || exc_reach;
 }
+/* May respond_to? on class k itself run one of the program's: a class method on k's chain, wherever it is defined, or
+   one of Class, Module or Object, which every class has? */
+static int rtm_class_has_respond_to(Compiler *c, int id, int k) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE };
+  MethodLookup ml = { .def_class = -1 };
+  if (call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, &ml) >= 0 || ml.unsure ||
+      call_target(c, -1, k, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0 || rto_object_side_answers(c, id)) return 1;
+  for (int i = 0; i < 3; i++) {
+    int r = comp_core_class(c, roots[i]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
+  }
+  return call_target(c, id, -1, RESPOND_TO_NAME, CT_TOP, NULL) >= 0;
+}
 /* Is call id's receiver written as a constant naming a class of the program whose class side has a
    respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended
-   module's)? CRuby's respond_to? on the class asks it. */
-static int rtm_class_own(Compiler *c, int id, int *hook) {
+   module's)? CRuby's respond_to? on the class asks it. One whose body may not run where the call does (a `class Class`
+   under a run-time condition) sets guard: the rewritten call tests its version cell. */
+static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
   int k = const_node_class_index(c, recv);
-  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
-  /* Class-side method tables stop before the instance-method tail.
-     A definition there can still answer for the class object. */
-  if (mi < 0 && !ml.unsure) {
+  int mi = -1;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) {
+    /* (a builtin class or module, `Integer`, `Comparable`: its reopening's own, then the first of the program's
+       instance methods of Class, Module, Object, Kernel and BasicObject its class object's chain meets) */
+    const char *rn = nt_str(c->nt, recv, "name");
+    int core = rn ? builtin_core_class_slot(rn) : -1;
+    if (core < 0 || (k >= c->nclasses || (k >= 0 && c->classes[k].is_native_class))) return 0;
+    int is_mod = is_builtin_module_name(rn);
+    if (k >= 0) mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    if (ml.unsure) return 0;
+    static const int owners[] = { CORE_CLASS_REOPEN, CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+    for (int i = 0; i < 6 && mi < 0; i++) {
+      if (is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) continue;
+      int ok = comp_core_class(c, owners[i]);
+      if (ok >= 0) mi = call_target(c, id, ok, RESPOND_TO_MISSING_NAME, CT_OWN, &ml);
+      if (ml.unsure) return 0;
+    }
+    /* (only where every def of the program's there is applied whenever its body runs: the call on a builtin class
+       value binds the first directly, past the cells of any) */
+    int sure = mi >= 0 && !c->scopes[mi].entry;
+    for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); sure && s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+      const Scope *sc = &c->scopes[s];
+      int own = 0;
+      for (int i = 0; i < 6 && sc->class_id >= 0; i++)
+        own |= !(is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) && sc->class_id == comp_core_class(c, owners[i]);
+      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_int(c->nt, sc->def_node, "cond_lone", 0) ||
+                                     !elab_def_applied(c, sc->def_node))) sure = 0;
+    }
+    if (mi >= 0 && !sure) return 0;
+  }
+  else {
+    mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    /* Class-side method tables stop before the instance-method tail.
+       A definition there can still answer for the class object. */
+    if (mi >= 0 || ml.unsure) k = -1;
+  }
+  if (k >= 0) {
     const LrDef *v = NULL;
     int o = elab_method_at(c, k, RESPOND_TO_MISSING_NAME, 1, elab_point_of(c, id), &v);
     if (o == ELAB_YES && v && v->kind == LR_DEF && v->scope > 0) mi = v->scope;
   }
-  /* (a def applied whenever its body runs: one under a run-time condition is left to the method table) */
-  int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
-  if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+  /* (a version entry, of a held def's history: it tests the cells where the call runs, and its else arm is Kernel's
+     false, ver_named_kind) */
+  if (mi >= 0 && !ml.unsure && c->scopes[mi].entry) {
+    *hook = -1;
+    return 1;
+  }
+  int d = mi >= 0 && !ml.unsure ? c->scopes[mi].def_node : -1;
+  /* (a held def, cond_lone, is asked through its entry, which tests its cell where the call runs and answers Kernel's
+     false when the def did not run, as rtm_live_at's; one whose body may not run where the call does, its cell) */
+  if (d < 0 || nt_int(c->nt, d, "cond_dispatch", 0)) return 0;
+  if (!nt_int(c->nt, d, "cond_lone", 0) && !elab_def_applied(c, d)) *guard = 1;
   *hook = mi;
   return 1;
 }
@@ -429,6 +483,10 @@ static int rtm_class_own(Compiler *c, int id, int *hook) {
 static int rtm_user_respond_to_runs(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return rto_user_answers_self(c, id, 1);
+  if (nt_is_const_ref_kind(nt_kind(c->nt, recv))) {   /* (a class written as a constant: its own) */
+    int k = const_node_class_index(c, recv);
+    if (k >= 0) return rtm_class_has_respond_to(c, id, k);
+  }
   TyKind rt = infer_type(c, recv);
   if (rt == TY_POLY) {
     for (int j = 0; j < c->nclasses; j++)
@@ -470,7 +528,7 @@ int desugar_respond_to_missing(Compiler *c) {
        symbol. Convert once, after evaluating the optional argument. */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
     int hook = -1, guard = 0;
-    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook))) continue;
+    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook, &guard))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
     char cell[32];
     int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, cell) : 0;

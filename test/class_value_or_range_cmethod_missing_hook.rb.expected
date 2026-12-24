@@ -1,0 +1,4 @@
+[:hooked, :zork, [1]]
+[:hooked, :zork, [2]]
+[:hooked, :zork, [3]]
+"undefined method 'zork' for an instance of Range"

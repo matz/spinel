@@ -208,6 +208,12 @@ typedef struct {
      the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
+  /* The count the index of the names the program may define (md_pred_defined_in_ast) covers (mdx_mark, set by
+     nt_mdx_watch), and whether an edit since touched a node below it that the index reads: a CallNode, DefNode,
+     AliasMethodNode, UndefNode, ArgumentsNode, ArrayNode, SymbolNode or StringNode, or the table was cut below
+     it (mdx_touched) */
+  int mdx_mark;
+  unsigned char mdx_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -303,6 +309,7 @@ typedef struct {
   const unsigned *sym_hash;
   const BnTraits *sym_traits;
   int sym_count;
+  uint64_t sym_table_id; /* unique monotonic id of syms (0 when syms == NULL) */
   /* transient per-file Prism constant-id -> SpSymId cache during parse */
   SpSymId *pm_sym_map;
   size_t pm_sym_cap;
@@ -705,6 +712,9 @@ const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
+/* 1 iff `s` is an arena-owned or pre-seeded symbol pointer of `nt` (immutable
+   for the lifetime of `nt->syms`), given precomputed `hash = sp_strhash(s)`. */
+int nt_sym_is_ptr(const NodeTable *nt, const char *s, unsigned hash);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }
@@ -877,6 +887,8 @@ enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);
+/* ...and for the index of the names the program may define (mdx_mark). */
+void nt_mdx_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -1708,7 +1720,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f);
    src/main.c sets them, spinel_parse.c defines them. A string is a path to
    write, or NULL. */
 typedef struct {
-  int debug, line_map, warn_widen, warn_boxed_builtin, check_stores,
+  int debug, line_map, warn_widen, warn_boxed_builtin, warn_conditional_def, check_stores,
       defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
   const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
              *rbs_seed, *eval_path;
@@ -1718,6 +1730,7 @@ extern SpCliOpts g_opt;
 #define g_opt_line_map           (g_opt.line_map)
 #define g_opt_warn_widen         (g_opt.warn_widen)
 #define g_opt_warn_boxed_builtin (g_opt.warn_boxed_builtin)
+#define g_opt_warn_conditional_def (g_opt.warn_conditional_def)
 #define g_opt_check_stores       (g_opt.check_stores)
 #define g_opt_defer_refusals     (g_opt.defer_refusals)
 #define g_opt_emit_types_keep_c  (g_opt.emit_types_keep_c)

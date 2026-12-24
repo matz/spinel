@@ -47,6 +47,8 @@ void emit_class_value_cvars(Compiler *c, const char *cv, Buf *b);
 int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_root_reopen_call(Compiler *c, int id, Buf *b, const NodeTable *nt, int recv, int ci, int mi);
 int emit_vis_refusal_guard(Compiler *c, int id, Buf *b);   /* the refusal of a call a visibility cell guards, where the cell says private (cplan_guard_closed) */
+/* Does every visibility word of the program run when its class body does? */
+int vis_words_always_run(Compiler *c);
 /* The test of a call that is open when self is an instance of a protected method's owner, and the writer of its
    two forms (codegen_call.c) */
 int protected_self_cond(Compiler *c, int id, int owner, int rcv, Buf *b);
@@ -188,6 +190,8 @@ int emit_cells_test(Compiler *c, const CplanCells *cs, int tail, Buf *b);
    nothing, where a cell is no Integer slot the test can read; b NULL: only
    asked. */
 int emit_cells_answer(Compiler *c, const CplanCells *cs, Buf *b);
+/* ...and a class method's cells (cplan_cmethod_presence), els where none of their versions is live */
+void emit_class_cells_answer(Compiler *c, const CplanCells *cs, int els, Buf *b);
 /* The answer arm a of a presence list (cplan_presence_list) gives: its cells' (emit_cells_answer), or 1 or 0 */
 void emit_presence_answer(Compiler *c, const CplanPresArm *a, Buf *b);
 /* Each arm of presence list l as `<key><class> ? <answer> : `, to b: key is the test's text ahead of the class id
@@ -479,6 +483,10 @@ int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b);
 int re_src_has_backref(const char *s);
 int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b);
 void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
+int time_num_object(Compiler *c, int node);
+int time_num_boxed(Compiler *c, int node);
+void emit_time_num_boxed(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
@@ -517,7 +525,7 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b);
 void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b);
 int file_block_param_poly(Compiler *c, int id, const char *pname);
 void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf *sep, Buf *lim, Buf *chomp);
-int io_line_args_spread(const NodeTable *nt, const int *argv, int argc);
+int io_line_args_spread(Compiler *c, const int *argv, int argc);
 char adapter_arg_kind(TyKind arr, int is_push, int is_set, int pos);
 int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc);
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift);
@@ -555,6 +563,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
 void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b);
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
+int emit_bind_call_wrapper(Compiler *c, int id, int recv, int mi, int capture, int tu, int to, int tr, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
 int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b);
 /* The arms of method mi, a dispatcher of defs a run-time condition chooses, that a Method captured of it may hold

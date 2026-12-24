@@ -1,0 +1,27 @@
+[TypeError, "no implicit conversion of nil into String"]
+[TypeError, "no implicit conversion of true into String"]
+[TypeError, "no implicit conversion of Integer into String"]
+[TypeError, "no implicit conversion of Symbol into String"]
+[TypeError, "no implicit conversion of nil into String"]
+[TypeError, "no implicit conversion of true into String"]
+[TypeError, "no implicit conversion of Integer into String"]
+1
+[TypeError, "no implicit conversion of nil into String"]
+[TypeError, "no implicit conversion of Integer into String"]
+[TypeError, "no implicit conversion of nil into String"]
+[TypeError, "no implicit conversion of Integer into String"]
+2
+2
+3
+2
+[TypeError, "no implicit conversion of Float into String"]
+[TypeError, "no implicit conversion of Array into String"]
+no implicit conversion of Rational into String
+no implicit conversion of Complex into String
+no implicit conversion of Rational into String
+needle
+no implicit conversion of Complex into String
+no implicit conversion of Rational into String
+no implicit conversion of Complex into String
+no implicit conversion of Rational into String
+no implicit conversion of Rational into String

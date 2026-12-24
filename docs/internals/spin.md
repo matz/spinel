@@ -87,7 +87,7 @@ compiler resolves `require` against `packages/` beside its runtime (repo and
 installed tree alike, through symlinked invocation). Packages-only
 directories: `packages/<name>/` (pre-installed),
 `vendor/packages/<name>-<version>/` in a project,
-`$XDG_CACHE_HOME/spin/packages/<name>-<version>/` for fetches.
+`$XDG_CACHE_HOME/spin/packages/<name>-<version>-<commit>/` for fetches.
 
 ### R2 — package format (implemented)
 

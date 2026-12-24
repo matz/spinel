@@ -700,6 +700,10 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       NodeKind ak = nt_kind(nt, argv[0]);
       if (is_immediate_class_name(cn) && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
         int yn = -1, cslot = builtin_core_class_slot(cn);
+        if (cslot == CORE_NILCLASS && at2 == TY_CLASS && !nt_is_const_ref_kind(ak)) {
+          buf_puts(b, "sp_class_nil_p("); emit_expr(c, argv[0], b); buf_puts(b, ")");
+          return 1;
+        }
         /* an object slot holds nil as NULL: asked at run time below */
         if (cslot == CORE_NILCLASS)
           yn = (at2 == TY_NIL || (ak == NK_NilNode)) ? 1 :
@@ -2146,7 +2150,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
                            recv_t == TY_IO || recv_t == TY_ENUMERATOR ||
                            recv_t == TY_METHOD || recv_t == TY_OPENSTRUCT ||
                            recv_t == TY_CURRY || recv_t == TY_MATCHDATA ||
-                           recv_t == TY_EXCEPTION);
+                           recv_t == TY_EXCEPTION || recv_t == TY_TIME);
     /* itself is pure identity for every receiver, hashes included; the
        hash exclusion below is for freeze/dup/clone, which need real
        handling on the reference types */
@@ -2158,7 +2162,26 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* a Time is a reference: dup and clone answer a new Time, which a later
        localtime / utc changes apart from the receiver */
     if (is_dup_clone && recv_t == TY_TIME && recv_tr.kind != RK_BOXED) {
-      buf_puts(b, "sp_time_dup("); emit_expr(c, recv, b); buf_puts(b, ")");
+      int kn = 0, kv = -1; const int *kav = nt_call_args(nt, id, &kn);
+      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+        int en = 0; (void)nt_arr(nt, kav[0], "elements", &en);
+        if (en == 1) kv = kwh_lookup(nt, kav[0], "freeze");
+      }
+      if (kv >= 0) {
+        int t = ++g_tmp;
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_time_clone_freeze(_t%d, ", t); emit_boxed(c, kv, b); buf_puts(b, "); })");
+        return 1;
+      }
+      if (kn == 1 && fdm == FDM_CLONE && nt_kind(nt, kav[0]) == NK_KeywordHashNode) {
+        int t = ++g_tmp;
+        buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", t); emit_expr(c, recv, b);
+        buf_printf(b, "; sp_time_clone_kw(_t%d, ", t); emit_boxed(c, kav[0], b);
+        buf_puts(b, "); })");
+        return 1;
+      }
+      buf_puts(b, fdm == FDM_CLONE ? "sp_time_clone(" : "sp_time_dup(");
+      emit_expr(c, recv, b); buf_puts(b, ")");
       return 1;
     }
     /* clone(freeze: _) on an immutable value is the value itself; the
@@ -2798,10 +2821,12 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         }
         if (sn_hold) {
           tsh = ++g_tmp;
+          /* (the handle first: what it hoists runs ahead of the declaration) */
+          Buf hb; memset(&hb, 0, sizeof hb);
+          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_String *_t%d = ", tsh);
-          emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), g_pre);
-          buf_printf(g_pre, "; SP_GC_ROOT(_t%d);\n", tsh);
+          buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsh, hb.p ? hb.p : "NULL", tsh);
+          free(hb.p);
           buf_printf(&rsn, "_t%d ? sp_String_cstr(_t%d) : (const char *)NULL", tsh, tsh);
         }
         else if (sn_late != 2) {
@@ -3394,8 +3419,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
           return 1;
         }
         /* a boxed operand can hold the same singleton: `false <=> key`, the
-           key a boxed false, is 0. A NULL String operand is nil too. */
-        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && at0 == TY_STRING)) {
+           key a boxed false, is 0. A NULL String or Array operand is nil too. */
+        if (at0r.kind == RK_BOXED || at0 == TY_UNKNOWN || (rt0 == TY_NIL && (at0 == TY_STRING || ty_is_array(at0)))) {
           buf_puts(b, "sp_box_oint(");
           emit_poly_cmp_ordered(c, "sp_poly_spaceship", rv0, av0[0], b);
           buf_puts(b, ")");
@@ -3679,13 +3704,13 @@ void emit_ivar_name_error(Compiler *c, Buf *b, const char *sym, int arg) {
   size_t n = strlen(sym ? sym : "") + 64;
   char *msg = sp_xmalloc(n);
   snprintf(msg, n, "'%s' is not allowed as an instance variable name", sym ? sym : "");
-  /* a Symbol name is NameError#name as it is; a String one would be the
-     String itself, which the staged text (interned) cannot carry */
-  int as_sym = arg >= 0 && nt_kind(c->nt, arg) == NK_SymbolNode;
+  /* NameError#name is the name as passed, a Symbol or a String */
+  NodeKind ak = arg >= 0 ? nt_kind(c->nt, arg) : NK_NONE;
+  const char *stage = ak == NK_SymbolNode ? "(sp_exc_stage_name(" : ak == NK_StringNode ? "(sp_exc_stage_name_str(" : NULL;
   buf_puts(b, "sp_raise_cls(\"NameError\", ");
-  if (as_sym) { buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
+  if (stage) { buf_puts(b, stage); emit_str_literal(b, sym ? sym : ""); buf_puts(b, "), "); }
   emit_str_literal(b, msg);
-  if (as_sym) buf_puts(b, ")");
+  if (stage) buf_puts(b, ")");
   buf_puts(b, ")");
   free(msg);
 }

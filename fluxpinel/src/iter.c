@@ -57,6 +57,15 @@ static sp_RbVal fx_each_answer(sp_RbVal r) {
   return e->source;
 }
 
+/* The same after a walk to the end, whose Enumerator is src: that of
+   Enumerator.new answers what its block did. */
+static sp_RbVal fx_walk_answer(sp_RbVal r, sp_RbVal src) {
+  if (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_ENUMERATOR && r.v.p && ((const sp_Enumerator *)r.v.p)->gen &&
+      src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR && src.v.p)
+    return ((const sp_Enumerator *)src.v.p)->gen_result;
+  return fx_each_answer(r);
+}
+
 static int fx_seq_open(sp_RbVal r, FxSeq *s) {
   s->src = r;
   s->i = 0;
@@ -245,6 +254,11 @@ static sp_RbVal fx_sorted(sp_PolyArray *vals, sp_PolyArray *keys, const FxBlock 
   return sp_box_poly_array(out);
 }
 
+/* FrozenError for a frozen Array. */
+static void fx_array_mut(sp_RbVal r) {
+  if (sp_poly_array_frozen(r)) sp_raise_frozen_array_at(r.v.p, r.cls_id);
+}
+
 /* Replaces the elements of a mutable Array with those of src. */
 static void fx_array_replace(sp_RbVal r, sp_PolyArray *src) {
   sp_PolyArray *a = (sp_PolyArray *)r.v.p;
@@ -285,7 +299,9 @@ static void fx_collect(int k, sp_PolyArray *acc, sp_RbVal v, sp_RbVal y) {
   else if (k == 5) { if (sp_poly_truthy(y)) sp_PolyArray_push(acc, y); }
   else if (k == 6) { sp_PolyArray_push(acc, y); sp_PolyArray_push(acc, v); }   /* the key, then the element */
   else if (k == 2) {
+    y = fx_to_ary_of(y);
     if (!fx_is_array(y)) { sp_PolyArray_push(acc, y); return; }
+    SP_GC_ROOT_RBVAL(y);
     for (sp_int i = 0; i < sp_poly_length(y); i++) sp_PolyArray_push(acc, sp_poly_arr_get(y, i));
   } else if (sp_poly_truthy(y) == (k == 3)) sp_PolyArray_push(acc, v);
 }
@@ -653,7 +669,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     while (fx_seq_next(&s, &v)) { fx_y1(blk, v); FX_STOP(); }
     /* each_entry is a method of Enumerable: it answers its receiver, an
        Enumerator too */
-    *out = FX_IS("each_entry") ? r : fx_each_answer(r);
+    *out = FX_IS("each_entry") ? r : fx_walk_answer(r, s.src);
     return 1;
   }
   /* each_with_index, and Enumerator#with_index(offset) */
@@ -661,7 +677,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       (FX_IS("with_index") && (argc == 0 || (argc == 1 && argv[0].tag == SP_TAG_INT)))) {
     sp_int from = argc == 1 ? argv[0].v.i : 0;
     for (sp_int i = from; fx_seq_next(&s, &v); i++) { fx_y2(blk, v, sp_box_int(i)); FX_STOP(); }
-    *out = fx_each_answer(r);
+    *out = fx_walk_answer(r, s.src);
     return 1;
   }
   if (argc == 0 && FX_IS("reverse_each")) {
@@ -892,27 +908,43 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     *out = r;
     return 1;
   }
-  /* the mutators of an Array: a poly Array takes the new elements itself;
-     a typed one (`str.chars`) takes them through the write-back of the
-     runtime, which refuses an element of another type */
+  /* the mutators of an Array. The block can freeze the receiver, so each
+     change of it checks again. map! stores element by element, as CRuby
+     does. The others write once, at the end, and only when an element goes:
+     a poly Array takes the elements itself; a typed one (`str.chars`) takes
+     them through the write-back of the runtime. */
   int mmap = FX_IS("map!") || FX_IS("collect!");
   int msel = FX_IS("select!") || FX_IS("filter!") || FX_IS("keep_if");
   int mrej = FX_IS("reject!") || FX_IS("delete_if");
   if (argc == 0 && (mmap || msel || mrej)) {
     if (!fx_is_array(r)) return 0;
     sp_poly_array_recv(r, name, 1);   /* FrozenError before any change */
+    if (mmap) {
+      for (sp_int i = 0; fx_seq_next(&s, &v); i++) {
+        y = fx_y1(blk, v);
+        FX_STOP();
+        fx_array_mut(r);
+        sp_poly_arr_live_set(r, i, y);
+      }
+      *out = r;
+      return 1;
+    }
     acc = sp_PolyArray_new();
-    sp_int before = sp_poly_length(r);
+    sp_int before = sp_poly_length(r), gone = 0;
     while (fx_seq_next(&s, &v)) {
       y = fx_y1(blk, v);
       FX_STOP();
-      if (mmap) sp_PolyArray_push(acc, y);
-      else if (sp_poly_truthy(y) == msel) sp_PolyArray_push(acc, v);
+      if (sp_poly_truthy(y) != msel) { gone++; continue; }
+      if (gone) fx_array_mut(r);   /* CRuby moves the element down here */
+      sp_PolyArray_push(acc, v);
     }
-    if (r.cls_id == SP_BUILTIN_POLY_ARRAY) fx_array_replace(r, acc);
-    else sp_poly_arr_writeback(r, acc);
+    if (gone) {
+      fx_array_mut(r);
+      if (r.cls_id == SP_BUILTIN_POLY_ARRAY) fx_array_replace(r, acc);
+      else sp_poly_arr_writeback(r, acc);
+    }
     int bang = name[strlen(name) - 1] == '!';
-    *out = !mmap && bang && acc->len == before ? sp_box_nil() : r;
+    *out = bang && acc->len == before ? sp_box_nil() : r;
     return 1;
   }
   return 0;
@@ -2073,7 +2105,7 @@ static int fx_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const
       fx_toenum_with_index(r, argc == 1 ? argv[0].v.i : 0, blk, out))
     return 1;
   if (!blk && fx_toenum_chain(r, name, argc, argv, out)) return 1;
-  if (blk && argc == 1 && FX_IS("with_object") && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
+  if (blk && argc == 1 && (FX_IS("with_object") || FX_IS("each_with_object")) && fx_toenum_with_object(r, argv[0], blk, out)) return 1;
   if (!blk && argc == 0 && FX_IS("size") && fx_toenum_size(r, out)) return 1;
   /* then with no block: an Enumerator over the receiver, #<Enumerator: 1:then> */
   if (!blk && argc == 0 && (FX_IS("then") || FX_IS("yield_self"))) {
@@ -2139,6 +2171,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda);
 static int fx_proc_arity(const FxBlock *b) {
   if (b->cfn == fx_method_value_step) return fx_method_value_arity((const FxMethodValue *)b->ctx);
   if (b->cfn == fx_hash_proc_step) return 1;
+  if (b->cfn == fx_native_block_step) return (int)sp_proc_arity((sp_Proc *)b->ctx);
   if (b->cfn == fx_curry_step || b->cfn == fx_compose_step) return -1;
   if (!b->node) return -2;   /* &:sym, as CRuby answers for a lambda from a Symbol */
   const pm_constant_id_list_t *locals;
@@ -2227,7 +2260,7 @@ static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
 static sp_RbVal fx_compose(sp_RbVal r, const char *name, sp_RbVal g, int lambda) {
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(g);
-  if (!fx_is_proc(g) && !fx_is_method_value(g) && !sp_poly_truthy(fx_respond_to(g, sp_box_sym(sp_sym_intern("call")), sp_box_bool(1))))
+  if (!fx_is_rt_proc(g) && !fx_is_method_value(g) && !sp_poly_truthy(fx_respond_to(g, sp_box_sym(sp_sym_intern("call")), sp_box_bool(1))))
     sp_raise_cls("TypeError", "callable object is expected");
   FxCompose *c = (FxCompose *)sp_gc_alloc(sizeof *c, NULL, fx_compose_scan);
   SP_GC_ROOT(c);   /* the Proc's allocation collects */
@@ -2278,6 +2311,22 @@ static int fx_proc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (FX_IS("curry") && argc <= 1) { *out = fx_curry(r, argc, argv); return 1; }
+  if (FX_IS("ruby2_keywords") && argc == 0) {
+    FxProc *p = (FxProc *)r.v.p;
+    if (sp_poly_truthy(fx_send(r, "frozen?", 0, NULL)))
+      sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Proc: %s", sp_poly_inspect(r)));
+    if (p->b.node && fx_r2k_block(p->b.node)) {
+      fx_r2k_note(p->b.node);
+      fx_r2k_used = 1;
+    } else if (fx_gvar_get("$VERBOSE").tag != SP_TAG_NIL) {
+      sp_RbVal msg = sp_box_str_new(sp_sprintf("warning: Skipping set of ruby2_keywords flag for proc (%s)\n", p->b.node
+        ? "proc accepts keywords or post arguments or proc does not accept argument splat" : "proc not defined in Ruby"));
+      SP_GC_ROOT_RBVAL(msg);
+      fx_send(fx_gvar_get("$stderr"), "write", 1, &msg);
+    }
+    *out = r;
+    return 1;
+  }
   if ((FX_IS(">>") || FX_IS("<<")) && argc == 1) { *out = fx_compose(r, name, argv[0], p->b.lambda); return 1; }
   if (argc == 0 && FX_IS("to_proc")) { *out = r; return 1; }
   /* dup and clone: a Proc of its own with the same block */
@@ -2464,6 +2513,10 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
     const char *so = b ? fx_rs_sing_owner_name(b->name, mn) : NULL;
     if (so) { const FxClass *sc = fx_builtin(so); if (sc) return fx_meta_of((FxClass *)sc); }
+    /* Module has these of its own, ahead of those of Kernel */
+    static const char *const module[] = { "<=>", "==", "===", "freeze", "inspect", "to_s", NULL };
+    for (int i = 0; module[i]; i++)
+      if (!strcmp(mn, module[i])) return fx_builtin("Module");
   }
   const FxClass *start = rk ? (rk->cls_id >= FX_CLS_BASE ? fx_meta_of((FxClass *)rk) : NULL) : fx_lookup_class(mv->recv);
   if (start) {
@@ -2479,6 +2532,41 @@ static const FxClass *fx_method_value_owner(const FxMethodValue *mv) {
     if (io) return io;
   }
   return fx_class_of(mv->recv);
+}
+
+/* super_method: the method that a super from this one reaches, or nil. A
+   method of the program comes first, then a builtin one of a class after
+   the owner. */
+static sp_RbVal fx_method_value_super(const FxMethodValue *mv) {
+  const FxClass *owner = fx_method_value_owner(mv);
+  const FxClass *rk = !mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS ? fx_class_value(mv->recv) : NULL;
+  const FxClass *c = mv->bm.unbound ? (mv->klass ? mv->klass : owner) : rk ? fx_meta_of((FxClass *)rk) : fx_lookup_class(mv->recv);
+  const FxEntry *found = NULL;
+  const FxMethod *s = mv->m ? fx_find_super(c, mv->m, mv->at, fx_methods_gen, &found) : NULL;
+  if (s) {
+    sp_RbVal v = fx_method_value_make(mv->recv, s, mv->name, mv->bm.unbound ? c : NULL, mv->bm.unbound);
+    ((FxMethodValue *)v.v.p)->at = found;
+    return v;
+  }
+  if (rk) {
+    /* the builtin method that the class has under those of the program */
+    const char *mn = sp_sym_to_s(mv->name);
+    if (mv->m) return fx_rs_responds(mv->recv, mn) ? fx_method_value_make(mv->recv, NULL, mv->name, NULL, 0) : sp_box_nil();
+    if (fx_object_method_name(mn) || fx_kernel_private(mn)) fx_gap(sp_sprintf("super_method of the builtin %s of a class", mn));
+    return sp_box_nil();
+  }
+  const FxEntry *e = fx_anc_first(c);
+  while (e && e->mod != owner) e = fx_anc_next(e);
+  for (e = e ? fx_anc_next(e) : NULL; e; e = fx_anc_next(e)) {
+    const FxMethod *u = fx_table_get(fx_entry_table(e), mv->name);
+    if (u) return sp_box_nil();
+    const FxClass *b = e->mod->cls_id < 0 || e->mod == L.object ? fx_builtin_method_owner(e->mod, mv->name, 0) : NULL;
+    if (!b) continue;
+    sp_RbVal v = fx_method_value_make(mv->recv, NULL, mv->name, b, mv->bm.unbound);
+    ((FxMethodValue *)v.v.p)->bowner = b;
+    return v;
+  }
+  return sp_box_nil();
 }
 
 /* Whether v can be the receiver of a method of k (UnboundMethod#bind):
@@ -2647,6 +2735,12 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
   if (!strcmp(mn, "respond_to_missing?")) {
     if (argc != 2) fx_arity_error(argc, 2, 0, 0);
     return sp_box_bool(0);
+  }
+  /* the initialize of Struct or Data, past one of the class, as its super */
+  if (!strcmp(mn, "initialize") && fx_is_fx_object(mv->recv) && fx_record_of(fx_class_of(mv->recv)) &&
+      (!strcmp(fx_method_value_owner(mv)->name, "Data") || !strcmp(fx_method_value_owner(mv)->name, "Struct"))) {
+    fx_record_init(mv->recv, argc, argv);
+    return sp_box_nil();
   }
   /* a builtin method on a receiver whose class or singleton class defines
      the name (def y.frozen?, a clamp of the class): the builtin, not the
@@ -2940,6 +3034,7 @@ static sp_RbVal fx_params_list(const pm_parameters_node_t *ps) {
 static sp_RbVal fx_block_params(const FxBlock *b) {
   const pm_constant_id_list_t *locals;
   const pm_node_t *params, *body;
+  if (b->cfn == fx_native_block_step) return sp_box_poly_array(sp_proc_parameters((sp_Proc *)b->ctx));
   if (!b->node) return fx_params_list(NULL);
   fx_block_parts(b->node, &locals, &params, &body);
   if (params && PM_NODE_TYPE_P(params, PM_BLOCK_PARAMETERS_NODE))
@@ -2994,6 +3089,14 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
   if (!m && !strcmp(sp_sym_to_s(mv->name), "pid") &&
       (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv)))
     return sp_box_poly_array(a);
+  /* Kernel#warn is Ruby code in CRuby, with parameters that have names */
+  if (!m && !strcmp(sp_sym_to_s(mv->name), "warn") &&
+      (fx_is_kernel(mv->recv) || !strcmp(fx_method_value_owner(mv)->name, "Kernel"))) {
+    fx_param_push(a, "rest", 0, "msgs");
+    fx_param_push(a, "key", 0, "uplevel");
+    fx_param_push(a, "key", 0, "category");
+    return sp_box_poly_array(a);
+  }
   fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }
@@ -3138,6 +3241,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     return 1;
   }
   if (FX_IS("receiver")) { *out = mv->recv; return 1; }
+  if (FX_IS("super_method")) { *out = fx_method_value_super(mv); return 1; }
   if (FX_IS("owner")) { *out = fx_class_box(fx_method_value_owner(mv)); return 1; }
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */
@@ -3395,6 +3499,12 @@ static int fx_is_any_range(sp_RbVal v) {
          (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE);
 }
 
+/* The same, with a Range of Times or of other objects. */
+static int fx_is_overlap_range(sp_RbVal v) {
+  return fx_is_any_range(v) || (v.tag == SP_TAG_OBJ && v.v.p &&
+                                (v.cls_id == SP_BUILTIN_TIME_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE));
+}
+
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_range_cmp(sp_RbVal a, sp_RbVal b) {
   sp_RbVal c = fx_send(a, "<=>", 1, &b);
@@ -3412,7 +3522,7 @@ static int fx_range_empty(sp_RbVal b, sp_RbVal e, int excl) {
 /* Range#overlap?: neither Range is empty, and each begins before the
    other ends. */
 static sp_RbVal fx_range_overlap(sp_RbVal r, sp_RbVal o) {
-  if (!fx_is_any_range(o))
+  if (!fx_is_overlap_range(o))
     sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Range)", sp_poly_class_name(o)));
   SP_GC_ROOT_RBVAL(r);
   SP_GC_ROOT_RBVAL(o);
@@ -3469,7 +3579,8 @@ static sp_RbVal fx_range_cover_range(sp_RbVal r, sp_RbVal o) {
     return sp_box_bool(0);
   if (ob.tag != SP_TAG_NIL && oe.tag != SP_TAG_NIL && fx_range_empty(ob, oe, ox)) return sp_box_bool(0);
   if (ob.tag != SP_TAG_NIL && !fx_range_covers(b, e, x, ob)) return sp_box_bool(0);
-  if (e.tag == SP_TAG_NIL) return sp_box_bool(1);
+  /* (3...nil).cover?(3..nil): two endless Ranges compare by exclude_end? */
+  if (e.tag == SP_TAG_NIL) return sp_box_bool(oe.tag != SP_TAG_NIL || !x || ox);
   int c = fx_range_cmp(e, oe);
   if (c == 2) return sp_box_bool(0);
   if (x == ox) return sp_box_bool(c >= 0);
@@ -3484,13 +3595,13 @@ static sp_RbVal fx_range_cover_range(sp_RbVal r, sp_RbVal o) {
 }
 
 static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  if (argc == 1 && FX_IS("overlap?") && fx_is_any_range(r)) {
+  if (argc == 1 && FX_IS("overlap?") && fx_is_overlap_range(r)) {
     *out = fx_range_overlap(r, argv[0]);
     return 1;
   }
   /* cover?(range) with a side that is not an Integer; an Integer Range
      given an Integer Range takes the path below */
-  if (argc == 1 && FX_IS("cover?") && fx_is_any_range(r) && fx_is_any_range(argv[0]) &&
+  if (argc == 1 && FX_IS("cover?") && fx_is_overlap_range(r) && fx_is_overlap_range(argv[0]) &&
       !(fx_is_range(r) && fx_is_range(argv[0]) && !((const sp_Range *)r.v.p)->fe &&
         !((const sp_Range *)argv[0].v.p)->fe)) {
     *out = fx_range_cover_range(r, argv[0]);
@@ -3557,7 +3668,7 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     const sp_Range *o = (const sp_Range *)argv[0].v.p;
     sp_int olast = o->excl ? o->last - 1 : o->last;
     int lo = g->nobeg || (!o->nobeg && o->first >= g->first);
-    int hi = g->noend || (!o->noend && olast <= last);
+    int hi = g->noend ? !(o->noend && g->excl && !o->excl) : !o->noend && olast <= last;
     *out = sp_box_bool(lo && hi && (o->nobeg || o->noend || o->first <= olast));
     return 1;
   }

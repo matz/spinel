@@ -9876,6 +9876,12 @@ int sp_io_wait_mask(sp_File *f, double timeout, int events) {SP_GC_ROOT(f);
     pf.events = (short)((events & 1 ? POLLIN : 0) | (events & 2 ? POLLPRI : 0) | (events & 4 ? POLLOUT : 0));
     double until;
     int n = sp_io_poll_timed(&pf, 1, waited ? 0.0 : left, &until);
+#ifdef __APPLE__
+    /* a write to a pipe or a socket whose other end is closed does not block,
+       and poll(2) reports the hang-up alone for it; CRuby asks select(2) here,
+       which answers it is writable, and only of the events asked for */
+    if (n > 0 && (pf.revents & POLLHUP)) return ((events & 5) | (pf.revents & POLLPRI ? 2 : 0));
+#endif
     if (n > 0)
       return (pf.revents & (POLLIN | POLLHUP | POLLERR) ? 1 : 0) | (pf.revents & POLLPRI ? 2 : 0) |
              (pf.revents & (POLLOUT | POLLERR) ? 4 : 0);

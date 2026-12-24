@@ -483,7 +483,9 @@ module JSON
 
   def self.generate(obj, opts = nil)
     return __generate(obj) if opts.nil?
-    State.generate(obj, opts, nil)
+    # (.to_s: a State's generate answers the io it was given, or the String; with no io only the String)
+    return State.new(opts).generate(obj).to_s if opts.is_a?(State)
+    State.generate(obj, opts, nil).to_s
   end
 
   def self.fast_generate(obj, opts = nil)
@@ -495,9 +497,21 @@ module JSON
   # Always the State walk: it lays out a program's own #to_json the way
   # json does, where the C pretty printer re-reads it (and misses some).
   def self.pretty_generate(obj, opts = nil)
-    state = State.new(PRETTY_OPTIONS)
-    state.configure(opts) if opts
-    state.generate(obj, nil)
+    return State.new(opts).generate(obj).to_s if opts.is_a?(State)
+    options = PRETTY_OPTIONS
+    if opts
+      unless opts.is_a?(Hash)
+        if opts.respond_to?(:to_hash)
+          opts = opts.to_hash
+        elsif opts.respond_to?(:to_h)
+          opts = opts.to_h
+        else
+          raise TypeError, "can't convert #{opts.class} into Hash"
+        end
+      end
+      options = options.merge(opts)
+    end
+    State.generate(obj, options, nil).to_s
   end
 
   # `x.to_json(state)` anywhere outside this file comes here (the compiler's
@@ -543,7 +557,7 @@ module JSON
 
   class State
     def self.generate(obj, opts = nil, io = nil)
-      new(opts).generate(obj, io)
+      new(opts).__write(obj, io)
     end
 
     def self.from_state(opts)
@@ -658,6 +672,12 @@ module JSON
     end
 
     def generate(obj, io = nil)
+      __write(obj, io)
+    end
+
+    # #generate's work, which State.generate does without calling a
+    # #generate the program defines, as json's generator does.
+    def __write(obj, io) # :nodoc:
       depth = @depth
       out = +""
       begin

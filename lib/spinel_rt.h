@@ -14920,6 +14920,9 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pa
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *cur = sp_PolyArray_new(); SP_GC_ROOT(cur);
+  /* (the match of a Method is the Enumerator's) */
+  sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+  if (sp_re_track_last && pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_METHOD) sp_re_frame_push(&rf); else rf.kind = 2;
   sp_int len = items ? items->len : 0;
   for (sp_int i = 0; i < len; i++) {
     sp_RbVal e = items->data[i];
@@ -16303,6 +16306,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   _sp_proc_kwpos = kwpos;
   sp_BoundMethod *mt = sp_method_proc_thunk_of((sp_Proc *)v.v.p);
   if (mt) {
+    /* (a Method's proc keeps what it matches from its caller) */
+    sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+    if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
     _sp_proc_blk = NULL;
     ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
   }
@@ -16347,8 +16353,11 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, con
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     if (v.cls_id == SP_BUILTIN_METHOD) sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, blk);
-    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p))
+    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p)) {
+      sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+      if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
       sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
+    }
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
     return _sp_proc_poly_ret;
   }

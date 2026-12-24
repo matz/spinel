@@ -1,0 +1,32 @@
+Method#call: "1" "a1"
+Method#call misses: nil nil
+split block: [["a", "1"], ["b", "2"], ["c", nil]] nil
+split: ["a", "b", "c"] nil
+split block: [["a", "1"], ["1", "1"], ["b", "2"], ["2", "2"], ["c", nil]] nil
+split: ["a", "1", "b", "2", "c"] nil
+split block: [["a", "1"], ["b2c", "1"]] "1"
+split: ["a", "b2c"] "1"
+split block: [["a1b2c", "q"]] "q"
+split: ["a1b2c"] "q"
+split block: [["a", "1"], ["", nil], ["b", nil]] nil
+split: ["a", "", "b"] nil
+split block: [["a", "1"], ["b", "2"]] nil
+split: ["a", "b"] nil
+split block: [["a", "1"], ["b", "2"], ["", nil]] nil
+split: ["a", "b", ""] nil
+split block: [["a", "q"], ["b", "q"], ["c", "q"]] "q"
+split: ["a", "b", "c"] "q"
+split block: [["a", ""], ["b", ""]] nil
+split: ["a", "b"] nil
+split block: [["a", "q"], ["b", "q"]] "q"
+split: ["a", "b"] "q"
+split block: [] nil
+split: [] nil
+split, own match: ["a", "b"] nil
+split, break: "1" "1"
+in methods: [["a", "b"], "7"] "q"
+["a", ["1", "a1bé2c", "a", "bé2c"]]
+["bé", ["2", "a1bé2c", "a1bé", "c"]]
+["c", nil]
+["q", "q", "q", "q", "q", "q", "q", "1", "2"]
+"1"

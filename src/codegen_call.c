@@ -28041,9 +28041,19 @@ static int call_recv_path_root_call(Compiler *c, int id) {
 }
 
 static void emit_call_in_frame(Compiler *c, int id, Buf *b);
+/* Is call ID the one a block made for `&m` makes to Method m, in a method? What a builtin matches there stays its own
+   (scope_match_is_callers), as in CRuby, where the same line at the top level of a file leaves the match. */
+static int fwd_method_match_is_own(Compiler *c, int id) {
+  if (!g_cgp.reads_match_regs || !nt_int(c->nt, id, "fwd_call", 0) || comp_scope_of(c, id) == &c->scopes[0]) return 0;
+  TyKind rt = repr_as_ty(c, nt_ref(c->nt, id, "receiver"));
+  return rt == TY_METHOD || rt == TY_POLY;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();
+  int own = fwd_method_match_is_own(c, id);
+  if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
   emit_call_in_frame(c, id, b);
+  if (own) buf_puts(b, "; })");
   class_arg_leave(saved);
 }
 
@@ -30171,6 +30181,9 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     : emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
+  /* (what a builtin matches as a Method's proc is no `$~` of the caller's: scope_match_is_callers) */
+  if (strncmp(fname, "_mtp_", 5) == 0 && scope_match_is_callers(c, tm))
+    buf_puts(pb, "  sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf);\n");
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
      for a target that keeps a `&blk` parameter: passed on, or NULL -- left
      out, the callee read an unset register as its block and crashed calling

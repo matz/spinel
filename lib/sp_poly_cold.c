@@ -7924,7 +7924,7 @@ sp_RbVal sp_curry_call_target(sp_Curry *c, sp_Proc *blk) {
      not 0: not said). Only a callee that reads the flag is given it: a
      Method proc without a thunk runs a stamped lane, which never clears
      it, and a 1 left there reached the next call (sp_bm_enter). */
-  sp_BoundMethod *tm = c->target->fn == (void *)sp_method_proc_tramp ? (sp_BoundMethod *)c->target->cap : NULL;
+  sp_BoundMethod *tm = c->target->fn == (void *)sp_method_proc_entry ? (sp_BoundMethod *)c->target->cap : NULL;
   int stamped = tm && !(tm->thunk && !tm->unbound);
   _sp_proc_kwpos = stamped ? 0 : 1;
   /* the target publishes its (boxed) result through the return slot */

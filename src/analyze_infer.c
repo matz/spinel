@@ -16553,6 +16553,10 @@ static TyKind infer_super(Compiler *c, int id) {
   int brk = !c->an.infer_ignore_brk && call_breaks(c, id);
   if (mi < 0) {
     if (comp_super_shadow(c, st)) return TY_UNKNOWN;
+    /* (a super an undef stops raises: boxed, so its method still has a value where the caller reads one) */
+    if (ml.kind == ML_NONE && ml.why == MLW_UNDEF && !s->is_cmethod &&
+        !comp_chain_core_answers(c, s->class_id, comp_scope_user_name(s)))
+      return TY_POLY;
     TyKind bt = super_builtin_type(c, id, s, comp_super_name(c, ml.from, st));
     return brk ? TY_POLY : bt;
   }

@@ -8447,6 +8447,501 @@ int desugar_kernel_fn_aliases(Compiler *c) {
   return changed;
 }
 
+/* ---- an alias of a builtin Enumerable method ------------------------------
+ *
+ *   module Enumerable; alias collect2 map; end
+ *   list.collect2 { |x| x + 1 }     -> list.map { |x| x + 1 }
+ *
+ * The call names the builtin before any pass types it. An alias is taken where nothing else in the program defines
+ * its name and no module defines the old one; a call on a receiver for which the two could differ takes the alias's
+ * name back once the type is known (enum_name_alias_check). A call this leaves is the bare alias's
+ * (g_enum_alias_bare). */
+typedef struct { const char *nw, *od; int stmt, rank, off, od_member, od_later; } EnumNameAlias;
+static EnumNameAlias *g_ena = NULL;   /* sorted by nw */
+static int g_ena_n = 0, g_ena_lazy = 0, g_ena_mm = 0;   /* does the program call lazy, define method_missing? */
+static int g_ena_ncalls = 0, g_ena_n0 = 0;   /* the calls renamed; the nodes there were then */
+
+static int ena_cmp(const void *a, const void *b) {
+  const EnumNameAlias *x = a, *y = b;
+  int o = strcmp(x->nw, y->nw);
+  return o ? o : x->stmt - y->stmt;
+}
+static EnumNameAlias *ena_find(const char *nm) {
+  int lo = 0, hi = g_ena_n;
+  while (nm && lo < hi) {
+    int mid = (lo + hi) / 2, o = strcmp(g_ena[mid].nw, nm);
+    if (!o) return &g_ena[mid];
+    if (o < 0) lo = mid + 1; else hi = mid;
+  }
+  return NULL;
+}
+static int ena_send_word(const char *n) { return sp_streq(n, "send") || sp_streq(n, "__send__") || sp_streq(n, "public_send"); }
+/* Does a statement of the top level, or of a class body there, run no method of the program? */
+static int ena_inert(const NodeTable *nt, int st) {
+  static const char *const decl[] = { "require", "require_relative", "attr", "attr_reader", "attr_writer", "attr_accessor", "include",
+    "extend", "prepend", "private", "public", "protected", "module_function", "alias_method", "private_constant", NULL };
+  if (st < 0) return 1;
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_NilNode || k == NK_SymbolNode || k == NK_StringNode ||
+      k == NK_IntegerNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_ConstantReadNode || k == NK_ConstantPathNode) return 1;
+  if (nt_is_class_or_mod_kind(k) && !(k == NK_ClassNode && !ena_inert(nt, nt_ref(nt, st, "superclass")))) return ena_inert(nt, nt_ref(nt, st, "body"));
+  if (k == NK_ConstantWriteNode) return ena_inert(nt, nt_ref(nt, st, "value"));
+  int n = 0;
+  if (k == NK_StatementsNode || k == NK_ArrayNode) {
+    const int *v = nt_arr(nt, st, k == NK_ArrayNode ? "elements" : "body", &n);
+    for (int i = 0; i < n; i++) if (!ena_inert(nt, v[i])) return 0;
+    return 1;
+  }
+  if (k != NK_CallNode || nt_ref(nt, st, "receiver") >= 0 || nt_ref(nt, st, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, st, "name");
+  int ok = 0;
+  for (int i = 0; decl[i] && !ok; i++) ok = sp_streq(nm, decl[i]);
+  const int *av = nt_call_args(nt, st, &n);
+  for (int i = 0; ok && i < n; i++) ok = ena_inert(nt, av[i]);
+  return ok;
+}
+/* Drops the aliases whose name a statement of the program other than the alias, a call or a respond_to? gives, or
+   whose old name one defines */
+static void ena_drop_defined(const NodeTable *nt, const int *par, const int *rank, int n0) {
+  static const char *const definers[] = { "alias_method", "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method",
+    "define_singleton_method", "new", "define", "def_delegator", "def_delegators", "def_instance_delegator",
+    "def_instance_delegators", "delegate", "undef_method", "remove_method", "instance_method", "method", NULL };
+  EnumNameAlias **by_od = sp_xmalloc(sizeof *by_od * (size_t)(g_ena_n + 1));
+  /* the aliases by old name, few names among many aliases: one entry each, chained by index */
+  int *next = sp_xmalloc(sizeof(int) * (size_t)(g_ena_n + 1)), nod = 0;
+  for (int i = 0; i < g_ena_n; i++) {
+    int j = 0;
+    if (g_ena[i].off) continue;
+    while (j < nod && !sp_streq(by_od[j]->od, g_ena[i].od)) j++;
+    if (j == nod) { by_od[nod++] = &g_ena[i]; next[i] = -1; }
+    else { next[i] = (int)(by_od[j] - g_ena); by_od[j] = &g_ena[i]; }
+  }
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = NULL;
+    int stmt = id, def = k == NK_DefNode, defines = 1;   /* defines: it may define nm; it names nm otherwise */
+    if (def) { nm = nt_str(nt, id, "name"); if (is_method_missing_method(nm)) g_ena_mm = 1; }
+    else if (k == NK_SymbolNode || k == NK_StringNode) {
+      int up = par[id];
+      if (up >= 0 && nt_kind(nt, up) == NK_AliasMethodNode) {
+        if (nt_ref(nt, up, "new_name") != id) {
+          /* (a class's alias of the alias) */
+          const char *on = sym_or_str_literal(nt, id);
+          EnumNameAlias *oa = on ? ena_find(on) : NULL;
+          int in_enum = 0;
+          for (int i = 0; oa && i < g_ena_n && !in_enum; i++) in_enum = g_ena[i].stmt == up;
+          if (oa && !in_enum) oa->off = 1;
+          continue;
+        }
+        stmt = up;
+      }
+      else if (up >= 0 && nt_kind(nt, up) == NK_UndefNode) stmt = up;
+      else if (up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode && par[up] >= 0 && nt_kind(nt, par[up]) == NK_CallNode) {
+        stmt = par[up];
+        const char *cn = nt_str(nt, stmt, "name");
+        defines = 0;
+        for (int i = 0; definers[i] && !defines; i++) defines = sp_streq(cn, definers[i]);
+        int ac = 0; const int *av = nt_call_args(nt, stmt, &ac);
+        if (sp_streq(cn, "alias_method") && ac == 2 && av[0] != id) continue;
+        if (sp_streq(cn, "respond_to?") || (ena_send_word(cn) && av[0] == id)) continue;
+      }
+      else if (up >= 0 && nt_kind(nt, up) == NK_ArrayNode) defines = 0;
+      else continue;
+      nm = sym_or_str_literal(nt, id);
+    }
+    else if ((k == NK_InterpolatedSymbolNode || k == NK_InterpolatedStringNode) && par[id] >= 0 && nt_kind(nt, par[id]) == NK_ArgumentsNode) {
+      /* (`define_method("z#{n}")` may define a name that starts and ends as its literal parts do) */
+      const char *cn = par[par[id]] >= 0 ? nt_str(nt, par[par[id]], "name") : NULL;
+      if (!is_define_method_name(cn) && !is_define_singleton_method_name(cn) && !is_alias_method_name(cn)) continue;
+      int pn = 0; const int *pv = nt_arr(nt, id, "parts", &pn);
+      const char *pre = pn && nt_kind(nt, pv[0]) == NK_StringNode ? nt_str(nt, pv[0], "content") : "";
+      const char *suf = pn && nt_kind(nt, pv[pn - 1]) == NK_StringNode ? nt_str(nt, pv[pn - 1], "content") : "";
+      for (int i = 0; i < g_ena_n; i++) {
+        size_t l = strlen(g_ena[i].nw), a = strlen(pre), b = strlen(suf);
+        if (l >= a + b && !strncmp(g_ena[i].nw, pre, a) && !strcmp(g_ena[i].nw + l - b, suf)) g_ena[i].off = 1;
+      }
+      continue;
+    }
+    else if (k == NK_CallNode && is_lazy_name(nt_str(nt, id, "name")) && !nt_int(nt, id, "node_bi", 0)) g_ena_lazy = 1;
+    if (!nm) continue;
+    EnumNameAlias *a = ena_find(nm);
+    if (a && a->stmt != stmt) a->off = 1;   /* (a visibility word, a list of names to define) */
+    if (!defines) continue;
+    for (int j = 0; j < nod; j++) {
+      if (!sp_streq(by_od[j]->od, nm) || nt_int(nt, id, "node_bi", 0)) continue;
+      /* (a class's own is asked of the receiver) */
+      int in = par[stmt];
+      while (in >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, in))) in = par[in];
+      int own = in >= 0 && nt_kind(nt, in) == NK_ClassNode;
+      /* (an includer's call may run on its Array: the core one, not an Array in a module) */
+      if (own && sp_streq(nt_str(nt, nt_ref(nt, in, "constant_path"), "name"), "Array")) {
+        int cp = nt_ref(nt, in, "constant_path"), up = par[in];
+        while (up >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, up))) up = par[up];
+        if (nt_kind(nt, cp) == NK_ConstantReadNode ? up < 0 : nt_ref(nt, cp, "parent") < 0) own = 0;
+      }
+      for (int i = (int)(by_od[j] - g_ena); i >= 0; i = next[i]) {
+        if (g_ena[i].stmt == stmt) continue;
+        /* (a def of the old name that Enumerable gets after the alias, which keeps the builtin) */
+        if (!own && def && in >= 0 && rank[in] && nt_kind(nt, in) == NK_ModuleNode && par[stmt] == nt_ref(nt, in, "body") &&
+            is_enumerable_module_name(nt_str(nt, nt_ref(nt, in, "constant_path"), "name")) &&
+            (rank[in] > g_ena[i].rank || (rank[in] == g_ena[i].rank && kfa_call_after(nt, par, g_ena[i].stmt, stmt)))) g_ena[i].od_later = 1;
+        else if (!own) g_ena[i].off = 1;
+        else if (!def) g_ena[i].od_member = 1;
+      }
+    }
+  }
+  free(by_od); free(next);
+}
+/* The aliases of the top-level `module Enumerable` bodies; rank is each top statement's place in load order, + 1 */
+static void ena_collect(NodeTable *nt, const int *tb, int tn, int *rank) {
+  int cap = 0;
+  free(g_ena); g_ena = NULL; g_ena_n = 0; g_ena_lazy = g_ena_mm = 0; g_ena_ncalls = 0;
+  for (int i = 0; i < tn; i++) {
+    rank[tb[i]] = i + 1;
+    int cp = nt_kind(nt, tb[i]) == NK_ModuleNode && !nt_int(nt, tb[i], "node_bi", 0) ? nt_ref(nt, tb[i], "constant_path") : -1;
+    if (cp < 0 || !is_enumerable_module_name(nt_str(nt, cp, "name")) || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) continue;
+    int body = nt_ref(nt, tb[i], "body"), bn = 0;
+    const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++) {
+      const char *nw = NULL, *od = NULL;
+      alias_pair_names(nt, bb[k], &nw, &od);
+      if (!nw || !od || sp_streq(nw, od) || sp_streq(od, "to_set") || sp_streq(od, "to_h")) continue;   /* (their calls take another shape before the types are known) */
+      SP_VEC_ENSURE(g_ena, cap, g_ena_n + 1, 8);
+      g_ena[g_ena_n++] = (EnumNameAlias){ nt_name_hold(nt, nw), nt_name_hold(nt, od), bb[k], i + 1, 0, 0 };
+    }
+  }
+}
+/* An alias of an alias is one of the builtin; an old name Enumerable has no builtin of, or a new one Ruby has a
+   method of, is left */
+static void ena_settle(NodeTable *nt) {
+  int n = g_ena_n;
+  EnumNameAlias *seq = sp_xmalloc(sizeof *seq * (size_t)(n + 1));
+  memcpy(seq, g_ena, sizeof *seq * (size_t)n);
+  qsort(g_ena, (size_t)n, sizeof *g_ena, ena_cmp);
+  for (int i = 0; i + 1 < n; i++) if (sp_streq(g_ena[i].nw, g_ena[i + 1].nw)) g_ena[i].off = g_ena[i + 1].off = 1;
+  for (int i = 0; i < n; i++) {   /* (in load order) */
+    EnumNameAlias *a = ena_find(seq[i].nw);
+    if (a->off) continue;
+    if (!builtin_answers_ahead_of("Enumerable", a->od, NULL)) {
+      EnumNameAlias *b = ena_find(a->od);
+      if (b && !b->off && builtin_answers_ahead_of("Enumerable", b->od, NULL) && b->rank <= a->rank &&
+          (b->rank < a->rank || kfa_call_after(nt, nt_parents(nt), b->stmt, a->stmt))) a->od = b->od;
+      else a->off = 1;
+    }
+    if (builtin_some_class_answers_ahead_of(a->nw, NULL) || builtin_answers_ahead_of("Enumerable", a->nw, NULL)) a->off = 1;
+  }
+  free(seq);
+}
+/* Does call id run after alias a? A def's call does where nothing has run by then; first is the rank of the first
+   top statement that may run a method. */
+static int ena_runs_after(const NodeTable *nt, const int *par, const int *rank, int n0, const EnumNameAlias *a, int id, int first) {
+  int in_def = 0, p = id;
+  for (; p >= 0 && !(p < n0 && rank[p]); p = par[p]) if (nt_kind(nt, p) == NK_DefNode) in_def = 1;
+  if (p < 0) return 0;
+  if (rank[p] != a->rank) return rank[p] > a->rank || (in_def && a->rank <= first);
+  return in_def || kfa_call_after(nt, par, a->stmt, id);
+}
+/* Is self at id an instance of a class body's class? */
+static int ena_self_instance(const NodeTable *nt, const int *par, int id) {
+  int def = 0;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode) { if (nt_ref(nt, p, "receiver") >= 0) return 0; def = 1; }
+    else if (k == NK_BlockNode && !def && par[p] >= 0) {
+      const char *n = nt_str(nt, par[p], "name");
+      size_t l = n ? strlen(n) : 0;
+      if (l > 5 && (sp_streq(n + l - 5, "_eval") || sp_streq(n + l - 5, "_exec"))) return 0;
+    }
+    if (k == NK_ClassNode) return def;
+    if (k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  }
+  return 0;
+}
+/* Does Enumerable's od take n arguments? 0 too for a count only the run knows: the builtins do not check each one. */
+static int ena_takes_args(const NodeTable *nt, const char *od, const int *av, int n) {
+  static const char *const for_each[] = { "to_a", "entries", "to_h", "each_entry", "each_with_index", "reverse_each", NULL };
+  int ar = 0;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (k == NK_SplatNode || k == NK_KeywordHashNode || k == NK_ForwardingArgumentsNode) return 0;
+  }
+  for (int i = 0; for_each[i]; i++) if (sp_streq(od, for_each[i])) return n == 0;   /* (each's arguments) */
+  if (sp_streq(od, "zip")) return 1;
+  /* (a named method's call in place of the Symbol may have no C for the receiver's elements) */
+  if (is_reduce_alias(od) && n && nt_kind(nt, av[n - 1]) == NK_SymbolNode && !is_binary_operator(nt_str(nt, av[n - 1], "value"))) return 0;
+  if (!builtin_enumerable_arity(od, &ar)) return 0;
+  return ar >= 0 ? n == ar : n >= -ar - 1 && n <= (is_reduce_alias(od) ? 2 : 1);
+}
+int desugar_enum_method_aliases(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, any = 0, changed = 0;
+  g_ena_n = g_ena_ncalls = 0;
+  g_ena_n0 = n0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path");
+    if (cp >= 0 && !nt_int(nt, m, "node_bi", 0) && is_enumerable_module_name(nt_str(nt, cp, "name"))) any = 1;
+  }
+  if (!any) return 0;
+  int tn = 0, *tb = prog_top_seq(c, &tn, NULL), *rank = sp_xcalloc((size_t)n0 + 1, sizeof *rank);
+  ena_collect(nt, tb, tn, rank);
+  if (g_ena_n) {
+    const int *par = nt_parents(nt);
+    ena_settle(nt);
+    ena_drop_defined(nt, par, rank, n0);
+    int first = 0;
+    while (first < tn && ena_inert(nt, tb[first])) first++;
+    first++;
+    int ncall = 0, own_send = -1;
+    const int *calls0 = nt_nodes_of_kind(nt, NK_CallNode, &ncall);
+    int *calls = sp_xmalloc(sizeof(int) * (size_t)(ncall + 1));
+    memcpy(calls, calls0, sizeof(int) * (size_t)ncall);
+    for (int i = 0; i < ncall; i++) {
+      int id = calls[i], ac = 0;
+      const char *cn = nt_str(nt, id, "name");
+      const int *av = nt_call_args(nt, id, &ac);
+      int snd = ena_send_word(cn) && ac > 0;
+      const EnumNameAlias *a = ena_find(snd ? sym_or_str_literal(nt, av[0]) : cn);
+      if (!a || a->off || nt_int(nt, id, "node_bi", 0) || (par[id] >= 0 && nt_kind(nt, par[id]) == NK_DefinedNode) || !ena_takes_args(nt, a->od, av + snd, ac - snd) ||
+          !ena_runs_after(nt, par, rank, n0, a, id, first)) continue;
+      int rv = nt_ref(nt, id, "receiver");
+      if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && !ena_self_instance(nt, par, id)) continue;
+      if (snd && own_send < 0)
+        own_send = program_defines_name(nt, n0, "send") || program_defines_name(nt, n0, "public_send") || program_defines_name(nt, n0, "__send__");
+      if (snd && own_send) continue;
+      if (snd) {
+        int *rest = sp_xmalloc(sizeof(int) * (size_t)ac);
+        memcpy(rest, av + 1, sizeof(int) * (size_t)(ac - 1));
+        if (ac > 1) nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rest, ac - 1);
+        else nt_node_set_ref(nt, id, "arguments", -1);
+        free(rest);
+      }
+      nt_node_set_str(nt, id, "name", a->od);
+      nt_node_set_int(nt, id, "enum_name_alias", 1);
+      nt_node_set_str(nt, id, "written_name", a->nw);
+      g_ena_ncalls++;
+      changed = 1;
+    }
+    free(calls);
+  }
+  free(tb); free(rank);
+  return changed;
+}
+/* May a boxed receiver's class answer the old name of a other than by Enumerable? */
+static int ena_boxed_differs(Compiler *c, const EnumNameAlias *a) {
+  if (a->od_member || a->od_later || g_ena_mm || builtin_alias_answers_differ(a->od, g_ena_lazy)) return 1;
+  int differs = 0;
+  mtab_enter(c);   /* (a survey of the classes' own defs of either name: no call's question) */
+  for (int k = 0; k < c->nclasses && !differs; k++)
+    differs = k != c->toplevel_class && !c->classes[k].is_native_class && !is_enumerable_module_name(c->classes[k].name) &&
+              (comp_method_in_class(c, k, a->od) >= 0 || comp_method_in_class(c, k, a->nw) >= 0);
+  mtab_leave(c);
+  return differs;
+}
+/* What call id evaluates last ahead of the call, where its arguments run code: the last argument's or the `&expr`'s
+   value; -1 where they run none, or for a form not taken apart */
+static int ena_last_arg(Compiler *c, int id, int moved) {
+  const NodeTable *nt = c->nt;
+  int n = 0, blk = nt_ref(nt, id, "block"), runs = 0;
+  const int *av = nt_call_args(nt, id, &n);
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0 &&
+      subtree_has_side_effect(c, nt_ref(nt, blk, "expression"))) return nt_ref(nt, blk, "expression");
+  for (int i = moved; i < n; i++) runs |= subtree_has_side_effect(c, av[i]);
+  if (!runs) return -1;
+  int last = av[n - 1];
+  if (nt_kind(nt, last) == NK_SplatNode) last = nt_ref(nt, last, "expression");
+  return last < 0 || nt_kind(nt, last) == NK_KeywordHashNode ? -1 : last;
+}
+/* (t = recv; t.nw unless t.is_a?(Enumerable); t), for a boxed receiver: the call without Enumerable behind it is the
+   alias's, whose NoMethodError names it. raises: raise NotImplementedError if t.is_a?(Enumerable) instead.
+   last: the value the call evaluates last, which the test stands behind: the result is t = recv, and *behind gets
+   (u = last; t.nw unless t.is_a?(Enumerable); u). */
+static int ena_guard(Compiler *c, int id, int recv, const EnumNameAlias *a, int raises, int last, int *behind) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = comp_scope_of(c, id);
+  int at = nt->count;
+  char tn[64];
+  snprintf(tn, sizeof tn, "__ena_r%d", id);
+  int w = an_temp_node(nt, sc, tn, recv), en = ast_const_read(nt, "Enumerable");
+  int is = ast_call(nt, an_temp_node(nt, sc, tn, -1), "is_a?", ast_args(nt, &en, 1));
+  nt_mark_builtin_call(nt, is);
+  int miss, un = nt_new_node(nt, raises ? "IfNode" : "UnlessNode");
+  if (raises) {
+    char msg[400];
+    snprintf(msg, sizeof msg, "spinel: '%s', an alias of Enumerable's '%s', is not supported on this receiver: the program defines '%s' for it", a->nw, a->od, a->od);
+    int av[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+    miss = ast_call(nt, -1, "raise", ast_args(nt, av, 2));
+    nt_mark_builtin_call(nt, miss);
+  }
+  else {
+    miss = ast_call(nt, an_temp_node(nt, sc, tn, -1), a->nw, -1);
+    nt_set_safe_nav(nt, miss, nt_safe_nav(nt, id));   /* (`v&.nw` finds no method missing on nil) */
+  }
+  nt_node_set_ref(nt, un, "predicate", is);
+  nt_node_set_ref(nt, un, "statements", ast_stmts(nt, &miss, 1));
+  int g;
+  nt_node_set_int(nt, id, "ena_test", un);
+  if (last >= 0) {
+    char un2[64];
+    snprintf(un2, sizeof un2, "__ena_a%d", id);
+    int st[3] = { an_temp_node(nt, sc, un2, last), un, an_temp_node(nt, sc, un2, -1) };
+    *behind = ast_paren(nt, ast_stmts(nt, st, 3));
+    g = ast_paren(nt, ast_stmts(nt, &w, 1));
+  }
+  else {
+    int st[3] = { w, un, an_temp_node(nt, sc, tn, -1) };
+    g = ast_paren(nt, ast_stmts(nt, st, 3));
+  }
+  comp_grow_node_arrays(c);
+  for (int j = at; j < nt->count; j++) nt_copy_loc(nt, j, id);
+  comp_stamp_nodes_from(c, at, id);
+  return g;
+}
+static void ena_replace_last(NodeTable *nt, int id, int from, int to) {
+  int n = 0, blk = nt_ref(nt, id, "block");
+  const int *av = nt_call_args(nt, id, &n);
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") == from) nt_node_set_ref(nt, blk, "expression", to);
+  else if (n && nt_kind(nt, av[n - 1]) == NK_SplatNode && nt_ref(nt, av[n - 1], "expression") == from) nt_node_set_ref(nt, av[n - 1], "expression", to);
+  else nt_replace_child(nt, nt_ref(nt, id, "arguments"), from, to);
+}
+/* Gives call id, which desugar_enum_method_aliases renamed, the alias's name back where its receiver's class does not
+   run Enumerable's method, or one like it, for the old name; 1 where it did */
+static int enum_name_alias_check(Compiler *c, int id, signed char *boxed) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const EnumNameAlias *a = ena_find(nt_str(nt, id, "written_name"));
+  if (!a) return 0;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0, moved = 0, wrapped = 0;   /* moved: the call is one of its builtin's copy by now */
+  const int *av = nt_call_args(nt, id, &ac);
+  if (recv < 0 && ac && !strncmp(nt_str(nt, id, "name"), "__enum_", 7)) { recv = av[0]; moved = 1; }
+  /* (an includer's own Array, which the analysis made: the call was on the includer) */
+  for (int in; recv >= 0 && nt_kind(nt, recv) == NK_CallNode && (nt_int(nt, recv, "made_to_a", 0) || nt_str(nt, recv, "enum_recv") ||
+       nt_str(nt, recv, "enum_each_wrap") || !strncmp(nt_str(nt, recv, "name"), "__enum_to_a", 11)); recv = in) {
+    int n = 0; const int *v = nt_call_args(nt, recv, &n);
+    in = nt_ref(nt, recv, "receiver");
+    if (in < 0 && n) in = v[0];
+    if (in < 0) break;
+    wrapped = 1;
+  }
+  TyKind rt = TY_UNKNOWN;
+  int ci = -1, cn = -1, bad = 0, own_od = 0;
+  const char *cls = NULL;
+  if (recv < 0) {
+    Scope *s = comp_scope_of(c, id);
+    ci = s ? s->class_id : -1;
+    if (ci < 0) return 0;
+  }
+  else {
+    rt = infer_type(c, recv);
+    if (rt == TY_UNKNOWN || (rt == TY_NIL && nt_safe_nav(nt, id))) return 0;   /* (`nil&.nw` is nil by either name) */
+    if (ty_is_object(rt)) ci = ty_object_class(rt);
+  }
+  if (ci >= 0) {
+    if (ci >= c->nclasses) return 0;
+    int def = -1, arr = comp_ary_root(c, ci) >= 0;
+    mtab_enter(c);   /* (the class's defs of the two names, compared: the call's own answer is asked once it has its name) */
+    int n = comp_method_in_chain(c, ci, a->nw, &def), o = comp_method_in_chain(c, ci, a->od, &def);
+    mtab_leave(c);
+    /* (with a method of the old name in the class, the alias's lookup answers it) */
+    int own_nw = n >= 0 && n != o;
+    own_od = !own_nw && !arr && an_enum_reaches(c, ci) != 0 && o >= 0 && def != c->toplevel_class &&
+             !(o < c->nscopes && c->scopes[o].def_node >= 0 && nt_str(nt, c->scopes[o].def_node, "synth")) &&
+             !sp_streq(c->classes[def].name, "Set");   /* (Set's own, and those made for a Struct, answer as Enumerable's do) */
+    bad = own_nw || own_od || a->od_member || !(arr || an_enum_reaches(c, ci) == 1) ||
+          (arr && sp_streq(a->od, "to_a")) ||
+          (c->classes[ci].is_struct && builtin_answers_ahead_of("Struct", a->od, "Enumerable"));
+    for (int k = ci; k >= 0 && !bad; k = c->classes[k].parent)
+      bad = !sp_streq(c->classes[k].name, "Array") && builtin_answers_ahead_of(c->classes[k].name, a->od, "Enumerable");
+  }
+  else if (ty_is_array(rt)) { cn = CORE_ARRAY; bad = sp_streq(a->od, "to_a"); }
+  else if (ty_is_hash(rt)) { cn = CORE_HASH; cls = "Hash"; }
+  else if (rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) { cn = CORE_RANGE; cls = "Range"; }
+  else if (rt == TY_ENUMERATOR) { cn = CORE_ENUMERATOR; cls = "Enumerator"; bad = sp_streq(a->od, "each_with_index") || sp_streq(a->od, "each_entry") ||
+          (nt_ref(nt, id, "block") < 0 && (sp_streq(a->od, "find") || sp_streq(a->od, "detect"))); }
+  else if (rt == TY_POLY) {
+    signed char *m = &boxed[a - g_ena];
+    if (!*m) *m = ena_boxed_differs(c, a) ? 1 : -1;
+    bad = *m > 0 || (nt_ref(nt, id, "block") < 0 && (sp_streq(a->od, "each_with_index") || sp_streq(a->od, "each_entry")));
+  }
+  else bad = 1;
+  if (cn >= 0 && !bad)
+    bad = (a->od_later && !(cn == CORE_ARRAY && builtin_answers_ahead_of("Array", a->od, "Enumerable"))) ||   /* (Array's own is not the later def) */
+          (cls && builtin_answers_ahead_of(cls, a->od, "Enumerable")) || an_reopen_owner_named(c, id, cn, a->od) >= 0 ||
+          an_reopen_owner_named(c, id, cn, a->nw) >= 0;
+  if (!bad) {
+    /* 1: no guard; 2: one; 3: taken away, as the receiver's class got known; 4: one again, which stays */
+    int state = (int)nt_int(nt, id, "enum_name_alias", 0), args = nt_ref(nt, id, "arguments"), was = (int)nt_int(nt, id, "ena_recv", -1);
+    if (state == 2 && rt != TY_POLY && !wrapped && was >= 0) {
+      int last = (int)nt_int(nt, id, "ena_last", -1), behind = (int)nt_int(nt, id, "ena_behind", -1);
+      if (moved) nt_replace_child(nt, args, recv, was);
+      else nt_node_set_ref(nt, id, "receiver", was);
+      if (behind >= 0) ena_replace_last(nt, id, behind, last);
+      nt_subtree_blank(nt, (int)nt_int(nt, id, "ena_test", -1));   /* (the test, which holds none of the program's nodes) */
+      nt_node_set_int(nt, id, "enum_name_alias", 3);
+      return 1;
+    }
+    if (wrapped || rt != TY_POLY || state == 2 || state == 4) return 0;
+    int last = ena_last_arg(c, id, moved), behind = -1;
+    int g = ena_guard(c, id, recv, a, 0, last, &behind);
+    if (moved) nt_replace_child(nt, args, recv, g);
+    else nt_node_set_ref(nt, id, "receiver", g);
+    if (behind >= 0) ena_replace_last(nt, id, last, behind);
+    nt_node_set_int(nt, id, "ena_recv", recv);
+    nt_node_set_int(nt, id, "ena_last", last);
+    nt_node_set_int(nt, id, "ena_behind", behind);
+    nt_node_set_int(nt, id, "enum_name_alias", state + 1);
+    return 1;
+  }
+  if (moved) {
+    int *rest = sp_xmalloc(sizeof(int) * (size_t)ac);
+    memcpy(rest, av + 1, sizeof(int) * (size_t)(ac - 1));
+    if (ac > 1) nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", rest, ac - 1);
+    else nt_node_set_ref(nt, id, "arguments", -1);
+    free(rest);
+  }
+  if (moved || wrapped) nt_node_set_ref(nt, id, "receiver", recv);
+  /* (the bare alias would run the class's own method of the old name) */
+  if (own_od && recv >= 0) nt_node_set_ref(nt, id, "receiver", ena_guard(c, id, recv, a, 1, -1, NULL));
+  nt_node_set_str(nt, id, "name", a->nw);
+  nt_node_set_int(nt, id, "enum_name_alias", 0);
+  if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, id, "orig_name", a->nw);
+  return 1;
+}
+/* A renamed call that a pass wrote as another expression: its mark goes to the calls made for it in there */
+static void enum_name_alias_follow(NodeTable *nt, NodeKind kind) {
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, kind, &n);
+  for (int i = 0; i < n; i++) {
+    int id = v[i], m = 0;
+    if (!nt_int(nt, id, "enum_name_alias", 0)) continue;
+    const char *w = nt_str(nt, id, "written_name");
+    const EnumNameAlias *a = w ? ena_find(w) : NULL;
+    int *in = a ? nt_subtree_ids(nt, &id, 1, &m) : NULL;
+    for (int j = 0; j < m; j++)
+      if (in[j] >= g_ena_n0 && nt_kind(nt, in[j]) == NK_CallNode && sp_streq(nt_str(nt, in[j], "name"), a->od) &&
+          !nt_str(nt, in[j], "written_name") && !nt_int(nt, in[j], "node_bi", 0)) {
+        nt_node_set_int(nt, in[j], "enum_name_alias", 1);
+        nt_node_set_str(nt, in[j], "written_name", w);
+      }
+    free(in);
+    nt_node_set_int(nt, id, "enum_name_alias", 0);
+  }
+}
+/* Checks each renamed call, and the copies made of them */
+static int enum_name_alias_checks(Compiler *c) {
+  int changed = 0;
+  if (!g_ena_ncalls) return 0;
+  enum_name_alias_follow((NodeTable *)c->nt, NK_ParenthesesNode);
+  enum_name_alias_follow((NodeTable *)c->nt, NK_IfNode);
+  enum_name_alias_follow((NodeTable *)c->nt, NK_BeginNode);
+  signed char *boxed = sp_xcalloc((size_t)g_ena_n + 1, 1);
+  int n = 0;
+  const int *v = nt_nodes_of_kind(c->nt, NK_CallNode, &n);
+  int *calls = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  memcpy(calls, v, sizeof(int) * (size_t)n);
+  for (int i = 0; i < n; i++) if (nt_int(c->nt, calls[i], "enum_name_alias", 0)) changed |= enum_name_alias_check(c, calls[i], boxed);
+  free(calls); free(boxed);
+  return changed;
+}
+
 /* A class body's `-> { public }.call` or `proc { private }.call`: the lambda runs at once, so its visibility word sets
    the body's default for the defs after it (and its `attr_accessor :n` defines n and n=), as `tap { public }` does (a block in the body shares the body's frame; the
    record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
@@ -22195,6 +22690,7 @@ static int fwd_blk_param_read_elsewhere(Compiler *c, Scope *ms, const char *name
    the temp ahead of the call it branches. */
 static int fwd_stable_operand(Compiler *c, int e);
 static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
+enum { FWD_SAFE_TEMP = 1 << 13 };   /* (the receiver of a `&.` call taken apart: a number no operand of the call has) */
 static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns) {
   NodeTable *nt = (NodeTable *)c->nt;
   char tn[128];
@@ -24520,6 +25016,31 @@ static int fwd_enum_copy_call(const NodeTable *nt, int id) {
   return nm && !strncmp(nm, "__enum_", 7) && nt_ref(nt, id, "receiver") < 0;
 }
 
+/* `v&.m(args, &e)` whose e runs code, as `v.nil? ? nil : v.m(args, &e)`, v read once: the forward puts e ahead of the
+   call, and for a nil v neither e nor an argument runs */
+static void fwd_split_safe_nav(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, encl = c->nscope[id], owner = id, rv = nt_ref(nt, id, "receiver"), stm[3], ns = 0, r = rv;
+  while (nt_kind(nt, rv) == NK_CallNode && (nt_str(nt, rv, "enum_hop") || nt_str(nt, rv, "enum_recv")) && nt_ref(nt, rv, "receiver") >= 0) {
+    owner = rv;
+    rv = nt_ref(nt, rv, "receiver");
+  }
+  if (bo_may_act(c, rv) || !fwd_stable_operand(c, rv)) {
+    r = fwd_hoist_temp(c, id, FWD_SAFE_TEMP, rv, stm, &ns);
+    nt_node_set_ref(nt, owner, "receiver", r);
+    if (nt_int(nt, id, "enum_self_result", -1) == rv) nt_node_set_int(nt, id, "enum_self_result", r);
+  }
+  else r = rv;
+  int test = fwd_new_call(nt, nt_clone_subtree(nt, r), "nil?", -1), nilv = nt_new_node(nt, "NilNode");
+  nt_mark_builtin_call(nt, test);
+  nt_set_safe_nav(nt, id, 0);
+  comp_stamp_new_scope(c, base, encl);
+  fwd_wrap_call(c, id, stm, ns);
+  stm[ns] = mm_if_call(nt, id, test, nilv, stm[ns], NULL);
+  nt_node_set_arr(nt, nt_ref(nt, id, "body"), "body", stm, ns + 1);
+  comp_stamp_new_scope(c, base, encl);
+}
+
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -25215,6 +25736,11 @@ int desugar_value_callable_forwards(Compiler *c) {
         strncmp(nt_str(nt, ex, "name"), "__tpconv_", 9) != 0 && fwd_local_may_nil_d(c, ex, 0, 1)) {
       convert = conv_ahead = 1;
       hoist = 1;
+    }
+    if (hoist && !anon && nt_safe_nav(nt, id) && recv >= 0 && !nt_str(nt, id, "dyn_name") && bo_may_act(c, ex)) {
+      fwd_split_safe_nav(c, id);
+      changed = 1;
+      continue;
     }
     int base = nt->count;
     /* (whether the forward is the method's own block, asked of the callable
@@ -37267,6 +37793,8 @@ int desugar_match_block(Compiler *c) {
    back to the one written, whose blockless Enumerator says it. */
 void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
   const char *w = nt_str(nt, id, "written_name");
+  const EnumNameAlias *a = nt_int(nt, id, "enum_name_alias", 0) ? ena_find(w) : NULL;   /* (written as an alias's) */
+  if (a) w = a->od;
   if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
@@ -38788,6 +39316,7 @@ static const EnumArmClasses *enum_arm_classes(Compiler *c, EnumArmMemo *m, const
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
+  int restored = enum_name_alias_checks(c);
   if (g_enum_alias_bare_n) enum_alias_bare_refuse(c);
   int n0 = nt->count;
   int changed = 0;
@@ -38845,13 +39374,13 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
     bec_cache.nt = nt; bec_cache.count = n0; bec_cache.version = nt->version;
     bec_cache.edits = nt->edits; bec_cache.nenum = sp_builtin_enum_names_n;
   }
-  if (bec_cache.ncalls == 0) return 0;
+  if (bec_cache.ncalls == 0) return restored;
   unsigned char *in_default = bec_cache.in_default;
   unsigned char *chained = bec_cache.chained;
   /* a call's arm classes (below), and whether each is tested exactly: one
      entry per class at most */
   int *defcls = (int *)malloc(sizeof(int) * 2 * (size_t)(c->nclasses + 1));
-  if (!defcls) return 0;
+  if (!defcls) return restored;
   int *exact = defcls + c->nclasses + 1;
   int fi_own = -1;  /* find_index_program_own, read once when needed */
   int ncalls = bec_cache.ncalls;
@@ -39669,7 +40198,7 @@ done:
   for (int i = 0; i < arms.n; i++) { free(arms.e[i].qn); free(arms.e[i].k); }
   free(arms.e);
   free(defcls);
-  return changed;
+  return changed || restored;
 }
 int desugar_builtin_enum_calls(Compiler *c) {
   /* the variable-site index held for the pass, as in the method_missing
@@ -55986,8 +56515,9 @@ static int dsend_miss_defer(Compiler *c, int p, int id, int r, const char *nm, c
   return 1;
 }
 int desugar_missing_method_calls(Compiler *c) {
+  int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
-  if (!c->cls_fact) return 0;
+  if (!c->cls_fact) return renamed;
   int str_class = comp_core_class(c, CORE_STRING);
   int str_missing = str_class >= 0;
   int nc = c->nclasses;
@@ -56016,7 +56546,7 @@ int desugar_missing_method_calls(Compiler *c) {
   if (!mm_any && !str_missing) {
     free(mm_cls_cache);
     free(mm_bits);
-    return 0;
+    return renamed;
   }
   unsigned long long work = nt_work_now();
   int n0 = nt->count, changed = 0, *parent = NULL, *rsel = NULL, rcap = 0, pmax = n0;   /* pmax: the nodes the parent map holds (an earlier split makes more) */
@@ -56752,7 +57282,7 @@ int desugar_missing_method_calls(Compiler *c) {
   free(mm_cls_cache);
   free(mm_bits);
   nt_work_step("desugar_missing_method_calls", work);
-  return changed;
+  return changed | renamed;
 }
 
 /* `v.m(a)` on a Class value (held in a variable, answered by a call) that

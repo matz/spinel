@@ -3182,10 +3182,14 @@ spinel: 1 refusal, nothing written
 == test/reject/dynamic_send_then_refusal.rb [promote] rc=1
 spinel: test/reject/dynamic_send_then_refusal.rb:15: Proc#ruby2_keywords is not supported: it is a shim for the Ruby 2.x-to-3.0 keyword-argument transition, and spinel targets modern keyword semantics, so it has nothing to toggle (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/enumerable_reopen_alias_of_builtin_name.rb [default] rc=1
-spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
-== test/reject/enumerable_reopen_alias_of_builtin_name.rb [promote] rc=1
-spinel: test/reject/enumerable_reopen_alias_of_builtin_name.rb:16: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_of_hash_own_method.rb [default] rc=1
+spinel: test/reject/enum_alias_of_hash_own_method.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_of_hash_own_method.rb [promote] rc=1
+spinel: test/reject/enum_alias_of_hash_own_method.rb:5: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_then_def_of_old_name.rb [default] rc=1
+spinel: test/reject/enum_alias_then_def_of_old_name.rb:8: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
+== test/reject/enum_alias_then_def_of_old_name.rb [promote] rc=1
+spinel: test/reject/enum_alias_then_def_of_old_name.rb:8: an alias in a reopened Enumerable of a method the same body does not define, called on an Array, a Hash, a Range or an Enumerator, is not supported
 == test/reject/enumerable_reopen_struct_block_include.rb [default] rc=1
 spinel: test/reject/enumerable_reopen_struct_block_include.rb:5: unsupported call: node N (CallNode `map`) recv=-/ty-1 argc=0
 spinel: 1 refusal, nothing written

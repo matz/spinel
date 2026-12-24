@@ -5988,7 +5988,7 @@ static int an_enum_reaches_v(Compiler *c, int ci, unsigned char *seen, int allow
   return 0;
 }
 /* Tri-state Enumerable reachability: 1 definite, -1 conditional only, 0 never. */
-static int an_enum_reaches(Compiler *c, int ci) {
+int an_enum_reaches(Compiler *c, int ci) {
   if (ci < 0 || ci >= c->nclasses) return 0;
   unsigned char *seen = calloc((size_t)c->nclasses, 1);
   if (!seen) return 0;
@@ -55249,6 +55249,7 @@ static void an_phase_desugar_register(Compiler *c) {
   /* MULTILINE in class Regexp -> Regexp::MULTILINE, ahead of the passes that make a class body of a class_eval
      block, which opens no scope for a constant */
   AN_STEP_V("desugar_reopened_builtin_constants", desugar_reopened_builtin_constants(c));
+  AN_STEP_V("desugar_enum_method_aliases", desugar_enum_method_aliases(c));   /* module Enumerable; alias m2 map; end; a.m2 { } -> a.map { } */
   /* Enumerable.module_eval { defs } -> module Enumerable; defs; end, read as the program's reopening by every pass below */
   AN_STEP_V("desugar_called_class_lambda", desugar_called_class_lambda(c));   /* -> { class String ... end }.call -> tap { class String ... end } */
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */

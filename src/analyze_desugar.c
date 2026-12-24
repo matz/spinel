@@ -17190,7 +17190,6 @@ int desugar_method_call_runtime_name(Compiler *c) {
   return changed;
 }
 
-static int program_defines_method_named(Compiler *c, const char *name);
 static int desugar_dynamic_method_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -17257,8 +17256,9 @@ static int desugar_dynamic_method_inner(Compiler *c) {
       int ncand = 0, ndef = 0;
       char **cand = dsend_candidates_ex(c, &ncand, &ndef);
       for (int k = 0; k < ncand; k++) {
-        /* (not a method of the program's, a top-level def among them, Object's private: its arms are the receiver's
-           classes' above) */
+        /* (not a top-level def, Object's private: its arms are the receiver's classes' above. A method of the
+           program's of the name is one too where a held class has it, and the dedup keeps it once; a module
+           nothing mixes into the builtin does not take the builtin's answer away) */
         /* (a Kernel function's name only where no held class defines its own: Array#select is one) */
         int own_def = 0;
         for (int h = 0; h < nheld && !own_def; h++) {
@@ -17274,8 +17274,7 @@ static int desugar_dynamic_method_inner(Compiler *c) {
           free(cand[k]);
           continue;
         }
-        if (anh_has(&bseen, cand[k]) && !kernel_only &&
-            !program_defines_method_named(c, cand[k]) && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
+        if (anh_has(&bseen, cand[k]) && !kernel_only && call_target(c, id, -1, cand[k], CT_TOP, NULL) < 0)
           dsend_add_name(&own, &nown, &cap, &seen, cand[k]);
         free(cand[k]);
       }

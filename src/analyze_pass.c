@@ -28786,13 +28786,43 @@ static int splice_reset_marker(NodeTable *nt, int blk, int body) {
   nt_node_set_int(nt, rs, "reset_blk", blk + 1);
   return rs;
 }
+/* Does block blk take a parameter besides required ones: optional, rest,
+   post or keyword? */
+static int block_has_defaulted_params(const NodeTable *nt, int blk) {
+  int bp = nt_ref(nt, blk, "parameters");
+  int ps = bp >= 0 && nt_kind(nt, bp) == NK_BlockParametersNode ? nt_ref(nt, bp, "parameters") : -1;
+  if (ps < 0) return 0;
+  int no = 0, npo = 0, nk = 0;
+  nt_arr(nt, ps, "optionals", &no);
+  nt_arr(nt, ps, "posts", &npo);
+  nt_arr(nt, ps, "keywords", &nk);
+  return no || npo || nk || nt_ref(nt, ps, "rest") >= 0 || nt_ref(nt, ps, "keyword_rest") >= 0;
+}
+/* May the program have a method of its own named nm? Written as a def, a
+   Symbol or a String (an alias's and a define_method's name), or a name
+   only the run knows given to what makes a method. A call of nm is none. */
+static int program_may_name_method(const NodeTable *nt, const char *nm) {
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *v = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                    : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (v && sp_streq(v, nm)) return 1;
+    if (k == NK_AliasMethodNode && nt_kind(nt, nt_ref(nt, id, "new_name")) != NK_SymbolNode) return 1;
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    if (cn && ac && (is_alias_method_name(cn) || is_define_method_name(cn) || is_attr_decl_reader(cn)) &&
+        !nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) return 1;
+  }
+  return 0;
+}
 int desugar_class_eval_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
   int n0 = nt->count;
   int *calls, ncalls = an_calls_named_if(c, is_eval_exec_family, n0, &calls);
   int *parent_map = NULL;
-  int own_ie = -1;
+  int own_ie = -1, own_iexec = -1;
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -28864,6 +28894,18 @@ int desugar_class_eval_value(Compiler *c) {
                       c->scopes[encl0].class_id == rci && c->scopes[encl0].is_cmethod;
     if ((site >= 0 || !same_cls_sg) && cev_body_has_own_ivar(c, body)) continue;
 
+    /* The splice binds required parameters alone, so an optional, rest or
+       keyword one with no argument read nil: instance_exec's splice, which
+       binds a block's parameters as a yield does, takes such a class_exec */
+    if ((is_class_exec_name(nm) || sp_streq(nm, "instance_exec")) && block_has_defaulted_params(nt, blk)) {
+      if (!sp_streq(nm, "instance_exec") && own_iexec < 0) own_iexec = program_may_name_method(nt, "instance_exec");
+      /* (not where the program may have a method of that name, which the renamed call would reach) */
+      if (sp_streq(nm, "instance_exec") || !own_iexec) {
+        nt_node_set_str(nt, id, "name", "instance_exec");
+        changed = changed || !sp_streq(nm, "instance_exec");
+        continue;
+      }
+    }
     /* the block's params bind the exec args; collect their names */
     const char *pnames[8]; int pnodes[8], pvals[8]; int np = 0;
     {

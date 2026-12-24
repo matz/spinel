@@ -19580,6 +19580,13 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
        the builtin arm are scanned separately for actual definitions. */
     if (is_send_family(cn) && (skip_sends || nt_int(nt, ids[i], "user_send_split", 0))) continue;
     if (cmr_mixin_of_fresh_modules_without(c, nt, ids[i], name)) continue;
+    /* an exec's arguments are the values its block is given, and the
+       definers in the block are scanned as calls of their own; a `def`
+       written there is not one of them */
+    if (is_class_exec_name(cn) || sp_streq(cn, "instance_exec")) {
+      int blk = nt_ref(nt, ids[i], "block");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !nt_subtree_has_kind(nt, blk, NK_DefNode)) continue;
+    }
     Scope *sc = comp_scope_of(c, ids[i]);
     if (sc && sc->def_node >= 0) return 1;   /* (run from a method body: when is the run's) */
     int ac = 0; const int *av = nt_call_args(nt, ids[i], &ac);

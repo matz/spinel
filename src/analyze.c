@@ -42224,7 +42224,10 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       changed |= mark_nullable_params_of_call(c, id, class_body_self_cmethod(c, id, recv, cn));
     /* a class value, boxed or not (`[Q, R].each { |o| o.cm(k: nil) }`),
        binds the class method of the name any class has */
+    /* (but a compiler-made ivar accessor on a constant is that class's alone, found above: every class has
+       one of the name, a walk of them all for each call) */
     else if (recv >= 0 && cn && nt_ref(nt, id, "arguments") >= 0 &&
+             !(mi >= 0 && is_class_ivar_accessor_name(cn) && nt_is_const_ref_kind(nt_kind(nt, recv))) &&
              (infer_type(c, recv) == TY_CLASS || infer_type(c, recv) == TY_POLY)) {
       /* (only a class with a class-side scope of the name, or a pin of the call, answers CT_OWN: asking every class for each such call was a twentieth of a large program's compile) */
       if (!c->ver_built || cplan_pinned(c, id))

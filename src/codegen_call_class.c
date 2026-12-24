@@ -2934,9 +2934,16 @@ static void emit_setter_call_for_effect(Compiler *c, int id, int shr, Buf *b) {
   int saved = g_cg.fn.setter_stmt_id;
   if (shr) g_cg.fn.setter_stmt_id = id;
   g_cg.arm.setter_value_inner++;
-  emit_call_body(c, id, b);
+  Buf call = {0};
+  emit_call_body(c, id, &call);
   g_cg.arm.setter_value_inner--;
   g_cg.fn.setter_stmt_id = saved;
+  /* (what the writer returns is discarded: no TypeError for the nil it may be) */
+  const char *s = call.p ? call.p : "";
+  size_t n = strlen(s), w = !strncmp(s, "sp_oint_arg(", 12) ? 12 : !strncmp(s, "sp_ofloat_arg(", 14) ? 14 : 0;
+  if (w && s[n - 1] == ')') buf_printf(b, "%.*s", (int)(n - w - 1), s + w);
+  else buf_puts(b, s);
+  free(call.p);
 }
 
 /* An explicit `def x=(v)` reached as `obj.x = v` in value position: the

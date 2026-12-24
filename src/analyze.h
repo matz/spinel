@@ -50,6 +50,9 @@ int call_reaches_program_method(Compiler *c, int call);
    way. */
 enum { CV_VALUE = 1, CV_SITE = 2 };
 const char *poly_recv_class_values(Compiler *c, int call);
+/* The builtin classes' ids (builtin_class_id) among the class values poly_recv_class_values bounds, *n of them (none
+   where it bounds none); valid until the next query */
+const int *poly_recv_builtin_class_values(Compiler *c, int call, int *n);
 /* Can the Class value at node recv reach a method on class k, by the
    class facts alone? Includes subclasses and universal class methods. */
 int cls_value_reaches(Compiler *c, int recv, int k);

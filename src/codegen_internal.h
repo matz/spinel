@@ -3223,6 +3223,8 @@ const char *view_call_name(Compiler *c, int node);
    emitter answers from, ELAB_GAIN_*: view_class_is_read) */
 int view_push_class_is(Compiler *c, int node, int ci);
 int view_class_is(Compiler *c, int node, unsigned reads);
+int view_push_core_class_is(Compiler *c, int node, int bid);
+const char *view_core_class_is(Compiler *c, int node, unsigned reads);
 unsigned view_class_is_read(int tok);
 /* A String bang's builtin transform borrows its wrapper's receiver.
    A substitution block publishes its own match temp back to that wrapper. */

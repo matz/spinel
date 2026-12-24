@@ -2599,6 +2599,8 @@ static void cls_value_probe_fn(Compiler *c, int id, void *ctx, Buf *nb) {
 /* Probe the ordinary Class arm or one particular class under the same
    receiver face and gap watch. A specialized arm must actually read
    a settled fact about that class. The caller owns operand bindings. */
+/* (a builtin class's arm being probed, cls_value_known_arms: its id, builtin_class_id, or 0) */
+static int g_core_arm_bid = 0;
 static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
                            ClsValueProbe *pr, Buf *out, char **pre) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -2607,7 +2609,7 @@ static int probe_class_arm(Compiler *c, int id, int cls, unsigned unsettled,
   int gap = 0;
   view_push_builtin_probe(id, &gap);
   view_push_typed_face(c, recv, TY_CLASS, 0);
-  int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : -1;
+  int vk = cls >= 0 ? view_push_class_is(c, recv, cls) : g_core_arm_bid ? view_push_core_class_is(c, recv, g_core_arm_bid) : -1;
   if (block >= 0) nt_node_set_ref(nt, id, "block", -1);
   int ok = poly_arm_probe(c, id, cls_value_probe_fn, pr, out, pre) && pr->result.as_ty != TY_UNKNOWN && !gap;
   if (block >= 0) nt_node_set_ref(nt, id, "block", block);
@@ -2805,6 +2807,27 @@ static int cls_value_known_arms(Compiler *c, int id, const PolyPlan *p, int tv, 
     }
     free(ab.p);
     if (frame >= 0) { pa_resume(frame); pa_observe(PA_TRIAL, a->key, -1, TY_UNKNOWN, ok); }
+  }
+  /* a builtin class or module the receiver holds as a value (`[Foo, String].each { |k| k.instance_methods(false) }`),
+     one the program does not reopen: the answer its constant's call gives (`String.instance_methods(false)`), kept
+     only where that emission read the class (view_core_class_is), keyed on its id */
+  int nb = 0, bids[16];
+  const int *bv = poly_recv_builtin_class_values(c, id, &nb);
+  if (nb > 16) nb = 0;
+  if (nb) memcpy(bids, bv, sizeof(int) * (size_t)nb);
+  for (int i = 0; i < nb; i++) {
+    const char *cn = builtin_class_name_of_id(bids[i]);
+    if (!cn || comp_builtin_class_named(c, cn) >= 0) continue;
+    Buf ab; memset(&ab, 0, sizeof ab);
+    g_core_arm_bid = bids[i];
+    int ok = cls_value_known_arm(c, id, -1, 0, tv, ret, &ab);
+    g_core_arm_bid = 0;
+    if (ok) {
+      if (tagged) buf_printf(b, "_t%d.tag == SP_TAG_CLASS && ", tv);
+      buf_printf(b, "_t%d.cls_id == %d ? %s : ", tv, bids[i], ab.p);
+      kept++;
+    }
+    free(ab.p);
   }
   return kept;
 }

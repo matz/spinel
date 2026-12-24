@@ -17308,7 +17308,7 @@ enum { PX_BLOCK_PARAM, PX_SYMBOL, PX_BLOCK_WRITE, PX_SUPER, PX_GVAR, PX_CVAR, PX
 typedef struct PivsFacts {
   struct PivsMemo { int ok; char *set; int *cls, ncls; int *hash, nhash, typed, sweep, builtin; unsigned drops;
            int *key_node, *key_kind, nkey, ckey;
-           int walked, has_class; char *cvals; } *memo;
+           int walked, has_class; char *cvals; int *bcls, nbcls; } *memo;
   int *memo_at;             /* per node: its call's memo entry + 1, or 0 */
                            /* three slots: classes, Hash origins, callables */
   struct { int call; uint64_t done[4]; unsigned char state[8]; } *seen;
@@ -17390,7 +17390,7 @@ void pivs_facts_free(Compiler *c) {
   PivsFacts *f = c->pivs;
   if (!f) return;
   for (int i = 0; i < f->nmemo; i++) {
-    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals); free(f->memo[i].bcls);
     free(f->memo[i].key_node); free(f->memo[i].key_kind);
   }
   free(f->memo); free(f->memo_at); free(f->seen); free(f->shared); free(f->dirty_slots);
@@ -17741,6 +17741,14 @@ static int pivs_note_class_value(Compiler *c, int v) {
     if (nmatch > 1) return 0;
     if (ci >= 0 && comp_const(c, cn)) return 0;   /* a value constant of the name */
     if (ci < 0 && builtin_class_id(cn) == 0) return 0;
+    /* (a builtin class's value by its id, for the class-value switch's arms: poly_recv_builtin_class_values) */
+    struct PivsMemo *bm = ci < 0 && f->active >= 0 ? &f->memo[f->active] : NULL;
+    int bid = bm ? builtin_class_id(cn) : 0, seen = 0;
+    for (int i = 0; bm && i < bm->nbcls; i++) seen |= bm->bcls[i] == bid;
+    if (bm && !seen) {
+      bm->bcls = sp_xrealloc(bm->bcls, sizeof(int) * (size_t)(bm->nbcls + 1));
+      bm->bcls[bm->nbcls++] = bid;
+    }
   }
   return pivs_note_class(c, ci, CV_VALUE);
 }
@@ -17776,7 +17784,9 @@ static int pivs_superclass(Compiler *c, int v, int r, int depth) {
   memcpy(was, f->memo[m].cvals, n);
   memset(f->memo[m].cvals, 0, n);
   open[nopen++] = v;
+  int nb = f->memo[m].nbcls;
   int ok = pivs_value(c, r, scratch, depth + 1);
+  f->memo[m].nbcls = nb;   /* (a builtin r's superclass is not told) */
   nopen--;
   /* r held a value of an instance: not a class's superclass */
   for (size_t k = 0; ok && k < n; k++) if (scratch[k]) ok = 0;
@@ -18852,7 +18862,7 @@ static PivsFacts *pivs_ready(Compiler *c) {
       f->memo_count == nt->count && f->memo_ver == nt->version)
     return f;
   for (int i = 0; i < f->nmemo; i++) {
-    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals);
+    free(f->memo[i].set); free(f->memo[i].cls); free(f->memo[i].hash); free(f->memo[i].cvals); free(f->memo[i].bcls);
     free(f->memo[i].key_node); free(f->memo[i].key_kind);
   }
   for (int i = 0; i < f->ndirty_slots; i++) f->memo_at[f->dirty_slots[i]] = 0;
@@ -18919,7 +18929,7 @@ static const char *pivs_call_set(Compiler *c, int call, const int **cls, int *n,
     f->hash_mode = hashes; f->active = m; f->query++;
     memset(f->memo[m].set, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
     memset(f->memo[m].cvals, 0, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
-    f->memo[m].has_class = 0;
+    f->memo[m].has_class = 0; f->memo[m].nbcls = 0;
     free(f->memo[m].cls);
     int recv = nt_ref(c->nt, call, "receiver");
     /* Kernel#String dispatches a conversion on its argument. Keep that
@@ -19137,6 +19147,15 @@ const char *poly_recv_class_values(Compiler *c, int call) {
   PivsFacts *f = c->pivs;
   int m = f->memo_at[(size_t)call * 4] - 1;
   return m >= 0 && f->memo[m].walked ? f->memo[m].cvals : NULL;
+}
+/* See analyze.h. */
+const int *poly_recv_builtin_class_values(Compiler *c, int call, int *n) {
+  *n = 0;
+  if (!poly_recv_class_values(c, call)) return NULL;
+  PivsFacts *f = c->pivs;
+  int m = f->memo_at[(size_t)call * 4] - 1;
+  *n = f->memo[m].nbcls;
+  return f->memo[m].bcls;
 }
 /* See analyze_internal.h. */
 const int *poly_recv_classes(Compiler *c, int call, int *n) {

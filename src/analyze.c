@@ -41403,6 +41403,30 @@ static int ivar_nullable_across_parents(Compiler *c) {
 }
 
 /* Propagate nilable-scalar marks through ivar writes, setters, and Struct/Data paths. */
+/* The ivar write `id` (`@x = v`, `@x &&= v`, `@x ||= v`) of a value that can be nil marks the slot. 1 when a
+   slot changed. */
+static int ivar_write_nullable(Compiler *c, int id) {
+  int v = nt_ref(c->nt, id, "value");
+  if (v < 0) return 0;
+  Scope *s = comp_scope_of(c, id);
+  int cid = s ? s->class_id : -1;
+  /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
+  if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
+  /* (a write in a block of a class body, `Struct.new(:a) do @v = nil end`, is that class's) */
+  int bcid = -1;
+  if (cid < 0 && s && !s->is_cmethod && holder_ivar_side(c, id, &bcid) == IVS_CLASS) cid = bcid;
+  if (cid < 0) cid = c->toplevel_class;
+  if (cid < 0 || cid >= c->nclasses) return 0;
+  ClassInfo *ci = &c->classes[cid];
+  int iv = comp_ivar_index(ci, nt_str(c->nt, id, "name"));
+  if (iv < 0 || ci->ivar_nullable_int[iv]) return 0;
+  if (!ty_is_int_or_float(ci->ivar_types[iv])) return 0;
+  if (!nullable_int_value(c, v) && infer_type(c, v) != TY_POLY) return 0;
+  ci->ivar_nullable_int[iv] = 1;
+  comp_touch_class(ci->idx);
+  return 1;
+}
+
 static int mark_nullable_ivar_struct_round(Compiler *c) {
   const NodeTable *nt = c->nt;
   MethodLookup ml = { .def_class = -1 };
@@ -41411,21 +41435,9 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
      including the attr_reader a caller goes through (`W.new(r.p_).v`). The
      slot keeps its scalar C type, its nil in its nil byte, so only the
      boxing has to know (#3505). */
-  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) {
-    int v = nt_ref(nt, id, "value");
-    if (v < 0) continue;
-    Scope *s = comp_scope_of(c, id);
-    int cid = s ? s->class_id : -1;
-    /* inside `r.instance_eval { @x = nil }` the ivar is the receiver's */
-    if (ie_class_of(c, id) >= 0) cid = ie_class_of(c, id);
-    if (cid < 0) cid = c->toplevel_class;
-    if (cid < 0 || cid >= c->nclasses) continue;
-    ClassInfo *ci = &c->classes[cid];
-    int iv = comp_ivar_index(ci, nt_str(nt, id, "name"));
-    if (iv < 0 || ci->ivar_nullable_int[iv]) continue;
-    if (!ty_is_int_or_float(ci->ivar_types[iv])) continue;
-    if (nullable_int_value(c, v) || infer_type(c, v) == TY_POLY) { { ci->ivar_nullable_int[iv] = 1; comp_touch_class(ci->idx); } changed = 1; }
-  }
+  NT_FOREACH_KIND(nt, NK_InstanceVariableWriteNode, id) changed |= ivar_write_nullable(c, id);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableAndWriteNode, id) changed |= ivar_write_nullable(c, id);
+  NT_FOREACH_KIND(nt, NK_InstanceVariableOrWriteNode, id) changed |= ivar_write_nullable(c, id);
   /* ... and through a multiple assignment: a target the right side can
      leave nil (`@@g, @@h = 7`, `bx.v, bx.w = nil, 6`, `o.x, o.y = 3`)
      holds that nil -- a class variable, an ivar, an attribute's ivar */

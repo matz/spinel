@@ -20636,12 +20636,22 @@ static int ver_refl_named(Compiler *c, int id) {
   if (!c->nver_refl && !c->nver_refl_priv) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   const char *q = an ? method_sym_arg(c, id) : NULL;
-  for (int i = 0; an && q && i < c->nver_entries; i++) {
+  /* (a name Ruby makes private by itself, which the builtin has on every object, answers the same whether the branch
+     ran or not where the reader does not ask for the class's own: respond_to?, or a method_defined? kin through the
+     chain) */
+  const char *rn = nt_str(c->nt, id, "name");
+  int ac = 0;
+  const int *av = call_args(c->nt, id, &ac);
+  int chain = is_respond_to_name(rn) || ac < 2 || nt_kind(c->nt, av[1]) == NK_TrueNode, other = 0, seen = 0;
+  for (int i = 0; an && i < c->nver_entries; i++) {
     const struct VerEntry *e = &c->ver_entries[i];
-    if (e->guard == VER_ENTRY_HISTORY && e->scope >= 0 && nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0) &&
-        sp_streq(e->name, q) && !instance_reads_entry(c, id, e)) return 1;
+    if (e->guard != VER_ENTRY_HISTORY || e->scope < 0 || !nt_int(c->nt, c->scopes[e->scope].def_node, "cond_def_refl", 0)) continue;
+    seen = 1;
+    if (chain && is_implicitly_private_name(e->name)) continue;
+    other = 1;
+    if (q && sp_streq(e->name, q) && !instance_reads_entry(c, id, e)) return 1;
   }
-  return (an && !q) || ver_bycount_named(c, q);
+  return (an && !q && (other || !seen)) || ver_bycount_named(c, q);
 }
 /* Is scope s a method that answers before its branch has run: a named
    entry whose name reflection does not answer (cond_def_refl), or the
@@ -29826,6 +29836,8 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
     mtab_leave(c);
     return sc >= 0 && sv == vis ? VK_SUPER : VK_KEEP;
   }
+  /* (a class's own respond_to_missing? with no version run: Kernel's, which the class object reaches, false) */
+  if (sg && cls >= 0 && sp_streq(name, RESPOND_TO_MISSING_NAME)) return farther ? VK_KEEP : VK_BUILTIN;
   if (!sg && cls >= 0 && ar >= -1 && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
   if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
@@ -31390,7 +31402,8 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]) {
   }
   int cls = s->class_id, sg = s->is_cmethod != 0;
   LoadPoint def = elab_point_of(c, s->def_node);
-  if (cls < 0 || def.region < 0 || elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE) return 0;
+  /* (a def before the call needs no cell where its body runs whenever the program does) */
+  if (cls < 0 || def.region < 0 || (elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE && elab_def_applied(c, s->def_node))) return 0;
   ElabVersion v[1];
   if (elab_history_versions(c, cls, sg, s->name, v, 1) != 1 || v->v->node != s->def_node) return 0;
   ver_need_history_guard(c, cls, sg, s->name);

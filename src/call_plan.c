@@ -16681,6 +16681,95 @@ int cplan_fixed_instance(Compiler *c, int id, const char *sym) {
   return ci >= 0 && (call_target(c, id, ci, sym, CT_CAPTURE, NULL) >= 0 || instance_removed(c, id, ci, sym));
 }
 
+/* The method names the program may give an object, by any road, in one pass for all the captures. `open`:
+   a name is made at run time, or an object may have a singleton class, so no capture is sure to fail. */
+static void capt_add(Compiler *c, const char *name) {
+  if (!name) return;
+  if (c->ncapt == c->ccapt) {
+    c->ccapt = c->ccapt ? c->ccapt * 2 : 64;
+    c->capt_names = sp_xrealloc(c->capt_names, sizeof *c->capt_names * (size_t)c->ccapt);
+  }
+  c->capt_names[c->ncapt++] = name;
+}
+/* A Symbol's or String's text, or NULL */
+static const char *capt_literal(const NodeTable *nt, int n) {
+  if (n < 0) return NULL;
+  return nt_kind(nt, n) == NK_SymbolNode ? nt_str(nt, n, "value")
+         : nt_kind(nt, n) == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+}
+static int capt_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+/* A receiverless capture in the instance_eval of a value that is no object of the program's: its self's
+   class is not the one the raise would name */
+static NtWalkAction capt_mark_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  if (depth > 200) return NT_WALK_SKIP;
+  (void)ud;
+  if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0) nt_node_set_int((NodeTable *)nt, id, "capt_open", 1);
+  return NT_WALK_CONTINUE;
+}
+static void capt_collect(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  c->capt_state = 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (ext_def_in_builtins(nt, d)) continue;
+    capt_add(c, nt_str(nt, d, "name"));
+    /* (def obj.m, and a def self.m in a method: an object's own) */
+    int r = nt_ref(nt, d, "receiver");
+    if (r >= 0 && (nt_kind(nt, r) != NK_SelfNode ||
+                   (comp_scope_of(c, r) && comp_scope_of(c, r)->class_id >= 0 && !comp_scope_of(c, r)->is_cmethod &&
+                    comp_scope_of(c, r)->def_node != d))) c->capt_state = 2;
+  }
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, s) {
+    int x = nt_ref(nt, s, "expression");
+    if (!ext_def_in_builtins(nt, s) && x >= 0 && nt_kind(nt, x) != NK_SelfNode) c->capt_state = 2;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    if (!ext_def_in_builtins(nt, a)) capt_add(c, capt_literal(nt, nt_ref(nt, a, "new_name")));
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int un = 0; const int *uv = nt_arr(nt, u, "names", &un);
+    if (!ext_def_in_builtins(nt, u)) for (int k = 0; k < un; k++) capt_add(c, capt_literal(nt, uv[k]));
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *qn = nt_str(nt, q, "name");
+    if (!qn || ext_def_in_builtins(nt, q)) continue;
+    int an = 0; const int *av = nt_call_args(nt, q, &an);
+    int k = 0;
+    if ((sp_streq(qn, "send") || sp_streq(qn, "__send__") || sp_streq(qn, "public_send")) && an > 0 &&
+        capt_literal(nt, av[0])) { qn = capt_literal(nt, av[0]); k = 1; }
+    if (sp_streq(qn, "extend") || sp_streq(qn, "singleton_class") || sp_streq(qn, "define_singleton_method")) c->capt_state = 2;
+    if (sp_streq(qn, "instance_eval") || sp_streq(qn, "instance_exec")) {
+      int r = nt_ref(nt, q, "receiver"), b = nt_ref(nt, q, "block");
+      if (b >= 0 && r >= 0 && !ty_is_object(infer_type(c, r))) nt_walk_preorder(nt, b, capt_mark_cb, NULL);
+    }
+    int attr = sp_streq(qn, "attr_reader") || sp_streq(qn, "attr_writer") || sp_streq(qn, "attr_accessor") ||
+               sp_streq(qn, "attr");
+    if (attr) {
+      for (; k < an; k++) capt_add(c, capt_literal(nt, av[k]));
+    }
+    else if (sp_streq(qn, "define_method") || sp_streq(qn, "alias_method")) {
+      const char *m = k < an ? capt_literal(nt, av[k]) : NULL;
+      if (m) capt_add(c, m);
+      else c->capt_state = 2;
+    }
+  }
+  if (c->ncapt) qsort(c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, capt_name_cmp);
+}
+static int capt_has(Compiler *c, const char *name) {
+  return c->ncapt && bsearch(&name, c->capt_names, (size_t)c->ncapt, sizeof *c->capt_names, capt_name_cmp) != NULL;
+}
+
+int cplan_capture_never_made(Compiler *c, int id) {
+  if (!nt_name_is2(c->nt, id, SYM_METHOD, SYM_PUBLIC_METHOD)) return 0;
+  const char *sym = method_sym_arg(c, id);
+  if (!sym) return 0;
+  if (!c->capt_state) capt_collect(c);
+  if (nt_int(c->nt, id, "capt_open", 0)) return 0;
+  /* (the name given by the program: the receiver's table may hold it; and a `method` of the program's own
+     takes the call) */
+  return c->capt_state == 1 && !capt_has(c, sym) && !capt_has(c, "method") && !capt_has(c, "public_method") &&
+         an_name_never_made(c, sym);
+}
+
 int cplan_missing_instance_class(Compiler *c, int id) {
   if (!nt_name_is2(c->nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD)) return -1;
   const char *sym = method_sym_arg(c, id);

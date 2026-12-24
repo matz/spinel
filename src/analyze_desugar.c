@@ -17547,8 +17547,8 @@ int desugar_unused_block_arg(Compiler *c) {
      builtin's, has a method of the name. The receiver's type here is the
      one inference has so far, which a later round may widen to a boxed
      value that holds such an object, `def r(xs) = xs.first { }` called with
-     an Array and then with an instance whose first yields: its block, taken
-     off, is gone for good. Such a call keeps it, and the boxed dispatch
+     an Array and then with an instance whose first yields. The call then
+     gets the block taken off it back (`ubr_block`), and the boxed dispatch
      takes the block to the class's arm.) */
   enum { NUBR = sizeof ALL_UBR / sizeof ALL_UBR[0] - 1 };
   signed char user_owns[NUBR];
@@ -17557,20 +17557,16 @@ int desugar_unused_block_arg(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block"), recv = nt_ref(nt, id, "receiver");
-    if (blk < 0 || recv < 0) continue;
-    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
-      int e = nt_ref(nt, blk, "expression");
-      NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
-      if (ek != NK_LocalVariableReadNode && ek != NK_NilNode && ek != NK_SymbolNode) continue;
-    }
-    else if (nt_kind(nt, blk) != NK_BlockNode) continue;
+    if (recv < 0) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
-    TyKind rt = infer_type(c, recv);
-    if (!unused_block_read(rt, nm)) continue;
-    int ui = 0;
-    while (ALL_UBR[ui] && !sp_streq(ALL_UBR[ui], nm)) ui++;
-    if (ui < NUBR) {
+    if (blk < 0) {
+      int was = (int)nt_int(nt, id, "ubr_block", 0) - 1;
+      if (was < 0 || infer_type(c, recv) != TY_POLY) continue;
+      nt_node_set_int(nt, id, "ubr_block", 0);
+      int ui = 0;
+      while (ALL_UBR[ui] && !sp_streq(ALL_UBR[ui], nm)) ui++;
+      if (ui >= NUBR) continue;
       if (user_owns[ui] < 0) {
         user_owns[ui] = 0;
         mtab_enter(c);
@@ -17578,14 +17574,26 @@ int desugar_unused_block_arg(Compiler *c) {
           if (!c->classes[k].is_builtin_const && comp_method_in_chain(c, k, nm, NULL) >= 0) user_owns[ui] = 1;
         mtab_leave(c);
       }
-      if (user_owns[ui]) continue;
+      if (!user_owns[ui]) continue;
+      nt_node_set_ref(nt, id, "block", was);
+      changed = 1;
+      continue;
     }
+    if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
+      int e = nt_ref(nt, blk, "expression");
+      NodeKind ek = e >= 0 ? nt_kind(nt, e) : NK_NONE;
+      if (ek != NK_LocalVariableReadNode && ek != NK_NilNode && ek != NK_SymbolNode) continue;
+    }
+    else if (nt_kind(nt, blk) != NK_BlockNode) continue;
+    TyKind rt = infer_type(c, recv);
+    if (!unused_block_read(rt, nm)) continue;
     const char *cn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash" : "String";
     int ci = comp_builtin_class_named(c, cn);
     int mi = ci >= 0 ? call_target(c, id, ci, nm, 0, NULL) : -1;
     if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
         !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) continue;
     nt_node_set_ref(nt, id, "block", -1);
+    if (nt_kind(nt, blk) == NK_BlockNode) nt_node_set_int(nt, id, "ubr_block", blk + 1);
     /* a splat the expansion left whole for the block (splat_dispatch_on_length)
        is expanded now, as the blockless call's is */
     int an; const int *av = nt_call_args(nt, id, &an);

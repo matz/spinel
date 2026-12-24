@@ -59692,7 +59692,12 @@ static void an_phase_method_backstops(Compiler *c) {
      kept the String reading over a poly-returning callee (the C did not
      compile). Let the writes settle again. */
   if (msym_pinned)
-    for (int k = 0; k < 8; k++) { int ch = infer_write_types(c); ch |= infer_return_types(c); if (!ch) break; }
+    for (int k = 0; k < 8; k++) {
+      int ch = infer_write_types(c);
+      ch |= infer_global_const_types(c);
+      ch |= infer_return_types(c);
+      if (!ch) break;
+    }
 
   /* Widen inherited ivars to their union across the hierarchy (see
      propagate_ivars_up). Monotonic, so iterate to a fixpoint. */

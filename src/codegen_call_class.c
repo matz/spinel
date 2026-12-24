@@ -1384,6 +1384,45 @@ static int emit_respond_to_object_cells(Compiler *c, int id, int recv, TyKind rt
   if (boxed) buf_puts(b, ")");
   return 1;
 }
+/* respond_to?(qm) on a builtin's value or an instance, where a version of qm on its chain (a reopened Object's, its
+   own class's) may not have run where the call does, `class Object; def m = 1 if c; end; 1.respond_to?(:m)`: the
+   version cells, after the receiver runs. Not where the builtin answers the name itself. */
+static int emit_respond_to_chain_cells(Compiler *c, int id, int recv, TyKind rt, const char *qm, int argc,
+                                       const int *argv, Buf *b) {
+  NodeKind ak = argc >= 2 ? nt_kind(c->nt, argv[1]) : NK_FalseNode;
+  if (recv < 0 || argc > 2 || (ak != NK_TrueNode && ak != NK_FalseNode) || ty_is_untyped(rt) || rt == TY_CLASS ||
+      rt == TY_BOOL || rt == TY_IO || builtin_name_below_object(qm))
+    return 0;
+  if (repr_of(c, recv).may_nil || repr_has_opt(c, recv)) return 0;
+  int k = -1, oc = comp_core_class(c, CORE_OBJECT);
+  if (ty_is_object(rt)) {
+    /* (an instance of a class none of whose chain ahead of Object answers the name, nor of its subclasses: Object's) */
+    int nd = 0;
+    k = ty_object_class(rt);
+    if (k < 0 || k == oc || cplan_class_answers_ahead_of_object(c, id, k, qm)) return 0;
+    const int *ds = comp_descendants(c, k, &nd);
+    for (int i = 0; i < nd; i++) if (cplan_class_answers_ahead_of_object(c, id, ds[i], qm)) return 0;
+    k = oc;
+  }
+  else {
+    const char *bn = builtin_class_of_type(rt);
+    int core = bn ? core_of_type(rt) : -1;
+    if (!bn || builtin_method_known(bn, qm) || core_method_vis(bn, qm, 1, NULL) > 0) return 0;
+    k = core >= 0 ? comp_core_class(c, core) : -1;
+    if (k < 0) k = oc;
+  }
+  CplanCells cs;
+  if (k < 0 || !cplan_presence_cells(c, id, k, 0, qm, ak == NK_TrueNode ? 7 : 1, &cs) || !cplan_cells_testable(c, &cs) ||
+      cplan_cells_fixed(&cs))
+    return 0;
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, boxed ? "sp_box_bool(({ (void)(" : "({ (void)(");
+  emit_expr_for_effect(c, recv, b);
+  buf_puts(b, "); ");
+  emit_class_cells_answer(c, &cs, cs.els, b);
+  buf_puts(b, boxed ? "; }))" : "; })");
+  return 1;
+}
 static void emit_literal_builtin_responds(Compiler *c, int id, int tv, TyKind rt, const char *name,
                                            int include_all, int ia_once, const int *hide, int nhide, int root_hid, Buf *b) {
   Buf fallback = {0};
@@ -1567,6 +1606,7 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       return 1;
     }
     if (qm && emit_respond_to_object_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
+    if (qm && emit_respond_to_chain_cells(c, id, recv, rt, qm, argc, argv, b)) return 1;
     if (qm) {
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
       int ans = rto.ans;

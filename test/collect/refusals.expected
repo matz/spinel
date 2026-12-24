@@ -1142,6 +1142,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_eval_text_hook_param.rb [promote] rc=1
 spinel: test/reject/class_eval_text_hook_param.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_eval_text_inspect_mixed.rb [default] rc=1
+spinel: test/reject/class_eval_text_inspect_mixed.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_text_inspect_mixed.rb [promote] rc=1
+spinel: test/reject/class_eval_text_inspect_mixed.rb:5: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_branch_that_defs_a_name_it_reads.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_branch_that_defs_a_name_it_reads.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written

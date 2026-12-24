@@ -80,14 +80,23 @@ static void sce_append(char **buf, size_t *len, size_t *cap, const char *t) {
   if (*len + tl + 1 > *cap) { *cap = (*len + tl + 1) * 2 + 64; *buf = (char *)sp_xrealloc(*buf, *cap); }
   memcpy(*buf + *len, t, tl); *len += tl; (*buf)[*len] = 0;
 }
-/* the string's text with `var` (a block parameter) read as `elem`; NULL
+static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name);
+/* Is elem a name whose `inspect` is itself after the sigil: `:elem`, `"elem"`? */
+static int sce_plain_name(const char *elem) {
+  if (!isalpha((unsigned char)*elem) && *elem != '_') return 0;
+  while (isalnum((unsigned char)*elem) || *elem == '_') elem++;
+  if (*elem == '?' || *elem == '!') elem++;
+  return !*elem;
+}
+/* the string's text with `var` (a block parameter) read as `elem`, whose
+   `inspect` opens with `sigil` (':' a Symbol, '"' a String, 0 not known); NULL
    when an interpolation is anything else. Without a var, an interpolated
    constant in call position (`#{Racc_Main_Parsing_Routine}(_racc_setup(),
    false)`, racc's parser.rb: the constant holds the method's name) is the
    send of what the constant holds, `__send__(Racc_Main_Parsing_Routine,
    _racc_setup(), false)`, which reaches the private method the name spells
    as the eval'd call does. */
-static char *sce_text(const NodeTable *nt, int str, const char *var, const char *elem) {
+static char *sce_text(const NodeTable *nt, int str, const char *var, const char *elem, char sigil) {
   char *buf = NULL; size_t len = 0, cap = 0;
   sce_append(&buf, &len, &cap, "");
   if (nt_kind(nt, str) == NK_StringNode) {
@@ -126,11 +135,22 @@ static char *sce_text(const NodeTable *nt, int str, const char *var, const char 
     if (nt_kind(nt, e) == NK_CallNode && nt_ref(nt, e, "arguments") < 0 && nt_ref(nt, e, "block") < 0) {
       conv = nt_str(nt, e, "name"); e = nt_ref(nt, e, "receiver");
       if (!conv || (!sp_streq(conv, "to_s") && !sp_streq(conv, "upcase") && !sp_streq(conv, "downcase") &&
-                    !sp_streq(conv, "capitalize"))) { free(buf); return NULL; }
+                    !sp_streq(conv, "capitalize") && !sp_streq(conv, "inspect"))) { free(buf); return NULL; }
     }
     if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode) { free(buf); return NULL; }
     const char *nm = nt_str(nt, e, "name");
     if (!nm || !sp_streq(nm, var)) { free(buf); return NULL; }
+    if (conv && sp_streq(conv, "inspect")) {
+      if (!sigil || !sce_plain_name(elem) || core_method_redefined(nt, sigil == ':' ? "Symbol" : "String", "inspect")) {
+        free(buf);
+        return NULL;
+      }
+      char q[2] = { sigil, 0 };
+      sce_append(&buf, &len, &cap, q);
+      sce_append(&buf, &len, &cap, elem);
+      if (sigil == '"') sce_append(&buf, &len, &cap, q);
+      continue;
+    }
     char *v = sp_xstrdup(elem);
     if (conv && !sp_streq(conv, "to_s")) {
       /* by character in CRuby: only ASCII maps the same byte by byte */
@@ -486,7 +506,7 @@ static void sce_declare(Compiler *c, const NodeTable *t, int stmts_in, const int
     if (sce_node_has_vis(t, ss[i])) sce_pending_vis_add(stmt);
     sce_declare_stmt(c, t, stmts_in, ss[i], stmt, body_id, allow_fw);
     int str = sce_eval_string(t, ss[i]);
-    char *text = str >= 0 ? sce_text(t, str, NULL, NULL) : NULL;
+    char *text = str >= 0 ? sce_text(t, str, NULL, NULL, 0) : NULL;
     NodeTable *in = text ? sp_parse_snippet_in(text, sf) : NULL;
     if (in) {
       int prog = in->root_id, stmts = prog >= 0 ? nt_ref(in, prog, "statements") : -1, n = 0;
@@ -603,7 +623,7 @@ static int sce_graft(Compiler *c, const SceFrame *fr, SceText *up, int k, const 
         inf.s = in;
         inf.n = fr->n + 1;
       }
-      char *itext = sce_text(nt, str, NULL, NULL);
+      char *itext = sce_text(nt, str, NULL, NULL, 0);
       ok = itext && sce_graft(c, &inf, &w, i, itext, id, at, out, n) >= 0;
       free(itext);
     }
@@ -693,6 +713,13 @@ static int core_method_redefined(const NodeTable *nt, const char *cls, const cha
    constant table, grew as the loops times the calls) */
 static Compiler *g_sce_c;
 static Compiler *sce_enter(Compiler *c) { Compiler *was = g_sce_c; g_sce_c = c; return was; }
+/* The constant that the getter `name` answers (`self.class::NAMES` is a call
+   of one, desugar_self_const_get), or NULL */
+static const char *sce_getter_of(const char *name) {
+  if (!name) return NULL;
+  if (!strncmp(name, "__spinel_cg_", 12)) return name + 12;
+  return !strncmp(name, "__spinel_cgp_", 13) ? name + 13 : NULL;
+}
 static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
   for (int id = x->upto; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -715,12 +742,38 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
       }
       continue;
     }
+    if (k == NK_DefNode && sce_getter_of(nt_str(nt, id, "name"))) {
+      /* (a getter's own read is no use of the Array: its calls are) */
+      int b = nt_ref(nt, id, "body"), bn = 0;
+      const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      if (bn != 1 || !nt_is_const_ref_kind(nt_kind(nt, bb[0])) || !nt_str(nt, bb[0], "name")) continue;
+      int i = sce_consts_slot(x, nt_str(nt, bb[0], "name"));
+      if (nt_kind(nt, bb[0]) == NK_ConstantReadNode) x->reads[i]--;
+      else x->paths[i]--;
+      continue;
+    }
     if (k != NK_CallNode) continue;
+    const char *got = sce_getter_of(nt_str(nt, id, "name"));
+    if (got) {
+      int i = sce_consts_slot(x, got);   /* first: it may move the columns */
+      x->reads[i]++;
+    }
     int r = nt_ref(nt, id, "receiver");
-    if (r < 0 || nt_kind(nt, r) != NK_ConstantReadNode) continue;
-    const char *cn = nt_str(nt, r, "name"), *m = nt_str(nt, id, "name");
+    if (r < 0) continue;
+    const char *m = nt_str(nt, id, "name");
+    const char *via = nt_kind(nt, r) == NK_CallNode ? sce_getter_of(nt_str(nt, r, "name")) : NULL;
+    if (!via && !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    const char *cn = via ? via : nt_str(nt, r, "name");
     if (!cn || !m) continue;
     int i = sce_consts_slot(x, cn);
+    if (via || nt_kind(nt, r) != NK_ConstantReadNode) {
+      /* (`self.class::NAMES.include?(t)`: a read that hands the Array nowhere) */
+      int pure = bop_name_has_reader(m, BOP_READ_ARRAY_INTACT) && !is_to_a_name(m) && !is_each_or_index(m) &&
+                 !core_method_redefined(nt, "Array", m);
+      if (via) x->ro[i] += pure;
+      else x->paths[i] -= pure;
+      continue;
+    }
     /* (a reader that leaves the Array as it is, the builtin's: one a
        reopened Array gives of its own may change it; what a block does to
        the elements is nothing here, every literal String being frozen) */
@@ -769,8 +822,9 @@ static int sce_const_list_escapes(const NodeTable *nt, const char *name) {
 /* the element texts of an Array literal of Strings and Symbols (`%w(a b)`,
    `%i[a b]`, `["a", :b]`), or -1 */
 static int sce_elems_symbols;   /* the last list sce_array_elems read held a Symbol */
+static int sce_elems_strings;   /* and a String */
 static int sce_array_elems(const NodeTable *nt, int v, const char ***out) {
-  sce_elems_symbols = 0;
+  sce_elems_symbols = sce_elems_strings = 0;
   if (v < 0 || nt_kind(nt, v) != NK_ArrayNode) return -1;
   int en = 0; const int *els = nt_arr(nt, v, "elements", &en);
   const char **res = (const char **)malloc(sizeof(char *) * (size_t)(en > 0 ? en : 1));
@@ -780,6 +834,7 @@ static int sce_array_elems(const NodeTable *nt, int v, const char ***out) {
     const char *t = k == NK_StringNode ? nt_str(nt, els[i], "content") : k == NK_SymbolNode ? nt_str(nt, els[i], "value") : NULL;
     if (!t || strlen(t) != nt_str_len(nt, els[i], k == NK_StringNode ? "content" : "value")) { free(res); return -1; }
     if (k == NK_SymbolNode) sce_elems_symbols = 1;
+    else sce_elems_strings = 1;
     res[i] = t;
   }
   *out = res;
@@ -3687,6 +3742,23 @@ static int ccp_call_ahead(const NodeTable *nt, const int *par, int id, const cha
 /* Does the program put a module ahead of builtin class cls's own methods:
    a `prepend` in a body of cls, `cls.prepend(M)`, or `refine cls`? (Any
    of its methods may be the module's then.) */
+/* Does a `class` of the program's end in `name`? A program that reopens no
+   such class is told at once: the names are read once, and then from the
+   nodes appended since, so an ask for each element of each loop walks no
+   node. */
+static int sce_opens_class(const NodeTable *nt, const char *name) {
+  static const NodeTable *of;
+  static int upto;
+  static ANameHash names;
+  if (of != nt || upto > nt->count) { anh_free(&names); of = nt; upto = 0; }
+  for (; upto < nt->count; upto++) {
+    if (nt_kind(nt, upto) != NK_ClassNode) continue;
+    int cp = nt_ref(nt, upto, "constant_path");
+    const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (cn && !anh_has(&names, cn)) anh_add(&names, cn);
+  }
+  return anh_has(&names, name);
+}
 static int core_class_prepended(const NodeTable *nt, const char *cls) {
   const int *par = nt_parents((NodeTable *)nt);
   if (g_sce_c && g_sce_c->nt == nt) {
@@ -3698,6 +3770,7 @@ static int core_class_prepended(const NodeTable *nt, const char *cls) {
   else {
     NT_FOREACH_KIND(nt, NK_CallNode, id) if (ccp_call_ahead(nt, par, id, cls)) return 1;
   }
+  if (!sce_opens_class(nt, cls)) return 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = nt_ref(nt, k, "constant_path");
     const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
@@ -3711,6 +3784,7 @@ static int core_class_prepended(const NodeTable *nt, const char *cls) {
   return 0;
 }
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name) {
+  if (!sce_opens_class(nt, cls)) return core_class_prepended(nt, cls);
   NT_FOREACH_KIND(nt, NK_ClassNode, k) {
     int cp = nt_ref(nt, k, "constant_path");
     const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
@@ -5628,7 +5702,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     SceFrame fr = { &scope, known };
     sce_step_stmt = st;
     if (str >= 0) {
-      char *text = sce_text(nt, str, NULL, NULL);
+      char *text = sce_text(nt, str, NULL, NULL, 0);
       if (text) { ok = sce_graft(c, &fr, NULL, -1, text, st, NULL, &ins, &nins) >= 0; free(text); }
     }
     else if (each) {
@@ -5692,6 +5766,8 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         SceFrame bfr = { bs, known ? 2 : 0 };
         ok = 1;
         int texts = 0;   /* (a name the guard skips has no text) */
+        /* (a mixed list's elements do not tell which each is) */
+        char sigil = sce_elems_symbols == sce_elems_strings ? 0 : sce_elems_symbols ? ':' : '"';
         for (int e = 0; e < ne && (ok || sce_where == SCE_STEP); e++) {
           if (guard >= 0 && sce_string_inherits(elems[e]) && sce_top_level_def(nt, elems[e], comp_parent_map(c))) ok = 0;
           if (guard >= 0 && !sce_string_responds(elems[e])) {
@@ -5699,7 +5775,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
             if (sce_program_defs_name(nt, elems[e], comp_parent_map(c))) ok = 0;
             continue;
           }
-          char *text = sce_text(nt, estr, var, elems[e]);
+          char *text = sce_text(nt, estr, var, elems[e], sigil);
           /* the first step grafts nothing (-2), and reads each text of the
              loop for its names: a text it cannot make or parse leaves the
              statement unreadable to the load record */

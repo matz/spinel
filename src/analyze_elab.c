@@ -26537,6 +26537,43 @@ static void lr_feat_blk_put(Compiler *c, int node) {
   free(ids);
 }
 
+/* Does node reach self, as a method body may: self, an instance or class
+   variable, a receiverless call, a yield, a super, a nested def? */
+static int lr_feat_reads_self(const NodeTable *nt, int node, int depth) {
+  if (node < 0) return 0;
+  if (depth > 64) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_SelfNode || k == NK_YieldNode || nt_is_super_kind(k) || k == NK_DefNode ||
+      k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+      k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode ||
+      k == NK_ClassVariableReadNode || k == NK_ClassVariableWriteNode ||
+      k == NK_ForwardingArgumentsNode || k == NK_ForwardingParameterNode) return 1;
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_feat_reads_self(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* Is `nm` a method the program defines once, at its top level, with a body
+   that does not reach self: a receiverless call of it answers the same in
+   the includer's body, where the splice runs it, as in the hook */
+static int lr_feat_toplevel_selfless(const NodeTable *nt, const char *nm) {
+  if (!nm) return 0;
+  int dn = 0, found = -1;
+  const int *defs = nt_nodes_of_kind(nt, NK_DefNode, &dn);
+  for (int i = 0; i < dn; i++) {
+    const char *n = nt_str(nt, defs[i], "name");
+    if (n && sp_streq(n, nm)) { if (found >= 0) return 0; found = defs[i]; }
+  }
+  if (found < 0 || nt_ref(nt, found, "receiver") >= 0) return 0;
+  int root = nt->root_id, st = root >= 0 ? nt_ref(nt, root, "statements") : -1, sn = 0;
+  const int *ss = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+  int top = 0;
+  for (int i = 0; i < sn && !top; i++) top = ss[i] == found;
+  if (!top) return 0;
+  int body = nt_ref(nt, found, "body"), pars = nt_ref(nt, found, "parameters");
+  return !lr_feat_reads_self(nt, body, 0) && !lr_feat_reads_self(nt, pars, 0);
+}
 /* Does node hold a super or a return of the hook's (ret: a return only),
    a write of its parameter, or a call the walk does not place? */
 static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, int own);
@@ -26550,7 +26587,8 @@ static int lr_feat_jump_in(Compiler *c, int node, const char *param, int ret, in
   /* (a receiverless call where self is the module: one the walk places) */
   if (!ret && !own && k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && lr_feat_bare(nt_str(nt, node, "name")) < 0 &&
       !incl_self_ivar_call(nt, node) &&
-      !(c->lrec && elab_has_singleton_method(c, c->lrec->feat.mod, nt_str(nt, node, "name"), c->lrec->feat.p)))
+      !(c->lrec && elab_has_singleton_method(c, c->lrec->feat.mod, nt_str(nt, node, "name"), c->lrec->feat.p)) &&
+      !lr_feat_toplevel_selfless(nt, nt_str(nt, node, "name")))
     return 1;
   if (k == NK_ReturnNode) return 1;
   /* (a block of defs run on the parameter, which is a raise by now: desugar_class_new_blocks) */

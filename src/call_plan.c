@@ -24684,6 +24684,12 @@ static void cpoly_prearms0_blk(Compiler *c, int id, const char *name, const Poly
   if (live_blk && sp_streq(name, "times")) cpoly_family(p, cap, PB_ENUM_PROC);
   if (live_blk && (is_str_each_iter(name)))
     cpoly_family(p, cap, PB_ENUM_PROC);
+  /* an IO's (a File's) each walking its lines, where no arm of the dispatch is IO's own */
+  if (live_blk && sp_streq(name, "each")) {
+    int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
+    if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL)))
+      cpoly_family(p, cap, PB_ENUM_PROC);
+  }
   if (live_blk && sp_streq(name, "synchronize")) cpoly_family(p, cap, PB_SYNC);
   if (is_call_or_yield(name)) cpoly_family(p, cap, PB_CALLABLE);
   PolyArgs none = { NULL, 0, NULL, NULL, NULL, NULL, NULL };

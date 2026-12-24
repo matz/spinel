@@ -4478,6 +4478,18 @@ sp_int sp_file_chmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path); sp_fi
     sp_file_raise_errno("apply2files", path ? path : "");
   return 1;
 }
+/* File.lchmod / File.lchown: the change on the link itself, not on what it
+   names. Linux keeps no mode on a link and refuses one (ENOTSUP). */
+sp_int sp_file_lchmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (fchmodat(AT_FDCWD, path, (mode_t)mode, AT_SYMLINK_NOFOLLOW) != 0) sp_file_raise_errno("apply2files", path);
+  return 1;
+}
+sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid) {SP_GC_ROOT_STR(path);
+  sp_file_path_check(path);
+  if (lchown(path, (uid_t)uid, (gid_t)gid) != 0) sp_file_raise_errno("apply2files", path);
+  return 1;
+}
 sp_int sp_file_truncate(const char *path, sp_int n) {SP_GC_ROOT_STR(path);
   sp_file_path_check(path);
   if (truncate(path, (off_t)n) != 0) sp_file_raise_errno("rb_file_s_truncate", path);

@@ -17042,8 +17042,9 @@ sp_RbVal sp_poly_io_each(sp_RbVal v, int kind, sp_Proc *blk)
     }
     return v;
   }
+  const char *sep = sp_rs_default();   /* `$/` as the walk starts, as IO#each reads it */
   for (;;) {
-    const char *s = kind == 0 ? sp_File_gets_sep(f, "\n", 0, 0) : sp_File_getc(f);
+    const char *s = kind == 0 ? sp_File_gets_sep(f, sep, 0, 0) : sp_File_getc(f);
     if (!s) break;
     sp_penum_call1(blk, sp_box_str_new(s));
   }

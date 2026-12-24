@@ -2210,6 +2210,20 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
         buf_puts(b, "; }\nelse ");
       }
     } }
+  /* ...and an IO's each (each_line) reads its lines to the end, where a class of the program's own each beside it
+     made this dispatch: its arms had no IO among them (a forwarding `@io.each(*args, **opts, &block)`) */
+  if (blk_tmp0 >= 0 && sp_streq(name, "each")) {
+    int io = comp_builtin_class_named(c, "IO"), fl = comp_builtin_class_named(c, "File");
+    if (!(io >= 0 && call_answers(c, id, io, name, 0, NULL)) && !(fl >= 0 && call_answers(c, id, fl, name, 0, NULL))) {
+      if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ENUM_PROC, -1, TY_UNKNOWN, PC_SAME);
+      char icall[160];
+      snprintf(icall, sizeof icall, "sp_poly_io_each(_t%d, 0, _t%d)", tv, blk_tmp0);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p && !sp_poly_io_is_stat(_t%d)) { _t%d = ",
+                 tv, tv, tv, tv, tr);
+      plan_put_result(c, id, ret, icall, b);
+      buf_puts(b, "; }\nelse ");
+    }
+  }
   /* Builtin block-taking pre-arms (Mutex#synchronize, Array#each_index,
      Integer#times, String/IO#each_line/each_char/each_byte/each_codepoint)
      that drive the shared hoisted proc blk_tmp0 when a user class also

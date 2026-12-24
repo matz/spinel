@@ -14612,6 +14612,62 @@ static int sbo_putc_arg(NodeTable *nt, int simple, int arg, const char *tn) {
   nt_node_set_int(nt, r, "depth", 0);
   return r;
 }
+/* A bare gets, readline or readlines in a program that assigns $stdin.
+   They are ARGF's, which reads the files ARGV names and, with none left to
+   read, $stdin: what the program stored there, where ARGF's emitters read
+   the C stream. Written as CRuby chooses,
+     gets(a)  ->  ARGF.filename == "-" ? $stdin.gets(a) : ARGF.gets(a)
+   ("-" is the name ARGF gives the standard input). */
+static int desugar_std_stream_bare_input(Compiler *c) {
+  if (!std_stream_assigned(c, "$stdin")) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const calls_of[] = { "gets", "readline", "readlines", NULL };
+  int changed = 0, n0 = nt->count, *parent = NULL;
+  int *calls, ncalls = an_calls_named_any(c, calls_of, n0, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || id >= c->node_cap) continue;
+    if (nt_str(nt, id, "vis_enforce") && !nt_int(nt, id, "kernel_mod_call", 0)) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "gets") && !sp_streq(nm, "readline") && !sp_streq(nm, "readlines"))) continue;
+    if (!nt_int(nt, id, "kernel_recv", 0) && std_stream_bare_call_own(c, id, nm)) continue;
+    if (!comp_scope_of(c, id)) continue;
+    if (!parent) parent = an_parent_map(nt);
+    if (!parent || parent[id] < 0) continue;
+    int first = nt->count, up = parent[id];
+    int call = nt_clone_subtree(nt, id);
+    int argf = nt_new_node(nt, "ConstantReadNode"), files = nt_new_node(nt, "ConstantReadNode"), dash = nt_new_frozen_str_like(nt, -1, "-");
+    int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
+    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+    int gv = sbo_gvar_read(c, id, "$stdin");
+    if (call < 0 || argf < 0 || files < 0 || dash < 0 || ys < 0 || es < 0 || el < 0 || ifn < 0 || gv < 0) continue;
+    nt_node_set_str(nt, argf, "name", "ARGF");
+    nt_node_set_str(nt, files, "name", "ARGF");
+    int pred = sbo_call(nt, sbo_call(nt, argf, "filename", NULL, 0, id), "==", &dash, 1, id);
+    if (pred < 0) continue;
+    nt_node_set_ref(nt, call, "receiver", gv);
+    nt_node_set_ref(nt, id, "receiver", files);
+    for (int k = 0; k < 2; k++) {
+      nt_set_vcall(nt, k ? id : call, 0);
+      nt_clear_builtin_call(nt, k ? id : call);
+      nt_node_set_int(nt, k ? id : call, "kernel_recv", 0);
+    }
+    nt_node_set_arr(nt, ys, "body", &call, 1);
+    nt_node_set_arr(nt, es, "body", &id, 1);
+    nt_node_set_ref(nt, el, "statements", es);
+    nt_node_set_ref(nt, ifn, "predicate", pred);
+    nt_node_set_ref(nt, ifn, "statements", ys);
+    nt_node_set_ref(nt, ifn, "subsequent", el);
+    nt_node_set_int(nt, ifn, "node_line", nt_int(nt, id, "node_line", 0));
+    nt_node_set_int(nt, ifn, "node_file", nt_int(nt, id, "node_file", 0));
+    nt_replace_child(nt, up, id, ifn);
+    comp_stamp_scope_from(c, first, id);
+    changed = 1;
+  }
+  free(parent);
+  free(calls);
+  return changed;
+}
 static int desugar_std_stream_bare_output(Compiler *c) {
   if (!std_stream_assigned(c, "$stdout")) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -56105,6 +56161,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_bare_spawn", desugar_bare_spawn(c));               /* spawn(...) -> Process.spawn(...) */
     ch |= AN_PASS("desugar_kernel_recv", desugar_kernel_recv(c));              /* Kernel.puts x -> puts x */
     ch |= AN_PASS("desugar_builtin_alias_calls", desugar_builtin_alias_calls(c)); /* Params#to_params_hash -> to_h */
+    ch |= AN_PASS("desugar_std_stream_bare_input", desugar_std_stream_bare_input(c));  /* gets -> $stdin.gets, once $stdin is assigned */
     ch |= AN_PASS("desugar_std_stream_bare_output", desugar_std_stream_bare_output(c));  /* puts x -> $stdout.puts x, once $stdout can hold a StringIO */
     ch |= AN_PASS("desugar_std_stream_bare_warn", desugar_std_stream_bare_warn(c));  /* warn x -> $stderr.write(<x as warn renders it>), once $stderr can hold a program object with its own write */
     ch |= AN_PASS("desugar_class_literal_ctors", desugar_class_literal_ctors(c));      /* Array[a,b] -> [a,b]; Range.new -> (a..b) */

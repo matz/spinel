@@ -1066,7 +1066,8 @@ static int fx_feature_given(const char *path, int exact) {
 /* The same for the name of a library, also in a directory of $LOAD_PATH */
 static int fx_feature_given_lib(const char *name) {
   if (fx_feature_given(name, 1)) return 1;
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_strings();
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; lp && i < lp->len; i++) {
     const char *file = sp_StrArray_get(lp, i) ? sp_sprintf("%s/%s", sp_StrArray_get(lp, i), name) : NULL;
     SP_GC_ROOT_STR(file);
@@ -1284,6 +1285,15 @@ static int fx_lib_in(const char *name, const char *const *list) {
   return 0;
 }
 
+/* $LOAD_PATH for the feature name. For one that is in Ruby itself a bad entry does not raise. */
+static sp_StrArray *fx_load_path_for(const char *name) {
+  static const char *const own[] = { "set", "set.rb", "thread", "thread.rb", "enumerator.so", "rational.so", "complex.so",
+                                     "fiber.so", "ruby2_keywords.rb", NULL };
+  for (int i = 0; own[i]; i++)
+    if (!strcmp(name, own[i])) return fx_load_path_strings();
+  return fx_load_path();
+}
+
 /* The file of require "name" in a directory of $LOAD_PATH (-I, or a push
    of the program), as a new realpath; NULL for none. A directory can be
    one of the binary: an executable of xpin build has the directories of
@@ -1295,7 +1305,8 @@ static char *fx_load_path_find(const char *name) { return fx_load_path_find_as(n
    the real path of its directory of $LOAD_PATH and the name, a link in
    the name kept (a malloc copy) */
 static char *fx_load_path_find_as(const char *name, char **feature) {
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_for(name);
+  SP_GC_ROOT(lp);
   size_t nl = strlen(name);
   int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
   for (sp_int i = 0; i < lp->len; i++) {
@@ -1329,7 +1340,7 @@ static const char *fx_load_path_file(const char *path) {
   if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
   SP_GC_ROOT_STR(path);
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path();
   size_t len = strlen(path);
   while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
   for (sp_int i = 0; i < lp->len; i++) {
@@ -1569,7 +1580,8 @@ static int fx_gem_known(const char *name) {
   if (!strcmp(name, "sqlite3")) return 1;
   /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
   size_t n = strlen(name);
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = fx_load_path_strings();   /* (a require that is done asks it too: a bad entry is not its error) */
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; n && lp && i < lp->len; i++)
     for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
       if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
@@ -1712,7 +1724,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
   if (fx_feature_given_lib(name)) return sp_box_bool(0);
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
-    fx_strs_push(sp_get_load_path(), gem);
+    fx_load_path_put(gem, -1);
     found = fx_load_path_find(name);
     if (found) {
       if (!fx_load_once_as(found, NULL, NULL, name)) return sp_box_bool(0);
@@ -1754,7 +1766,9 @@ static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
-static int fx_autoload_provided(const char *path) {
+static int fx_autoload_provided_in(const char *path, int quiet) {
+  path = sp_sprintf("%s", path);   /* (a to_path of $LOAD_PATH can take the autoload away) */
+  SP_GC_ROOT_STR(path);
   sp_StrArray *feats = sp_get_loaded_features();
   if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
     size_t n = strlen(path);
@@ -1767,7 +1781,8 @@ static int fx_autoload_provided(const char *path) {
   if (feats) fx_feats_seen(feats);
   size_t nl = strlen(path);
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
-  sp_StrArray *lp = sp_get_load_path();
+  sp_StrArray *lp = quiet ? fx_load_path_strings() : fx_load_path_for(path);
+  SP_GC_ROOT(lp);
   for (sp_int i = 0; lp && i < lp->len; i++) {
     if (!sp_StrArray_get(lp, i)) continue;
     /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
@@ -1779,6 +1794,9 @@ static int fx_autoload_provided(const char *path) {
   }
   return 0;
 }
+static int fx_autoload_provided(const char *path) { return fx_autoload_provided_in(path, 0); }
+/* ...as the autoload is defined: CRuby calls no to_path of $LOAD_PATH there, and a bad entry does not raise */
+static int fx_autoload_provided_quiet(const char *path) { return fx_autoload_provided_in(path, 1); }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's
    builtins describes a compiled program, which has no Ruby of its own: its

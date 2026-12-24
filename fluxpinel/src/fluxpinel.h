@@ -269,6 +269,7 @@ typedef struct FxFrameStack {
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
   int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
+  int asking;                     /* a to_path of $LOAD_PATH runs (fx_load_path_as) */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -533,6 +534,24 @@ static inline sp_RbVal fx_box_str_frozen(const char *s) {
   return v;
 }
 
+/* $LOAD_PATH as the program has it, with the state that tells whether it and
+   the list of the runtime can differ (global.c). key is own, or an address
+   that no value has until the program reads the variable. */
+typedef struct { const void *data; sp_int len; int32_t frozen; } FxListShape;
+static struct {
+  const void *key;
+  sp_PolyArray *own;
+  sp_PolyArray *from;             /* the entries of the two as they were last brought */
+  sp_StrArray *seen;              /* together, own's and the runtime's, */
+  FxListShape own_was, raw_was;   /* and the shapes */
+  char touched;                   /* the program has used own since */
+  char stale;                     /* compiled code has run since */
+  char loose;                     /* an Enumerator that can change own was made */
+  const FxFrameStack *in;         /* a method that changes own as its block runs */
+  const char *in_at;              /* (its thread or fiber, and its C frame), or NULL */
+} fx_lp = { .key = &fx_lp };
+static SP_COLD SP_NOINLINE void fx_load_path_touch(void);
+
 /* The bytes of a String into an Array of Strings. The Array of the runtime
    takes the handle of a String, so the bytes get their handle first. The
    handle and the room in the Array are allocated here, and a collection
@@ -612,6 +631,11 @@ static int fx_integer_class(const FxClass *k, const char *name, int argc, sp_RbV
 static int fx_symbol_class(const FxClass *k, const char *name, int argc, sp_RbVal *out);
 static int fx_fast_eqq(sp_RbVal v, sp_RbVal s, sp_RbVal *out);
 static FxFrameStack *fx_fs(void);
+/* A raise, a throw or a jump landed in the C frame at: the method of fx_lp.in
+   is over where its own frame was below that one */
+static inline void fx_load_path_landed(const void *at) {
+  if (SP_UNLIKELY(fx_lp.in != NULL) && fx_lp.in == fx_fs() && fx_lp.in_at < (const char *)at) fx_lp.in = NULL;
+}
 static FxSource *fx_source_of(const pm_node_t *n);   /* walk.c */
 static int fx_library_class(const FxClass *k);        /* load.c */
 static void fx_source_index(FxSource *s);
@@ -678,6 +702,7 @@ static __attribute__((noreturn)) void fx_reraise(FxCaught c);
   fx_lock_set_depth(_fx_lockmark);   /* after the roots: a lock can park and collect */ \
   fx_bt_land(_fx_landed_obj, _fx_landed.cls);   /* the trace of the frames, before the cut */ \
   fx_fs()->depth = (d);                                                              \
+  fx_load_path_landed(__builtin_frame_address(0));                                   \
   L.kwhash = NULL
 
 /* An entry into the walker from the runtime or the kernel: stmt runs
@@ -986,6 +1011,7 @@ static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
 static int fx_autoload_provided(const char *path);
+static int fx_autoload_provided_quiet(const char *path);
 /* The features of --enable and --disable (fx_options of main.c), as ruby
    names them: gems is on unless --disable-gems (then RbConfig and Gem are
    not defined before the program, and a require of rbconfig or rubygems

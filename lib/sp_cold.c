@@ -8853,12 +8853,16 @@ sp_StrArray *sp_get_loaded_features(void) {
   return sp_loaded_features_cache;
 }
 sp_StrArray *sp_load_path_cache = NULL;
+void (*sp_load_path_hook)(void) = NULL;
+int sp_load_path_read = 0;
 sp_StrArray *sp_get_load_path(void) {
   if (!sp_load_path_cache) {
     sp_load_path_cache = sp_StrArray_new();   /* (marked from here: the seeds allocate) */
     for (int i = 0; i < sp_load_seed_n; i++)
       sp_StrArray_push_e(sp_load_path_cache, sp_String_new_shared(sp_sprintf("%s", sp_load_seed_dirs[i])));
   }
+  if (sp_load_path_hook) sp_load_path_hook();
+  sp_load_path_read = 1;
   return sp_load_path_cache;
 }
 /* Ensure a current readable stream, or return 0 at total end of input.

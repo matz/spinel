@@ -6,6 +6,60 @@
 require_relative "../../kernel/fluxpinel"
 
 module FxKernel
+  # $LOAD_PATH as compiled code reads and changes it
+  class Paths
+    def list = $LOAD_PATH.map { |d| File.basename(d) }
+    def push(d) = ($LOAD_PATH << d).size
+    def drop(d) = $LOAD_PATH.delete(d)
+    def has?(d) = $LOAD_PATH.include?(d)
+    def reverse = $LOAD_PATH.reverse!.size
+    def mark = ($LOAD_PATH[-1] = "/nodir/mark")
+
+    # a list that the kernel keeps between two calls
+    def hold
+      @kept = $LOAD_PATH
+      nil
+    end
+
+    def kept_reverse = @kept.reverse!.size
+    def kept_list = @kept.map { |d| File.basename(d) }
+
+    def kept_change
+      @kept[0] = "/nodir/changed"
+      nil
+    end
+
+    def kept_append
+      @kept[0] << "_end"
+      nil
+    end
+
+    # a list that the kernel holds while the script changes $LOAD_PATH
+    def held(change)
+      lp = $LOAD_PATH
+      change.call
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+
+    def held_eval(src)
+      lp = $LOAD_PATH
+      Fluxpinel.eval(src)
+      lp << "/nodir/held"
+      lp.map { |d| File.basename(d) }.last(3)
+    end
+  end
+
+  # a directory of $LOAD_PATH whose to_path, compiled, adds another one
+  class AddingDir
+    def initialize(dir, add) = (@dir, @add = dir, add)
+
+    def to_path
+      $LOAD_PATH << @add unless $LOAD_PATH.include?(@add)
+      @dir
+    end
+  end
+
   class Counter
     attr_reader :name, :n
 

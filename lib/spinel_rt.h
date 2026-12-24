@@ -1529,8 +1529,7 @@ SP_CONSTRUCTOR static void sp_gc_install_tu_hooks(void) {
 #endif
 
 /* `$+` / `$LAST_PAREN_MATCH` -- contents of the highest-indexed group
-   that participated in the match. Walks sp_re_captures[] from 9 down
-   and returns the first non-NULL entry. NULL when no group matched
+   that participated in the match (sp_re_last_paren_match). NULL when no group matched
    (codegen ternary falls back to ""). Matches CRuby's behaviour:
    for /(a)(b)?/ matching "a", $+ is "a"; for /(a)(b)/ matching "ab",
    $+ is "b". */
@@ -3576,7 +3575,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
   if (sp_rbval_is_string(k)) return sp_re_named_capture(sp_re_last_pat, sp_rbval_string_bytes(k) ? sp_rbval_string_bytes(k) : sp_str_empty);
   if (k.tag == SP_TAG_SYM) return sp_re_named_capture(sp_re_last_pat, sp_sym_to_s((sp_sym)k.v.i));
   sp_int i = sp_re_group_nth(sp_poly_arg_int_chk(k));
-  return i == 0 ? sp_re_match_str : (i >= 1 && i <= 9 ? sp_re_captures[i] : NULL);
+  return i == 0 ? sp_re_match_str : sp_re_capture(i);
 }
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;

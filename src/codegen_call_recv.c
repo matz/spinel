@@ -8525,8 +8525,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[1], b);
     buf_printf(b, "; sp_re_match(%s, %s) >= 0 ? "
-                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL)) : NULL; })",
-               re_pat_name(pi), r, tn, tn, tn, tn, tn);
+                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : sp_re_capture(_t%d)) : NULL; })",
+               re_pat_name(pi), r, tn, tn, tn);
   }
   /* The same three forms with the Regexp arriving as a VALUE -- a
      parameter, a constant, a local -- whose class the type already
@@ -8561,8 +8561,8 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     buf_printf(b, "({ mrb_regexp_pattern *_t%d = ", tp); emit_expr(c, argv[0], b);
     buf_printf(b, "; sp_int _t%d = ", tn); emit_int_expr(c, argv[1], b);
     buf_printf(b, "; _t%d && sp_re_match(_t%d, %s) >= 0 ? "
-                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : (_t%d >= 1 && _t%d <= 9 ? sp_re_captures[_t%d] : NULL)) : NULL; })",
-               tp, tp, r, tn, tn, tn, tn, tn);
+                  "((_t%d = sp_re_group_nth(_t%d)) == 0 ? sp_re_match_str : sp_re_capture(_t%d)) : NULL; })",
+               tp, tp, r, tn, tn, tn);
   }
   else if ((is_slice_alias(name)) && argc == 1 &&
            repr_as_ty(c, argv[0]) == TY_RANGE &&

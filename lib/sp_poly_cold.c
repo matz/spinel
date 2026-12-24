@@ -2595,8 +2595,7 @@ sp_RbVal sp_poly_slice_or_call(sp_RbVal v, sp_RbVal a, sp_RbVal b)
       if (sp_re_match(pattern, subject ? subject : sp_str_empty) < 0) return sp_box_nil();
       sp_int n = sp_re_group_nth(b.v.i);
       if (n == 0) return sp_box_str_new(sp_re_match_str);
-      if (n >= 1 && n <= 9) return sp_box_str_new(sp_re_captures[n]);
-      return sp_box_nil();
+      return sp_box_str_new(sp_re_capture(n));
     }
     if (sp_rbval_is_string(b) || b.tag == SP_TAG_SYM) {
       const char *name = b.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)b.v.i)

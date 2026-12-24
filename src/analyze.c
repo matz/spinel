@@ -13181,6 +13181,34 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
         continue;
       }
     }
+    /* `src.lazy.<stages>.eager.m`: over a finite source the Enumerator eager
+       answers walks the forced chain, so a method that answers the same on
+       an Array as on an Enumerator reads the chain's to_a */
+    {
+      static const char *const SAME_ON_ARRAY[] = {
+        "map", "collect", "flat_map", "collect_concat", "select", "filter", "find_all", "reject",
+        "filter_map", "sort", "sort_by", "min", "max", "min_by", "max_by", "minmax", "sum", "count",
+        "include?", "member?", "first", "take", "drop", "take_while", "drop_while", "group_by",
+        "partition", "tally", "to_a", "entries", "to_h", "uniq", "zip", "reduce", "inject", "find",
+        "detect", "find_index", "each_with_object", "all?", "any?", "none?", "one?", "chunk_while",
+        "slice_when", "to_set", NULL };
+      for (int up = id, depth = 0; depth < 16; depth++) {
+        int call = an_lazy_next_call(nt, up);
+        const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+        if (!cn) break;
+        if (sp_streq(cn, "eager")) {
+          int use = an_lazy_next_call(nt, call);
+          const char *un = use >= 0 ? nt_str(nt, use, "name") : NULL;
+          if (nt_ref(nt, call, "block") < 0 && nt_ref(nt, call, "arguments") < 0 && un && str_in(un, SAME_ON_ARRAY)) {
+            nt_node_set_str(nt, call, "name", "to_a");
+            changed = 1;
+          }
+          break;
+        }
+        if (!lazy_stage_name(cn) && !is_with_index_alias(cn)) break;
+        up = call;
+      }
+    }
     /* A chain the pipeline fuses whole into an `each { }` stays lazy, its
        with_index too: the pipeline runs each item through the stages into
        the block as it comes and hands the block what the Lazy hands it (a
@@ -13242,6 +13270,14 @@ static int desugar_lazy_stateful_stage(Compiler *c) {
       if (!cn) break;
       for (int i = 0; stateful[i]; i++) if (sp_streq(cn, stateful[i])) { hit = 1; break; }
       if (is_each_window(cn)) windowed = 1;
+      /* a with_index after a stage reads the enumerator of the Array that
+         stage answers once the chain is eager (`lazy.map { }.with_index`
+         is `map { }.each.with_index`): Array has no with_index */
+      if (sp_streq(cn, "with_index") && node != id && nt_ref(nt, call, "receiver") == node) {
+        int base0 = nt->count, ec = te_call(nt, node, "each", -1, -1);
+        nt_node_set_ref(nt, call, "receiver", ec);
+        comp_stamp_scope_from(c, base0, call);
+      }
       if (!hit && is_each_window(cn) && nt_ref(nt, call, "block") < 0 && an_lazy_past_window(nt, call)) hit = 1;
       /* with_index attaches to an enumerator, not to the bare array */
       if (hit && sp_streq(cn, "with_index")) hit = 2;

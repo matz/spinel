@@ -1,0 +1,12 @@
+RuntimeError
+:status
+PTY::ChildExited
+"PTY::ChildExited"
+nil
+PTY::ChildExited
+"gone"
+nil
+PTY::ChildExited
+"made"
+nil
+"PTY::ChildExited"

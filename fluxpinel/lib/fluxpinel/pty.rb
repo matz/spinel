@@ -16,6 +16,11 @@
 # stay open and the child stays the caller's to wait for, as under CRuby
 # 4.1 (whose block form no longer detaches the child).
 module PTY
+  # what CRuby's PTY.check raises for a child that has ended
+  class ChildExited < RuntimeError
+    attr_reader :status
+  end
+
   module Native
     # the answer is libc's own buffer, which the next call writes again:
     # :cstring copies it

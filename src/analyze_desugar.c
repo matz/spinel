@@ -45867,7 +45867,7 @@ static int sca_left_to_alias(const NodeTable *nt, const char *nw, const char *re
     if (!cn) continue;
     if (k == NK_DefNode) {
       if (is_method_missing_method(cn) || sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) return 1;
-      if (sp_streq(cn, "initialize") && sca_def_in_class(nt, id, rec)) return 1;
+      if (rec && sp_streq(cn, "initialize") && sca_def_in_class(nt, id, rec)) return 1;
       if ((visibility_of_name(cn) || class_method_vis_of_name(cn)) &&
           (nt_subtree_has_kind(nt, nt_ref(nt, id, "body"), NK_SuperNode) ||
            nt_subtree_has_kind(nt, nt_ref(nt, id, "body"), NK_ForwardingSuperNode))) return 1;
@@ -45882,6 +45882,11 @@ static int sca_left_to_alias(const NodeTable *nt, const char *nw, const char *re
     }
   }
   return words >= 2 || (prot && blk_arg);
+}
+/* Is od a public method of Module that each class answers with its own value and that takes no argument, `inspect`,
+   whose alias a subclass inherits answering for the subclass? */
+static int sca_class_reader(const char *od) {
+  return sp_streq(od, "inspect") || sp_streq(od, "to_s") || sp_streq(od, "name");
 }
 /* (the forwarders made so far: a record class's (sca_rec_name) across its `class <<` bodies, which run in the order
    written, another's in its own list) */
@@ -45907,13 +45912,14 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     }
     if (vis < 0) continue;
     int op = sp_streq(od, "[]");
-    if (!(is_class && sp_streq(od, "new")) && !(is_struct && op)) continue;
+    int rd = is_class && !is_struct && sca_class_reader(od);
+    if (!(is_class && sp_streq(od, "new")) && !(is_struct && op) && !rd) continue;
     if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
     /* (and a def of new, which the forwarder calls and the builtin `[]` does not) */
     if (is_struct && op && sca_od_named(nt, "new", sca_rec_name, s, n0)) continue;
     /* (an undef or a remove of either name anywhere, `class << S; undef_method :[]; end`: the alias may meet no
        method, or make one a later alias finds gone; left to the alias) */
-    if (sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0) || (is_struct && sca_left_to_alias(nt, nw, sca_rec_name, n0))) continue;
+    if (sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0) || ((is_struct || rd) && sca_left_to_alias(nt, nw, sca_rec_name, n0))) continue;
     /* (a name the class answers anyway, `name`, answers the builtin's where
        the alias is not made: left to the alias's presence flag) */
     if (core_class_value_answers("Class#", nw) || (is_struct && core_class_value_answers("Struct", nw))) continue;
@@ -45931,8 +45937,17 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
       continue;
     }
     if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
-    /* (a Struct class's `[]` is its `new`) */
-    int fd = send_forwarder_like(nt, s, nwc, "new");
+    /* (a Struct class's `[]` is its `new`; a reader's forwarder calls the reader) */
+    int fd = rd ? alias_forwarder_like(nt, s, nwc, od, 0) : send_forwarder_like(nt, s, nwc, "new");
+    if (fd >= 0 && rd) {
+      /* (`def orig_inspect = inspect`: the reader takes no block either) */
+      int bd = nt_ref(nt, fd, "body"), bn = 0;
+      const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
+      nt_node_set_ref(nt, fd, "parameters", -1);
+      /* (and its #original_name is the builtin's: Module#inspect is an alias of to_s) */
+      nt_node_set_str(nt, fd, "fwd_orig_name", sp_streq(od, "inspect") ? "to_s" : od);
+      if (bn == 1 && nt_kind(nt, bb[0]) == NK_CallNode) { nt_node_set_ref(nt, bb[0], "block", -1); nt_node_set_ref(nt, bb[0], "arguments", -1); }
+    }
     if (fd < 0) continue;
     /* (a record's: an ordinary def, whose visibility the words ahead give (vis, below) and the words after it change) */
     if (is_struct) nt_node_set_int(nt, fd, "alias_forwarder", 0);
@@ -45962,6 +45977,16 @@ static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0,
     nt_node_reset_keep_loc(nt, s, "NilNode");
     *changed = 1;
   }
+}
+/* Does a statement of body alias a name sca_class_reader takes? */
+static int sca_reader_alias_in(const NodeTable *nt, int body) {
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++) {
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, bs[k], &nw, &od);
+    if (nw && od && sca_class_reader(od)) return 1;
+  }
+  return 0;
 }
 /* Does a statement of body under `if` or `unless` hold a visibility word, `protected :saved if c`? */
 static int sca_cond_word_in(const NodeTable *nt, int body) {
@@ -46009,6 +46034,9 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
        method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
        write; and one in a block the body calls, `1.times { alias saved [] }`) */
     else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    /* (and a plain class's alias of a name every class answers with its own, `alias_method :orig_inspect, :inspect`:
+       the forwarder a subclass reached through any value inherits, as the alias's method answers for it) */
+    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed);
     bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];

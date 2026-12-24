@@ -26150,7 +26150,8 @@ int cplan_cmethod_statically_closed(Compiler *c, int id, int k, const char *nm, 
   if (ml && ml->kind == ML_ENTRY && mi >= 0 && ver_face_closes(ver_entry_face(c, mi))) return 0;
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) return 0;
+  /* (a bare public_send's call, vis_enforce, asks as `self.public_send` does: a call from outside) */
+  if ((recv < 0 && !nt_str(nt, id, "vis_enforce")) || nt_ignore_visibility(nt, id) || nt_str(nt, id, "send_blind")) return 0;
   if (!nt_str(nt, id, "vis_enforce") && (nt_kind(nt, recv) == NK_SelfNode || nt_int(nt, id, "self_call", 0))) return 0;
   if (nt_int(nt, id, "record_alias_denied", 0) && sp_streq(nm, call_node_own_name(nt, id))) return 1;
   /* A guard pinned the prior definition. Its visibility comes from

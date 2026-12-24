@@ -9794,7 +9794,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   }
   if (cvis && !sg && cls >= 0 && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
     LoadPoint p = elab_point_of(x->c, node);
-    if (lr_record_alias_at(x->c, cls, av[0], p)) {
+    {
       int guard = -1, replacement = -1;
       int word = lr_word_overridden(x->c, cls, nm, p, &guard, NULL);
       int send = sent ? lr_word_overridden(x->c, cls, nt_str(nt, node, "name"), p, NULL, &replacement) : ELAB_NO;
@@ -10271,7 +10271,9 @@ static int lr_nested_part(void *ud, int ch, ElabPos *q) {
   }
   if (k == NK_CallNode) {
     const char *name = nt_str(nt, ch, "name");
-    if (lr_nested_form(name) || (!q->partial && lr_nested_alias_word(n, ch, name))) {
+    /* (a send of a visibility word too, `flag && send(:private_class_method, :m)`: the word, as lr_call reads it) */
+    int sent_word = name && is_send_family(name) && vis_word_call(nt, ch, NULL) != NULL;
+    if (lr_nested_form(name) || sent_word || (!q->partial && lr_nested_alias_word(n, ch, name))) {
       lr_call(n->x, ch, n->fc, n->fs, n->vs, n->fnode, may, 1);
       return 0;
     }

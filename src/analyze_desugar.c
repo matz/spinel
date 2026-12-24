@@ -45909,13 +45909,14 @@ int desugar_object_method_aliases(Compiler *c) {
    &b)` in the alias's place (`new` for a Struct's `[]` too), a singleton def under the same condition, which the program's
    conditional defs answer. Only where the program defines no method of the old name at all, so the forwarder's call
    is the builtin's, as the alias's is. */
+static const char *sca_rec_name;   /* (the record class's constant whose singleton body sca_list reads) */
 static int sca_struct_const(const NodeTable *nt, const char *name, int n0) {
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_ConstantWriteNode || !sp_streq(nt_str(nt, id, "name"), name)) continue;
     int v = nt_ref(nt, id, "value");
     int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
-    return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Struct") &&
-           sp_streq(nt_str(nt, v, "name"), "new");
+    /* (a Data class's too, whose `[]` is its `new` as well) */
+    return class_def_record(nt, id) >= 0 && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode;
   }
   return 0;
 }
@@ -45932,35 +45933,280 @@ static int sca_plain_class(const NodeTable *nt, const char *name, int n0) {
   }
   return cls;
 }
+/* Does singleton class body m run where it stands, a statement of the program's top level or of a class body,
+   not one in a block or a def, which a forwarder made ahead of the run would not wait for? */
+static int sca_runs_in_place(NodeTable *nt, int m) {
+  const int *par = nt_parents(nt);
+  for (int p = par[m]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return 1;
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode) return 0;
+  }
+  return 1;
+}
+/* The constant whose singleton method def or alias id makes, `def Other.[]` or one in `class << Other`, or NULL */
+static const char *sca_singleton_owner(const NodeTable *nt, const int *par, int id) {
+  int r = nt_kind(nt, id) == NK_DefNode ? nt_ref(nt, id, "receiver") : -1;
+  if (r >= 0) return nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_DefNode) return NULL;
+    if (k != NK_SingletonClassNode) continue;
+    int ex = nt_ref(nt, p, "expression");
+    return ex >= 0 && nt_kind(nt, ex) == NK_ConstantReadNode ? nt_str(nt, ex, "name") : NULL;
+  }
+  return NULL;
+}
+/* Does the program name record class rec's method nm other than by statement skip, a def or an alias making it,
+   leaving out one on another of the program's classes, `class << Other; def [](v)`: rec is made by Struct.new or
+   Data.define, so no class of the program is among its singleton's ancestors */
+static int sca_od_named(const NodeTable *nt, const char *nm, const char *rec, int skip, int n0) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int id = 0; id < n0; id++) {
+    if (id == skip) continue;
+    NodeKind k = nt_kind(nt, id);
+    const char *made = NULL;
+    if (k == NK_DefNode) made = nt_str(nt, id, "name");
+    else if (k == NK_AliasMethodNode || (k == NK_CallNode && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "alias_method"))) {
+      const char *b = NULL;
+      alias_pair_names(nt, id, &made, &b);
+    }
+    if (!made || !sp_streq(made, nm)) continue;
+    const char *on = sca_singleton_owner(nt, par, id);
+    if (on && !sp_streq(on, rec) && !builtin_class_id(on)) continue;
+    return 1;
+  }
+  return 0;
+}
+/* Is a def of nw the program's other than one on another constant, `def Struct.saved` beside `class << R; alias
+   saved []`, which the forwarder's def overrides only from where it runs, as the alias does? */
+static int sca_nw_defined(const NodeTable *nt, const char *nw, const char *cls, int n0) {
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_DefNode || !sp_streq(nt_str(nt, id, "name"), nw)) continue;
+    int r = cls ? nt_ref(nt, id, "receiver") : -1;
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && !sp_streq(nt_str(nt, r, "name"), cls)) continue;
+    return 1;
+  }
+  return 0;
+}
+/* The visibility of the record's class method od after statement s of its singleton body runs, from vis (0 public,
+   1 private, 2 protected): `private :[], :missing` makes it private and then raises at the name the class lacks, which
+   a `begin ... rescue` around it takes; -1 for a form this does not follow (a word with no names, which turns the
+   body's next defs, the forwarder's among them; a name it cannot tell the class has; a send of a word) */
+static int sca_word_vis(const NodeTable *nt, int s, const char *od, int vis, int *stop) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_BeginNode) {
+    int b = nt_ref(nt, s, "statements"), n = 0;
+    const int *st = b >= 0 ? nt_arr(nt, b, "body", &n) : NULL;
+    for (int i = 0; i < n && vis >= 0; i++) {
+      int stp = 0;
+      vis = sca_word_vis(nt, st[i], od, vis, &stp);
+      if (stp) break;   /* (raised: the rescue clause takes it; one that rescues no NameError is left alone below) */
+    }
+    return vis;
+  }
+  const char *w = k == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
+  int wv = w ? (sp_streq(w, "public") ? 0 : sp_streq(w, "private") ? 1 : sp_streq(w, "protected") ? 2 : -1) : -1;
+  if (wv < 0) {
+    if (w && (is_send_family(w) || class_method_vis_of_name(w))) {
+      int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+      for (int i = 0; i < ac; i++) { const char *a = sym_or_str_literal(nt, av[i]); if (a && sp_streq(a, od)) return -1; }
+    }
+    return vis;
+  }
+  int ac = 0; const int *av = nt_call_args(nt, s, &ac);
+  if (ac == 0 || nt_ref(nt, s, "block") >= 0) return -1;
+  for (int i = 0; i < ac; i++) {
+    const char *a = sym_or_str_literal(nt, av[i]);
+    if (!a) return -1;
+    if (sp_streq(a, od)) { vis = wv; continue; }
+    /* (a name neither Struct nor Class answers: NameError there, the names after it untouched) */
+    if (!builtin_cmethod_known("Struct", a) && !core_class_value_answers("Class#", a)) { *stop = 1; return vis; }
+  }
+  return vis;
+}
+/* Does an undef, undef_method or remove_method anywhere in the program name nm? */
+static int sca_name_taken(const NodeTable *nt, const char *nm, int n0) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_UndefNode) {
+      int an = 0; const int *av = nt_arr(nt, id, "names", &an);
+      for (int i = 0; i < an; i++) { const char *v = sym_or_str_literal(nt, av[i]); if (v && sp_streq(v, nm)) return 1; }
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const char *cn = nt_str(nt, id, "name");
+    if (!cn || !(sp_streq(cn, "undef_method") || sp_streq(cn, "remove_method"))) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++) { const char *v = sym_or_str_literal(nt, av[i]); if (!v || sp_streq(v, nm)) return 1; }
+  }
+  return 0;
+}
+/* Is def id an instance method written in a body of class rec, `class Price; def initialize`? */
+static int sca_def_in_class(const NodeTable *nt, int id, const char *rec) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_SingletonClassNode || k == NK_ModuleNode || k == NK_DefNode) return 0;
+    if (k != NK_ClassNode) continue;
+    int cp = nt_ref(nt, p, "constant_path");
+    return cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), rec);
+  }
+  return 0;
+}
+/* Is a record class's alias of new name nw one the forwarder does not answer as CRuby does yet, which the alias's
+   own route keeps (each a gap of an ordinary class method's, not the alias's):
+   - a name every object answers (`alias itself []`): a call through a class value ahead of the alias;
+   - a visibility that changes more than once (two words or more naming it): the version entry's run-time test;
+   - a protected one where a block is handed to instance_exec or instance_eval by `&`: a literal run both by a
+     yield and on a class;
+   - a program with a method_missing, or a def of a visibility word's name that calls super: the class-value
+     dispatch's miss arm and an overriding word's super;
+   - a def of send, __send__ or public_send: the send a statically known name is read as;
+   - an initialize of the record's own: a class value's call that hands keywords to it. */
+static int sca_left_to_alias(const NodeTable *nt, const char *nw, const char *rec, int n0) {
+  if (builtin_object_method_known(nw)) return 1;
+  int words = 0, prot = 0, blk_arg = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *cn = k == NK_CallNode || k == NK_DefNode ? nt_str(nt, id, "name") : NULL;
+    if (!cn) continue;
+    if (k == NK_DefNode) {
+      if (is_method_missing_method(cn) || sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send")) return 1;
+      if (rec && sp_streq(cn, "initialize") && sca_def_in_class(nt, id, rec)) return 1;
+      if ((visibility_of_name(cn) || class_method_vis_of_name(cn)) &&
+          (nt_subtree_has_kind(nt, nt_ref(nt, id, "body"), NK_SuperNode) ||
+           nt_subtree_has_kind(nt, nt_ref(nt, id, "body"), NK_ForwardingSuperNode))) return 1;
+      continue;
+    }
+    if (is_instance_eval_family(cn) && nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode) blk_arg = 1;
+    if (!visibility_of_name(cn) && !class_method_vis_of_name(cn)) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac; i++) {
+      const char *v = sym_or_str_literal(nt, av[i]);
+      if (v && sp_streq(v, nw)) { words++; if (sp_streq(cn, "protected")) prot = 1; }
+    }
+  }
+  return words >= 2 || (prot && blk_arg);
+}
+/* Is od a public method of Module that each class answers with its own value and that takes no argument, `inspect`,
+   whose alias a subclass inherits answering for the subclass? */
+static int sca_class_reader(const char *od) {
+  return sp_streq(od, "inspect") || sp_streq(od, "to_s") || sp_streq(od, "name");
+}
+/* (the forwarders made so far: a record class's (sca_rec_name) across its `class <<` bodies, which run in the order
+   written, another's in its own list) */
+static const char *sca_made[64], *sca_made_od[64], *sca_made_cls[64];
+static int sca_nmade;
 static void sca_list(Compiler *c, int list, int is_class, int is_struct, int n0, int *changed) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
   int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+  const char **made = sca_made, **made_od = sca_made_od, *mcls = sca_rec_name ? nt_name_hold(nt, sca_rec_name) : NULL;
+  if (!mcls) sca_nmade = 0;
+  int nmade = sca_nmade;
   for (int k = 0; k < n; k++) {
     int s = st[k];
     const char *nw = NULL, *od = NULL;
     alias_pair_names(nt, s, &nw, &od);
     if (!nw || !od || sp_streq(nw, od) || strchr(nw, '#')) continue;
+    /* (the old name's visibility where the alias runs, which the alias takes: the list's words ahead of it) */
+    int vis = 0;
+    for (int j = 0; j < k && vis >= 0; j++) {
+      int stp = 0;
+      vis = sca_word_vis(nt, st[j], od, vis, &stp);
+    }
+    if (vis < 0) continue;
     int op = sp_streq(od, "[]");
-    if (!(is_class && sp_streq(od, "new")) && !(is_struct && op)) continue;
-    if (oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    int rd = is_class && !is_struct && sca_class_reader(od);
+    /* The choice between the two routes. A `continue` below leaves the alias to its own route (cm_alias_* in
+       analyze.c, record_alias_* in call_plan.c, ElabRecordAlias in analyze_elab.c); past them it becomes an ordinary
+       forwarding def. The forms left there, each a gap of an ordinary class method's that, once mended for a def,
+       lets its test move over here:
+       1. a new name every object answers, `alias itself []` (sca_left_to_alias);
+       2. a visibility that changes more than once (sca_left_to_alias);
+       3. a protected one with a block handed to instance_exec or instance_eval by `&` (sca_left_to_alias);
+       4. a program with a method_missing (sca_left_to_alias);
+       5. a def of a visibility word's name that calls super (sca_left_to_alias);
+       6. a def of send, __send__ or public_send (sca_left_to_alias);
+       7. an initialize of the record's own (sca_left_to_alias);
+       8. an undef or a remove of either name (sca_name_taken);
+       9. a singleton body in a block or a def (sca_runs_in_place, the caller's).
+       A def or alias of the old name, or of new for `[]`, keeps the alias's route too: the forwarder would call it. */
+    if (!(is_class && sp_streq(od, "new")) && !(is_struct && op) && !rd) continue;
+    if (is_struct ? sca_od_named(nt, od, sca_rec_name, s, n0) : oma_named_elsewhere(nt, od, s, n0, 0, NULL)) continue;
+    /* (and a def of new, which the forwarder calls and the builtin `[]` does not) */
+    if (is_struct && op && sca_od_named(nt, "new", sca_rec_name, s, n0)) continue;
+    /* (an undef or a remove of either name anywhere, `class << S; undef_method :[]; end`: the alias may meet no
+       method, or make one a later alias finds gone; left to the alias) */
+    if (sca_name_taken(nt, od, n0) || sca_name_taken(nt, nw, n0) || ((is_struct || rd) && sca_left_to_alias(nt, nw, sca_rec_name, n0))) continue;
     /* (a name the class answers anyway, `name`, answers the builtin's where
        the alias is not made: left to the alias's presence flag) */
     if (core_class_value_answers("Class#", nw) || (is_struct && core_class_value_answers("Struct", nw))) continue;
-    { int dup = 0; for (int id = 0; id < n0 && !dup; id++) dup = nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), nw); if (dup) continue; }
+    if (sca_nw_defined(nt, nw, is_struct ? sca_rec_name : NULL, n0)) continue;
     const char *nwc = nt_name_hold(nt, nw);
-    /* (a Struct class's `[]` is its `new`) */
-    int fd = send_forwarder_like(nt, s, nwc, "new");
+    /* (an alias again of the same pair, which names the method the first one made: CRuby leaves that alias as it
+       is, visibility and all; the statement's value only) */
+    int again = 0;
+    for (int j = 0; j < nmade && !again; j++) again = (sca_made_cls[j] == mcls || (sca_made_cls[j] && mcls && sp_streq(sca_made_cls[j], mcls))) && sp_streq(made[j], nwc) && sp_streq(made_od[j], od);
+    if (again) {
+      int is_call = nt_kind(nt, s) == NK_CallNode;
+      nt_node_reset_keep_loc(nt, s, is_call ? "SymbolNode" : "NilNode");
+      if (is_call) nt_node_set_str(nt, s, "value", nwc);
+      *changed = 1;
+      continue;
+    }
+    if (nmade < 64) { sca_made_cls[nmade] = mcls; made[nmade] = nwc; made_od[nmade++] = nt_name_hold(nt, od); sca_nmade = nmade; }
+    /* (a Struct class's `[]` is its `new`; a reader's forwarder calls the reader) */
+    int fd = rd ? alias_forwarder_like(nt, s, nwc, od, 0) : send_forwarder_like(nt, s, nwc, "new");
+    if (fd >= 0 && rd) {
+      /* (`def orig_inspect = inspect`: the reader takes no block either) */
+      int bd = nt_ref(nt, fd, "body"), bn = 0;
+      const int *bb = bd >= 0 ? nt_arr(nt, bd, "body", &bn) : NULL;
+      nt_node_set_ref(nt, fd, "parameters", -1);
+      /* (and its #original_name is the builtin's: Module#inspect is an alias of to_s) */
+      nt_node_set_str(nt, fd, "fwd_orig_name", sp_streq(od, "inspect") ? "to_s" : od);
+      if (bn == 1 && nt_kind(nt, bb[0]) == NK_CallNode) { nt_node_set_ref(nt, bb[0], "block", -1); nt_node_set_ref(nt, bb[0], "arguments", -1); }
+    }
     if (fd < 0) continue;
+    /* (a record's: an ordinary def, whose visibility the words ahead give (vis, below) and the words after it change) */
+    if (is_struct) nt_node_set_int(nt, fd, "alias_forwarder", 0);
+    /* (...and `private :saved` after it where that is not public) */
+    int word = -1;
+    if (vis > 0) {
+      word = fwd_new_node_like(nt, s, "CallNode");
+      int sym = fwd_new_node_like(nt, s, "SymbolNode"), args = fwd_new_node_like(nt, s, "ArgumentsNode");
+      nt_node_set_str(nt, word, "name", vis == 1 ? "private" : "protected");
+      nt_node_set_str(nt, sym, "value", nwc);
+      nt_node_set_arr(nt, args, "arguments", &sym, 1);
+      nt_node_set_ref(nt, word, "arguments", args);
+      nt_node_set_ref(nt, word, "receiver", -1);
+    }
     st = nt_arr(nt, list, "body", &n);
-    int *out = sp_xmalloc(sizeof(int) * (size_t)n);
-    memcpy(out, st, sizeof(int) * (size_t)n);
-    out[k] = fd;
-    nt_node_set_arr(nt, list, "body", out, n);
+    int m = n + (word >= 0);
+    int *out = sp_xmalloc(sizeof(int) * (size_t)m);
+    for (int i = 0, o = 0; i < n; i++) {
+      out[o++] = i == k ? fd : st[i];
+      if (i == k && word >= 0) out[o++] = word;
+    }
+    nt_node_set_arr(nt, list, "body", out, m);
     free(out);
     st = nt_arr(nt, list, "body", &n);
+    if (word >= 0) k++;
+    /* (the alias the forwarder stands for, out of the tree now: no alias to a pass that reads the table's nodes) */
+    nt_node_reset_keep_loc(nt, s, "NilNode");
     *changed = 1;
   }
+}
+/* Does a statement of body alias a name sca_class_reader takes? */
+static int sca_reader_alias_in(const NodeTable *nt, int body) {
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  for (int k = 0; k < bn; k++) {
+    const char *nw = NULL, *od = NULL;
+    alias_pair_names(nt, bs[k], &nw, &od);
+    if (nw && od && sca_class_reader(od)) return 1;
+  }
+  return 0;
 }
 /* Does a statement of body under `if` or `unless` hold a visibility word, `protected :saved if c`? */
 static int sca_cond_word_in(const NodeTable *nt, int body) {
@@ -45981,6 +46227,7 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   const int *par = NULL;
+  sca_nmade = 0;
   for (int m = 0; m < n0; m++) {
     if (nt_kind(nt, m) != NK_SingletonClassNode) continue;
     int ex = nt_ref(nt, m, "expression"), body = nt_ref(nt, m, "body");
@@ -45999,10 +46246,17 @@ int desugar_sclass_cond_builtin_aliases(Compiler *c) {
     }
     if (!is_class) continue;
     int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+    /* (a record class's alias written plainly too, `class << R; alias saved []`: R's own singleton method, which a
+       call on a value that may be R, or a send, reaches as any of R's class methods) */
+    sca_rec_name = is_struct ? nt_str(nt, ex, "name") : NULL;
+    if (is_struct) { if (sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed); }
     /* (and one a visibility word under a condition names, `protected :saved if c`, which asks the run whether the
        method is there and changes it only where it runs: the forwarder's visibility the program's conditional words
        write; and one in a block the body calls, `1.times { alias saved [] }`) */
-    if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    else if (sca_cond_word_in(nt, body)) sca_list(c, body, is_class, is_struct, n0, &changed);
+    /* (and a plain class's alias of a name every class answers with its own, `alias_method :orig_inspect, :inspect`:
+       the forwarder a subclass reached through any value inherits, as the alias's method answers for it) */
+    else if (sca_reader_alias_in(nt, body) && sca_runs_in_place(nt, m)) sca_list(c, body, is_class, is_struct, n0, &changed);
     bs = nt_arr(nt, body, "body", &bn);
     for (int k = 0; k < bn; k++) {
       int s = bs[k];
@@ -56555,10 +56809,12 @@ static int mm_body_hook_call(Compiler *c, int id, int k, const char *nm, const i
 }
 static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
-  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) {
+  int pubsend = nt_str(nt, id, "vis_enforce") != NULL;
+  int outside = (r >= 0 && nt_kind(nt, r) != NK_SelfNode) || pubsend;
+  if (r >= 0 && nt_kind(nt, r) == NK_SelfNode && !pubsend) {
     if (!mm_body_hook_call(c, id, k, nm, parent)) return 0;
   }
-  else if (r < 0 && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
+  else if (!outside && !cplan_cmethod_undef_at(c, id, k, nm) && !mm_body_hook_call(c, id, k, nm, parent)) return 0;
   /* a public name the receiver's own kind answers, down its builtin chain, is the builtin's: Module's for a
      module, Class's for a class (`K.new`, `M.name`, `K.__id__`); a module has no `new`, so `M.new` reaches
      the hook, as in CRuby, and so does a private one (Kernel's `K.puts`, `K.printf`, `K.sleep`): a private
@@ -56567,7 +56823,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      unless an undef on the class side takes the name away (class_side_undef) */
   { const char *own = NULL;
     int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-    int bclosed = vis == 1 && r >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+    int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
@@ -56577,8 +56833,7 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      before it: cplan_cmethod_undef_at; a statically closed explicit-receiver class method also dispatches to
      class-side method_missing in CRuby) */
   int mi = call_target(c, id, k, nm, CT_CMETHOD, &ml);
-  int closed = r >= 0 && nt_kind(nt, r) != NK_SelfNode && mi >= 0 &&
-               cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
+  int closed = outside && mi >= 0 && cplan_cmethod_statically_closed(c, id, k, nm, mi, &ml);
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
@@ -56697,7 +56952,10 @@ int desugar_missing_cmethod_calls(Compiler *c) {
     }
     if (!body) side_cls = -1;
     int self_cls = body && r >= 0 && nt_kind(nt, r) == NK_SelfNode;
-    if (!nm || (r >= 0 && !self_cls && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
+    /* (and a public_send's on self, `public_send(:m)` in a class method, vis_enforce: a call from outside, which a
+       method the class closes misses) */
+    int pub_self = r >= 0 && nt_kind(nt, r) == NK_SelfNode && nt_str(nt, id, "vis_enforce");
+    if (!nm || (r >= 0 && !self_cls && !pub_self && !nt_is_const_ref_kind(nt_kind(nt, r)))) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_safe_nav(nt, id)) continue;
     /* (an assignment `K.x = v` answers v, not the hook: its value is held where it is evaluated and read
@@ -56711,9 +56969,26 @@ int desugar_missing_cmethod_calls(Compiler *c) {
       if (parent[id] < 0 || !comp_scope_of(c, id) || an < 1 || nt_kind(nt, av[an - 1]) == NK_SplatNode) continue;
     }
     if (is_method_missing_method(nm)) continue;
-    int k = r >= 0 && !self_cls ? const_node_class_index(c, r) : cplan_self_class(c, id);
+    int k = r >= 0 && nt_kind(nt, r) != NK_SelfNode ? const_node_class_index(c, r) : cplan_self_class(c, id);
     /* (a block of a Class builder call the plan places no self for: the class the block writes its ivars to) */
     if (k < 0 && (self_cls || r < 0) && side_cls >= 0) k = side_cls;
+    /* (a public_send's in a class method: the class the method runs for, cplan_site_self_class) */
+    if (k < 0 && nt_str(nt, id, "vis_enforce") && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
+      const Scope *cm = NULL;
+      int sk = cplan_site_self_class(c, id, &cm);
+      if (cm && cm->is_cmethod) k = sk;
+      /* (self may be a class below it that opens the method it inherits, `public_class_method :m` there: a class
+         with a def of its own is that def's, which the call's dispatch takes; the call's own ask on that class
+         tells: the def its plan answers is declared there) */
+      int nd = 0;
+      const int *ds = k >= 0 ? comp_descendants(c, k, &nd) : NULL;
+      for (int d = 0; d < nd && k >= 0; d++) {
+        if (ds[d] == k) continue;
+        int dm = call_target(c, id, ds[d], nm, CT_CMETHOD, NULL);
+        if (!(dm >= 0 && c->scopes[dm].class_id == ds[d]) &&
+            cplan_method_vis(c, id, ds[d], nm, CPV_CMETHOD, NULL) == SP_VIS_PUBLIC) k = -1;
+      }
+    }
     if (k < 0 || k >= c->nclasses) continue;
     /* Even a builtin class can supply its own hook when its inherited
        Class#new is inaccessible. An admitted constructor keeps its plan. */
@@ -67408,6 +67683,62 @@ static int crv_rewrite(NodeTable *nt, int st, char **seen, const int *seen_mod, 
   }
   return bce_reopening(nt, st, recv, is_mod, body);
 }
+/* A class-method word at the start of a top-level statement whose value is taken, `p K.private_class_method(:m)`
+   or `x = K.public_class_method(:m)`, or one given a block argument, `K.public_class_method(:m, &b)`: the reopening
+   `class K; private_class_method :m; end` goes ahead of the statement, after `->(&b) { nil }.call(&b)`, which
+   converts the block argument as the call does and runs nothing, and the word stands as `K`, its value. The
+   statement runs nothing ahead of the word (its first part), so the order is the call's. Into pre[0..2], *npre. */
+static int crv_value_word(NodeTable *nt, int n, char **seen, const int *seen_mod, int nseen, int *pre, int *npre) {
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  if (nm && (sp_streq(nm, "private_class_method") || sp_streq(nm, "public_class_method")) && nt_ref(nt, n, "receiver") >= 0) {
+    int blk = nt_ref(nt, n, "block");
+    if (blk >= 0 && nt_kind(nt, blk) != NK_BlockArgumentNode) return 0;
+    /* (a def of the word's name may answer it with a value of its own, `def private_class_method(*n) = n`) */
+    for (int id = 0; id < nt->count; id++)
+      if (nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), nm)) return 0;
+    int cl = nt_clone_subtree(nt, n);
+    nt_node_set_ref(nt, cl, "block", -1);
+    int rn = crv_rewrite(nt, cl, seen, seen_mod, nseen);
+    if (rn < 0) return 0;
+    const char *kn = nt_str(nt, nt_ref(nt, n, "receiver"), "name");
+    *npre = 0;
+    if (blk >= 0) {
+      /* (`->(&b) { nil }.call(&blk)`: a call that takes the block and runs nothing) */
+      int lam = nt_new_node(nt, "LambdaNode"), bps = nt_new_node(nt, "BlockParametersNode");
+      int ps = nt_new_node(nt, "ParametersNode"), bp = nt_new_node(nt, "BlockParameterNode"), nil = nt_new_node(nt, "NilNode");
+      nt_node_set_str(nt, bp, "name", "spinel_crv_b__");
+      nt_node_set_ref(nt, ps, "block", bp);
+      nt_node_set_ref(nt, bps, "parameters", ps);
+      nt_node_set_ref(nt, lam, "parameters", bps);
+      nt_node_set_ref(nt, lam, "body", ast_stmts(nt, &nil, 1));
+      int call = nt_new_node(nt, "CallNode");
+      nt_node_set_str(nt, call, "name", "call");
+      nt_node_set_ref(nt, call, "receiver", lam);
+      nt_node_set_ref(nt, call, "block", nt_clone_subtree(nt, blk));
+      pre[(*npre)++] = call;
+    }
+    pre[(*npre)++] = rn;
+    char *kc = sp_xstrdup(kn);
+    nt_node_reset_keep_loc(nt, n, "ConstantReadNode");
+    nt_node_set_str(nt, n, "name", kc);
+    free(kc);
+    return 1;
+  }
+  return 0;
+}
+/* The word crv_value_word takes in statement st: st itself, the value its write takes, or its first argument */
+static int crv_value_stmt(NodeTable *nt, int st, char **seen, const int *seen_mod, int nseen, int *pre, int *npre) {
+  NodeKind k = nt_kind(nt, st);
+  if (crv_value_word(nt, st, seen, seen_mod, nseen, pre, npre)) return 1;
+  if (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode)
+    return crv_value_word(nt, nt_ref(nt, st, "value"), seen, seen_mod, nseen, pre, npre);
+  if (k == NK_CallNode && nt_ref(nt, st, "receiver") < 0) {
+    int an = 0; const int *av = nt_call_args(nt, st, &an);
+    return an >= 1 && crv_value_word(nt, av[0], seen, seen_mod, nseen, pre, npre);
+  }
+  return 0;
+}
 int desugar_const_recv_vis_words(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -67416,7 +67747,8 @@ int desugar_const_recv_vis_words(Compiler *c) {
     int stmts = nt_ref(nt, id, "statements"), bn = 0;
     const int *bb0 = stmts >= 0 && nt_kind(nt, stmts) == NK_StatementsNode ? nt_arr(nt, stmts, "body", &bn) : NULL;
     if (!bn) continue;
-    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn);
+    int *bb = sp_xmalloc(sizeof(int) * (size_t)bn), *prev = sp_xmalloc(sizeof(int) * 3 * (size_t)bn);
+    int *nprev = sp_xcalloc((size_t)bn, sizeof(int));
     memcpy(bb, bb0, sizeof(int) * (size_t)bn);
     char **seen = sp_xmalloc(sizeof(char *) * (size_t)bn);
     int *seen_mod = sp_xmalloc(sizeof(int) * (size_t)bn), nseen = 0, any = 0;
@@ -67429,12 +67761,35 @@ int desugar_const_recv_vis_words(Compiler *c) {
         if (cn) { seen[nseen] = sp_xstrdup(cn); seen_mod[nseen++] = k == NK_ModuleNode; }
         continue;
       }
+      /* (a Struct.new or Data.define class's constant too, a class the statement makes) */
+      if (k == NK_ConstantWriteNode && class_def_record(nt, st) >= 0) {
+        seen[nseen] = sp_xstrdup(nt_str(nt, st, "name"));
+        seen_mod[nseen++] = 0;
+        continue;
+      }
       int rn = crv_rewrite(nt, st, seen, seen_mod, nseen);
       if (rn >= 0) { bb[i] = rn; any = 1; }
+      else {
+        int pre[3], npre = 0;
+        if (crv_value_stmt(nt, st, seen, seen_mod, nseen, pre, &npre)) {
+          for (int j = 0; j < npre; j++) prev[3 * i + j] = pre[j];
+          nprev[i] = npre;
+          any = 1;
+        }
+      }
     }
-    if (any) { nt_node_set_arr(nt, stmts, "body", bb, bn); changed = 1; }
+    if (any) {
+      int *out = sp_xmalloc(sizeof(int) * 4 * (size_t)bn), no = 0;
+      for (int i = 0; i < bn; i++) {
+        for (int j = 0; j < nprev[i]; j++) out[no++] = prev[3 * i + j];
+        out[no++] = bb[i];
+      }
+      nt_node_set_arr(nt, stmts, "body", out, no);
+      free(out);
+      changed = 1;
+    }
     for (int i = 0; i < nseen; i++) free(seen[i]);
-    free(seen); free(seen_mod); free(bb);
+    free(seen); free(seen_mod); free(bb); free(prev); free(nprev);
   }
   return changed;
 }

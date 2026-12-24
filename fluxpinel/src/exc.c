@@ -321,7 +321,7 @@ static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
    The cause that the raise was given is held over the methods of the program
    that make the exception and take its trace: a raise inside one of them
    would use it up. */
-static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class) {
+static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class, int made) {
   SP_GC_ROOT_RBVAL(a);
   void *cause = sp_explicit_cause;
   SP_GC_ROOT(cause);
@@ -330,7 +330,7 @@ static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class
   sp_explicit_cause_set = 0;
   /* a message is for a copy, which Exception#exception makes */
   if (is_class) a = fx_exc_of_class(a, argc, argv);
-  else if (argc >= 2) a = fx_send(a, "exception", 1, argv + 1);
+  else if (argc >= 2 && !made) a = fx_send(a, "exception", 1, argv + 1);
   /* a return or break out of one of these methods goes on, with no raise */
   if (L.ctl != FX_CTL_NONE) return;
   if (!fx_is_exc(a)) sp_raise_cls("TypeError", "exception object expected");
@@ -341,6 +341,31 @@ static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class
   sp_explicit_cause = cause;
   sp_explicit_cause_set = set;
   sp_raise_exc((sp_Exception *)a.v.p);
+}
+
+/* raise of an object that is no exception and no class of one: argv[0] becomes
+   the exception that its method exception gives for the message. */
+static void fx_exc_from_object(int argc, sp_RbVal *argv) {
+  sp_RbVal a = argv[0];
+  /* the cause that the raise was given is for the exception, and not for a raise in the methods of a */
+  void *cause = sp_explicit_cause;
+  SP_GC_ROOT(cause);
+  const int set = sp_explicit_cause_set;
+  sp_explicit_cause = NULL;
+  sp_explicit_cause_set = 0;
+  sp_RbVal e = sp_box_nil();
+  /* a value alone can be the message, by its to_str */
+  sp_RbVal text = argc == 1 ? fx_try_convert_by(a, "to_str", "String", fx_is_string) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(text);
+  if (L.ctl != FX_CTL_NONE) return;   /* a return out of the methods of a: no raise */
+  const int has = text.tag != SP_TAG_NIL || fx_check_funcall(a, "exception", argc >= 2 ? 1 : 0, argv + 1, &e);
+  if (L.ctl != FX_CTL_NONE) return;
+  if (text.tag != SP_TAG_NIL) e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, &text);
+  if (!has) sp_raise_cls("TypeError", "exception class/object expected");
+  if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception object expected");
+  sp_explicit_cause = cause;
+  sp_explicit_cause_set = set;
+  argv[0] = e;
 }
 
 /* Kernel#raise and #fail, throw, and exit and abort. */
@@ -372,12 +397,18 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     /* an empty message stays empty, and a NUL in it stays */
     sp_raise_cls("RuntimeError", sp_exc_msg_given(sp_poly_recv_s(a, name)));
   }
-  const int is_class = !fx_is_exc(a);
+  int is_class = !fx_is_exc(a), made = 0;
   if (is_class) {
     const FxClass *k = fx_class_value(a);
-    if (!k || !fx_is_exc_class(k)) sp_raise_cls("TypeError", "exception class/object expected");
+    if (!k || !fx_is_exc_class(k)) {
+      fx_exc_from_object(argc, argv);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      a = argv[0];
+      is_class = 0;
+      made = 1;   /* the message is in the exception */
+    }
   }
-  fx_exc_raise_with(a, argc, argv, is_class);
+  fx_exc_raise_with(a, argc, argv, is_class, made);
   *out = sp_box_nil();
   return 1;
 }

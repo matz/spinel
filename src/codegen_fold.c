@@ -7657,7 +7657,13 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     }
   }
   { int sv_in = g_indent; g_indent = din;
-    emit_iter_step_lead(c, body, bn - 1, g_pre, din);
+    /* a body with a `next` or a `redo` of its own runs in the step's frame,
+       its answer (a next's too) in the step's slot: run as the loop's own
+       statements, the next was a `continue` that skipped the test */
+    IterStep st;
+    int framed = !noblk && iter_step_needs_frame(c, block);
+    if (framed) emit_iter_step_open(c, block, 1, din, &st);
+    else emit_iter_step_lead(c, body, bn - 1, g_pre, din);
     if (bn > 0 || pblk >= 0) {
       int tt = ++g_tmp;
       if (pblk >= 0) {
@@ -7673,7 +7679,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
       }
       else {
         Buf tb; memset(&tb, 0, sizeof tb);
-        emit_boxed(c, bb[bn - 1], &tb);
+        if (framed) emit_iter_step_tail(c, &st, &tb);
+        else emit_boxed(c, bb[bn - 1], &tb);
         emit_indent(g_pre, din);
         buf_printf(g_pre, "sp_RbVal _t%d = %s;\n", tt, tb.p ? tb.p : "sp_box_nil()");
         free(tb.p);

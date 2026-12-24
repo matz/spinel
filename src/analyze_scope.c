@@ -7112,6 +7112,12 @@ static void alias_bind(Compiler *c, ClassInfo *cls, int cid, const char *nw, con
    alias leaves the other aliases on the captured body; the alias itself is
    bound only until its redefinition. Returns 1 when it registered the alias
    itself. */
+/* does builtin cls have the class method a singleton alias names? (Random.bytes and urandom have no row in
+   the arity table) */
+static int alias_cmethod_known(const char *cls, const char *name) {
+  return builtin_cmethod_known(cls, name) ||
+         (cls && name && sp_streq(cls, "Random") && (sp_streq(name, "bytes") || sp_streq(name, "urandom")));
+}
 static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
                                      const char *nw, const char *od, int alias_node, int cm) {
   if (!nw || !od || !cls->name) return 0;
@@ -7351,7 +7357,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
        the first named */
     for (int i = cls->naliases - 1; singleton && s >= 0 && cid >= 0 && i >= 0; i--)
       if (cls->alias_node[i] == s && sp_streq(cls->alias_new[i], nw)) {
-        if (builtin_cmethod_known(cls->name, cls->alias_old[i]) &&
+        if (alias_cmethod_known(cls->name, cls->alias_old[i]) &&
             !alias_target_defined_before(c, cls, cid, cls->alias_old[i], s, 1)) {
           cls->alias_builtin[i] = 2; c->has_cm_builtin_alias = 1; comp_class_shape_changed();
         }
@@ -7386,7 +7392,7 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
                  elab_method_at(c, cid, od, 1, point, NULL) == ELAB_NO;
   }
   if (s >= 0 && cid >= 0 &&
-      (singleton ? builtin_cmethod_known(cls->name, od) || class_new || class_word :
+      (singleton ? alias_cmethod_known(cls->name, od) || class_new || class_word :
        alias_prim_class(cls->name) || (ep && builtin_instance_method_known(ep, od))) &&
       !alias_target_defined_before(c, cls, cid, od, s, singleton)) {
     for (int i = cls->naliases - 1; i >= 0; i--)

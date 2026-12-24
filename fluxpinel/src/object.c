@@ -3778,6 +3778,7 @@ static int fx_module_private(sp_RbVal r, const char *name) {
    method, else what respond_to_missing?(name, include_all) answers. A
    private or protected method answers include_all, and the hook does not
    run for it, as in CRuby. */
+static int fx_complex_lacks(const char *mn);   /* responds.c */
 static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
@@ -3786,7 +3787,7 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   const int hidden = !pm && fx_undef_hides(r, s);
   if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
-  if (!yes && !pm && !hidden)
+  if (!yes && !pm && !hidden && !(fx_is_complex(r) && fx_complex_lacks(mn)))
     yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
           fx_file_responds(r, mn) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
   if (!yes && !pm && !hidden) {
@@ -3948,6 +3949,9 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       return 1;
     }
     if (!strcmp(name, "freeze")) {
+      if ((r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_QUEUE) ||
+          (fx_is_fx_object(r) && (fx_queue_kind(fx_class_of(r)) == 2 || fx_queue_kind(fx_class_of(r)) == 3)))
+        sp_raise_cls("TypeError", sp_sprintf("cannot freeze %s", sp_poly_inspect(r)));
       FxClass *k = fx_class_value(r);
       if (k) k->frozen = 1;
       else if (fx_is_fx_object(r) || (r.tag == SP_TAG_OBJ && r.cls_id == SP_BUILTIN_EXCEPTION && r.v.p))

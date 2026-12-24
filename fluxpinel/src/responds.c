@@ -102,7 +102,15 @@ static int fx_rs_correctable(const char *cls) {
 
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
+/* Whether Complex undefines the method, one of Numeric or Comparable. */
+static int fx_complex_lacks(const char *mn) {
+  static const char *const no_complex[] = { "%", "<", "<=", ">", ">=", "between?", "ceil", "clamp", "div", "divmod",
+    "floor", "i", "modulo", "negative?", "positive?", "remainder", "round", "step", "truncate", NULL };
+  return fx_rs_in(no_complex, mn);
+}
+
 static int fx_rs_instance(const char *cls, const char *mn) {
+  if (cls[0] == 'C' && !strcmp(cls, "Complex") && fx_complex_lacks(mn)) return 0;
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
   if (!strcmp(mn, "original_message") && fx_rs_correctable(cls)) return 1;

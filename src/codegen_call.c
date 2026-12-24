@@ -29506,6 +29506,23 @@ void emit_adapter_arg_boxed(const char *v, char kind, Buf *out) {
    otherwise (a String into an Integer parameter, an object of another
    class); nil reaches a pointer slot as NULL, as it does everywhere. The
    class-checked object and container conversions are emit_unbox_text's. */
+/* The class a builtin kind's box carries, for the kinds a thunk checks by it alone (and a Class by its tag); NULL
+   for another */
+static const char *thunk_box_cls(TyKind pt) {
+  switch (pt) {
+    case TY_RANGE: return "SP_BUILTIN_RANGE";
+    case TY_FLOAT_RANGE: return "SP_BUILTIN_FLOAT_RANGE";
+    case TY_STR_RANGE: return "SP_BUILTIN_STR_RANGE";
+    case TY_COMPLEX: return "SP_BUILTIN_COMPLEX";
+    case TY_RATIONAL: return "SP_BUILTIN_RATIONAL";
+    case TY_CLASS: return "";
+    default: break;
+  }
+  if (pt == TY_POLY || pt == TY_UNKNOWN) return NULL;
+  const TyTraits *tr = ty_traits_of(pt);
+  return tr ? tr->box_id : NULL;
+}
+
 /* The parameter kinds a thunk can take from a boxed value with a check: the
    scalars, the strings, a Proc, a Bigint, the array and hash variants (whose
    converting entries answer NULL for another kind, turned into the
@@ -29521,7 +29538,7 @@ static int thunk_param_ok(Compiler *c, TyKind pt) {
   }
   if (ty_is_array(pt) || ty_is_hash(pt)) return 1;
   if (ty_is_object(pt) && !comp_ty_value_obj(c, pt)) return 1;
-  return 0;
+  return thunk_box_cls(pt) != NULL;
 }
 /* A parameter some `.call` site may pass nil (the marking's nullable_int)
    binds it as the slot's own nil: through the thunk's checked readers,
@@ -29554,6 +29571,20 @@ static void emit_thunk_unbox(Compiler *c, TyKind pt, int pt_h, const char *slot,
     case TY_BIGINT: buf_printf(pb, "sp_bm_arg_bigint(%s)", slot); return;
     case TY_PROC:   buf_printf(pb, "sp_bm_arg_proc(%s)", slot); return;
     default: break;
+  }
+  const char *cls = thunk_box_cls(pt);
+  if (pt == TY_CLASS) { buf_printf(pb, "sp_bm_arg_class(%s)", slot); return; }
+  if (cls) {
+    const char *ct = c_type_name(pt);
+    const char *want = builtin_class_of_type(pt);
+    if (!want) want = "Object";
+    /* (a pointer's NULL is its nil) */
+    if (ty_traits_of(pt)->struct_valued)
+      buf_printf(pb, "(*(%s *)sp_bm_arg_box(%s, %s, \"%s\"))", ct, slot, cls, want);
+    else
+      buf_printf(pb, "((%s)sp_bm_arg_ptr((%s).tag == SP_TAG_OBJ && (%s).cls_id == %s ? (%s).v.p : NULL, %s, \"%s\"))",
+                 ct, slot, slot, cls, slot, slot, want);
+    return;
   }
   if (ty_is_array(pt) || ty_is_hash(pt)) {
     /* the converting entry answers NULL for a value of another kind */

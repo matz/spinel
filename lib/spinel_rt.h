@@ -3787,6 +3787,15 @@ static SP_INLINE void *sp_bm_arg_ptr(void *p, sp_RbVal v, const char *want) {
   if (p || v.tag == SP_TAG_NIL) return p;
   sp_bm_arg_mismatch(v, want);
 }
+/* a builtin kind's box, by its class: the payload, TypeError for any other value */
+static SP_INLINE void *sp_bm_arg_box(sp_RbVal v, int cls, const char *want) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls && v.v.p) return v.v.p;
+  sp_bm_arg_mismatch(v, want);
+}
+static SP_INLINE sp_Class sp_bm_arg_class(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) return sp_unbox_class(v);
+  sp_bm_arg_mismatch(v, "Class");
+}
 static SP_INLINE sp_Proc *sp_bm_arg_proc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return (sp_Proc *)v.v.p;
   if (v.tag == SP_TAG_NIL) return NULL;

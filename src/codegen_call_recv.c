@@ -9971,7 +9971,26 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* a receiver that can be nil is rendered as its unwrapped oint, never as
      the checked plain read: the `$N` arms take the oint back out of it */
   if (!rs.p && (ty_is_int_or_float(rt)) && repr_opt_producer(c, recv)) {
-    buf_printf(&rs, "%s(", oint_arg(rt)); emit_oint_expr(c, recv, rt, &rs); buf_puts(&rs, ")");
+    Buf pre = {0}, v = {0}, *saved = cg_pre_capture(&pre);
+    emit_oint_expr(c, recv, rt, &v);
+    cg_pre_restore(saved);
+    NodeKind rk = nt_kind(nt, recv);
+    if (pre.p && (rk == NK_BeginNode || rk == NK_ParenthesesNode || rk == NK_IfNode || rk == NK_UnlessNode ||
+                  rk == NK_CaseNode || rk == NK_CaseMatchNode || rk == NK_RescueModifierNode)) {
+      /* (a receiver that hoists statements runs once: it is held, and a later rendering reads the temp) */
+      int t = ++g_tmp;
+      buf_puts(g_pre, pre.p);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), t, v.p);
+      ran_first_bind_o(recv, t, -1, 1);
+      buf_printf(&rs, "%s(_t%d)", oint_arg(rt), t);
+    }
+    else {
+      if (pre.p) buf_puts(g_pre, pre.p);
+      buf_printf(&rs, "%s(%s)", oint_arg(rt), v.p);
+    }
+    free(pre.p);
+    free(v.p);
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
@@ -10514,7 +10533,8 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = comp_recv_type(c, recv);
   TyKind a0 = argc >= 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
-  { int r; if (emit_scalar_recv_arms(c, id, b, nt, name, recv, argc, argv, rt, a0, &r)) return r; }
+  { int r, mark = g_argov.n, got = emit_scalar_recv_arms(c, id, b, nt, name, recv, argc, argv, rt, a0, &r);
+    g_argov.n = mark; if (got) return r; }
   return 0;
 }
 

@@ -12,6 +12,10 @@
 # is its own result, through result and run too, and ERB::Util's escapes
 # need no eval and answer as CRuby's.
 class ERB
+  VERSION = "6.0.7"
+
+  def self.version = VERSION
+
   def initialize(input, trim_mode: nil, eoutvar: "_erbout")
     # A copy: CRuby compiles the template here, so a later change to the
     # caller's String does not reach it.
@@ -22,15 +26,18 @@ class ERB
       raise NotImplementedError, "ERB trim_mode #{trim_mode.inspect}: only \"-\" is supported"
     end
     @trim = trim_mode == "-"
-    @filename = ""
+    @encoding = input.encoding
+    @filename = nil
     @lineno = 0
   end
 
-  attr_reader :filename
-  attr_accessor :lineno
+  attr_reader :encoding
+  attr_accessor :filename, :lineno
 
-  def filename=(name)
-    @filename = name
+  # erb.location = [filename, lineno]
+  def location=((filename, lineno))
+    @filename = filename
+    @lineno = lineno if lineno
   end
 
   def src
@@ -121,7 +128,7 @@ class ERB
       text.force_encoding(s.encoding) if restore_enc
       out << text
       close = scan.byteindex("%>", inner_start)
-      raise SyntaxError, "#{@filename}: unterminated ERB tag" if close.nil?
+      raise SyntaxError, "#{@filename || "(erb)"}: unterminated ERB tag" if close.nil?
       body = scan.byteslice(inner_start, close - inner_start)
       i = close + 2
       # `-%>`: the newline after the tag goes

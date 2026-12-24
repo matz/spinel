@@ -13486,6 +13486,9 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
         return TY_POLY;
     }
     if (g_promote_mode && at == TY_POLY) return TY_POLY;
+    /* (a Bignum exponent may be a small negative one a Bignum parameter
+       also takes, `pass(-1)`: its power is a Rational) */
+    if (at == TY_BIGINT) return TY_POLY;
   }
   if (is_pow_op(name)) {
     if (rt == TY_INT && at == TY_INT) return infer_int_pow_type(c, id, recv, arg);

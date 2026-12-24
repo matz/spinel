@@ -67127,9 +67127,55 @@ static int plain_begin_holds_bare_mf(const NodeTable *nt, int body) {
   }
   return 0;
 }
+/* A mixin hook's statement call on parentheses whose last statement reads a local, `(note; base).class_eval(&b)`,
+   or a statement if whose condition is parentheses of more than one statement, `@blk = block if (note;
+   base.nil?)` (a call on such parentheses, `(note; base).nil?`, is that by now): the leading statements run first,
+   as the receiver or the condition does, so they stand ahead of the statement, which reads the last one, the shape
+   the walk reads a hook in (lr_feat_stmt_ok, hook_base_eval_block, the included-block capture). The parentheses
+   node, *holder the node and *field the ref that holds it; -1 for none */
+static int hook_paren_lead(const NodeTable *nt, int st, int *holder, const char **field) {
+  NodeKind k = nt_kind(nt, st);
+  int x = -1, need_local = 0;
+  if (k == NK_CallNode && !nt_safe_nav(nt, st)) { x = nt_ref(nt, st, "receiver"); *holder = st; *field = "receiver"; need_local = 1; }
+  else if (k == NK_IfNode || k == NK_UnlessNode) { x = nt_ref(nt, st, "predicate"); *holder = st; *field = "predicate"; }
+  int pb = x >= 0 && nt_kind(nt, x) == NK_ParenthesesNode ? nt_ref(nt, x, "body") : -1, pn = 0;
+  const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+  return pn >= 2 && (!need_local || nt_kind(nt, pv[pn - 1]) == NK_LocalVariableReadNode) ? x : -1;
+}
+static int hook_paren_recv_hoist(NodeTable *nt, int def) {
+  int body = nt_ref(nt, def, "body"), bn = 0;
+  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    int holder = -1;
+    const char *field = NULL;
+    int x = hook_paren_lead(nt, bb[i], &holder, &field);
+    if (x < 0) continue;
+    int pn = 0;
+    const int *pv = nt_arr(nt, nt_ref(nt, x, "body"), "body", &pn);
+    int nn = bn + pn - 1;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)nn);
+    memcpy(nb, bb, sizeof(int) * (size_t)i);
+    memcpy(nb + i, pv, sizeof(int) * (size_t)(pn - 1));
+    memcpy(nb + i + pn - 1, bb + i, sizeof(int) * (size_t)(bn - i));
+    nt_node_set_ref(nt, holder, field, pv[pn - 1]);
+    nt_node_set_arr(nt, body, "body", nb, nn);
+    free(nb);
+    return 1;
+  }
+  return 0;
+}
+static int is_mixin_hook_def_name(const char *n) {
+  static const char *const hooks[] = { "append_features", "prepend_features", "extend_object", "included",
+                                       "extended", "prepended", "inherited" };
+  for (size_t i = 0; n && i < sizeof hooks / sizeof hooks[0]; i++) if (sp_streq(n, hooks[i])) return 1;
+  return 0;
+}
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (is_mixin_hook_def_name(nt_str(nt, d, "name")))
+      for (int g = 0; g < 16 && hook_paren_recv_hoist(nt, d); g++) changed = 1;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
   /* (a class's or a module's too, `begin attr_reader :label end`, whose statements declare as bare ones do; a begin
      last in the body only where nothing reads the definition's value (an_node_dropped): the body's value is the

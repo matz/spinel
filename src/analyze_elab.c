@@ -24463,6 +24463,12 @@ static int lr_feat_blk_def(Compiler *c, int d, int w, int *nilform) {
   if (rn || body < 0 || nt_kind(nt, body) != NK_StatementsNode || lr_feat_writes_local(nt, body, bnm)) return 0;
   const int *st = nt_arr(nt, body, "body", &n);
   *nilform = 0;
+  /* (statements ahead of that if run at every call, and keep the block where the if does: none that returns) */
+  int lead = n >= 1 && nt_kind(nt, st[n - 1]) == NK_IfNode;
+  for (int i = 0; lead && i < n - 1; i++)
+    if (nt_kind(nt, st[i]) == NK_IfNode || nt_subtree_has_kind(nt, st[i], NK_ReturnNode) || nt_subtree_has_kind(nt, st[i], NK_YieldNode) ||
+        lr_feat_writes_local(nt, st[i], bnm) || nt_subtree_has_kind(nt, st[i], NK_InstanceVariableWriteNode)) lead = 0;
+  if (lead && n > 1) { st += n - 1; n = 1; }
   if (n == 1 && nt_kind(nt, st[0]) == NK_IfNode) {
     int pr = nt_ref(nt, st[0], "predicate"), l = nt_ref(nt, st[0], "statements");
     int rc = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_name_is(nt, pr, SYM_NIL_P) &&
@@ -26138,6 +26144,21 @@ static int lr_feat_ensure_begin(const NodeTable *nt, int node) {
   return node >= 0 && nt_kind(nt, node) == NK_BeginNode && nt_ref(nt, node, "rescue_clause") < 0 &&
          nt_ref(nt, node, "else_clause") < 0 && nt_ref(nt, node, "ensure_clause") >= 0;
 }
+/* The one statement of parentheses node holds, -1 for another node or another count */
+static int lr_feat_paren_one(const NodeTable *nt, int node) {
+  int b = node >= 0 && nt_kind(nt, node) == NK_ParenthesesNode ? nt_ref(nt, node, "body") : -1, n = 0;
+  const int *v = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+  return n == 1 ? v[0] : -1;
+}
+/* The super a variable write w takes the value of, `x = super`, `$u = (super)`, -1 for none */
+static int lr_feat_write_super(const NodeTable *nt, int w) {
+  NodeKind k = w >= 0 ? nt_kind(nt, w) : NK_NilNode;
+  if (k != NK_LocalVariableWriteNode && k != NK_InstanceVariableWriteNode && k != NK_GlobalVariableWriteNode &&
+      k != NK_ClassVariableWriteNode) return -1;
+  int v = nt_ref(nt, w, "value");
+  for (int g = 0; v >= 0 && g < 8 && nt_kind(nt, v) == NK_ParenthesesNode; g++) v = lr_feat_paren_one(nt, v);
+  return v >= 0 && nt_is_super_kind(nt_kind(nt, v)) ? v : -1;
+}
 /* Is class/module k equal to mod, Object, or an ancestor of mod at p? */
 static int lr_feat_mod_or_anc(Compiler *c, int mod, int k, LoadPoint p) {
   if (k < 0 || k == mod) return 1;
@@ -26747,10 +26768,12 @@ static int lr_feat_stmt_ok(Compiler *c, int s, const char *param) {
     return !lr_feat_jump(c, s, NULL, 1) && lr_feat_list_ok(c, nt_ref(nt, s, "statements"), param) &&
            lr_feat_list_ok(c, nt_ref(nt, en, "statements"), param);
   }
-  /* (`x = super`: the super's statement, then a write of its value, lr_feat_supers) */
-  if (k == NK_LocalVariableWriteNode && nt_ref(nt, s, "value") >= 0 && nt_is_super_kind(nt_kind(nt, nt_ref(nt, s, "value"))) &&
-      !(param && nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), param)))
-    return lr_feat_stmt_ok(c, nt_ref(nt, s, "value"), param);
+  /* (`x = super`, `$u = (super)`: the super's statement, then a write of its value, lr_feat_supers) */
+  if (lr_feat_write_super(nt, s) >= 0 &&
+      !(k == NK_LocalVariableWriteNode && param && nt_str(nt, s, "name") && sp_streq(nt_str(nt, s, "name"), param)))
+    return lr_feat_stmt_ok(c, lr_feat_write_super(nt, s), param);
+  /* (`(super)`: the statement it holds) */
+  if (lr_feat_paren_one(nt, s) >= 0) return lr_feat_stmt_ok(c, lr_feat_paren_one(nt, s), param);
   const char *div = NULL, *cnm = NULL;
   int inner = -1, kc = -1;
   if (c->lrec && lr_feat_dep_each(nt, s, param, &div, &inner)) {
@@ -26920,6 +26943,9 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
   memcpy(st, st0, sizeof(int) * (size_t)n);
   int changed = 0;
   for (int i = 0; i < n; i++) {
+    /* (`(super)`, a statement: the super itself, whose value the hook's caller does not read) */
+    for (int g = 0; !put && g < 8 && lr_feat_paren_one(nt, st[i]) >= 0 && nt_is_super_kind(nt_kind(nt, lr_feat_paren_one(nt, st[i]))) ; g++)
+      st[i] = lr_feat_paren_one(nt, st[i]), changed = 1;
     NodeKind k = nt_kind(nt, st[i]);
     if (!put && nt_is_super_kind(k)) {
       nt_node_reset_keep_loc(nt, st[i], "CallNode");
@@ -26935,9 +26961,8 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
     }
     /* `x = super`: the super's statement, then its value, Module's answer: the module for append_features and
        prepend_features, the object extended for extend_object (lr_feat_stmt_ok) */
-    else if (!put && k == NK_LocalVariableWriteNode && nt_ref(nt, st[i], "value") >= 0 &&
-             nt_is_super_kind(nt_kind(nt, nt_ref(nt, st[i], "value")))) {
-      int sv = nt_ref(nt, st[i], "value");
+    else if (!put && lr_feat_write_super(nt, st[i]) >= 0) {
+      int sv = lr_feat_write_super(nt, st[i]);
       nt_node_reset_keep_loc(nt, sv, "CallNode");
       nt_node_set_str(nt, sv, "name", LR_FEAT_SUPER);
       nt_node_set_ref(nt, sv, "receiver", -1);
@@ -26956,9 +26981,12 @@ static void lr_feat_supers(NodeTable *nt, int list, int node, int put, const cha
       nt_node_set_ref(nt, paren, "body", body);
       nt_node_set_ref(nt, st[i], "value", paren);
     }
-    else if (put && k == NK_LocalVariableWriteNode && nt_ref(nt, st[i], "value") >= 0 &&
+    else if (put && (k == NK_LocalVariableWriteNode || k == NK_InstanceVariableWriteNode || k == NK_GlobalVariableWriteNode ||
+                     k == NK_ClassVariableWriteNode) && nt_ref(nt, st[i], "value") >= 0 &&
              nt_kind(nt, nt_ref(nt, st[i], "value")) == NK_ParenthesesNode)
       lr_feat_supers(nt, nt_ref(nt, nt_ref(nt, st[i], "value"), "body"), node, put, param);
+    /* (`(super)`: the list it holds) */
+    else if (lr_feat_paren_one(nt, st[i]) >= 0) lr_feat_supers(nt, nt_ref(nt, st[i], "body"), node, put, param);
     else lr_feat_supers(nt, st[i], node, put, param);
   }
   if (changed) nt_node_set_arr(nt, list, "body", st, n);

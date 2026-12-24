@@ -41313,6 +41313,9 @@ static int bs_bind_static(BsB *b, const BsShape *s, const char *const *args, int
     for (int k = s->P + s->O; k < m - s->Q; k++) els[ne++] = bs_read(b, args[k]);
     int arr = bs_new(b, "ArrayNode");
     if (arr >= 0) nt_node_set_arr(nt, arr, "elements", els, ne);
+    /* (a rest that takes no value is an Array all the same: left untyped, a
+       literal holding the local would be typed by its other elements) */
+    if (arr >= 0 && ne == 0) nt_node_set_int(nt, arr, "rest_empty", 1);
     out[n++] = bs_write_of(b, s->rest, arr);
   }
   int pstart = m - s->Q > s->P ? m - s->Q : s->P;

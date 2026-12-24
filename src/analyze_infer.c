@@ -16370,7 +16370,7 @@ static TyKind infer_empty_array_kind(Compiler *c, int id) {
 
 static TyKind infer_array_literal(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-    if (nt_int(nt, id, "cext_args", 0)) return TY_POLY_ARRAY;
+    if (nt_int(nt, id, "cext_args", 0) || nt_int(nt, id, "rest_empty", 0)) return TY_POLY_ARRAY;
     int n = 0;
     const int *els = nt_arr(nt, id, "elements", &n);
     if (n == 0) {

@@ -28029,6 +28029,27 @@ static void oa_check_escapes(Compiler *c, OaCtx *ctx, OaSpelled *named) {
 }
 
 static int narrow_object_arrays(Compiler *c);
+/* A method that returns a local took the local's table kind for its return.
+   Where the pass after the fixpoint gives the local its boxed Array back,
+   the return follows it: no inference round is left to do that. */
+static void settle_returned_tables(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *sc = &c->scopes[s];
+    if (!ty_is_ptr_array(sc->ret) || sc->ret_oa_pin != TY_UNKNOWN || sc->ret_rbs_seeded || sc->body < 0) continue;
+    int last = sc->body, bn = 1;
+    while (last >= 0 && bn > 0) {
+      NodeKind k = nt_kind(nt, last);
+      int inner = k == NK_IfNode ? nt_ref(nt, last, "statements") : k == NK_StatementsNode ? last : -1;
+      if (inner < 0) break;
+      const int *bb = nt_arr(nt, inner, "body", &bn);
+      last = bn > 0 ? bb[bn - 1] : -1;
+    }
+    if (last < 0 || nt_kind(nt, last) != NK_LocalVariableReadNode) continue;
+    LocalVar *lv = scope_local(sc, nt_str(nt, last, "name"));
+    if (lv && lv->type == TY_POLY_ARRAY) scope_set_ret(sc, TY_POLY_ARRAY);
+  }
+}
 static int narrow_object_arrays_framed(Compiler *c) {
   AnProgramSlots ps;
   an_program_slots_note(c, &ps);
@@ -59166,6 +59187,7 @@ static void an_phase_late_widen(Compiler *c, NodeTypes *promote_before) {
   g_oa_after_fixpoint = 1;
   AN_STEP_V("narrow_object_arrays", narrow_object_arrays_framed(c));
   g_oa_after_fixpoint = 0;
+  AN_STEP_V("settle_returned_tables", settle_returned_tables(c));
   AN_STEP_V("narrow_locals_from_arrays", narrow_locals_from_arrays(c));
   /* after the locals: a parameter can be fed an element the local rule has
      just narrowed, and both read the settled array types */

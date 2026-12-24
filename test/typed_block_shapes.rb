@@ -9,7 +9,7 @@ p [1, 2].reduce(0) { |a, b| b.to_s }
 p [1, 2].reduce(1) { |a, b| [a, b] }
 p (1..3).reduce(1) { |*v| v }
 p (1..3).inject(0) { |a, (b, c)| [a, b, c] }
-p %w[a b].reduce("") { |a, b| a.size }
+p %w[a b].reduce("") { |a, b| a.to_s.size }
 p [1, 2].reduce(0) { |a, b| a + b }
 
 e = [1, 2, 3, 4].each

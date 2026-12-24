@@ -8658,7 +8658,8 @@ int desugar_enumerable_chain(Compiler *c) {
     int ok = 1;
     int recv_boxed = is_chain && infer_type(c, recv) == TY_POLY;
     for (int k = 0; k < argc && ok; k++)
-      if (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
+      if (nt_kind(nt, argv[k]) == NK_SplatNode ||   /* (its elements are the operands) */
+          (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY))) ok = 0;
     if (!ok) continue;
 
     int saved[32];
@@ -14691,6 +14692,20 @@ done:
   return may;
 }
 
+/* The name SOURCE reads from a method (`send(nm, x)`): the body of the one def of that name, where that is a single
+   interpolated name; else SOURCE */
+static int dsend_method_name_source(Compiler *c, int source) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, source) != NK_CallNode || nt_ref(nt, source, "receiver") >= 0 || nt_ref(nt, source, "arguments") >= 0) return source;
+  const char *nm = nt_str(nt, source, "name");
+  int s = nm ? an_scopes_named_first(c, nm) : -1, n = 0;
+  if (s < 0 || an_scopes_named_next(c, nm, s) >= 0) return source;
+  int body = c->scopes[s].body;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  NodeKind k = n == 1 ? nt_kind(nt, st[0]) : NK_NONE;
+  return k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode ? st[0] : source;
+}
+
 /* Add a builtin only where the class did not supply its own arm. */
 static void dsend_add_missing(char ***own, int *n, int *cap, const char *name) {
   for (int j = 0; j < *n; j++) if (sp_streq((*own)[j], name)) return;
@@ -16939,6 +16954,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          unreachable and the send raises. Mark them as owned. */
       nt_node_set_int(nt, call, "dyn_arm", 1);
       nt_node_set_str(nt, call, "dyn_name", use[k]);
+      /* (a name the send cannot spell keeps its arm where none fits; it types no top-level def, plan_send_types_def) */
+      if (computed && splat_src < 0 && an_scopes_named_top_def(c, use[k]) >= 0 &&
+          !dsend_copy_may_spell(c, dsend_method_name_source(c, dsend_name_source(c, argv[0])), use[k], &open, nscopes)) nt_node_set_int(nt, call, "dsend_unfit", 1);
       if (fwd_name) { nt_node_set_int(nt, call, "dyn_fwd", 1); g_dsend_fwd_arms = 1; }
       if (kwl && dsend_name_kwless(c, use[k], &kwdefs, &kwdefs_made)) {
         char qn[128];

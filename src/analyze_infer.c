@@ -7486,13 +7486,15 @@ static int infer_builder_new(Compiler *c, int id, const char *cn, int argc, TyKi
   *out = TY_CLASS;
   return 1;
 }
+static int hash_is_replacement(Compiler *c, int id);
+
 /* A returned Hash can still be narrowed by the caller (#4291, #4304).
    Wait for that evidence before supplying a fallback for a method tail. */
 static TyKind infer_hash_new(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0 ||
       (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH) ||
-      hash_needs_boxed_layout(c, id))
+      hash_needs_boxed_layout(c, id) || hash_is_replacement(c, id))
     return TY_POLY_POLY_HASH;
   if (g_infer_optimistic) return TY_UNKNOWN;
   Scope *m = comp_scope_of(c, id);
@@ -16097,6 +16099,23 @@ static TyKind infer_empty_array_reopen(Compiler *c, int id) {
   return TY_UNKNOWN;
 }
 
+/* Is node id, parenthesized or not, the replacement of a two-argument
+   sub / gsub (a `{}` there is a Hash, looked up like any other)? */
+static int hash_is_replacement(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (!par) return 0;
+  int pa = par[id];
+  while (pa >= 0 && (nt_kind(nt, pa) == NK_ParenthesesNode || nt_kind(nt, pa) == NK_StatementsNode)) {
+    id = pa; pa = par[pa];
+  }
+  int pc = pa >= 0 && nt_kind(nt, pa) == NK_ArgumentsNode ? par[pa] : -1, n = 0;
+  if (pc < 0 || nt_kind(nt, pc) != NK_CallNode || nt_ref(nt, pc, "receiver") < 0) return 0;
+  const int *av = nt_call_args(nt, pc, &n);
+  const char *nm = nt_str(nt, pc, "name");
+  return n == 2 && av[1] == id && nm && (is_substitution(nm) || is_substitution_bang(nm));
+}
+
 /* (not left to the store's widening: a Symbol of the method's name leaves that walk unbounded, and it widens no literal) */
 static TyKind infer_empty_hash_reopen(Compiler *c, int id) {
   if (comp_core_class(c, CORE_HASH) < 0) return TY_UNKNOWN;
@@ -17311,7 +17330,7 @@ TyKind infer_uncached(Compiler *c, int id) {
         int rv = nt_ref(nt, pc, "receiver");
         if (rv >= 0 && infer_type(c, rv) == TY_POLY) return TY_POLY_POLY_HASH;
       }
-      return TY_UNKNOWN;
+      return hash_is_replacement(c, id) ? TY_POLY_POLY_HASH : TY_UNKNOWN;
     }
     /* A literal whose local is later given a key of another type has to hold
        both, exactly as a mixed-key literal does (#3927). */

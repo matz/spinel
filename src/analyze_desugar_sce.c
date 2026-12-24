@@ -953,6 +953,16 @@ static int attr_name_defined(const NodeTable *nt, const char *nm) {
   }
   return 0;
 }
+/* ...or a removal or a visibility word whose names attr_splat_expand spells out the same way: Module's own (the
+   program defines none of the name), which take a Symbol and a String alike. Where one is left with its splat it
+   stays the call it was. */
+static int splat_names_family(const NodeTable *nt, const char *nm) {
+  if (attr_family(nm)) return 1;
+  static const char *const words[] = { "remove_method", "undef_method", "private", "public", "protected", "module_function" };
+  for (size_t w = 0; nm && w < sizeof words / sizeof words[0]; w++)
+    if (sp_streq(nm, words[w])) return !attr_name_defined(nt, nm);
+  return 0;
+}
 /* the `*NAME` arguments of attr calls in the program: reads of NAME that
    leave the Array as it is. One already spelled out stays in the table, cut
    off from the call (marked attr_splat_done). */
@@ -1055,8 +1065,9 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
     const char *cn = ek == NK_ConstantReadNode ? nt_str(nt, e, "name") : NULL;
     const char *ln = ek == NK_LocalVariableReadNode ? nt_str(nt, e, "name") : NULL;
     const char **els = NULL;
+    /* (or the literal itself, `*%w[a b]`: a fresh Array no one else holds) */
     int en = cn ? sce_const_elems(nt, x, body, i, cn, attr_splat_reads(nt, cn), &els) :
-             ln ? sce_local_elems(nt, body, i, ln, &els) : -1;
+             ln ? sce_local_elems(nt, body, i, ln, &els) : ek == NK_ArrayNode ? sce_array_elems(nt, e, &els) : -1;
     if (en < 0) { ok = 0; break; }
     for (int j = 0; j < en && ok; j++) {
       int sym = nt_new_node(nt, "SymbolNode");
@@ -1070,7 +1081,7 @@ static int attr_splat_expand(NodeTable *nt, SceConsts *x, int body, int i, int s
   }
   free(av);
   if (!any) { free(out); return 0; }
-  if (!ok) { free(out); nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
+  if (!ok) { free(out); if (attr_family(nt_str(nt, st, "name"))) nt_node_set_int(nt, st, "attr_splat", 1); return 0; }
   nt_node_set_arr(nt, args, "arguments", out, no);
   free(out);
   return 1;
@@ -3651,7 +3662,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
         if (x < 0 || nt_kind(nt, x) != NK_SelfNode || sb < 0 || nt_kind(nt, sb) != NK_StatementsNode) continue;
         int sn = 0; const int *ss = nt_arr(nt, sb, "body", &sn);
         for (int j = 0; j < sn; j++) {
-          if (nt_kind(nt, ss[j]) != NK_CallNode || !attr_family(nt_str(nt, ss[j], "name"))) continue;
+          if (nt_kind(nt, ss[j]) != NK_CallNode || !splat_names_family(nt, nt_str(nt, ss[j], "name"))) continue;
           int rcv = nt_ref(nt, ss[j], "receiver");
           if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) continue;
           changed |= attr_splat_expand(nt, &consts, body, i, ss[j]);
@@ -3667,7 +3678,7 @@ static int desugar_attr_const_splat_run(Compiler *c) {
         bb = nt_arr(nt, body, "body", &bn);
         st = bb[i];
       }
-      if (nt_kind(nt, st) != NK_CallNode || !attr_family(nt_str(nt, st, "name"))) continue;
+      if (nt_kind(nt, st) != NK_CallNode || !splat_names_family(nt, nt_str(nt, st, "name"))) continue;
       if (!attr_splat_recv_ok(nt, nt_ref(nt, st, "receiver"))) continue;
       changed |= attr_splat_expand(nt, &consts, body, i, st);
       bb = nt_arr(nt, body, "body", &bn);   /* new nodes may have moved the table */

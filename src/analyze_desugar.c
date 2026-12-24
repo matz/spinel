@@ -26162,6 +26162,18 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
     int i = ee_find(v, nv, own);
     if (i >= 0) v[i].shadow[ni] = 1;
   }
+  /* ...and those a `class << self` the body runs under a condition or in a begin declares (`attr_accessor :count`
+     there): one written as a statement of the body is read in its place below, with the extends it holds */
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, sc) {
+    int ct = ee_sclass_owner(nt, parent, sc), sb = nt_ref(nt, sc, "body");
+    if (ct < 0 || parent[sc] < 0 || (nt_kind(nt, parent[sc]) == NK_StatementsNode && parent[parent[sc]] == ct)) continue;
+    char own[512];
+    ee_own_key(nt, ct, own, sizeof own);
+    int i = ee_find(v, nv, own), sn = 0;
+    const int *ss = i >= 0 && sb >= 0 ? nt_arr(nt, sb, "body", &sn) : NULL;
+    for (int q = 0; q < sn; q++)
+      if (!ee_extend_form(nt, ss[q], 1)) ee_mark_stmt(nt, parent, v, i, v[i].node, ss[q], 1, 1);
+  }
   unsigned char *ee_done = sp_xcalloc((size_t)n0 + 1, 1);
   for (int id = 0; id < n0; id++) {
     if (ee_done[id]) continue;
@@ -26216,7 +26228,8 @@ int desugar_extend_enumerable(Compiler *c, HostStep *h) {
       ee_mark_stmt(nt, parent, v, i, id, st, 0, ee_ahead(&v[i], st_ef == 2));
       if (ee_extends_enumerable(nt, st, 0) || ee_hook_extends_enumerable(nt, parent, st, 0))
         ee_note_enumerable(&v[i], st_ef == 2 && ee_args_enumerable(nt, st));
-      if (ee_sclass_owner(nt, parent, st) < 0) continue;
+      /* (a `class << self` statement of this body, whatever a parent map built before a pass moved it says) */
+      if (nt_kind(nt, st) != NK_SingletonClassNode || nt_kind(nt, nt_ref(nt, st, "expression")) != NK_SelfNode) continue;
       int sn = 0; const int *ss = nt_arr(nt, nt_ref(nt, st, "body"), "body", &sn);
       /* (an include in the singleton's body is an extend at its point) */
       for (int q = 0; q < sn; q++) {
@@ -45642,6 +45655,23 @@ static int decl_pred_pure_name(const char *nm) {
   for (int i = 0; pure[i]; i++) if (sp_streq(pure[i], nm)) return 1;
   return 0;
 }
+/* Is every def of nm one of the compiler's builtins/ files (enumerable.rb's any?), and receiver r a value whose
+   class is a builtin's, a literal or a constant the runtime defines (ARGV): the call then runs the builtin's own
+   method, no code of the program's */
+static int decl_pred_builtin_def(const NodeTable *nt, const char *nm, int r) {
+  NodeKind rk = r >= 0 ? nt_kind(nt, r) : NK_NONE;
+  const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+  if (!(rn && is_runtime_const_name(rn)) && !(rk == NK_StringNode || rk == NK_IntegerNode || rk == NK_FloatNode ||
+                                              rk == NK_SymbolNode || rk == NK_ArrayNode))
+    return 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name"), *fp = NULL;
+    if (!dn || !sp_streq(dn, nm)) continue;
+    fp = nt_file_path(nt, (int)nt_int(nt, d, "node_file", 0));
+    if (!fp || !strstr(fp, "builtins/")) return 0;
+  }
+  return 1;
+}
 static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames) {
   if (e < 0) return 1;
   NodeKind k = nt_kind(nt, e);
@@ -45649,12 +45679,14 @@ static int decl_pred_inert(const NodeTable *nt, int e, const ANameHash *defnames
   if (nt_int(nt, e, "cn_branch_mark", 0)) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, e, "name");
-    if (!nm || nt_ref(nt, e, "receiver") < 0 || nt_ref(nt, e, "block") >= 0 || anh_has(defnames, nm) || !decl_pred_pure_name(nm))
+    int r = nt_ref(nt, e, "receiver");
+    if (!nm || r < 0 || nt_ref(nt, e, "block") >= 0 || !decl_pred_pure_name(nm) ||
+        (anh_has(defnames, nm) && !decl_pred_builtin_def(nt, nm, r)))
       return 0;
   }
   else if (!(nt_kind_is_constant(k) || k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode ||
              k == NK_SymbolNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode ||
-             k == NK_ArgumentsNode || k == NK_AndNode || k == NK_OrNode || k == NK_ParenthesesNode ||
+             k == NK_ArgumentsNode || k == NK_ArrayNode || k == NK_AndNode || k == NK_OrNode || k == NK_ParenthesesNode ||
              k == NK_StatementsNode))
     return 0;
   { int _ch; for (NtChildIter _ci = nt_children(nt, e); nt_child_next(nt, &_ci, &_ch); ) if (!decl_pred_inert(nt, _ch, defnames)) return 0; }
@@ -63673,7 +63705,8 @@ static NtWalkAction ceb_scan(const NodeTable *nt, int id, int depth, void *ud) {
       if (sp_streq(cn, s->names[i])) { s->bad = 1; return NT_WALK_STOP; }
     /* (a name defined nowhere: NameError's message names the scope the
        lookup started in) */
-    int known = cn && (builtin_class_id(cn) || is_builtin_module_name(cn));
+    /* (or a value the runtime defines, ARGV, ENV, STDOUT) */
+    int known = cn && (builtin_class_id(cn) || is_builtin_module_name(cn) || is_runtime_const_name(cn));
     for (int i = 0; cn && !known && i < s->ntop; i++) known = sp_streq(cn, s->top[i]);
     if (!known) { s->bad = 1; return NT_WALK_STOP; }
     return NT_WALK_CONTINUE;
@@ -63862,9 +63895,10 @@ int desugar_class_eval_value_hoist(Compiler *c) {
     int body = nt_ref(nt, blk, "body"), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (bn < 1) continue;
-    int defs = 1;
-    for (int i = 0; i < bn && defs; i++) defs = nt_kind(nt, bb[i]) == NK_DefNode && nt_ref(nt, bb[i], "receiver") < 0;
-    if (!defs || !nt_str(nt, bb[bn - 1], "name")) continue;
+    /* (a block whose last statement is a def, whatever runs ahead of it: the statement form takes the block as it
+       takes any, desugar_class_eval_block_stmts) */
+    int last = bb[bn - 1];
+    if (nt_kind(nt, last) != NK_DefNode || nt_ref(nt, last, "receiver") >= 0 || !nt_str(nt, last, "name")) continue;
     if (!par) par = nt_parents(nt);
     if (!par) break;
     /* (the statement it stands in, of a class or module body, or the top level's) */

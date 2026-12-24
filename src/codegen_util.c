@@ -7861,7 +7861,10 @@ int proc_form_live(Compiler *c, int s) {
   if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A block capture or recursive yield can turn the source into a
+     callable function after cloning. Calls then use that function
+     directly (scope_proc_form_of), including a forwarded block. */
+  if (si < 0 || (c->scopes[si].reachable && c->scopes[si].yields)) return 1;
   /* A version entry made for the arguments of some calls has no clone of its
      own and runs the one of the entry of its name (pf_by_name): a call it
      answers names that clone though nothing reaches the entry it was made

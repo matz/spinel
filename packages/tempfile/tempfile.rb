@@ -29,10 +29,13 @@
 # OPTIONS. `mode:` is CRuby's extra integer open flags, ORed with
 # RDWR|CREAT|EXCL as CRuby does (so a String mode is a NoMethodError
 # there too); `encoding:` is passed to File.open; `binmode:` is applied
-# with #binmode once the file is open. `create(anonymous: true)` is the
+# with #binmode once the file is open. `external_encoding:` is `encoding:`'s
+# other name and `flags:` joins `mode:`, as File.open reads them. Any other
+# option is ignored, as File.open ignores the ones it does not know (a
+# `textmode:` changes nothing on POSIX). `create(anonymous: true)` is the
 # create-then-unlink CRuby falls back to where O_TMPFILE is missing; the
 # descriptor is rewrapped as `File.new(fd, path: "#{tmpdir}/")`, as CRuby
-# does. `textmode:` is not accepted. An `encoding:` other than UTF-8 or
+# does. An `encoding:` other than UTF-8 or
 # ASCII-8BIT is not kept (spinel's Strings are one or the other):
 # #external_encoding answers UTF-8 for it.
 #
@@ -77,8 +80,8 @@ class Tempfile
   # file is closed after, but NOT removed: CRuby leaves that to the
   # finalizer, and so to the exit sweep here. It answers the block's value;
   # without a block, the Tempfile.
-  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
-    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm, mode: mode, encoding: encoding)
+  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil, **options)
+    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm, mode: mode, encoding: encoding, **options)
     return tempfile unless block_given?
     begin
       yield tempfile
@@ -94,7 +97,9 @@ class Tempfile
   # method whose whole contract is that nobody else can open it, and would
   # answer differently from CRuby for the same program.
   def self.create(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0,
-                  encoding: nil, anonymous: false, &block)
+                  encoding: nil, anonymous: false, **options, &block)
+    encoding ||= options[:external_encoding]
+    mode |= options[:flags] || 0
     file = create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     if anonymous
       # Gone from the directory before anyone sees it: only this
@@ -149,7 +154,7 @@ class Tempfile
     raise ArgumentError, "empty parent path" if parent.empty?
 
     tries = max_try || MAX_TRY
-    raise ArgumentError, "max_try must be positive" if tries < 1
+    tries = 1 if tries < 1   # the first name is always tried, as in CRuby
 
     # CREAT so the open creates, RDWR so the caller can read back what it
     # wrote -- a temp file written and then handed to something that
@@ -204,7 +209,9 @@ class Tempfile
   end
 
   # `perm:` is accepted and ignored, as create's is.
-  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
+  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil, **options)
+    encoding ||= options[:external_encoding]
+    mode |= options[:flags] || 0
     @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     @binmode = binmode
     # what #open reopens with: the caller's flags and RDWR, without the

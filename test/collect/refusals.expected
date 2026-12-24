@@ -3724,6 +3724,36 @@ spinel: test/reject/merge_boxed_block_param_shapes.rb:9: a merge! conflict block
 spinel: test/reject/merge_boxed_block_param_shapes.rb:13: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: test/reject/merge_boxed_block_param_shapes.rb:17: a merge! conflict block with a default, keyword, post-rest or fourth required parameter over a boxed Hash
 spinel: 4 refusals, nothing written
+== test/reject/method_added_bridge_module_eval.rb [default] rc=1
+spinel: test/reject/method_added_bridge_module_eval.rb:12: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_bridge_module_eval.rb [promote] rc=1
+spinel: test/reject/method_added_bridge_module_eval.rb:12: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_included_hook_eval.rb [default] rc=1
+spinel: test/reject/method_added_included_hook_eval.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_included_hook_eval.rb [promote] rc=1
+spinel: test/reject/method_added_included_hook_eval.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_self_value_eval.rb [default] rc=1
+spinel: test/reject/method_added_self_value_eval.rb:10: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_self_value_eval.rb [promote] rc=1
+spinel: test/reject/method_added_self_value_eval.rb:10: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_struct_alias_eval.rb [default] rc=1
+spinel: test/reject/method_added_struct_alias_eval.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_struct_alias_eval.rb [promote] rc=1
+spinel: test/reject/method_added_struct_alias_eval.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_subclass_by_alias_eval.rb [default] rc=1
+spinel: test/reject/method_added_subclass_by_alias_eval.rb:14: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_added_subclass_by_alias_eval.rb [promote] rc=1
+spinel: test/reject/method_added_subclass_by_alias_eval.rb:14: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/method_called_reaches_its_target.rb [default] rc=1
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)
 spinel: test/reject/method_called_reaches_its_target.rb:5: Class.new with a non-constant superclass is not supported; use a constant superclass (see docs/limitations.md)

@@ -854,6 +854,8 @@ int builtin_method_lib_ok(const char *cls, const char *name, const char *feature
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
 int builtin_method_table_has(const char *cls);
+/* Is anc among builtin cls's ancestors in CRuby? 1 where the tables lack cls. */
+int builtin_class_below(const char *cls, const char *anc);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);

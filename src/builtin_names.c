@@ -1714,6 +1714,14 @@ static void bmt_tables_init(void) {
   bmt_ht_built = 1;
 }
 
+static const BuiltinMethodTable *bmt_find(const char *name);
+int builtin_class_below(const char *cls, const char *anc) {
+  const BuiltinMethodTable *t = bmt_find(cls);
+  if (!t) return 1;
+  for (int i = 0; i < t->nanc; i++)
+    if (sp_streq(t->ancestors[i], anc)) return 1;
+  return 0;
+}
 static const BuiltinMethodTable *bmt_find(const char *name) {
   if (!name) return NULL;
   if (!bmt_ht_built) bmt_tables_init();

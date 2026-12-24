@@ -3894,6 +3894,74 @@ static int sce_name_reflective(const char *nm) {
   if (*nm == ':') nm++;
   return str_in(nm, NAMES);
 }
+/* What the questions below ask of the whole program, read once: the class
+   and module bodies and the constant reads by name, and the constants
+   given a value. Nodes a graft adds are read on the next question. */
+typedef struct { ANameHash h; int *node; int cap; } SceNamed;
+typedef struct {
+  int upto, cap;
+  int *holder;          /* body node -> its class or module, else -1 */
+  SceNamed defs, refs;
+  SpStrSet writes;
+  SpStrIntMap reach;    /* class name -> does a scoped hook reach it */
+} SceIx;
+static void sce_named_add(SceNamed *x, const char *nm, int node) {
+  if (!nm) return;
+  anh_add(&x->h, nm);
+  if (x->h.n > x->cap) {
+    x->cap = x->h.n * 2;
+    x->node = sp_xrealloc(x->node, sizeof *x->node * (size_t)x->cap);
+  }
+  x->node[x->h.n - 1] = node;
+}
+static void sce_ix_update(SceIx *x, const NodeTable *nt) {
+  if (nt->count <= x->upto) return;
+  if (nt->count > x->cap) {
+    int cap = nt->count * 2;
+    x->holder = sp_xrealloc(x->holder, sizeof *x->holder * (size_t)cap);
+    for (int i = x->cap; i < cap; i++) x->holder[i] = -1;
+    x->cap = cap;
+  }
+  int ndk = 0, stale = 0;
+  const NodeKind *dk = class_def_kinds(&ndk);
+  for (int n = x->upto; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    for (int d = 0; d < ndk; d++) {
+      if (k != dk[d]) continue;
+      sce_named_add(&x->defs, class_def_name(nt, n), n);
+      int body = class_def_body(nt, n);
+      if (body >= 0) x->holder[body] = n;
+      stale = 1;
+      break;
+    }
+    if (nt_is_const_ref_kind(k)) sce_named_add(&x->refs, nt_str(nt, n, "name"), n);
+    const char *t = nt_type(nt, n);
+    if (t && strncmp(t, "Constant", 8) == 0 && (strstr(t, "Write") || strstr(t, "Target"))) {
+      int target = nt_ref(nt, n, "target");
+      const char *nm = nt_str(nt, target >= 0 ? target : n, "name");
+      if (nm) sp_strset_add_ref(&x->writes, nm, 16);
+      stale = 1;
+    }
+  }
+  x->upto = nt->count;
+  if (stale) sp_strint_free_refs(&x->reach);
+}
+static void sce_ix_free(SceIx *x) {
+  free(x->holder);
+  anh_free(&x->defs.h);
+  free(x->defs.node);
+  anh_free(&x->refs.h);
+  free(x->refs.node);
+  sp_strset_free_refs(&x->writes);
+  sp_strint_free_refs(&x->reach);
+  memset(x, 0, sizeof *x);
+}
+/* Is some body of `nm` a `class` (kind NK_ClassNode) or `module` statement? */
+static int sce_written_as(const SceIx *x, const NodeTable *nt, const char *nm, NodeKind kind) {
+  for (int i = anh_find(&x->defs.h, nm); i >= 0; i = x->defs.h.next[i])
+    if (nt_kind(nt, x->defs.node[i]) == kind) return 1;
+  return 0;
+}
 /* An instance method of Kernel, Object or BasicObject: what a plain object
    reaches. A class or module finds Module's own class_eval (and hooks)
    first, so such a def overrides nothing a class body's graft runs --
@@ -3918,6 +3986,19 @@ static int sce_def_below_module(const Compiler *c, const NodeTable *nt, int def)
     if (found) return 1;
   }
   return 0;
+}
+/* the same, the holder found by the def's parent */
+static int sce_def_below_module_at(const Compiler *c, const SceIx *x, const NodeTable *nt, const int *par, int def) {
+  if (nt_ref(nt, def, "receiver") >= 0) return 0;
+  int up = par[def];
+  int holder = up >= 0 && nt_kind(nt, up) == NK_StatementsNode ? x->holder[up] : -1;
+  if (holder < 0) return 0;
+  NodeKind k = nt_kind(nt, holder);
+  int cp = k == NK_ModuleNode || k == NK_ClassNode ? nt_ref(nt, holder, "constant_path") : -1;
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+  const char *cn = key_name(c, cp);
+  return cn && (k == NK_ModuleNode ? sp_streq(cn, "Kernel")
+                                   : sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"));
 }
 /* Could a call naming its method by a value (`undef_method m`) reach the
    class_eval a class body calls? That one is Module's, so only a call whose
@@ -4004,127 +4085,460 @@ static int sce_program_defines_nodefs(const NodeTable *nt, int (*named)(const ch
    that no class or module is an instance of (anything but Module, Class and
    their subclasses) run for none. So ActiveSupport::Subscriber's own
    method_added leaves a Logger's class_eval text grafted. */
-typedef SpNameList SceScoped;
-static void sce_scoped_add(SceScoped *sc, const char *nm) { sp_namelist_push(sc, nm, 8); }
-static int sce_body_has(const NodeTable *nt, int holder, int stmt) {
-  int body = class_def_body(nt, holder), bn = 0;
-  const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-  for (int i = 0; i < bn; i++) if (bb[i] == stmt) return 1;
-  return 0;
+typedef struct { const char **v; int n, cap; SpStrSet set; } SceScoped;
+static int sce_scoped_has(const SceScoped *sc, const char *nm) { return nm && sp_strset_has(&sc->set, nm); }
+static void sce_scoped_add(SceScoped *sc, const char *nm) {
+  if (!sp_strset_add_ref(&sc->set, nm, 16)) return;
+  if (sc->n >= sc->cap) {
+    sc->cap = sc->cap ? sc->cap * 2 : 8;
+    sc->v = sp_xrealloc(sc->v, sizeof *sc->v * (size_t)sc->cap);
+  }
+  sc->v[sc->n++] = nm;
+}
+static void sce_scoped_free(SceScoped *sc) {
+  free(sc->v);
+  sp_strset_free_refs(&sc->set);
+  memset(sc, 0, sizeof *sc);
 }
 /* Is a class named `nm` Module or Class, or does some class of that name
    descend from one (by the superclass constants the program writes)? */
-static int sce_class_is_module_kind(const NodeTable *nt, const char *nm, int depth) {
+static int sce_class_is_module_kind(const SceIx *x, const NodeTable *nt, const char *nm, int depth) {
   if (!nm || depth > 32) return 1;
   if (sp_streq(nm, "Module") || sp_streq(nm, "Class")) return 1;
-  int hit = 0, ndk = 0;
-  const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk && !hit; dh++) {
-    NtKindIter it = nt_kind_iter_begin(nt, dk[dh]);
-    while (!hit && nt_kind_iter_next(&it)) {
-      const char *cn = class_def_is_class(nt, it.id) ? class_def_name(nt, it.id) : NULL;
-      if (!cn || !sp_streq(cn, nm)) continue;
-      int sup = class_def_super(nt, it.id);
-      if (sup < 0) continue;
-      NodeKind sk = nt_kind(nt, sup);
-      if (!nt_is_const_ref_kind(sk)) { hit = 1; break; }
-      hit = sce_class_is_module_kind(nt, nt_str(nt, sup, "name"), depth + 1);
-    }
-    nt_kind_iter_close(&it);
+  int hit = 0;
+  for (int i = anh_find(&x->defs.h, nm); i >= 0 && !hit; i = x->defs.h.next[i]) {
+    int id = x->defs.node[i];
+    if (!class_def_is_class(nt, id)) continue;
+    int sup = class_def_super(nt, id);
+    if (sup < 0) continue;
+    NodeKind sk = nt_kind(nt, sup);
+    if (!nt_is_const_ref_kind(sk)) { hit = 1; break; }
+    hit = sce_class_is_module_kind(x, nt, nt_str(nt, sup, "name"), depth + 1);
   }
   return hit;
 }
 /* Where hook def `def` runs: 0 for any class or module (the whole program),
    1 for the class or module named *scope only (and its subclasses), 2 for
    none. Only a def directly in a body is placed; any other stays 0. */
-static int sce_hook_def_scope(const NodeTable *nt, int def, const char **scope) {
+static int sce_hook_def_scope(const SceIx *x, const NodeTable *nt, const int *par, int def, const char **scope) {
   int rcv = nt_ref(nt, def, "receiver");
   if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) return 0;
-  int ndk = 0; const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk; dh++) {
-    int res = -1;
-    NtKindIter it = nt_kind_iter_begin(nt, dk[dh]);
-    while (res < 0 && nt_kind_iter_next(&it)) {
-      const char *hn = class_def_opens_frame(nt, it.id) ? class_def_name(nt, it.id) : NULL;
-      if (!hn) continue;
-      if (sce_body_has(nt, it.id, def)) {
-        /* `def self.method_added` in K's body: K's own */
-        if (rcv >= 0) { *scope = hn; res = 1; }
-        /* a class's instance method: no module's unless the class is one */
-        else if (class_def_is_class(nt, it.id) && !sce_class_is_module_kind(nt, hn, 0)) res = 2;
-        else res = 0;
-        break;
-      }
-      if (rcv >= 0) continue;
-      /* `class << self` directly in K's body */
-      int body = class_def_body(nt, it.id), bn = 0;
-      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
-      for (int i = 0; i < bn && res < 0; i++) {
-        if (nt_kind(nt, bb[i]) != NK_SingletonClassNode) continue;
-        int ex = nt_ref(nt, bb[i], "expression");
-        if (ex < 0 || nt_kind(nt, ex) != NK_SelfNode) continue;
-        int sb = nt_ref(nt, bb[i], "body");
-        int sn = 0; const int *ss = NULL;
-        if (sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode) ss = nt_arr(nt, sb, "body", &sn);
-        else if (sb == def) { *scope = hn; res = 1; }
-        for (int j = 0; j < sn && res < 0; j++) if (ss[j] == def) { *scope = hn; res = 1; }
-      }
+  int up = par[def];
+  if (up < 0) return 0;
+  int holder = nt_kind(nt, up) == NK_StatementsNode ? x->holder[up] : -1;
+  const char *hn = holder >= 0 && class_def_opens_frame(nt, holder) ? class_def_name(nt, holder) : NULL;
+  if (hn) {
+    /* `def self.method_added` in K's body: K's own */
+    if (rcv >= 0) { *scope = hn; return 1; }
+    /* a class's instance method: no module's unless the class is one */
+    return class_def_is_class(nt, holder) && !sce_class_is_module_kind(x, nt, hn, 0) ? 2 : 0;
+  }
+  if (rcv >= 0) return 0;
+  /* `class << self` directly in K's body */
+  int sc = nt_kind(nt, up) == NK_StatementsNode ? par[up] : up;
+  if (sc < 0 || nt_kind(nt, sc) != NK_SingletonClassNode) return 0;
+  int ex = nt_ref(nt, sc, "expression"), sb = par[sc];
+  if (ex < 0 || nt_kind(nt, ex) != NK_SelfNode || sb < 0 || nt_kind(nt, sb) != NK_StatementsNode) return 0;
+  holder = x->holder[sb];
+  hn = holder >= 0 && class_def_opens_frame(nt, holder) ? class_def_name(nt, holder) : NULL;
+  if (!hn) return 0;
+  *scope = hn;
+  return 1;
+}
+/* ---- the classes a module's hook reaches ----
+   An instance `def method_added` in module M runs for the classes and
+   modules that extend M and for their subclasses. M is followed by its
+   name through `extend`, through `include` and `prepend` into other
+   modules, and through `base.extend M` in another module's included,
+   prepended, extended or inherited hook. M, and a module that mixes it in,
+   may be written only as its own `module` statement, a mixin statement of a
+   class or module body, or that `base.extend M`: any other use of the name
+   leaves the hook on the whole program. */
+enum { HR_INCLUDE = 1, HR_EXTEND = 2, HR_INHERIT = 4 };
+typedef struct {
+  const NodeTable *nt; const int *par; const SceIx *ix; SceScoped carriers, owners; SpStrSet asked; SceScoped *out;
+  int recipients;   /* collecting who a hook's owner is mixed into */
+  int param_def, param_written;   /* the last hook def hr_hook_param read */
+} HookReach;
+static int hr_users(HookReach *h, const char *owner, int kind);
+
+/* `name` gets the carriers' methods by `kind` (include or extend). */
+static int hr_target(HookReach *h, const char *name, int kind) {
+  if (sp_streq(name, "Object") || sp_streq(name, "BasicObject") || sp_streq(name, "Kernel")) return 0;
+  if (sce_class_is_module_kind(h->ix, h->nt, name, 0)) return 0;
+  /* (a hook runs for whoever mixes its owner in, by either call) */
+  if (kind == HR_EXTEND || h->recipients) {
+    sce_scoped_add(h->out, name);
+  }
+  if (kind != HR_EXTEND && sce_written_as(h->ix, h->nt, name, NK_ModuleNode)) sce_scoped_add(&h->carriers, name);
+  return 1;
+}
+/* The class or module body that node n runs in (`sclass`: through
+   `class << self`), -1 where n is under a def, a block or the top level. */
+static int hr_body_of(const HookReach *h, int n, int *sclass) {
+  *sclass = 0;
+  for (int a = h->par[n]; a >= 0; a = h->par[a]) {
+    NodeKind k = nt_kind(h->nt, a);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return -1;
+    if (k == NK_SingletonClassNode) {
+      int ex = nt_ref(h->nt, a, "expression");
+      if (*sclass || ex < 0 || nt_kind(h->nt, ex) != NK_SelfNode) return -1;
+      *sclass = 1;
     }
-    nt_kind_iter_close(&it);
-    if (res >= 0) return res;
+    if (k == NK_ClassNode || k == NK_ModuleNode) return a;
+  }
+  return -1;
+}
+/* The hook def of a module's or class's own that node n is in, with the
+   owner's name and the kind of mixing it hears of; -1 for none. */
+static int hr_hook_of(const HookReach *h, int n, const char **owner, int *kind) {
+  const NodeTable *nt = h->nt;
+  int def = h->par[n];
+  while (def >= 0 && nt_kind(nt, def) != NK_DefNode) def = h->par[def];
+  if (def < 0) return -1;
+  const char *dn = nt_str(nt, def, "name");
+  *kind = !dn ? 0 : sp_streq(dn, "included") || sp_streq(dn, "prepended") ? HR_INCLUDE :
+          sp_streq(dn, "extended") ? HR_EXTEND : sp_streq(dn, "inherited") ? HR_INHERIT : 0;
+  int rcv = nt_ref(nt, def, "receiver"), sclass = 0, body = hr_body_of(h, def, &sclass);
+  if (!*kind || body < 0 || (rcv >= 0 ? sclass || nt_kind(nt, rcv) != NK_SelfNode : !sclass)) return -1;
+  *owner = class_def_name(nt, body);
+  return *owner ? def : -1;
+}
+/* Is local `nm` written or declared again under node n (`first` is the
+   parameter itself)? */
+static int hr_local_written(const NodeTable *nt, int n, int first, const char *nm) {
+  const char *t = nt_type(nt, n), *on = nt_str(nt, n, "name");
+  if (n != first && t && on && sp_streq(on, nm) && nt_kind(nt, n) != NK_LocalVariableReadNode &&
+      (strncmp(t, "LocalVariable", 13) == 0 || strstr(t, "Parameter")))
+    return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (hr_local_written(nt, ch, first, nm)) return 1;
+  return 0;
+}
+/* Is local read `rd` the first parameter of hook `def`, which nothing
+   writes or shadows? */
+static int hr_hook_param(HookReach *h, int def, int rd) {
+  const NodeTable *nt = h->nt;
+  if (nt_kind(nt, rd) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, rd, "name");
+  int pn = nt_ref(nt, def, "parameters"), rn = 0;
+  const int *reqs = pn >= 0 ? nt_arr(nt, pn, "requireds", &rn) : NULL;
+  if (!nm || rn < 1 || !nt_str(nt, reqs[0], "name") || !sp_streq(nt_str(nt, reqs[0], "name"), nm)) return 0;
+  if (h->param_def != def) {
+    h->param_def = def;
+    h->param_written = hr_local_written(nt, def, reqs[0], nm);
+  }
+  return !h->param_written;
+}
+/* Does `call`, a mixin of `kind`, mix its arguments only into what can be
+   named? Those are added. */
+static int hr_mixed_into(HookReach *h, int call, int kind) {
+  const NodeTable *nt = h->nt;
+  int rcv = nt_ref(nt, call, "receiver");
+  if (rcv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rcv))) return hr_target(h, nt_str(nt, rcv, "name"), kind);
+  if (rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) {
+    int sclass = 0, body = hr_body_of(h, call, &sclass);
+    const char *bn = body >= 0 ? class_def_name(nt, body) : NULL;
+    return bn && hr_target(h, bn, sclass ? HR_EXTEND : kind);
+  }
+  const char *owner = NULL;
+  int hk = 0, def = hr_hook_of(h, call, &owner, &hk);
+  if (def < 0 || !hr_hook_param(h, def, rcv)) return 0;
+  SceScoped *out = h->out;
+  sce_scoped_add(&h->owners, owner);
+  if (hk == HR_INHERIT) return hr_target(h, owner, kind);
+  /* (the hook's parameter is whoever included, or extended, the owner:
+     what its own targets would be for this mixin) */
+  size_t klen = strlen(owner) + 32;
+  char *key = sp_xmalloc(klen);
+  snprintf(key, klen, "%d:%d:%s", hk, kind, owner);
+  int fresh = sp_strset_add_copy(&h->asked, key, 16);
+  free(key);
+  if (!fresh) return 1;
+  SceScoped users = { 0 };
+  SceScoped carried = h->carriers;
+  h->carriers = (SceScoped){ 0 };
+  h->out = &users;
+  int was = h->recipients;
+  h->recipients = 1;
+  int ok = hr_users(h, owner, hk);
+  h->recipients = was;
+  SceScoped mods = h->carriers;
+  h->carriers = carried;
+  h->out = out;
+  for (int i = 0; ok && i < users.n; i++) ok = hr_target(h, users.v[i], kind);
+  for (int i = 0; ok && i < mods.n; i++) ok = hr_target(h, mods.v[i], kind);
+  sce_scoped_free(&users);
+  sce_scoped_free(&mods);
+  return ok;
+}
+/* Is `call` a statement directly in a class or module body? */
+static int hr_body_stmt(const HookReach *h, int call) {
+  int p = h->par[call], b = p >= 0 && nt_kind(h->nt, p) == NK_StatementsNode ? h->par[p] : -1;
+  return b >= 0 && (nt_kind(h->nt, b) == NK_ClassNode || nt_kind(h->nt, b) == NK_ModuleNode);
+}
+/* Is `call` a literal mixin of the carrier at argument node n: `extend M` in
+   a body, or `base.extend M` in a hook? */
+static int hr_literal_mixin(HookReach *h, int call) {
+  const NodeTable *nt = h->nt;
+  const char *m = nt_str(nt, call, "name");
+  if (!m || !(sp_streq(m, "extend") || sp_streq(m, "include") || sp_streq(m, "prepend"))) return 0;
+  int rcv = nt_ref(nt, call, "receiver");
+  if (rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) {
+    if (!hr_body_stmt(h, call)) return 0;
+  }
+  else {
+    const char *owner = NULL;
+    int hk = 0, def = hr_hook_of(h, call, &owner, &hk);
+    if (def < 0 || !hr_hook_param(h, def, rcv)) return 0;
+  }
+  return hr_mixed_into(h, call, sp_streq(m, "extend") ? HR_EXTEND : HR_INCLUDE);
+}
+/* Does `m`, sent to a module, answer the module? */
+static int hr_answers_self(const char *m) {
+  static const char *const SELF[] = { "itself", "then", "yield_self", "tap", "freeze", "binding", "dup", "clone",
+    "extend", "include", "prepend", NULL };
+  return m && str_in(m, SELF);
+}
+/* Every use of the constant `name`, a carrier (owner 0) or a hook's owner
+   (kind: the mixing its hook hears of). 0 where one may carry it anywhere. */
+static int hr_uses(HookReach *h, const char *name, int owner_kind) {
+  const NodeTable *nt = h->nt;
+  for (int i = anh_find(&h->ix->refs.h, name); i >= 0; i = h->ix->refs.h.next[i]) {
+    int n = h->ix->refs.node[i];
+    int p = h->par[n];
+    if (p < 0) continue;
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_ConstantPathNode && nt_ref(nt, p, "parent") == n) continue;
+    if (!owner_kind) {
+      if (pk == NK_ModuleNode && nt_ref(nt, p, "constant_path") == n) continue;
+      int call = pk == NK_ArgumentsNode ? h->par[p] : -1;
+      if (call < 0 || nt_kind(nt, call) != NK_CallNode || !hr_literal_mixin(h, call)) return 0;
+      continue;
+    }
+    if ((pk == NK_ModuleNode || pk == NK_ClassNode) && nt_ref(nt, p, "constant_path") == n) continue;
+    if (pk == NK_ClassNode && nt_ref(nt, p, "superclass") == n) {
+      const char *cn = class_def_name(nt, p);
+      if (owner_kind == HR_INHERIT && (!cn || !hr_target(h, cn, HR_EXTEND))) return 0;
+      continue;
+    }
+    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
+      const char *m = nt_str(nt, p, "name");
+      if (!m) return 0;
+      if (sp_streq(m, "===")) continue;
+      /* (a hook's owner answers its own methods; mixing and calling a hook
+         by hand are what would carry it elsewhere) */
+      /* (and a mixin into it, as a statement: its own argument is followed) */
+      if (is_mixin_call(m) && nt_kind(nt, h->par[p]) == NK_StatementsNode) continue;
+      if (hr_answers_self(m) || is_send_or_method(m) || sp_streq(m, "included") || sp_streq(m, "extended") ||
+          sp_streq(m, "prepended") || sp_streq(m, "inherited") || sp_streq(m, "append_features") ||
+          sp_streq(m, "prepend_features") || sp_streq(m, "extend_object"))
+        return 0;
+      continue;
+    }
+    if (pk != NK_ArgumentsNode) return 0;
+    int call = h->par[p], an = 0, at = 0;
+    if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+    const char *m = nt_str(nt, call, "name");
+    const int *av = nt_call_args(nt, call, &an);
+    if (m && is_send_family(m) && an > 1) {
+      m = nt_kind(nt, av[0]) == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      at = 1;
+    }
+    if (!m) return 0;
+    /* (a comparison mixes nothing) */
+    static const char *const COMPARE[] = { "is_a?", "kind_of?", "instance_of?", "===", "==", "!=", "<", "<=",
+      ">", ">=", "<=>", "include?", "equal?", NULL };
+    if (str_in(m, COMPARE)) continue;
+    if (!is_mixin_call(m) || an <= at) return 0;
+    int kind = sp_streq(m, "extend") ? HR_EXTEND : HR_INCLUDE;
+    if (kind != owner_kind) continue;
+    if (!hr_mixed_into(h, call, kind)) return 0;
+  }
+  return 1;
+}
+static int hr_users(HookReach *h, const char *owner, int kind) { return hr_uses(h, owner, kind); }
+/* May a carrier, or a hook's owner, be had other than by its constant: by a
+   name in a String or a Symbol, as `self` in its own body, by a hook called
+   by hand, or by reflection where a mixin takes a value that is no
+   constant? */
+static int hr_named(const HookReach *h, const char *s) {
+  const char *colon = strrchr(s, ':'), *tail = colon ? colon + 1 : s;
+  if (sce_scoped_has(&h->carriers, tail) || sce_scoped_has(&h->owners, tail)) return 1;
+  if (!strstr(s, "extend") && !strstr(s, "include")) return 0;
+  for (int l = 0; l < 2; l++) {
+    const SceScoped *names = l ? &h->owners : &h->carriers;
+    for (int i = 0; i < names->n; i++)
+      if (strstr(s, names->v[i])) return 1;
   }
   return 0;
 }
+static int hr_self_leaks(const HookReach *h, int n) {
+  const NodeTable *nt = h->nt;
+  int p = h->par[n], sclass = 0;
+  if (p < 0 || nt_kind(nt, p) == NK_SingletonClassNode || nt_kind(nt, p) == NK_DefNode) return 0;
+  if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == n) {
+    /* (`self.attr_accessor :x`, `self.flag = 1`: what it answers is dropped) */
+    const char *pm = nt_str(nt, p, "name");
+    if (!pm || pm[strlen(pm) - 1] == '=' || hr_body_stmt(h, p)) return 0;
+  }
+  int call = nt_kind(nt, p) == NK_ArgumentsNode ? h->par[p] : -1;
+  const char *m = call >= 0 ? nt_str(nt, call, "name") : NULL;
+  int a = p;
+  while (a >= 0 && nt_kind(nt, a) != NK_ModuleNode && nt_kind(nt, a) != NK_ClassNode &&
+         !(nt_kind(nt, a) == NK_DefNode && nt_ref(nt, a, "receiver") < 0))
+    a = h->par[a];
+  if (a < 0 || nt_kind(nt, a) == NK_ClassNode) return 0;
+  /* (in an instance method `self` is an object, unless it is mixed in) */
+  int instance = nt_kind(nt, a) == NK_DefNode;
+  if (instance) {
+    while (a >= 0 && nt_kind(nt, a) != NK_ModuleNode && nt_kind(nt, a) != NK_ClassNode) a = h->par[a];
+    if (a < 0 || nt_kind(nt, a) == NK_ClassNode) return 0;
+    if (hr_body_of(h, n, &sclass) < 0 && !(m && is_mixin_call(m))) return 0;
+  }
+  const char *bn = class_def_name(nt, a);
+  if (bn && !sce_scoped_has(&h->carriers, bn) && !sce_scoped_has(&h->owners, bn)) return 0;
+  /* (`extend self`) */
+  return instance || !bn || !m || !sp_streq(m, "extend") || nt_ref(nt, call, "receiver") >= 0 ||
+         (sce_scoped_has(&h->carriers, bn) && !sce_scoped_has(h->out, bn));
+}
+static int hr_leaks(const HookReach *h) {
+  const NodeTable *nt = h->nt;
+  int computed = 0, reflects = 0;
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_StringNode || k == NK_SymbolNode) {
+      const char *s = nt_str(nt, n, k == NK_StringNode ? "content" : "value");
+      if (s && hr_named(h, s)) return 1;
+    }
+    else if (k == NK_SelfNode) {
+      if (hr_self_leaks(h, n)) return 1;
+    }
+    else if (k == NK_CallNode) {
+      const char *m = nt_str(nt, n, "name");
+      if (!m) continue;
+      int an = 0, at = 0, rcv = nt_ref(nt, n, "receiver"), sclass = 0;
+      /* (`X = itself` in a carrier's body) */
+      if (rcv < 0 && hr_answers_self(m) && !hr_body_stmt(h, n)) {
+        int body = hr_body_of(h, n, &sclass);
+        const char *bn = body >= 0 ? class_def_name(nt, body) : NULL;
+        if (bn && sce_scoped_has(&h->carriers, bn)) return 1;
+      }
+      const int *av = nt_call_args(nt, n, &an);
+      if (is_send_family(m) && an > 0 && nt_kind(nt, av[0]) == NK_SymbolNode) {
+        m = nt_str(nt, av[0], "value");
+        at = 1;
+      }
+      if (!m) continue;
+      if (an > at && (rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode || at) &&
+          (sp_streq(m, "included") || sp_streq(m, "extended") || sp_streq(m, "prepended") ||
+           sp_streq(m, "inherited") || sp_streq(m, "append_features") || sp_streq(m, "extend_object")))
+        return 1;
+      if (is_mixin_call(m))
+        for (int i = at; i < an; i++)
+          if (!nt_is_const_ref_kind(nt_kind(nt, av[i])) && nt_kind(nt, av[i]) != NK_SelfNode) computed = 1;
+      if (sp_streq(m, "constants") || sp_streq(m, "ancestors") || sp_streq(m, "included_modules") ||
+          sp_streq(m, "each_object") || sp_streq(m, "nesting") ||
+          (sp_streq(m, "const_get") && (an <= at || (nt_kind(nt, av[at]) != NK_SymbolNode && nt_kind(nt, av[at]) != NK_StringNode))))
+        reflects = 1;
+    }
+  }
+  return computed && reflects;
+}
+/* Hook `def`, an instance method of a module's body: its module becomes a
+   carrier. 0 where the def is not one. */
+static int hr_add_hook(HookReach *h, int def) {
+  const NodeTable *nt = h->nt;
+  int a = nt_ref(nt, def, "receiver") >= 0 ? -1 : h->par[def];
+  while (a >= 0 && nt_kind(nt, a) == NK_StatementsNode) a = h->par[a];
+  const char *mn = a >= 0 && nt_kind(nt, a) == NK_ModuleNode ? class_def_name(nt, a) : NULL;
+  if (!mn || sp_streq(mn, "Kernel")) return 0;
+  sce_scoped_add(&h->carriers, mn);
+  return 1;
+}
+/* Add to h->out the classes and modules the carriers' hooks reach. 0 where
+   they are not known. */
+static int sce_module_hooks_reach(HookReach *h) {
+  int ok = 1, had = h->out->n;
+  for (int i = 0; ok && i < h->carriers.n; i++) ok = hr_uses(h, h->carriers.v[i], 0);
+  if (ok) ok = !hr_leaks(h);
+  if (ok && h->out->n > had) sce_scoped_add(h->out, "*");
+  return ok;
+}
 /* sce_program_defines for the reflective names, but a def scoped to one
    class or module is put in *sc instead of counting for the program */
-static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, SceScoped *sc) {
+static int sce_program_reflects_scoped(const Compiler *c, const NodeTable *nt, SceIx *x, SceScoped *sc) {
+  sce_ix_update(x, nt);
+  const int *par = nt_parents((NodeTable *)nt);
+  HookReach h = { nt, par, x, { 0 }, { 0 }, { 0 }, sc, 0, -1, 0 };
   int hit = 0;
   NtKindIter it = nt_kind_iter_begin(nt, NK_DefNode);
   while (!hit && nt_kind_iter_next(&it)) {
-    if (!sce_name_reflective(nt_str(nt, it.id, "name")) || sce_def_below_module(c, nt, it.id)) continue;
+    if (!sce_name_reflective(nt_str(nt, it.id, "name")) || sce_def_below_module_at(c, x, nt, par, it.id)) continue;
     const char *scope = NULL;
-    int where = sce_hook_def_scope(nt, it.id, &scope);
+    int where = sce_hook_def_scope(x, nt, par, it.id, &scope);
     if (where == 1) sce_scoped_add(sc, scope);
-    else if (where == 0) hit = 1;
+    else if (where == 0) hit = !hr_add_hook(&h, it.id);
   }
   nt_kind_iter_close(&it);
+  if (!hit && h.carriers.n) hit = !sce_module_hooks_reach(&h);
+  sce_scoped_free(&h.carriers);
+  sce_scoped_free(&h.owners);
+  sp_strset_free_owned(&h.asked);
   if (hit) return 1;
   /* the aliases, undefs and calls naming one, which place nothing */
   return sce_program_defines_nodefs(nt, sce_name_reflective);
 }
+/* May superclass `sn` be a class a module's hook reaches that no body of its
+   name shows? ("*" in sc: a module's hook is among them.) Only a class written
+   by name with a `class` statement is followed: a constant given a value
+   (`Q = P`, `Q ||= P`, `X = Struct.new(:a)`) or a builtin may be any class. */
+static int sce_super_unseen(const SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *sn) {
+  if (!sce_scoped_has(sc, "*")) return 0;
+  if (!sn) return 1;
+  if (sce_scoped_has(sc, "Object") || sce_scoped_has(sc, "BasicObject")) return 1;
+  if (sp_streq(sn, "Object") || sp_streq(sn, "BasicObject")) return 0;
+  if (builtin_class_known(sn) || sp_strset_has(&x->writes, sn)) return 1;
+  return !sce_written_as(x, nt, sn, NK_ClassNode);
+}
+/* Does a class named `hn`, or one it descends from, have a hook scoped to
+   it? By the superclasses the program writes, through every body of the
+   name; kept by name. */
+static int sce_class_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc, const char *hn, int depth) {
+  if (sce_scoped_has(sc, hn)) return 1;
+  if (depth > 4000) return 0;
+  int hit = sp_strint_get(&x->reach, hn, -1);
+  if (hit >= 0) return hit;
+  sp_strint_put_ref(&x->reach, hn, 0, 64);   /* (a cycle ends here) */
+  hit = 0;
+  for (int i = anh_find(&x->defs.h, hn); i >= 0 && !hit; i = x->defs.h.next[i]) {
+    int id = x->defs.node[i];
+    if (!class_def_is_class(nt, id)) continue;
+    int sup = class_def_super(nt, id);
+    if (sup < 0) continue;
+    NodeKind sk = nt_kind(nt, sup);
+    if (!nt_is_const_ref_kind(sk)) { hit = sc->n > 0; break; }
+    const char *sn = nt_str(nt, sup, "name");
+    if (sce_scoped_has(sc, sn) || (sc->n > 0 && sce_super_unseen(x, nt, sc, sn))) { hit = 1; break; }
+    for (int j = anh_find(&x->defs.h, sn); sn && j >= 0 && !hit; j = x->defs.h.next[j])
+      if (class_def_is_class(nt, x->defs.node[j])) {
+        hit = sce_class_reaches(x, nt, sc, sn, depth + 1);
+        break;
+      }
+  }
+  sp_strint_put_ref(&x->reach, hn, hit, 64);
+  return hit;
+}
 /* Does class or module body `holder` see a hook scoped to a class in sc:
    its own, or one of a class it descends from? */
-static int sce_scoped_reaches(const NodeTable *nt, const SceScoped *sc, int holder, int depth) {
+static int sce_scoped_reaches(SceIx *x, const NodeTable *nt, const SceScoped *sc, int holder) {
   const char *hn = class_def_name(nt, holder);
   if (!hn) return sc->n > 0;
-  if (sp_namelist_has(sc, hn)) return 1;
-  if (!class_def_is_class(nt, holder) || depth > 32) return 0;
-  /* a superclass the program writes, through every body of its name */
-  int hit = 0, ndk = 0;
-  const NodeKind *dk = class_def_kinds(&ndk);
-  for (int dh = 0; dh < ndk && !hit; dh++) {
-    NtKindIter it = nt_kind_iter_begin(nt, dk[dh]);
-    while (!hit && nt_kind_iter_next(&it)) {
-      const char *cn = class_def_is_class(nt, it.id) ? class_def_name(nt, it.id) : NULL;
-      if (!cn || !sp_streq(cn, hn)) continue;
-      int sup = class_def_super(nt, it.id);
-      if (sup < 0) continue;
-      NodeKind sk = nt_kind(nt, sup);
-      if (!nt_is_const_ref_kind(sk)) { hit = sc->n > 0; break; }
-      const char *sn = nt_str(nt, sup, "name");
-      if (sp_namelist_has(sc, sn)) hit = 1;
-      for (int dj = 0; dj < ndk && !hit && sn; dj++) {
-        NtKindIter jt = nt_kind_iter_begin(nt, dk[dj]);
-        while (!hit && nt_kind_iter_next(&jt)) {
-          const char *jn = class_def_is_class(nt, jt.id) ? class_def_name(nt, jt.id) : NULL;
-          if (jn && sp_streq(jn, sn) && jt.id != it.id) hit = sce_scoped_reaches(nt, sc, jt.id, depth + 1);
-        }
-        nt_kind_iter_close(&jt);
-      }
-    }
-    nt_kind_iter_close(&it);
-  }
-  return hit;
+  if (sce_scoped_has(sc, hn)) return 1;
+  if (!class_def_is_class(nt, holder)) return 0;
+  sce_ix_update(x, nt);
+  return sce_class_reaches(x, nt, sc, hn, 0);
 }
 /* the same of class_eval / module_eval / class_exec / module_exec */
 static int sce_name_eval_family(const char *nm) {
@@ -4613,6 +5027,7 @@ int desugar_const_local_mixin_at(Compiler *c, LowerCtx *lc, int id) {
 struct SceFacts {
   int gate;          /* -1 until asked */
   SceScoped scoped;
+  SceIx ix;
   SceConsts consts;
   /* the body whose statements below vis_upto were last read for a bare
      visibility call, and whether one was: the splices of a step into one
@@ -4629,7 +5044,8 @@ static struct SceFacts *sce_facts(HostStep *h) {
 }
 void sce_facts_free(struct SceFacts *f) {
   if (!f) return;
-  sp_namelist_free(&f->scoped);
+  sce_scoped_free(&f->scoped);
+  sce_ix_free(&f->ix);
   sce_consts_free(&f->consts);
   free(f);
 }
@@ -5201,8 +5617,8 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
     vis |= sce_bare_visibility(nt, st);
     int str = vis ? -1 : sce_eval_string(nt, st);
     int each = !vis && str < 0 && nt_kind(nt, st) == NK_CallNode && nt_name_is(nt, st, SYM_EACH) && nt_ref(nt, st, "arguments") < 0;
-    if ((str >= 0 || each) && f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->scoped);
-    if (f->gate > 0 || ((str >= 0 || each) && f->scoped.n > 0 && sce_scoped_reaches(nt, &f->scoped, owner, 0))) { str = -1; each = 0; }
+    if ((str >= 0 || each) && f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->ix, &f->scoped);
+    if (f->gate > 0 || ((str >= 0 || each) && f->scoped.n > 0 && sce_scoped_reaches(&f->ix, nt, &f->scoped, owner))) { str = -1; each = 0; }
     if ((str >= 0 || each) && known && !framed) {
       sce_scope_of(nt, &scope, locals, 1);
       int g = gone ? sce_scope_find(&scope, gone) : -1;
@@ -5451,8 +5867,8 @@ static int sce_graft_text_run(Compiler *c, HostStep *h, int owner, const char *t
   const int *av = NULL;
   int an = 0;
   if (!sce_eval_args(nt, site, &av, &an)) return -1;
-  if (f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->scoped);
-  if (f->gate > 0 || (f->scoped.n > 0 && sce_scoped_reaches(nt, &f->scoped, owner, 0))) return -1;
+  if (f->gate < 0) f->gate = sce_program_reflects_scoped(c, nt, &f->ix, &f->scoped);
+  if (f->gate > 0 || (f->scoped.n > 0 && sce_scoped_reaches(&f->ix, nt, &f->scoped, owner))) return -1;
   SceFrame fr = { NULL, 0 };
   int r = sce_graft(c, &fr, NULL, -1, text, site, &at, out, n);
   comp_grow_node_arrays(c);

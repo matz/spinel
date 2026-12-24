@@ -32385,6 +32385,7 @@ static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *ba
     if (sp_streq(rd->names[i], base)) return 1;
   return 0;
 }
+static int cdef_parent_answers(NodeTable *nt, int cls, const char *name);
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
@@ -32406,7 +32407,11 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
        NoMethodError. One whose condition is inside the class body keeps the dispatcher) */
     if (!r->left && r->ng == 1 && !g0->cm && sp_streq(r->base, "to_ary") && !cdef_cond_in_body(c, nt, g0->def)) r->left = 3;
     if (!r->left && r->ng == 1 && cdef_lone_answered(c, nt, g0, 1, r->base)) r->left = 2;
-    if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base)) r->left = 4;
+    /* (not one whose superclass answers the name, which the dispatcher's super runs where the def did not: a
+       question about it is true either way, cdef_parent_answers) */
+    if (!r->left && r->ng == 1 && !g0->cm && !cdef_def_in_builtin_class(c, g0) && cdef_reader_asks(nt, &rd, r->base) &&
+        !(g0->cls >= 0 && class_def_is_class(nt, g0->cls) && cdef_parent_answers(nt, g0->cls, r->base)))
+      r->left = 4;
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
   free(rd.names);

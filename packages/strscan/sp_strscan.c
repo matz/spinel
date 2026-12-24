@@ -678,6 +678,9 @@ sp_RbVal sp_StringScanner_peek_byte(sp_StringScanner *sc) {
 
 const char *sp_StringScanner_peek(sp_StringScanner *sc, sp_int n) {
   if (!sc) return sp_str_empty;
+  /* (at the end CRuby answers "" for any length) */
+  if (n < 0 && sc->pos < (int64_t)sp_str_byte_len(sc->source))
+    sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   int64_t slen = (int64_t)sp_str_byte_len(sc->source);
   int64_t avail = slen - sc->pos;
   int64_t take = n < avail ? n : avail;

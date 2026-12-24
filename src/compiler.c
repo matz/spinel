@@ -1846,6 +1846,9 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     return local_range_held(c, node) ? VO_STOP_1 : VO_STOP_0;
   case NK_RangeNode:
     return VO_STOP_1;
+  /* (an assignment answers the value it stores, `def f = u = (q ? 0..1 : 2)`) */
+  case NK_LocalVariableWriteNode: case NK_InstanceVariableWriteNode:
+    return vo_walk_node(w, nt_ref(nt, node, "value"), depth + 1) ? VO_STOP_1 : VO_STOP_0;
   case NK_InstanceVariableReadNode: {
     /* an instance variable holds what its writes store (`@v = v` in
        initialize, read back by a reader `def v = @v`) */

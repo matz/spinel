@@ -10279,6 +10279,34 @@ int emit_poly_builtin_default(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   free(rb.p);
+  /* Hash#transform_keys(mapping) with no block, left to the dispatch for the program's own method of the name
+     (desugar_transform_wait): a Hash's new keys from the mapping, a key it leaves out kept; any other value's
+     NoMethodError (sp_poly_transform_keys_mapping) */
+  if (recv >= 0 && name && sp_streq(name, "transform_keys") && argc == 1 && atmp && atmp_ty &&
+      nt_ref(c->nt, id, "block") < 0 && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
+      (ret == TY_POLY || ty_is_hash(ret))) {
+    char at[24]; snprintf(at, sizeof at, "_t%d", atmp[0]);
+    Buf mb = {0}, cb = {0};
+    /* (a keyword form's mapping is no argument temp: its Hash is built from the keyword values the dispatch
+       holds, as a program's method's arm builds it) */
+    if (nt_kind(c->nt, argv[0]) == NK_KeywordHashNode) {
+      Buf kpre = {0}, kv = {0};
+      Buf *sv = cg_pre_capture(&kpre);
+      emit_boxed(c, argv[0], &kv);
+      cg_pre_restore(sv);
+      buf_puts(&mb, "({ "); buf_drain_to(&kpre, &mb);
+      buf_printf(&mb, "%s; })", kv.p ? kv.p : "sp_box_nil()");
+      free(kv.p);
+    }
+    else if (atmp_ty[0] == TY_POLY) buf_puts(&mb, at);
+    else emit_boxed_repr(c, repr_rendered(c, atmp_ty[0], atmp_h ? atmp_h[0] : 0), at, &mb);
+    buf_printf(&cb, "sp_poly_transform_keys_mapping(_t%d, %s, NULL)", tv, mb.p ? mb.p : "sp_box_nil()");
+    buf_printf(b, "%s _t%d = ", label ? " default:" : "", tr);
+    if (ret == TY_POLY) buf_puts(b, cb.p); else emit_unbox_text(c, ret, cb.p, b);
+    buf_puts(b, "; break;");
+    free(mb.p); free(cb.p);
+    return 1;
+  }
   /* A wrong-count #at has no builtin result type for the value trial
      below. Only the Array arm owes ArgumentError, after the arguments
      have run. This also covers **{} after the empty keywords drop out. */

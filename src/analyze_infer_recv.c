@@ -2463,6 +2463,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
         !nt_safe_nav(nt, id))) &&
       !UDR())
     { *out = TY_ENUMERATOR; return 1; }
+  /* ...and a blockless find or detect, with its ifnone callable or not: the
+     Enumerator a chained `.each { }` hands its block back to (`v.find(f).each
+     { }` is `v.find(f) { }`); untyped, the chain was not taken, and the inner
+     call, left for it, named a method no Array has */
+  if (recv >= 0 && rt == TY_POLY && argc <= 1 && !has_blk && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
+      !nt_safe_nav(nt, id) && !UDR())
+    { *out = TY_ENUMERATOR; return 1; }
   /* A blockless each_char / each_byte / each_codepoint on the same
      boxed String is CRuby's Enumerator; spinel materializes the elements, so
      it answers exactly what chars / lines / bytes do. Without this the

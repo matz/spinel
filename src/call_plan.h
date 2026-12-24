@@ -3905,6 +3905,9 @@ int cplan_reopen_runs_builtin(Compiler *c, int id, int mi);
 int an_poly_builtin_owner(Compiler *c, int id, const char *name);
 /* The same for one builtin class (CORE_ARRAY, CORE_HASH). */
 int an_builtin_reopen_owner(Compiler *c, int id, int core, const char *name);
+/* Does a boxed receiver's scan with a block at call id run String#scan alone: no class of the program has a scan, or
+   none the receiver may hold has one (comp_poly_candidates_at) and no String reopening does (analyze_infer.c)? */
+int an_poly_scan_block_builtin(Compiler *c, int id);
 /* Does call id run, as the load record proves it, ahead of the def node dn
    at the program's top level (not in a method body, a block or a lambda
    run later)? */

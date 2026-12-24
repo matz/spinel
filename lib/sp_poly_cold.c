@@ -24485,6 +24485,9 @@ sp_RbVal sp_poly_with_member(sp_RbVal h, const char *name, sp_bool *found) {
 
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(arg); SP_GC_ROOT(blk);
+  /* (a boxed dispatch's builtin arm reaches it with any value: only a Hash answers) */
+  if (!(recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_hash_kind(recv.cls_id)))
+    sp_raise_poly_nomethod("transform_keys", recv);
   sp_RbVal mapping = sp_poly_class_try_convert(sp_box_class_name(SPL("Hash")), arg);
   SP_GC_ROOT_RBVAL(mapping);
   if (mapping.tag == SP_TAG_NIL)

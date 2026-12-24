@@ -1213,6 +1213,15 @@ static int an_program_has_struct(Compiler *c) {
   return ans;
 }
 
+/* See call_plan.h. */
+int an_poly_scan_block_builtin(Compiler *c, int id) {
+  const char *nm = id >= 0 ? nt_str(c->nt, id, "name") : NULL;
+  if (!nm) return 0;
+  if (!an_user_defines_or_reads(c, nm)) return 1;
+  int n = 0;
+  (void)comp_poly_candidates_at(c, id, nm, &n);
+  return n == 0 && an_builtin_reopen_owner(c, id, CORE_STRING, nm) < 0;
+}
 int an_user_defines_or_reads(Compiler *c, const char *name) {
   if (an_builtin_only) return 0;
   if (!name) return 0;
@@ -14329,6 +14338,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_kernel_output(c, id, nt, name, recv, ksend, argc, argv, &r)) return r; }
   { TyKind r; if (!ksend && infer_handle_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
 
+  /* a boxed receiver's transform_keys(mapping) left to the dispatch for the program's own method of the name
+     (desugar_transform_wait): a Hash answers its new Hash beside the methods' values */
+  if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 && sp_streq(name, "transform_keys") &&
+      nt_ref(nt, id, "block") < 0) return TY_POLY;
   { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
       /* an Integer or Float reopening's == or != on a receiver that may be nil: nil answers NilClass's
          boolean (cplan_reopen_nil_equality), beside what the method returns */

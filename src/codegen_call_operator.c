@@ -2403,7 +2403,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         break;
       case OPK_TILDE:
         /* unary ~: Integer bitwise complement, or boxed Integer/Bignum/Regexp#~ */
-        if (argc == 0 && (rt == TY_INT || rt == TY_POLY)) {
+        /* (a boxed receiver whose class may define `~` itself goes to the
+           method dispatch, as the signs do; its default arm comes back here) */
+        if (argc == 0 && (rt == TY_INT || (rt == TY_POLY && !user_defines_or_reads(c, name)))) {
           if (rt == TY_POLY) emit_poly_tilde_call(c, id, recv, b);
           /* an Integer that may be nil: nil has no `~` (NoMethodError), where the
              strict read raised the argument's TypeError (#7444) */

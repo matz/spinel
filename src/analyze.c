@@ -7643,6 +7643,12 @@ static int desugar_transform_wait(Compiler *c) {
     int own = 0;
     if (ty_is_object(t)) own = call_target(c, id, ty_object_class(t), nm, 0, NULL) >= 0;
     else if (ty_is_hash(t)) own = comp_builtin_kind_reopen_mi(c, id, t, nm) >= 0;
+    /* (a boxed receiver may be the program's object whose method of the name it waited for: a blockless
+       transform_keys(mapping) dispatches, a Hash's arm taking the mapping, emit_poly_builtin_default) */
+    else if (t == TY_POLY && sp_streq(nm, "transform_keys") && nt_ref(nt, id, "block") < 0) {
+      int an; const int *av = nt_call_args(nt, id, &an);
+      own = an == 1 && nt_kind(nt, av[0]) != NK_SplatNode;
+    }
     /* (a dynamic send's arm lowers only on a receiver typed a Hash: on any
        other, the name may be another class's method) */
     if (nt_int(nt, id, "dyn_arm", 0) && !ty_is_hash(t)) own = 1;

@@ -17225,7 +17225,8 @@ int ivar_src_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
   Scope *sc = comp_scope_of(c, v);
   sl->cls = &sl->one; sl->n = 0;
   if (!sc) return 0;
-  if (nt_kind(nt, v) == NK_InstanceVariableReadNode) {
+  /* (a memo, `@k ||= [..]`, answers what the slot holds after it) */
+  if (nt_kind(nt, v) == NK_InstanceVariableReadNode || nt_kind(nt, v) == NK_InstanceVariableOrWriteNode) {
     *ivn = nt_str(nt, v, "name");
     sl->one = !*ivn ? -1 : sc->class_id >= 0 ? sc->class_id : ivar_main_slot_class(c, sc, v);
     return sl->n = sl->one >= 0;

@@ -1227,6 +1227,37 @@ static char *fx_load_path_find_as(const char *name, char **feature) {
   return NULL;
 }
 
+/* Whether load can read the file: a directory of the name is passed over. */
+static int fx_load_readable(const char *path) {
+  struct stat st;
+  return !stat(path, &st) && S_ISREG(st.st_mode) && !access(path, R_OK);
+}
+
+/* The file of load(path): a path with no / or ./ at its start is one of a
+   directory of $LOAD_PATH, else of the working directory. The extension is
+   written in it. */
+static const char *fx_load_path_file(const char *path) {
+  if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  size_t len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    char *real = dir ? fx_real_path(sp_sprintf("%s/%.*s", dir, (int)len, path)) : NULL;
+    if (!real) continue;
+    if (!fx_load_readable(real)) {
+      free(real);
+      continue;
+    }
+    const char *found = sp_str_dup_external(real);
+    free(real);
+    return found;
+  }
+  return path;
+}
+
 /* The version at the end of the name of a gem directory
    ("terminal-table-4.0.0", "ffi-1.17.0-arm64-darwin-23"): what follows
    the first "-" before a digit. A platform after it can have a number. */
@@ -1727,7 +1758,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1746,7 +1777,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);

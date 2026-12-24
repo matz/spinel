@@ -7834,7 +7834,13 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {\n", ti, ti, tlen, ti);
   int bi = g_indent + 1;
   int nparam = 0; while (block_param_name(c, block, nparam)) nparam++;
-  if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
+  if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|` or `|a, *v|`, takes the element as one yielded value: bound to nothing, its reads
+       were nil) */
+    char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(0, sp_poly_each_elem(_t%d, _t%d))", trecv, ti);
+    emit_boxed_step_binds(c, block, vals, g_pre, bi, 0);
+  }
+  else if (nparam >= 2 && !block_param_is_multi(c, block, 0)) {
     /* a Hash receiver renders each entry as a boxed [k, v] pair, which a
        two-parameter block autosplats -- the same binding the spliced loops do */
     int te = ++g_tmp;

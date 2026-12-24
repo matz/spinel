@@ -569,7 +569,7 @@ static void emit_elem_needle(Compiler *c, TyKind rt, int node, Buf *b) {
 
 /* Read a boxed element from a held array. A numeric slot whose nil
    bit is set must stay nil for both comparisons and collection. */
-static void emit_elem_boxed_text(Compiler *c, int recv, TyKind rt, const char *arr, const char *idx, Buf *b) {
+void emit_elem_boxed_text(Compiler *c, int recv, TyKind rt, const char *arr, const char *idx, Buf *b) {
   if (rt == TY_POLY_ARRAY) buf_printf(b, "sp_PolyArray_get(%s, %s)", arr, idx);
   else if (elem_nil_sentinel(c, recv, rt))
     buf_printf(b, "sp_%sArray_box_elem(%s, %s)", rt == TY_INT_ARRAY ? "Int" : "Float", arr, idx);
@@ -819,9 +819,15 @@ static int emit_array_block_index(Compiler *c, int id, int recv, TyKind rt, cons
     /* `|n, _|` over a poly array splats each element across the params,
        as the poly find_index walk does */
     char es[64]; snprintf(es, sizeof es, "sp_PolyArray_get(_t%d, _t%d)", trecv, ti);
-    if (rt == TY_POLY_ARRAY && block_binds_gathered(c, block)) {
-      char vals[96]; snprintf(vals, sizeof vals, "sp_yielded_args(0, %s)", es);
-      emit_boxed_step_binds(c, block, vals, g_pre, g_indent + 1, 0);
+    /* (and a rest, `|*v|`, over a typed array's element boxed: bound to nothing, its reads were nil) */
+    if (block_binds_gathered(c, block) && (rt == TY_POLY_ARRAY || block_rest_name(c, block))) {
+      Buf eb; memset(&eb, 0, sizeof eb);
+      char an[24], ix[24]; snprintf(an, sizeof an, "_t%d", trecv); snprintf(ix, sizeof ix, "_t%d", ti);
+      emit_elem_boxed_text(c, recv, rt, an, ix, &eb);
+      Buf vals; memset(&vals, 0, sizeof vals);
+      buf_printf(&vals, "sp_yielded_args(0, %s)", eb.p ? eb.p : es);
+      emit_boxed_step_binds(c, block, vals.p, g_pre, g_indent + 1, 0);
+      free(eb.p); free(vals.p);
     }
     else if (!emit_iter_autosplat(c, block, rt, es, g_indent + 1) && bp) {
       emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "lv_%s = ", bp);

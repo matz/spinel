@@ -3670,6 +3670,7 @@ int emit_op_io_set_winsize(Compiler *c, const BopCtx *x, Buf *b);
    "sum"), wrapped in the runtime's nil check where the array can hold nil
    (codegen_call_recv.c) */
 void emit_nil_ck_recv(Compiler *c, int recv, TyKind rt, const char *ck, int float_seed, Buf *b);
+void emit_elem_boxed_text(Compiler *c, int recv, TyKind rt, const char *arr, const char *idx, Buf *b); /* a held array's element boxed, a nil slot nil */
 /* whether an Integer or Float array receiver can hold nil, and
    whether analyze marked it so (codegen_call_recv.c) */
 int elem_nil_sentinel(Compiler *c, int recv, TyKind rt);

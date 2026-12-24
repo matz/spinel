@@ -1249,12 +1249,13 @@ static sp_RbVal fx_yield_run(const FxBlock *b, int argc, sp_RbVal *argv, int str
 /* $~ in a block is the registers of the scope it was written in: a block
    that a method with a frame of its own yields to runs in the registers of
    the frame it was made in, and leaves its matches there. */
+static int fx_re_block_touches(const pm_node_t *n);
 static sp_RbVal fx_yield_at(const FxBlock *b, int argc, sp_RbVal *argv, int strict, const sp_RbVal *self,
                               FxClass *definee, int sdefs, const FxMethod *m, const FxBlock *mblk,
                               const FxEntry *at, unsigned gen) {
   /* (a Symbol block, &:sym or Symbol#to_proc, has no node and no home of its
      own: its call runs in the registers of the method that calls it) */
-  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
+  if ((!sp_re_frame_top && !b->re_home) || b->cfn || !b->node || !fx_re_block_touches(b->node)) return fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
   sp_re_frame lf;
   sp_re_lex_enter(&lf, b->re_home);
   sp_RbVal v = fx_yield_run(b, argc, argv, strict, self, definee, sdefs, m, mblk, at, gen);
@@ -4241,7 +4242,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   cf.nest = fx_nest(k, fx_frame_nest(f));
   cf.body = body;
   fx_frame_tag(&cf, k->is_module ? FX_TR_MODULE : FX_TR_CLASS, NULL, cname, body, 0, 0);
-  return fx_eval(&cf, body);
+  sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+  sp_re_frame_push_fresh(&rf);
+  sp_RbVal v = fx_eval(&cf, body);
+  sp_re_frame_pop(&rf);
+  return v;
 }
 
 /* The singleton class of k as the scope of a body: `class << k`, an
@@ -4273,7 +4278,11 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
     sf.definee = k;
     sf.singleton_defs = 1;
     fx_frame_tag(&sf, FX_TR_SCLASS, NULL, NULL, n->body, 0, 0);
-    return fx_eval(&sf, n->body);
+    sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+    sp_re_frame_push_fresh(&rf);
+    sp_RbVal v = fx_eval(&sf, n->body);
+    sp_re_frame_pop(&rf);
+    return v;
   }
   /* class << obj: the body runs in the singleton class of the object, and
      its defs are the methods of that class */
@@ -4289,7 +4298,11 @@ static sp_RbVal fx_singleton_class(FxFrame *f, const pm_singleton_class_node_t *
   FX_FRAME(of, &n->locals, fx_class_box(k), k);
   of.nest = fx_nest(k, fx_frame_nest(f));
   fx_frame_tag(&of, FX_TR_SCLASS, NULL, NULL, n->body, 0, 0);
-  return fx_eval(&of, n->body);
+  sp_re_frame rf;   /* ($~ of a body is its own, and that of the blocks in it) */
+  sp_re_frame_push_fresh(&rf);
+  sp_RbVal v = fx_eval(&of, n->body);
+  sp_re_frame_pop(&rf);
+  return v;
 }
 
 static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {

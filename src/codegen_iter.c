@@ -3300,6 +3300,14 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
         emit_unbox_text(c, want_ty, eb.p ? eb.p : "sp_box_nil()", &tb);
         free(eb.p);
       }
+      /* (a tail of no type that raises, `p a.missing` beside a block that yields true: run for the raise, the
+         slot's placeholder after it, which the raise never reaches) */
+      else if (!want_poly && !ywo && block_tail_raises_untyped(c, nt_paren_single(c->nt, bd3[bn3 - 1]), want_ty)) {
+        Buf eb; memset(&eb, 0, sizeof eb);
+        emit_expr(c, bd3[bn3 - 1], &eb);
+        buf_printf(&tb, "((void)(%s), %s)", eb.p ? eb.p : "0", default_value_from_compiler(c, want_ty));
+        free(eb.p);
+      }
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);

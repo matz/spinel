@@ -726,6 +726,7 @@ static int fx_exc_matches(const char *cls, sp_RbVal ev, sp_RbVal target);
 static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_re_graphemes(const char *s);
 static sp_RbVal fx_re_last(void);
+static void fx_re_set_last(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
@@ -828,6 +829,8 @@ static int fx_ostruct_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 static int fx_ostruct_member(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_ostruct_responds(sp_RbVal r, const char *name);
 
+static int fx_r2k_noted(const pm_node_t *node);   /* object.c */
+
 /* time.c */
 static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -928,6 +931,7 @@ static sp_RbVal fx_clone_kwargs(sp_RbVal h);
 static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp_RbVal kw);
 static int fx_class_copyable(const FxClass *k);
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static int fx_kernel_drops_block(const char *name);
 static void fx_trace_missing(const char *owner, const char *name, int argc);
 static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
@@ -961,12 +965,15 @@ static int fx_warn_cats[] = { -1, -1, -1, -1 };
 static int fx_gem_known(const char *name);
 static int fx_gem_activate(const char *name);
 static int fx_frozen_literals = 1;
+static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
 static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);
 static int fx_str_interned(sp_RbVal v);
+static int fx_singleton_frozen(sp_RbVal v);
+static int fx_is_regexp(sp_RbVal v);   /* re.c */
 
 /* object.c */
 static FxClass *fx_class_of(sp_RbVal v);

@@ -448,7 +448,11 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
   if (argc >= 1 && FX_IS("union")) { *out = fx_ary_setop(r, '|', argc, argv); return 1; }
   if (argc >= 1 && FX_IS("intersection")) { *out = fx_ary_setop(r, '&', argc, argv); return 1; }
   if (argc >= 1 && FX_IS("difference")) { *out = fx_ary_setop(r, '-', argc, argv); return 1; }
-  if (argc >= 2 && FX_IS("dig")) { *out = sp_poly_dig_n(r, argc, argv); return 1; }
+  if (argc >= 2 && FX_IS("dig")) {
+    SP_GC_ROOT_RBVAL(r);
+    *out = fx_dig_rest(sp_poly_dig_n(r, 1, argv), argc - 1, argv + 1);
+    return 1;
+  }
   if (argc >= 1 && FX_IS("values_at")) { *out = sp_poly_values_at_n(r, argc, argv); return 1; }
   /* zip(*others): a Range or an Enumerator operand gives its first
      members, as many as the receiver has (it can be endless) */

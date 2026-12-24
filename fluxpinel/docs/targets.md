@@ -251,10 +251,10 @@ Results (2026-12-23, ba1eddd405 with the rule of `singleton_class`):
 
 Limits that this step shows:
 
-- A block of the loaded app cannot write to the Hash of the headers,
-  which the compiled part made: `headers["x-posts"] = "3"` stops with
-  `unsupported Hash#[]= on a typed Hash`. The app calls
-  `headers "x-posts" => "3"`, as an app of Sinatra does.
+- The Hash of the headers, which the compiled part made, has String
+  keys and String values. A block of the loaded app stores a pair of
+  Strings with `headers["x-posts"] = "3"`. A value of another kind
+  raises `TypeError`, where CRuby stores it.
 - The compiled part does not read a setting. See the side that calls,
   below.
 

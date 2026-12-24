@@ -97,11 +97,39 @@ static int fx_exc_is(sp_RbVal v, const char *name) {
   return 0;
 }
 
+/* Raises for a keyword of kw that is not in keys, as CRuby does. */
+static void fx_exc_keys_only(sp_PolyPolyHash *kw, const char *const *keys) {
+  const char *list = NULL;
+  SP_GC_ROOT_STR(list);
+  int unknown = 0;
+  for (sp_int i = 0; i < SP_HLEN(kw); i++) {
+    sp_RbVal k = kw->keys[kw->order[i]];
+    int known = 0;
+    for (int j = 0; keys[j] && k.tag == SP_TAG_SYM; j++) known |= !strcmp(keys[j], sp_sym_to_s((sp_sym)k.v.i));
+    if (known) continue;
+    const char *one = sp_poly_inspect(k);
+    SP_GC_ROOT_STR(one);
+    list = unknown++ ? sp_sprintf("%s, %s", list, one) : one;
+  }
+  if (unknown) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", list));
+}
+
 /* Exception#initialize: an optional message. */
 static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   sp_PolyPolyHash *kw = NULL;
-  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash)
+  /* the keywords that the class takes; the Hash of any other class is its message */
+  static const char *const recv_only[] = { "receiver", NULL }, *const recv_key[] = { "receiver", "key", NULL };
+  static const char *const matchee_key[] = { "matchee", "key", NULL };
+  const char *const *keys = fx_exc_is(v, "KeyError") ? recv_key
+                            : fx_exc_is(v, "NoMatchingPatternKeyError") ? matchee_key
+                            : fx_exc_is(v, "FrozenError") || fx_exc_is(v, "NameError") ? recv_only : NULL;
+  /* (an UncaughtThrowError leaves them out: its third argument is a format, which a Hash is not) */
+  if ((keys || (argc > 2 && fx_exc_is(v, "UncaughtThrowError"))) && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
+      argv[argc - 1].v.p == L.kwhash) {
     kw = sp_poly_as_poly_poly_hash(argv[--argc]);
+    if (argc > 1 && (keys == recv_key || keys == matchee_key)) fx_arity_error(argc, 0, 1, 0);
+    if (keys) fx_exc_keys_only(kw, keys);
+  }
   /* KeyError.new(msg, receiver: r, key: k) and FrozenError.new(msg,
      receiver: r) record the values that #receiver and #key answer */
   if (kw) {
@@ -217,6 +245,7 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   int kind = sp_syserr_kind(e->cls_name, &num);
   if (kind == SP_SYSERR_BASE && argc == 0) fx_arity_error(0, 1, 2, 0);
   if (kind == SP_SYSERR_NUM || kind == SP_SYSERR_BASE) {
+    if (argc >= 1 && fx_is_hash(argv[0])) sp_raise_cls("TypeError", "no implicit conversion of Hash into String");
     const char *m = argc >= 1 && argv[0].tag != SP_TAG_NIL ? sp_poly_to_s(argv[0]) : NULL;
     SP_GC_ROOT_STR(m);
     const char *text = sp_syserr_text(kind == SP_SYSERR_NUM, num, NULL, m);
@@ -736,6 +765,8 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
 static int fx_exc_matches(const char *cls, sp_RbVal ev, sp_RbVal target) {
   FxClass *k = fx_class_value(target);
   if (!k) sp_raise_cls("TypeError", "class or module required for rescue clause");
+  /* a === of the program decides, as CRuby asks it for each class */
+  if (fx_find_smethod(k, sp_sym_intern("==="))) return sp_poly_truthy(fx_send(target, "===", 1, &ev));
   if (k->is_module) return fx_is_a(ev, k);
   return sp_exc_cls_matches(cls, k->name);
 }

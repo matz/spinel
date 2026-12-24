@@ -14082,7 +14082,8 @@ static void emit_elem_param(Compiler *c, Scope *m, int i, int off, int tmp, TyKi
       sp->type != TY_POLY && sp->type != TY_BOOL &&
       ((set == TY_STRING && !ty_is_string(sp->type)) || (ty_is_int_or_float(set) && !ty_is_numeric(sp->type)))) {
     const char *cn = conv_wrong_cls_name(set);
-    const char *into = ty_is_string(sp->type) ? "String" : ty_is_numeric(sp->type) ? "Integer" : NULL;
+    const char *into = ty_is_string(sp->type) ? "String" : ty_is_numeric(sp->type) ? "Integer"
+                     : ty_is_array(sp->type) ? "Array" : ty_is_hash(sp->type) ? "Hash" : NULL;
     int oc = ty_is_object(sp->type) ? ty_object_class(sp->type) : -1;
     if (!into && oc >= 0 && oc < c->nclasses) into = c->classes[oc].name;
     if (cn && into) {

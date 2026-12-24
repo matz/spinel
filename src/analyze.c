@@ -38770,6 +38770,13 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     /* (an Integer one read before any write has run, as a Float one) */
     return g && (g->type == TY_FLOAT || g->type == TY_INT) && !gvar_seeded_before_read(c, rn);
   }
+  /* A constant typed nil holds nothing else, as such a global does, by name
+     or by path. */
+  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
+    const char *cn = const_key_at(c, v);
+    LocalVar *k = cn ? comp_const(c, cn) : NULL;
+    if (k && k->type == TY_NIL) return 1;
+  }
   /* A constant holds nil where a write of it can leave one: it is boxed so
      only after inference (widen_nullable_keyed_hash_literals), and a
      parameter it is the default of, or a method answering it, would keep
@@ -41334,6 +41341,14 @@ static int mark_nullable_ivar_struct_round(Compiler *c) {
     }
   }
   changed |= ivar_nullable_across_parents(c);
+  /* an ivar remove_instance_variable names reads nil after the removal */
+  ANameHash removed = {0};
+  for (int i = 0; i < c->pres.n; i++)
+    if (c->pres.flags[i] & PRES_REMOVED) anh_add(&removed, c->pres.names[i]);
+  for (int k = 0; removed.n && k < c->nclasses; k++)
+    for (int iv = 0; iv < c->classes[k].nivars; iv++)
+      if (anh_has(&removed, c->classes[k].ivars[iv])) changed |= ivar_slot_mark_nullable(&c->classes[k], iv);
+  anh_free(&removed);
   return changed;
 }
 

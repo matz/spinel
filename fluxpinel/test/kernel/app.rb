@@ -207,6 +207,27 @@ module FxKernel
     attrs.keys.map(&:to_s).sort.join(",") + " " + attrs[:name].to_s
   end
 
+  # Hashes with one kind of key and one kind of value: a script stores a
+  # pair of that kind, and the kernel reads it
+  class Tables
+    attr_reader :names, :counts, :squares, :labels
+
+    def initialize
+      @names = { "a" => "x" }
+      @counts = { "a" => 1 }
+      @squares = { 2 => 4 }
+      @labels = { 1 => "one" }
+    end
+
+    def show
+      "#{@names["b"]} #{@counts["b"] + 1} #{@squares[3] + 1} #{@labels[2]} " \
+        "#{@names.size} #{@counts.size} #{@squares.size} #{@labels.size}"
+    end
+  end
+
+  #: () -> Tables
+  def self.tables = Tables.new
+
   def self.ping(x) = x
   def self.add(a, b) = a + b
   def self.make(name) = Counter.new(name)

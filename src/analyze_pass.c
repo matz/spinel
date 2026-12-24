@@ -35004,6 +35004,8 @@ int infer_block_params(Compiler *c) {
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
+      /* (and boxed where a write typed it first, `[1].each { v = 2 }` in the body: the body binds it boxed) */
+      else if (lv->type != TY_POLY && lv_widen(lv, TY_POLY)) changed = 1;
     }
   }
 
@@ -35260,6 +35262,10 @@ int infer_block_params(Compiler *c) {
        its begin was when the walk was first typed (a parameter, a call) */
     else if (rt == TY_STR_RANGE && is_range_member_walk(name))
       pt = TY_STRING;
+    /* a Range of the program's objects walks its members boxed (sp_orange_walk_succ):
+       a use of the member in the block does not type it */
+    else if (rt == TY_OBJ_RANGE && is_range_member_walk(name))
+      pt = TY_POLY;
     else if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
                                          (rt == TY_POLY && an_rat_value(c, recv))))
       pt = TY_POLY;  /* yields boxed Rational/Integer values (#2566); a Bignum receiver walks boxed too (#4779) */

@@ -14,6 +14,8 @@
 #include <fcntl.h>
 #include <sys/resource.h>   /* RLIMIT_* and getrlimit */
 
+static sp_int fx_fork_pid(void);
+
 #define FX_IS(s) (!strcmp(name, (s)))
 
 static int fx_process_wait(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
@@ -266,6 +268,7 @@ static int fx_process_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
     if (FX_IS("egid")) { *out = sp_box_int((sp_int)getegid()); return 1; }
     if (FX_IS("getpgrp")) { *out = sp_box_int((sp_int)getpgrp()); return 1; }
     if (FX_IS("fork")) { *out = fx_fork(NULL); return 1; }
+    if (FX_IS("_fork")) { *out = sp_box_int(fx_fork_pid()); return 1; }
     if (FX_IS("times")) { *out = sp_box_tms(sp_process_times()); return 1; }
     if (FX_IS("groups")) { *out = sp_box_int_array(sp_process_groups()); return 1; }
     /* a session of its own; the runtime has no function for the process
@@ -632,15 +635,29 @@ static int fx_signal_of(sp_Exception *e, const char *cls, const char *msg) {
    once. The fork is the runtime's, which leaves the child a sound
    scheduler; the walker lock is given up for it, as for a wait. */
 extern int sp_sched_fork(void);   /* lib/sp_sched.c of spinel */
-static sp_RbVal fx_fork(const FxBlock *blk) {
-  SP_GC_SAVE();
+/* Process._fork: the pid, 0 in the child */
+static sp_int fx_fork_pid(void) {
   fx_send(fx_gvar_get("$stdout"), "flush", 0, NULL);
   fx_send(fx_gvar_get("$stderr"), "flush", 0, NULL);
   fflush(NULL);
   int pid;
   FX_UNLOCKED(pid = sp_sched_fork());
   if (pid < 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
-  if (pid > 0) return sp_box_int((sp_int)pid);
+  return pid;
+}
+
+static sp_RbVal fx_fork(const FxBlock *blk) {
+  SP_GC_SAVE();
+  /* the _fork that the program gives to Process, which a library overrides to see each fork */
+  FxClass *k = fx_builtin("Process"), *meta = fx_meta_of(k);
+  FxMethod *hook = NULL;
+  /* (up to its own, which comes ahead of that of a module that extends it) */
+  for (const FxEntry *e = meta->chain; e && fx_entry_meta(e) && !hook; e = fx_entry_up(e)) {
+    if (!e->bare) hook = fx_table_get(fx_entry_table(e), sp_sym_intern("_fork"));
+    if (e == meta->chain->origin) break;
+  }
+  sp_int pid = hook ? sp_poly_arg_int_chk(fx_invoke(hook, fx_class_box(k), 0, NULL)) : fx_fork_pid();
+  if (pid != 0) return sp_box_int(pid);
   if (!blk) return sp_box_nil();
   int st = 0, sig = 0;
   FX_TRY_PUSH();
@@ -1074,7 +1091,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
   static const char *const process[] = { "pid", "ppid", "uid", "gid", "euid", "egid", "getpgrp", "times", "groups",
                                          "exit", "exit!", "abort",
                                          "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
-                                         "exec", "fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
+                                         "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
                                          "setproctitle", "argv0", NULL };
   static const char *const gc[] = { "start", "compact", "stat", "total_time", NULL };
   if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;

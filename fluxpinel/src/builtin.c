@@ -853,6 +853,9 @@ static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", 
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  if (fx_is_numeric_obj(r))
+    for (int i = 0; fx_numeric_names[i]; i++)
+      if (!strcmp(name, fx_numeric_names[i])) return 1;
   /* an instance of a subclass of Thread::Queue (fiber.c) */
   if (fx_is_fx_object(r) && fx_class_by_id(r.cls_id)->qkind != 1 && fx_queue_kind(fx_class_of(r)) != 1) {
     int kind = fx_queue_kind(fx_class_of(r));
@@ -1297,7 +1300,7 @@ static int fx_block_unused(sp_RbVal recv, const char *name, int argc) {
     "push", "append", "unshift", "prepend", "concat", "slice", "[]", "clear", "replace", "eql?", "equal?",
     "to_a", "entries", "first", "last", "key", "receiver", "upcase", "downcase", "capitalize", "swapcase", "upcase!",
     "downcase!", "capitalize!", "swapcase!", "strip!", "lstrip!", "rstrip!", "casecmp", "casecmp?", "size",
-    "length", NULL
+    "length", "puts", "print", "write", "printf", "putc", NULL
   };
   static const char *const with_arg[] = { "count", "index", "find_index", "rindex", NULL };
   (void)recv;
@@ -1965,14 +1968,15 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   }
   /* a send reaches it: obj.send(:puts, "x"). A builtin class with a public
      method of the name that Fluxpinel lacks keeps its gap. */
-  if (!check && !blk && fx_kernel_private(name) && (plain || !fx_builtin_responds(recv, name))) {
+  const int no_blk = !blk || fx_kernel_drops_block(name);
+  if (!check && no_blk && fx_kernel_private(name) && (plain || !fx_builtin_responds(recv, name))) {
     if (fx_kernel(name, argc, argv, &out)) return out;
     if ((!strcmp(name, "require") || !strcmp(name, "load")) &&
         fx_load_call(NULL, recv, 1, name, argc, argv, &out))
       return out;
   }
   /* Kernel.send(:require, path) and Kernel.send(:load, path) */
-  if (!check && !blk && (!strcmp(name, "require") || !strcmp(name, "load")) && fx_is_kernel(recv) &&
+  if (!check && no_blk && (!strcmp(name, "require") || !strcmp(name, "load")) && fx_is_kernel(recv) &&
       fx_load_call(NULL, recv, 1, name, argc, argv, &out))
     return out;
   if (blk && priv) fx_gap(sp_sprintf("block for the builtin %s#%s", sp_poly_class_name(recv), name));
@@ -2083,10 +2087,17 @@ static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
   if (argc == 0 || v.tag == SP_TAG_NIL) return v;
   int plain = v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT || v.tag == SP_TAG_SYM ||
               v.tag == SP_TAG_BOOL || v.tag == SP_TAG_BIGINT || sp_rbval_is_string(v);
-  if (!plain && fx_is_fx_object(v) && !fx_record_of(fx_class_of(v)) &&
-      !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")))
-    plain = 1;
-  if (plain) sp_raise_cls("TypeError", sp_sprintf("%s does not have #dig method", sp_poly_class_name(v)));
+  const char *cls = sp_poly_class_name(v);
+  SP_GC_ROOT_STR(cls);
+  if (!plain && !fx_is_array(v) && !fx_is_hash(v)) {
+    /* respond_to?(:dig, true), by that of the program where it has one */
+    sp_RbVal av[2] = { sp_box_sym(sp_sym_intern("dig")), sp_box_bool(1) };
+    FxMethod *rt = fx_find_hook(v, "respond_to?");
+    plain = !sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av) : fx_respond_to(v, av[0], av[1]));
+    const FxClass *k = fx_class_value(v);
+    if (plain && k && !k->is_module) cls = sp_sprintf("#<Class:%s>", k->name);
+  }
+  if (plain) sp_raise_cls("TypeError", sp_sprintf("%s does not have #dig method", cls));
   return fx_send(v, "dig", argc, argv);
 }
 

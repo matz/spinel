@@ -5329,6 +5329,23 @@ static int dsend_miss_reads(Compiler *c, int test, TyKind rt, int *out, int cap)
   }
   return may ? n : 0;
 }
+/* The default of `K.instance_method(name)` by a run-time name _t<t>: a name K's instances answer that no arm took is
+   one the compiler has no capture for, any other CRuby's NameError. */
+static void emit_dyn_instance_method_miss(Compiler *c, int id, int t, Buf *b) {
+  int ci;
+  const char *bcls = dyn_instance_method_class(c, id, &ci);
+  const char *kn = bcls ? bcls : class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
+  ReflNames r = {0};
+  refl_core_instance_methods(c, bcls ? bcls : "Object", (1 << SP_VIS_PUBLIC) | (1 << SP_VIS_PROTECTED) | (1 << SP_VIS_PRIVATE), 1, &r);
+  buf_puts(b, "{ static const char *const _k[] = { ");
+  for (int i = 0; i < r.n; i++) buf_printf(b, "\"%s\", ", r.v[i]);
+  buf_printf(b, "NULL }; const char *_n = sp_sym_to_s(_t%d); for (int _i = 0; _k[_i]; _i++) if (strcmp(_k[_i], _n) == 0) "
+                "sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"spinel: %s.instance_method(:%%s) by a name the run gives is not supported\", _n)); "
+                "sp_raise_cls(\"NameError\", sp_sprintf(\"undefined method '%%s' for %s '%s'\", _n)); ",
+             t, kn, (ci >= 0 && comp_class_is_module(c, &c->classes[ci])) || is_builtin_module_name(kn) ? "module" : "class", kn);
+  refl_free(&r);
+}
+
 /* Dynamic `recv.send(name, args)` over a runtime name: desugar_dynamic_send
    stashed one synthesized `recv.m(args)` arm per candidate method name. Emit a
    chain `name == :m1 ? recv.m1(args) : ... : raise NoMethodError`, boxing each
@@ -5779,6 +5796,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   free(mm_pre.p); free(mm_body.p); free(mm_cond.p);
   if (mm_done) {
     /* (the default is the method_missing call's, closed above) */
+  }
+  else if (mo && nt_name_is(nt, id, SYM_INSTANCE_METHOD)) {
+    emit_dyn_instance_method_miss(c, id, t, b);
+    buf_printf(b, "_r%d = sp_box_nil(); } } _r%d; })", t, t);
   }
   else if (mo || (kind == CP_SEND_CAPTURE_CALL && recv >= 0)) {
     /* (a class value's methods are its singleton class's, which CRuby names `#<Class:K>`) */
@@ -30898,7 +30919,10 @@ static int emit_bind_call_methods(Compiler *c, int id, int recv, const int *argv
       }
       buf_printf(b, ")) sp_raise_cls(\"TypeError\", sp_sprintf(\"bind argument must be an instance of %%s\", sp_class_to_s(%s))); ", owner);
     }
-    emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, targets[i].singleton_ci, blk, b);
+    /* (a builtin's wrapper runs as bind(obj).call does: the Method it binds tests obj and keeps it in the form the
+       wrapper takes) */
+    if (c->scopes[targets[i].mi].class_id >= 0 || !emit_bind_call_wrapper(c, id, recv, targets[i].mi, targets[i].capture, tu, to, tr, argv, argc, b))
+      emit_bind_call_arm(c, id, targets[i].mi, argv, argc, to, tr, slot, owner, targets[i].singleton_ci, blk, b);
     if (dispatch) buf_puts(b, " }\nelse ");
   }
   if (dispatch)

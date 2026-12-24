@@ -15625,7 +15625,7 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
       if (m->held[i].mi == mi && m->held[i].singleton_ci != t.singleton_ci) m->held[i].singleton_ci = -1;
   }
   if (seen[mi]) return;
-  if (s->class_id < 0 && (!bam_builtin_sym(c, mi, NULL) || bam_poly_wrapper(c, mi))) return;
+  if (s->class_id < 0 && !bam_builtin_sym(c, mi, NULL)) return;
   if (s->entry || !scope_is_emitted(c, mi)) return;
   seen[mi] = 1;
   if (m->nheld == m->cheld) {
@@ -28814,7 +28814,7 @@ int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, Cpla
   return cplan_guarded_presence_side(c, -1, cls, 0, name, own, out);
 }
 CplanSendKind cplan_send_kind(Compiler *c, int id) {
-  if (nt_name_is(c->nt, id, SYM_METHOD)) return CP_SEND_CAPTURE;
+  if (nt_name_is2(c->nt, id, SYM_METHOD, SYM_INSTANCE_METHOD)) return CP_SEND_CAPTURE;
   /* A fused method(name).call still raises the capture's NameError
      unless a hook or alias participates in the lookup. */
   if (nt_int(c->nt, id, "method_call", 0) && !an_user_defines_method(c, "respond_to_missing?") &&

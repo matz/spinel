@@ -9103,10 +9103,16 @@ static void bam_tab_build(Compiler *c) {
     }
   }
 }
+/* Is the value `held` names traced to the captures it may hold? */
+static int bam_traced(Compiler *c, int held) {
+  int *mns, nmn = method_recv_nodes(c, held, &mns);
+  free(mns);
+  return held < 0 || nmn > 0;
+}
 /* May the value `held` names be UnboundMethod capture id: a node traced to it, or one traced to none that is
    typed a method object or not typed at all. A value of any other type is no: a Delegator's `__send__(m, *args)`
-   to its target, of a computed name, held every capture before. With `boxed_ok`, a boxed value is no too: none
-   of bind, bind_call or their sends binds a boxed UnboundMethod (each raises NoMethodError). */
+   to its target, of a computed name, held every capture before. With `boxed_ok`, a boxed value is no too, as a
+   send of bind or bind_call binds no boxed UnboundMethod (it raises NoMethodError). */
 static int bam_unbound_held(Compiler *c, int held, int id, int boxed_ok) {
   if (held < 0) return 0;
   int *mns, nmn = method_recv_nodes(c, held, &mns), hit = 0;
@@ -9124,16 +9130,21 @@ static int bam_unbound_held(Compiler *c, int held, int id, int boxed_ok) {
    not call the method. `KERNEL_METHOD = Kernel.instance_method(:method)` beside no bind still built Kernel#method
    of any name: an arm, and a wrapper of its own, per method the program defines (a Rails program kept 133 MB of
    C in that one wrapper). */
-static int bam_unbound_unreached(Compiler *c, int id) {
+/* settled: the types are final; before, a bind of a value no node traces may hold any capture, whatever it is typed yet */
+static int bam_unbound_unreached(Compiler *c, int id, int settled) {
   const NodeTable *nt = c->nt;
   static const char *const users[] = { "bind", "bind_call", "define_method", "define_singleton_method", NULL };
   static const char *const senders[] = { "send", "__send__", "public_send", "method", "public_method", NULL };
+  /* (Kernel#method itself held boxed keeps the empty body: its call is an arm per method of the program) */
+  const char *cs = method_sym_arg(c, id);
+  int boxed_ok = cs && is_bound_method_maker(cs);
   for (int u = 0; users[u]; u++)
     for (int bc = an_calls_named_first(c, users[u]); bc >= 0; bc = an_calls_named_next(bc)) {
       if (nt_kind(nt, bc) != NK_CallNode) continue;
       int an = 0; const int *av = nt_call_args(nt, bc, &an);
       /* (define_method's Method is its second argument; one of a name alone, or a block, has none) */
-      if (u < 2 ? bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, 1) : an >= 2 && bam_unbound_held(c, av[1], id, 0))
+      if (u < 2 && !settled && !boxed_ok && !bam_traced(c, nt_ref(nt, bc, "receiver"))) return 0;
+      if (u < 2 ? bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, boxed_ok) : an >= 2 && bam_unbound_held(c, av[1], id, 0))
         return 0;
     }
   for (int u = 0; senders[u]; u++)
@@ -9164,7 +9175,7 @@ static void bam_unbound_settle(Compiler *c) {
     int def = c->scopes[mi].def_node;
     if (def < 0 || nt_kind(nt, def) != NK_DefNode || !nt_int(nt, def, "bam_unb_late", 0)) continue;
     int site = (int)nt_int(nt, def, "bam_site", 0) - 1;
-    if (site < 0 || !bam_unbound_unreached(c, site)) continue;
+    if (site < 0 || !bam_unbound_unreached(c, site, 1)) continue;
     int nl = nt_new_node(nt, "NilNode"), body = ast_stmts(nt, &nl, 1);
     comp_grow_node_arrays(c);
     c->nscope[nl] = c->nscope[body] = mi;
@@ -11643,7 +11654,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* (a value this round has not typed yet may be one: such a wrapper is asked again on the settled types,
        bam_unbound_settle) */
     int unb_cand = imcap && sites == -1 && !passed && nt_int(nt, id, "dyn_of", -1) < 0;
-    int unreached = unb_cand && bam_unbound_unreached(c, id);
+    int unreached = unb_cand && bam_unbound_unreached(c, id, 0);
     /* (a site passing keywords: the wrapper takes any count and the keywords, and hands both on) */
     int sites_kw = bam_sites_kw && !binop;
     if (passed == 2 && !reopen_def) passed = 0;
@@ -11665,6 +11676,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       int f = have_arity && sym_arity >= 0 ? sym_arity : reader_of[q] ? 0 : BAM_VARIADIC;
       nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
     }
+    /* (a runtime name's arm is sized by its call's sites, but an instance_method's, which no direct call sizes) */
+    int own_size = imcap || nt_int(nt, id, "dyn_of", -1) < 0;
     /* An Array's or a String's [] takes an index or a start and a length
        (arity -1): passed as a block, it takes the two values a yield like
        each_with_index's hands it, where the operand wrapper dropped the
@@ -11676,7 +11689,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        does below: `[a.method(:[])][0].call(0, 2)` and `.call(1..2)` read
        one Integer index and refused the rest */
     else if (binop && sp_streq(sym, "[]") && !poly_self && slice_recv && !passed && sites == -1 &&
-             nt_int(nt, id, "dyn_of", -1) < 0)
+             own_size)
       nfwd = BAM_VARIADIC;
     /* A boxed receiver's Method that no site above calls (held in an
        ivar, or merged with another value as the arm a split on the
@@ -11685,7 +11698,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        wrapper of no argument raised NoMethodError for the call. It takes
        any count, and the builtin takes the rest by its length. (A runtime
        name's arm, dyn_of, is sized as before.) */
-    if (poly_self && !binop && !passed && sites == -1 && nt_int(nt, id, "dyn_of", -1) < 0) {
+    if (poly_self && !binop && !passed && sites == -1 && own_size) {
       nfwd = BAM_VARIADIC;
       /* (a program method of the name that takes keywords, which a call through the thunk, a to_proc's, hands
          on as keywords) */
@@ -11704,7 +11717,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
        then called boxed or matched by a `when`) takes the builtin's own
        fixed count, where a wrapper of none raised NoMethodError */
     else if (!poly_self && !binop && !passed && sites == -1 && have_arity && sym_arity != 0 &&
-             nt_int(nt, id, "dyn_of", -1) < 0)
+             own_size)
       nfwd = sym_arity > 0 ? sym_arity : BAM_VARIADIC;
     /* A def the program adds to the builtin has its own parameters, which the
        wrapper takes: a fixed count where it has only required ones, any

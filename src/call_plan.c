@@ -6780,6 +6780,19 @@ static const int *ver_cside_classes(Compiler *c, const char *name, int *n) {
   *n = l->cn;
   return l->ccls;
 }
+/* The first of them after `after`, or -1: asked again for each class, as
+   ver_next_class is, since what the caller does with one may move the record
+   and so free the list. */
+static int ver_next_cside_class(Compiler *c, const char *name, int after) {
+  int n = 0, lo = 0;
+  const int *ks = ver_cside_classes(c, name, &n);
+  for (int hi = n; lo < hi;) {
+    int mid = (lo + hi) / 2;
+    if (ks[mid] <= after) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < n ? ks[lo] : -1;
+}
 static const struct VerChainSlot *ver_chain_slot(Compiler *c, int rcls, int sg, const char *name) {
   struct VerChain *m = ver_chain_sync(c);
   if (2 * (m->used + 1) > m->cap) {   /* grown: every kept answer moves */
@@ -13657,10 +13670,8 @@ void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, vo
   for (int v = 0; elab_version_name(c, v); v++) {
     const char *nm = elab_version_name(c, v);
     if (name_is_synth_method(c, nm)) continue;
-    int n = 0;
-    const int *ks = ver_cside_classes(c, nm, &n);
-    for (int i = 0; i < n; i++)
-      if (class_value_arm_reaches(c, id, ks[i])) fn(c, id, nm, ks[i], arg);
+    for (int k = -1; (k = ver_next_cside_class(c, nm, k)) >= 0;)
+      if (class_value_arm_reaches(c, id, k)) fn(c, id, nm, k, arg);
   }
 }
 int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out) {

@@ -34211,6 +34211,16 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
     if (value) changed |= bp_widen(scope, value, TY_POLY);
     return changed | 2;
   }
+  /* ENV's filters in place hand their block each String key and value */
+  if ((is_select_reject_bang(name) || sp_streq(name, "delete_if") || sp_streq(name, "keep_if")) &&
+      env_value_recv(c, recv, infer_type(c, recv))) {
+    Scope *scope = comp_scope_of(c, block);
+    for (int k = 0; k < 2; k++) {
+      const char *pn = block_param_name(c, block, k);
+      if (pn) changed |= bp_widen(scope, pn, TY_STRING);
+    }
+    return changed | 2;
+  }
   /* ENV's missing-key block receives the String key, as fetch's does. */
   if (env_value_recv(c, recv, infer_type(c, recv)) &&
       (is_fetch_name(name) || is_delete_name(name))) {

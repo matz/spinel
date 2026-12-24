@@ -14500,6 +14500,30 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
   }
   return 0;
 }
+/* An include or a prepend of a `class << K` body that may not run (sg_mixin_may_not_run, lr_foreign_mixin), which no
+   copy of the module's guarded by whether it ran stands for: the statement raises NotImplementedError where it runs,
+   naming the module and the class, in place of mixing nothing in */
+static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int list = par ? par[node] : -1, bn = 0;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
+  const int *b = nt_arr(nt, list, "body", &bn);
+  int at = -1;
+  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
+  if (at < 0) return;
+  const char *nm = nt_str(nt, node, "name"), *mn = class_ruby_name(c, mod), *cn = class_ruby_name(c, cls);
+  char msg[384];
+  snprintf(msg, sizeof msg, "spinel: %s %s in the singleton class of %s, under a condition or in a body that may not run, "
+           "is not supported", nm ? nm : "include", mn ? mn : "the module", cn ? cn : "the class");
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
+  nt_node_set_arr(nt, list, "body", nb, bn);
+  free(nb);
+  nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+}
 static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, ci, &nmx);
@@ -14513,7 +14537,11 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
       for (int b = 0; b < nb && own_bi < 0; b++)
         if (ob[b].node == mx[i].open) own_bi = b;
     int foreign = own_bi < 0;
-    if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) continue;
+    if (foreign && !nt_int(c->nt, mx[i].node, "mixin_by_record", 0)) {
+      if (nt_int(c->nt, mx[i].node, "sg_mixin_may_not_run", 0) == ci + 1)
+        sg_mixin_raise_in_place(c, mx[i].node, elab_mixin_module(c, &mx[i]), ci);
+      continue;
+    }
     int fbody = own_bi >= 0 ? ob[own_bi].body
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;

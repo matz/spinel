@@ -9351,13 +9351,19 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   /* a String range covers a boxed subject that holds a String (or a Symbol, for a
      Range of Symbols): the subject is asked at run time, as the equality it
      fell to never matched */
-  /* (so does an exception whose class has its own === or ==) */
-  else if (pt == TY_POLY && (repr_of(c, cond).as_ty == TY_STR_RANGE ||
-                             (repr_as_ty(c, cond) == TY_EXCEPTION && exc_own_eq_name(c, "===")))) {
-    Buf pb; memset(&pb, 0, sizeof pb);
+  /* (an exception whose class has its own === or == is asked about any
+     subject) */
+  else if ((pt == TY_POLY && repr_of(c, cond).as_ty == TY_STR_RANGE) ||
+           (repr_as_ty(c, cond) == TY_EXCEPTION && exc_own_eq_name(c, "==="))) {
+    char oref[24], sref[24];
+    int os = case_subject_oint(t, pt, oref, sizeof oref);
+    snprintf(sref, sizeof sref, "_t%d", t);
+    Buf pb = {0}, sb = {0};
     emit_boxed(c, cond, &pb);
-    buf_printf(b, "sp_poly_case_eq(%s, _t%d)", pb.p ? pb.p : "sp_box_nil()", t);
-    free(pb.p);
+    if (os) buf_printf(&sb, "%s(%s)", oint_box(pt), oref);
+    else emit_boxed_text(c, pt, sref, &sb);
+    buf_printf(b, "sp_poly_case_eq(%s, %s)", pb.p ? pb.p : "sp_box_nil()", sb.p);
+    free(pb.p); free(sb.p);
   }
   /* a Range of Times covers a Time, and a boxed subject by its class */
   else if (repr_of(c, cond).as_ty == TY_TIME_RANGE) {

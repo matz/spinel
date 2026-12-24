@@ -4879,7 +4879,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
                                ua.cls_id == SP_BUILTIN_RATIONAL || ua.cls_id == SP_BUILTIN_COMPLEX ||
                                ua.cls_id == SP_BUILTIN_EXCEPTION) && sp_user_binop_hook) {
     sp_bool h = FALSE;
-    if (ne && ua.cls_id >= 0) {
+    if (ne && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_EXCEPTION)) {
       sp_RbVal r = sp_user_binop_hook("!=", ua, b, &h);
       if (h) return r;
     }

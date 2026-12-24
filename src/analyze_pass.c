@@ -26923,6 +26923,19 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     LocalVar *ep = scope_local(&c->scopes[emi], c->scopes[emi].pnames[0]);
     if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
   }
+  /* And the ==, != and === of an exception class or of a reopened builtin
+     one: a rescued exception's is found by its class at run time, for a
+     `when`, a search or a boxed compare too, with any kind of value. */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)) continue;
+    static const char *const ops[] = { "==", "!=", "===", NULL };
+    for (int i = 0; ops[i]; i++) {
+      int mi = cplan_op_hook(c, k, ops[i], 1).mi;
+      if (mi < 0 || c->scopes[mi].nparams < 1 || c->scopes[mi].rest_idx == 0) continue;
+      LocalVar *ep = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+      if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
+    }
+  }
   changed |= bind_case_eqq_subjects(c, &changed, &any);
   changed |= widen_stream_writer_params(c);
   changed |= struct_with_super_types_members(c);

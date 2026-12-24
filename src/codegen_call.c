@@ -23408,9 +23408,20 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
   emit_boxed(c, recv, &head);
   buf_printf(&head, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
   if (program_has_arysub(c)) buf_printf(&head, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
+  /* (a count CRuby's method of the class does not take is its ArgumentError, written `Class=expected`: where the
+     operands run nothing, as a literal's or a local's, so that raising ahead of them leaves nothing unrun) */
+  int gac; const int *gav = call_args(c->nt, id, &gac);
+  int inert = !nt_argv_has(c->nt, gav, gac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK);
+  for (int k = 0; inert && k < gac; k++) if (!order_operand_inert(c, id, gav[k], 0)) inert = 0;
+  int gblk = nt_ref(c->nt, id, "block") >= 0;
   buf_printf(&head, "(void)sp_poly_gap_check(_t%d, \"", tv);
-  for (int k = 0; k < no; k++) buf_printf(&head, "%s\\0", own[k]);
-  buf_printf(&head, "\", \"%s\"); ", nm);
+  for (int k = 0; k < no; k++) {
+    char eb[64];
+    const char *exp = inert ? builtin_arity_expected(own[k], nm, gblk, gac, eb, sizeof eb) : NULL;
+    if (exp) buf_printf(&head, "%s=%s\\0", own[k], exp);
+    else buf_printf(&head, "%s\\0", own[k]);
+  }
+  buf_printf(&head, "\", \"%s\", %d); ", nm, gac);
   Buf mb; memset(&mb, 0, sizeof mb);
   int vs = view_bind(recv, "_t%d", tv);
   miss(c, id, &mb, ctx);

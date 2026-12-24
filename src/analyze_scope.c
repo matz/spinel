@@ -9483,6 +9483,11 @@ void register_ffi_decls(Compiler *c) {
         int sidx = c->n_ffi_structs++;
         c->ffi_structs[sidx].mod     = sp_xstrdup(mname);
         c->ffi_structs[sidx].name    = sp_xstrdup(sname);
+        const char *header = an == 3 ? ffi_arg_str(nt, args[2]) : NULL;
+        if (an > 2 && (!header || !*header || strstr(header, "..") || header[0] == '/' ||
+                       header[strspn(header, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")]))
+          ffi_decl_error(c, s, "ffi_struct expects a relative C header name as third argument");
+        c->ffi_structs[sidx].header = header ? sp_xstrdup(header) : NULL;
         c->ffi_structs[sidx].fields  = fields;
         c->ffi_structs[sidx].nfields = nf;
         continue;

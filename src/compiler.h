@@ -1419,7 +1419,7 @@ typedef struct { char *mod; char *name; char **arg_specs; int nargs; char *ret_s
                                        own calls, so it does not refuse an offload declared outside the packages */
 } FfiCallback;
 typedef struct { char *name; char *spec; } FfiField;                 /* one ffi_struct member */
-typedef struct { char *mod; char *name; FfiField *fields; int nfields; } FfiStruct; /* ffi_struct */
+typedef struct { char *mod; char *name; FfiField *fields; int nfields; char *header; } FfiStruct; /* ffi_struct */
 /* ffi_struct method dispatch (see ffi_struct_method, declared below Compiler). */
 enum { FFI_SM_NONE = 0, FFI_SM_NEW, FFI_SM_GET, FFI_SM_SET };
 typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib names, or "" */

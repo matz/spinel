@@ -32276,6 +32276,8 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       nd_stamp(id, ND_SWITCH);
       return;
     } }
+  /* nil's own conversions and boolean operators on an object that may be nil */
+  if (emit_or_take_back(c, id, b, emit_nil_object_own)) return;
   /* a Class value the boxed receiver may hold answers by its class method
      of the name: the dispatch arms it ahead of the builtin shortcuts below,
      which its arm for any other value comes back to (g_cls_tag_skip).

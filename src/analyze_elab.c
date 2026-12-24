@@ -17856,13 +17856,108 @@ int elab_own_method_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (o == ELAB_YES && lr_may_not_have_run(c, v, p)) return ELAB_UNKNOWN;
   return unsure ? ELAB_UNKNOWN : o == LR_STOP ? ELAB_YES : o;
 }
+static int lr_word_inherited_vis(Compiler *c, LrHist *h, int node, int *owner);
+static int lr_asks_class_vis(const char *name) {
+  return is_send_family(name) || sp_streq(name, RESPOND_TO_NAME) || sp_streq(name, "public_method") ||
+         sp_streq(name, "public_methods") || sp_streq(name, "singleton_methods") || sp_streq(name, "methods");
+}
+/* Does node stand in a method's body, a block or a loop, which may run at another time than its place says, or again? */
+static int lr_in_rerun(Compiler *c, int node) {
+  int np = 0;
+  const int *par = elab_node_parents(c, &np);
+  for (int q = node; q >= 0 && q < np; q = par[q]) {
+    NodeKind k = nt_kind(c->nt, q);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_block_kind(k) || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return 1;
+  }
+  return 0;
+}
+/* Has node certainly run, once, before p? */
+static int lr_ran_once_before(Compiler *c, int node, LoadPoint p) {
+  LoadPoint at = elab_point_of(c, node);
+  return at.region >= 0 && !elab_point_may(c, node) && !elab_point_partial(c, node) && elab_cmp(at, p) == PROG_BEFORE &&
+         !lr_in_rerun(c, nt_kind(c->nt, node) == NK_DefNode ? elab_node_parents(c, &(int){ 0 })[node] : node);
+}
+static int lr_vis_word_name(const char *n) { return visibility_of_name(n) || class_method_vis_of_name(n) || is_send_family(n); }
+/* Has each definition and visibility word of `name` in the program certainly run before p? */
+static int lr_name_settled_before(Compiler *c, const char *name, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  const LrSite *const sv[] = { r->defs, r->als, r->accs, r->dms };
+  const int nv[] = { r->ndefs, r->nals, r->naccs, r->ndms };
+  for (int k = 0; k < 4; k++) {
+    int ns = 0;
+    const LrSite *s = lr_name_range(sv[k], nv[k], sizeof *sv[k], name, &ns);
+    for (int i = 0; i < ns; i++) if (!lr_ran_once_before(c, s[i].node, p)) return 0;
+  }
+  int *words = NULL, n = an_calls_named_if(c, lr_vis_word_name, nt->count, &words), ok = 1;
+  for (int k = 0; k < n && ok; k++) {
+    int skip = 0, ac, hit = 0;
+    if (is_send_family(nt_str(nt, words[k], "name"))) {
+      const char *sent = call_sent_name(nt, words[k], NULL);
+      if (sent && !visibility_of_name(sent) && !class_method_vis_of_name(sent)) continue;
+      skip = 1;
+    }
+    const int *av = nt_call_args(nt, words[k], &ac);
+    for (int i = skip; i < ac && !hit; i++) {
+      const char *an = nt_kind(nt, av[i]) == NK_DefNode ? nt_str(nt, av[i], "name") : vis_arg_name(nt, av[i]);
+      hit = !an || sp_streq(an, name);
+    }
+    ok = !hit || lr_ran_once_before(c, words[k], p);
+  }
+  free(words);
+  return ok;
+}
+enum { LR_SEES_NONE, LR_SEES_LATER, LR_SEES };
+/* May call id read, through a value or in a body, the visibility a class method has before the removal at p
+   (LR_SEES), or through a value the one it has after (LR_SEES_LATER)? */
+static int lr_sees_class_vis(Compiler *c, int id, LoadPoint p) {
+  if (lr_in_rerun(c, id)) return LR_SEES;
+  if (nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver")))) return LR_SEES_NONE;
+  LoadPoint at = elab_point_of(c, id);   /* (none: the walk has yet to come to it) */
+  return at.region >= 0 && elab_cmp(at, p) != PROG_AFTER ? LR_SEES : LR_SEES_LATER;
+}
+/* Can the entry a visibility word made in class cls's singleton table be taken by a removal at p? A call through a
+   value has one visibility for the whole run, the last, so only where no call can tell that it was another; only of
+   words that certainly ran; and only over a method of the program's, as a builtin's has no entry to go back to. */
+static int lr_class_word_removable(Compiler *c, int cls, const char *name, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  LrHist *h = lr_hist(c->lrec, cls, 1, name, 0);
+  int word = -1, owner = LR_UNKNOWN_CLASS, seen = LR_SEES_NONE;
+  if (p.region < 0) return 0;
+  for (int j = 0; h && j < h->n; j++) {
+    if (h->v[j].kind != LR_VIS) continue;
+    if (word < 0) word = h->v[j].node;
+    if (elab_cmp(elab_point_of(c, h->v[j].node), p) != PROG_AFTER && !lr_ran_once_before(c, h->v[j].node, p)) return 0;
+  }
+  if (word < 0 || lr_word_inherited_vis(c, h, word, &owner) < 0 || owner < 0) return 0;
+  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id))
+    if (nt_kind(nt, id) == NK_CallNode && sp_streq(nt_str(nt, id, "name"), name) && nt_ref(nt, id, "receiver") >= 0 &&
+        nt_kind(nt, nt_ref(nt, id, "receiver")) != NK_SelfNode) {
+      int s = lr_sees_class_vis(c, id, p);
+      if (s == LR_SEES) return 0;
+      if (s > seen) seen = s;
+    }
+  int *asks = NULL, n = an_calls_named_if(c, lr_asks_class_vis, nt->count, &asks);
+  for (int k = 0; k < n && seen != LR_SEES; k++) {
+    int ac;
+    const int *av = nt_call_args(nt, asks[k], &ac);
+    const char *an = nt_str(nt, asks[k], "name"), *by = NULL;
+    if (ac && (is_send_family(an) || sp_streq(an, RESPOND_TO_NAME) || sp_streq(an, "public_method")))
+      by = vis_arg_name(nt, av[0]);   /* (a list's argument is a flag, no name) */
+    if (by && !sp_streq(by, name)) continue;
+    int s = lr_sees_class_vis(c, asks[k], p);
+    if (s > seen) seen = s;
+  }
+  free(asks);
+  return seen == LR_SEES_NONE || (seen == LR_SEES_LATER && lr_name_settled_before(c, name, p));
+}
 /* Unlike a call, remove_method only sees entries in the owner's table.
    A visibility change can install one. A prepend or an undef cannot. */
 int elab_removable_at(Compiler *c, int cls, int sg, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
   const LrDef *d = NULL;
   int unsure = 0;
-  int o = lr_search_own(c, cls, sg, name, p, p.region < 0, sg ? 0 : LR_ENTRY_VIS, &d, &unsure, 0);
+  int o = lr_search_own(c, cls, sg, name, p, p.region < 0, !sg || lr_class_word_removable(c, cls, name, p) ? LR_ENTRY_VIS : 0, &d, &unsure, 0);
   if (unsure || (d && lr_may_not_have_run(c, d, p))) return ELAB_UNKNOWN;
   return o == LR_STOP ? ELAB_NO : o;
 }

@@ -3306,7 +3306,15 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
        would silently drop every value after the first (`m.call(*[3, 4])`
        answered `m.call(3)`), so invoke it once per value, materializing the
        full (fixed + splatted) argument list for a runtime count. */
-    if (adapter_push && (any_splat_arg || argc != 1)) {
+    /* An Integer Array stores a nil element, and the adapter's sp_int slot
+       has none: a value that may be nil goes in boxed */
+    int adapter_num = !tm && !poly_abi && adapter_ty == TY_INT_ARRAY;
+    int adapter_nil_val = 0;
+    if (adapter_num && !any_splat_arg && argc == (adapter_set ? 2 : 1) && (adapter_push || adapter_set)) {
+      TyKind vt = repr_as_ty(c, argv[argc - 1]);
+      adapter_nil_val = vt == TY_NIL || vt == TY_POLY || repr_has_opt(c, argv[argc - 1]);
+    }
+    if (adapter_push && (any_splat_arg || argc != 1 || adapter_nil_val)) {
       /* Every value is evaluated first, into one rooted array, as CRuby
          evaluates the arguments before push looks at its receiver: a frozen
          Array refuses only then, with no value too (the adapter, which
@@ -3323,6 +3331,8 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         buf_printf(b, "((sp_RbVal (*)(void *, sp_RbVal))(uintptr_t)_t%d->fn)((void *)_t%d->self, _e); ", tr, tr);
       else {
         char _ak = adapter_arg_kind(adapter_ty, 1, 0, 0);
+        if (adapter_num)
+          buf_printf(b, "if (_e.tag == SP_TAG_NIL) sp_IntArray_push_nil((sp_IntArray *)_t%d->self); else ", tr);
         buf_printf(b, "((sp_int (*)(void *, sp_int))(uintptr_t)_t%d->fn)((void *)_t%d->self, ", tr, tr);
         emit_adapter_arg_boxed("_e", _ak, b);
         buf_puts(b, "); ");
@@ -3388,22 +3398,31 @@ int emit_call_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     }
     /* A count past the adapter's fixed one (`[]` given a start and a
        length, `[]=` a start, a length and a value), or an index that is no
-       Integer (a Range), is no call of the adapter's C function, which
+       Integer (a Range, a nil), is no call of the adapter's C function, which
        took its first operands and dropped the rest (`s.call(0, 2, 9)` set
        index 0 to 2): the boxed arguments go to the adapter's thunk, which
        answers each count Array's op takes and raises ArgumentError for any
        other, as through a poly slot */
     if (!tm && adapter_argc >= 0 && !adapter_push && splat_at2 < 0 && argc <= 16 &&
-        (argc > adapter_argc || repr_as_ty(c, argv[0]) != TY_INT)) {
+        (argc > adapter_argc || repr_as_ty(c, argv[0]) != TY_INT ||
+         (!poly_abi && repr_has_opt(c, argv[0])) || adapter_nil_val)) {
       if (!g_cgp.needs_proc_poly_argslot) {
         g_cgp.needs_proc_poly_argslot = 1;
         buf_puts(&g_pbuf.proc_protos, "extern SP_TLS sp_RbVal _sp_proc_poly_args[SP_PROC_ARG_SLOTS];\n");
       }
+      /* (each held first: an argument that calls a Method or a Proc of its
+         own writes the same slots) */
+      int bt[16];
       for (int k = 0; k < argc; k++) {
-        buf_printf(b, "_sp_proc_poly_args[%d] = ", k);
+        bt[k] = ++g_tmp;
+        buf_printf(b, "sp_RbVal _t%d = ", bt[k]);
         emit_boxed(c, argv[k], b);
         buf_puts(b, "; ");
+        emit_named_root(c, TY_POLY, "_t", bt[k], b);
+        buf_puts(b, " ");
       }
+      for (int k = 0; k < argc; k++)
+        buf_printf(b, "_sp_proc_poly_args[%d] = _t%d; ", k, bt[k]);
       buf_printf(b, "sp_bm_call_boxed(_t%d, %d); })", tr, argc);
       return 1;
     }

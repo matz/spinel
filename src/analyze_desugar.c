@@ -9825,13 +9825,16 @@ static int cvb_new_block_call(const NodeTable *nt, int id) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_name_is(nt, id, SYM_NEW) &&
          nt_ref(nt, blk, "parameters") < 0 && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body"));
 }
+/* Is call id's block a bound Method wrapper's own, `&__bam_b`? */
+static int cvb_bam_block(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b");
+}
 /* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
 static int cvb_block_kept(const NodeTable *nt, int id) {
-  int blk = nt_ref(nt, id, "block");
   /* (a bound Method wrapper's `&__bam_b`: a read, which each arm's copy of the call reads again) */
-  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b")) return 0;
-  return blk >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
+  return nt_ref(nt, id, "block") >= 0 && !cvb_bam_block(nt, id) && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
 }
 /* Is recv a bound Method wrapper's receiver (`__bam_r[0]`), and nm a class method the program gives builtin bn?
    The wrapper reads its receiver out of the Method, where the class facts do not follow it. */
@@ -9944,6 +9947,10 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     /* not Kernel.gets or Kernel.readline where none of Kernel's is compiled
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
+    /* a bound Method wrapper's block goes only to the program's own
+       definition: Kernel's puts given a block argument is refused where the
+       program defines a to_proc (an_output_block_ok) */
+    if (bn && cvb_bam_block(nt, id) && !cvb_bam_redefined(c, recv, bn, nm)) continue;
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
     /* (past a receiver other than a local's read, only a builtin whose
        method takes the call's count, or one whose object the facts say the
@@ -9969,7 +9976,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* (and a program class below a builtin, cvb_builtin_sub_takes, by its constant) */
   int nsub = 0;
   for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
-  if (na == 0 && !reflect && !nsub) { free(arms); free(armk); return 0; }
+  if (na == 0 && ((!reflect && !nsub) || cvb_bam_block(nt, id))) { free(arms); free(armk); return 0; }
   int nbarm = na;
   /* nor a value whose class set lists no builtin Class object (`bc`), nor
      the Class object of a builtin an arm names that the program reopens:

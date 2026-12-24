@@ -36710,6 +36710,13 @@ static int poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
   return 0;
 }
 
+/* The nil a poly call's own arms answer, apart from a `&.` guard's nil
+   (repr.c's node_is_oint asks it on the safe-navigation re-entry, whose
+   result slot still has to hold an arm's nil). */
+int an_poly_dispatch_nullable(Compiler *c, int v, const char *cn) {
+  return poly_dispatch_nullable(c, v, cn);
+}
+
 /* Call `call` on class `cid` dispatches over the method `name` resolves to
    there and every descendant's override, which is how inference typed it
    (dispatch_ret_over): a nil-answering target among them rides in the call's

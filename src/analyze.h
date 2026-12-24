@@ -2020,6 +2020,10 @@ int nullable_int_value(Compiler *c, int id);
    methods and readers of the name are not targets (used by poly dispatch
    builtin arms re-entering the call node). Pass -1 for normal queries. */
 int nullable_int_value_for(Compiler *c, int id, int builtin_call);
+/* Whether the poly dispatch of call id can itself answer a nil scalar (a
+   method answering nil or a reader over a scalar field), not counting the
+   nil a safe-navigation guard adds. */
+int an_poly_dispatch_nullable(Compiler *c, int id, const char *name);
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */

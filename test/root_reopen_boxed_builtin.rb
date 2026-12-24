@@ -1,3 +1,4 @@
+# spinel: int64
 # A method on Rational (or Regexp, Proc, Date, DateTime, Complex) or on
 # Object leaves the builtin's method of the name to the builtin classes
 # that have one, on a receiver whose class only the run time knows.

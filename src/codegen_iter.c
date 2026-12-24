@@ -5061,8 +5061,23 @@ static int emit_each_split(Compiler *c, int id, int as_value, Buf *b, int indent
   view_bind_temp(recv, t);
   Buf ib, db, dp;
   memset(&ib, 0, sizeof ib); memset(&db, 0, sizeof db); memset(&dp, 0, sizeof dp);
+  /* (a statement whose caller reads what the walk answers, a break
+     wrapper's: the inline arm records its walk's answer there, and the
+     dispatch arm the value of the program's own each) */
+  int wres = as_value ? 0 : g_enum_walk_res;
   int ok = emit_each_split_arm(c, id, 1, as_value, &ib, indent + 2);
-  if (ok) {
+  if (ok && wres && g_enum_walk_res == 0) {
+    Buf *sv_pre = g_pre;
+    g_pre = &dp;
+    Buf dv; memset(&dv, 0, sizeof dv);
+    emit_each_split_arm(c, id, 0, 1, &dv, indent + 2);
+    g_pre = sv_pre;
+    if (dp.p) buf_puts(&db, dp.p);
+    emit_indent(&db, indent + 2);
+    buf_printf(&db, "_t%d = %s;\n", wres, dv.p ? dv.p : "sp_box_nil()");
+    free(dv.p); free(dp.p); memset(&dp, 0, sizeof dp);
+  }
+  else if (ok) {
     Buf *sv_pre = g_pre;
     if (as_value) g_pre = &dp;
     emit_each_split_arm(c, id, 0, as_value, &db, indent + 2);

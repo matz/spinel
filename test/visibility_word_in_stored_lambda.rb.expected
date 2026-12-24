@@ -5,3 +5,4 @@ private method 'g' called for an instance of G1
 [:e]
 [:f]
 [:g]
+[[[:e, :g, :h], [:f]], [[:e], [:f]], [[:e], []]]

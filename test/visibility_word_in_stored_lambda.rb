@@ -1,3 +1,4 @@
+# spinel: int64
 # A visibility word in a lambda or a Proc called through a container, a local or a constant of the class body
 # sets the default for the defs after the call
 class H1
@@ -68,3 +69,30 @@ class H2
   def g = 4
 end
 p H2.public_instance_methods(false), H2.protected_instance_methods(false), H2.private_instance_methods(false)
+# (a word that comes after the lambda's, a call that does not run, a literal changed since)
+class I1
+  l = -> { private }
+  l.call.tap { public }
+  def e = 1
+  l.call.tap { }
+  def f = 1
+  public
+  nil&.unused(l.call)
+  def g = 1
+  [l.call, 1].each { public }
+  def h = 1
+end
+class I2
+  a = [[-> { private }]]
+  a[0][0] = -> { public }
+  a[0][0].call
+  def e = 1
+  b = [[-> { private }], 2]
+  b[0][0].call
+  def f = 1
+end
+class I3
+  { 9223372036854775808 => -> { private }, 9223372036854775809 => -> { public } }[9223372036854775809].call
+  def e = 1
+end
+p [I1, I2, I3].map { |k| [k.public_instance_methods(false).sort, k.private_instance_methods(false).sort] }

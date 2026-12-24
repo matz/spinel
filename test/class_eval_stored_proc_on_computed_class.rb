@@ -34,3 +34,9 @@ p log
 def m(l, &b) = l.first.class_eval(&b)
 p m([A1, 1]) { show(self) }
 p m([B1, 1]) { show(self) }
+# (a Proc expression that writes the receiver's and the arguments' variables, read ahead of it)
+r = [A1, 3][0]
+v = 1
+got = proc { |*x| [name, x] }
+get2 = -> { r = 3; v = 2; got }
+p r.class_exec(v, 7, &get2.call), r, v

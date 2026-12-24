@@ -12084,6 +12084,25 @@ static int bam_guarded_copy_capture(Compiler *c, int id, int rd, const char *sym
   comp_stamp_scope_from(c, base, id);
   return 1;
 }
+/* A Method that may store an element of another kind (`a.method(:map!)`,
+   `a.method(:fill)`), taken on receiver `r`, a typed Array of kind `rt`. A
+   call in sight widens the receiver by what it stores (iwcu_method_sites);
+   one that is not, a held or passed Method's, stored into a converted copy
+   or raised. The arrays `r` can be are built as the general Array, as for a
+   parameter such a store is made through (widen_arg_array). push, << and
+   []= of an Integer or String Array keep their typed adapters. Returns 1 on a
+   change: the wrapper waits for the receiver's new type. */
+static int bam_widen_stored_array(Compiler *c, int id, int r, TyKind rt) {
+  static const char *const stores[] = { "map!", "collect!", "fill", "replace", "concat", "unshift", "prepend",
+                                        "insert", "append", "<<", "push", "[]=", NULL };
+  if (rt != TY_INT_ARRAY && rt != TY_FLOAT_ARRAY && rt != TY_STR_ARRAY) return 0;
+  if (!sp_streq(nt_str(c->nt, id, "name"), "method")) return 0;
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || (rt != TY_FLOAT_ARRAY && (sp_streq(sym, "push") || sp_streq(sym, "<<") || sp_streq(sym, "[]=")))) return 0;
+  for (int k = 0; stores[k]; k++)
+    if (sp_streq(sym, stores[k])) return widen_arg_array(c, r);
+  return 0;
+}
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now: a store through
@@ -12157,9 +12176,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* (converged and still untyped, `[][0].method(:hash)` or a parameter no call types: codegen reads the receiver
        as the boxed value, and without a wrapper the capture raised NameError for a method its value has) */
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt_of[q] = TY_POLY;
+    if (r >= 0 && bam_widen_stored_array(c, id, r, rt_of[q])) { mcalls[q] = -1; changed = 1; }
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
+    if (id < 0) continue;
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");

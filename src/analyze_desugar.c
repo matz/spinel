@@ -33998,14 +33998,47 @@ static int program_defines_name(const NodeTable *nt, int n0, const char *name) {
 }
 /* Has the program a def of nm, one of the six block forms of eval? Read once
    for a name and kept in own, which a pass clears where it starts. */
-typedef struct { signed char known[6]; } EvalDefs;
-static int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+typedef struct { signed char known[6], on_class[6]; } EvalDefs;
+static int eval_form_index(const char *nm) {
   static const char *const names[6] = { "class_eval", "class_exec", "module_eval", "module_exec", "instance_eval", "instance_exec" };
   int k = 0;
   while (k < 6 && !sp_streq(nm, names[k])) k++;
+  return k;
+}
+static int program_defines_eval(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+  int k = eval_form_index(nm);
   if (k == 6) return program_defines_name(nt, n0, nm);
   if (!own->known[k]) own->known[k] = program_defines_name(nt, n0, nm) ? 1 : -1;
   return own->known[k] > 0;
+}
+/* May a class or a module answer the name of def id with it? With any def but an instance method of a class of the
+   program's (`class E; def instance_eval = 1; end`). */
+static int def_answers_class(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && !class_def_opens_frame(nt, p) && nt_kind(nt, p) != NK_DefNode && !nt_is_block_kind(nt_kind(nt, p))) p = par[p];
+  const char *cn = p >= 0 && nt_kind(nt, p) == NK_ClassNode ? class_def_bare_name(nt, p) : NULL;
+  return nt_ref(nt, id, "receiver") >= 0 || !cn || sp_streq(cn, "Module") || sp_streq(cn, "Class") ||
+         sp_streq(cn, "Object") || sp_streq(cn, "BasicObject");
+}
+/* Does a def of nm, one of those six, answer a call on a class or a module? Kept in own as well. */
+static int program_evals_class(const NodeTable *nt, int n0, const char *nm, EvalDefs *own) {
+  if (!program_defines_eval(nt, n0, nm, own)) return 0;
+  int f = eval_form_index(nm), on = 0;
+  const int *par = nt_parents((NodeTable *)nt);
+  if (f == 6 || !par) return 1;
+  if (own->on_class[f]) return own->on_class[f] > 0;
+  /* (an instance of a subclass of Module is a module) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int sup = class_def_super(nt, k);
+    on |= sup >= 0 && nt_str(nt, sup, "name") && sp_streq(nt_str(nt, sup, "name"), "Module");
+  }
+  NT_FOREACH_KIND(nt, NK_DefNode, id) {
+    if (id >= n0 || on) break;
+    const char *dn = nt_str(nt, id, "name");
+    on = dn && sp_streq(dn, nm) && def_answers_class(nt, par, id);
+  }
+  own->on_class[f] = on ? 1 : -1;
+  return on;
 }
 
 /* is def a statement of a file's top level (or one a visibility call
@@ -49814,7 +49847,8 @@ int desugar_self_class_eval_blocks(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (cls && sce_defines(nt, body)) continue;
     /* (a method of the program's own of either name is the one the call or its rewrite would run) */
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
+    int own = program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_exec", &own_eval);
+    if (own && (!cls || program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_exec", &own_eval))) continue;
     if (!parent) parent = an_parent_map(nt);
     if (!parent) continue;
     int d = parent[id], in_block = 0;
@@ -49834,7 +49868,7 @@ int desugar_self_class_eval_blocks(Compiler *c) {
         break;
       }
       /* (a block parameter's default would run before the guard raises, where CRuby's call raises first) */
-      if (!mod && nt_ref(nt, blk, "parameters") >= 0) continue;
+      if (!mod && (own || nt_ref(nt, blk, "parameters") >= 0)) continue;
       if (!mod) {
         int g = sce_module_guard(c, nt, id, nm), bn = 0;
         const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
@@ -50127,8 +50161,8 @@ int desugar_self_eval_block_args(Compiler *c) {
     if (a >= 0) nt_arr(nt, a, "arguments", &an);
     /* (the eval forms with arguments take a String) */
     if (an > 0 && !is_class_exec_name(nm) && !sp_streq(nm, "instance_exec")) continue;
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, "instance_eval", &own_eval) ||
-        program_defines_eval(nt, n0, "instance_exec", &own_eval)) continue;
+    if (program_evals_class(nt, n0, nm, &own_eval) || program_evals_class(nt, n0, "instance_eval", &own_eval) ||
+        program_evals_class(nt, n0, "instance_exec", &own_eval)) continue;
     int on_class = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r));
     if (!on_class) {
       if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) continue;
@@ -50394,12 +50428,29 @@ static int cvce_args_inert(const NodeTable *nt, int id) {
   }
   return 1;
 }
+/* Give the call on a class value the name `to`, its own kept for cvce_restore */
+static void cvce_rename(NodeTable *nt, int id, const char *to) {
+  nt_node_set_str(nt, id, "cvce_name", nt_str(nt, id, "name"));
+  nt_node_set_str(nt, id, "name", to);
+}
+/* A receiver typed as a class value when its call was renamed may be boxed since (a parameter another call hands an
+   Integer): the call takes its own name back, for the rewrite to put the Module test ahead of it. */
+static void cvce_restore(Compiler *c, NodeTable *nt) {
+  for (int i = 0; i < 2; i++)
+    for (int id = an_calls_named_first(c, i ? "instance_exec" : "instance_eval"), next; id >= 0; id = next) {
+      next = an_calls_named_next(id);
+      const char *nm = nt_str(nt, id, "cvce_name");
+      if (!nm || !*nm || infer_type(c, nt_ref(nt, id, "receiver")) != TY_POLY) continue;
+      nt_node_set_str(nt, id, "name", nm);
+      nt_node_set_str(nt, id, "cvce_name", "");
+    }
+}
 static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, TyKind rt, int shared) {
   const char *nm = nt_str(nt, id, "name");
   int r = nt_ref(nt, id, "receiver"), x = nt_ref(nt, nt_ref(nt, id, "block"), "expression");
   TyKind xt = x >= 0 ? infer_type(c, x) : TY_UNKNOWN;
   if (xt != TY_PROC && xt != TY_POLY) return 0;
-  if (rt == TY_CLASS) { nt_node_set_str(nt, id, "name", to); return 1; }
+  if (rt == TY_CLASS) { cvce_rename(nt, id, to); return 1; }
   NodeKind rk = nt_kind(nt, r), xk = nt_kind(nt, x);
   if ((rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) ||
       (xk != NK_LocalVariableReadNode && xk != NK_InstanceVariableReadNode)) return 0;
@@ -50410,11 +50461,18 @@ static int cvce_cmp_int(const void *a, const void *b) {
   int x = *(const int *)a, y = *(const int *)b;
   return (x > y) - (x < y);
 }
+/* May a method of the program's own be the one a call of nm on a value of type rt, or its rewrite to the name `to`,
+   runs? (the rewrite runs on a Module alone: a boxed value is tested ahead of it) */
+static int cvce_own_eval(const NodeTable *nt, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
+  return (rt == TY_CLASS ? program_evals_class(nt, n0, nm, own) : program_defines_eval(nt, n0, nm, own)) ||
+         program_evals_class(nt, n0, to, own);
+}
 int desugar_class_value_class_eval(Compiler *c) {
   EvalDefs own_eval = {{0}};
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, proc_defs[2] = { -1, -1 };
   static const char *const ce_names[4] = { "class_eval", "module_eval", "class_exec", "module_exec" };
+  cvce_restore(c, nt);
   int small[16], *cands = small, nc = 0, cap = 16;
   for (int i = 0; i < 4; i++)
     for (int id = an_calls_named_first(c, ce_names[i]); id >= 0; id = an_calls_named_next(id)) {
@@ -50448,8 +50506,8 @@ int desugar_class_value_class_eval(Compiler *c) {
     if (!exec && an > 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {
       const char *to = exec ? "instance_exec" : "instance_eval";
-      if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
       TyKind rt = infer_type(c, r);
+      if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
       if ((rt != TY_CLASS && rt != TY_POLY) || (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r))) continue;
       int pp = cvce_param_procs_define(c, nt, id, nt_ref(nt, blk, "expression"));
       if (pp > 0) continue;
@@ -50466,8 +50524,8 @@ int desugar_class_value_class_eval(Compiler *c) {
     int body = nt_ref(nt, blk, "body");
     if (sce_defines(nt, body)) continue;
     const char *to = exec ? "instance_exec" : "instance_eval";
-    if (program_defines_eval(nt, n0, nm, &own_eval) || program_defines_eval(nt, n0, to, &own_eval)) continue;
     TyKind rt = infer_type(c, r);
+    if (cvce_own_eval(nt, n0, nm, to, rt, &own_eval)) continue;
     if (rt != TY_CLASS && rt != TY_POLY) continue;
     if (cvce_program_makes_classes(c) && !cvce_recv_holds_no_made_class(c, r)) continue;
     if (rt == TY_POLY) {
@@ -50490,7 +50548,8 @@ int desugar_class_value_class_eval(Compiler *c) {
       nt_node_set_arr(nt, body, "body", nb, bn + 1);
       free(nb);
     }
-    nt_node_set_str(nt, id, "name", to);
+    if (rt == TY_CLASS) cvce_rename(nt, id, to);
+    else nt_node_set_str(nt, id, "name", to);
     changed = 1;
   }
   if (cands != small) free(cands);
@@ -50949,7 +51008,9 @@ int desugar_hook_defs(Compiler *c) {
     if (nm && r >= 0 && is_class_eval_family(nm) && nt_ref(nt, id, "block") >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r))) { any = 1; break; }
   }
   if (!any) return 0;
-  for (int i = 0; ev[i]; i++) if (program_defines_name(nt, n0, ev[i])) return 0;
+  EvalDefs own_eval = {{0}};
+  for (int i = 0; ev[i]; i++)
+    if (is_class_eval_family(ev[i]) ? program_defines_name(nt, n0, ev[i]) : program_evals_class(nt, n0, ev[i], &own_eval)) return 0;
   if (program_defines_name(nt, n0, "method_added")) return 0;   /* (the hook of a moved def would not run) */
   /* (a class made at run time is no candidate, and stops the rename of class_eval: cvce_program_makes_classes) */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {

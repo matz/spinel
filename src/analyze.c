@@ -55664,9 +55664,18 @@ static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran,
   if (sp_timing_on()) an_pass_note(name, f->t0, r != 0);
   return r;
 }
+/* (the once-more run of the rounds for the backstops' types, an_phase_post_fixpoint: the inference rules alone, no
+   pass that rewrites or makes nodes, whose work the first rounds did and whose new nodes every later phase walks) */
+static int g_an_infer_only = 0;
+static int an_pass_makes_nodes(const char *nm) {
+  static const char *const pre[] = { "desugar_", "make_", "lower_", "rewrite_", "give_", "expand_", "pad_", NULL };
+  for (int i = 0; pre[i]; i++) if (!strncmp(nm, pre[i], strlen(pre[i]))) return 1;
+  return 0;
+}
 #define AN_PASS(nm, call) \
-  ({ AnPassFrame _pf; int _pe = an_pass_enter(c, (nm), &_pf); int _pr = _pe ? AN_STEP(nm, call) : 0; \
-     an_pass_leave(c, (nm), &_pf, _pe, _pr); })
+  ({ AnPassFrame _pf; int _sk = g_an_infer_only && an_pass_makes_nodes(nm); \
+     int _pe = !_sk && an_pass_enter(c, (nm), &_pf); int _pr = _pe ? AN_STEP(nm, call) : 0; \
+     _sk ? 0 : an_pass_leave(c, (nm), &_pf, _pe, _pr); })
 #define AN_PASS_V(nm, call) do { infer_memo_boundary(); double _pt0 = sp_timing_now(); \
   AN_STEP_V(nm, call); \
   if (sp_timing_on()) an_pass_note((nm), _pt0, 0); infer_memo_boundary(); } while (0)
@@ -55917,8 +55926,8 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     /* (the proc forms go on round by round too: a clone's parameters
        arrive boxed, so a call on one, or on a local it writes, dispatches
        by class to its callee's clone once the clone's body is inferred) */
-    int pf = AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
-    int ts = AN_STEP("make_type_clones", make_type_clones(c));
+    int pf = g_an_infer_only ? 0 : AN_STEP("make_yield_proc_forms", make_yield_proc_forms(c));
+    int ts = g_an_infer_only ? 0 : AN_STEP("make_type_clones", make_type_clones(c));
     if (!pf && !ts) break;
   }
   g_infer_optimistic = (optimistic || pf_round >= 1) ? 1 : 0; comp_touch_global();   /* (a mode inference reads) */
@@ -56231,7 +56240,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
       }
       /* (a join whose value a settled type shows where the class facts do not) */
       if (!ch) ch |= AN_PASS("cls_fact_join_verify", cls_fact_join_verify(c));
-      if (!ch && !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c))) {
+      if (!ch && (g_an_infer_only || !AN_STEP("desugar_mutator_recv_rebind", desugar_mutator_recv_rebind(c)))) {
         if (cmr_opt_exit(c, &fp_opt)) break;
         if (iter + 1 == rc.cap) rc.cap++;
         continue;
@@ -57671,9 +57680,11 @@ static void an_phase_post_fixpoint(Compiler *c) {
     an_phase_post_fixpoint_unify_overrides(c);
 
     if (!AN_PASS("an_settle_seed_boxes", an_settle_seed_boxes(c)) && !rerun_now) break;
+    g_an_infer_only = rerun_now;
     do {
       an_fixpoint_pf_rounds(c, 0);
     } while (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c)));
+    g_an_infer_only = 0;
   }
 
   /* Phase 2: Occurrence-typing read-site narrowings (c->nilnarrow). Run once

@@ -23118,6 +23118,81 @@ static int emit_main_singleton_on_value(Compiler *c, int id, int recv, const cha
   return 1;
 }
 
+/* The builtin class CRuby gives a value of type t, for the gap test of an unresolved call: NULL where the type
+   names no one builtin class (a program object, true or false, a boxed value, a Method of either kind) */
+static const char *gap_builtin_class(TyKind t) {
+  if (ty_is_array(t)) return "Array";
+  if (ty_is_hash(t)) return "Hash";
+  if (ty_is_string(t)) return "String";
+  switch (t) {
+    case TY_INT: case TY_BIGINT: return "Integer";
+    case TY_FLOAT: return "Float";
+    case TY_SYMBOL: return "Symbol";
+    case TY_NIL: return "NilClass";
+    case TY_RANGE: case TY_FLOAT_RANGE: case TY_STR_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE: return "Range";
+    case TY_PROC: return "Proc";
+    case TY_TIME: return "Time";
+    case TY_REGEX: return "Regexp";
+    case TY_MATCHDATA: return "MatchData";
+    case TY_ENUMERATOR: return "Enumerator";
+    case TY_RATIONAL: return "Rational";
+    case TY_COMPLEX: return "Complex";
+    default: return NULL;
+  }
+}
+/* The builtin classes a boxed value can be that the gap test of an unresolved call asks the table about */
+static const char *const gap_poly_classes[] = {
+  "Array", "Hash", "String", "Integer", "Float", "Symbol", "Range", "NilClass", "TrueClass", "FalseClass", "Proc",
+  "Method", "UnboundMethod", "Class", "Module", "Regexp", "MatchData", "Time", "Enumerator", "Rational", "Complex",
+  "Struct", "Set", NULL };
+/* A call no emitter wrote, of a name CRuby's class of the value has (builtin_method_tables): a gap of the compiler,
+   not the program's NoMethodError. Where the run-time value is of such a class it raises NotImplementedError naming
+   the class and the method; any other value takes the miss `miss` as before. A name every object has (Object's or
+   Kernel's) is a gap on any value. 0 where no class the value can be has the name. */
+static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, const char *nm, const char *dflt,
+                                    void (*miss)(Compiler *, int, Buf *, void *), void *ctx, Buf *b) {
+  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return 0;
+  if (builtin_method_answers("Object", nm, 1) || builtin_method_answers("BasicObject", nm, 1)) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, recv, b);
+    buf_printf(b, "), sp_raise_cls(\"NotImplementedError\", \"spinel: Object#%s is not supported on a value of any class\"), %s)",
+               nm, dflt);
+    return 1;
+  }
+  const char *one = grt == TY_POLY ? NULL : gap_builtin_class(grt);
+  if (grt != TY_POLY && !one) return 0;
+  const char *own[32];
+  int no = 0;
+  if (one) { if (builtin_method_answers(one, nm, 1)) own[no++] = one; }
+  else for (int k = 0; gap_poly_classes[k] && no < 32; k++) if (builtin_method_answers(gap_poly_classes[k], nm, 1)) own[no++] = gap_poly_classes[k];
+  if (!no) return 0;
+  if (one) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, recv, b);
+    buf_printf(b, "), sp_raise_cls(\"NotImplementedError\", \"spinel: %s#%s is not supported on a value of any class\"), %s)",
+               one, nm, dflt);
+    return 1;
+  }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = sp_poly_gap_check(", tv);
+  emit_boxed(c, recv, b);
+  buf_puts(b, ", \"");
+  for (int k = 0; k < no; k++) buf_printf(b, "%s\\0", own[k]);
+  buf_printf(b, "\", \"%s\"); SP_GC_ROOT_RBVAL(_t%d);", nm, tv);
+  int vs = view_bind(recv, "_t%d", tv);
+  buf_puts(b, " ");
+  miss(c, id, b, ctx);
+  view_unbind(vs);
+  buf_puts(b, "; })");
+  return 1;
+}
+typedef struct { int recv; TyKind grt; const char *nm; int value_gap, argc; const int *argv; const char *dflt; } GapMiss;
+static void emit_receiver_miss(Compiler *c, int id, int recv, TyKind grt, const char *name, int value_gap,
+                               int argc, const int *argv, const char *dflt, Buf *b);
+static void gap_miss_fn(Compiler *c, int id, Buf *b, void *ctx) {
+  const GapMiss *g = ctx;
+  emit_receiver_miss(c, id, g->recv, g->grt, g->nm, g->value_gap, g->argc, g->argv, g->dflt, b);
+}
 int emit_unresolved_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -23313,7 +23388,20 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
                       " sp_poly_class_name(_t%d))); _t%d; }) : ", tr, ta, tr, tr, tr);
         icv = view_bind(recv, "_t%d", tr);
       }
-      if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
+      /* (a name CRuby's class of the value has: the boxed dispatch's builtin arms, re-entered once with the
+         receiver boxed, where the receiver is typed; then the gap's NotImplementedError where the value is of
+         such a class) */
+      /* (not a receiver a dispatch's arm reads as its typed value, whose box the dispatch has tested already,
+         nor a call with a block, whose lifted form the re-entry cannot read again) */
+      if (g_gate_raise && !icopy && nm && recv >= 0 && grt != TY_POLY && gap_builtin_class(grt) &&
+          builtin_method_answers(gap_builtin_class(grt), nm, 1) && g_subdispatch_id != id &&
+          g_argov.n < MAX_ARG_OVERRIDE && view_slot_for(recv) < 0 && nt_ref(nt, id, "block") < 0) {
+        emit_call_reboxed(c, id, recv, b);
+        return 1;
+      }
+      GapMiss gm = { recv, grt, nm, value_gap, argc, argv, dflt };
+      if (g_gate_raise && !icopy && emit_gap_not_implemented(c, id, recv, grt, nm, dflt, gap_miss_fn, &gm, b)) ;
+      else if (g_gate_raise) emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
       else buf_puts(b, dflt);
       if (icv >= 0) view_unbind(icv);
       if (icopy) buf_puts(b, "; })");

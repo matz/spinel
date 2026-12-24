@@ -317,6 +317,26 @@ static int sp_mar_seen(sp_mar_buf *b, void *ptr) {
   b->nl++;
   return 0;
 }
+/* Keep v until the dump ends. */
+static void sp_mar_keep(sp_mar_buf *b, sp_RbVal v) {
+  if (b->nk == b->ck) {
+    size_t nc = b->ck * 2;
+    if (nc < b->ck || nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+    int first = b->kept == b->kept0;
+    sp_RbVal *nv = (sp_RbVal *)realloc(first ? NULL : b->kept, nc * sizeof(sp_RbVal));
+    if (!nv) sp_oom_die();
+    if (first) memcpy(nv, b->kept0, sizeof b->kept0);
+    b->kept = nv;
+    b->ck = nc;
+  }
+  b->kept[b->nk++] = v;
+}
+/* sp_mar_seen of an object, which the writer keeps. */
+static int sp_mar_seen_obj(sp_mar_buf *b, sp_RbVal v) {
+  if (sp_mar_seen(b, v.v.p)) return 1;
+  if (v.v.p) sp_mar_keep(b, v);
+  return 0;
+}
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity);
 /* Is `ptr` written already (sp_mar_seen, without taking an id)? */
 static int sp_mar_written(sp_mar_buf *b, void *ptr) {
@@ -497,7 +517,7 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   const char *m = sp_exc_msg_text(e);
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + nivar);
   sp_mar_sym(b, "mesg");
-  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : (void *)m);
+  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
 }
@@ -567,7 +587,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     int k = sp_bsub_cls_fn(v);
     if (k >= 0) {
       /* (a Time subclass instance takes its link id after its record, sp_mar_w_time_tail) */
-      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen(b, v.v.p)) return;
+      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen_obj(b, v)) return;
+      if (v.cls_id == SP_BUILTIN_TIME) sp_mar_keep(b, v);
       if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, k, v.v.p))
         mar_raise("TypeError", "no marshal_dump is defined for this object");
       return;
@@ -604,10 +625,11 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_OBJ:
       if (v.cls_id == SP_BUILTIN_STRBUF) {
         sp_String *h = (sp_String *)v.v.p;
+        if (h) sp_mar_keep(b, v);
         sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
       }
       else if (v.cls_id == SP_BUILTIN_COMPLEX) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         const sp_Complex *c = (const sp_Complex *)v.v.p;
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Complex");
         sp_mar_seen(b, NULL);
@@ -620,7 +642,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_w(b, im);
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_int *q = (sp_int *)v.v.p;  /* sp_Rational = {num, den} */
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Rational");
         sp_mar_seen(b, NULL);
@@ -629,27 +651,27 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       }
       else if (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_mar_w_range(b, v);
       }
-      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) sp_mar_w_time(b, v);
+      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) { sp_mar_keep(b, v); sp_mar_w_time(b, v); }
       else {
         int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
         if (kind == 1) {  /* array */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_body(b, v);
         }
         else if (kind == 2) {  /* hash */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_hash(b, v);
         }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
         }
         else if (v.cls_id >= 0) {  /* user object */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, v.cls_id, v.v.p))
             mar_raise("TypeError", "no marshal_dump is defined for this object");
         }
@@ -657,7 +679,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       }
       break;
     case SP_TAG_BIGINT: {
-      if (sp_mar_seen(b, v.v.p)) break;
+      if (sp_mar_seen_obj(b, v)) break;
       sp_Bigint *bg = (sp_Bigint *)v.v.p;
       size_t blen = sp_bigint_byte_len(bg);
       if (blen > SIZE_MAX - 2) sp_oom_die();
@@ -680,6 +702,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       /* (an id is no heap address: odd, so no object's link takes it) */
       void *key = v.cls_id == SP_CLASS_BY_NAME ? (void *)v.v.s : (void *)(uintptr_t)(((uint64_t)(uint32_t)v.v.i << 3) | 1);
       if (sp_mar_seen(b, key)) break;
+      sp_mar_keep(b, v);
       if (!sp_marshal_v.cls_name) mar_raise("TypeError", "unsupported value for Marshal.dump");
       int mod = 0;
       const char *shown = "";
@@ -693,9 +716,25 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       mar_raise("TypeError", "unsupported value for Marshal.dump");
   }
 }
+/* The writers at work, in each thread, as sp_mar_active has the readers;
+   the lock is for both lists. */
+static sp_mar_buf *sp_mar_writers = NULL;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
+#else
+#define SP_MAR_LOCK()   ((void)0)
+#define SP_MAR_UNLOCK() ((void)0)
+#endif
 /* Free a writer's heap buffers (output bytes, symbol table, object-link table)
    and the writer struct itself. */
 static void sp_mar_buf_done(sp_mar_buf *b) {
+  SP_MAR_LOCK();
+  for (sp_mar_buf **pp = &sp_mar_writers; *pp; pp = &(*pp)->prev)
+    if (*pp == b) { *pp = b->prev; break; }
+  SP_MAR_UNLOCK();
+  if (b->kept != b->kept0) free(b->kept);
   free(b->wsyms);
   free(b->sym_pool);
   free(b->p);
@@ -716,6 +755,10 @@ const char *sp_marshal_dump(sp_RbVal v) {
     sp_exc_arm(jb);
     sp_mar_buf *w = (sp_mar_buf *)calloc(1, sizeof *w);
     if (!w) sp_oom_die();
+    w->kept = w->kept0; w->ck = sizeof w->kept0 / sizeof *w->kept0;
+    SP_MAR_LOCK();
+    w->prev = sp_mar_writers; sp_mar_writers = w;
+    SP_MAR_UNLOCK();
     b = w;
     sp_mar_b(w, 4); sp_mar_b(w, 8);  /* major.minor = 4.8 */
     sp_mar_w(w, v);
@@ -772,20 +815,14 @@ typedef struct sp_mar_rd_s {
    (#11845). Nothing in the locked regions allocates, so no thread waits
    there on a collection. */
 static sp_mar_rd *sp_mar_active = NULL;
-#ifdef SP_THREADS
-static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
-#else
-#define SP_MAR_LOCK()   ((void)0)
-#define SP_MAR_UNLOCK() ((void)0)
-#endif
 void sp_marshal_mark_active(void) {
   for (sp_mar_rd *r = sp_mar_active; r; r = r->prev) {
     sp_mark_string(r->s);
     for (int i = 0; i < r->nobj; i++) sp_mark_rbval(r->objs[i]);
     for (int i = 0; i < r->nob; i++) { sp_mark_rbval(r->ob_v[i]); sp_mark_rbval(r->ob_iv[i]); }
   }
+  for (sp_mar_buf *b = sp_mar_writers; b; b = b->prev)
+    for (size_t i = 0; i < b->nk; i++) sp_mark_rbval(b->kept[i]);
 }
 static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
 static long sp_mar_rlong(sp_mar_rd *r) {

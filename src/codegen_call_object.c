@@ -2670,6 +2670,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              the arm below installs -- ask with the same pin, or the answer
              comes back poly while the value arm renders that face's C type. */
           if (ret2 == TY_POLY && natg == TY_POLY &&
+              !user_defines_or_reads(c, nt_str(nt, id, "name")) &&
               ty_poly_hash_face_name(nt_str(nt, id, "name"))) {
             int fv = view_push_face(recv, TY_POLY_POLY_HASH);
             TyKind fac = cg_natural_type(c, id);

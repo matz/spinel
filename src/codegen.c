@@ -13051,6 +13051,18 @@ static void inline_block_re_frame_set(int blk, int v) {
   }
   g_blk_rf[blk] = v;
 }
+/* Is m Enumerable's grep or grep_v? CRuby's is a C function, with no frame of
+   its own: given a block, each === it asks sets its caller's $~, which the
+   block reads (`grep(/a(.)/) { $1 }`). Without one it leaves $~ as it was. */
+static int scope_is_builtin_grep(Compiler *c, Scope *m) {
+  const char *nm = m->name;
+  if (!nm || !comp_scope_is_prelude(c, (int)(m - c->scopes))) return 0;
+  /* (`__enum_grep__0`: a call's own copy) */
+  if (strncmp(nm, "__enum_", 7) == 0) nm += 7;
+  if (strncmp(nm, "grep", 4) != 0) return 0;
+  nm += strncmp(nm + 4, "_v", 2) == 0 ? 6 : 4;
+  return !*nm || strncmp(nm, "__", 2) == 0;
+}
 void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf *b, int din) {
   int tag = frame.tag, blk = frame.block;
   int si = (int)(m - c->scopes);
@@ -13060,7 +13072,8 @@ void emit_inline_match_frame(Compiler *c, Scope *m, InlineMatchFrame frame, Buf 
      block to another that matches, itself spliced, left that call's $1 in
      this body. Its block is its caller's, and runs in the caller's registers
      where it is spliced (emit_block_invoke_h). */
-  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0) {
+  if (si >= 0 && si < c->nscopes && blk != -2 && g_cgp.reads_match_regs && m->name && m->def_node >= 0 &&
+      !(blk >= 0 && scope_is_builtin_grep(c, m))) {
     int reads = method_reads_match_regs(c, m);
     if (reads || scope_performs_match(c, si)) {
       emit_indent(b, din);

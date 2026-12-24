@@ -9670,8 +9670,23 @@ void emit_scan_kept_match(int t, Buf *b, char *end, size_t n) {
    empty for any other scan. */
 void emit_scan_rtcheck_open(Compiler *c, int id, int recv, Buf *pre, int indent, char *step, size_t n) {
   step[0] = 0;
-  if (!nt_int(c->nt, id, "scan_rtcheck", 0)) return;
+  int mark = (int)nt_int(c->nt, id, "scan_rtcheck", 0);
+  if (!mark) return;
   int tl = ++g_tmp;
+  if (mark == 2) {
+    /* (the subject's String itself, held across the turns) */
+    int th = ++g_tmp;
+    Buf hb; memset(&hb, 0, sizeof hb);
+    emit_strbuf_handle_of(c, recv, &hb);
+    emit_indent(pre, indent);
+    emit_root_ptr(pre, "sp_String", th, hb.p ? hb.p : "NULL", "\n");
+    free(hb.p);
+    emit_indent(pre, indent);
+    buf_printf(pre, "int64_t _t%d = sp_str_byte_len(sp_strbuf_read(_t%d));\n", tl, th);
+    snprintf(step, n, ", (SP_UNLIKELY(sp_str_byte_len(sp_strbuf_read(_t%d)) != _t%d) ? sp_raise_cls(\"RuntimeError\", \"string modified\") : (void)0)",
+             th, tl);
+    return;
+  }
   Buf rb; memset(&rb, 0, sizeof rb);
   /* (a boxed subject, the String arm of a dispatch, is read as its String) */
   if (repr_as_ty(c, recv) == TY_POLY) emit_str_expr(c, recv, &rb);

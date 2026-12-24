@@ -7515,7 +7515,10 @@ static void emit_zip_many_block(Compiler *c, int recv, int block, int body,
   }
   if (repr_of(c, recv).kind == RK_BOXED) {
     emit_indent(b, indent);
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", tr, tr, tr);
+    /* (any other receiver walks the elements its #each yields, a Hash its
+       pairs: sp_poly_enum_recv_arr raises the NoMethodError for one that
+       has none) */
+    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", tr, tr, tr, tr);
   }
   /* Operands are captured before yielding. The receiver is read again
      per row, so the block can change its later elements. */
@@ -7745,7 +7748,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
         hoist_loop_recv_as(c, arg_poly ? TY_POLY : a0t, &ob, b, indent,
                            !arg_poly && !hcv_node_stable(c, body, block, zargv[0]));
         emit_indent(b, indent);
-        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) sp_raise_poly_nomethod(\"zip\", _t%d);\n", trz, trz, trz);
+        buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !SP_IS_BUILTIN_ARRAY(_t%d.cls_id)) _t%d = sp_box_poly_array(sp_poly_enum_recv_arr(_t%d, \"zip\"));\n", trz, trz, trz, trz);
       }
       else {
         if (arg_poly) emit_boxed(c, zargv[0], &ob); else emit_expr(c, zargv[0], &ob);

@@ -415,6 +415,8 @@ struct LoadRecord {
      once, at the first read after it opens (lr_bform_live), against the names the walk's index read (bnames) */
   struct LrBodyForm { const char *name, *via; int node, hdr, reach; unsigned char attr, gone, rsg; } *bform; int nbform, bform_n;
   struct LrBodyNames *bnames; int bform_pend;
+  unsigned char *followed; int nfollowed;   /* [nfollowed] by class: a send of a spelled name or an alias of a class method was read there as the call it makes (elab_class_followed) */
+  unsigned char *walk_unheld; int nwalk_unheld;   /* [nwalk_unheld] by node: an entry the walk asked lr_body_held of and got no for (lr_walk_missed_held) */
   /* the definer call lr_body_call_barred last read the names of (node + 1; 0: none), and whether one of them is
      implicitly private: a call's entries are asked one name at a time (lr_bform_live), and each ask read every
      name the call takes */
@@ -6643,7 +6645,9 @@ static void lr_body_names_read(Compiler *c, const int *par, int n, LrBodyNames *
     else if (rself && lr_body_header(nt, par, n, id) >= 0) ani_add(&x->sites, cn, lr_body_header(nt, par, n, id));
     else anh_add(&x->unsure, cn);
     if (is_send_family(cn) || is_method_object_maker(cn)) {
-      if (a0) anh_add(&x->unsure, a0);
+      /* (a send on a constant is a call of the name there, lr_opaque_call) */
+      if (a0 && rl && is_send_family(cn)) ani_add(&x->sites, a0, rv);
+      else if (a0) anh_add(&x->unsure, a0);
       else x->dyn = 1;
     }
     if (rl && ((is_class_new(rl, cn) && ac > 0) || is_object_copy(cn))) x->anon = 1;
@@ -7314,13 +7318,36 @@ static int lr_body_holds(Compiler *c, int def) {
   return v;
 }
 /* ...kept once true or once recorded */
+enum { LR_WALK_HELD = 2 };   /* (LoadRecord.walk_unheld: the finished record holds it) */
 static int lr_body_held(Compiler *c, int def) {
   const LrHist *h = lr_hist(c->lrec, LR_KEY_HELD, def, "", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
-  int held = lr_body_holds(c, def);
+  int held = (def < c->lrec->nwalk_unheld && c->lrec->walk_unheld[def] == LR_WALK_HELD) || lr_body_holds(c, def);
   if (held || c->lrec->recorded)
     lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
+  else if (c->lrec->walk) {
+    LoadRecord *r = c->lrec;
+    if (def >= r->nwalk_unheld) {
+      int n = def + 1 > 2 * r->nwalk_unheld ? def + 1 : 2 * r->nwalk_unheld;
+      r->walk_unheld = sp_xrealloc(r->walk_unheld, (size_t)n);
+      memset(r->walk_unheld + r->nwalk_unheld, 0, (size_t)(n - r->nwalk_unheld));
+      r->nwalk_unheld = n;
+    }
+    r->walk_unheld[def] = 1;
+  }
   return held;
+}
+/* Did the walk take an entry the finished record holds for a definition it cannot follow? A class opened after the
+   call that ran the body answers no while the walk has not reached it (lr_bform_live): a definer there bars its names
+   in every class until its own class is known. The call was then recorded as one that may do anything, so the
+   record is made again (elab_program), with the answers of the finished record for those entries (LR_WALK_HELD):
+   the walk asks them again before it reaches their class */
+static int lr_walk_missed_held(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  int missed = 0;
+  for (int i = 0; i < r->nwalk_unheld; i++)
+    if (r->walk_unheld[i] && lr_body_held(c, i)) r->walk_unheld[i] = LR_WALK_HELD, missed = 1;
+  return missed;
 }
 /* ...may the body's version at site n lie on the lookup of a call on class
    cls's object, its class side (lr_body_target: cls's singleton or a
@@ -9166,6 +9193,16 @@ static int lr_callbacks_define(Compiler *c, int depth) {
   return o;
 }
 
+static void lr_follow(LoadRecord *r, int cls) {
+  if (cls < 0) return;
+  if (cls >= r->nfollowed) {
+    int n = cls + 16;
+    r->followed = sp_xrealloc(r->followed, (size_t)n);
+    memset(r->followed + r->nfollowed, 0, (size_t)(n - r->nfollowed));
+    r->nfollowed = n;
+  }
+  r->followed[cls] = 1;
+}
 /* Does owner k's opaque history hold code that may define (LR_OPAQUE_DEFINES)? */
 static int lr_opaque_defines(LoadRecord *r, int k) {
   const LrHist *op = lr_hist(r, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
@@ -9182,6 +9219,14 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
   const LrDef *d = NULL;
   int o = lr_search(c, cls, sg, name, -1, p, 0, 0, &d, 0);
   if (o == ELAB_NO) return 0;
+  /* (an alias runs the method its old name finds where the alias stands) */
+  for (int k = 0; o == ELAB_YES && d && d->kind == LR_ALIAS && k < LR_DEFINES_DEPTH; k++) {
+    LoadPoint ap = elab_point_of(c, d->node);
+    if (!d->target || d->owner < 0 || ap.region < 0) break;
+    lr_follow(c->lrec, cls);
+    o = lr_search(c, d->owner, sg, d->target, -1, ap, 0, 0, &d, 0);
+  }
+  if (o == ELAB_NO) return LR_OPAQUE_DEFINES;   /* (an alias of a builtin) */
   if (o == ELAB_YES && d && d->kind == LR_DEF) return *def = 1, lr_body_defines(c, d->node, 0, 0);
   if (o == ELAB_UNKNOWN) {
     int any = lr_defs_of_name_define(c, name, def);
@@ -9191,7 +9236,7 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
 }
 
 /* Does call `node` on class cls (in its singleton when sg) run code the
-   record cannot follow: a send, an eval of a String, or a method of the
+   record cannot follow: a send of a computed or a builtin's name, an eval of a String, or a method of the
    program that may define or write something (lr_runs_defining), called
    on the class (its singleton method, from its body or through its
    constant) or from its body (a top-level one)? 0 when not, else what it
@@ -9204,7 +9249,10 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   int recv = nt_ref(nt, node, "receiver");
   LoadPoint p = elab_point_of(c, node);
   int bare = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  if (is_send_family(nm) || (is_eval_exec_family(nm) && nt_ref(nt, node, "block") < 0)) return LR_OPAQUE_DEFINES;
+  /* (a send of a name the tree spells is a call of it, where a def of the program's answers it) */
+  int sent = is_send_family(nm);
+  if (sent && !lr_named(c, nm)) nm = call_sent_name(nt, node, NULL);
+  if (!nm || is_send_family(nm) || (is_eval_exec_family(nm) && (sent || nt_ref(nt, node, "block") < 0))) return LR_OPAQUE_DEFINES;
   int def = 0, on = sg ? 0 : lr_runs_defining(c, cls, 1, nm, p, &def), top = bare ? lr_runs_defining(c, LR_MAIN, 0, nm, p, &def) : 0;
   /* (the block of a call that runs a def of the program's, which may
      yield it or pass it on: what it may do, read where it is written, as a
@@ -9212,6 +9260,8 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
      by then, a call of the Symbol's name. Any other block passed, a value
      the record does not follow, may define) */
   int o = on > top ? on : top, blk = nt_ref(nt, node, "block");
+  if (sent) lr_follow(c->lrec, cls);
+  if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
   return o;
@@ -12259,6 +12309,10 @@ void elab_program(Compiler *c, struct HostStep *h) {
   r->recorded = 1;
   lr_early_settle(c);
   lr_words_refine(c);
+  if (lr_walk_missed_held(c)) lr_record_again(&x);
+  free(c->lrec->walk_unheld);
+  c->lrec->walk_unheld = NULL;
+  c->lrec->nwalk_unheld = 0;
   while (lr_nested_hold(c)) lr_record_again(&x);   /* (without the bodies in a value it must keep unplaced) */
   if (r->check) {   /* the same record made after the walk, as a check */
     lr_check_held(c);
@@ -18185,6 +18239,18 @@ int elab_version_extent(Compiler *c, const ElabVersion *ev) {
   return r && ev->hist >= 0 && ev->hist < r->nhist ? lr_version_extent(c, &r->hist[ev->hist], ev->v) : ev->v->body;
 }
 /* See analyze.h. */
+int elab_class_followed(Compiler *c, int cls) {
+  const LoadRecord *r = c->lrec;
+  return r && r->recorded && cls >= 0 && cls < r->nfollowed && r->followed[cls];
+}
+/* See analyze.h. */
+int elab_version_never_runs(Compiler *c, const ElabVersion *ev) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded || !ev->v || !ev->v->body) return 0;
+  lr_run_points(c);
+  return lr_def_from(c->lrec, ev->v->body) == LR_NEVER;
+}
+/* See analyze.h. */
 int elab_version_owner(Compiler *c, const ElabVersion *ev) {
   LoadRecord *r = c->lrec;
   return r && ev && ev->hist >= 0 && ev->hist < r->nhist ? r->hist[ev->hist].a : -1;
@@ -18753,6 +18819,16 @@ static void lr_rta_node(LrRta *t, int id) {
     case NK_PostExecutionNode:
       lr_rta_handler(t, id);
       return;
+    /* (the calls an assignment makes: `B.cfg, x = 1, 2` runs cfg=, `B.n += 1` runs n and n=) */
+    case NK_CallTargetNode: case NK_CallOperatorWriteNode: case NK_CallOrWriteNode: case NK_CallAndWriteNode:
+    case NK_IndexTargetNode: case NK_IndexOperatorWriteNode: case NK_IndexOrWriteNode: case NK_IndexAndWriteNode: {
+      NtImplied rows[8];
+      int nr = nt_implied_calls(nt, id, rows, 8);
+      for (int i = 0; i < nr && i < 8; i++) lr_rta_call(t, rows[i].name, RQ_INST | RQ_CLASS);
+      if (nr > 8) lr_rta_all(t, 0);
+      lr_rta_all(t, 1);
+      return;
+    }
     case NK_LoadNode:
       lr_rta_loads(t, id, 1);
       /* fallthrough */
@@ -29752,9 +29828,9 @@ int elab_method_vis_held_from(Compiler *c, int cls, const char *name, int sg, Lo
      refused today (`send(:public, :foo)` raises NoMethodError; class_eval,
      instance_eval and eval of a visibility word do not compile), and
      keeping the ones that name nothing of the kind (`x.send(:foo, 3)`)
-     would turn the arm off for every program that sends. The record
-     holds a send as opaque whatever it names (lr_opaque_call): reading a
-     literal one as the call it names belongs there, not here */
+     would turn the arm off for every program that sends. (A send of a
+     literal name the program defines is recorded as the call it names,
+     lr_opaque_call: the ones left here name no method the record finds) */
   const LrHist *oh = vis >= 0 ? lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(cls), "", 0) : NULL;
   for (int i = 0; oh && i < oh->n; i++) {
     const char *nm = oh->v[i].kind == LR_OPAQUE ? nt_str(c->nt, oh->v[i].node, "name") : NULL;
@@ -31863,7 +31939,7 @@ void elab_free(Compiler *c) {
   free(r->prov.name); free(r->prov.of);
   g_nprov = 0;
   elab_prov_free_leaves();
-  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
+  free(r->st); free(r->at); free(r->lastin); free(r->bits); free(r->site_load); free(r->site_cut); free(r->dscope); free(r->bown); free(r->followed); free(r->ddef); free(r->rend); free(r->rinst); free(r->rentry); free(r->rmade); free(r->ext); free(r->extix); free(r->cread); free(r->once); free(r->nb); free(r->nb_of); free(r->nbh); free(r->nbf); free(r->definer); free(r);
   c->lrec = NULL;
 }
 

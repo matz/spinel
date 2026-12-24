@@ -1,5 +1,6 @@
 # An extended hook writing the state through a send on the class: a later
-# macro reading it is left as written (a run-time public_send, refused).
+# macro reading it is left as written, a run-time public_send over the class's
+# methods.
 module Consts
   def kind(k) = (@kind = k)
   def self.extended(b) = b.send(:kind, :box)

@@ -1037,11 +1037,11 @@ static int boxed_io_library_call(Compiler *c, int id, const char *name) {
   return bop_io_library_row(op) || io_library_count_refused(c, id, op, name);
 }
 
-typedef enum { DESC_POS_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL } DescCtrlOp;
+typedef enum { DESC_POS_SET, DESC_LINENO_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL } DescCtrlOp;
 typedef struct { const char *name; DescCtrlOp op; } DescCtrlArm;
 static const DescCtrlArm *desc_ctrl_find(const char *name) {
   static const DescCtrlArm tbl[] = {
-    { "pos=", DESC_POS_SET }, { "flock", DESC_FLOCK }, { "advise", DESC_ADVISE },
+    { "pos=", DESC_POS_SET }, { "lineno=", DESC_LINENO_SET }, { "flock", DESC_FLOCK }, { "advise", DESC_ADVISE },
     { "sysseek", DESC_SYSSEEK }, { "fcntl", DESC_FCNTL },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -1485,21 +1485,22 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         else if (theld[ai])
           buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", targ[ai], theld[ai]);
       switch (dc->op) {
-      case DESC_POS_SET: {
+      case DESC_POS_SET: case DESC_LINENO_SET: {
         int po = repr_opt_producer(c, id);
         Repr pr = repr_of(c, id);
+        const char *set = dc->op == DESC_LINENO_SET ? "sp_File_set_lineno(_t%d, _t%d); " : "sp_File_seek(_t%d, _t%d, 0); ";
         /* (an assignment's value is its operand as written: 1.7, not 1) */
         if (theld[0] && call_is_setter_assign(nt, id) && (pr.kind == RK_BOXED || pr.as_ty != TY_INT)) {
           char on[32]; snprintf(on, sizeof on, "_t%d", theld[0]);
-          buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); ", tio2, targ[0]);
+          buf_printf(b, set, tio2, targ[0]);
           if (pr.kind == RK_BOXED) buf_puts(b, on);
           else if (po) emit_unbox_nilable_text(c, pr.as_ty, on, b);
           else emit_unbox_text(c, pr.as_ty, on, b);
           buf_puts(b, "; })");
           break;
         }
-        buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); %s_t%d%s; })", tio2, targ[0],
-                   po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
+        buf_printf(b, set, tio2, targ[0]);
+        buf_printf(b, "%s_t%d%s; })", po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
         break;
       }
       case DESC_FLOCK:

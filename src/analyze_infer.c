@@ -6919,12 +6919,13 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
   }
   /* the descriptor controls, at the arities the poly-IO arm takes them:
      integers, and advise/flock's nil boxed. */
-  if ((((sp_streq(name, "pos=") || sp_streq(name, "flock")) && argc == 1) ||
+  if ((((sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) && argc == 1) ||
        ((sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) && argc >= 1 && argc <= 2) ||
        (sp_streq(name, "advise") && argc >= 1 && argc <= 3))) {
     int owned = 0;
     char wbase[16] = "";
     if (sp_streq(name, "pos=")) memcpy(wbase, "pos", 4);
+    if (sp_streq(name, "lineno=")) memcpy(wbase, "lineno", 7);
     int nr = -1, ncr = -1;
     const int *resp = NULL, *cresp = NULL;
     if (!c->nver_pins && !elab_method_versions(c, name) && !an_native_defines_method(c, name)) {

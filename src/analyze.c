@@ -42828,6 +42828,17 @@ static void mark_nullable_int_locals(Compiler *c) {
       if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
       if (nullable_int_value(c, recv) || infer_type(c, recv) == TY_POLY) { plv->nullable_int = 1; nn_mark_now(c, &nn_sig, bsc); changed = 1; }
     }
+    /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
+    NT_FOREACH_KIND(nt, NK_ForNode, id) {
+      int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
+      if (idx < 0 || coll < 0 || nt_kind(nt, idx) == NK_MultiTargetNode) continue;
+      const char *nm = nt_str(nt, idx, "name");
+      Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
+      LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;
+      if (!lv || !ty_is_int_or_float(lv->type) || lv->nullable_int) continue;
+      coll = nt_paren_single(c->nt, coll);
+      if (ty_is_num_array(infer_type(c, coll)) && nullable_int_elem_expr(c, coll)) { lv->nullable_int = 1; changed = 1; }
+    }
     /* `case v when obj`: obj's === takes the subject, nil included, as a call's parameter takes its argument */
     NT_FOREACH_KIND(nt, NK_CaseNode, id) {
       int pred = nt_ref(nt, id, "predicate");

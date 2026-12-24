@@ -967,8 +967,12 @@ module Zlib
     # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
     # CRuby's options (external_encoding:, internal_encoding:, encoding:) are
     # taken and not modelled: the stream reads as the package's Strings do
-    def initialize(io, **options)
+    # What it reads a character, a line or the whole of is text, in the
+    # external encoding (UTF-8 unless one is given); a read of a number of
+    # bytes is binary.
+    def initialize(io, external_encoding: nil, **options)
       @io = io
+      @enc = external_encoding.nil? ? Encoding::UTF_8 : Encoding.find(external_encoding)
       @raw = nil
       @inflated = nil
       @data = nil
@@ -1005,6 +1009,22 @@ module Zlib
       out
     end
 
+    def external_encoding
+      @enc
+    end
+
+    def __text(s)
+      s.force_encoding(@enc)
+    end
+
+    # A caller's buffer keeps the encoding it has.
+    def __fill(outbuf, s)
+      enc = outbuf.encoding
+      outbuf.replace(s)
+      outbuf.force_encoding(enc)
+      outbuf
+    end
+
     def read(len = nil, outbuf = nil)
       raise ArgumentError, "negative length #{len} given" if len && len < 0
       d = data
@@ -1013,9 +1033,8 @@ module Zlib
         return nil
       end
       s = len.nil? ? __take(d.bytesize - @at) : __take(len)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      return __fill(outbuf, s) if outbuf
+      len.nil? && !s.empty? ? __text(s) : s
     end
 
     def readpartial(maxlen, outbuf = nil)
@@ -1031,9 +1050,7 @@ module Zlib
         raise EOFError, "end of file reached"
       end
       s = __take(maxlen)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      outbuf ? __fill(outbuf, s) : s
     end
 
     def eof?
@@ -1086,7 +1103,7 @@ module Zlib
     def getc
       d = data
       return nil if @at >= d.bytesize
-      __take(__utf8_len(d, @at))
+      __text(__take(@enc == Encoding::BINARY ? 1 : __utf8_len(d, @at)))
     end
 
     # the length of the well-formed UTF-8 character at `at`, or 1: the second
@@ -1158,11 +1175,17 @@ module Zlib
       elsif sep.nil?
         e = d.bytesize
       else
-        i = d.byteindex(sep, @at)
+        i = d.byteindex(sep.b, @at)
         e = i ? i + sep.bytesize : d.bytesize
       end
-      e = @at + limit if limit && limit >= 0 && @at + limit < e
-      line = __take(e - @at)
+      if limit && limit >= 0 && @at + limit < e
+        # a limit inside a character takes the whole of it
+        e = @at + limit
+        if limit > 0 && @enc != Encoding::BINARY
+          e += 1 while e < d.bytesize && d.getbyte(e) & 0xc0 == 0x80
+        end
+      end
+      line = __text(__take(e - @at))
       while para && @at < d.bytesize && d.getbyte(@at) == 10
         @at += 1
         @pos += 1
@@ -1211,7 +1234,7 @@ module Zlib
 
     def __unget(s)
       d = data
-      @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
+      @data = d.byteslice(0, @at) + s.b + d.byteslice(@at, d.bytesize - @at)
       @pos -= s.bytesize
     end
 

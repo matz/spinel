@@ -28048,6 +28048,70 @@ static int emit_at_without_array(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* The family a value's static type compares within: two of different families are eql?, equal? and === only as two
+   nils. 0 where the type tells nothing here. */
+static int nil_cmp_family(TyKind t) {
+  if (t == TY_INT) return 1;
+  if (t == TY_FLOAT) return 2;
+  if (ty_is_string(t)) return 3;
+  if (ty_is_array(t)) return 4;
+  if (ty_is_hash(t)) return 5;
+  return 0;
+}
+/* `x.eql?(y)`, `x.equal?(y)` and `x === y` where each may be nil and the two are held in different types (or, for
+   ===, as two numbers): both nil is true */
+static int emit_nil_compare(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc = 0, tg[CPT_MAX];
+  if (!nm || recv < 0 || nt_ref(nt, id, "block") >= 0 || sn_guard_pending(c, id)) return 0;
+  int same = sp_streq(nm, "===");
+  if (!same && !sp_streq(nm, "eql?") && !sp_streq(nm, "equal?")) return 0;
+  const int *argv = call_args(nt, id, &argc);
+  if (argc != 1 || nt_argv_has_splat(nt, argv, argc) || cplan_targets(c, id, tg, CPT_MAX) != 0) return 0;
+  int node[2] = { recv, argv[0] };
+  TyKind ty[2] = { comp_recv_type(c, recv), repr_as_ty(c, argv[0]) };
+  int fam[2];
+  for (int i = 0; i < 2; i++) {
+    fam[i] = nil_cmp_family(ty[i]);
+    if (!fam[i] || (fam[i] <= 2 && !node_may_be_nil(c, node[i]))) return 0;
+  }
+  int numbers = same && fam[0] <= 2 && fam[1] <= 2;
+  if (fam[0] == fam[1] && !numbers) return 0;
+  int t[2];
+  t[0] = ++g_tmp;
+  t[1] = ++g_tmp;
+  buf_puts(b, "({ ");
+  for (int i = 0; i < 2; i++) {
+    /* (what an operand hoists runs after the operand before it) */
+    Buf pre = {0}, v = {0}, *saved = cg_pre_capture(&pre);
+    if (fam[i] <= 2) emit_oint_expr(c, node[i], ty[i], &v);
+    else emit_expr(c, node[i], &v);
+    cg_pre_restore(saved);
+    if (pre.p) buf_puts(b, pre.p);
+    if (fam[i] <= 2) buf_printf(b, "%s _t%d = %s; ", oint_ctype(ty[i]), t[i], v.p);
+    else {
+      emit_ctype(c, ty[i], b);
+      buf_printf(b, " _t%d = %s; SP_GC_ROOT(_t%d); ", t[i], v.p, t[i]);
+    }
+    free(pre.p);
+    free(v.p);
+  }
+  char gone[2][32];
+  for (int i = 0; i < 2; i++) snprintf(gone[i], sizeof gone[i], fam[i] <= 2 ? "_t%d.nil" : "!_t%d", t[i]);
+  if (numbers) {
+    char val[2][32];
+    for (int i = 0; i < 2; i++) snprintf(val[i], sizeof val[i], "_t%d.v", t[i]);
+    buf_printf(b, "(sp_bool)((%s || %s) ? (%s && %s) : ", gone[0], gone[1], gone[0], gone[1]);
+    /* (an Integer beside a Float compares exactly) */
+    if (fam[0] == fam[1]) buf_printf(b, "%s == %s", val[0], val[1]);
+    else emit_int_flt_rel(b, val[fam[0] == 1 ? 0 : 1], val[fam[0] == 1 ? 1 : 0], fam[0] == 1, "==");
+    buf_puts(b, "); })");
+  }
+  else buf_printf(b, "(sp_bool)(%s && %s); })", gone[0], gone[1]);
+  return 1;
+}
+
 static void emit_call_held_body(Compiler *c, int id, Buf *b);
 void emit_call_held(Compiler *c, int id, Buf *b) {
   int nd_saved = g_nd.call_id; g_nd.call_id = id;
@@ -28058,6 +28122,7 @@ static void emit_call_held_body(Compiler *c, int id, Buf *b) {
   /* Resolve String identity before emitting either operand. A discarded
      arm could otherwise hoist a conversion and run it twice. */
   if (emit_str_equal(c, id, b)) return;
+  if (emit_nil_compare(c, id, b)) return;
   if (emit_or_take_back(c, id, b, emit_at_without_array)) return;
   if (emit_or_take_back(c, id, b, emit_boxed_class_aref)) return;
   /* a tuple element read typed as the element itself: the read answers the

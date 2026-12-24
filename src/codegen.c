@@ -17484,10 +17484,19 @@ static void obj_to_a_mm_call(Compiler *c, int mm, const char *obj, Buf *b) {
            c->classes[m->class_id].c_name, obj, nm, m->rest_idx == 1 ? ", sp_PolyArray_new()" : "");
   emit_boxed_ret_call(c, m, callx, b);
 }
+/* The classes the element hooks below (sp_obj_to_a, sp_obj_each_a,
+   sp_obj_each_gen) have no arm for: one with no instances, and a native class
+   (its struct is the package's) unless its #each and Enumerable are Ruby code
+   (StringIO), whose synthesized helper takes the struct as any method does. */
+int enum_hook_skips(Compiler *c, int cid) {
+  ClassInfo *ci = &c->classes[cid];
+  if (!ci->instantiated || comp_class_is_module(c, ci)) return 1;
+  return ci->is_native_class && cplan_enum_helper_hook(c, cid, "__enum_to_a").mi < 0;
+}
 int obj_to_a_any(Compiler *c, int host, int op) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+    if (enum_hook_skips(c, i)) continue;   /* a module has no instances (#4654) */
     if (obj_to_a_builtin_reopen(c, i)) continue;
     char msg[512];
     CplanClassHook h = cplan_to_a_hook(c, host, op, i, msg, sizeof msg);
@@ -17528,7 +17537,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     /* (the guarded bodies of the method_missing arms below) */
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
-      if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci) || obj_to_a_builtin_reopen(c, i)) continue;
+      if (enum_hook_skips(c, i) || obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
       int mm = h.mi < 0 && obj_to_a_reader(c, i) < 0 && !msg[0] ? obj_to_a_mm(c, i) : -1;
@@ -17542,7 +17551,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
     emit_hook_cls_switch(c, b);
     for (int i = 0; i < c->nclasses; i++) {
       ClassInfo *ci = &c->classes[i];
-      if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;   /* a module has no instances (#4654) */
+      if (enum_hook_skips(c, i)) continue;   /* a module has no instances (#4654) */
       if (obj_to_a_builtin_reopen(c, i)) continue;
       char msg[512];
       CplanClassHook h = cplan_to_a_hook(c, -1, -1, i, msg, sizeof msg);
@@ -17603,7 +17612,7 @@ static int obj_each_a_any(Compiler *c) {
   char elems[320];
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    if (enum_hook_skips(c, i)) continue;
     if (comp_enum_reaches(c, i) && obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 1;
   }
   return 0;
@@ -17616,7 +17625,7 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     ClassInfo *ci = &c->classes[i];
     char elems[320];
-    if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) continue;
+    if (enum_hook_skips(c, i)) continue;
     if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) continue;
     buf_printf(b, "    case %d: return %s;\n", i, elems);
   }
@@ -17628,8 +17637,7 @@ static void emit_obj_each_a_dispatch(Compiler *c, Buf *b) {
    (synth_to_enum_generators), taking no argument. V is the boxed receiver.
    0 when the class has none to call. */
 static int obj_each_gen_text(Compiler *c, int cid, const char *v, char *out, size_t cap) {
-  ClassInfo *ci = &c->classes[cid];
-  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  if (enum_hook_skips(c, cid)) return 0;
   if (!comp_enum_reaches(c, cid)) return 0;
   CplanClassHook h = cplan_enum_helper_hook(c, cid, "__to_enum#each");
   if (h.mi < 0) return 0;
@@ -17673,7 +17681,7 @@ static void emit_obj_each_gen_dispatch(Compiler *c, Buf *b) {
 static int obj_each_yields_pair(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   char elems[320];
-  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  if (enum_hook_skips(c, i)) return 0;
   if (!comp_enum_reaches(c, i) || !obj_each_elems_text(c, i, "v", elems, sizeof elems)) return 0;
   return ci->enum_yield_arity > 1 && !ci->enum_yield_packed;
 }

@@ -64283,6 +64283,102 @@ static void ow_twice(Compiler *c, NodeTable *nt, int id, int n, char role, int *
   }
   pre[(*npre)++] = w;
 }
+/* May the program take a constant away, by the names its text holds? */
+static int cov_removes_const(const NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *s = k == NK_CallNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                  : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (s && strstr(s, "remove_const")) return 1;
+  }
+  return 0;
+}
+/* Is `v` a literal whose class has the binary operator `op`? */
+static int cov_literal_has(const NodeTable *nt, int v, const char *op) {
+  switch (nt_kind(nt, v)) {
+  case NK_IntegerNode: return 1;
+  case NK_FloatNode: return !strpbrk(op, "&|^<>");
+  case NK_StringNode: case NK_InterpolatedStringNode: return sp_streq(op, "+") || sp_streq(op, "*") || sp_streq(op, "%");
+  case NK_ArrayNode: return sp_streq(op, "+") || sp_streq(op, "-") || sp_streq(op, "*") || sp_streq(op, "&") || sp_streq(op, "|");
+  default: return 0;
+  }
+}
+/* May a write under `if`, in another body or by a multiple assignment give a
+   constant of the name of `id` something else than such a literal? (One this
+   pass wrote out reads the constant itself.) */
+static int cov_other_write(const NodeTable *nt, int id) {
+  const char *name = nt_str(nt, id, "name"), *op = nt_str(nt, id, "binary_operator");
+  static const NodeKind OTHER[] = { NK_ConstantOrWriteNode, NK_ConstantAndWriteNode, NK_ConstantTargetNode };
+  for (int i = 0; i < 3; i++)
+    NT_FOREACH_KIND(nt, OTHER[i], w) if (sp_streq(nt_str(nt, w, "name"), name)) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (!sp_streq(nt_str(nt, w, "name"), name) || cov_literal_has(nt, v, op)) continue;
+    int r = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+    if (nt_kind(nt, r) != NK_ConstantReadNode || !sp_streq(nt_str(nt, r, "name"), name)) return 1;
+  }
+  return 0;
+}
+/* Does the operand `n` define a class or hold a jump, so that no value may come? */
+static int cov_operand_odd(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BreakNode || k == NK_NextNode ||
+      k == NK_ReturnNode || (k == NK_CallNode && nt_str(nt, n, "name") && is_diverging_call(nt_str(nt, n, "name")))) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) if (cov_operand_odd(nt, ch)) return 1;
+  return 0;
+}
+/* Has the class, module or program body the constant write `id` stands in
+   given the same constant a literal with the write's operator ahead of it,
+   in a body that runs wherever the program does? */
+static int cov_assigned_before(const NodeTable *nt, const int *par, int id) {
+  int at = id, stmt = -1, body = -1;
+  for (int q = par[id]; q >= 0; at = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (body < 0) {
+      if (k == NK_StatementsNode) stmt = at;
+      if (k == NK_SingletonClassNode || k == NK_DefinedNode) return 0;
+      if ((k == NK_ClassNode || k == NK_ModuleNode || k == NK_ProgramNode) && nt_kind(nt, at) == NK_StatementsNode) body = at;
+    }
+    else if (k != NK_ClassNode && k != NK_ModuleNode && k != NK_StatementsNode && k != NK_ProgramNode) return 0;
+    /* (a required file's body runs where its require does) */
+    if (k == NK_ProgramNode && nt_int(nt, q, "load_file", 0) > 0) return 0;
+  }
+  int n = 0, has = 0;
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n && st[i] != stmt; i++)
+    if (nt_kind(nt, st[i]) == NK_ConstantWriteNode && sp_streq(nt_str(nt, st[i], "name"), nt_str(nt, id, "name")))
+      has = cov_literal_has(nt, nt_ref(nt, st[i], "value"), nt_str(nt, id, "binary_operator"));
+  return has;
+}
+/* A constant's operator write read as a value, `p(X += 1)`, is the write it
+   spells, `p(X = X + 1)`. Only where its own body has given X a literal
+   already: a write that reads an inherited or an outer X, or that may have
+   none to read, stays as it was. */
+int desugar_const_op_write_value(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = NULL;
+  int n0 = nt->count, changed = 0;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_ConstantOperatorWriteNode) continue;
+    if (!par) { if (cov_removes_const(nt)) return 0; par = comp_parent_map(c); }
+    int v = nt_ref(nt, id, "value");
+    const char *bop = nt_str(nt, id, "binary_operator");
+    if (!bop || v < 0 || ct_value_discarded(nt, par, id) || !cov_assigned_before(nt, par, id) || cov_other_write(nt, id) ||
+        cov_operand_odd(nt, v)) continue;
+    char op[8]; snprintf(op, sizeof op, "%s", bop);
+    int rd = nt_new_node(nt, "ConstantReadNode");
+    if (rd < 0) continue;
+    nt_node_set_str(nt, rd, "name", nt_str(nt, id, "name"));
+    int call = ca_attr_call(nt, rd, op, v, 0);
+    if (call < 0) continue;
+    nt_node_set_type(nt, id, "ConstantWriteNode");
+    nt_node_set_ref(nt, id, "value", call);
+    par = comp_parent_map(c);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_reopened_op_write(Compiler *c) {
   static const struct { NodeKind k; const char *write, *read; } vars[] = {
     { NK_LocalVariableOperatorWriteNode,    "LocalVariableWriteNode",    "LocalVariableReadNode" },

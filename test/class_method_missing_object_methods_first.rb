@@ -1,0 +1,54 @@
+# A class or module with its own `def self.method_missing` still answers
+# the public methods the program gives Object, Kernel or a module included
+# in Object, as CRuby's lookup finds them before the hook. A private one,
+# or one that undef_method or remove_method took away, reaches the hook.
+module Kernel; def kern = "kern"; end
+module Helper; def hh = "hh"; end
+class Object
+  include Helper
+  def blorp = "obj-blorp"
+  def with_arg(x) = "obj-#{x}"
+  private def privm = "priv"
+end
+def topf = "top"
+
+module M
+  def self.method_missing(n, *a) = "mm:#{n}"
+end
+class K
+  def self.method_missing(n, *a) = "mm:#{n}"
+end
+class Sub < K; end
+
+puts M.kern
+puts K.blorp
+puts K.hh
+puts Sub.with_arg(4)
+p [1, 2].map { |i| M.with_arg(i) }
+puts K.topf
+puts K.privm
+puts K.nope
+
+p K.late
+class Object; def late = "late"; end
+p K.late
+class Object; undef_method :late; end
+p K.late
+
+class Object; def rm1 = "rm1"; end
+p K.rm1
+class Object; remove_method :rm1; end
+p K.rm1
+
+class J
+  def self.arm; def self.method_missing(n, *a) = "cmm:#{n}"; end
+end
+J.arm
+class Object; def zed = "zed"; end
+p J.zed
+p J.bar
+
+module Kernel; def kk = "kk"; end
+p J.kk
+module Kernel; undef_method :kk; end
+p J.kk

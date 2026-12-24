@@ -56837,6 +56837,16 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
+  /* (a class object is an Object too: a public method the program gives Object, Kernel, BasicObject or a module
+     included in them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
+     rules: an undef or a private word in force at the call takes it away, mm_answers) */
+  if (!cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
+    int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    /* (an undef_method in a Kernel reopening takes Kernel's method away from every object, a class too) */
+    int kernel_undef = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
+    if (!kernel_undef && oc >= 0 && oc < c->nclasses && mm_answers(c, id, oc, nm, 0)) return 0;
+    if (!kernel_undef && bc >= 0 && bc < c->nclasses && mm_answers(c, id, bc, nm, 0)) return 0;
+  }
   return 1;
 }
 

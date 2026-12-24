@@ -35,3 +35,8 @@ Proc
 8
 12
 12
+{1 => 2, 3 => 4}
+{2 => 1, 4 => 3}
+"wrong element type Integer (expected array)"
+"element has wrong array length (expected 2, was 3)"
+{1 => 0, 2 => 1}

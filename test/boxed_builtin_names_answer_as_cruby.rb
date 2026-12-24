@@ -34,3 +34,10 @@ p m.curry.call(4), m.curry.class
 p (m >> proc { |y| y + 1 }).call(3), (m << proc { |y| y + 1 }).call(3)
 pr = [proc { |y| y * 3 }, "s"][rand(1)]
 p (pr << method(:dbl)).call(2), (pr >> method(:dbl)).call(2)
+e = [[[1, 2], [3, 4]].each, "s"][rand(1)]
+p e.to_h, e.to_h { |a, b| [b, a] }
+[[3, 1].each, [[1, 2, 3]].each].each do |f|
+  g = [f, "s"][rand(1)]
+  begin; p g.to_h; rescue TypeError, ArgumentError => x; p x.message; end
+end
+p [[1, 2].each_with_index, 1][rand(1)].to_h

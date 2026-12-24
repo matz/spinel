@@ -2922,9 +2922,14 @@ static int sp_srange_to_h_first(const char *member, void *found) {
 /* Enumerable#to_h of a program object: the Hash of the pairs its #each yields, or nil for another value. Each pair
    is converted, checked in Enumerable#to_h's words (an Array's name the index) and stored before the next, so a
    later element's to_ary changes neither it nor its key */
+static sp_RbVal sp_elems_to_h(sp_RbVal a);
 static sp_RbVal sp_obj_each_to_h(sp_RbVal v) {
   sp_RbVal a = sp_obj_each_elems(v);
   if (a.tag != SP_TAG_OBJ) return a;
+  return sp_elems_to_h(a);
+}
+/* (the Hash of elements a's pairs, in Enumerable#to_h's words: an Enumerator's too, sp_poly_to_h_m) */
+static sp_RbVal sp_elems_to_h(sp_RbVal a) {
   SP_GC_ROOT_RBVAL(a);
   sp_PolyPolyHash *h = sp_PolyPolyHash_new(); SP_GC_ROOT(h);
   for (sp_int i = 0; i < sp_poly_length(a); i++) {
@@ -2939,8 +2944,11 @@ static sp_RbVal sp_obj_each_to_h(sp_RbVal v) {
   return sp_box_obj(h, SP_BUILTIN_POLY_POLY_HASH);
 }
 
+sp_PolyArray *sp_enum_to_a_boxed(sp_RbVal v);   /* fwd: drain an enumerator */
 sp_RbVal sp_poly_to_h_m(sp_RbVal v)
 { v = sp_arr_res(v);
+  /* an Enumerator's pairs, as Enumerable#to_h reads them */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_elems_to_h(sp_box_poly_array(sp_enum_to_a_boxed(v)));
   if (v.tag == SP_TAG_NIL) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)) return v;
   /* an OpenStruct (an OpenStruct|nil union reaches here boxed): its member

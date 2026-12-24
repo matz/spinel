@@ -30037,6 +30037,10 @@ int desugar_block_capture_wrap(Compiler *c) {
       const char *grn = gr >= 0 ? nt_str(nt, gr, "name") : NULL;
       if (grn && sp_streq(grn, "Enumerator")) continue;
     }
+    /* (a define_method block is a method's body: its parameters are the method's own, which a proc captures as a
+       def's) */
+    const char *mn = nt_str(nt, id, "name");
+    if (mn && (sp_streq(mn, "define_method") || sp_streq(mn, "define_singleton_method"))) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     if (nt_int(nt, blk, "cap_wrapped", 0)) continue;   /* fixpoint: wrap once */

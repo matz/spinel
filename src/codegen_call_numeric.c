@@ -1233,10 +1233,10 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         emit_expr(c, argv[0], b);
         buf_puts(b, ")");
       }
-      else if (repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED) {
+      else if ((repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) == TY_RATIONAL) && repr_of(c, id).kind == RK_BOXED) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); %s(sp_box_bigint(_t%d), ", tr, r, tr, arm->a, tr);
-        emit_expr(c, argv[0], b);
+        emit_boxed(c, argv[0], b);
         buf_puts(b, "); })");
       }
       else emit_bigint_binop_call(c, b, r, arm->b, argv[0]);
@@ -1280,10 +1280,10 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                    tp, tp,
                    tp, tq, tp, tm, tp);
       }
-      else if (repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).elem == TY_POLY) {
+      else if ((repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) == TY_RATIONAL) && repr_of(c, id).elem == TY_POLY) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_to_poly_array(sp_poly_divmod(sp_box_bigint(_t%d), ", tr, r, tr, tr);
-        emit_expr(c, argv[0], b);
+        emit_boxed(c, argv[0], b);
         buf_puts(b, ")); })");
       }
       else emit_bigint_pair_call(c, b, r, arm->a, arm->b, argv[0]);

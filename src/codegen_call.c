@@ -16302,7 +16302,10 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        the coerce path above did not claim it: at run time the object's own
        #coerce answers, or the TypeError CRuby raises does -- refusing to
        compile made an ordinary "can't be coerced" into a build failure. */
+    /* (a Bignum with a Rational or a Complex, and either with a Bignum, has no typed form either) */
     if (recv >= 0 && (rt == TY_UNKNOWN || a0 == TY_UNKNOWN ||
+                      (rt == TY_BIGINT && (a0 == TY_RATIONAL || (a0 == TY_COMPLEX && !sp_streq(name, "**")))) ||
+                      (a0 == TY_BIGINT && (rt == TY_RATIONAL || rt == TY_COMPLEX)) ||
                       (ty_is_object(a0) &&
                        (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL)) ||
                       /* a Bignum with a Complex, and a real number's % by one: the

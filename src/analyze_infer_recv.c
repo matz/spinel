@@ -432,6 +432,13 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   }
   /* Integer <op> Rational coerces the Integer to Rational (result Rational for
      arithmetic, Bool/Int for comparisons). */
+  /* a Bignum with a Rational or a Complex, on either side: boxed, as neither holds a Bignum part */
+  if (argc == 1 && (is_basic_arith(name) || sp_streq(name, "%") || sp_streq(name, "**")) &&
+      (rt == TY_BIGINT ? comp_ntype(c, argv[0]) == TY_RATIONAL || (comp_ntype(c, argv[0]) == TY_COMPLEX && !sp_streq(name, "**"))
+                       : (rt == TY_RATIONAL || rt == TY_COMPLEX) && comp_ntype(c, argv[0]) == TY_BIGINT)) {
+    *out = TY_POLY;
+    return 1;
+  }
   if (rt == TY_INT && argc == 1 && comp_ntype(c, argv[0]) == TY_RATIONAL) {
     if (is_basic_arith(name)) { *out = TY_RATIONAL; return 1; }
     if (is_remainder_family(name)) { *out = TY_RATIONAL; return 1; }

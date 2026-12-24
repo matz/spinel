@@ -3125,8 +3125,9 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_bsub_binop(const char *op, sp_RbVal a,
 }
 /* A boxed `a op b` the program writes, where a subclass of String, Array
    or Hash defines op: that class's method, else the builtin's helper fn.
-   A `super` into the builtin's operator calls fn itself. */
-static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_bsub_op(const char *op, sp_RbVal (*fn)(sp_RbVal, sp_RbVal), sp_RbVal a, sp_RbVal b) {
+   A `super` into the builtin's operator calls fn itself. Not inlined:
+   gcc refuses a call of an always_inline fn through the pointer. */
+static SP_NOINLINE SP_UNUSED sp_RbVal sp_poly_bsub_op(const char *op, sp_RbVal (*fn)(sp_RbVal, sp_RbVal), sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_poly_bsub_binop(op, a, b, &u)) return u;
   return fn(a, b);

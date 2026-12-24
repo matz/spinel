@@ -8194,6 +8194,15 @@ const char *comp_super_builtin_root(Compiler *c, int cid, int *self) {
     sn = nt_str(c->nt, sc, "name");
   if (class_is_blank_slate(c, k)) return cplan_class_kernel(c, cid) == KERN_LACKS ? "BasicObject" : "Object";
   if (sn && builtin_table_known(sn)) return sn;
+  /* (the superclass named by an alias of the builtin, `Obj = Array`: an embedding one is
+     read off the class, another off the constant written once) */
+  if (comp_ary_root(c, k) >= 0) return core_class_name(comp_arysub_builtin(c, k));
+  for (int hop = 0; sn && hop < 8 && !builtin_table_known(sn) && comp_class_c_name_lookup(c, sn) < 0; hop++) {
+    int w = const_single_write(c, sn), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
+    if (v < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, v))) break;
+    sn = nt_str(c->nt, v, "name");
+    if (sn && builtin_table_known(sn)) return sn;
+  }
   return sc >= 0 ? NULL : "Object";
 }
 /* The builtin whose method a `super` named uname in instance method scope s

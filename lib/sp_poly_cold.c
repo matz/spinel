@@ -23735,12 +23735,85 @@ sp_Enumerator *sp_poly_enum_for_each(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_cls("NoMethodError", sp_nomethod_msg("each", v));
   return NULL;
 }
+/* The each of a Hash or of a bounded Integer Range, read when a walk starts: a Hash's pairs are listed at its first
+   step, a Range's members are made one at a time */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal src;
+  sp_PolyArray *items;
+  sp_int i;                /* the index of the next pair, or the next member */
+  sp_bool started, done;   /* a Range's walk: i holds its first member, its last one was made */
+} sp_LateEachRun;
+static void sp_late_each_scan(void *p) {
+  sp_LateEachRun *run = (sp_LateEachRun *)p;
+  sp_mark_rbval(run->direct.last); sp_mark_rbval(run->src);
+  if (run->items) sp_gc_mark(run->items);
+}
+static sp_LateEachRun *sp_late_each_run(sp_RbVal src);
+static sp_EnumDirect *sp_late_each_fresh(sp_EnumDirect *direct) {
+  return &sp_late_each_run(((sp_LateEachRun *)direct)->src)->direct;
+}
+static sp_EnumRunStep sp_late_each_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_LateEachRun *run = (sp_LateEachRun *)direct;
+  SP_GC_ROOT(run);
+  if (run->src.cls_id == SP_BUILTIN_RANGE) {
+    const sp_Range *r = (const sp_Range *)run->src.v.p;
+    if (!run->started) {
+      run->started = TRUE;
+      run->i = r->first;
+      run->done = r->excl ? r->first >= r->last : r->first > r->last;
+    }
+    if (!run->done) {
+      *out = sp_box_int(run->i);
+      /* (to the last member, not past it: it may be the greatest sp_int) */
+      if (run->i == (r->excl ? r->last - 1 : r->last)) run->done = TRUE;
+      else run->i++;
+      return SP_ENUM_RUN_YIELD;
+    }
+  }
+  else {
+    if (!run->items) {
+      sp_PolyArray *items = sp_enum_items_from(run->src);
+      sp_gc_wb((void *)run);
+      run->items = items;
+    }
+    if (run->i < run->items->len) { *out = run->items->data[run->i++]; return SP_ENUM_RUN_YIELD; }
+  }
+  *out = run->src;
+  return SP_ENUM_RUN_RETURN;
+}
+static sp_LateEachRun *sp_late_each_run(sp_RbVal src) {
+  SP_GC_ROOT_RBVAL(src);
+  sp_LateEachRun *run = (sp_LateEachRun *)sp_gc_alloc(sizeof *run, NULL, sp_late_each_scan);
+  run->direct.fresh = sp_late_each_fresh;
+  run->direct.pull = sp_late_each_pull;
+  run->direct.last = sp_box_nil();
+  run->src = src;
+  return run;
+}
+/* NULL for any other receiver */
+static sp_Enumerator *sp_enum_late_each(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (v.cls_id == SP_BUILTIN_RANGE) {
+    const sp_Range *r = (const sp_Range *)v.v.p;
+    if (r->nobeg || r->noend || (r->step != 0 && r->step != 1)) return NULL;
+  }
+  else if (!sp_poly_is_hash_kind(v.cls_id)) return NULL;
+  SP_GC_ROOT_RBVAL(v);
+  sp_LateEachRun *run = sp_late_each_run(v);
+  SP_GC_ROOT(run);
+  sp_Enumerator *e = sp_Enumerator_new_direct(&run->direct, sp_box_nil());
+  SP_GC_ROOT(e);
+  return sp_enum_with_src(e, v, SPL("each"));
+}
 /* A boxed receiver's blockless walk m: an Enumerator's is a new one over it, which walks nothing yet */
 sp_Enumerator *sp_poly_enum_named(sp_RbVal v, const char *m) {
   SP_GC_ROOT_RBVAL(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p) return sp_enum_reenum_named((sp_Enumerator *)v.v.p, m);
-  sp_Enumerator *e = sp_poly_each_enum(v, m);
-  if (strcmp(m, "take_while") != 0 && strcmp(m, "drop_while") != 0) return sp_enum_named(e, m);
+  if (strcmp(m, "take_while") != 0 && strcmp(m, "drop_while") != 0) return sp_enum_named(sp_poly_each_enum(v, m), m);
+  sp_Enumerator *e = sp_enum_late_each(v);
+  if (!e) e = sp_poly_each_enum(v, m);
   /* (the block's answers decide what is kept: the generator over the walk, made from v) */
   SP_GC_ROOT(e);
   sp_Enumerator *w = sp_enum_reenum_named(e, m);

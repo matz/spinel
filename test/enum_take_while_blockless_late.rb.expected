@@ -1,0 +1,15 @@
+[[:b, 2]]
+#<Enumerator: {a: 1, b: 2}:drop_while>
+nil
+[[:a, 1], [:b, 2], [:c, 3]]
+[[:a, 1], [:b, 2]]
+[:b, 2]
+[[:b, 20]]
+[:b, 20]
+[]
+1200
+[4, 5]
+[1, 2, 3]
+[]
+#<Enumerator: 1..3:take_while>
+"iteration reached an end"

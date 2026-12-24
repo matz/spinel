@@ -5148,13 +5148,17 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         /* the builtin's own arity, by the class the receiver has at run
            time; the wrapper's parameters are the call sites' plumbing */
         int fallback = method_scope_arity(c, mi, &ar) ? ar : -1;
+        int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1;
         buf_puts(b, ", (sp_int)(");
         for (int q = 0; BAM_RECV_CLS[q]; q++) {
           int ba;
           if (!builtin_method_arity(BAM_RECV_CLS[q], disp, &ba)) continue;
+          /* (a program's reopening the class reaches answers for it: the def's arity, the fallback, as its
+             parameters are, emit_method_params_by_recv) */
+          if (cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], disp, builtin_method_owner(BAM_RECV_CLS[q], disp)) != -1)
+            continue;
           buf_puts(b, "("); emit_bam_recv_tst(c, q, tbr, disp, b); buf_printf(b, ") ? %d : ", ba);
         }
-        int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1;
         emit_priv_recv_arms(c, site, disp, PRA_ARITY, tbr, b);
         int na;
         CplanClassArm *arms = cplan_capture_class_arms(c, id, disp, &na);

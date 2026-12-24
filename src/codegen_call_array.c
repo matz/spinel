@@ -133,13 +133,6 @@ int array_fill_boxes_handle(Compiler *c, int id, int fill) {
   return repr_is_strbuf(repr_of(c, fill));
 }
 
-/* The inspect label of a blockless combinator's Enumerator, CRuby's
-   `combination(2)` or an argless `permutation`; `tn` holds the count. */
-static void emit_combinator_enum_label(const char *name, int argc, int tn, Buf *b) {
-  if (argc == 1) buf_printf(b, "sp_sprintf(\"%s(%%lld)\", (long long)_t%d)", name, tn);
-  else buf_printf(b, "SPL(\"%s\")", name);
-}
-
 /* The element bsearch / bsearch_index hands its block, into the parameter
    `bp` (renamed): a slot that holds its nil (RK_OPT, a number array
    whose elements can be nil) takes the element with it, where a plain read
@@ -1637,6 +1630,11 @@ int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* The runtime's number for a combination, a permutation or a repeated form (sp_enum_ary_combinator) */
+int combinator_kind(const char *name) {
+  return sp_streq(name, "permutation") ? 0 : sp_streq(name, "combination") ? 1 : sp_streq(name, "repeated_permutation") ? 2 : 3;
+}
+
 /* Array#combination / #permutation and their repeated forms without a block */
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
   static const ArrArm k_comb_arms[] = {
@@ -1651,24 +1649,10 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   const ArrArm *arm = ARR_ARM_FIND(k_comb_arms, name, argc);
   if (!arm || nt_ref(nt, id, "block") >= 0) return 0;
-  TyKind rt = x->rt;
-  if (rt == TY_POLY_ARRAY) {
-    int ta = ++g_tmp;
+  if (x->rt == TY_POLY_ARRAY && repr_as_ty(c, id) != TY_ENUMERATOR) {
     /* a poly-array receiver materializes the tuples where the call on them
-       answers alike (an_blockless_tuples_kept); elsewhere it answers the
-       Enumerator over them, labeled with the receiver and the call */
-    if (repr_as_ty(c, id) == TY_ENUMERATOR) {
-      int tn = ++g_tmp, te = ++g_tmp;
-      buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyArray", recv, ta, " ", b);
-      buf_printf(b, "sp_int _t%d = ", tn);
-      if (argc == 1) emit_int_expr(c, argv[0], b);
-      else buf_printf(b, "_t%d ? _t%d->len : 0", ta, ta);
-      buf_printf(b, "; sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_poly_array(sp_PolyArray_%s(_t%d, _t%d)));", te, arm->fn, ta, tn);
-      buf_printf(b, " SP_GC_ROOT(_t%d); sp_enum_with_src(_t%d, sp_box_poly_array(_t%d), ", te, te, ta);
-      emit_combinator_enum_label(name, argc, tn, b);
-      buf_puts(b, "); })");
-      return 1;
-    }
+       answers alike (an_blockless_tuples_kept) */
+    int ta = ++g_tmp;
     buf_printf(b, "({ sp_PolyArray *_t%d = ", ta); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_PolyArray_%s(_t%d, ", ta, arm->fn, ta);
     if (argc == 1) emit_int_expr(c, argv[0], b);
@@ -1676,44 +1660,15 @@ int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, "); })");
     return 1;
   }
-  if (rt == TY_INT_ARRAY) {
-    int ta = ++g_tmp, tc = ++g_tmp, tout = ++g_tmp, ti = ++g_tmp;
-    int tn = ++g_tmp, te = ++g_tmp;
-    buf_printf(b, "({ sp_IntArray *_t%d = ", ta); emit_recv_rooted(c, recv, ta, x->rt, b);
-    buf_printf(b, "sp_int _t%d = ", tn);
-    if (argc == 1) emit_int_expr(c, argv[0], b);
-    else buf_printf(b, "_t%d ? _t%d->len : 0", ta, ta);   /* argless permutation: full length */
-    buf_printf(b, "; sp_PtrArray *_t%d = sp_IntArray_%s(_t%d, _t%d", tc, arm->fn, ta, tn);
-    /* the combinations are only in this temp until the loop below boxes
-       them, and the array it boxes them into allocates first */
-    buf_printf(b, "); SP_GC_ROOT(_t%d);", tc);
-    buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tout, "");
-    buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)", ti, ti, tc, ti);
-    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_int_array(_t%d->data[_t%d]));", tout, tc, ti);
-    /* blockless: an Enumerator over those tuples (#3614) */
-    buf_printf(b, " sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_poly_array(_t%d)); SP_GC_ROOT(_t%d);", te, tout, te);
-    buf_printf(b, " sp_enum_with_src(_t%d, sp_box_int_array(_t%d), ", te, ta);
-    emit_combinator_enum_label(name, argc, tn, b);
-    buf_puts(b, "); })");
-    return 1;
-  }
-  /* any other element kind rides the boxed PolyArray implementation */
-  {
-    int ta = ++g_tmp, ts = ++g_tmp, tn = ++g_tmp, te = ++g_tmp;
-    buf_puts(b, "({ "); ts = hold_operand(c, recv, TY_POLY, 1, ts, 1, " ", b);
-    buf_printf(b, "sp_PolyArray *_t%d = sp_poly_to_poly_array(_t%d); SP_GC_ROOT(_t%d); sp_int _t%d = ", ta, ts, ta, tn);
-    if (argc == 1) emit_int_expr(c, argv[0], b);
-    else buf_printf(b, "_t%d ? _t%d->len : 0", ta, ta);
-    buf_printf(b, "; sp_Enumerator *_t%d = ", te);
-    buf_puts(b, "sp_Enumerator_new_from(sp_box_poly_array(");
-    buf_printf(b, "sp_PolyArray_%s(_t%d, _t%d", arm->fn, ta, tn);
-    buf_puts(b, ")))");
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_enum_with_src(_t%d, _t%d, ", te, te, ts);
-    emit_combinator_enum_label(name, argc, tn, b);
-    buf_puts(b, ")");
-    buf_puts(b, "; })");
-    return 1;
-  }
+  /* elsewhere an Enumerator that makes the tuples as it is walked (#3614) */
+  int kind = combinator_kind(name);
+  int ts = ++g_tmp, tn = ++g_tmp;
+  buf_puts(b, "({ "); ts = hold_operand(c, recv, TY_POLY, 1, ts, 1, " ", b);
+  buf_printf(b, "sp_int _t%d = ", tn);
+  if (argc == 1) emit_int_expr(c, argv[0], b);
+  else buf_puts(b, "0");
+  buf_printf(b, "; sp_enum_ary_combinator(_t%d, _t%d, %d, %d); })", ts, tn, kind, argc == 0);
+  return 1;
 }
 
 /* Reserve consecutive temporaries before rendering any operand. Each box

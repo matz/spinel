@@ -3621,6 +3621,7 @@ void nil_recv_check(const char *name, int t, Buf *b);
 void nil_recv_close(const char *name, int t, int has_value, Buf *b);
 int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b);
+int combinator_kind(const char *name);
 int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b);

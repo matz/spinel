@@ -20690,6 +20690,14 @@ sp_PolyArray *sp_poly_array_recv(sp_RbVal v, const char *m, int mut) {
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return NULL;  /* unreachable: sp_raise_nomethod does not return */
 }
+/* (k converts once v is known to be an Array) */
+sp_Enumerator *sp_poly_ary_combinator(sp_RbVal v, sp_RbVal k, int kind, sp_bool full) {
+  static const char *const names[] = { "permutation", "combination", "repeated_permutation", "repeated_combination" };
+  if (!sp_poly_face_array_ok(v)) sp_raise_nomethod(sp_nomethod_msg(names[kind], v));
+  SP_GC_ROOT_RBVAL(v);
+  sp_int n = full ? 0 : sp_poly_arg_int_chk(k);
+  return sp_enum_ary_combinator(sp_arr_res(v), n, kind, full);
+}
 sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     if (sp_poly_array_frozen(v)) sp_raise_frozen_array_at(v.v.p, v.cls_id);

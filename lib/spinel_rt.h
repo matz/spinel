@@ -1846,6 +1846,7 @@ static inline const char *sp_strface_b_box(sp_RbVal v) {
   return NULL;
 }
 const char *sp_obj_to_s_fallback(sp_RbVal v);
+const char *sp_to_s_or_desc(sp_RbVal v, sp_RbVal s);
 static inline const char *sp_class_val_user_bytes(sp_RbVal v, sp_RbVal (*fn)(sp_Class, int *),
                                                   size_t *length) {
   if (fn && v.cls_id != SP_CLASS_BY_NAME) {

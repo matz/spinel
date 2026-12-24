@@ -5345,6 +5345,25 @@ static void emit_main_capture_absent_raise(Compiler *c, int id, Buf *b) {
   buf_puts(b, "\", (unsigned long long)(uintptr_t)sp_main_self().v.p));");
 }
 
+/* ...and for a name no object has, on whatever the receiver is at run
+   time: main's singleton class for main, else as sp_nomethod_class_msg */
+static void emit_capture_never_made_raise(Compiler *c, int id, int recv, Buf *b) {
+  const char *mn = method_sym_arg(c, id);
+  int t = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", t);
+  if (recv >= 0) emit_boxed(c, recv, b);
+  else emit_call_self_boxed(c, id, b);
+  buf_printf(b, "; if (_t%d.v.p == sp_main_self().v.p) ", t);
+  emit_main_capture_absent_raise(c, id, b);
+  buf_puts(b, " sp_exc_stage_name(");
+  emit_str_literal(b, mn);
+  buf_puts(b, "); sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+  emit_str_literal(b, mn);
+  buf_printf(b, ", _t%d)); ", t);
+  emit_unread_value(c, id, b);
+  buf_puts(b, "; })");
+}
+
 /* See codegen_call_arms.h. (a pointer's NULL is cast to the C type: a
    Method's fields are read off the value, `.name`) */
 void emit_unread_value(Compiler *c, int id, Buf *b) {
@@ -5510,6 +5529,11 @@ static int emit_call_method_obj_arms_one(Compiler *c, int id, Buf *b, const Node
     buf_puts(b, " ");
     emit_unread_value(c, id, b);
     buf_puts(b, "; })");
+    return 1;
+  }
+  /* (a name nothing has, which the plan's receiver rules left open) */
+  if (plan.mi < 0 && cplan_capture_never_made(c, id)) {
+    emit_capture_never_made_raise(c, id, recv, b);
     return 1;
   }
   return emit_capture_plan(c, id, b, nt, name, recv, argc, argv, plan);

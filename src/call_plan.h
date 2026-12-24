@@ -3244,6 +3244,9 @@ int cplan_instance_bind_call(Compiler *c, int id);
    Where a removal leaves no target, the class named by NameError, else -1. */
 int cplan_fixed_instance(Compiler *c, int id, const char *sym);
 int cplan_missing_instance_class(Compiler *c, int id);
+/* Is capture id a `method` / `public_method` of a name no object has
+   (an_name_never_made): CRuby's NameError whatever the receiver is? */
+int cplan_capture_never_made(Compiler *c, int id);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */

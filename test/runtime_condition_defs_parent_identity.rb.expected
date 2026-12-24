@@ -1,0 +1,12 @@
+NameError
+undefined local variable or method 'm' for an instance of Right::Kid2
+:mine
+NameError
+undefined local variable or method 'gone' for an instance of C
+NameError
+undefined local variable or method 'far' for an instance of Z::Kid
+false
+:near
+:outer
+:outer
+:around

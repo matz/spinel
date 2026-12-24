@@ -487,6 +487,8 @@ static inline int const_recv_is_value(Compiler *c, int recv) {
    the tree or the keys change. */
 int const_writes_head(Compiler *c, const char *key);
 int const_writes_next(Compiler *c, int node);
+/* the plain `K::X = v` writes of the key, chained by const_writes_next too */
+int const_path_writes_head(Compiler *c, const char *key);
 /* The one write of the constant `name`, a plain `name = v` or a top-level
    path write, where the program writes the name once; -1 otherwise. */
 int const_writes_single(Compiler *c, const char *name);
@@ -1545,6 +1547,7 @@ void gvar_writes_free(Compiler *c);   /* the names gvar_has_write kept (analyze_
 typedef struct ElabNames ElabNames;
 void elab_names_end(ElabNames *nx);
 int elab_class_named(Compiler *c, ElabNames *nx, int node);   /* the program class a constant read names wherever its lookup finds one, -1 for none known */
+int elab_declared_class_read(Compiler *c, int node);
 int elab_class_candidates(Compiler *c, int node, int **out);   /* the classes a constant read the record cannot settle may name, in a buffer *out the caller frees; -1 for no bounded answer */
 int elab_class_ref_one(Compiler *c, int node);   /* the one class every write a read the record cannot settle may end in makes; -1 for none */
 /* the node -> class map: the class class or module header `node` opens,

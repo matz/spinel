@@ -544,6 +544,8 @@ int a_call_lifts_block(Compiler *c, int id) {
   int cls, class_recv, have_rt = 0;
   TyKind cached_rt = TY_UNKNOWN;
   int mi = a_block_call_target(c, id, 0, &cls, &class_recv, &have_rt, &cached_rt);
+  /* (an object whose class has none runs Object's or Kernel's method) */
+  if (mi < 0 && recv >= 0 && have_rt && ty_is_object(cached_rt)) mi = a_block_call_target(c, id, 1, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
     /* self may be an instance of a subclass whose override of the method
        takes the block (a Phlex component's view_template): the call then

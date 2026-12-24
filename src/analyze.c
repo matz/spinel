@@ -4472,6 +4472,7 @@ void qualify_colliding_reads(Compiler *c) {
       if ((!nt_is_const_ref_kind(k)) || (qc_def_cpath && qc_def_cpath[i])) continue;
       const char *w = nt_str(nt, i, "name");
       int ci = elab_class_named(c, &nx, i);
+      if (ci < 0) ci = elab_declared_class_read(c, i);
       const char *cn = ci >= 0 ? c->classes[ci].name : NULL;
       if (!cn || !w || sp_streq(cn, w) || !sp_streq(qc_c_leaf(cn), w)) continue;
       if (nrn == crn) {
@@ -27796,9 +27797,12 @@ static int oa_super_may_reach_object(Compiler *c, int rc, const char *sn, int cm
    top-level def, only a super that runs on up to Object
    (oa_super_may_reach_object). */
 static int oa_super_may_reach(Compiler *c, const OaSupers *su, const Scope *m) {
+  /* (a mixin's copy behind an override, "__inc 0 name", is what a super of the name runs) */
+  const char *mn = m->name;
+  if (mn && !strncmp(mn, "__inc ", 6) && strchr(mn + 6, ' ')) mn = strchr(mn + 6, ' ') + 1;
   for (int i = 0; i < su->n; i++) {
     const char *sn = su->name[i];
-    if (sn && !(m->name && sp_streq(m->name, sn)) && !(m->alias_of && sp_streq(m->alias_of, sn))) continue;
+    if (sn && !(mn && sp_streq(mn, sn)) && !(m->alias_of && sp_streq(m->alias_of, sn))) continue;
     int rc = su->cls[i], mc = m->class_id;
     if (rc < 0 || comp_class_is_module(c, &c->classes[mc < 0 ? rc : mc])) return 1;
     if (mc < 0) {
@@ -28073,6 +28077,15 @@ static int oa_no_thread_value_read_scan(Compiler *c) {
   }
   return 1;
 }
+/* whether a method of the program's named `name` yields: a call to one has the block's value for its own, where a
+   builtin like each answers its receiver */
+static int oa_program_yields_under(Compiler *c, const char *name) {
+  for (int i = 0; name && i < c->nscopes; i++)
+    if (c->scopes[i].yields && c->scopes[i].name && sp_streq(c->scopes[i].name, name) && !comp_scope_is_prelude(c, i))
+      return 1;
+  return 0;
+}
+
 static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, int v, int depth) {
   const NodeTable *nt = c->nt;
   /* the nodes the walk is asking about: one met again is a value that
@@ -28091,6 +28104,12 @@ static int oa_call_value_dropped(Compiler *c, const int *par, OaSpelled *named, 
     const char *dn = nt_str(nt, up.parent, "name");
     int ms = -1;
     for (int i = 0; i < c->nscopes && ms < 0; i++) if (c->scopes[i].def_node == up.parent) ms = i;
+    /* (a method that answers a yielding call's block value returns the table
+       in its own C result, which stays the boxed Array: no return slot
+       follows it there) */
+    if (ms >= 0 && !c->scopes[ms].yields && c->scopes[ms].ret == TY_POLY_ARRAY && nt_kind(nt, v) == NK_CallNode &&
+        nt_kind(nt, nt_ref(nt, v, "block")) == NK_BlockNode && oa_program_yields_under(c, nt_str(nt, v, "name")))
+      return 0;
     return dn && ms >= 0 && !oa_entered_unseen(&c->scopes[ms]) &&
            oa_name_only_dropped_calls(c, par, named, dn, depth + 1, c->scopes[ms].class_id, c->scopes[ms].is_cmethod);
   }
@@ -39144,10 +39163,14 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
      only after inference (widen_nullable_keyed_hash_literals), and a
      parameter it is the default of, or a method answering it, would keep
      a plain Integer slot */
-  if (nt_kind(nt, v) == NK_ConstantReadNode) {
+  if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
     const char *cn = const_key_at(c, v);
     LocalVar *k = cn ? comp_const(c, cn) : NULL;
     if (!k || (k->type != TY_INT && k->type != TY_FLOAT && k->type != TY_POLY)) return 0;
+    /* (`MAX = Other::MAX` reads the constant it writes: a chain that long holds no nil of its own) */
+    static int deep;
+    if (deep > 8) return 0;
+    deep++;
     /* Its `NAME = v` writes, from the key's chain (newest first), asked
        oldest first as the kind list ran. A copy: a question may rebuild
        the index. (The kind-list walk tested each key at its visit, so a
@@ -39163,6 +39186,16 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     int r = 0;
     for (int i = 0; i < nw && !r; i++) r = nullable_int_value(c, nt_ref(nt, ws[i], "value"));
     if (ws != wb) free(ws);
+    /* (and `K::X = v`, listed apart; a copy, as above) */
+    int np = 0;
+    for (int w = const_path_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) np++;
+    int pb[16], *ps = np <= 16 ? pb : sp_xmalloc(sizeof(int) * (size_t)np);
+    if (!ps) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    at = np;
+    for (int w = const_path_writes_head(c, cn); w >= 0; w = const_writes_next(c, w)) ps[--at] = w;
+    for (int i = 0; i < np && !r; i++) r = nullable_int_value(c, nt_ref(nt, ps[i], "value"));
+    if (ps != pb) free(ps);
+    deep--;
     return r;
   }
   /* `(e)` is e, and a parenthesized sequence `(y = a[i]; y)` is its last
@@ -40792,12 +40825,15 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
      value) holds it boxed: a constant has no nil flag of its own. Its reads,
      anywhere, re-infer against the box. */
   int const_widened = 0;
-  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+  static const NodeKind cw[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };   /* (`K::X = v` too) */
+  for (int k = 0; k < 2; k++)
+  NT_FOREACH_KIND(nt, cw[k], id) {
     const char *cn = const_key_at(c, id);
     int v = nt_ref(nt, id, "value");
     LocalVar *cv = cn ? comp_const(c, cn) : NULL;
     if (!cv || v < 0 || (!ty_is_int_or_float(cv->type))) continue;
-    if (!nullable_int_value(c, v)) continue;
+    /* (under promote a path write's value may be boxed already) */
+    if (!nullable_int_value(c, v) && !(k == 1 && infer_type(c, v) == TY_POLY)) continue;
     lv_set_type(cv, TY_POLY); const_widened = 1;
     comp_set_ntype(c, id, TY_POLY);
   }
@@ -40806,7 +40842,8 @@ static void widen_nullable_keyed_hash_literals(Compiler *c) {
      widening, and a plain slot assigned the box did not build (#8575) */
   for (int again = const_widened; again; ) {
     again = 0;
-    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, cw[k], id) {
       const char *cn = const_key_at(c, id);
       int v = nt_paren_single(nt, nt_ref(nt, id, "value"));
       LocalVar *cv = cn ? comp_const(c, cn) : NULL;
@@ -43119,7 +43156,11 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
   }
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     const char *cn = const_recv_builtin_name(c, r);
-    if (!cn || const_node_class_index(c, r) >= 0 || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
+    /* (a reopening of the builtin takes the name only where it defines it) */
+    int ci = cn ? const_node_class_index(c, r) : -1;
+    if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
+                  call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
+    if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
     if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
@@ -43654,6 +43695,8 @@ static int kwb_unknown_literal(NodeTable *nt, int row, int kh) {
   if (en < 1) return -1;
   int unknown = 0;
   for (int i = 0; i < en; i++) {
+    /* (a `**` beside another element: its keys are read with the rest as the call runs) */
+    if (en > 1 && nt_kind(nt, el[i]) == NK_AssocSplatNode && nt_ref(nt, el[i], "value") >= 0) { unknown = 1; continue; }
     int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
     if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return -1;
     if (!kwb_is(nt_str(nt, key, "value"), kwb_rows[row][1])) unknown = 1;

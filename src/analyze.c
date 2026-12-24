@@ -56033,6 +56033,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_to_enum", desugar_to_enum(c));                  /* recv.to_enum(:m) -> generator/blockless */
     ch |= AN_PASS("type_block_rest_params", type_block_rest_params(c));           /* |*rest| locals are poly arrays */
     ch |= AN_PASS("desugar_public_method", desugar_public_method(c));            /* recv.public_method(:m) -> recv.method(:m) */
+    ch |= AN_PASS("desugar_lister_flag_arg", desugar_lister_flag_arg(c));        /* K.instance_methods(x) -> (x ? K.instance_methods(true) : K.instance_methods(false)) */
     ch |= AN_PASS("desugar_class_eval_value", desugar_class_eval_value(c));
     ch |= AN_PASS("desugar_instance_eval_builtin", desugar_instance_eval_builtin(c));    /* "s".instance_eval { m } -> splice on a temp */
     ch |= AN_PASS("desugar_builtin_class_var_recv", desugar_builtin_class_var_recv(c));   /* k = Array; k.new(..) -> Array.new(..) */

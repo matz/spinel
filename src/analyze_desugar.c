@@ -7560,6 +7560,66 @@ static int public_method_own_def(Compiler *c, int id) {
   return 0;
 }
 
+/* A lister of methods whose one argument, the inherit flag, the run
+   decides (`K.protected_instance_methods(x)`, `k.public_instance_methods(o.v)`):
+   the call becomes `(f = x; f ? K.m(true) : K.m(false))`, the flag held
+   as an operand is (sd_hold_call_operands), so each arm is a lister of a
+   literal flag, which the emitters answer; the call as written was
+   refused, or raised NoMethodError on a class value. Not a name the
+   program defines a method of, whose def is handed the value itself. */
+static int is_flag_lister_name(const char *nm) {
+  static const char *const names[] = {
+    "instance_methods", "public_instance_methods", "private_instance_methods", "protected_instance_methods",
+    "methods", "public_methods", "private_methods", "protected_methods", "singleton_methods", NULL };
+  for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+int desugar_lister_flag_arg(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  int *calls, ncalls = an_calls_named_if(c, is_flag_lister_name, nt->count, &calls);
+  for (int q = 0; q < ncalls; q++) {
+    int id = calls[q];
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int argc; const int *argv = nt_call_args(nt, id, &argc);
+    if (argc != 1) continue;
+    NodeKind ak = nt_kind(nt, argv[0]);
+    if (ak == NK_TrueNode || ak == NK_FalseNode || ak == NK_NilNode || ak == NK_SplatNode || ak == NK_KeywordHashNode ||
+        ak == NK_BlockArgumentNode || ak == NK_ForwardingArgumentsNode)
+      continue;
+    int ncc = 0;
+    comp_cmethod_candidates(c, nm, &ncc);
+    if (an_user_defines_method(c, nm) || ncc > 0) continue;   /* (nor a `def self.methods` of the program's) */
+    /* (a read of a variable or a constant only: a receiver that runs code is left as written, held, its class a
+       value's the facts may not bound, where the call on it is refused now; and self, a class body's, whose arms
+       the body's lowering does not see) */
+    int recv = nt_ref(nt, id, "receiver");
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_ConstantReadNode) continue;
+    int base = nt->count, *pre = NULL;
+    int np = sd_hold_call_operands(c, id, &pre, 0);
+    if (np < 0) { free(pre); continue; }
+    argv = nt_call_args(nt, id, &argc);
+    int flag = nt_clone_subtree(nt, argv[0]);
+    int arm[2];
+    for (int i = 0; i < 2; i++) {
+      arm[i] = nt_clone_subtree(nt, id);
+      int lit = nt_new_node(nt, i == 0 ? "TrueNode" : "FalseNode");
+      nt_node_set_ref(nt, arm[i], "arguments", ast_args(nt, &lit, 1));
+    }
+    pre[np] = disp_choose(nt, flag, arm[0], arm[1]);
+    int body = ast_stmts(nt, pre, np + 1);
+    free(pre);
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
+    nt_node_set_ref(nt, id, "body", body);
+    comp_stamp_scope_from(c, base, id);
+    changed = 1;
+  }
+  free(calls);
+  return changed;
+}
+
 int desugar_public_method(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

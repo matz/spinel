@@ -61345,6 +61345,149 @@ int desugar_singleton_body_ivars(Compiler *c) {
   return changed;
 }
 
+/* The classes whose singleton has a visibility word, undef_method or remove_method, which the written-out defs do
+   not all follow: their accessors stay as written. */
+typedef struct {
+  SpStrSet taint, up, down;
+  const char **sub, **sup;   /* each `class Sub < Sup` */
+  int n, cap, all;           /* all: one stands where the class is not known */
+  SpStrSet called;           /* the names a method body calls on itself */
+  int *sc; const char **sccls; int nsc, capsc;   /* each `class << X` and the class it opens */
+} SraScan;
+
+static void sra_walk(const NodeTable *nt, int id, const char *cls, int sclass, int in_def, SraScan *x) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    cls = scg_const_name(nt, nt_ref(nt, id, "constant_path"));
+    sclass = 0;
+    int sup = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+    if (cls && sn) {
+      if (x->n == x->cap) {
+        x->cap = x->cap ? x->cap * 2 : 16;
+        x->sub = sp_xrealloc(x->sub, (size_t)x->cap * sizeof *x->sub);
+        x->sup = sp_xrealloc(x->sup, (size_t)x->cap * sizeof *x->sup);
+      }
+      x->sub[x->n] = cls; x->sup[x->n++] = sn;
+    }
+  }
+  else if (k == NK_SingletonClassNode) {
+    int e = nt_ref(nt, id, "expression");
+    if (e >= 0 && nt_is_const_ref_kind(nt_kind(nt, e))) cls = nt_str(nt, e, "name");
+    else if (e < 0 || nt_kind(nt, e) != NK_SelfNode) cls = NULL;
+    sclass = 1;
+    if (x->nsc == x->capsc) {
+      x->capsc = x->capsc ? x->capsc * 2 : 16;
+      x->sc = sp_xrealloc(x->sc, (size_t)x->capsc * sizeof *x->sc);
+      x->sccls = sp_xrealloc(x->sccls, (size_t)x->capsc * sizeof *x->sccls);
+    }
+    x->sc[x->nsc] = id; x->sccls[x->nsc++] = cls;
+  }
+  else if (k == NK_DefNode) in_def = 1;
+  int hides = k == NK_UndefNode && sclass;
+  const char *on = cls;
+  if (k == NK_CallNode) {
+    const char *m = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (m && in_def && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) sp_strset_add_copy(&x->called, m, 16);
+    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) {
+      int ac; const int *av = nt_call_args(nt, id, &ac);
+      m = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+    }
+    int word = m && (sp_streq(m, "private") || sp_streq(m, "public") || sp_streq(m, "protected") ||
+                     sp_streq(m, "undef_method") || sp_streq(m, "remove_method"));
+    if (word && r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_str(nt, r, "name") &&
+        sp_streq(nt_str(nt, r, "name"), "singleton_class")) {
+      r = nt_ref(nt, r, "receiver");
+      hides = 1;
+    }
+    else if (word && sclass) hides = 1;
+    else if (m && (sp_streq(m, "private_class_method") || sp_streq(m, "public_class_method"))) hides = 1;
+    /* (and `Class.new(C)`, whose instance variables are its own) */
+    if (m && sp_streq(m, "new") && r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && nt_str(nt, r, "name") &&
+        sp_streq(nt_str(nt, r, "name"), "Class")) {
+      int ac; const int *av = nt_call_args(nt, id, &ac);
+      if (ac == 1 && nt_is_const_ref_kind(nt_kind(nt, av[0]))) { hides = 1; on = nt_str(nt, av[0], "name"); r = -1; }
+    }
+    if (hides && r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) on = nt_str(nt, r, "name");
+    else if (hides && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !sclass) on = NULL;
+  }
+  if (hides) {
+    if (on) sp_strset_add_copy(&x->taint, on, 16);
+    else x->all = 1;
+  }
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) sra_walk(nt, ch, cls, sclass, in_def, x);
+}
+
+/* The tainted classes, their subclasses (down) and their ancestors (up). A class is declared after its
+   superclass, so one pass each way settles a chain; a reopened order takes another. */
+static void sra_close(SraScan *x) {
+  for (int again = 1; again; ) {
+    again = 0;
+    for (int i = 0; i < x->n; i++)
+      if ((sp_strset_has(&x->taint, x->sup[i]) || sp_strset_has(&x->down, x->sup[i])) && !sp_strset_has(&x->down, x->sub[i])) {
+        sp_strset_add_copy(&x->down, x->sub[i], 16); again = 1;
+      }
+  }
+  for (int again = 1; again; ) {
+    again = 0;
+    for (int i = x->n - 1; i >= 0; i--)
+      if ((sp_strset_has(&x->taint, x->sub[i]) || sp_strset_has(&x->up, x->sub[i])) && !sp_strset_has(&x->up, x->sup[i])) {
+        sp_strset_add_copy(&x->up, x->sup[i], 16); again = 1;
+      }
+  }
+}
+
+static int sra_hidden(const SraScan *x, const char *nm) {
+  return x->all || !nm || sp_strset_has(&x->taint, nm) || sp_strset_has(&x->up, nm) || sp_strset_has(&x->down, nm);
+}
+
+/* `class << self; attr_accessor :name` names a reader Class, Module or Object already answer: a class value's
+   `name`, `to_s` or `superclass` reads a class method of the program's, not a singleton accessor's slot, so the
+   attr_* call is made the defs it stands for. */
+int desugar_singleton_reflect_attrs(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  SraScan x = {0};
+  int any = 0;
+  for (int id = 0; id < n0 && !any; id++) any = nt_kind(nt, id) == NK_SingletonClassNode;
+  if (!any) return 0;
+  sra_walk(nt, nt->root_id, NULL, 0, 0, &x);
+  sra_close(&x);
+  for (int s = 0; s < x.nsc; s++) {
+    int id = x.sc[s];
+    if (sra_hidden(&x, x.sccls[s])) continue;
+    int body = nt_ref(nt, id, "body"), bn = 0;
+    const int *bs = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    int *out = NULL, nout = 0, hit = 0;
+    for (int k = 0; k < bn; k++) {
+      int call = bs[k], reflects = 0;
+      const char *cn = nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (cn && is_attr_reader_family(cn)) {
+        int ac; const int *av = nt_call_args(nt, call, &ac);
+        for (int i = 0; i < ac && !reflects; i++) {
+          const char *sym = nt_kind(nt, av[i]) == NK_SymbolNode ? nt_str(nt, av[i], "value") : NULL;
+          /* (not the two every object's own answers, nor one a method of the program reads on itself) */
+          reflects = sym && (builtin_module_method_known(sym) || builtin_object_method_known(sym)) &&
+                     !sp_streq(sym, "hash") && !sp_streq(sym, "object_id") &&
+                     (sp_streq(sym, "name") || sp_streq(sym, "to_s") || sp_streq(sym, "inspect") || !sp_strset_has(&x.called, sym));
+        }
+      }
+      if (reflects && biv_attr_defs(nt, call, &out, &nout)) { hit = 1; bs = nt_arr(nt, body, "body", &bn); continue; }
+      xc_push(&out, &nout, call);
+      bs = nt_arr(nt, body, "body", &bn);   /* (a def made above may have moved the arrays) */
+    }
+    if (hit) { nt_node_set_arr(nt, body, "body", out, nout); changed = 1; }
+    free(out);
+  }
+  sp_strset_free_owned(&x.taint); sp_strset_free_owned(&x.up); sp_strset_free_owned(&x.down); sp_strset_free_owned(&x.called);
+  free(x.sub); free(x.sup); free(x.sc); free(x.sccls);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 static int biv_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* rbself_module_host_in's strict answer for every module, from one walk of
    the program: asked per module, its walks (the reads of the name, every

@@ -2721,8 +2721,11 @@ static int emit_poly_cls_value_builtin(Compiler *c, int id, const char *name, in
      its String/nil answer when cls_reader_is_boxed(c, id) (cls_reader_box_open);
      otherwise (non-poly node type, or argument-arity error returning NULL
      bytes via emit_class_name_reader_arity) it answers raw bytes to box below. */
-  if (pr.result.as_ty == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
-      !cls_reader_is_boxed(c, id) && (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
+  /* (a text that boxed is not boxed again, whatever face the node has outside the probe) */
+  int boxed = t && (strncmp(t, "sp_box_nullable_str_new(", 24) == 0 || strncmp(t, "sp_box_str_new(", 15) == 0);
+  if (boxed) pr.result = repr_rendered(c, TY_POLY, 0);
+  else if (pr.result.as_ty == TY_POLY && (is_class_name_name(name) || is_to_s_name(name) || is_inspect_name(name)) &&
+           !cls_reader_is_boxed(c, id) && (argc == 0 || class_name_reader_argc_raises(c, id, name, argc, argv)))
     pr.result = repr_rendered(c, TY_STRING, 0);
   TyKind got = pr.result.as_ty;
   /* an answer that can itself raise NoMethodError is the Class emitter's
@@ -18854,6 +18857,16 @@ int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, i
    the classes that refuse the count, beside others that take it (the guard,
    which leaves those to the dispatch), where the call's type asks that
    every class refuse it. */
+/* Is `name` the program's only as class methods taking no parameters (`def self.name`)? A boxed Symbol or String
+   still refuses the count there, and a class value raises it from its own method. */
+static int only_paramless_cmethods(Compiler *c, const char *name) {
+  if (comp_name_answered(c, name, 0)) return 0;
+  int n = 0;
+  const PolyCand *cm = comp_cmethod_candidates(c, name, &n);
+  for (int i = 0; i < n; i++)
+    if (c->scopes[cm[i].mi].nparams) return 0;
+  return n > 0;
+}
 static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int partial, const char **tests,
                            char exps[][32]) {
   const NodeTable *nt = c->nt;
@@ -18865,7 +18878,8 @@ static int poly_arity_plan(Compiler *c, int id, int non_nil, int mm_aside, int p
      every class passes as one; one it counts as nothing would change the
      count the guard words) */
   if (with_block < 0 || (kwh && cplan_hash_positionals(c, id, 1) != 1)) return 0;
-  if (cplan_recv_user_defines(c, name) || call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
+  if ((cplan_recv_user_defines(c, name) && !(argc > 0 && !kwh && only_paramless_cmethods(c, name))) ||
+      call_target(c, id, -1, name, CT_TOP, NULL) >= 0) return 0;
   /* a method_missing anywhere: the classes whose chain answers it, or every
      class while the chain memo cannot be trusted */
   int nmm = 0;

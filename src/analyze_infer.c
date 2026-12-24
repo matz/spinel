@@ -12304,6 +12304,12 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
+  /* (... and a walk that answers an Enumerator without a block, its block
+     argument one that may be nil: the answer is that Enumerator or the
+     walk's, boxed, emit_enum_proc_call) */
+  if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) && !nt_safe_nav(nt, id) &&
+      enum_proc_blockless_enum(name) && poly_enum_op_for(name) && an_fwd_block_may_be_nil(c, id))
+    { *out = TY_POLY; return 1; }
   /* a poly receiver's walk of the iterator a forwarded `&blk` drives hands back the boxed receiver as the literal block's does */
   if (recv >= 0 && argc == 0 && infer_type(c, recv) == TY_POLY && nt_ref(nt, id, "block") >= 0 &&
       nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&

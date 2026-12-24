@@ -875,7 +875,11 @@ static int raise_const_read_early(Compiler *c, int node) {
   NodeKind k = nt_kind(c->nt, node);
   if (!nt_is_const_ref_kind(k)) return 0;
   HolderRef ch;
-  return holder_const_slot(c, node, const_key_at(c, node), &ch) && ch.lv->const_early;
+  if (holder_const_slot(c, node, const_key_at(c, node), &ch)) return ch.lv->const_early;
+  /* (a name the program defines nowhere, and no builtin's, `raise Ex, "m"`: the read raises its NameError first) */
+  const char *nm = k == NK_ConstantReadNode ? nt_str(c->nt, node, "name") : NULL;
+  return nm && const_node_class_index(c, node) < 0 && !holder_const(c, -1, nm, NULL) && !is_builtin_class_name(nm) &&
+         !is_exc_name(nm) && !const_node_match_class_name(c, node);
 }
 static const char *exc_const_class_name(Compiler *c, int node) {
   const char *n = const_node_match_class_name(c, node);

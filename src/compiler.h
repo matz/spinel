@@ -4006,6 +4006,7 @@ static inline int comp_ty_value_obj(const Compiler *c, TyKind t) {
 /* 1 for a call that hands out one ELEMENT of a container (see compiler.c). */
 int container_elem_read_p(const NodeTable *nt, int id);
 const char *poly_enum_op_for(const char *name);
+int enum_proc_blockless_enum(const char *name);
 int poly_blk_prearm_name(const char *name);
 /* 1 for an Array iterator outside the poly surface that a poly dispatch's
    default arm serves by re-entering the builtin call with the block, given

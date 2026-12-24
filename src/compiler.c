@@ -8642,6 +8642,17 @@ int container_elem_read_p(const NodeTable *nt, int id) {
   return 0;
 }
 
+/* The walks of poly_enum_op_for that answer an Enumerator when called
+   without a block (sum, count, any?, uniq, to_h, min and max answer a value) */
+int enum_proc_blockless_enum(const char *name) {
+  static const char *const N[] = { "each", "each_with_index", "map", "collect", "select", "filter", "find_all",
+                                   "reject", "find", "detect", "find_index", "sort_by", "each_entry", "each_pair",
+                                   "each_key", "each_value", "reverse_each", "transform_keys", "transform_values",
+                                   "transform_keys!", "transform_values!", "select!", "filter!", "reject!",
+                                   "keep_if", "delete_if", "min_by", "max_by", NULL };
+  for (int i = 0; N[i]; i++) if (sp_streq(N[i], name)) return 1;
+  return 0;
+}
 const char *poly_enum_op_for(const char *name) {
   static const struct { const char *nm, *op; } PEN[] = {
     {"each","SP_PENUM_EACH"}, {"each_with_index","SP_PENUM_EACH_WITH_INDEX"},

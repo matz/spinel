@@ -590,10 +590,102 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
 spinel: 2 refusals, nothing written
+== test/reject/body_mixin_each_alias_element.rb [default] rc=1
+spinel: test/reject/body_mixin_each_alias_element.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_alias_element.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_alias_element.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_aliased_list.rb [default] rc=1
 spinel: test/reject/body_mixin_each_aliased_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_aliased_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_each_aliased_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_alias_class.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_alias_class.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_alias_class.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_alias_class.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_computed_define.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_computed_define.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_computed_define.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_computed_define.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_computed_send.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_computed_send.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_computed_send.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_computed_send.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_const_get.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_const_get.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_const_get.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_const_get.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_prepended.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_prepended.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_prepended.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_prepended.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_reopen_prepend.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_reopen_prepend.rb:9: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_reopen_prepend.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_reopen_prepend.rb:9: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_send.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_send.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_send.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_send.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_undef.rb [default] rc=1
+spinel: test/reject/body_mixin_each_array_undef.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_array_undef.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_array_undef.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_block_sees_later.rb [default] rc=1
+spinel: test/reject/body_mixin_each_block_sees_later.rb:5: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_block_sees_later.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_block_sees_later.rb:5: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_computed_const_set.rb [default] rc=1
+spinel: test/reject/body_mixin_each_computed_const_set.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_computed_const_set.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_computed_const_set.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_conditional_module.rb [default] rc=1
+spinel: test/reject/body_mixin_each_conditional_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_conditional_module.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_conditional_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_freeze_alias.rb [default] rc=1
+spinel: test/reject/body_mixin_each_freeze_alias.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_freeze_alias.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_freeze_alias.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_freeze_define.rb [default] rc=1
+spinel: test/reject/body_mixin_each_freeze_define.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_freeze_define.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_freeze_define.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_asks.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_asks.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_asks.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_asks.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_computed_name.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_computed_name.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_computed_name.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_computed_name.rb:8: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_mixes_asking.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_mixes_asking.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_mixes_asking.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_mixes_asking.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_op_write.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_op_write.rb:11: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_op_write.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_op_write.rb:11: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_sees_later.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_sees_later.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_sees_later.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_sees_later.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_string_name.rb [default] rc=1
+spinel: test/reject/body_mixin_each_hook_string_name.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_hook_string_name.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_hook_string_name.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_include_alias.rb [default] rc=1
+spinel: test/reject/body_mixin_each_include_alias.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_include_alias.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_include_alias.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_inherited_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_inherited_list.rb:10: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_inherited_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_inherited_list.rb:10: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_late_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_late_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_late_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_late_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_local_list.rb [default] rc=1
 spinel: test/reject/body_mixin_each_local_list.rb:5: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_local_list.rb [promote] rc=1
@@ -602,14 +694,30 @@ spinel: test/reject/body_mixin_each_local_list.rb:5: a mixin of a module a block
 spinel: test/reject/body_mixin_each_mutated_list.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_mutated_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_each_mutated_list.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
-== test/reject/body_mixin_each_shadowed_module.rb [default] rc=1
-spinel: test/reject/body_mixin_each_shadowed_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
-== test/reject/body_mixin_each_shadowed_module.rb [promote] rc=1
-spinel: test/reject/body_mixin_each_shadowed_module.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_nested_header.rb [default] rc=1
+spinel: test/reject/body_mixin_each_nested_header.rb:12: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_nested_header.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_nested_header.rb:12: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_own_array_plus.rb [default] rc=1
+spinel: test/reject/body_mixin_each_own_array_plus.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_own_array_plus.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_own_array_plus.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_removed_const.rb [default] rc=1
+spinel: test/reject/body_mixin_each_removed_const.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_removed_const.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_removed_const.rb:7: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_unfrozen_read_list.rb [default] rc=1
+spinel: test/reject/body_mixin_each_unfrozen_read_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_each_unfrozen_read_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_each_unfrozen_read_list.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_unseen_list.rb [default] rc=1
 spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_unseen_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
+== test/reject/body_mixin_splat_unfrozen_list.rb [default] rc=1
+spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/body_mixin_splat_unfrozen_list.rb [promote] rc=1
+spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
 spinel: 1 refusal, nothing written

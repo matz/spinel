@@ -21136,7 +21136,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
       if (ccn) buf_puts(&cb, "; })");
       if (sized) {
         buf_puts(&cb, "; ");
-        emit_user_nosize_mark(c, id, tv, te, &cb);
+        emit_cycle_size_mark(c, id, tv, te, &cb);
         buf_printf(&cb, "_t%d; })", te);
       }
       if (boxed_cycle) emit_boxed_text(c, TY_ENUMERATOR, cb.p, b);

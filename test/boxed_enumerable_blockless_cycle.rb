@@ -9,11 +9,6 @@ class Nums
   def initialize(*xs) = @xs = xs
   def each = @xs.each { |x| yield x }
 end
-class Own
-  include Enumerable
-  def each; yield 1; yield 2; end
-  def size = 2
-end
 class Sub < Nums; end
 class Endless
   include Enumerable
@@ -38,10 +33,42 @@ def go(x)
 end
 go(Box.new(Nums.new(1, 2)).v)
 go(Box.new(Sub.new(1, 2)).v)
-go(Box.new(Own.new).v)
 go(Box.new([1, 2]).v)
 t { Box.new("a").v.cycle }
 t { Box.new(Nums.new).v.cycle.first(2) }
 t { Box.new(Endless.new).v.cycle.first(3) }
 t { Box.new(Plain.new).v.cycle }
 t { Box.new(Struct.new(:a, :b).new(1, 2)).v.cycle.first(3) }
+
+# a counted cycle runs #each only as far as it is read, too
+class Told
+  include Enumerable
+  def each; puts "each"; yield 1; yield 2; end
+end
+t { Box.new(Endless.new).v.cycle(2).first(3) }
+t { Box.new(Endless.new).v.cycle(2).lazy.map { |v| v * 2 }.first(2) }
+t { Box.new(Endless.new).v.cycle(2).size }
+def counted(x)
+  t { x.cycle(3).first(5) }
+  t { x.cycle(0).to_a }
+  t { x.cycle(-1).to_a }
+  t { x.cycle(1).to_a }
+  e = x.cycle(2)
+  t { [e.next, e.next, e.next, e.next] }
+  t { begin; e.next; rescue StopIteration => s; [s.result]; end }
+  t { [e.to_a, e.to_a] }
+  t { x.cycle(2).with_index.to_a }
+end
+counted(Box.new(Told.new).v)
+t { Box.new(Nums.new).v.cycle(3).to_a }
+Pair = Struct.new(:a, :b)
+t { x = Box.new(Pair.new(1, 2)).v; [x.cycle.size, x.cycle(3).size, x.cycle(0).size, x.cycle(2).to_a] }
+
+# a class with a size of its own
+class Sized
+  include Enumerable
+  def each; yield 1; yield 2; end
+  def size = 2
+end
+t { Box.new(Sized.new).v.cycle.first(5) }
+t { Box.new(Sized.new).v.cycle(2).to_a }

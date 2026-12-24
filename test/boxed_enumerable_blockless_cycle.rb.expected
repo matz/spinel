@@ -31,19 +31,29 @@ Infinity
 [1, 2, 1]
 [1, 2, 1]
 [[1, 0], [2, 1], [1, 2]]
-[1, 2, 1, 2, 1]
-Enumerator
-Infinity
-[1, 2, 1, 2]
-4
-[1, 2, 1, 2]
-[1, 2, 1, 2, 1]
-1
-[1, 2, 1]
-[1, 2, 1]
-[[1, 0], [2, 1], [1, 2]]
 NoMethodError: undefined method 'cycle' for an instance of String
 []
 [1, 2, 3]
 NoMethodError: undefined method 'cycle' for an instance of Plain
 [1, 2, 1]
+[1, 2, 3]
+[2, 4]
+nil
+each
+[1, 2, 1, 2, 1]
+[]
+[]
+each
+[1, 2]
+each
+[1, 2, 1, 2]
+[nil]
+each
+each
+[[1, 2, 1, 2], [1, 2, 1, 2]]
+each
+[[1, 0], [2, 1], [1, 2], [2, 3]]
+[]
+[Infinity, 6, 0, [1, 2, 1, 2]]
+[1, 2, 1, 2, 1]
+[1, 2, 1, 2]

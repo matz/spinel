@@ -16688,7 +16688,7 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
   /* a program's Enumerable: its #each run only as far as the cycle is read, where it can be, and its items otherwise
-     (its size, where the class has none, is the call's to say: emit_user_nosize_mark) */
+     (its size, from the class's, is the call's to say: emit_cycle_size_mark) */
   if (sp_poly_is_user_obj(v)) {
     sp_RbVal g = sp_poly_user_gen(v); SP_GC_ROOT_RBVAL(g);
     sp_Enumerator *u = g.tag == SP_TAG_OBJ ? sp_Enumerator_cycle_gen((sp_Enumerator *)g.v.p)
@@ -22291,7 +22291,15 @@ sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
   return sp_poly_arg_int_chk(n);
 }
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
+  SP_GC_ROOT_RBVAL(v);
   sp_poly_cycle_recv_chk(v);
+  /* (a program's Enumerable runs its #each only as far as the cycle is read, as sp_poly_cycle) */
+  sp_RbVal g = sp_poly_is_user_obj(v) ? sp_poly_user_gen(v) : sp_box_nil(); SP_GC_ROOT_RBVAL(g);
+  if (g.tag == SP_TAG_OBJ) {
+    sp_Enumerator *u = sp_Enumerator_cycle_gen_n((sp_Enumerator *)g.v.p, n);
+    SP_GC_ROOT(u);
+    return sp_enum_with_src(u, v, sp_sprintf("cycle(%lld)", (long long)n));
+  }
   return sp_Enumerator_new_cycle(v, n);
 }
 sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x) {

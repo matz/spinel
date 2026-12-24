@@ -5819,19 +5819,22 @@ static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, s
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run);
   sp_PolyArray *seen = sp_enum_derived_items(run);
-  if (!run->exhausted) {
+  /* (cons: a counted cycle, arg its passes left) */
+  if (!run->exhausted && !(run->cons && run->arg <= 0)) {
     if (sp_enum_derived_pull(run, sp_box_nil(), out) == SP_ENUM_RUN_YIELD) {
       sp_PolyArray_push(seen, *out);
       return SP_ENUM_RUN_YIELD;
     }
     run->exhausted = TRUE;
+    run->arg--;
   }
-  if (!seen->len) {
+  if (!seen->len || (run->cons && run->arg <= 0)) {
     *out = sp_box_nil();
     return SP_ENUM_RUN_RETURN;
   }
   *out = seen->data[run->index];
   run->index = (run->index + 1) % seen->len;
+  if (run->cons && run->index == 0) run->arg--;
   return SP_ENUM_RUN_YIELD;
 }
 
@@ -5883,6 +5886,14 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
+  r->yields_pair = e->yields_pair;
+  return r;
+}
+
+/* ...n times over, its size said by the caller */
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, n, TRUE, sp_box_nil());
   r->yields_pair = e->yields_pair;
   return r;
 }
@@ -7434,6 +7445,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  if (e->size_own) sp_raise_cls("NotImplementedError", "size of a cycle over an object whose class defines size");
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */
   if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))

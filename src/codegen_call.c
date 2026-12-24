@@ -20124,12 +20124,24 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
 /* A blockless Enumerable walk on a boxed receiver: the Enumerator's size is the receiver's own size, so an
    instance of a class of the program that has no size answers nil (Enumerable#map and the others call
    size only where it exists) */
-void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b) {
+static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, Buf *b) {
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
     if (!c->classes[k].is_native_class && class_answers_size(c, id, k))
       buf_printf(b, " && _t%d.cls_id != %d", tv, k);
   buf_printf(b, ") _t%d->size_nil = TRUE; ", te);
+}
+/* The same for a blockless cycle, whose size is made of the receiver's: nil where the class has none, a Struct's from
+   its members, and one that a method of the program answers, which is asked only when the size is, is refused then
+   (size_own) */
+void emit_cycle_size_mark(Compiler *c, int id, int tv, int te, Buf *b) {
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) { if (0", tv, tv);
+  for (int k = 0; k < c->nclasses; k++)
+    if (!c->classes[k].is_native_class && call_answers(c, id, k, "size", 0, NULL))
+      buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+  buf_printf(b, ") _t%d->size_own = TRUE; else ", te);
+  emit_user_nosize_mark(c, id, tv, te, b);
+  buf_puts(b, "} ");
 }
 
 

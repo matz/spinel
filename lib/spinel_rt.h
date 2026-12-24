@@ -14649,6 +14649,7 @@ sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
    Enumerator over the same items. */
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a
    Bignum lies past every finite bound, so only an open end can hold it, a

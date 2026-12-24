@@ -370,7 +370,7 @@ class DateTime < Date
         h
       end
     else
-      { year:, month:, day:, wday:, yday:,
+      { year:, month:, day:, yday:, wday:,
         hour:, min:, sec:, sec_fraction:, zone: }
     end
   end

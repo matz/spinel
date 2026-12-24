@@ -45,6 +45,9 @@ The changes that fix that commit's answers, to be offered upstream:
 - `DateTime#to_time` of a zero offset is a `+0000` time, not a UTC one;
 - `Date._parse(str, false)` drops its century marker (`_comp`) from the
   hash, as the C extension does;
+- the Hashes of `_parse`, `_iso8601`, `_rfc3339` and `deconstruct_keys(nil)`
+  hold their fields in the C extension's order, and `_iso8601` takes a week
+  only with its day (`2001-W05` alone gives `{}`);
 - upstream's `to_string_value` (the parsers' and `strptime`'s StringValue)
   names what a `to_str` gave (`can't convert X to String (X#to_str gives
   Integer)`), names an anonymous class as `#<Class:0x...>`, and serves

@@ -2517,13 +2517,21 @@ typedef struct {
   sp_Exception *exception;
   const char *text;     /* its #message */
   const char *detail;   /* or the program's detailed_message, in place of it */
+  void *errinfo;        /* what `$!` is in it; NULL for the exception */
 } sp_ExcReport;
 
 int sp_exc_protect(void (*fn)(void *), void *ctx);
 
 static void sp_exc_report_message(void *data) {
   sp_ExcReport *report = data;
-  if (sp_user_exc_detailed_fn) report->detail = sp_user_exc_detailed_fn(report->exception, isatty(2) ? 1 : 0, sp_box_nil());
+  if (sp_user_exc_detailed_fn) {
+    /* `$!` is the error that ends the program, or the last one an at_exit
+       block raised (sp_exc_protect drops it when the method raises) */
+    int depth = sp_rescue_sp;
+    if (depth < SP_EXC_STACK_MAX) sp_exc_handling[sp_rescue_sp++] = report->errinfo ? report->errinfo : (void *)report->exception;
+    report->detail = sp_user_exc_detailed_fn(report->exception, isatty(2) ? 1 : 0, sp_box_nil());
+    sp_rescue_sp = depth;
+  }
   else report->text = sp_user_exc_message_fn(report->exception);
 }
 
@@ -2777,7 +2785,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
     }
     if (sp_user_exc_detailed_fn) detailed = e;
     else {
-      sp_ExcReport report = { e, NULL, NULL };
+      sp_ExcReport report = { e, NULL, NULL, NULL };
       sp_pending_exc_obj = NULL;
       report_failed = sp_exc_run_report(cls, &report);
       sp_pending_exc_obj = pending;
@@ -2798,7 +2806,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
        and a SIGSEGV keep theirs. The process then ends by the signal. */
     int signo = sp_exc_signal_of(cls, msg, ending);
     int quiet = signo && signo != SIGSEGV && (!strcmp(cls, "SignalException") || signo == SIGPIPE);
-    sp_ExcReport shown = { detailed, NULL, NULL };
+    sp_ExcReport shown = { detailed, NULL, NULL, sp_at_exit_errinfo };
     if (detailed && !quiet) {
       sp_pending_exc_obj = NULL;
       report_failed = sp_exc_run_report(cls, &shown);
@@ -3213,14 +3221,16 @@ SP_COLD int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(v
         sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
         if (!ebt) ebt = sp_backtrace_captured();
         SP_GC_ROOT(ebt);
-        sp_ExcReport report = { NULL, NULL, NULL };
+        sp_ExcReport report = { NULL, NULL, NULL, NULL };
         int failed = 0;
         if (sp_user_exc_detailed_fn) {
           /* the object and its cause as the hooks after this one read them */
           eobj = sp_exc_ending_obj(ecls ? ecls : "RuntimeError", emsg, eobj, sp_pending_cause);
           report.exception = eobj;
+          void *cause = sp_pending_cause; SP_GC_ROOT(cause);
           sp_pending_exc_obj = NULL;
           failed = sp_exc_run_report(ecls ? ecls : "RuntimeError", &report);
+          sp_pending_cause = cause;   /* (the method's own raise left its) */
         }
         SP_GC_ROOT_STR(report.detail);
         sp_exc_write_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt, failed, report.detail);

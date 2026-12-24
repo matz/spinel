@@ -13,3 +13,18 @@ p a[id(2)]
 p a[id(1..2)]
 w = %w[a b c d e]
 p w[id((0..3).step(3))]
+# a local written from a method's answer on itself
+def bump(v, n)
+  return nil if n > 2
+  v
+end
+def walk(a, n)
+  act = n > 5 ? "x" : 1
+  out = []
+  while act = bump(act, n)
+    out << a[act]
+    n += 1
+  end
+  out
+end
+p walk(a, 1)

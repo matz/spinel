@@ -1879,9 +1879,29 @@ static int index_value_enum(Compiler *c, int v) {
   }
   return 0;
 }
+/* (each walk visits a node once: a local written from a program method's answer on itself, `v = id(v)`, comes
+   back to the same read, and a node seen again adds nothing) */
+static int *ime_seen, ime_cap, ime_gen, ime_depth;
+static int index_may_be_enum_at(Compiler *c, int node);
 static int index_may_be_enum(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   if (node < 0 || node >= nt->count) return 0;
+  if (ime_depth) return index_may_be_enum_at(c, node);
+  if (ime_cap < nt->count) {
+    ime_seen = realloc(ime_seen, sizeof(int) * (size_t)nt->count);
+    memset(ime_seen, 0, sizeof(int) * (size_t)nt->count);
+    ime_cap = nt->count; ime_gen = 0;
+  }
+  ime_gen++;
+  ime_depth++;
+  int r = index_may_be_enum_at(c, node);
+  ime_depth--;
+  return r;
+}
+static int index_may_be_enum_at(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (node < 0 || node >= nt->count) return 0;
+  if (node < ime_cap) { if (ime_seen[node] == ime_gen) return 0; ime_seen[node] = ime_gen; }
   if (comp_ntype(c, node) == TY_ENUMERATOR) return 1;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_CallNode) {

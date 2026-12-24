@@ -4551,7 +4551,11 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          container cases. Typed arrays match only when the boxed arg's tag
          fits the element type (a Set difference against an Array literal
          reaches these; a mismatched tag is simply not a member). */
-      buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_cover_poly((sp_Range *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
+      /* include?/member? on (nil..nil) raises for a non-linear value,
+         where cover? answers true (sp_range_include_poly) */
+      buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %s%s((sp_Range *)_t%d.v.p, _t%d)%s; break;",
+                 tr, ibo, is_membership_alias(name) ? "sp_range_include_poly" : "sp_range_cover_poly",
+                 tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       /* a boxed nil finds the typed array's nil elements */
       /* a boxed value of another kind (a Float against Integers, an
@@ -4590,6 +4594,17 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       else emit_poly_temp_boxed(c, T, 0, tn7, &ab7);
       buf_printf(b, " case SP_BUILTIN_STR_RANGE: _t%d = %ssp_srange_include_poly(sp_srange_value(_t%d.v.p), %s)%s; break;",
                  tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+      /* A numeric Range read out of a container, asked about a value of a
+         kind the switch above has no Range arm for (nil, a String, a
+         Symbol, ...): (nil..nil) raises CRuby's TypeError for such a
+         value and a bounded Range answers false, where the default arm
+         answered false for both. A Float Range answers false. */
+      if (at != TY_INT && at != TY_FLOAT && at != TY_RATIONAL && at != TY_BIGINT && at != TY_POLY) {
+        buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;",
+                   tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+        buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;",
+                   tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);
+      }
       free(ab7.p); }
     else buf_printf(b, " case SP_BUILTIN_STR_RANGE: sp_raise_poly_nomethod(\"%s\", _t%d); break;", name, tv);
     /* PolyArray: box the arg for runtime comparison */

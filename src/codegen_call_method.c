@@ -5679,6 +5679,16 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
     emit_boxed_method_original_name(c, id, recv, b);
     return 1;
   }
+  /* Method#box (the Ruby::Box a Method was defined in, nil outside any): a boxed Method's is nil, any other
+     value's NoMethodError, as the typed row answers (builtin_ops.c) */
+  if (recv >= 0 && argc == 0 && name && sp_streq(name, "box") && nt_ref(nt, id, "block") < 0 && !nt_safe_nav(nt, id) &&
+      repr_of(c, recv).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED && !user_defines_or_reads(c, name)) {
+    int t = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_expr(c, recv, b);
+    buf_printf(b, "; if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD)) sp_raise_nomethod(sp_nomethod_msg(\"box\", _t%d));"
+                  " sp_box_nil(); })", t, t, t);
+    return 1;
+  }
   const PolyMethodReadArm *rm = (recv >= 0 && argc == 0 && repr_of(c, recv).kind == RK_BOXED)
                                   ? lookup_poly_method_read(name) : NULL;
   if (rm && rm->op != POLY_MREAD_ARITY &&

@@ -47329,6 +47329,11 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
   case NK_InterpolatedSymbolNode:
     if (!elems && !s->spec) s->dyn = 1;
     return;
+  /* a method's yield answers what its caller's block does, which the walk does not follow: a Symbol it may
+     hand back is one no literal here names, `def y(v) = yield(v)` of `y(:upcase) { |v| v }` */
+  case NK_YieldNode:
+    if (!elems && !s->spec) s->dyn = 1;
+    return;
   case NK_CallNode: {
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */

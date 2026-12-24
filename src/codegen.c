@@ -33935,6 +33935,8 @@ static void emit_program_layouts(Compiler *c, Buf *b) {
   /* class structs + GC scan functions. Forward-declare every typedef first so
      a class struct may embed a pointer to a class defined later. */
   for (int i = 0; i < c->nclasses; i++) {
+    /* (a reopened builtin exception's self is the runtime's sp_Exception: a call may name it by the class) */
+    if (class_is_exc_reopen(c, i) && !sp_streq(c->classes[i].name, "Exception")) buf_printf(b, "typedef sp_Exception sp_%s;\n", c->classes[i].c_name);
     if (is_builtin_reopen(c->classes[i].name)) continue;
     if (c->classes[i].is_native_class) continue;  /* forward-declared with the native externs */
     if (class_is_exc_subclass(c, i) && comp_inst_ivar_count(&c->classes[i]) == 0)

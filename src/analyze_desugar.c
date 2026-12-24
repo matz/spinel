@@ -7197,7 +7197,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     int body = nt_ref(nt, blk, "body");
     if (body >= 0 && nt_kind(nt, body) != NK_StatementsNode) continue;
-    if (vp_first_jump(nt, body, VJ_BREAK | VJ_REDO) >= 0) continue;
+    if (vp_first_jump(nt, body, VJ_REDO) >= 0) continue;
+    int breaks = vp_first_jump(nt, body, VJ_BREAK) >= 0;
     if (wn == 1 && nt_kind(nt, wv[0]) == NK_NilNode) wn = 0;   /* with_index(nil) counts from 0 */
     if (wn == 1 && (infer_type(c, wv[0]) != TY_INT || nullable_int_value(c, wv[0]))) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -7228,6 +7229,8 @@ int desugar_hash_iter_with_index(Compiler *c) {
                   sp_streq(m, "collect_concat") || sp_streq(m, "find") || sp_streq(m, "detect") ||
                   sp_streq(m, "find_index")));
     if (!pair && !single) continue;
+    /* (a break leaves the walk the block is moved to, with the break's value) */
+    if (breaks && !single) continue;
     if (sp_streq(nm, "each")) {
       /* h.transform_values.each { } -> h.transform_values { } */
       if (!transform) continue;
@@ -27127,7 +27130,7 @@ static int sbwi_site(const NodeTable *nt, int id, int *blk, int *wi_off) {
   if (wa >= 0) {
     int wn = 0; const int *wv = nt_arr(nt, wa, "arguments", &wn);
     if (wn != 1 || !wv) return -1;
-    *wi_off = wv[0];
+    if (nt_kind(nt, wv[0]) != NK_NilNode) *wi_off = wv[0];   /* with_index(nil) counts from 0 */
   }
   *blk = nt_ref(nt, id, "block");
   if (*blk < 0 || nt_kind(nt, *blk) != NK_BlockNode) return -1;
@@ -27137,6 +27140,93 @@ static int sbwi_site(const NodeTable *nt, int id, int *blk, int *wi_off) {
   if (!rnm || !sp_streq(rnm, "sort_by")) return -1;
   if (nt_ref(nt, recv, "block") >= 0 || nt_ref(nt, recv, "arguments") >= 0) return -1;
   return nt_ref(nt, recv, "receiver");
+}
+/* Does a with_index block with these parameters (-1: none) take the element
+   alone, `{ |x| }`, `{ _1 }`, `{ it }` or `{ }`? */
+static int sbwi_reads_no_index(const NodeTable *nt, int bpn) {
+  if (bpn < 0) return 1;
+  const char *ty = nt_type(nt, bpn);
+  if (ty && sp_streq(ty, "ItParametersNode")) return 1;
+  if (ty && sp_streq(ty, "NumberedParametersNode")) return nt_int(nt, bpn, "maximum", 0) == 1;
+  int pn = nt_ref(nt, bpn, "parameters");
+  if (pn < 0) return 1;
+  int nreq = 0, nopt = 0, npost = 0, nkw = 0;
+  nt_arr(nt, pn, "requireds", &nreq);
+  nt_arr(nt, pn, "optionals", &nopt);
+  nt_arr(nt, pn, "posts", &npost);
+  nt_arr(nt, pn, "keywords", &nkw);
+  return nreq == 1 && !nopt && !npost && !nkw && nt_ref(nt, pn, "rest") < 0 &&
+         nt_ref(nt, pn, "keyword_rest") < 0 && nt_ref(nt, pn, "block") < 0;
+}
+/* `src.sort_by.with_index(off) { |v, i| ... break x ... }`: the pairs below
+   are sorted and then mapped back, and a break's value went through that map.
+   The block moves to the sort_by with a counter instead,
+   `(c = off; src.sort_by { |v| i = c; c = c + 1; ... })`, so a break leaves
+   the call with its own value. 0 when the block has no break or is not that
+   shape. */
+static int sbwi_count_walk(Compiler *c, int id, int blk, int wi_off) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int body = nt_ref(nt, blk, "body");
+  int bpn = nt_ref(nt, blk, "parameters");
+  /* no parameter or one (`|x|`, `_1`, `it`): the block reads the element
+     and no index, as the walk's own block does */
+  if (sbwi_reads_no_index(nt, bpn)) {
+    int walk = nt_ref(nt, id, "receiver");
+    nt_node_set_ref(nt, walk, "block", blk);
+    if (wi_off >= 0) {
+      int base = nt->count, both[2] = { wi_off, walk };
+      walk = ast_paren(nt, ast_stmts(nt, both, 2));
+      comp_stamp_scope_from(c, base, id);
+    }
+    nt_set_itself_call(nt, id);
+    nt_node_set_ref(nt, id, "receiver", walk);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_ref(nt, id, "block", -1);
+    return 1;
+  }
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  if (vp_first_jump(nt, body, VJ_BREAK) < 0 || vp_first_jump(nt, body, VJ_REDO) >= 0) return 0;
+  int pn = bpn >= 0 ? nt_ref(nt, bpn, "parameters") : -1;
+  int nreq = 0, no = 0;
+  const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
+  if (nreq != 2 || nt_ref(nt, pn, "rest") >= 0 || nt_ref(nt, pn, "block") >= 0) return 0;
+  nt_arr(nt, pn, "optionals", &no);
+  if (no || nt_kind(nt, req[1]) != NK_RequiredParameterNode) return 0;
+  const char *iname = nt_str(nt, req[1], "name");
+  int p0 = req[0], ireq = req[1], bscope = c->nscope[body], encl = c->nscope[id];
+  if (!iname || bscope < 0 || encl < 0) return 0;
+  int base = nt->count, sb = nt_ref(nt, id, "receiver");
+  char cn[64];
+  snprintf(cn, sizeof cn, "_spwc%s", comp_node_tag(c, id));
+  scope_local_intern(&c->scopes[encl], cn);
+  int pre[2];
+  pre[0] = hwi_lwrite(nt, iname, hwi_lread(nt, cn), ireq);
+  int one = hwi_new_int(nt, 1);
+  int plus = ast_call(nt, hwi_lread(nt, cn), "+", ast_args(nt, &one, 1));
+  nt_node_set_ref(nt, plus, "block", -1);
+  pre[1] = hwi_lwrite(nt, cn, plus, -1);
+  LocalVar *il = scope_local_intern(&c->scopes[bscope], iname);
+  il->is_block_param = 0;
+  int newp = nt_new_node(nt, "ParametersNode");
+  nt_node_set_arr(nt, newp, "requireds", &p0, 1);
+  nt_node_set_ref(nt, bpn, "parameters", newp);
+  int bn = 0; const int *bb = nt_arr(nt, body, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 2));
+  nb[0] = pre[0]; nb[1] = pre[1];
+  for (int k = 0; k < bn; k++) nb[2 + k] = bb[k];
+  nt_node_set_arr(nt, body, "body", nb, bn + 2);
+  free(nb);
+  int bend = nt->count;
+  nt_node_set_ref(nt, sb, "block", blk);
+  int items[2] = { hwi_lwrite(nt, cn, wi_off >= 0 ? wi_off : hwi_new_int(nt, 0), -1), sb };
+  int paren = ast_paren(nt, ast_stmts(nt, items, 2));
+  nt_set_itself_call(nt, id);
+  nt_node_set_ref(nt, id, "receiver", paren);
+  nt_node_set_ref(nt, id, "arguments", -1);
+  nt_node_set_ref(nt, id, "block", -1);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = j < bend ? bscope : encl;
+  return 1;
 }
 int desugar_sort_by_with_index_left(Compiler *c, LowerCtx *lc, int id) {
   int blk, wi_off;
@@ -27148,13 +27238,14 @@ int desugar_sort_by_with_index_at(Compiler *c, LowerCtx *lc, int id) {
   /* (any other value walk's each_with_index { } is its with_index(0), named
      so before the walks' own lowerings read it: desugar_hash_iter_with_index) */
   const char *wnm = nt_str(nt, id, "name");
-  if (wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
+  int src = sbwi_site(nt, id, &blk, &wi_off);
+  if (src < 0 && wnm && sp_streq(wnm, "each_with_index") && hwi_value_walk_recv(c, id, lc->n0)) {
     nt_node_set_str(nt, id, "name", "with_index");
     return 1;
   }
-  int src = sbwi_site(nt, id, &blk, &wi_off);
   if (src < 0) return 0;
   int base = nt->count;
+  if (sbwi_count_walk(c, id, blk, wi_off)) return 1;
   /* src.each_with_index */
   int ewi = ast_call(nt, src, "each_with_index", -1);
   nt_node_set_ref(nt, ewi, "block", -1);

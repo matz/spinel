@@ -9174,7 +9174,7 @@ sp_bool sp_poly_eql_strict_obj(sp_RbVal a, sp_RbVal b) {
 }
 
 sp_bool sp_poly_eql_strict_slow(sp_RbVal a, sp_RbVal b) {
-  /* (the containers that ask it, uniq, the set operations and a Struct's
+  /* (the containers that ask it, the set operations, a Float Array's uniq and a Struct's
      members, find the same NaN by its bits, as rb_eql finds it by identity) */
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT && a.v.f != a.v.f && b.v.f != b.v.f)
     return memcmp(&a.v.f, &b.v.f, sizeof a.v.f) == 0;
@@ -21174,7 +21174,10 @@ void sp_eqlset_add(sp_EqlSet *s, sp_RbVal v) {
   sp_int at = sp_eqlset_slot(s, v, h);
   if (!sp_eqlset_data(s)[2 * at]) sp_eqlset_put(s, at, v, h);
 }
+static SP_INLINE sp_bool sp_rbval_is_nan(sp_RbVal v) { return v.tag == SP_TAG_FLT && v.v.f != v.v.f; }
+/* (a uniq block's value: two NaN it computed are two keys, as they are two objects in CRuby) */
 sp_bool sp_eqlset_insert(sp_EqlSet *s, sp_RbVal v) {
+  if (SP_UNLIKELY(sp_rbval_is_nan(v))) return TRUE;
   SP_GC_ROOT_RBVAL(v);
   sp_int h = sp_rbval_hash_key(v);
   sp_int at = sp_eqlset_slot(s, v, h);
@@ -21204,15 +21207,20 @@ sp_bool sp_poly_arr_includes_eql(sp_RbVal ary, sp_RbVal v) {
   for (sp_int i = 0; i < sp_poly_arr_len(ary); i++) if (sp_poly_eql_strict(v, sp_poly_arr_get(ary, i))) return TRUE;
   return FALSE;
 }
-sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a) {
+/* same_nan: is a NaN found by its bits, as a Float Array's uniq finds it? A mixed Array keeps each one. */
+static sp_PolyArray *sp_poly_array_uniq_nan(sp_PolyArray *a, sp_bool same_nan) {
   SP_GC_ROOT(a);
   if (SP_UNLIKELY(!a)) sp_nil_recv("uniq");
   if (a->len <= 1) return sp_PolyArray_dup(a);
   sp_EqlSet s = { NULL }; SP_GC_ROOT(s.vals); SP_GC_ROOT(s.tbl);
   sp_eqlset_init_cap(&s, a->len);
-  for (sp_int i = 0; i < a->len; i++) sp_eqlset_add(&s, a->data[i]);
+  for (sp_int i = 0; i < a->len; i++) {
+    if (SP_UNLIKELY(sp_rbval_is_nan(a->data[i])) && !same_nan) sp_PolyArray_push(s.vals, a->data[i]);
+    else sp_eqlset_add(&s, a->data[i]);
+  }
   return s.vals;
 }
+sp_PolyArray *sp_PolyArray_uniq(sp_PolyArray *a) { return sp_poly_array_uniq_nan(a, FALSE); }
 sp_bool sp_PolyArray_intersect_p_eql(sp_PolyArray *a, sp_PolyArray *b) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("intersect?"); if (!b) return 0;
   return sp_poly_intersect_p_eql(sp_box_poly_array(a), sp_box_poly_array(b));
@@ -22029,7 +22037,9 @@ int64_t sp_time_unit_nsec(sp_RbVal u) {
 sp_PolyArray *sp_poly_uniq(sp_RbVal v) {
   sp_PolyArray *src = sp_poly_arr_recv(v, "uniq");
   SP_GC_ROOT(src);
-  return sp_PolyArray_uniq(src);
+  sp_int i = 0;
+  while (i < src->len && src->data[i].tag == SP_TAG_FLT) i++;
+  return sp_poly_array_uniq_nan(src, i == src->len);   /* (a boxed Float Array) */
 }
 void sp_enum_raise_gen(sp_Fiber *f) {
   sp_enum_raise_cap *cap = (sp_enum_raise_cap *)f->user_data;

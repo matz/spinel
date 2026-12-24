@@ -10,7 +10,7 @@
 # touches the disk, so it answers for paths that do not exist. The rest
 # delegates to File and Dir with the receiver as the path argument.
 #
-# Not modelled: #sysopen and Pathname.mktmpdir. Kernel#Pathname() is the
+# Not modelled: Pathname.mktmpdir. Kernel#Pathname() is the
 # toplevel method at the end of this file, spelled the way BigDecimal() and
 # URI() are.
 
@@ -316,13 +316,19 @@ class Pathname
     File.lstat(@path)
   end
 
-  def realpath
-    Pathname.new(File.realpath(@path))
+  # A relative receiver is taken from `base` when it is given.
+  def realpath(base = nil)
+    Pathname.new(File.realpath(__spinel_from(base)))
   end
 
-  def realdirpath
-    Pathname.new(File.realdirpath(@path))
+  def realdirpath(base = nil)
+    Pathname.new(File.realdirpath(__spinel_from(base)))
   end
+
+  def __spinel_from(base)
+    base.nil? || absolute? ? @path : File.join(File.path(base), @path)
+  end
+  private :__spinel_from
 
   # the rest of FileTest, as File answers it for the path
   def blockdev?
@@ -421,12 +427,13 @@ class Pathname
     File.lchown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
   end
 
+  # nil is the current time
   def utime(atime, mtime)
-    File.utime(atime, mtime, @path)
+    File.utime(atime || Time.now, mtime || Time.now, @path)
   end
 
   def lutime(atime, mtime)
-    File.lutime(atime, mtime, @path)
+    File.lutime(atime || Time.now, mtime || Time.now, @path)
   end
 
   def truncate(length)
@@ -488,15 +495,49 @@ class Pathname
   end
 
   # With a block, answers nil (CRuby's Pathname#each_line is IO.foreach's);
-  # without one, an Enumerator over the lines.
-  def each_line
-    return to_enum(:each_line) unless block_given?
-    File.foreach(@path) { |line| yield line }
+  # without one, an Enumerator over the lines. A separator, a limit and chomp:
+  # as IO.foreach takes them.
+  def each_line(*args, chomp: false)
+    return to_enum(:each_line, *args, chomp: chomp) unless block_given?
+    if args.empty?
+      File.foreach(@path, chomp: chomp) { |line| yield line }
+    else
+      readlines(*args, chomp: chomp).each { |line| yield line }
+    end
     nil
   end
 
-  def open(mode = "r")
-    File.open(@path, mode) { |io| yield io }
+  # The open File, or with a block the block's value, the File closed after it.
+  # Takes the mode and the permissions as arguments or as mode: and perm:.
+  def open(omode = nil, operm = nil, **opts)
+    raise ArgumentError, "mode specified twice" if !omode.nil? && opts[:mode]
+    raise ArgumentError, "perm specified twice" if !operm.nil? && opts[:perm]
+    m = omode || opts[:mode] || "r"
+    pm = operm || opts[:perm] || 0o666
+    enc = opts[:encoding] || opts[:external_encoding]
+    io = enc ? File.open(@path, m, pm, encoding: enc) : File.open(@path, m, pm)
+    io.binmode if opts[:binmode]
+    return io unless block_given?
+    begin
+      yield io
+    ensure
+      io.close unless io.closed?
+    end
+  end
+
+  # The number of a new file descriptor, which the caller closes.
+  def sysopen(mode = "r", perm = 0o666)
+    flags = mode
+    if mode.is_a?(String)
+      plus = mode.include?("+")
+      flags = case mode[0]
+              when "r" then plus ? File::RDWR : File::RDONLY
+              when "w" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC
+              when "a" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
+              else raise ArgumentError, "invalid access mode #{mode}"
+              end
+    end
+    IO.sysopen(@path, flags, perm)
   end
 
   private
@@ -681,11 +722,14 @@ class Pathname
 
   # mkdir -p: every missing ancestor, then self. A path that already exists as
   # a directory is not an error.
-  def mkpath
+  # `mode:` is the mode of each directory made.
+  def mkpath(mode: nil)
     # an empty path names no directory: Dir.mkdir raises what CRuby raises
     Dir.mkdir(@path) if @path.empty?
     descend.each do |dir|
-      Dir.mkdir(dir.to_s) unless dir.directory?
+      next if dir.directory?
+      Dir.mkdir(dir.to_s)
+      File.chmod(mode, dir.to_s) if mode
     end
     self
   end
@@ -697,7 +741,10 @@ class Pathname
   # deep tree costs one rescue frame at a time, not one per level; the
   # entries are listed parent-first and removed in reverse, which puts every
   # child before its directory.
-  def rmtree
+  # `noop:` and `verbose:` are rm_rf's: verbose: prints the command first.
+  def rmtree(noop: nil, verbose: nil, secure: nil)
+    puts "rm -rf #{@path}" if verbose
+    return self if noop
     stack = [self]
     order = []
     until stack.empty?

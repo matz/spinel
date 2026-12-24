@@ -21821,6 +21821,10 @@ static void emit_native_object_protocol_text(Compiler *c, const char *name, TyKi
     else if (fn) buf_printf(&test, "%s(_t%d, _u%d)", fn, t, t);
     else buf_printf(&test, "(_t%d == _u%d)", t, t);
   }
+  else if (rt == TY_TIME && !is_equal && comp_ty_is_timesub(c, at)) {
+    buf_printf(b, "sp_Time *_u%d = (sp_Time *)(%s); ", t, a);
+    buf_printf(&test, "(_u%d && sp_time_cmp(_t%d, _u%d) == 0)", t, t, t);
+  }
   else if (at == TY_POLY && rt == TY_TIME && is_equal) {
     buf_printf(b, "sp_RbVal _u%d = %s; ", t, a);
     buf_printf(&test, "(_u%d.tag == SP_TAG_OBJ && _u%d.cls_id == SP_BUILTIN_TIME && _u%d.v.p == (void *)_t%d)",

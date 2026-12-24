@@ -26611,6 +26611,56 @@ void emit_call(Compiler *c, int id, Buf *b) {
 
 /* A marked remove_const (an_const_removals): the value, the flag cleared
    (the slot keeps the value rooted) */
+/* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
+   its own, or one of Time, Object, Kernel, Comparable or BasicObject, however it was given (a def, an alias,
+   define_method, a module)? Without one the comparison is the Time's */
+static int program_time_compares(Compiler *c, int id, int cid, const char *name) {
+  static const char *const above[] = { "Time", "Object", "Kernel", "Comparable", "BasicObject", NULL };
+  /* (`!=` is `==` negated, `===` is `==`, and Comparable's `==` is `<=>`) */
+  const char *ops[3] = { name, "==", "<=>" };
+  int n = sp_streq(name, "<=>") ? 1 : 3;
+  for (int i = 0; i < n; i++) {
+    if (call_target(c, id, cid, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    for (int k = 0; above[k]; k++) {
+      int a = comp_builtin_class_named(c, above[k]);
+      if (a >= 0 && call_target(c, id, a, ops[i], CT_METHODS, NULL) >= 0) return 1;
+    }
+  }
+  return 0;
+}
+/* `==`, `!=`, `===` and `<=>` of a Time subclass's object, which is a pointer that may be NULL, where no
+   method of the program's answers: nil's answer there, else the Time's. */
+static int emit_timesub_compare(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  if (recv < 0 || !name || nt_ref(nt, id, "block") >= 0) return 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  int cmp = sp_streq(name, "<=>"), ne = sp_streq(name, "!=");
+  if (ac != 1 || !(cmp || ne || sp_streq(name, "==") || sp_streq(name, "==="))) return 0;
+  TyKind rt = repr_as_ty(c, recv);
+  if (!ty_is_object(rt) || !comp_ary_is_time(c, ty_object_class(rt))) return 0;
+  if (program_time_compares(c, id, ty_object_class(rt), name)) return 0;
+  int t = ++g_tmp, u = ++g_tmp;
+  buf_printf(b, "({ sp_Time *_t%d = (sp_Time *)(", t); emit_expr(c, recv, b);
+  buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", t, u); emit_boxed(c, av[0], b);
+  buf_puts(b, "; ");
+  /* (a `&.` on nil is nil whatever the method) */
+  int boxed = repr_of(c, id).kind == RK_BOXED, safe = nt_safe_nav(nt, id) && boxed;
+  if (safe) buf_printf(b, "!_t%d ? sp_box_nil() : ", t);
+  if (!cmp)
+    buf_printf(b, "%s((sp_bool)%s(_t%d ? _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME && "
+                  "sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p) == 0 : sp_poly_nil_p(_t%d))); })",
+               boxed ? "sp_box_bool" : "", ne ? "!" : "", t, u, u, t, u, u);
+  else {
+    const char *some = boxed ? "sp_box_int" : "sp_oint_of";
+    buf_printf(b, "_t%d && _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME ? "
+                  "%s((sp_int)sp_time_cmp(_t%d, (sp_Time *)_t%d.v.p)) : "
+                  "!_t%d && sp_poly_nil_p(_t%d) ? %s(0) : %s; })",
+               t, u, u, some, t, u, t, u, some, boxed ? "sp_box_nil()" : "sp_oint_nil()");
+  }
+  return 1;
+}
 static int emit_const_removal(Compiler *c, int id, Buf *b) {
   int rm = (int)nt_int(c->nt, id, "const_removes", 0);
   if (!rm) return 0;
@@ -26639,6 +26689,7 @@ static int emit_const_removal(Compiler *c, int id, Buf *b) {
 static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
+  if (emit_timesub_compare(c, id, b)) return;
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;

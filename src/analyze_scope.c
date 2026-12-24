@@ -10170,6 +10170,7 @@ int infer_global_const_types(Compiler *c) {
            had no slot to land in */
         vt = (cur == TY_FLOAT || v == TY_FLOAT) ? TY_FLOAT
            : (cur == TY_BIGINT || v == TY_BIGINT) ? TY_BIGINT : TY_INT;
+      else if (ty_is_numeric(cur) && op_assign_widens(nt, id, v)) vt = infer_op_assign_type(c, cur, id);
       else vt = cur;
     }
     else if (ty_k == NK_GlobalVariableOrWriteNode || ty_k == NK_GlobalVariableAndWriteNode) {

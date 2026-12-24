@@ -28109,11 +28109,12 @@ static void oa_resolve_components(Compiler *c, OAS *sl, int n) {
   /* The same holds for a table with rows of its own (`x = [[1, 2], [], [3, 4]]`).
      A seeded one is left to oa_seeded_literal_rows, which builds such a row
      at the seed's kind. And only a table renders boxed as a printer reads
-     it (oa_printer_takes_args). */
+     it (oa_printer_takes_args). An object array holds no row at all: an
+     empty `[]` beside the objects (`[[], P.new]`) keeps it boxed. */
   for (int i = 0; i < n; i++)
     if (oa_uf_find(sl, i) == i &&
         (OA_CLS_IS_NESTED(sl[i].cls) ? oa_empty_rows(c, &sl[i], sl[i].cls) < 0 && !sl[i].seeded
-                                     : sl[i].printed))
+                                     : sl[i].printed || (sl[i].cls >= 0 && sl[i].rows)))
       sl[i].alive = 0;
   /* a table whose rows a walk's block may store another kind of value
      into keeps its rows boxed */

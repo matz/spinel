@@ -97,6 +97,7 @@ static sp_RbVal fx_gvar_get(const char *name) {
   if (FX_IS("$stdin")) return fx_io_box(sp_io_stdin());
   if (FX_IS("$/")) return fx_new_string((const uint8_t *)"\n", 1);
   if (FX_IS("$?")) return sp_box_nullable_obj((void *)sp_last_process_status(), SP_BUILTIN_PROCESS_STATUS);
+  if (FX_IS("$~")) return fx_re_last();
   if (FX_IS("$$")) return sp_box_int((sp_int)getpid());
   if (FX_IS("$0")) return fx_new_string((const uint8_t *)L.path, strlen(L.path));
   if (FX_IS("$LOAD_PATH")) return sp_box_nullable_obj((void *)sp_get_load_path(), SP_BUILTIN_STR_ARRAY);
@@ -138,6 +139,7 @@ static void fx_gvar_set(const char *name, sp_RbVal v) {
   if ((FX_IS("$stdout") || FX_IS("$stderr")) && !fx_gvar_writable(v))
     sp_raise_cls("TypeError", sp_sprintf("%s must have write method, %s given", name,
                                          v.tag == SP_TAG_NIL ? "NilClass" : sp_poly_class_name(v)));
+  if (FX_IS("$~")) { fx_re_set_last(v); return; }
   sp_sym s = sp_sym_intern(name);
   FxConst *g = fx_gvar_slot(s);
   if (g) { g->value = v; return; }

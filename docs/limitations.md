@@ -742,12 +742,11 @@ before each `read(2)`.
 - `Addrinfo#bind`, `#listen`, `#connect`, `#connect_to` and `#connect_from`
   answer the `Socket`; their block forms, which close it after the block, are
   refused. `Addrinfo.foreach` and `#marshal_dump` are missing.
-- `Socket::AncillaryData` is missing, so `#sendmsg` and `#recvmsg` (and their
-  non-blocking forms) carry no control data: `#sendmsg` with controls,
-  `#recvmsg` with `scm_rights: true`, and a `#recvmsg` that receives control
-  data raise `NotImplementedError`. Descriptors such a message passes are
-  closed. `recvmsg(len, flags, 0)` takes no control data and answers the
-  message alone. On native Windows and WASI all four raise `Errno::ENOSYS`.
+- `#sendmsg` and `#recvmsg` (and their non-blocking forms) raise
+  `Errno::ENOSYS` on native Windows and WASI. `Socket::AncillaryData`'s
+  `ip_pktinfo` is Linux's, as `struct in_pktinfo` is; elsewhere it raises
+  `NotImplementedError`. A `#recvmsg` called by a computed name receives control
+  messages only in a program that names `Socket::AncillaryData`.
 - `SOCKSSocket` does not exist (CRuby only defines it when built with the
   SOCKS library, so a program cannot rely on it either).
 - Missing class methods: `Socket.tcp` / `Socket.unix` with a block (refused at

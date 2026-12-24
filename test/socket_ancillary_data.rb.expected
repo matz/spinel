@@ -1,0 +1,54 @@
+#<Socket::AncillaryData: INET TCP NODELAY "">
+2
+6
+1
+""
+#<Socket::AncillaryData: UNIX SOCKET RIGHTS "ab">
+#<Socket::AncillaryData: INET6 IPV6 PKTINFO "x\x00">
+#<Socket::AncillaryData: UNIX SOCKET RIGHTS 3>
+3
+#<Socket::AncillaryData: UNIX SOCKET RIGHTS 1 2>
+"\x01\x00\x00\x00\x02\x00\x00\x00"
+true
+nil
+#<Socket::AncillaryData: INET IP PKTINFO 127.0.0.1 lo spec_dst:127.0.0.5>
+[#<Addrinfo: 127.0.0.1>, 1, #<Addrinfo: 127.0.0.5>]
+12
+#<Socket::AncillaryData: INET6 IPV6 PKTINFO ::1 ifindex:9999>
+[#<Addrinfo: ::1>, 9999]
+#<Addrinfo: ::1>
+9999
+1
+500000
+#<Socket::AncillaryData: INET SOCKET TIMESTAMP T.000500>
+true
+false
+#<Socket::AncillaryData: INET cmsg_level:250 cmsg_type:7 "z">
+#<Socket::AncillaryData: UNIX cmsg_level:5 cmsg_type:7 "z">
+#<Socket::AncillaryData: family:99 SOCKET cmsg_type:77 "z">
+SocketError: unknown UNIX control message: MOO
+SocketError: unknown protocol level: IP
+TypeError: no implicit conversion of String into Integer
+SocketError: unknown IP control message: MOO
+SocketError: unknown socket domain: MOO
+TypeError: no implicit conversion of Integer into String
+TypeError: size differ.  expected as sizeof(int)=4 but 0
+TypeError: timestamp ancillary data expected
+TypeError: IP_PKTINFO ancillary data expected
+TypeError: IPV6_PKTINFO ancillary data expected
+TypeError: SCM_RIGHTS ancillary data expected
+TypeError: IO expected
+ArgumentError: addr size different to AF_INET sockaddr
+SocketError: unknown IPv6 control message: RIGHTS
+[]
+"Socket::AncillaryData"
+true
+Socket::AncillaryData
+RangeError: integer 4294967296 too big to convert to 'unsigned int'
+RangeError: integer 4294967296 too big to convert to 'unsigned int'
+4294967295
+4294967295
+4294967295
+4294967295
+RangeError: integer -2147483649 too small to convert to 'unsigned int'
+RangeError: integer -2147483649 too small to convert to 'unsigned int'

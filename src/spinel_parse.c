@@ -5029,7 +5029,7 @@ static int sp_pm_args_fit(const pm_call_node_t *c, int lo, int hi, unsigned flag
    libraries before flattening. SPINEL_LOWER_ROWS_CHECK holds the two to
    one answer (sp_lower_rows_note, lower_rows_check). */
 static int sp_pm_row_fits(const pm_parser_t *p, const pm_call_node_t *c, const char *name, const LowerRow *r, int drop) {
-  if (strcmp(name, r->name) != 0) return 0;
+  if (strcmp(name, r->name) != 0 || !lower_row_loaded(r)) return 0;
   const pm_node_t *recv = c->receiver;
   if (r->recv == LR_RECV_NONE && recv) return 0;
   if (r->recv == LR_RECV_SOME && !recv) return 0;
@@ -5167,7 +5167,7 @@ static void sp_names_method(SpNames *s, const uint8_t *b, size_t n) {
   const LowerRow *r;
   for (int i = 0; (r = lower_row_at(i)) != NULL; i++)
     if ((r->recv == LR_RECV_ANY || r->recv == LR_RECV_SOME) && !r->flags && r->argc_min == 0 &&
-        strlen(r->name) == n && memcmp(r->name, b, n) == 0)
+        strlen(r->name) == n && memcmp(r->name, b, n) == 0 && lower_row_loaded(r))
       sp_names_add(s, sp_names_target_tag(r->target), r->target, strlen(r->target));
 }
 

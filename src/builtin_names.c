@@ -3561,6 +3561,17 @@ static const LowerRow lower_rows[] = {
   /* Socket.getifaddrs: builtins/socket_ifaddr.rb defines it, with Socket::Ifaddr */
   { LR_GETIFADDRS, "getifaddrs", LR_RECV_CONST, "Socket", NULL, NULL, 0, 0, LR_NO_BLOCK, 0, 0, 0,
     "getifaddrs", "builtins/socket_ifaddr" },
+  /* sock.recvmsg / .recvmsg_nonblock: their answer holds a Socket::AncillaryData per control message */
+  { LR_RECVMSG, "recvmsg", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  { LR_RECVMSG, "recvmsg_nonblock", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  /* sock.sendmsg / .sendmsg_nonblock: a control may be any object with the methods level, type and data, which
+     that file asks for them */
+  { LR_RECVMSG, "sendmsg", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
+  { LR_RECVMSG, "sendmsg_nonblock", LR_RECV_SOME, NULL, NULL, NULL, 0, -1, 0, 0, 0, 0,
+    "__sp_ancdata", "builtins/socket_ancillary_data" },
   /* to_set is Set.new(recv.to_a) */
   { LR_TO_SET, "to_set", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, 0, 0, 0, 0, "Set", "set" },
   /* gem "name": CRuby's Kernel#gem */

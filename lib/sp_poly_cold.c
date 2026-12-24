@@ -19544,10 +19544,34 @@ sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_
   return sp_sock_recvfrom_nb(f, len, flags, out, sp_nonblock_exc(exc, 0), wait);
 }
 
+/* builtins/socket_ancillary_data.rb's lambda, which makes a
+   Socket::AncillaryData ("recv") and reads one's parts ("send"). The class
+   keeps it in an ivar, so nothing here has to mark it. (The variable is
+   sp_io.c's: this file can be compiled into the program as well.) */
+void sp_sock_cmsg_set_hook(sp_RbVal hook) { sp_sock_cmsg_proc = hook.v.p; }
+sp_RbVal sp_sock_cmsg_hook(const char *what, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (!sp_sock_cmsg_proc) {
+    if (strcmp(what, "recv") == 0)
+      sp_raise_cls("NotImplementedError", "a control message received by a computed call needs the program to name Socket::AncillaryData");
+    sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'level' for an instance of %s", sp_poly_class_name(v)));
+  }
+  sp_PolyArray *q = sp_PolyArray_new();
+  SP_GC_ROOT(q);
+  sp_PolyArray_push(q, sp_box_str_new(sp_str_from_bytes(what, strlen(what))));
+  sp_PolyArray_push(q, v);
+  sp_int slot = (sp_int)(uintptr_t)q;
+  _sp_proc_poly_args[0] = sp_box_poly_array(q);
+  _sp_proc_poly_ret = sp_box_nil();
+  sp_proc_call((sp_Proc *)sp_sock_cmsg_proc, 1, &slot);
+  return _sp_proc_poly_ret;
+}
+
 /* recvmsg(maxmesglen = nil, flags = 0, maxcontrollen = nil, scm_rights:) with
    its positional arguments in `a`; m is the method's name. scm_rights: true
-   asks for IO objects of the descriptors passed, which only a
-   Socket::AncillaryData could carry: refused rather than ignored. */
+   asks for IO objects of the descriptors passed. builtins/
+   socket_ancillary_data.rb makes the Socket::AncillaryData of each control
+   message; a call the parser did not see for one (a #send) has none. */
 static sp_RbVal sp_sock_recvmsg_list(sp_File *f, sp_PolyArray *a, sp_RbVal rights, const char *m,
                                      sp_bool nonblock, sp_bool exc, sp_bool *wait) {
   SP_GC_ROOT(f); SP_GC_ROOT(a);
@@ -19561,9 +19585,12 @@ static sp_RbVal sp_sock_recvmsg_list(sp_File *f, sp_PolyArray *a, sp_RbVal right
     if (len[i] < 0) sp_raise_cls("ArgumentError", "negative string size (or size too big)");
   }
   sp_int flags = a->len > 1 ? sp_poly_arg_int_chk(sp_PolyArray_get(a, 1)) : 0;
-  if (sp_poly_truthy(rights))
-    sp_raise_cls("NotImplementedError", sp_sprintf("%s(scm_rights: true) needs Socket::AncillaryData", m));
-  return sp_sock_recvmsg(f, len[0], flags, len[1], nonblock, exc, wait);
+  sp_RbVal v = sp_sock_recvmsg(f, len[0], flags, len[1], sp_poly_truthy(rights), nonblock, exc, wait);
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag != SP_TAG_NIL)
+    for (sp_int i = 3; i < ((sp_PolyArray *)v.v.p)->len; i++)
+      sp_PolyArray_set((sp_PolyArray *)v.v.p, i, sp_sock_cmsg_hook("recv", sp_PolyArray_get((sp_PolyArray *)v.v.p, i)));
+  return v;
 }
 sp_RbVal sp_sock_recvmsg_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights) {
   sp_bool wait;
@@ -19573,8 +19600,8 @@ sp_RbVal sp_sock_recvmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights, s
   return sp_sock_recvmsg_list(f, a, rights, SPL("recvmsg_nonblock"), 1, sp_nonblock_exc(exc, 0), wait);
 }
 /* sendmsg(mesg, flags = 0, dest_sockaddr = nil, *controls), the destination
-   an Addrinfo or a packed String. Controls are refused rather than left out
-   of the message. */
+   an Addrinfo or a packed String, each control a [level, type, data] or an
+   object with those methods. */
 static sp_int sp_sock_sendmsg_list(sp_File *f, sp_PolyArray *a, const char *m,
                                    sp_bool nonblock, sp_bool exc, sp_bool *wait) {
   SP_GC_ROOT(f); SP_GC_ROOT(a);
@@ -19582,15 +19609,32 @@ static sp_int sp_sock_sendmsg_list(sp_File *f, sp_PolyArray *a, const char *m,
   sp_arity_check(a->len, 1, -1, NULL);
   const char *data = sp_poly_arg_str_chk(sp_PolyArray_get(a, 0));
   SP_GC_ROOT_STR(data);
-  if (a->len > 3)
-    sp_raise_cls("NotImplementedError", sp_sprintf("%s with control data needs Socket::AncillaryData", m));
+  sp_PolyArray *ctls = NULL;
+  SP_GC_ROOT(ctls);
+  if (a->len > 3) {
+    int family = sp_sock_own_family(f);
+    ctls = sp_PolyArray_new();
+    for (sp_int i = 3; i < a->len; i++) {
+      sp_RbVal c = sp_PolyArray_get(a, i);
+      SP_GC_ROOT_RBVAL(c);
+      if (!sp_rbval_is_array(c)) c = sp_sock_cmsg_hook("send", c);
+      if (sp_poly_length_m(c) != 3) sp_raise_cls("ArgumentError", "an element of controls should be 3-elements array");
+      sp_int ids[2];
+      sp_sock_cmsg_ids(family, sp_poly_index_poly(c, sp_box_int(0)), sp_poly_index_poly(c, sp_box_int(1)), ids);
+      const char *d = sp_poly_arg_str_chk(sp_poly_index_poly(c, sp_box_int(2)));
+      SP_GC_ROOT_STR(d);
+      sp_PolyArray_push(ctls, sp_box_int(ids[0]));
+      sp_PolyArray_push(ctls, sp_box_int(ids[1]));
+      sp_PolyArray_push(ctls, sp_box_str_new(d));
+    }
+  }
   sp_RbVal fv = a->len > 1 ? sp_PolyArray_get(a, 1) : sp_box_nil();
   sp_int flags = sp_poly_nil_p(fv) ? 0 : sp_poly_arg_int_chk(fv);
   sp_RbVal dv = a->len > 2 ? sp_PolyArray_get(a, 2) : sp_box_nil();
   const char *sa = NULL;
   if (dv.tag == SP_TAG_OBJ && dv.cls_id == SP_BUILTIN_ADDRINFO) sa = sp_addrinfo_to_sockaddr((sp_Addrinfo *)dv.v.p);
   else if (!sp_poly_nil_p(dv)) sa = sp_poly_arg_str_chk(dv);
-  return sp_sock_sendmsg(f, data, flags, sa, nonblock, exc, wait);
+  return sp_sock_sendmsg(f, data, flags, sa, ctls, nonblock, exc, wait);
 }
 sp_int sp_sock_sendmsg_args(sp_File *f, sp_PolyArray *a) {
   sp_bool wait;

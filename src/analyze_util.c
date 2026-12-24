@@ -10267,7 +10267,7 @@ const LowerRow *lower_row_nt(const NodeTable *nt, int id, int family) {
   int recv = nt_ref(nt, id, "receiver");
   const LowerRow *r;
   for (int i = 0; (r = lower_row_at(i)) != NULL; i++) {
-    if (r->family != family || !sp_streq(r->name, nm)) continue;
+    if (r->family != family || !sp_streq(r->name, nm) || !lower_row_loaded(r)) continue;
     if (r->recv == LR_RECV_NONE && recv >= 0) continue;
     if (r->recv == LR_RECV_SOME && recv < 0) continue;
     if (r->recv == LR_RECV_CONST && !lower_const_is(nt, recv, r->recv_name)) continue;

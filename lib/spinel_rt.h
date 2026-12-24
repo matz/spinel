@@ -9632,6 +9632,12 @@ sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg);
    alone (a Range, a Time: a by-value struct): the box is held while the
    Proc runs */
 sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
+/* Marshal.load(s, proc, freeze: b): what sp_marshal_load_each hands sp_marshal_each_value. uminus is the generated
+   unit's sp_str_uminus_val, whose table of frozen Strings sp_poly_cold.c has no copy of. */
+typedef struct { sp_RbVal proc; int freeze; const char *(*uminus)(const char *); } sp_marshal_each;
+sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
+const char *sp_marshal_src(sp_RbVal v);
+void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);

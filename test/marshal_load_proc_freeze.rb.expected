@@ -1,0 +1,52 @@
+true
+[true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+true
+true
+true
+true
+true
+true
+true
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+true
+true
+true
+[Integer, Symbol, TrueClass, String, TrueClass, String, Symbol, Hash, NilClass, Float, TrueClass, String, Array, Array, Integer, Integer, S1, Array, Array, Array, TrueClass, String, Pt, Array]
+[10, [20, "a"]]
+7
+["a"]
+NoMethodError
+"undefined method 'call' for an instance of Integer"
+[3, 4]
+false
+[["xy"], true, false]
+[Kernel, Object]
+false
+false
+true
+true
+true
+true
+FrozenError
+[1, "aa"]
+1
+[1, "a", :b, 2.5]
+[2]
+"stop"
+["a"]
+src
+proc
+freeze
+no call
+io
+nil
+["a"]
+["b"]
+"c"
+[7, 8]
+true
+true
+frozen
+2

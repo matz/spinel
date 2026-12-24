@@ -8286,7 +8286,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         { CORE_PROCESS, "setrlimit", 2, 3, 0, TY_NIL },
         /* Marshal */
         { CORE_MARSHAL, "dump", 1, 1, 0, TY_STRING }, { CORE_MARSHAL, "dump", 2, 2, 0, TY_IO },
-        { CORE_MARSHAL, "load", 1, 1, 0, TY_POLY },
+        { CORE_MARSHAL, "load", 1, 3, 0, TY_POLY },
         /* Math (plain float functions resolved via shared bop_math_lookup catalog below) */
         CM0(CORE_MATH, "ldexp", TY_FLOAT),
         { CORE_MATH, "lgamma", 1, 1, 0, TY_POLY_ARRAY }, { CORE_MATH, "frexp", 1, 1, 0, TY_POLY_ARRAY },

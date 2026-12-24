@@ -373,6 +373,11 @@ static int refuse_log_overwrite(const char *path) {
    caller to run the single-unit command, whose diagnostics name the .rb. */
 /* the generated unit's size from which a build splits unasked */
 #define SPLIT_AUTO_BYTES (4L << 20)
+/* ...and from which --jobs=1 cuts it too, its parts compiled one after
+   another: clang -O0 held 15 GB for the 409 MB of an app with aasm whole, and
+   6.6 GB for its largest part of 20 */
+#define SPLIT_ONE_JOB_BYTES (128L << 20)
+#define SPLIT_ONE_JOB_PART (20L << 20)
 /* what cc is allowed for when it compiles a part of about that size: gcc -O2
    took under 700 MB for one, and grows with the part */
 #define SPLIT_PART_MEMORY (768LL << 20)
@@ -639,7 +644,7 @@ static void usage(void) {
     "  --jobs=N    compile the generated C as N units in parallel\n"
     "              (default: split only a unit of 4 MB or more, and no wasm32-wasi\n"
     "              module, as many at once as cores and memory allow; --jobs=1\n"
-    "              never)\n"
+    "              only one of 128 MB or more, its parts one after another)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
     "              the biggest first (default: M = N; parts of about 4 MB when\n"
     "              --jobs is not given)\n"
@@ -1154,17 +1159,21 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
      core is the build (campfire's 10 MB: 77 s whole, 36 s split). A
      wasm32-wasi module splits only when --jobs asks: it was never split
      before, and a module that got slower unasked would say nothing why. */
+  int one_job = cc_jobs == 1;
+  struct stat cst;
   if (cc_jobs == 0) {
-    struct stat cst;
     cc_jobs = 1;
     if (!target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_AUTO_BYTES) {
       cc_jobs = split_auto_jobs();
       if (!g_split_parts) g_split_parts = (int)(cst.st_size / SPLIT_AUTO_BYTES);
     }
   }
-  if (cc_jobs > 1)
+  else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_ONE_JOB_BYTES)
+    g_split_parts = (int)(cst.st_size / SPLIT_ONE_JOB_PART);
+  int split = cc_jobs > 1 || (one_job && g_split_parts > 1);
+  if (split)
     cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs);
-  if (cc_rc != 0 && !(cc_jobs > 1 && getenv("SPINEL_SPLIT_STRICT")))
+  if (cc_rc != 0 && !(split && getenv("SPINEL_SPLIT_STRICT")))
     cc_rc = cc_single_unit(cmd, pch_cmd);   /* the single unit, or the fallback */
   return cc_rc;
 }

@@ -323,6 +323,12 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   char selfbuf[320];   /* a class name plus a cast: 64 truncated the longest of them */
   g_cg.yield.fallback = saved_block;
   g_cg.yield.fallback_nren = saved_bnren;
+  /* the block yields to the block current here, as an inlined call's does: without the entry, an initialize that
+     hands its block one splice further (the version of it that runs) lost it, and `D.new { yield 1 }` raised
+     LocalJumpError */
+  int saved_ytgt_cur = yield_target_cur();
+  int pushed_ytgt = yield_target_push(fwd_block ? saved_block : block, saved_block, g_cg.yield.block_param_name,
+                                      saved_nren, g_cg.loop.brk_ser_var, g_cg.loop.brk_ensure_base);
   /* the block being captured is caller code: record the caller's self so
      emit_block_invoke can restore it around the spliced block body. Aliasing
      g_self by pointer is safe now that selfbuf is stack-local: it names an
@@ -660,6 +666,7 @@ int emit_ctor_yield_inline(Compiler *c, int id, int ci, const char *rtid, Buf *b
   /* the caller's block context, its break context among it (a `break`
      after this `new` in the caller's block addresses the caller's wrapper) */
   inline_block_ctx_restore(&caller_bc);
+  yield_target_pop(pushed_ytgt, saved_ytgt_cur);
   view_bind_unpark(c, parked);
   return 1;
 }

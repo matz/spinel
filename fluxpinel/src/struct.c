@@ -307,11 +307,16 @@ static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv) {
   if (rk->keyword_init == 1 || (rk->keyword_init == 0 && kw && argc == 1)) {
     if (argc > 1 || (argc == 1 && !kw))
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
-    if (argc == 1) fx_record_unknown(rk, fx_record_keywords(self, rk, argv[0], NULL));
+    int seen[rk->nmembers ? rk->nmembers : 1];
+    memset(seen, 0, sizeof seen);
+    if (argc == 1) fx_record_unknown(rk, fx_record_keywords(self, rk, argv[0], seen));
+    for (int i = 0; i < rk->nmembers; i++)
+      if (!seen[i]) fx_rec_set(self, rk, i, sp_box_nil());
     return;
   }
   if (argc > rk->nmembers) sp_raise_cls("ArgumentError", "struct size differs");
-  for (int i = 0; i < argc; i++) fx_rec_set(self, rk, i, argv[i]);
+  /* a member with no argument is nil, also in a second initialize */
+  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(self, rk, i, i < argc ? argv[i] : sp_box_nil());
 }
 
 /* Whether s is a constant path ("Foo", "::Foo::Bar", "Ä"): each name

@@ -1,0 +1,8 @@
+private method 'select' called for an instance of Box
+wrong number of arguments (given 0, expected 1..4)
+private method 'load' called for an instance of Box
+wrong number of arguments (given 0, expected 1..2)
+private method 'eval' called for an instance of Box
+wrong number of arguments (given 0, expected 1..4)
+private method 'Integer' called for an instance of Box
+wrong number of arguments (given 0, expected 1..2)

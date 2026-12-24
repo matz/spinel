@@ -18818,7 +18818,8 @@ static int emit_poly_native_builtin_name(Compiler *c, int id, Buf *b) {
   int ks[16], nk = 0;
   for (int k = 0; k < c->nclasses && nk < 16; k++) {
     TyKind mret = TY_UNKNOWN;
-    if (!c->classes[k].is_native_class || !c->classes[k].instantiated ||
+    /* (a subclass of a native class takes its bindings) */
+    if (!(c->classes[k].is_native_class || c->classes[k].nsub_root > 0) || !c->classes[k].instantiated ||
         poly_native_arm_fits(c, k, name, argc, argv, aty, NULL, &mret, NULL) < 0) continue;
     /* (a method of the program's of the name, a reopening's, comes first: the ordinary dispatch's) */
     if (call_target(c, id, k, name, 0, NULL) >= 0) return 0;

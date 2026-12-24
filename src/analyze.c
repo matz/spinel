@@ -11276,11 +11276,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
         own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
         if (!own_def) { if (sp_streq(sym, "!")) unop = 1; else binop = 1; }
       }
-      /* (and on a boxed receiver, or one of another builtin type, where the program defines none of the name:
-         `[[1], 0][i].method(:!)` raised NameError at the bind) */
+      /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
       else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
-               !ty_is_object(rt_of[q]) && rt_of[q] != TY_CLASS && rt_of[q] != TY_UNKNOWN && rt_of[q] != TY_VOID &&
-               !an_user_defines_method(c, sym)) {
+               !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) {
         if (sp_streq(sym, "!")) unop = 1; else binop = 1;
       }
       if (!binop && !unop && !own_def) continue;

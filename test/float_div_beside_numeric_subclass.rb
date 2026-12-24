@@ -1,3 +1,4 @@
+# spinel: int64
 # Float#div is Numeric's, so a program with a Numeric subclass of its own runs
 # the Float through the same method as the subclass's instances.
 class Tick < Numeric

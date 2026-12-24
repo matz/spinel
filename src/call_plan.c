@@ -8648,7 +8648,17 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     ml->n = 0;
     return mi;
   }
-  LoadPoint p = elab_point_of(c, id);
+  /* (a builtin's wrapper, bam_sym, calls the method where its Method was made: the version its maker meets, bam_site,
+     so that a maker that may run before or after a reopen reaches the entry, as a direct call there does) */
+  int wat = id;
+  {
+    const Scope *ws = id >= 0 ? comp_scope_of(c, id) : NULL;
+    int wd = ws ? ws->def_node : -1;
+    const char *ws_sym = wd >= 0 ? nt_str(c->nt, wd, "bam_sym") : NULL;
+    int made = ws_sym && sp_streq(ws_sym, name) ? (int)nt_int(c->nt, wd, "bam_site", 0) : 0;
+    if (made > 0) wat = made - 1;
+  }
+  LoadPoint p = elab_point_of(c, wat);
   /* An unplaced capture chooses at construction through the existing
      entry, even when a later wrapper changes the call's live window. Not
      where a reader that answers from the table names the method
@@ -8673,13 +8683,13 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     return vi;
   }
   ElabMeet m;
-  int kept = ct_meet_after_kept(c, id, !ml->survey && c->ver_built && !elab_check_on(c));   /* (it runs at its point only if nothing around it runs later, nor the record keeps a block around it to run at another time) */
+  int kept = ct_meet_after_kept(c, wat, !ml->survey && c->ver_built && !elab_check_on(c));   /* (it runs at its point only if nothing around it runs later, nor the record keeps a block around it to run at another time) */
   const Scope *own = comp_scope_of(c, id);
   /* (a method_defined? kin or a list of the class's instance methods asks the class object, which is there before
      any instance: ELAB_MEET_CLASS) */
   const char *qn = !sg && (flags & CT_REACH) && id >= 0 && nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
   int asks_class = qn && (is_method_defined_query(qn) || is_instance_method_list(qn));
-  elab_call_meet(c, id, rcls, name, sg, kept | (own && own->origin_module_ci > 0 ? ELAB_MEET_COPY : 0) | (asks_class ? ELAB_MEET_CLASS : 0),
+  elab_call_meet(c, wat, rcls, name, sg, kept | (own && own->origin_module_ci > 0 ? ELAB_MEET_COPY : 0) | (asks_class ? ELAB_MEET_CLASS : 0),
                  &m, ds, VER_MAX_ARMS);
   /* (a call in a body that never runs meets no version at any time: the
      table's, the cheapest call, not the window's last) */
@@ -8779,7 +8789,7 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
     if (ix < 0 && face) ix = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, rcls, sg, name, ar, VF_NONE);   /* (no face entry made: the entry every arm of which runs) */
     int many = n >= 2 || n == ELAB_SPAN_ANY;
     int settled = at == ELAB_NO || elab_chain_settled(c, rcls, sg, name, w.from);
-    const Scope *in = comp_scope_of(c, id);
+    const Scope *in = comp_scope_of(c, wat);
     /* (an entry only where the call takes it, in a body that may run; a
        Symbol conversion callback can also look up a late history. A body
        the fixpoint has not reached yet may be reached later: its answer is

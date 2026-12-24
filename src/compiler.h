@@ -3745,6 +3745,10 @@ static inline int comp_capture_def_scope(const Compiler *c, int mi) {
   return nt_int(c->nt, dn, "capture_def_scope", 0);
 }
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+int an_dead_init_node(int id);     /* the value of a constant nothing reads, which is not built (analyze.c) */
+int an_dead_const_write(int id);   /* the write of one */
+int cg_program_has_const_reflection(Compiler *c);   /* constants found by name or enumeration (codegen_util.c) */
+int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does nothing else (codegen_util.c) */
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);

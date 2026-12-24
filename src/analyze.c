@@ -1129,7 +1129,7 @@ static int cr_live_call_event(CrLive *lv, int s, int id, const char *call, int c
 static void cr_live_collect(CrLive *lv, int s, int id, int cls, int persist) {
   Compiler *c = lv->c;
   const NodeTable *nt = c->nt;
-  if (id < 0) return;
+  if (id < 0 || an_dead_init_node(id)) return;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode) return;
   if (nt_is_const_ref_kind(k)) {
@@ -1984,7 +1984,217 @@ static const char *cr_fwd_base(const char *nm) {
   if (nm[0] == '\x02' || nm[0] == '\x03' || nm[0] == '\x05' || nm[0] == '\x07') nm++;
   return *nm ? nm : NULL;
 }
+/* ---- Constants whose value nothing reads ----
+   A constant written once, by an unconditional statement of a file's top
+   level or a class body, whose value is inert -- a literal, an Array or a
+   Hash of inert values, a lambda, another such constant or an element of
+   one such Hash -- and that no reached code reads (a read in a method
+   reachability leaves out, or in the value of another such constant, is
+   none) is not built: its value is no root of the calls a lambda in it
+   makes, and the C does not write it (cg_prune_unread_pure_consts). The
+   set is found after a reachability walk and the walk is run again without
+   those values; a walk without them reaches less, so each read it left out
+   stays left out. A program that finds a constant by name or enumeration
+   (const_get, constants, eval, ObjectSpace: cg_program_has_const_reflection)
+   keeps them all. */
+static unsigned char *g_dead_init;      /* per node: the value of such a constant */
+static unsigned char *g_dead_write;     /* per node: the write of one */
+static int g_dead_init_n;
+int an_dead_init_node(int id) { return g_dead_init && id >= 0 && id < g_dead_init_n && g_dead_init[id]; }
+int an_dead_const_write(int id) { return g_dead_write && id >= 0 && id < g_dead_init_n && g_dead_write[id]; }
+
+static int di_in_top_or_body(const NodeTable *nt, const int *par, int w) {
+  int cur = w;
+  for (int depth = 0; depth < 64; depth++) {
+    int st = cur >= 0 && cur < nt->count ? par[cur] : -1;
+    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+    int gp = par[st];
+    if (gp < 0) return 0;
+    NodeKind gk = nt_kind(nt, gp);
+    if (gk == NK_ProgramNode) return 1;
+    if ((gk == NK_ClassNode || gk == NK_ModuleNode) && nt_ref(nt, gp, "body") == st) { cur = gp; continue; }
+    return 0;
+  }
+  return 0;
+}
+/* the constant slot a write or a read names, NULL where the holder does not say */
+static LocalVar *di_slot(Compiler *c, int id) {
+  HolderRef h;
+  return holder_of_node_slot(c, id, &h) && h.kind == HK_CONST ? h.lv : NULL;
+}
+/* a literal key whose hash and eql? are the builtin's */
+static int di_key_plain(Compiler *c, int k) {
+  NodeKind kk = nt_kind(c->nt, k);
+  const char *cls = kk == NK_SymbolNode ? "Symbol" : kk == NK_IntegerNode ? "Integer" : "String";
+  return cplan_builtin_reopen_def(c, k, cls, "hash", NULL) == -1 && cplan_builtin_reopen_def(c, k, cls, "eql?", NULL) == -1;
+}
+/* `Struct.new(:a, :b)`: Symbols only, no block; the class it makes builds nothing as it loads */
+static int di_plain_struct_new(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  int r = nt_ref(nt, v, "receiver"), an = 0;
+  if (!nm || !sp_streq(nm, "new") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || nt_ref(nt, v, "block") >= 0) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  if (!rn || !sp_streq(rn, "Struct") || an_const_read_finds(c, r, "Struct") ||
+      cplan_builtin_reopen_def(c, v, "Struct", "new", NULL) != -1) return 0;
+  const int *av = nt_call_args(nt, v, &an);
+  if (an < 1) return 0;
+  for (int i = 0; i < an; i++) if (av[i] < 0 || nt_kind(nt, av[i]) != NK_SymbolNode) return 0;
+  return 1;
+}
+/* Is `v` inert? `cand` marks the slots written once in place (by slot index) */
+static int di_inert(Compiler *c, int v, const unsigned char *cand, const int *wval, int depth) {
+  const NodeTable *nt = c->nt;
+  if (v < 0 || depth > 32) return 0;
+  switch (nt_kind(nt, v)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_TrueNode: case NK_FalseNode: case NK_NilNode:
+  case NK_StringNode: case NK_SymbolNode: case NK_RationalNode: case NK_ImaginaryNode:
+    return 1;
+  case NK_LambdaNode:
+    return 1;   /* (made, not run) */
+  case NK_ArrayNode: {
+    int n = 0; const int *els = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++)
+      if (els[i] < 0 || nt_kind(nt, els[i]) == NK_SplatNode || !di_inert(c, els[i], cand, wval, depth + 1)) return 0;
+    return 1;
+  }
+  case NK_HashNode: {
+    int n = 0; const int *els = nt_arr(nt, v, "elements", &n);
+    for (int i = 0; i < n; i++) {
+      if (els[i] < 0 || nt_kind(nt, els[i]) != NK_AssocNode) return 0;
+      int k = nt_ref(nt, els[i], "key");
+      NodeKind kk = k >= 0 ? nt_kind(nt, k) : NK_NONE;
+      if (kk != NK_SymbolNode && kk != NK_IntegerNode && kk != NK_StringNode) return 0;
+      if (!di_key_plain(c, k)) return 0;
+      if (!di_inert(c, nt_ref(nt, els[i], "value"), cand, wval, depth + 1)) return 0;
+    }
+    return 1;
+  }
+  case NK_ConstantReadNode: {
+    LocalVar *lv = di_slot(c, v);
+    int ci = lv && c->consts && lv >= c->consts && lv < c->consts + c->nconsts ? (int)(lv - c->consts) : -1;
+    return ci >= 0 && cand[ci] && an_const_read_finds(c, v, lv->name);
+  }
+  case NK_CallNode: {
+    if (di_plain_struct_new(c, v)) return depth == 0;   /* (the class a constant names, not a part of a value) */
+    /* `H[:k]` of such a constant holding a Hash literal: no default proc runs (a program that sets one keeps it) */
+    const char *nm = nt_str(nt, v, "name");
+    int r = nt_ref(nt, v, "receiver"), an = 0;
+    const int *av = nt_call_args(nt, v, &an);
+    if (!nm || !sp_streq(nm, "[]") || r < 0 || an != 1 || nt_ref(nt, v, "block") >= 0 || nt_safe_nav(nt, v)) return 0;
+    NodeKind ak = nt_kind(nt, av[0]);
+    if (ak != NK_SymbolNode && ak != NK_IntegerNode && ak != NK_StringNode) return 0;
+    if (!di_key_plain(c, av[0]) || cplan_builtin_reopen_def(c, v, "Hash", "[]", NULL) != -1) return 0;
+    if (nt_kind(nt, r) != NK_ConstantReadNode || !di_inert(c, r, cand, wval, depth + 1)) return 0;
+    LocalVar *lv = di_slot(c, r);
+    int ci = (int)(lv - c->consts);
+    return wval[ci] >= 0 && nt_kind(nt, wval[ci]) == NK_HashNode;
+  }
+  case NK_ConstantPathNode: {
+    /* `Encoding::UTF_8`: a builtin constant of a builtin class no program constant shadows */
+    int p = nt_ref(nt, v, "parent");
+    const char *pn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+    return pn && sp_streq(pn, "Encoding") && !an_const_read_finds(c, p, "Encoding") && !di_slot(c, v);
+  }
+  default:
+    /* (a Regexp, a Range, a sign or small arithmetic: what the codegen's own pass takes) */
+    return cg_expr_is_pure(c, v);
+  }
+}
+static int di_program_blocks(Compiler *c) {
+  /* a default proc set on a Hash */
+  if (an_calls_named_first(c, "default_proc=") >= 0) return 1;
+  return cg_program_has_const_reflection(c);
+}
+/* The set after a walk: 1 when it grew */
+static int cr_dead_inits_update(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int nc = c->nconsts, nn = nt->count;
+  if (nc <= 0 || g_ext_init_name || di_program_blocks(c)) return 0;
+  const int *par = comp_parent_map(c);
+  int *wcount = sp_xcalloc((size_t)nc, sizeof(int)), *wnode = sp_xmalloc(sizeof(int) * (size_t)nc);
+  int *wval = sp_xmalloc(sizeof(int) * (size_t)nc);
+  for (int i = 0; i < nc; i++) wnode[i] = wval[i] = -1;
+  for (int id = 0; id < nn; id++) {
+    uint32_t t = nt_kind_traits(nt_kind(nt, id));
+    if (!(t & NTK_CONST_SLOT) || !(t & NTK_ANY_WRITE)) continue;
+    LocalVar *lv = di_slot(c, id);
+    int ci = lv && lv >= c->consts && lv < c->consts + nc ? (int)(lv - c->consts) : -1;
+    if (ci < 0) { free(wcount); free(wnode); free(wval); return 0; }   /* (a write the holder does not place: any) */
+    wcount[ci]++;
+    if (nt_kind(nt, id) == NK_ConstantWriteNode) { wnode[ci] = id; wval[ci] = nt_ref(nt, id, "value"); }
+    else wcount[ci] = 2;
+  }
+  unsigned char *cand = sp_xcalloc((size_t)nc, 1), *dead = sp_xcalloc((size_t)nc, 1);
+  for (int i = 0; i < nc; i++)
+    if (wcount[i] == 1 && wnode[i] >= 0 && wval[i] >= 0 && di_in_top_or_body(nt, par, wnode[i]) &&
+        !c->consts[i].init_guarded && !comp_is_wellknown_const(c->consts[i].name) &&
+        ((comp_class_of_def(c, wnode[i]) < 0 && elab_builder_class(c, wnode[i]) < 0) || di_plain_struct_new(c, wval[i])))
+      cand[i] = 1;
+  /* inert as the candidates stand, to a fixed point (a value reading a candidate that is not one is not inert) */
+  for (int ch = 1; ch;) {
+    ch = 0;
+    for (int i = 0; i < nc; i++)
+      if (cand[i] && !di_inert(c, wval[i], cand, wval, 0)) { cand[i] = 0; ch = 1; }
+  }
+  int any = 0;
+  for (int i = 0; i < nc; i++) { dead[i] = cand[i]; any |= cand[i]; }
+  if (any) {
+    unsigned char *in_dead = sp_xcalloc((size_t)nn + 1, 1);
+    for (int ch = 1; ch;) {
+      ch = 0;
+      memset(in_dead, 0, (size_t)nn + 1);
+      for (int i = 0; i < nc; i++) if (dead[i]) in_dead[wval[i]] = 1;
+      for (int id = 0; id < nn; id++) {
+        NodeKind k = nt_kind(nt, id);
+        if (k != NK_ConstantReadNode && k != NK_ConstantPathNode) continue;
+        int p = par[id];
+        if (p >= 0 && nt_ref(nt, p, "target") == id) continue;   /* (a path write's own target) */
+        int si = id < c->node_cap ? c->nscope[id] : 0;
+        if (si > 0 && si < c->nscopes && !scope_written(c, &c->scopes[si])) continue;
+        int skip = 0;
+        for (int a = id, d = 0; a >= 0 && d < 256; a = par[a], d++) if (in_dead[a]) { skip = 1; break; }
+        if (skip) continue;
+        LocalVar *lv = di_slot(c, id);
+        int ci = lv && lv >= c->consts && lv < c->consts + nc ? (int)(lv - c->consts) : -1;
+        if (ci >= 0) { if (dead[ci]) { dead[ci] = 0; ch = 1; } continue; }
+        /* (a read the holder does not place: every candidate of its leaf name) */
+        const char *leaf = nt_str(nt, id, "name");
+        for (int i = 0; leaf && i < nc; i++)
+          if (dead[i] && sp_streq(const_key_leaf(c->consts[i].name), leaf)) { dead[i] = 0; ch = 1; }
+      }
+    }
+    free(in_dead);
+  }
+  int grew = 0;
+  if (g_dead_init_n < nn) {
+    g_dead_init = sp_xrealloc(g_dead_init, (size_t)nn);
+    g_dead_write = sp_xrealloc(g_dead_write, (size_t)nn);
+    memset(g_dead_init + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
+    memset(g_dead_write + g_dead_init_n, 0, (size_t)(nn - g_dead_init_n));
+    g_dead_init_n = nn;
+  }
+  for (int i = 0; i < nc; i++)
+    if (dead[i] && !g_dead_write[wnode[i]] && decide_node(nt, wnode[i], "const-unbuilt", c->consts[i].name)) {
+      g_dead_write[wnode[i]] = 1; g_dead_init[wval[i]] = 1; grew = 1;
+    }
+  free(cand); free(dead); free(wcount); free(wnode); free(wval);
+  return grew;
+}
+
+static void compute_reachable_once(Compiler *c, int typed);
 void compute_reachable(Compiler *c, int typed) {
+  /* (the marks are the program's as it stands: a node table edited since may have moved them) */
+  if (g_dead_init) memset(g_dead_init, 0, (size_t)g_dead_init_n);
+  if (g_dead_write) memset(g_dead_write, 0, (size_t)g_dead_init_n);
+  compute_reachable_once(c, typed);
+  if (cr_dead_inits_update(c)) {
+    int reach_passes = c->reach_passes;
+    compute_reachable_once(c, typed);
+    c->reach_passes = reach_passes;   /* (one pass of the pipeline's) */
+  }
+}
+static void compute_reachable_once(Compiler *c, int typed) {
   cr_hook_memo_reset();   /* the entries and the typed filter the lists read change only between calls */
   mtab_enter(c);   /* (a scan of every call's name) */
   /* Build per-scope call sets (CallNode names, not entering nested DefNodes). */

@@ -10532,14 +10532,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     if (nt_kind(nt, argv[a]) == NK_KeywordHashNode) {
       if (kwh_values_held(nt, argv[a])) continue;
     }
-    /* (an assignment's right-hand side held as the handle
-       its arms store, which the re-entry reads as that handle) */
-    /* (the same for the value of an index store, `str[i, n] = v`, that the method_missing split holds in its
-       __mm_v local: the last argument, a write of that local) */
-    int mm_held_last = a == argc - 1 && nt_kind(nt, argv[a]) == NK_LocalVariableWriteNode &&
-                       !strncmp(nt_str(nt, argv[a], "name"), "__mm_v", 6);
-    int held_h = atmp_h && atmp_h[a] && (gathered || (((argc == 1 && call_is_setter_assign(nt, id)) || mm_held_last) &&
-                                                      repr_as_ty(c, argv[a]) == TY_STRING));
+    /* (a String argument the dispatch held as its handle, ahead of the arms -- an assignment's right-hand side,
+       the __mm_v value of an index store the method_missing split holds, an element read: the re-entry reads
+       the String of that handle, bi_default_probe, where the argument rendered again would run a second time) */
+    int held_h = atmp_h && atmp_h[a] && (gathered || repr_as_ty(c, argv[a]) == TY_STRING);
     /* a line reader handed a splat walks the keywords beside it again
        (`**kw` would run twice), so they count as the splat does */
     int rereads = is_splat || (splat_ok && is_line_read(name) && nt_kind(nt, argv[a]) == NK_KeywordHashNode);

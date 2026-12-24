@@ -3678,11 +3678,16 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return fx_frange_core(argv[0], name, 1, &r, out);
   if (argc == 1 && (FX_IS("include?") || FX_IS("member?") || FX_IS("cover?") || FX_IS("==="))) {
     sp_RbVal a = argv[0];
-    /* nil..nil covers any value */
-    if (g->nobeg && g->noend && (FX_IS("cover?") || FX_IS("==="))) { *out = sp_box_bool(1); return 1; }
-    /* a Rational compares exactly with the ends, and a Bignum lies past
-       every finite end */
-    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a)) {
+    /* nil..nil covers any value, and includes a number or a Time */
+    if (g->nobeg && g->noend) {
+      if (!FX_IS("cover?") && !FX_IS("===") && !fx_is_a(a, fx_builtin("Numeric")) && !fx_is_a(a, fx_builtin("Time")))
+        sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+      *out = sp_box_bool(1);
+      return 1;
+    }
+    /* a Rational compares exactly with the ends, a Bignum lies past every
+       finite end, and an object (a BigDecimal) compares by <=> */
+    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a) || sp_poly_is_user_obj(a)) {
       *out = sp_box_bool(sp_range_cover_poly((sp_Range *)g, a));
       return 1;
     }

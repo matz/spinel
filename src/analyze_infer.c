@@ -11120,7 +11120,12 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       TyKind saved_blv = blv ? blv->type : TY_UNKNOWN;
       if (blv && rt != TY_UNKNOWN) lv_set_storage_type(blv, rt);
       g_infer_blv_pin++;
+      /* (the builtin-only answer is asked of this call: a call in its block
+         still reaches the program's own methods) */
+      int only_was = an_builtin_only;
+      an_builtin_only = 0;
       TyKind result = then_block_value_ty(c, bdy, infer_type(c, bbb[bbn - 1]));
+      an_builtin_only = only_was;
       g_infer_blv_pin--;
       if (blv) lv_set_storage_type(blv, saved_blv);
       { *out = result; return 1; }

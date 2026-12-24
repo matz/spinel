@@ -52892,6 +52892,13 @@ static int scan_fresh_string(Compiler *c, int r, ScanNamed *nm) {
 /* The locals a chain of writes has followed: one met again adds no String. */
 typedef struct ScanChain { const struct ScanChain *up; int root; const char *name; int depth; } ScanChain;
 static int scan_local_named_fresh(Compiler *c, int l, const ScanChain *up);
+/* Is what write w of the chain's local stores such a value? */
+static int scan_local_fresh_store(Compiler *c, int w, const ScanChain *ch) {
+  ScanNamed nm = {{0}, 0};
+  if (nt_kind(c->nt, w) != NK_LocalVariableWriteNode || !scan_fresh_string(c, nt_ref(c->nt, w, "value"), &nm)) return 0;
+  for (int i = 0; i < nm.n; i++) if (!scan_local_named_fresh(c, nm.v[i], ch)) return 0;
+  return 1;
+}
 /* Is every write of local `name` under `node` such a value
    (scan_fresh_string), each local it reads written so in turn? A method,
    class or module body has locals of its own. */
@@ -52902,12 +52909,7 @@ static int scan_local_fresh_writes(Compiler *c, int node, const ScanChain *ch) {
   if (nt_is_scope_owner_kind(k)) return 1;
   if (nt_is_lvar_write_kind(k)) {
     const char *wn = nt_str(nt, node, "name");
-    ScanNamed nm = {{0}, 0};
-    if (wn && sp_streq(wn, ch->name) &&
-        (k != NK_LocalVariableWriteNode || !scan_fresh_string(c, nt_ref(nt, node, "value"), &nm)))
-      return 0;
-    for (int i = 0; wn && sp_streq(wn, ch->name) && i < nm.n; i++)
-      if (!scan_local_named_fresh(c, nm.v[i], ch)) return 0;
+    if (wn && sp_streq(wn, ch->name) && !scan_local_fresh_store(c, node, ch)) return 0;
   }
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++)
@@ -52929,7 +52931,15 @@ static int scan_local_named_fresh(Compiler *c, int l, const ScanChain *up) {
   for (const ScanChain *p = up; p; p = p->up)
     if (p->root == root && sp_streq(p->name, name)) return 1;
   ScanChain ch = { up, root, name, up ? up->depth + 1 : 0 };
-  return root >= 0 && ch.depth < 8 && scan_local_fresh_writes(c, root, &ch);
+  if (root < 0 || ch.depth >= 8) return 0;
+  if (nt_is_scope_owner_kind(nt_kind(c->nt, root))) return 1;
+  /* (from the index of the writes: a walk of the whole scope apiece grew with the square of its scans) */
+  for (int w = an_local_stores_first(c, name); w >= 0; w = an_local_stores_next(c, name, w)) {
+    int under = an_place_under(c, w, root);
+    if (under < 0) return scan_local_fresh_writes(c, root, &ch);
+    if (under && !scan_local_fresh_store(c, w, &ch)) return 0;
+  }
+  return 1;
 }
 /* Does the subtree at n write local `name`? */
 static int scan_local_written(const NodeTable *nt, int n, const char *name) {

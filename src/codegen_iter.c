@@ -6232,6 +6232,8 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         buf_puts(b, "sp_re_split("); emit_expr(c, sp_argv[0], b);
         buf_printf(b, ", %s);\n", rb.p ? rb.p : "");
       }
+      /* (a boxed one may hold a Regexp) */
+      else if (emit_str_split_boxed(c, id, recv, sp_argc, sp_argv, rb.p ? rb.p : "", b)) buf_puts(b, ";\n");
       else {
         buf_printf(b, "sp_str_split_drop_trailing(%s, ", rb.p ? rb.p : ""); emit_str_pattern_expr(c, sp_argv[0], b); buf_puts(b, ");\n");
       }
@@ -6244,7 +6246,8 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
         buf_printf(b, ", %s, ", rb.p ? rb.p : "");
       }
       else {
-        emit_str_split_limit(c, rb.p ? rb.p : "", sp_argv[0], sp_argv[1], b);
+        if (!emit_str_split_boxed(c, id, recv, sp_argc, sp_argv, rb.p ? rb.p : "", b))
+          emit_str_split_limit(c, rb.p ? rb.p : "", sp_argv[0], sp_argv[1], b);
         buf_puts(b, ";\n");
       }
       if (reli >= 0 || repr_as_ty(c, sp_argv[0]) == TY_REGEX) { emit_int_expr(c, sp_argv[1], b); buf_puts(b, ");\n"); }

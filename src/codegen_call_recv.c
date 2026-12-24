@@ -17558,7 +17558,9 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     break;
   }
   case P0_FREEZE:
-    if (!user_defines_or_reads(c, name) || (user_defines_calls_super(c, name) && !user_plain_class_defines(c, name))) {
+    /* (a class value with a class method of the name, `def self.freeze`, takes the class-method dispatch, as nil? does) */
+    if ((!user_defines_or_reads(c, name) || (user_defines_calls_super(c, name) && !user_plain_class_defines(c, name))) &&
+        (g_arm.builtin_arm || g_cg.fn.cls_tag_skip == id || !cplan_boxed_cmethod(c, id, name))) {
       /* a reopened Object#freeze is the freeze of a boxed value, but for a String, an Array, a Hash and a Module,
          which have their own */
       int ofz = -1;

@@ -2117,6 +2117,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         class_recv_user_cmethod(c, id, recv, name) >= 0) &&
       !(!cplan_builtin_call(c, id) && argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
         (!is_itself_name(name) || !user_defines_calls_super(c, name))) &&
+      /* (a boxed receiver that may hold a class with a class method of the name, `def self.dup`, beside a class
+         whose instance method of it is never made: the class-method dispatch's) */
+      !(!cplan_builtin_call(c, id) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED && !g_arm.builtin_arm &&
+        g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) &&
       /* main is an Object: a method Object's chain holds (a module
          `Object.include` gave it, `Mine#clone`) answers ahead of Kernel's */
       !(!cplan_builtin_call(c, id) && nt_kind(nt, recv) == NK_SelfNode && self_is_main_raw(c, recv) &&

@@ -13208,8 +13208,11 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
     if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
     /* (to_s and inspect of a program class's own: the text of the class above through super() where no version has
-       run, Kernel's or Exception's, ver_named_kind's VK_TEXT) */
-    if ((is_to_s_name(x->name) || is_inspect_name(x->name)) && !c->classes[h->a].is_builtin_const) return 1;
+       run, Kernel's or Exception's, ver_named_kind's VK_TEXT; not where the first def is made before any code of
+       the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
+    if ((is_to_s_name(x->name) || is_inspect_name(x->name)) && !c->classes[h->a].is_builtin_const &&
+        (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
+      return 1;
     int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;

@@ -15934,13 +15934,25 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
 }
 
 static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
+/* Is blk a block no call refuses: a literal one, `&nil`, or the method's own block parameter, never assigned? Another
+   `&x` may hold what is no Proc, which the call that carries it raises TypeError for. */
+static int dsend_block_is_sound(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, blk) == NK_BlockNode) return 1;
+  int x = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (x < 0) return 0;
+  if (nt_kind(nt, x) == NK_NilNode) return 1;
+  const Scope *sc = comp_scope_of(c, id);
+  return nt_kind(nt, x) == NK_LocalVariableReadNode && sc && sc->def_node >= 0 && sc->blk_param && *sc->blk_param &&
+         sp_streq(nt_str(nt, x, "name"), sc->blk_param) &&
+         !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), sc->blk_param, VW_LOCAL);
+}
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
-   member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. Not where
-   the block argument runs code (`&make`), which the arm would skip. */
+   member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
 static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
-  if (nt_kind(c->nt, blk) != NK_BlockNode && subtree_has_side_effect(c, blk)) return 0;
+  if (!dsend_block_is_sound(c, id, blk)) return 0;
   for (int i = 0; i < c->nscopes; i++)
     if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 0;
   /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */

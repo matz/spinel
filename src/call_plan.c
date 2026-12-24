@@ -46,6 +46,8 @@ struct CplanMemo {
   int nivar_ids, civar_ids;
   CplanHeldMethod *held;
   int nheld, cheld;
+  unsigned char *held_fn;   /* per scope: a held dispatch compares its function */
+  int nheld_fn;
   struct { const char *name; BuiltinEntry entry; } *entries;
   int nentries, centries;
   BuiltinSpread *spreads;
@@ -240,7 +242,7 @@ void cplan_memo_free(Compiler *c) {
     free(m->builtin[i].argv);
   }
   free(m->ivar_ids);
-  free(m->held);
+  free(m->held); free(m->held_fn);
   free(m->spreads);
   free(m->accessors);
   free(m->builtin); free(m->builtin_at); free(m->entries); free(m->entry_at);
@@ -15727,8 +15729,13 @@ void cplan_record_held_methods(Compiler *c) {
   m->nheld = kept;
   for (int i = 0; i < m->nheld; i++) m->held[i].forwarded = forwarded[m->held[i].mi];
   free(forwarded);
-  free(seen);
+  free(m->held_fn);
+  m->held_fn = seen;
+  m->nheld_fn = c->nscopes;
   free(ids);
+}
+int cplan_fn_compared(const Compiler *c, int mi) {
+  return c->cplan_memo && mi >= 0 && mi < c->cplan_memo->nheld_fn && c->cplan_memo->held_fn[mi];
 }
 
 const CplanHeldMethod *cplan_held_methods(const Compiler *c, int *n) {

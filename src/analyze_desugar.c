@@ -31868,6 +31868,22 @@ static int cdef_modifier_branch(const NodeTable *nt, int st) {
   NT_FOREACH_KIND(nt, NK_UnlessNode, n) if (nt_ref(nt, n, "statements") == st) return nt_ref(nt, n, "else_clause") < 0;
   return 0;
 }
+/* Does every alias of the program make its copy where its original is found: no method is taken away (`undef`,
+   undef_method, remove_method), nothing may be frozen, and no alias_method is the program's own? Where one may, an
+   alias in a rescued begin may raise in its place, which the record answers for (prog_alias_quiet), not a copy. Read
+   once per table. */
+static int cdef_aliases_plain(const NodeTable *nt) {
+  static const NodeTable *seen; static int seen_count = -1, plain;
+  if (seen == nt && seen_count == nt->count) return plain;
+  seen = nt; seen_count = nt->count; plain = 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; plain = 0; return plain; }
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) { plain = 0; return plain; }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (is_undef_method_name(nm) || is_remove_method_name(nm) || (nm && sp_streq(nm, "freeze"))) { plain = 0; return plain; }
+  }
+  return plain;
+}
 static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefOpens *opens, int mark_reopen, CdefQ *q) {
   NodeKind k = nt_kind(nt, id);
   char *own = NULL;
@@ -32015,6 +32031,20 @@ static void cdef_step(const Compiler *c, NodeTable *nt, int id, CondDef x, CdefO
     if (nt_ref(nt, id, "rescue_clause") < 0 && nt_ref(nt, id, "else_clause") < 0 &&
         !cdef_changes_methods(nt, nt_ref(nt, id, "ensure_clause")))
       cdef_q(q, CDEF_WALK, nt_ref(nt, id, "statements"), x);
+    /* (a rescued begin's statements may stop at a raise, and its clauses run or not: entered for the alias copies
+       only, as a loop's body is, `begin; Integer(s); alias b m; rescue ArgumentError; end`) */
+    else if (!mark_reopen && nt_ref(nt, id, "rescue_clause") >= 0 && !cdef_changes_methods(nt, nt_ref(nt, id, "ensure_clause")) &&
+             cdef_aliases_plain(nt)) {
+      x.cond = x.here = 1;
+      CondDef y = x;
+      y.br = nt_ref(nt, id, "statements");
+      cdef_q(q, CDEF_WALK, y.br, y);
+      for (int rc = nt_ref(nt, id, "rescue_clause"), g = 0; rc >= 0 && g < 64; rc = nt_ref(nt, rc, "subsequent"), g++) {
+        y.br = nt_ref(nt, rc, "statements");
+        cdef_q(q, CDEF_WALK, y.br, y);
+      }
+      cdef_q(q, CDEF_WALK, nt_ref(nt, id, "else_clause"), x);
+    }
     break;
   }
   default: {
@@ -33781,6 +33811,9 @@ static int cdef_unwalked_begin_changes(const NodeTable *nt, int b) {
   if (nt_ref(nt, b, "rescue_clause") < 0 && nt_ref(nt, b, "else_clause") < 0 &&
       !cdef_changes_methods(nt, nt_ref(nt, b, "ensure_clause")))
     return 0;
+  /* (a rescued begin's statements and clauses are walked, cdef_step: what they define is entered as conditional;
+     only an ensure that can change a method is not) */
+  if (nt_ref(nt, b, "rescue_clause") >= 0 && cdef_aliases_plain(nt)) return cdef_changes_methods(nt, nt_ref(nt, b, "ensure_clause"));
   return cdef_changes_methods(nt, b);
 }
 static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, const CondDef *v, int i, const char *on) {
@@ -33805,10 +33838,17 @@ static int cdef_cond_alias_super_def(const Compiler *c, const NodeTable *nt, con
 }
 static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   (void)c;
-  int made = 0;
+  int made = 0, own_am = -1;
   for (int i = 0; i < n; i++) {
     int a = v[i].al;
-    if (a < 0 || nt_kind(nt, a) != NK_AliasMethodNode || !v[i].here || v[i].st < 0) continue;
+    /* (a literal alias_method call on no receiver as well, where the program has no alias_method of its own) */
+    int am = a >= 0 && nt_kind(nt, a) == NK_CallNode && nt_name_is(nt, a, SYM_ALIAS_METHOD) && nt_ref(nt, a, "receiver") < 0 &&
+             nt_ref(nt, a, "block") < 0;
+    if (am && own_am < 0) {
+      own_am = 0;
+      NT_FOREACH_KIND(nt, NK_DefNode, dd) if (is_alias_method_name(nt_str(nt, dd, "name"))) { own_am = 1; break; }
+    }
+    if (a < 0 || (nt_kind(nt, a) != NK_AliasMethodNode && !(am && !own_am)) || !v[i].here || v[i].st < 0) continue;
     int nw, od = cdef_alias(nt, a, &nw);
     const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *nn = nw >= 0 ? cdef_lit(nt, nw) : NULL;
     if (!on || !nn || sp_streq(on, nn)) continue;

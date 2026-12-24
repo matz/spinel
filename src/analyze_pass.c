@@ -5678,6 +5678,39 @@ static int boxed_store_hash_subclass_evidence(Compiler *c, TyKind kt, TyKind vt)
   }
   return changed;
 }
+/* A push into a boxed receiver may push into an instance of any Array
+   subclass whose own push is Array's: the value is evidence for each such
+   class's Array, as a typed instance's push is. `b = Bag.new; b.push("y")`
+   with b boxed left Bag's Array the Integer one another `Bag.new([1, 2])`
+   made it, and the push raised TypeError. The roots are listed once per
+   class count, so a program with no Array subclass asks nothing more.
+   1 when a class's Array widened. */
+static int boxed_push_array_subclass_evidence(Compiler *c, int id, TyKind vt) {
+  static int roots_n = -1, roots_cap = 0, *roots = NULL, nroots = 0;
+  static const NodeTable *roots_nt = NULL;
+  if (roots_n != c->nclasses || roots_nt != c->nt) {
+    roots_n = c->nclasses; roots_nt = c->nt; nroots = 0;
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->ary_root <= 0 || ci->ary_hash || ci->ary_str || ci->ary_time || ci->ary_range || comp_ary_root(c, k) != k) continue;
+      SP_VEC_ENSURE(roots, roots_cap, nroots + 1, 8);
+      roots[nroots++] = k;
+    }
+  }
+  if (nroots == 0 || vt == TY_UNKNOWN) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  int changed = 0;
+  for (int i = 0; i < nroots; i++) {
+    int k = roots[i];
+    if (nm && call_target(c, id, k, nm, CT_METHODS, NULL) >= 0) continue;
+    TyKind was = c->classes[k].ary_kind, now = was;
+    if (now == TY_UNKNOWN) continue;
+    fold_evidence(&now, 1, 0, TY_INT, vt);
+    if (now != was && !array_new_copies(now)) now = TY_POLY_ARRAY;
+    if (now != was) { c->classes[k].ary_kind = now; comp_touch_class(c->classes[k].idx); changed = 1; }
+  }
+  return changed;
+}
 /* Is recv a Hash, or an object of a class that is one (`class H < Hash`)?
    Its []= takes a Range as a key like any other, never as a splice. */
 static int recv_hash_like(Compiler *c, int recv) {
@@ -9075,6 +9108,8 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (whole == TY_UNKNOWN && node_is_empty_container(c, vnode)) whole = TY_POLY;
       if (whole != TY_UNKNOWN) changed |= boxed_store_hash_subclass_evidence(c, TY_RANGE, whole);
     }
+    if (is_push && !is_splice && !is_idx_write && infer_type(c, recv) == TY_POLY && push_widens_arrays(nt, id, (TyKind)vt))
+      changed |= boxed_push_array_subclass_evidence(c, id, (TyKind)vt);
     if ((is_push || is_idx_write) && !elem_splat_index &&
         arysub_container_evidence(c, id, recv, is_push, is_splice, (TyKind)kt, (TyKind)vt, &changed)) continue;
     /* `(@h ||= {})[k] = v` fills @h exactly as `@h ||= {}; @h[k] = v` does,
@@ -13467,6 +13502,16 @@ static int recv_class_set_at(Compiler *c, int recv, char *set, int depth) {
   if (!vn || !sc) return 0;
   for (int i = 0; i < sc->nparams; i++)
     if (sc->pnames[i] && sp_streq(sc->pnames[i], vn)) return 0;
+  /* (a parameter of a block around the read, `[X].map { |k| k = nil if c; k.new }`:
+     the block's call gives it values its writes do not show) */
+  const int *par = comp_parent_map(c);
+  for (int p = par[recv]; p >= 0; p = par[p]) {
+    NodeKind pk = nt_kind(nt, p);
+    if (pk == NK_DefNode || nt_is_class_or_mod_kind(pk) || pk == NK_SingletonClassNode) break;
+    if (pk != NK_BlockNode && pk != NK_LambdaNode) continue;
+    int bp = nt_ref(nt, p, "parameters");
+    if (bp >= 0 && nt_param_binds(nt, bp, vn)) return 0;
+  }
   int nw = 0;
   /* the local's writes in its scope, off the (scope, name) index: the scan
      of every node for them ran once per `new` on a Class value and pass,
@@ -34431,7 +34476,10 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            hands the block to the builtin (fetch, delete and Hash merges) */
         int bdflt = rt0 == TY_POLY &&
                     (sp_streq(name, "fetch") || sp_streq(name, "delete") ||
-                     is_hash_merge_bang(name) || sp_streq(name, "merge"));
+                     is_hash_merge_bang(name) || sp_streq(name, "merge") ||
+                     /* (a String's scan, which a value of a class the receiver holds that has no scan of its
+                        own runs: emit_poly_scan_block) */
+                     (is_scan_name(name) && nt_ref(nt, id, "block") >= 0));
         /* ...and any other block an Array or a Hash yields to (each_cons,
            each_slice, ...): its dispatch default walks the container, whose
            elements the adopted method's yields do not describe */
@@ -35440,7 +35488,7 @@ int infer_block_params(Compiler *c) {
       pt = TY_INT;
     /* A boxed receiver's scan block binds each match boxed, and the call
        answers its checked receiver. */
-    else if (rt == TY_POLY && is_scan_name(name) && !an_user_defines_or_reads(c, name))
+    else if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id))
       pt = TY_POLY;
     else if (rt == TY_STRING && sp_streq(name, "scan")) {
       TyKind scan_pt = scan_block_param_type(c, id);
@@ -35602,7 +35650,12 @@ int infer_block_params(Compiler *c) {
               /* map! as well: a round that read the receiver as the String
                  array its block's value makes it left the param a String, and
                  a Symbol element read through it was an empty String */
-              is_map_bang_alias(name)))
+              is_map_bang_alias(name) ||
+              /* an Enumerator held boxed, walked with its counter: the
+                 element is boxed as each's is (left off, the parameter took
+                 a type from what its block did with it, `q << "!"` an Array
+                 of Strings, and the String it was handed read as nil) */
+              sp_streq(name, "with_index") || sp_streq(name, "each_with_index")))
       pt = TY_POLY;
 
     /* desugar's `{ |__spa| x = __spa[0]; ... }` over an Enumerator that

@@ -9942,9 +9942,6 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       int mod = nt_kind(nt, av[i]) == NK_SelfNode && self && !sg && cls == fc && fs == LR_FS_NONE &&
                 fnode >= 0 && class_def_is_module(nt, fnode) && is_extend_name(nm)
                 ? cls : lr_mix_arg_ref(x->c, av[i], NULL);
-      /* a class among the arguments: TypeError where the statement runs
-         (codegen reads the mark), and no mixin, not of the modules beside it */
-      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
       /* an argument whose lookup fails (a constant the program defines
          nowhere, or `Known::Thing` where Known holds no Thing): the
          statement raises NameError where it runs, before it mixes any in,
@@ -9969,6 +9966,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         foreign_all = 0;
         continue;
       }
+      /* a class among the arguments: TypeError where the statement runs, once every argument is
+         looked up (a NameError of one comes first, above)
+         (codegen reads the mark), and no mixin, not of the modules beside it */
+      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
       /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
          where CRuby's include changes nothing) */
       const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))

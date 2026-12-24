@@ -1305,6 +1305,7 @@ sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_R
 const char *sp_io_copy_stream_read(sp_File *f);
 const char *sp_slurp_stream(FILE *fp);
 const char *sp_slurp_stream_err(FILE *fp, int *err);
+const char *sp_slurp_file_err(sp_File *f, int stale, int *err);
 sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in);
 const char *sp_File_read(sp_File *f);
 /* IO#read(n): read up to n bytes from the current position. Returns NULL

@@ -1576,7 +1576,19 @@ sp_PolyArray *sp_math_lgamma(double x) {
    stream reached EOF), so the caller raises it under its own name. */
 #define SP_COLD_STR_MAX_LEN ((size_t)SP_STR_SIZE_MASK - sizeof(sp_str_hdr) - 2)
 
-const char *sp_slurp_stream_err(FILE *fp, int *err) {
+static const char *sp_slurp_from(FILE *fp, sp_File *held, int *err);
+const char *sp_slurp_stream_err(FILE *fp, int *err) { return sp_slurp_from(fp, NULL, err); }
+/* The same for a handle, under a use of it (sp_io_enter). stale 1 clears the
+   flags an earlier read or write left on the stream first. */
+const char *sp_slurp_file_err(sp_File *f, int stale, int *err) {SP_GC_ROOT(f);
+  FILE *fp = sp_io_enter(f);
+  if (stale) sp_io_clear_stale(fp);
+  const char *r = sp_slurp_from(fp, f, err);
+  sp_io_leave(f);
+  return r;
+}
+/* held: the handle whose use a raise from here drops */
+static const char *sp_slurp_from(FILE *fp, sp_File *held, int *err) {
   if (err) *err = 0;
   if (!fp) return &("\xff" "")[1];
   /* One fstat covers both EISDIR (directory: ext4 seek end is near LONG_MAX)
@@ -1635,6 +1647,7 @@ const char *sp_slurp_stream_err(FILE *fp, int *err) {
     if (len == cap) {
       if (cap >= SP_COLD_STR_MAX_LEN) {
         if (err) *err = ENOMEM;
+        if (held) sp_io_leave(held);
         sp_raise_cls("NoMemoryError", "failed to allocate memory");
       }
       size_t ncap = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
@@ -1720,9 +1733,13 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
   for (;;) {
     if (!sp_io_wait_readable(f)) break;
     /* fgetc directly so a read error raises with io_fread's message; sp_io_getc would use io_fillbuf's */
-    sp_io_clear_stale(f->fp);
-    int ch = SP_SIG_BLOCKING(fgetc(f->fp));
-    if (ch == EOF) { sp_io_check_ferror(f, 0); break; }
+    FILE *fp = sp_io_enter(f);
+    sp_io_clear_stale(fp);
+    int ch = SP_SIG_BLOCKING(fgetc(fp));
+    int e = ch == EOF ? sp_io_read_errno(f) : 0;
+    sp_io_leave(f);
+    if (e) sp_io_raise_read_error(f, e, 0);
+    if (ch == EOF) break;
     if (len + 2 >= cap) {
       if (cap >= SP_COLD_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
       size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
@@ -1732,7 +1749,11 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
     }
     buf[len++] = (char)ch;
     /* whatever the same read(2) already delivered: no kernel wait for these */
-    for (size_t avail; (avail = sp_io_pending(f)) > 0; ) {
+    for (;;) {
+      (void)sp_io_enter(f);
+      size_t avail = sp_io_pending(f);
+      sp_io_leave(f);
+      if (avail == 0) break;
       if (avail + 1 >= cap - len) {
         if (avail > SP_COLD_STR_MAX_LEN - len) sp_raise_cls("NoMemoryError", "failed to allocate memory");
         size_t need = len + avail + 1;
@@ -3978,8 +3999,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     if (f->own_buf || f->park == 2) {
       r = sp_slurp_stream_parked(f);
     } else {
-      sp_io_clear_stale(f->fp);
-      r = sp_slurp_stream_err(f->fp, &e);
+      r = sp_slurp_file_err(f, 1, &e);
       if (e) sp_io_raise_read_error(f, e, 1);
     }
     if (!r || sp_str_byte_len(r) == 0) return NULL;
@@ -4144,9 +4164,18 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
       }
     }
   } else {
-    while ((ch = sp_io_getc(f)) != EOF) {
+    /* one use for the line: each use costs two atomic steps */
+    FILE *fp = sp_io_enter(f);
+    int e = 0;
+    for (;;) {
+      sp_io_clear_stale(fp);
+      ch = SP_SIG_BLOCKING(fgetc(fp));
+      if (ch == EOF) { e = sp_io_read_errno(f); break; }
       if (len + 2 > cap) {
-        if (cap >= SP_COLD_STR_MAX_LEN) sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        if (cap >= SP_COLD_STR_MAX_LEN) {
+          sp_io_leave(f);
+          sp_raise_cls("NoMemoryError", "failed to allocate memory");
+        }
         size_t nc = cap <= SP_COLD_STR_MAX_LEN / 2 ? cap * 2 : SP_COLD_STR_MAX_LEN;
         char *nb = sp_str_alloc(nc);
         memcpy(nb, buf, len);
@@ -4170,6 +4199,8 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
         break;
       }
     }
+    sp_io_leave(f);
+    if (e) sp_io_raise_read_error(f, e, 1);
   }
   /* and the blank lines after one are not part of the next */
   if (para && ended) {
@@ -4262,15 +4293,17 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
    world while we wait, like a `blocking: true` FFI call, and the GC
    doesn't wait for us. EINTR retries instead of failing. */
 sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
-  SP_IO_OPEN(f);
-  int fd = fileno(f->fp);
+  int fd = sp_io_fd_use(f);
   int r;
   if (op & LOCK_NB) {
     r = flock(fd, (int)op);
+    sp_io_fd_unuse(f);
   }
   else if (!sp_sched_other_threads_live()) {
     /* One thread: a trap proc runs while the wait goes on, and the default
-       SIGINT / SIGTERM raises in it, as in a read or a sleep */
+       SIGINT / SIGTERM raises in it, as in a read or a sleep: no use of the
+       handle is held, which the raise would leave counted */
+    sp_io_fd_unuse(f);
     do { r = SP_SIG_TRAPWAIT(flock(fd, (int)op)); } while (r != 0 && errno == EINTR);
   }
   else {
@@ -4278,6 +4311,7 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
     while ((r = flock(fd, (int)op)) != 0 && errno == EINTR) {}
     int e = errno;   /* sp_native_leave may run GC work that changes it */
     sp_native_leave();
+    sp_io_fd_unuse(f);
     errno = e;
   }
   if (r == 0) return sp_box_int(0);
@@ -4287,8 +4321,10 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
 }
 sp_int sp_File_fsync(sp_File *f) {
   SP_IO_OPEN(f);
-  fflush(f->fp);
-  fsync(fileno(f->fp));
+  FILE *fp = sp_io_enter(f);
+  fflush(fp);
+  fsync(fileno(fp));
+  sp_io_leave(f);
   return 0;
 }
 sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
@@ -4353,9 +4389,10 @@ sp_bool sp_file_pipe_io(sp_File *io) {SP_GC_ROOT(io);
   if (!io) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   if (sp_stat_handle_p(io))
     sp_raise_cls("TypeError", "no implicit conversion of File::Stat into String");
-  SP_IO_OPEN(io);
   struct stat st;
-  return fstat(fileno(io->fp), &st) == 0 && S_ISFIFO(st.st_mode);
+  int r = fstat(sp_io_fd_use(io), &st);
+  sp_io_fd_unuse(io);
+  return r == 0 && S_ISFIFO(st.st_mode);
 }
 sp_bool sp_file_identical(const char *a, const char *b) { sp_file_path_nil(a); sp_file_path_nil(b);
   struct stat sa, sb;
@@ -5101,8 +5138,11 @@ sp_int sp_File_size(sp_File *f) {SP_GC_ROOT(f);
 sp_int sp_File_truncate(sp_File *f, sp_int n) {SP_GC_ROOT(f);
   SP_IO_OPEN(f);
   if (!f || !f->fp) sp_raise_cls("IOError", "closed stream");
-  fflush(f->fp);
-  if (ftruncate(fileno(f->fp), (off_t)n) != 0)
+  FILE *fp = sp_io_enter(f);
+  fflush(fp);
+  int r = ftruncate(fileno(fp), (off_t)n);
+  sp_io_leave(f);
+  if (r != 0)
     sp_raise_cls("Errno::EINVAL", "Invalid argument @ rb_file_truncate");
   return 0;
 }
@@ -6156,8 +6196,12 @@ sp_Enumerator *sp_io_codepoint_enumerator(sp_File *io) {
 static void sp_io_codepoint_rewind(sp_Enumerator *e) {SP_GC_ROOT(e);
   sp_File *io = ((sp_IOCodepointCap *)e->gen_cap)->io;
   SP_IO_OPEN(io);
-  if (fseeko(io->fp, 0, SEEK_SET) != 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
-  clearerr(io->fp); io->lineno = 0;
+  FILE *fp = sp_io_enter(io);
+  int r = fseeko(fp, 0, SEEK_SET);
+  if (r == 0) clearerr(fp);
+  sp_io_leave(io);
+  if (r != 0) sp_raise_cls(sp_errno_class_name(errno), strerror(errno));
+  io->lineno = 0;
 }
 
 /* A boxed Dir's block walk rewinds the handle, as CRuby's Dir#each does, and
@@ -6188,7 +6232,7 @@ const char *sp_io_copy_stream_read(sp_File *f) {SP_GC_ROOT(f);
   if (!sp_io_wait_readable(f)) return &("\xff" "")[1];
   if (f->own_buf || f->park == 2) return sp_slurp_stream_parked(f);
   int e;
-  const char *r = sp_slurp_stream_err(f->fp, &e);
+  const char *r = sp_slurp_file_err(f, 0, &e);
   if (e) sp_io_copy_stream_raise(e);
   return r;
 }
@@ -9888,7 +9932,16 @@ static sp_File *sp_select_io_of(sp_RbVal v) {
    whatever else is ready right now (rb_io_read_pending). */
 static int sp_select_pending(sp_RbVal v) {
   sp_File *f = sp_select_io_of(v);
-  return f && f->fp && !f->closed && sp_io_pending(f) > 0;
+  if (!f || !f->fp || f->closed || !sp_io_hold(f)) return 0;
+  int held = sp_io_pending(f) > 0;
+  sp_io_release(f);
+  return held;
+}
+/* The descriptor to wait on: the wait itself holds no use, and a close ends it. */
+static int sp_select_fd(sp_File *f) {
+  int fd = sp_io_fd_use(f);
+  sp_io_fd_unuse(f);
+  return fd;
 }
 /* One wait of sp_io_select, as sp_io_wait_events_pass. */
 static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArray *er, double timeout, int *intr, double *until_out) {
@@ -9912,8 +9965,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
       int g1 = nrd ? 0 : 1;
       sp_RbVal io1 = src[g1]->data[0];
       sp_File *f1 = sp_select_io_of(io1);
-      SP_IO_OPEN(f1);
-      if (!sp_sched_wait_io_timeout(fileno(f1->fp), g1 == 0 ? POLLIN : POLLOUT, timeout))
+      if (!sp_sched_wait_io_timeout(sp_select_fd(f1), g1 == 0 ? POLLIN : POLLOUT, timeout))
         return sp_box_nil();
       sp_PolyArray *one1 = sp_PolyArray_new();
       SP_GC_ROOT(one1);
@@ -9944,8 +9996,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
       if (track_dup) memset(seen, 0, sizeof(seen));
       for (sp_int i = 0; i < n; i++) {
         sp_File *f = sp_select_io_of(src[g]->data[i]);
-        if (!f || !f->fp || f->closed) sp_io_raise_closed();
-        int fd = fileno(f->fp);
+        int fd = sp_select_fd(f);
         pfs[k].fd = fd;
         pfs[k].events = (short)(g == 0 ? POLLIN : POLLOUT);
         pfs[k].revents = 0;
@@ -10059,8 +10110,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
     sp_int n = src[g] ? src[g]->len : 0;
     for (sp_int i = 0; i < n; i++) {
       sp_File *f = sp_select_io_of(src[g]->data[i]);
-      SP_IO_OPEN(f);
-      int fd = fileno(f->fp);
+      int fd = sp_select_fd(f);
       if (fd >= FD_SETSIZE) sp_raise_cls("IOError", "file descriptor out of range");
       FD_SET(fd, &sets[g]);
       if (fd > maxfd) maxfd = fd;
@@ -10074,7 +10124,7 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
       int g = nrd ? 0 : 1;
       sp_RbVal io = src[g]->data[0];
       sp_File *f = sp_select_io_of(io);
-      if (!sp_sched_wait_io_timeout(fileno(f->fp), g == 0 ? POLLIN : POLLOUT, timeout)) return sp_box_nil();
+      if (!sp_sched_wait_io_timeout(sp_select_fd(f), g == 0 ? POLLIN : POLLOUT, timeout)) return sp_box_nil();
       sp_PolyArray *one = sp_PolyArray_new();
       SP_GC_ROOT(one);
       for (int k = 0; k < 3; k++) {
@@ -10097,7 +10147,11 @@ static sp_RbVal sp_io_select_pass(sp_PolyArray *rd, sp_PolyArray *wr, sp_PolyArr
     sp_int cnt = src[g] ? src[g]->len : 0;
     for (sp_int i = 0; i < cnt; i++) {
       sp_File *f = sp_select_io_of(src[g]->data[i]);
-      if (f && f->fp && (FD_ISSET(fileno(f->fp), &sets[g]) || (g == 0 && pending && sp_select_pending(src[g]->data[i]))))
+      FILE *fp = f && f->fp ? sp_io_hold(f) : NULL;
+      if (!fp) continue;   /* closed during the wait */
+      int fd = fileno(fp);
+      sp_io_release(f);
+      if ((FD_ISSET(fd, &sets[g]) || (g == 0 && pending && sp_select_pending(src[g]->data[i]))))
         sp_PolyArray_push(part, src[g]->data[i]);
     }
     sp_PolyArray_push(out, sp_box_poly_array(part));

@@ -24,8 +24,27 @@ class CSV
   # the csv gem whose behavior this package follows
   VERSION = "3.3.8"
 
-  # Raised for input the grammar cannot accept (an unterminated quoted field).
+  # Raised for input the grammar cannot accept (an unterminated quoted field),
+  # with the row it is in.
   class MalformedCSVError < RuntimeError
+    attr_reader :line_number
+
+    def initialize(message, line_number)
+      @line_number = line_number
+      super("#{message} in line #{line_number}.")
+    end
+
+    def lineno = @line_number
+  end
+
+  # A field whose bytes are not valid in its encoding.
+  class InvalidEncodingError < MalformedCSVError
+    attr_reader :encoding
+
+    def initialize(encoding, line_number)
+      @encoding = encoding
+      super("Invalid byte sequence in #{encoding}", line_number)
+    end
   end
 
   # Rows share the index of the original headers until they add a column.
@@ -557,6 +576,7 @@ class CSV
   class RowScanner
     def initialize(str, col_sep, quote_char, skip_blanks, liberal = false,
                    partial: false, line: 1)
+      raise ArgumentError, "Cannot parse nil as CSV" if str.nil?
       @col_sep = CSV.normalize_col_sep(col_sep)
       @quote_char = CSV.normalize_quote_char(quote_char)
       @skip_blanks = skip_blanks
@@ -580,7 +600,8 @@ class CSV
       @n = str.bytesize
       @limit = partial ? (@n - (@width > 1 ? @width : 2) + 1) : @n
       @last_end = 0
-      @fast = str.valid_encoding? && @opts_valid_encoding &&
+      @valid = str.valid_encoding?
+      @fast = @valid && @opts_valid_encoding &&
               (@col_sep_ascii || @col_sep.encoding == str.encoding) &&
               (@quote_char_ascii || (!@quote_char.nil? && @quote_char.encoding == str.encoding))
       @i = 0
@@ -676,7 +697,7 @@ class CSV
           started = true
           i += sl
         elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql)) && (!field.nil? || quoted)
-          raise MalformedCSVError.new("Illegal quoting in line #{@line}.") unless liberal
+          raise MalformedCSVError.new("Illegal quoting", @line) unless liberal
           field = field.nil? ? quote_char : field + quote_char
           i += ql
         elsif !quote_char.nil? && b == qb && (ql == 1 || CSV.bytes_at?(str, i, quote_char, ql))
@@ -708,7 +729,7 @@ class CSV
                     @i = limit
                     return nil
                   end
-                  raise MalformedCSVError.new("Unclosed quoted field")
+                  raise MalformedCSVError.new("Unclosed quoted field", @line)
                 end
               end
               i = p
@@ -722,7 +743,7 @@ class CSV
                   @i = limit
                   return nil
                 end
-                raise MalformedCSVError.new("Unclosed quoted field")
+                raise MalformedCSVError.new("Unclosed quoted field", @line)
               end
             end
             if partial && i + ql >= limit
@@ -743,7 +764,7 @@ class CSV
           if i < n
             b = str.getbyte(i)
             unless b == 10 || b == 13 || (b == sb && (sl == 1 || CSV.bytes_at?(str, i, col_sep, sl)))
-              raise MalformedCSVError.new("Any value after quoted field isn't allowed in line #{@line}.") unless liberal
+              raise MalformedCSVError.new("Any value after quoted field isn't allowed", @line) unless liberal
               field = str.byteslice(q0, i - q0)
               quoted = false
             end
@@ -754,6 +775,7 @@ class CSV
           row << (field.nil? ? (quoted ? "" : nil) : field) if started
           @last_end = i
           unless skip_blanks && row.empty?
+            check_encoding(row) unless @valid
             @line += 1
             @i = i
             @nx0 = nx0
@@ -772,7 +794,12 @@ class CSV
       @i = limit
       return nil if partial
       row << (field.nil? ? (quoted ? "" : nil) : field) if started
+      check_encoding(row) unless @valid
       row.empty? ? nil : row
+    end
+
+    def check_encoding(row)
+      row.each { |f| raise InvalidEncodingError.new(f.encoding, @line) unless f.nil? || f.valid_encoding? }
     end
   end
 
@@ -1156,6 +1183,7 @@ class CSV
                  force_quotes: false, quote_empty: true, headers: false,
                  write_headers: nil, skip_blanks: false, converters: nil,
                  liberal_parsing: false)
+    raise ArgumentError, "Cannot parse nil as CSV" if data.nil?
     @string = String.new(data)
     @liberal_parsing = liberal_parsing
     @col_sep = col_sep

@@ -12271,14 +12271,21 @@ int native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const Nati
   return 1;
 }
 
+/* Does such a method's argument node, of type t, go boxed: a value known only
+   at run time, or one that is neither a Regexp nor a String, whose #to_str or
+   TypeError the conversion gives (a literal nil or Boolean raises in
+   emit_native_method_call) */
+int native_pattern_boxes(Compiler *c, int node, TyKind t) {
+  return t != TY_REGEX && t != TY_STRING && t != TY_NIL && t != TY_BOOL && re_lit_index(c, node) < 0;
+}
+
 /* Such a method (native_pattern_pair) called with a boxed argument: the
    Regexp binding when the value is a Regexp at run time, else the String
    one, whose String the argument must be (CRuby's TypeError). `nm` is the
    binding the lookup chose for the boxed argument. */
 static int emit_native_pattern_poly(Compiler *c, int nm, int recv, int argc, const int *argv, Buf *b) {
   if (argc != 1) return 0;
-  TyKind at = repr_as_ty(c, argv[0]);
-  if (!ty_is_untyped(at)) return 0;
+  if (!native_pattern_boxes(c, argv[0], repr_as_ty(c, argv[0]))) return 0;
   const NativeMethod *mre, *mstr;
   if (!native_pattern_pair(c, nm, &mre, &mstr)) return 0;
   int tr = ++g_tmp, tp = ++g_tmp;

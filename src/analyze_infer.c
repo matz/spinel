@@ -11152,6 +11152,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
       TyKind saved_blv = blv ? blv->type : TY_UNKNOWN;
       if (blv && rt != TY_UNKNOWN) lv_set_storage_type(blv, rt);
+      /* (asked for the builtin's answer alone, the builtin is `then`: its
+         block's code is the program's, and calls any class's methods) */
+      int saved_only = an_builtin_only;
+      an_builtin_only = 0;
       g_infer_blv_pin++;
       /* (the builtin-only answer is asked of this call: a call in its block
          still reaches the program's own methods) */
@@ -11160,6 +11164,7 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
       TyKind result = then_block_value_ty(c, bdy, infer_type(c, bbb[bbn - 1]));
       an_builtin_only = only_was;
       g_infer_blv_pin--;
+      an_builtin_only = saved_only;
       if (blv) lv_set_storage_type(blv, saved_blv);
       { *out = result; return 1; }
     }
@@ -14275,7 +14280,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (desugar_transform_wait): a Hash answers its new Hash beside the methods' values */
   if (recv >= 0 && rt == TY_POLY && argc == 1 && nt_int(nt, id, "tf_wait", 0) == 2 && sp_streq(name, "transform_keys") &&
       nt_ref(nt, id, "block") < 0) return TY_POLY;
-  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) return r; }
+  { TyKind r; if (!ksend && infer_user_method_call(c, id, nt, name, recv, argc, argv, rt, bonly, &r)) {
+      /* an Integer or Float reopening's == or != on a receiver that may be nil: nil answers NilClass's
+         boolean (cplan_reopen_nil_equality), beside what the method returns */
+      if (r != TY_BOOL && r != TY_POLY && ty_is_int_or_float(rt) && is_eq_or_ne(name) && argc == 1 &&
+          !nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 && nullable_int_value(c, recv)) return TY_POLY;
+      return r;
+    } }
 
   /* obj.method(...) -> the method's return type (walks the superclass chain) */
   /* Object receivers: the user-object face of infer_call (analyze_infer_recv.c). */
@@ -16704,6 +16715,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
            cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
         return TY_OBJ_RANGE;
+      /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
+         another class: sp_range_new_box compares the two at run time */
+      if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
+          (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
+        return TY_POLY;
     }
     /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
        distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)

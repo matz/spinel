@@ -335,6 +335,9 @@ class DateTime < Date
   #      puts "Working time, first week of the month"
   #    end
   def deconstruct_keys(keys)
+    unless keys.nil? || Array === keys
+      raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)"
+    end
     if keys
       if keys.size == 1
         case keys[0]
@@ -370,7 +373,7 @@ class DateTime < Date
         h
       end
     else
-      { year:, month:, day:, wday:, yday:,
+      { year:, month:, day:, yday:, wday:,
         hour:, min:, sec:, sec_fraction:, zone: }
     end
   end

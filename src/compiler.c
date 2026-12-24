@@ -3639,16 +3639,26 @@ static int sm_version_behind_extend(Compiler *c, int class_id, const char *name,
   return -1;
 }
 
+/* The class after k on the chain comp_method_version walks: its parent, and
+   for a Struct.new or Data.define class's class side, which holds none, Struct or Data,
+   where the program reopens it (`def Struct.t` is a version a record's
+   call meets ahead of the record's own) */
+static int mv_next(Compiler *c, int k, int is_cm) {
+  const ClassInfo *ci = &c->classes[k];
+  if (!is_cm || ci->parent >= 0 || !(ci->is_struct || ci->is_data)) return ci->parent;
+  int b = comp_core_class(c, ci->is_data ? CORE_DATA : CORE_STRUCT);
+  return b >= 0 && b != k && !c->classes[b].is_struct && !c->classes[b].is_data ? b : -1;
+}
 int comp_method_version(Compiler *c, int class_id, const char *name, int is_cm, int def_node, int *def_class) {
   int mi = -1, dc = class_id;
   if (class_id < 0) mi = sm_version(c, -1, name, 0, def_node);
-  else for (; dc >= 0; dc = c->classes[dc].parent)
+  else for (; dc >= 0; dc = mv_next(c, dc, is_cm))
     if ((mi = sm_version(c, dc, name, is_cm, def_node)) >= 0 ||
         (is_cm && name && def_node >= 0 && (mi = sm_version_behind_extend(c, dc, name, def_node)) >= 0)) break;
   if (mi < 0) {
     dc = class_id;
     if (class_id < 0) mi = sm_version_renamed(c, -1, 0, def_node);
-    else for (; dc >= 0; dc = c->classes[dc].parent)
+    else for (; dc >= 0; dc = mv_next(c, dc, is_cm))
       if ((mi = sm_version_renamed(c, dc, is_cm, def_node)) >= 0) break;
   }
   /* an instance chain ends at Object, whose methods the top level defines */

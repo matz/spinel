@@ -15915,7 +15915,6 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           /* (and an object with no Enumerable behind it has no to_set: its
              NoMethodError, where Set.new said "value must be enumerable") */
           else if (ty_is_object(rt) && ty_object_class(rt) >= 0 && !comp_enum_behind(c, ty_object_class(rt))) decline = 1;
-          int poly_recv = rt == TY_POLY;
           if (!decline) {
             int cst = nt_new_node(nt, "ConstantReadNode");
             int one = nt_new_node(nt, "ArgumentsNode");
@@ -15936,11 +15935,22 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
                  step of it (the set package walks one so too) */
               /* (a program object too: the package walks its #each, which is
                  not what the class's own #to_a has to answer) */
-              int arg = ty_is_array(rt) || ty_is_object(rt) || rt == TY_POLY ? recv : toa;
+              int asked = rt == TY_POLY || rt == TY_NIL || ty_is_array(rt) || ty_is_object(rt) || rt == TY_INT ||
+                          rt == TY_BIGINT || rt == TY_FLOAT || rt == TY_STRING || rt == TY_SYMBOL || rt == TY_BOOL ||
+                          rt == TY_RATIONAL || rt == TY_COMPLEX;
+              int nav = nt_safe_nav(nt, id) && (asked || ty_is_hash(rt));
+              int arg = asked || nav ? recv : toa;
               nt_node_set_arr(nt, one, "arguments", &arg, 1);
-              /* (a value of several types goes through __sp_to_set, which raises
-                 for one with no Enumerable behind it) */
-              nt_node_set_str(nt, id, "name", poly_recv && sp_streq(tsr->target, "Set") ? "__sp_to_set" : "new");
+              /* (a value that may have no Enumerable behind it, nil in place of
+                 an Array or an object among them, goes through __sp_to_set,
+                 which raises for it. `x&.to_set` is __sp_to_set_nav, which
+                 answers nil for a nil x: the receiver of the call is the class
+                 from here on, so its own &. would test that) */
+              nt_node_set_str(nt, id, "name", nav ? "__sp_to_set_nav" : asked ? "__sp_to_set" : "new");
+              /* (the call `[1].method(:to_set)` makes is marked as the
+                 builtin's; this one is the package's) */
+              nt_clear_builtin_call(nt, id);
+              nt_set_safe_nav(nt, id, 0);
               nt_node_set_ref(nt, id, "receiver", cst);
               nt_node_set_ref(nt, id, "arguments", one);
               /* a block maps each element on the way in: Set.new's own block
@@ -33250,6 +33260,23 @@ static int pf_method_obj(Compiler *c, const char *name) {
 
 /* (asker: the scope asking, a copy a module's method made in Object under its hidden name, which Object holds
    as the name's method as a copy under the real name does) */
+/* A local read typed one class whose slot a write's value still widens to a box: the late re-join of local writes
+   (rejoin_local_writes) boxes the slot after the proc forms are made, and a call on it then dispatches by class,
+   which reaches a yielding method only through its clone. `r = (k = A; k = nil if c; k).new` reads one class while
+   the run-time branch of the class value's `new` answers a box. */
+static int pf_local_write_boxed(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode || !ty_is_object(infer_type(c, recv))) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  const Scope *rs = comp_scope_of(c, recv);
+  if (!vn || !rs) return 0;
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    if (nt_kind(nt, w) != NK_LocalVariableWriteNode || comp_scope_of(c, w) != rs) continue;
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && infer_type(c, v) == TY_POLY) return 1;
+  }
+  return 0;
+}
 static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   const NodeTable *nt = c->nt;
   if (pf_method_obj(c, name)) return 1;
@@ -33292,6 +33319,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
     if (!nm || !sp_streq(nm, name)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 1;
+    if (recv >= 0 && pf_local_write_boxed(c, recv)) return 1;
     /* a program exception class's method on a receiver typed as a generic
        exception (`rescue => e`) is reached through the boxed dispatch
        exc_user_method_name re-enters, which calls the clone; an unused one
@@ -36982,6 +37010,7 @@ static int nn_polls_run_code;    /* a trap handler or a finalizer can run at a p
 static int nn_hash_procs;        /* a Hash may hold a default proc (Hash.new with a block, default_proc=) */
 static int nn_no_local_slots;    /* binding's local_variable_set, or a reopened Array */
 static int nn_numeric_reopened;  /* a class a number's or nil's operator may come from is reopened */
+static int nn_operators_open;    /* ... and may answer an operator nn_used or nn_operands_nonnil reads (nn_operators_answered), or the record holds no class of it */
 static unsigned nn_user_named;   /* bits of nn_named[] the program defines a method for */
 
 static LocalVar *nn_local_of(Compiler *c, int id) {
@@ -37467,29 +37496,51 @@ static void nn_used_slot(Compiler *c, int r, NNF *f) {
   if (k == NK_InstanceVariableReadNode) nn_addiv(f, nn_ivar(nt_str(nt, r, "name")));
   else if (k == NK_LocalVariableReadNode) nn_add(f, nn_local_of(c, r));
 }
+/* The operators on a number that raise on a nil receiver, and on a nil
+   operand (nn_used) */
+static const char *const nn_recv_raises[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "<", "<=", ">", ">=",
+                                              "-@", "~", NULL };
+static const char *const nn_opnd_raises[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "<", "<=",
+                                              ">", ">=", NULL };
+/* May the program's reopenings answer one of nn_used's operators, on nil or on a
+   number, ahead of the builtin's method (elab_reopen_answers)? So may the
+   methods an operator or an index calls on a nil it is handed, and
+   method_missing. A reopening that holds other names only leaves the nil's
+   raise as it is. A def at main's top level or a module it includes gives
+   nil the method too, which elab_reopen_answers does not read
+   (elab_main_answers). */
+static int nn_operators_answered(Compiler *c) {
+  static const char *const hooks[] = { "coerce", "to_int", METHOD_MISSING_NAME, NULL };
+  static const char *const *const names[] = { nn_recv_raises, nn_opnd_raises, hooks };
+  static const char *const classes[] = { "NilClass", "Integer", "Float" };
+  for (int k = 0; k < 3; k++)
+    for (int s = 0; s < 3; s++)
+      for (int i = 0; names[s][i]; i++)
+        if (elab_reopen_answers(c, classes[k], names[s][i])) return 1;
+  for (int s = 0; s < 3; s++)
+    for (int i = 0; names[s][i]; i++)
+      if (elab_main_answers(c, names[s][i])) return 1;
+  return 0;
+}
 /* A call that raises on a nil it is handed: the receiver of an arithmetic
    or ordering operator on a number (nil answers & | ^, so not those), an
    operand of one, or an Integer or Float array's index. A slot read
    directly there is non-nil once the call has returned. `&.` answers nil
    for a nil receiver instead of raising, and a program that reopens a
    class nil's or a number's operator can come from may answer for a nil
-   too (nn_numeric_reopened): neither proves anything. */
+   too (nn_operators_open): neither proves anything. */
 static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
   const NodeTable *nt = c->nt;
-  static const char *const recv_raises[] = { "+", "-", "*", "/", "%", "**", "<<", ">>", "<", "<=", ">", ">=",
-                                             "-@", "~", NULL };
-  static const char *const opnd_raises[] = { "+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", "<", "<=",
-                                             ">", ">=", NULL };
   /* a local operand of these is nn_operands_nonnil's */
   static const char *const local_ops[] = { "<", "<=", ">", ">=", "+", "-", "*", "/", NULL };
   const char *nm = nt_str(nt, call, "name");
   int recv = nt_ref(nt, call, "receiver");
-  if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_numeric_reopened)
+  if (!nm || recv < 0 || nt_ref(nt, call, "block") >= 0 || nt_safe_nav(nt, call) || nn_operators_open)
     return;
   TyKind rt = comp_ntype(c, recv);
   int num = ty_is_int_or_float(rt);
   int lops = nn_name_in(nm, local_ops);
-  if (num && nn_name_in(nm, recv_raises)) {
+  if (num && nn_name_in(nm, nn_recv_raises)) {
     /* the receiver was read before the arguments ran: a write of it there,
        or a call that may write it, means the slot no longer holds the
        value read (the kill log from amark on tells) */
@@ -37511,7 +37562,7 @@ static void nn_used(Compiler *c, int call, NNF *f, int ctx, int amark) {
     }
   }
   int idx = (ty_is_num_array(rt)) && sp_streq(nm, "[]");
-  if (!(num && nn_name_in(nm, opnd_raises)) && !idx) return;
+  if (!(num && nn_name_in(nm, nn_opnd_raises)) && !idx) return;
   int an; const int *av = nt_call_args(nt, call, &an);
   if (an != 1) return;
   TyKind at = comp_ntype(c, av[0]);
@@ -37609,7 +37660,7 @@ static void nn_operands_nonnil(Compiler *c, int id, NNF *f, int ctx, int amark) 
   int recv = nt_ref(nt, id, "receiver");
   int ca = nt_ref(nt, id, "arguments"); int an = 0;
   const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
-  if (f->bot || nn_numeric_reopened || !nn_name_in(nm, ops) || recv < 0 || an != 1 ||
+  if (f->bot || nn_operators_open || !nn_name_in(nm, ops) || recv < 0 || an != 1 ||
       nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id))
     return;
   TyKind rt = comp_ntype(c, recv), at = comp_ntype(c, av[0]);
@@ -38457,8 +38508,12 @@ static void nn_global_flags_sync(Compiler *c) {
        `+` a method that takes a nil (nn_operands_nonnil) */
     static const int reopen[] = { CORE_NILCLASS, CORE_INTEGER, CORE_FLOAT, CORE_NUMERIC, CORE_COMPARABLE,
                                   CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
-    nn_numeric_reopened = 0;
-    for (int i = 0; reopen[i] >= 0; i++) if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
+    nn_numeric_reopened = nn_operators_open = 0;
+    for (int i = 0; reopen[i] >= 0; i++) {
+      if (comp_core_class(c, reopen[i]) >= 0) nn_numeric_reopened = 1;
+      if (elab_core_class_unrecorded(c, reopen[i])) nn_operators_open = 1;
+    }
+    if (!nn_operators_open) nn_operators_open = nn_operators_answered(c);
     nn_nattrs = 0;
     nn_polls_run_code = 0;
     nn_hash_procs_static = 0;
@@ -56029,6 +56084,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_to_enum", desugar_to_enum(c));                  /* recv.to_enum(:m) -> generator/blockless */
     ch |= AN_PASS("type_block_rest_params", type_block_rest_params(c));           /* |*rest| locals are poly arrays */
     ch |= AN_PASS("desugar_public_method", desugar_public_method(c));            /* recv.public_method(:m) -> recv.method(:m) */
+    ch |= AN_PASS("desugar_lister_flag_arg", desugar_lister_flag_arg(c));        /* K.instance_methods(x) -> (x ? K.instance_methods(true) : K.instance_methods(false)) */
     ch |= AN_PASS("desugar_class_eval_value", desugar_class_eval_value(c));
     ch |= AN_PASS("desugar_instance_eval_builtin", desugar_instance_eval_builtin(c));    /* "s".instance_eval { m } -> splice on a temp */
     ch |= AN_PASS("desugar_builtin_class_var_recv", desugar_builtin_class_var_recv(c));   /* k = Array; k.new(..) -> Array.new(..) */
@@ -61497,6 +61553,9 @@ static void an_phase_reconcile_check(Compiler *c) {
 static int an_hash_reshaped(Compiler *c, const NodeTypes *settled, const NodeTypes *calls) {
   for (int id = 0; id < c->nt->count; id++) {
     TyKind now = infer_type(c, id);
+    /* (and a == or != the marks boxed, an Integer or Float reopening's on a receiver that may be nil) */
+    if (now == TY_POLY && nt_kind(c->nt, id) == NK_CallNode && id < settled->n && settled->ty[id] != TY_POLY &&
+        nt_str(c->nt, id, "name") && is_eq_or_ne(nt_str(c->nt, id, "name"))) return 1;
     if (!ty_is_hash(now)) continue;
     const NodeTypes *at[2] = { settled, calls };
     for (int k = 0; k < 2; k++) {

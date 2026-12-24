@@ -23384,7 +23384,13 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
                the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for
                that class at run time */
             if (!snm || is_class_declaration_call(snm) || is_define_method_name(snm) ||
-                class_eval_block(nt, stmts[k]) >= 0) continue;
+                class_eval_block(nt, stmts[k]) >= 0) {
+              /* (a word on an inherited class method writes the cells a call before it tests: cplan_vis_cell_after) */
+              Buf wb; memset(&wb, 0, sizeof wb);
+              if (emit_vis_cell_write(c, stmts[k], &wb)) { emit_indent(b, indent); buf_printf(b, "%s;\n", wb.p); }
+              free(wb.p);
+              continue;
+            }
             if (!is_class_body_acting_name(snm) || cplan_sclass_body_reaches_user(c, id, snm)) {
               /* (in the words of a documented limit of the name, where it has one) */
               char msg[512];

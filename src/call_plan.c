@@ -5717,7 +5717,49 @@ static int ver_scope_faced(Compiler *c, int t) {
   }
   return t >= 0 && t < c->nscopes && c->ver_scope_face[t];
 }
-static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap) {
+static int scalar_copy_self_class(Compiler *c, const Scope *s);
+static int block_self_call_in(Compiler *c, const int *par, int n, int node, const CplanTreeFacts *tree);
+/* Is a protected entry of class at open to call id's caller (on class cls's instance; with sg, a class method on
+   class at): 1, its self is kind_of at for every run; 0, for none; 2, a superclass's method whose self, which the
+   run tells, may be at's instance (protected_self_cond); -1 where nothing tells (a module's, a block whose self
+   the run gives) */
+static int forwarding_prot_open(Compiler *c, int id, int at, int cls, int sg) {
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv >= 0 && nt_kind(c->nt, rv) == NK_SelfNode && !nt_str(c->nt, id, "vis_enforce")) return 1;
+  Scope *cs = comp_scope_of(c, id);
+  int n = 0;
+  const int *par = elab_node_parents(c, &n);
+  int bsc = block_self_call_in(c, par, n, id, NULL), rebound = bsc >= 0;
+  if (sg) {
+    if (rebound) {
+      /* (an eval block on a class constant: self is that class) */
+      const char *bn = nt_kind(c->nt, bsc) == NK_CallNode ? call_sent_name(c->nt, bsc, NULL) : NULL;
+      int brv = bn ? nt_ref(c->nt, bsc, "receiver") : -1;
+      if (bn && (is_instance_eval_family(bn) || is_class_eval_family(bn)) && brv >= 0 &&
+          nt_is_const_ref_kind(nt_kind(c->nt, brv))) {
+        int ci = const_node_class_index(c, brv);
+        if (ci < 0 || ci >= c->nclasses) return 0;
+        return ci == at || is_descendant(c, ci, at) ? 1 : is_descendant(c, at, ci) ? -1 : 0;
+      }
+      return cplan_protected_caller(c, id, -1) >= 0 ? 0 : -1;
+    }
+    if (!cs || !cs->is_cmethod || cs->class_id < 0) return 0;
+    if (cs->class_id == at || is_descendant(c, cs->class_id, at)) return 1;
+    return is_descendant(c, at, cs->class_id) || comp_class_is_module(c, &c->classes[cs->class_id]) ? -1 : 0;
+  }
+  int scope = cs && !cs->is_cmethod ? cs->class_id : -1;
+  if (scope < 0 && cs && !cs->is_cmethod && scalar_copy_self_class(c, cs) >= 0) return -1;
+  int caller = rebound ? cplan_protected_caller(c, id, scope) : scope;
+  if (caller == CPLAN_SELF_UNKNOWN) return -1;
+  if (caller < 0) return 0;
+  if (cplan_protected_owner_open(c, caller, 0, at)) return 1;
+  if (comp_class_is_module(c, &c->classes[caller])) return -1;
+  return cplan_protected_self_below(c, id, at, cls) ? (rebound ? -1 : 2) : 0;
+}
+static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char *name, char *cond, size_t cap,
+                               char *pcond, size_t pcap, int *pself) {
+  cond[0] = pcond[0] = 0;
+  *pself = -1;
   ElabForwarding f;
   int cell = -1, at = cls;
   /* (the word's class, or the nearest class above cls that has one: its entry is what cls's lookup meets first, where
@@ -5729,12 +5771,19 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
   if (cell < 0 || f.owner < 0 || f.owner == at || f.vis != SP_VIS_PUBLIC) return 0;
   int t = call_target(c, id, cls, name, sg ? CT_CMETHOD : 0, NULL);
   if (t < 0 || c->scopes[t].class_id != f.owner) return 0;
-  int closes = 0;
+  int priv = 0, prot = 0;
   for (int j = 0; j < f.n; j++) {
-    if (f.words[j].vis == SP_VIS_PROTECTED) return 0;
-    closes |= f.words[j].vis == SP_VIS_PRIVATE;
+    priv |= f.words[j].vis == SP_VIS_PRIVATE;
+    prot |= f.words[j].vis == SP_VIS_PROTECTED;
   }
-  if (!closes) return 0;
+  /* (a protected word: open to a caller whose self is kind_of the word's class, a refusal to any other) */
+  if (prot) {
+    int open = forwarding_prot_open(c, id, at, cls, sg);
+    if (open < 0) return 0;
+    if (open == 2) *pself = at;
+    else if (open) prot = 0;
+  }
+  if (!priv && !prot) return 0;
   /* (a call every run of which comes after the words, each made for sure: the table's answer, the last word's) */
   ElabWindow w;
   if (elab_call_window(c, id, &w) == ELAB_YES && !w.post) {
@@ -5749,16 +5798,19 @@ static int forwarding_vis_cond(Compiler *c, int id, int cls, int sg, const char 
   char ver[32], vis[32];
   ver_cell_name(cell, ver);
   ver_vis_cell_name(cell, vis);
-  snprintf(cond, cap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PRIVATE);
+  if (priv) snprintf(cond, cap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PRIVATE);
+  if (prot) snprintf(pcond, pcap, "(gv_%s == 1LL && gv_%s == %dLL)", ver + 1, vis + 1, SP_VIS_PROTECTED);
   return 1;
 }
 /* See call_plan.h. */
-int cplan_forwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap) {
-  return forwarding_vis_cond(c, id, cls, 0, name, cond, cap);
+int cplan_forwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                              size_t pcap, int *pself) {
+  return forwarding_vis_cond(c, id, cls, 0, name, cond, cap, pcond, pcap, pself);
 }
 /* See call_plan.h. */
-int cplan_cforwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap) {
-  return forwarding_vis_cond(c, id, cls, 1, name, cond, cap);
+int cplan_cforwarding_vis_cond(Compiler *c, int id, int cls, const char *name, char *cond, size_t cap, char *pcond,
+                               size_t pcap, int *pself) {
+  return forwarding_vis_cond(c, id, cls, 1, name, cond, cap, pcond, pcap, pself);
 }
 int cplan_guarded_call_visibility(Compiler *c, int id, int cls, const char *name) {
   if (!c->ver_built || !cplan_call_enforces_vis(c, id)) return 0;
@@ -8465,6 +8517,13 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   }
   int face = ct_face_for(c, rcls, sg, name, flags);
   if (face == VF_PRIVATE && !sg && rcls != comp_core_class(c, CORE_OBJECT) && ver_protected_closed(c, id, rcls, name)) face = VF_PUBLIC;
+  /* (a class method a word may make protected, called where self is no class at or below the history's: the
+     protected version is closed too) */
+  if (face == VF_PRIVATE && sg && id >= 0 && elab_method_may_be_protected(c, name)) {
+    ElabVersion vs[1];
+    for (int a = rcls, k = 0; face == VF_PRIVATE && a >= 0 && a < c->nclasses && k <= c->nclasses; a = c->classes[a].parent, k++)
+      if (elab_history_versions(c, a, 1, name, vs, 1) > 0 && forwarding_prot_open(c, id, a, rcls, 1) == 0) face = VF_PUBLIC;
+  }
   /* (a class method a word may make protected, `class << K; protected :m if c; end`, called where self is main:
      main is no kind of K's singleton class, so the protected version is closed too) */
   if (face == VF_PRIVATE && sg && id >= 0 && elab_method_may_be_protected(c, name) && self_is_main(c, id) &&

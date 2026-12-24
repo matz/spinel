@@ -33685,14 +33685,11 @@ static int lr_words_after_first_body(Compiler *c, const LrHist *h, int words) {
   }
   return 0;
 }
-/* Are h's words private or public ones, a private among them (the refusal a call tests, cplan_forwarding_vis_cond),
-   and, with body, is the name called in a def, block or lambda body, which may run before the words? */
+/* Is a private or protected word among h's (the refusals a call tests, cplan_forwarding_vis_cond), and, with body,
+   is the name called in a def, block or lambda body, which may run before the words? */
 static int lr_words_private_read(Compiler *c, const LrHist *h, int words, int body) {
   int closes = 0;
-  for (int i = 0; i < words; i++) {
-    if (h->v[i].vis != SP_VIS_PUBLIC && h->v[i].vis != SP_VIS_PRIVATE) return 0;
-    closes |= h->v[i].vis == SP_VIS_PRIVATE;
-  }
+  for (int i = 0; i < words; i++) closes |= h->v[i].vis == SP_VIS_PRIVATE || h->v[i].vis == SP_VIS_PROTECTED;
   if (!closes || !body) return closes;
   int np;
   const int *par = elab_node_parents(c, &np);

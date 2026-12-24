@@ -4622,6 +4622,10 @@ spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supporte
 spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/refine_value_read.rb [promote] rc=1
 spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/regexp_prepended_override.rb [default] rc=1
+spinel: test/reject/regexp_prepended_override.rb:4: a module prepended into Regexp that overrides Regexp#inspect is not supported (define the method in the class body instead)
+== test/reject/regexp_prepended_override.rb [promote] rc=1
+spinel: test/reject/regexp_prepended_override.rb:4: a module prepended into Regexp that overrides Regexp#inspect is not supported (define the method in the class body instead)
 == test/reject/reinit_base_typed_argument.rb [default] rc=1
 spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_base_typed_argument.rb [promote] rc=1

@@ -65,6 +65,7 @@ static void poly_arm_format_self(Compiler *c, int defcls, int mi, int tv,
     case SA_SELF_BOOL:      snprintf(call_self, call_sz, "(int)_t%d.v.b", tv); break;
     case SA_SELF_RANGE:     snprintf(call_self, call_sz, "*(sp_Range *)_t%d.v.p", tv); break;
     case SA_SELF_TIME:      snprintf(call_self, call_sz, "(sp_Time *)_t%d.v.p", tv); break;
+    case SA_SELF_REGEX:     snprintf(call_self, call_sz, "(mrb_regexp_pattern *)_t%d.v.p", tv); break;
     case SA_SELF_THREAD:
       snprintf(call_self, call_sz, "((sp_thread *)_t%d.v.p)", tv);
       deref = "->";

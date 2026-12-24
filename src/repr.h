@@ -211,6 +211,7 @@ typedef enum {
   SA_SELF_BOOL,      /* `int self` (TrueClass / FalseClass) */
   SA_SELF_RANGE,     /* `sp_Range self` (by-value Range) */
   SA_SELF_TIME,      /* `sp_Time *self` */
+  SA_SELF_REGEX,     /* `mrb_regexp_pattern *self` */
   SA_SELF_THREAD,    /* `sp_thread *self` */
   SA_SELF_FIBER,     /* `sp_Fiber *self` */
   SA_SELF_RANDOM,    /* `sp_Random *self` (class c_name is u_Random) */

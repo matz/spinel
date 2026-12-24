@@ -10970,7 +10970,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_STRING: case TY_INT: case TY_FLOAT:
     case TY_SYMBOL: case TY_RANGE: case TY_TIME:
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
-    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC:
+    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC: case TY_REGEX:
       oc_cn = core_of_type(rt); break;
     case TY_CURRY:
       oc_cn = CORE_PROC; break;
@@ -16218,6 +16218,7 @@ TyKind infer_builtin_self(Compiler *c, int self_cls) {
      and the C function takes it so (mc_reopen_cls) */
   if (sp_streq(cn, "Enumerator")) return TY_ENUMERATOR;
   if (sp_streq(cn, "MatchData"))  return TY_MATCHDATA;
+  if (sp_streq(cn, "Regexp"))     return TY_REGEX;
   TyKind bk = builtin_value_kind(cn);
   /* (File, IO and the sockets only at the top level: `M::File` is the
      program's own class) */

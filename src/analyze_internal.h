@@ -2052,6 +2052,7 @@ void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin mod
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 void refuse_reopened_to_s_writers(Compiler *c);   /* analyze_desugar.c: a puts, print or join argument a reopened builtin to_s would not convert */
+void refuse_regexp_prepend_overrides(Compiler *c);   /* analyze_desugar.c: a prepended inspect or === that p and case/when would pass over */
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);

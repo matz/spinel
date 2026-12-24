@@ -1815,7 +1815,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          sp_streq(n, "Time") || sp_streq(n, "Range") ||
          sp_streq(n, "Array") || sp_streq(n, "Hash") ||
          sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
-         sp_streq(n, "MatchData") || sp_streq(n, "Proc") ||
+         sp_streq(n, "MatchData") || sp_streq(n, "Proc") || sp_streq(n, "Regexp") ||
          /* (not one with an attribute reader: the runtime's struct has no field for it) */
          ((sp_streq(n, "Enumerator") || sp_streq(n, "Random")) && !c->classes[k].nreaders) ||
          /* an IO or socket reopening: its instances are the runtime's handles */
@@ -2449,7 +2449,9 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
         if (aseq_own_name(pick_name)) buf_printf(b, " && !((sp_Enumerator *)_t%d.v.p)->is_aseq", tv);
         buf_printf(b, ") ? %d : ", eni);
       }
-      if (rni >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANDOM) ? %d : ", tv, tv, rni); } }
+      if (rni >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANDOM) ? %d : ", tv, tv, rni); }
+      int rxi = poly_key_reopen(c, CORE_REGEXP, pick_name);
+      if (rxi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX) ? %d : ", tv, tv, rxi); } }
     /* a boxed proc, curried or not, is Proc's: its own reopening holds what a mixin, an alias or an
        attr_* gave it (a `def` is Object's guarded method, and not here) */
     { int pi = poly_key_reopen(c, CORE_PROC, pick_name);
@@ -28792,7 +28794,97 @@ static int fwd_method_match_is_own(Compiler *c, int id) {
   TyKind rt = repr_as_ty(c, nt_ref(c->nt, id, "receiver"));
   return rt == TY_METHOD || rt == TY_POLY;
 }
+
+/* The names of Object's and Kernel's methods that codegen answers by itself,
+   passing over what a module mixed into Regexp defines: on a typed Regexp,
+   and on a boxed one. */
+static const char *const regexp_typed_answered[] = {
+  "!=", "!~", "<=>", "class", "clone", "display", "dup", "equal?", "freeze", "frozen?", "hash",
+  "instance_of?", "is_a?", "itself", "kind_of?", "method", "nil?", "object_id", "respond_to?", "then",
+  "yield_self", NULL };
+static const char *const regexp_boxed_answered[] = {
+  "enum_for", "hash", "instance_variable_defined?", "instance_variable_set", "instance_variables", "method",
+  "respond_to?", "to_enum", NULL };
+static int g_regexp_mixin_skip = -1;   /* (the boxed call whose other arm is being emitted) */
+
+/* What a call that only raises still runs, as CRuby runs it ahead of the
+   method: the receiver, the arguments and a `&` operand. One at a time: what
+   one hoists runs after the one before it. */
+static void emit_regexp_raise_operands(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = call_args(nt, id, &argc);
+  int blk = nt_ref(nt, id, "block");
+  int pass = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  Buf *gp = g_pre;
+  for (int i = -1; i <= argc; i++) {
+    int node = i < 0 ? recv : i < argc ? argv[i] : pass;
+    if (node < 0) continue;
+    Buf fx = {0}, fxpre = {0};
+    g_pre = &fxpre;
+    emit_unresolved_effects(c, i < 0 ? node : -1, i < 0 ? 0 : 1, &node, 1, &fx);
+    g_pre = gp;
+    buf_drain_to(&fxpre, b);
+    buf_drain_to(&fx, b);
+  }
+}
+
+/* A call whose method a module mixed into Regexp gives, where codegen would
+   answer it by the builtin: a typed Regexp's raises NotImplementedError, and
+   a boxed value's does when it is a Regexp. A prepended module's override of
+   one of Regexp's own methods raises on a typed Regexp too. */
+static int emit_regexp_mixin_raise(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int ci = comp_core_class(c, CORE_REGEXP);
+  if (ci < 0 || id == g_regexp_mixin_skip || nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name) return 0;
+  int recv = nt_ref(nt, id, "receiver");
+  int typed_name = str_in(name, regexp_typed_answered), boxed_name = str_in(name, regexp_boxed_answered);
+  int own_name = builtin_instance_method_known("Regexp", name);
+  if (!typed_name && !boxed_name && !own_name) return 0;
+  int mi = cplan_method_target(c, id, ci, name, 0, NULL);
+  if (mi < 0 || !c->scopes[mi].origin_module_ci) return 0;
+  Scope *at = recv < 0 ? comp_scope_of(c, id) : NULL;
+  Repr rr = {0};
+  if (recv >= 0) rr = repr_of(c, recv);
+  int typed = recv >= 0 ? rr.as_ty == TY_REGEX && rr.kind != RK_BOXED : at && !at->is_cmethod && at->class_id == ci;
+  int boxed = recv >= 0 && rr.kind == RK_BOXED;
+  if (!(typed && (typed_name || (own_name && c->scopes[mi].is_prepend_copy))) && !(boxed && boxed_name)) return 0;
+  char why[160];
+  snprintf(why, sizeof why, "spinel: a module mixed into Regexp that overrides Regexp#%s is not supported", name);
+  TyKind ret = repr_as_ty(c, id);
+  if (typed) {
+    buf_puts(b, "({ ");
+    emit_regexp_raise_operands(c, id, recv, b);
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"%s\"); %s; })", why, default_value_from_compiler(c, ret));
+    return 1;
+  }
+  int tv = ++g_tmp, sv = g_argov.n, skip = g_regexp_mixin_skip;
+  Buf rb = {0}, pre = {0}, call = {0};
+  emit_boxed(c, recv, &rb);
+  buf_printf(b, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && "
+                "_t%d.cls_id == SP_BUILTIN_REGEX) { ",
+             tv, rb.p ? rb.p : "sp_box_nil()", tv, tv, tv);
+  /* (this arm runs the operands, the other arm's call does its own) */
+  emit_regexp_raise_operands(c, id, -1, b);
+  Buf *gp = g_pre;
+  buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"%s\"); } ", why);
+  view_bind_temp_form(recv, tv, 1);
+  g_regexp_mixin_skip = id;
+  g_pre = &pre;
+  emit_expr(c, id, &call);
+  g_pre = gp;
+  g_regexp_mixin_skip = skip;
+  view_unbind(sv);
+  buf_drain_to(&pre, b);
+  buf_drain_to(&call, b);
+  buf_puts(b, "; })");
+  free(rb.p);
+  return 1;
+}
+
 void emit_call(Compiler *c, int id, Buf *b) {
+  if (emit_regexp_mixin_raise(c, id, b)) return;
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);
   if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
@@ -33888,7 +33980,7 @@ static int reopen_pf_raw_self(Compiler *c, int ci) {
          ci == comp_core_class(c, CORE_SYMBOL) || ci == comp_core_class(c, CORE_FIBER) ||
          ci == comp_core_class(c, CORE_THREAD) || ci == comp_core_class(c, CORE_NILCLASS) ||
          (ci == comp_core_class(c, CORE_RANGE) && !g_range_self_boxed) || ci == comp_core_class(c, CORE_TIME) ||
-         ci == comp_core_class(c, CORE_MATCHDATA) || ci == comp_core_class(c, CORE_ENUMERATOR) ||
+         ci == comp_core_class(c, CORE_MATCHDATA) || ci == comp_core_class(c, CORE_ENUMERATOR) || ci == comp_core_class(c, CORE_REGEXP) ||
          ci == comp_core_class(c, CORE_TRUECLASS) || ci == comp_core_class(c, CORE_FALSECLASS);
 }
 /* Does the load record put the include of the module `mi` is a copy from
@@ -33989,7 +34081,7 @@ int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *bo
      refused here rather than named and left to the C compiler. */
   int pci = c->scopes[mi].class_id;
   if (reopen_pf_raw_self(c, pci) && pci != comp_core_class(c, CORE_FIBER) && pci != comp_core_class(c, CORE_THREAD) &&
-      pci != comp_core_class(c, CORE_MATCHDATA) &&
+      pci != comp_core_class(c, CORE_MATCHDATA) && pci != comp_core_class(c, CORE_REGEXP) &&
       reopen_yields_known_container(c, &c->scopes[mi]))
     unsupported_feature(c, id, pci == comp_core_class(c, CORE_ENUMERATOR)
                         ? "a yielding method of a reopened Enumerator that hands its block an Array or Hash is not supported by AOT compilation"

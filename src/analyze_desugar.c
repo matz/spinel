@@ -21784,6 +21784,23 @@ int desugar_interp_reopened_to_s(Compiler *c) {
   }
   return changed;
 }
+/* A module prepended into Regexp with an inspect or ===: p and case/when
+   reach those with no call that could raise (emit_regexp_prepended_raise),
+   so the program is refused. */
+void refuse_regexp_prepend_overrides(Compiler *c) {
+  int ci = comp_core_class(c, CORE_REGEXP);
+  if (ci < 0) return;
+  for (int i = 0; i < c->nscopes; i++) {
+    const Scope *s = &c->scopes[i];
+    if (s->class_id != ci || s->is_cmethod || !s->is_prepend_copy || !s->reachable || !s->name || s->def_node < 0 ||
+        (!sp_streq(s->name, "inspect") && !sp_streq(s->name, "===")))
+      continue;
+    char msg[256];
+    snprintf(msg, sizeof msg, "a module prepended into Regexp that overrides Regexp#%s is not supported "
+             "(define the method in the class body instead)", s->name);
+    unsupported_feature_collect(c, s->def_node, msg);
+  }
+}
 /* An argument of puts, or the receiver of a join, that is an Array whose
    elements puts writes or join converts, where an element is of a builtin
    class whose to_s the program reopens and the boxed display hook does not

@@ -6999,6 +6999,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
    takes two, the member and its value: its emitter splices the body per
    member, and a Proc built no pair (the C build stopped). */
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
+static int fwd_local_may_nil(Compiler *c, int cx);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
 /* `inject(seed, :op) { }` folds by the operator, and its block, written or
@@ -7128,6 +7129,8 @@ int desugar_reduce_proc_arg(Compiler *c) {
         LocalVar *blv = scope_local_intern(es, en);
         if (blv && blv->is_block_param) continue;
       }
+      /* (so is a local that may hold that block or a nil, `t = b`: the forward tests it where the call runs) */
+      if (!own && !reduce && !iterp && !srec && fwd_local_may_nil(c, ex)) continue;
     }
 
     int base = nt->count;

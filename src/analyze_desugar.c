@@ -61449,6 +61449,8 @@ int desugar_missing_method_calls(Compiler *c) {
       if (sn > 0 && sv[0] == id) p = sa;
       else continue;
     }
+    /* (a missing builtin's NoMethodError names the receiver as it was before the arguments ran: held) */
+    if (str_arm) reread = 0;
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }

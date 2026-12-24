@@ -1,0 +1,15 @@
+"A"
+"B"
+"A"
+Object
+A
+7
+3
+1
+wrong number of arguments (given 1, expected 0)
+nope
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+[:mm, :ancestors, [1]]

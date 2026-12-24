@@ -21940,7 +21940,7 @@ static void emit_cpath_recv_check(int t, Buf *b, int indent) {
 static void emit_cpath_recv_name(Compiler *c, const char *name, int t, Buf *b, int indent) {
   if (!c->has_anonymous_classes) return;
   emit_indent(b, indent);
-  buf_printf(b, "if (!sp_class_name_or_nil(cst_%s)) "
+  buf_printf(b, "if (sp_class_lacks_name(cst_%s)) "
                 "sp_class_assign_name(cst_%s, sp_anon_text(sp_class_val_display(_t%d), \"::%s\"));\n",
              name, name, t, name);
 }

@@ -1601,6 +1601,7 @@ typedef struct {
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
+  char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
   /* [ts_site_cap] call node id -> 1 + the type clone it binds
      (make_type_clones, read by call_target), 0 for none */
   int *ts_site;

@@ -9796,6 +9796,10 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       { *out = TY_CLASS; return 1; }
   }
 
+  if (recv >= 0 && argc == 1 && rt == TY_CLASS && sp_streq(name, "set_temporary_name") &&
+      !an_prog_touches_method(c, name))
+    { *out = TY_CLASS; return 1; }
+
   /* X.class.name / .to_s -> the class-name string (X.class is already that) */
   if (recv >= 0 && argc == 0 && rt == TY_CLASS && (sp_streq(name, "name") || sp_streq(name, "to_s")) &&
       nt_kind(nt, recv) == NK_CallNode &&

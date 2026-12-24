@@ -6849,6 +6849,20 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   if (recv >= 0 && is_class_query(name) && argc == 0 && emit_recv_class_value(c, id, b, nt, recv)) return 1;
 
+  /* Module#set_temporary_name on a class value, where the program neither writes nor hides a method of the name: the receiver and
+     the argument, then the permanent-name check, then the name */
+  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && comp_ntype(c, recv) == TY_CLASS &&
+      nt_ref(nt, id, "block") < 0 && !an_prog_touches_method(c, name)) {
+    int t = ++g_tmp, v = ++g_tmp;
+    buf_printf(b, "({ sp_Class _t%d = ", t);
+    emit_expr(c, recv, b);
+    buf_printf(b, "; sp_RbVal _t%d = ", v);
+    emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_class_temporary_check(_t%d); sp_class_set_temporary_name(_t%d, "
+                  "_t%d.tag == SP_TAG_NIL ? (const char *)NULL : sp_poly_arg_str_chk(_t%d)); })", v, t, t, v, v);
+    return 1;
+  }
+
   /* Module#< / <= / > / >= / <=> with one side boxed: a class value read out
      of an Array or Hash ordered against a class, or a class ordered against
      a boxed operand. Answered at run time with the tri-state result. A class

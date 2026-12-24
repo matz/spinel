@@ -1,3 +1,4 @@
+# spinel: int64
 # Rational(), Complex(), Float() and Integer() read their String as CRuby's
 # readers do: a `_` only between digits (also in an exponent), a sign with
 # no exponent digit, an embedded NUL, trailing whitespace, the polar form,

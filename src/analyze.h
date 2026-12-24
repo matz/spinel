@@ -169,6 +169,8 @@ void an_const_presence(Compiler *c);
 int an_const_read_finds(Compiler *c, int id, const char *name);
 int const_has_flag(const LocalVar *lv);
 int elab_const_path_owner_at(Compiler *c, int cls, const char *name, int site);
+/* ...the owner where the record settles that the read finds the name (ELAB_YES), -1 otherwise */
+int elab_const_sure_owner_at(Compiler *c, int cls, const char *name, int site);
 /* mixin_guard: 1 + the class of a path `K::NM` whose NM only an include that may not run brings,
    mixin_mod that include's module: the read asks whether it ran */
 typedef struct { const LocalVar *presence; int class_presence; int mixin_guard, mixin_mod; } ConstReadEffect;
@@ -607,8 +609,11 @@ typedef struct {
   const LrDef *words;
   const char *name;
   int n, vis, cls, owner;   /* cls for a generated member, < 0 for a builtin */
+  int sg;                   /* the class side's (a class method's word: private_class_method) */
 } ElabForwarding;
 int elab_forwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
+/* ...the class side's (elab_next_forwarding hands both sides) */
+int elab_cforwarding_cell(Compiler *c, int cls, const char *name, ElabForwarding *out);
 int elab_next_forwarding(Compiler *c, int after, ElabForwarding *out);
 int elab_only_inherited_words(Compiler *c, int cls, const char *name);
 /* Visibility of BasicObject#method_missing on cls's chain (side sg) before any
@@ -852,9 +857,15 @@ int elab_method_may_be_protected(Compiler *c, const char *name);
    (on_self: a bare or self. call that is no public_send), a version of it that is not public (1 where nothing is
    recorded) */
 int elab_method_may_be_hidden(Compiler *c, const char *name, int on_self);
-/* does the load record hold a private or protected instance version recorded under a run-time condition (may) on class
-   cls's line (cls, a superclass or a subclass)? 0 where nothing is recorded */
-int elab_hidden_may_not_run(Compiler *c, int cls);
+/* The names of the instance histories on class cls's chain (cls, a superclass, a module it mixes in, main's, which
+   is Object's) that hold a private or protected version recorded under a run-time condition (may, or a lowered
+   conditional def's dispatcher, arm1), each once, in *out (malloc'd, the caller frees it; NULL for none): how many
+   (0 where nothing is recorded); *sub 1 where a strict subclass's line holds one too (its own history, a module only
+   its chain mixes in), whose answer the class of self tells */
+int elab_hidden_names(Compiler *c, int cls, const char ***out, int *sub);
+/* Does class k, below cls, hold a version of its own (or of a module only its chain reaches) of one of the n `names`
+   (cls's elab_hidden_names): an undef's or another def's, which answers there in place of cls's? */
+int elab_hidden_name_replaced(Compiler *c, int cls, int k, const char *const *names, int n);
 /* Does the subtree at id write the variable nm of kind (a local, or a constant)? (codegen_stmt.c) */
 enum { VW_LOCAL, VW_CONST };
 int subtree_writes_var(Compiler *c, int id, const char *nm, int kind);
@@ -1981,6 +1992,7 @@ int an_elem_read_in_bounds(Compiler *c, int id);
 int an_int_nonneg(Compiler *c, int id);
 /* is position pos of a multiple assignment's value, read from a constant Array of a proven length, within it and no nil (a position from the end is not asked)? */
 int masgn_const_elem_in_range(Compiler *c, int value, long long pos);
+int nil_object_own_call(Compiler *c, int id);
 int scalar_nil_only_call(Compiler *c, int id, TyKind rt);
 int nil_object_match_call(Compiler *c, int id);
 int an_builtin_reopen_answers(Compiler *c, int id, const char *name, int recv, TyKind rt, int bonly);   /* analyze_infer.c */
@@ -2199,14 +2211,12 @@ int is_proc_literal(Compiler *c, int id);
    proc or lambda literal, a method(:x) and a local every write of which
    is one, written as a statement of its method's or file's body, are not;
    any other value (a parameter, an ivar, a call's answer, a local set
-   under a branch) may be. */
+   under a branch) may be. Nor is the method's own block where a guard
+   before the forward returns when it is nil (`return x unless blk`,
+   `return x if blk.nil?`, `unless block_given?`), or the forward is in a
+   branch taken only with it (`blk ? a.map(&blk) : x`), and the method
+   writes no other value into it. */
 int an_fwd_block_may_be_nil(Compiler *c, int id);
-/* The callable call id forwards is never nil: no call of the method passes
-   none (an_fwd_block_may_be_nil), or a guard before the forward returns when
-   it is nil (`return x unless blk`, `return x if blk.nil?`, `unless
-   block_given?`), or the forward is in a branch taken only with it (`blk ?
-   a.map(&blk) : x`). */
-int an_fwd_block_never_nil(Compiler *c, int id);
 /* Call id forwards its method's own block parameter by name (`&blk`, not
    an anonymous `&`, which the forward desugar always turns into a yield). */
 int an_fwd_block_is_named_param(Compiler *c, int id);
@@ -2261,6 +2271,7 @@ int an_blockless_chunk_raises(Compiler *c, int id);   /* a blockless chunk_while
 int an_blockless_bang_enum_name(const char *nm);   /* map!, select!, ... whose blockless Enumerator holds its receiver */
 int an_boxed_bang_enum(Compiler *c, int id);   /* boxed receiver uses the builtin Enumerator */
 int an_program_makes_io(Compiler *c);   /* a boxed value may be an IO (a syntactic test) */
+int an_program_makes_bigint(Compiler *c);   /* a boxed value may be a Bignum in the default mode */
 int an_program_makes_complex(Compiler *c, const NodeTable *nt);   /* the program builds a Complex */
 int an_range_lit_may_open(Compiler *c, int rn);   /* a Range literal with a side that may be absent, nil or an infinite Float */
 int an_program_makes_open_range(Compiler *c);   /* the program may build an endless or beginless Integer Range */
@@ -2358,6 +2369,7 @@ int class_value_bind_call_gap(Compiler *c, int node);
 TyKind method_obj_adapter_ret(TyKind arr, const char *op); /* typed-array adapter Ruby return */
 /* Capture sites that can supply an UnboundMethod. Caller frees *out. */
 int an_unbound_method_captures(Compiler *c, int **out);
+const char *dyn_instance_method_class(Compiler *c, int id, int *ci);
 int an_unbound_alternatives(Compiler *c, int site, int **out);
 int method_recv_node(Compiler *c, int recv);          /* the method(:sym) node behind a Method expr */
 int method_recv_nodes(Compiler *c, int recv, int **out); /* every one a re-written local may hold */

@@ -1037,11 +1037,11 @@ static int boxed_io_library_call(Compiler *c, int id, const char *name) {
   return bop_io_library_row(op) || io_library_count_refused(c, id, op, name);
 }
 
-typedef enum { DESC_POS_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL } DescCtrlOp;
+typedef enum { DESC_POS_SET, DESC_LINENO_SET, DESC_FLOCK, DESC_ADVISE, DESC_SYSSEEK, DESC_FCNTL } DescCtrlOp;
 typedef struct { const char *name; DescCtrlOp op; } DescCtrlArm;
 static const DescCtrlArm *desc_ctrl_find(const char *name) {
   static const DescCtrlArm tbl[] = {
-    { "pos=", DESC_POS_SET }, { "flock", DESC_FLOCK }, { "advise", DESC_ADVISE },
+    { "pos=", DESC_POS_SET }, { "lineno=", DESC_LINENO_SET }, { "flock", DESC_FLOCK }, { "advise", DESC_ADVISE },
     { "sysseek", DESC_SYSSEEK }, { "fcntl", DESC_FCNTL },
   };
   for (size_t i = 0; i < sizeof tbl / sizeof tbl[0]; i++)
@@ -1485,21 +1485,22 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         else if (theld[ai])
           buf_printf(b, "sp_int _t%d = sp_poly_arg_int_chk(_t%d); ", targ[ai], theld[ai]);
       switch (dc->op) {
-      case DESC_POS_SET: {
+      case DESC_POS_SET: case DESC_LINENO_SET: {
         int po = repr_opt_producer(c, id);
         Repr pr = repr_of(c, id);
+        const char *set = dc->op == DESC_LINENO_SET ? "sp_File_set_lineno(_t%d, _t%d); " : "sp_File_seek(_t%d, _t%d, 0); ";
         /* (an assignment's value is its operand as written: 1.7, not 1) */
         if (theld[0] && call_is_setter_assign(nt, id) && (pr.kind == RK_BOXED || pr.as_ty != TY_INT)) {
           char on[32]; snprintf(on, sizeof on, "_t%d", theld[0]);
-          buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); ", tio2, targ[0]);
+          buf_printf(b, set, tio2, targ[0]);
           if (pr.kind == RK_BOXED) buf_puts(b, on);
           else if (po) emit_unbox_nilable_text(c, pr.as_ty, on, b);
           else emit_unbox_text(c, pr.as_ty, on, b);
           buf_puts(b, "; })");
           break;
         }
-        buf_printf(b, "sp_File_seek(_t%d, _t%d, 0); %s_t%d%s; })", tio2, targ[0],
-                   po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
+        buf_printf(b, set, tio2, targ[0]);
+        buf_printf(b, "%s_t%d%s; })", po ? "sp_oint_of(" : "", targ[0], po ? ")" : "");
         break;
       }
       case DESC_FLOCK:
@@ -1818,7 +1819,8 @@ int emit_call_poly_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         if (argc < 1) { emit_poly_io_wrong_count(c, id, pa, tio2, argc, argv, b); break; }
         buf_printf(b, "sp_File_seek(_t%d, ", tio2);
         emit_int_expr_offt(c, argv[0], b); buf_puts(b, ", ");
-        if (argc >= 2) emit_int_expr(c, argv[1], b); else buf_puts(b, "0");
+        if (argc >= 2) { buf_puts(b, "sp_io_whence("); emit_boxed(c, argv[1], b); buf_puts(b, ")"); }
+        else buf_puts(b, "0");
         buf_puts(b, "); })");
         break;
       case PIO_PREAD:
@@ -2340,6 +2342,25 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
         if (eo) buf_printf(b, "sp_io_each_enumerator(sp_io_enum_recv(%s, \"%s\"), SPL(\"%s\"))", r, eo, ia->fn);
         else buf_printf(b, "sp_io_each_enumerator(%s, SPL(\"%s\"))", r, ia->fn);
         if (boxed) buf_puts(b, ", SP_BUILTIN_ENUMERATOR)");
+        free(rb.p); return 1;
+      }
+      /* each_line(sep, limit, chomp:) without a block: the line Enumerator, given them */
+      if (ia->op == IO_EACH_LINE && argc > 0 && nt_ref(nt, id, "block") < 0 && !io_line_args_spread(c, argv, argc)) {
+        int boxed = repr_of(c, id).kind == RK_BOXED, rf = ++g_tmp, ls = ++g_tmp, ll = ++g_tmp, lc = ++g_tmp;
+        Buf esep, elim, echomp; memset(&esep, 0, sizeof esep); memset(&elim, 0, sizeof elim); memset(&echomp, 0, sizeof echomp);
+        gets_sep_arg_texts(c, argv, argc, 1, &esep, &elim, &echomp);
+        buf_puts(b, "({ ");
+        emit_root_ptr(b, "sp_File", rf, r, " ");
+        buf_printf(b, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d); sp_int _t%d = %s; sp_bool _t%d = %s;",
+                   ls, esep.p, ls, ll, elim.p, lc, echomp.p);
+        free(esep.p); free(elim.p); free(echomp.p);
+        for (int k = 0; k < argc; k++)
+          if (repr_as_ty(c, argv[k]) == TY_INT) {
+            buf_printf(b, " if (_t%d == 0) sp_raise_cls(\"ArgumentError\", \"invalid limit: 0 for each_line\");", ll);
+            break;
+          }
+        buf_printf(b, " %ssp_io_line_enumerator_lim(_t%d, _t%d, _t%d, _t%d)%s; })", boxed ? "sp_box_obj(" : "",
+                   rf, ls, ll, lc, boxed ? ", SP_BUILTIN_ENUMERATOR)" : "");
         free(rb.p); return 1;
       }
       switch (ia->op) {

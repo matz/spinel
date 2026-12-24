@@ -866,6 +866,7 @@ void nt_truncate(NodeTable *nt, int count) {
   par_drop(nt);
   if (count < nt->low_mark) nt->low_edited_id = NT_LOW_REBUILD;
   if (count < nt->sof_mark) nt->sof_touched = 1;
+  if (count < nt->mdx_mark) nt->mdx_touched = 1;
   nt->kind_retype_ver++;
   nt->lvw_ver++;
   nt->const_ver++;
@@ -979,10 +980,20 @@ void nt_low_watch(NodeTable *nt) {
   nt->low_mark = nt->count;
   nt->low_edited_id = NT_LOW_UNCHANGED;
 }
+/* (a node the index of defined names reads, nt_mdx_watch) */
+static inline int nt_mdx_kind(NodeKind k) {
+  return k == NK_CallNode || k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode || k == NK_ArgumentsNode ||
+         k == NK_ArrayNode || k == NK_SymbolNode || k == NK_StringNode;
+}
+static inline void nt_mdx_touch(NodeTable *nt, int id) {
+  if (id >= 0 && id < nt->mdx_mark && id < nt->count && nt_mdx_kind((NodeKind)nt->nodes[id].kind)) nt->mdx_touched = 1;
+}
 static void nt_sof_touch(NodeTable *nt, int id) {
+  if (id >= 0 && id < nt->mdx_mark) nt->mdx_touched = 1;
   if (id >= 0 && id < nt->sof_mark) nt->sof_touched = 1;
 }
 static void nt_sof_touch_str(NodeTable *nt, int id, const char *key) {
+  nt_mdx_touch(nt, id);
   if (id < 0 || id >= nt->sof_mark || id >= nt->count) return;
   NodeKind k = (NodeKind)nt->nodes[id].kind;
   if (k == NK_CallNode) {
@@ -997,6 +1008,7 @@ static void nt_sof_touch_str(NodeTable *nt, int id, const char *key) {
    SelfOnlyFacts, which reads a call's name only through a few predicates
    (sof_ren); one past what the note holds touches the table */
 static void nt_sof_touch_rename(NodeTable *nt, int id, SpSymId from, SpSymId to) {
+  if (from != to) nt_mdx_touch(nt, id);
   if (id < 0 || id >= nt->sof_mark || id >= nt->count || from == to) return;
   if ((NodeKind)nt->nodes[id].kind != NK_CallNode) return;
   int cap = (int)(sizeof nt->sof_ren / sizeof nt->sof_ren[0]);
@@ -1007,11 +1019,16 @@ static void nt_sof_touch_rename(NodeTable *nt, int id, SpSymId from, SpSymId to)
   else nt->sof_touched = 1;
 }
 static void nt_sof_touch_ref(NodeTable *nt, int id, int child) {
+  nt_mdx_touch(nt, id);
   if (id < 0 || id >= nt->sof_mark || id >= nt->count) return;
   NodeKind k = (NodeKind)nt->nodes[id].kind;
   if (k == NK_CallNode || k == NK_AliasMethodNode || k == NK_ArgumentsNode || k == NK_DefNode ||
       (child >= 0 && child < nt->count && nt_is_super_kind((NodeKind)nt->nodes[child].kind)))
     nt->sof_touched = 1;
+}
+void nt_mdx_watch(NodeTable *nt) {
+  nt->mdx_mark = nt->count;
+  nt->mdx_touched = 0;
 }
 void nt_sof_watch(NodeTable *nt) {
   nt->sof_mark = nt->count;

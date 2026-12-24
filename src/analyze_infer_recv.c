@@ -287,12 +287,14 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      as an Integer and printed 4611686018427387904. The comparisons keep their
      bool and `<=>` its int, which the protocol cannot widen. This mirrors
      emit_numeric_coerce_call's guard so the two agree on every shape. */
-  if (argc == 1 && recv >= 0 && is_numeric_coerce_op(name) &&
+  if (argc == 1 && recv >= 0 &&
+      (is_numeric_coerce_op(name) || (sp_streq(name, "pow") && (rt == TY_INT || rt == TY_BIGINT))) &&
       !is_cmp_op(name) && !sp_streq(name, "<=>") &&
       nt_ref(nt, id, "block") < 0 &&
       (rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL || rt == TY_BIGINT)) {
     TyKind ac = comp_ntype(c, argv[0]);
-    if (ty_is_object(ac) && class_has_coerce_shape(c, id, argv[0], ty_object_class(ac))) {
+    if ((ty_is_object(ac) && class_has_coerce_shape(c, id, argv[0], ty_object_class(ac))) ||
+        numeric_coerce_boxed_op(c, name, rt, ac)) {
       *out = TY_POLY;
       return 1;
     }
@@ -373,6 +375,15 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
       !(infer_type(c, argv[0]) == TY_FLOAT && infer_type(c, argv[1]) == TY_FLOAT) &&
       (infer_type(c, argv[0]) == TY_INT || infer_type(c, argv[0]) == TY_FLOAT) &&
       (infer_type(c, argv[1]) == TY_INT || infer_type(c, argv[1]) == TY_FLOAT)) { *out = TY_POLY; return 1; }
+  /* a String's clamp with a bound that is an object of the program's (not a
+     String's subclass) compares by <=> at run time, and may answer that
+     bound itself: boxed */
+  if (rt == TY_STRING && sp_streq(name, "clamp") && argc == 2) {
+    for (int j = 0; j < 2; j++) {
+      TyKind bt = infer_type(c, argv[j]);
+      if (ty_is_object(bt) && !comp_ary_is_str(c, ty_object_class(bt))) { *out = TY_POLY; return 1; }
+    }
+  }
   if (rt == TY_INT && sp_streq(name, "divmod") && argc == 1 &&
       comp_ntype(c, argv[0]) == TY_FLOAT) { *out = TY_POLY_ARRAY; return 1; }
   if (rt == TY_INT && sp_streq(name, "modulo") && argc == 1 &&
@@ -2234,10 +2245,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
      receiver, where no user class owns or reads the name. */
   if (recv >= 0 && rt == TY_POLY && !has_blk && !UDR()) {
     if (argc == 0 && (sp_streq(name, "subclasses") || sp_streq(name, "allocate") ||
-                      sp_streq(name, "keyword_init?"))) {
+                      sp_streq(name, "keyword_init?") || sp_streq(name, "singleton_class?"))) {
       int ncc = 0;
       comp_cmethod_candidates(c, name, &ncc);
-      if (ncc == 0) { *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : TY_POLY; return 1; }
+      if (ncc == 0) {
+        *out = sp_streq(name, "subclasses") ? TY_POLY_ARRAY : sp_streq(name, "singleton_class?") ? TY_BOOL : TY_POLY;
+        return 1;
+      }
     }
     if (argc == 1 && is_casecmp_family(name)) { *out = TY_POLY; return 1; }
     /* promote mode: a String's #to_i, #hex or #oct past sp_int is a Bignum,
@@ -2453,6 +2467,13 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          (an_blockless_bang_enum_name(name) && an_boxed_bang_enum(c, id))) &&
         !nt_safe_nav(nt, id))) &&
       !UDR())
+    { *out = TY_ENUMERATOR; return 1; }
+  /* ...and a blockless find or detect, with its ifnone callable or not: the
+     Enumerator a chained `.each { }` hands its block back to (`v.find(f).each
+     { }` is `v.find(f) { }`); untyped, the chain was not taken, and the inner
+     call, left for it, named a method no Array has */
+  if (recv >= 0 && rt == TY_POLY && argc <= 1 && !has_blk && (sp_streq(name, "find") || sp_streq(name, "detect")) &&
+      !nt_safe_nav(nt, id) && !UDR())
     { *out = TY_ENUMERATOR; return 1; }
   /* A blockless each_char / each_byte / each_codepoint on the same
      boxed String is CRuby's Enumerator; spinel materializes the elements, so

@@ -14641,7 +14641,8 @@ typedef struct {
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
 /* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
-   ternary, `&&`, `||`, parentheses): no loop, block, rescue or other construct between? */
+   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and plain `begin`: no block,
+   rescue or other construct between? */
 static int ext_under_branches(Compiler *c, int stmt, int body) {
   const int *par = comp_parent_map(c);
   if (!par || body < 0) return 0;
@@ -14650,6 +14651,14 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
     switch (nt_kind(c->nt, n)) {
       case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
       case NK_AndNode: case NK_OrNode: break;
+      /* (a loop of the body's own: an extend run once or more mixes the module in once, one never run not at all,
+         as one under a condition) */
+      case NK_WhileNode: case NK_UntilNode: case NK_ForNode: break;
+      /* (a plain `begin ... end`, the body of `begin ... end while c`) */
+      case NK_BeginNode:
+        if (nt_ref(c->nt, n, "rescue_clause") >= 0 || nt_ref(c->nt, n, "ensure_clause") >= 0 ||
+            nt_ref(c->nt, n, "else_clause") >= 0) return 0;
+        break;
       default: return 0;
     }
   }
@@ -14701,8 +14710,8 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
               : mx[i].open >= 0 ? elab_stmt_list(c, mx[i].node, NULL) : -1;
     int list = fbody;
     if (!mx[i].applied) {
-      /* (a method-body extend, or a class-body one under a condition, `extend M if c`: not one in a loop or a block,
-         which may run several times or none, ext_under_branches) */
+      /* (a method-body extend, or a class-body one under a condition or in a loop of the body's, `extend M if c`:
+         not one in a block, ext_under_branches) */
       /* (an extend in a block a method of the class's runs, or may run: the class would lack the module's methods) */
       if (mx[i].kind == LR_EXTEND && mx[i].body <= 0 && elab_mixin_block_run(c, &mx[i]) != ELAB_MIXBLK_NONE)
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "

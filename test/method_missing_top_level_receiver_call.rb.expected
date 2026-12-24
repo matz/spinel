@@ -1,0 +1,7 @@
+["undefined method 'foo' for an instance of B", :foo, []]
+["undefined method 'foo' for an instance of B", :foo, [1]]
+["undefined method 'foo' for an instance of B", :foo, [1, {k: 2}]]
+["undefined method 'foo' for an instance of B", :foo, [4]]
+[:a, :b]
+["undefined method 'foo' for an instance of B", :foo, [5]]
+["undefined method 'bar' for an instance of B", :bar, [1, 2]]

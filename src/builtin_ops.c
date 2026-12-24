@@ -745,7 +745,8 @@ static const BuiltinOp bop_rows[] = {
   /* Time (sp_Time, a value): readers of the receiver, rendered once. Each
      ignores its arguments, as the arms they replace did; #class is typed as
      String here, as it always has been. */
-  { TY_TIME, "frozen?",    0,   0, BF_ANY, TY_BOOL,   BOPE_NONE },  /* a subclass instance's, emit_value_recv_call */
+  { TY_TIME, "frozen?",    0,   0, BF_ANY, TY_BOOL,   BOPE_NONE },  /* emit_value_recv_call */
+  { TY_TIME, "freeze",     0,   0, BF_ANY, TY_TIME,   BOPE_NONE },
   { TY_TIME, "year",       0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_year($r)" },
   { TY_TIME, "mon",        0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },
   { TY_TIME, "month",      0, 127, BF_ANY, TY_INT,    BOPE_TEMPLATE, "sp_time_mon($r)" },
@@ -975,12 +976,12 @@ static const BuiltinOp bop_rows[] = {
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_f($r, $e0)", BOP_K(TY_FLOAT) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_c($r, $c0)", BOP_K(TY_COMPLEX) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_rational($r, $e0)", BOP_K(TY_RATIONAL) },
-  /* a boxed exponent: sp_poly_pow picks the form by its class at run time
+  /* a boxed exponent (or a Bignum, boxed): sp_poly_pow picks the form by its class at run time
      and answers a boxed Complex for a Complex base, which the row's
      Complex result unboxes (the boxed answer went into sp_box_complex) */
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE,
     "({ sp_Complex _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_as_complex(sp_poly_pow(sp_box_complex(_t$t), _t$u)); })",
-    BOP_K(TY_POLY) },
+    BOP_K(TY_POLY) | BOP_K(TY_BIGINT) },
   { TY_COMPLEX, "**",  1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, CX_TYPEERROR },
   { TY_COMPLEX, "**",  0, 127, BF_ANY, TY_COMPLEX, BOPE_NONE },
   /* Complex has no modulo: NoMethodError, not a compile abort (#2618) */
@@ -1232,6 +1233,11 @@ static const BuiltinOp bop_rows[] = {
     " sp_PolyArray_push(_t$w, sp_box_rational(sp_rational_mod(_t$t, _t$u))); _t$w; })", BOP_K(TY_INT) },
   { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "sp_rat_divmod_f(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* a Bignum, a boxed or a Complex divisor: the boxed tower's pair (a
+     Complex's NoMethodError) */
+  { TY_RATIONAL, "divmod",    1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_to_poly_array(sp_poly_divmod(sp_box_rational(_t$t), _t$u)); })",
+    BOP_K(TY_POLY) | BOP_K(TY_BIGINT) | BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "divmod", 1, 1, BF_ANY, TY_POLY_ARRAY, BOPE_NONE },
   /* ** computes in floats except against an Integer (CRuby; a negative
      base with a fractional exponent is a Complex: the Float-exponent row
@@ -1247,6 +1253,8 @@ static const BuiltinOp bop_rows[] = {
     " sp_poly_pow(_t$v, sp_box_rational(_t$u)); })", BOP_K(TY_RATIONAL) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_RATIONAL, BOPE_TEMPLATE, "sp_rational_pow($r, (sp_int)($e0))", BOP_K(TY_INT) },
   { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_FLOAT, BOPE_TEMPLATE, "sp_float_pow(sp_rational_to_f($r), $f0)", BOP_K(TY_FLOAT) },
+  /* (a Complex exponent: CRuby's coerce, Complex(r, 0) ** e) */
+  { TY_RATIONAL, "**",        1, 1, BF_ANY, TY_COMPLEX, BOPE_TEMPLATE, "sp_complex_pow_c(sp_complex_from_q($r), $e0)", BOP_K(TY_COMPLEX) },
   { TY_RATIONAL, "**", 1, 1, BF_ANY, TY_POLY, BOPE_NONE, NULL, BOP_K(TY_POLY) },
   { TY_RATIONAL, "**", 1, 1, BF_ANY, TY_FLOAT, BOPE_NONE, NULL, RAT_NOT_POLY },
   { TY_RATIONAL, "-@",          0,   0, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE, "sp_rational_neg($r)" },
@@ -1289,10 +1297,14 @@ static const BuiltinOp bop_rows[] = {
      nonzero imaginary part. */
   { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE,
     "sp_complex_to_f(sp_complex_div(sp_complex_from_q($r), $e0))", BOP_K(TY_COMPLEX) },
-  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / sp_rational_to_f($e0))", BOP_K(TY_RATIONAL) },
+  /* by an exact number, the exact quotient rounded once (nurat_fdiv) */
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "sp_rational_fdiv_q($r, $e0)", BOP_K(TY_RATIONAL) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "sp_rational_fdiv_q($r, sp_rational_new($i0, 1))", BOP_K(TY_INT) },
   /* a zero divisor of either sign divides by 0.0, as Rational#fdiv does (the
      quotient's sign is the receiver's): -0.0 + 0.0 is 0.0 */
-  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / (($f0) + SP_FLT(0.0)))", BOP_K(TY_INT) | BOP_K(TY_FLOAT) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE, "(sp_rational_to_f($r) / (($f0) + SP_FLT(0.0)))", BOP_K(TY_FLOAT) },
+  { TY_RATIONAL, "fdiv",        1,   1, BF_ANY, TY_FLOAT,      BOPE_TEMPLATE,
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_fdiv(sp_box_rational(_t$t), _t$u); })", BOP_K(TY_POLY) | BOP_K(TY_BIGINT) },
   { TY_RATIONAL, "fdiv",        0, 127, BF_ANY, TY_FLOAT,      BOPE_NONE },
   { TY_RATIONAL, "div",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE, "sp_float_div_i(sp_rational_to_f($r), $e0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "div",         1,   1, BF_ANY, TY_INT,        BOPE_TEMPLATE, "sp_rational_idiv($r, $q0)", RAT_IR },
@@ -1311,35 +1323,38 @@ static const BuiltinOp bop_rows[] = {
   { TY_RATIONAL, ">=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) >= $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, ">=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_cmp($r, $q0) >= 0)", RAT_IR },
   { TY_RATIONAL, ">=", 1, 1, BF_ANY, TY_BOOL, BOPE_NONE },
-  { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_TEMPLATE,
-    "$[({ sp_float _t$t = sp_rational_to_f($r); sp_float _t$u = $f0; (sp_int)(_t$t < _t$u ? -1 : (_t$t > _t$u ? 1 : 0)); })$]", BOP_K(TY_FLOAT) },
+  /* (by a Float: the operator arm, nil for a NaN) */
   { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_TEMPLATE, "$[sp_rational_cmp($r, $q0)$]", RAT_IR },  /* never nil: lifted where an oint is wanted */
   { TY_RATIONAL, "<=>", 1, 1, BF_ANY, TY_INT, BOPE_NONE },
   /* == / != / === (=== is value equality for a Numeric, #2564). A numeric
      operand compares by value. A poly one is not a non-numeric one: at run
      time it is very often the Rational that came out of an Array, so the
-     runtime compares (#3382). Anything else is never == (#2572). */
+     runtime compares (#3382), and hands an object to its own ==
+     (nurat_eqeq_p). Anything else is never == (#2572). */
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) == $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_eq($r, $q0))", RAT_IR },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
     "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
     BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
-  { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)" },
+  { TY_RATIONAL, "==",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, 
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })" },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) == $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_eq($r, $q0))", RAT_IR },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
     "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
     BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
-  { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)" },
+  { TY_RATIONAL, "===", 1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, 
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); sp_poly_eq(sp_box_rational(_t$t), _t$u); })" },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(sp_rational_to_f($r) != $f0)", BOP_K(TY_FLOAT) },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(!sp_rational_eq($r, $q0))", RAT_IR },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE,
     "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); !sp_poly_eq(sp_box_rational(_t$t), _t$u); })",
     BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) },
   { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "(!({ sp_Rational _t$u = $r; sp_Complex _t$t = $c0; sp_rational_eq_complex(_t$u, _t$t); }))", BOP_K(TY_COMPLEX) },
-  { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "((void)($r), (void)($b0), 1)" },
+  { TY_RATIONAL, "!=",  1, 1, BF_ANY, TY_BOOL, BOPE_TEMPLATE, 
+    "({ sp_Rational _t$t = $r; sp_RbVal _t$u = $b0; SP_GC_ROOT_RBVAL(_t$u); !sp_poly_eq(sp_box_rational(_t$t), _t$u); })" },
   /* Comparable#between? / #clamp via <=> (#2563): clamp between two
      Rationals answers the receiver or a bound; with another bound the
      applied bound keeps its own class (#3233) */
@@ -1622,19 +1637,19 @@ static const BuiltinOp bop_rows[] = {
   /* a Range is covered by its ends (r_cover_range_p) */
   { TY_FLOAT_RANGE, "cover?",       1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover_rng(_t$T, $e0); })", BOP_K(TY_RANGE) },
   { TY_FLOAT_RANGE, "cover?",       1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover_frange(_t$T, $e0); })", BOP_K(TY_FLOAT_RANGE) },
-  { TY_FLOAT_RANGE, "cover?",       1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },  /* never covers a non-number */
+  { TY_FLOAT_RANGE, "cover?",       1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", 0 },  /* an object by its <=> and #coerce; no other non-number is covered */
   { TY_FLOAT_RANGE, "include?",     1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover_i(_t$T, $i0); })", BOP_K(TY_INT) },  /* an Integer compares exactly (#7505) */
   { TY_FLOAT_RANGE, "include?",     1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover(_t$T, $f0); })", BOP_K(TY_FLOAT) },
   { TY_FLOAT_RANGE, "include?",     1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", BOP_K(TY_POLY) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) },
-  { TY_FLOAT_RANGE, "include?",     1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },  /* never covers a non-number */
+  { TY_FLOAT_RANGE, "include?",     1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", 0 },  /* an object by its <=> and #coerce; no other non-number is covered */
   { TY_FLOAT_RANGE, "member?",      1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover_i(_t$T, $i0); })", BOP_K(TY_INT) },  /* an Integer compares exactly (#7505) */
   { TY_FLOAT_RANGE, "member?",      1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover(_t$T, $f0); })", BOP_K(TY_FLOAT) },
   { TY_FLOAT_RANGE, "member?",      1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", BOP_K(TY_POLY) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) },
-  { TY_FLOAT_RANGE, "member?",      1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },  /* never covers a non-number */
+  { TY_FLOAT_RANGE, "member?",      1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", 0 },  /* an object by its <=> and #coerce; no other non-number is covered */
   { TY_FLOAT_RANGE, "===",          1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover_i(_t$T, $i0); })", BOP_K(TY_INT) },  /* an Integer compares exactly (#7505) */
   { TY_FLOAT_RANGE, "===",          1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_cover(_t$T, $f0); })", BOP_K(TY_FLOAT) },
   { TY_FLOAT_RANGE, "===",          1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", BOP_K(TY_POLY) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) },
-  { TY_FLOAT_RANGE, "===",          1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },  /* never covers a non-number */
+  { TY_FLOAT_RANGE, "===",          1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_RbVal _a$T = $b0; sp_frange_cover_poly(_t$T, _a$T); })", 0 },  /* an object by its <=> and #coerce; no other non-number is covered */
   { TY_FLOAT_RANGE, "exclude_end?", 0,   0, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; (sp_bool)_t$T.excl; })", 0 },
   { TY_FLOAT_RANGE, "==",           1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_FloatRange _t$t = $e0; sp_frange_eq(_t$T, _t$t); })", BOP_K(TY_FLOAT_RANGE) },
   { TY_FLOAT_RANGE, "==",           1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },
@@ -1826,6 +1841,10 @@ static const BuiltinOp bop_rows[] = {
   { TY_ENUMERATOR, "map",             0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"map\"))", 0 },
   { TY_ENUMERATOR, "collect",         0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"collect\"))", 0 },
   { TY_ENUMERATOR, "sort_by",         0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"sort_by\"))", 0 },
+  /* ...and a blockless search, whose Enumerator has no size (sp_enum_meth_sizeless) */
+  { TY_ENUMERATOR, "find",            0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"find\"))", 0 },
+  { TY_ENUMERATOR, "detect",          0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"detect\"))", 0 },
+  { TY_ENUMERATOR, "take_while",      0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_enum_reenum_named($r, SPL(\"take_while\"))", 0 },
   { TY_ENUMERATOR, "reject",          0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "select",          0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
   { TY_ENUMERATOR, "filter",          0,   0, BF_REQUIRED, TY_POLY_ARRAY,  BOPE_NONE },
@@ -2125,7 +2144,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_IO, "write",          0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "syswrite",       0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "seek",           1,   1, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, 0)", TY_UNKNOWN },
-  { TY_IO, "seek",           2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, $i1)", TY_UNKNOWN },
+  { TY_IO, "seek",           2, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_seek($r, $o0, sp_io_whence($b1))", TY_UNKNOWN },
   { TY_IO, "seek",           0, 127, BF_ANY, TY_INT,      BOPE_NONE },
   { TY_IO, "rewind",         0, 127, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_rewind($r)", TY_UNKNOWN },
   { TY_IO, "to_i",           0,   0, BF_ANY, TY_INT,      BOPE_TEMPLATE, "sp_File_fileno($r)", TY_UNKNOWN },
@@ -2619,7 +2638,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_INT,   "digits",      0,   0, BF_ANY,      TY_INT_ARRAY,   BOPE_TEMPLATE, "sp_int_digits($r, 10)" },
   { TY_INT,   "digits",      1,   1, BF_ANY,      TY_INT_ARRAY,   BOPE_INT_DIGITS, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "digits",      0, 127, BF_ANY,      TY_INT_ARRAY,   BOPE_NONE },  /* face-table fallback only */
-  { TY_INT,   "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, BOP_K(TY_POLY) | BOP_K(TY_UNKNOWN) | BOP_K(TY_FLOAT_RANGE) | BOP_K(TY_RANGE), 0, BOPF_INFERRED },
+  { TY_INT,   "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_INT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "pow",         1,   2, BF_ANY,      TY_UNKNOWN,     BOPE_INT_POW, NULL, 0, 0, BOPF_INFERRED },
   { TY_INT,   "coerce",      1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_INT_COERCE, NULL, 0, 0, BOPF_INFERRED },
@@ -2706,7 +2725,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT, "to_i",        0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_TO_I, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "to_int",      0,   0, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_TO_I, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "fdiv",        1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_FDIV, NULL, 0, 0, BOPF_INFERRED },
-  { TY_FLOAT, "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_POLY) | BOP_K(TY_RANGE) | BOP_K(TY_FLOAT_RANGE), 0, BOPF_INFERRED },
+  { TY_FLOAT, "clamp",       1,   1, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, 0, 0, BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_NIL) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) | BOP_K(TY_POLY), 0, BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, 0, BOP_K(TY_NIL) | BOP_K(TY_RATIONAL) | BOP_K(TY_BIGINT) | BOP_K(TY_POLY), BOPF_INFERRED },
   { TY_FLOAT, "clamp",       2,   2, BF_ANY,      TY_UNKNOWN,     BOPE_FLOAT_CLAMP, NULL, BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOP_K(TY_INT) | BOP_K(TY_FLOAT), BOPF_INFERRED },

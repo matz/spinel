@@ -1099,22 +1099,29 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       else if (*p == '_') { padsp = 1; padc = ' '; }
       else if (*p == '-') { nopad = 1; padc = 0; } else break;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
-    /* CRuby takes one to three colons only right before `z`; any other
-       token with them is copied as written */
-    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
-    if (colon_bad && p >= fend) p = fend - 1;
+    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (!colon_bad && p < fend && *p >= '0' && *p <= '9') {
+    if (p < fend && *p >= '0' && *p <= '9') {
       width = 0;
       while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
         p++;
       }
     }
+    while (p < fend && *p == ':') { colon++; p++; }
+    /* CRuby takes one to three colons only right before `z`; any other
+       token with them is copied as written */
+    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
+    if (colon_bad && p >= fend) p = fend - 1;
     /* the E / O locale modifiers select an alternative representation the C
-       locale does not have, so the unmodified directive is what they mean (#3705) */
-    while (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
+       locale does not have, so the unmodified directive is what they mean
+       (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
+       I m M S u U V w W y) the token is copied as written, as CRuby does */
+    if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
+      const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+      p++;
+      if (!strchr(ok, *p)) colon_bad = 1;
+    }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
     if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
     char d = colon_bad ? 0 : *p;
@@ -1345,6 +1352,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       } else {
         vl = strftime(val, sizeof val, "%Z", &tmv);
       }
+      /* (no zone name is no field at all: a width pads nothing, as CRuby) */
+      if (!vl) width = -1;
       break;
     case 'C': {
       int64_t yr = tm_year64;
@@ -2203,11 +2212,29 @@ sp_Time *sp_time_ref(sp_Time v) {
   *p = v;
   return p;
 }
-sp_Time *sp_time_dup(const sp_Time *t) { return sp_time_ref(*t); }
-sp_Time *sp_time_utc_bang(sp_Time *t) { SP_GC_ROOT(t); sp_Time v = sp_timev_utc(*t); *t = v; return t; }
-sp_Time *sp_time_localtime_bang(sp_Time *t) { SP_GC_ROOT(t); sp_Time v = sp_timev_localtime(*t); *t = v; return t; }
-sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off) { SP_GC_ROOT(t); sp_Time v = sp_timev_getlocal_off(*t, off); *t = v; return t; }
-sp_Time *sp_time_in_zone_s_bang(sp_Time *t, const char *z) { SP_GC_ROOT(t); SP_GC_ROOT_STR(z); sp_Time v = sp_timev_in_zone_s(*t, z); *t = v; return t; }
+sp_Time *sp_time_dup(const sp_Time *t) { return t ? sp_time_ref(*t) : NULL; }   /* nil's is nil */
+/* a change of the zone in place, which a frozen Time refuses */
+void sp_time_modify(const sp_Time *t) {
+  if (sp_gc_is_frozen((void *)t)) sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Time: %s", sp_time_inspect_v(t)));
+}
+/* clone, unlike dup, keeps the receiver frozen */
+sp_Time *sp_time_clone(const sp_Time *t) {
+  SP_GC_ROOT(t);   /* (a temporary receiver: its header is read after the copy is allocated) */
+  sp_Time *p = sp_time_dup(t);
+  if (p && sp_gc_is_frozen((void *)t)) ((sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr)))->frozen = 1;
+  return p;
+}
+sp_Time *sp_time_utc_bang(sp_Time *t) { SP_GC_ROOT(t); if (t->is_utc != 1) sp_time_modify(t); sp_Time v = sp_timev_utc(*t); *t = v; return t; }
+sp_Time *sp_time_localtime_bang(sp_Time *t) { SP_GC_ROOT(t); if (t->is_utc != 0) sp_time_modify(t); sp_Time v = sp_timev_localtime(*t); *t = v; return t; }
+/* The argument is read first, as CRuby raises for a bad one ahead of FrozenError */
+sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off) { SP_GC_ROOT(t); sp_Time v = sp_timev_getlocal_off(*t, off); sp_time_modify(t); *t = v; return t; }
+sp_Time *sp_time_in_zone_s_bang(sp_Time *t, const char *z) {
+  SP_GC_ROOT(t); SP_GC_ROOT_STR(z);
+  sp_Time v = sp_timev_in_zone_s(*t, z);
+  /* a UTC Time asked for UTC changes nothing, frozen or not */
+  if (v.is_utc == 1 && t->is_utc == 1) return t;
+  sp_time_modify(t); *t = v; return t;
+}
 sp_Time *sp_time_now(void) { return sp_time_ref(sp_timev_now()); }
 sp_Time *sp_time_at_int(int64_t sec) { return sp_time_ref(sp_timev_at_int(sec)); }
 sp_Time *sp_time_norm(const sp_Time *t) { return sp_time_ref(sp_timev_norm(*t)); }
@@ -2287,7 +2314,10 @@ sp_Time *sp_time_add_f(const sp_Time *t, double secs) { return sp_time_ref(sp_ti
 sp_Time *sp_time_add_rat(const sp_Time *t, int64_t num, int64_t den, int neg) { return sp_time_ref(sp_timev_add_rat(*t, num, den, neg)); }
 sp_Time *sp_time_add_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_add_i(*t, secs)); }
 sp_Time *sp_time_sub_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_sub_i(*t, secs)); }
-double sp_time_sub_t(const sp_Time *a, const sp_Time *b) { return sp_timev_sub_t(*a, *b); }
+double sp_time_sub_t(const sp_Time *a, const sp_Time *b) {
+  if (!b) sp_raise_cls("TypeError", "can't convert NilClass into an exact number");
+  return sp_timev_sub_t(*a, *b);
+}
 const char *sp_time_strftime(const sp_Time *t, const char *fmt) { return sp_timev_strftime(*sp_time_fix(t), fmt); }
 const char *sp_time_iso8601(const sp_Time *t) { return sp_timev_iso8601(*sp_time_fix(t)); }
 const char *sp_time_httpdate(const sp_Time *t) { return sp_timev_httpdate(*sp_time_fix(t)); }

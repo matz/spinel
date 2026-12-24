@@ -1190,6 +1190,7 @@ enum {
   PCR_BOXED     = 1 << 2, /* helper returns sp_RbVal directly */
   PCR_REC_TEST  = 1 << 3, /* keyword_init?: guarded with emit_cls_record_test */
   PCR_UNBOX_CLS = 1 << 4, /* helper takes sp_unbox_class(_t<tv>) */
+  PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
 };
 
 static const PolyNameArm *poly_cls_reflect_find(const char *s) {
@@ -1197,6 +1198,7 @@ static const PolyNameArm *poly_cls_reflect_find(const char *s) {
     {"ancestors", 0, "sp_class_ancestors", PCR_UNBOX_CLS},
     {"included_modules", 0, "sp_class_included_modules", PCR_UNBOX_CLS},
     {"superclass", 0, NULL, PCR_CLS_ONLY},
+    {"singleton_class?", 0, "sp_class_sclass_p", PCR_UNBOX_CLS | PCR_BOOL},
     {"subclasses", 0, "sp_cls_subclasses", PCR_CLS_ONLY | PCR_GEN_ANS},
     {"allocate", 0, "sp_cls_allocate", PCR_CLS_ONLY | PCR_GEN_ANS | PCR_BOXED},
     {"keyword_init?", 0, "sp_cls_keyword_init_p", PCR_GEN_ANS | PCR_BOXED | PCR_REC_TEST},
@@ -1802,7 +1804,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        keyword_init? answer a boxed value already. */
     int boxed_ans = cr && (cr->flag & PCR_BOXED);
     const char *cbo = (ret == TY_POLY && !boxed_ans)
-                        ? ((!cr || !cr->fn) ? "sp_box_class(" : "sp_box_poly_array(")
+                        ? ((!cr || !cr->fn) ? "sp_box_class(" : (cr->flag & PCR_BOOL) ? "sp_box_bool(" : "sp_box_poly_array(")
                         : "";
     const char *cbc = (ret == TY_POLY && !boxed_ans) ? ")" : "";
     if (ps->class_reflect_cls_only)
@@ -2652,7 +2654,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       /* a boxed answer keeps a Bignum receiver (an Integer past 2**63
          under --int-overflow=promote) as itself: the sp_int form raised
          RangeError for it */
-      if (ret == TY_POLY && da->flag) buf_printf(b, "sp_poly_to_i_meth_v(_t%d)", tv);
+      if (ret == TY_POLY && da->flag) buf_printf(b, "%s(_t%d)", g_promote_mode ? "sp_poly_to_i_meth_v" : "sp_poly_to_i_keep_big", tv);
       else if (ret == TY_POLY) emit_boxed_text(c, TY_FLOAT, cv, b);
       else plan_put_plain(plan_slot_oint(c, id, ret), ret, cv, b);
       buf_puts(b, "; break;");
@@ -4634,7 +4636,8 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          kind the switch above has no Range arm for (nil, a String, a
          Symbol, ...): (nil..nil) raises CRuby's TypeError for such a
          value and a bounded Range answers false, where the default arm
-         answered false for both. A Float Range answers false. */
+         answered false for both. A Float Range answers false. An object
+         of the program's compares with the ends by its <=> and #coerce. */
       if (at != TY_INT && at != TY_FLOAT && at != TY_RATIONAL && at != TY_BIGINT && at != TY_POLY) {
         buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;",
                    tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);

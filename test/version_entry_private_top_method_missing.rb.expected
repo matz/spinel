@@ -1,0 +1,10 @@
+[:mm, :pw, []]
+[:mm, :pw, [1, 2]]
+[:mm, :pw, []]
+[[:mm, :pw, []], [:mm, :pw, [3]]]
+[[:mm, :pw, []]]
+[:mm, :pw, []]
+[NoMethodError, :pw]
+[NoMethodError, :pw]
+[:mm, :pw, []]
+:z

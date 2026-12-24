@@ -173,6 +173,9 @@ int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
 int builtin_cmethod_known_any(const char *name);
 int builtin_cmethod_name_any(const char *name);
+/* Does some builtin class or module answer this name, for its instances or itself (`Time.now`), whether or not
+   the program requires its library? */
+int builtin_name_answered_any(const char *name);
 int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
 /* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
    chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */
@@ -1145,4 +1148,6 @@ int is_forwardable_mod_name(const char *n);
 int is_forwardable_reserved_name(const char *n);
 static inline int is_object_space_name(const char *n) { return n && sp_streq(n, "ObjectSpace"); }
 int is_pure_numeric_const(const char *mod, const char *name);
+/* Does CRuby hold a constant `nm` under a builtin class or module? */
+int is_cruby_scoped_const(const char *nm);
 #endif

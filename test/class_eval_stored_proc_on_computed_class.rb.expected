@@ -1,0 +1,21 @@
+Base
+undefined method 'class_eval' for an instance of Integer
+Base
+Base
+Base
+Base
+"Base: x"
+Base
+Base
+1
+["A1", [A1]]
+["B1", [B1]]
+["A1", [0, :s]]
+["B1", [1, :s]]
+undefined method 'class_exec' for an instance of Integer
+[0, :x, 1, :x, 0, 1, 2, :x]
+"A1"
+"B1"
+["A1", [1, 7]]
+3
+2

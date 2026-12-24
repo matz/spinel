@@ -483,6 +483,10 @@ int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b);
 int re_src_has_backref(const char *s);
 int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b);
 void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
+int time_num_object(Compiler *c, int node);
+int time_num_boxed(Compiler *c, int node);
+void emit_time_num_boxed(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
@@ -559,6 +563,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
 void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b);
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
+int emit_bind_call_wrapper(Compiler *c, int id, int recv, int mi, int capture, int tu, int to, int tr, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
 int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b);
 /* The arms of method mi, a dispatcher of defs a run-time condition chooses, that a Method captured of it may hold

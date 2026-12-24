@@ -1091,6 +1091,17 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       oint_unwrap_close(c, id, b);
       return 1;
     }
+    /* ...and Rational <=> Float, nil for a NaN */
+    if (lrt == TY_RATIONAL && lat == TY_FLOAT) {
+      int ta = ++g_tmp, tb = ++g_tmp;
+      oint_unwrap_open(c, id, TY_INT, b);
+      buf_printf(b, "({ sp_float _t%d = sp_rational_to_f(", ta); emit_expr(c, recv, b);
+      buf_printf(b, "); sp_float _t%d = ", tb); emit_float_expr(c, argv[0], b);
+      buf_printf(b, "; isnan(_t%d) ? sp_oint_nil() : sp_oint_of((sp_int)((_t%d > _t%d) - (_t%d < _t%d))); })",
+                 tb, ta, tb, ta, tb);
+      oint_unwrap_close(c, id, b);
+      return 1;
+    }
     /* Float <=> Bignum (either side): compared by value, exactly
        (sp_bigint_cmp_f); a raw >/< on the sp_Bigint* pointer would be
        ill-typed C (#3009), and a double round-trip called a bignum equal to
@@ -1950,6 +1961,9 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       return 1;
     }
   }
+  /* a Bignum === a Float, or the other way round: Integer#=== and Float#=== are ==, decided exactly */
+  if (recv >= 0 && argc == 1 && is_case_eq(name) &&
+      emit_float_bigint_cmp(c, recv, argv[0], "==", b)) return 1;
   /* true/false receiver: equal?/eql?/=== are value identity */
   if (recv >= 0 && rt == TY_BOOL && argc == 1 &&
       (is_eql_or_equal(name) || is_case_eq(name))) {
@@ -1984,6 +1998,15 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
       buf_printf(b, "; (_t%d && _t%d) ? sp_bigint_cmp(_t%d, _t%d) == 0 : _t%d == _t%d; })", tq, tu, tq, tu, tq, tu);
       return 1;
     }
+  }
+  /* a typed Bignum equal? anything: the identity of the boxed values (a
+     Bignum is a heap object, as CRuby's is) */
+  if (recv >= 0 && argc == 1 && is_equal_name(name) && rt == TY_BIGINT && repr_of(c, recv).kind != RK_BOXED) {
+    int tq = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tq, " ", b);
+    buf_printf(b, "sp_poly_equal(_t%d, ", tq);
+    emit_boxed(c, argv[0], b); buf_puts(b, "); })");
+    return 1;
   }
   /* Symbol receiver: equal?/eql? compare the interned id */
   /* A statically-typed user object is_a? the universal ancestors */
@@ -2383,7 +2406,9 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         break;
       case OPK_TILDE:
         /* unary ~: Integer bitwise complement, or boxed Integer/Bignum/Regexp#~ */
-        if (argc == 0 && (rt == TY_INT || rt == TY_POLY)) {
+        /* (a boxed receiver whose class may define `~` itself goes to the
+           method dispatch, as the signs do; its default arm comes back here) */
+        if (argc == 0 && (rt == TY_INT || (rt == TY_POLY && !user_defines_or_reads(c, name)))) {
           if (rt == TY_POLY) emit_poly_tilde_call(c, id, recv, b);
           /* an Integer that may be nil: nil has no `~` (NoMethodError), where the
              strict read raised the argument's TypeError (#7444) */

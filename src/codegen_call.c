@@ -15105,17 +15105,30 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        Object#== and Struct#== answer false for an Array; a class that defines
        its own == (or a <=> that Comparable#== calls, or a native ==) is left
        to the arms below. Array#== answers false for an object that is no Array
-       unless it converts with to_ary, whatever its own ==. Both operands are
-       evaluated. */
+       unless it converts with a public to_ary, whatever its own ==; one that
+       does is asked `object == array`, which the boxed == runs. Both operands
+       are evaluated. */
     {
       int ra = ty_is_array(rt) || ty_is_obj_array(rt) || eq_empty_array_literal(c, recv);
       int aa = ty_is_array(a0) || ty_is_obj_array(a0) || eq_empty_array_literal(c, argv[0]);
-      if ((ra && ty_is_object(a0) &&
-           !call_answers(c, -1, ty_object_class(a0), "to_ary", 0, &ml)) ||
+      int oc = ra && ty_is_object(a0) ? ty_object_class(a0) : -1;
+      int conv = oc >= 0 && call_answers(c, -1, oc, "to_ary", 0, &ml) &&
+                 cplan_method_vis(c, -1, oc, "to_ary", 0, NULL) == SP_VIS_PUBLIC;
+      if ((oc >= 0 && !conv) ||
           (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)))) {
         buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (");
         emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", eq ? 0 : 1);
         return 1;
+      }
+      /* (not for a to_ary that is a reader, or an == with no parameter, which
+         the boxed == does not run) */
+      if (conv) {
+        char msg[512];
+        int em = cplan_op_hook(c, oc, "==", 1).mi;
+        if (cplan_to_ary_hook(c, oc, msg, sizeof msg).mi >= 0 && (em < 0 || c->scopes[em].nparams > 0)) {
+          emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+          return 1;
+        }
       }
     }
     /* hash == hash */

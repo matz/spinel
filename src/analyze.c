@@ -50001,6 +50001,46 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
   nt_node_set_ref(wnt, id, "subsequent", els);
 }
 
+/* Is call id what a `defined?` asks about: its operand, or a part of it that CRuby asks about in turn
+   (a parenthesized body, an element of an Array or Hash)? A call's receiver and arguments are not
+   looked into here. */
+static int super_is_asked_defined(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int up = par[id]; up >= 0; up = par[up]) {
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_DefinedNode) return 1;
+    if (k != NK_ParenthesesNode && k != NK_StatementsNode && k != NK_ArrayNode && k != NK_HashNode &&
+        k != NK_KeywordHashNode && k != NK_AssocNode && k != NK_AssocSplatNode && k != NK_SplatNode) return 0;
+  }
+  return 0;
+}
+static void rewrite_time_maker_super(Compiler *c, int id, Scope *s) {
+  const NodeTable *nt = c->nt;
+  if (s->is_extend_copy || s->def_node < 0 || c->node_cbody[s->def_node] != s->class_id ||
+      comp_super_shadow(c, s) || nt_ref(nt, id, "block") >= 0) return;
+  int p = c->classes[s->class_id].parent;
+  if (p >= 0 && call_target(c, id, p, s->name, CT_CMETHOD, NULL) >= 0) return;
+  /* (kept as it is: `defined?(super)`, a `super(...)`, and a maker a subclass forwards to with
+     `...`, whose argument count the maker's call would no longer check) */
+  if (super_is_asked_defined(c, id)) return;
+  int na = 0; const int *av = nt_kind(nt, id) == NK_SuperNode ? nt_call_args(nt, id, &na) : NULL;
+  for (int i = 0; i < na; i++) if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return;
+  int nd = 0; const int *ds = comp_descendants(c, s->class_id, &nd);
+  for (int i = 0; i < nd; i++) {
+    int mi = call_target(c, id, ds[i], s->name, CT_CMETHOD, NULL);
+    if (mi >= 0 && c->scopes[mi].class_id != s->class_id && cplan_def_forwards(c, &c->scopes[mi])) return;
+  }
+  int args = nt_kind(nt, id) == NK_ForwardingSuperNode ? super_zsuper_args(c, id, s, NULL, 1) : nt_ref(nt, id, "arguments");
+  if (nt_kind(nt, id) == NK_ForwardingSuperNode && args < 0) return;
+  int self = arysub_node(c, "SelfNode", id);
+  if (self < 0) return;
+  int alloc = arysub_new_call(c, id, self, "allocate", -1, -1);
+  int made = arysub_builtin_call(c, id, "Time", s->name, args, -1);
+  if (alloc < 0 || made < 0) return;
+  arysub_set_call(c, id, alloc, "__sp_time_set", arysub_args(c, id, &made, 1), -1);
+  nt_mark_builtin_call((NodeTable *)nt, id);
+}
 static void rewrite_array_subclass_super(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   Scope *s = comp_scope_of(c, id);
@@ -50010,6 +50050,12 @@ static void rewrite_array_subclass_super(Compiler *c, int id) {
   int init;
   const char *mname = comp_scope_user_name(st);
   if (s->is_cmethod) {
+    /* `super` in a Time subclass's own `def self.at`: Time's maker, into an
+       instance of the class */
+    if (is_time_ctor_name(s->name) && comp_ary_is_time(c, s->class_id)) {
+      rewrite_time_maker_super(c, id, s);
+      return;
+    }
     /* (only the class's own: not a copy a module's extend, include or
        prepend in its singleton made) */
     if (s->is_extend_copy || !is_new_name(s->name) || s->def_node < 0 || c->node_cbody[s->def_node] != s->class_id ||

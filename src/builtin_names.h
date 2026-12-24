@@ -1144,4 +1144,6 @@ int is_forwardable_mod_name(const char *n);
 int is_forwardable_reserved_name(const char *n);
 static inline int is_object_space_name(const char *n) { return n && sp_streq(n, "ObjectSpace"); }
 int is_pure_numeric_const(const char *mod, const char *name);
+/* Does CRuby hold a constant `nm` under a builtin class or module? */
+int is_cruby_scoped_const(const char *nm);
 #endif

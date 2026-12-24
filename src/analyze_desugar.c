@@ -52061,6 +52061,36 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
   free(out);
 }
 
+/* Can nothing hold `cname` under a scope other than the top level: no class or module body writes it, no
+   const_set, autoload or const_missing could, and no builtin has it? */
+static int scg_held_nowhere(Compiler *c, const NodeTable *nt, const int *parent, const char *cname, int n0) {
+  if (builtin_name_under_scope(c, cname)) return 0;
+  for (int m = 0; m < n0; m++) {
+    NodeKind k = nt_kind(nt, m);
+    const char *nm = nt_str(nt, m, "name");
+    if (k == NK_SymbolNode) nm = nt_str(nt, m, "value");
+    if (nm && (sp_streq(nm, "const_set") || sp_streq(nm, "const_missing") || sp_streq(nm, "autoload"))) return 0;
+    int scoped = 0;
+    if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+        k == NK_ConstantPathOperatorWriteNode) {
+      nm = scg_const_name(nt, nt_ref(nt, m, "target"));
+      scoped = 1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      int cp = nt_ref(nt, m, "constant_path");
+      nm = cp >= 0 ? scg_const_name(nt, cp) : NULL;
+      scoped = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
+    }
+    else if (k != NK_ConstantWriteNode && k != NK_ConstantOrWriteNode && k != NK_ConstantAndWriteNode &&
+             k != NK_ConstantOperatorWriteNode && k != NK_ConstantTargetNode) continue;
+    if (!nm || !sp_streq(nm, cname)) continue;
+    for (int p = parent[m]; p >= 0 && !scoped; p = parent[p])
+      scoped = class_def_opens_frame(nt, p) || nt_kind(nt, p) == NK_SingletonClassNode;
+    if (scoped) return 0;
+  }
+  return 1;
+}
+
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth);
 static int scg_body_defines(const NodeTable *nt, int cls, const char *cname) {
   return scg_stmts_define(nt, class_def_body(nt, cls), cname, 0);
@@ -52416,6 +52446,10 @@ int desugar_self_const_get(Compiler *c) {
     const char *on = scg_const_name(nt, nt_ref(nt, owner, "constant_path"));
     int of_object = cpath && class_def_is_class(nt, owner) && on && sp_streq(on, "Object");
     if (of_object) snprintf(mname, sizeof mname, "__spinel_cgo_%s", cname);
+    if (of_object && scg_held_nowhere(c, nt, parent, cname, n0)) {
+      snprintf(mname, sizeof mname, "__spinel_cgn_%s", cname);
+      snprintf(dname, sizeof dname, "__spinel_cdn_%s", cname);
+    }
     /* every class body that defines the name */
     int others = 0;
     for (int m = 0; m < n0; m++) {

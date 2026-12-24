@@ -8053,9 +8053,11 @@ static int alias_exc_reopened_above(Compiler *c, int cls, const char *t, LoadPoi
   }
   for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
     int k = is_exc_name(a) ? comp_class_at_ruby_path(c, a) : -1;
-    if (k < 0 || k == cls) continue;
-    int at = elab_method_at(c, k, t, 0, p, d);
+    int at = k < 0 || k == cls ? ELAB_NO : elab_method_at(c, k, t, 0, p, d);
     if (at != ELAB_NO) return at == ELAB_YES;
+    /* (the class's own reader, SystemExit#status, is nearer than a def above it) */
+    const char *const *own = gated_exception_accessor_owners(t);
+    for (int o = 0; own && o < 4 && own[o]; o++) if (sp_streq(own[o], a)) return 0;
   }
   return 0;
 }

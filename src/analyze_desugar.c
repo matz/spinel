@@ -48165,6 +48165,59 @@ static int alias_exc_reopen_has(const NodeTable *nt, const char *root, const cha
     if (!sp_streq(a, cls) && is_builtin_exception_name(a) && alias_class_defines(nt, a, meth, n0)) return 1;
   return 0;
 }
+/* Does a module of the program define meth in its body? */
+static int alias_exc_module_defines(const NodeTable *nt, const char *meth, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (nt_kind(nt, m) != NK_ModuleNode) continue;
+    int body = nt_ref(nt, m, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      const char *nw = nt_kind(nt, st[k]) == NK_DefNode ? nt_str(nt, st[k], "name") : NULL, *od = NULL;
+      if (!nw) alias_pair_names(nt, st[k], &nw, &od);
+      if (nw && sp_streq(nw, meth)) return 1;
+    }
+  }
+  return 0;
+}
+/* Is a module mixed into class cn, in a body of it or by `cn.include M`? */
+static int alias_exc_mixes(const NodeTable *nt, const char *cn, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (nt_kind(nt, m) == NK_CallNode) {
+      const char *nm = nt_str(nt, m, "name");
+      int r = nt_ref(nt, m, "receiver");
+      if (nm && r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), cn) &&
+          (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "send") ||
+           sp_streq(nm, "public_send") || sp_streq(nm, "__send__"))) return 1;
+      continue;
+    }
+    const char *c = class_def_is_class(nt, m) ? class_def_name(nt, m) : NULL;
+    int body = c && sp_streq(c, cn) ? class_def_body(nt, m) : -1, n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = 0; k < n; k++) {
+      const char *nm = nt_kind(nt, st[k]) == NK_CallNode ? nt_str(nt, st[k], "name") : NULL;
+      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"))) return 1;
+    }
+  }
+  return 0;
+}
+/* May a module mixed into cls, or into a class above it, give meth? */
+static int alias_exc_mixin_gives(const NodeTable *nt, const char *cls, const char *root, const char *meth, int n0) {
+  if (!alias_exc_module_defines(nt, meth, n0)) return 0;
+  const char *a = cls;
+  for (int hop = 0; a && hop < 16 && !is_builtin_exception_name(a); hop++) {
+    if (alias_exc_mixes(nt, a, n0)) return 1;
+    const char *sup = NULL;
+    for (int m = 0; m < n0 && !sup; m++) {
+      const char *cn = class_def_is_class(nt, m) ? class_def_name(nt, m) : NULL;
+      int sc = cn && sp_streq(cn, a) ? class_def_super(nt, m) : -1;
+      if (sc >= 0 && nt_kind(nt, sc) == NK_ConstantReadNode) sup = nt_str(nt, sc, "name");
+    }
+    a = sup;
+  }
+  for (int i = 0; (a = builtin_ancestor_at(root, i)); i++)
+    if (alias_exc_mixes(nt, a, n0)) return 1;
+  return 0;
+}
 /* `alias_method :old, :message` in an exception class, of Exception's own
    method, ahead of the class's def of it: a call of old ran that def, which
    called old again. It becomes `def old = super()`, whose super looks up the
@@ -48180,7 +48233,8 @@ static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, 
   if (w == sizeof own / sizeof own[0]) return 0;
   const char *root = alias_exc_root(nt, cls, od, n0);
   /* (a method of the program's above is bound at registration, with its own parameters) */
-  if (!root || alias_class_defines_upto(nt, cls, od, n0, body, k) || alias_exc_reopen_has(nt, root, cls, od, n0, body)) return 0;
+  if (!root || alias_class_defines_upto(nt, cls, od, n0, body, k) || alias_exc_reopen_has(nt, root, cls, od, n0, body) ||
+      alias_exc_mixin_gives(nt, cls, root, od, n0)) return 0;
   const char *nwc = nt_name_hold(nt, nw), *odc = nt_name_hold(nt, od);
   int fd = fwd_new_node_like(nt, s, "DefNode"), ps = fwd_new_node_like(nt, s, "ParametersNode");
   int sup = fwd_new_node_like(nt, s, "SuperNode"), bd = fwd_new_node_like(nt, s, "StatementsNode");
@@ -48198,6 +48252,7 @@ static int exc_alias_forwarder(NodeTable *nt, const char *cls, int body, int k, 
   nt_node_set_arr(nt, bd, "body", &sup, 1);
   nt_node_set_str(nt, fd, "name", nwc);
   nt_node_set_str(nt, fd, "super_target", odc);
+  nt_node_set_str(nt, fd, "fwd_orig_name", odc);   /* (the builtin's: no source location) */
   nt_node_set_ref(nt, fd, "parameters", ps);
   nt_node_set_ref(nt, fd, "body", bd);
   nt_node_set_ref(nt, fd, "receiver", -1);

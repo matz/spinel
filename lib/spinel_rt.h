@@ -11031,6 +11031,7 @@ sp_Time sp_timev_at_args(sp_RbVal args);
 /* Time.at(v) with v boxed: an Integer or a Rational read exactly (sp_poly_cold.c) */
 sp_Time sp_timev_at_sec(sp_RbVal sec);
 sp_RbVal sp_time_num_v(sp_RbVal v);   /* sp_poly_cold.c: an object as the number of seconds a Time takes */
+sp_Time sp_timev_shift_obj(sp_Time t, sp_RbVal offset, int neg);
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
 static sp_Time *sp_time_at_args(sp_RbVal args) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref(sp_timev_at_args(args)); }
@@ -16393,13 +16394,7 @@ static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_add_boxed(sp_Time *t, sp_RbVal of
 
 /* t + an object of the program's as a number of seconds, or t - it */
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_shift_obj(sp_Time *t, sp_RbVal offset, int neg) {
-  SP_GC_ROOT(t);
-  offset = sp_time_num_v(offset);
-  if (sp_poly_is_user_obj(offset))
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(offset)));
-  SP_GC_ROOT_RBVAL(offset);
-  sp_RbVal boxed = sp_box_time(t);
-  return sp_poly_as_time_chk(neg ? sp_poly_sub(boxed, offset) : sp_poly_add(boxed, offset));
+  return sp_time_ref(sp_timev_shift_obj(*t, offset, neg));
 }
 
 static SP_O0_INLINE SP_UNUSED sp_mutex *sp_monitor_check(sp_mutex *m, const char *name) {

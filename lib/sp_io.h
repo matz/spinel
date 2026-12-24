@@ -152,6 +152,7 @@ sp_File *sp_io_freeze(sp_File *f);
 sp_bool sp_io_eq(sp_File *a, sp_File *b);
 sp_RbVal sp_io_cmp(sp_File *a, sp_RbVal other);
 const char *sp_io_to_s(sp_File *f);
+const char *sp_stat_inspect(sp_File *f);   /* NULL for a handle that is no File::Stat */
 
 /* File.open(path, mode) -> GC-managed handle (block form is codegen-only). */
 sp_File *sp_File_open(const char *path, const char *mode);

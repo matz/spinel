@@ -36665,7 +36665,8 @@ void refuse_cond_core_mixins(Compiler *c) {
 /* (== is no conversion, but String#== asks it of an operand with a to_str: refuse_str_eq_operand) */
 static const char *const conv_hooks[] = { "to_a", "to_ary", "to_str", "to_hash", "to_proc", "==", NULL };
 static char (*chk_pairs)[3][32];   /* (and the def's visibility word, "" for none) */
-static int chk_n, chk_cap;
+static int *chk_defs;   /* (and its def node) */
+static int chk_n, chk_cap, chk_dcap;
 static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, int n) {
   chk_n = 0;
   for (int i = 0; i < n; i++) {
@@ -36680,6 +36681,8 @@ static void cdef_note_conv_hooks(Compiler *c, NodeTable *nt, const CondDef *v, i
         (v[i].cls >= 0 && !cdef_def_in_builtin_class(c, &v[i]) && !is_object_base_name(cn) && !sp_streq(cn, "Kernel")))
       continue;
     SP_VEC_ENSURE(chk_pairs, chk_cap, chk_n + 1, 8);
+    SP_VEC_ENSURE(chk_defs, chk_dcap, chk_n + 1, 8);
+    chk_defs[chk_n] = v[i].def;
     snprintf(chk_pairs[chk_n][0], 32, "%s", cn);
     snprintf(chk_pairs[chk_n][1], 32, "%s", dn);
     snprintf(chk_pairs[chk_n][2], 32, "%s", v[i].vis ? v[i].vis : "");
@@ -36901,12 +36904,27 @@ static TyKind chk_type(Compiler *c, int v) {
   TyKind t = comp_ntype(c, v);
   return t == TY_UNKNOWN ? infer_type(c, v) : t;
 }
+/* Does call id run once, ahead of def node dn? Not in a method, a block, a
+   loop or a `begin` a retry runs again, whose later runs may follow it. */
+static int chk_before_def(Compiler *c, int id, int dn) {
+  const int *pm = comp_parent_map(c);
+  int retries = 0;
+  nt_nodes_of_kind(c->nt, NK_RetryNode, &retries);
+  for (int p = pm ? pm[id] : -1; p >= 0; p = pm[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode ||
+        k == NK_ForNode || (k == NK_BeginNode && retries)) return 0;
+  }
+  return pm && cplan_runs_before_def_node(c, id, dn);
+}
 /* The `name` the program defines in class cls's own reopening: 0 for none,
+   or where call id runs ahead of every def of it,
    2 for one that is private or protected where call id runs, else 1. */
 static int chk_own_def(Compiler *c, int id, const char *cls, const char *name) {
   int any = 0, shown = 0;
   for (int i = 0; i < chk_n; i++) {
-    if (!sp_streq(chk_pairs[i][0], cls) || !sp_streq(chk_pairs[i][1], name)) continue;
+    if (!sp_streq(chk_pairs[i][0], cls) || !sp_streq(chk_pairs[i][1], name) ||
+        chk_before_def(c, id, chk_defs[i])) continue;
     any = 1;
     if (!sp_streq(chk_pairs[i][2], "private") && !sp_streq(chk_pairs[i][2], "protected")) shown = 1;
   }
@@ -36979,6 +36997,84 @@ static void refuse_str_eq_operand(Compiler *c, int id, int v) {
            "is not supported: the compare would not ask that value for its == (see docs/limitations.md)", cls);
   unsupported_feature_collect(c, id, msg);
 }
+/* Does the program give builtin class cls its own ==: by a def chk_own_def
+   reads, or one it has no pair for (a define_method, an alias, a class body
+   in a block), whenever it runs? The methods of
+   some builtin classes' bodies are kept on Object: for an operand, an == there
+   that no pair names may be such a one's. */
+static int chk_defines_eq(Compiler *c, int id, const char *cls, int operand) {
+  int on_object = 0;
+  for (int i = 0; i < chk_n; i++) {
+    if (!sp_streq(chk_pairs[i][1], "==")) continue;
+    if (sp_streq(chk_pairs[i][0], "Object")) on_object = 1;
+    if (sp_streq(chk_pairs[i][0], cls)) return chk_own_def(c, id, cls, "==") != 0;
+  }
+  int k = comp_class_at_ruby_path(c, cls);
+  if (k >= 0 && call_answers(c, -1, k, "==", CT_OWN, NULL)) return 1;
+  /* (a class body in a block may be in no table) */
+  int cnt = 0;
+  const int *ds = nt_nodes_of_kind(c->nt, NK_DefNode, &cnt), *pm = comp_parent_map(c);
+  for (int i = 0; pm && i < cnt; i++) {
+    const char *dn = nt_str(c->nt, ds[i], "name"), *cn;
+    if (!dn || !sp_streq(dn, "==") || nt_ref(c->nt, ds[i], "receiver") >= 0) continue;
+    int p = pm[ds[i]];
+    while (p >= 0 && nt_kind(c->nt, p) != NK_ClassNode && nt_kind(c->nt, p) != NK_ModuleNode) p = pm[p];
+    if (p >= 0 && nt_kind(c->nt, p) == NK_ClassNode && (cn = class_def_key(c, p)) &&
+        (sp_streq(cn, cls) || (operand && !on_object && sp_streq(cn, "Object")))) return 1;
+  }
+  return 0;
+}
+/* Integer#== and Float#== hand an operand that is no number to its own ==.
+   Refuse a compare of a number (or of a numeric Array's or Hash's elements)
+   with a value of a builtin class, or an exception, whose == the program
+   defines: the compare would answer without asking it. */
+static void refuse_num_eq_operands(Compiler *c) {
+  int any = an_user_defines_method(c, "=="), dcnt = 0;
+  const int *ds = nt_nodes_of_kind(c->nt, NK_DefNode, &dcnt);
+  for (int i = 0; i < dcnt && !any; i++) {
+    const char *dn = nt_str(c->nt, ds[i], "name");
+    any = dn && sp_streq(dn, "==");
+  }
+  if (!any) return;
+  const NodeTable *nt = c->nt;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int id = ids[i], n1 = 0;
+    const char *nm = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    const int *v1 = nt_call_args(nt, id, &n1);
+    if (!nm || recv < 0 || n1 != 1) continue;
+    int op = sp_streq(nm, "==") || sp_streq(nm, "!=") || sp_streq(nm, "===");
+    int hv = sp_streq(nm, "value?") || sp_streq(nm, "has_value?") || sp_streq(nm, "key");
+    int av = sp_streq(nm, "count") || sp_streq(nm, "delete") || sp_streq(nm, "include?") || sp_streq(nm, "member?") ||
+             sp_streq(nm, "index") || sp_streq(nm, "find_index") || sp_streq(nm, "rindex");
+    if (!op && !hv && !av) continue;
+    TyKind rt = chk_type(c, recv);
+    TyKind et = op ? rt : hv && ty_is_hash(rt) ? ty_hash_val(rt)
+              : av && (rt == TY_INT_ARRAY || rt == TY_FLOAT_ARRAY) ? ty_array_elem(rt) : TY_UNKNOWN;
+    if (!ty_is_int_or_float(et) && et != TY_BIGINT) continue;
+    /* (a program's own == of the number is what runs; === is the builtin's) */
+    if (!sp_streq(nm, "===") && chk_defines_eq(c, id, et == TY_FLOAT ? "Float" : "Integer", 0)) continue;
+    TyKind t = chk_type(c, v1[0]);
+    const char *cls = NULL;
+    if (t == TY_EXCEPTION) {
+      for (int k = 0; k < c->nclasses && !cls; k++)
+        if ((class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, id, k, "==")) cls = "Exception";
+    }
+    else if (!ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
+      cls = t == TY_PROC ? "Proc" : chk_class_of(t);
+      NodeKind vk = nt_kind(nt, v1[0]);
+      if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_defines_eq(c, id, "TrueClass", 1)))) cls = "FalseClass";
+      if (cls && !chk_defines_eq(c, id, cls, 1)) cls = NULL;
+    }
+    if (!cls) continue;
+    char msg[320];
+    snprintf(msg, sizeof msg, "comparing a number with a value of class %s, for which the program defines ==, "
+             "is not supported: the compare would not ask that value for its == (see docs/limitations.md)", cls);
+    unsupported_feature_collect(c, id, msg);
+  }
+}
 static void refuse_to_str_takers(Compiler *c) {
   int any = exc_subclass_defines(c, "to_str");
   for (int i = 0; i < chk_n && !any; i++) any = sp_streq(chk_pairs[i][1], "to_str");
@@ -37010,7 +37106,8 @@ static void refuse_to_str_takers(Compiler *c) {
               : rt == TY_STR_ARRAY && (sp_streq(nm, "count") || sp_streq(nm, "delete") || sp_streq(nm, "include?") ||
                                        sp_streq(nm, "member?") || sp_streq(nm, "index") || sp_streq(nm, "find_index") ||
                                        sp_streq(nm, "rindex"));
-      if (cmp) refuse_str_eq_operand(c, id, v1[0]);
+      /* (a program's own String#== is what == and != run) */
+      if (cmp && !(ty_is_string(rt) && !sp_streq(nm, "===") && chk_own_def(c, id, "String", "=="))) refuse_str_eq_operand(c, id, v1[0]);
     }
     if (recv >= 0 && !rk) continue;
     unsigned pos = 0;
@@ -37190,6 +37287,7 @@ void refuse_conv_hook_sites(Compiler *c) {
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
                     : md_conversion_touched(c) ? 2 : 0;
+  refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;
   int cnt = 0;

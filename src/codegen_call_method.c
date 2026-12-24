@@ -4877,7 +4877,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       else ctor_cls = host && host->class_id >= 0 ? host->class_id : c->scopes[mi].class_id;
     }
     if (ctor_cls >= 0 || self_cls) buf_puts(b, "sp_bm_set_self_class(");
-    emit_bm_self_keep_open(c, recv, set_cls, b);
+    /* (a held receiver rides in its holder, the self slot: a class value's is not put over it) */
+    int keep_recv = held ? -1 : recv;
+    emit_bm_self_keep_open(c, keep_recv, set_cls, b);
     int from = mi >= 0 ? method_obj_from_class(c, id) : -1;
     MethodOrigin origin = { .cls = ctor_cls >= 0 ? ctor_cls : from, .self_cls = self_cls,
                             .self = self_bound && !self_is_main_raw(c, id) };
@@ -5238,7 +5240,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
     }
     if (definition) buf_puts(b, ")");
     if (target) buf_puts(b, ")");
-    emit_bm_self_keep_close(c, recv, set_cls, self_box_ty, self_tmp, b);
+    emit_bm_self_keep_close(c, keep_recv, set_cls, self_box_ty, self_tmp, b);
     if (self_cls) buf_printf(b, ", %s)", self_cls);
     else if (ctor_cls >= 0) buf_printf(b, ", ((sp_Class){%d, NULL}))", ctor_cls);
     if (mmq >= 0 && (self_rooted || recv < 0)) buf_puts(b, ")");

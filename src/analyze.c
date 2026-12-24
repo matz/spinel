@@ -11050,9 +11050,12 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
                                                          "hash", "object_id", "frozen?", NULL };
   const char *sym = method_sym_arg(c, id);
   int k = class_recv_static_ci(c, recv);
-  if (k < 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;   /* (a local of two classes is left as it was) */
+  /* (a value no fact names one class of, `k.method(:name)` on a parameter or `$!.class`: the reader where no class of
+     the program defines the name, the class methods included) */
+  int open_recv = k < 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv));
   for (int i = 0; sym && readers[i]; i++)
     if (sp_streq(sym, readers[i])) {
+      if (open_recv) return cplan_any_cmethod_at(c, -1, sym) || an_user_defines_method(c, sym) ? 0 : i + 1;
       /* (a program's `def self.superclass` elsewhere gives the boxed call another return type: left as it was) */
       if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors")) &&
           (cplan_any_cmethod_at(c, -1, sym) || an_user_defines_method(c, sym))) return 0;
@@ -11218,7 +11221,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
         /* Object's own builtin method captured on an implicit self that is not main's top level (a lambda's, a
            def's: `-> { method(:inspect) }`) is self's: the capture is given its receiver, whose class's chain
            the receiver's capture then reads (where a def of the program's answers the name, that def) */
-        if (builtin_object_method_known(ksym) && !an_user_defines_method(c, nm) &&
+        /* (and a class's or a module's own reader where self is the class, in a class method or a class body:
+           `method(:name)`, the capture a class value's receiver takes) */
+        Scope *es = comp_scope_of(c, id);
+        int cside = es && (es->def_node >= 0 ? es->is_cmethod : id < c->node_cap && c->node_cbody[id] >= 0);
+        int creader = cside && builtin_id_has_instance_method(builtin_class_id("Module"), ksym) && !cplan_any_cmethod_at(c, -1, ksym) &&
+                      !an_user_defines_method(c, ksym);
+        if ((creader || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
             call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
           int sn = nt_new_node(nt, "SelfNode");
           if (sn < 0) continue;

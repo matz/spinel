@@ -8255,19 +8255,20 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     }
     goto found;
   }
+  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
+     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
+     TOP-LEVEL def, not in the object's own class chain, so resolve it there
+     (a class method's self too, a class's own reader's) */
+  int an = 0;
+  const int *av = call_args(nt, node, &an);
+  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
+    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   /* `self.method(:m)` in a class method: self is the class */
   if (nt_kind(nt, recv) == NK_SelfNode) {
     Scope *ss = comp_scope_of(c, node);
     if (ss && ss->is_cmethod && ss->class_id >= 0) { k = ss->class_id, side = 1; goto found; }
   }
   TyKind rt = infer_type(c, recv);
-  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
-     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
-     TOP-LEVEL def, not in the object's own class chain, so resolve it there. */
-  int an = 0;
-  const int *av = call_args(nt, node, &an);
-  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
-    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {

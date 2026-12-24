@@ -5426,8 +5426,9 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if (!meta && k->cls_id >= FX_CLS_BASE && strcmp(name, "new") && strcmp(name, "allocate") && strcmp(name, "[]")) {
     const FxClass *b = k;
     while (b && b->cls_id >= FX_CLS_BASE) b = b->super;
-    /* (the Enumerator of a blockless foreach of File or IO names the receiver) */
-    if (b && !blk && !strcmp(name, "foreach") && (!strcmp(b->name, "File") || !strcmp(b->name, "IO"))) b = NULL;
+    /* (the Enumerator of a blockless foreach of File, IO or Dir names the receiver) */
+    if (b && !blk && ((!strcmp(name, "foreach") && (!strcmp(b->name, "File") || !strcmp(b->name, "IO") || !strcmp(b->name, "Dir"))) ||
+                      (!strcmp(name, "each_child") && !strcmp(b->name, "Dir")))) b = NULL;
     const char *so = b ? fx_rs_sing_owner_name(b->name, name) : NULL;
     if (so && fx_inherit_singleton_ok(so)) {
       sp_RbVal bc = fx_class_box(fx_builtin(so));

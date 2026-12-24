@@ -781,14 +781,12 @@ int prog_sclass_call_executable(Compiler *c, int id) {
 }
 
 /* Is the load of an autoload in a singleton class body that no emitter
-   runs: one with an implicit rescue/ensure, or of a value that is neither
-   self nor a class of the program? */
+   runs: one of a value that is neither self nor a class of the program? */
 static int prog_autoload_load_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int n; const int *up = elab_node_parents(c, &n);
-  for (int ch = id, p = id >= 0 && id < n ? up[id] : -1; p >= 0; ch = p, p = up[p]) {
+  for (int p = id >= 0 && id < n ? up[id] : -1; p >= 0; p = up[p]) {
     if (nt_kind(nt, p) != NK_SingletonClassNode) continue;
-    if (ch == nt_ref(nt, p, "body") && nt_kind(nt, ch) != NK_StatementsNode) return 1;
     int x = nt_ref(nt, p, "expression"); NodeKind xk = nt_kind(nt, x);
     if (xk != NK_SelfNode && !(nt_is_const_ref_kind(xk) && const_node_class_index(c, x) >= 0)) return 1;
   }
@@ -862,7 +860,7 @@ void prog_refuse_loads(Compiler *c) {
   NodeKind auk[] = { NK_LoadNode, NK_GlobalVariableWriteNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, auk[ki], id)
     if (nt_int(nt, id, "autoload", 0) && prog_autoload_load_dropped(c, id))
-      unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one with a rescue or ensure clause, or of a value that is no class of the program)");
+      unsupported_feature(c, id, "load model: an autoload in a singleton class body the compiler does not run (one of a value that is no class of the program)");
   const int *parent = comp_parent_map(c);
   NodeKind kinds[] = { NK_LoadNode, NK_ReturnNode };
   for (int ki = 0; ki < 2; ki++) NT_FOREACH_KIND(nt, kinds[ki], id) {

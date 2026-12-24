@@ -596,11 +596,14 @@ for body in 'class Holder' 'module Holder'; do
   printf '%s\n  autoload :Lib, File.join(__dir__, "lib")\nensure\n  puts "clause"\nend\n' "$body" > "$tmp/autoload/main.rb"
   prints autoload 'clause|loaded|'
 done
-# (a singleton class body with one runs no statement of its own: refused)
-for clause in rescue ensure; do
-  printf 'class Holder; end; class << Holder\n  autoload :Lib, File.join(__dir__, "lib")\n%s\n  puts "clause"\nend\n' "$clause" > "$tmp/autoload/main.rb"
-  refused autoload "an autoload in a singleton class body the compiler does not run"
+# ...and in a singleton class body with one
+for form in 'rescue=loaded|' 'ensure=clause|loaded|'; do
+  printf 'class Holder; end; class << Holder\n  autoload :Lib, File.join(__dir__, "lib")\n%s\n  puts "clause"\nend\n' "${form%%=*}" > "$tmp/autoload/main.rb"
+  prints autoload "${form#*=}"
 done
+# (the singleton class body of a value that is no class runs no statement of its own: refused)
+printf 'o = Object.new\nclass << o\n  autoload :Lib, File.join(__dir__, "lib")\nensure\n  puts "clause"\nend\n' > "$tmp/autoload/main.rb"
+refused autoload "an autoload in a singleton class body the compiler does not run"
 # A name the call computes is not needed: the path alone says what loads.
 printf 'autoload ARGV.first || :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp/autoload/main.rb"
 prints autoload 'loaded|Lib|'

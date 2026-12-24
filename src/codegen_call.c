@@ -30137,7 +30137,24 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
      CRuby raises ArgumentError), as the direct `.call` route refuses it;
      a unary wrapper has none (its own args pass through unlisted) and is
      not judged. */
-  if (bam_binop_wrapper(c, tm->idx)) {
+  /* A boxed [] wrapper has one operand slot even when its receiver
+     accepts a start and length. Check the bound receiver before the
+     wrapper ABI, and send the slice through the same helper as a
+     directly called Method. Hash#[] still takes exactly one key. */
+  if (src->channel && bam_binop_wrapper(c, mi) && bam_poly_wrapper(c, mi) &&
+      sp_streq(bam_builtin_sym(c, mi, ""), "[]")) {
+    buf_puts(pb, "  if (argc != 1) {\n"
+                 "    sp_RbVal recv = sp_bm_receiver(_m);\n"
+                 "    if (sp_rbval_is_string(recv) || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id))) {\n"
+                 "      sp_arity_check(argc, 1, 2, NULL);\n"
+                 "      _sp_proc_poly_ret = sp_poly_slice_or_call(recv, sp_proc_arg(0), sp_proc_arg(1));\n"
+                 "      return 0;\n"
+                 "    }\n"
+                 "    if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id)) sp_raise_arity(argc, 1, 1, NULL);\n"
+                 "    if (argc < 1) sp_raise_arity(argc, 1, 2, NULL);\n"
+                 "  }\n");
+  }
+  else if (bam_binop_wrapper(c, tm->idx)) {
     buf_puts(pb, "  if (argc < 1) ");
     emit_arity_raise(pb, "argc", 1, 2, NULL);
     buf_puts(pb, ";\n");

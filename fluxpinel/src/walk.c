@@ -4125,6 +4125,13 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
   }
+  /* a private constant goes to the const_missing of the program too, as an absent one */
+  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
+    fx_const_private_ref = scope;
+    v = fx_const_missed(scope, name);
+    fx_const_private_ref = NULL;
+    return v;
+  }
   fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
   return v;

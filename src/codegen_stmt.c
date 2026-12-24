@@ -4686,6 +4686,23 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
   /* Object#=== is rb_equal: a pin holding the very object the subject holds
      matches before its == runs. A Float's === is its ==, so a NaN pin still
      matches no NaN (the _nan_apart form) */
+  TyKind vt = repr_of(c, valnode).kind != RK_BOXED ? repr_as_ty(c, valnode) : TY_POLY;
+  /* a pin of another builtin kind than the subject (a String subject and an
+     Integer pin, a Symbol and a Float) is compared boxed, as == of two such
+     values answers: the typed forms below take both sides as one kind */
+  int scalar_kind = pt == TY_STRING || pt == TY_SYMBOL || pt == TY_INT || pt == TY_FLOAT || pt == TY_NIL ||
+                    pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL;
+  int v_scalar = vt == TY_STRING || vt == TY_SYMBOL || vt == TY_INT || vt == TY_FLOAT || vt == TY_NIL ||
+                 vt == TY_RANGE || vt == TY_FLOAT_RANGE || vt == TY_RATIONAL;
+  if (scalar_kind && v_scalar && vt != pt && !(ty_is_numeric(pt) && ty_is_numeric(vt))) {
+    char sn[24]; snprintf(sn, sizeof sn, "_t%d", t);
+    buf_puts(b, "sp_poly_rb_equal_nan_apart(");
+    emit_boxed(c, valnode, b);
+    buf_puts(b, ", ");
+    emit_boxed_text(c, pt, sn, b);
+    buf_puts(b, ")");
+    return;
+  }
   if (pt == TY_POLY) {
     buf_puts(b, "sp_poly_rb_equal_nan_apart(");
     if (repr_of(c, valnode).kind != RK_BOXED) emit_boxed(c, valnode, b);
@@ -5963,9 +5980,11 @@ static void emit_pm_value_const(Compiler *c, int pat, int t, TyKind pt, Buf *b) 
   unsupported(c, pat, "value constant pattern against this subject");
 }
 /* A builtin kind that answers neither #deconstruct nor #deconstruct_keys
-   itself: no array or hash pattern of another shape matches it. */
+   itself (a Range, a Rational, a Bignum or a Complex neither): no array or
+   hash pattern of another shape matches it. */
 static int pm_shapeless(TyKind pt) {
-  return pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL || ty_is_string(pt);
+  return pm_eq_scalar(pt) || pt == TY_NIL || pt == TY_BOOL || ty_is_string(pt) || pt == TY_RANGE ||
+         pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX;
 }
 /* The temp holding a hash pattern's qualifier answer, which its lookups start
    from (emit_pm_qualified); 0 where it has none. */
@@ -6044,7 +6063,10 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
         buf_printf(b, "sp_re_case_eq(%s, ", re_pat_name(reidx)); emit_boxed_text(c, pt, sref, b); buf_puts(b, ")");
         return 1;
       }
-      if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL) {
+      /* (nor does an Array, a Hash or another builtin with no to_str) */
+      if (pt == TY_NIL || pt == TY_INT || pt == TY_FLOAT || pt == TY_BOOL || ty_is_array(pt) || ty_is_hash(pt) ||
+          pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX ||
+          (ty_is_object(pt) && !class_has_to_str_shape(c, ic_operand_host(c, pat), pat, ty_object_class(pt)))) {
         buf_puts(b, "0");
         return 1;
       }
@@ -7442,7 +7464,8 @@ static void emit_pm_diag(Compiler *c, PmCx *px, int pat, const char *v, PmDiag *
 static int pm_subject_deconstructs_apart(Compiler *c, TyKind pt) {
   (void)c;
   return !(pt == TY_POLY || pt == TY_INT || pt == TY_FLOAT || pt == TY_STRING || pt == TY_SYMBOL ||
-           pt == TY_BOOL || pt == TY_NIL || ty_is_array(pt) || ty_is_hash(pt));
+           pt == TY_BOOL || pt == TY_NIL || ty_is_array(pt) || ty_is_hash(pt) ||
+           pt == TY_RANGE || pt == TY_FLOAT_RANGE || pt == TY_RATIONAL || pt == TY_BIGINT || pt == TY_COMPLEX);
 }
 
 /* A subject type the no-match raise can box for its inspect. */

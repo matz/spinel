@@ -23740,8 +23740,11 @@ int infer_hash_params(Compiler *c) {
   int changed = 0;
   static const char *const hash_only_meths[] = {
     "keys","values","each_pair","merge","merge!","update","has_key?","key?","fetch","store",
-    "delete","transform_values","transform_keys","to_h","each_with_object",NULL
+    "delete","transform_values","transform_keys",NULL
   };
+  /* (not to_h or each_with_object: an Array, an Enumerable and nil answer
+     those too, so a #deconstruct_keys parameter, handed an Array of keys or
+     nil by a pattern, is no Hash for them) */
   for (int id = 0; id < nt->count; id++) {
     NodeKind ty_k = nt_kind(nt, id);
     if (ty_k != NK_CallNode && ty_k != NK_IndexOrWriteNode &&

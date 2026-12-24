@@ -373,9 +373,45 @@ static int refuse_log_overwrite(const char *path) {
    caller to run the single-unit command, whose diagnostics name the .rb. */
 /* the generated unit's size from which a build splits unasked */
 #define SPLIT_AUTO_BYTES (4L << 20)
+/* what cc is allowed for when it compiles a part of about that size: gcc -O2
+   took under 700 MB for one, and grows with the part */
+#define SPLIT_PART_MEMORY (768LL << 20)
+
+/* The machine's memory in bytes, or a container's limit where that is less;
+   0 when neither can be read. */
+static long long sp_driver_memory(void) {
+  long long bytes = 0;
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+  long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+  if (pages > 0 && size > 0) bytes = (long long)pages * size;
+#endif
+#if defined(__linux__)
+  FILE *f = fopen("/sys/fs/cgroup/memory.max", "r");
+  if (f) {
+    long long limit = 0;   /* ("max" where there is none, which reads nothing) */
+    if (fscanf(f, "%lld", &limit) == 1 && limit > 0 && (!bytes || limit < bytes)) bytes = limit;
+    fclose(f);
+  }
+#endif
+  return bytes;
+}
+
+/* How many compiles an unasked split runs at once: one a core, as far as
+   three quarters of the memory go. Eight of gcc on a 100 MB program used to
+   run a machine of 8 GB out of memory, and the single unit tried next needs
+   more than they did. */
+static int split_auto_jobs(void) {
+  long nc = sysconf(_SC_NPROCESSORS_ONLN);
+  int jobs = nc > 16 ? 16 : nc > 1 ? (int)nc : 1;
+  long long fit = sp_driver_memory() / 4 * 3 / SPLIT_PART_MEMORY;
+  /* (at least two, so that the unit is still cut in parts) */
+  if (fit > 0 && fit < jobs) jobs = fit > 2 ? (int)fit : 2;
+  return jobs;
+}
 
 /* --split-parts=M: the parts the split cuts, apart from the compiles that
-   run at once (--jobs); 0 or below --jobs is --jobs. More parts than slots
+   run at once (--jobs); 0 or below --jobs is --jobs, except in a split
+   nobody asked for, whose parts stay near SPLIT_AUTO_BYTES. More parts than slots
    go through the slots as a queue, the biggest first, so the slowest part
    does not run alone at the end of the build (#10325). */
 static int g_split_parts = 0;
@@ -602,9 +638,11 @@ static void usage(void) {
     "  --cc=CMD    C compiler (default: cc)\n"
     "  --jobs=N    compile the generated C as N units in parallel\n"
     "              (default: split only a unit of 4 MB or more, and no wasm32-wasi\n"
-    "              module; --jobs=1 never)\n"
+    "              module, as many at once as cores and memory allow; --jobs=1\n"
+    "              never)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
-    "              the biggest first (default: M = N)\n"
+    "              the biggest first (default: M = N; parts of about 4 MB when\n"
+    "              --jobs is not given)\n"
     "  --incremental  Development build: compile the C in units, reuse the cached\n"
     "              objects of units whose text did not change (not with -S, --emit-*)\n"
     "  --unit-bytes=N[K|M]  With --incremental: the target size of one unit\n"
@@ -1120,8 +1158,8 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
     struct stat cst;
     cc_jobs = 1;
     if (!target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_AUTO_BYTES) {
-      long nc = sysconf(_SC_NPROCESSORS_ONLN);
-      cc_jobs = nc > 16 ? 16 : nc > 1 ? (int)nc : 1;
+      cc_jobs = split_auto_jobs();
+      if (!g_split_parts) g_split_parts = (int)(cst.st_size / SPLIT_AUTO_BYTES);
     }
   }
   if (cc_jobs > 1)

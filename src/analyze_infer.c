@@ -16661,6 +16661,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
            cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
         return TY_OBJ_RANGE;
+      /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
+         another class: sp_range_new_box compares the two at run time */
+      if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
+          (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
+        return TY_POLY;
     }
     /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
        distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)

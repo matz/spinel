@@ -2493,6 +2493,7 @@ typedef struct {
      pass-level mode flags). */
   struct {
     int final_bind_pass;
+    int bam_open_recv_boxed;   /* converged: a Method's receiver no round typed is the boxed value codegen reads (desugar_builtin_method_obj) */
     /* Set for the one pass that decides, on the settled types, the container
        seeds a box reached while the fixpoint ran: a parameter's, a return's and
        an ivar's (LocalVar.rbs_box_held, Scope.ret_rbs_box_held,

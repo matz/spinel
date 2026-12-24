@@ -11415,6 +11415,18 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
 
 enum { BAM_NREADERS = 9 };
 
+/* `K.method(:equal?)`: a Method of one of Object's methods taken on a class value, a name no class or module of
+   the program defines (an instance's or a class's own), nor its own reflection of the class (bam_class_value_reflects) */
+static int bam_class_value_object_method(Compiler *c, int id) {
+  static const char *const names[] = { "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?",
+                                       "nil?", "itself", "frozen?", "respond_to?", "instance_variable_get",
+                                       "instance_variable_defined?", "instance_variables", "singleton_methods", NULL };
+  const char *sym = method_sym_arg(c, id);
+  int hit = 0;
+  for (int i = 0; sym && names[i] && !hit; i++) hit = sp_streq(sym, names[i]);
+  return hit && !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
+}
+
 /* `C.method(:name)`: a Method of one of a class value's own readers, where the program gives the class no
    class method of the name. The class has no C function to bind, so the capture takes the wrapper a boxed
    receiver's does, one for the reader whatever the site. The reader's place in the list, from 1, else 0. */
@@ -11423,9 +11435,12 @@ static int bam_class_value_reflects(Compiler *c, int id, int recv) {
                                                          "hash", "object_id", "frozen?", NULL };
   const char *sym = method_sym_arg(c, id);
   int k = class_recv_static_ci(c, recv);
-  if (k < 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;   /* (a local of two classes is left as it was) */
+  /* (a value no fact names one class of, `k.method(:name)` on a parameter or `$!.class`: the reader where no class of
+     the program defines the name, the class methods included) */
+  int open_recv = k < 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv));
   for (int i = 0; sym && readers[i]; i++)
     if (sp_streq(sym, readers[i])) {
+      if (open_recv) return cplan_any_cmethod_at(c, -1, sym) || an_user_defines_method(c, sym) ? 0 : i + 1;
       /* (a program's `def self.superclass` elsewhere gives the boxed call another return type: left as it was) */
       if ((sp_streq(sym, "superclass") || sp_streq(sym, "ancestors")) &&
           (cplan_any_cmethod_at(c, -1, sym) || an_user_defines_method(c, sym))) return 0;
@@ -11539,6 +11554,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))
       rt_of[q] = TY_POLY;
+    /* (and one of Object's own methods every class and module answers, `M.method(:equal?)`, where the program
+       defines no method of the name: the boxed receiver's wrapper, which takes the sites' arguments) */
+    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_class_value_object_method(c, id))
+      rt_of[q] = TY_POLY;
     /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
        Method would bind no function at all. Nothing but the Method holds
        the literal, so what it holds arrives through the wrapper: it stays
@@ -11550,6 +11569,9 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
     if (ren == 0) rt_of[q] = TY_POLY_ARRAY;
     if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_local_empty_hash_only(c, r)) rt_of[q] = TY_POLY;
+    /* (converged and still untyped, `[][0].method(:hash)` or a parameter no call types: codegen reads the receiver
+       as the boxed value, and without a wrapper the capture raised NameError for a method its value has) */
+    if (r >= 0 && rt_of[q] == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt_of[q] = TY_POLY;
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -11591,7 +11613,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
         /* Object's own builtin method captured on an implicit self that is not main's top level (a lambda's, a
            def's: `-> { method(:inspect) }`) is self's: the capture is given its receiver, whose class's chain
            the receiver's capture then reads (where a def of the program's answers the name, that def) */
-        if (builtin_object_method_known(ksym) && !an_user_defines_method(c, nm) &&
+        /* (and a class's or a module's own reader where self is the class, in a class method or a class body:
+           `method(:name)`, the capture a class value's receiver takes) */
+        Scope *es = comp_scope_of(c, id);
+        int cside = es && (es->def_node >= 0 ? es->is_cmethod : id < c->node_cap && c->node_cbody[id] >= 0);
+        int creader = cside && builtin_id_has_instance_method(builtin_class_id("Module"), ksym) && !cplan_any_cmethod_at(c, -1, ksym) &&
+                      !an_user_defines_method(c, ksym);
+        if ((creader || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
             call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
           int sn = nt_new_node(nt, "SelfNode");
           if (sn < 0) continue;
@@ -11648,6 +11676,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!"))) {
         own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
         if (!own_def) { if (sp_streq(sym, "!")) unop = 1; else binop = 1; }
+      }
+      /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
+      else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
+               !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) {
+        if (sp_streq(sym, "!")) unop = 1; else binop = 1;
       }
       if (!binop && !unop && !own_def) continue;
     }
@@ -46466,6 +46499,13 @@ static int kwsplat_gated(NodeTable *nt, KwAliases *al, int id, const int *args, 
     if (!nm) return 1;
     npos--;
   }
+  /* (a Method's call on the capture it is made by, `@a.method(:push).call(2, **h)`: the captured method's) */
+  int r = sp_streq(nm, "call") ? nt_ref(nt, id, "receiver") : -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_METHOD) && nt_ref(nt, r, "receiver") >= 0) {
+    int ra = 0; const int *rv = call_args(nt, r, &ra);
+    const char *cap = ra == 1 && rv && nt_kind(nt, rv[0]) == NK_SymbolNode ? nt_str(nt, rv[0], "value") : NULL;
+    if (cap && builtin_name_kwless(cap) && !kwsplat_alias_gated(nt, al, cap)) return 1;
+  }
   if (is_new_name(nm)) return 0;
   if (builtin_name_kwless(nm) || kwsplat_alias_gated(nt, al, nm)) return 1;
   return (*taken = builtin_name_kw_taken(nm, npos)) != NULL;
@@ -57019,7 +57059,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
   g_infer_optimistic = (optimistic || pf_round >= 1) ? 1 : 0; comp_touch_global();   /* (a mode inference reads) */
   c->an.infer_getter_write_pending = 0;
   AnRoundCap rc = { 128, 0, 0, NULL, 0 };
-  int backstop_ran = 0;
+  int backstop_ran = 0, bam_open_ran = 0;
   int fp_opt = cmr_opt_begin(c);
   for (int iter = 0; iter < rc.cap; iter++) {
     cmr_opt_iter(fp_opt);
@@ -57320,6 +57360,13 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
         c->an.final_bind_pass = 1;
         ch = infer_param_types(c);
         c->an.final_bind_pass = 0;
+      }
+      /* (then a Method of a receiver no round typed: its wrapper takes the boxed value) */
+      if (!ch && !bam_open_ran) {
+        bam_open_ran = 1;
+        c->an.bam_open_recv_boxed = 1;
+        ch = desugar_builtin_method_obj(c);
+        c->an.bam_open_recv_boxed = 0;
       }
       /* Visiting the deferred write is not enough: its getter return, a
          caller's local and an empty-array argument the backstop types may

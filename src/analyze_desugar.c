@@ -18637,6 +18637,33 @@ int desugar_unused_block_arg(Compiler *c) {
   return changed;
 }
 
+/* `Array[]` is `[]`: the literal's rules then type it and test it as one */
+int desugar_array_empty_brackets(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "[]") < 0 || elab_reopen_answers(c, "Array", "[]")) return 0;
+  int changed = 0;
+  /* (`defined?(Array[])` asks about the call) */
+  char *asked = sp_xcalloc((size_t)nt->count, 1);
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    if (v >= 0) asked[v] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (asked[id]) continue;
+    const char *nm = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (!nm || !sp_streq(nm, "[]") || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode ||
+        nt_ref(nt, id, "arguments") >= 0 || nt_ref(nt, id, "block") >= 0 ||
+        const_recv_core_class(c, r) != CORE_ARRAY || cplan_const_user(c, id, r, 1).mi >= 0) continue;
+    nt_node_set_type(nt, id, "ArrayNode");
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_arr(nt, id, "elements", NULL, 0);
+    changed = 1;
+  }
+  free(asked);
+  return changed;
+}
+
 int desugar_array_at(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (an_calls_named_first(c, "at") < 0) return 0;

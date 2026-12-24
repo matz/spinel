@@ -7491,6 +7491,7 @@ static int infer_builder_new(Compiler *c, int id, const char *cn, int argc, TyKi
 static TyKind infer_hash_new(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (nt_ref(nt, id, "block") >= 0 ||
+      (c->empty_hash_arg && id < c->node_cap && c->empty_hash_arg[id]) ||
       (c->hash_want && id < c->node_cap && c->hash_want[id] == TY_POLY_POLY_HASH) ||
       hash_needs_boxed_layout(c, id))
     return TY_POLY_POLY_HASH;

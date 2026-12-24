@@ -705,11 +705,78 @@ void refuse_initialize_call_value(Compiler *c) {
 /* `super(...)` in a Struct or Data initialize reaches the built-in one that
    sets the members, which has no method scope to forward into. Spell the
    forward out from the synthesized params, `super(__fwd_0, .., k: k)`, so it
-   sets the members as the same explicit super would. */
+   sets the members as the same explicit super would. A Data's bare `super` with positional parameters is
+   spelled out too: a sole Hash among them is the keywords (emit_struct_super_spread). */
+static void expand_data_zsuper(Compiler *c, int id, int **par) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int si = id < c->node_cap ? c->nscope[id] : -1;
+  if (si <= 0 || si >= c->nscopes) return;
+  Scope *s = &c->scopes[si];
+  if (s->is_cmethod || s->class_id < 0 || !s->name || !is_initialize_name(s->name) || s->def_node < 0) return;
+  ClassInfo *cls = &c->classes[s->class_id];
+  if (!cls->is_data || (cls->parent >= 0 && call_target(c, -1, cls->parent, "initialize", 0, NULL) >= 0)) return;
+  int pn = nt_ref(nt, s->def_node, "parameters");
+  if (pn < 0) return;
+  int nreq = 0, nopt = 0, npost = 0;
+  nt_arr(nt, pn, "requireds", &nreq);
+  nt_arr(nt, pn, "optionals", &nopt);
+  nt_arr(nt, pn, "posts", &npost);
+  int rest = s->rest_idx >= 0 && s->rest_idx < s->nparams;
+  if (npost || nreq + nopt + rest == 0) return;
+  for (int p = 0; p < s->nparams; p++)
+    if (!s->pnames[p] || !scope_local(s, s->pnames[p])) return;
+  /* (a rest the body assigned again is read from the copy its writes moved to) */
+  char cp[300];
+  const char *rn = NULL;
+  if (rest) {
+    if (!*par) *par = an_parent_map(nt);
+    rn = zsuper_rest_local(c, *par, id, s->pnames[s->rest_idx], cp, sizeof cp);
+  }
+  int first = nt->count;
+  int *na = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1)), *kels = sp_xmalloc(sizeof(int) * (size_t)(s->nparams + 1));
+  int nn = 0, nk = 0;
+  for (int p = 0; p < s->nparams; p++) {
+    int lr = ast_lvar_read(nt, rest && p == s->rest_idx ? rn : s->pnames[p]);
+    nt_node_set_int(nt, lr, "depth", 0);
+    if (p < nreq + nopt) na[nn++] = lr;
+    else if (p == s->rest_idx) {
+      int sp = nt_new_node(nt, "SplatNode");
+      nt_node_set_ref(nt, sp, "expression", lr);
+      na[nn++] = sp;
+    }
+    else if (p == s->kwrest_idx) {
+      int as = nt_new_node(nt, "AssocSplatNode");
+      nt_node_set_ref(nt, as, "value", lr);
+      kels[nk++] = as;
+    }
+    else {
+      int as = nt_new_node(nt, "AssocNode");
+      nt_node_set_ref(nt, as, "key", ast_sym(nt, s->pnames[p]));
+      nt_node_set_ref(nt, as, "value", lr);
+      kels[nk++] = as;
+    }
+  }
+  if (nk > 0) {
+    int kwh = nt_new_node(nt, "KeywordHashNode");
+    nt_node_set_arr(nt, kwh, "elements", kels, nk);
+    na[nn++] = kwh;
+  }
+  int args = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_arr(nt, args, "arguments", na, nn);
+  int blk = nt_ref(nt, id, "block"), line = (int)nt_int(nt, id, "node_line", 0), file = (int)nt_int(nt, id, "node_file", 0);
+  nt_node_reset(nt, id, "SuperNode");
+  nt_node_set_ref(nt, id, "arguments", args);
+  if (blk >= 0) nt_node_set_ref(nt, id, "block", blk);
+  if (line) nt_node_set_int(nt, id, "node_line", line);
+  if (file) nt_node_set_int(nt, id, "node_file", file);
+  free(na); free(kels);
+  comp_stamp_new_scope(c, first, si);
+}
 void expand_struct_forwarding_super(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
+  int n0 = nt->count, *par = NULL;
   for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) == NK_ForwardingSuperNode) { expand_data_zsuper(c, id, &par); continue; }
     if (nt_kind(nt, id) != NK_SuperNode) continue;
     int args = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -754,6 +821,7 @@ void expand_struct_forwarding_super(Compiler *c) {
     free(na); free(kels);
     comp_stamp_new_scope(c, first, si);
   }
+  free(par);
 }
 
 

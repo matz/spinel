@@ -114,6 +114,8 @@ module StringIOPackage
   native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_restart"
   native_method :__check_mode, [:string], :nil, "sp_StringIO_check_mode"
   native_method :__attach,  [:any], :nil, "sp_StringIO_attach"
+  # send(:initialize, ...), after StringIO.allocate
+  native_method :initialize, [:rest], :nil, "sp_StringIO_initialize_va"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -149,6 +151,12 @@ class StringIO
   # needs no require "io/console" to be present, where CRuby's needs one.
   def getch
     getc
+  end
+
+  # an empty one, open both ways, where CRuby's raises IOError
+  # ("uninitialized stream") until #initialize
+  def self.allocate
+    new
   end
 
   def self.open(init = nil, mode = nil)

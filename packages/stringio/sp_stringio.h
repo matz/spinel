@@ -118,6 +118,7 @@ void sp_StringIO_puts_v1(sp_StringIO *s, sp_RbVal a);
 void sp_StringIO_puts_v2(sp_StringIO *s, sp_RbVal a, sp_RbVal b);
 void sp_StringIO_puts_v3(sp_StringIO *s, sp_RbVal a, sp_RbVal b, sp_RbVal c2);
 void sp_StringIO_print_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
+void sp_StringIO_initialize_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 void sp_StringIO_puts_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 sp_int sp_StringIO_write_va(sp_StringIO *s, sp_int n, sp_RbVal *v);
 const char *sp_StringIO_read_va(sp_StringIO *s, sp_int n, sp_RbVal *v);

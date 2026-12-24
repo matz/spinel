@@ -47439,6 +47439,15 @@ static void psb_add(PsbSyms *s, const char *v) {
   s->v[s->n++] = v;
 }
 
+/* Is call node a send, __send__ or public_send whose name is no literal (`h.public_send(name, :x)`)? */
+static int psb_runtime_named_send(const NodeTable *nt, int node) {
+  const char *nm = nt_str(nt, node, "name");
+  if (!nm || !(sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return 0;
+  int sa = 0;
+  const int *sv = nt_call_args(nt, node, &sa);
+  return sa >= 1 && nt_kind(nt, sv[0]) != NK_SymbolNode && nt_kind(nt, sv[0]) != NK_StringNode;
+}
+
 /* The Symbol literals `node` can evaluate to -- or, with `elems`, that the
    Array it evaluates to can hold: a literal, an element read out of an Array
    literal, a local's or a constant's assignments, the first parameter of an
@@ -47970,6 +47979,9 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     const char *nm = nt_str(nt, node, "name");
     /* `str.to_sym` / `str.intern`: a Symbol no literal names (#12796) */
     if (!elems && nm && (is_symbol_conversion(nm))) { if (!s->spec) s->dyn = 1; return; }
+    /* a send by a run-time name: whatever the method the name picks answers, a Symbol a Hash holds
+       (`h.public_send(name, :x)`, name :fetch) */
+    if (!elems && psb_runtime_named_send(nt, node) && !s->spec) s->dyn = 1;
     if (!elems && nm && (sp_streq(nm, "[]") || sp_streq(nm, "first") || sp_streq(nm, "last") ||
                          sp_streq(nm, "sample") || sp_streq(nm, "fetch") || sp_streq(nm, "at")))
       psb_collect(c, nt_ref(nt, node, "receiver"), 1, s, depth + 1);
@@ -48257,6 +48269,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
        arm at the sites and ran the method without its block. */
     TyKind et = infer_type(c, ex);
     NodeKind ek = nt_kind(nt, ex);
+    /* (a send by a run-time name, not typed yet, answers what the method its name picks does: any value) */
+    if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
     PsbSyms syms;

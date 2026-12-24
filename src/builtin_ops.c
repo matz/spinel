@@ -443,6 +443,8 @@ static const BuiltinOp bop_rows[] = {
     "sp_enum_sum_start($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_step", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_step($b0, $b1)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__enum_pair_chk", 1, 1, BF_NONE, TY_VOID, BOPE_TEMPLATE,
+    "sp_to_h_pair_chk($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_result", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_result($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_sum_walk", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE,

@@ -19326,6 +19326,11 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
       SP_NAME(bstn);
       const char *bst = sp_namef(&bstn, "sp_bivar_set(_t%d, sp_sym_intern(\"%s\"), _ivs%d)", tv, sym, tv);
       emit_bivar_arm(c, tv, bst, b);
+      /* without the map, a frozen builtin object (a Range) raises too */
+      if (!c->bivar_table)
+        buf_printf(b, " default: if (_t%d.cls_id < 0 && sp_poly_frozen(_t%d)) { const char *_w%d = "
+                      "sp_str_concat((&(\"\\xff\" \"can't modify frozen \")[1]), sp_poly_class_name(_t%d)); SP_GC_ROOT_STR(_w%d); "
+                      "sp_raise_frozen_obj(_t%d, _w%d); } break;", tv, tv, tv, tv, tv, tv, tv);
       buf_puts(b, " } ");
       emit_class_ivar_arm(c, tv, sym, 's', bst, 1, b);
       /* an immediate, a String, a Time: FrozenError, or refused when it runs */

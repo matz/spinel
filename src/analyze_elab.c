@@ -29614,10 +29614,10 @@ static int lr_def_arg_runs(Compiler *c, const LrDef *v) {
 /* ...is alias statement node surely reached (`begin; alias n m; rescue NameError; end`, partial or not): no statement
    ahead of it in the frame may raise and skip it, no condition holds it, and the blocks around it surely run it? It then
    makes its method, or raises where nothing answers the original (elab_absent_aliases, which drops it), as a bare one.
-   Not an alias_method where the program defines one of its own, which may make none. */
+   Not where the program freezes a class or defines its own alias_method, which may make none (Compiler.alias_unsure). */
 static int lr_defines(const LoadRecord *r, const char *name);
 static int lr_alias_stmt_runs(Compiler *c, int node, const LrStmt *s) {
-  return s && s->region >= 0 && !s->fmay && !s->may && !s->skip && !s->unsure &&
+  return s && s->region >= 0 && !s->fmay && !s->may && !s->skip && !s->unsure && !c->alias_unsure &&
          !(nt_kind(c->nt, node) == NK_CallNode && lr_defines(c->lrec, "alias_method"));
 }
 /* See analyze.h */

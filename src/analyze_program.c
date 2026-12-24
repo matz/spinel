@@ -1434,16 +1434,33 @@ static int prog_alias_quiet(const LoadSrc *s, const int *v, int i) {
   while (at < m && u[at] != b) at++;
   return prog_stmts_make(nt, u, at, od, 0);
 }
-/* (a program's own alias_method, wherever it is, is no alias) */
+/* May an alias make no method though its original is there: a program's own alias_method (a def of the name anywhere, a
+   module's that a class extends too) is no alias, and one in a frozen class raises FrozenError (a freeze on self, or on
+   a constant but one written with a value that is no call, which is no class) */
+static int prog_alias_unsure(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (is_alias_method_name(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int rv = nt_ref(nt, id, "receiver"), value = 0;
+    if (!nm || !sp_streq(nm, "freeze")) continue;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return 1;
+    if (!nt_is_const_ref_kind(nt_kind(nt, rv))) continue;
+    const char *cn = nt_str(nt, rv, "name");
+    NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+      value |= cn && sp_streq(nt_str(nt, w, "name"), cn) && nt_kind(nt, nt_ref(nt, w, "value")) != NK_CallNode;
+    if (!value) return 1;
+  }
+  return 0;
+}
 static int prog_edits_methods(const Compiler *c, int hooks) {
   const NodeTable *nt = c->nt;
-  if (hooks) return 1;
+  if (hooks || c->alias_unsure) return 1;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 1; }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (is_undef_method_name(nm) || is_remove_method_name(nm)) return 1;
   }
-  return cb_program_defines(nt, "alias_method", NULL);
+  return 0;
 }
 static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
   NodeTable *nt = (NodeTable *)s->c->nt;
@@ -1519,6 +1536,7 @@ static void prog_rescue_mark_in(LoadSrc *s, int load, int n) {
    Asked ahead of the reach (prog_reach), which reads it. */
 static void prog_note_rescues(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  c->alias_unsure = prog_alias_unsure(nt);
   int nrc = 0;
   (void)nt_nodes_of_kind(nt, NK_RescueNode, &nrc);
   int nrm = 0;

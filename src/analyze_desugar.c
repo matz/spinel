@@ -15933,16 +15933,19 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   return cp;
 }
 
+static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. Not where
    the block argument runs code (`&make`), which the arm would skip. */
-static int dsend_writer_drops_block(Compiler *c, int blk, const char *name) {
+static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
   size_t n = strlen(name);
   if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
   if (nt_kind(c->nt, blk) != NK_BlockNode && subtree_has_side_effect(c, blk)) return 0;
   for (int i = 0; i < c->nscopes; i++)
     if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 0;
-  return 1;
+  /* (a method_missing the receiver may have is given the block of the call it misses) */
+  int mm, guard;
+  return dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) == 0;
 }
 
 /* Stage 5 of the run-time method table (codegen_dsend.c): a send by a
@@ -16816,7 +16819,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         }
       }
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0 && !dsend_writer_drops_block(c, sblk, use[k]))
+      if (sblk >= 0 && !dsend_writer_drops_block(c, id, recv, sblk, use[k]))
         nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);

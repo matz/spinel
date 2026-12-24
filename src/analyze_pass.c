@@ -8548,12 +8548,16 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
             return 0;
           } }
         NodeKind rpk = nt_kind(nt, recv);
+        /* (a boxed local's replace(other) stores other's keys and values into the Hash it holds, as its merge!
+           does: the boxed walk widens that Hash where it is built) */
+        int boxed_local = 0;
         if (rpk == NK_LocalVariableReadNode) {
           const char *rpnm = nt_str(nt, recv, "name");
           Scope *rpsc = rpnm ? comp_scope_of(c, recv) : NULL;
           LocalVar *rplv = rpsc ? scope_local(rpsc, rpnm) : NULL;
           if (!rplv || rplv->is_block_param) return 0;
-          if (!rplv->is_param) {
+          if (!rplv->is_param && rplv->type == TY_POLY && ty_is_hash(ot)) boxed_local = 1;
+          else if (!rplv->is_param) {
             if (ty_is_hash(rplv->type) && rplv->type != ot && rplv->type != TY_POLY_POLY_HASH) {
               lv_set_type(rplv, TY_POLY_POLY_HASH);   /* a reset local: the sweep reports */
               wbas_touch();
@@ -8577,7 +8581,8 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           return 0;
         /* into a parameter, a boxed other that is a parameter too is checked
            at the binding, as a merge!'s is */
-        if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
+        if (boxed_local) ;
+        else if (ot == TY_POLY) *changed |= note_merge_param_srcs(c, recv, argv, an);
         /* into a boxed parameter, what other brings is recorded for the
            binding to widen each call's Hash with */
         else if (rpk == NK_LocalVariableReadNode) *changed |= note_replace_boxed_param(c, id, recv, argv[0], ot);
@@ -8585,7 +8590,7 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
            other's keys and values are the evidence a merge! of it is, and
            the fold below widens the Hash where it is built (a boxed other
            is of kinds nothing here knows) */
-        if (rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
+        if (!boxed_local && rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
         is_idx_write = 1; is_merge = 1;
         kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
         vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;

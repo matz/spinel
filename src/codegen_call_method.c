@@ -805,6 +805,12 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
    (cplan_method_owner); Object at the top level. A builtin's wrapper whose
    defining class or module no fact names stamps none, which a read of a
    local refuses (method_recv_owner_unknown). */
+/* Does emit_method_owner_class stamp no owner for method mi: a builtin's wrapper no fact names the owner of? */
+static int method_owner_unstamped(Compiler *c, int mn, int mi, int unbound) {
+  const char *bn;
+  int sg, ci = cplan_method_owner(c, mn, mi, unbound, &sg, &bn);
+  return ci < 0 && !bn && bam_builtin_sym(c, mi, NULL);
+}
 static void emit_method_owner_class(Compiler *c, int mn, int mi, int unbound, Buf *b) {
   const char *bn;
   int sg, ci = cplan_method_owner(c, mn, mi, unbound, &sg, &bn);
@@ -1236,6 +1242,64 @@ static int hold_method_desc(Compiler *c, int id, int mi, const char *sym, int tb
   return desc;
 }
 
+/* Method#owner of a boxed receiver's wrapper mi (bam_poly_wrapper) for builtin method sym, where no fact names the
+   class or module that defines it: by the class the receiver _t<tbr> has at run time, the owner the builtin's
+   table gives that class's sym (builtin_method_owner): a builtin class's by its test (BAM_RECV_TST) or its name,
+   a program class's by its builtin root (Data's, Struct's or Object's) where it has no sym of its own. A class a
+   program's reopening answers for, or one the table gives no owner, takes Object's, or none (nil). */
+static const char *poly_owner_of(const char *cls, const char *sym) {
+  /* (a true's or false's: the facts list the two classes' own methods under TrueClass) */
+  if (is_boolean_class_name(cls)) return builtin_bool_method_owner(cls, sym);
+  /* (a class's own by the arity facts, then the module's it takes it from (Array#each_slice is Enumerable's), then
+     one the instance facts list as the class's own (NilClass#inspect), then Kernel's or BasicObject's) */
+  const char *own = builtin_method_owner(cls, sym);
+  if (own && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject")) return own;
+  return builtin_instance_method_known(cls, sym) ? cls : own;
+}
+static void emit_poly_owner_by_recv(Compiler *c, int site, const char *sym, int tbr, Buf *b) {
+  /* (an Object's owner is the last arm's, and an arm of the same owner is left to it) */
+  const char *fb = poly_owner_of("Object", sym);
+  buf_puts(b, "(");
+  for (int q = 0; BAM_RECV_CLS[q]; q++) {
+    const char *own = poly_owner_of(BAM_RECV_CLS[q], sym);
+    if (!own || (fb && sp_streq(own, fb)) || cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
+    buf_puts(b, "("); emit_bam_recv_tst(c, q, tbr, sym, b); buf_puts(b, ") ? ");
+    emit_builtin_class_value(c, own, b);
+    buf_puts(b, " : ");
+  }
+  const BuiltinClass *r;
+  for (int i = 0; (r = builtin_class_at(i)) != NULL; i++) {
+    if (!(r->flags & BC_CLASS) || !r->name) continue;
+    int listed = 0;
+    for (int q = 0; BAM_RECV_CLS[q] && !listed; q++) listed = sp_streq(BAM_RECV_CLS[q], r->name);
+    const char *own = listed ? NULL : poly_owner_of(r->name, sym);
+    if (!own || (fb && sp_streq(own, fb)) || sp_streq(r->name, "Object") || sp_streq(r->name, "BasicObject") ||
+        cplan_builtin_reopen_def(c, site, r->name, sym, own) != -1) continue;
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id < 0 && !strcmp(sp_poly_class_name(_t%d), ", tbr, tbr, tbr);
+    emit_str_literal(b, r->name);
+    buf_puts(b, ")) ? ");
+    emit_builtin_class_value(c, own, b);
+    buf_puts(b, " : ");
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->instantiated || comp_class_is_module(c, ki) || cplan_has_method(c, -1, k, sym, 0)) continue;
+    int dat = 0, sct = 0;
+    for (int a = k; a >= 0 && a < c->nclasses; a = c->classes[a].parent) {
+      dat = dat || c->classes[a].is_data;
+      sct = sct || c->classes[a].is_struct;
+    }
+    const char *own = builtin_method_owner(dat ? "Data" : sct ? "Struct" : "Object", sym);
+    if (!own || (fb && sp_streq(own, fb))) continue;
+    emit_bam_cls_test(c, tbr, k, b); buf_puts(b, " ? ");
+    emit_builtin_class_value(c, own, b);
+    buf_puts(b, " : ");
+  }
+  if (fb) emit_builtin_class_value(c, fb, b);
+  else buf_puts(b, "SP_CLASS_NIL");
+  buf_puts(b, ")");
+}
+
 typedef struct {
   int unbound;
   int source;   /* bind and unbind carry the original source position */
@@ -1264,6 +1328,8 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
     emit_method_owner_class(c, mn, mi, unbound, b);
     buf_puts(b, ")");
   }
+  else if (tbr > 0 && !unbound && sym && bam_poly_wrapper(c, mi) && method_owner_unstamped(c, mn, mi, unbound))
+    emit_poly_owner_by_recv(c, site, sym, tbr, b);
   else emit_method_owner_class(c, mn, mi, unbound, b);
   int line = 0;
   const char *file = NULL;

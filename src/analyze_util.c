@@ -8952,7 +8952,9 @@ int method_recv_stamped(Compiler *c, int recv) {
 static int bam_owner_unknown(Compiler *c, int mi) {
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *bn;
-  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn;
+  /* (a boxed receiver's wrapper stamps the owner of the class the receiver has at run time:
+     emit_poly_owner_by_recv) */
+  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn && !bam_poly_wrapper(c, mi);
 }
 
 /* Is the Method wrapper mi makes read by the call it is the receiver of and

@@ -24280,35 +24280,43 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     free(pre.p); free(args.p); free(call.p);
   }
 }
-/* The one operator a reopened builtin exception class answers from the table */
+/* The operators a reopened builtin exception class answers from the table */
 static const char *const *exc_reopen_ops(void) {
-  static const char *const ops[] = { "==", NULL };
+  static const char *const ops[] = { "==", "===", NULL };
   return ops;
 }
-static int class_has_exc_reopen_eq(Compiler *c, int k) {
-  return class_is_exc_reopen(c, k) && user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
+static int class_has_exc_reopen_op(Compiler *c, int k, const char *op) {
+  return class_is_exc_reopen(c, k) && user_op_arm_scope(c, k, op, 1, 0, NULL) >= 0;
 }
-/* Is there an exception the operator table answers for: a class of the
-   program's, or a builtin one reopened with a == ? */
-static int exc_op_table_any(Compiler *c) {
-  for (int k = 0; k < c->nclasses; k++)
-    if ((c->classes[k].instantiated && class_is_exc_subclass(c, k)) || class_has_exc_reopen_eq(c, k)) return 1;
+static int class_has_exc_reopen_ops(Compiler *c, int k) {
+  for (const char *const *op = exc_reopen_ops(); *op; op++) if (class_has_exc_reopen_op(c, k, *op)) return 1;
   return 0;
 }
-/* An exception whose class has no == of its own below the builtins, by its
-   runtime class: the == of the reopening nearest up its ancestry. */
+/* Is there an exception the operator table answers for: a class of the
+   program's, or a builtin one reopened with one of those? */
+static int exc_op_table_any(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if ((c->classes[k].instantiated && class_is_exc_subclass(c, k)) || class_has_exc_reopen_ops(c, k)) return 1;
+  return 0;
+}
+/* An exception whose class has no such operator of its own below the
+   builtins, by its runtime class: the one of the reopening nearest up its
+   ancestry, looked for among those that define it. */
 static void emit_exc_reopen_op_arms(Compiler *c, Buf *b) {
-  int n, xn = 0;
+  int n;
   const int *ks = comp_exc_reopenings(c, &n);
   int *xs = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  for (int i = 0; i < n; i++) if (class_has_exc_reopen_eq(c, ks[i])) xs[xn++] = ks[i];
-  if (xn) {
-    buf_puts(b, "  if (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(a.cls_id)) && a.v.p) {\n    ");
+  for (const char *const *op = exc_reopen_ops(); *op; op++) {
+    int xn = 0;
+    for (int i = 0; i < n; i++) if (class_has_exc_reopen_op(c, ks[i], *op)) xs[xn++] = ks[i];
+    if (!xn) continue;
+    const char *const one[] = { *op, NULL };
+    buf_printf(b, "  if (strcmp(op, \"%s\") == 0 && a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(a.cls_id)) && a.v.p) {\n    ", *op);
     int t = emit_exc_pick(c, NULL, xs, xn, "((sp_Exception *)a.v.p)->cls_name", b);
     buf_printf(b, "\n    switch (_xi%d) {\n", t);
     for (int q = 0; q < xn; q++) {
       buf_printf(b, "    case %d: {\n", q);
-      emit_class_op_arms(c, b, xs[q], exc_reopen_ops(), "SP_BUILTIN_EXCEPTION", "(sp_Exception *)a.v.p", 0, 0);
+      emit_class_op_arms(c, b, xs[q], one, "SP_BUILTIN_EXCEPTION", "(sp_Exception *)a.v.p", 0, 0);
       buf_puts(b, "      break;\n    }\n");
     }
     buf_puts(b, "    default: break;\n    }\n  }\n");
@@ -33410,7 +33418,7 @@ static int class_has_user_binop(Compiler *c, int k) {
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
   if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
-  if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_eq(c, k);
+  if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_ops(c, k);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

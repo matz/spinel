@@ -14698,7 +14698,8 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
   /* a program object's own === answers (a `def ===(x)`), past which Object#=== calls == */
   /* (an Array or Time subclass's object asks its class: sp_poly_bsub_obj) */
   sp_RbVal upat = pat.tag == SP_TAG_OBJ && pat.cls_id < 0 ? sp_poly_bsub_obj(pat) : pat;
-  if (upat.tag == SP_TAG_OBJ && (upat.cls_id >= 0 || upat.cls_id == SP_BUILTIN_MATCHDATA) && sp_user_binop_hook) {
+  if (upat.tag == SP_TAG_OBJ && (upat.cls_id >= 0 || upat.cls_id == SP_BUILTIN_MATCHDATA || upat.cls_id == SP_BUILTIN_EXCEPTION) &&
+      sp_user_binop_hook) {
     sp_bool h = FALSE;
     sp_RbVal r = sp_user_binop_hook("===", upat, e, &h);
     if (h) return sp_poly_truthy(r);
@@ -14717,6 +14718,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
   if (pat.tag == SP_TAG_OBJ && pat.v.p &&
       (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
     return sp_poly_case_eq_callable(pat, e);
+  /* (and a rescued exception's own ===) */
+  if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_EXCEPTION && sp_user_binop_hook) {
+    sp_bool h = FALSE;
+    r = sp_user_binop_hook("===", pat, e, &h);
+    if (h) return r;
+  }
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
 /* sp_poly_case_eq_val for an explicit `pat === e` the program wrote: a

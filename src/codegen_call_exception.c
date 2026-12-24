@@ -623,6 +623,23 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      parameter it is passed to): the call re-enters with the receiver boxed
      as the exception it is, and the poly dispatch keys it by its user class,
      raising NoMethodError for any exception whose class lacks the method */
+  /* (=== asks the operator table, whose miss is Object#===: the dispatch by
+     class raises for one that has none of its own) */
+  if (exc_um_skip != id && argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id) &&
+      repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
+    emit_expr(c, recv, b);
+    buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    Buf eq; memset(&eq, 0, sizeof eq);
+    buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
+    emit_boxed(c, argv[0], &eq);
+    buf_puts(&eq, ")");
+    emit_unbox_text(c, repr_as_ty(c, id), eq.p, b);
+    free(eq.p);
+    buf_puts(b, "; })");
+    return 1;
+  }
   if (exc_um_skip != id && repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);

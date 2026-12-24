@@ -9351,7 +9351,9 @@ static int emit_case_typed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b)
   /* a String range covers a boxed subject that holds a String (or a Symbol, for a
      Range of Symbols): the subject is asked at run time, as the equality it
      fell to never matched */
-  else if (pt == TY_POLY && repr_of(c, cond).as_ty == TY_STR_RANGE) {
+  /* (so does an exception whose class has its own === or ==) */
+  else if (pt == TY_POLY && (repr_of(c, cond).as_ty == TY_STR_RANGE ||
+                             (repr_as_ty(c, cond) == TY_EXCEPTION && exc_own_eq_name(c, "===")))) {
     Buf pb; memset(&pb, 0, sizeof pb);
     emit_boxed(c, cond, &pb);
     buf_printf(b, "sp_poly_case_eq(%s, _t%d)", pb.p ? pb.p : "sp_box_nil()", t);

@@ -1947,13 +1947,19 @@ int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
   return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
          (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
 }
-/* `e == x` or `e != x` in a program one of whose exception classes, or whose
-   reopening of a builtin one, defines ==: the class the value has at run
-   time picks the method, or Exception's comparison. */
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define the operator `name` asks: ==, which != and Object#=== call too,
+   or === itself? */
+int exc_own_eq_name(Compiler *c, const char *name) {
+  int eqq = sp_streq(name, "===");
+  if (!eqq && !sp_streq(name, "==") && !sp_streq(name, "!=")) return 0;
+  return exc_subclass_defines(c, "==") || cplan_exc_reopened(c, "==", -1) ||
+         (eqq && (exc_subclass_defines(c, "===") || cplan_exc_reopened(c, "===", -1)));
+}
+/* A call of it: the class the value has at run time picks the method, or
+   Exception's comparison. */
 static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
-  return argc == 1 && id >= 0 && (sp_streq(name, "==") || sp_streq(name, "!=")) &&
-         nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id) &&
-         (exc_subclass_defines(c, "==") || cplan_exc_reopened(c, "==", -1));
+  return argc == 1 && id >= 0 && nt_ref(c->nt, id, "block") < 0 && exc_own_eq_name(c, name) && !cplan_builtin_call(c, id);
 }
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;

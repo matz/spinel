@@ -15934,6 +15934,17 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
 }
 
 static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
+/* Does a block in the subtree at n take a parameter of name `nm`, which hides the method's own from its body? */
+static int dsend_param_hidden(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return 0;
+  if (nt_is_param_kind(nt_kind(nt, n))) {
+    const char *pn = nt_str(nt, n, "name");
+    if (pn && sp_streq(pn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (dsend_param_hidden(nt, ch, nm)) return 1;
+  return 0;
+}
 /* Is blk a block no call refuses: a literal one, `&nil`, or the method's own block parameter, never assigned? Another
    `&x` may hold what is no Proc, which the call that carries it raises TypeError for. */
 static int dsend_block_is_sound(Compiler *c, int id, int blk) {
@@ -15945,7 +15956,8 @@ static int dsend_block_is_sound(Compiler *c, int id, int blk) {
   const Scope *sc = comp_scope_of(c, id);
   return nt_kind(nt, x) == NK_LocalVariableReadNode && sc && sc->def_node >= 0 && sc->blk_param && *sc->blk_param &&
          sp_streq(nt_str(nt, x, "name"), sc->blk_param) &&
-         !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), sc->blk_param, VW_LOCAL);
+         !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), sc->blk_param, VW_LOCAL) &&
+         !dsend_param_hidden(nt, nt_ref(nt, sc->def_node, "body"), sc->blk_param);
 }
 /* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
    member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */

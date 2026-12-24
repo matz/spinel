@@ -1661,6 +1661,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "eql?",         1,   1, BF_ANY,  TY_BOOL,        BOPE_TEMPLATE, "((void)($e0), 0)", 0 },
   { TY_FLOAT_RANGE, "to_s",         0,   0, BF_ANY,  TY_STRING,      BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_inspect(_t$T); })", 0 },
   { TY_FLOAT_RANGE, "inspect",      0,   0, BF_ANY,  TY_STRING,      BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_frange_inspect(_t$T); })", 0 },
+  /* (a boxed step: a value no number is the failed coerce, sp_poly_step_to_f) */
+  { TY_FLOAT_RANGE, "step",         1,   1, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = sp_poly_step_to_f($b0); sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", BOP_K(TY_POLY) },
   { TY_FLOAT_RANGE, "step",         1,   1, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = $f0; sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", 0 },
   { TY_FLOAT_RANGE, "step",         0,   0, BF_NONE, TY_FLOAT_ARRAY, BOPE_TEMPLATE, "({ sp_FloatRange _t$T = $r; sp_float _st$T = SP_FLT(1.0); sp_range_step_beg_chk(_t$T.omitted & SP_FRANGE_NO_BEGIN, 1); sp_FloatArray_from_step(_t$T.first, _t$T.last, _st$T, _t$T.excl); })", 0 },  /* no argument: a step of 1 */
   { TY_FLOAT_RANGE, "class",        0,   0, BF_ANY,  TY_CLASS,       BOPE_CLASS_VALUE, "Range" },
@@ -3549,6 +3551,10 @@ static const BuiltinOp bop_rows[] = {
   { BOP_ANY_ARRAY, "detect",                0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE, NULL, 0, 0, BOPF_NOT_CHAIN_RECV },
   { BOP_ANY_ARRAY, "detect",                1,   1, BF_NONE,     TY_UNKNOWN,    BOPE_NONE },
   { BOP_ANY_ARRAY, "rfind",                 0,   1, BF_NONE,     TY_UNKNOWN,    BOPE_NONE },
+  /* (a count that raises ArgumentError: typed, for the slot the call stands in) */
+  { BOP_ANY_ARRAY, "find",                  2, 127, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
+  { BOP_ANY_ARRAY, "detect",                2, 127, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
+  { BOP_ANY_ARRAY, "rfind",                 2, 127, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
   { BOP_ANY_ARRAY, "rfind",                 0,   1, BF_REQUIRED, TY_UNKNOWN,    BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { BOP_ANY_ARRAY, "index",                 0,   0, BF_NONE,     TY_ENUMERATOR, BOPE_NONE },
   { BOP_ANY_ARRAY, "index",                 0,   0, BF_REQUIRED, TY_INT,        BOPE_ARRAY_BLOCK_INDEX, NULL, 0, 0, BOPF_MAY_NIL },

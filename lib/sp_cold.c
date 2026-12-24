@@ -3988,7 +3988,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
       sp_gets_tls_return(buf, bcap);
     }
     if (bin) sp_str_mark_binary(r);   /* a socket's line is BINARY */
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* fast path 2: gets(nil) with no limit reads remaining stream in bulk. */
@@ -4004,7 +4004,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     }
     if (!r || sp_str_byte_len(r) == 0) return NULL;
     if (bin) sp_str_mark_binary((char *)r);
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* fast path 3: multi-byte separator (e.g. "\r\n", paragraph mode "" -> "\n\n",
@@ -4107,7 +4107,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
     }
     if (!r) return NULL;
     if (bin) sp_str_mark_binary(r);
-    f->lineno++;
+    sp_last_lineno = ++f->lineno;
     return r;
   }
   /* Fiber-local stack buffer for short lines, spilling to GC-managed memory
@@ -4204,7 +4204,7 @@ const char *sp_File_gets_sep(sp_File *f, const char *sep, sp_int limit, sp_bool 
   char *r = sp_str_alloc(len);
   if (len) memcpy(r, buf, len);
   if (bin) sp_str_mark_binary(r);
-  f->lineno++;
+  sp_last_lineno = ++f->lineno;
   return r;
 }
 sp_StrArray *sp_File_readlines_sep(sp_File *f, const char *sep, sp_bool chomp) {SP_GC_ROOT(f);SP_GC_ROOT_STR(sep);
@@ -4269,7 +4269,24 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
     size_t n = sp_str_byte_len(bytes);
     for (size_t i = n; i > 0; i--) sp_io_ungetc(f, (unsigned char)bytes[i - 1]);
   }
-  else if (v.tag == SP_TAG_INT) sp_io_ungetc(f, (int)v.v.i);
+  /* an Integer is a codepoint of the encoding a read answers, as CRuby's
+     rb_enc_uint_chr makes it: UTF-8's bytes, a byte of ASCII-8BIT */
+  else if (v.tag == SP_TAG_INT) {
+    sp_int i = v.v.i;
+    if ((long long)i > (long long)UINT32_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too big to convert to 'unsigned int'", (long long)i));
+    if (i < INT32_MIN)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too small to convert to 'unsigned int'", (long long)i));
+    uint32_t cp = (uint32_t)i;
+    int bin = sp_File_reads_binary(f), ascii = !bin && f->ext_enc == 3;
+    const char *enc = bin ? "ASCII-8BIT" : ascii ? "US-ASCII" : "UTF-8";
+    if ((bin && cp > 0xff) || (ascii && cp > 0x7f) || (cp >= 0xD800 && cp <= 0xDFFF) || cp >= 0xFFFFFFFEu)
+      sp_raise_cls("RangeError", sp_sprintf("invalid codepoint 0x%X in %s", (unsigned)cp, enc));
+    if (cp > 0x10FFFF) sp_raise_cls("RangeError", sp_sprintf("%u out of char range", (unsigned)cp));
+    char u[4];
+    int n = bin || ascii ? (u[0] = (char)cp, 1) : sp_utf8_encode(cp, u);
+    for (int k = n; k > 0; k--) sp_io_ungetc(f, (unsigned char)u[k - 1]);
+  }
   return sp_box_nil();
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
@@ -4433,6 +4450,8 @@ const char *sp_file_read_len(const char *path, sp_int n) {SP_GC_ROOT_STR(path); 
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
@@ -4458,6 +4477,8 @@ const char *sp_file_read_at(const char *path, sp_int n, sp_int off) {SP_GC_ROOT_
   char *r = sp_str_alloc(n);
   size_t got = SP_SIG_BLOCKING(fread(r, 1, (size_t)n, fp));
   fclose(fp);
+  /* a length read at the end answers nil, as IO#read(n) does there */
+  if (got == 0 && n > 0) return NULL;
   r[got] = 0;
   sp_str_set_len(r, got);
   sp_str_mark_binary(r);   /* a read with a length is bytes, as CRuby's */
@@ -10553,8 +10574,11 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
   size_t enc_scanned = 0;
   int out_non_ascii = 0;
   int matched = 0;
-  int64_t pos = 0; int caps[64];
-  int lastcaps[64], lastn = 0;   /* the last match, for `$~` */
+  int64_t pos = 0;
+  const int ncaps = sp_re_ncaps(pat);
+  SP_RE_CAPS(caps, ncaps);
+  SP_RE_CAPS(lastcaps, ncaps);   /* the last match, for `$~` */
+  int lastn = 0;
   #define GSH_GROW(need) do { size_t _nc = (need); \
     if (out == out_sb) { char *_o = (char *)malloc(_nc); memcpy(_o, out, olen); out = _o; } \
     else out = (char *)realloc(out, _nc); \
@@ -10578,10 +10602,10 @@ static const char *re_gsub_hash(mrb_regexp_pattern *pat, const char *str, sp_Str
     } \
   } while (0)
   while (pos <= slen) {
-    int n = sp_re_exec_ck(pat, str, slen, pos, caps, 64, 0);
+    int n = sp_re_exec_ck(pat, str, slen, pos, caps, ncaps, 0);
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
-    if (sp_re_track_last) { lastn = n > 64 ? 64 : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
+    if (sp_re_track_last) { lastn = n > ncaps ? ncaps : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
     size_t before = (size_t)(caps[0] - pos);
     size_t mlen = (size_t)(caps[1] - caps[0]);
     const char *rep = ph ? sp_PolyPolyHash_repl_bytes(ph, str + caps[0], mlen, str_bin)
@@ -10648,8 +10672,9 @@ const char *sp_re_gsub_poly_hash(mrb_regexp_pattern *pat, const char *str, sp_Po
 static const char *re_sub_hash(mrb_regexp_pattern *pat, const char *str, sp_StrStrHash *h, sp_PolyPolyHash *ph) {SP_GC_ROOT(h);SP_GC_ROOT(ph);SP_GC_ROOT_STR(str);
   sp_re_check_subject(str);
   int64_t slen = (int64_t)sp_str_byte_len(str);
-  int caps[64];
-  int n = sp_re_exec_ck(pat, str, slen, 0, caps, 64, 0);
+  const int ncaps = sp_re_ncaps(pat);
+  SP_RE_CAPS(caps, ncaps);
+  int n = sp_re_exec_ck(pat, str, slen, 0, caps, ncaps, 0);
   if (n <= 0 || caps[0] < 0) { if (sp_re_track_last) sp_re_clear_last_match(); return str; }
   sp_re_sub_matched = 1;
   size_t mlen = (size_t)(caps[1] - caps[0]);
@@ -11345,7 +11370,7 @@ void sp_mark_rt_roots(void) {
   SP_RT_PHASE("globals:regex");
   sp_mark_string(sp_re_last_str);
   for (int i = 0; i < 10; i++) sp_mark_string(sp_re_captures[i]);
-  for (int i = 0; i < 22; i++) sp_mark_string(sp_re_captures_hi[i]);
+  sp_re_mark_late_groups();
   sp_mark_string(sp_re_match_str);
   sp_mark_string(sp_re_match_pre);
   sp_mark_string(sp_re_match_post);

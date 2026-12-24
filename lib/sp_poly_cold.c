@@ -1699,7 +1699,7 @@ const char *sp_poly_inspect(sp_RbVal v)
         case SP_BUILTIN_BIG_RATIONAL:  return sp_brat_inspect((sp_BigRational *)v.v.p);
         case SP_BUILTIN_REGEX:     return sp_re_inspect_str(v.v.p);
         case SP_BUILTIN_MATCHDATA: return sp_MatchData_inspect((sp_MatchData *)v.v.p);
-        case SP_BUILTIN_EXCEPTION: return sp_exc_inspect(v.v.p);
+        case SP_BUILTIN_EXCEPTION: return sp_exc_inspect_v(v.v.p);
         case SP_BUILTIN_IO:        return sp_File_inspect((sp_File *)v.v.p);
         case SP_BUILTIN_STR_INT_HASH:  return sp_StrIntHash_inspect((sp_StrIntHash *)v.v.p);
         case SP_BUILTIN_STR_STR_HASH:  return sp_StrStrHash_inspect((sp_StrStrHash *)v.v.p);
@@ -6052,6 +6052,13 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
   if (idx.tag == SP_TAG_BIGINT && ((recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)) ||
                                    sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+  /* an index of a String or a Symbol that is no number and no Array (true, a Hash, a Class, ...) converts to an
+     Integer, or is its TypeError: it read as 0 */
+  if ((recv.tag == SP_TAG_SYM || sp_rbval_is_string(recv)) && idx.tag != SP_TAG_INT && idx.tag != SP_TAG_FLT &&
+      !(idx.tag == SP_TAG_OBJ && sp_poly_is_array_kind(idx.cls_id))) {
+    SP_GC_ROOT_RBVAL(recv);
+    i = sp_poly_arg_int_chk(idx);
+  }
   /* any other kind of key (a Float, nil, an Array, ...) is no key of a String-,
      Symbol- or Integer-keyed Hash: a miss, not a read of key 0 */
   if (recv.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(recv.cls_id) &&
@@ -8149,9 +8156,10 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
     SP_GC_ROOT_RBVAL(recv);
     return sp_box_timev(sp_timev_shift_obj(*(sp_Time *)recv.v.p, arg, op[0] == '-'));
   }
+  /* (the conversion is String's or Array's own, named so for a subclass's receiver too) */
   if (sp_rbval_is_string(recv) || (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))
     sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into %s",
-                                         sp_convert_src_name(arg), rc));
+                                         sp_convert_src_name(arg), sp_rbval_is_string(recv) ? "String" : "Array"));
   sp_raise_cls("TypeError", sp_sprintf("%s can't be coerced into %s", sp_cmperr_desc(arg), rc));
 }
 
@@ -10107,6 +10115,14 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (strcmp(m, "each_entry") == 0) e->meth = SPL("each_entry");
   /* a program object (a Struct, a Set) inspects as itself, not as its members */
   if (sp_poly_is_user_obj(v)) sp_enum_set_insp(e, v, m, 0, sp_box_nil());
+  return sp_enum_src_size(e, v);
+}
+/* ...of the program's object v whose each the caller walked, the Array s (v itself where it did not) */
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
+  if (s.cls_id == v.cls_id) return sp_poly_each_enum(v, m);
+  SP_GC_ROOT_RBVAL(v);
+  sp_Enumerator *e = sp_Enumerator_new_from(s);
+  sp_enum_set_insp(e, v, m, 0, sp_box_nil());
   return sp_enum_src_size(e, v);
 }
 
@@ -16847,8 +16863,9 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   return items;
 }
 
+static sp_RbVal sp_poly_cycle_src(sp_RbVal v);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
-  sp_poly_cycle_recv_chk(v);
+  v = sp_poly_cycle_src(v);
   /* a generator or endless Enumerator is cycled as it is pulled: draining
      it first never returns for an endless one */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR &&
@@ -20681,6 +20698,11 @@ sp_bool sp_poly_range_is_endless(sp_RbVal v) {
   return 0;
 }
 
+sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
+  if (v.tag != SP_TAG_OBJ || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
+  return sp_poly_lazy_src(v);
+}
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag != SP_TAG_OBJ || !v.v.p) sp_raise_nomethod(sp_nomethod_msg("lazy", v));
   if (v.cls_id == SP_BUILTIN_ENUMERATOR) return (sp_Enumerator *)v.v.p;
@@ -22504,7 +22526,16 @@ void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v) { p = sp_arr_res(p);
   if (a->len != 2) sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)a->len));
   *k = a->data[0]; *v = a->data[1];
 }
-void sp_to_h_pair_chk(sp_RbVal p) { sp_RbVal k, v; sp_to_h_pair(p, &k, &v); }
+/* (in Enumerable#to_h's words, nil, true and false said as themselves; a program object, which a to_ary may
+   convert, is left to the gathered pairs' check, which converts it once) */
+void sp_to_h_pair_chk(sp_RbVal p) {
+  p = sp_arr_res(p);
+  if (sp_poly_is_user_obj(p)) return;
+  if (!(p.tag == SP_TAG_OBJ && p.v.p && sp_poly_is_array_kind(p.cls_id)))
+    sp_raise_cls("TypeError", sp_sprintf("wrong element type %s (expected array)", sp_convert_src_name(p)));
+  if (sp_poly_length(p) != 2)
+    sp_raise_cls("ArgumentError", sp_sprintf("element has wrong array length (expected 2, was %lld)", (long long)sp_poly_length(p)));
+}
 sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_hash_kind(v.cls_id)))
     sp_raise_cls("TypeError", "deconstruct_keys must return Hash");
@@ -22541,14 +22572,23 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
     return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
+/* What a blockless cycle walks: the elements a program object's #each
+   yields, where its class reaches Enumerable (one walk of each, the rounds
+   replaying it, as CRuby's Enumerable#cycle does), or the receiver itself */
+static sp_RbVal sp_poly_cycle_src(sp_RbVal v) {
+  sp_RbVal a = sp_obj_each_elems(v);
+  if (!sp_poly_nil_p(a)) return a;
   sp_poly_cycle_recv_chk(v);
+  return v;
+}
+sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
+  /* (a program object is checked as cycle walks it, sp_poly_cycle_src) */
+  if (!sp_poly_is_user_obj(sp_arr_res(v))) sp_poly_cycle_recv_chk(v);
   if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_poly_arg_int_chk(n);
 }
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
-  sp_poly_cycle_recv_chk(v);
-  return sp_Enumerator_new_cycle(v, n);
+  return sp_Enumerator_new_cycle(sp_poly_cycle_src(v), n);
 }
 sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && x.cls_id == SP_BUILTIN_RANGE) return sp_range_cover_rng(*r, *(sp_Range *)x.v.p);

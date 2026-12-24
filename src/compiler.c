@@ -752,6 +752,7 @@ void comp_free(Compiler *c) {
   free(c->exc_classes.flags);
   free(c->exc_classes.reopen);
   free(c->cvar_unset.names);
+  free(c->cvar_written.names);
   codegen_util_caches_free(c);
   codegen_caches_free(c);
   codegen_call_caches_free(c);
@@ -867,7 +868,7 @@ void comp_free(Compiler *c) {
   free(c->nil_elem_fact);
   free(c->scope_may_raise);
   free(c->node_elide_setjmp);
-  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
+  free(c->cls_fact); cls_pool_free(c->cls_pool, c->ncls_pool); free(c->cls_bk_sub); free(c->cls_bk_sub_ok); cplan_send_owners_free(c); cplan_root_ahead_free(c); root_kinds_free(c); cplan_memo_free(c); attr_call_index_free(c); ivar_walk_memo_free(c); slot_write_index_free(c); container_memo_free(c); an_psb_idx_free(c);
   free(c->send_param_memo);
   free(c->ntag.ord); free(c->ntag.base); free(c->ntag.pbase); free(c->ntag.tbase);
   for (int k = 0; k < c->ntag.tag_cap; k++) if (c->ntag.tag[k] && *c->ntag.tag[k]) free(c->ntag.tag[k]);
@@ -904,6 +905,7 @@ void comp_free(Compiler *c) {
   free(c->symbol_lens);
   for (int i = 0; i < c->nclasses; i++) comp_class_free(&c->classes[i]);
   free(c->classes);
+  free(c->capt_names);
   free(c->anon_struct_ids);
   free(c->class_head);
   free(c->class_next);
@@ -8641,6 +8643,17 @@ int container_elem_read_p(const NodeTable *nt, int id) {
   return 0;
 }
 
+/* The walks of poly_enum_op_for that answer an Enumerator when called
+   without a block (sum, count, any?, uniq, to_h, min and max answer a value) */
+int enum_proc_blockless_enum(const char *name) {
+  static const char *const N[] = { "each", "each_with_index", "map", "collect", "select", "filter", "find_all",
+                                   "reject", "find", "detect", "find_index", "sort_by", "each_entry", "each_pair",
+                                   "each_key", "each_value", "reverse_each", "transform_keys", "transform_values",
+                                   "transform_keys!", "transform_values!", "select!", "filter!", "reject!",
+                                   "keep_if", "delete_if", "min_by", "max_by", NULL };
+  for (int i = 0; N[i]; i++) if (sp_streq(N[i], name)) return 1;
+  return 0;
+}
 const char *poly_enum_op_for(const char *name) {
   static const struct { const char *nm, *op; } PEN[] = {
     {"each","SP_PENUM_EACH"}, {"each_with_index","SP_PENUM_EACH_WITH_INDEX"},

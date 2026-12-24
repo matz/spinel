@@ -17727,7 +17727,7 @@ static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk 
     if (comp_scope_of(c, su) != ms) continue;
     int args = nt_ref(nt, su, "arguments"), an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    if (struct_super_spreads(c, args)) return 1;
+    if (struct_super_spreads(c, &c->classes[cls], args)) return 1;
     int vnode = -1;
     if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
       int kn = 0; const int *ke = nt_arr(nt, av[0], "elements", &kn);
@@ -23143,6 +23143,20 @@ int bind_call_params(Compiler *c, int call_id, int mi) {
   return changed;
 }
 
+/* Has call id an argument of a kind an override's body may not compile with (`x + x` of true)? A number,
+   a String and an Array are not: the override takes those as any call's, typed beside its other callers'. */
+static int call_has_odd_arg(Compiler *c, int id) {
+  int args = nt_ref(c->nt, id, "arguments"), argc = 0;
+  const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
+  for (int i = 0; i < argc; i++) {
+    TyKind t = infer_type(c, argv[i]);
+    if (t != TY_UNKNOWN && t != TY_POLY && t != TY_INT && t != TY_FLOAT && t != TY_BIGINT && t != TY_STRING &&
+        !ty_is_array(t))
+      return 1;
+  }
+  return 0;
+}
+
 /* A newly observed protocol edge must not narrow an unknown operand:
    boxed callbacks can reach the same method without a typed call node. */
 static int bind_delegated_params(Compiler *c, int id, int mi) {
@@ -24806,8 +24820,13 @@ int struct_zsuper_param(Compiler *c, Scope *s, int a, const char *member, int *r
   return -1;
 }
 
-int struct_super_spreads(Compiler *c, int args) {
+int struct_super_spreads(Compiler *c, const ClassInfo *cls, int args) {
   const NodeTable *nt = c->nt;
+  int an = 0;
+  const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  /* (a Data's positional may be the Hash of its keywords) */
+  if (cls->is_data && an > 0 && nt_kind(nt, av[0]) != NK_KeywordHashNode && nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode)
+    return 1;
   return nt_args_has_splat(nt, args) || nt_args_has_kwsplat(nt, args);
 }
 
@@ -24816,7 +24835,7 @@ int struct_super_omits(Compiler *c, int su, const ClassInfo *cls, int a) {
   const NodeTable *nt = c->nt;
   if (cls->is_data || a >= cls->nmembers || nt_kind(nt, su) != NK_SuperNode) return 0;
   int args = nt_ref(nt, su, "arguments");
-  if (struct_super_spreads(c, args)) return 0;
+  if (struct_super_spreads(c, cls, args)) return 0;
   int an = 0;
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   if (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) {
@@ -24859,7 +24878,7 @@ static int struct_super_types_members(Compiler *c, int id, Scope *s) {
   int kwh = (an == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) ? av[0] : -1;
   /* A `*a` or `**h` decides only at run time which value reaches which
      member, so every member takes a boxed value. */
-  int spreads = !fwd && struct_super_spreads(c, args);
+  int spreads = !fwd && struct_super_spreads(c, cls, args);
   for (int a = 0; a < cls->nmembers; a++) {
     if (class_ivar_pinned(cls, cls->ivars[a])) continue;
     if (spreads) {
@@ -25862,8 +25881,21 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   }
   return ch;
 }
+/* Does the send ID, which reaches the top-level def MI, give its parameters a type? Not a name the send
+   cannot spell; nor where no other call has typed them: they take boxed values then, and the def's own
+   tests (`case a when Integer`) are asked when it runs */
+static int plan_send_types_def(Compiler *c, int id, int mi) {
+  if (nt_int(c->nt, id, "dsend_unfit", 0)) return 0;
+  const Scope *m = &c->scopes[mi];
+  for (int i = 0; i < m->nparams; i++) {
+    LocalVar *p = i != m->rest_idx && i != m->kwrest_idx && m->pnames[i] ? scope_local(&c->scopes[mi], m->pnames[i]) : NULL;
+    if (p && p->type == TY_UNKNOWN) return 0;
+  }
+  return 1;
+}
 /* The top-level def the call plan binds call id to as a reopening of no class (a public def
-   reached with an explicit receiver), -1 where it binds none or the call is a builtin's */
+   reached with an explicit receiver) or as a send's name (`dog.send(:m, x)` and a computed send's arms),
+   -1 where it binds none or the call is a builtin's */
 static int plan_top_def_target(Compiler *c, int id) {
   if (cplan_builtin_call(c, id)) return -1;
   /* (the plan is asked only where a top-level def of the name, or one an alias names it by, exists: building it for every call was most of the time here) */
@@ -25873,7 +25905,9 @@ static int plan_top_def_target(Compiler *c, int id) {
     if (tm < 0 || c->scopes[tm].class_id >= 0 || c->scopes[tm].is_cmethod) return -1;
   }
   const CallPlan tp = cplan_user_fresh(c, id);
-  return tp.mi >= 0 && tp.via == UC_REOPEN && tp.dispatch == CP_DIRECT && c->scopes[tp.mi].class_id < 0 && !c->scopes[tp.mi].is_cmethod ? tp.mi : -1;
+  if (tp.send_fallback >= 0) return plan_send_types_def(c, id, tp.send_fallback) ? tp.send_fallback : -1;   /* (a boxed receiver's send) */
+  if (tp.mi < 0 || tp.dispatch != CP_DIRECT || c->scopes[tp.mi].class_id >= 0 || c->scopes[tp.mi].is_cmethod) return -1;
+  return tp.via == UC_REOPEN || (tp.via == UC_SEND_BLIND && plan_send_types_def(c, id, tp.mi)) ? tp.mi : -1;
 }
 
 /* `slot OP= val` reaching class k's operator: its parameter takes val's
@@ -26159,6 +26193,13 @@ static int bind_method_invocation(Compiler *c, int id, int recv, const char *nam
     int shift = method_call_param_shift(c, nodes[j], mi);
     *changed |= shift ? bind_call_args_shifted(c, id, mi, shift) : bind_call_params(c, id, mi);
     bound = 1;
+    /* (a capture on self runs a subclass's override too) */
+    int *cls, *overrides;
+    int nf = method_obj_self_family(c, nodes[j], &cls, &overrides);
+    int odd = nf && call_has_odd_arg(c, id);
+    for (int k = 0; k < nf; k++)
+      *changed |= odd ? bind_delegated_params(c, id, overrides[k]) : bind_call_params(c, id, overrides[k]);
+    free(cls); free(overrides);
   }
   free(nodes);
   if (rt == TY_PROC) {
@@ -26454,6 +26495,8 @@ static void bind_boxed_receiver(Compiler *c, int id, int recv, const char *name,
   bind_param_candidates(c, id, name, 0, NULL, targets, changed);
   bind_param_candidates(c, id, name, CT_CMETHOD, NULL, targets, changed);
   c->range_unheld = 0;
+  /* a send's name reaches a top-level def past the classes' own methods */
+  if (name && nt_str(nt, id, "send_blind")) *changed |= bind_call_params(c, id, plan_top_def_target(c, id));
 }
 
 /* The positional parameters of the write of an object a program's $stdout or
@@ -27200,6 +27243,16 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         if (mi5 < 0) continue;
         changed |= widen_comparison_operand(c, mi5, TY_STRING);
       }
+    }
+    /* a number hands itself, of any kind, to the == the program gives NilClass, where the operand may be nil */
+    if (name && (ty_is_int_or_float(rt) || rt == TY_BIGINT || ty_is_untyped(rt)) &&
+        (sp_streq(name, "==") || sp_streq(name, "!="))) {
+      int nci = comp_core_class(c, CORE_NILCLASS), ac6 = 0;
+      const int *av6 = nci >= 0 ? nt_call_args(nt, id, &ac6) : NULL;
+      NodeKind ak6 = ac6 == 1 ? nt_kind(nt, av6[0]) : NK_SplatNode;
+      int mi6 = ak6 == NK_SplatNode || ak6 == NK_IntegerNode || ak6 == NK_FloatNode || ak6 == NK_StringNode || ak6 == NK_SymbolNode
+                ? -1 : call_target(c, id, nci, "==", 0, NULL);
+      if (mi6 >= 0) changed |= widen_comparison_operand(c, mi6, TY_POLY);
     }
     if (ty_is_object(rt)) bind_object_receiver(c, id, ty_object_class(rt), name, &changed);
     else if (rt == TY_POLY) bind_boxed_receiver(c, id, recv, name, &targets, &changed);
@@ -33196,6 +33249,70 @@ static int const_recv_cmethod_mi(Compiler *c, int call, int recv, const char *na
   return cid >= 0 ? call_target(c, call, cid, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* The method `super` at u hands method mi's block on to: -1 where u gives a
+   block of its own. */
+static int super_block_target(Compiler *c, int mi, int u) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[mi];
+  int ba = nt_ref(nt, u, "block");
+  if (ba >= 0) {
+    int bx = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
+    if (nt_kind(nt, ba) != NK_BlockArgumentNode || (bx >= 0 && (!m->blk_param || nt_kind(nt, bx) != NK_LocalVariableReadNode ||
+        !nt_str(nt, bx, "name") || !sp_streq(nt_str(nt, bx, "name"), m->blk_param)))) return -1;
+  }
+  int t = cplan_super_target(c, u, m, NULL);
+  return t != mi ? t : -1;
+}
+
+/* Per method, the distinct methods its supers hand its block on to, each with
+   one such super. Made once for a program's shape: asked per call, a walk of
+   the supers grew with the calls times the supers. */
+typedef struct { int t, u, next; } SuperBlk;
+static struct {
+  SuperBlk *e;
+  int *head, n, cap, ns;
+  unsigned long long key[4];
+} g_sblk;
+static int super_block_first(Compiler *c, int mi) {
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  unsigned long long key[4] = { nt_kind_gen(c->nt, NK_SuperNode) + ((unsigned long long)nt_kind_gen(c->nt, NK_ForwardingSuperNode) << 32),
+                                (unsigned long long)c->nscope_rewrites, comp_class_shape_gen(), (unsigned long long)c->ver_built };
+  if (!g_sblk.head || g_sblk.ns != c->nscopes || memcmp(key, g_sblk.key, sizeof key) != 0) {
+    free(g_sblk.head);
+    g_sblk.ns = c->nscopes;
+    g_sblk.head = sp_xmalloc(sizeof(int) * (size_t)(g_sblk.ns + 1));
+    memset(g_sblk.head, -1, sizeof(int) * (size_t)(g_sblk.ns + 1));
+    g_sblk.n = 0;
+    memcpy(g_sblk.key, key, sizeof key);
+    for (int i = 0; i < 2; i++)
+      NT_FOREACH_KIND(c->nt, sk[i], u) {
+        int si = (int)(comp_scope_of(c, u) - c->scopes);
+        if (si < 0 || si >= g_sblk.ns) continue;
+        int t = super_block_target(c, si, u), k = g_sblk.head[si];
+        if (t < 0) continue;
+        while (k >= 0 && g_sblk.e[k].t != t) k = g_sblk.e[k].next;
+        if (k >= 0) continue;
+        if (g_sblk.n == g_sblk.cap) {
+          g_sblk.cap = g_sblk.cap ? g_sblk.cap * 2 : 16;
+          g_sblk.e = sp_xrealloc(g_sblk.e, sizeof *g_sblk.e * (size_t)g_sblk.cap);
+        }
+        g_sblk.e[g_sblk.n] = (SuperBlk){ t, u, g_sblk.head[si] };
+        g_sblk.head[si] = g_sblk.n++;
+      }
+  }
+  return mi >= 0 && mi < g_sblk.ns ? g_sblk.head[mi] : -1;
+}
+
+/* Does method mi's block reach a yield or a &blk through a super? */
+static int super_reaches_yield(Compiler *c, int mi, int depth) {
+  if (depth > 4) return 0;
+  for (int k = super_block_first(c, mi); k >= 0; k = g_sblk.e[k].next) {
+    int t = g_sblk.e[k].t;
+    if (cplan_forwarded_yield_target(c, t) >= 0 || super_reaches_yield(c, t, depth + 1)) return 1;
+  }
+  return 0;
+}
+
 /* Every place the block `call` hands to method ymi is called -- a yield, a
    `blk.call` (block_sites), through a pure `...` forwarder
    (cplan_forwarded_yield_target), and through a call ymi hands its own `&blk` on
@@ -33205,8 +33322,14 @@ static int method_obj_body_sites(Compiler *c, int ymi, int call, int depth,
                                 int (*visit)(Compiler *, int, const int *, int, void *), void *ctx) {
   const NodeTable *nt = c->nt;
   int y = cplan_forwarded_yield_target(c, ymi);
-  if (y < 0) return 0;
   int changed = 0;
+  /* (the walk below may remake the index, so the next entry is read first) */
+  for (int k = super_block_first(c, y >= 0 ? y : ymi), next; k >= 0; k = next) {
+    int t = g_sblk.e[k].t, u = g_sblk.e[k].u;
+    next = g_sblk.e[k].next;
+    changed |= method_obj_block_sites_each(c, t, u, depth + 1, visit, ctx);
+  }
+  if (y < 0) return changed;
   const int *sites = NULL;
   int ns = block_sites(c, y, &sites);
   for (int k = 0; k < ns; k++) {
@@ -34338,6 +34461,20 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
   return changed;
 }
 
+/* does a `yield` of method mi's pass an Array or a Hash? */
+static int yields_container(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_YieldNode, id) {
+    if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      TyKind t = infer_type(c, av[i]);
+      if (ty_is_array(t) || ty_is_hash(t)) return 1;
+    }
+  }
+  return 0;
+}
+
 /* infer_block_params's per-call arms ahead of the receiver's type: a
    forwarded &method into a yielding method, a proc literal, Array.new(n) {
    |i| }, File.open / IO.open, a Struct's to_h, the __enum_ rewrites onto
@@ -34406,7 +34543,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (io_block || (ymi >= 0 && cplan_forwarded_yield_target(c, ymi) >= 0)) {
+    if (io_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;
@@ -34666,13 +34803,14 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            with g_infer_optimistic cleared, and a receiver still UNKNOWN
            there is genuinely untypable. */
         if (rt0 == TY_UNKNOWN && g_infer_optimistic) return changed | 2;
-        int found = -1, ndef = 0;
+        int found = -1, ndef = 0, nans = 0;
         /* (the classes whose chain answers the name, or every class while
            the chain memo cannot be trusted) */
         int nr; const int *rp = comp_name_responders(c, name, 0, &nr);
         for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
           int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
           if (km < 0) continue;
+          nans++;
           if (cplan_forwarded_yield_target(c, km) < 0) continue;
           ndef++; found = km;
         }
@@ -34680,6 +34818,13 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
            call too: it hands the block the box, which the one class's
            bindings do not describe, and the widening below boxes it */
         if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
+        /* (beside a class that answers the name without yielding, the call is a dispatch, which runs the yielding
+           one's proc form: it takes its parameters boxed, so an Array or a Hash it makes of them to yield is a
+           boxed one) */
+        if (mi >= 0 && nans > 1 && rt0 == TY_POLY && yields_container(c, mi)) {
+          int pfm = scope_proc_form_of(c, mi);
+          if (pfm >= 0) mi = pfm;
+        }
         /* ...but a name the builtin Enumerable surface also owns can reach
            a container at run time, through the dispatch's builtin arm. The
            adopted method's yield types describe only the user arm, so a
@@ -37026,7 +37171,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
   if (c->an.ret_no_new_poly == 4 && !ty_is_hash(sc->ret) && !ty_is_array(sc->ret) &&
       !(r == TY_POLY && (sc->ret == TY_NIL || sc->ret == TY_VOID) && scope_tail_nil_equality(c, s)) &&
       (!(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) ||
-       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s))))) return ch;
+       (g_promote_mode && ty_is_numeric(sc->ret) && !(r == TY_POLY && scope_tail_nil_equality(c, s)) &&
+        !(c->an.nil_bignum_boxed && sc->ret == TY_BIGINT)))) return ch;
   if (c->an.ret_no_new_poly == 2 &&
       !(r == TY_POLY && sc->ret != TY_POLY && sc->ret != TY_UNKNOWN && sc->ret != TY_VOID && sc->ret != TY_NIL) &&
       !(r == TY_BIGINT && sc->ret == TY_INT) &&

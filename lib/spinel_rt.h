@@ -1423,9 +1423,9 @@ static const char *sp_ors = NULL;
    when ARGV is empty (a `-` filename also means stdin). The state is a single
    global; the ARGF constant is a marker pointer to it. */
 #ifdef SPINEL_EXT_HOST
-extern sp_Argf sp_argf_obj;
+extern sp_static_argf sp_argf_box;
 #else
-sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
+sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* type in sp_argf.h */
 #endif
 /* `$/` (sp_alloc.h): written only by a program that assigns it */
 #ifndef SPINEL_EXT_HOST
@@ -1434,7 +1434,7 @@ int sp_rs_set = 0;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
-sp_env_object sp_env_obj = {0};
+sp_static_env sp_env_box = { SP_STATIC_GC_HDR_INIT, {0} };
 #endif
 /* ENV boxed: the one object under its own class id, so it keeps its
    identity in a slot that holds other values too (#11340) */
@@ -3222,6 +3222,10 @@ sp_int sp_obj_to_int_answer(int cls_id, sp_RbVal r);   /* a user #to_int's answe
 static SP_O0_INLINE int sp_bigint_fits_int(sp_Bigint *b) {
   return sp_bigint_bit_length(b) <= (sp_int)(sizeof(sp_int) * 8 - 1);
 }
+/* equal?: the same object, or two values CRuby holds as the same Integer */
+static inline sp_bool sp_bigint_identical(sp_Bigint *a, sp_Bigint *b) {
+  return a == b || (a && b && sp_bigint_fits_int(a) && sp_bigint_fits_int(b) && sp_bigint_cmp(a, b) == 0);
+}
 /* A Bignum shift count as an sp_int: one past the word's range is held at
    the largest count of its sign, which shifts every bit out (`5 >> 2**65`
    is 0, `-5 >> 2**65` is -1, `5 << -2**65` is 0). Truncating it took its
@@ -3782,6 +3786,15 @@ static SP_INLINE sp_Bigint *sp_bm_arg_bigint(sp_RbVal v) {
 static SP_INLINE void *sp_bm_arg_ptr(void *p, sp_RbVal v, const char *want) {
   if (p || v.tag == SP_TAG_NIL) return p;
   sp_bm_arg_mismatch(v, want);
+}
+/* a builtin kind's box, by its class: the payload, TypeError for any other value */
+static SP_INLINE void *sp_bm_arg_box(sp_RbVal v, int cls, const char *want) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls && v.v.p) return v.v.p;
+  sp_bm_arg_mismatch(v, want);
+}
+static SP_INLINE sp_Class sp_bm_arg_class(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) return sp_unbox_class(v);
+  sp_bm_arg_mismatch(v, "Class");
 }
 static SP_INLINE sp_Proc *sp_bm_arg_proc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return (sp_Proc *)v.v.p;
@@ -4892,6 +4905,13 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
   return sp_poly_rb_equal(a, b);
 }
+/* Set where the program's NilClass#== is defined, as the program runs: a number compared with nil asks it from
+   there on (num_equal). The generated unit's, as sp_cmp_builtin_open is. */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_num_nil_eq;
+#else
+sp_bool sp_num_nil_eq = 0;
+#endif
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object). An explicit
    != supplies its own answer, otherwise negate the truthiness of ==. */
@@ -4925,6 +4945,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
     }
     sp_RbVal r = sp_user_binop_hook("==", ua, b, &h);
     if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
+  }
+  if (SP_UNLIKELY(sp_num_nil_eq) && sp_user_binop_hook && b.tag == SP_TAG_NIL && sp_poly_tower_p(a)) {
+    sp_RbVal pn = b; pn.cls_id = SP_PRIM_CID_NIL;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("==", pn, a, &h);
+    if (h) return sp_box_bool(sp_poly_truthy(r) != (ne != 0));
   }
   return sp_box_bool(sp_poly_eq(a, b) != (ne != 0));
 }
@@ -10293,6 +10319,13 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
   return sp_rbval_is_string(v) || v.tag == SP_TAG_CLASS ||
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
+/* clone's freeze: value as sp_poly_clone_freeze takes it */
+static inline int sp_clone_freeze_kw(sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return -1;
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  return sp_poly_truthy(f) ? 1 : 0;
+}
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
   int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {
@@ -10327,6 +10360,9 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
        mark, and frozen already, as the typed Regexp#frozen? answers) */
     if (v.cls_id == SP_BUILTIN_REGEX) return v;
+    /* (a foreign pointer is C's own memory, with no header either) */
+    if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
+    if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10356,6 +10392,7 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
   /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the
@@ -10615,6 +10652,12 @@ static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
 /* the gap test of a call no arm was written for (sp_poly_cold.c) */
 sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm, int argc);
+/* Is v of one of the kinds given as bits: its tag's in `tags` (SP_TAG_OBJ's for an instance of a program class), a
+   builtin object's -cls_id in `kinds`? */
+static SP_INLINE SP_UNUSED sp_bool sp_poly_kind_in(sp_RbVal v, unsigned tags, unsigned long long kinds) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0) return (tags >> v.tag) & 1;
+  return v.cls_id > -64 && ((kinds >> -v.cls_id) & 1);
+}
 /* is_a?/instance_of? for a poly value against a RUNTIME class value `cls` (a
    method param or other non-literal). The class's name drives the check: exact
    name match for instance_of? (and same-class is_a?), plus the builtin-ancestry
@@ -11109,9 +11152,15 @@ static SP_O0_INLINE const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klas
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || name[1] != '@' || !sp_sym_plain_name_p(name + 2, FALSE) ||
-      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
-    sp_raise_cls("NameError", (sp_exc_stage_recv(klass), sp_exc_stage_name(name),
-                               sp_sprintf("'%s' is not allowed as a class variable name", name)));
+      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name)) {
+    /* (concatenated: a name's NUL is part of the message) */
+    const char *msg = sp_str_concat(sp_str_concat(&("\xff" "'")[1], name),
+                                    &("\xff" "' is not allowed as a class variable name")[1]);
+    SP_GC_ROOT_STR(msg);
+    sp_exc_stage_recv(klass);
+    if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name); else sp_exc_stage_name_str(name);
+    sp_raise_cls("NameError", sp_exc_msg_given(msg));
+  }
   return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
@@ -14052,6 +14101,7 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 /* a blockless each, each_entry or reverse_each on a boxed receiver, with
    no size over a String Range or one of the program's objects (sp_poly_cold.c) */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m);
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m);
 /* ...and on a Range of the program's objects, an endless one walked lazily
    by succ (sp_poly_cold.c) */
 sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m);
@@ -14744,6 +14794,9 @@ sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
+/* An argument of Enumerator::Lazy#zip walked as it is read: anything with
+   an #each (sp_poly_lazy_src), and CRuby's TypeError for anything else */
+sp_Enumerator *sp_lazy_zip_src(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a

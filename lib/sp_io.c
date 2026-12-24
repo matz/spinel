@@ -2104,16 +2104,14 @@ sp_IntArray *sp_File_set_winsize(sp_File *f, sp_IntArray *size) {
    obj - sizeof(sp_gc_hdr) and calls the scan pointer read out of it (#3410).
 
    Give them the tag the collector already reads as "static storage, leave it
-   alone", the same one a rodata string literal carries. The mark then returns
-   before it can walk a header that was never written. The eight-byte lead-in
-   puts that byte immediately before the struct; sp_File begins with a pointer,
-   so the compiler adds no padding of its own, and the assertion pins it. */
-typedef struct { unsigned char lead[8]; sp_File f; } sp_StaticFile;
-_Static_assert(offsetof(sp_StaticFile, f) == 8, "the skip tag must sit immediately before the sp_File");
-#define SP_STATIC_FILE_LEAD { 0, 0, 0, 0, 0, 0, 0, 0xff }
+   alone", the same one a rodata string literal carries, in the last byte of a
+   whole header (sp_static_gc_hdr): the mark returns at the byte, and freeze
+   and frozen? have a header of the stream's own. */
+typedef struct { sp_static_gc_hdr g; sp_File f; } sp_StaticFile;
+_Static_assert(offsetof(sp_StaticFile, f) == sizeof(sp_gc_hdr), "the header must sit immediately before the sp_File");
 
 sp_File *sp_io_stdout(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDOUT>"), SPL("w") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDOUT>"), SPL("w") } };
   if (!s.f.fp) s.f.fp = stdout;
   return &s.f;
 }
@@ -2234,13 +2232,13 @@ void sp_io_stdout_rest(const char *s, size_t n, int nl, size_t put, int err) {SP
 }
 
 sp_File *sp_io_stderr(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDERR>"), SPL("w") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDERR>"), SPL("w") } };
   if (!s.f.fp) { s.f.fp = stderr; s.f.sync_on = 1; }   /* sync, as in CRuby; stdio starts stderr unbuffered */
   return &s.f;
 }
 
 sp_File *sp_io_stdin(void) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("<STDIN>"), SPL("r") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("<STDIN>"), SPL("r") } };
   if (!s.f.fp) s.f.fp = stdin;
   return &s.f;
 }
@@ -2249,7 +2247,7 @@ sp_File *sp_io_stdin(void) {
    chomp: (sp_argf_gets_limit). Another stream (NULL once one ends) starts it
    afresh. */
 sp_File *sp_io_argf(FILE *fp) {
-  static sp_StaticFile s = { SP_STATIC_FILE_LEAD, { NULL, SPL("ARGF"), SPL("r") } };
+  static sp_StaticFile s = { SP_STATIC_GC_HDR_INIT, { NULL, SPL("ARGF"), SPL("r") } };
   if (s.f.fp != fp) {
     sp_File z = { fp, SPL("ARGF"), SPL("r") };
     s.f = z;
@@ -6570,6 +6568,12 @@ static void sp_sock_msg_wait(sp_File *f, short events, double deadline, int *wai
   }
   sp_io_wait_deadline(f, events, deadline);
 }
+/* the flag of a control list cut short; WASI's sockets carry none */
+#ifdef MSG_CTRUNC
+#define SP_MSG_CTRUNC MSG_CTRUNC
+#else
+#define SP_MSG_CTRUNC 0
+#endif
 /* recvmsg(maxmesglen, flags, maxcontrollen) -> [message, sender Addrinfo,
    flags], or nil for a connection at its end. A negative length is nil's: it
    starts at 4096 bytes and, for a socket that keeps message boundaries,
@@ -6651,7 +6655,7 @@ sp_RbVal sp_sock_recvmsg(sp_File *f, sp_int maxdata, sp_int flags, sp_int maxctl
       }
       /* (room left beside a truncated list is the descriptor limit's doing,
          which no longer buffer helps) */
-      if (grow_ctl && (rflags & MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
+      if (grow_ctl && (rflags & SP_MSG_CTRUNC) && !(clen > CTL_ROOM && got_ctl < clen - CTL_ROOM) &&
           clen <= SP_IO_STR_MAX_LEN / 4) {
         clen *= 2;
         ctl = NULL;
@@ -7511,6 +7515,7 @@ void sp_File_set_binmode(sp_File *f) { SP_IO_OPEN(f); f->bin_flag = 1; f->ext_en
 /* The handle flags codegen used to read straight off the struct (#2792,
    #3131): a closed handle answers IOError for them as for everything else.
    #sync= keeps the flush a truthy value implies (#4229). */
+sp_int sp_last_lineno;
 sp_int sp_File_lineno(sp_File *f) { sp_io_check_readable(f); return f->lineno; }
 sp_int sp_File_set_lineno(sp_File *f, sp_int n) { SP_IO_OPEN(f); f->lineno = n; return n; }
 sp_bool sp_File_sync_p(sp_File *f) { SP_IO_OPEN(f); return (f->is_sock || f->sync_on) ? 1 : 0; }

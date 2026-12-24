@@ -2688,7 +2688,7 @@ static int emit_kind_array_iter_call(Compiler *c, int id, Buf *b, const NodeTabl
            answers true) */
         int all = sp_streq(name, "all?"), one = sp_streq(name, "one?");
         /* (a Regexp's match sets $~, as the literal's arm does) */
-        buf_printf(b, " if (%ssp_poly_case_eq%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "_match" : "", tv);
+        buf_printf(b, " if (%s%s(_t%d, ", all ? "!" : "", cat == TY_REGEX ? "sp_poly_case_eq_match" : cat == TY_POLY ? pattern_eqq_fn() : "sp_poly_case_eq", tv);
         emit_elem_boxed_text(c, recv, rt, arr, idx, b);
         if (one) buf_printf(b, ") && ++_t%d > 1) break;", tc);
         else     buf_printf(b, ")) { _t%d++; break; }", tc);
@@ -3352,6 +3352,15 @@ else {
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti);
     if (first) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
     buf_puts(b, "; ");
+    if (nt_argv_has_splat(nt, argv, argc)) {
+      int ta = ++g_tmp, i = ++g_tmp;
+      emit_splat_args(c, ta, first, argc, argv, b);
+      buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", t, t);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++) ", i, i, ta, i);
+      buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + _t%d, sp_PolyArray_get(_t%d, _t%d)); ", t, ti, ti, ti, i, ta, i);
+      buf_printf(b, "_t%d; })", t);
+      { *out = 1; return 1; }
+    }
     for (int a = first; a < argc; a++) emit_root_boxed_node(c, argv[a], vbase + a, " ", b);
     for (int a = first; a < argc; a++)
       buf_printf(b, "sp_PolyArray_insert(_t%d, _t%d < 0 ? _t%d : _t%d + %d, _t%d); ", t, ti, ti, ti, a - first, vbase + a);
@@ -8697,6 +8706,15 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
                  re_pat_name(pi), r, re_pat_name(pi), tnm);
     }
   }
+  else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0 && repr_as_ty(c, argv[1]) == TY_POLY) {
+    /* s[/re/, k] with k boxed: once the pattern matches, a String or a Symbol names a group, anything else is
+       the index its Integer conversion gives (sp_re_last_group_v, as CRuby reads the backref after the search) */
+    int pi = re_lit_index(c, argv[0]);
+    int tk = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tk); emit_boxed(c, argv[1], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_re_match(%s, %s) >= 0 ? sp_re_last_group_v(_t%d) : NULL; })",
+               tk, re_pat_name(pi), r, tk);
+  }
   else if ((is_slice_alias(name)) && argc == 2 && re_lit_index(c, argv[0]) >= 0) {
     /* s[/re/, n] -> capture group n (0 = whole match), or nil */
     int pi = re_lit_index(c, argv[0]);
@@ -9953,7 +9971,26 @@ static int emit_scalar_recv_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   /* a receiver that can be nil is rendered as its unwrapped oint, never as
      the checked plain read: the `$N` arms take the oint back out of it */
   if (!rs.p && (ty_is_int_or_float(rt)) && repr_opt_producer(c, recv)) {
-    buf_printf(&rs, "%s(", oint_arg(rt)); emit_oint_expr(c, recv, rt, &rs); buf_puts(&rs, ")");
+    Buf pre = {0}, v = {0}, *saved = cg_pre_capture(&pre);
+    emit_oint_expr(c, recv, rt, &v);
+    cg_pre_restore(saved);
+    NodeKind rk = nt_kind(nt, recv);
+    if (pre.p && (rk == NK_BeginNode || rk == NK_ParenthesesNode || rk == NK_IfNode || rk == NK_UnlessNode ||
+                  rk == NK_CaseNode || rk == NK_CaseMatchNode || rk == NK_RescueModifierNode)) {
+      /* (a receiver that hoists statements runs once: it is held, and a later rendering reads the temp) */
+      int t = ++g_tmp;
+      buf_puts(g_pre, pre.p);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "%s _t%d = %s;\n", oint_ctype(rt), t, v.p);
+      ran_first_bind_o(recv, t, -1, 1);
+      buf_printf(&rs, "%s(_t%d)", oint_arg(rt), t);
+    }
+    else {
+      if (pre.p) buf_puts(g_pre, pre.p);
+      buf_printf(&rs, "%s(%s)", oint_arg(rt), v.p);
+    }
+    free(pre.p);
+    free(v.p);
   }
   if (!rs.p) emit_expr(c, recv, &rs);
   const char *r = rs.p ? rs.p : "";
@@ -10496,7 +10533,8 @@ static int emit_scalar_call_arms(Compiler *c, int id, Buf *b) {
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = comp_recv_type(c, recv);
   TyKind a0 = argc >= 1 ? repr_as_ty(c, argv[0]) : TY_UNKNOWN;
-  { int r; if (emit_scalar_recv_arms(c, id, b, nt, name, recv, argc, argv, rt, a0, &r)) return r; }
+  { int r, mark = g_argov.n, got = emit_scalar_recv_arms(c, id, b, nt, name, recv, argc, argv, rt, a0, &r);
+    g_argov.n = mark; if (got) return r; }
   return 0;
 }
 
@@ -10687,6 +10725,7 @@ static void emit_struct_recv_root(Compiler *c, int recv, int t, Buf *b) {
 static void emit_struct_member_value(Compiler *c, TyKind mt, TyKind vt, const char *vtxt, Buf *b) {
   int mt_h = repr_storage_is_handle(mt);
   if (mt == TY_POLY) { buf_puts(b, vtxt); return; }
+  if (mt == TY_BIGINT) { buf_printf(b, "sp_poly_as_bigint_or_nil(%s)", vtxt); return; }
   int str = ty_is_string(mt);
   /* A nil member unboxes to a null String handle. */
   Buf u; memset(&u, 0, sizeof u);
@@ -11988,6 +12027,9 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
         if (mt == TY_POLY && !val_boxed) {
           emit_boxed(c, val, b);  /* box a concrete value into a poly member */
         }
+        else if (mt == TY_BIGINT && val_boxed) {
+          buf_puts(b, "sp_poly_as_bigint_or_nil("); emit_expr(c, val, b); buf_puts(b, ")");
+        }
         else if (mt != TY_POLY && val_boxed) {
           const char *mtn = c_type_name(mt);
           if (mt_h) {
@@ -12006,6 +12048,7 @@ static int emit_struct_recv_call(Compiler *c, int id, Buf *b, const NodeTable *n
           else emit_expr(c, val, b);
         }
         else if (mt_h) emit_strbuf_handle_of(c, val, b);
+        else if (mt == TY_BIGINT && ty_is_numeric(repr_as_ty(c, val))) emit_bigint_operand(c, val, b);
         /* (an object of a class below the member's: the store spells the cast) */
         else emit_expr_slot(c, val, mt, b);
       }
@@ -17678,7 +17721,9 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     break;
   }
   case P0_FREEZE:
-    if (!user_defines_or_reads(c, name) || (user_defines_calls_super(c, name) && !user_plain_class_defines(c, name))) {
+    /* (a class value with a class method of the name, `def self.freeze`, takes the class-method dispatch, as nil? does) */
+    if ((!user_defines_or_reads(c, name) || (user_defines_calls_super(c, name) && !user_plain_class_defines(c, name))) &&
+        (g_arm.builtin_arm || g_cg.fn.cls_tag_skip == id || !cplan_boxed_cmethod(c, id, name))) {
       /* a reopened Object#freeze is the freeze of a boxed value, but for a String, an Array, a Hash and a Module,
          which have their own */
       int ofz = -1;

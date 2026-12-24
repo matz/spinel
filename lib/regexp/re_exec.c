@@ -2893,8 +2893,13 @@ mrb_re_rexec(mrb_state *mrb, const mrb_regexp_pattern *pat,
   /* With a \K the search runs into a buffer that also holds its pair, where
      keep_apply() leaves the start of the attempt: that is the position the
      walk below steps from, group 0 having moved to where the \K stood. */
-  int full[RE_MAX_CAPTURES * 2 + 2];
-  int last[RE_MAX_CAPTURES * 2 + 2];
+  int room = pat->num_captures * 2 + 2;
+  int full_fix[RE_FIXED_CAPTURES * 2 + 2], last_fix[RE_FIXED_CAPTURES * 2 + 2];
+  int *full = full_fix, *last = last_fix;
+  if (pat->num_captures > RE_FIXED_CAPTURES) {
+    full = (int *)__builtin_alloca(sizeof(int) * (size_t)room);
+    last = (int *)__builtin_alloca(sizeof(int) * (size_t)room);
+  }
   int *user = captures;
   int user_size = captures_size;
   if (pat->keep_slot) {

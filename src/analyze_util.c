@@ -3254,7 +3254,9 @@ int lazy_stage_name(const char *nm) {
     "map", "collect", "select", "filter", "find_all", "reject",
     "take_while", "drop_while", "filter_map", "flat_map", "collect_concat",
     /* blockless counter / grouping stages (LAZY_COUNTER_STAGE) */
-    "take", "drop", "each_slice", "each_cons", NULL };
+    "take", "drop", "each_slice", "each_cons",
+    /* value stages the pipeline fuses (OP_COMPACT, OP_UNIQ, OP_ZIP) */
+    "compact", "uniq", "zip", NULL };
   if (!nm) return 0;
   return str_in(nm, ST);
 }
@@ -8356,19 +8358,20 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     }
     goto found;
   }
+  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
+     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
+     TOP-LEVEL def, not in the object's own class chain, so resolve it there
+     (a class method's self too, a class's own reader's) */
+  int an = 0;
+  const int *av = call_args(nt, node, &an);
+  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
+    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   /* `self.method(:m)` in a class method: self is the class */
   if (nt_kind(nt, recv) == NK_SelfNode) {
     Scope *ss = comp_scope_of(c, node);
     if (ss && ss->is_cmethod && ss->class_id >= 0) { k = ss->class_id, side = 1; goto found; }
   }
   TyKind rt = infer_type(c, recv);
-  /* a receiver whose method() was retargeted at a synthesized __bam_* wrapper
-     (desugar_builtin_method_obj) -- for an object accessor the wrapper is a
-     TOP-LEVEL def, not in the object's own class chain, so resolve it there. */
-  int an = 0;
-  const int *av = call_args(nt, node, &an);
-  if (an >= 1 && bam_wrapper_symbol(nt, av[0]))
-    return call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
@@ -9065,7 +9068,9 @@ int method_recv_stamped(Compiler *c, int recv) {
 static int bam_owner_unknown(Compiler *c, int mi) {
   int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
   const char *bn;
-  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn;
+  /* (a boxed receiver's wrapper stamps the owner of the class the receiver has at run time:
+     emit_poly_owner_by_recv) */
+  return dn >= 0 && nt_str(c->nt, dn, "bam_sym") && bam_owner(c, mi, &bn) < 0 && !bn && !bam_poly_wrapper(c, mi);
 }
 
 /* Is the Method wrapper mi makes read by the call it is the receiver of and
@@ -10778,7 +10783,8 @@ static int list_self_at(Compiler *c, int id, int *head) {
   return list_self_cm_at(c, id, head, &cm) && !cm;
 }
 /* ...and one in the body of a class method of that class or module (`def self.m`, a def in `class << self`), whose
-   self is the class the method is called on, the class or one below it, or the module (*cm 1) */
+   self is the class the method is called on, the class or one below it, or the module (*cm 1), or in a method of
+   Module, Class or a module, whose self is the class of the scope (*cm 2) */
 static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver"), sdef = 0;
@@ -10792,7 +10798,12 @@ static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
     if (k == NK_ClassNode || k == NK_ModuleNode) {
       int cp = nt_ref(nt, p, "constant_path");
       if (head) *head = cp;
-      return cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) && !sdef;
+      if (cp < 0 || !nt_is_const_ref_kind(nt_kind(nt, cp))) return 0;
+      if (!sdef) return 1;
+      /* (a method of Module, Class or a module: a list on its self runs where self is a class) */
+      const char *cn = nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+      *cm = 2;
+      return k == NK_ModuleNode ? !cn || !is_object_root(cn) : cn && (sp_streq(cn, "Module") || sp_streq(cn, "Class"));
     }
     /* (the class method's def: on self, or in a `class << self` body) */
     if (k == NK_DefNode && !*cm && !sdef) {
@@ -10828,6 +10839,13 @@ static int list_self_cm_at(Compiler *c, int id, int *head, int *cm) {
       }
       p = call;   /* (on self: the self around the call) */
     }
+    /* (...and the copy of one that a class has of its own, which no statement holds) */
+    if (par[p] < 0) {
+      const Scope *s = comp_scope_of(c, id);
+      if (!s || !s->is_cmethod || s->class_id < 0) return 0;
+      *cm = 2;
+      return 1;
+    }
   }
   return 0;
 }
@@ -10841,7 +10859,15 @@ int list_recv_static_ci(Compiler *c, int id) {
 int list_cmethod_class(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), head = -1, cm = 0;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) return -1;
-  return list_self_cm_at(c, id, &head, &cm) && cm ? class_recv_static_ci(c, head) : -1;
+  if (!list_self_cm_at(c, id, &head, &cm) || !cm) return -1;
+  if (cm == 1) return class_recv_static_ci(c, head);
+  const Scope *s = comp_scope_of(c, id);
+  return s && s->is_cmethod ? s->class_id : -1;
+}
+/* See analyze_internal.h. */
+int list_module_method(Compiler *c, int id) {
+  int cm = 0;
+  return list_self_cm_at(c, id, NULL, &cm) && cm == 2;
 }
 /* See analyze_internal.h. */
 int list_chain_shape(const NodeTable *nt, int id) {

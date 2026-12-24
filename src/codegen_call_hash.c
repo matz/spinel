@@ -38,7 +38,7 @@ int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d); if (sp_poly_rb_equal(_t%d, _t%d)) _t%d++; } _t%d; })", tp, tp, tv, tc2, tc2);
   else {
     Buf t = {0};
-    buf_printf(&t, "sp_poly_case_eq(_t%d, _t%d)", tv, tp);
+    buf_printf(&t, "%s(_t%d, _t%d)", pattern_eqq_fn(), tv, tp);
     buf_printf(b, " SP_GC_ROOT_RBVAL(_t%d);", tp);
     emit_quantifier_test(x->name, t.p, tc2, b);
     buf_puts(b, " }");
@@ -64,7 +64,7 @@ int emit_op_hash_pattern_all(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = 0;", tpat, tc);
   buf_printf(b, " for (sp_int _t%d = 0; _t%d < _t%d->len; _t%d++)", ti, ti, tp, ti);
   Buf t = {0};
-  buf_printf(&t, "sp_poly_case_eq(_t%d, _t%d->data[_t%d])", tpat, tp, ti);
+  buf_printf(&t, "%s(_t%d, _t%d->data[_t%d])", pattern_eqq_fn(), tpat, tp, ti);
   emit_quantifier_test("all?", t.p, tc, b);
   emit_quantifier_answer("all?", tc, b);
   free(t.p);

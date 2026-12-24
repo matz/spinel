@@ -1770,6 +1770,64 @@ int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b) {
   return 1;
 }
 
+/* Does the clone mi call super? A bare super to the builtin copy stands as
+   self.clone here. */
+static int clone_calls_super(Compiler *c, int mi) {
+  if (scope_calls_super(c, mi)) return 1;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && nt_kind(c->nt, r) == NK_SelfNode && nt_name_is(c->nt, id, SYM_CLONE) &&
+        comp_scope_of(c, id) == &c->scopes[mi]) return 1;
+  }
+  return 0;
+}
+/* Is class k one of the program's whose objects run a clone it defines?
+   With a literal freeze: (lit), a clone which calls super is left to the
+   runtime's copy: the super of a clone takes no keyword here. */
+static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
+  if (class_is_builtin_reopen(c, k)) return 0;
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, k, "clone", 0, &ml);
+  return mi >= 0 && !(lit && clone_calls_super(c, mi));
+}
+static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */
+
+/* x.clone(freeze: _) on a boxed x: an object of a class with its own clone
+   takes the call, any other value is copied by the runtime. The keyword is
+   the node `fval`, or `fz` (1, 0, -1 for nil) where it is -1. */
+static void emit_boxed_clone_freeze(Compiler *c, int id, int recv, int fval, int fz, Buf *b) {
+  int own = 0;
+  for (int k = 0; k < c->nclasses && !own; k++) own = class_has_own_clone(c, id, k, fval < 0);
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  if (own) {
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && (0", tv);
+    for (int k = 0; k < c->nclasses; k++)
+      if (class_has_own_clone(c, id, k, fval < 0)) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+    buf_puts(b, ")) ? ({ ");
+    Buf pre = {0, 0, 0}, call = {0, 0, 0};
+    Buf *sv_pre = g_pre; g_pre = &pre;
+    int vs = view_bind_temp(recv, tv), sv_id = g_clone_dispatch_id;
+    g_clone_dispatch_id = id;
+    emit_boxed(c, id, &call);
+    g_clone_dispatch_id = sv_id;
+    view_unbind(vs);
+    g_pre = sv_pre;
+    if (pre.p) buf_puts(b, pre.p);
+    buf_printf(b, " %s; }) : ", call.p);
+    free(pre.p); free(call.p);
+  }
+  /* (the keyword's own prelude stays in this branch, so it runs once) */
+  Buf pre = {0, 0, 0}, kw = {0, 0, 0};
+  Buf *sv_pre = g_pre; g_pre = &pre;
+  if (fval < 0) buf_printf(&kw, "%d", fz);
+  else { buf_puts(&kw, "sp_clone_freeze_kw("); emit_boxed(c, fval, &kw); buf_puts(&kw, ")"); }
+  g_pre = sv_pre;
+  buf_printf(b, "({ %s sp_poly_clone_freeze(_t%d, %s); }); })", pre.p ? pre.p : "", tv, kw.p);
+  free(pre.p); free(kw.p);
+}
+
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc) {
   enum {
     FDM_NONE = 0,
@@ -2117,6 +2175,10 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         class_recv_user_cmethod(c, id, recv, name) >= 0) &&
       !(!cplan_builtin_call(c, id) && argc == 0 && repr_of(c, recv).kind == RK_BOXED && user_defines_or_reads(c, name) &&
         (!is_itself_name(name) || !user_defines_calls_super(c, name))) &&
+      /* (a boxed receiver that may hold a class with a class method of the name, `def self.dup`, beside a class
+         whose instance method of it is never made: the class-method dispatch's) */
+      !(!cplan_builtin_call(c, id) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED && !g_arm.builtin_arm &&
+        g_cg.fn.cls_tag_skip != id && cplan_boxed_cmethod(c, id, name)) &&
       /* main is an Object: a method Object's chain holds (a module
          `Object.include` gave it, `Mine#clone`) answers ahead of Kernel's */
       !(!cplan_builtin_call(c, id) && nt_kind(nt, recv) == NK_SelfNode && self_is_main_raw(c, recv) &&
@@ -2260,15 +2322,17 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     /* clone(freeze: <literal>) on a poly receiver: the immutability of the
        runtime value decides whether `freeze: false` raises, so dispatch on the
        tag at runtime (#3033) */
-    if (argc0 == 1 && fdm == FDM_CLONE && recv_tr.kind == RK_BOXED) {
+    if (argc0 == 1 && fdm == FDM_CLONE && recv_tr.kind == RK_BOXED && g_clone_dispatch_id != id) {
       int cn; const int *cv = nt_call_args(nt, id, &cn);
       if (cn == 1 && cv && nt_kind(nt, cv[0]) == NK_KeywordHashNode) {
         int fval = kwh_lookup(nt, cv[0], "freeze");
         NodeKind fk = fval >= 0 ? nt_kind(nt, fval) : NK_NONE;
-        if (fk == NK_FalseNode || fk == NK_TrueNode || fk == NK_NilNode) {
-          int fz = fk == NK_FalseNode ? 0 : fk == NK_TrueNode ? 1 : -1;
-          buf_puts(b, "sp_poly_clone_freeze("); emit_expr(c, recv, b);
-          buf_printf(b, ", %d)", fz);
+        /* (a value known only at run time, where a program's clone keeps the call from being split over its
+           values: true, false or nil, checked as it runs) */
+        int lit = fk == NK_FalseNode || fk == NK_TrueNode || fk == NK_NilNode;
+        if (lit || fval >= 0) {
+          emit_boxed_clone_freeze(c, id, recv, lit ? -1 : fval,
+                                  fk == NK_FalseNode ? 0 : fk == NK_TrueNode ? 1 : -1, b);
           return 1;
         }
       }
@@ -3105,8 +3169,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            class the way CRuby does -- a Regexp matches, a Range covers, a
            Class tests membership. Plain equality answered false for all of
            them (#3963). */
-        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body) */
-        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) ? "" : "_match", tp3);
+        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body but a
+           quantifier's) */
+        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) && !scope_is_quantifier_body(c, comp_scope_of(c, id)) ? "" : "_match", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
       emit_unbox_text(c, repr_as_ty(c, id), pb3.p ? pb3.p : "sp_box_nil()", b);
@@ -3402,8 +3467,9 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
     int ac0 = 0; const int *av0 = call_args(nt, id, &ac0);
     switch (OBJ_NAME_OP(imm_ops, nm0)) {
     case IMM_CMP:
-      /* true <=> true is 0; nil <=> nil is 0; any other bool/nil pairing is nil */
-      if (ac0 == 1 && (rt0 == TY_BOOL || rt0 == TY_NIL)) {
+      /* true <=> true is 0; nil <=> nil is 0; any other bool/nil pairing is nil (a NilClass#<=> of the program's
+         answers for nil) */
+      if (ac0 == 1 && (rt0 == TY_BOOL || (rt0 == TY_NIL && cplan_core_method(c, id, CORE_NILCLASS, nm0) < 0))) {
         Repr at0r = repr_of(c, av0[0]);
         TyKind at0 = at0r.as_ty;
         if (rt0 == TY_BOOL && at0 == TY_BOOL) {

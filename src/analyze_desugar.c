@@ -15817,6 +15817,8 @@ static VoAction dsend_recv_unsettled_node(VoWalk *w, int n, int depth, void *ud)
   case NK_TrueNode: case NK_FalseNode: case NK_InterpolatedStringNode: case NK_RangeNode: case NK_HashNode:
     return VO_STOP_0;
   case NK_LocalVariableReadNode:
+    /* (a block's parameter has no write to follow: `objs.each { |o| [o, 1][0].send(n) }`) */
+    return infer_type(c, n) == TY_UNKNOWN ? VO_STOP_1 : VO_CONT;
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
   case NK_AndNode: case NK_OrNode:

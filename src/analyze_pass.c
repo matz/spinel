@@ -1484,13 +1484,15 @@ static const NodeKind ivn_write_kinds[5] = {
   NK_InstanceVariableOperatorWriteNode, NK_InstanceVariableTargetNode};
 
 static void ivn_reset(IvnSet *v) {
+  /* (the set's own copies: inherit_members frees and replaces a class's ivar names) */
+  for (int i = 0; i < v->names.n; i++) free((char *)v->names.key[i]);
   anh_free(&v->names); free(v->head); free(v->cls); free(v->next);
   memset(v, 0, sizeof *v);
 }
 
 static void ivn_note(IvnSet *v, const char *nm, int cls) {
   int k = anh_find(&v->names, nm);
-  if (k < 0) { anh_add(&v->names, nm); k = anh_find(&v->names, nm); }
+  if (k < 0) { anh_add(&v->names, sp_xstrdup(nm)); k = anh_find(&v->names, nm); }
   if (k >= v->hcap) {
     int nc = v->hcap ? v->hcap * 2 : 64;
     while (nc <= k) nc *= 2;

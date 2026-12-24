@@ -11974,6 +11974,26 @@ static int mixin_cell_set_before(Compiler *c, int cell, int stmt) {
   if (at < 0 || stmt < 0 || elab_point_may(c, at) || elab_point_partial(c, at)) return 0;
   return elab_cmp(elab_point_of(c, at), elab_point_of(c, stmt)) == PROG_BEFORE;
 }
+/* Has the mixin statement that made cell `cell`, one that may not run, run before statement stmt where it ran? */
+static int mixin_cell_ahead_may(Compiler *c, int cell, int stmt) {
+  const struct CellWrites *cw = &c->cell_writes;
+  int at = cell > 0 && cell < cw->nat ? cw->at[cell] : -1;
+  if (at < 0 || stmt < 0 || !(elab_point_may(c, at) || elab_point_partial(c, at))) return 0;
+  return elab_cmp(elab_point_of(c, at), elab_point_of(c, stmt)) == PROG_BEFORE;
+}
+/* The cells of an include's copies of a module's guarded copies whose module's include may not have run before it
+   (mixin_cell_ahead_may): each set where the include runs if the module's cell is, in pairs of the copy's cell and
+   the module's. Gathered by include_module_methods for the include process_include_body writes. */
+static int *g_conj_cells, g_nconj_cells, g_cconj_cells;
+static int conj_cell_for(Compiler *c, int mcell) {
+  for (int i = 0; i + 1 < g_nconj_cells; i += 2) if (g_conj_cells[i + 1] == mcell) return g_conj_cells[i];
+  if (g_nconj_cells + 2 > g_cconj_cells)
+    g_conj_cells = sp_xrealloc(g_conj_cells, sizeof(int) * (size_t)(g_cconj_cells = g_cconj_cells ? 2 * g_cconj_cells : 8));
+  int x = ++c->n_prepend_cells;
+  g_conj_cells[g_nconj_cells++] = x;
+  g_conj_cells[g_nconj_cells++] = mcell;
+  return x;
+}
 /* May the body at node remove a method it does not name as the record reads it: a remove_method or undef_method
    of a name that is no literal, one sent, or a send of a computed name? */
 static int body_removes_unread(const NodeTable *nt, int node) {
@@ -12355,7 +12375,12 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
     else if (vguard >= 0) { dst->mixin_guarded = c->scopes[vguard].mixin_guarded; dst->guard_behind = c->scopes[vguard].guard_behind; }
     else if (src->mixin_guarded && !alias_only && !viasuper) {
       int dm = mixin_def_module(c, src);
-      dst->mixin_guarded = late_inc ? prepend_cell(c, &cells[dm >= 0 ? dm : mod_id]) : src->mixin_guarded; dst->guard_behind = -1 - src->guard_behind;
+      /* (one whose module's include may not have run, ahead of this include: both must have run, a cell this
+         include sets where the module's is set, conj_cell_for) */
+      int conj = guard && cells && !late_inc && src->shadow && mixin_cell_ahead_may(c, src->mixin_guarded, stmt);
+      dst->mixin_guarded = late_inc ? prepend_cell(c, &cells[dm >= 0 ? dm : mod_id])
+                         : conj ? conj_cell_for(c, src->mixin_guarded) : src->mixin_guarded;
+      dst->guard_behind = -1 - src->guard_behind;
     }
     /* (a clone of the module's method behind its guarded copies is one too: a lookup past it finds what the class's
        own super does, guard_behind_finds_none) */
@@ -12528,6 +12553,7 @@ static BodyMix *body_mixins(Compiler *c, int ci, int body, int only_stmt, unsign
 
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell);
 static int prepend_cell_write_at(Compiler *c, int late, int list, int stmt, int cell, int after);
+static void prepend_cell_write_if(Compiler *c, int late, int list, int stmt, int cell, int if_cell);
 static int prepend_cell(Compiler *c, int *cell);
 static void cell_writes_defer(Compiler *c);
 static void cell_writes_flush(Compiler *c);
@@ -13122,6 +13148,7 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     if (mx[j].conditional) ensure_module_attr_defs(c, mod_id), ensure_module_alias_defs(c, mod_id);
     int s0 = c->nscopes;
     int plain = (here && !guard) || unplaced;
+    g_nconj_cells = 0;
     include_module_methods(c, ci, mod_id, guard, plain, cells, mx[j].stmt);
     for (int s = s0; plain && s < c->nscopes; s++)
       if (c->scopes[s].class_id == ci && c->scopes[s].is_include_copy) { c->scopes[s].mixin_unversioned = 1; comp_touch_scope_shape(c, s); }
@@ -13132,6 +13159,8 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        of them sets that one's alone */
     for (int k = 0; cells && k < c->nclasses; k++)
       if (cells[k]) prepend_cell_write_at(c, jlate, list, mx[j].stmt, cells[k], mx[j].body > 0 ? 0 : 1);
+    for (int k = 0; k + 1 < g_nconj_cells; k += 2) prepend_cell_write_if(c, jlate, list, mx[j].stmt, g_conj_cells[k], g_conj_cells[k + 1]);
+    g_nconj_cells = 0;
     if (guard && mx[j].body > 0) nt_node_set_int((NodeTable *)nt, mx[j].stmt, "body_mixin_guarded", 1);
     free(cells);
   }
@@ -16516,6 +16545,23 @@ static int prepend_cell_write_at(Compiler *c, int late, int list, int stmt, int 
 }
 static void prepend_cell_write(Compiler *c, int late, int list, int after, int cell) {
   prepend_cell_write_at(c, late, list, after, cell, 1);
+}
+/* prepend_cell_write_at's write of cell, after statement stmt, where cell if_cell is set (conj_cell_for) */
+static void prepend_cell_write_if(Compiler *c, int late, int list, int stmt, int cell, int if_cell) {
+  char name[32], iname[32];
+  ver_prepend_cell_name(cell, name);
+  ver_prepend_cell_name(if_cell, iname);
+  int g = ver_cell_put_if(c, name, iname, list, stmt, 1);
+  cell_write_note(c, g);
+  struct CellWrites *cw = &c->cell_writes;
+  if (cell >= cw->nat) {
+    int n = cell + 16;
+    cw->at = sp_xrealloc(cw->at, sizeof(int) * (size_t)n);
+    for (int i = cw->nat; i < n; i++) cw->at[i] = -1;
+    cw->nat = n;
+  }
+  if (cw->at[cell] < 0) cw->at[cell] = stmt;
+  prepend_cell_seed(c, late, cell);
 }
 
 /* Has module mod been prepended into class ci already: ci holds a copy

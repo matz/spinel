@@ -27,3 +27,12 @@ p v
 n = 0
 p "q1w2".gsub(/\d/) { n += 1; "N" }
 p n
+
+# reject keeps the element it yielded; select reads it again, as CRuby's
+r = [1, 2, 3]
+p(r.reject { |x| r.replace([5, 6]) if x == 1; x.even? })
+q = [1, 2, 3]
+p(q.select { |x| q[0] = 9; x.odd? })
+c = [1, 2, 3]
+p(c.reject { |x| c[0] = 7; false })
+p [1, 2, 3, 4].reject(&:even?)

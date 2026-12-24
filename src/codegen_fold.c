@@ -6938,6 +6938,18 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
 
   int bodyIndent = g_indent + 1;
   int innerIndent = use_shadow ? bodyIndent + 1 : bodyIndent;
+  /* reject keeps the element it yielded (CRuby's ary_reject; select reads
+     it again): a block that may change the receiver (`a.replace(...)`,
+     `a[0] = v`) changed what reading it after the block found, so it is
+     held as it is yielded */
+  int tsnap = 0;
+  if (!is_map && is_rej && !range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k)) {
+    for (int i = 0; i < bn && !tsnap; i++) if (subtree_has_side_effect(c, bb[i])) tsnap = ++g_tmp;
+    if (tsnap) {
+      emit_indent(g_pre, bodyIndent);
+      buf_printf(g_pre, "%s _t%d = sp_%sArray_oget(_t%d, _t%d);\n", oint_ctype(et_elem), tsnap, k, trecv, ti);
+    }
+  }
   if (use_shadow) {
     emit_indent(g_pre, bodyIndent); buf_puts(g_pre, "{\n");
     emit_indent(g_pre, innerIndent);
@@ -7056,6 +7068,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
     /* a kept Integer or Float element is the receiver's, with its nil (the
        parameter may have been reassigned, or typed without the nil) */
+    else if (tsnap) buf_printf(g_pre, "sp_%sArray_push_o(_t%d, _t%d);\n", rk, tres, tsnap);
     else if (!range_recv && k && rk && sp_streq(rk, k) && is_numeric_literal_tag(k))
       buf_printf(g_pre, "sp_%sArray_push_o(_t%d, sp_%sArray_oget(_t%d, _t%d));\n", rk, tres, k, trecv, ti);
     else if (p0 && !boxed_cell && !splat_bound) {

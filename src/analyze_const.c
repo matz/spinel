@@ -849,6 +849,17 @@ void an_const_presence(Compiler *c) {
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     mark_subclass_presence_read(c, rn);
   }
+  /* Module#constants lists a class or module once its header (or the write that makes it) has run: a program
+     that lists constants asks the flag of each class another one holds as its constant */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "constants")) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->def_node >= 0 && ci->enclosing_class >= 0 && !ci->is_singleton_of && !is_builtin_reopen(ci->name)) ci->presence_read = 1;
+    }
+    break;
+  }
   /* ...and a `super` in a class method named subclasses reaches Class#subclasses
      of the receiving class, any class under the definer's: every subclass */
   NodeKind skinds[] = { NK_SuperNode, NK_ForwardingSuperNode };

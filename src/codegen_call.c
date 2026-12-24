@@ -3601,16 +3601,14 @@ static int class_path_constants(Compiler *c, int ci, const char **out, const cha
       class_stmt_const_names(c, nt, id, &nm, &sh);
       if (nm) n = add_listed_const(out, shown, n, nm, sh);
     }
-  for (int r = 0; r < nt_nroots(nt); r++) {   /* each file's top level */
-    int top = prog_root_stmts(c, r);
-    int sn = 0; const int *st = top >= 0 ? nt_arr(nt, top, "body", &sn) : NULL;
-    for (int k = 0; k < sn && n < max; k++) {
-      if (nt_kind(nt, st[k]) != NK_ConstantPathWriteNode) continue;
-      int t = nt_ref(nt, st[k], "target");
-      const char *nm = NULL, *sh = NULL;
-      if (t >= 0 && elab_const_write_owner(c, t) == ci) listed_value_const(c, t, &nm, &sh);
-      if (nm) n = add_listed_const(out, shown, n, nm, sh);
-    }
+  /* (a path write anywhere, under a condition or in a block too: one that has not run is left out where the list
+     runs by its constant's set flag, emit_class_constants_push_from) */
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, w) {
+    if (n >= max) break;
+    int t = nt_ref(nt, w, "target");
+    const char *nm = NULL, *sh = NULL;
+    if (t >= 0 && elab_const_write_owner(c, t) == ci) listed_value_const(c, t, &nm, &sh);
+    if (nm) n = add_listed_const(out, shown, n, nm, sh);
   }
   return n;
 }

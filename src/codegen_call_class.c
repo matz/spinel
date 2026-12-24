@@ -5438,6 +5438,16 @@ static int anon_struct_recv_ci(Compiler *c, int recv) {
 /* Push class CI's constant names (its ancestors' too when INHERIT) onto the
    PolyArray _t<TA>, as Module#constants lists them. SKIP_ERRNO leaves out
    CRuby's errno names (ENOENT), which sp_errno_constants() pushed already. */
+/* The program class ci holds as its constant shown (`class Line` in its body, `Geo::Line = Struct.new`), whose
+   creation flag says whether its header or write has run, or -1 */
+static int listed_const_class(Compiler *c, int ci, const char *shown) {
+  for (int k = 0; shown && k < c->nclasses; k++) {
+    if (c->classes[k].enclosing_class != ci || !an_class_presence_is_read(c, k)) continue;
+    const char *rn = class_ruby_name(c, k), *leaf = rn ? strrchr(rn, ':') : NULL;
+    if (rn && sp_streq(leaf ? leaf + 1 : rn, shown)) return k;
+  }
+  return -1;
+}
 static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int ta, int skip_errno, Buf *b) {
   /* (the list has no fixed size: a full buffer is read again at twice the size) */
   int cap = 128, n;
@@ -5456,6 +5466,11 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     /* a constant not assigned yet is not listed */
     HolderRef ch;
     if (holder_const_slot(c, -1, names[k], &ch) && const_has_flag(ch.lv)) buf_printf(b, " if (cst_%s__set)", names[k]);
+    /* (a class or module: once its header or the write that makes it has run) */
+    else {
+      int kc = listed_const_class(c, ci, shown[k]);
+      if (kc >= 0) buf_printf(b, " if (sp_class_present_%d)", kc);
+    }
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");

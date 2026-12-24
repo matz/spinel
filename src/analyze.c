@@ -42344,9 +42344,21 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
       for (int j = 0; j < nmn; j++) {
         int mn = boxed ? caps[j] : mns[j];
         int tmi = method_obj_target_mi(c, mn);
-        if (tmi >= 0 && !method_call_param_shift(c, mn, tmi) &&
-            (!boxed || method_takes_call_args(c, &c->scopes[tmi], id)))
-          changed |= mark_nullable_params_of_call(c, id, tmi);
+        if (tmi < 0) continue;
+        if (!method_call_param_shift(c, mn, tmi)) {
+          if (!boxed || method_takes_call_args(c, &c->scopes[tmi], id))
+            changed |= mark_nullable_params_of_call(c, id, tmi);
+        }
+        else if (!boxed && nt_ref(nt, mn, "receiver") >= 0) {
+          /* a builtin's wrapper takes the Method's receiver first, then what
+             the call passes (`floats.method(:push).call(nil_or_float)`) */
+          int n; const int *args = nt_call_args(nt, id, &n);
+          int *wa = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+          wa[0] = nt_ref(nt, mn, "receiver");
+          for (int k = 0; k < n; k++) wa[k + 1] = args[k];
+          changed |= mark_nullable_params_of_args(c, wa, n + 1, tmi);
+          free(wa);
+        }
       }
       free(mns);
     }

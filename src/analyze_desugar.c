@@ -16798,14 +16798,23 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
    a class below BasicObject alone (the helper is Object's), and not where
    the program defines one of the names where a builtin value finds it. */
 enum { DTB_AUTO_NAMES = 64 };
+/* The same for a send of a computed name on a receiver of no known class, whose arms are every class's names: each
+   such site held the whole program's (aasm's LiteralInvoker, six sites of 3,500 arms). Its helper is `__dtb send any`,
+   whose own send is lowered as the site's would be (dtb_any), so it takes no list of names. A site whose receiver
+   the class facts bound keeps its own, fewer, arms. */
+enum { DTB_ANY_NAMES = 256 };
+/* (one for the sites that pass a block and one for those that pass none: an arm given a block the site has not is no
+   plain write of an attribute, and no plain call of a method that takes none) */
+static const char dtb_any_cls[] = "any with block", dtb_any_nb_cls[] = "any";
+static int dtb_is_any(const char *cls) { return cls == dtb_any_cls || cls == dtb_any_nb_cls; }
 static void dtb_mm_name(Compiler *c, int mi, const char *nm);
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
 static int dsend_recv_unsettled(Compiler *c, int n);
-typedef struct { const char *cls; int pub; int scope, lowered, call; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
+typedef struct { const char *cls; int pub; int scope, lowered, call, recv; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
 static DtbHelper *g_dtb;
 static int g_ndtb, g_cdtb;
-static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
+static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
   int pub = sp_streq(sn, "public_send");
   for (int i = 0; i < g_ndtb; i++)
     if (sp_streq(g_dtb[i].cls, cls) && g_dtb[i].pub == pub) {
@@ -16816,6 +16825,9 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
       return i;
     }
   NodeTable *nt = (NodeTable *)c->nt;
+  /* (first of the helper's nodes: a fact is given to a node past those that have one) */
+  int rr = cdef_local(nt, "LocalVariableReadNode", "__dtb_r");
+  if (dtb_is_any(cls)) cls_fact_same(c, rr, site_recv);
   char hn[128];
   snprintf(hn, sizeof hn, "__dtb %s %s", pub ? "public_send" : "send", cls);
   int def = nt_new_node(nt, "DefNode");
@@ -16824,20 +16836,22 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
   int req[2] = { cdef_local(nt, "RequiredParameterNode", "__dtb_r"), cdef_local(nt, "RequiredParameterNode", "__dtb_m") };
   nt_node_set_arr(nt, params, "requireds", req, 2);
   nt_node_set_ref(nt, params, "rest", cdef_local(nt, "RestParameterNode", "__dtb_a"));
-  nt_node_set_ref(nt, params, "block", cdef_local(nt, "BlockParameterNode", "__dtb_b"));
+  int with_blk = cls != dtb_any_nb_cls;
+  if (with_blk) nt_node_set_ref(nt, params, "block", cdef_local(nt, "BlockParameterNode", "__dtb_b"));
   int sp = nt_new_node(nt, "SplatNode");
   nt_node_set_ref(nt, sp, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_a"));
   int av[2] = { cdef_local(nt, "LocalVariableReadNode", "__dtb_m"), sp };
   int args = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av, 2);
-  int ba = nt_new_node(nt, "BlockArgumentNode");
-  nt_node_set_ref(nt, ba, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_b"));
+  int ba = with_blk ? nt_new_node(nt, "BlockArgumentNode") : -1;
+  if (with_blk) nt_node_set_ref(nt, ba, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_b"));
   int call = nt_new_node(nt, "CallNode");
-  nt_node_set_ref(nt, call, "receiver", cdef_local(nt, "LocalVariableReadNode", "__dtb_r"));
+  nt_node_set_ref(nt, call, "receiver", rr);
   nt_node_set_str(nt, call, "name", pub ? "public_send" : "__send__");
   nt_node_set_ref(nt, call, "arguments", args);
-  nt_node_set_ref(nt, call, "block", ba);
+  if (with_blk) nt_node_set_ref(nt, call, "block", ba);
   nt_node_set_int(nt, call, "dtb_inner", 1);
+  if (dtb_is_any(cls)) nt_node_set_int(nt, call, "dtb_any", 1);
   nt_node_set_str(nt, def, "name", hn);
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", params);
@@ -16845,7 +16859,7 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
   int scope = synth_def_scope(c, -1, hn, def, run);
   SP_VEC_ENSURE(g_dtb, g_cdtb, g_ndtb + 1, 8);
   memset(&g_dtb[g_ndtb], 0, sizeof g_dtb[g_ndtb]);
-  g_dtb[g_ndtb].call = call;
+  g_dtb[g_ndtb].call = call; g_dtb[g_ndtb].recv = rr;
   g_dtb[g_ndtb].cls = cls; g_dtb[g_ndtb].pub = pub; g_dtb[g_ndtb].scope = scope; g_dtb[g_ndtb].name = sp_xstrdup(hn);
   return g_ndtb++;
 }
@@ -16860,7 +16874,7 @@ static int dtb_helper_of(Compiler *c, int id) {
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
    own. */
-static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, int nuse) {
+static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && nuse < DTB_AUTO_NAMES)) return 0;
@@ -16882,10 +16896,13 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, 
      splat them) */
   if (!spl) return 0;
   TyKind rt = infer_type(c, recv);
-  if (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv)) return 0;
+  /* (what its receiver may hold, the helper's send asks too: a class whose method_missing takes a name it has not) */
+  int any = computed && rt == TY_POLY && cls_fact_node(c, recv) &&
+            (mode == 1 || (nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv)));
+  if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
-  for (int k = 0; k < nuse; k++)
+  for (int k = 0; k < nuse && !any; k++)
     for (int si = an_scopes_named_first(c, use[k]); si >= 0; si = an_scopes_named_next(c, use[k], si)) {
       int k2 = c->scopes[si].class_id;
       if (comp_scope_is_prelude(c, si) || comp_scope_is_private_helper(c, si)) continue;
@@ -16894,16 +16911,19 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, 
       if (k2 < 0 || k2 >= c->nclasses || is_builtin_reopen(c->classes[k2].name) || core_class_ancestors(c->classes[k2].name))
         return 0;
     }
-  const char *bcls = builtin_class_of_type(rt);
+  const char *bcls = !any ? builtin_class_of_type(rt) : blk >= 0 ? dtb_any_cls : dtb_any_nb_cls;
   int pub = sp_streq(sn, "public_send");
-  for (int i = 0; i < g_ndtb; i++)
+  for (int i = 0; i < g_ndtb && any; i++)
+    if (g_dtb[i].cls == bcls && g_dtb[i].pub == pub && cls_fact_idx(c, g_dtb[i].recv) != cls_fact_idx(c, recv) &&
+        !(cls_fact_unbounded(c, g_dtb[i].recv) && cls_fact_unbounded(c, recv))) return 0;
+  for (int i = 0; i < g_ndtb && !any; i++)
     if (g_dtb[i].lowered && sp_streq(g_dtb[i].cls, bcls) && g_dtb[i].pub == pub)
       for (int k = 0; k < nuse; k++) if (!anh_has(&g_dtb[i].names, use[k])) return 0;
   const Scope *site = comp_scope_of(c, id);
   /* (the helper is a method of Object's, which a call in a class below BasicObject alone does not find) */
   if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id))) return 0;
-  int h = dtb_helper(c, bcls, sn, site->reachable);
-  for (int k = 0; k < nuse; k++) if (!anh_has(&g_dtb[h].names, use[k])) anh_add(&g_dtb[h].names, sp_xstrdup(use[k]));
+  int h = dtb_helper(c, bcls, sn, site->reachable, recv);
+  for (int k = 0; k < nuse && !any; k++) if (!anh_has(&g_dtb[h].names, use[k])) anh_add(&g_dtb[h].names, sp_xstrdup(use[k]));
   { DtbHelper *d = &g_dtb[h];
     int seen = 0;
     for (int k = 0; k < d->nsites && !seen; k++) seen = d->sites[k] == site->idx;
@@ -16931,7 +16951,7 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
     DtbHelper *d = &g_dtb[i];
     int at = 0;
     for (int k = 0; k < d->nsites && !at; k++) at = d->sites[k] == mi;
-    if (!at || anh_has(&d->names, nm)) continue;
+    if (!at || anh_has(&d->names, nm) || nt_int(nt, d->call, "dyn_send_no_lit_relower", 0)) continue;
     anh_add(&d->names, sp_xstrdup(nm));
     if (!d->lowered) continue;
     d->lowered = 0;
@@ -17062,7 +17082,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (nrest > 64) continue;
     char **use = cand; int nuse = ncand;
     char **own = NULL; int nown = 0;
-    int computed = an_send_name_is_computed(c, argv[0]);
+    int computed = an_send_name_is_computed(c, argv[0]) || nt_int(nt, id, "dtb_any", 0);
     /* a method_missing's send of the name it was handed: its arms reach a
        method only under a name that arrives there (compute_reachable) */
     int fwd_name = !computed && splat_src < 0 && an_missing_name_param(c, argv[0]);
@@ -17456,8 +17476,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       use = own; nuse = nown;
     }
     { int h = dtb_helper_of(c, id);
-      if (h >= 0) { use = (char **)g_dtb[h].names.key; nuse = g_dtb[h].names.n; g_dtb[h].lowered = 1; } }
-    if (!sock && !sock_name && dtb_route(c, id, recv, nm, use, nuse)) {
+      if (h >= 0 && !dtb_is_any(g_dtb[h].cls)) { use = (char **)g_dtb[h].names.key; nuse = g_dtb[h].names.n; }
+      if (h >= 0) g_dtb[h].lowered = 1; }
+    if (!sock && !sock_name && dtb_route(c, id, recv, nm, computed, use, nuse)) {
       for (int k = 0; k < nown; k++) free(own[k]);
       free(own);
       changed = 1;

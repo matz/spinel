@@ -1746,6 +1746,9 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
+     or freezes what may be a class (prog_alias_unsure) */
+  int alias_unsure;
 
   /* the subset of `classes` synthesized for an anonymous Struct/Data, so
      resolving one does not walk every user class; invalidated wherever

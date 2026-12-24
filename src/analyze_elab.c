@@ -29755,6 +29755,25 @@ static int lr_def_arg_runs(Compiler *c, const LrDef *v) {
   LrStmt f;
   return w >= 0 && nt_kind(c->nt, w) == NK_CallNode && lr_word_stmt_runs(c, w, lr_form_stmt(c, w, &f));
 }
+/* ...is alias statement node surely reached (`begin; alias n m; rescue NameError; end`, partial or not): no statement
+   ahead of it in the frame may raise and skip it, no condition holds it, and the blocks around it surely run it? It then
+   makes its method, or raises where nothing answers the original (elab_absent_aliases, which drops it), as a bare one.
+   Not where the program freezes a class or defines its own alias_method, which may make none (Compiler.alias_unsure). */
+static int lr_defines(const LoadRecord *r, const char *name);
+static int lr_alias_stmt_runs(Compiler *c, int node, const LrStmt *s) {
+  return s && s->region >= 0 && !s->fmay && !s->may && !s->skip && !s->unsure && !c->alias_unsure &&
+         !(nt_kind(c->nt, node) == NK_CallNode && lr_defines(c->lrec, "alias_method"));
+}
+/* See analyze.h */
+int elab_alias_runs(Compiler *c, int node) {
+  LoadRecord *r = elab_fresh(c);
+  LrStmt f;
+  return lr_alias_stmt_runs(c, node, lr_form_facts(c, node, lr_stmt_of(r, node), &f));
+}
+/* ...and entry v, whose statement is partial: applied for that */
+static int lr_alias_runs(Compiler *c, const LrDef *v, const LrStmt *s) {
+  return v->kind == LR_ALIAS && !v->body && !v->cut && !v->may && s && s->fpartial && lr_alias_stmt_runs(c, v->node, s);
+}
 /* Does the registration apply entry v as the load phase ends
    (lr_stmt_applied, at v's point now) */
 static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v) {
@@ -29772,7 +29791,7 @@ static int lr_applied(Compiler *c, const LrHist *h, const LrDef *v) {
     int a = lr_stmt_applied(s, v->unplaced, v->may);
     return a == 1 ? 2 : a;
   }
-  if (lr_word_runs(c, v, s)) {   /* (the names it reaches, its statement's partial run aside: lr_word_reach) */
+  if (lr_word_runs(c, v, s) || lr_alias_runs(c, v, s)) {   /* (the names it reaches, its statement's partial run aside: lr_word_reach) */
     LrStmt whole = *s;
     whole.fpartial = 0;
     return lr_stmt_applied(&whole, v->unplaced, v->may);

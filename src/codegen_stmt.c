@@ -20354,6 +20354,14 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
   if (emit_alias_absent(c, id, b, indent)) return 1;
   /* (where a visibility edit by a run-time name may have closed the old name, the alias carries what it gave) */
   if (emit_dedit_alias_copy(c, id, b, indent)) return 1;
+  /* (an alias_method the registration made the method of, in a begin body of a class body: a declaration, as the body's
+     own are; main has no alias_method) */
+  {
+    int an = 0;
+    const int *av = is_alias_method_name(nt_str(nt, id, "name")) ? nt_call_args(nt, id, &an) : NULL;
+    if (an == 2 && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "block") < 0 && vis_arg_name(nt, av[0]) && vis_arg_name(nt, av[1]) &&
+        (g_cg.self.class_body_id >= 0 || word_in_sclass_body(c, id)) && elab_alias_runs(c, id)) return 1;
+  }
   if (emit_arysub_call_stmt(c, id, b, indent)) return 1;   /* #7449 */
   /* Reflection-mutation calls (remove_method/undef_method/remove_class_variable)
      in a class body are otherwise dropped silently; report the documented

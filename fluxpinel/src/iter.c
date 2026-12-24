@@ -2876,7 +2876,17 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
     sp_RbVal out;
     if (fx_enum_core_of(mv->recv, mn, argc, argv, blk, &out, 1)) return out;
   }
-  if (rk ? fx_find_smethod(rk, mv->name) != NULL : fx_find_method(fx_lookup_class(mv->recv), mv->name) != NULL) {
+  /* (nor would a call by name find one that the class undefines, or that a BasicObject does not have) */
+  const int away = fx_is_fx_object(mv->recv) && (fx_object_method_name(mn) || fx_kernel_private(mn)) && fx_object_root(fx_method_value_owner(mv)) &&
+                   (fx_basic_only(mv->recv, mn) || fx_undef_hides(mv->recv, mv->name));
+  if (away && !strcmp(mn, "class") && argc == 0) return fx_class_box(fx_class_of(mv->recv));
+  /* a function of Kernel does not read its receiver: with a block, the module function of the name */
+  if (blk && fx_is_fx_object(mv->recv) && fx_kernel_private(mn) && fx_row_singleton("Kernel", mn) &&
+      !strcmp(fx_method_value_owner(mv)->name, "Kernel")) {
+    if (!strcmp(mn, "lambda")) sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+    return fx_send_b(fx_class_box(fx_builtin("Kernel")), mn, argc, argv, fx_kernel_drops_block(mn) ? NULL : blk);
+  }
+  if (away || (rk ? fx_find_smethod(rk, mv->name) != NULL : fx_find_method(fx_lookup_class(mv->recv), mv->name) != NULL)) {
     sp_RbVal out;
     /* a method of Comparable or Enumerable that Object has too (==), hash,
        and to_s and the equalities of an instance of a subclass of Array
@@ -2897,6 +2907,9 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
       return out;
     if (direct && rk && fx_class_core(NULL, mv->recv, mn, argc, argv, blk, &out)) return out;
     if (direct && fx_builtin_call(mv->recv, mn, argc, argv, blk, &out)) return out;
+    /* a function of Kernel does not read its receiver: the module function of the name */
+    if (fx_kernel_private(mn) && !strcmp(ok->name, "Kernel") && fx_row_singleton("Kernel", mn))
+      return fx_send_b(fx_class_box(fx_builtin("Kernel")), mn, argc, argv, blk);
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("the builtin method '%s' of a Method on a receiver that defines '%s' is not supported", mn, mn));
   }

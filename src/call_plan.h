@@ -3742,6 +3742,9 @@ void cplan_own_names(Compiler *c, int cls, CplanNameFn fn, void *ud);
    (cplan_omit_absent). */
 typedef struct { char *name; int root, chain, mi, self_main; } CplanOmitCand;
 const CplanOmitCand *cplan_omit_candidates(Compiler *c, int *n);
+/* ...and for one with no root (a top-level def): the cells of main's def of it, every visibility counted, where a
+   respond_to? id of a name only the run knows may run before or after the def (main_unsure_hist); 0 for none */
+int cplan_respond_runtime_main_cells(Compiler *c, int id, const char *name, CplanCells *out);
 /* Does the record prove candidate k has not run where call `call` runs (cplan_top_def_absent
    without the table asks the candidate already answers)? */
 int cplan_omit_absent(Compiler *c, int call, const CplanOmitCand *k);

@@ -16858,6 +16858,26 @@ static int lr_vis_call_ahead(Compiler *c, const LrHist *h, const LrHist *t, cons
     return 0;
   return elab_cmp(pw, elab_point_from(c, id)) != PROG_BEFORE;
 }
+/* ...and may a presence reader of the name, a respond_to? or a method_defined? of it by a literal Symbol or of a
+   name only the run knows, ask v's visibility before the word at pw runs? It answers by the visibility there, as a
+   call meets it (lr_vis_call_ahead) */
+static int lr_vis_reader_ahead(Compiler *c, const LrHist *h, const LrHist *t, const LrDef *v, LoadPoint pv, LoadPoint pw, int *unmapped) {
+  static const char *const readers[] = { "respond_to?", "method_defined?", "public_method_defined?",
+                                         "private_method_defined?", "protected_method_defined?", NULL };
+  const NodeTable *nt = c->nt;
+  for (int r = 0; readers[r]; r++)
+    for (int id = an_calls_named_first(c, readers[r]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0;
+      const int *av = call_args(nt, id, &ac);
+      if (ac < 1 || nt_kind(nt, id) != NK_CallNode || !sp_streq(nt_str(nt, id, "name"), readers[r])) continue;
+      const char *qn = vis_arg_name(nt, av[0]);
+      if ((qn ? sp_streq(qn, h->name)
+              : lr_dynamic_respond_query(nt, id, readers[r], ac, av) || lr_dynamic_method_query(nt, id, readers[r], ac, av)) &&
+          lr_vis_call_ahead(c, h, t, v, pv, pw, id, unmapped))
+        return 1;
+    }
+  return 0;
+}
 /* ...is d a visibility word whose effect only the run decides: it stands under a condition (LrDef.may), and is placed? (module_function's
    copies are the module's class side, which waits for its cells) */
 static int lr_word_gated(Compiler *c, const LrDef *d) {
@@ -16971,6 +16991,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
     ahead = (!by || sp_streq(by, h->name)) && lr_vis_call_ahead(c, h, t, v, pv, pw, sends[k], unmapped);
   }
   free(sends);
+  if (!ahead) ahead = lr_vis_reader_ahead(c, h, t, v, pv, pw, unmapped);
   return !ahead ? vis : lr_vis_cellable(c, h, t) ? -1 : v->vis;
 }
 int elab_version_vis(Compiler *c, const ElabVersion *ev) {

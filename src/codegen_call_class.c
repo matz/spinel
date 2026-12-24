@@ -323,6 +323,23 @@ static const CplanRtrLists *rtr_held(Compiler *c) {
    def of the program): a top-level def, or a method of an Object or Kernel reopening no class of the program
    defines itself, that the record proves has not run where the call runs, and no builtin answers (it would still).
    Only names with versions are asked. NULL, with *n 0, when none: the shared lists stand. */
+/* ...and those it leaves out while their cells say the top-level def has not run (cplan_respond_runtime_main_cells):
+   `(!strcmp(q, "m") && !(cells)) || ` for each, into b; 0 for none */
+static int rtr_omitted_cells(Compiler *c, int id, const char *q, Buf *b) {
+  int nc = 0, any = 0;
+  const CplanOmitCand *cand = cplan_omit_candidates(c, &nc);
+  for (int i = 0; i < nc; i++) {
+    CplanCells cs;
+    if (cand[i].root >= 0 || !cplan_respond_runtime_main_cells(c, id, cand[i].name, &cs) || !emit_cells_answer(c, &cs, NULL)) continue;
+    buf_printf(b, "(!strcmp(%s, \"", q);
+    emit_c_escaped(b, cand[i].name);
+    buf_puts(b, "\") && !");
+    emit_cells_answer(c, &cs, b);
+    buf_puts(b, ") || ");
+    any = 1;
+  }
+  return any;
+}
 static char **rtr_omitted(Compiler *c, int id, int *n) {
   char **v = NULL;
   int cap = 0, nc = 0;
@@ -526,6 +543,15 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
   buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, recv, b);
   int nom = 0;
   char **om = rtr_omitted(c, id, &nom);
+  Buf omc = {0};
+  char qv[24];
+  snprintf(qv, sizeof qv, "_q%d", tv);
+  int nomc = rtr_omitted_cells(c, id, qv, &omc);
+  if (nomc && !nom) {   /* (only the cells' omissions: an empty static list) */
+    om = sp_xrealloc(om, sizeof *om);
+    om[0] = sp_xstrdup("");
+    nom = 1;
+  }
   if (guarded.p) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _m%d = ", tv, tv);
     emit_boxed(c, argv[0], b);
@@ -538,9 +564,12 @@ static void emit_respond_to_runtime_name(Compiler *c, int id, Buf *b, int recv, 
     emit_boxed(c, argv[0], b);
   }
   if (nom) {
-    buf_printf(b, guarded.p ? "sp_str_in_list(_q%d, (const char *const[]){" : "); sp_str_in_list(_q%d, (const char *const[]){", tv);
+    buf_puts(b, guarded.p ? "(" : "); (");
+    if (omc.p) buf_puts(b, omc.p);
+    free(omc.p);
+    buf_printf(b, "sp_str_in_list(_q%d, (const char *const[]){", tv);
     for (int i = 0; i < nom; i++) { buf_puts(b, "\""); emit_c_escaped(b, om[i]); buf_puts(b, "\", "); }
-    buf_printf(b, guarded.p ? "NULL}) ? sp_str_empty : _q%d" : "NULL}) ? sp_str_empty : _q%d; })", tv);
+    buf_printf(b, guarded.p ? "NULL})) ? sp_str_empty : _q%d" : "NULL})) ? sp_str_empty : _q%d; })", tv);
   }
   else if (guarded.p) buf_printf(b, "_q%d", tv);
   else buf_puts(b, ")");

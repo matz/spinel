@@ -10592,6 +10592,19 @@ static int pres_main_cells(Compiler *c, int id, const char *qm, int mask, CplanC
   int sg = main_unsure_hist(c, id, qm, NULL);
   return sg >= 0 && presence_cells_of(c, -1 /* main */, sg, qm, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
 }
+/* ...and an object's of class k, which reaches main's top-level def of qm from Object (no class or module of its
+   chain before Object has the name): the same cells, every visibility counted */
+static int pres_object_top_cells(Compiler *c, int id, int k, const char *qm, CplanCells *out) {
+  int at = -1;
+  cplan_method_vis(c, -1, k, qm, 0, &at);
+  return (at < 0 || at == comp_core_class(c, CORE_OBJECT)) &&
+         !is_initialize_name(qm) && !class_is_blank_slate(c, k) &&
+         main_unsure_hist(c, id, qm, NULL) == 0 && pres_main_cells(c, id, qm, 7, out);
+}
+/* See call_plan.h. */
+int cplan_respond_runtime_main_cells(Compiler *c, int id, const char *name, CplanCells *out) {
+  return respond_to_runtime_name(c, id) && main_unsure_hist(c, id, name, NULL) == 0 && pres_main_cells(c, id, name, 7, out);
+}
 /* ...unless a hook of the program's answers the question on main's class, Object: respond_to_missing?, which CRuby
    asks for a name main has no method of (a defined? and a respond_to? alike), or, for a respond_to?, the program's own
    respond_to?. The cells tell only whether the def ran, so the list answers no such reader, as the object branch
@@ -10725,7 +10738,7 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
     /* an object, or self in an instance method: each class the slot may hold (a defined?'s, as its call asks) */
     int at = dm ? v : id;
     const Scope *s = recv < 0 ? comp_scope_of(c, at) : NULL;
-    if (recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) cid = ty_object_class(rt), out->nil = nil_answers_name(qm);
+    if (recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt)) cid = ty_object_class(rt), out->nil = !dm && is_respond_to_name(rn) ? cplan_nil_responds_static(c, id, qm, ac, av, &(int){0}) > 0 : nil_answers_name(qm);
     else if (s && s->class_id >= 0 && !s->is_cmethod && !c->classes[s->class_id].is_value_type &&
              !comp_class_is_module(c, &c->classes[s->class_id])) cid = s->class_id;
     for (int k = 0; ok && cid >= 0 && k < c->nclasses; k++) {
@@ -10735,6 +10748,9 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
       if ((!dm && call_target(c, at, k, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) ||
           (dm && respond_to_missing_answers(c, id, k))) ok = 0;
       else if (cplan_presence_cells(c, at, k, CT_REACH, qm, mask, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
+      /* (counting the private ones, a top-level def the class reaches from Object only, which the run may not have
+         made yet where the reader runs: its cells, as main's reader reads them) */
+      else if (flag && pres_object_top_cells(c, at, k, qm, &cs)) ok = presence_arm(c, out, k, &cs, -1), cells = 1;
       else {
         int a = cplan_obj_responds(c, k, qm, at);
         ok = presence_arm(c, out, k, NULL, a == 2 || (a == 1 && flag) ? PRA_YES : PRA_NO);
@@ -33259,7 +33275,11 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, 
    there (main_unsure_hist): its history's cell is written and read (pres_main_cells) */
 static void ver_main_presence_read(Compiler *c, int id, const char *qm) {
   int cell = -1;
-  if (!qm || !ct_runs_on_main(c, id) || main_unsure_hist(c, id, qm, &cell) < 0) return;
+  /* (an object's respond_to? counting the private ones reads them too, pres_object_top_cells) */
+  int obj = nt_kind(c->nt, id) == NK_CallNode && nt_ref(c->nt, id, "receiver") >= 0 &&
+            nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) != NK_SelfNode && respond_to_vis_mask(c->nt, id) == 7;
+  int sg = qm ? main_unsure_hist(c, id, qm, &cell) : -1;
+  if (sg < 0 || !(ct_runs_on_main(c, id) || (obj && sg == 0))) return;
   ver_vis_read_add(c, -1, qm, cell, 1);
   ver_vis_read_add(c, id, qm, cell, 1);
 }
@@ -33331,8 +33351,21 @@ static void ver_vis_guard_hists(Compiler *c) {
   }
   /* (and a reader of main's own presence of a private top-level def the run may or may not have made: a receiverless
      respond_to? of a literal name and flag, a defined? of a bare call, cplan_presence_list's PRL_MAIN) */
-  for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id))
+  for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id)) {
     ver_main_presence_read(c, id, nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL);
+    /* (one of a name only the run knows reads them of each top-level def it may meet before the def runs:
+       cplan_respond_runtime_main_cells) */
+    if (!respond_to_runtime_name(c, id)) continue;
+    int nc = 0;
+    const CplanOmitCand *cand = cplan_omit_candidates(c, &nc);
+    for (int i = 0; i < nc; i++) {
+      int cell = -1;
+      if (cand[i].root < 0 && main_unsure_hist(c, id, cand[i].name, &cell) == 0 && cell >= 0) {
+        ver_vis_read_add(c, -1, cand[i].name, cell, 1);
+        ver_vis_read_add(c, id, cand[i].name, cell, 1);
+      }
+    }
+  }
   NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
     int v = nt_ref(nt, d, "value");
     if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0) ver_main_presence_read(c, v, nt_str(nt, v, "name"));

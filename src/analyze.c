@@ -46009,6 +46009,13 @@ static int kwsplat_gated(NodeTable *nt, KwAliases *al, int id, const int *args, 
     if (!nm) return 1;
     npos--;
   }
+  /* (a Method's call on the capture it is made by, `@a.method(:push).call(2, **h)`: the captured method's) */
+  int r = sp_streq(nm, "call") ? nt_ref(nt, id, "receiver") : -1;
+  if (r >= 0 && nt_kind(nt, r) == NK_CallNode && nt_name_is(nt, r, SYM_METHOD) && nt_ref(nt, r, "receiver") >= 0) {
+    int ra = 0; const int *rv = call_args(nt, r, &ra);
+    const char *cap = ra == 1 && rv && nt_kind(nt, rv[0]) == NK_SymbolNode ? nt_str(nt, rv[0], "value") : NULL;
+    if (cap && builtin_name_kwless(cap) && !kwsplat_alias_gated(nt, al, cap)) return 1;
+  }
   if (is_new_name(nm)) return 0;
   if (builtin_name_kwless(nm) || kwsplat_alias_gated(nt, al, nm)) return 1;
   return (*taken = builtin_name_kw_taken(nm, npos)) != NULL;

@@ -6742,7 +6742,9 @@ int desugar_hash_iter_with_index(Compiler *c) {
    body, and a Proc argument answered nil for a missing key or a conflict,
    or did not build. transform_values and transform_keys take one parameter
    (`{ |v| pr.call(v) }`); their emitter read a Proc, lambda or Method block
-   argument as an empty block, and every value became nil. */
+   argument as an empty block, and every value became nil. A String's scan and
+   upto take one parameter too: the scan emitters splice a block literal's body
+   and ran `s.scan(re, &pr)` with no block, and a boxed upto found no arm. */
 static int fwd_method_called_blockless(Compiler *c, Scope *ms);
 static void fwd_branch_on_block_given(Compiler *c, int id);
 
@@ -6769,9 +6771,12 @@ static int reduce_block_unused(Compiler *c, int id, int blk) {
 }
 
 /* the names desugar_reduce_proc_arg acts on */
+/* String's iterators whose emitters read a written block's body alone (the typed and the boxed scan, the boxed
+   upto): a block handed on as `&pr` was dropped there, or the boxed call found no arm */
+static int str_iter_proc_arg_name(const char *nm) { return is_scan_name(nm) || (nm && sp_streq(nm, "upto")); }
 static int reduce_proc_arg_name(const char *nm) {
   return is_fallback_block_call(nm) || is_hash_merge_bang(nm) || is_hash_transform(nm) ||
-         is_reduce_alias(nm) || is_sort_family(nm) || is_extrema_family(nm);
+         is_reduce_alias(nm) || is_sort_family(nm) || is_extrema_family(nm) || str_iter_proc_arg_name(nm);
 }
 int desugar_reduce_proc_arg(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6785,9 +6790,10 @@ int desugar_reduce_proc_arg(Compiler *c) {
     int fallback = nm && is_fallback_block_call(nm);
     int conflict = nm && is_hash_merge_bang(nm);
     int xform = nm && is_hash_transform(nm);
-    if (!nm || (!fallback && !conflict && !xform && !is_reduce_alias(nm) && !is_sort_family(nm) &&
+    int strit = str_iter_proc_arg_name(nm);
+    if (!nm || (!fallback && !conflict && !xform && !strit && !is_reduce_alias(nm) && !is_sort_family(nm) &&
                 !is_extrema_family(nm))) continue;
-    int arity = fallback ? 1 : conflict ? 3 : xform ? 1 : 2;
+    int arity = fallback ? 1 : conflict ? 3 : xform ? 1 : strit ? 1 : 2;
     if (nt_ref(nt, id, "receiver") < 0) continue;
     int blk = nt_ref(nt, id, "block");
     int reduce = is_reduce_alias(nm), own = 0;
@@ -6803,6 +6809,15 @@ int desugar_reduce_proc_arg(Compiler *c) {
     }
     /* A merge over several sources accepts a Proc directly. */
     if (conflict && an_hash_merge_source_list(nt, id)) continue;
+    /* (a String, or a boxed value where no program class has the name: its block yields one value; upto on a
+       boxed value alone, which found no arm, a typed String's taking its `&pr` already. Not a splat's call, which
+       desugar_builtin_splat_forward splits first) */
+    if (strit) {
+      int sn; const int *sv = nt_call_args(nt, id, &sn);
+      if (nt_argv_has_splat(nt, sv, sn)) continue;
+      TyKind srt = infer_type(c, nt_ref(nt, id, "receiver"));
+      if (!(ty_is_string(srt) && is_scan_name(nm)) && !(srt == TY_POLY && !an_user_defines_or_reads(c, nm))) continue;
+    }
     /* This rewrite serves the C fold emitters, which read the block's body.
        A receiver whose inject/reduce is the PROGRAM's own method -- a user
        class that defines the name -- keeps its `&b`: the block would otherwise be
@@ -6840,7 +6855,7 @@ int desugar_reduce_proc_arg(Compiler *c) {
       Scope *es = comp_scope_of(c, ex);
       const char *en = nt_str(nt, ex, "name");
       own = es && es->blk_param && en && sp_streq(es->blk_param, en);
-      if (own && !reduce) continue;
+      if (own && !reduce && !strit) continue;
     }
 
     int base = nt->count;

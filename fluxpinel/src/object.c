@@ -4573,7 +4573,7 @@ static void fx_extend_include(sp_RbVal obj, FxClass *m) {
 
 /* Whether k is a module or a class that fx_class_copy can copy whole. A
    native class, a Struct or a Data of the kernel, a module with refinements
-   and one that binds C functions or has a pending autoload are left out:
+   and one that binds C functions are left out:
    they have state that a copy would lose. */
 static int fx_class_copyable(const FxClass *k) {
   if (k->cls_id < FX_CLS_BASE || k->singleton || k->refined || k->nrefines) return 0;
@@ -4587,8 +4587,6 @@ static int fx_class_copyable(const FxClass *k) {
     return 0;
   const FxClass *tables[2] = { k, k->meta };
   for (int t = 0; t < 2 && tables[t]; t++) {
-    for (int i = 0; i < tables[t]->nconsts; i++)
-      if (tables[t]->consts[i].autoload) return 0;
     const FxMethodTable *mt[2] = { &tables[t]->methods, &tables[t]->smethods };
     for (int u = 0; u < 2; u++)
       for (int i = 0; i < mt[u]->n; i++) {
@@ -4669,6 +4667,15 @@ static void fx_copy_added(sp_RbVal dv, const FxMethodTable *t) {
   }
 }
 
+/* The path of a pending autoload is freed with its entry, so that of the copy is its own. */
+static void fx_copy_autoloads(FxClass *d) {
+  for (int i = 0; i < d->nconsts; i++) {
+    if (!d->consts[i].autoload) continue;
+    d->consts[i].autoload = strdup(d->consts[i].autoload);
+    d->consts[i].loading = 0;
+  }
+}
+
 /* r.clone or r.dup of the class or module k: an anonymous one with the
    superclass of k, and copies of its methods, constants, class variables,
    class level ivars and ancestry, its singleton class included. Then the
@@ -4696,6 +4703,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
   fx_copy_methods(k, d, 0);
   fx_copy_methods(k, d, 1);
   fx_copy_vars(&d->consts, &d->nconsts, &d->consts_cap, k->consts, k->nconsts);
+  fx_copy_autoloads(d);
   fx_copy_vars(&d->cvars, &d->ncvars, &d->cvars_cap, k->cvars, k->ncvars);
   if (k->meta) {
     FxClass *dm = fx_meta_of(d);
@@ -4703,6 +4711,7 @@ static sp_RbVal fx_class_copy(sp_RbVal r, FxClass *k, int clone, sp_RbVal fz, sp
     fx_copy_chain(k->meta, dm);
     FX_ANCESTRY_UNLOCK();
     fx_copy_vars(&dm->consts, &dm->nconsts, &dm->consts_cap, k->meta->consts, k->meta->nconsts);
+    fx_copy_autoloads(dm);
   }
   fx_methods_gen++;
   fx_fast_dirty = 1;

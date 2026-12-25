@@ -2425,6 +2425,8 @@ static const FxClass *fx_class_real(const FxClass *k) {
    A.const_get(:B); "#<Class:A>::B" in the body of `class << A` and in an
    instance_eval String on A. The receiver of the error is the scope
    (NameError#receiver, which did_you_mean reads). */
+/* the scope whose const_missing runs for a private constant: its super says so */
+static const FxClass *fx_const_private_ref;
 static __attribute__((noreturn)) void fx_const_missing(const FxClass *scope, sp_sym name) {
   if (!scope) scope = L.object;
   const char *shown = fx_class_real(scope) == L.object ? sp_sym_to_s(name) : fx_const_full(scope, name);
@@ -5246,7 +5248,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     *out = sp_box_poly_array(a);
     return 1;
   }
-  if (argc == 1 && !strcmp(name, "const_missing")) fx_const_missing(k, sp_sym_intern(fx_name_arg(argv[0])));
+  if (argc == 1 && !strcmp(name, "const_missing")) {
+    const sp_sym s = sp_sym_intern(fx_name_arg(argv[0]));
+    const FxClass *ref = fx_const_private_ref;
+    fx_const_private_ref = NULL;
+    if (ref == k) fx_const_check_private(k, s);
+    fx_const_missing(k, s);
+  }
   if (argc == 0 && (!strcmp(name, "ancestors") || !strcmp(name, "included_modules"))) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

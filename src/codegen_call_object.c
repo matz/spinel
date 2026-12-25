@@ -3374,6 +3374,19 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   /* A documented limit is reported before anything else looks at the call:
      otherwise an earlier arm reports it as a generic gap (or, for a bare
      `binding`, as a NameError) and the specific message never runs. */
+  /* (the arm a value's `v.new` takes for Class or Module, desugar_class_value_record_builders: the value may be neither) */
+  if (nt_int(nt, id, "cvr_arm", 0)) {
+    const CallPlan lim = cplan_refuse(c, id);
+    int cnew = cplan_class_new(c, id, NULL);
+    if ((lim.dispatch == CP_REFUSE && lim.rfrom == CRF_LIMIT) || cnew == CNEW_MIXED || cnew == CNEW_REFUSED) {
+      TyKind lt = repr_as_ty(c, id);
+      buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: "); emit_c_escaped(b, lim.dispatch == CP_REFUSE && lim.rfrom == CRF_LIMIT ? lim.msg
+                                          : "Class.new or Module.new on a held class is not supported here (see docs/limitations.md)");
+      buf_printf(b, "\"); %s; })", repr_of(c, id).kind == RK_BOXED || lt == TY_POLY || ty_is_unknown_or_void(lt) ? "sp_box_nil()"
+                                                                                       : default_value_from_compiler(c, lt));
+      return 1;
+    }
+  }
   if (diagnose_unsupported_call(c, id)) return 1;
   /* A blank-slate instance (class X < BasicObject) answers only BasicObject's
      own methods and the user's: everything else is CRuby's NoMethodError, and

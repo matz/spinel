@@ -101,6 +101,7 @@ static const FxTimeZone *fx_time_zone_entry(sp_RbVal zone) {
   if (fx_responds(zone, "name")) {
     sp_RbVal n = fx_send(zone, "name", 0, NULL);
     if (fx_is_string(n)) name = sp_poly_recv_s(n, "name");
+    else if (n.tag == SP_TAG_SYM) name = sp_sym_to_s((sp_sym)n.v.i);
   }
   FxTimeZone *e = malloc(sizeof *e);
   if (!e) sp_oom_die();
@@ -223,7 +224,21 @@ static int fx_time_zone_core(sp_RbVal r, const FxTimeZone *z, const char *name, 
 static int64_t fx_time_field(sp_RbVal v, int i) {
   if (fx_is_string(v)) {
     const char *s = sp_poly_arg_str_chk(v);
-    return i == 1 ? sp_time_month_arg(s) : (int64_t)strtoll(s, NULL, 10);
+    if (i == 1) return sp_time_month_arg(s);
+    /* (Integer() in base 10: an underscore between two digits, blanks around) */
+    const char *c = s + strspn(s, " \t\n\v\f\r");
+    const int minus = *c == '-';
+    if (*c == '-' || *c == '+') c++;
+    int64_t n = 0;
+    int ok = isdigit((unsigned char)*c) != 0;
+    while (isdigit((unsigned char)*c)) {
+      if (n < INT64_MAX / 100) n = n * 10 + (*c - '0');
+      c++;
+      if (*c == '_' && isdigit((unsigned char)c[1])) c++;
+    }
+    if (minus) n = -n;
+    if (!ok || c[strspn(c, " \t\n\v\f\r")]) sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_poly_inspect(v)));
+    return n;
   }
   return sp_poly_time_field(v, i);
 }

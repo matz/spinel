@@ -5214,6 +5214,15 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a method of NilClass's on an object whose class has none of the name:
+     nil's answer where the object is nil, which goes boxed beside the raise
+     for the rest (cplan_nil_program_served) */
+  if (t == TY_UNKNOWN && !an_builtin_only && comp_core_class(c, CORE_NILCLASS) >= 0) {
+    int nr = nt_ref(c->nt, id, "receiver");
+    const char *nn = nr >= 0 ? cplan_call_name(c->nt, id) : NULL;
+    TyKind nrt = nn && cplan_core_method(c, id, CORE_NILCLASS, nn) >= 0 ? infer_type(c, nr) : TY_UNKNOWN;
+    if (ty_is_object(nrt) && !cplan_class_answers_name(c, id, ty_object_class(nrt), nn)) return TY_POLY;
+  }
   /* a call on a boxed receiver that holds a class whose method never answers
      (it only raises, or ends in a throw or an exit), where another class's
      method or reader of the name does: that one is no arm, as the receiver
@@ -12115,7 +12124,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
     int hop = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "enum_hop") &&
               nt_name_is(nt, pr, SYM_TO_A) &&
               nt_ref(nt, pr, "receiver") >= 0 && infer_type(c, nt_ref(nt, pr, "receiver")) == TY_ENUMERATOR;
-    if (cac == 0 && pr >= 0 && !hop && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
+    if (cac == 0 && pr >= 0 && !hop && comp_cycle_object(c, pr) < 0 && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
       TyKind rt2 = infer_type(c, pr); if (ty_is_array(rt2)) { *out = rt2; return 1; }
     }
   }

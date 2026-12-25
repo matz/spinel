@@ -3757,9 +3757,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     }
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_BITREF, -1, TY_UNKNOWN, PC_SAME);
     if (ret == TY_POLY)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_box_int((_t%d.v.i >> %s) & 1); }\nelse ", tv, tr, tv, idxref);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_box_int(sp_int_bit(_t%d.v.i, %s)); }\nelse ", tv, tr, tv, idxref);
     else
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = (_t%d.v.i >> %s) & 1; }\nelse ", tv, tr, tv, idxref);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_int_bit(_t%d.v.i, %s); }\nelse ", tv, tr, tv, idxref);
     /* String#[int]: a poly value that is really a String (e.g. a method
        with multiple return paths widened to poly) answers `[]` with the
        single character at the index, or nil. The cls_id switch below only

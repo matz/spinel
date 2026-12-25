@@ -1777,6 +1777,8 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
+  int hook_ndefs;          /* the nodes it was filed over, 0 before */
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
@@ -2030,6 +2032,7 @@ typedef struct {
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
   int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
+  int md_array_own;
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2580,6 +2583,7 @@ typedef struct {
    no longer holds and it runs an iteration afresh. */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
@@ -3792,6 +3796,9 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
    adds descendants of owners, NO_ANC adds ancestors of owners. */
 enum { NO_ALWAYS = 1, NO_DESC = 2, NO_ANC = 4 };
 int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n);
+/* 1 when some class owns a scope, attr_reader, or alias named `name` (or
+   NameOwners is unavailable); 0 when no class owns `name`. */
+int comp_name_has_any_owner(Compiler *c, const char *name);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);

@@ -51,3 +51,14 @@ class Hidden < Mixed
   private def size(x = 6) = x
 end
 [Mixed.new, Below.new, Hidden.new].each { |x| p b(x).cycle(2).size }
+
+# a cycle of such a cycle is read as it is pulled too
+class Three
+  include Enumerable
+  def each; yield 1; yield 2; end
+  def size = 3
+end
+t = b(Three.new)
+e = [t.cycle, 1][0]
+p e.cycle(2).first(3), e.cycle(2).size, t.cycle(2).cycle.size
+p t.cycle(2).with_index.first(3), t.cycle(2).each_slice(3).each_cons(2).size

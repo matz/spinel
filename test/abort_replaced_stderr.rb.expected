@@ -1,0 +1,17 @@
+["bye", 1]
+["line\n", 1]
+"statement"
+"value"
+"bye\nline\nstatement\nvalue\n"
+["to file", 1]
+"to file\n"
+"tos"
+"tos\n"
+"closed stream"
+"not opened for writing"
+:exit
+"a\x00b\n"
+"a\u0000b\n"
+:exit
+"a\x00b\n"
+"a\u0000b\n"

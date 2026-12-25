@@ -21277,6 +21277,11 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
 
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
+  /* a cycle over a program object may be endless: it is read as it is pulled */
+  if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_ENUMERATOR && arr.v.p && ((sp_Enumerator *)arr.v.p)->size_own == 1) {
+    sp_Enumerator *g = sp_Enumerator_cycle_gen_n((sp_Enumerator *)arr.v.p, n); SP_GC_ROOT(g);
+    return sp_enum_with_src(g, arr, sp_sprintf("cycle(%lld)", (long long)n));
+  }
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -21544,6 +21549,14 @@ sp_PolyArray *sp_poly_array_recv(sp_RbVal v, const char *m, int mut) {
   sp_raise_nomethod(sp_nomethod_msg(m, v));
   return NULL;  /* unreachable: sp_raise_nomethod does not return */
 }
+/* (k converts once v is known to be an Array) */
+sp_Enumerator *sp_poly_ary_combinator(sp_RbVal v, sp_RbVal k, int kind, sp_bool full) {
+  static const char *const names[] = { "permutation", "combination", "repeated_permutation", "repeated_combination" };
+  if (!sp_poly_face_array_ok(v)) sp_raise_nomethod(sp_nomethod_msg(names[kind], v));
+  SP_GC_ROOT_RBVAL(v);
+  sp_int n = full ? 0 : sp_poly_arg_int_chk(k);
+  return sp_enum_ary_combinator(sp_arr_res(v), n, kind, full);
+}
 sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     if (sp_poly_array_frozen(v)) sp_raise_frozen_array_at(v.v.p, v.cls_id);
@@ -21576,10 +21589,15 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
   return sp_box_poly_array(sp_kernel_array(x));
 }
+int sp_md_array_own;
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
     if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_poly_array(sp_splat_to_array(x));   /* Time#to_a */
+    if (x.cls_id == SP_BUILTIN_MATCHDATA && x.v.p && sp_md_array_own != 2) {
+      if (sp_md_array_own) sp_raise_cls("NotImplementedError", "Array() of a MatchData does not call the program's to_ary or to_a");
+      return sp_MatchData_to_a((sp_MatchData *)x.v.p);
+    }
     /* An existing poly array is returned as-is, preserving object identity as
        CRuby's Array(arr) does. A typed array cannot be returned directly (the
        result is a poly array), so its elements are copied. */

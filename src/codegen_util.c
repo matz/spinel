@@ -47,15 +47,17 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
-/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
-   def, and one that returns before the call defines nothing, so the refusal is the run's */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: marked by the scope walk, or in
+   a copy of a module's method, which is a hook in the class that extends it */
 static int hook_define_method(const Compiler *c, int node) {
   if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  if (nt_int(c->nt, node, "dm_hook", 0)) return 1;
   int sc = c->nscope[node];
   const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
   return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
 }
 int defer_refusals_at(const Compiler *c, int node) {
+  /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
   if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }

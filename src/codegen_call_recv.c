@@ -16208,6 +16208,24 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       emit_args_in_source_order(c, margv, margc, g_pre);
     }
   }
+  /* a blockless combination or permutation reads the boxed Array itself as it is walked, not a copy */
+  if (kind == PF_ARRAY && !has_blk && repr_as_ty(c, id) == TY_ENUMERATOR &&
+      (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
+       sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))) {
+    int cargc = 0;
+    const int *cargv = call_args(nt, id, &cargc);
+    if (cargc == 1 || (cargc == 0 && sp_streq(name, "permutation"))) {
+      int tv = ++g_tmp, tn = ++g_tmp;
+      buf_printf(val, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, rs, tv, tn);
+      if (cargc == 0) buf_puts(val, "sp_box_nil()");
+      else if (nt_kind(nt, cargv[0]) == NK_SplatNode) { buf_puts(val, "sp_box_int("); emit_int_expr(c, cargv[0], val); buf_puts(val, ")"); }
+      else emit_boxed(c, cargv[0], val);
+      buf_printf(val, "; sp_poly_ary_combinator(_t%d, _t%d, %d, %d); })", tv, tn, combinator_kind(name), cargc == 0);
+      free(zab.p);
+      free(rb.p);
+      return repr_rendered(c, TY_ENUMERATOR, 0);
+    }
+  }
   emit_indent(g_pre, g_indent);
   switch (kind) {
     /* A String mutator's receiver checks a shared handle's frozen flag

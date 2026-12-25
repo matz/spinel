@@ -7965,9 +7965,16 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
     /* (the lowering makes an explicit call of the name, which binds as
        call_target answers it: the two must meet the same version) */
     vi = ct_window_def(c, cls, name, sg, 1, ds[0]);
-    int why = vi < 0 ? MLW_UNMAPPED : call_target(c, id, cls, name, cf, NULL) != vi ? MLW_DISAGREE : 0;
-    *m = why ? (MethodLookup){ .kind = ML_TABLE, .why = (unsigned char)why, .def_class = -1 } : (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
-    if (why) vi = -1;
+    MethodLookup bound = { .def_class = -1 };
+    int mi = call_target(c, id, cls, name, cf, &bound);
+    int why = vi < 0 ? MLW_UNMAPPED : mi != vi ? MLW_DISAGREE : 0;
+    /* (a version of a module's behind a later mixin's copy, which only the entry reaches: the explicit call binds the
+       entry, whose cells tell the one live here) */
+    if (why && mi >= 0 && bound.kind == ML_ENTRY) { *m = bound; vi = mi; }
+    else {
+      *m = why ? (MethodLookup){ .kind = ML_TABLE, .why = (unsigned char)why, .def_class = -1 } : (MethodLookup){ .kind = ML_METHOD, .n = 1, .def_class = -1 };
+      if (why) vi = -1;
+    }
   }
   else if (n >= 2) {
     /* (an entry has no arm for a version a method body makes) */

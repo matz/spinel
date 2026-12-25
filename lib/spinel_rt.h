@@ -1343,7 +1343,7 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
    descriptor, as CRuby answers. */
 static inline const char *sp_IO_path(sp_File *f) {
   if (!f) return NULL;
-  if (f->path && f->path[0]) return f->path;
+  if (f->path && (f->path[0] || f->is_file == 2)) return f->path;
   if (f->is_sock && strncmp(sp_io_kind_name(f), "UNIX", 4) == 0) return sp_File_path(f);
   return NULL;
 }
@@ -8329,6 +8329,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
+                                 to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
 sp_RbVal sp_kernel_array_v(sp_RbVal x);   /* boxed: an Array of any kind as itself */
 /* Issues #770, #789: NULL + bounds guard. Out-of-range set no-ops. */
@@ -12801,8 +12803,8 @@ SP_NORETURN SP_COLD static void sp_exit_raise(int status) {
 }
 /* Kernel#abort: write the message to stderr, then raise a rescuable
    SystemExit with status 1 carrying that message (#3077). */
-SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
-  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+/* abort whose message the caller has written, to a $stderr of the program */
+SP_NORETURN SP_COLD static void sp_abort_raise_written(const char *msg) {
   if (sp_exc_top > 0 || sp_at_exit_armed) {
     sp_Exception *e = sp_exc_new("SystemExit", msg ? msg : "exit");
     SP_GC_ROOT(e);
@@ -12812,6 +12814,10 @@ SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
   int st = sp_at_exit_run(1);
   if (sp_exc_kill_threads_fn) sp_exc_kill_threads_fn();
   exit(st);
+}
+SP_NORETURN SP_COLD static void sp_abort_raise(const char *msg) {
+  if (msg) { fputs(msg, stderr); fputc('\n', stderr); }
+  sp_abort_raise_written(msg);
 }
 /* The TypeError a raise makes when its operands are not an exception: it is
    not the exception the raise names, so an explicit `cause:` the raise
@@ -14842,6 +14848,8 @@ sp_RbVal sp_poly_to_a_self(const char *m, sp_RbVal v);
 sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr);
 /* arr.cycle(n) with no block: the elements repeated n whole times. */
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n);
+sp_Enumerator *sp_enum_ary_combinator(sp_RbVal ary, sp_int k, int kind, sp_bool full);   /* permutation 0, combination 1, repeated_permutation 2, repeated_combination 3 */
+sp_Enumerator *sp_poly_ary_combinator(sp_RbVal v, sp_RbVal k, int kind, sp_bool full);
 /* blockless cycle(n) on a boxed receiver: an Array's, a Hash's, an Integer
    or String Range's or an Enumerator's items repeated n times, the
    Enumerator the typed arms build; anything else raises NoMethodError

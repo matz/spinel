@@ -20697,8 +20697,10 @@ int emit_arg_type_guards(Compiler *c, int id, Buf *b) {
           ak2 == NK_HashNode || ak2 == NK_NilNode || ak2 == NK_TrueNode || ak2 == NK_FalseNode) {
         TyKind rty2 = repr_as_ty(c, id);
         const char *dv2 = default_value_from_compiler(c, rty2);
-        buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"%s can't be coerced into Integer\"); %s; })",
-                   ak2 == NK_NilNode ? "nil" : "String", dv2 ? dv2 : "0");
+        buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"no implicit conversion of %s into Integer\"); %s; })",
+                   ak2 == NK_NilNode ? "nil" : ak2 == NK_TrueNode ? "true" : ak2 == NK_FalseNode ? "false" :
+                   ak2 == NK_SymbolNode ? "Symbol" : ak2 == NK_ArrayNode ? "Array" : ak2 == NK_HashNode ? "Hash" : "String",
+                   dv2 ? dv2 : "0");
         return 1;
       }
     }
@@ -27993,9 +27995,12 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int on_arm = cvb_builtin_arm_value(nt, recv);
-  if (!on_arm && !nt_int(nt, id, "cvb_split", 0)) return 0;
+  /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
+     the class raises NoMethodError where it runs, as on a class value) */
+  int alias = !on_arm && nt_int(nt, id, "alias_recv", 0);
+  if (!on_arm && !alias && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!on_arm && (!rn || !cget_builtin_arm_name(c, rn))) return 0;
+  if (!on_arm && (!rn || !(alias || cget_builtin_arm_name(c, rn)))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the
@@ -28015,9 +28020,12 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   else if (on_arm) emit_builtin_arm_value_raise(c, id, recv, b);
   else {
     const char *nm = nt_str(nt, id, "name");
-    buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
-    emit_c_escaped(b, rn); buf_puts(b, "."); emit_c_escaped(b, nm ? nm : "");
-    buf_puts(b, " is not supported\"); ");
+    buf_puts(b, alias ? "({ sp_raise_cls(\"NoMethodError\", \"undefined method '"
+                      : "({ sp_raise_cls(\"NotImplementedError\", \"spinel: ");
+    if (!alias) { emit_c_escaped(b, rn); buf_puts(b, "."); }
+    emit_c_escaped(b, nm ? nm : "");
+    if (alias) { buf_puts(b, "' for class "); emit_c_escaped(b, rn); }
+    buf_puts(b, alias ? "\"); " : " is not supported\"); ");
     TyKind rt = repr_as_ty(c, id);
     if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
     else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
@@ -28473,6 +28481,13 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
   if (emit_timesub_compare(c, id, b)) return;
+  if (an_time_self_call(c, id)) {
+    int t = ++g_tmp;   /* (the slot may hold nil, which has no such method) */
+    buf_printf(b, "({ __auto_type _t%d = ", t);
+    emit_expr(c, nt_ref(c->nt, id, "receiver"), b);
+    buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); _t%d; })", t, nt_str(c->nt, id, "name"), t);
+    return;
+  }
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
@@ -28838,6 +28853,7 @@ static void emit_call_inner(Compiler *c, int id, Buf *b) {
   /* a define_method of a name it cannot read, which the scope walk left as
      its raise (dm_name): the plan's refusal, where the method it is in can
      run (a macro form expands it for no name) */
+  if (nt_int(c->nt, id, "dm_hook", 0)) { emit_hook_define_method(c, id, b); return; }
   if (nt_str(c->nt, id, "dm_name")) refuse_from_plan(c, id, CRF_LIMIT, "refuse-limit");
   /* a method-table edit by a name the run gives past an undef or a remove (emit_dedit_undef; theirs are
      emit_call_kernel_arms') */

@@ -2172,6 +2172,7 @@ void refuse_from_plan(Compiler *c, int id, int from, const char *site);
 /* --defer-refusals: the plan refusals the passes ahead of emission make
    otherwise, raised where call `id` is emitted */
 void refuse_prepass_at_emit(Compiler *c, int id);
+void emit_hook_define_method(Compiler *c, int id, Buf *b);   /* (codegen.c) */
 /* a `def recv.m` on a receiver that is not one traced object (analyze_scope
    marks it): refused where the def or its body is emitted */
 const char *sg_refused_msg(Compiler *c, int def);
@@ -3661,6 +3662,7 @@ void nil_recv_check(const char *name, int t, Buf *b);
 void nil_recv_close(const char *name, int t, int has_value, Buf *b);
 int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b);
+int combinator_kind(const char *name);
 int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b);
@@ -4085,6 +4087,7 @@ void emit_int_index_late(Compiler *c, int node, int tk, char *redo, size_t n, Bu
    wrapped (no further than 2^20 from 0, not 0), in *lit; else 0. */
 int index_sum_lit(Compiler *c, int node, long long *lit);
 void emit_str_expr(Compiler *c, int node, Buf *b);
+void emit_abort_call(Compiler *c, int msg, Buf *b);
 void emit_path_expr(Compiler *c, int node, Buf *b);
 void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b);
 void emit_to_s_expr(Compiler *c, int node, Buf *b);

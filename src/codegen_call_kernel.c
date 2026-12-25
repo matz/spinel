@@ -1106,14 +1106,9 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
-    if (argc >= 1) {
-      TyKind at2 = repr_as_ty(c, argv[0]);
-      buf_puts(b, "({ sp_abort_raise(");
-      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, "); (sp_int)0; })");
-    }
-    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
+    buf_puts(b, "({ ");
+    emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, "; (sp_int)0; })");
     return 1;
 
   default: return 0;

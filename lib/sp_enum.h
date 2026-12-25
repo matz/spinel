@@ -80,8 +80,8 @@ typedef struct {
                                              Enumerator inherits it (sp_gc_alloc zero-fills) */
   unsigned char size_own;                /* #size is made of a program object's own, asked when it is
                                             (sp_enum_own_size): 1 a cycle over the object, `size` its count
-                                            or nil; 2 a derived walk of such an Enumerator; 3 any other
-                                            one built on it, whose size is refused */
+                                            or nil; 2 an Enumerator built on one with no walk of its
+                                            own (sp_enum_derived_size), whose size is refused */
   sp_bool endless;                       /* an argless #cycle: the items are one round, and
                                              #next / #peek start over at their end, so the
                                              enumerator never stops (sp_gc_alloc zero-fills) */
@@ -365,7 +365,7 @@ sp_RbVal sp_enum_cycle_size(sp_RbVal s, sp_RbVal n);
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
   if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
-  if (e && e->size_own) r->size_own = 3;
+  if (e && e->size_own) r->size_own = 2;
   return r;
 }
 

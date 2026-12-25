@@ -61337,6 +61337,80 @@ static int an_dyn_evidence_site(Compiler *c, int site, const int *av, int an, vo
 }
 
 /* The method backstops: params of a method reached only by method(:sym) (step 1), the ivar up-propagation and param re-binding, the method_missing warning, the block-splat check, params no typed call site bound (step 2), then the write and return re-inference (analyze_program's steps, in their order) */
+/* The types of the locals and ivars before the backstops' late widenings (rebind_enum_copy_receivers) */
+typedef struct { TyKind **lt; int *nl, ns; TyKind **it; int *ni, nc; } SlotTypesSnap;
+static void slot_types_snap(const Compiler *c, SlotTypesSnap *sn) {
+  sn->ns = c->nscopes; sn->nc = c->nclasses;
+  sn->lt = sp_xcalloc((size_t)sn->ns + 1, sizeof *sn->lt); sn->nl = sp_xcalloc((size_t)sn->ns + 1, sizeof *sn->nl);
+  sn->it = sp_xcalloc((size_t)sn->nc + 1, sizeof *sn->it); sn->ni = sp_xcalloc((size_t)sn->nc + 1, sizeof *sn->ni);
+  for (int i = 0; i < sn->ns; i++) {
+    sn->nl[i] = c->scopes[i].nlocals;
+    sn->lt[i] = sp_xmalloc(sizeof **sn->lt * ((size_t)sn->nl[i] + 1));
+    for (int k = 0; k < sn->nl[i]; k++) sn->lt[i][k] = c->scopes[i].locals[k].type;
+  }
+  for (int i = 0; i < sn->nc; i++) {
+    sn->ni[i] = c->classes[i].nivars;
+    sn->it[i] = sp_xmalloc(sizeof **sn->it * ((size_t)sn->ni[i] + 1));
+    for (int k = 0; k < sn->ni[i]; k++) sn->it[i][k] = c->classes[i].ivar_types[k];
+  }
+}
+static void slot_types_snap_free(SlotTypesSnap *sn) {
+  for (int i = 0; i < sn->ns; i++) free(sn->lt[i]);
+  for (int i = 0; i < sn->nc; i++) free(sn->it[i]);
+  free(sn->lt); free(sn->nl); free(sn->it); free(sn->ni);
+}
+/* Is `v` a read of a local or an ivar that holds the general Array now and a typed one in the snapshot? */
+static int slot_widened_since(Compiler *c, const SlotTypesSnap *sn, int v) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, v) == NK_LocalVariableReadNode) {
+    Scope *s = comp_scope_of(c, v);
+    const char *n = nt_str(nt, v, "name");
+    LocalVar *lv = s && n ? scope_local(s, n) : NULL;
+    if (!lv || lv->type != TY_POLY_ARRAY || s->idx >= sn->ns) return 0;
+    int k = (int)(lv - s->locals);
+    return k >= 0 && k < sn->nl[s->idx] && ty_is_array(sn->lt[s->idx][k]) && sn->lt[s->idx][k] != TY_POLY_ARRAY;
+  }
+  if (nt_kind(nt, v) != NK_InstanceVariableReadNode) return 0;
+  const char *ivn = NULL;
+  IvarSlots isl;
+  int ncl = ivar_src_slots(c, v, &ivn, &isl), hit = 0;
+  for (int q = 0; q < ncl && !hit; q++) {
+    int ci = isl.cls[q];
+    int k = ivn ? comp_ivar_index(&c->classes[ci], ivn) : -1;
+    hit = k >= 0 && ci < sn->nc && k < sn->ni[ci] && c->classes[ci].ivar_types[k] == TY_POLY_ARRAY &&
+          ty_is_array(sn->it[ci][k]) && sn->it[ci][k] != TY_POLY_ARRAY;
+  }
+  ivar_slots_free(&isl);
+  return hit;
+}
+/* The receiver parameter of each copy of a builtin written in Ruby (bw_enum_copy_of: `__enum_each_with_index__0`)
+   the program's own code hands a local or an ivar the backstops widened to the general Array after the copy had
+   bound its typed one (`@buf`, a capture's receiver rejoined): it takes the general Array, as its slot does,
+   where converting it back raises for an element of another class. Only that parameter moves: the others keep
+   what they bound, an omitted one its `= nil`. A copy another copy calls keeps its types too: the caller's body
+   was inlined with locals of its own, which the copy's do not follow; and a copy handed a slot general from the
+   start keeps the type it bound (the call converts). */
+static int rebind_enum_copy_receivers(Compiler *c, const SlotTypesSnap *sn) {
+  int ch = 0;
+  for (int mi = 0; mi < c->nscopes; mi++) {
+    Scope *sc = &c->scopes[mi];
+    if (!sc->reachable || !sc->name || !bw_enum_copy_of(c, mi)) continue;
+    LocalVar *p = scope_local(sc, sc->pnames[0]);
+    if (!p || p->rbs_seeded || !ty_is_array(p->type) || p->type == TY_POLY_ARRAY) continue;
+    for (int id = an_calls_named_first(c, sc->name); id >= 0; id = an_calls_named_next(id)) {
+      const char *cn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
+      if (!cn || !sp_streq(cn, sc->name)) continue;
+      const Scope *from = comp_scope_of(c, id);
+      if (from && bw_enum_copy_of(c, from->idx)) continue;
+      int an; const int *av = nt_call_args(c->nt, id, &an);
+      if (!av || an < 1 || !slot_widened_since(c, sn, av[0])) continue;
+      lv_set_type(p, TY_POLY_ARRAY);
+      ch = 1;
+      break;
+    }
+  }
+  return ch;
+}
 static void an_phase_method_backstops(Compiler *c) {
   /* Backstop step 1: a method reached only via method(:sym) is invoked through
      the bound Method ABI, which passes sp_int args -- default its untyped
@@ -61751,6 +61825,8 @@ static void an_phase_method_backstops(Compiler *c) {
      re-run above (which would re-narrow it from its empty-`[]` write) so the
      poly widening sticks, then re-derive return types only so a manual reader
      (`def flags; @flags; end`) reports the now-poly array (#3154). */
+  SlotTypesSnap pre_widen;
+  slot_types_snap(c, &pre_widen);
   AN_STEP_V("widen_ivars_from_pushed_params", widen_ivars_from_pushed_params(c));
   AN_STEP_V("widen_ivars_read_into_poly", widen_ivars_read_into_poly(c));
   /* ...and the slots bound from those ivars before they widened */
@@ -61766,9 +61842,11 @@ static void an_phase_method_backstops(Compiler *c) {
   for (int iter = 0; iter < 8; iter++) {
     int ch = rejoin_local_writes(c);
     ch |= widen_arrays_from_map_bang(c);
+    ch |= rebind_enum_copy_receivers(c, &pre_widen);
     ch |= infer_return_types(c);
     if (!ch) break;
   }
+  slot_types_snap_free(&pre_widen);
   /* The write-type re-run can re-derive a hash/array container type for an
      iteration-bound block param from its element-index usage (e.g. `a[1]=v`),
      clobbering the TY_POLY the block-param pass pinned for a poly-collection

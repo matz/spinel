@@ -432,6 +432,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag);
 TyKind yield_value_type(Compiler *c, int mi);
 /* Tail expressions of the blocks reaching `mi`'s yield (see analyze_util.c). */
 int yield_block_tails(Compiler *c, int mi, int *out, int max);
+int yield_block_tails_all(Compiler *c, int mi, int **out, int max);
 /* The NextNode ids of a block body that leave that block (vp_each_jump: a
    nested block's, lambda's, def's or loop's own `next` excluded), and its
    BreakNodes too while yield_block_tails_next is 2, at most max; answers how

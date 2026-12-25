@@ -40860,15 +40860,16 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
-    int tails[64];
+    int few[64], *tails = few, null = 0;
     /* a block's `next v` is one of its values too */
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
-    int n = yield_block_tails(c, ymi, tails, (int)(sizeof tails / sizeof tails[0]));
+    int n = yield_block_tails_all(c, ymi, &tails, 64);
     yield_block_tails_next = sv_ybn;
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
-    for (int i = 0; i < n; i++) if (nullable_int_value(c, tails[i])) return 1;
-    return 0;
+    for (int i = 0; i < n && !null; i++) null = nullable_int_value(c, tails[i]);
+    if (tails != few) free(tails);
+    return null;
   }
   /* `super` answers the ancestor's method, and a yielding one answers its
      block's value: a block written at the super (`super { nil }`,

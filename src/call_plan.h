@@ -360,6 +360,8 @@ int cplan_capture_missing(Compiler *c, int id);
    its NameError. desugar_missing_method_obj makes the Method's methods
    where it answers 1. */
 int cplan_capture_misses(Compiler *c, int id, int k, const char *sym);
+/* Can the capture use BasicObject's default method_missing? */
+int cplan_capture_uses_default_missing(Compiler *c, int k);
 /* The test a capture of target t runs first,
    respond_to_missing?(:a, include_private), which raises NameError when
    false (the method desugar_missing_method_obj made, its scope on t's

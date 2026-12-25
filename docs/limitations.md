@@ -342,6 +342,11 @@ class body it asks the class itself, as `K.respond_to?(name)` does. In a module'
 instance method and in a method of a `class << self` body it checks only the
 names the program mentions.
 
+A literal `method(:name)` capture on a known user class can use
+`respond_to_missing?` when the class uses BasicObject's default
+`method_missing`. Calling the captured Method raises NoMethodError
+with the receiver and the supplied arguments.
+
 ### `Class.new` cases
 
 The assignment target, superclass expression and presence of a block all

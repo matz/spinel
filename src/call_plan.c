@@ -4469,13 +4469,26 @@ int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
 }
 
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
+/* An undef of cls's own method that the record proves has run where call id runs, `def yy = yield` then
+   `undef_method :yy`: call_target gives none, which raises NoMethodError. Not for another name an object's
+   builtin also answers, whose call takes the builtin's arm on none; to_s and inspect, whose text arms ask the
+   undef, do. Not for a capture (CT_CAPTURE: `C.instance_method(:f)`, `o.method(:f)`): an argument can give the
+   name back before the lookup, and the capture plan asks that itself, once desugar_block_arg_order has put the
+   argument ahead (instance_removal_before, elab_instance_missing_at). */
+static int ct_undef_proved_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  return id >= 0 && !(flags & (CT_CMETHOD | CT_TOP | CT_CAPTURE)) && elab_name_has_undef(c, name) &&
+         ((!builtin_object_method_known(name) && core_method_vis("Object", name, 1, NULL) <= 0) ||
+          is_text_conversion(name)) &&
+         cplan_undef_proved(c, id, cls, name);
+}
 /* A plan-only reader must not lose a user target. This assertion belongs
    with resolution, and never supplies an emission target on a miss. */
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site) {
   if (!g_plan_check || mi >= 0 || ci < 0 || !name || cplan_builtin_call(c, id)) return;
   if (ct_send_shadow(c, id, name) || (cmeth && cplan_before_record_alias(c, id, ci, name))) return;
-  /* (a remove_method the record proves has run at the call: the record's none, ct_removed_at) */
-  if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
+  /* (a remove_method or an undef the record proves has run at the call: the record's none, ct_removed_at,
+     ct_undef_proved_at) */
+  if (!cmeth && (ct_removed_at(c, id, ci, name, 0) || ct_undef_proved_at(c, id, ci, name, 0))) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
   /* (a super an undef stops: the plan records that it has no method, cplan_resolve_super) */
@@ -12813,7 +12826,9 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   }
   /* (a remove_method on the chain that has run where the call runs and left no method of the name: none, as the
      record proves it; the tables keep the method for the calls before it, ct_removed_at) */
-  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags))) {
+  /* (or an undef of the class's own method that the record proves has run there: none, ct_undef_proved_at) */
+  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags) ||
+                 ct_undef_proved_at(c, id, cls, name, flags))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
@@ -13102,6 +13117,19 @@ int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
+}
+/* See call_plan.h. Both asks take the call's point, before its arguments and block run. A def or a mixin there,
+   `w.f(&(class W; prepend R; end; nil))`, can give the name back before the call: so the name must still be
+   gone where the arguments are done, as cplan_conversion_removed asks. */
+int cplan_undef_proved(Compiler *c, int id, int cls, const char *name) {
+  if (!cplan_undef_before(c, id, cls, name) && cplan_undef_at(c, id, cls, name) != 1) return 0;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_done(c, id);
+  /* (without a point, the asks above already required an undef that holds across the method's window. A class
+     body in an argument can also restore the name by a mixin the record leaves unplaced: elab_instance_missing_at) */
+  int gone = (p.region < 0 || elab_method_at(c, cls, name, 0, p, NULL) == ELAB_NO) && elab_instance_missing_at(c, cls, name, id);
+  if (framed) elab_plan_leave(c);
+  return gone;
 }
 /* See call_plan.h. */
 typedef struct { const char *in_cand; char *hit; int mask; } SiteAsk;
@@ -15781,7 +15809,7 @@ CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *
   }
   if (v < 0 || (v > 0 && !own)) return CU_NONE;
   /* the program may undefine the name on the receiver's chain (or Object's) */
-  if (v > 0 && ((undef_ci >= 0 && cplan_undef_stops(c, id, undef_ci, name)) ||
+  if (v > 0 && ((undef_ci >= 0 && (cplan_undef_stops(c, id, undef_ci, name) || cplan_undef_proved(c, id, undef_ci, name))) ||
                 (ocls >= 0 && cplan_undef_stops(c, id, ocls, name)))) return CU_RAISES;
   /* a method of the name that the program gives Object stands in front of
      Kernel's for every receiver (a version of it may be the live one where

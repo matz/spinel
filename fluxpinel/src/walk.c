@@ -86,26 +86,16 @@ static int fx_line(const pm_node_t *n) {
 }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
-  if (fx_gap_raises)
-    sp_raise_cls("NotImplementedError",
-                 sp_sprintf("fluxpinel: unsupported %s (%s)", what, pm_node_type_to_str(PM_NODE_TYPE(n))));
-  fprintf(stderr, "fluxpinel: %s:%d: unsupported %s (%s)\n", fx_source_of(n)->path, fx_line(n), what,
-          pm_node_type_to_str(PM_NODE_TYPE(n)));
-  exit(2);
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("fluxpinel: unsupported %s (%s)", what, pm_node_type_to_str(PM_NODE_TYPE(n))));
 }
 
 /* A semantics that Fluxpinel does not model yet, met at run time with no node
-   at hand. It stops as fx_unsupported does, so the oracle counts the
-   test as a gap of Fluxpinel, not as a wrong answer. With a session of a
-   user (fx_gap_raises), both raise NotImplementedError. */
+   at hand. It raises NotImplementedError as fx_unsupported does, which the
+   program can rescue. The oracle reads the message of one that ends the
+   program, and counts the test as a gap of Fluxpinel. */
 static void fx_gap(const char *what) {
-  if (fx_gap_raises) sp_raise_cls("NotImplementedError", sp_sprintf("fluxpinel: unsupported %s", what));
-  fprintf(stderr, "fluxpinel: %s: unsupported %s (runtime)\n", L.path, what);
-  /* a gap can come on a green thread: end at once, without the exit
-     handlers of the runtime, which expect the main thread */
-  fflush(stdout);
-  fflush(stderr);
-  _exit(2);
+  sp_raise_cls("NotImplementedError", sp_sprintf("fluxpinel: unsupported %s", what));
 }
 
 /* The Symbol of each constant id of L.pool, plus 1 (0: not interned yet).
@@ -1720,6 +1710,59 @@ static FxFrame *fx_method_frame(FxFrame *f) {
   return f;
 }
 
+/* The number of a flip-flop in its source, which is its bit in FxFrame.flips. */
+typedef struct { const pm_node_t *want; int n, found; } FxFlipScan;
+static bool fx_flip_scan(const pm_node_t *n, void *data) {
+  FxFlipScan *s = (FxFlipScan *)data;
+  if (PM_NODE_TYPE_P(n, PM_FLIP_FLOP_NODE)) {
+    if (n == s->want) s->found = s->n;
+    s->n++;
+  }
+  return s->found < 0;
+}
+static uint64_t fx_flip_bit(const pm_node_t *n) {
+  static struct { const pm_node_t *n; int bit; } cache[64];
+  const size_t h = ((uintptr_t)n >> 4) % 64;
+  if (cache[h].n != n) {
+    FxFlipScan s = { n, 0, -1 };
+    pm_visit_node(fx_source_of(n)->root, fx_flip_scan, &s);
+    if (s.found >= 64) sp_raise_cls("NotImplementedError", "more than 64 flip-flops in a file");
+    cache[h].n = n;
+    cache[h].bit = s.found;
+  }
+  return (uint64_t)1 << cache[h].bit;
+}
+
+/* Whether an end of a flip-flop is true. CRuby compares an Integer literal with $., the number of the last line read,
+   which a read of an IO does not set here. */
+static int fx_flip_end(FxFrame *f, const pm_node_t *n) {
+  if (!n) return 0;
+  if (PM_NODE_TYPE_P(n, PM_INTEGER_NODE)) fx_unsupported(n, "Integer literal as an end of a flip-flop");
+  return sp_poly_truthy(fx_eval(f, n));
+}
+
+/* a..b as a condition: false until a is true, then true up to the time that b is. With .., b is asked at once when a
+   turns it on; with ..., from the next time. The state is that of the call of the method, as in CRuby. */
+static sp_RbVal fx_flip_flop(FxFrame *f, const pm_flip_flop_node_t *n) {
+  const uint64_t bit = fx_flip_bit((const pm_node_t *)n);
+  FxFrame *m = f;
+  while (m->parent && !m->eval_top) m = m->parent;
+#define FX_FLIPS() (m->env ? &m->env->frame.flips : &m->flips)
+  if (!(*FX_FLIPS() & bit)) {
+    const int on = fx_flip_end(f, n->left);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    if (!on) return sp_box_bool(0);
+    *FX_FLIPS() |= bit;
+    if (PM_NODE_FLAG_P((const pm_node_t *)n, PM_RANGE_FLAGS_EXCLUDE_END)) return sp_box_bool(1);
+  }
+  const int off = fx_flip_end(f, n->right);
+  if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+  if (off) *FX_FLIPS() &= ~bit;
+#undef FX_FLIPS
+  return sp_box_bool(1);
+}
+
+
 /* Pushes the elements of a splat: an Array spreads, nil passes nothing
    and any other value passes itself. */
 static void fx_spread(sp_PolyArray *out, sp_RbVal v) {
@@ -1889,7 +1932,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
    it; "(eval)" for a frame with no call yet. */
 static const char *fx_eval_source_name(const FxFrame *f) {
   const pm_node_t *at = f->fs->tr[f->depth].at;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 
@@ -1898,7 +1941,7 @@ static const char *fx_eval_source_name(const FxFrame *f) {
 static const char *fx_eval_source_name_top(void) {
   FxFrameStack *s = fx_fs();
   const pm_node_t *at = s->depth > 0 ? s->tr[s->depth - 1].at : NULL;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 
@@ -4123,10 +4166,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   } else if (scope == L.object) {
     k = fx_builtin_in(scope, name);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
-  } else if (fx_kernel_cls(scope->cls_id)) {
-    /* A class of the kernel nested in another one is no constant of
-       scope: the kernel names it by its full name, as a read of the
-       constant finds it (fx_const_read). The body reopens that class. */
+  } else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) {
+    /* A builtin class nested in another one (Process::Status), or a class
+       of the kernel, is no constant of scope: it is found by its full name,
+       as a read of the constant finds it (fx_const_read). The body reopens
+       that class. */
     k = fx_builtin_in(scope, name);
   }
   /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
@@ -4137,19 +4181,18 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
      kernel names a nested class by its full name. */
   if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   if (fx_fill && (!k || !fx_kernel_cls(k->cls_id))) return sp_box_nil();
+  /* the superclass is evaluated for a class that is there as well; one that does not match is not refused then */
+  FxClass *super = is_module ? NULL : L.object;
+  if (super_node && !is_module && (!fx_fill || !k)) {
+    sp_RbVal sv = fx_eval(f, super_node);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    super = fx_class_value(sv);
+    if (!super || super->is_module)
+      sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
+                                           super ? "Module" : fx_class_of(sv)->name));
+  }
   if (!k) {
-    FxClass *super = NULL;
-    if (!is_module) {
-      super = L.object;
-      if (super_node) {
-        sp_RbVal sv = fx_eval(f, super_node);
-        if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-        super = fx_class_value(sv);
-        if (!super || super->is_module)
-          sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
-                                               super ? "Module" : fx_class_of(sv)->name));
-      }
-    }
+    if (super_node && !is_module) fx_check_super(super);
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
     fx_const_set(scope, name, fx_class_box(k));
@@ -4232,6 +4275,13 @@ static sp_RbVal fx_const_read(FxFrame *f, const pm_node_t *n) {
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     scope = fx_class_value(pv);
     if (!scope) sp_raise_cls("TypeError", sp_sprintf("%s is not a class/module", sp_poly_inspect(pv)));
+  }
+  /* a private constant goes to the const_missing of the program too, as an absent one */
+  if (fx_const_private(scope, name) && fx_find_smethod((FxClass *)scope, sp_sym_intern("const_missing"))) {
+    fx_const_private_ref = scope;
+    v = fx_const_missed(scope, name);
+    fx_const_private_ref = NULL;
+    return v;
   }
   fx_const_check_private(scope, name);
   if (!fx_const_path(scope, name, &v)) return fx_const_missed(scope, name);
@@ -4847,7 +4897,18 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
   } else {
     FX_TRY_LANDED(depth);
     if (sp_unwind_kind != SP_UNWIND_NONE) {
+      /* the throw waits while the clause runs, which can catch, throw, rescue
+         and switch threads itself; a jump out of the clause replaces it */
+      const int kind = sp_unwind_kind, target = sp_unwind_target, exc_top = sp_unwind_exc_top;
+      __typeof__(sp_unwind_home) const home = sp_unwind_home;
+      sp_unwind_kind = SP_UNWIND_NONE;
+      L.ctl = FX_CTL_NONE;
       fx_eval_stmts(f, b->ensure_clause->statements);
+      if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+      sp_unwind_kind = kind;
+      sp_unwind_target = target;
+      sp_unwind_exc_top = exc_top;
+      sp_unwind_home = home;
       sp_unwind_resume();
     }
     c = fx_caught();
@@ -5615,6 +5676,17 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
     return fx_re_literal(f, n);
+  /* a regexp literal as a condition: a match with $_ */
+  case PM_MATCH_LAST_LINE_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE: {
+    sp_RbVal re = fx_re_literal(f, n);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    SP_GC_ROOT_RBVAL(re);
+    sp_RbVal line = fx_gvar_get("$_");
+    return fx_send(re, "=~", 1, &line);
+  }
+  case PM_FLIP_FLOP_NODE:
+    return fx_flip_flop(f, (const pm_flip_flop_node_t *)n);
   case PM_SOURCE_ENCODING_NODE:
     return sp_encoding_find(sp_box_str_fresh(fx_source_of(n)->parser.encoding->name));
   case PM_SOURCE_FILE_NODE: {

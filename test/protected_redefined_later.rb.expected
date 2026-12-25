@@ -1,0 +1,12 @@
+1
+"protected method 'sh' called for an instance of Gate"
+2
+"protected method 'sh' called for an instance of SubGate"
+2
+"protected method 'sh' called for an instance of Gate"
+2
+2
+"protected method 'sh' called for an instance of Twice"
+"protected method 'sh' called for class Side"
+2
+protected method 'sh' called for class Side

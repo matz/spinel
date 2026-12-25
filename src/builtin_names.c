@@ -216,7 +216,8 @@ static void bn_trait_init(void) {
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
     "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
-    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -420,7 +421,8 @@ static void bn_trait_init(void) {
   BN_ADD(BN_P_IS_COUNT_ALIAS, "length", "size", "count");
   BN_ADD(BN_P_IS_EACH_WALK, "each", "each_entry", "reverse_each");
   BN_ADD(BN_P_IS_ELEMENT_PICK, "first", "last", "sample");
-  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_P_IS_EQUALITY_NAME, "equal?", "eql?", "==");
   BN_ADD(BN_P_IS_EXTREMA_FAMILY, "min", "max", "minmax");
   BN_ADD(BN_P_IS_FALLBACK_BLOCK_CALL, "fetch", "delete", "fetch_values");

@@ -1,0 +1,49 @@
+true
+uninitialized constant B::Never
+ensure
+3
+false
+true
+false
+true
+true
+true
+false
+true
+[false, true]
+[false, true]
+[false, true]
+[:made]
+[:made]
+[:never]
+false
+true
+nil
+"method"
+nil
+"constant"
+"undefined method 'never'"
+2
+"undefined method 'never'"
+2
+:slow
+2
+true
+true
+false
+["never", false, false, true, false]
+["made", true, true, false, true]
+["listed", false, false, false, false]
+early
+false
+false
+false
+false
+true
+false
+false
+true
+"undefined method 'brought' for class '#<Class:Raised>'"
+"undefined method 'brought' for class 'Module'"
+false
+"undefined method 'dropped' for module Drops"

@@ -615,7 +615,7 @@ static sp_Complex sp_str_to_c_impl(const char *s, int strict) {
       else {
         c = sp_c_part(c, 0, a, ad, af);
         const char *q = end;
-        double b2 = sp_c_num(q, &end);
+        double b2 = (*q == '+' || *q == '-') ? sp_c_num(q, &end) : 0.0;
         if (end != q) {
           double bd = 0;
           if (*end == '/') { const char *dp = end + 1; char *de = NULL; double d = sp_c_num(dp, &de); if (de != dp) { sp_str_to_c_zero_den(dp, d); bd = d; end = de; } }
@@ -4556,10 +4556,16 @@ sp_int sp_file_chmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path); sp_fi
   return 1;
 }
 /* File.lchmod / File.lchown: the change on the link itself, not on what it
-   names. Linux keeps no mode on a link and refuses one (ENOTSUP). */
+   names. Linux keeps no mode on a link and refuses one (ENOTSUP); Windows
+   has no such call, and CRuby's lchmod there is the NotImplementedError. */
 sp_int sp_file_lchmod(sp_int mode, const char *path) {SP_GC_ROOT_STR(path);
+#if defined(_WIN32)
+  (void)mode;
+  sp_raise_cls("NotImplementedError", "lchmod() function is unimplemented on this machine");
+#else
   sp_file_path_check(path);
   if (fchmodat(AT_FDCWD, path, (mode_t)mode, AT_SYMLINK_NOFOLLOW) != 0) sp_file_raise_errno("apply2files", path);
+#endif
   return 1;
 }
 sp_int sp_file_lchown(const char *path, sp_int uid, sp_int gid) {SP_GC_ROOT_STR(path);
@@ -5744,6 +5750,7 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
      it in the registers of the fiber that resumes it: that thread's slot
      and the maker's would be one, which two workers switch at once. */
   f->re_shared = 2;
+  f->walk = 1;   /* (sp_enum_gen_pull takes it back) */
   if (e->re_home && e->re_thread == sp_thread_cur_id()) {
     sp_gc_wb(f);
     f->re_owner = e->re_home;
@@ -6622,6 +6629,7 @@ sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   sp_RbVal feed = sp_box_nil();
   if (!e->fib || !sp_Fiber_alive(e->fib)) {
     e->fib = sp_Enumerator_new_fiber(e);
+    if (!e->walk_slots) e->fib->walk = 0;   /* Enumerator#next: a fiber as Fiber.new makes it */
     sp_gc_wb(e);   /* creating the fiber can collect */
   } else {
     /* Only a run suspended at a yield can receive a pending feed. */
@@ -7543,6 +7551,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (SP_UNLIKELY(e->is_aseq)) {
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);
+  }
+  if (e->is_chain && e->gen) {
+    extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+    return sp_chain_size_of(e);
   }
   /* a beginless Range's has no size, nor has one made over it, however deep
      (with_index, each_slice(2).each_cons(2)): its count raises as its walk does */

@@ -21,7 +21,7 @@
  * so no class name is matched.
  *
  * Nothing is applied in part. An annotation is applied whole, refused with a
- * located error (a syntax error, two signatures for one method), or ignored
+ * located error (a `# @rbs` syntax error, two signatures for one method), or ignored
  * whole with a located warning saying why. */
 
 #include <ctype.h>
@@ -628,6 +628,10 @@ static rbs_parser_t *ir_parser_for(const ir_ann *a, int start) {
     return rbs_parser_new(str, RBS_ENCODING_UTF_8_ENTRY, start, (int) a->len);
 }
 
+static void ir_warn(const ir_file *f, const ir_ann *a, const char *what, const char *why);
+
+/* A `#:` comment that does not parse is prose that looks like a signature;
+ * `# @rbs` asks to be read, so it stops the compile. */
 static void ir_syntax_error(const ir_file *f, const ir_ann *a, rbs_parser_t *p) {
     int line = a->first_line, col = a->first_col + 1;
     const char *msg = "malformed annotation";
@@ -635,10 +639,15 @@ static void ir_syntax_error(const ir_file *f, const ir_ann *a, rbs_parser_t *p) 
         ir_ann_pos(a, p->error->token.range.start.byte_pos, &line, &col);
         if (p->error->message) msg = p->error->message;
     }
+    if (a->shape != IA_RBS) {
+        char why[256];
+        snprintf(why, sizeof why, "it does not parse as RBS (%s)", msg);
+        ir_warn(f, a, "this comment", why);
+        return;
+    }
     ir_diag(f, line, col, 1, "inline RBS syntax error: %s\n"
             "  the annotation is not applied and the compile stops; correct it, or "
-            "make it an ordinary comment (%s)", msg,
-            a->shape == IA_RBS ? "one whose text does not start with `@rbs`" : "`# :` is not an annotation");
+            "make it an ordinary comment (one whose text does not start with `@rbs`)", msg);
 }
 
 static void ir_warn(const ir_file *f, const ir_ann *a, const char *what, const char *why) {
@@ -1053,14 +1062,14 @@ static void ir_apply_def(const ir_file *f, ir_target *t) {
     rbs_node_t **parsed = (rbs_node_t **) sp_xcalloc((size_t) na + 1, sizeof(rbs_node_t *));
     int bad = 0, skip = 0;
 
-    /* parse every annotation first: a syntax error anywhere stops the compile */
+    /* parse every annotation first */
     for (int i = 0; i < na; i++) {
         ir_ann *a = t->anns[i];
         rbs_parser_t *p = parsers[i] = ir_parser_for(a, 0);
         rbs_ast_ruby_annotations_t *an = NULL;
         bool ok = a->shape == IA_TRAILING ? rbs_parse_inline_trailing_annotation(p, &an)
                                           : rbs_parse_inline_leading_annotation(p, &an);
-        if (!ok || an == NULL) { ir_syntax_error(f, a, p); bad = 1; continue; }
+        if (!ok || an == NULL) { ir_syntax_error(f, a, p); if (a->shape == IA_RBS) bad = 1; continue; }
         parsed[i] = (rbs_node_t *) an;
     }
 

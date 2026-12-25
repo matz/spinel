@@ -1,0 +1,62 @@
+tern: NoMethodError: private method 'tern' called for an instance of Fixed
+chain: NoMethodError: protected method 'chain' called for an instance of Fixed
+off: 3
+off2: 4
+off3: 5
+on: NoMethodError: private method 'on' called for an instance of Fixed
+[[:on, :tern], [:chain], [:off, :off2, :off3]]
+nil
+a: NoMethodError: private method 'a' called for an instance of Sent
+b: NoMethodError: protected method 'b' called for an instance of Sent
+c: [1, 2]
+d: NoMethodError: private method 'd' called for an instance of Sent
+[[:a, :d], [:b], [:c]]
+8
+to me
+undefined local variable or method 'module_function' for class NoFn
+1
+2
+3
+false
+[5, 9, 2, 1, 1]
+NoMethodError: private method 'q' called for an instance of RunYes
+NoMethodError: private method 'q=' called for an instance of RunYes
+NoMethodError: private method 'w' called for an instance of RunYes
+NoMethodError: private method 'dm' called for an instance of RunYes
+NoMethodError: private method 'm' called for an instance of RunYes
+NoMethodError: private method 'm2' called for an instance of RunYes
+false
+true
+[5, 9, 2, 1, 1]
+5
+3
+9
+5
+1
+1
+true
+false
+1
+private method 'm' called for an instance of RunYes
+NoMethodError: private method 'a' called for an instance of RunArms
+NoMethodError: protected method 'b' called for an instance of RunArms
+NoMethodError: private method 'c' called for an instance of RunArms
+[1, 2, 3]
+1
+private method 'hidden' called for class Single
+NoMethodError: private method 'inner' called for an instance of Built
+7
+NoMethodError: private method 'z' called for an instance of Built
+NoMethodError: protected method 'two' called for an instance of Second
+NoMethodError: protected method 'att' called for an instance of Second
+NoMethodError: protected method 'ali' called for an instance of Second
+1
+NoMethodError: protected method 'two' called for an instance of Later
+NoMethodError: private method 'three' called for an instance of Later
+[1, 6]
+NoMethodError: protected method 'two' called for an instance of Hand
+1
+protected method 'two' called for an instance of Second
+protected method 'two' called for an instance of Later
+private method 'three' called for an instance of Later
+protected method 'two' called for an instance of Hand

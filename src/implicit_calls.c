@@ -67,7 +67,8 @@ static int ic_class_rows(IcSink *s, const char *name, const char *classes, int o
 /* Is class k a plain one (comp_plain_class)? Asked once per class. */
 static int ic_plain_class(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses || !c->ic->plain) return 0;
-  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) ? 2 : 1;
+  /* (a reopened builtin answers its builtin's methods, so it is not one) */
+  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) && !is_builtin_reopen(c->classes[k].name) ? 2 : 1;
   return c->ic->plain[k] == 2;
 }
 

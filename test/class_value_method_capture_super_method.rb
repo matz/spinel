@@ -67,3 +67,19 @@ class Beside; def self.other = 1; end
 lone = [pass([Alone, Beside][0]) { |v| v }.method(:only), 1].first
 p lone.call
 p lone.super_method
+
+# a class under a builtin one, whose class methods have no such name
+class Listing < Array; def self.only = "listing"; end
+under = [pass([Listing, Beside][0]) { |v| v }.method(:only), 1].first
+p under.call
+p under.super_method
+
+# one class's parent has no function of its own (it yields); another's parent still answers
+class Yielder; def self.give(x) = yield(x); end
+class Taker < Yielder; def self.give(x) = "taker #{x}"; end
+class Giver; def self.give(x) = "giver #{x}"; end
+class Heir < Giver; def self.give(x) = "heir #{x}"; end
+p Yielder.give(1) { |x| x + 1 }
+gives = [pass([Heir, Taker][0]) { |v| v }.method(:give)].first
+p gives.call(2)
+p gives.super_method.call(3)

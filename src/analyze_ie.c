@@ -1889,6 +1889,7 @@ static void ie_rself_give_self(Compiler *c, int n, int bound) {
 static int ie_rself_op_write(NodeKind k) {
   return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode || k == NK_InstanceVariableAndWriteNode;
 }
+static int ie_new_takes_block(Compiler *c, int id, int recv);
 /* Is call's block one that runs on the self of the code around it, as an
    iterator's does: no instance_eval or instance_exec, no lambda or proc
    literal, and no method of the name that takes a block, which may keep it
@@ -1896,6 +1897,10 @@ static int ie_rself_op_write(NodeKind k) {
 static int ie_rself_plain_block_call(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, call, "name");
+  /* (`Array.new(n) { }` runs its block at once, where no initialize or self.new of the program's takes it) */
+  int r = nt_ref(nt, call, "receiver");
+  if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_array_new(nt_str(nt, r, "name"), nm) &&
+      ie_new_takes_block(c, call, r) <= 0) return 1;
   if (!nm || is_instance_eval_family(nm) || sp_streq(nm, "lambda") || sp_streq(nm, "proc") || sp_streq(nm, "new") ||
       sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method") || sp_streq(nm, "method_missing") ||
       sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))
@@ -1917,6 +1922,8 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   /* A proven inline iterator can read self and call its methods directly.
      Its ivars still follow the nested-block rewrite, including defined?. */
   int direct = nested == IE_DIRECT || nested == IE_INLINE_ITERATOR;
+  /* (in a block the code around it runs, `self` is the holder's: ie_rself_nested_uses) */
+  if (k == NK_SelfNode && nested == IE_IN_ITERATOR) { nt_node_set_int((NodeTable *)nt, n, "ie_nested_self", 1); return IE_ITER_IVAR; }
   if (k == NK_SelfNode) return nested == IE_IN_LAMBDA ? IE_SELF_NESTED : direct ? 1 : 2;
   /* An ivar read or plain write is the rebound self's, through
      instance_variable_get / _set (ie_rself_ivars); so is `@x op= v`, `@x
@@ -1974,8 +1981,10 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
              nt_kind(nt, nt_ref(nt, n, "receiver")) != NK_SelfNode && nt_str(nt, n, "name") &&
              elab_method_may_be_protected(c, nt_str(nt, n, "name"));
   /* A method of the rebound object called in an iterator's block goes through the holder too. (`binding` is the
-     block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask) */
-  int held = selfish && nested == IE_IN_ITERATOR && !ie_rself_cmethod_call(c, n) && !nt_int(nt, n, "rself_maker", 0) &&
+     block's own and takes no receiver; a name a top-level def answers too asks the object first, ie_rself_nested_ask;
+     one that only class methods have is not held, one that a class method has beside an object's is) */
+  int held = selfish && nested == IE_IN_ITERATOR && !nt_int(nt, n, "rself_maker", 0) &&
+             (!ie_rself_cmethod_call(c, n) || (nt_ref(nt, n, "receiver") < 0 && ie_rself_name_selfish(c, nt_str(nt, n, "name")))) &&
              !sp_streq(nt_str(nt, n, "name"), "binding");
   int held_top = held && ie_rself_top_only(c, n);
   if (held_top && (ie_rself_name_hidden(c, nt_str(nt, n, "name")) || ie_rself_has_block(nt, n))) held = 0;
@@ -1989,14 +1998,19 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
   else if (k == NK_BlockNode && nested == IE_DIRECT && !ie_rself_iterator(c, n)) in = IE_IN_BLOCK;
   /* (a call's block: as the call runs it, ahead of the walk below that reads it as any child) */
   int cblk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1;
-  /* (a selfish call's own block is left as it was: ie_rself_nested_uses passes it by too) */
-  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
+  /* (a selfish call's own block that a method of the name may keep is left as it was, and ie_rself_nested_uses passes
+     it by too: it may be run on another self, as the block of a `describe` in a `describe` is. One that every method
+     of the name only runs is an iterator's, unless something in it has no way through the holder: a call that a
+     top-level def of the name takes on any self, as that `describe` is) */
+  if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode && selfish && !nt_int(nt, n, "ie_runs_block", 0)) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", 1);
   else if (cblk >= 0 && nt_kind(nt, cblk) == NK_BlockNode) {
     int scope = IE_IN_BLOCK;
     if (ie_rself_iterator(c, cblk)) scope = direct ? IE_INLINE_ITERATOR : nested;
     else if ((direct || nested == IE_IN_ITERATOR) && ie_rself_plain_block_call(c, n))
       scope = IE_IN_ITERATOR;
-    r |= ie_rself_use(c, cblk, scope);
+    int in_blk = ie_rself_use(c, cblk, scope), left = selfish && (in_blk & 2);
+    if (selfish) nt_node_set_int((NodeTable *)nt, n, "ie_rself_skipblk", left);
+    if (!left) r |= in_blk;
   }
   for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) {
     int ch = nt_ref_at(nt, n, i);
@@ -2210,6 +2224,13 @@ static void ie_rself_nested_uses(Compiler *c, int n, int in_nested, const char *
     nt_set_self_receiver(nt, n, ie_rself_holder_read(c, n, holder));
     if (nt_vcall(nt, n) || nt_int(nt, n, "ie_nested_missing", 0)) nt_node_set_int(nt, n, "rself_vcall", 1);
     nt_set_vcall(nt, n, 0);
+    return;
+  }
+  if (in_nested && k == NK_SelfNode && nt_int(nt, n, "ie_nested_self", 0)) {
+    nt_node_reset_keep_loc(nt, n, "LocalVariableReadNode");
+    nt_node_set_str(nt, n, "name", holder);
+    nt_node_set_int(nt, n, "depth", 0);
+    nt_node_set_int(nt, n, "ie_rself_holder", 1);
     return;
   }
   if (!in_nested || (k != NK_InstanceVariableReadNode && k != NK_InstanceVariableWriteNode)) return;
@@ -2451,11 +2472,18 @@ static int ie_scope_answers(const Compiler *c, int s, const char *nm) {
         sp_streq(ci->alias_old[i], sc->name) && !!(ci->alias_sg && ci->alias_sg[i]) == !!sc->is_cmethod) return 1;
   return 0;
 }
-/* Does a method of the program take a block under the name? */
+/* Does a method of the program take a block under the name: by a `&block` parameter, or by yielding to it? One that
+   only yields keeps nothing of it, but for a `super` that hands it on: 0 where a method of the name may. */
 static int ie_blk_user_named(Compiler *c, const char *nm) {
-  for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].blk_param && ie_scope_answers(c, s, nm)) return 1;
-  return 0;
+  int named = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    const Scope *sc = &c->scopes[s];
+    if ((!sc->blk_param && !sc->yields) || !ie_scope_answers(c, s, nm)) continue;
+    if (!sc->blk_param && (nt_subtree_has_kind(c->nt, sc->body, NK_ForwardingSuperNode) ||
+                           nt_subtree_has_kind(c->nt, sc->body, NK_SuperNode))) return 0;
+    named = 1;
+  }
+  return named;
 }
 /* The uses of method si's `&block` parameter in node n (parent p, its
    parent gp): 1 where it may leave as a value -- kept, returned, handed to

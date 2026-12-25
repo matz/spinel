@@ -7979,6 +7979,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
       for (int mi = 1; mi < c->nscopes; mi++) {
         Scope *s = &c->scopes[mi];
         if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+        /* (a copy's defaults are clones no parameter node holds, so the walk of the parameters passes them over) */
+        if (s->pdefault && !f.dead[mi])
+          for (int p = 0; p < s->nparams; p++) if (s->pdefault[p] >= 0) cf_flow(&f, s->pdefault[p], cf_param_el(&f, mi, p));
       }
     }
     if (f.nproto_pend && cf_proto_wake(&f)) f.changed = 1;

@@ -107,3 +107,15 @@ x = Base3.new.make
 puts [x, 1].first.shout
 y = P3.new.build
 puts [y, 2].first.shout
+
+# the class a default of the mixin's method makes, where the super hands on a
+# splat
+module Fills
+  def fills(a, b = Plain2.new, k: 1) = b.only_plain2
+end
+class Plain2; def only_plain2 = "made by a default"; end
+class Hands
+  include Fills
+  def fills(*a) = super
+end
+p Hands.new.fills(1)

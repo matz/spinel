@@ -461,7 +461,7 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__range_min_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
     "({ sp_range_min_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_first_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
-    "({ sp_range_first_check($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
+    "({ sp_range_first_check_any($e0); sp_range_first_count($i1); })", 0, 0, BOPF_INTERNAL },
   /* (a define_method block's keywords, bound from its **rest: dm_block_keywords_to_rest) */
   { BOP_KERNEL, "__kw_verify", 4, 4, BF_NONE, TY_VOID, BOPE_TEMPLATE,
     "sp_kwargs_verify_names($b0, $s1, $s2, $i3)", 0, 0, BOPF_INTERNAL },

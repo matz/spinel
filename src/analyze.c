@@ -18812,6 +18812,15 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
    the generator for one that may stop early, through the collector that
    hands #each the arguments for one that passes them on, and answering the
    receiver for the block form of an iterator. 1, split. */
+/* Is call id a sum with no block, whose Range receiver walks the program's #each or adds its Integer endpoints up by
+   what the Range is at run time (an_range_sum_route's RS_GUARD: no seed, or an Integer one)? Its Range arm asks
+   __range_sum_walk */
+static int enum_range_sum_guarded(Compiler *c, int id) {
+  if (an_range_sum_route(c, id) != RS_GUARD) return 0;
+  int n = 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  return n == 0 || infer_type(c, av[0]) == TY_INT;
+}
 static int enum_split_build(Compiler *c, int id, const char *hname, int takes, const int *arms, int narms) {
   NodeTable *nt = (NodeTable *)c->nt;
   int an = 0; const int *av = call_args(nt, id, &an);
@@ -18836,6 +18845,7 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   /* the call as written, on the bound receiver: the last arm */
   int gen = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
   nt_node_set_int(nt, gen, "enum_stream_split", 1);
+  if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, gen, "enum_copy", nt_int(nt, id, "enum_copy", -1));
   if (takes) nt_node_set_int(nt, gen, "enum_in_copy", (int)nt_int(nt, id, "enum_in_copy", -1));
   int *hcalls = sp_xmalloc(sizeof(int) * (size_t)narms);
   if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, gen, "orig_name", nt_str(nt, id, "orig_name"));
@@ -18843,12 +18853,17 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
   for (int a = narms - 1; a >= 0; a--) {
     int last = a == 0;
     int on = te_lvread(nt, rn), aargs = args >= 0 ? (last ? args : nt_clone_subtree(nt, args)) : -1;
-    if (!hname) {
+    /* (a Range's first(n) walks #each even for none, as on a typed Range: Range's own helper, enum_stream_rename) */
+    const char *ahn = hname;
+    if (!hname && an == 1 && sp_streq(nm, "first") && blk < 0 && arms[a] == comp_core_class(c, CORE_RANGE) &&
+        enum_stream_serves(c, id, arms[a], enum_stream_helper_names[ES_RANGE_FIRST]))
+      ahn = enum_stream_helper_names[ES_RANGE_FIRST];
+    if (!ahn) {
       on = te_call(nt, on, to_each ? "__enum_to_a_args" : enum_source_helper(c, id, arms[a], nm), to_each ? aargs : -1, -1);
       nt_set_ignore_visibility(nt, on, 1);
     }
-    int hc = te_call(nt, on, hname ? hname : nm, to_each ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
-    if (hname) {
+    int hc = te_call(nt, on, ahn ? ahn : nm, to_each ? -1 : aargs, blk < 0 || last ? blk : nt_clone_subtree(nt, blk));
+    if (ahn) {
       nt_set_ignore_visibility(nt, hc, 1);
       /* (the name the arm takes back where the bound receiver turns out no
          object at all, enum_stream_unrename: not split a second time) */
@@ -18856,13 +18871,47 @@ static int enum_split_build(Compiler *c, int id, const char *hname, int takes, c
     }
     nt_node_set_int(nt, hc, "enum_stream_split", 1);
     if (nt_str(nt, id, "orig_name")) nt_node_set_str(nt, hc, "orig_name", nt_str(nt, id, "orig_name"));
+    /* (the site's copy of the Enumerable method serves the arm's call too: desugar_builtin_enum_calls takes only a
+       call a copy was made for) */
+    if (!hname && nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, hc, "enum_copy", nt_int(nt, id, "enum_copy", -1));
     hcalls[a] = hc;
     /* (a Range's subclass walks Range's #each as a Range does) */
     const char *tm = arms[a] == comp_core_class(c, CORE_RANGE) ? "is_a?" : "instance_of?";
     int test = te_call(nt, te_lvread(nt, rn), tm, te_args1(nt, te_class_test(nt, c->classes[arms[a]].name)), -1);
     nt_mark_builtin_call(nt, test);   /* the class test itself, never a program's instance_of? */
     if (self_result) nt_node_set_int(nt, hc, "enum_self_result", te_lvread(nt, rn));   /* (a break's value is still the call's) */
-    int ifn = es_if(nt, test, &hc, 1);
+    /* (a Range's, where the call may run before the program's Range#each is defined: the builtin's walk until then,
+       as on a typed Range, an_guard_range_each) */
+    int arm = hc;
+    if (!hname && arms[a] == comp_core_class(c, CORE_RANGE)) {
+      int native = -1;
+      RangeEachPlan live = RANGE_EACH_NATIVE;
+      cplan_range_each_guards(c, id, 0, &native, &live);
+      int sumg = enum_range_sum_guarded(c, id);
+      if (native >= 0 || sumg) {
+        int nb = te_call(nt, te_lvread(nt, rn), nm, args >= 0 ? nt_clone_subtree(nt, args) : -1, blk >= 0 ? nt_clone_subtree(nt, blk) : -1);
+        nt_node_set_int(nt, nb, "range_each_arm", RANGE_EACH_NATIVE);
+        nt_node_set_int(nt, nb, "enum_stream_split", 1);
+        if (nt_int(nt, id, "enum_copy", -1) >= 0) nt_node_set_int(nt, nb, "enum_copy", nt_int(nt, id, "enum_copy", -1));
+        if (sumg) {
+          /* (the endpoints added up where both are Integers, as CRuby's sum does; any other Range walks #each) */
+          int ends[2];
+          for (int e = 0; e < 2; e++) {
+            int ep = te_call(nt, te_lvread(nt, rn), e ? "end" : "begin", -1, -1);
+            nt_mark_builtin_call(nt, ep);
+            int integer = ast_const_read(nt, "Integer");
+            ends[e] = ast_call_args(nt, ep, "is_a?", &integer, 1);
+            nt_mark_builtin_call(nt, ends[e]);
+          }
+          int adds = disp_choose(nt, ends[0], ends[1], nt_new_node(nt, "FalseNode"));
+          native = native >= 0 ? disp_choose(nt, native, nt_new_node(nt, "TrueNode"), adds) : adds;
+          nt_node_set_int(nt, nb, "enum_guard_skip", 1);
+          nt_node_set_int(nt, hc, "enum_guard_walk", 1);
+        }
+        arm = disp_choose(nt, native, nb, hc);
+      }
+    }
+    int ifn = es_if(nt, test, &arm, 1);
     int els = nt_new_node(nt, "ElseNode");
     nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail));
     nt_node_set_ref(nt, ifn, "subsequent", els);
@@ -19001,7 +19050,7 @@ static int enum_range_poly_arm(Compiler *c, int id, const char *qn, int rcid) {
   const char *nm = nt_str(c->nt, id, "name");
   if (!nm || sp_streq(nm, "each") || (sp_streq(nm, "each_with_index") && nt_ref(c->nt, id, "block") >= 0)) return 0;
   if (cplan_range_each(c, id) != RANGE_EACH_RUBY) return 0;
-  if (!an_range_uses_each(c, id, qn) || core_method_vis("Enumerable", qn, 0, NULL) != 1 ||
+  if (!(an_range_uses_each(c, id, qn) || enum_range_sum_guarded(c, id)) || core_method_vis("Enumerable", qn, 0, NULL) != 1 ||
       an_reopen_owner(c, id, CORE_RANGE) >= 0) return 0;
   ElabVersion vs[2];
   if (elab_history_versions(c, rcid, 0, "each", vs, 2) != 1 || vs[0].v->kind != LR_DEF || vs[0].v->may ||

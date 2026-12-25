@@ -5024,6 +5024,30 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
   }
 }
 
+static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b);
+/* The NoMethodError of a computed send whose lookup fails, naming its arguments (NoMethodError#args) where they are
+   plain positionals, each boxed once in order; else the operands that act or raise (emit_dsend_miss_args) and the
+   error with no list. trv holds the boxed receiver. With kernel, Kernel's too-few check between them. */
+static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, int t, int trv, int args, int kernel, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int plain = args && ac > 0 && !nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  for (int k = 0; plain && k < ac; k++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[k]));
+  int t0 = g_tmp + 1;
+  if (plain) {
+    g_tmp += ac;
+    for (int k = 0; k < ac; k++) emit_root_boxed_node(c, av[k], t0 + k, " ", b);
+  }
+  else if (args) emit_dsend_miss_args(c, call, av, ac, b);
+  if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+  if (!plain) {
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); ", t, trv);
+    return;
+  }
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(sp_sym_to_s(_t%d), _t%d, %d, (sp_RbVal[]){", t, trv, ac);
+  for (int k = 0; k < ac; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
+  buf_puts(b, "})); ");
+}
+
 /* Kernel's `binding` as an arm of a send by a run-time name: a Binding has no
    compiled form, so the arm raises where the run picks it. (Given arguments,
    the arm is CRuby's ArgumentError, as any call of a wrong count.) */
@@ -5887,8 +5911,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       /* the receiver runs ahead of the arguments, as Ruby evaluates them: one that raises is the error */
       int trv = ++g_tmp;
       emit_root_boxed_node(c, recv, trv, " ", b);
-      emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); break; }\n", t, trv, t);
+      emit_dsend_miss_raise(c, id, argv + 1, argc - 1, t, trv, 1, 0, b);
+      buf_printf(b, "_r%d = sp_box_nil(); break; }\n", t);
       dflt_label = 1;
     }
     else {
@@ -5949,9 +5973,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     /* (the receiver first, then the arguments: a receiver that raises is the error, as in Ruby) */
     int trv = ++g_tmp;
     emit_root_boxed_node(c, recv, trv, " ", b);
-    if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-    if (!nt_name_is(nt, id, SYM_PUBLIC_SEND)) emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
-    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); } } _r%d; })", t, trv, t, t);
+    emit_dsend_miss_raise(c, id, argv + 1, argc - 1, t, trv, miss_args, !nt_name_is(nt, id, SYM_PUBLIC_SEND), b);
+    buf_printf(b, "_r%d = sp_box_nil(); } } _r%d; })", t, t);
   }
   else {
     buf_puts(b, "{ ");
@@ -33355,6 +33378,15 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
   int recv_only = 0;
   for (int k = 0; RECV_ONLY[k]; k++) recv_only |= sp_streq(rcn, RECV_ONLY[k]);
   builtin |= recv_only;
+  /* (and a constant CRuby holds under a builtin class or module, `IO::WaitWritable`, which no class of the program
+     is: a builtin module's or class's function as well, not the nil of a capture on nothing) */
+  if (!builtin && rci < 0 && nt_kind(nt, recv) == NK_ConstantPathNode && is_cruby_scoped_const(rcn)) {
+    int par = nt_ref(nt, recv, "parent");
+    const char *pn = par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    builtin = pn && (is_builtin_class_name(pn) || is_builtin_module_name(pn)) && const_node_class_index(c, par) < 0;
+    static char pathn[256];
+    if (builtin) { snprintf(pathn, sizeof pathn, "%s::%s", pn, rcn); rcn = pathn; }
+  }
   /* A builtin class answers no class method of a name no builtin's or library's class method row holds, no
      Object, Kernel, Module or Class method is, and the program defines no method of, nor answers by
      respond_to_missing?: the capture raises CRuby's NameError where it runs (`String.method(:minmax)`) */

@@ -11453,7 +11453,8 @@ sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
     if (n > 0) return sp_box_rational(q);
     return sp_box_int(q.num / q.den);
   }
-  sp_raise_poly_nomethod(nm, v);
+  /* (NoMethodError#args: the digit count the call gave) */
+  sp_raise_cls("NoMethodError", sp_nomethod_msg_args(nm, v, 1, (sp_RbVal[]){ sp_box_int(n) }));
 }
 
 sp_float sp_bigint_fdiv(sp_Bigint *x, sp_Bigint *y) {
@@ -25918,7 +25919,8 @@ sp_RbVal sp_poly_round_n_m(sp_RbVal v, sp_int n, int ov) {
     if (n > 0) return sp_brat_box_m(q, scale, ov);
     return sp_box_bigint(sp_bigint_mul(q, scale));
   }
-  sp_raise_poly_nomethod("round", v);
+  /* (NoMethodError#args: the digit count the call gave) */
+  sp_raise_cls("NoMethodError", sp_nomethod_msg_args("round", v, 1, (sp_RbVal[]){ sp_box_int(n) }));
 }
 
 sp_RbVal sp_poly_round_half_m(sp_RbVal v, sp_int n, sp_RbVal mode, int ov) {

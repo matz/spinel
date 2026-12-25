@@ -6,6 +6,10 @@ require "psych"
 
 cases = [
   ["valid utf8", "a: \xE3\x81\x82".dup.force_encoding(Encoding::UTF_8)],
+  ["valid nonascii binary", "a: \xC3\xA9\n".dup.force_encoding(Encoding::BINARY)],
+  ["bom valid binary", "\xEF\xBB\xBFa: 1\n".dup.force_encoding(Encoding::BINARY)],
+  ["bom valid utf8", "\uFEFFa: 1\n".dup.force_encoding(Encoding::UTF_8)],
+  ["short trailing invalid", "--- ok\n---\na: \xFF".dup.force_encoding(Encoding::UTF_8)],
   ["leading", "a: \xFF".dup.force_encoding(Encoding::UTF_8)],
   ["binary", "a: \xFF".dup.force_encoding(Encoding::BINARY)],
   ["truncated", "k: \xC3".dup.force_encoding(Encoding::UTF_8)],
@@ -60,5 +64,29 @@ rescue Psych::SyntaxError => e
   p [e.file, e.line, e.column, e.offset, e.problem, e.context]
 end
 
-# A valid binary source still loads.
+# A valid binary source still loads, and its scalar is UTF-8.
 p Psych.safe_load("a: 1\n".dup.force_encoding(Encoding::BINARY))
+p Psych.safe_load("a: \xC3\xA9\n".dup.force_encoding(Encoding::BINARY))["a"].encoding
+
+# libyaml's reader checks one 16384-byte window at a time: an invalid byte
+# in an unread trailing document is not seen, while reaching it raises.
+long_src = ("--- ok\n...\n#" + "x" * 20000 + "\n---\na: \xFF").force_encoding(Encoding::UTF_8)
+p Psych.safe_load(long_src)
+docs = []
+Psych.load_stream(long_src) do |doc|
+  docs << doc
+  break
+end
+p docs
+
+consumed = ("#" + "x" * 20000 + "\na: \xFF\n").force_encoding(Encoding::UTF_8)
+begin
+  Psych.safe_load(consumed)
+rescue Psych::SyntaxError => e
+  puts "consumed: #{e.message}"
+  p [e.offset, e.problem]
+end
+
+# CRLF normalization maps the reader window back to the raw byte offsets.
+long_crlf = ("--- ok\r\n...\r\n#" + "x" * 20000 + "\r\n---\r\na: \xFF").force_encoding(Encoding::UTF_8)
+p Psych.safe_load(long_crlf)

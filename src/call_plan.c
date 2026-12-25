@@ -5565,12 +5565,12 @@ static int guard_chain(Compiler *c, int mi, int *to, DispArm *arm, char sel[][32
      include's copy, the hidden method its super runs, Scope.super_behind,
      the class's own definitions are in front of the copy, none behind.) */
   const Scope *m = &c->scopes[mi];
-  const char *name = m->def_node >= 0 ? nt_str(c->nt, m->def_node, "name") : NULL;
+  const char *name = m->def_node < 0 ? NULL : nt_kind(c->nt, m->def_node) == NK_CallNode ? comp_scope_user_name(m) : nt_str(c->nt, m->def_node, "name");
   if (name && m->entry != ENTRY_NAMED && !m->super_behind && ct_version_named(c, name)) {
     ElabVersion vs[VER_MAX_ARMS];
     int nv = elab_chain_versions(c, m->class_id, m->is_cmethod, name, vs, VER_MAX_ARMS), dc;
     for (int i = 0; i < nv && n < VER_MAX_ARMS; i++) {
-      if (vs[i].v->kind != LR_DEF) continue;
+      if (!ct_def_by_node(vs[i].v)) continue;
       int s = ct_def_version(c, m->class_id, name, m->is_cmethod, vs[i].v, &dc);
       if (s < 0 || !c->scopes[s].replaced || c->scopes[s].class_id != m->class_id || c->scopes[s].is_transplanted_source) continue;
       /* Guarded copies belong to the prepend arms above, never to the

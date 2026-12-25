@@ -37211,6 +37211,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
        container all the same, so the method boxes (the if/else rule). */
     int tk = empty_body ? 0 : an_empty_container_kind(c, sc->body);
     if (r == TY_UNKNOWN && an_empty_container_disagrees(tk, ret_acc)) r = TY_POLY;
+    /* (beside nil, `return nil if c; []`: boxed, so that the nil stays one) */
+    if (r == TY_UNKNOWN && tk && ret_acc == TY_NIL) r = TY_POLY;
     r = ty_unify(r, ret_acc);
     /* ...and where nothing else settles a type (`return [] if d == 0;
        m(d - 1) + [d]`, whose tail waits on the method's own value), once

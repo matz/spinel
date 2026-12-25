@@ -10726,6 +10726,7 @@ static SP_O0_INLINE sp_bool sp_poly_is_a_named(sp_RbVal v, const char *cn, int e
   return exact ? FALSE : sp_poly_kind_of_builtin(v, cn);
 }
 static SP_O0_INLINE sp_bool sp_poly_is_a_dyn(sp_RbVal v, sp_RbVal cls, int exact) {
+  if (cls.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required");
   return sp_poly_is_a_named(v, sp_poly_to_s(cls), exact);
 }
 static inline sp_int sp_poly_index_int(sp_RbVal a, sp_int i) {

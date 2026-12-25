@@ -15979,13 +15979,27 @@ static int desugar_class_literal_ctors(Compiler *c) {
    have run (`Target = Class.new if cond`) and whose outer scope holds it for certain reads the
    inner constant where it was written and the outer one where it was not:
    `(defined?(::A::B::Target) ? ::A::B::Target : ::A::Target)`. */
+typedef struct { int id, par, inner, outer, iw, ow, from, to; } FallOut;
 static int desugar_const_fall_out(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  /* (every read is asked before the first edit: the record is rebuilt at a question after one,
+     and the parent map and the node arrays are taken once) */
+  FallOut *v = NULL;
+  int nv = 0, cap = 0;
+  const int *parents = NULL;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     if (id >= n0) break;
-    int inner = -1, outer = -1, iw = -1, ow = -1;
-    if (!elab_const_may_fall_out(c, id, &inner, &outer, &iw, &ow)) continue;
+    FallOut f = { .id = id, .inner = -1, .outer = -1, .iw = -1, .ow = -1 };
+    if (!elab_const_may_fall_out(c, id, &f.inner, &f.outer, &f.iw, &f.ow)) continue;
+    SP_VEC_ENSURE(v, cap, nv + 1, 8);
+    v[nv++] = f;
+  }
+  if (nv) parents = nt_parents(nt);
+  for (int i = 0; i < nv; i++) v[i].par = parents[v[i].id];
+  int grown = nt->count;
+  for (int i = 0; i < nv; i++) {
+    int id = v[i].id, inner = v[i].inner, outer = v[i].outer, iw = v[i].iw, ow = v[i].ow;
     const char *nm = nt_str(nt, id, "name");
     const char *ip = inner >= 0 ? class_ruby_name(c, inner) : NULL;
     const char *op = outer >= 0 ? class_ruby_name(c, outer) : NULL;
@@ -15993,7 +16007,7 @@ static int desugar_const_fall_out(Compiler *c) {
     /* (a constant written as nil has no type to share with the outer one) */
     if (iw >= 0 && nt_ref(nt, iw, "value") >= 0 && nt_kind(nt, nt_ref(nt, iw, "value")) == NK_NilNode) continue;
     /* (defined? of such a read is "constant" either way: the outer one is there) */
-    int asked = nt_parents(nt)[id];
+    int asked = v[i].par;
     if (asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {
       nt_node_set_type(nt, asked, "StringNode");
       nt_node_set_str(nt, asked, "content", "constant");
@@ -16007,12 +16021,10 @@ static int desugar_const_fall_out(Compiler *c) {
     if (!tmp) continue;
     int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
     const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
-    int par = nt_parents(nt)[id], base = nt->count;
-    int imp = tn == 1 && par >= 0 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    int base = nt->count;
+    int imp = tn == 1 && v[i].par >= 0 ? comp_import_subtree(c, tmp, ts[0]) : -1;
     nt_free(tmp);
     if (imp < 0) continue;
-    comp_grow_node_arrays(c);
-    for (int k = base; k < nt->count; k++) c->nscope[k] = c->nscope[id];
     /* the leaves read the constants the writes made: the entities the record keyed (the deeper path
        is the inner constant's, the other the outer's) */
     int icid = nt_const_id(nt, iw), ocid = nt_const_id(nt, ow), idepth = 1;
@@ -16031,7 +16043,12 @@ static int desugar_const_fall_out(Compiler *c) {
     nt_node_set_type(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", nt_kind(nt, imp) == NK_ParenthesesNode ? nt_ref(nt, imp, "body") : imp);
     changed = 1;
+    v[i].from = base; v[i].to = nt->count;   /* (the nodes added, scoped below) */
   }
+  if (nt->count > grown) comp_grow_node_arrays(c);
+  for (int i = 0; i < nv; i++)
+    for (int k = v[i].from; k < v[i].to; k++) c->nscope[k] = c->nscope[v[i].id];
+  free(v);
   return changed;
 }
 

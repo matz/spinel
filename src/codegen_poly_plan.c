@@ -2361,7 +2361,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     }
   }
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395) */
-  if (emit_poly_callable_prearm(c, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
+  if (emit_poly_callable_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
                                 blk_tmp0, b) && g_plan_check)
     pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
   /* a class-valued receiver dispatches class-side, ahead of the instance
@@ -3804,11 +3804,11 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       for (int e = 0; e < 2; e++) {
         char kg[48];
         snprintf(kg, sizeof kg, "_t%d->len %s 0 && ", kwall, e ? ">" : "==");
-        called |= emit_poly_callable_prearm(c, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
+        called |= emit_poly_callable_prearm(c, id, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
                                             e ? 2 : 3, blk_tmp2, b);
       }
     }
-    else called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
+    else called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
                                             argc == 0 ? 0 : nt_argv_kwh(nt, argv, argc) >= 0 ? 2 : 1,
                                             blk_tmp2, b);
   }
@@ -3821,7 +3821,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     if (kht <= 0) kht = emit_poly_callable_kwh_decl(c, name, ps, T, kw, b);
     atmp[pos_argc] = kht;
     atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
-    called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
+    called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
   }
   else if (splat_last) {
     char kwpos[40] = "1";
@@ -4550,12 +4550,14 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        (cplan_poly_arg_storage, RS_SLOT_POLY), and the String arms below
        bound it to a `const char *` parameter, C that did not compile */
     if ((ty_is_string(at)) && atmp_ty[0] == TY_POLY) at = TY_POLY;
+    /* (every Array takes the boxed scan where the program reopens a primitive's ==) */
+    const int open_eq = g_cgp.prim_eq_open && is_membership_alias(name);
     switch (at) {
     case TY_INT:
-      buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
+      if (!open_eq) buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       /* an Integer is == the Float of its value (`[2.0].include?(2)`);
          key? is no Array method */
-      if (is_membership_alias(name))
+      if (is_membership_alias(name) && !open_eq)
         buf_printf(b, " case SP_BUILTIN_FLT_ARRAY: _t%d = %ssp_poly_arr_include_eq(_t%d, sp_box_int(_t%d))%s; break;", tr, ibo, tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include((sp_Range *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_i(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
@@ -4563,9 +4565,9 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     case TY_FLOAT:
       buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_cover_f((sp_Range *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       /* ...and a Float the Integer of its value (`[2].include?(2.0)`) */
-      if (is_membership_alias(name))
+      if (is_membership_alias(name) && !open_eq)
         buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_poly_arr_include_eq(_t%d, sp_box_float(_t%d))%s; break;", tr, ibo, tv, atmp[0], ibc);
-      if (is_membership_alias(name))
+      if (is_membership_alias(name) && !open_eq)
         buf_printf(b, " case SP_BUILTIN_FLT_ARRAY: _t%d = %ssp_FloatArray_include((sp_FloatArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover(*(sp_FloatRange *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       break;
@@ -4578,7 +4580,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_cover_poly((sp_Range *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab6.p ? ab6.p : "sp_box_nil()", ibc);
       buf_printf(b, " case SP_BUILTIN_FLOAT_RANGE: _t%d = %ssp_frange_cover_poly(*(sp_FloatRange *)_t%d.v.p, %s)%s; break;", tr, ibo, tv, ab6.p ? ab6.p : "sp_box_nil()", ibc);
       /* ...and is == an Integer or a Float element of its value (`[2].include?(2r)`) */
-      if (is_membership_alias(name))
+      if (is_membership_alias(name) && !open_eq)
         buf_printf(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: _t%d = %ssp_poly_arr_include_eq(_t%d, %s)%s; break;", tr, ibo, tv, ab6.p ? ab6.p : "sp_box_nil()", ibc);
       free(ab6.p);
       break;
@@ -4591,7 +4593,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       break;
     case TY_SYMBOL:
       /* sym array is stored as IntArray (sp_sym == sp_int) */
-      buf_printf(b, " case SP_BUILTIN_SYM_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
+      if (!open_eq) buf_printf(b, " case SP_BUILTIN_SYM_ARRAY: _t%d = %ssp_IntArray_include((sp_IntArray *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       buf_printf(b, " case SP_BUILTIN_SYM_POLY_HASH: _t%d = %ssp_SymPolyHash_has_key((sp_SymPolyHash *)_t%d.v.p, _t%d)%s; break;", tr, ibo, tv, atmp[0], ibc);
       break;
     case TY_POLY:
@@ -4611,7 +4613,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       /* a boxed value of another kind (a Float against Integers, an
          Integer, Rational or Bignum against Floats) compares as == does
          (include? and member?: key? is no Array method) */
-      { char other[96];
+      if (!open_eq) { char other[96];
         if (is_membership_alias(name)) snprintf(other, sizeof other, "sp_poly_arr_include_eq(_t%d, _t%d)", tv, atmp[0]);
         else snprintf(other, sizeof other, "0");
         buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %s((_t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_NIL) ?"
@@ -4628,6 +4630,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       break;
     case TY_NIL:
       /* is there a nil element */
+      if (open_eq) break;
       buf_printf(b, " case SP_BUILTIN_INT_ARRAY: _t%d = %ssp_IntArray_has_nil((sp_IntArray *)_t%d.v.p)%s; break;", tr, ibo, tv, ibc);
       buf_printf(b, " case SP_BUILTIN_FLT_ARRAY: _t%d = %ssp_FloatArray_has_nil((sp_FloatArray *)_t%d.v.p)%s; break;", tr, ibo, tv, ibc);
       break;
@@ -4661,6 +4664,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
     /* PolyArray: box the arg for runtime comparison */
     {
       int tbox = ++g_tmp;
+      if (open_eq) buf_puts(b, " case SP_BUILTIN_INT_ARRAY: case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:");
       buf_printf(b, " case SP_BUILTIN_POLY_ARRAY: case SP_BUILTIN_PTR_ARRAY: { sp_RbVal _t%d = ", tbox);
       char tn[32]; snprintf(tn, sizeof tn, "_t%d", atmp[0]);
       emit_boxed_repr(c, repr_rendered(c, at, T->atmp_h && T->atmp_h[0]), tn, b);

@@ -1,0 +1,35 @@
+1
+2
+1
+"d"
+1
+1
+"d"
+true
+true
+false
+true
+false
+"uninitialized constant E::X"
+:const_get
+"a"
+"undefined method 'const_get' for an instance of String"
+:const_get
+1
+"undefined method 'const_get' for an instance of Integer"
+:const_get
+:s
+"undefined method 'const_get' for an instance of Symbol"
+:const_get
+1.5
+"undefined method 'const_get' for an instance of Float"
+:const_get
+true
+"undefined method 'const_get' for true"
+:const_get
+[1]
+"undefined method 'const_get' for an instance of Array"
+NoMethodError
+"undefined method 'const_get' for nil"
+"undefined method 'const_get' for nil"
+NoMethodError

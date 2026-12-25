@@ -588,7 +588,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       for (int i = 0; i < rk->nmembers && eq; i++) {
         v = fx_rec_get(o, rk, i);
         sp_RbVal w = fx_rec_get(r, rk, i);
-        eq = eql ? sp_poly_eql(w, v) : sp_poly_truthy(fx_send(w, "==", 1, &v));
+        eq = eql ? sp_poly_eql(w, v) : (w.tag == SP_TAG_CLASS && sp_poly_equal(w, v)) || sp_poly_truthy(fx_send(w, "==", 1, &v));
       }
     }
     *out = sp_box_bool(name[0] == '!' ? !eq : eq);

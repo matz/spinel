@@ -633,6 +633,23 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      parameter it is passed to): the call re-enters with the receiver boxed
      as the exception it is, and the poly dispatch keys it by its user class,
      raising NoMethodError for any exception whose class lacks the method */
+  /* (=== asks the operator table, whose miss is Object#===: the dispatch by
+     class raises for one that has none of its own) */
+  if (exc_um_skip != id && argc == 1 && sp_streq(name, "===") && !nt_safe_nav(c->nt, id) &&
+      repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
+    int tv = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
+    emit_expr(c, recv, b);
+    buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
+    Buf eq; memset(&eq, 0, sizeof eq);
+    buf_printf(&eq, "sp_poly_case_eq_val(_t%d, ", tv);
+    emit_boxed(c, argv[0], &eq);
+    buf_puts(&eq, ")");
+    emit_unbox_text(c, repr_as_ty(c, id), eq.p, b);
+    free(eq.p);
+    buf_puts(b, "; })");
+    return 1;
+  }
   if (exc_um_skip != id && repr_as_ty(c, recv) == TY_EXCEPTION && exc_user_method_name(c, id, name, argc)) {
     int tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
@@ -672,13 +689,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      runtime's message dispatchers (sp_user_exc_message / sp_user_exc_to_s). */
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S) {
     TyKind xrt = repr_as_ty(c, recv);
-    MethodLookup ml = { .def_class = -1 };
-    int xob = ty_is_object(xrt) ? ty_object_class(xrt) : -1;
-    int xhit = xob >= 0 && class_is_exc_subclass(c, xob)
-                 ? cplan_method_target(c, id, xob, name, 0, &ml) : -1;
-    if (xrt == TY_EXCEPTION ||
-        (xob >= 0 && class_is_exc_subclass(c, xob) &&
-         (xhit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name))))) {
+    if (cplan_exc_recv_reopened(c, id, xrt, name)) {
       int xn;
       CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
       if (xn > 0) {
@@ -715,8 +726,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           buf_puts(b, " : ");
         }
         for (int q = 0; q < xn; q++) {
-          int mi = xr[q].mi;
+          int mi = xr[q].mi, pf = is_tap_alias(name) ? -1 : scope_proc_form_of(c, mi);
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
+          if (pf >= 0) mi = pf;
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
           emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
                               xread && repr_method_ret_is_handle(&c->scopes[mi]), b);

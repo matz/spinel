@@ -1295,7 +1295,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     /* an empty union (`Regexp.union()` or `Regexp.union([])`) never matches */
     if (nops == 0) { emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = \"(?!)\";\n", ts); }
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), _t%d);\n",
+    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), _t%d));\n",
                tp, ts, ts, ts, tf);
     buf_printf(b, "_t%d", tp);
     return 1;
@@ -1369,9 +1369,9 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       char none_hi[64];
       snprintf(none_hi, sizeof none_hi, "(sp_int)sp_str_length(_t%d)", t);
       buf_printf(b, "); sp_str_sub_range_r(_t%d, ", t);
-      if (lo >= 0) emit_int_expr_bound(c, lo, "0", b); else buf_puts(b, "0");
+      if (lo >= 0) emit_int_range_end(c, lo, hi, "0", b); else buf_puts(b, "0");
       buf_puts(b, ", ");
-      if (hi >= 0) { emit_int_expr_bound(c, hi, none_hi, b); buf_printf(b, ", %d); })", excl); }
+      if (hi >= 0) { emit_int_range_end(c, hi, lo, none_hi, b); buf_printf(b, ", %d); })", excl); }
       else buf_printf(b, "(sp_int)sp_str_length(_t%d), 0); })", t);
       return 1;
     }

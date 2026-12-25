@@ -39,6 +39,7 @@ const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name);
 /* A call on a constant naming a class of the program that nothing answers: CRuby's NoMethodError at run time,
    once its receiver and arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b);
+int emit_call_cls_value_untaken(Compiler *c, int id, Buf *b);
 /* A call on a class method's self, or with no receiver there, that raises: CRuby's NoMethodError naming the
    class self is as the method runs, once the arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_cmethod_self_nomethod(Compiler *c, int id, Buf *b);
@@ -400,6 +401,8 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
    class ci builds for: the receiver's value's (ctor_rt_id) for a site
    class, NULL for any other (codegen_call.c) */
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
+int emit_reopened_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int eval_args, int rt2,
+                          const char *cls, Buf *b);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
 CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);
@@ -458,6 +461,8 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
 int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kwh, int *nunk_out, int *late_out, Buf *b);
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
+/* `call`, a call of the proc form pf, as the value call `id` has */
+void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
 /* Record the format this call needs and return the unit's formatter.
    Only a unit whose formats are all known to exclude float conversions

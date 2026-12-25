@@ -102,3 +102,40 @@ class I4
   def e = 1
 end
 p [I1, I2, I3, I4].map { |k| [k.public_instance_methods(false).sort, k.private_instance_methods(false).sort] }
+class I5
+  { 9223372036854775808 => -> { private }, 9223372036854775809 => -> { public } }[9223372036854775809].call
+  def e = 1
+end
+# (`&nil` passes no block)
+class J1
+  l = -> { private }
+  l.call.to_s(&nil)
+  def e = 1
+end
+class J2
+  l = -> { protected }
+  l.call(&nil)
+  def e = 1
+end
+class J3
+  -> { private }.call(&nil)
+  def e = 1
+end
+class J5
+  l = -> { private }
+  l.call(&(nil))
+  def e = 1
+end
+# (an argument that does not run)
+class J6
+  nil&.unused(-> { private }.call(&nil))
+  def e = 1
+end
+# (a constant with another name is written by a call)
+class J4
+  L = -> { private }
+  L.call
+  def e = 1
+end
+Object.const_set(:Unrelated, 1)
+p [I5, J1, J2, J3, J4, J5, J6].map { |k| [k.public_instance_methods(false), k.protected_instance_methods(false), k.private_instance_methods(false)] }

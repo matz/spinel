@@ -1,0 +1,5 @@
+NameError
+"uninitialized constant X"
+:X
+NameError
+"uninitialized constant Nope"

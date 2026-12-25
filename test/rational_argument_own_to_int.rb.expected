@@ -1,0 +1,61 @@
+[5]
+6
+6
+[6, 7, 8, 5]
+[5]
+6
+[5]
+"abc"
+"b"
+"ab"
+[0]
+1
+2
+[5, 6]
+7
+2
+[5, 0, 7, 8]
+[5, 0, 7, 8]
+9
+[5]
+6
+6
+"b"
+"ab"
+1
+2
+128
+590295810358705651712
+[5, 6]
+7
+7
+"c"
+"abab"
+2
+4
+64
+295147905179352825856
+[5, 6, 7]
+8
+8
+"d"
+"ababab"
+3
+8
+32
+147573952589676412928
+[5, 6]
+7
+7
+"c"
+"abab"
+2
+4
+64
+295147905179352825856
+6
+"b"
+no implicit conversion of Regexp into Integer
+no implicit conversion of String into Integer
+no implicit conversion from nil to integer
+can't convert Rational to Integer (Rational#to_int gives String)

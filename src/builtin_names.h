@@ -184,6 +184,11 @@ const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name);
    tell. For BU_RUNS, *nyield the values a step yields (-1: they differ) and *ycls the first one's class (NULL: it
    differs); either may be NULL. */
 BlockUse builtin_cmethod_block_use(const char *cls, const char *name, int *nyield, const char **ycls);
+/* ...and of builtin class cls's instance method m, as the instance rows say (BAB): BU_UNPROVED where the probe
+   did not prove it */
+BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, const char **ycls);
+/* Does some builtin class's instance method m leave a block it is given unused, and none of them run or keep it? */
+int builtin_name_ignores_block(const char *m);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
@@ -346,6 +351,7 @@ static inline int is_match_p_name(const char *n) { return n && sp_streq(n, "matc
 int is_record_class_builder(const char *recv, const char *meth); /* Struct.new, Data.define */
 int is_data_class_builder(const char *recv, const char *meth);   /* Data.define */
 int is_record_class_cmethod(const char *n, int data); /* new [] members inspect keyword_init? (not on a Data class) */
+const char *record_class_cmethod_name(int i, int data); /* the i-th of them beyond new and inspect, NULL after the last */
 static inline int is_record_class_cmethod_with_args(const char *n) { return n && (sp_streq(n, "new") || sp_streq(n, "[]")); } /* new [] */
 static inline int is_record_block_self_cmethod(const char *n) { return n && (sp_streq(n, "members") || sp_streq(n, "keyword_init?")); } /* members keyword_init? */
 int is_class_new(const char *recv, const char *meth); /* Class.new */
@@ -834,6 +840,7 @@ int builtin_every_object_answers(const char *m, int cmeth); /* Object's own, Ker
 const char *builtin_class_name_of_id(int id);   /* the builtin class of cls_id id, NULL for none */
 int builtin_class_id_answers(int id, const char *m, int cmeth); /* the builtin class of cls_id id, or one above it, has m (cmeth: a class method) */
 int core_class_value_answers(const char *cls, const char *m); /* CRuby's core class or module cls (or "Class#"/"Module#": every one) answers m as a value */
+const char *core_class_value_name_next(const char *cls, int *it); /* those names of cls, one at each ask, from *it = 0; NULL after the last */
 int core_class_value_name_any(const char *m); /* some core class or module answers m as a value */
 /* One builtin class or module's row of CRuby's own method tables
    (builtin_method_tables.inc, generated): its own instance method names

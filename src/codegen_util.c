@@ -47,15 +47,17 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
-/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
-   def, and one that returns before the call defines nothing, so the refusal is the run's */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: marked by the scope walk, or in
+   a copy of a module's method, which is a hook in the class that extends it */
 static int hook_define_method(const Compiler *c, int node) {
   if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  if (nt_int(c->nt, node, "dm_hook", 0)) return 1;
   int sc = c->nscope[node];
   const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
   return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
 }
 int defer_refusals_at(const Compiler *c, int node) {
+  /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
   if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
@@ -1555,6 +1557,18 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   return 0;
 }
 
+/* The builtin names that answer true or false on a value of every builtin kind that has them, but for a Class's
+   orderings, which answer nil too. */
+static int yield_site_test_name(const char *op, int ac, TyKind rt) {
+  static const char *const none[] = { "!", NULL };
+  static const char *const one[] = { "==", "!=", "===", "<", "<=", ">", ">=", "is_a?", "kind_of?", "instance_of?", NULL };
+  const char *const *t = ac == 0 ? none : ac == 1 ? one : NULL;
+  if (ac == 2) return sp_streq(op, "between?");
+  if (rt == TY_CLASS && is_cmp_op(op) && !is_eq_op(op)) return 0;
+  for (int k = 0; t && t[k]; k++) if (sp_streq(op, t[k])) return 1;
+  return 0;
+}
+
 /* A builtin whose result follows its receiver's kind, called on a yield:
    yield.abs on an Integer block is an Integer, on a Float block a Float;
    yield.first on a String Array block is a String. The call is lowered from
@@ -1613,6 +1627,17 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
       !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
     *out = TY_STRING;
+    return 1;
+  }
+  /* a comparison or a test of a builtin value is a plain true or false, which the call emits at this site whatever
+     the analysis joined over the others: the poly node read as a box, and `out = !yield(x)` stored a C int into a
+     boxed slot (#18855) */
+  if (rt != TY_POLY && !ty_is_object(rt) && !ty_is_unknown_or_void(rt) && yield_site_test_name(op, ac, rt)) {
+    *out = TY_BOOL;
+    return 1;
+  }
+  if (ac == 1 && sp_streq(op, "<=>") && (ty_is_int_or_float(rt) || ty_is_string(rt))) {
+    *out = TY_INT;
     return 1;
   }
   return 0;
@@ -3888,19 +3913,20 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     if (b) buf_puts(b, g_cg.self.self);
     return 1;
   }
+  /* (a value route over a handle, `(+s)`, whose handle
+     already ran into a temp (emit_bang_self_handle): that temp holds it,
+     as a variable's slot does; a native reader a nil test ran ahead too,
+     `io.string << x`) */
+  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
+    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
+    return 1;
+  }
   /* a native method answering the String its object keeps: its handle
      form's call */
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "block") < 0 &&
       repr_native_string_reader(c, recv) && repr_native_call_handle(c, recv)) {
     if (!b) return 1;
     emit_native_string_handle(c, recv, b);
-    return 1;
-  }
-  /* (a value route over a handle, `(+s)`, whose handle
-     already ran into a temp (emit_bang_self_handle): that temp holds it,
-     as a variable's slot does) */
-  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
-    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
     return 1;
   }
   /* (an Object method's `@x` through its boxed self: the handle the box
@@ -4401,7 +4427,11 @@ void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _rc%d = ", t);
   emit_boxed(c, par, b);
-  buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
+  /* (the receiver of `v.const_get(:X)`: a value that is no class does not have the method) */
+  if (nt_int(c->nt, par, "held_get", 0))
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) { sp_exc_stage_recv(_rc%d); sp_raise_nomethod(sp_sprintf(\"undefined method 'const_get' for %%s\", sp_nomethod_recv_desc(_rc%d))); } sp_unbox_class(_rc%d); })", t, t, t, t);
+  else
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
 }
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */
@@ -7861,12 +7891,24 @@ int proc_form_live(Compiler *c, int s) {
   if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A block capture or recursive yield can turn the source into a
+     callable function after cloning. Calls then use that function
+     directly (scope_proc_form_of), including a forwarded block. */
+  /* (but a prepend's or an include's copy, `__prep <n> m` or `__inc <n> m`: the super of the method in front of it
+     names the clone, emit_super_shadow) */
+  if (si < 0 || (c->scopes[si].reachable && (c->scopes[si].yields || c->scopes[si].shadow != SHADOW_NONE))) return 1;
   /* A version entry made for the arguments of some calls has no clone of its
      own and runs the one of the entry of its name (pf_by_name): a call it
      answers names that clone though nothing reaches the entry it was made
      from. */
   const Scope *src = &c->scopes[si];
+  /* (a method a prepend's or an include's copy of its name may stand in front of, a late include's among them, whose
+     copy is made after the call was planned: the copy's clone hands the block on by its super, emit_super_shadow) */
+  if (src->reachable && src->name)
+    for (int i = 0; i < c->nshadow_copies; i++) {
+      const Scope *x = &c->scopes[c->shadow_copies[i]];
+      if (x->reachable && x->shadow_user && sp_streq(x->shadow_user, src->name)) return 1;
+    }
   if (src->entry && src->name)
     for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
       if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;

@@ -101,6 +101,7 @@ static const FxTimeZone *fx_time_zone_entry(sp_RbVal zone) {
   if (fx_responds(zone, "name")) {
     sp_RbVal n = fx_send(zone, "name", 0, NULL);
     if (fx_is_string(n)) name = sp_poly_recv_s(n, "name");
+    else if (n.tag == SP_TAG_SYM) name = sp_sym_to_s((sp_sym)n.v.i);
   }
   FxTimeZone *e = malloc(sizeof *e);
   if (!e) sp_oom_die();
@@ -223,7 +224,21 @@ static int fx_time_zone_core(sp_RbVal r, const FxTimeZone *z, const char *name, 
 static int64_t fx_time_field(sp_RbVal v, int i) {
   if (fx_is_string(v)) {
     const char *s = sp_poly_arg_str_chk(v);
-    return i == 1 ? sp_time_month_arg(s) : (int64_t)strtoll(s, NULL, 10);
+    if (i == 1) return sp_time_month_arg(s);
+    /* (Integer() in base 10: an underscore between two digits, blanks around) */
+    const char *c = s + strspn(s, " \t\n\v\f\r");
+    const int minus = *c == '-';
+    if (*c == '-' || *c == '+') c++;
+    int64_t n = 0;
+    int ok = isdigit((unsigned char)*c) != 0;
+    while (isdigit((unsigned char)*c)) {
+      if (n < INT64_MAX / 100) n = n * 10 + (*c - '0');
+      c++;
+      if (*c == '_' && isdigit((unsigned char)c[1])) c++;
+    }
+    if (minus) n = -n;
+    if (!ok || c[strspn(c, " \t\n\v\f\r")]) sp_raise_cls("ArgumentError", sp_sprintf("invalid value for Integer(): %s", sp_poly_inspect(v)));
+    return n;
   }
   return sp_poly_time_field(v, i);
 }
@@ -320,18 +335,55 @@ static sp_RbVal fx_time_to_a(sp_Time *t) {
   return sp_box_poly_array(a);
 }
 
-/* The order of two Times for a comparison operator; the other operand
-   must be a Time, as in CRuby. The message of CRuby (rb_cmperr) gives the
-   inspect of an immediate value and the class of any other value. */
-static int fx_time_cmp_op(sp_Time *t, sp_RbVal v) {
-  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME) {
-    int imm = v.tag == SP_TAG_NIL || v.tag == SP_TAG_BOOL || v.tag == SP_TAG_INT || v.tag == SP_TAG_FLT ||
-              v.tag == SP_TAG_SYM;
-    sp_raise_cls("ArgumentError", sp_sprintf("comparison of Time with %s failed",
-                                             imm ? sp_poly_inspect(v) : sp_poly_class_name(v)));
+/* v <=> r negated, for a v that is no Time (rb_invcmp): nil when v has no
+   order with r, or when the <=> of v asks for this one again. */
+static sp_RbVal fx_time_invcmp(sp_RbVal r, sp_RbVal v) {
+  if (!fx_is_fx_object(v)) return sp_box_nil();
+  FxFrameStack *fs = fx_fs();
+  for (const FxInvCmp *c = fs->invcmp; c; c = c->prev)
+    if (c->a == r.v.p && c->b == v.v.p) return sp_box_nil();
+  FxInvCmp me = { r.v.p, v.v.p, fs->invcmp };
+  const int depth = fs->depth;
+  sp_RbVal out = sp_box_nil();
+  FX_TRY_PUSH();
+  if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+    fs->invcmp = &me;
+    out = fx_class_cmp_int(fx_send(v, "<=>", 1, &r));
+    sp_exc_top--;
+    fs->invcmp = me.prev;
+  } else {
+    FX_TRY_LANDED(depth);
+    fs->invcmp = me.prev;
+    if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
+    fx_reraise(fx_caught());
   }
-  fx_timesub_check(v);
-  return sp_time_cmp(t, (sp_Time *)v.v.p);
+  return out.tag == SP_TAG_INT ? sp_box_int(-out.v.i) : sp_box_nil();
+}
+
+/* The <=> that the program gives to Time, for the methods of Comparable. */
+static FxMethod *fx_time_user_cmp(sp_RbVal r) {
+  return fx_reopened_builtins && !fx_timesub_of(r) ? fx_find_method(fx_lookup_class(r), sp_sym_intern("<=>")) : NULL;
+}
+
+/* The order of a Time and an operand for a method of Comparable: 0 and *nil
+   set when there is none. */
+static sp_int fx_time_order(sp_RbVal r, sp_RbVal v, int *nil) {
+  *nil = 0;
+  FxMethod *m = fx_time_user_cmp(r);
+  if (!m && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME) {
+    fx_timesub_check(v);
+    return sp_time_cmp((sp_Time *)r.v.p, (sp_Time *)v.v.p);
+  }
+  sp_RbVal c = m ? fx_class_cmp_int(fx_invoke(m, r, 1, &v)) : fx_time_invcmp(r, v);
+  *nil = c.tag != SP_TAG_INT;
+  return *nil ? 0 : c.v.i;
+}
+
+static sp_int fx_time_cmp_op(sp_RbVal r, sp_RbVal v) {
+  int nil;
+  sp_int c = fx_time_order(r, v, &nil);
+  if (nil) fx_cmp_failed(r, v);
+  return c;
 }
 
 static int fx_is_plain_time(sp_RbVal v) {
@@ -421,7 +473,7 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
       fx_timesub_check(v);
       *out = sp_box_int(sp_time_cmp(t, (sp_Time *)v.v.p));
     } else {
-      *out = sp_box_nil();
+      *out = fx_time_invcmp(r, v);
     }
     return 1;
   }
@@ -433,26 +485,25 @@ static int fx_time_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     }
     fx_timesub_check(r);
     if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME) fx_timesub_check(v);
-    int eq = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && sp_time_cmp(t, (sp_Time *)v.v.p) == 0;
+    int none = 0, eq;
+    if (name[0] == 'e') eq = v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME && sp_time_cmp(t, (sp_Time *)v.v.p) == 0;
+    else eq = fx_time_order(r, v, &none) == 0 && !none;
     *out = sp_box_bool(name[0] == '!' ? !eq : eq);
     return 1;
   }
-  if (argc == 1 && FX_IS("<")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(t, argv[0]) < 0); return 1; }
-  if (argc == 1 && FX_IS("<=")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(t, argv[0]) <= 0); return 1; }
-  if (argc == 1 && FX_IS(">")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(t, argv[0]) > 0); return 1; }
-  if (argc == 1 && FX_IS(">=")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(t, argv[0]) >= 0); return 1; }
+  if (argc == 1 && FX_IS("<")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(r, argv[0]) < 0); return 1; }
+  if (argc == 1 && FX_IS("<=")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(r, argv[0]) <= 0); return 1; }
+  if (argc == 1 && FX_IS(">")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(r, argv[0]) > 0); return 1; }
+  if (argc == 1 && FX_IS(">=")) { fx_timesub_check(r); *out = sp_box_bool(fx_time_cmp_op(r, argv[0]) >= 0); return 1; }
   /* Comparable#between? and #clamp, with the same operands */
   if (argc == 2 && FX_IS("between?")) {
     fx_timesub_check(r);
-    *out = sp_box_bool(fx_time_cmp_op(t, argv[0]) >= 0 && fx_time_cmp_op(t, argv[1]) <= 0);
+    *out = sp_box_bool(fx_time_cmp_op(r, argv[0]) >= 0 && fx_time_cmp_op(r, argv[1]) <= 0);
     return 1;
   }
   if (argc == 2 && FX_IS("clamp")) {
     fx_timesub_check(r);
-    int lo = fx_time_cmp_op(t, argv[0]), hi = fx_time_cmp_op(t, argv[1]);
-    if (sp_time_cmp((sp_Time *)argv[0].v.p, (sp_Time *)argv[1].v.p) > 0)
-      sp_raise_cls("ArgumentError", "min argument must be less than or equal to max argument");
-    *out = lo < 0 ? argv[0] : hi > 0 ? argv[1] : r;
+    *out = fx_object_clamp(r, argc, argv);
     return 1;
   }
   if (argc == 0 && FX_IS("hash")) { fx_timesub_check(r); *out = sp_box_int(sp_time_hash(t)); return 1; }
@@ -529,7 +580,7 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     sp_TimeFrac fr = { 0, 0, 0 };
     for (int i = 0; i < 6; i++)
       f[i] = i == 5 && !fx_is_string(argv[0]) ? sp_poly_time_sec_split(argv[0], &fr) : fx_time_field(argv[5 - i], i);
-    t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5]) : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
+    t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5]) : sp_time_new_dst(f[0], f[1], f[2], f[3], f[4], f[5], sp_poly_truthy(argv[8]));
     if (fr.ns || fr.rd) sp_time_frac_set(t, &fr);
   } else if (argc >= 1 && argc <= 7) {
     t = fx_time_civil(is_utc, is_new, argc, argv, has_zone, zone);

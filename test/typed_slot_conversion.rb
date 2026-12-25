@@ -136,7 +136,7 @@ p [1, 2.0].count(2)
 p [1, 2].count(1.0)
 
 # a Bignum never equals an element of an Integer array (a user object whose
-# class compares is refused at compile time: test/rbs-seed/typed_slot_compare_obj.rb)
+# class compares: test/typed_array_reopened_eq_object.rb)
 p [1, 2].count(2**100)
 
 # container slots: #to_ary / #to_hash, or CRuby's TypeError

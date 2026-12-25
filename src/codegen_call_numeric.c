@@ -234,7 +234,7 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
         buf_printf(b, "sp_int_aref_poly((%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       } else {
         buf_printf(b, "sp_int_bit((%s), ", r);
-        if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED) {
+        if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
           buf_puts(b, "sp_poly_bit_index_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         } else emit_to_int_expr(c, argv[0], b);
         buf_puts(b, ")");
@@ -243,8 +243,15 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (argc == 2) {
-    buf_printf(b, "sp_int_bit_range((%s), ", r); emit_to_int_expr(c, argv[0], b);
-    buf_puts(b, ", "); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+    buf_printf(b, "sp_int_bit_range((%s)", r);
+    for (int k = 0; k < 2; k++) {
+      int own = node_may_own_to_int(c, argv[k]);
+      buf_puts(b, own ? ", sp_poly_bit_index_arg(" : ", ");
+      if (own) emit_boxed(c, argv[k], b);
+      else emit_to_int_expr(c, argv[k], b);
+      if (own) buf_puts(b, ")");
+    }
+    buf_puts(b, ")");
     return 1;
   }
   return 0;
@@ -547,7 +554,7 @@ int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "(((%s) & sp_bigint_to_int(", r); emit_expr(c, argv[0], b);
       buf_printf(b, ")) %s 0)", mode == 1 ? "!=" : "==");
     }
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
     buf_printf(b, "sp_int_bits_test_arg(%s, ", r); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d)", mode);
   } else if (mode == 0) {
@@ -1161,10 +1168,17 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int up = arm->a[0] == '1';
       int en = repr_as_ty(c, id) == TY_ENUMERATOR;
       int tr = ++g_tmp, tl = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       Repr ar = repr_of(c, argv[0]);
+      if (!ar.big && ar.as_ty != TY_INT) {
+        /* a limit that is no typed Integer is compared with each value as it is */
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", tr, r, tr);
+        emit_root_boxed_node(c, argv[0], tl, " ", b);
+        if (en) buf_printf(b, "(sp_Enumerator *)sp_poly_upto_enum(sp_box_bigint(_t%d), _t%d, %d).v.p; })", tr, tl, up);
+        else buf_printf(b, "sp_bigint_walk_array(_t%d, _t%d, %d); })", tr, tl, up);
+        break;
+      }
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       if (ar.big) emit_expr(c, argv[0], b);
-      else if (ty_is_object(ar.as_ty)) { buf_puts(b, "sp_bigint_new_int(sp_int_obj_walk_limit("); emit_boxed(c, argv[0], b); buf_printf(b, ", %d))", up); }
       else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", tl);
       if (en)
@@ -1326,6 +1340,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       break;
     }
     case BG_BITS: {
+      if (node_may_own_to_int(c, argv[0])) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = sp_box_bigint(%s); SP_GC_ROOT_RBVAL(_t%d); sp_poly_int_bits_test(_t%d, ", tv, r, tv, tv);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, ", %d); })", !arm->a ? 0 : arm->a[0] == '!' ? 1 : 2);
+        break;
+      }
       int tr = ++g_tmp, t = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, t);
       emit_bigint_operand(c, argv[0], b);

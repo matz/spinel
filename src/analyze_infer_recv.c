@@ -404,7 +404,8 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* clamp(Float range): the clamped-to bound keeps its Float class; the result
      is boxed (Float, or Int for an in-range Int receiver) -> poly. */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 1 &&
-      comp_ntype(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }
+      (comp_ntype(c, argv[0]) == TY_FLOAT_RANGE ||
+       comp_ntype(c, argv[0]) == TY_TIME_RANGE || comp_ntype(c, argv[0]) == TY_STR_RANGE)) { *out = TY_POLY; return 1; }
   /* round(n, half:) with a count that may be negative may pass the word, as
      the keyword-less round does: a boxed Integer or Bignum (sp_int_round_half) */
   if (rt == TY_INT && sp_streq(name, "round") && nt_argv_kwh(nt, argv, argc) >= 0)
@@ -1123,7 +1124,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
-          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
+          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) || bt == TY_BOOL ||
               ty_array_elem(rt) == TY_POLY)
             it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
@@ -1133,6 +1134,10 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
+        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
+        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
+                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
+          it = TY_POLY;
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole

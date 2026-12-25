@@ -223,6 +223,61 @@ static int scope_method_params(Compiler *c, int mi, MethodParam **out) {
 /* The rules a Method's proc's #parameters follow, as the run time's
    SP_BM_PROC_PARAMS_* name them (proc_params_arg) */
 enum { PROC_PARAMS_LIST, PROC_PARAMS_ARITY, PROC_PARAMS_PLAIN };
+/* The def the statements node s of dispatcher mi calls as its one statement, by its scope; -1 for any other body */
+static int cond_arm_scope(Compiler *c, int mi, int s) {
+  const NodeTable *nt = c->nt;
+  const Scope *d = &c->scopes[mi];
+  int n = 0;
+  const int *v = s >= 0 ? nt_arr(nt, s, "body", &n) : NULL;
+  const char *cn = n == 1 && nt_kind(nt, v[0]) == NK_CallNode ? nt_str(nt, v[0], "name") : NULL;
+  for (int k = 0; cn && k < c->nscopes; k++)
+    if (k != mi && c->scopes[k].name && sp_streq(c->scopes[k].name, cn) && c->scopes[k].class_id == d->class_id &&
+        c->scopes[k].is_cmethod == d->is_cmethod)
+      return k;
+  return -1;
+}
+/* The defs a dispatcher mi of defs a run-time condition chooses (cond_dispatch) picks from, each with the test
+   that picks it, and in *els the one it calls where no test holds (-1: none). 0 for any other method, and where
+   an arm is no def of its class. */
+static int cond_dispatch_arms(Compiler *c, int mi, int *arms, int *preds, int cap, int *els) {
+  const NodeTable *nt = c->nt;
+  int def = mi >= 0 ? c->scopes[mi].def_node : -1, n = 0, na = 0;
+  int body = def >= 0 && nt_int(nt, def, "cond_dispatch", 0) ? nt_ref(nt, def, "body") : -1;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  *els = -1;
+  if (n != 1) return 0;
+  int x = st[0];
+  for (; x >= 0 && nt_kind(nt, x) == NK_IfNode; x = nt_ref(nt, x, "subsequent")) {
+    int am = cond_arm_scope(c, mi, nt_ref(nt, x, "statements"));
+    if (am < 0 || na == cap) return 0;
+    arms[na] = am; preds[na++] = nt_ref(nt, x, "predicate");
+  }
+  if (x >= 0 && nt_kind(nt, x) == NK_ElseNode) *els = cond_arm_scope(c, mi, nt_ref(nt, x, "statements"));
+  return na;
+}
+/* What a Method of mi says of its def (its arity, parameters, text or place), as f writes it for one method: for a
+   dispatcher, whose own parameters are the compiler's, that of the def its tests pick where the Method is made */
+enum { COND_ARMS_MAX = 16 };
+typedef void (*DefFactFn)(Compiler *c, int mi, Buf *b, void *ud);
+static void emit_def_fact(Compiler *c, int mi, DefFactFn f, void *ud, Buf *b) {
+  int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els, na = cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els);
+  if (na) buf_puts(b, "(");
+  for (int k = 0; k < na; k++) {
+    buf_puts(b, "(");
+    emit_expr(c, preds[k], b);
+    buf_puts(b, ") ? ");
+    f(c, arms[k], b, ud);
+    buf_puts(b, " : ");
+  }
+  f(c, na && els >= 0 ? els : mi, b, ud);
+  if (na) buf_puts(b, ")");
+}
+/* Is a fact of mi's def one only the Method made at run time tells (emit_def_fact)? */
+static int method_def_chosen(Compiler *c, int mi) {
+  int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els;
+  return cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els) > 0;
+}
+
 /* Which rule the #parameters of method mi's proc follow
    (sp_BoundMethod.proc_params): PROC_PARAMS_LIST for a Ruby body, the
    Method's own list; PROC_PARAMS_ARITY for none, the unnamed list of its
@@ -280,9 +335,15 @@ static void emit_method_params_pushes(const MethodParam *v, int n, int tr4, Buf 
    (sp_refl_instance_method_parameters). */
 void emit_scope_parameters_pushes(Compiler *c, int mi, int tr4, Buf *b) {
   MethodParam *v;
-  int n = scope_method_params(c, mi, &v);
-  emit_method_params_pushes(v, n, tr4, b);
-  free(v);
+  int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els, na = cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els);
+  for (int k = 0; k <= na; k++) {
+    if (k < na) { buf_puts(b, " if ("); emit_expr(c, preds[k], b); buf_puts(b, ") {"); }
+    int n = scope_method_params(c, k < na ? arms[k] : na && els >= 0 ? els : mi, &v);
+    emit_method_params_pushes(v, n, tr4, b);
+    free(v);
+    if (k < na) buf_puts(b, " }\n else {");
+  }
+  for (int k = 0; k < na; k++) buf_puts(b, " }");
 }
 
 /* The def a method's #original_name and #source_location are of: the one a
@@ -302,6 +363,10 @@ static const char *method_def_name(Compiler *c, int mi) {
   int dn = c->scopes[mi].def_node;
   if (dn >= 0 && nt_kind(nt, dn) != NK_DefNode && c->scopes[mi].alias_of) return comp_scope_def_name(c, &c->scopes[mi]);
   if (dn < 0 || nt_kind(nt, dn) != NK_DefNode || bam_builtin_sym(c, mi, NULL)) return NULL;
+  /* (a dispatcher's is its defs': an alias's names the method it was made of) */
+  int arms[COND_ARMS_MAX], preds[COND_ARMS_MAX], els;
+  if (cond_dispatch_arms(c, mi, arms, preds, COND_ARMS_MAX, &els) > 0 && c->scopes[arms[0]].def_node >= 0)
+    dn = c->scopes[arms[0]].def_node;
   return comp_def_ruby_name(c, alias_src_def(nt, dn));
 }
 
@@ -408,7 +473,16 @@ static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
   free(o.p);
   return r;
 }
+typedef struct { int mn, from; const char *sym; int unbound; } DescFact;
+static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud);
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
+  DescFact x = { mn, from, sym, unbound };
+  emit_def_fact(c, mi, method_desc_fact, &x, b);
+}
+static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
+  const DescFact *x = ud;
+  int mn = x->mn, from = x->from, unbound = x->unbound;
+  const char *sym = x->sym;
   Scope *m = &c->scopes[mi];
   /* a builtin's Method (a wrapper, desugar_builtin_method_obj) is the
      builtin's: its receiver's class with the owner after it where they
@@ -638,19 +712,26 @@ void emit_dmp_proc(Compiler *c, int g, Buf *b) {
 }
 /* `, (sp_int)<arity>` of method mi for a Method's maker: -1 where none is
    known, the Proc's as a lambda for a define_method of a Proc value */
-static void emit_scope_arity_arg(Compiler *c, int mi, Buf *b) {
+static void scope_arity_fact(Compiler *c, int mi, Buf *b, void *ud) {
   int ar, g = scope_dmp_gread(c, mi);
-  if (g >= 0) { buf_puts(b, ", sp_proc_lambda_arity("); emit_dmp_proc(c, g, b); buf_puts(b, ")"); }
-  else if (method_scope_arity(c, mi, &ar)) buf_printf(b, ", (sp_int)%d", ar);
-  else buf_puts(b, ", (sp_int)-1");
+  (void)ud;
+  if (g >= 0) { buf_puts(b, "sp_proc_lambda_arity("); emit_dmp_proc(c, g, b); buf_puts(b, ")"); }
+  else if (method_scope_arity(c, mi, &ar)) buf_printf(b, "(sp_int)%d", ar);
+  else buf_puts(b, "(sp_int)-1");
 }
-static void emit_method_params_literal(Compiler *c, int mi, Buf *b) {
+static void emit_scope_arity_arg(Compiler *c, int mi, Buf *b) {
+  buf_puts(b, ", ");
+  emit_def_fact(c, mi, scope_arity_fact, NULL, b);
+}
+static void method_params_fact(Compiler *c, int mi, Buf *b, void *ud) {
+  (void)ud;
   int g = scope_dmp_gread(c, mi);
   if (g >= 0) { buf_puts(b, "sp_proc_lambda_params_text("); emit_dmp_proc(c, g, b); buf_puts(b, ")"); return; }
   char *p = method_params_str(c, mi);
   emit_str_literal(b, p ? p : "");
   free(p);
 }
+static void emit_method_params_literal(Compiler *c, int mi, Buf *b) { emit_def_fact(c, mi, method_params_fact, NULL, b); }
 
 /* The builtin classes a boxed receiver's Method reads its arity and
    parameters by, and the test of each on the receiver _t<n> (twice) */
@@ -725,6 +806,7 @@ static void emit_arm_value(Compiler *c, int mn, const CplanClassArm *a, ArmValue
 
 static void arm_params_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
   (void)a;
+  if (method_def_chosen(c, mi)) { emit_method_params_literal(c, mi, b); return; }
   char *kp = mi >= 0 ? method_params_str(c, mi) : NULL;
   emit_str_literal(b, mi >= 0 ? (kp ? kp : "") : (const char *)ud);
   free(kp);
@@ -732,6 +814,7 @@ static void arm_params_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, v
 static void arm_arity_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
   int ar;
   (void)a;
+  if (method_def_chosen(c, mi)) { emit_def_fact(c, mi, scope_arity_fact, NULL, b); return; }
   if (scope_dmp_gread(c, mi) >= 0) { buf_puts(b, "sp_proc_lambda_arity("); emit_dmp_proc(c, scope_dmp_gread(c, mi), b); buf_puts(b, ")"); return; }
   buf_printf(b, "(sp_int)%d", mi >= 0 && method_scope_arity(c, mi, &ar) ? ar : (int)(intptr_t)ud);
 }
@@ -807,7 +890,7 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
   for (int i = 0; i < na; i++) {
     /* (an arm that is the wrapper's own list says nothing: the fallback) */
-    if (arms[i].kind != CP_CARM_ENTRY) {
+    if (arms[i].kind != CP_CARM_ENTRY && !(arms[i].kind == CP_CARM_METHOD && method_def_chosen(c, arms[i].mi))) {
       char *kp = arms[i].kind == CP_CARM_METHOD ? method_params_str(c, arms[i].mi) : NULL;
       const char *p = arms[i].kind == CP_CARM_METHOD ? (kp ? kp : "") : arms[i].kind == CP_CARM_READER ? "" : "req";
       if (!sp_streq(p, fb)) {
@@ -970,8 +1053,10 @@ static void emit_source_path_literal(Buf *b, const char *file) {
    version test as the other Method metadata. */
 typedef struct { int site, recv; const char *sym; } CaptureSource;
 
-static void arm_source_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
-  CaptureSource *src = ud;
+typedef struct { const CplanClassArm *a; const CaptureSource *src; } SourceFact;
+static void source_fact(Compiler *c, int mi, Buf *b, void *ud) {
+  const CplanClassArm *a = ((SourceFact *)ud)->a;
+  const CaptureSource *src = ((SourceFact *)ud)->src;
   const char *file = NULL;
   int line = 0;
   if (a->kind == CP_CARM_READER || a->kind == CP_CARM_WRITER) {
@@ -985,6 +1070,10 @@ static void arm_source_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, v
   if (file) emit_source_path_literal(b, file);
   else buf_puts(b, "NULL");
   buf_printf(b, ", _sl%d = (sp_int)%d)", src->recv, file ? line : 0);
+}
+static void arm_source_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, void *ud) {
+  SourceFact x = { a, ud };
+  emit_def_fact(c, mi, source_fact, &x, b);
 }
 
 static void emit_source_target(Compiler *c, CaptureSource *src, int mi, Buf *b) {
@@ -1356,6 +1445,19 @@ typedef struct {
   int recv, desc;  /* held receiver and rendering, zero for either one absent */
 } MethodDescArgs;
 
+static void source_file_fact(Compiler *c, int mi, Buf *b, void *ud) {
+  const char *file = NULL;
+  int line = 0;
+  (void)ud;
+  if (method_source_pos(c, mi, &file, &line) > 0) emit_source_path_literal(b, file);
+  else buf_puts(b, "NULL");
+}
+static void source_line_fact(Compiler *c, int mi, Buf *b, void *ud) {
+  const char *file = NULL;
+  int line = 0;
+  (void)ud;
+  buf_printf(b, "(sp_int)%d", method_source_pos(c, mi, &file, &line) > 0 ? line : 0);
+}
 static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const char *sym, MethodDescArgs args, Buf *b) {
   int tbr = args.recv, unbound = args.unbound, source = args.source;
   if (args.desc) buf_printf(b, "_t%d", args.desc);
@@ -1389,6 +1491,13 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   }
   if (tbr > 0) {
     buf_printf(b, ", _sf%d, _sl%d", tbr, tbr);
+    return;
+  }
+  if (method_def_chosen(c, mi)) {
+    buf_puts(b, ", ");
+    emit_def_fact(c, mi, source_file_fact, NULL, b);
+    buf_puts(b, ", ");
+    emit_def_fact(c, mi, source_line_fact, NULL, b);
     return;
   }
   if (bam_poly_wrapper(c, mi) || method_source_pos(c, mi, &file, &line) <= 0) {
@@ -2369,8 +2478,11 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "({ void *_t%d = (void *)(", tcap);
       emit_expr(c, recv, b);
       buf_printf(b, "); SP_GC_ROOT(_t%d);", tcap);
-      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, %d, TRUE, 0, NULL, NULL); })",
-                 tid, tcap, m_arity); }
+      buf_printf(b, " sp_proc_new_meta((void *)_mtp_%s, _t%d, sp_method_proc_scan, ", tid, tcap);
+      /* (of a def a run-time condition chose, or of a boxed receiver's class, the Method's own) */
+      if (method_def_chosen(c, target) || bam_poly_wrapper(c, target)) buf_printf(b, "((sp_BoundMethod *)_t%d)->arity", tcap);
+      else buf_printf(b, "%d", m_arity);
+      buf_puts(b, ", TRUE, 0, NULL, NULL); })"); }
     return 1;
   }
   /* sp_method_to_proc allocates the proc and stores the Method as its
@@ -2477,6 +2589,12 @@ static int emit_method_source_target(Compiler *c, const BopCtx *x, Buf *b, int t
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (sp_PolyArray *)NULL)");
     return 1;
   }
+  if (method_def_chosen(c, tg4)) {
+    buf_puts(b, "sp_bm_source_location(");
+    emit_expr(c, recv, b);
+    buf_puts(b, ")");
+    return 1;
+  }
   int tr4 = ++g_tmp;
   buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b);
   buf_printf(b, "); sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
@@ -2551,7 +2669,8 @@ int emit_op_method_parameters(Compiler *c, const BopCtx *x, Buf *b) {
      (emit_method_params_by_recv), where the wrapper's own lists its
      synthesized parameters */
   /* (and a private builtin's, which its bind site stamps: capture_private_builtin) */
-  if (mn4 < 0 || (tg4 >= 0 && bam_poly_wrapper(c, tg4)) ||
+  /* (and a def a run-time condition chose: the Method's own, emit_def_fact) */
+  if (mn4 < 0 || (tg4 >= 0 && (bam_poly_wrapper(c, tg4) || method_def_chosen(c, tg4))) ||
       (tg4 < 0 && method_sym_arg(c, mn4) &&
        capture_private_builtin(c, mn4, nt_ref(c->nt, mn4, "receiver"), -1, method_sym_arg(c, mn4)))) {
     buf_puts(b, "sp_bm_parameters(");
@@ -2968,7 +3087,7 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
   if (rd >= 0) { target = rd; is_bam = 0; }
   /* a boxed receiver's wrapper: the Method carries the arity its receiver's
      run-time class gave it */
-  if (bam_poly_wrapper(c, target)) {
+  if (bam_poly_wrapper(c, target) || method_def_chosen(c, target)) {
     buf_puts(b, "(");
     emit_expr(c, recv, b);
     buf_puts(b, ")->arity");
@@ -3102,7 +3221,7 @@ int emit_op_method_arity(Compiler *c, const BopCtx *x, Buf *b) {
       CplanClassArm *arms = cplan_capture_class_arms(c, mn, msym, &na);
       for (int i = 0; i < na; i++) {
         int a = 0;
-        if (arms[i].kind == CP_CARM_ENTRY) {
+        if (arms[i].kind == CP_CARM_ENTRY || (arms[i].kind == CP_CARM_METHOD && method_def_chosen(c, arms[i].mi))) {
           buf_puts(b, " : "); emit_bam_cls_test(c, t, arms[i].cls, b); buf_puts(b, " ? (sp_int)");
           emit_arm_value(c, mn, &arms[i], arm_arity_fn, (void *)(intptr_t)-1, b);
           continue;
@@ -4218,25 +4337,9 @@ static int cond_arm_same_shape(Compiler *c, const Scope *d, const Scope *a) {
    was taken from (`(<cell> == 1 ? &arm1 : ... : &dispatcher)`), where every arm takes and answers as it does */
 /* See codegen_internal.h. */
 int cond_capture_arms(Compiler *c, int mi, int *arms, int *preds, int cap) {
-  const NodeTable *nt = c->nt;
-  const Scope *d = &c->scopes[mi];
-  int def = d->def_node, n = 0;
-  int body = def >= 0 && nt_int(nt, def, "cond_dispatch", 0) ? nt_ref(nt, def, "body") : -1;
-  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-  int na = 0;
-  if (n != 1) return 0;
-  for (int x = st[0]; x >= 0 && nt_kind(nt, x) == NK_IfNode; x = nt_ref(nt, x, "subsequent")) {
-    int s = nt_ref(nt, x, "statements"), sn = 0;
-    const int *ss = s >= 0 ? nt_arr(nt, s, "body", &sn) : NULL;
-    const char *cn = sn == 1 && nt_kind(nt, ss[0]) == NK_CallNode ? nt_str(nt, ss[0], "name") : NULL;
-    int am = -1;
-    for (int k = 0; cn && k < c->nscopes && am < 0; k++)
-      if (k != mi && c->scopes[k].name && sp_streq(c->scopes[k].name, cn) && c->scopes[k].class_id == d->class_id &&
-          c->scopes[k].is_cmethod == d->is_cmethod)
-        am = k;
-    if (am < 0 || na == cap || !scope_is_emitted(c, am) || !cond_arm_same_shape(c, d, &c->scopes[am])) return 0;
-    arms[na] = am; preds[na++] = nt_ref(nt, x, "predicate");
-  }
+  int els, na = cond_dispatch_arms(c, mi, arms, preds, cap, &els);
+  for (int k = 0; k < na; k++)
+    if (!scope_is_emitted(c, arms[k]) || !cond_arm_same_shape(c, &c->scopes[mi], &c->scopes[arms[k]])) return 0;
   return na;
 }
 static void emit_captured_fn(Compiler *c, int mi, Buf *b) {
@@ -5346,7 +5449,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         int na;
         CplanClassArm *arms = cplan_capture_class_arms(c, id, disp, &na);
         for (int i = 0; i < na; i++) {
-          if (arms[i].kind == CP_CARM_ENTRY) {
+          if (arms[i].kind == CP_CARM_ENTRY || (arms[i].kind == CP_CARM_METHOD && method_def_chosen(c, arms[i].mi))) {
             emit_bam_cls_test(c, tbr, arms[i].cls, b); buf_puts(b, " ? ");
             emit_arm_value(c, id, &arms[i], arm_arity_fn, (void *)(intptr_t)fallback, b);
             buf_puts(b, " : ");
@@ -5360,6 +5463,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         free(arms);
         buf_printf(b, "%d)", fallback);
       }
+      else if (mi >= 0 && method_def_chosen(c, mi)) emit_scope_arity_arg(c, mi, b);
       else if (mi >= 0 && method_scope_arity(c, mi, &ar)) buf_printf(b, ", (sp_int)%d", ar);
       else if (bop_is_adapter) {
         /* An adapter has no method scope: stamp CRuby's arity for the Array op

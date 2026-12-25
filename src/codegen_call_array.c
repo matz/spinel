@@ -2922,7 +2922,7 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   int nel = 0; nt_arr(nt, kw, "elements", &nel);
   Repr gtr = repr_of(c, g >= 0 ? g : -1);
   TyKind gt = g >= 0 ? gtr.as_ty : TY_UNKNOWN;
-  if (g < 0 || nel != 1 || (gt != TY_RANDOM && gt != TY_POLY)) return 0;
+  if (g < 0 || nel != 1 || gt == TY_UNKNOWN) return 0;
   /* a boxed receiver answers in the slot the call was given */
   TyKind et = rt == TY_POLY ? repr_as_ty(c, id) : rt;
   int ta = ++g_tmp, tg = ++g_tmp;
@@ -2930,8 +2930,14 @@ int emit_array_random_kw(Compiler *c, int id, Buf *b, const NodeTable *nt, const
   if (rt == TY_POLY) buf_printf(b, "sp_poly_ary_chk(_t%d, \"%s\", 0); ", ta, name);
   int tn = -1;
   if (argc == 2) { tn = ++g_tmp; buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
-  buf_printf(b, "sp_Random *_t%d = %s", tg, gtr.kind == RK_BOXED ? "sp_poly_random_recv(" : ""); emit_expr(c, g, b);
-  buf_puts(b, gtr.kind == RK_BOXED ? ", \"rand\"); " : "; ");
+  /* (a generator that is no Random: desugar_random_draws) */
+  const char *gn = nt_kind(nt, g) == NK_CallNode ? nt_str(nt, g, "name") : NULL;
+  const char *draws = gn && sp_streq(gn, "__sp_random_draws") ? "sp_poly_random_draws" : "sp_poly_random_recv";
+  if (gt != TY_RANDOM || gtr.kind == RK_BOXED) {
+    /* (nothing else is a generator: the NoMethodError, not a draw from the global one) */
+    buf_printf(b, "sp_Random *_t%d = %s(", tg, draws); emit_boxed(c, g, b); buf_puts(b, ", \"rand\"); ");
+  }
+  else { buf_printf(b, "sp_Random *_t%d = ", tg); emit_expr(c, g, b); buf_puts(b, "; "); }
   char call[96];
   switch (arm->op) {
   case RKW_SHUFFLE_BANG:

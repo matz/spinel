@@ -3689,6 +3689,13 @@ static const LowerRow lower_rows[] = {
      CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
   { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
     "__sp_produce_size", "builtins/enumerator_produce_size" },
+  /* sample(random: g), shuffle(random: g): the draws of a generator that is no Random */
+  { LR_RANDOM_DRAWS, "sample", LR_RECV_ANY, NULL, NULL, NULL, 1, 2, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
+  { LR_RANDOM_DRAWS, "shuffle", LR_RECV_ANY, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
+  { LR_RANDOM_DRAWS, "shuffle!", LR_RECV_ANY, NULL, NULL, NULL, 1, 1, LR_NO_BLOCK | LR_KWHASH, 0, 0, 0,
+    "__sp_random_draws", "builtins/random_draws" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

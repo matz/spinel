@@ -16429,6 +16429,26 @@ static inline sp_int sp_sample_rand_below(sp_Random *g, sp_int bound) {
   return g ? sp_Random_rand_int(g, bound) : sp_krand_below(bound);
 }
 
+/* sample(n, random: g) of a program's own generator, up to 10 elements: every
+   index is drawn first, then each takes the element that many places into
+   what is left, as CRuby does, so the same draws pick the same elements. */
+#define SP_SAMPLE_DRAWN_MAX 10
+static sp_RbVal sp_poly_sample_drawn(sp_RbVal v, sp_int k, sp_int len, sp_Random *g) {
+  sp_int idx[SP_SAMPLE_DRAWN_MAX], sorted[SP_SAMPLE_DRAWN_MAX];
+  for (sp_int i = 0; i < k; i++) idx[i] = sp_Random_rand_int(g, len - i);
+  for (sp_int i = 0; i < k; i++) {
+    sp_int at = idx[i], j = 0;
+    for (; j < i && at >= sorted[j]; j++) at++;
+    memmove(&sorted[j + 1], &sorted[j], sizeof(sorted[0]) * (size_t)(i - j));
+    sorted[j] = idx[i] = at;
+  }
+  sp_PolyArray *r = sp_PolyArray_new();
+  SP_GC_ROOT(r);
+  /* (rand may have shortened the receiver: a place past its end is nil) */
+  for (sp_int i = 0; i < k; i++) sp_PolyArray_push(r, sp_poly_arr_get(v, idx[i]));
+  return sp_box_poly_array(r);
+}
+
 sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_res(v);
   if (k < 0) sp_raise_cls("ArgumentError", "negative sample number");
   SP_GC_ROOT_RBVAL(v);
@@ -16438,6 +16458,7 @@ sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_
   sp_int len = sp_poly_arr_len(v);
   if (k > len) k = len;
   if (k == 0 || len == 0) return sp_box_poly_array(sp_PolyArray_new());
+  if (g && g->draw && k <= SP_SAMPLE_DRAWN_MAX) return sp_poly_sample_drawn(v, k, len, g);
   if (k == 1) {
     sp_PolyArray *r = sp_PolyArray_new();
     len = sp_poly_arr_len(v);
@@ -16459,7 +16480,8 @@ sp_RbVal sp_poly_sample_n_core(sp_RbVal v, sp_int k, sp_Random *g) { v = sp_arr_
     r->len = 2;
     return sp_box_poly_array(r);
   }
-  if (k <= len / 3) {
+  /* (a program's generator runs Ruby: only the copy below keeps what it holds) */
+  if (!(g && g->draw) && k <= len / 3) {
     /* O(k) sparse Fisher-Yates (virtual swap map): exact uniform distribution,
        exact k RNG draws, zero full-array copy, bit-exact with partial FY. */
     sp_PolyArray *r = sp_PolyArray_new_cap(k); SP_GC_ROOT(r);
@@ -25899,6 +25921,19 @@ sp_Random *sp_poly_random_recv(sp_RbVal v, const char *name) {
     return sp_random_default_get();
   sp_raise_nomethod(sp_nomethod_msg(name, v));
   return NULL;
+}
+
+/* The `random:` builtins/random_draws.rb answers: a Random, or the Proc that
+   asks the program's generator for one index below n. */
+static sp_int sp_random_drawn_by(void *by, sp_int n) {
+  sp_int args[16] = {n};
+  _sp_proc_poly_args[0] = sp_box_int(n);
+  return sp_poly_to_i(sp_poly_callable_call(sp_box_proc((sp_Proc *)by), 1, args));
+}
+sp_Random *sp_poly_random_draws(sp_RbVal v, const char *name) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC && v.v.p)
+    return sp_Random_new_drawn(sp_random_drawn_by, v.v.p);
+  return sp_poly_random_recv(v, name);
 }
 
 sp_float sp_frange_step_count(sp_FloatRange r, sp_float unit) {

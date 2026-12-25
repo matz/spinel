@@ -2560,6 +2560,7 @@ typedef struct {
     int ivn_entries_hold;
     int vsite_hold;
     int vsite_hold_ready;
+    int random_draws_typed;   /* sample(random: g) waits for its receiver's type (desugar_random_draws_gate) */
     int pivs_hold;
     int ie_own_procs;   /* a split call's block is handed on as a Proc reading its self at run time (ie_own_split_blocks) */
     int pivs_hold_ready;

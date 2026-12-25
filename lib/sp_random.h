@@ -24,7 +24,15 @@ sp_float sp_krand_float(void);           /* uniform [0, 1) */
    the Ruby spec -- but each Random object keeps its own reproducible
    stream from its seed. The default instance is a window onto the shared
    Kernel stream, so srand() governs it too. */
-typedef struct { uint64_t state; sp_int seed; } sp_Random;
+typedef struct {
+  uint64_t state;
+  sp_int seed;
+  /* a generator of the program's (`sample(random: g)`): each index is what
+     draw(by, n) answers, and state is not used. NULL for a Random. */
+  sp_int (*draw)(void *by, sp_int n);
+  void *by;
+} sp_Random;
+sp_Random *sp_Random_new_drawn(sp_int (*draw)(void *by, sp_int n), void *by);
 /* The default instance is private to sp_random.c: it is a guarded static
    there (see the comment on its box) and is reached only through
    sp_random_default_get below. */

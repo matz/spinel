@@ -18349,17 +18349,22 @@ int an_range_step_rat(Compiler *c, int id, int infer) {
   if (!an_rat_operand(c, sv[0], infer) &&
       (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_POLY) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || range_lit_endless(c, recv)) return 0;
+  if (recv < 0) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) rn = -1;
+  int hi = rn >= 0 ? nt_ref(nt, rn, "right") : -1;
+  /* (an endless one, `(1..)` or `(1..nil)`, is walked by a block alone: a boxed Float step yields Floats) */
+  int bn = nt_ref(nt, id, "block"), open = range_lit_endless(c, recv) || (hi >= 0 && nt_kind(nt, hi) == NK_NilNode);
+  if (open && (bn < 0 || nt_kind(nt, bn) != NK_BlockNode)) return 0;
   /* a program's own Range#step is not this walk */
   int rg = comp_core_class(c, CORE_RANGE);
   int mi = rg >= 0 ? comp_method_in_chain(c, rg, "step", NULL) : -1;
   if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
       !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return 0;
-  int rn = nt_paren_single(nt, recv);
-  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
-    int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
-    if (lo < 0 || hi < 0) return 0;
-    for (int k = 0; k < 2; k++) {
+  if (rn >= 0) {
+    int lo = nt_ref(nt, rn, "left");
+    if (lo < 0 || (hi < 0 && !open)) return 0;
+    for (int k = 0; k < (open ? 1 : 2); k++) {
       int e = k ? hi : lo;
       if ((infer ? infer_type(c, e) : comp_ntype(c, e)) != TY_INT) return 0;
     }

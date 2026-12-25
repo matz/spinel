@@ -19,3 +19,6 @@ NoMethodError
 :obj
 :obj
 :obj
+:obj
+:obj
+private method 'greet_o' called for an instance of Integer

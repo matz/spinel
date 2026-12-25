@@ -66,3 +66,16 @@ class Object; def greet_k; :obj; end; end
 class Object; def greet_l; :obj; end; end
 module Kernel; private; def greet_l; :ker; end; end
 p KA.new.greet_j, 1.greet_j, KA.new.greet_k, 1.greet_l
+
+# a visibility word in a block or under a condition of a Kernel body changes Kernel's method only
+class Object; def greet_m; :obj; end; end
+module Kernel; def greet_m; :ker; end; 1.times { private :greet_m }; end
+class Object; def greet_n; :obj; end; end
+module Kernel; def greet_n; :ker; end; private :greet_n if true; end
+module Kernel; def greet_o; :ker; end; 1.times { private :greet_o }; end
+p KA.new.greet_m, 1.greet_n
+begin
+  p 1.greet_o
+rescue NoMethodError => e
+  puts e.message
+end

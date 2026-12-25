@@ -411,6 +411,8 @@ typedef struct {
   int edit_hook;       /* The hook call for a later name of an attr, removal or undef, or 0.
                            Earlier hooks run before this name's version is written. */
   int kept_source;      /* Unique later def copied by a kept singleton alias, node + 1. */
+  unsigned char kword;  /* An entry in Object's table of a visibility word in a reopened Kernel's body that is not a
+                           statement of the body (`1.times { private :m }`, lr_kernel_word_on_copy): Kernel's word. */
 } LrDef;
 enum { LR_ALIAS_PENDING = 1, LR_ALIAS_CELL };
 enum { LR_UNPLACED_LATER = 2 };   /* LrDef.unplaced */

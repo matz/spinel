@@ -2354,7 +2354,7 @@ enum { LR_FS_NONE, LR_FS_SCLASS, LR_FS_IEVAL, LR_FS_IEVAL_SCLASS, LR_FS_OBJECT }
 /* elab_program's state: each statement's frame class (fc) and singleton
    flag (fs), each frame's visibility state (vs) and each file's top
    level's (vmain) */
-typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey, vcls; unsigned char vans; unsigned char cut; unsigned char multi; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vcls, vans: the last answer of lr_body_def_version (node * 2 + sg + 1, on class vcls), which a definer call asks once for each name it defines */
+typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey, vcls; unsigned char vans; unsigned char cut; unsigned char multi; unsigned char kword; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vcls, vans: the last answer of lr_body_def_version (node * 2 + sg + 1, on class vcls), which a definer call asks once for each name it defines */
 
 /* The constant name a class or module header (or a read) names, as the
    program wrote it: a header keeps the name written beside the C name the
@@ -4295,7 +4295,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
-                                                       .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered });
+                                                       .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered, .kword = x->kword });
   if (kind == LR_VIS && cls >= 0 && !may && !x->body && !x->cut && !x->unplaced &&
       bvis != BVIS_MODULE_FUNCTION) {
     LrHist *h = lr_hist(x->r, cls, sg, name, 0);
@@ -10186,8 +10186,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         lr_method(x, cls, bvis ? sg : 1, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
         /* (a word of a Kernel body that is no statement of it, `1.times { private :m }`, which the reopening does not
            copy into Object's: it runs on the copy of a def the reopening hoists as well, kernel_copy) */
-        if (bvis && !sg && lr_kernel_word_on_copy(x, cls, node, vis_arg_name(nt, ev[k])))
+        if (bvis && !sg && lr_kernel_word_on_copy(x, cls, node, vis_arg_name(nt, ev[k]))) {
+          x->kword = 1;
           lr_method(x, lr_core(x->r, CORE_OBJECT), 0, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
+          x->kword = 0;
+        }
         x->cut = 0;
       }
     else if ((attr_r || attr_w) && !(cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node)))) {
@@ -15617,9 +15620,9 @@ enum { LR_ENTRY_VIS = 2 };
    the answer unknown. */
 /* Is v the entry of a def that a reopened Kernel's body makes, which desugar_kernel_reopen puts in main's table and
    in Object's (kernel_def, on the def and on its copy), or of a visibility word it copies into Object's
-   (kernel_word_copy)? */
+   (kernel_word_copy), or of a word in that body that runs on the copy in Object's (kword)? */
 static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
-  return v && v->node >= 0 && (nt_int(c->nt, v->node, "kernel_def", 0) || nt_int(c->nt, v->node, "kernel_word_copy", 0));
+  return v && v->node >= 0 && (v->kword || nt_int(c->nt, v->node, "kernel_def", 0) || nt_int(c->nt, v->node, "kernel_word_copy", 0));
 }
 /* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf)? Kernel's
    singleton then answers `Kernel.m` ahead of Object's table, which these histories cannot tell from an instance call. */
@@ -15628,19 +15631,26 @@ static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
     if (lr_kernel_entry(c, &mh->v[j]) && nt_int(c->nt, mh->v[j].node, "kernel_mf", 0)) return 1;
   return 0;
 }
+static int lr_has_kernel_entry(const Compiler *c, const LrHist *h) {
+  for (int j = 0; h && j < h->n; j++)
+    if (lr_kernel_entry(c, &h->v[j])) return 1;
+  return 0;
+}
 static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int vis, const LrDef **out) {
   const LrDef *v = NULL;
   int o = lr_last_before(c, h, t, p, late, !vis, &v);
   /* A lookup reads Object's own table before Kernel's, so a Kernel def made after an own def of Object's (or of
      main's, whose table is Object's) does not replace it: the answer is the last own entry ahead of p, where one
      is there and is no removal. Where that entry may not have run, the answer is unknown. */
-  if (o == ELAB_YES && v && v->kind != LR_UNDEF && v->kind != LR_REMOVE && !lr_skip_kernel && lr_kernel_entry(c, v) &&
-      h && !h->b && (h->a == LR_MAIN || h->a == lr_core(c->lrec, CORE_OBJECT))) {
+  /* (an answer the record cannot tell because of a Kernel entry, a word of Kernel's body in a block, is the own
+     entry's too, where that one is sure) */
+  if (((o == ELAB_YES && v && v->kind != LR_UNDEF && v->kind != LR_REMOVE && lr_kernel_entry(c, v)) || o == ELAB_UNKNOWN) &&
+      !lr_skip_kernel && h && !h->b && (h->a == LR_MAIN || h->a == lr_core(c->lrec, CORE_OBJECT))) {
     const LrDef *w = NULL;
     /* (the two histories are one table here even where one of them holds only Kernel's defs, which lr_table_twin
        leaves out) */
     const LrHist *ot = t ? t : lr_hist(c->lrec, h->a == LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : LR_MAIN, 0, h->name, 0);
-    if (!lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot)) {
+    if ((o == ELAB_YES || lr_has_kernel_entry(c, h) || lr_has_kernel_entry(c, ot)) && !lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot)) {
       lr_skip_kernel = 1;
       int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
       lr_skip_kernel = 0;
@@ -17575,7 +17585,7 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
       if (w->kind != LR_VIS) continue;
       /* (a word that a reopened Kernel's body copies into Object's table runs on Kernel's copy of a def only, not on
          an own def of Object's that lr_own answers ahead of it) */
-      if (nt_int(nt, w->node, "kernel_word_copy", 0) && !lr_kernel_entry(c, v)) continue;
+      if ((w->kword || nt_int(nt, w->node, "kernel_word_copy", 0)) && !lr_kernel_entry(c, v)) continue;
       LoadPoint p = elab_point_of(c, w->node);
       int o = w->unplaced || w->body || v->body || p.region < 0 ? ELAB_UNKNOWN : lr_own(c, h, t, p, 0, 0, &at);
       if (o == ELAB_NO || o == LR_STOP || (o == ELAB_YES && at != v)) continue;   /* (it runs on another version, or on none) */
@@ -17819,6 +17829,9 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   const LrDef *w = !wh ? NULL : wh == h ? &h->v[i] : &t->v[i - h->n];
   if (!w) return -1;
   if (w->kind != LR_VIS) return 0;
+  /* (a word of a reopened Kernel's body that runs on Kernel's copy of a def in Object's table does not write the cell
+     of an own def of Object's, as lr_version_vis skips it) */
+  if ((w->kword || nt_int(c->nt, w->node, "kernel_word_copy", 0)) && ev->v && !lr_kernel_entry(c, ev->v)) return 0;
   *node = w->node, *vis = w->vis;
   if (only) *only = w->multi ? wh->a : -1;
   /* (the element of the word that names it, the first of the elements it is: a word runs the names in order) */

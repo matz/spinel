@@ -14055,6 +14055,25 @@ static int ct_new_value_class(Compiler *c, int r) {
   return k >= 0 && k < c->nclasses && !comp_class_is_module(c, &c->classes[k]) && !c->classes[k].is_builtin_const &&
          call_target(c, -1, k, "new", CT_CMETHOD, NULL) < 0 ? k : -1;
 }
+/* The class whose class method r, a bare `new` or `self.new`, stands in, where its value is an instance of the class or
+   of one below it: in no block (which may run with another self), and with no `new` of the program's on the class
+   side of either; -1 for any other. Asked where ct_new_value_class is */
+static int ct_self_new_class(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || !nt_name_is(nt, r, SYM_NEW) || nt_ref(nt, r, "block") >= 0) return -1;
+  int rv = nt_ref(nt, r, "receiver"), nd = 0;
+  if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return -1;
+  const Scope *s = comp_scope_of(c, r);
+  int k = s && s->is_cmethod && s->def_node >= 0 && nt_kind(nt, s->def_node) == NK_DefNode ? s->class_id : -1;
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_builtin_const ||
+      c->classes[k].is_singleton_of) return -1;
+  const int *par = comp_parent_map(c);
+  for (int a = par[r]; a != s->def_node; a = par[a])
+    if (a < 0 || nt_kind(nt, a) == NK_BlockNode || nt_kind(nt, a) == NK_LambdaNode) return -1;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int i = -1; i < nd; i++) if (call_target(c, -1, i < 0 ? k : ds[i], "new", CT_CMETHOD, NULL) >= 0) return -1;
+  return k;
+}
 static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = at.kind == CTL_VALUE ? at.node : -1;
@@ -14097,6 +14116,8 @@ static void ct_landing_classes(Compiler *c, int id, CtLanding at, const char *nm
     ct_class_and_descendants(c, id, nm, ty_object_class(rt), 0, fn, arg);
   else if ((nk = ct_new_value_class(c, r)) >= 0)
     fn(c, id, nm, nk, 0, arg);   /* (the instance is of that class itself, never a descendant's) */
+  else if (rt == TY_UNKNOWN && (nk = ct_self_new_class(c, r)) >= 0)
+    ct_class_and_descendants(c, id, nm, nk, 0, fn, arg);
   else if (r >= 0 && (rt == TY_BOOL || (core_of_type(rt) >= 0 && rt != TY_CLASS && rt != TY_EXCEPTION))) {
     /* A concrete non-Class builtin value (e.g. Float from to_f in
        Numeric#truncate) can only reach top-level defs, its own core class

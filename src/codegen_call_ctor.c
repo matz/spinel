@@ -300,12 +300,26 @@ void emit_time_num_boxed(Compiler *c, int node, Buf *b) {
   emit_boxed(c, node, b);
   if (c->uses_time_conv) buf_puts(b, ")");
 }
-/* Time.at's seconds beside another argument, as a Time */
-void emit_time_at_sec(Compiler *c, int node, Buf *b) {
+/* Time.at's seconds beside another argument, as a Time. allow_time: the
+   first argument may be a Time (only when no positional subsecond follows:
+   CRuby raises TypeError for `Time.at(time, 500000)`). */
+void emit_time_at_sec(Compiler *c, int node, Buf *b, int allow_time) {
   TyKind st = repr_as_ty(c, node);
-  if (st == TY_TIME) { emit_expr(c, node, b); return; }
+  if (st == TY_TIME) {
+    if (!allow_time) {
+      buf_puts(b, "({ (void)(");
+      emit_expr(c, node, b);
+      buf_puts(b, "); sp_raise_cls(\"TypeError\", \"can't convert Time into an exact number\"); (sp_Time *)NULL; })");
+      return;
+    }
+    emit_expr(c, node, b);
+    return;
+  }
   if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, node, b); }
-  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
+  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) {
+    buf_puts(b, allow_time ? "sp_time_at_poly(" : "sp_time_at_poly_sub(");
+    emit_time_num_boxed(c, node, b);
+  }
   else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, node, b); }
   buf_puts(b, ")");
 }

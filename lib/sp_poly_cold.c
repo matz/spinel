@@ -12442,6 +12442,13 @@ sp_Time sp_timev_at_sec(sp_RbVal sec) {
   sp_Time t = {0};
   return t;
 }
+/* Time.at's first argument when a positional subsecond follows: a Time is
+   no number of seconds there, as CRuby raises for `Time.at(time, 500000)`. */
+sp_Time sp_timev_at_sec_sub(sp_RbVal sec) {
+  if (sec.tag == SP_TAG_OBJ && sec.cls_id == SP_BUILTIN_TIME && sec.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sec)));
+  return sp_timev_at_sec(sec);
+}
 
 /* t + sub / per seconds (per: the units in a second), sub a Rational or a
    Float: exact for a Rational whose terms fit, and for a Float through the
@@ -12518,6 +12525,8 @@ sp_Time sp_timev_at_args(sp_RbVal args) { args = sp_arr_res(args);
     else if (un && (!strcmp(un, "nsec") || !strcmp(un, "nanosecond"))) mult = 1;
     else sp_raise_cls("ArgumentError", sp_sprintf("unexpected unit: %s", un ? un : sp_poly_class_name(u)));
   }
+  if (sec.tag == SP_TAG_OBJ && sec.cls_id == SP_BUILTIN_TIME && sec.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sec)));
   sp_RbVal sub = sp_poly_arr_get(args, 1);
   if (sub.tag != SP_TAG_INT && sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub))
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));

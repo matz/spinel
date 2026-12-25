@@ -1778,6 +1778,8 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         return 1;
       }
     }
+    /* (a subclass's own operator may answer: the value was typed as what the run's dispatch gives) */
+    if (ty_is_object(rt) && repr_of(c, id).kind == RK_BOXED && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
     /* Comparable: object with a user `<=>` method but no direct `<` etc.,
        and the module included (class_is_comparable); without it the call
        has no method */

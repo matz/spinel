@@ -58,6 +58,7 @@ src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer th
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer
 src/compiler.c cc_build which classes answer the name
 src/compiler.c cc_subtree which classes answer the name
+src/compiler.c comp_comparable_precedes comp_method_in_chain whether the method the table finds stands above the class that includes Comparable; call_target asks it
 src/compiler.c comp_strsub_own_classes which String subclasses answer the name
 src/compiler.c comp_method_overridden which subclasses override the name
 src/compiler.c comp_name_answered which classes answer the name

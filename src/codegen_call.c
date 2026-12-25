@@ -17237,7 +17237,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_bexc = g_cg.loop.brk_exc_base; g_cg.loop.brk_exc_base = g_cg.fn.exc_frame_depth;
   int sv_bres = g_cg.loop.brk_rescue_base; g_cg.loop.brk_rescue_base = g_cg.fn.rescue_save_depth;
   int sv_skip = g_cg.loop.brk_skip_id; g_cg.loop.brk_skip_id = id;
-  Buf inner = {0}, body = {0};
+  Buf inner = {0}, body = {0}, boxed = {0};
   Buf *sv_pre = g_pre; g_pre = &body;
   g_indent++;
   /* A no-value normal type (a yield method ending in puts/nil) runs as a
@@ -17273,12 +17273,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     /* (a call of an inlined method's own block parameter is the site's
        block spliced, as emit_call_value runs it: the parameter is no local
        there) */
-    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_expr(c, id, &inner);
+    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_boxed(c, id, &boxed);
     else if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   if (vnh >= 0) view_pop(c, vnh);
-  Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break
      value, and nil when the iteration runs out. */
   int foreach_nil = nt_int(nt, id, "foreach_nil_result", 0);

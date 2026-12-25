@@ -60912,8 +60912,13 @@ int desugar_self_const_get(Compiler *c) {
  * as a def of its own, and the call dispatches as for any overridden method:
  *
  *   def tap = (yield(self); self)        def then = yield(self)
+ *
+ * A send of a run-time name may reach then or yield_self with no block, so a
+ * program with one gets the Enumerator Kernel's method gives:
+ *
+ *   def then = if block_given? then yield(self) else to_enum(:then) { 1 } end
  */
-static void kyo_add_def(NodeTable *nt, int cls, const char *name) {
+static void kyo_add_def(NodeTable *nt, int cls, const char *name, int blockless) {
   int body = class_def_body(nt, cls);
   if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
     body = fwd_new_node_like(nt, cls, "StatementsNode");
@@ -60925,6 +60930,32 @@ static void kyo_add_def(NodeTable *nt, int cls, const char *name) {
   int me = fwd_new_node_like(nt, cls, "SelfNode");
   nt_node_set_arr(nt, args, "arguments", &me, 1);
   nt_node_set_ref(nt, y, "arguments", args);
+  if (blockless) {
+    int given = fwd_new_node_like(nt, cls, "CallNode"), enu = fwd_new_node_like(nt, cls, "CallNode");
+    int sym = fwd_new_node_like(nt, cls, "SymbolNode"), ea = fwd_new_node_like(nt, cls, "ArgumentsNode");
+    int yes = fwd_new_node_like(nt, cls, "StatementsNode"), no = fwd_new_node_like(nt, cls, "StatementsNode");
+    int els = fwd_new_node_like(nt, cls, "ElseNode"), cond = fwd_new_node_like(nt, cls, "IfNode");
+    nt_node_set_str(nt, given, "name", "block_given?");
+    nt_node_set_str(nt, sym, "value", name);
+    nt_node_set_arr(nt, ea, "arguments", &sym, 1);
+    nt_node_set_str(nt, enu, "name", "to_enum");
+    nt_node_set_ref(nt, enu, "arguments", ea);
+    /* (the Enumerator's size is 1) */
+    int blk = fwd_new_node_like(nt, cls, "BlockNode"), bb = fwd_new_node_like(nt, cls, "StatementsNode");
+    int one = fwd_new_node_like(nt, cls, "IntegerNode");
+    nt_node_set_int(nt, one, "value", 1);
+    nt_node_set_arr(nt, bb, "body", &one, 1);
+    nt_node_set_ref(nt, blk, "parameters", -1);
+    nt_node_set_ref(nt, blk, "body", bb);
+    nt_node_set_ref(nt, enu, "block", blk);
+    nt_node_set_arr(nt, yes, "body", &y, 1);
+    nt_node_set_arr(nt, no, "body", &enu, 1);
+    nt_node_set_ref(nt, els, "statements", no);
+    nt_node_set_ref(nt, cond, "predicate", given);
+    nt_node_set_ref(nt, cond, "statements", yes);
+    nt_node_set_ref(nt, cond, "subsequent", els);
+    y = cond;
+  }
   int st[2] = { y, -1 };
   if (sp_streq(name, "tap")) st[1] = fwd_new_node_like(nt, cls, "SelfNode");
   nt_node_set_arr(nt, db, "body", st, st[1] >= 0 ? 2 : 1);
@@ -61012,29 +61043,56 @@ static int kyo_must_stand_aside(const NodeTable *nt, const char *name, int n0) {
   }
   return passed && breaks;
 }
+/* May the program give a method of this name, which the added def would call? */
+static int kyo_program_defines(const NodeTable *nt, const char *name, int n0) {
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_DefNode && sp_streq(nt_str(nt, id, "name"), name)) return 1;
+    if (k == NK_AliasMethodNode) {
+      const char *to = nt_str(nt, nt_ref(nt, id, "new_name"), "value");
+      if (to && sp_streq(to, name)) return 1;
+    }
+    if (k != NK_CallNode) continue;
+    int via = 0, an = 0;
+    const char *sent = call_sent_name(nt, id, &via);
+    const int *av = nt_call_args(nt, id, &an);
+    if (!sent) continue;
+    int define = sp_streq(sent, "define_method") || sp_streq(sent, "define_singleton_method");
+    if (!define && !sp_streq(sent, "alias_method") && !sp_streq(sent, "attr") && !sp_streq(sent, "attr_reader") &&
+        !sp_streq(sent, "attr_accessor")) continue;
+    int last = define || sp_streq(sent, "alias_method") ? via + 1 : an;
+    for (int a = via; a < an && a < last; a++) {
+      const char *v = sym_or_str_literal(nt, av[a]);
+      if (v ? sp_streq(v, name) : define) return 1;
+    }
+  }
+  return 0;
+}
 int desugar_kernel_yield_override(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const names[] = { "tap", "then", "yield_self" };
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
   ScgQual q; memset(&q, 0, sizeof q);
+  int own_names = -1;   /* (asked once, where a run-time send wants the blockless branch) */
   for (int ni = 0; ni < 3; ni++) {
     const char *name = names[ni];
     /* a block may reach the name, no call of it goes without one, and each
        def of it stands in a class body */
-    int defs = 0, blocks = 0, other = 0;
+    int defs = 0, blocks = 0, other = 0, computed = 0;
     for (int id = 0; id < n0; id++) {
       NodeKind k = nt_kind(nt, id);
       const char *nm = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       if (!nm) continue;
       if (k == NK_DefNode) defs += sp_streq(nm, name);
       else if (sp_streq(nm, name)) { if (nt_ref(nt, id, "block") >= 0) blocks = 1; else other = 1; }
-      else if (is_send_family(nm) && nt_ref(nt, id, "block") >= 0) blocks = 1;
-      else if (is_send_family(nm)) {   /* (a send of then with no block wants an Enumerator, which the def cannot give; tap raises either way) */
+      else if (is_send_family(nm)) {   /* (a literal send of then with no block: the parent keeps Kernel's own; tap raises either way) */
         int an = 0;
         const int *av = nt_call_args(nt, id, &an);
         const char *lit = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
-        other |= lit && sp_streq(lit, name) && !sp_streq(name, "tap");
+        computed |= !lit;
+        if (nt_ref(nt, id, "block") >= 0) blocks = 1;
+        else other |= lit && sp_streq(lit, name) && !sp_streq(name, "tap");
       }
     }
     if (!defs || !blocks || other || kyo_must_stand_aside(nt, name, n0)) continue;
@@ -61063,7 +61121,10 @@ int desugar_kernel_yield_override(Compiler *c) {
         ok &= class_def_is_class(nt, x) && (sup < 0 || (sn && sp_streq(sn, "Object")));
       }
       if (!ok || !q.qn[q.head[top]] || is_builtin_class_name(q.qn[q.head[top]])) continue;
-      kyo_add_def(nt, q.head[top], name);
+      int blockless = computed && !sp_streq(name, "tap");
+      if (blockless && own_names < 0)
+        own_names = kyo_program_defines(nt, "block_given?", n0) || kyo_program_defines(nt, "to_enum", n0);
+      kyo_add_def(nt, q.head[top], name, blockless && !own_names);
       changed = 1;
     }
   }

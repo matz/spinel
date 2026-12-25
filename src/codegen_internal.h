@@ -2613,6 +2613,9 @@ int eq_family(TyKind t);
    -1 not determinable here. `exact` is instance_of? (no ancestor match). */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
+/* Does class k mix in program module mod, directly or through another module (only through its prepends, with
+   prepends_only)? 1 also where the record may not name the module or may not have run the mixin. */
+int class_mixes_module(Compiler *c, int k, int mod, int prepends_only);
 int module_has_guarded_mixin(Compiler *c, int mod);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
 int class_is_builtin_class_reopen(Compiler *c, int cid);

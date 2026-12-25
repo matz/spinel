@@ -8107,6 +8107,19 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
   }
   return uncertain ? -1 : 0;
 }
+/* See codegen_internal.h. */
+int class_mixes_module(Compiler *c, int k, int mod, int prepends_only) {
+  if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
+  if (!prepends_only) return tmc_includes(c, k, mod) != 0;
+  int nmx = 0;
+  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    if (mx[i].kind != LR_PREPEND) continue;
+    int x = elab_mixin_module(c, &mx[i]);
+    if (x < 0 || x >= c->nclasses || x == mod || tmc_includes(c, x, mod) != 0) return 1;
+  }
+  return 0;
+}
 /* Is program module `mod` mixed into some builtin class (or builtin
    module) by a reopening of it, directly or through another module? */
 int builtin_reopen_includes_module(Compiler *c, int mod) {

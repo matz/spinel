@@ -14169,12 +14169,14 @@ static int tap_recv_answers_no_value(Compiler *c, int node) {
   if (recv < 0 || !nm || !(sp_streq(nm, "tap") || is_then_alias(nm))) return 0;
   return call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
 }
-/* Is body a statement list whose last statement returns from the method? */
+static int splice_jump_found(const NodeTable *nt, int jump, void *ud) { (void)nt; (void)jump; (void)ud; return 1; }
+/* Is body a statement list that ends in a return from the method and has no
+   `next` or `break` of the block's own, which gives the call a value? */
 static int stmts_end_in_return(const NodeTable *nt, int body) {
   int n = 0;
   const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int last = n > 0 ? nt_paren_single(nt, st[n - 1]) : -1;
-  if (last < 0) return 0;
+  if (last < 0 || vp_each_jump(nt, body, VJ_BREAK | VJ_NEXT, splice_jump_found, NULL)) return 0;
   NodeKind k = nt_kind(nt, last);
   return k == NK_ReturnNode || ((k == NK_ParenthesesNode || k == NK_BeginNode) && stmts_end_in_return(nt, nt_ref(nt, last, "body")));
 }
@@ -18703,6 +18705,18 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   return !defined;
 }
 
+/* See codegen_internal.h. */
+int mixin_reads_maybe_absent(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm || !(is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm))) return 0;
+  int an = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  for (int q = 0; q < ac; q++)
+    if (nt_kind(nt, av[q]) == NK_ConstantReadNode && an_const_read_effect(c, av[q]).class_presence) return 1;
+  return 0;
+}
+
 /* Run class-body removal checks and edits in argument order. */
 static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -18850,7 +18864,9 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          CRuby's TypeError where the statement runs, not a declaration;
          one naming a constant the program defines only further down:
          NameError there */
-      if (nt_str(nt, stmts[k], "mixin_bad_arg") || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      /* (and one of a module whose header may not have run: NameError there where none did) */
+      if (nt_str(nt, stmts[k], "mixin_bad_arg") || nt_int(nt, stmts[k], "mixin_const_later", 0) ||
+          mixin_reads_maybe_absent(c, stmts[k])) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
       if (nt_str(nt, stmts[k], "alias_absent") || emit_dedit_alias_copy(c, stmts[k], NULL, 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* a const_set on self the load stage left as written (the lowering
@@ -20829,7 +20845,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       }
       /* (a module a header may not have made yet, `if c then module L .. end end; include L`: the mixin's read of it
          raises NameError where none has run) */
-      if (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) {
+      if (mixin_reads_maybe_absent(c, id)) {
         int an = nt_ref(nt, id, "arguments"), ac = 0;
         const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
         for (int q = 0; q < ac; q++)

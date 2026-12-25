@@ -385,7 +385,9 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, at))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
+    /* (an object's own, or an extend's copy on an object, which answers Kernel's false where the extend has not run:
+       the copy's guard, codegen) */
+    if (held || c->classes[sc->class_id].is_singleton_of) continue;
     if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
     int late = m.n == ELAB_SPAN_ANY && elab_method_late(c, RESPOND_TO_MISSING_NAME);
     /* (one def whose place on the chain the record cannot order, in a module first opened under a condition, say: its

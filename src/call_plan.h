@@ -2481,6 +2481,8 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* May v, a String, Integer or Float by its type t, be nil? */
+int cplan_nil_scalar_value(Compiler *c, int v, TyKind t);
 /* Structural lookup for argument binding and dispatch shape. The live
    operator also accounts for a reopening that still runs the builtin. */
 typedef struct { int mi, via_eq; } CplanMatchOp;
@@ -3428,8 +3430,7 @@ int cplan_capture_recv_class(Compiler *c, int id, int *read);
    reaches the builtin through call_target's answer. */
 int cplan_self_builtin(Compiler *c, int id);
 /* Is every class method `name` of program class cls defined after call id
-   runs, as the record proves it (ct_before_versions, the proof a method
-   list's accessor asks too)? A reflection asked there (`C.respond_to?(:z)`
+   runs, as the record proves it (a method list's accessor asks too)? A reflection asked there (`C.respond_to?(:z)`
    before `def C.z`) then finds none. The proof holds where none is live
    where the call runs (at its load point; in a method body, at every call
    of the method, all before the def), the call runs at no time after that
@@ -3437,7 +3438,9 @@ int cplan_self_builtin(Compiler *c, int id);
    block between it and the body it runs in runs at once
    (elab_blocks_run_at_once: a builtin iterator's on a literal, one a
    program method runs before answering, or one an iterator's name runs
-   that no method of the program's nor a lazy enumerator takes over); 0
+   that no method of the program's nor a lazy enumerator takes over; or
+   elab_blocks_run_at_once_typed: a builtin iterator's on a value typed as
+   a builtin class's); 0
    for a class whose chain the record does not know. The respond_to? a
    `defined?(C.z)` is answered by (desugar_defined_method_call) asks at
    the point of the call `C.z` (the defined?'s). */

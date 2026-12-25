@@ -3509,6 +3509,10 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* (...and on a value that may be IO, `k.pipe { }`: the library is there for the call the class value's split
+     makes IO's, which desugar_dir_surface lowers by the class it names) */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+    "__sp_pipe", "builtins/io_pipe" },
   /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },

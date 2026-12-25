@@ -521,9 +521,8 @@ module Enumerable
     if block_given?
       i = 0
       each do |x|
-        r = yield x, i
+        yield x, i
         i += 1
-        r
       end
       # (an Enumerator's answers what its each answers, Enumerator#each_with_index)
       __enum_each_answer

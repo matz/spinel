@@ -440,6 +440,7 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Regexp")) return 0;
   if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_regexp", "Regexp", fx_is_regexp, out);
+  if ((FX_IS("new") || FX_IS("compile")) && argc == 0) fx_arity_error(0, 1, 1, 0);
   if ((FX_IS("new") || FX_IS("compile")) && argc >= 1) {
     if (fx_is_kwhash(argv[argc - 1])) argc--;   /* timeout: has no effect */
     if (argc < 1 || argc > 2) return 0;

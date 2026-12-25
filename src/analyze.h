@@ -932,6 +932,9 @@ int elab_runs_with(Compiler *c, int node, int def);
    it and the body it runs in (a def's, or a file's root) runs at once
    where its call runs, with no lambda or END body between? */
 int elab_blocks_run_at_once(Compiler *c, int node);
+/* ...or by the type of its call's receiver, once it is typed: a builtin
+   iterator's block on a value of a builtin class, as on a literal of it */
+int elab_blocks_run_at_once_typed(Compiler *c, int node);
 /* May the statement `node` stands in run more than once, as the record has it (LrStmt.rep: a loop's body, an iterator's
    block, a begin body a rescue may retry, a clause of such a begin; a loop's own condition)? 1 too where the record
    places no point for it: it cannot tell. */

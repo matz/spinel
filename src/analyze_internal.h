@@ -860,6 +860,10 @@ int infer_param_hash_value(Compiler *c);
 int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
                                  int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
+/* Does NilClass's method mi leave what its calls pass as it is, so that its parameters can be boxed without a store the
+   caller's object misses: it only reads them, and an Array or a Hash does not leave by its answer? *given (NULL at
+   first, the caller frees it) holds what the calls pass, read once for the methods asked about. */
+int nil_method_reads_params(Compiler *c, int mi, unsigned char **given);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);
 void call_layout(Compiler *c, Scope *m, const int *argv, int argc, ArgLayout *L);

@@ -5278,6 +5278,12 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
    rejected there, so it stays as written */
 static int produce_size_literal(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
+  /* (parentheses answer their last statement, `("a".dup; 3)`: the others run first, as the size does) */
+  if (k == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    return n > 0 && produce_size_literal(nt, st[n - 1]);
+  }
   if (k == NK_IntegerNode || k == NK_NilNode || k == NK_LambdaNode) return 1;
   if (k != NK_ConstantPathNode || !sp_streq(nt_str(nt, v, "name"), "INFINITY")) return 0;
   int f = nt_ref(nt, v, "parent");

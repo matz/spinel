@@ -4308,14 +4308,14 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/nilable_integer_aset_in_masgn.rb:4: unsupported multiple assignment index target non-array/hash: node N (MultiWriteNode)
 spinel: 1 refusal, nothing written
 == test/reject/nilable_integer_aset_in_masgn.rb [promote] rc=0
+== test/reject/num_array_count_exception_eq.rb [default] rc=1
+spinel: test/reject/num_array_count_exception_eq.rb:10: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_array_count_exception_eq.rb [promote] rc=1
+spinel: test/reject/num_array_count_exception_eq.rb:10: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_array_count_matchdata_eq.rb [default] rc=1
 spinel: test/reject/num_array_count_matchdata_eq.rb:7: comparing a number with a value of class MatchData, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_array_count_matchdata_eq.rb [promote] rc=1
 spinel: test/reject/num_array_count_matchdata_eq.rb:7: comparing a number with a value of class MatchData, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
-== test/reject/num_eq_operand_exception.rb [default] rc=1
-spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
-== test/reject/num_eq_operand_exception.rb [promote] rc=1
-spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_eq_operand_method.rb [default] rc=1
 spinel: test/reject/num_eq_operand_method.rb:8: comparing a number with a value of class Method, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_eq_operand_method.rb [promote] rc=1

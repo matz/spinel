@@ -11660,6 +11660,13 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
+  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now, where a store
+     through its Method widened it: an_bam_repin_capture) */
+  for (int s = 0; s < c->nscopes; s++) {
+    int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
+    if (site > 0 && bam_recv_wrapper(c, s) && an_store_call_name(nt_str(c->nt, dn, "bam_sym")))
+      rebound |= an_bam_repin_capture(c, site - 1);
+  }
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
   for (int id = an_calls_named_first(c, "bind_call"); id >= 0; id = an_calls_named_next(id))
@@ -11691,6 +11698,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
     rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
+    /* (a proc literal's parameter a capture stores through, `->(s) { s.method(:<<).call("!") }`: the store makes
+       its slot the boxed one, as a written `s << "!"` does, which holds what each call hands it) */
+    if (r >= 0 && (ty_is_array(rt_of[q]) || ty_is_hash(rt_of[q])) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+        an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
+        local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
+      rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))

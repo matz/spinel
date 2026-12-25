@@ -4942,12 +4942,27 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
       if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
     }
-    if (wk >= 0) {
+    /* (and a typed Array or Hash of the builtins', the receiver boxed where its Method's stores widened it to
+       be: `->(s) { s.method(:<<).call("!") }.call(out)`. One holding that kind binds through the wrapper; one
+       of another kind or class is the NameError below, as for an object) */
+    char wbid[64] = "";
+    Buf wct = {0};
+    if (wk < 0 && wpt != TY_UNKNOWN && wpt != TY_POLY && (ty_is_array(wpt) || ty_is_hash(wpt)) &&
+        embedded_box_id(wpt, wbid, sizeof wbid))
+      emit_ctype(c, wpt, &wct);
+    if (wk >= 0 || wct.p) {
       int t = ++g_tmp, n0 = g_argov.n;
       buf_printf(b, "({ sp_RbVal _t%d = ", t);
       emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
-      view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      if (wk >= 0) {
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
+        view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      }
+      else {
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %s) ? ", t, t, t, wbid);
+        view_bind(recv, "((%s)_t%d.v.p)", wct.p, t);
+        free(wct.p);
+      }
       int vw = view_push(c, recv, wpt);
       int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
       view_pop(c, vw);

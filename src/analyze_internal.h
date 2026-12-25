@@ -554,6 +554,8 @@ int sclass_value_call(Compiler *c, int id);   /* analyze_infer.c */
 int is_proc_create(Compiler *c, int id);
 int is_lambda_create(Compiler *c, int create);
 int local_proc_literal_param_of(Compiler *c, Scope *sc, const char *nm);
+int an_store_call_name(const char *nm);   /* a name a call stores into its receiver by */
+int an_bam_repin_capture(Compiler *c, int cap);   /* a wrapper's receiver pin follows a receiver its stores widened */
 int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);

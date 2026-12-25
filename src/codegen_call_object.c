@@ -2640,7 +2640,14 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
-      if (rrt == TY_NIL) {
+      /* (a boxed local that only ever holds nil, where infer_call typed the call nil: the call never runs, and a
+         dispatch written for it had a result of no C type) */
+      int only_nil = 0;
+      if (rrr.kind == RK_BOXED && nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, id) == TY_NIL) {
+        LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
+        only_nil = lv && lv->nil_only;
+      }
+      if (rrt == TY_NIL || only_nil) {
         /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
            nil still calls f) */
         TyKind ret = repr_as_ty(c, id);

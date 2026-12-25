@@ -2595,6 +2595,7 @@ sp_RbVal sp_poly_clear(sp_RbVal v)
      takes back, as the typed clear builds; a frozen one raises. It answered
      the box untouched. */
   sp_poly_coll_chk(v, "clear");
+  if (v.tag == SP_TAG_SYM || v.tag == SP_TAG_BOOL) sp_raise_nomethod(sp_nomethod_msg_args("clear", v, 0, NULL));
   sp_poly_hash_check_mutable(v);
   if (v.tag != SP_TAG_OBJ || !v.v.p) return v;
   /* a frozen Array raises, as the typed clear does; it was emptied */

@@ -21903,12 +21903,26 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
       /* A user method sharing the name can type the call poly (#8102):
          the String answer is boxed for that slot. */
       int boxed = repr_of(c, id).as_ty == TY_POLY;
+      int tr = -1, mark = g_argov.n;
+      if (g_pre && mark < MAX_ARG_OVERRIDE) {
+        int tv = hold_operand_pre(c, recv, TY_POLY, 1, ++g_tmp, 1);
+        Repr replacement = repr_of(c, argv[1]);
+        int ta = hold_operand_pre_repr(c, argv[1], replacement, ++g_tmp, 1);
+        view_bind_temp_form(argv[1], ta, replacement.kind == RK_OPT && oint_kind(replacement.as_ty));
+        emit_face_miss_args(c, "sp_poly_face_str_ok", name, tv, argc, argv);
+        tr = ++g_tmp;
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "const char *_t%d = sp_poly_recv_s(_t%d, \"%s\"); SP_GC_ROOT(_t%d);\n", tr, tv, name, tr);
+      }
       if (boxed) buf_puts(b, "sp_box_str_new(");
-      buf_printf(b, "sp_re_%s%s(%s, sp_poly_to_s(", name, suf, re_pat_name(re_lit_index(c, argv[0])));
-      emit_expr(c, recv, b); buf_puts(b, "), ");
+      buf_printf(b, "sp_re_%s%s(%s, ", name, suf, re_pat_name(re_lit_index(c, argv[0])));
+      if (tr >= 0) buf_printf(b, "_t%d", tr);
+      else { buf_puts(b, "sp_poly_recv_s("); emit_expr(c, recv, b); buf_printf(b, ", \"%s\")", name); }
+      buf_puts(b, ", ");
       emit_repl_arg(c, argv[1], b);
       buf_puts(b, ")");
       if (boxed) buf_puts(b, ")");
+      view_unbind(mark);
       return 1;
     }
     /* poly receiver: gsub/sub with a pattern known only at run time (an

@@ -1240,10 +1240,11 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     oint_unwrap_open(c, id, TY_INT, b);
     buf_puts(b, "({ ");
     if (nl) { buf_printf(b, "%s _o%d = ", oint_ctype(lrt), ta); emit_oint_expr(c, recv, lrt, b); buf_puts(b, "; "); }
-    if (nr) { buf_printf(b, "%s _o%d = ", oint_ctype(lat), tb); emit_oint_expr(c, argv[0], lat, b); buf_puts(b, "; "); }
     emit_ctype(c, lrt, b); buf_printf(b, " _t%d = ", ta);
     if (nl) buf_printf(b, "_o%d.v", ta); else emit_expr(c, recv, b);
-    buf_puts(b, "; "); emit_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
+    buf_puts(b, "; ");
+    if (nr) { buf_printf(b, "%s _o%d = ", oint_ctype(lat), tb); emit_oint_expr(c, argv[0], lat, b); buf_puts(b, "; "); }
+    emit_ctype(c, lat, b); buf_printf(b, " _t%d = ", tb);
     if (nr) buf_printf(b, "_o%d.v", tb); else emit_expr(c, argv[0], b);
     buf_puts(b, "; ");
     if (nl || nr) {

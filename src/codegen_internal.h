@@ -2172,6 +2172,7 @@ void refuse_from_plan(Compiler *c, int id, int from, const char *site);
 /* --defer-refusals: the plan refusals the passes ahead of emission make
    otherwise, raised where call `id` is emitted */
 void refuse_prepass_at_emit(Compiler *c, int id);
+void emit_hook_define_method(Compiler *c, int id, Buf *b);   /* (codegen.c) */
 /* a `def recv.m` on a receiver that is not one traced object (analyze_scope
    marks it): refused where the def or its body is emitted */
 const char *sg_refused_msg(Compiler *c, int def);

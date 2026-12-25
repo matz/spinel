@@ -22004,6 +22004,22 @@ static int struct_hash_used(Compiler *c) {
     if (c->classes[k].instantiated && (c->classes[k].is_struct || c->classes[k].is_data)) return 1;
   return 0;
 }
+/* A define_method by a computed name in a method hook (dm_hook): the warning of the call and the
+   NotImplementedError it raises when it is reached, after its arguments have run in order */
+void emit_hook_define_method(Compiler *c, int id, Buf *b) {
+  const char *msg = "Module#define_method with a non-literal name is not supported; "
+                    "use a literal Symbol or String (see docs/limitations.md)";
+  /* (a probe's text is dropped, and the emission that is kept reports it) */
+  if (!g_unsup.probe) unsupported_feature_in_place(c, id, msg);
+  int args = (int)nt_int(c->nt, id, "dm_args", -1), an = 0;
+  const int *av = args >= 0 ? nt_arr(c->nt, args, "arguments", &an) : NULL;
+  buf_puts(b, "(sp_raise_unrouted(\"NotImplementedError\", ({ ");
+  for (int k = 0; k < an; k++)
+    if (!order_operand_inert(c, id, av[k], 0)) emit_missing_operand(c, av[k], 0, b);
+  buf_puts(b, "\"");
+  { int ln; const char *file = unsup_pos(c, id, &ln); char at[600]; snprintf(at, sizeof at, "%s:%d: %s", file, ln, msg); emit_c_escaped(b, at); }
+  buf_printf(b, "\"; })), %s)", raise_tail_value_node(c, id));
+}
 /* emit_super's arms BSUP_SAME, BSUP_FALSE, BSUP_FROZEN, BSUP_SELF and BSUP_KERNEL_ROW (comp_super_object_builtin). */
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);

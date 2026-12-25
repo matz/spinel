@@ -73,3 +73,13 @@ p [:written, k === 1, r === 2, CK === 1, CR === 2]
 # A value object (a small class Spinel may keep by value) with a plain ===
 class W2; def initialize(n) = @n = n; def ===(x) = x == @n; end
 p [:value_object, (case 3 when W2.new(3) then :y else :n end), W2.new(3) === 3]
+
+# A keyword shape in a pin, and a class's own self.=== whose first parameter is optional
+p [:pin_kw, (case 1
+             in ^k then :y
+             else :n
+             end)]
+class CO; def self.===(x = 1, *rest, flag: true) = x == 42; end
+p [:cls_opt_first, (case 42 when CO then :y else :n end)]
+class CG; def self.===(*a) = block_given? ? :b : a[0] == 1; end
+p [:cls_grep_yields, [1, 2].grep(CG)]

@@ -3348,7 +3348,8 @@ static int trange_poly_name(const char *name, int argc) {
   if (argc == 1) return POLY_NAME_IN(o, name);
   return 0;
 }
-void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b) {
+static int poly_case_arg_boxed(Compiler *c, const PolyTemps *T, const PolyKw *kw, int a, Buf *ab, Buf *b);
+void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b) {
   const NodeTable *nt = c->nt;
   enum { PRN_NONE = 0, PRN_ORANGE_SKIP, PRN_INCLUDE_P, PRN_COUNT };
   static const PolyNameArm k_pre_n[] = {
@@ -3670,14 +3671,13 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   /* Hash#store on a boxed hash receiver (#4195) */
   if (is_pstore && ret == TY_POLY) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_STORE, -1, TY_UNKNOWN, PC_SAME);
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) { _t%d = sp_poly_store(_t%d, ", tv, tv, tr, tv);
-    char a0[32], a1[32];
-    snprintf(a0, sizeof a0, "_t%d", atmp[0]);
-    snprintf(a1, sizeof a1, "_t%d", atmp[1]);
-    if (atmp_ty[0] == TY_POLY) buf_puts(b, a0); else emit_poly_temp_boxed(c, T, 0, a0, b);
-    buf_puts(b, ", ");
-    if (atmp_ty[1] == TY_POLY) buf_puts(b, a1); else emit_poly_temp_boxed(c, T, 1, a1, b);
-    buf_puts(b, "); }\nelse ");
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(_t%d.cls_id)) { ", tv, tv);
+    /* (keywords were split off for the user's arms: the Hash stores them as one) */
+    Buf key = {0}, value = {0};
+    poly_case_arg_boxed(c, T, kw, 0, &key, b);
+    int held = poly_case_arg_boxed(c, T, kw, 1, &value, b);
+    buf_printf(b, "_t%d = sp_poly_store(_t%d, %s, %s);%s }\nelse ", tr, tv, key.p, value.p, held ? " }" : "");
+    free(key.p); free(value.p);
   }
   /* encode(enc[, from][, invalid:, undef:, replace:]) on a boxed String */
   if (str_builtin && is_strencode && pos_argc <= 2 && (ret == TY_POLY || ret == TY_STRING)) {

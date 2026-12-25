@@ -3714,8 +3714,10 @@ int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
    CRuby's lookup order, into out (at most cap); how many. A reopening that is a class of root's own chain is asked
    there already. */
 static int core_above_classes(Compiler *c, int root, int *out, int cap) {
-  if (root < 0 || root >= c->nclasses || comp_class_is_module(c, &c->classes[root]) || c->classes[root].core_slot >= 0) return 0;
-  const char *bn = builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
+  if (root < 0 || root >= c->nclasses || comp_class_is_module(c, &c->classes[root])) return 0;
+  /* (a reopened builtin at the root goes on into the builtins above it, `class String` for `class S < String`) */
+  const char *bn = c->classes[root].core_slot >= 0 ? core_class_name(c->classes[root].core_slot)
+                                                    : builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
   int n = 0;
   for (int i = 0; bn && n < cap && (a = builtin_ancestor_at(bn, i)); i++) {
     int k = comp_core_class(c, builtin_core_class_slot(a));
@@ -3743,8 +3745,8 @@ static int sm_lookup_mixed(Compiler *c, int k, const char *name, int *dc, int de
 static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
   int ks[32], n = core_above_classes(c, root, ks, 32);
   for (int i = 0; i < n; i++) {
-    int m = sm_lookup_mixed(c, ks[i], name, dc, 0);
-    if (m >= 0) { IMEMO_DEP_SCOPE(m); return m; }
+    int m = sm_lookup(c, ks[i], name, 0);
+    if (m >= 0) { *dc = ks[i]; IMEMO_DEP_SCOPE(m); return m; }
   }
   return -1;
 }

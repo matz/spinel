@@ -18870,6 +18870,17 @@ int desugar_kind_query_nonclass(Compiler *c) {
   }
   return changed;
 }
+/* Has class ci, a class above it or one below, a method of its own that send(word, name) { } in ci's class method may
+   run: a send, or one named as a visibility word? The call's self may be a class below. */
+static int dsend_vis_block_reader(Compiler *c, int id, int ci, const char *send) {
+  const char *const names[] = { send, "private", "public", "protected" };
+  int n;
+  const int *below = comp_descendants(c, ci, &n);
+  for (int i = -1; i < n; i++)
+    for (int j = 0; j < 4; j++)
+      if (send_own_in_chain(c, id, i < 0 ? ci : below[i], names[j], 1)) return 1;
+  return 0;
+}
 /* `send(v, name) { }` where v holds one of the visibility words: they run no block, and the send without it is the
    edit of the run's log (dedit_edit_call) the arms would not make. */
 static int dsend_drop_vis_block(Compiler *c) {
@@ -18880,12 +18891,10 @@ static int dsend_drop_vis_block(Compiler *c) {
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
       int blk = nt_ref(nt, id, "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      /* (a send, or a method named as a word, of the program's own may run it) */
-      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i]) || send_any_class_owns(c, id, sends[i]) ||
-          send_any_class_owns(c, id, "private") || send_any_class_owns(c, id, "public") || send_any_class_owns(c, id, "protected"))
-        continue;
       nt_node_set_ref(nt, id, "block", -1);
-      if (dedit_edit_call(c, id) == DEDIT_VIS) changed = 1;
+      if (dedit_edit_call(c, id) == DEDIT_VIS && !send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i]) &&
+          !dsend_vis_block_reader(c, id, comp_scope_of(c, id)->class_id, sends[i]))
+        changed = 1;
       else nt_node_set_ref(nt, id, "block", blk);
     }
   return changed;

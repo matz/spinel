@@ -28797,7 +28797,6 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   return p;
 }
 
-static void emit_call_in_frame(Compiler *c, int id, Buf *b);
 /* Is call ID the one a block made for `&m` makes to Method m, in a method? What a builtin matches there stays its own
    (scope_match_is_callers), as in CRuby, where the same line at the top level of a file leaves the match. */
 static int fwd_method_match_is_own(Compiler *c, int id) {
@@ -28809,7 +28808,11 @@ void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);
   if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
-  emit_call_in_frame(c, id, b);
+  /* (the #to_ary that converts an Array operator's operand must answer an Array) */
+  if (nt_str(c->nt, id, "ary_conv") && !nt_int(c->nt, id, "ary_conv_nil", 0) && ty_is_array(repr_as_ty(c, id)) &&
+      repr_of(c, id).may_nil && ty_is_object(repr_as_ty(c, nt_ref(c->nt, id, "receiver"))))
+    emit_ary_conv_checked(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), id, -1, 0, b);
+  else emit_call_in_frame(c, id, b);
   if (own) buf_puts(b, "; })");
   class_arg_leave(saved);
 }
@@ -29087,7 +29090,7 @@ static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
   return 1;
 }
-static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
+void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;

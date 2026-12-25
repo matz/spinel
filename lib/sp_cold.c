@@ -5566,6 +5566,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
 int sp_srange_each_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+int sp_enum_cmp_raise_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -6385,8 +6386,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     /* (one on a String Range's walk inspects nested in it, as before that
-       walk was a generator) */
-    if (sp_enum_nests(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
+       walk was a generator; so does one on a raising upto's) */
+    if (sp_enum_nests(e) || sp_enum_cmp_raise_p(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;

@@ -51,6 +51,9 @@ cd "$ROOT" || exit 2
 # ahead of any one call (the block splice, a renamed yield, the boxed callable arm).
 # cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
 # every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
+# desugar_conv_method_missing: whether a class with a method_missing defines a conversion (to_int, to_str, ...), its
+# respond_to_missing?, or the helper it synthesized in an earlier round, a survey of the program's classes for the
+# conversion bridges' switch, which no call names.
 FUNCS="
 src/call_plan.c:comp_proc_method_redefined
 src/compiler.c:cls_names_itself
@@ -143,6 +146,7 @@ src/codegen.c:emit_cycle_size_arm
 src/codegen.c:root_conv_arm_method
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
+src/analyze.c:desugar_conv_method_missing
 "
 PRIM='comp_(method_in_class|cmethod_in_class|method_in_chain|cmethod_in_chain|self_method_in_chain|method_index|main_method|included_method_index|reader_in_chain|writer_in_chain|is_undeffed_in_chain|method_vis_in_chain)[[:space:]]*([(]|$)'
 bad=0

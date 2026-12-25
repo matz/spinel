@@ -1790,6 +1790,8 @@ typedef struct {
   int writes_hook_name;
   char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
   int hook_ndefs;          /* the nodes it was filed over, 0 before */
+  /* the program's text names default_proc: it may read a Hash's default Proc back */
+  int reads_default_proc;
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
@@ -2056,6 +2058,8 @@ typedef struct {
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
   int uses_c_conv;
+  /* desugar_conv_method_missing made a method for a conversion: without one no class is asked for it */
+  int has_conv_mm;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;

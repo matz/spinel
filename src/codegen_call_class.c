@@ -9245,6 +9245,13 @@ static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask
 static void md_name_note(void *ud, const char *name) {
   refl_note(ud, name, 0);
 }
+/* (a conversion's method_missing helper, desugar_conv_method_missing, has no row: each class would be asked for it.
+   A define_method of the program's own by such a name keeps its row) */
+typedef struct { Compiler *c; ReflNames *rn; } MdTableNames;
+static void md_table_name_note(void *ud, const char *name) {
+  MdTableNames *t = ud;
+  if (name && !(strncmp(name, "__mmc ", 6) == 0 && name_is_synth_method(t->c, name))) refl_note(t->rn, name, 0);
+}
 /* The names the table's callers may ask: every call of the family the table
    answers (refl_md_dynamic_used's) names its method by a literal, its
    receiver perhaps the run time's alone (`v.class.private_method_defined?(:to_ary)`,
@@ -9275,9 +9282,10 @@ static int refl_names_has(const ReflNames *r, const char *m) {
    where every caller names its method by a literal (the return is 1), which the caller frees */
 static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   int only = refl_md_asked_names(c, asked);
+  MdTableNames tn = { c, rn };
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && c->scopes[s].class_id >= 0) refl_note(rn, c->scopes[s].name, 0);
-  for (int k = 0; k < c->nclasses; k++) cplan_chain_names(c, k, md_name_note, rn);
+    if (c->scopes[s].name && c->scopes[s].class_id >= 0) md_table_name_note(&tn, c->scopes[s].name);
+  for (int k = 0; k < c->nclasses; k++) cplan_chain_names(c, k, md_table_name_note, &tn);
   for (int i = 0; i < c->n_native_methods; i++)
     if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
   if (only) {

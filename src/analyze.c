@@ -36715,6 +36715,14 @@ int new_recv_classes(Compiler *c, int recv, int *out, int cap) {
   return 0;
 }
 
+/* Can a Bignum value be nil by its form? Not a literal, nor the answer of an
+   operator. No nil fact is kept for a Bignum (nil_fact_tracked). */
+int nn_bigint_can_be_nil(const NodeTable *nt, int v) {
+  v = nt_paren_single(nt, v);
+  if (v < 0 || nt_kind(nt, v) == NK_IntegerNode) return 0;
+  const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  return !nm || !(is_arith_op(nm) || is_int_bit_op(nm));
+}
 static int nullable_int_call_name(const char *nm) {
   if (!nm) return 0;
   static const char *const N[] = {
@@ -41304,6 +41312,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
            literal, can be the nil its NULL is (emit_bigint_rational_cmp) */
         if ((lt == TY_BIGINT && at == TY_RATIONAL && nt_kind(nt, cr) != NK_IntegerNode) ||
             (at == TY_BIGINT && lt == TY_RATIONAL && nt_kind(nt, cav[0]) != NK_IntegerNode)) return 1;
+        /* ... and as does one against an Integer or a Bignum */
+        if (num_l && num_r && ((lt == TY_BIGINT && nn_bigint_can_be_nil(nt, cr)) || (at == TY_BIGINT && nn_bigint_can_be_nil(nt, cav[0])))) return 1;
         if ((num_l && num_r && !flo) || (lt == TY_STRING && at == TY_STRING && str_lit) ||
             (lt == TY_SYMBOL && at == TY_SYMBOL) || (lt == TY_TIME && at == TY_TIME)) return 0;
       }
@@ -57490,6 +57500,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_called_visibility_block", desugar_called_visibility_block(c));   /* -> { public }.call in a class body -> tap { public } */
   AN_STEP_V("desugar_mixin_ternary_arg", desugar_mixin_ternary_arg(c));   /* include(x ? M : N) -> x ? include(M) : include(N) */
   AN_STEP_V("desugar_object_definers", desugar_object_definers(c));   /* define_singleton_method(:m) { } on an object's self -> raise where it runs */
+  AN_STEP_V("desugar_guarded_mixins", desugar_guarded_mixins(c));   /* module M; end; module T; include M if defined?(M); end -> include M */
   AN_STEP_V("desugar_sclass_plain_begin", desugar_sclass_plain_begin(c));   /* class << K; begin include M end; end -> class << K; include M; end */
   AN_STEP_V("desugar_sclass_self_calls", desugar_sclass_self_calls(c));   /* class << self; p x; end, x a class method -> p raise NameError */
   AN_STEP_V("desugar_sclass_body_new", desugar_sclass_body_new(c));   /* `class << K; new; end`: TypeError, as CRuby */

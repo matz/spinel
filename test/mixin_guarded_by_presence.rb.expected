@@ -1,0 +1,36 @@
+:m
+:m
+:m
+true
+true
+:m
+:m
+:m
+:n
+:m
+[:m]
+[:m, :n]
+[U2, M]
+:m
+:m
+:made
+ahead
+uninitialized constant W1::Nope
+ensure
+1
+:m
+:n
+false
+:inner
+:inner
+:inner
+:inner
+:inner
+uninitialized constant Q1::Later
+false
+no never
+uninitialized constant HasOuter::Outer::X
+false
+false
+false
+:x

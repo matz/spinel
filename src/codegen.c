@@ -2707,11 +2707,12 @@ static int to_path_arity_text(Compiler *c, int mi, char *out, size_t cap) {
   return 1;
 }
 
-void emit_path_expr(Compiler *c, int node, Buf *b) {
+/* `slot`: what takes a boxed one, sp_poly_arg_path or one of its kin */
+void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
   if (yield_site_type(c, node) == TY_POLY) {
     int tmp; Buf *hb = conv_hold_begin(b, &tmp);
     Buf *ob = hb ? hb : b;
-    buf_puts(ob, "sp_poly_arg_path("); emit_expr(c, node, ob); buf_puts(ob, ")");
+    buf_printf(ob, "%s(", slot); emit_expr(c, node, ob); buf_puts(ob, ")");
     if (hb) conv_hold_end(tmp);
     return;
   }
@@ -2739,7 +2740,7 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
                     cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0))) {
       int tmp; Buf *hb = conv_hold_begin(b, &tmp);
       Buf *ob = hb ? hb : b;
-      buf_puts(ob, "sp_poly_arg_path("); emit_boxed(c, node, ob); buf_puts(ob, ")");
+      buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
       if (hb) conv_hold_end(tmp);
       return;
     }
@@ -2804,6 +2805,8 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
   }
   emit_str_expr(c, node, b);
 }
+
+void emit_path_expr(Compiler *c, int node, Buf *b) { emit_path_expr_slot(c, node, "sp_poly_arg_path", b); }
 
 /* The operand of a String COMPARISON -- #<=>, #casecmp, #casecmp?, and the
    ordered operators and #between? Comparable builds on #<=>. CRuby asks a

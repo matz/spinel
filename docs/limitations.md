@@ -208,7 +208,7 @@ with the algorithm named, and the object: `OpenSSL::Digest.new("SHA256")` or of 
 `digest_length` / `length` / `size` / `block_length`, `new`, `to_s` / `inspect` / `==`, and
 `file` from a path, a File or a Tempfile; not `OpenSSL::Digest.digests`, the
 list of libssl's algorithms), `OpenSSL::HMAC` (the algorithm by name or as
-a Digest), and `OpenSSL::KDF.hkdf` are there. HMAC-MD5 is unsupported.
+a Digest), and `OpenSSL::KDF.hkdf` are there.
 The digest and HMAC objects keep the running hash state between updates.
 `OpenSSL::KDF.pbkdf2_hmac` and `OpenSSL::PKCS5.pbkdf2_hmac` use the system
 libcrypto's PBKDF2 implementation, and `OpenSSL::KDF.scrypt` its scrypt

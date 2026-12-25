@@ -2018,6 +2018,7 @@ int poly_blockless_walk_enum_name(const char *name);
    cannot say -- an `Integer?` and an `Integer` are both TY_INT -- so codegen
    asks this before choosing between sp_box_int and sp_box_oint at a poly
    boundary. Valid only after analyze_program has settled the marking. */
+int nn_bigint_can_be_nil(const NodeTable *nt, int v);
 int nullable_int_value(Compiler *c, int id);
 /* Same as nullable_int_value, except when id == builtin_call the program's
    methods and readers of the name are not targets (used by poly dispatch

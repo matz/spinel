@@ -1158,13 +1158,16 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
      ill-typed C (#3009), and a double round-trip called a bignum equal to
      every Float within half an ulp of it. A NaN answers nil. */
   if ((lrt == TY_FLOAT && latr.big) || (lrt == TY_BIGINT && lat == TY_FLOAT)) {
-    int tc = ++g_tmp;
+    int tc = ++g_tmp, tl = ++g_tmp, tr = ++g_tmp, tb = lrt == TY_BIGINT ? tl : tr;
     oint_unwrap_open(c, id, TY_INT, b);
-    buf_printf(b, "({ int _t%d = sp_bigint_cmp_f(", tc);
-    emit_expr(c, lrt == TY_BIGINT ? recv : argv[0], b);
-    buf_puts(b, ", ");
-    emit_expr(c, lrt == TY_BIGINT ? argv[0] : recv, b);
-    buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })", tc, lrt == TY_BIGINT ? "" : "-", tc);
+    buf_printf(b, "({ %s_t%d = ", lrt == TY_BIGINT ? "sp_Bigint *" : "sp_float ", tl);
+    emit_expr(c, recv, b);
+    if (lrt == TY_BIGINT) buf_printf(b, "; SP_GC_ROOT(_t%d)", tl);
+    buf_printf(b, "; %s_t%d = ", lrt == TY_BIGINT ? "sp_float " : "sp_Bigint *", tr);
+    emit_expr(c, argv[0], b);
+    /* (a NULL Bignum is nil, which answers nil) */
+    buf_printf(b, "; int _t%d = _t%d ? sp_bigint_cmp_f(_t%d, _t%d) : 2; _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })",
+               tc, tb, tb, tb == tl ? tr : tl, tc, lrt == TY_BIGINT ? "" : "-", tc);
     oint_unwrap_close(c, id, b);
     return 1;
   }
@@ -1194,15 +1197,17 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   if ((lrt == TY_BIGINT || latr.big) &&
       (lrt == TY_INT || lrt == TY_BIGINT) && (lat == TY_INT || latr.big)) {
     int tc = ++g_tmp;
-    oint_lift_open(c, id, TY_INT, b);
-    buf_printf(b, "({ int _t%d = sp_bigint_cmp(", tc);
+    int nl = bigint_node_may_nil(c, recv) || bigint_node_may_nil(c, argv[0]);
+    if (nl) oint_unwrap_open(c, id, TY_INT, b); else oint_lift_open(c, id, TY_INT, b);
+    buf_printf(b, "({ int _t%d = sp_bigint_cmp%s(", tc, nl ? "_nilable" : "");
     if (lrt == TY_BIGINT) emit_expr(c, recv, b);
     else if (!emit_bigint_lit(c, recv, b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, recv, b); buf_puts(b, ")"); }
     buf_puts(b, ", ");
     if (latr.big) emit_expr(c, argv[0], b);
     else if (!emit_bigint_lit(c, argv[0], b)) { buf_puts(b, "sp_bigint_new_int("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
-    buf_printf(b, "); (sp_int)((_t%d > 0) - (_t%d < 0)); })", tc, tc);
-    oint_lift_close(c, id, b);
+    if (nl) buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)_t%d); })", tc, tc);
+    else buf_printf(b, "); (sp_int)((_t%d > 0) - (_t%d < 0)); })", tc, tc);
+    if (nl) oint_unwrap_close(c, id, b); else oint_lift_close(c, id, b);
     return 1;
   }
   if (ty_is_numeric(lrt) && ty_is_numeric(lat)) {

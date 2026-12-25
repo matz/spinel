@@ -38771,3 +38771,21 @@ int cplan_clamp_arg_no_range(TyKind recv, TyKind arg) {
   if (num && (arg == TY_STR_RANGE || arg == TY_TIME_RANGE)) return 1;
   return !ty_is_range(arg);
 }
+
+int cplan_array_lit_plain(Compiler *c, int recv) {
+  if (!c || recv < 0 || nt_kind(c->nt, recv) != NK_ArrayNode) return 0;
+  const NodeTable *nt = c->nt;
+  int en = 0;
+  const int *el = nt_arr(nt, recv, "elements", &en);
+  int all_static = 1;
+  for (int e = 0; el && e < en; e++) {
+    NodeKind ek = nt_kind(nt, el[e]);
+    if (ek == NK_SplatNode) return 0;
+    if (ek != NK_IntegerNode && ek != NK_FloatNode && ek != NK_RationalNode &&
+        ek != NK_ImaginaryNode && ek != NK_NilNode && ek != NK_TrueNode &&
+        ek != NK_FalseNode && ek != NK_SymbolNode &&
+        ek != NK_RegularExpressionNode && ek != NK_StringNode)
+      all_static = 0;
+  }
+  return en > 0 && !all_static;
+}

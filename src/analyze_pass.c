@@ -22784,6 +22784,74 @@ static int widen_seeded_array_arg(Compiler *c, const LocalVar *p, int arg) {
   return ty_is_prim_array(infer_type(c, arg)) && widen_arg_array(c, arg);
 }
 
+/* The rest parameter of the method that call `call_id` is in, when argument
+   `a` spreads it as it came (`inner(*a)` in `def kb(*a)`), else NULL. */
+static LocalVar *splat_of_caller_rest(Compiler *c, int call_id, int a) {
+  const NodeTable *nt = c->nt;
+  if (a < 0 || nt_kind(nt, a) != NK_SplatNode) return NULL;
+  int e = nt_ref(nt, a, "expression");
+  if (e < 0 || nt_kind(nt, e) != NK_LocalVariableReadNode) return NULL;
+  Scope *cs = comp_scope_of(c, call_id);
+  const char *rn = nt_str(nt, e, "name");
+  if (!cs || !rn || cs->rest_idx < 0 || !cs->pnames[cs->rest_idx] || !sp_streq(cs->pnames[cs->rest_idx], rn)) return NULL;
+  return scope_local(cs, rn);
+}
+/* A boxed parameter funded by a splat of the caller's rest holds a Hash the
+   caller gathered: the keys and values stored through it are recorded on
+   that rest (boxed_store_key/val, which no rest otherwise holds), for the
+   caller's own binding to widen the Hashes its rest gathers (rest_gathered_stores).
+   Left out, `def kb(*a, &b) = inner(*a, &b)` (and the dispatcher a def
+   chosen by a run-time condition becomes) stored a String key through
+   `inner`'s parameter into the caller's Symbol-keyed Hash, and raised. */
+static int note_rest_splat_stores(Compiler *c, int call_id, Scope *m, const int *argv, int pos_argc, const ArgLayout *L) {
+  LocalVar *rl = NULL;
+  for (int s = 0; s < pos_argc && !rl; s++) rl = splat_of_caller_rest(c, call_id, argv[s]);
+  if (!rl) return 0;
+  int ch = 0;
+  for (int i = 0; i < m->nparams && i < L->n; i++) {
+    if (L->from[i] != ARG_ELEM && L->from[i] != ARG_GATHERED) continue;
+    if (i == m->rest_idx || !m->pnames[i]) continue;
+    LocalVar *p = scope_local(m, m->pnames[i]);
+    if (!p || p->type != TY_POLY) continue;
+    if (p->boxed_store_key != TY_UNKNOWN) ch |= fold_store_kind(&rl->boxed_store_key, p->boxed_store_key);
+    if (p->boxed_store_val != TY_UNKNOWN) ch |= fold_store_kind(&rl->boxed_store_val, p->boxed_store_val);
+  }
+  return ch;
+}
+/* The Hashes the rest of method m gathers from a call, where stores through
+   the rest's elements are recorded on it (note_rest_splat_stores): each that
+   cannot hold them widens as it does where a boxed parameter takes it, and a
+   splat of the caller's own rest hands the record on. */
+static int widen_rest_gathered_stores(Compiler *c, int call_id, Scope *m, const int *argv, int pos_argc, const ArgLayout *L) {
+  if (m->rest_idx < 0 || !m->pnames[m->rest_idx] || L->gather) return 0;
+  LocalVar *rl = scope_local(m, m->pnames[m->rest_idx]);
+  if (!rl || (rl->boxed_store_key == TY_UNKNOWN && rl->boxed_store_val == TY_UNKNOWN)) return 0;
+  const NodeTable *nt = c->nt;
+  int ch = 0;
+  for (int s = 0; s < pos_argc; s++) {
+    int bound = 0;
+    for (int j = 0; j < m->nparams && j < L->n && !bound; j++)
+      bound = j != m->rest_idx && L->from[j] == ARG_NODE && L->arg[j] == s;
+    int a = argv[s];
+    if (bound || nt_kind(nt, a) == NK_BlockArgumentNode) continue;
+    LocalVar *up = splat_of_caller_rest(c, call_id, a);
+    if (up) {
+      if (rl->boxed_store_key != TY_UNKNOWN) ch |= fold_store_kind(&up->boxed_store_key, rl->boxed_store_key);
+      if (rl->boxed_store_val != TY_UNKNOWN) ch |= fold_store_kind(&up->boxed_store_val, rl->boxed_store_val);
+      continue;
+    }
+    if (nt_kind(nt, a) == NK_SplatNode) continue;
+    TyKind at = infer_type(c, a);
+    if (ty_is_hash(at) && at != TY_POLY_POLY_HASH) {
+      TyKind folded = at;
+      TyKind sk = rl->boxed_store_key != TY_UNKNOWN ? rl->boxed_store_key : ty_hash_key(at);
+      TyKind sv = rl->boxed_store_val != TY_UNKNOWN ? rl->boxed_store_val : ty_hash_val(at);
+      if (!fold_evidence(&folded, 0, 0, sk, sv) || folded != at) ch |= widen_arg_hash(c, a);
+    }
+    else if (at == TY_POLY) ch |= widen_hash_arg_for_store(c, a, rl->boxed_store_key, rl->boxed_store_val);
+  }
+  return ch;
+}
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -22853,6 +22921,8 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
      parameter where the callee reads it. */
   ArgLayout L;
   call_layout(c, m, argv, argc, &L);
+  changed |= note_rest_splat_stores(c, call_id, m, argv, pos_argc, &L);
+  changed |= widen_rest_gathered_stores(c, call_id, m, argv, pos_argc, &L);
   /* The rest holds a Range when an argument it gathers may be one
      (value_may_be_range): an element a splat spreads out of it is read as
      `r[k]`, which then may be a Range too, the slice of an Array's [] */

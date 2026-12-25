@@ -8249,6 +8249,37 @@ static int alias_maybe_def_scope(Compiler *c, int cid, const char *name, int at,
    name answered nothing where CRuby answers its last value; the copy is a
    method under the alias's name, compiled with its value. Asked before any
    method is made, as alias_accessor_version is. */
+/* The def an alias e of a name a run-time condition lowered to a dispatcher (desugar_conditional_defs) takes at its
+   point p, where that can be told: the dispatcher's first arm, a def that surely ran before p, with every other arm
+   still to come (`def m = 1` ... alias ... `unless c; def m = 2; end`); NULL where it cannot, the alias bound by name
+   as before. */
+static const LrDef *alias_cond_first_arm(Compiler *c, const ElabEntry *e, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  const LrDef *first = NULL;
+  int found = 0;
+  for (int s = an_scopes_named_first(c, e->target); s >= 0; s = an_scopes_named_next(c, e->target, s)) {
+    int dn = c->scopes[s].def_node;
+    if (dn < 0 || !nt_int(nt, dn, "cond_dispatch", 0) || !sp_streq(c->scopes[s].name, e->target)) continue;
+    int body = nt_ref(nt, dn, "body"), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    int arm = bn == 1 && nt_kind(nt, bs[0]) == NK_IfNode ? bs[0] : -1, k = 0;
+    const LrDef *a0 = NULL;
+    int ok = arm >= 0;
+    for (; ok && arm >= 0 && nt_kind(nt, arm) == NK_IfNode; arm = nt_ref(nt, arm, "subsequent"), k++) {
+      int st = nt_ref(nt, arm, "statements"), sn = 0;
+      const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+      const char *callee = sn == 1 && nt_kind(nt, sv[0]) == NK_CallNode ? nt_str(nt, sv[0], "name") : NULL;
+      const LrDef *d = NULL;
+      int o = callee ? elab_method_at(c, e->cls, callee, e->sg, p, &d) : ELAB_UNKNOWN;
+      if (k == 0) ok = o == ELAB_YES && d && !d->may && !d->unplaced && d->kind == LR_DEF, a0 = d;
+      else ok = o == ELAB_NO;
+    }
+    if (!ok || k < 2) continue;
+    if (found++) return NULL;   /* (two dispatchers of the name on the chain: not told here) */
+    first = a0;
+  }
+  return first;
+}
 static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   LoadPoint p = elab_point_of(c, e->node);
   const LrDef *d = NULL;
@@ -8270,6 +8301,8 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
       int s = alias_maybe_def_scope(c, e->cls, t, e->node, e->sg);
       if (s > 0) return s;
     }
+    /* (a name a condition lowered to a dispatcher whose first arm alone has run: that arm, alias_cond_first_arm) */
+    if (hop == 0 && o == ELAB_UNKNOWN && !d && (d = alias_cond_first_arm(c, e, p))) break;
     if (o != ELAB_YES || !d || d->may || d->unplaced) return -1;
     if (d->kind != LR_ALIAS) break;
     if (!d->target) return -1;

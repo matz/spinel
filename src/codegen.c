@@ -17922,11 +17922,7 @@ static void emit_conv_row_live(Compiler *c, int i, const char *name, const char 
 static int class_has_public_to_ary(Compiler *c, int i) {
   ClassInfo *ci = &c->classes[i];
   if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
-  if (call_answers(c, -1, i, "to_ary", 0, NULL)) return cplan_conv_responds(c, i, "to_ary");
-  /* (a reopened Object's; a top-level def is private) */
-  int rm = root_conv_arm_method(c, i, "to_ary");
-  return rm >= 0 && c->scopes[rm].class_id >= 0 &&
-         cplan_method_vis(c, -1, c->scopes[rm].class_id, "to_ary", 0, NULL) == SP_VIS_PUBLIC;
+  return cplan_conv_responds(c, i, "to_ary");
 }
 static int public_to_ary_any(Compiler *c) {
   for (int i = 0; i < c->nclasses; i++) if (class_has_public_to_ary(c, i)) return 1;

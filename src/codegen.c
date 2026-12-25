@@ -28827,7 +28827,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
         nt_str(nt, id, "alias_absent")) continue;
     if (dk == 2 && (nt_str(nt, id, "mixin_bad_arg") ||
-                    nt_int(nt, id, "mixin_const_later", 0))) continue;
+                    nt_int(nt, id, "mixin_const_later", 0) || mixin_reads_maybe_absent(c, id))) continue;
     int ci = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
     if (nt_kind(nt, gp) == NK_SingletonClassNode) {
       int sx = nt_ref(nt, gp, "expression");

@@ -2122,6 +2122,9 @@ int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
+/* Does mixin call id read, as its argument, a module a header may not have
+   made yet (its read asks the class's presence flag)? (codegen_stmt.c) */
+int mixin_reads_maybe_absent(Compiler *c, int id);
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
    or "to_int" and `want` the slot's type, which the method's declared return

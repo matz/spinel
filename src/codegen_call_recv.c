@@ -17314,7 +17314,16 @@ static void emit_poly_str_array_call(Compiler *c, int id, int recv, const char *
                                      TyKind at, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
   buf_printf(&eb, "%s(sp_poly_recv_s(", fn); emit_expr(c, recv, &eb); buf_printf(&eb, ", \"%s\"))", name);
-  if (repr_as_ty(c, id) == TY_POLY) emit_boxed_text(c, at, eb.p, b);
+  /* (boxed as the general Array where a store of another kind reaches the box: box_lift_arr) */
+  const char *to_pa = repr_as_ty(c, id) == TY_POLY && id < c->node_cap && c->box_lift_arr && c->box_lift_arr[id]
+                      ? array_to_poly_fn(at) : NULL;
+  if (to_pa) {
+    Buf t; memset(&t, 0, sizeof t);
+    buf_printf(&t, "%s(%s)", at == TY_STR_ARRAY ? "sp_StrArray_to_poly_handles" : to_pa, eb.p);
+    emit_boxed_text(c, TY_POLY_ARRAY, t.p, b);
+    free(t.p);
+  }
+  else if (repr_as_ty(c, id) == TY_POLY) emit_boxed_text(c, at, eb.p, b);
   else buf_puts(b, eb.p);
   free(eb.p);
 }

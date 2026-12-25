@@ -7491,6 +7491,9 @@ int desugar_mutator_receiver_value(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
     if (!nm || r < 0 || !sp_str_mutator(nm, SP_MUT_LOCAL) || nt_ref(nt, id, "block") >= 0) continue;
+    /* an arm of a send of a name the run gives shares its receiver with the send's other arms: moved into that
+       receiver's arms, the call would be the receiver of every other arm (`x.__send__(m, y)`, x a conditional) */
+    if (nt_int(nt, id, "dyn_arm", 0)) continue;
     /* defined? runs no call of the chain it asks of, this one included */
     if (mrv_asked_by_defined(c, &asked, id)) continue;
     int args = nt_ref(nt, id, "arguments");

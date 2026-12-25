@@ -1594,7 +1594,7 @@ static uint8_t block_tail_mutator_flags(const char *s) {
     {"prepend", 0, BTV_STR_MUT | BTV_ARR_ADD},
     {"push",    0, BTV_ARR_ADD},
     {"append",  0, BTV_ARR_ADD},
-    {"<<",      0, BTV_ARR_ADD},
+    {"<<",      0, BTV_STR_MUT | BTV_ARR_ADD},
     {"unshift", 0, BTV_ARR_ADD},
     {"clear",   0, BTV_ARR_CLEAR},
     {"store",   0, BTV_HASH_STORE},
@@ -1703,7 +1703,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      no break has a value) */
   if (cplan_kernel_loop(c, id) && !cplan_top_self_held(c, id) && nt_ref(nt, id, "arguments") < 0) return 1;
   /* receiver mutators whose statement form is void while the Ruby call answers
-     the receiver or stored value: String concat/replace/insert/prepend (#8400),
+     the receiver or stored value: String <</concat/replace/insert/prepend (#8400),
      Array push/append/<</concat/insert/unshift/prepend/clear, Hash store, and
      Array/Hash []= */
   if (recv >= 0) {

@@ -6107,6 +6107,13 @@ static struct NameOwners *name_owners(Compiler *c) {
   return m;
 }
 /* See compiler.h. */
+int comp_name_has_any_owner(Compiler *c, const char *name) {
+  if (!name) return 0;
+  struct NameOwners *m = name_owners(c);
+  if (!m) return 1;
+  return anh_find(&m->names, name) >= 0;
+}
+/* See compiler.h. */
 int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n) {
   *out = NULL; *n = 0;
   if (!name) return 1;

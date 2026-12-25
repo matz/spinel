@@ -8346,7 +8346,7 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   }
   return 0;
 }
-static int str_pattern_always_wrong(Compiler *c, int node) {
+int str_pattern_always_wrong(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
   if (t == TY_BOOL) return 1;
@@ -9030,6 +9030,29 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     if (argc == 2) emit_int_expr(c, argv[1], b);
     else if (reverse) buf_printf(b, "(sp_int)sp_str_byte_len(_t%d)", ts);
     else buf_puts(b, "0");
+    buf_puts(b, "); })");
+  }
+  else if (str_needle_p(c, argv[0]) || ty_no_string_arg(repr_as_ty(c, argv[0]))) {
+    int str = repr_as_ty(c, argv[0]) == TY_STRING;
+    if (str && (argc == 1 || !subtree_has_side_effect(c, argv[1]))) {
+      buf_printf(b, "sp_str_%s%s(%s, ", name, argc == 2 ? "_from" : "", r);
+      emit_str_expr(c, argv[0], b);
+      if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
+      buf_puts(b, ")");
+      return 1;
+    }
+    /* C leaves the order of a call's operands open: the receiver, the needle and the offset go into temps, and the
+       needle is converted last, past the offset's own conversion and checks, as CRuby's */
+    int tr = ++g_tmp, tn = ++g_tmp, to = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+    if (str) { buf_printf(b, "const char *_t%d = ", tn); emit_str_expr(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tn); }
+    else { buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn); }
+    if (argc == 2) { buf_printf(b, "sp_int _t%d = ", to); emit_int_expr(c, argv[1], b); buf_puts(b, "; "); }
+    buf_printf(b, "sp_str_%s%s(_t%d, ", name, argc == 2 ? "_from" : "", tr);
+    if (str) buf_printf(b, "_t%d", tn);
+    else if (argc == 2) buf_printf(b, "sp_str_byte_needle(_t%d, _t%d, %d, _t%d)", tr, to, reverse, tn);
+    else buf_printf(b, "sp_poly_arg_str_chk(_t%d)", tn);
+    if (argc == 2) buf_printf(b, ", _t%d", to);
     buf_puts(b, "); })");
   }
   /* (any other value converts, or raises, as index's needle does) */

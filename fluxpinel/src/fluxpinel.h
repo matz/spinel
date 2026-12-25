@@ -253,12 +253,16 @@ typedef struct {
                                      block literal now (FxBlock.call); 0 for none */
 } FxTrace;
 
+/* a Time <=> b that asked b <=> Time, innermost first (fx_time_invcmp) */
+typedef struct FxInvCmp { const void *a, *b; struct FxInvCmp *prev; } FxInvCmp;
+
 typedef struct FxFrameStack {
   const void *fiber;              /* the sp_Fiber that runs these frames */
   uint64_t *serial;
   FxTrace *tr;                    /* by depth, with serial */
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
+  FxInvCmp *invcmp;
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */

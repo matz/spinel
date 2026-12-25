@@ -3627,6 +3627,9 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
    `mod === ci` holds at run time, and returns the exact total count `n`
    (which may exceed `cap`). */
 int cplan_extend_guard_cells(Compiler *c, int ci, int mod, int *out, int cap);
+/* Does module `em` reach `mod`, itself included, through any chain of
+   included or prepended modules (cycle-safe, no fixed depth)? */
+int cplan_mod_reaches(Compiler *c, int em, int mod);
 /* Does class `ci` (or a superclass) statically or conditionally extend module
    `mod` (including via a guarded conditional non-body `extend` / singleton
    `prepend` whose runtime cell `cplan_extend_guard_cells` returns)? */

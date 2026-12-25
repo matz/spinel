@@ -7709,8 +7709,8 @@ int emit_op_hash_values_at(Compiler *c, const BopCtx *x, Buf *b) {
   int fetch = sp_streq(x->name, "fetch_values");
   int blk = fetch ? nt_ref(c->nt, x->id, "block") : -1;
   int th = ++g_tmp, keys, n = ++g_tmp;
-  buf_printf(b, "({ sp_RbVal _t%d = ", th); emit_boxed(c, x->recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", th);
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, x->recv, th, " ", b);
   keys = emit_boxed_operand_list(c, argv, argc, n, b);
   int tp = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? emit_held_block_proc(c, blk, b) : -1;
   if (!fetch) emit_ignored_key_block(c, x->id, b);
@@ -9463,8 +9463,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* every argument evaluates in order before the raise, as a real
        dispatch would */
     if (pat_run) {
-      buf_printf(b, "sp_RbVal _t%d = ", prb); emit_boxed(c, argv[0], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", prb);
+      emit_root_boxed_node(c, argv[0], prb, " ", b);
     }
     else if (!pat_bool) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); ");
@@ -9474,8 +9473,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     }
     int rrep = is_substitution(name) && argc == 2 ? ++g_tmp : 0;
     if (rrep) {
-      buf_printf(b, "sp_RbVal _t%d = ", rrep); emit_boxed(c, argv[1], b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", rrep);
+      emit_root_boxed_node(c, argv[1], rrep, " ", b);
     }
     else for (int pa = 1; pa < argc; pa++) {
       buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[pa], b); buf_puts(b, "); ");
@@ -17171,8 +17169,8 @@ int emit_boxed_class_aref(Compiler *c, int id, Buf *b) {
        argument once into rooted temps both re-entries read; when keywords or
        splats are present, only the receiver is hoisted so arguments evaluate
        once in exact source order inside the taken branch */
-    buf_printf(b, "({ sp_RbVal _t%d = ", tsv); emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tsv);
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, recv, tsv, " ", b);
     int nov0 = g_argov.n;
     for (int i = 0; !has_nonpos && i < argc; i++) {
       if (aref_arg_in_place(nt, argv[i])) continue;
@@ -17865,8 +17863,8 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(&cb, "%s(_t%d", mc_method(c, os), tf);
         emit_trailing_blk_arg(c, os, id, -1, &cb);
         buf_puts(&cb, ")");
-        buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, recv, b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tf);
+        buf_puts(b, "({ ");
+        emit_root_boxed_node(c, recv, tf, " ", b);
         emit_freeze_own_test(c, tf, b);
         buf_printf(b, " ? sp_poly_freeze(_t%d) : ", tf);
         if (method_is_void(os)) buf_printf(b, "(%s, sp_box_nil())", cb.p);

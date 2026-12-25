@@ -65608,7 +65608,8 @@ static int mm_cmethod_bare_hit(Compiler *c, int id, const char *nm) {
   if (!ss || !ss->is_cmethod || ss->class_id < 0 || ie_block_self_class_of(c, id) != -1) return 0;
   int k0 = ss->class_id;
   if (comp_class_is_module(c, &c->classes[k0]) || c->classes[k0].is_native_class || c->classes[k0].core_slot >= 0) return 0;
-  if (nt_vcall(nt, id)) return 0;
+  /* (a call the program wrote: a lowering's own, a guard's or a dispatcher's, keeps its route) */
+  if (id >= c->parsed_nodes || nt_ref(nt, id, "arguments") < 0 || nt_vcall(nt, id)) return 0;
   if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
       nt_int(nt, id, "attr_write", 0)) return 0;
   if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Module", nm, 0) ||

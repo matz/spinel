@@ -37,6 +37,19 @@ end
 p n.upto(1.1805916207174115e21).first
 p n.upto(3.0).to_a
 
+# an Enumerator kept in a variable is walked as far as it is read
+e = n.upto(Tick.new(n + 2**40))
+p e.next, e.next
+e = n.downto(limits[3])
+p e.to_a
+e = n.upto(Tick.new(n + 1))
+p e.next, e.next
+begin
+  e.next
+rescue StopIteration
+  puts "stop"
+end
+
 # a walk with a block whose limit is behind it yields nothing
 seen = []
 n.upto(Tick.new(3)) { |x| seen << x }
@@ -50,6 +63,6 @@ def walked(n, limit)
   n.upto(limit) { |x| seen << x }
   seen == [n, n + 1]
 rescue RangeError
-  true
+  seen.empty?
 end
 p walked(n, Tick.new(n + 1))

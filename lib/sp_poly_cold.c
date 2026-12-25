@@ -26223,11 +26223,42 @@ sp_Enumerator *sp_int_step_enum_m(sp_Range rng, sp_int recv, const char *op, sp_
   return e;
 }
 
+/* A limit the walk compares each value with as it is: an object of the program's, or a Rational */
+static int sp_big_step_own(sp_RbVal lim) {
+  return sp_poly_is_user_obj(lim) || sp_poly_is_rational(lim) || sp_poly_is_brat(lim);
+}
+/* Is the value k steps on past the limit? */
+static int sp_bigint_past_at(sp_Bigint *from, sp_int k, sp_RbVal lim, int up) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  sp_Bigint *v = sp_bigint_new_int(up ? k : -k); SP_GC_ROOT(v);
+  v = sp_bigint_add(from, v);
+  return sp_bigint_past(sp_box_bigint(v), lim, up);
+}
+/* The size of a walk to such a limit, searched for by the same comparison, as sp_int_obj_walk_limit
+   searches: outward by doubling, then between the two sides. One past the word is Infinity. */
+static sp_RbVal sp_bigint_walk_size(sp_Bigint *from, sp_RbVal lim, int up) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  if (sp_bigint_past(sp_box_bigint(from), lim, up)) return sp_box_int(0);
+  sp_int in = 0, out = 1;
+  while (!sp_bigint_past_at(from, out, lim, up)) {
+    if (out > INTPTR_MAX / 2) return sp_box_float(INFINITY);
+    in = out; out *= 2;
+  }
+  while (out - in > 1) {
+    sp_int mid = in + (out - in) / 2;
+    if (sp_bigint_past_at(from, mid, lim, up)) out = mid;
+    else in = mid;
+  }
+  return sp_box_int(in + 1);
+}
+
 static void sp_big_step_gen(sp_Fiber *f) {
   sp_big_step_cap *cap = (sp_big_step_cap *)f->user_data;
   sp_RbVal v = cap->recv;
   SP_GC_ROOT_RBVAL(v);
-  while (cap->step > 0 ? sp_poly_cmp_ck(v, cap->lim) <= 0 : sp_poly_cmp_ck(v, cap->lim) >= 0) {
+  int own = sp_big_step_own(cap->lim);
+  while (own ? !sp_bigint_past(v, cap->lim, cap->step > 0)
+             : cap->step > 0 ? sp_poly_cmp_ck(v, cap->lim) <= 0 : sp_poly_cmp_ck(v, cap->lim) >= 0) {
     sp_Fiber_yield(v);
     v = cap->ops->add(v, sp_box_int(cap->step));
   }
@@ -26244,12 +26275,9 @@ sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyMode
                                SP_BUILTIN_ENUMERATOR);
   }
   if (r.tag != SP_TAG_INT && r.tag != SP_TAG_BIGINT) sp_raise_nomethod(sp_nomethod_msg(op, r));
-  int own = sp_poly_is_user_obj(lim) || sp_poly_is_rational(lim);   /* compared as it is */
+  int own = sp_big_step_own(lim);
   if (!(own || lim.tag == SP_TAG_INT || lim.tag == SP_TAG_BIGINT || lim.tag == SP_TAG_FLT))
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(lim)));
-  if (own && r.tag == SP_TAG_BIGINT)
-    return sp_box_nullable_obj((void *)sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(sp_bigint_walk_array(sp_poly_as_bigint(r), lim, up))), r, op, &lim, 1),
-                               SP_BUILTIN_ENUMERATOR);
   if (r.tag == SP_TAG_INT) {
     sp_int l = sp_int_step_lim(lim, up);
     sp_Range rg = up ? (sp_Range){ .first = r.v.i, .last = l, .excl = 0 } : sp_range_new_step(r.v.i, l, 0, -1LL);
@@ -26260,7 +26288,8 @@ sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyMode
   cap->recv = r; cap->lim = lim; cap->step = up ? 1 : -1; cap->ops = ops;
   sp_RbVal size = sp_box_int(0);
   SP_GC_ROOT_RBVAL(size);
-  if (lim.tag == SP_TAG_FLT && isinf(lim.v.f)) size = (lim.v.f > 0) == (up != 0) ? sp_box_float(INFINITY) : sp_box_int(0);
+  if (own) size = sp_bigint_walk_size(sp_poly_as_bigint(r), lim, up);
+  else if (lim.tag == SP_TAG_FLT && isinf(lim.v.f)) size = (lim.v.f > 0) == (up != 0) ? sp_box_float(INFINITY) : sp_box_int(0);
   else {
     sp_RbVal edge = lim.tag == SP_TAG_FLT ? sp_box_float(up ? floor(lim.v.f) : ceil(lim.v.f)) : lim;
     SP_GC_ROOT_RBVAL(edge);

@@ -6951,15 +6951,19 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       int full[3];
       full[0] = te_lvwrite(nt, "__enum_s", te_lvread(nt, "__enum_acc"));
       full[1] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
-      full[2] = es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_s")));
+      full[2] = te_lvwrite(nt, "__enum_v", es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_s"))));
+      bst[nbst++] = te_lvwrite(nt, "__enum_v", nt_new_node(nt, "NilNode"));
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, "==", te_lvread(nt, "__enum_n")), full, 3);
+      bst[nbst++] = te_lvread(nt, "__enum_v");
     }
     else if (kind == ES_EACH_CONS) {
       int sh = te_call(nt, te_lvread(nt, "__enum_acc"), "shift", -1, -1);
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, "==", te_lvread(nt, "__enum_n")), &sh, 1);
       bst[nbst++] = te_call(nt, te_lvread(nt, "__enum_acc"), "<<", te_args1(nt, es_elem(nt, yarity, packed, 0)), -1);
-      int y = es_yield(nt, te_args1(nt, te_call(nt, te_lvread(nt, "__enum_acc"), "dup", -1, -1)));
+      int y = te_lvwrite(nt, "__enum_v", es_yield(nt, te_args1(nt, te_call(nt, te_lvread(nt, "__enum_acc"), "dup", -1, -1))));
+      bst[nbst++] = te_lvwrite(nt, "__enum_v", nt_new_node(nt, "NilNode"));
       bst[nbst++] = es_if(nt, es_acc_size_is(nt, "==", te_lvread(nt, "__enum_n")), &y, 1);
+      bst[nbst++] = te_lvread(nt, "__enum_v");
     }
     else if (kind == ES_INJECT) {
       int ya[2] = { te_lvread(nt, "__enum_acc"), es_elem(nt, yarity, packed, 0) };
@@ -6987,8 +6991,9 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
     else if (kind == ES_EACH_WITH_INDEX) {
       int ya[2] = { es_elem(nt, yarity, packed, 0), te_lvread(nt, "__enum_i") };
-      bst[nbst++] = es_yield(nt, ast_args(nt, ya, 2));
+      bst[nbst++] = te_lvwrite(nt, "__enum_v", es_yield(nt, ast_args(nt, ya, 2)));
       bst[nbst++] = te_lvwrite(nt, "__enum_i", te_call(nt, te_lvread(nt, "__enum_i"), "+", te_args1(nt, nt_new_int(nt, 1)), -1));
+      bst[nbst++] = te_lvread(nt, "__enum_v");
     }
     else if (kind == ES_EACH_RAW)
       bst[nbst++] = es_yield(nt, es_elem(nt, yarity, packed, 1));
@@ -7022,9 +7027,13 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       nt_node_set_ref(nt, n, "subsequent", els);
       bst[nbst++] = n;
     }
-    /* The iterator sees the callback's return. Keep the accumulator
-       private for both counted first and sum. */
-    if (kind == ES_RANGE_FIRST || kind == ES_SUM_OBJECT || kind == ES_SUM || kind == ES_SUM_INIT)
+    /* The iterator sees the callback's return: nil, as CRuby's callbacks
+       answer, and not the accumulator. each_entry and each_raw are also the
+       walks builtins/enumerable.rb's blocks run through, whose answer they
+       hand on; each_slice, each_cons and each_with_index answer the
+       program's block's. */
+    if (kind != ES_EACH_ENTRY && kind != ES_EACH_RAW && kind != ES_EACH_SLICE && kind != ES_EACH_CONS &&
+        kind != ES_EACH_WITH_INDEX && kind != ES_TO_H)
       bst[nbst++] = nt_new_node(nt, "NilNode");
     int blk = nt_new_node(nt, "BlockNode");
     nt_node_set_ref(nt, blk, "parameters", es_block_params(nt, yarity, packed));
@@ -7276,7 +7285,9 @@ static void synth_enum_to_a(Compiler *c) {
       nt_node_set_ref(nt, bparams, "parameters", params);
       int pushargs = ast_args(nt, &eread, 1);
       int push = ast_call(nt, accr1, "<<", pushargs);
-      int blkbody = ast_stmts(nt, &push, 1);
+      /* (#each's yield is answered nil, and not the Array being filled) */
+      int bs[2] = { push, nt_new_node(nt, "NilNode") };
+      int blkbody = ast_stmts(nt, bs, 2);
       int blk = nt_new_node(nt, "BlockNode");
       nt_node_set_ref(nt, blk, "parameters", bparams);
       nt_node_set_ref(nt, blk, "body", blkbody);
@@ -9462,6 +9473,21 @@ static void bam_tab_free(void) {
   memset(&bam_tab, 0, sizeof bam_tab);
   bam_tab.nodes = -1;
 }
+/* A site called on a local that holds a run-time name's Method (`m = x.method(name); m.call(2)`): method_recv_nodes
+   names only a Method of a written name, so the site is chained under the `method` call the local is written from,
+   as one called on it directly is. Counted as called by no site, the wrappers of its arms took no argument, and the
+   call raised ArgumentError. */
+static void bam_tab_add_dyn(Compiler *c, int recv, int site) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode) return;
+  const char *vn = nt_str(nt, recv, "name");
+  const Scope *sc = comp_scope_of(c, recv);
+  for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+    int val = comp_scope_of(c, w) == sc ? nt_ref(nt, w, "value") : -1, n = 0;
+    if (val >= 0 && nt_kind(nt, val) == NK_CallNode && is_bound_method_maker(nt_str(nt, val, "name")) &&
+        nt_arr(nt, val, "dyn_send_arms", &n) && n > 0) bam_tab_add(val, site);
+  }
+}
 static void bam_tab_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int nn = nt->count;
@@ -9516,6 +9542,7 @@ static void bam_tab_build(Compiler *c) {
     bam_tab_add(recv, id);
     for (int j = 0; j < nmn; j++) if (mns[j] != recv) bam_tab_add(mns[j], id);
     free(mns);
+    bam_tab_add_dyn(c, recv, id);
     /* (`m.to_proc.call(..)` is a call of m's too: its keywords reach the wrapper) */
     const char *rn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
     int rr = rn && sp_streq(rn, "to_proc") && nt_ref(nt, recv, "arguments") < 0 ? nt_ref(nt, recv, "receiver") : -1;
@@ -57026,6 +57053,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_EXPLICIT_INITIALIZE_CALLS);  /* initialize(x) in a method -> a copy of it as a method */
   lower_run(c, &lc, LW_NOARG_DISPLAY_WRAPPERS);     /* def inspect(i = 0) -> + `__noarg inspect` = inspect */
   lower_run(c, &lc, LW_BIND_ATTR_HELPERS);          /* attr_reader :x an instance_method names -> + `__bind x` = @x */
+  /* (ahead of the next, which takes Integer::X for missing where `class Integer` has no X) */
+  AN_STEP_V("desugar_builtin_inherited_const_paths", desugar_builtin_inherited_const_paths(c));  /* class Numeric; X = 3; end; Integer::X -> Numeric::X */
   /* a bare constant CRuby's lookup cannot reach, bound by its leaf name to a
      nested definition: refused while the source still says where each
      reference is written */

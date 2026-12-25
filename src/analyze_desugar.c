@@ -19040,14 +19040,23 @@ static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, cons
    a class below BasicObject alone (the helper is Object's), and not where
    the program defines one of the names where a builtin value finds it. */
 enum { DTB_AUTO_NAMES = 64 };
+/* The same for a send of a computed name on a receiver of no known class, whose arms are every class's names: each
+   such site held the whole program's (aasm's LiteralInvoker, six sites of 3,500 arms). Its helper is `__dtb send any`,
+   whose own send is lowered as the site's would be (dtb_any), so it takes no list of names. A site whose receiver
+   the class facts bound keeps its own, fewer, arms. */
+enum { DTB_ANY_NAMES = 256 };
+/* (one for the sites that pass a block and one for those that pass none: an arm given a block the site has not is no
+   plain write of an attribute, and no plain call of a method that takes none) */
+static const char dtb_any_cls[] = "any with block", dtb_any_nb_cls[] = "any";
+static int dtb_is_any(const char *cls) { return cls == dtb_any_cls || cls == dtb_any_nb_cls; }
 static void dtb_mm_name(Compiler *c, int mi, const char *nm);
 static int cdef_local(NodeTable *nt, const char *ty, const char *nm);
 static int cdef_stmts(NodeTable *nt, int st);
 static int dsend_recv_unsettled(Compiler *c, int n);
-typedef struct { const char *cls; int pub; int scope, lowered, call; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
+typedef struct { const char *cls; int pub; int scope, lowered, call, recv; char *name; ANameHash names; int *sites, nsites, csites; } DtbHelper;
 static DtbHelper *g_dtb;
 static int g_ndtb, g_cdtb;
-static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
+static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run, int site_recv) {
   int pub = sp_streq(sn, "public_send");
   for (int i = 0; i < g_ndtb; i++)
     if (sp_streq(g_dtb[i].cls, cls) && g_dtb[i].pub == pub) {
@@ -19058,6 +19067,9 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
       return i;
     }
   NodeTable *nt = (NodeTable *)c->nt;
+  /* (first of the helper's nodes: a fact is given to a node past those that have one) */
+  int rr = cdef_local(nt, "LocalVariableReadNode", "__dtb_r");
+  if (dtb_is_any(cls)) cls_fact_same(c, rr, site_recv);
   char hn[128];
   snprintf(hn, sizeof hn, "__dtb %s %s", pub ? "public_send" : "send", cls);
   int def = nt_new_node(nt, "DefNode");
@@ -19066,20 +19078,22 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
   int req[2] = { cdef_local(nt, "RequiredParameterNode", "__dtb_r"), cdef_local(nt, "RequiredParameterNode", "__dtb_m") };
   nt_node_set_arr(nt, params, "requireds", req, 2);
   nt_node_set_ref(nt, params, "rest", cdef_local(nt, "RestParameterNode", "__dtb_a"));
-  nt_node_set_ref(nt, params, "block", cdef_local(nt, "BlockParameterNode", "__dtb_b"));
+  int with_blk = cls != dtb_any_nb_cls;
+  if (with_blk) nt_node_set_ref(nt, params, "block", cdef_local(nt, "BlockParameterNode", "__dtb_b"));
   int sp = nt_new_node(nt, "SplatNode");
   nt_node_set_ref(nt, sp, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_a"));
   int av[2] = { cdef_local(nt, "LocalVariableReadNode", "__dtb_m"), sp };
   int args = nt_new_node(nt, "ArgumentsNode");
   nt_node_set_arr(nt, args, "arguments", av, 2);
-  int ba = nt_new_node(nt, "BlockArgumentNode");
-  nt_node_set_ref(nt, ba, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_b"));
+  int ba = with_blk ? nt_new_node(nt, "BlockArgumentNode") : -1;
+  if (with_blk) nt_node_set_ref(nt, ba, "expression", cdef_local(nt, "LocalVariableReadNode", "__dtb_b"));
   int call = nt_new_node(nt, "CallNode");
-  nt_node_set_ref(nt, call, "receiver", cdef_local(nt, "LocalVariableReadNode", "__dtb_r"));
+  nt_node_set_ref(nt, call, "receiver", rr);
   nt_node_set_str(nt, call, "name", pub ? "public_send" : "__send__");
   nt_node_set_ref(nt, call, "arguments", args);
-  nt_node_set_ref(nt, call, "block", ba);
+  if (with_blk) nt_node_set_ref(nt, call, "block", ba);
   nt_node_set_int(nt, call, "dtb_inner", 1);
+  if (dtb_is_any(cls)) nt_node_set_int(nt, call, "dtb_any", 1);
   nt_node_set_str(nt, def, "name", hn);
   nt_node_set_ref(nt, def, "receiver", -1);
   nt_node_set_ref(nt, def, "parameters", params);
@@ -19087,7 +19101,7 @@ static int dtb_helper(Compiler *c, const char *cls, const char *sn, int run) {
   int scope = synth_def_scope(c, -1, hn, def, run);
   SP_VEC_ENSURE(g_dtb, g_cdtb, g_ndtb + 1, 8);
   memset(&g_dtb[g_ndtb], 0, sizeof g_dtb[g_ndtb]);
-  g_dtb[g_ndtb].call = call;
+  g_dtb[g_ndtb].call = call; g_dtb[g_ndtb].recv = rr;
   g_dtb[g_ndtb].cls = cls; g_dtb[g_ndtb].pub = pub; g_dtb[g_ndtb].scope = scope; g_dtb[g_ndtb].name = sp_xstrdup(hn);
   return g_ndtb++;
 }
@@ -19102,7 +19116,7 @@ static int dtb_helper_of(Compiler *c, int id) {
    Rewritten into the helper's call where it does. The helper's own send takes every name its sites have arms of
    (desugar_dynamic_send_inner): a site with a name the helper's send, lowered already, has no arm of keeps its
    own. */
-static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, int nuse) {
+static int dtb_route(Compiler *c, int id, int recv, const char *sn, int computed, char **use, int nuse) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mode = dsend_env_mode();
   if (mode == 2 || (mode != 1 && nuse < DTB_AUTO_NAMES)) return 0;
@@ -19124,10 +19138,15 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, 
      splat them) */
   if (!spl) return 0;
   TyKind rt = infer_type(c, recv);
-  if (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv)) return 0;
+  /* (what its receiver may hold, the helper's send asks too: a class whose method_missing takes a name it has not) */
+  int any = computed && rt == TY_POLY && cls_fact_node(c, recv) &&
+            (mode == 1 || (nuse >= DTB_ANY_NAMES && cls_fact_unbounded(c, recv)));
+  /* (the helper sends with __send__, which one of the receivers may answer itself where the site's `send` is Kernel's) */
+  if (any && !sp_streq(sn, "public_send") && send_family_defined_anywhere(c, "__send__")) return 0;
+  if (!any && (rt == TY_CLASS || ty_is_untyped(rt) || !builtin_class_of_type(rt) || dsend_recv_unsettled(c, recv))) return 0;
   /* (not a name the program defines where a builtin value finds it: a top-level def, a method of a builtin class or
      module it reopens, whose arm on the receiver the helper's send does not make as the site's does) */
-  for (int k = 0; k < nuse; k++)
+  for (int k = 0; k < nuse && !any; k++)
     for (int si = an_scopes_named_first(c, use[k]); si >= 0; si = an_scopes_named_next(c, use[k], si)) {
       int k2 = c->scopes[si].class_id;
       if (comp_scope_is_prelude(c, si) || comp_scope_is_private_helper(c, si)) continue;
@@ -19136,16 +19155,19 @@ static int dtb_route(Compiler *c, int id, int recv, const char *sn, char **use, 
       if (k2 < 0 || k2 >= c->nclasses || is_builtin_reopen(c->classes[k2].name) || core_class_ancestors(c->classes[k2].name))
         return 0;
     }
-  const char *bcls = builtin_class_of_type(rt);
+  const char *bcls = !any ? builtin_class_of_type(rt) : blk >= 0 ? dtb_any_cls : dtb_any_nb_cls;
   int pub = sp_streq(sn, "public_send");
-  for (int i = 0; i < g_ndtb; i++)
+  for (int i = 0; i < g_ndtb && any; i++)
+    if (g_dtb[i].cls == bcls && g_dtb[i].pub == pub && cls_fact_idx(c, g_dtb[i].recv) != cls_fact_idx(c, recv) &&
+        !(cls_fact_unbounded(c, g_dtb[i].recv) && cls_fact_unbounded(c, recv))) return 0;
+  for (int i = 0; i < g_ndtb && !any; i++)
     if (g_dtb[i].lowered && sp_streq(g_dtb[i].cls, bcls) && g_dtb[i].pub == pub)
       for (int k = 0; k < nuse; k++) if (!anh_has(&g_dtb[i].names, use[k])) return 0;
   const Scope *site = comp_scope_of(c, id);
   /* (the helper is a method of Object's, which a call in a class below BasicObject alone does not find) */
   if (!site || (site->class_id >= 0 && site->class_id < c->nclasses && class_is_blank_slate(c, site->class_id))) return 0;
-  int h = dtb_helper(c, bcls, sn, site->reachable);
-  for (int k = 0; k < nuse; k++) if (!anh_has(&g_dtb[h].names, use[k])) anh_add(&g_dtb[h].names, sp_xstrdup(use[k]));
+  int h = dtb_helper(c, bcls, sn, site->reachable, recv);
+  for (int k = 0; k < nuse && !any; k++) if (!anh_has(&g_dtb[h].names, use[k])) anh_add(&g_dtb[h].names, sp_xstrdup(use[k]));
   { DtbHelper *d = &g_dtb[h];
     int seen = 0;
     for (int k = 0; k < d->nsites && !seen; k++) seen = d->sites[k] == site->idx;
@@ -19173,7 +19195,7 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
     DtbHelper *d = &g_dtb[i];
     int at = 0;
     for (int k = 0; k < d->nsites && !at; k++) at = d->sites[k] == mi;
-    if (!at || anh_has(&d->names, nm)) continue;
+    if (!at || anh_has(&d->names, nm) || nt_int(nt, d->call, "dyn_send_no_lit_relower", 0)) continue;
     anh_add(&d->names, sp_xstrdup(nm));
     if (!d->lowered) continue;
     d->lowered = 0;
@@ -19316,7 +19338,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (nrest > 64) continue;
     char **use = cand; int nuse = ncand;
     char **own = NULL; int nown = 0;
-    int computed = an_send_name_is_computed(c, argv[0]);
+    int computed = an_send_name_is_computed(c, argv[0]) || nt_int(nt, id, "dtb_any", 0);
     /* a method_missing's send of the name it was handed: its arms reach a
        method only under a name that arrives there (compute_reachable) */
     int fwd_name = !computed && splat_src < 0 && an_missing_name_param(c, argv[0]);
@@ -19711,8 +19733,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       use = own; nuse = nown;
     }
     { int h = dtb_helper_of(c, id);
-      if (h >= 0) { use = (char **)g_dtb[h].names.key; nuse = g_dtb[h].names.n; g_dtb[h].lowered = 1; } }
-    if (!sock && !sock_name && dtb_route(c, id, recv, nm, use, nuse)) {
+      if (h >= 0 && !dtb_is_any(g_dtb[h].cls)) { use = (char **)g_dtb[h].names.key; nuse = g_dtb[h].names.n; }
+      if (h >= 0) g_dtb[h].lowered = 1; }
+    if (!sock && !sock_name && dtb_route(c, id, recv, nm, computed, use, nuse)) {
       for (int k = 0; k < nown; k++) free(own[k]);
       free(own);
       changed = 1;
@@ -22469,7 +22492,12 @@ int desugar_print_last_line(Compiler *c) {
     nt_call_args(nt, id, &argc);
     if (argc != 0 || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && infer_type(c, recv) != TY_IO) continue;
+    if (recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      /* (a StringIO's print too, which a package binds) */
+      if (rt != TY_IO && !(ty_is_object(rt) && c->classes[ty_object_class(rt)].is_native_class &&
+                           comp_native_method_find(c, ty_object_class(rt), "print", 1, 0) >= 0)) continue;
+    }
     if (own < 0) own = program_may_define_print(c);
     if (own) break;
     Scope *sc = comp_scope_of(c, id);
@@ -62976,10 +63004,9 @@ static void brc_builtin_writes(const Compiler *c, const NodeTable *nt, const int
   }
   brc_path_writes(nt, cn, u);
 }
-/* fill anc (at most 8) with the builtins above cn whose bodies, or a path
-   write `Numeric::X = v`, may write a constant */
-static void brc_ancestors(const Compiler *c, const NodeTable *nt, const int *tb, int tn, const char *cn, BrcAnc *anc, int *nanc) {
-  const char *names[8]; int nn = 0;
+/* the builtins above cn, Object left out: at most 8, their number returned */
+static int brc_ancestor_names(const char *cn, const char **names) {
+  int nn = 0;
   int bid = builtin_class_id(cn);
   if (bid < 0) {
     for (int p = builtin_class_parent_id(bid), g = 0; p < 0 && p != -116 && g < 6 && nn < 6;
@@ -62991,6 +63018,12 @@ static void brc_ancestors(const Compiler *c, const NodeTable *nt, const int *tb,
     for (int m = 0; mods[m] && nn < 8; m++)
       if (!sp_streq(cn, mods[m]) && builtin_class_mixes_module(bid, mods[m])) names[nn++] = mods[m];
   }
+  return nn;
+}
+/* fill anc (at most 8) with the builtins above cn whose bodies, or a path
+   write `Numeric::X = v`, may write a constant */
+static void brc_ancestors(const Compiler *c, const NodeTable *nt, const int *tb, int tn, const char *cn, BrcAnc *anc, int *nanc) {
+  const char *names[8]; int nn = brc_ancestor_names(cn, names);
   *nanc = 0;
   for (int a = 0; a < nn; a++) {
     BrcNames u = { NULL, 0, 0 };
@@ -63051,6 +63084,272 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
   anh_free(&top); free(tb); free(tfile);
   if (changed) comp_grow_node_arrays(c);
   return changed;
+}
+
+/* `Integer::Q` where the program puts Q into a builtin above Integer (`class
+   Numeric; Q = 3; end`, or an `include M` there of a module that holds Q):
+   CRuby finds it through Integer's ancestors, while a path read here looks in
+   the one class it names. The read becomes `Numeric::Q`. One that stands
+   ahead of the constant keeps its path, and its NameError. */
+static const char *bq_leaf(const NodeTable *nt, int cp);
+static int bq_builtin(const char *q);
+typedef struct { const char *nm; int at; } BicName;       /* at: the top-level statement that makes it readable */
+typedef struct { BicName *v; int n, cap; } BicNames;
+/* own: the constants of cn; ors: those a `||=` gives it where it has none; open: it may have others;
+   seen: the modules collected, each with the first statement it was collected from */
+typedef struct { BicNames own, ors, seen; int open; } BicHeld;
+typedef struct { const char *cn; BicHeld h; const char *anc[8]; int nanc; } BicOwner;
+typedef struct { Compiler *c; const int *tb; int tn; int *top; BicOwner *v; int n, cap; ANameHash shadow; int user_cg, changed; } Bic;
+static void bic_add(BicNames *w, const char *nm, int at) {
+  if (!nm) return;
+  for (int i = 0; i < w->n; i++)
+    if (sp_streq(w->v[i].nm, nm)) { if (at < w->v[i].at) w->v[i].at = at; return; }
+  SP_VEC_ENSURE(w->v, w->cap, w->n + 1, 8);
+  w->v[w->n].nm = nm; w->v[w->n++].at = at;
+}
+static int bic_at(const BicNames *w, const char *nm) {
+  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i].nm, nm)) return w->v[i].at;
+  return -1;
+}
+/* does node p name cn, as `cn` or `::cn`? */
+static int bic_names(const NodeTable *nt, int p, const char *cn) {
+  NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_NilNode;
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0)) &&
+         nt_str(nt, p, "name") && sp_streq(nt_str(nt, p, "name"), cn);
+}
+static const char *bic_path_leaf(const NodeTable *nt, int path, const char *cn) {
+  return path >= 0 && nt_kind(nt, path) == NK_ConstantPathNode && bic_names(nt, nt_ref(nt, path, "parent"), cn)
+             ? nt_str(nt, path, "name") : NULL;
+}
+static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHeld *out);
+/* top[] of a class or module header that is no top-level statement, yet in no other's body */
+enum { BIC_INNER = -2 };
+static void bic_mark(const Bic *x, int n) {
+  if (n < 0) return;
+  const NodeTable *nt = x->c->nt;
+  if (nt_is_class_or_mod_kind(nt_kind(nt, n))) { if (x->top[n] < 0) x->top[n] = BIC_INNER; return; }
+  int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) bic_mark(x, _ch);
+}
+/* what call n does to the class or module it is sent to, at statement `at`: an include or a prepend (or a send of
+   one) gives it the constants of the modules, a const_set the one it names */
+static void bic_call(const Bic *x, int n, int at, BicHeld *out) {
+  const NodeTable *nt = x->c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  int an = 0, a = 0; const int *av = nt_call_args(nt, n, &an);
+  if (nm && an > 0 && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) nm = an_literal_name(nt, av[a++]);
+  if (!nm) return;
+  if (sp_streq(nm, "const_set")) {
+    const char *k = a < an ? an_literal_name(nt, av[a]) : NULL;
+    if (k) bic_add(&out->own, k, at); else out->open = 1;
+    return;
+  }
+  if (!sp_streq(nm, "include") && !sp_streq(nm, "prepend")) return;
+  for (; a < an; a++) {
+    /* (a name that a nested module has too may mean that one) */
+    if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str(nt, av[a], "name") && !anh_has(&x->shadow, nt_str(nt, av[a], "name")))
+      bic_collect(x, nt_str(nt, av[a], "name"), at, 1, out);
+    /* (a `Module.new` with no block holds none) */
+    else if (nt_kind(nt, av[a]) != NK_CallNode || !nt_name_is(nt, av[a], SYM_NEW) || nt_ref(nt, av[a], "block") >= 0 ||
+             nt_ref(nt, av[a], "arguments") >= 0 || !bic_names(nt, nt_ref(nt, av[a], "receiver"), "Module")) out->open = 1;
+  }
+}
+/* the constants statement n of a body of cn gives it, in it and the blocks and conditions around them */
+static void bic_body(const Bic *x, int n, const char *cn, int at, BicHeld *out) {
+  if (n < 0) return;
+  const NodeTable *nt = x->c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_class_or_mod_kind(k)) bic_add(&out->own, brc_stmt_writes(nt, n, cn), at);
+  if (nt_is_scope_owner_kind(k)) return;
+  if (k == NK_ConstantWriteNode || k == NK_ConstantOperatorWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantTargetNode)
+    bic_add(&out->own, nt_str(nt, n, "name"), at);
+  if (k == NK_ConstantPathWriteNode) bic_add(&out->own, brc_stmt_writes(nt, n, cn), at);
+  if (k == NK_ConstantOrWriteNode) bic_add(&out->ors, nt_str(nt, n, "name"), at);
+  if (k == NK_CallNode) {
+    int rv = nt_ref(nt, n, "receiver");
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) bic_call(x, n, at, out);
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) bic_body(x, _ch, cn, at, out); }
+}
+/* the constants the program gives cn: in its top-level bodies, by a path, by a call sent to it; those of the
+   modules it mixes in with them. None is readable before statement `from`. One made where the record of the
+   top-level statements does not place it is at x->tn, a `||=` there at -1 */
+static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHeld *out) {
+  const NodeTable *nt = x->c->nt;
+  int was = bic_at(&out->seen, cn);
+  if (was >= 0 && was <= from) return;
+  bic_add(&out->seen, cn, from);
+  int found = 0;
+  for (int j = 0; j < x->tn; j++) {
+    int st = x->tb[j];
+    if (!class_def_opens_cref(nt, st)) continue;
+    int cp = nt_ref(nt, st, "constant_path");
+    if (cp < 0 || !(bic_names(nt, cp, cn) || (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(key_name(x->c, cp), cn)))) continue;
+    found = 1;
+    int b = class_def_body(nt, st), bn = 0;
+    const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int q = 0; q < bn; q++) bic_body(x, bs[q], cn, j > from ? j : from, out);
+  }
+  /* (a module made another way, `M = Module.new { }`, or in a condition) */
+  if (!found && mixed && !is_builtin_module_name(cn)) out->open = 1;
+  static const NodeKind pk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOrWriteNode, NK_ConstantPathTargetNode, NK_ClassNode, NK_ModuleNode, NK_CallNode };
+  for (int h = 0; h < 8; h++)
+    NT_FOREACH_KIND(nt, pk[h], id) {
+      int t = x->top[id], at = t < 0 ? x->tn : t > from ? t : from;
+      if (pk[h] == NK_CallNode) {
+        if (bic_names(nt, nt_ref(nt, id, "receiver"), cn)) bic_call(x, id, at, out);
+        continue;
+      }
+      int path = pk[h] == NK_ConstantPathTargetNode ? id
+               : nt_ref(nt, id, pk[h] == NK_ClassNode || pk[h] == NK_ModuleNode ? "constant_path" : "target");
+      /* (cn opened in a branch or a block, or as `::cn` in a body: what that gives it is not followed) */
+      if ((pk[h] == NK_ClassNode || pk[h] == NK_ModuleNode) && t < 0 && bic_names(nt, path, cn) &&
+          (t == BIC_INNER || nt_kind(nt, path) == NK_ConstantPathNode)) out->open = 1;
+      if (pk[h] == NK_ConstantPathOrWriteNode) bic_add(&out->ors, bic_path_leaf(nt, path, cn), t < 0 ? -1 : at);
+      else bic_add(&out->own, bic_path_leaf(nt, path, cn), at);
+    }
+}
+static BicOwner *bic_owner(Bic *x, const char *cn) {
+  for (int i = 0; i < x->n; i++) if (sp_streq(x->v[i].cn, cn)) return &x->v[i];
+  SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 8);
+  BicOwner *o = &x->v[x->n++];
+  memset(o, 0, sizeof *o);
+  o->cn = cn;
+  bic_collect(x, cn, 0, 0, &o->h);
+  if (is_builtin_exception_name(cn))
+    for (int k = builtin_core_parent(builtin_core_class_slot(cn)); k >= 0 && k != CORE_OBJECT && o->nanc < 8; k = builtin_core_parent(k))
+      o->anc[o->nanc++] = core_class_name(k);
+  else o->nanc = brc_ancestor_names(cn, o->anc);
+  return o;
+}
+/* does cn have nm by a `||=`, or may it by a mixin or a const_set not followed? */
+static int bic_unsure(const BicHeld *h, const char *nm) {
+  if (h->open) return 1;
+  for (int i = 0; i < h->ors.n; i++) if (sp_streq(h->ors.v[i].nm, nm)) return 1;
+  return 0;
+}
+static int bic_ruby_has(Compiler *c, const char *pn, const char *nm) {
+  char q[256];
+  if ((size_t)snprintf(q, sizeof q, "%s::%s", pn, nm) >= sizeof q) return 1;
+  return bq_builtin(q) || builtin_scoped_const_type(c, -1, pn, nm) != TY_UNKNOWN;
+}
+/* is every value the program gives a constant nm a true one for sure? */
+static int bic_true(const Bic *x, const char *nm) {
+  const NodeTable *nt = x->c->nt;
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantAndWriteNode,
+                                 NK_ConstantTargetNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathTargetNode };
+  for (int h = 0; h < 8; h++)
+    NT_FOREACH_KIND(nt, wk[h], id) {
+      int path = wk[h] == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target");
+      const char *w = h == 0 || (h >= 2 && h <= 4) ? nt_str(nt, id, "name") : bq_leaf(nt, path);
+      if (!w || !sp_streq(w, nm)) continue;
+      if (h > 1) return 0;
+      int v = nt_ref(nt, id, "value");
+      while (v >= 0 && nt_kind(nt, v) == NK_ConstantWriteNode) v = nt_ref(nt, v, "value");   /* (A = B = :v) */
+      NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NilNode;
+      if (k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode && k != NK_FloatNode && k != NK_ArrayNode && k != NK_HashNode)
+        return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *m = nt_str(nt, id, "name");
+    if (!m || !(sp_streq(m, "const_set") || sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send"))) continue;
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    for (int i = 0; i < ac && i < 2; i++) { const char *l = an_literal_name(nt, av[i]); if (l && sp_streq(l, nm)) return 0; }
+  }
+  return 1;
+}
+/* the read of nm through the class node par names: `Integer::Q`, `Integer.const_get(:Q)` */
+static void bic_read(Bic *x, int par, const char *nm, int i, int later, int nested) {
+  NodeTable *nt = (NodeTable *)x->c->nt;
+  NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
+  int root = pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0;
+  const char *cn = root || pk == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+  if (!cn || !nm || sp_streq(cn, "Object") || !(is_builtin_class_name(cn) || is_builtin_exception_name(cn)) ||
+      (!root && nested && anh_has(&x->shadow, cn))) return;
+  int k = (int)(bic_owner(x, cn) - x->v);
+  /* (its own comes first, but for one that a later statement makes) */
+  int own = bic_at(&x->v[k].h.own, nm);
+  if ((own >= 0 && (later || own <= i || own >= x->tn)) || x->v[k].h.open || bic_ruby_has(x->c, cn, nm)) return;
+  for (int a = 0; a < x->v[k].nanc; a++) {
+    const char *an = x->v[k].anc[a];
+    const BicHeld *h = &bic_owner(x, an)->h;
+    int at = bic_at(&h->own, nm);
+    if (at < 0 && !bic_unsure(h, nm) && !bic_ruby_has(x->c, an, nm)) continue;
+    if (at < 0 || at >= x->tn || (!later && at >= i)) return;
+    /* (`Integer::Q ||= v` writes where nothing above Integer has Q yet, or has a nil or a false one) */
+    if (bic_unsure(&x->v[k].h, nm) && (at >= bic_at(&x->v[k].h.ors, nm) || !bic_true(x, nm))) return;
+    nt_node_set_str(nt, par, "name", an);
+    /* (`::Numeric` where a class of that name nested around the read would answer the bare one) */
+    if (!root && nested && anh_has(&x->shadow, an)) nt_node_set_type(nt, par, "ConstantPathNode");
+    x->changed = 1;
+    return;
+  }
+}
+static void bic_walk(Bic *x, int n, int i, int later, int nested) {
+  if (n < 0) return;
+  const NodeTable *nt = x->c->nt;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ConstantPathNode) bic_read(x, nt_ref(nt, n, "parent"), nt_str(nt, n, "name"), i, later, nested);
+  if (k == NK_CallNode && nt_name_is(nt, n, SYM_CONST_GET) && !x->user_cg) {
+    int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+    if (ac == 1) bic_read(x, nt_ref(nt, n, "receiver"), an_literal_name(nt, av[0]), i, later, nested);
+  }
+  if (k == NK_DefNode || k == NK_LambdaNode) later = 1;
+  if (nt_is_class_or_mod_kind(k)) nested = 1;
+  /* (a header's own path and a write's target read nothing) */
+  int skip = nt_is_class_or_mod_kind(k) ? nt_ref(nt, n, "constant_path")
+           : k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, n, "target") : -1;
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (_ch != skip) bic_walk(x, _ch, i, later, nested); }
+}
+int desugar_builtin_inherited_const_paths(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  Bic x = { c, NULL, 0, NULL, NULL, 0, 0, { 0 }, 0, 0 };
+  int *tfile = NULL, *tb = prog_top_seq(c, &x.tn, &tfile), any = 0;
+  x.tb = tb;
+  /* (nothing to do unless a top-level statement opens a builtin, writes a path or mixes into one) */
+  for (int i = 0; i < x.tn && !any; i++) {
+    NodeKind k = nt_kind(nt, tb[i]);
+    /* (`Numeric.include M`, `Numeric.send(:include, M)`, `class ::Numeric`) */
+    int on = k == NK_CallNode ? nt_ref(nt, tb[i], "receiver") : class_def_opens_cref(nt, tb[i]) ? nt_ref(nt, tb[i], "constant_path") : -1;
+    const char *rn = on >= 0 && (nt_kind(nt, on) == NK_ConstantReadNode || (nt_kind(nt, on) == NK_ConstantPathNode && nt_ref(nt, on, "parent") < 0))
+                       ? nt_str(nt, on, "name") : NULL;
+    const char *m = k == NK_CallNode ? nt_str(nt, tb[i], "name") : NULL;
+    any = brc_builtin_header(c, nt, tb[i]) != NULL || k == NK_ConstantPathWriteNode ||
+          (rn && (is_builtin_class_name(rn) || is_builtin_module_name(rn) || is_builtin_exception_name(rn)) &&
+           (!m || sp_streq(m, "include") || sp_streq(m, "prepend") || sp_streq(m, "send") || sp_streq(m, "__send__") ||
+            sp_streq(m, "public_send") || sp_streq(m, "const_set")));
+  }
+  if (any) {
+    x.top = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
+    for (int i = 0; i < nt->count; i++) x.top[i] = -1;
+    for (int i = 0; i < x.tn; i++) if (tb[i] >= 0) x.top[tb[i]] = i;
+    for (int i = 0; i < x.tn; i++) bic_mark(&x, tb[i]);
+    /* the names a nested header or an assignment gives another class, `class App::Integer` and `App::Integer = v`
+       too: a bare `Integer::Q` in a body may mean that one */
+    static const NodeKind hk[] = { NK_ClassNode, NK_ModuleNode, NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantTargetNode,
+                                   NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode, NK_ConstantPathTargetNode, NK_CallNode };
+    for (int h = 0; h < 9; h++)
+      NT_FOREACH_KIND(nt, hk[h], id) {
+        const char *nm = NULL;
+        if (h < 2) {
+          int cp = nt_ref(nt, id, "constant_path");
+          if (x.top[id] < 0 || (cp >= 0 && nt_ref(nt, cp, "parent") >= 0)) nm = bq_leaf(nt, cp);
+        }
+        else if (h < 5) nm = nt_str(nt, id, "name");
+        else if (h < 8) nm = bq_leaf(nt, hk[h] == NK_ConstantPathTargetNode ? id : nt_ref(nt, id, "target"));
+        else if (nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "const_set")) {
+          int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+          nm = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+        }
+        if (nm && !anh_has(&x.shadow, nm)) anh_add(&x.shadow, nm);
+      }
+    x.user_cg = rsc_may_define_const_get(nt, nt->count);
+    for (int i = 0; i < x.tn; i++) bic_walk(&x, tb[i], i, 0, 0);
+  }
+  for (int i = 0; i < x.n; i++) { free(x.v[i].h.own.v); free(x.v[i].h.ors.v); free(x.v[i].h.seen.v); }
+  free(x.v); free(x.top); anh_free(&x.shadow); free(tb); free(tfile);
+  return x.changed;
 }
 
 /* A bare constant read that the program defines nowhere, where a builtin of

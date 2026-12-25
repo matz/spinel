@@ -243,10 +243,10 @@ spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the ali
 == test/reject/alias_unplaced_unordered.rb [promote] rc=1
 spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/allocate_native_struct_class.rb [default] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/allocate_native_struct_class.rb [promote] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class

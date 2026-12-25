@@ -11177,6 +11177,17 @@ static void collect_block_param_names(Compiler *c, int blk, NameSet *out) {
   if (bprm >= 0 && nt_kind(nt, bprm) == NK_BlockParameterNode) { const char *nm = nt_str(nt, bprm, "name"); if (nm) nameset_add(out, nm); }
 }
 
+/* The locals a block starts nil at each run (emit_block_locals_reset), one
+   whose writes were all in a branch folded away among them. */
+static void collect_block_own_locals(Compiler *c, int blk, NameSet *out) {
+  int n = 0;
+  const char *const *names = nt_scope_locals(c->nt, blk, &n);
+  Scope *s = n ? comp_scope_of(c, blk) : NULL;
+  for (int i = 0; s && i < n; i++) {
+    LocalVar *lv = scope_local(s, names[i]);
+    if (lv && lv->type != TY_UNKNOWN) nameset_add(out, lv->name);
+  }
+}
 /* Collect every local name DEFINED inside a proc/fiber body INCLUDING nested
    blocks: local-variable writes plus the parameters of nested blocks. A nested
    block (`3.times { |i| ... }`) is inlined into the body's flat C function, so
@@ -11210,7 +11221,10 @@ static void collect_locals_deep(Compiler *c, int id, NameSet *out) {
       }
     }
   }
-  if (nt_is_block_kind(ty_k)) collect_block_param_names(c, id, out);
+  if (nt_is_block_kind(ty_k)) {
+    collect_block_param_names(c, id, out);
+    collect_block_own_locals(c, id, out);
+  }
   { int _ch; for (NtChildIter _ci = nt_children(c->nt, id); nt_child_next(c->nt, &_ci, &_ch); ) collect_locals_deep(c, _ch, out); }
 }
 
@@ -14344,6 +14358,7 @@ static void emit_proc_literal_here(Compiler *c, int create, Buf *b) {
   proc_collect_used(c, param_node, &used);
   proc_collect_body_locals(c, body, &used, &locals);
   proc_collect_body_locals(c, param_node, &used, &locals);
+  if (block_of_body(c, body) >= 0) collect_block_own_locals(c, block_of_body(c, body), &locals);
   if (!proc_classify_locals(c, bs, create, body, used, &params, &locals, &caps)) {
     free(params.v); free(used.v); free(locals.v); free(caps.v);
     return;

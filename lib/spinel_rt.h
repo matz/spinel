@@ -1417,8 +1417,6 @@ sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 /* ARGV as the general Array (sp_argf.h), in lib/sp_poly_cold.c */
 sp_PolyArray *sp_get_ARGV_poly(void);
 static const char *sp_program_name = SPL("");
-/* `$\ = s`: what Kernel#print writes after its arguments; NULL (nil) until assigned */
-static const char *sp_ors = NULL;
 
 /* ARGF: a pseudo-IO that reads the files named in ARGV in sequence, or stdin
    when ARGV is empty (a `-` filename also means stdin). The state is a single
@@ -1432,6 +1430,8 @@ sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* ty
 #ifndef SPINEL_EXT_HOST
 const char *sp_rs = NULL;
 int sp_rs_set = 0;
+/* `$\ = s`: what print writes after its arguments; NULL (nil) until assigned */
+const char *sp_ors = NULL;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST

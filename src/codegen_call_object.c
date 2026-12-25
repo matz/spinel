@@ -1155,7 +1155,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (ie_direct || ie_tramp) {
     int blk = nt_ref(nt, id, "block");
     /* the block forwarded is the enclosing method's own, whose sites' blocks
-       answer different kinds, on a receiver not dispatched by class: the
+       answer different kinds or one of which has a boxed receiver, on a
+       receiver not dispatched by class: the
        call is boxed (infer_call's instance_exec arm), so is this site's value */
     int ie_fwd_boxed = 0;
     /* the block spliced is the one the enclosing splice was given, so its
@@ -1165,7 +1166,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.arm.ie_poly_node != id && (recv < 0 || repr_as_ty(c, recv) != TY_POLY)) {
       Scope *fsc = comp_scope_of(c, id);
       int fmi = fsc ? (int)(fsc - c->scopes) : -1;
-      ie_fwd_boxed = fmi >= 0 && yield_value_diverges(c, fmi) && !node_is_scope_tail(c, fmi, id);
+      ie_fwd_boxed = fmi >= 0 && !node_is_scope_tail(c, fmi, id) && (yield_value_diverges(c, fmi) || yield_boxed_site(c, fmi));
     }
     /* `instance_exec(args, &b)` forwarding the enclosing (now-inlined) method's
        block param: the real block is the literal active at the inline splice,

@@ -6146,6 +6146,16 @@ TyKind yield_value_type(Compiler *c, int mi) {
   return result;
 }
 
+/* Does a call on a boxed receiver reach mi with its block: a site that runs mi as a function, where a typed
+   receiver's is spliced? */
+int yield_boxed_site(Compiler *c, int mi) {
+  YvtIndex *y = yvt_get(c);
+  YvtIt yit; yvt_it_init(c, &yit, mi);
+  for (int ii; (ii = yvt_it_next(&yit)) >= 0; )
+    if (yvt_may_reach(c, ii, mi) && yvt_poly_recv_may_reach(c, y->ids[ii], mi)) return 1;
+  return 0;
+}
+
 /* The tail expression of every literal block that can reach `mi`'s yield.
    This is yield_value_type's call-site scan answering with NODES instead of a
    unified type, because nilability is a property of the producing EXPRESSION,

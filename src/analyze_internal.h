@@ -452,6 +452,7 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
    (`...`, `&` of the block parameter) rather than a proc value of its own. */
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
+int yield_boxed_site(Compiler *c, int mi);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);

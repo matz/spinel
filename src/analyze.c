@@ -64296,14 +64296,16 @@ static void an_phase_value_types(Compiler *c) {
         if (ty_is_object(rt)) { int q = ty_object_class(rt); if (q >= 0 && q < c->nclasses) c->classes[q].is_value_type = 0; }
       }
       /* (...and a receiverless one in an instance method that calls itself, on self: `def with(&b) = (with() if c;
-         instance_eval(&b))` is a real function, not spliced at its sites) */
+         instance_eval(&b))` is a real function, not spliced at its sites; so is one a boxed receiver's call runs,
+         `k.new.with { }` with k a class value) */
       if (nm && is_instance_eval_family(nm) && recv < 0) {
         Scope *s = comp_scope_of(c, id);
         if (s && !s->is_cmethod && s->name && s->class_id >= 0 && s->class_id < c->nclasses &&
             c->classes[s->class_id].is_value_type) {
           NT_FOREACH_KIND(c->nt, NK_CallNode, q) {
-            if (nt_ref(c->nt, q, "receiver") >= 0 || !sp_streq(nt_str(c->nt, q, "name"), s->name) ||
-                comp_scope_of(c, q) != s) continue;
+            if (!sp_streq(nt_str(c->nt, q, "name"), s->name)) continue;
+            int qr = nt_ref(c->nt, q, "receiver");
+            if (qr >= 0 ? comp_ntype(c, qr) != TY_POLY : comp_scope_of(c, q) != s) continue;
             c->classes[s->class_id].is_value_type = 0;
             break;
           }

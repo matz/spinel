@@ -9789,6 +9789,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     /* (the builtin's answers, unless the class answers with a class method of its own, whose dispatch below types
        the call) */
     int own_cm = class_recv_user_cmethod(c, id, recv, name) >= 0;
+    int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+    if (own_rel && !own_cm) { *out = TY_POLY; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "nil?")) { *out = TY_BOOL; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "singleton_class?")) { *out = TY_BOOL; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "singleton_class") && nt_ref(nt, id, "block") < 0) { *out = TY_CLASS; return 1; }
@@ -9814,11 +9816,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "class_variables") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
-    if (sp_streq(name, "included_modules") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && sp_streq(name, "included_modules") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
     if (argc == 0 && sp_streq(name, "class")) { *out = TY_CLASS; return 1; }
     /* #superclass is a (nullable) class value: BasicObject's is the nil-class
        sentinel, carried within TY_CLASS (#2654). */
-    if (argc == 0 && sp_streq(name, "superclass")) { *out = TY_CLASS; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "superclass")) { *out = TY_CLASS; return 1; }
     /* a class method `===` of the program's own answers what it answers:
        named, that method's answer; a class value, boxed when one of them
        answers more than true or false */
@@ -9840,8 +9842,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int oci = class_recv_static_ci(c, recv);
       if (oci < 0 || call_target(c, id, oci, name, CT_CMETHOD, NULL) < 0) { *out = TY_POLY; return 1; }
     }
-    if (argc == 0 && sp_streq(name, "ancestors")) { *out = TY_POLY_ARRAY; return 1; }
-    if (argc == 0 && sp_streq(name, "subclasses")) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "ancestors")) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "subclasses")) { *out = TY_POLY_ARRAY; return 1; }
     if (argc == 1 && is_kind_query(name)) { *out = TY_BOOL; return 1; }
     /* the Class rows (Module#include?), unless the class answers with a
        class method of its own */

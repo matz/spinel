@@ -3131,6 +3131,9 @@ int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writ
 int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
+/* May the class value `node` answer Class's superclass, ancestors, subclasses or included_modules by a class method of the
+   program's own: the class it names has one, or some class does and the run decides which class it is? */
+int        class_relatives_own(Compiler *c, int call, int node, const char *name);
 /* the builtin reader's arity raise applies */
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */

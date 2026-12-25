@@ -12335,7 +12335,10 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
     int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (!kn) { free(st); return 0; }
-    if (!sp_streq(kn, "to") && !sp_streq(kn, "by")) { kw_key_inspect(kn, 1, iv, sizeof iv); kw_names_add(names, sizeof names, &nunk, iv); }
+    if (!sp_streq(kn, "to") && !sp_streq(kn, "by") && !kw_key_again(nt, els, i, en)) {
+      kw_key_inspect(kn, 1, iv, sizeof iv);
+      kw_names_add(names, sizeof names, &nunk, iv);
+    }
     if (subtree_has_side_effect(c, nt_ref(nt, els[i], "value"))) st[n++] = nt_ref(nt, els[i], "value");
   }
   if (!nunk) { free(st); return 0; }
@@ -49296,7 +49299,7 @@ static int enc_query(const Compiler *c, const NodeTable *nt, int id, const char 
   }
   if (!sp_streq(nm, "find") || ac != 1) return ENC_NONE;
   /* a literal name only: the constant it names */
-  const char *lit = sym_or_str_literal(nt, av[0]);
+  const char *lit = nt_kind(nt, av[0]) == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;   /* (a Symbol raises) */
   if (!lit) return ENC_NONE;
   if (!strcasecmp(lit, "utf-8") || !strcasecmp(lit, "utf8")) *cn = "UTF_8";
   else if (!strcasecmp(lit, "binary") || !strcasecmp(lit, "ascii-8bit")) *cn = "ASCII_8BIT";

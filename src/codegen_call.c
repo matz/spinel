@@ -18827,14 +18827,21 @@ static int emit_range_step_bad_stride(Compiler *c, int id, int recv, int arg,
    when the Enumerator runs (a blockless step held as an Array is made
    here, so it raises here too). 0 when the step's kind is not known to be one of
    these (a number, nil, a boxed value, an object of the program). */
-static int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
+static void emit_operand_stmt(Compiler *c, int n) {
+  Buf o; memset(&o, 0, sizeof o);
+  emit_expr_for_effect(c, n, &o);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "(void)(%s);\n", o.p ? o.p : "0");
+  free(o.p);
+}
+int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || !ty_is_numeric(repr_as_ty(c, recv)) || repr_of(c, recv).kind == RK_BOXED) return 0;
-  if (user_defines_or_reads(c, "step") || user_defines_or_reads(c, ">")) return 0;
+  if (recv < 0 || !ty_is_numeric(repr_as_ty(c, recv)) || user_defines_or_reads(c, "step")) return 0;
   int nc = 0; const int *nv = nt_call_args(nt, id, &nc);
   if (!nv) return 0;
-  int npos = 0, st = -1, by = -1;
+  int npos = 0, st = -1, by = -1, to = -1, nunk = 0;
+  char unknown[160] = "";
   for (int a = 0; a < nc; a++) {
     if (nv[a] < 0) return 0;
     NodeKind ak = nt_kind(nt, nv[a]);
@@ -18845,13 +18852,45 @@ static int emit_num_step_bad_step(Compiler *c, int id, Buf *b) {
         int key = els ? nt_ref(nt, els[e], "key") : -1;
         if (nt_kind(nt, key) != NK_SymbolNode) return 0;
         const char *knm = nt_str(nt, key, "value");
-        if (knm && sp_streq(knm, "by")) by = nt_ref(nt, els[e], "value");
+        if (!knm) return 0;
+        if (sp_streq(knm, "by")) by = nt_ref(nt, els[e], "value");
+        else if (sp_streq(knm, "to")) to = nt_ref(nt, els[e], "value");
+        else {   /* a keyword step does not take, refused ahead of the rest */
+          size_t ul = strlen(unknown);
+          if (ul + strlen(knm) + 4 > sizeof unknown || !*knm || (*knm >= '0' && *knm <= '9') || knm[strspn(knm, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")])
+            return 0;   /* (a name that needs quoting: the general path's) */
+          if (kw_key_again(nt, els, e, kn)) continue;
+          snprintf(unknown + ul, sizeof unknown - ul, "%s:%s", nunk++ ? ", " : "", knm);
+        }
       }
       continue;
     }
     if (npos++ == 1) st = nv[a];
   }
-  if (by >= 0) { if (st >= 0) return 0; st = by; }
+  /* the limit or the step given by position and by keyword: refused at the call, with a block or not */
+  const char *twice = to >= 0 && npos >= 1 ? "to is given twice" : by >= 0 && st >= 0 ? "step is given twice" : NULL;
+  char unk_msg[200];
+  if (nunk) {
+    snprintf(unk_msg, sizeof unk_msg, "unknown keyword%s: %s", nunk > 1 ? "s" : "", unknown);
+    twice = unk_msg;
+  }
+  if (twice) {
+    /* (each operand a statement of its own, so one that raises stops the ones after it) */
+    emit_operand_stmt(c, recv);
+    for (int a = 0; a < nc; a++) {
+      int kh = nt_kind(nt, nv[a]) == NK_KeywordHashNode, en = 0;
+      const int *els = kh ? nt_arr(nt, nv[a], "elements", &en) : NULL;
+      for (int e = 0; e < en; e++) emit_operand_stmt(c, nt_ref(nt, els[e], "value"));
+      if (!kh) emit_operand_stmt(c, nv[a]);
+    }
+    const char *tdv = default_value_from_compiler(c, repr_as_ty(c, id));
+    buf_puts(b, "({ ");
+    buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\"); %s; })", twice, tdv ? tdv : "0");
+    return 1;
+  }
+  /* (the rest reads the receiver's value and compares the step) */
+  if (repr_of(c, recv).kind == RK_BOXED || user_defines_or_reads(c, ">")) return 0;
+  if (by >= 0) st = by;
   if (st < 0 || repr_of(c, st).kind == RK_BOXED || node_may_be_nil(c, st)) return 0;
   TyKind at = repr_as_ty(c, st);
   const char *ecn = empty_container_class(c, st);

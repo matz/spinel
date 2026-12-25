@@ -17729,6 +17729,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           else if (kn && sp_streq(kn, "by")) { by_v = nt_ref(nt, els[e], "value"); by_first = to_v < 0; }
           else other = 1;
         }
+        if (sac == 2 && to_v >= 0 && !other) return 0;       /* step(limit, to: T) raises (emit_num_step_bad_step) */
         if (sac == 2 && to_v < 0) to_v = sav[0];   /* step(limit, by: B) */
         if (other && step_kw_unknown(c, nt, id, sargs)) { *changed = 1; return 1; }
         if (!other && by_v >= 0 && (to_v >= 0 || sac == 1)) {

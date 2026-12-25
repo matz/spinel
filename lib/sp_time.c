@@ -520,7 +520,9 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
   sp_time_check_args(mo, d, h, mi, s);
   struct tm tm;
   memset(&tm, 0, sizeof(tm));
-  tm.tm_year = (int)y - 1900;
+  /* (a year past what tm_year holds is not mktime's either) */
+  int fits = y >= INT_MIN + (int64_t)1900 && y <= INT_MAX;
+  tm.tm_year = fits ? (int)(y - 1900) : 0;
   tm.tm_mon  = (int)mo - 1;
   tm.tm_mday = (int)d;
   tm.tm_hour = (int)h;
@@ -528,7 +530,7 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
   tm.tm_sec  = (int)s;
   tm.tm_isdst = -1;
   tm.tm_wday = -1;
-  time_t e = mktime(&tm);
+  time_t e = fits ? mktime(&tm) : (time_t)-1;
   if (e == (time_t)-1 && tm.tm_wday == -1) {
     /* Not the -1 epoch: mktime refused the year (macOS, before 1900); resolve via localtime, twice to settle an offset change. */
     int64_t guess = sp_time_civil_epoch(y, mo, d, h, mi, s);
@@ -597,7 +599,7 @@ sp_Time sp_timev_new_utc(int64_t y, int64_t mo, int64_t d,
    zero ("-00:00") is UTC as well. Any other spelling is CRuby's ArgumentError
    naming the forms, and an offset of a day or more its "utc_offset out of
    range" (#3696, #3697, #3698). */
-int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
+static int64_t sp_time_zone_read(const char *z, int *is_utc_out) {
   *is_utc_out = 0;
   if (!z) sp_raise_cls("ArgumentError", "invalid time zone");
   size_t len = strlen(z);
@@ -633,13 +635,18 @@ int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
     if (n == 0) { *is_utc_out = 1; return 0; }
     n = -n;
   }
-  if (n <= -86400 || n >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
   return n;
 invalid: {
   SP_GC_ROOT_STR(z);
   sp_raise_cls("ArgumentError", sp_sprintf("\"+HH:MM\", \"-HH:MM\", \"UTC\" or \"A\"..\"I\",\"K\"..\"Z\" expected for utc_offset: %s", z));
   return 0;
 }
+}
+
+int64_t sp_time_zone_arg_off(const char *z, int *is_utc_out) {
+  int64_t n = sp_time_zone_read(z, is_utc_out);
+  if (n <= -86400 || n >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
+  return n;
 }
 
 /* Re-read a Time in the zone the argument names (#3698). */
@@ -690,12 +697,11 @@ sp_Time sp_timev_with_usec_f(sp_Time t, double usec) {
   return t;
 }
 
-/* Time.new(String): the fixed CRuby form "YYYY-MM-DD HH:MM:SS[.frac]" with
-   an optional " +HH:MM" / " -HH:MM" / " UTC" zone suffix. A date without a
-   time and any other shape raise CRuby's ArgumentError messages; anything
-   the grammar does not cover must be loud, never a guessed instant. A string
-   without a zone reads its fields in the default zone `dz`: 0 host-local,
-   1 UTC, 2 the fixed offset `doff` (Time.new(str, in: zone)). */
+/* Time.new(String) reads a year of four digits or more, then as many of "-MM", "-DD", " HH:MM:SS" and ".frac" as are
+   written (the time is all three fields or none), then one word that names the zone, with blanks around it. A string of
+   a year alone, or of a date and a zone, is a time; a date alone is not. Every other shape is CRuby's ArgumentError. A
+   string without a zone reads its fields in the default zone `dz`: 0 host-local, 1 UTC, 2 the fixed offset `doff`
+   (Time.new(str, in: zone)). */
 static sp_Time sp_timev_civil_dz(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t sec,
                                  int dz, int64_t doff) {
   if (dz == 1) return sp_timev_new_utc(y, mo, d, h, mi, sec);
@@ -703,103 +709,119 @@ static sp_Time sp_timev_civil_dz(int64_t y, int64_t mo, int64_t d, int64_t h, in
   return sp_timev_new(y, mo, d, h, mi, sec);
 }
 
-/* The time of a string Time.new reads, after the date: one blank or one
-   `T`, then HH:MM:SS with two digits each, as CRuby takes it. The length
-   read, or 0 when p is not that shape. */
-static int sp_time_str_hms(const char *p, int *h, int *mi, int *sec) {
-  if (*p != ' ' && *p != 'T') return 0;
-  p++;
-  for (int i = 0; i < 8; i++)
-    if (i == 2 || i == 5 ? p[i] != ':' : !(p[i] >= '0' && p[i] <= '9')) return 0;
-  *h = (p[0] - '0') * 10 + (p[1] - '0');
-  *mi = (p[3] - '0') * 10 + (p[4] - '0');
-  *sec = (p[6] - '0') * 10 + (p[7] - '0');
-  return 9;
+const char *sp_str_inspect(const char *s);
+const char *sp_sprintf(const char *fmt, ...);  /* generated TU */
+typedef struct {
+  int64_t year; int mon, mday, hour, min, sec;   /* (hour is -1 where no time is written) */
+  const char *frac; int nfrac;                   /* the fraction's digits, the first `prec` of them */
+  const char *zone; int nzone;
+} sp_TimeStr;
+/* The two digits of field `name` after *pp, one separator past it, at most `max` */
+static int sp_time_str_2(const char **pp, const char *name, int max) {
+  const char *p = *pp + 1;
+  if (!isdigit((unsigned char)p[0]) || !isdigit((unsigned char)p[1]) || isdigit((unsigned char)p[2])) {
+    char after[16] = "";
+    if (p[-1] == '-' || p[-1] == ':') snprintf(after, sizeof after, " after '%c'", p[-1]);
+    size_t left = strlen(p);
+    sp_raise_cls("ArgumentError", sp_sprintf("two digits %s is expected%s: %.*s", name, after,
+                                             (int)(left > 10 ? 10 : left) + 1, p - 1));
+  }
+  *pp = p + 2;
+  int v = (p[0] - '0') * 10 + (p[1] - '0');
+  if (v > max) sp_raise_cls("ArgumentError", sp_sprintf("%s out of range", name));
+  return v;
 }
-static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROOT_STR(s);
-  const char *sp_sprintf(const char *fmt, ...);  /* generated TU */
-  int y, mo, d, h, mi, sec, n = 0;
-  /* a year alone ("2021", "-44", "+12345") is Time.new(year), as CRuby
-     reads it: four digits at least, local midnight of January 1 */
-  { const char *q = s + (*s == '+' || *s == '-');
-    size_t nd = 0;
-    while (q[nd] >= '0' && q[nd] <= '9') nd++;
-    if (nd > 0 && q[nd] == 0) {
-      if (nd < 4) sp_raise_cls("ArgumentError", sp_sprintf("year must be 4 or more digits: %s", s));
-      int64_t yy = 0;
-      for (size_t i = 0; i < nd && i < 18; i++) yy = yy * 10 + (q[i] - '0');
-      if (*s == '-') yy = -yy;
-      return sp_timev_civil_dz(yy, 1, 1, 0, 0, 0, dz, doff);
+/* The minutes or the seconds after *pp, whose time began at `t0`: `prev` is the field before it */
+static int sp_time_str_ms(const char **pp, const char *t0, const char *prev, const char *name) {
+  const char *p = *pp;
+  int upto = (int)(p - t0) + (*p != 0);
+  if (*p == '.') sp_raise_cls("ArgumentError", sp_sprintf("fraction %s is not supported: %.*s", prev, upto, t0));
+  if (*p != ':') sp_raise_cls("ArgumentError", sp_sprintf("missing %s part: %.*s", name, (int)(p - t0) + 1, t0));
+  return sp_time_str_2(pp, name, 63);
+}
+static sp_TimeStr sp_time_str_read(const char *s, int64_t prec) {
+  sp_TimeStr r = { 0, 1, 1, -1, 0, 0, NULL, 0, NULL, 0 };
+  size_t len = strlen(s), nd = 0;
+  const char *p = s + (*s == '+' || *s == '-');
+  if (sp_str_byte_len(s) != len) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (!isdigit((unsigned char)*p) || isspace((unsigned char)s[len - 1]))
+    sp_raise_cls("ArgumentError", sp_sprintf("can't parse: %s", sp_str_inspect(s)));
+  for (; isdigit((unsigned char)p[nd]); nd++) {
+    r.year = r.year * 10 + (p[nd] - '0');
+    /* (its seconds from the epoch, in the zone it is of, fit a word) */
+    if (r.year > 292277000000) sp_raise_cls("NotImplementedError", "a Time past the year 292277000000 is not supported");
+  }
+  if (p + nd < s + 4)   /* (its sign counts, as CRuby has it) */
+    sp_raise_cls("ArgumentError", sp_sprintf("year must be 4 or more digits: %.*s", (int)(p + nd - s), s));
+  if (*s == '-') r.year = -r.year;
+  p += nd;
+  if (*p == 0) { r.hour = 0; return r; }
+  int day = 0;   /* (a time follows a whole date alone) */
+  if (*p == '-') {
+    r.mon = sp_time_str_2(&p, "mon", 15);
+    if (*p == '-') { r.mday = sp_time_str_2(&p, "mday", 31); day = 1; }
+  }
+  if (day && (*p == ' ' || *p == 'T') && isdigit((unsigned char)p[1])) {
+    const char *t0 = p + 1;
+    r.hour = sp_time_str_2(&p, "hour", 31);
+    r.min = sp_time_str_ms(&p, t0, "hour", "min");
+    r.sec = sp_time_str_ms(&p, t0, "min", "sec");
+    if (r.hour == 24 && (r.min || r.sec))   /* (24:00:00 alone is the next midnight) */
+      sp_raise_cls("ArgumentError", r.min ? "min out of range" : "sec out of range");
+    if (*p == '.') {
+      r.frac = ++p;
+      while (isdigit((unsigned char)p[r.nfrac]) && (prec < 0 || r.nfrac < prec)) r.nfrac++;
+      if (r.nfrac == 0) {
+        int cl = *p != 0;   /* (the character there, whole) */
+        while (cl && ((unsigned char)p[cl] & 0xC0) == 0x80) cl++;
+        sp_raise_cls("ArgumentError", sp_sprintf("subsecond expected after dot: %.*s", (int)(p - t0) + cl, t0));
+      }
+      while (isdigit((unsigned char)*p)) p++;
     }
   }
-  if (sscanf(s, "%4d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || n == 0)
-    sp_raise_cls("ArgumentError", sp_sprintf("can't parse: \"%s\"", s));
-  const char *p = s + n;
-  if (*p == 0)
-    sp_raise_cls("ArgumentError", "no time information");
-  /* the date and the time are apart by one blank, or by one `T`
-     ("2001-02-03T04:05:06", ISO 8601), as CRuby 3.3 and later read them */
-  n = sp_time_str_hms(p, &h, &mi, &sec);
-  if (n == 0)
-    sp_raise_cls("ArgumentError", sp_sprintf("can't parse: \"%s\"", s));
-  p += n;
-  int32_t nsec = 0;
-  if (*p == '.') {
-    p++;
-    int digits = 0;
-    int64_t frac = 0;
-    while (*p >= '0' && *p <= '9' && digits < 9) { frac = frac * 10 + (*p - '0'); p++; digits++; }
-    if (digits == 0)
-      sp_raise_cls("ArgumentError", sp_sprintf("can't parse: \"%s\"", s));
-    while (*p >= '0' && *p <= '9') p++;  /* sub-ns digits are beyond sp_Time */
-    while (digits < 9) { frac *= 10; digits++; }
-    nsec = (int32_t)frac;
+  while (isspace((unsigned char)*p)) p++;
+  r.zone = p;
+  while (*p && !isspace((unsigned char)*p)) p++;
+  r.nzone = (int)(p - r.zone);
+  while (isspace((unsigned char)*p)) p++;
+  if (*p) sp_raise_cls("ArgumentError", sp_sprintf("can't parse at: %s", p));
+  if (r.nzone == 0 && r.hour < 0) sp_raise_cls("ArgumentError", "no time information");
+  if (r.hour < 0) r.hour = 0;
+  return r;
+}
+static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff, int64_t prec) {SP_GC_ROOT_STR(s);
+  sp_TimeStr r = sp_time_str_read(s, prec);
+  if (r.nzone) {
+    int isu = 0;
+    const char *z = sp_sprintf("%.*s", r.nzone, r.zone); SP_GC_ROOT_STR(z);
+    doff = sp_time_zone_read(z, &isu);
+    dz = isu ? 1 : 2;
   }
-  /* (CRuby refuses a day past 31 before it reads the zone, a day 0 and the other fields after) */
-  if (d > 31) sp_raise_cls("ArgumentError", "mday out of range");
-  while (*p == ' ') p++;
-  if (*p == 0) {
-    /* no zone: the default one, host-local unless `in:` names another */
-    sp_time_check_fields(mo, d, h, mi, sec);
-    sp_Time t = sp_timev_civil_dz(y, mo, d, h, mi, sec, dz, doff);
-    t.tv_nsec = nsec;
-    return t;
+  sp_time_check_fields(r.mon, r.mday, r.hour, r.min, r.sec);
+  /* (a malformed zone is refused before the fields, one out of range after) */
+  if (doff <= -86400 || doff >= 86400) sp_raise_cls("ArgumentError", "utc_offset out of range");
+  sp_Time t = sp_timev_civil_dz(r.year, r.mon, r.mday, r.hour, r.min, r.sec, dz, doff);
+  int64_t sub = 0, below = 0, rd = 1;
+  for (int i = 0; i < 9; i++) sub = sub * 10 + (i < r.nfrac ? r.frac[i] - '0' : 0);
+  int nf = r.nfrac;
+  while (nf > 9 && r.frac[nf - 1] == '0') nf--;
+  if (nf > 18) sp_raise_cls("NotImplementedError", "a Time of more than 18 digits after the second is not supported");
+  for (int i = 9; i < nf; i++) { below = below * 10 + (r.frac[i] - '0'); rd *= 10; }
+  t.tv_nsec = (int32_t)sub;
+  if (below) {
+    int64_t a = rd, b = below;
+    while (b) { int64_t m = a % b; a = b; b = m; }
+    t.rn = below / a; t.rd = rd / a;
   }
-  if (strcmp(p, "UTC") == 0 || strcmp(p, "Z") == 0) {
-    sp_time_check_fields(mo, d, h, mi, sec);
-    sp_Time t = sp_timev_new_utc(y, mo, d, h, mi, sec);
-    t.tv_nsec = nsec;
-    return t;
-  }
-  int oh, om;
-  n = 0;
-  if ((*p == '+' || *p == '-') && sscanf(p + 1, "%2d:%2d%n", &oh, &om, &n) == 2 &&
-      n > 0 && p[1 + n] == 0) {
-    int64_t off = (int64_t)oh * 3600 + (int64_t)om * 60;
-    if (*p == '-') off = -off;
-    sp_time_check_fields(mo, d, h, mi, sec);
-    sp_Time t = sp_timev_new_off(y, mo, d, h, mi, sec, off);
-    t.tv_nsec = nsec;
-    return t;
-  }
-  sp_raise_cls("ArgumentError", sp_sprintf("can't parse: \"%s\"", s));
+  return t;
 }
 
-sp_Time sp_timev_parse(const char *s) { return sp_timev_parse_dz(s, 0, 0); }
+sp_Time sp_timev_parse(const char *s) { return sp_timev_parse_dz(s, 0, 0, 9); }
 /* Does the string form write its own zone? Then Time.new's `in:` is never
-   converted. A string the grammar refuses answers 0: the parse raises. */
-int sp_time_str_has_zone(const char *s) {
-  int y, mo, d, h, mi, sec, n = 0;
-  if (!s || sscanf(s, "%4d-%2d-%2d%n", &y, &mo, &d, &n) != 3 || n == 0) return 0;
-  const char *p = s + n;
-  n = sp_time_str_hms(p, &h, &mi, &sec);
-  if (n == 0) return 0;
-  p += n;
-  if (*p == '.') { p++; while (*p >= '0' && *p <= '9') p++; }
-  while (*p == ' ') p++;
-  return *p != 0;
-}
-sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff) { return sp_timev_parse_dz(s, dz, doff); }
+   converted. A string the grammar refuses raises here, ahead of that conversion. */
+int sp_time_str_has_zone(const char *s, int64_t prec) { return sp_time_str_read(s, prec).nzone > 0; }
+/* (`prec`: how many digits of the fraction count, Time.new's `precision:`; a negative one is no limit) */
+sp_Time sp_timev_parse_in(const char *s, int dz, int64_t doff, int64_t prec) { return sp_timev_parse_dz(s, dz, doff, prec); }
 
 sp_Time sp_timev_utc(sp_Time t) {
   t.is_utc = 1;
@@ -2274,7 +2296,7 @@ sp_Time *sp_time_in_zone_s(const sp_Time *t, const char *z) { return sp_time_ref
 sp_Time *sp_time_at_float(double epoch) { return sp_time_ref(sp_timev_at_float(epoch)); }
 sp_Time *sp_time_at_div(int64_t num, int64_t den) { return sp_time_ref(sp_timev_at_div(num, den)); }
 sp_Time *sp_time_parse(const char *s) { return sp_time_ref(sp_timev_parse(s)); }
-sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff) { return sp_time_ref(sp_timev_parse_in(s, dz, doff)); }
+sp_Time *sp_time_parse_in(const char *s, int dz, int64_t doff, int64_t prec) { return sp_time_ref(sp_timev_parse_in(s, dz, doff, prec)); }
 sp_Time *sp_time_s_httpdate(const char *s) { return sp_time_ref(sp_timev_s_httpdate(s)); }
 sp_Time *sp_time_s_rfc2822(const char *s) { return sp_time_ref(sp_timev_s_rfc2822(s)); }
 sp_Time *sp_time_s_xmlschema(const char *s) { return sp_time_ref(sp_timev_s_xmlschema(s)); }

@@ -4812,7 +4812,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
   if (recv >= 0 && sp_streq(name, "allocate")) {
     int oc = allocate_on_own_class(c, id);
     if (oc >= 0 && c->classes[oc].is_native_class)
-      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.");
+      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.");
     if (oc >= 0 && !class_is_exc_subclass(c, oc)) { emit_own_class_alloc(c, id, oc, b); return 1; }
   }
   if (recv >= 0 && sp_streq(name, "allocate") && argc == 0 && repr_as_ty(c, recv) == TY_CLASS &&
@@ -4834,7 +4834,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     /* a native struct's class has no pool for allocate to draw from: the
        C named one and did not build */
     if (acid >= 0 && c->classes[acid].is_native_class)
-      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.");
+      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.");
     if (acid >= 0) {
       char rcb[256];
       emit_obj_alloc_expr(c, acid, ctor_recv_rtid(c, acid, recv, rcb, sizeof rcb), b);

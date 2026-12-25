@@ -22348,7 +22348,12 @@ int desugar_print_last_line(Compiler *c) {
     nt_call_args(nt, id, &argc);
     if (argc != 0 || nt_ref(nt, id, "block") >= 0) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && infer_type(c, recv) != TY_IO) continue;
+    if (recv >= 0) {
+      TyKind rt = infer_type(c, recv);
+      /* (a StringIO's print too, which a package binds) */
+      if (rt != TY_IO && !(ty_is_object(rt) && c->classes[ty_object_class(rt)].is_native_class &&
+                           comp_native_method_find(c, ty_object_class(rt), "print", 1, 0) >= 0)) continue;
+    }
     if (own < 0) own = program_may_define_print(c);
     if (own) break;
     Scope *sc = comp_scope_of(c, id);

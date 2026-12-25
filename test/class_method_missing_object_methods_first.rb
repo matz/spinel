@@ -103,3 +103,9 @@ class Object; def mod_bar = "object"; end
 class Module; undef_method :mod_bar; end
 module ModRecv; def self.method_missing(n, *a) = "mm:#{n}"; end
 puts ModRecv.mod_bar
+# An Object def that may not run leaves the call to the hook on the run
+# where it did not.
+if ARGV.size > 0
+  class Object; def maybe_token = "object"; end
+end
+puts PrivSelf.maybe_token

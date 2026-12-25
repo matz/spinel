@@ -56866,8 +56866,11 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
       if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
     }
+    /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
+       rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
     if (!stop && oc >= 0 && oc < c->nclasses &&
-        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm))
+        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
+        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES)
       return 0;
   }
   return 1;

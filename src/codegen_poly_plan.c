@@ -3829,7 +3829,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       if (kwall >= 0) snprintf(kwpos, sizeof kwpos, "(_t%d->len > 0 ? 2 : 3)", kwall);
       else strcpy(kwpos, "2");
     }
-    called = emit_poly_callable_spread_prearm(c, name, splat_a, atmp, atmp_ty, T->atmp_h,
+    called = emit_poly_callable_spread_prearm(c, id, name, splat_a, atmp, atmp_ty, T->atmp_h,
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
   }
   else if (splat_a >= 0 && is_call_alias(name))

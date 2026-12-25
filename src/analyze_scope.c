@@ -7515,7 +7515,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
    builtin, where it otherwise resolved to the reopen's own `first`. */
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
-                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") ||
+                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") || sp_streq(cn, "Proc") ||
                 sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
@@ -12714,7 +12714,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        "abc".size is 3): the module's copy is shadowed, unless an alias the
        module or the class makes of it names it */
     if (own < 0 && is_builtin_reopen_name(c->classes[ci].name) &&
-        builtin_method_known(c->classes[ci].name, src->name) &&
+        /* (Proc's `call`, `[]`, `===` and `yield` take any count, so they
+           are in no fixed-arity row) */
+        (builtin_method_known(c->classes[ci].name, src->name) ||
+         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object"))) &&
         !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;
@@ -17654,7 +17657,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         const char *ivname = NULL;
         ivname = ivar_name_of(c->classes[mod_id].readers[r]);
         comp_ivar_intern(&c->classes[ci], ivname, IVS_INST);
-        comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
+        /* (one that is a method of its own is copied with the defs below) */
+        if (!elab_inst_attr_late(c, mod_id, c->classes[mod_id].readers[r])) comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
       }
       /* (its aliases too, as methods of the module: an entry of the class's
          alias table would answer behind the class's own method) */

@@ -5290,6 +5290,94 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
   return n;
 }
 
+/* `r.to_enum(NAME, *args)` whose name the run decides (a value read, a String, a splat that may hold it) names no
+   generator helper: it becomes, before any scope is built,
+     lambda { |__ter, __ten = :each, *__tea|
+       Enumerator.new { |__tey| __ter.__send__(__ten, *__tea) { |*__tev| __tey.yield(*__tev) } }
+     }.call(r, NAME, *args)
+   which calls the method the name has at each walk, as CRuby's Enumerator does. A size block that takes no
+   parameter goes on as Enumerator.new's. A program with a to_enum or enum_for of its own keeps the call. */
+static int te_name_at_run_time(const NodeTable *nt, int id) {
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac < 1 || nt_safe_nav(nt, id) || nt_int(nt, id, "te_size", 0)) return 0;
+  if (nt_kind(nt, av[0]) == NK_SymbolNode || te_method_name_read(nt, av[0])) return 0;
+  for (int j = 0; j < ac; j++)
+    if (nt_kind(nt, av[j]) != NK_SplatNode && nt_is_nonpos_arg_kind(nt_kind(nt, av[j]))) return 0;
+  return 1;
+}
+/* |*name| as the parameters of a block */
+static int te_rest_params(NodeTable *nt, const char *name) {
+  int r = nt_new_node(nt, "RestParameterNode"); nt_node_set_str(nt, r, "name", name);
+  int p = nt_new_node(nt, "ParametersNode"); nt_node_set_ref(nt, p, "rest", r);
+  int bp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, bp, "parameters", p);
+  return bp;
+}
+static int te_splat_read(NodeTable *nt, const char *name) {
+  int s = nt_new_node(nt, "SplatNode"); nt_node_set_ref(nt, s, "expression", te_lvread(nt, name));
+  return s;
+}
+static int te_req_param(NodeTable *nt, const char *name) {
+  int q = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, q, "name", name);
+  return q;
+}
+static int desugar_to_enum_run_time_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, own = -1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || !te_name_at_run_time(nt, id)) continue;
+    if (own < 0) own = program_makes_method(nt, n0, "to_enum") || program_makes_method(nt, n0, "enum_for");
+    if (own) return changed;
+    int blk = nt_ref(nt, id, "block"), size = -1, line = nt_int(nt, id, "node_line", 0), base = nt->count;
+    if (blk >= 0) {
+      if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 ||
+          own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) continue;
+      size = ast_builtin_lambda(nt, blk);
+    }
+    /* (names of its own: sites of one scope share its locals) */
+    char ter[32], ten[32], tea[32], tey[32], tev[32];
+    snprintf(ter, sizeof ter, "__ter_%d", id); snprintf(ten, sizeof ten, "__ten_%d", id);
+    snprintf(tea, sizeof tea, "__tea_%d", id); snprintf(tey, sizeof tey, "__tey_%d", id);
+    snprintf(tev, sizeof tev, "__tev_%d", id);
+    int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1)), recv = nt_ref(nt, id, "receiver");
+    for (int j = 0; j < ac; j++) av[j + 1] = av0[j];
+    av[0] = recv >= 0 ? recv : nt_new_node(nt, "SelfNode");
+    int evs = te_splat_read(nt, tev);
+    int step = te_call(nt, te_lvread(nt, tey), "yield", te_args1(nt, evs), -1);
+    int iblk = nt_new_node(nt, "BlockNode"), ibp = te_rest_params(nt, tev);
+    nt_node_set_ref(nt, iblk, "parameters", ibp);
+    int ib = te_stmts1(nt, step); nt_node_set_ref(nt, iblk, "body", ib);
+    int sa[2]; sa[0] = te_lvread(nt, ten); sa[1] = te_splat_read(nt, tea);
+    int send = te_call(nt, te_lvread(nt, ter), "__send__", ast_args(nt, sa, 2), iblk);
+    int eq = te_req_param(nt, tey), ep = nt_new_node(nt, "ParametersNode");
+    nt_node_set_arr(nt, ep, "requireds", &eq, 1);
+    int ebp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, ebp, "parameters", ep);
+    int eblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, eblk, "parameters", ebp);
+    int eb = te_stmts1(nt, send); nt_node_set_ref(nt, eblk, "body", eb);
+    int en = te_call(nt, te_const(nt, "Enumerator"), "new", size >= 0 ? te_args1(nt, size) : -1, eblk);
+    int lp = te_rest_params(nt, tea), lpp = nt_ref(nt, lp, "parameters"), lq = te_req_param(nt, ter);
+    nt_node_set_arr(nt, lpp, "requireds", &lq, 1);
+    int dv = nt_new_node(nt, "SymbolNode"); nt_node_set_str(nt, dv, "value", "each");
+    int oq = nt_new_node(nt, "OptionalParameterNode");
+    nt_node_set_str(nt, oq, "name", ten); nt_node_set_ref(nt, oq, "value", dv);
+    nt_node_set_arr(nt, lpp, "optionals", &oq, 1);
+    int lblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, lblk, "parameters", lp);
+    int lb = te_stmts1(nt, en); nt_node_set_ref(nt, lblk, "body", lb);
+    int lam = ast_builtin_lambda(nt, lblk);
+    for (int j = base; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    int args = ast_args(nt, av, ac + 1);
+    free(av);
+    nt_node_set_str(nt, id, "name", "call");
+    nt_node_set_ref(nt, id, "receiver", lam);
+    nt_node_set_ref(nt, id, "arguments", args);
+    nt_node_set_ref(nt, id, "block", -1);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `Enumerator.produce(init) { |prev| nxt }` -> a fiber-backed generator that
    yields init, then repeatedly applies the block. Rewritten (before the inference
    fixpoint, so the generator's block body is typed) to:
@@ -10945,6 +11033,23 @@ static int bam_kfn_owners(Compiler *c, const char *sym, const char **guards) {
     }
   return nguard;
 }
+/* The program's classes and modules that answer Kernel function sym with a singleton method of their own or an
+   inherited one (`def self.puts`), where the class may be a value: into ks[BAM_KFN_CLASSES], their count, -1 where
+   there are more or an answer is unsure. bam_kfn_owners names the classes whose instances do. */
+enum { BAM_KFN_CLASSES = 8 };
+static int bam_kfn_class_owners(Compiler *c, const char *sym, const char **ks) {
+  int n = 0;
+  /* (not an_user_defines_method, which asks for an instance's) */
+  for (int k = 0; an_scopes_named_first(c, sym) >= 0 && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || ci->core_slot >= 0 || ci->is_native_class) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, -1, k, sym, CT_CMETHOD, &ml) < 0 && !ml.unsure) continue;
+    if (n == BAM_KFN_CLASSES || ml.unsure) return -1;
+    ks[n++] = ci->name;
+  }
+  return n;
+}
 
 static const char *bool_value_class(const NodeTable *nt, int n);
 /* recv.method(:format): a Kernel function's name, which the receiver's class neither defines nor has from its
@@ -10966,7 +11071,7 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
   if (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &tml) >= 0 || tml.unsure) return 0;
   TyKind rt = infer_type(c, recv);
   const char *cname = NULL;
-  const char *guards[4];
+  const char *guards[4], *clsg[BAM_KFN_CLASSES];
   int nguard = 0;
   if (nt_int(nt, id, "bam_kfn_arm", 0)) return 0;
   if (rt == TY_POLY) {
@@ -10974,7 +11079,7 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
        one on an instance of a class with a method of its own of the name is that class's capture:
        `recv.is_a?(K) ? recv.public_method(:format) : raise(...)`) */
     if ((nguard = bam_kfn_owners(c, sym, guards)) < 0) return 0;
-    if (nguard && !nt_int(nt, id, "public_capture", 0)) return 0;
+    if (!nt_int(nt, id, "public_capture", 0) && (nguard || bam_kfn_class_owners(c, sym, clsg) != 0)) return 0;
     if (nt_int(nt, id, "public_capture", 0) && subtree_has_side_effect(c, recv)) return 0;
   }
   else if (ty_is_object(rt)) {
@@ -12483,11 +12588,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
        The call on the receiver alone raised NoMethodError for a private method on an Object. */
     int kfn_else = -1, kfn_arm = 1;
     {
-      const char *kg[4];
-      int nk = -1;
+      const char *kg[4], *kc[BAM_KFN_CLASSES];
+      int nk = -1, nkc = -1;
       if (poly_self && rt == TY_POLY && !bsm && !main_sg && !nt_int(nt, id, "public_capture", 0) &&
           nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
-          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0) {
+          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0 &&
+          (nkc = bam_kfn_class_owners(c, sym, kc)) >= 0) {
         /* (a fixed count fewer than the function takes, `m.call` of `x.method(:putc)`: CRuby's ArgumentError, as
            the bare call it stands for has no lowering of that count) */
         const char *kexp = nfwd != BAM_VARIADIC ? kernel_fn_too_few(sym, nfwd) : NULL;
@@ -12505,11 +12611,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_mark_builtin_call(nt, kfn_else);
         }
         int guard = -1;
-        for (int g = 0; g < nk; g++) {
+        for (int g = 0; g < nk + nkc; g++) {
           int zero = nt_new_node(nt, "IntegerNode");
           nt_node_set_int(nt, zero, "value", 0);
           int self0 = ast_call(nt, ast_lvar_read(nt, "__bam_r"), "[]", ast_args(nt, &zero, 1));
-          int t = te_call(nt, self0, "is_a?", te_args1(nt, te_const(nt, kg[g])), -1);
+          int t = te_call(nt, self0, g < nk ? "is_a?" : "equal?", te_args1(nt, te_const(nt, g < nk ? kg[g] : kc[g - nk])), -1);
           nt_mark_builtin_call(nt, t);
           if (guard < 0) { guard = t; continue; }
           int or = nt_new_node(nt, "OrNode");
@@ -12528,7 +12634,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_node_set_ref(nt, ifn, "predicate", guard);
           /* (a program's method of the name takes the call's block, as a wrapper with no such name hands it on
              below; the builtins' of these names read none) */
-          int own = an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
+          int own = nkc > 0 || an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
           nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
           nt_node_set_ref(nt, ifn, "subsequent", el);
           body = ast_stmts(nt, &ifn, 1);
@@ -17796,6 +17902,9 @@ static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, cons
         /* the spelling the program wrote, for a NoMethodError on nil */
         nt_node_set_str(nt, id, "written_name", "yield");
         nt_node_set_str(nt, id, "name", "call");
+        /* yield sends neither `call` nor `[]`: a program that redefines
+           either still runs the proc's own body here */
+        nt_mark_builtin_call(nt, id);
         *changed = 1;
       }
       return 1;
@@ -44508,7 +44617,13 @@ static void mark_nullable_int_locals(Compiler *c) {
     /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
     NT_FOREACH_KIND(nt, NK_ForNode, id) {
       int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
-      if (idx < 0 || coll < 0 || nt_kind(nt, idx) == NK_MultiTargetNode) continue;
+      if (idx < 0 || coll < 0) continue;
+      /* (the first variable of `for x, y in a` takes the element) */
+      if (nt_kind(nt, idx) == NK_MultiTargetNode) {
+        int ln = 0; const int *lefts = nt_arr(nt, idx, "lefts", &ln);
+        if (ln < 1) continue;
+        idx = lefts[0];
+      }
       const char *nm = nt_str(nt, idx, "name");
       Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
       LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;
@@ -57592,6 +57707,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (getenv("SPINEL_LOWER_ROWS_CHECK")) lower_rows_check(c->nt);   /* both shapes of a split call (the table mode sees the parse only) */
   AN_STEP_V("desugar_builtins", desugar_builtins(c));
   AN_STEP_V("desugar_reduce_runtime_symbol", desugar_reduce_runtime_symbol(c));   /* a.inject(i, s) -> a.inject(i) { |x, y| x.public_send(s, y) } */
+  AN_STEP_V("desugar_to_enum_run_time_names", desugar_to_enum_run_time_names(c));   /* r.to_enum(n) -> Enumerator.new { r.__send__(n) } */
   AN_STEP_V("desugar_to_enum_size_blocks", desugar_to_enum_size_blocks(c));   /* to_enum(:m) { size } -> to_enum(:m, lambda { size }) */
   /* `:m.to_proc.call(r, a)` -> `r.m(a)`, before the to_proc rewrite turns
      the receiver into the lambda (#3097); both ahead of the builtins/
@@ -58448,7 +58564,7 @@ static void an_phase_block_inline(Compiler *c) {
     if (pk == NK_CallNode) {
       const char *cn = nt_str(c->nt, p, "name");
       int r = nt_ref(c->nt, p, "receiver");
-      if (cn && sp_streq(cn, "call")) {
+      if (cn && sp_streq(cn, "call") && !comp_proc_call_redefined(c)) {
         if (r >= 0 && r < c->nt->count) blk_call_recv[r] = 1;
       }
       /* `blk.nil?` / `!blk` only ASK about the block; the block goes

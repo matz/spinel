@@ -43,6 +43,7 @@
    desugar's) have no fact and hold every class. */
 
 #include "analyze_internal.h"
+#include "cext_bridge.h"
 #include <limits.h>
 #include "builtin_names.h"
 #include "call_plan.h"
@@ -1225,6 +1226,17 @@ static int cf_open_self_cls(const Compiler *c, int k) {
          is_builtin_module_name(nm) || is_builtin_exception_name(nm);
 }
 static int cf_open_self(CF *f, int k) { return cf_open_self_cls(f->c, k); }
+/* a reopened builtin class (not a module) whose instances hold no value of the program's: an instance method
+   of it runs for its own instances only, where one of a mixin, of Object or of a container class may run for
+   any object */
+static int cf_scalar_builtin_class(Compiler *c, int k) {
+  static const char *const names[] = {"String", "Symbol", "Integer", "Float", "NilClass", "TrueClass", "FalseClass",
+                                      "Regexp", "Rational", "Complex", NULL};
+  const ClassInfo *ci = &c->classes[k];
+  if (!ci->name || ci->enclosing_class >= 0 || comp_class_is_module(c, ci)) return 0;
+  for (int i = 0; names[i]; i++) if (sp_streq(ci->name, names[i])) return 1;
+  return 0;
+}
 /* a Kernel function or a class body's declaration: a receiverless call
    whose answer does not come from self */
 static int cf_selfless_fn(const char *nm) {
@@ -7147,6 +7159,13 @@ static int cf_new_exec(CF *f, int id, int procs) {
    calls takes a block from elsewhere (`instance_exec(&pr)`). A method
    whose block parameter is stored or passed on as a value is taken as
    handing it on. */
+static int cf_exec_call(CF *f, const char *nm);
+/* does a C extension call by a literal name a method that runs a block under another self (its stubs) */
+static int cf_cext_execs(CF *f) {
+  for (int i = 0; i < f->c->n_cext_stubs; i++)
+    if (f->c->cext_stubs[i].key && cf_exec_call(f, f->c->cext_stubs[i].key)) return 1;
+  return 0;
+}
 static void cf_collect_exec(CF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -7170,6 +7189,9 @@ static void cf_collect_exec(CF *f) {
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       int mi = cf_owner_def(f, id, 1, NULL);
       if (mi < 0 || f->exec_esc[mi]) continue;
+      /* (a C extension's method hands its block to the C, which calls it with the block's own self where the
+         host is closed and calls no instance_exec or kin by name) */
+      if (cext_scope(c, mi) && cext_host_closed(c) && !cf_cext_execs(f)) continue;
       Scope *m = &c->scopes[mi];
       const char *nm = nt_str(nt, id, "name");
       if (!m->blk_param || !m->blk_param[0] || !nm || !sp_streq(nm, m->blk_param)) continue;
@@ -7941,7 +7963,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     /* a class or module the compiler supplies, or one of the runtime's the
        program reopens, runs for any object */
     if (c->classes[k].def_node >= 0 && nt_int(nt, c->classes[k].def_node, "node_bi", 0) != 0) cf_all(&f, f.self_el[k]);
-    if (cf_open_self(&f, k)) cf_all(&f, f.self_el[k]);
+    /* (of String or Integer: a builtin value, or an instance of a subclass the program defines, desc) */
+    if (cf_open_self(&f, k) && cf_scalar_builtin_class(c, k)) cf_add_set(&f, f.self_el[k], cf_bv_set(&f));
+    else if (cf_open_self(&f, k)) cf_all(&f, f.self_el[k]);
   }
   free(walk); free(seen);
   {

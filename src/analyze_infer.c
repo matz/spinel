@@ -9214,7 +9214,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     if (sp_streq(name, "clamp")) {
       if (argc == 2) {
         TyKind b0 = infer_type(c, argv[0]), b1 = infer_type(c, argv[1]);
-        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY) { *out = TY_POLY; return 1; }
+        /* (a Bignum or Rational bound too: the boxed clamp answers it, emit_op_int_clamp) */
+        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY || b0 == TY_BIGINT || b1 == TY_BIGINT ||
+            b0 == TY_RATIONAL || b1 == TY_RATIONAL) { *out = TY_POLY; return 1; }
       }
       { *out = TY_INT; return 1; }
     }
@@ -10968,8 +10970,10 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_STRING: case TY_INT: case TY_FLOAT:
     case TY_SYMBOL: case TY_RANGE: case TY_TIME:
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
-    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
+    case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC:
       oc_cn = core_of_type(rt); break;
+    case TY_CURRY:
+      oc_cn = CORE_PROC; break;
     case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
       if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
       break;
@@ -10980,6 +10984,11 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       if (oc_ci >= 0) {
         int oc_mi = call_target(c, id, oc_ci, name, 0, NULL);
         if (oc_mi >= 0 && rt == TY_IO && cplan_io_result(c, id, name).mixed) { *out = an_planned_call_ret(c, id, TY_POLY); return 1; }
+        /* (for a Proc, only what class Proc itself holds: a def of Object
+           the lookup climbs to stands behind Proc's own `call` or `arity`,
+           unless it is class Proc's `def`, folded there under a guard) */
+        if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci &&
+            (!comp_proc_method_redefined(c, name) || comp_proc_call_runs_itself(c, id, name))) oc_mi = -1;
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -11100,6 +11109,13 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
 
 /* A Method or Proc object (method(:x), bind_call, composition, call), with a boxed Time's strftime, which sits between them (infer_call_inner's rules, in their order) */
 static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind *out) {
+  /* a method class Proc holds itself (a prepended module's, an alias of
+     one) answers ahead of the builtin's below, as the emission does */
+  if (recv >= 0 && (rt == TY_PROC || rt == TY_CURRY) && !cplan_builtin_call(c, id)) {
+    int pci = comp_core_class(c, CORE_PROC);
+    int pmi = pci >= 0 ? call_target(c, id, pci, name, 0, NULL) : -1;
+    if (pmi >= 0 && c->scopes[pmi].class_id == pci && !cplan_reopen_runs_builtin(c, id, pmi)) { *out = an_user_call(c, id, pmi, UC_REOPEN, pci); return 1; }
+  }
   /* method(:sym) / <recv>.method(:sym) -> a bound Method object */
   if (name && sp_streq(name, "method") && method_sym_arg(c, id) != NULL &&
       (cplan_builtin_call(c, id) || !method_user_override_recv(c, id))) { *out = TY_METHOD; return 1; }
@@ -11242,6 +11258,11 @@ static int infer_method_proc_call(Compiler *c, int id, const NodeTable *nt, cons
        a real proc supplied per call site, so its result is poly uniformly --
        the same reason the YieldNode arm answers poly there. Typing it from any
        one site's block fixes the clone to that site (#3408). */
+    /* (a prepended `call` stands ahead of the block's body and answers
+       its own type; `yield`, marked the builtin's, sends no `call`) */
+    int omi = sp_streq(name, "call") && !cplan_builtin_call(c, id)
+              ? cplan_core_method(c, id, CORE_PROC, "call") : -1;
+    if (omi >= 0) { *out = c->scopes[omi].ret; return 1; }
     { *out = proc_call_ret(c, recv); return 1; }
   }
 
@@ -13984,7 +14005,10 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   {
     int aci = -1;
     if (recv >= 0) {
-      const char *bcn = builtin_class_of_type(infer_type(c, recv));
+      TyKind art = infer_type(c, recv);
+      /* (a Proc is named here alone: builtin_class_of_type leaves it out,
+         and its other askers would take `&pr` for a conversion) */
+      const char *bcn = art == TY_PROC || art == TY_CURRY ? "Proc" : builtin_class_of_type(art);
       if (bcn) aci = comp_builtin_class_named(c, bcn);
     }
     else {
@@ -16185,6 +16209,7 @@ TyKind infer_builtin_self(Compiler *c, int self_cls) {
      sp_PolyArray_length an sp_RbVal (#blank.rb) */
   if (sp_streq(cn, "Array"))   return TY_POLY;
   if (sp_streq(cn, "Hash"))    return TY_POLY;
+  if (sp_streq(cn, "Proc"))    return TY_POLY;
   if (sp_streq(cn, "Object"))  return TY_POLY;  /* dynamic: called on any receiver type */
   /* a Numeric reopen is called on any number -- an Integer, a Float --
      and takes self boxed, the arithmetic on it dispatching on the value */

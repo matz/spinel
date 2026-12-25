@@ -26,6 +26,13 @@ void emit_builtin_class_value(Compiler *c, const char *name, Buf *b) {
   else buf_printf(b, "((sp_Class){%d, SPL(\"%s\")})", builtin_class_val_id(name), name);
 }
 
+/* The same, as the initializer of an sp_Class in static data. */
+void emit_builtin_class_init(Compiler *c, const char *name, Buf *b) {
+  int k = cv_builtin_class_index(c, name);
+  if (k >= 0) buf_printf(b, "{%d}", k);
+  else buf_printf(b, "{%d, SPL(\"%s\")}", builtin_class_val_id(name), name);
+}
+
 /* The class value the builtin chain answers (a superclass), its C written
    as fmt: named as emit_builtin_class_value names a class, through the
    generated sp_cls_canon when the program reopens a builtin, so a reopened
@@ -8957,8 +8964,10 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_STRING: case TY_INT:
     case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
     case TY_TIME: case TY_THREAD: case TY_FIBER:
-    case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
+    case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC:
       oc_cn = core_of_type(rt); break;
+    case TY_CURRY:
+      oc_cn = CORE_PROC; break;
     /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
     case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
       if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
@@ -8969,6 +8978,10 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int oc_ci = rt == TY_IO ? io_reopen_class(c, id, name) : comp_core_class(c, oc_cn);
       if (oc_ci >= 0) {
         int oc_mi = cplan_method_target(c, id, oc_ci, name, 0, NULL);
+        /* (a def of Object is not class Proc's: the fallback below weighs it
+           against Proc's own, as the inference does) */
+        if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci &&
+            (!comp_proc_method_redefined(c, name) || comp_proc_call_runs_itself(c, id, name))) oc_mi = -1;
         if (oc_mi >= 0 && rt == TY_IO) { emit_io_reopen_call(c, id, recv, name, b); return 1; }
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
@@ -9051,8 +9064,10 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         /* (unplanned, not a name the receiver's builtin class or one ahead
            of Object answers: Integer's own <=> takes `1 <=> obj`, as the
            plan's cplan_root_reopen reads the lookup) */
-        const char *bcn = builtin_class_of_type(rt);
-        int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT));
+        const char *bcn = rt == TY_PROC || rt == TY_CURRY ? "Proc" : builtin_class_of_type(rt);
+        int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT)) &&
+                            !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
+                              !comp_proc_call_runs_itself(c, id, name));
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);

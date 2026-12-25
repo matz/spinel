@@ -8508,6 +8508,11 @@ int comp_new_receivers(Compiler *c, int own) {
   return n;
 }
 
+/* Does the program redefine Proc#call? The paths that run a proc's body
+   without sending `call` (a spliced block parameter, a boxed proc's native
+   arm, `&:call`) must then send it. A `def` in a reopened Proc is Object's
+   guarded method by now (desugar_builtin_reopen_methods, mo_guard); a
+   prepended module's stands in class Proc itself. */
 /* Does super id, Class#new (comp_super_is_class_new), answer a boxed value?
    Where a class below it can receive the call (comp_new_receivers), it
    answers an instance of that class, which an object of the method's class

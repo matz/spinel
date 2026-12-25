@@ -9692,6 +9692,15 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
                          : push_escape_widen(c, id, recv, 1, (TyKind)vt);
       continue;
     }
+    else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && !concat_scalar && rk == NK_YieldNode) {
+      /* `yield << 7`: the Arrays the callers' blocks answer take the store where they are built
+         (widen_boxed_array_sources), typed or boxed as the yield is */
+      TyKind yt = infer_type(c, recv);
+      if (vt != TY_UNKNOWN && !g_infer_optimistic && (yt == TY_POLY || (ty_is_array(yt) && yt != TY_POLY_ARRAY &&
+          !ty_is_ptr_array(yt) && ty_array_elem(yt) != vt)) && push_widens_arrays(nt, id, (TyKind)vt))
+        changed |= widen_boxed_array_sources(c, recv, (TyKind)vt, 0);
+      continue;
+    }
     else if (is_idx_write && !is_push && !is_splice && rk == NK_HashNode) {
       /* (a Hash literal's, `{a: 1}.tap { |h| h["s"] = 2 }`, as a call's) */
       changed |= widen_call_recv_hash(c, recv, (TyKind)kt, (TyKind)vt);
@@ -20970,6 +20979,18 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   NodeKind vk = nt_kind(nt, v);
   int cond = vk == NK_IfNode || vk == NK_UnlessNode || vk == NK_CaseNode || vk == NK_CaseMatchNode || vk == NK_OrNode ||
              vk == NK_AndNode || vk == NK_BeginNode || vk == NK_RescueModifierNode || vk == NK_ParenthesesNode;
+  /* a yield's value: the arrays the blocks of the method's callers answer, with their `next`s', where they are
+     built (`v = yield; v << 0` over `{ [1.5] }` and `{ ["a"] }`) */
+  if (vk == NK_YieldNode) {
+    Scope *sc = comp_scope_of(c, v);
+    if (!sc) return 0;
+    int tl[32], saved = yield_block_tails_next, ch = 0;
+    yield_block_tails_next = 1;
+    int n = yield_block_tails(c, (int)(sc - c->scopes), tl, 32);
+    yield_block_tails_next = saved;
+    for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, tl[i], elem, depth + 1);
+    return ch;
+  }
   if (ty_is_array(vt) && !cond) {
     if (vt == TY_POLY_ARRAY || ty_is_ptr_array(vt) || elem == ty_array_elem(vt)) return 0;
     /* a new Array a builtin answers (`{a: s.bytes}`) is held by its box
@@ -29152,7 +29173,7 @@ int type_block_rest_params(Compiler *c) {
    that DO bind rest (map/collect, select/reject/filter, each/reverse_each,
    each_with_index, times/upto/downto/step, find/detect via their own
    emitters) are deliberately absent from this list. */
-void check_block_rest_support(Compiler *c) {
+int block_rest_unbound_name(const char *nm) {
   static const char *const no_rest[] = {
     "flat_map", "collect_concat", "sort_by", "min_by", "max_by", "group_by",
     "partition", "sum", "count", "all?", "any?", "none?", "one?",
@@ -29161,6 +29182,10 @@ void check_block_rest_support(Compiler *c) {
     "index", "cycle", "each_entry", "flat_map!", "sort_by!", "map!",
     "collect!", "select!", "reject!", "keep_if", "delete_if", "bsearch",
     NULL };
+  for (int k = 0; nm && no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) return 1;
+  return 0;
+}
+void check_block_rest_support(Compiler *c) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int blk = nt_ref(nt, id, "block");
@@ -29169,9 +29194,7 @@ void check_block_rest_support(Compiler *c) {
     if (!rn || !*rn) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm) continue;
-    int hit = 0;
-    for (int k = 0; no_rest[k]; k++) if (sp_streq(nm, no_rest[k])) { hit = 1; break; }
-    if (!hit) continue;
+    if (!block_rest_unbound_name(nm)) continue;
     if (an_adjacent_predicate_mode(c, id)) continue;
     int recv = nt_ref(nt, id, "receiver");
     TyKind rt = recv >= 0 ? comp_ntype(c, recv) : TY_UNKNOWN;

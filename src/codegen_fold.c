@@ -4530,6 +4530,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      call's slot holds its nil (a block value that is a Proc call's) */
   else if (oint_kind(acc_ty) && repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
   /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
+  /* (into a slot that holds its nil, an Integer or Float that may be nil: its oint, a nil kept) */
+  else if (acc_ty == TY_POLY && repr_of(c, id).kind == RK_OPT && oint_kind(repr_as_ty(c, id)))
+    buf_printf(b, "%s(_t%d); })", oint_unbox(repr_as_ty(c, id)), tacc);
   else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_as_ty(c, id) != TY_UNKNOWN) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     emit_unbox_text(c, repr_as_ty(c, id), accn, b);
@@ -6709,8 +6712,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* a lone rest takes the step's values */
     if (has_rest2 && !gather2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
-                 rename_local(restn2), tpair2, trecv2, ti2, tpair2);
+      emit_local_ref(c, block, restn2, g_pre);
+      buf_printf(g_pre, " = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+                 tpair2, trecv2, ti2, tpair2);
     }
     /* a `next <v>` answers for this element: the body writes a slot and the
        push below reads it, where the bare `continue` of a tail read skipped

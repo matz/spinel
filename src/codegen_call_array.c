@@ -137,7 +137,7 @@ int array_fill_boxes_handle(Compiler *c, int id, int fill) {
    `bp` (renamed): a slot that holds its nil (RK_OPT, a number array
    whose elements can be nil) takes the element with it, where a plain read
    wrote an sp_int into the sp_oint (#9204). */
-static void emit_bsearch_param(Compiler *c, int block, const char *bp, const char *k, TyKind rt,
+static void emit_bsearch_param(Compiler *c, int recv, int block, const char *bp, const char *k, TyKind rt,
                                int trecv, int tmid, int live) {
   Scope *bsc = comp_scope_of(c, block);
   LocalVar *lv = bsc ? scope_local(bsc, block_param_name(c, block, 0)) : NULL;
@@ -156,6 +156,16 @@ static void emit_bsearch_param(Compiler *c, int block, const char *bp, const cha
       buf_printf(g_pre, "lv_%s = %s;\n", bp, u.p ? u.p : src);
       free(u.p);
     }
+    return;
+  }
+  /* (a boxed slot, the block's parameter one a send by a run-time name shares among its arms: the element boxed) */
+  if (slot.kind == RK_BOXED && rt != TY_POLY_ARRAY) {
+    char an[24], ix[24];
+    Buf eb = {0};
+    snprintf(an, sizeof an, "_t%d", trecv); snprintf(ix, sizeof ix, "_t%d", tmid);
+    emit_elem_boxed_text(c, recv, rt, an, ix, &eb);
+    buf_printf(g_pre, "lv_%s = %s;\n", bp, eb.p ? eb.p : "sp_box_nil()");
+    free(eb.p);
     return;
   }
   if (slot.kind == RK_OPT) {
@@ -212,7 +222,7 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(g_pre, "while (_t%d < _t%d) {\n", lo, hi);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
-  if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid, live);
+  if (bp) emit_bsearch_param(c, recv, block, bp, k, rt, trecv, mid, live);
   else if (block_rest_name(c, block) && *block_rest_name(c, block)) {
     /* (a rest, `|*v|`, takes the probed element as the one value: bound to nothing, its reads were nil) */
     Buf eb = {0};

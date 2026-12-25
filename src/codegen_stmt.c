@@ -13761,7 +13761,13 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       /* get the outer element as a poly value for inner destructuring */
       if (k) { /* typed array: box the element to poly */
         char el[96]; typed_elem_getf(el, sizeof el, ct, k, "_t%d, _t%d", ta, ti);
-        buf_printf(b, "sp_RbVal _t%d = sp_box_%s(%s);\n", tv, sp_streq(k,"Int")?"int":sp_streq(k,"Float")?"float":"str", el);
+        if (ct == TY_FLOAT_ARRAY)   /* (the slot is in range: only its nil mark is tested) */
+          buf_printf(b, "sp_RbVal _t%d = sp_FloatArray_elem_nil(_t%d, _t%d) ? sp_box_nil() : sp_box_float(_t%d->data[_t%d]);\n", tv, ta, ti, ta, ti);
+        else if (ty_is_num_array(ct))
+          buf_printf(b, "sp_RbVal _t%d = sp_%sArray_box_elem(_t%d, _t%d);\n", tv, k, ta, ti);
+        else {
+          buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed_text(c, ty_array_elem(ct), el, b); buf_puts(b, ";\n");
+        }
       }
       else
         buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);\n", tv, ta, ti);
@@ -16915,6 +16921,12 @@ typedef struct { int attr, mi, def_class, api, iv, pt_h, ivt_h; TyKind pt, ivt; 
 static int writer_arm_of(Compiler *c, int bw_site, int k, const char *base, TyKind at, int fresh, WriterArm *w) {
   *w = (WriterArm){ .api = -1, .iv = -1, .pt = TY_POLY, .ivt = at };
   w->attr = cplan_boxed_writer_of(c, bw_site, k, base, &w->mi, &w->def_class);
+  /* (an attr of the reopened Object, which the chain of a class of the
+     program does not list: -2, an arm that says so) */
+  int obj = comp_core_class(c, CORE_OBJECT);
+  if (w->attr < 0 && obj >= 0 && k != obj && class_is_builtin_reopen(c, obj) && !class_is_builtin_reopen(c, k) &&
+      c->classes[k].instantiated && !comp_class_is_module(c, &c->classes[k]) && comp_is_writer(&c->classes[obj], base))
+    return -2;
   if (w->attr < 0) return -1;
   if (!w->attr) {
     Scope *arm = &c->scopes[w->mi];
@@ -17058,6 +17070,11 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     }
     WriterArm wa;
     int takes = writer_arm_of(c, bw_site, k, base, at, fresh, &wa);
+    if (takes == -2) {
+      buf_printf(b, " case %d: sp_raise_cls(\"NotImplementedError\", \"spinel: an attribute writer of the reopened Object"
+                    " called on an instance of a class of the program\"); break;", k);
+      continue;
+    }
     if (takes < 0) continue;
     int kmi = wa.mi, wmdc = wa.def_class, writer_wins = wa.attr;
     /* (beside a method dispatch's own arms: only the classes it has none for) */
@@ -17067,6 +17084,17 @@ void emit_boxed_writer_arms_h(Compiler *c, const char *base, const char *nm,
     if (!writer_wins && g_arm.builtin_arm) continue;
     /* (a class whose writer cannot take the value: writer_arm_of) */
     if (!takes) continue;
+    /* (an attr of the reopened Object, `private attr_writer :x` left an attr:
+       the builtin Object has no field, its ivars are in its table, where its
+       readers look) */
+    if (writer_wins && class_is_builtin_reopen(c, k)) {
+      if (k != comp_core_class(c, CORE_OBJECT) || box_tv < 0) continue;
+      buf_printf(b, " case %d: case SP_BUILTIN_OBJECT: sp_Object_ivar_set((sp_Object *)%s, sp_sym_intern(\"@%s\"), ", k, objp, base);
+      if (at == TY_POLY) buf_puts(b, src);
+      else emit_boxed_repr(c, repr_rendered(c, at, at_h), src, b);
+      buf_puts(b, "); break;");
+      continue;
+    }
     if (!writer_wins) {
       Scope *arm = &c->scopes[kmi];
       TyKind pt = wa.pt;

@@ -16479,6 +16479,14 @@ int num_arg_cannot_coerce(Compiler *c, int id, int arg) {
   TyKind t = repr_of(c, arg).as_ty;
   return ty_is_object(t) && cplan_implied_target(c, id, arg, ty_object_class(t), "coerce", 0, NULL) < 0;
 }
+/* ...or a value of a builtin class with no #coerce, typed so (a String, a
+   Symbol, nil, a boolean, an Array, a Hash or a Range) */
+static int num_arg_plain_no_coerce(Compiler *c, int arg) {
+  Repr r = repr_of(c, arg);
+  TyKind t = r.as_ty;
+  return r.kind != RK_BOXED && (t == TY_STRING || t == TY_SYMBOL || t == TY_NIL || t == TY_BOOL ||
+                                ty_is_array(t) || ty_is_hash(t) || ty_is_range(t));
+}
 /* `recv <op> arg` raising CRuby's "<arg> can't be coerced into <into>" after
    both operands ran, as an expression of the number's C type ctype */
 static void emit_coerce_type_error(Compiler *c, int recv, int arg, const char *into, const char *ctype, Buf *b) {
@@ -16774,10 +16782,10 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
   if (rt == TY_STR_RANGE && recv >= 0 && emit_builtin_op_tmp(c, id, recv, rt, name, ++g_tmp, b)) return 1;
 
   /* An Integer's or a Float's div, modulo, divmod, pow, ceildiv, fdiv, quo or
-     remainder given an object of a class with no #coerce: CRuby's coerce
+     remainder given an object or a builtin value with no #coerce: CRuby's coerce
      failure, which names the object's class; its #to_int is not asked */
   if (recv >= 0 && argc == 1 && (rt == TY_INT || rt == TY_FLOAT) && !repr_of(c, recv).big &&
-      num_arg_cannot_coerce(c, id, argv[0]) &&
+      (num_arg_cannot_coerce(c, id, argv[0]) || num_arg_plain_no_coerce(c, argv[0])) &&
       (sp_streq(name, "div") || sp_streq(name, "modulo") || sp_streq(name, "divmod") || sp_streq(name, "fdiv") ||
        sp_streq(name, "remainder") || sp_streq(name, "quo") ||
        (rt == TY_INT && (sp_streq(name, "pow") || sp_streq(name, "ceildiv"))))) {
@@ -33626,7 +33634,7 @@ int emit_respond_to_by_cls(Compiler *c, int id, int recv, int cid, int nil_obj, 
    families word the TypeError differently. A shift converts its count
    (to_int): "no implicit conversion of true into Integer". &, | and ^
    coerce their operand, and name it as a failed coerce does: nil, true,
-   false, a Symbol and a Float by inspect, anything else by its class ("true
+   false, a Symbol and a Float by inspect, anything else (a Range too) by its class ("true
    can't be coerced into Integer", as `1 + true` already said). The operand
    is evaluated, and the call's slot takes its own default: a boxed one under
    --int-overflow=promote. A Class or Module operand fails the same way
@@ -33646,7 +33654,7 @@ int emit_int_operand_fail(Compiler *c, int id, int recv, int arg, int is_shift, 
     return 1;
   }
   if (!((at == TY_FLOAT && !is_shift) || at == TY_STRING || at == TY_NIL || at == TY_SYMBOL ||
-        at == TY_BOOL || at == TY_CLASS || ty_is_array(at) || ty_is_hash(at))) return 0;
+        at == TY_BOOL || at == TY_CLASS || ty_is_array(at) || ty_is_hash(at) || ty_is_range(at))) return 0;
   int ta = ++g_tmp;
   const char *nm = nt_str(c->nt, id, "name");
   /* a receiver that can be nil answers nil's boolean there: `&` false, `|`

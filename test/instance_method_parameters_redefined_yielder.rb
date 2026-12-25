@@ -32,3 +32,11 @@ class Buf
   def __spinel_reinit(x) = x
 end
 p parameters_of(Buf, %i[__spinel_reinit x][ARGV.size])
+
+class Base
+  def plain(a, b = 1) = a
+end
+class Named < Base
+  alias_method :"plain#also", :plain
+end
+p parameters_of(Named, [:"plain#also", :x][ARGV.size])

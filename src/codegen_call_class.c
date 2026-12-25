@@ -11281,7 +11281,7 @@ void emit_refl_im_params(Compiler *c, Buf *b) {
       if (!qm || c->scopes[s].class_id < 0 || c->scopes[s].is_cmethod) continue;
       /* (nor a name of the compiler's own, a yielding method's clone `flush#pf`: no program asks for it, and its row
          read version cells the program does not declare) */
-      if (strchr(qm, '#') && name_is_synth_method(c, qm)) continue;
+      if (strstr(qm, "#pf") && name_is_synth_method(c, qm)) continue;
       int dup = 0;
       for (int i = 0; i < nseen && !dup; i++) dup = sp_streq(seen[i], qm);
       if (dup) continue;

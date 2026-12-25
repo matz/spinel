@@ -22736,6 +22736,17 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
   }
   return why;
 }
+/* See call_plan.h. */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc) {
+  int fresh = 0;
+  TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
+  if (fresh) {
+    int fa = 0; (void)call_args(c->nt, recv, &fa);
+    const char *why = cbi_identity_refusal(c, id, recv, ht);
+    return !why && fa > 1 ? "Hash.new takes one default here" : why;
+  }
+  return argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
+}
 
 ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
   NodeKind ek = nt_kind(nt, enc);
@@ -23065,17 +23076,10 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_COMPARE_BY_ID: {
     TyKind rt = comp_recv_type(c, recv);
     if (ty_is_hash(rt) && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
-      int fresh = 0;
-      TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
-      const char *cbi_why = NULL;
-      if (fresh) {
-        int fa = 0; (void)call_args(nt, recv, &fa);
-        cbi_why = cbi_identity_refusal(c, id, recv, ht);
-        if (!cbi_why && fa > 1) cbi_why = "Hash.new takes one default here";
-      } else {
-        cbi_why = argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
-      }
-      if (cbi_why) {
+      const char *cbi_why = cplan_cbi_why(c, id, recv, rt, argc);
+      /* (an arm of a run-time name's dispatch raises NotImplementedError where it runs, emit_hash_compare_by_identity:
+         the rest of the program goes on) */
+      if (cbi_why && !nt_int(nt, id, "dyn_arm", 0)) {
         snprintf(buf, cap, "Hash#compare_by_identity (identity-keyed hashing): %s", cbi_why);
         why = buf;
       }

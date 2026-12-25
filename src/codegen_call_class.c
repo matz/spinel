@@ -6984,6 +6984,14 @@ static int some_class_own_cmethod_eqq(Compiler *c, int row) {
 
 /* See codegen_internal.h. */
 int class_value_may_own_eqq(Compiler *c, int row) { return some_class_own_cmethod_eqq(c, row); }
+/* See codegen_internal.h. */
+int class_value_eqq_uncalled(Compiler *c, int row) {
+  int host = row >= 0 ? ic_operand_host(c, row) : -1;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((row < 0 || cls_value_reaches(c, row, k)) && class_any_cmethod_eqq(c, host, row, k) >= 0 &&
+        class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
+  return 0;
+}
 
 /* `<class value> === subject` where a class has its own class method `===`: a switch on the class value clv (the
    node recv) whose arm for each such class calls the method with sref (of type at, oref its sp_oint when it may

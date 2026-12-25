@@ -56,6 +56,7 @@
    an object the loop made (such a String, an Array) is written at one place
    only, since each place's node is a new object (ct_objects_written_once).
    Anything else leaves the loop as written. */
+#include "sp_strtab.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -830,19 +831,26 @@ int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth) 
   return m->ans;
 }
 
+/* Is node id a def, an alias or a definer call of `meth`, as ct_method_defined counts them? */
+int ct_node_binds(const NodeTable *nt, int id, const char *meth) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return ct_eq(nt_str(nt, id, "name"), meth);
+  if (k == NK_AliasMethodNode) return ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth);
+  return k == NK_CallNode && ct_call_names(nt, id, meth);
+}
+
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan
    can't read (ct_call_names), directly or through a send. Asked of the methods
    that run whatever class the receiver is: a hook CRuby calls (inherited,
    const_added) or a method a module of the program may override for itself
    (const_set, instance_variable_set). */
-int ct_method_defined(const NodeTable *nt, const char *meth) {
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode && ct_eq(nt_str(nt, id, "name"), meth)) return 1;
-    if (k == NK_AliasMethodNode && ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) return 1;
-    if (k == NK_CallNode && ct_call_names(nt, id, meth)) return 1;
-  }
+int ct_method_defined(const NodeTable *nt, const char *meth) { return ct_method_defined_from(nt, meth, 0); }
+
+/* ct_method_defined among the nodes from `from` on */
+int ct_method_defined_from(const NodeTable *nt, const char *meth, int from) {
+  for (int id = from; id < nt->count; id++)
+    if (ct_node_binds(nt, id, meth)) return 1;
   return 0;
 }
 
@@ -1301,23 +1309,32 @@ static int ct_try_loop(NodeTable *nt, int **parent, int *pcount, const int *befo
    not hold */
 /* self's instance variables a class body's statements leave (#10788):
    each name's value (known 0: not known); one not listed is unset, or not
-   known when open */
-typedef struct { char *name; Mv v; unsigned char known; } CtIv;
-typedef struct { CtIv *iv; int n, cap; unsigned char open; } CtIvs;
+   known when open. held: a block that is kept may write it (CT_HELD_WRITE),
+   or change the object it holds (CT_HELD_OBJ), at any time after. shared:
+   a macro's run wrote it, whose object another one may hold too */
+enum { CT_HELD_WRITE = 1, CT_HELD_OBJ = 2 };
+typedef struct { char *name; Mv v; unsigned char known, held, shared; } CtIv;
+/* held: code that is kept may write any of them at any time after. lent: a
+   local, a constant or an object may hold what one of them did (`x = @other`),
+   which a later statement can run a method on */
+typedef struct { CtIv *iv; int n, cap; unsigned char open, held, lent; } CtIvs;
 
 struct CtMacroFacts {
   int *parent, count;
   CtRan *ran;
   unsigned char *changed;
   int n, cap;
-  char **made;
-  int nmade, cmade;
+  SpStrSet made;
   /* a macro call left as written whose run the evaluator followed, and
      the instance variables of self it writes when it runs */
   int *scall; CtIvs *sw; int nscall, cscall;
   /* the state before the last call followed (ct_class_state): class,
      statement list, the call's index there */
   int c_cls, c_list, c_j; unsigned char c_ok; CtIvs c_st;
+  /* and the state before the statement of a class body that held the last
+     call followed there: the body's place among the class's (b_open), the
+     statement's in it (b_at) and the statement (-1: none) */
+  int b_cls, b_open, b_at, b_stmt; CtIvs b_st;
   /* the class whose state is followed, and the point it is followed to:
      a call on another receiver reaches its instance variables through a
      method of its singleton the record holds there */
@@ -1325,7 +1342,16 @@ struct CtMacroFacts {
   /* the constant nodes by leaf name, for the table loops the walk runs
      (ct_const_idx), made when the first loop asks */
   CtConstIdx *cidx;
+  /* the names code of the program's calls on another receiver, those it
+     spells anywhere, as a method it defines is, and those that are both
+     (ct_ivs_far); far_cls: the last class one of them reaches, + 1 */
+  SpStrSet fars, spelled; const char **both; int nboth, cboth, far_count, far_cls; unsigned char far;
+  /* the instance variables the last statements asked about may touch
+     (ct_macro_touches): each by its node, until the next edit */
+  struct CtTouch *touch; int ntouch, ctouch;
+  struct CtTab *tab;   /* what each method of the program touches (CtTab) */
 };
+typedef struct CtTouch { int stmt, cls, n, cap, any; const char **iv; unsigned char *wr; } CtTouch;
 
 /* The nodes [0, count) of the walk's map that write, target, read or
    define a constant (a class or module header) or call const_set, by leaf
@@ -1450,17 +1476,27 @@ static void ct_ivs_free(CtIvs *s) {
   memset(s, 0, sizeof *s);
 }
 
+static void ct_tab_free(struct CtTab *t);
 void ct_macro_facts_free(struct CtMacroFacts *f) {
   if (!f) return;
   for (int i = 0; i < f->nscall; i++) ct_ivs_free(&f->sw[i]);
   free(f->scall); free(f->sw);
-  ct_ivs_free(&f->c_st);
+  ct_ivs_free(&f->c_st); ct_ivs_free(&f->b_st);
   for (int i = 0; i < f->n; i++) { free((char *)f->ran[i].cls); free((char *)f->ran[i].meth); }
-  for (int i = 0; i < f->nmade; i++) free(f->made[i]);
-  ct_const_idx_free(f->cidx);
-  free(f->ran); free(f->changed); free(f->parent); free(f->made); free(f);
+  ct_const_idx_free(f->cidx); ct_tab_free(f->tab);
+  sp_strset_free_owned(&f->fars); sp_strset_free_owned(&f->spelled); for (int i = 0; i < f->nboth; i++) free((char *)f->both[i]);
+  free(f->both);
+  for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
+  free(f->touch);
+  free(f->ran); free(f->changed); free(f->parent); sp_strset_free_owned(&f->made); free(f);
 }
 
+/* put name nm in set s, one of f's two, and among both where the other has it */
+static void ct_far_add(struct CtMacroFacts *f, SpStrSet *s, const char *nm) {
+  if (!nm || !sp_strset_add_copy(s, nm, 64) || !sp_strset_has(s == &f->fars ? &f->spelled : &f->fars, nm)) return;
+  SP_VEC_ENSURE(f->both, f->cboth, f->nboth + 1, 16);
+  f->both[f->nboth++] = sp_xstrdup(nm);
+}
 /* does the program change one of the core methods `ran[0..n)`, each
    answer kept for the rest of the walk? A method of that name a macro
    defined since the map was made counts as a change */
@@ -1470,14 +1506,14 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
     f = h->ct = sp_xcalloc(1, sizeof *f);
     if (!f || !(f->parent = an_parent_map(c->nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     f->count = c->nt->count;
+    f->b_stmt = -1;
   }
   return f;
 }
 
-static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int n) {
-  struct CtMacroFacts *f = ct_macro_facts(c, h);
+static int ct_ran_changed(Compiler *c, struct CtMacroFacts *f, const CtRan *ran, int n) {
   for (int i = 0; i < n; i++) {
-    if (name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
+    if (sp_strset_has(&f->made, ran[i].meth)) return 1;
     int k = 0;
     while (k < f->n && !(sp_streq(f->ran[k].cls, ran[i].cls) && sp_streq(f->ran[k].meth, ran[i].meth))) k++;
     if (k == f->n) {
@@ -1495,6 +1531,9 @@ static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int
   }
   return 0;
 }
+static int ct_macro_core_changed(Compiler *c, HostStep *h, const CtRan *ran, int n) {
+  return ct_ran_changed(c, ct_macro_facts(c, h), ran, n);
+}
 
 /* the frame the macro runs in: self is class cls at point p */
 typedef struct { Compiler *c; int cls; LoadPoint p; HostStep *h; int cdepth; } CtMacroHost;
@@ -1503,6 +1542,649 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count);
 static int ct_runs_after(const NodeTable *nt, const int *parent, const CtLoopAt *at, int id);
 static int ct_macro_sends_computed(void *host, int stmt) {
   return elab_stmt_sends_computed(((CtMacroHost *)host)->c, stmt);
+}
+/* ---- what the program's methods touch, for ct_macro_touches ----
+   Made once for the program: each name with the defs, the aliases and the
+   accessors that answer it, and for each piece of code run by a name or
+   kept (a root: a def, a lambda, a block a method may keep) the names it
+   calls and the instance variables it names (CtSum). A macro call follows
+   names through the table. What an expansion adds is put in, and a root an
+   edit falls in is read again (ct_tab_update); an edit that changes more
+   than the code of a root has the table made again. */
+/* self is the class whose body the macro runs in: never, always, or where
+   that class is under the constant cn */
+typedef struct { enum { CT_OWN_NO, CT_OWN_YES, CT_OWN_IF } k; const char *cn; } CtOwn;
+/* nm: name << 2 | CT_CALL_*. OWN: self may be the class there, so its method
+   is; IFDEF: a name held as a value, which counts where a def has it. wr:
+   CT_IV_* */
+enum { CT_CALL_OWN = 1, CT_CALL_IFDEF = 2, CT_IV_WRITE = 1, CT_IV_SPELLED = 2 };
+typedef struct { int *nm, n, cap; const char **iv; unsigned char *wr; int niv, civ; unsigned char done, any, every, runs; } CtSum;
+/* kept: may run at any call. sum: with self another object, and the class */
+typedef struct { int node, name; unsigned char kept; CtOwn own; CtSum sum[2]; } CtRoot;
+typedef struct { int *v, n, cap; } CtIds;
+/* alias: the names it stands for, -1 for a computed one; attr: of tab->attr */
+typedef struct { const char *nm; CtIds def, alias, attr; const BopCallback *cb; int ncb; } CtName;
+typedef struct { const char *iv; CtOwn own; } CtAttr;
+typedef struct { int cls, open; const char **above; int n, cap; } CtChain;
+typedef struct { const char *cn; int yes; } CtExt;
+struct CtTab {
+  NodeTable *nt; unsigned long edits; int count;   /* the table it was made for, and up to where */
+  CtName *nm; int nnm, cnm, *slot, cslot;
+  CtRoot *root; int nroot, croot;
+  CtIds kept, any_alias;          /* any_alias: the old names of an alias_method whose new one is computed */
+  CtAttr *attr; int nattr, cattr;
+  CtChain *chain; int nchain, cchain;
+  CtExt *ext; int next, cext;     /* ct_touch_extended's answers */
+  unsigned char *cat; int *root_of, ccat;   /* per node: CT_CAT_*, and its root + 1 */
+  char **made; int nmade, cmade;  /* the spellings no node has */
+  int rebinds, lazy;              /* rebinds: a block or a proc is run with another self. lazy: an iteration's block is kept too */
+  unsigned char *seen; int cseen;
+};
+enum { CT_CAT_DEF = 1, CT_CAT_ROOT = 2, CT_CAT_ATTR = 4, CT_CAT_ALIAS = 8, CT_CAT_MIX = 16, CT_CAT_REBIND = 32, CT_CAT_HEAD = 64, CT_CAT_LAZY = 128 };
+static void ct_ids_add(CtIds *x, int v) { SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 4); x->v[x->n++] = v; }
+/* the name's entry, made where the table has none */
+static int ct_tab_name(struct CtTab *t, const char *nm) {
+  if (2 * (t->nnm + 1) > t->cslot) {
+    t->cslot = t->cslot ? t->cslot * 2 : 256;
+    t->slot = sp_xrealloc(t->slot, sizeof *t->slot * (size_t)t->cslot);
+    memset(t->slot, 0, sizeof *t->slot * (size_t)t->cslot);
+    for (int i = 0; i < t->nnm; i++) {
+      unsigned h = sp_strhash(t->nm[i].nm) & (unsigned)(t->cslot - 1);
+      while (t->slot[h]) h = (h + 1) & (unsigned)(t->cslot - 1);
+      t->slot[h] = i + 1;
+    }
+  }
+  unsigned h = sp_strhash(nm) & (unsigned)(t->cslot - 1);
+  for (; t->slot[h]; h = (h + 1) & (unsigned)(t->cslot - 1)) if (sp_streq(t->nm[t->slot[h] - 1].nm, nm)) return t->slot[h] - 1;
+  SP_VEC_ENSURE(t->nm, t->cnm, t->nnm + 1, 128);
+  CtName *x = &t->nm[t->nnm];
+  memset(x, 0, sizeof *x);
+  x->nm = nm; x->ncb = bop_name_callbacks(nm, &x->cb);
+  t->slot[h] = ++t->nnm;
+  return t->nnm - 1;
+}
+static const char *ct_tab_spell(struct CtTab *t, const char *pre, const char *nm, const char *post) {
+  size_t a = strlen(pre), b = strlen(nm), c = strlen(post);
+  char *p = sp_xmalloc(a + b + c + 1);
+  memcpy(p, pre, a); memcpy(p + a, nm, b); memcpy(p + a + b, post, c + 1);
+  SP_VEC_ENSURE(t->made, t->cmade, t->nmade + 1, 16);
+  return t->made[t->nmade++] = p;
+}
+static int ct_tab_defined(struct CtTab *t, const char *nm) {
+  int i = nm ? ct_tab_name(t, nm) : -1;   /* (first: it may move t->nm) */
+  return i >= 0 && t->nm[i].def.n > 0;
+}
+static void ct_sum_free(CtSum *s) { free(s->nm); free(s->iv); free(s->wr); memset(s, 0, sizeof *s); }
+static void ct_tab_free(struct CtTab *t) {
+  if (!t) return;
+  nt_watch_stop(t->nt);
+  for (int i = 0; i < t->nnm; i++) { free(t->nm[i].def.v); free(t->nm[i].alias.v); free(t->nm[i].attr.v); }
+  for (int i = 0; i < t->nroot; i++) { ct_sum_free(&t->root[i].sum[0]); ct_sum_free(&t->root[i].sum[1]); }
+  for (int i = 0; i < t->nchain; i++) free(t->chain[i].above);
+  for (int i = 0; i < t->nmade; i++) free(t->made[i]);
+  free(t->nm); free(t->slot); free(t->root); free(t->kept.v); free(t->any_alias.v); free(t->attr); free(t->chain); free(t->ext);
+  free(t->cat); free(t->root_of); free(t->made); free(t->seen); free(t);
+}
+/* The walk that reads one piece of code into s. kept: in a block a method
+   may keep or run with another self. */
+typedef struct { Compiler *c; struct CtMacroFacts *f; struct CtTab *t; CtSum *s; int kept; } CtTouchWalk;
+static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *in);
+static void ct_touch_iv(CtTouchWalk *w, const char *iv, int wr) {
+  CtSum *s = w->s;
+  if (!iv) { s->any = 1; return; }
+  for (int i = 0; i < s->niv; i++)
+    if (((s->wr[i] ^ wr) & CT_IV_SPELLED) == 0 && sp_streq(s->iv[i], iv)) { s->wr[i] |= (unsigned char)wr; return; }
+  if (s->niv == s->civ) {
+    s->civ = s->civ ? s->civ * 2 : 4;
+    s->iv = sp_xrealloc(s->iv, sizeof *s->iv * (size_t)s->civ); s->wr = sp_xrealloc(s->wr, (size_t)s->civ);
+  }
+  s->iv[s->niv] = iv; s->wr[s->niv++] = (unsigned char)wr;
+}
+/* ...the one an accessor or a setter named nm spells: where a node has it */
+static void ct_touch_spelled(CtTouchWalk *w, const char *nm, int wr) {
+  ct_touch_iv(w, ct_tab_spell(w->t, "@", nm, ""), CT_IV_SPELLED | (wr ? CT_IV_WRITE : 0));
+}
+/* the table's own text of p, NULL where no node has it */
+static const char *ct_interned(const NodeTable *nt, const char *p) {
+  SpSymId y = nt_sym_lookup(nt, p, strlen(p));
+  return y == SP_SYM_NONE ? NULL : nt_sym_cstr(nt, y);
+}
+static void ct_touch_call(CtTouchWalk *w, const char *nm, int how) {
+  if (!nm) return;
+  CtSum *s = w->s;
+  int v = ct_tab_name(w->t, nm) << 2 | how;
+  for (int i = 0; i < s->n; i++) if (s->nm[i] == v) return;
+  SP_VEC_ENSURE(s->nm, s->cap, s->n + 1, 8);
+  s->nm[s->n++] = v;
+}
+static void ct_touch_self_name(CtTouchWalk *w, const char *nm, int own) { ct_touch_call(w, nm, own ? CT_CALL_OWN : 0); }
+static void ct_touch_name(CtTouchWalk *w, const char *nm) { ct_touch_call(w, nm, CT_CALL_OWN); }
+static void ct_chain_add(CtChain *h, const char *cn) {
+  if (!cn) { h->open = 1; return; }
+  SP_VEC_ENSURE(h->above, h->cap, h->n + 1, 8);
+  h->above[h->n++] = cn;
+}
+/* Does the program give the constant name cn to a value other than by a
+   header (`K = Base`)? */
+static int ct_touch_assigned(CtTouchWalk *w, const char *cn) {
+  int n = 0;
+  if (!w->f->cidx) w->f->cidx = ct_const_idx(w->c->nt, w->f->count);
+  const int *v = ct_const_idx_ids(w->f->cidx, cn, &n);
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(w->c->nt, v[i]);
+    if (!nt_is_class_or_mod_kind(k) && !nt_is_const_ref_kind(k)) return 1;
+  }
+  return 0;
+}
+/* Are a and b one constant's last name, but for the suffix of a renamed one
+   (Base_qcp1)? */
+static int ct_touch_same(const char *a, const char *b) {
+  const char *x = strstr(a, "_qcp"), *y = strstr(b, "_qcp");
+  size_t n = x ? (size_t)(x - a) : strlen(a), m = y ? (size_t)(y - b) : strlen(b);
+  return n == m && strncmp(a, b, n) == 0;
+}
+/* The last names of class cls and of those above it, by the superclasses the
+   headers name: the class table has no parents yet. open: one is not known */
+static const CtChain *ct_touch_chain(CtTouchWalk *w, int cls) {
+  struct CtTab *t = w->t;
+  const NodeTable *nt = w->c->nt;
+  for (int i = 0; i < t->nchain; i++) if (t->chain[i].cls == cls) return &t->chain[i];
+  SP_VEC_ENSURE(t->chain, t->cchain, t->nchain + 1, 8);
+  CtChain *c = &t->chain[t->nchain++];
+  memset(c, 0, sizeof *c);
+  c->cls = cls;
+  const char *full = class_ruby_name(w->c, cls);
+  int nh = 0;
+  const int *h = nt_nodes_of_kind(nt, NK_ClassNode, &nh);
+  ct_chain_add(c, full ? ct_leaf(full) : NULL);
+  for (int k = 0; k < c->n && !c->open; k++) {
+    if (ct_touch_assigned(w, c->above[k])) { c->open = 1; return c; }   /* (Base = Class.new(Top)) */
+    for (int i = 0; i < nh; i++) {
+      const char *hn = nt_str(nt, nt_ref(nt, h[i], "constant_path"), "name");
+      int sup = nt_ref(nt, h[i], "superclass");
+      if (sup < 0 || !hn || !ct_touch_same(hn, c->above[k])) continue;
+      if (nt_kind(nt, sup) == NK_CallNode) sup = nt_ref(nt, sup, "receiver");   /* (Struct.new(:a), Data.define) */
+      const char *sn = sup >= 0 && nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_str(nt, sup, "name") : NULL;
+      int had = 0;
+      for (int j = 0; j < c->n && sn; j++) had |= sp_streq(c->above[j], sn);
+      if (!had) ct_chain_add(c, sn);
+    }
+  }
+  ct_chain_add(c, "Object"); ct_chain_add(c, "BasicObject");
+  return c;
+}
+static CtOwn ct_own(int yes) { return (CtOwn){ yes ? CT_OWN_YES : CT_OWN_NO, NULL }; }
+/* self in a class or module body whose constant's last name is cn, or in its
+   singleton methods: the class, where that is it or one above it */
+static CtOwn ct_touch_above(CtTouchWalk *w, const char *cn) {
+  return !cn || ct_touch_assigned(w, cn) ? ct_own(1) : (CtOwn){ CT_OWN_IF, cn };
+}
+static int ct_own_in(CtOwn o, const CtChain *h) {
+  if (o.k != CT_OWN_IF || h->open) return o.k != CT_OWN_NO;
+  for (int i = 0; i < h->n; i++) if (ct_touch_same(h->above[i], o.cn)) return 1;
+  return 0;
+}
+/* The name a call sends, NULL for a computed one; *used: the arguments
+   before those of the method sent */
+static const char *ct_touch_sent(const NodeTable *nt, int id, int *used) {
+  const char *nm = nt_str(nt, id, "name"), *sent = call_sent_name(nt, id, used);
+  return sent ? sent : is_send_family(nm) ? NULL : nm;
+}
+/* the calls that may give a module's methods to a class (from "send" on: by the name sent) */
+static const char *const ct_touch_by[] = { "extend", "include", "prepend", "extend_object", "append_features", "prepend_features", "send", "public_send", "__send__", "try" };
+/* May a class run the instance methods of the module whose last name is cn:
+   does the program extend something with it, or mix it into a singleton class
+   or into a module of which that holds? */
+static int ct_touch_extends(CtTouchWalk *w, const char *cn, int depth) {
+  const NodeTable *nt = w->c->nt;
+  if (!cn || depth > 8 || sp_streq(cn, "Kernel") || ct_touch_assigned(w, cn)) return 1;
+  if (an_calls_named_first(w->c, "bind") >= 0 || an_calls_named_first(w->c, "bind_call") >= 0) return 1;
+  for (size_t b = 0; b < sizeof ct_touch_by / sizeof *ct_touch_by; b++)
+    for (int j = an_calls_named_first(w->c, ct_touch_by[b]); j >= 0; j = an_calls_named_next(j)) {
+      int used = 0, an = 0;
+      const char *sent = ct_touch_sent(nt, j, &used);
+      const int *av = nt_call_args(nt, j, &an);
+      int mixes = sent && (sp_streq(sent, "include") || sp_streq(sent, "prepend"));
+      if (sent && !mixes && !sp_streq(sent, "extend") && b >= 6) {
+        if (!sp_streq(sent, "extend_object") && !sp_streq(sent, "append_features") && !sp_streq(sent, "prepend_features")) continue;
+      }
+      int rcv = nt_ref(nt, j, "receiver"), hit = 0;
+      if (sent && !mixes && !sp_streq(sent, "extend")) { if (rcv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rcv)) || sp_streq(nt_str(nt, rcv, "name"), cn)) return 1; continue; }
+      for (int i = used; i < an && !hit; i++) {
+        NodeKind k = nt_kind(nt, av[i]);
+        if (nt_is_const_ref_kind(k)) { const char *n = nt_str(nt, av[i], "name"); hit = !n || sp_streq(n, cn) || ct_touch_assigned(w, n); }
+        else if (k == NK_SelfNode) hit = rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode;   /* (extend self: the module itself) */
+        else hit = sent != NULL || (k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode);
+      }
+      if (!hit) continue;
+      if (!mixes || rcv >= 0) return 1;
+      /* include M in a body: a module's own reach, a class's instances */
+      int x = j < w->f->count ? w->f->parent[j] : -1;
+      if (j >= w->f->count) return 1;
+      while (x >= 0 && x < w->f->count && !nt_is_class_or_mod_kind(nt_kind(nt, x)) && nt_kind(nt, x) != NK_SingletonClassNode && nt_kind(nt, x) != NK_DefNode && nt_kind(nt, x) != NK_BlockNode) x = w->f->parent[x];
+      if (x < 0 || x >= w->f->count || !nt_is_class_or_mod_kind(nt_kind(nt, x))) return 1;
+      const char *in = nt_str(nt, nt_ref(nt, x, "constant_path"), "name");
+      if (nt_kind(nt, x) == NK_ModuleNode) { if (!sp_streq(in, cn) && ct_touch_extends(w, in, depth + 1)) return 1; }
+      else if (!in || sp_streq(in, "Object") || sp_streq(in, "BasicObject") || sp_streq(in, "Module") || sp_streq(in, "Class")) return 1;
+    }
+  return 0;
+}
+static int ct_touch_extended(CtTouchWalk *w, const char *cn) {
+  struct CtTab *t = w->t;
+  if (!cn) return 1;
+  for (int i = 0; i < t->next; i++) if (sp_streq(t->ext[i].cn, cn)) return t->ext[i].yes;
+  int yes = ct_touch_extends(w, cn, 0);
+  SP_VEC_ENSURE(t->ext, t->cext, t->next + 1, 8);
+  t->ext[t->next++] = (CtExt){ cn, yes };
+  return yes;
+}
+/* Does the call at id hand a block or a proc to one that runs it with
+   another self, or makes it a method (`define_method(:flip, &FLIP)`)? */
+static int ct_touch_rebinds(const NodeTable *nt, int id) {
+  int used = 0, an = 0, b = nt_ref(nt, id, "block"), given = b >= 0 && nt_kind(nt, b) != NK_BlockNode;
+  const char *sent = ct_touch_sent(nt, id, &used);
+  if (!sent) return given;
+  int defs = is_define_method_name(sent) || sp_streq(sent, "define_singleton_method");
+  if (!defs && !is_eval_exec_family(sent)) return 0;
+  nt_call_args(nt, id, &an);
+  return given || (defs && an - used > 1);
+}
+/* May self be the class the macro runs in, in the def or block at id? Not in
+   an instance method of a class, which an instance runs (a module's, or a
+   top-level one, a class may), nor in a class's or a module's own body and
+   singleton methods where the class is not under it */
+static CtOwn ct_touch_own_as(CtTouchWalk *w, int id, int inst) {   /* inst: passed a def on no receiver */
+  const NodeTable *nt = w->c->nt;
+  for (int x = id; x >= 0; x = x < w->f->count ? w->f->parent[x] : -1) {
+    if (x >= w->f->count) return ct_own(1);
+    NodeKind k = nt_kind(nt, x);
+    if (k == NK_DefNode) {
+      int r = nt_ref(nt, x, "receiver");
+      if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) return nt_is_const_ref_kind(nt_kind(nt, r)) ? ct_touch_above(w, nt_str(nt, r, "name")) : ct_own(1);
+      inst = r < 0;
+    }
+    else if (k == NK_SingletonClassNode) {
+      if (nt_kind(nt, nt_ref(nt, x, "expression")) != NK_SelfNode) return ct_own(1);
+      inst = 0;
+    }
+    else if (k == NK_BlockNode && x != id) {
+      int q = x < w->f->count ? w->f->parent[x] : -1;
+      const char *bn = q >= 0 && nt_kind(nt, q) == NK_CallNode ? nt_str(nt, q, "name") : NULL;
+      if (!bn || is_self_rebinding_call(bn) || sp_streq(bn, "new")) return ct_own(1);
+      if (is_define_method_name(bn)) inst = 1;
+    }
+    else if (nt_is_class_or_mod_kind(k)) {
+      const char *cn = nt_str(nt, nt_ref(nt, x, "constant_path"), "name");
+      if (!inst) return ct_touch_above(w, cn);
+      if (k == NK_ModuleNode) return ct_own(ct_touch_extended(w, cn));
+      return ct_own(!cn || sp_streq(cn, "Class") || sp_streq(cn, "Module") || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || ct_touch_assigned(w, cn));
+    }
+  }
+  return ct_own(inst || w->t->rebinds);   /* (main's own code: a top-level def is every object's) */
+}
+static CtOwn ct_touch_own(CtTouchWalk *w, int id) { return ct_touch_own_as(w, id, 0); }
+/* ...in the block of the define_method call at id: one in a method (a macro)
+   makes an instance's, one in a module's body a method the class may have.
+   One of a singleton class (`Base.singleton_class.define_method`) makes a
+   method of the class itself */
+static CtOwn ct_touch_made(CtTouchWalk *w, int id) {
+  const NodeTable *nt = w->c->nt;
+  int sc = nt_ref(nt, id, "receiver");
+  if (sc >= 0 && nt_kind(nt, sc) == NK_CallNode && sp_streq(nt_str(nt, sc, "name"), "singleton_class")) {
+    int of = nt_ref(nt, sc, "receiver");
+    if (of < 0 || nt_kind(nt, of) == NK_SelfNode) return ct_touch_own(w, id);
+    return nt_is_const_ref_kind(nt_kind(nt, of)) ? ct_touch_above(w, nt_str(nt, of, "name")) : ct_own(1);
+  }
+  for (int x = id; x >= 0 && x < w->f->count; x = w->f->parent[x]) if (nt_kind(nt, x) == NK_DefNode) return ct_own(0);
+  return id < w->f->count ? ct_touch_own_as(w, id, 1) : ct_own(0);
+}
+/* (a call whose block is kept, or runs as a method: not where it stands) */
+static int ct_touch_defines(const char *nm) { return is_define_method_name(nm) || sp_streq(nm, "define_singleton_method"); }
+static void ct_touch_kids(CtTouchWalk *w, int id, int own, int top, const char *in) {
+  const NodeTable *nt = w->c->nt;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) ct_touch_code(w, nt_ref_at(nt, id, i), own, top, in);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int n = 0;
+    const int *v = nt_arr_at(nt, id, i, &n);
+    for (int j = 0; j < n; j++) ct_touch_code(w, v[j], own, top, in);
+  }
+}
+/* own: self may be the class. top: the statement itself, whose own names
+   the run reads (ct_residual_takes). in: the method the code stands in */
+static void ct_touch_code(CtTouchWalk *w, int id, int own, int top, const char *in) {
+  const NodeTable *nt = w->c->nt;
+  if (id < 0 || w->s->any) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return;
+  if (k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_EmbeddedStatementsNode || k == NK_SplatNode || k == NK_AssocSplatNode ||
+      k == NK_MultiWriteNode || k == NK_RescueNode || k == NK_ForNode || k == NK_YieldNode || k == NK_AliasMethodNode ||
+      k == NK_MatchRequiredNode || k == NK_MatchPredicateNode || k == NK_UndefNode) w->s->runs = 1;
+  if (nt_kind_traits(k) & NTK_IVAR) {
+    if (own && !top) ct_touch_iv(w, nt_str(nt, id, "name"), k != NK_InstanceVariableReadNode);
+  }
+  else if (k == NK_SymbolNode || k == NK_StringNode) {
+    /* (a name handed on: &:flip, method(:flip), inject(:<<), send("flip")) */
+    const char *v = nt_str(nt, id, k == NK_SymbolNode ? "value" : "content");
+    ct_touch_call(w, v, CT_CALL_OWN | CT_CALL_IFDEF);
+  }
+  else if (nt_kind_traits(k) & NTK_SUPER) ct_touch_self_name(w, in, own || w->kept);
+  if (nt_kind_traits(k) & NTK_OP_W) ct_touch_name(w, nt_str(nt, id, "binary_operator"));
+  if (k == NK_IndexOperatorWriteNode || k == NK_CallOperatorWriteNode) ct_touch_name(w, nt_str(nt, id, "binary_operator"));
+  if (k == NK_IndexOperatorWriteNode || k == NK_IndexOrWriteNode || k == NK_IndexAndWriteNode || k == NK_IndexTargetNode) {
+    ct_touch_name(w, "[]"); ct_touch_name(w, "[]=");
+  }
+  else if (k == NK_CallOperatorWriteNode || k == NK_CallOrWriteNode || k == NK_CallAndWriteNode || k == NK_CallTargetNode) {
+    const char *nm = nt_str(nt, id, "name"), *rn = nt_str(nt, id, "read_name"), *wn = nt_str(nt, id, "write_name");
+    if (!nm && !(rn && wn)) { w->s->any = 1; return; }
+    ct_touch_name(w, nm); ct_touch_name(w, rn); ct_touch_name(w, wn);
+    if (nm && !wn && !strchr(nm, '=')) {
+      ct_touch_name(w, ct_tab_spell(w->t, "", nm, "="));
+      if (own || !top) ct_touch_spelled(w, nm, 1);
+    }
+  }
+  else if (k == NK_CallNode) {
+    int an = 0, used = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    const char *nm = nt_str(nt, id, "name"), *sent = call_sent_name(nt, id, &used);
+    int blk = nt_ref(nt, id, "block");
+    if (!nm) { w->s->any = 1; return; }
+    int rcv = nt_ref(nt, id, "receiver"), on = own || w->kept || (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode);
+    ct_touch_self_name(w, nm, on);
+    if (own && strncmp(nm, "__spinel_civset_", 16) == 0) ct_touch_spelled(w, nm + 16, 1);   /* (`@x = v` of a module's proc, rewritten) */
+    if (!sent) { if (is_send_family(nm)) { if (on) w->s->any = 1; else w->s->every = 1; } sent = nm; }
+    ct_touch_self_name(w, sent, on);
+    if ((is_ivar_access(sent) || is_ivar_reflection_name(sent)) && (own || (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode))) {
+      const char *lit = used < an ? vis_arg_name(nt, av[used]) : NULL;
+      if (lit || is_ivar_set_name(sent) || is_ivar_access(sent)) ct_touch_iv(w, lit, is_ivar_set_name(sent) || is_ivar_remove_name(sent) || !lit);
+    }
+    if (is_eval_exec_family(sent) && blk < 0) w->s->any = 1;
+    int inner = own || (blk >= 0 && is_eval_exec_family(sent));
+    for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) {
+      int x = nt_ref_at(nt, id, i);
+      if (x == blk && nt_kind(nt, x) == NK_BlockNode && ct_touch_defines(sent)) continue;   /* (a root of its own) */
+      int keeps = x == blk && nt_kind(nt, x) == NK_BlockNode && (!ct_readonly_call(sent) || ct_tab_defined(w->t, sent));
+      w->kept += keeps;
+      ct_touch_code(w, x, x == blk ? inner : own, x == blk && inner && !own ? 0 : top, in);
+      w->kept -= keeps;
+    }
+    return;
+  }
+  ct_touch_kids(w, id, own, top, in);
+}
+/* What the table holds of the node at id: CT_CAT_* */
+static int ct_tab_cat(struct CtTab *t, int id) {
+  const NodeTable *nt = t->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return CT_CAT_DEF;
+  if (k == NK_LambdaNode) return CT_CAT_ROOT;
+  if (k == NK_AliasMethodNode) return CT_CAT_ALIAS;
+  if (nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return CT_CAT_HEAD;
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm) return 0;
+  int cat = ct_touch_rebinds(nt, id) ? CT_CAT_REBIND : 0, b = nt_ref(nt, id, "block");
+  const char *sent = call_sent_name(nt, id, NULL), *bn = sent ? sent : nm;
+  if (sp_streq(nm, "alias_method")) cat |= CT_CAT_ALIAS;
+  if (sp_streq(nm, "lazy")) cat |= CT_CAT_LAZY;
+  if (is_attr_name(nm) && nt_ref(nt, id, "receiver") < 0) cat |= CT_CAT_ATTR;
+  if (sp_streq(nm, "bind") || sp_streq(nm, "bind_call")) cat |= CT_CAT_MIX;
+  for (size_t i = 0; i < sizeof ct_touch_by / sizeof *ct_touch_by; i++)
+    if (sp_streq(nm, ct_touch_by[i]))
+      for (size_t j = 0; j < 6; j++) if (!sent || i < 6 || sp_streq(sent, ct_touch_by[j])) cat |= CT_CAT_MIX;
+  if (is_method_object_maker(bn)) cat |= CT_CAT_ROOT;
+  else if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && (t->lazy || !ct_readonly_call(bn) || ct_tab_defined(t, bn))) cat |= CT_CAT_ROOT;
+  return cat;
+}
+/* Puts the node at id into the table, by its cat */
+static void ct_tab_add(CtTouchWalk *w, int id) {
+  struct CtTab *t = w->t;
+  const NodeTable *nt = t->nt;
+  int cat = t->cat[id] = (unsigned char)ct_tab_cat(t, id), an = 0;
+  if (cat & (CT_CAT_DEF | CT_CAT_ROOT)) {
+    CtRoot x = { .node = id, .name = -1 };
+    const char *nm = nt_str(nt, id, "name");
+    if (cat & CT_CAT_DEF) {
+      if (!nm) return;
+      x.own = ct_touch_own(w, id); x.name = ct_tab_name(t, nm);
+      ct_ids_add(&t->nm[x.name].def, t->nroot);
+    }
+    else {
+      const char *sent = nm ? call_sent_name(nt, id, NULL) : NULL, *bn = sent ? sent : nm;
+      int b = nt_ref(nt, id, "block");
+      x.kept = 1;
+      if (!bn) x.own = ct_own(1);   /* (a lambda: define_method(:flip, &FLIP), which may be a def by now) */
+      else if (is_method_object_maker(bn)) x.own = t->rebinds ? ct_own(1) : ct_touch_own(w, id);
+      else if (sp_streq(bn, "define_method")) x.own = ct_touch_made(w, id);
+      else x.own = t->rebinds || is_eval_exec_family(bn) || sp_streq(bn, "proc") || sp_streq(bn, "lambda") ? ct_own(1) : ct_touch_own(w, b);
+      ct_ids_add(&t->kept, t->nroot);
+    }
+    SP_VEC_ENSURE(t->root, t->croot, t->nroot + 1, 64);
+    t->root[t->nroot++] = x;
+    t->root_of[id] = t->nroot;
+  }
+  if (cat & CT_CAT_ALIAS) {
+    int call = nt_kind(nt, id) == NK_CallNode;
+    const int *av = call ? nt_call_args(nt, id, &an) : NULL;
+    if (call && an != 2) return;
+    const char *to = vis_arg_name(nt, call ? av[0] : nt_ref(nt, id, "new_name")), *of = vis_arg_name(nt, call ? av[1] : nt_ref(nt, id, "old_name"));
+    if (!call && (!to || !of)) return;
+    int o = of ? ct_tab_name(t, of) : -1;
+    int n = to ? ct_tab_name(t, to) : -1;
+    ct_ids_add(n >= 0 ? &t->nm[n].alias : &t->any_alias, o);
+  }
+  if (cat & CT_CAT_ATTR) {
+    const int *av = nt_call_args(nt, id, &an);
+    CtOwn own = ct_touch_own_as(w, id, 1);   /* may the class have the accessor? */
+    for (int j = 0; j < an && own.k != CT_OWN_NO; j++) {
+      const char *lit = vis_arg_name(nt, av[j]);
+      if (!lit) continue;
+      SP_VEC_ENSURE(t->attr, t->cattr, t->nattr + 1, 32);
+      t->attr[t->nattr] = (CtAttr){ ct_tab_spell(t, "@", lit, ""), own };
+      int rd = ct_tab_name(t, lit), wr = ct_tab_name(t, ct_tab_spell(t, "", lit, "="));
+      ct_ids_add(&t->nm[rd].attr, t->nattr << 1);
+      ct_ids_add(&t->nm[wr].attr, t->nattr++ << 1 | 1);
+    }
+  }
+}
+static void ct_tab_cover(struct CtTab *t) {
+  int had = t->ccat, n = t->nt->count;
+  if (n <= had) return;
+  SP_VEC_ENSURE(t->cat, t->ccat, n, 1024);
+  t->root_of = sp_xrealloc(t->root_of, sizeof *t->root_of * (size_t)t->ccat);
+  memset(t->cat + had, 0, (size_t)(t->ccat - had)); memset(t->root_of + had, 0, sizeof *t->root_of * (size_t)(t->ccat - had));
+}
+/* The program's table, made whole */
+static void ct_tab_make(CtTouchWalk *w) {
+  static const NodeKind kinds[] = { NK_DefNode, NK_LambdaNode, NK_AliasMethodNode, NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode, NK_CallNode };
+  NodeTable *nt = (NodeTable *)w->c->nt;
+  ct_tab_free(w->f->tab);
+  struct CtTab *t = w->t = w->f->tab = sp_xcalloc(1, sizeof *t);
+  t->nt = nt; t->count = nt->count;
+  ct_tab_cover(t);
+  int n = 0;
+  const int *v = nt_nodes_of_kind(nt, NK_CallNode, &n);
+  for (int i = 0; i < n && !t->rebinds; i++) t->rebinds = ct_touch_rebinds(nt, v[i]);
+  t->lazy = an_calls_named_first(w->c, "lazy") >= 0;
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; k++) {   /* (the defs first: the names a kept block's call may run) */
+    v = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) ct_tab_add(w, v[i]);
+  }
+  nt_watch_start(nt);
+}
+/* Reads again the roots an edit of the node at id falls in; 0 where it
+   changed what a node is to the table, or a part of it no root holds: a
+   header, the receiver of a def, the arguments of an attr_reader */
+static int ct_tab_edited(struct CtTab *t, const int *par, int id) {
+  const NodeTable *nt = t->nt;
+  for (int x = id, from = -1; x >= 0; from = x, x = par[x]) {
+    int cat = x < t->count ? t->cat[x] : 0;
+    if (x < t->count && ct_tab_cat(t, x) != cat) return 0;
+    if (!cat) continue;
+    int in = from >= 0 && (from == nt_ref(nt, x, "body") || (cat == CT_CAT_ROOT && from == nt_ref(nt, x, "block")) ||
+                           ((cat == CT_CAT_DEF || nt_kind(nt, x) == NK_LambdaNode) && from == nt_ref(nt, x, "parameters")));
+    if (!in) return 0;
+    if (cat == CT_CAT_HEAD) return 1;
+    CtRoot *r = t->root_of[x] ? &t->root[t->root_of[x] - 1] : NULL;
+    if (r) { ct_sum_free(&r->sum[0]); ct_sum_free(&r->sum[1]); }
+    if (cat == CT_CAT_DEF) return 1;
+  }
+  return 1;
+}
+/* Brings the table up to the node table's edits: 0 to make it again */
+static int ct_tab_update(CtTouchWalk *w) {
+  struct CtTab *t = w->t;
+  NodeTable *nt = t->nt;
+  int was = t->count, mixes = 0;
+  if (nt->watch_over || nt->count < was) return 0;
+  if (nt->nwatched) {
+    const int *par = nt_parents(nt);
+    for (int i = 0; i < nt->nwatched; i++) if (nt->watched[i] < was && !ct_tab_edited(t, par, nt->watched[i])) return 0;
+  }
+  ct_tab_cover(t);
+  for (int pass = 0; pass < 2; pass++)   /* (the defs first) */
+    for (int id = was; id < nt->count; id++) {
+      NodeKind k = nt_kind(nt, id);
+      if ((k == NK_DefNode) != !pass) continue;
+      if (k == NK_ClassNode) return 0;
+      if (!pass) {
+        /* (a method of an iteration's name: a block given to a call of it is kept now) */
+        const char *nm = nt_str(nt, id, "name");
+        if (ct_readonly_call(nm) && !ct_tab_defined(t, nm)) return 0;
+      }
+      ct_tab_add(w, id);
+      if (((t->cat[id] & CT_CAT_REBIND) && !t->rebinds) || ((t->cat[id] & CT_CAT_LAZY) && !t->lazy)) return 0;
+      mixes |= t->cat[id] & CT_CAT_MIX;
+    }
+  for (int i = 0; i < t->next && mixes; i++) if (!t->ext[i].yes && ct_touch_extends(w, t->ext[i].cn, 0)) return 0;
+  t->count = nt->count;
+  nt_watch_start(nt);
+  return 1;
+}
+/* what the code of root r touches, with self the class or not */
+static const CtSum *ct_root_sum(CtTouchWalk *w, CtRoot *r, int own) {
+  const NodeTable *nt = w->c->nt;
+  CtSum *s = &r->sum[own];
+  if (s->done) return s;
+  s->done = 1; w->s = s; w->kept = r->kept;
+  int used = 0, an = 0;
+  if (nt_kind(nt, r->node) != NK_CallNode) ct_touch_kids(w, r->node, own, 0, r->name >= 0 ? w->t->nm[r->name].nm : NULL);
+  else {
+    const char *sent = call_sent_name(nt, r->node, &used);
+    if (!is_method_object_maker(sent ? sent : nt_str(nt, r->node, "name"))) ct_touch_kids(w, nt_ref(nt, r->node, "block"), own, 0, NULL);
+    else {   /* (a Method kept before: its name is run by `call`, `===`, `bind_call`) */
+      const int *av = nt_call_args(nt, r->node, &an);
+      const char *lit = used < an ? vis_arg_name(nt, av[used]) : NULL;
+      int rcv = nt_ref(nt, r->node, "receiver");
+      if (lit) ct_touch_name(w, lit);
+      else if (used < an) { if ((rcv < 0 || nt_kind(nt, rcv) == NK_SelfNode) && !own) s->every = 1; else s->any = 1; }
+    }
+  }
+  w->kept = 0;
+  return s;
+}
+/* An ask of the table: the names reached (seen: 1, 2 as the class's own),
+   and what they touch */
+typedef struct { struct CtTab *t; CtTouch *out; CtIds work; int every; } CtAsk;
+static void ct_ask_name(CtAsk *a, int nm, int own) {
+  NT_WORK();   /* (an ask's step, which the scale test counts) */
+  struct CtTab *t = a->t;
+  if (nm >= t->cseen) {
+    int had = t->cseen;
+    SP_VEC_ENSURE(t->seen, t->cseen, t->nnm > nm ? t->nnm : nm + 1, 256);
+    memset(t->seen + had, 0, (size_t)(t->cseen - had));
+  }
+  if (t->seen[nm] > own) return;
+  t->seen[nm] = (unsigned char)(own + 1);
+  ct_ids_add(&a->work, nm << 1 | own);
+}
+static void ct_ask_iv(CtAsk *a, const char *iv, int wr) {
+  CtTouch *o = a->out;
+  if ((wr & CT_IV_SPELLED) && !(iv = ct_interned(a->t->nt, iv))) return;
+  wr &= CT_IV_WRITE;
+  for (int i = 0; i < o->n; i++) if (sp_streq(o->iv[i], iv)) { o->wr[i] |= (unsigned char)wr; return; }
+  if (o->n == o->cap) {
+    o->cap = o->cap ? o->cap * 2 : 8;
+    o->iv = sp_xrealloc(o->iv, sizeof *o->iv * (size_t)o->cap); o->wr = sp_xrealloc(o->wr, (size_t)o->cap);
+  }
+  o->iv[o->n] = iv; o->wr[o->n++] = (unsigned char)wr;
+}
+static void ct_ask_sum(CtAsk *a, const CtSum *s) {
+  a->out->any |= s->any; a->every |= s->every;
+  for (int i = 0; i < s->n; i++)
+    if (!(s->nm[i] & CT_CALL_IFDEF) || a->t->nm[s->nm[i] >> 2].def.n) ct_ask_name(a, s->nm[i] >> 2, s->nm[i] & CT_CALL_OWN);
+  for (int i = 0; i < s->niv; i++) ct_ask_iv(a, s->iv[i], s->wr[i]);
+}
+/* Methods called where no call names them: by puts, interpolation, ==, a
+   splat, dup, a definition */
+static const char *const ct_touch_implied[] = { "to_s", "inspect", "==", "eql?", "hash", "<=>", "===", "=~", "!", "coerce", "to_str",
+  "to_ary", "to_a", "to_hash", "to_h", "to_proc", "to_int", "to_i", "to_f", "to_r", "to_c", "to_sym", "to_path", "to_io", "to_open", "to_set",
+  "to_enum", "marshal_dump", "marshal_load", "_dump", "_load", "initialize", "new", "write", "-@", "+@", "quo", "deconstruct", "deconstruct_keys", "each", "call", "begin", "end", "succ", "exception", "message", "initialize_copy",
+  "initialize_dup", "initialize_clone", "method_missing", "respond_to_missing?", "inherited", "included", "extended", "prepended",
+  "method_added", "singleton_method_added", "method_removed", "method_undefined", "const_missing", "const_added" };
+static int ct_macro_touches(void *host, int stmt, const char *const **names, const unsigned char **written) {
+  CtMacroHost *m = host;
+  const NodeTable *nt = m->c->nt;
+  struct CtMacroFacts *f = ct_macro_facts(m->c, m->h);
+  CtTouchWalk w = { .c = m->c, .f = f, .t = f->tab };
+  if (!f->tab || f->tab->edits != nt->edits || nt->watch_over) {   /* (watch_over: a truncation, which edits does not count) */
+    for (int i = 0; i < f->ntouch; i++) { free(f->touch[i].iv); free(f->touch[i].wr); }
+    f->ntouch = 0;
+    if (!f->tab || !ct_tab_update(&w)) ct_tab_make(&w);
+    f->tab->edits = nt->edits;
+  }
+  for (int i = 0; i < f->ntouch; i++)
+    if (f->touch[i].stmt == stmt && f->touch[i].cls == m->cls) { *names = f->touch[i].iv; *written = f->touch[i].wr; return f->touch[i].any ? -1 : f->touch[i].n; }
+  SP_VEC_ENSURE(f->touch, f->ctouch, f->ntouch + 1, 16);
+  CtTouch *o = &f->touch[f->ntouch++];
+  memset(o, 0, sizeof *o);
+  o->stmt = stmt; o->cls = m->cls;
+  struct CtTab *t = f->tab;
+  const CtChain *in = ct_touch_chain(&w, m->cls);
+  CtAsk a = { .t = t, .out = o };
+  CtSum s = {0};
+  w.s = &s;
+  ct_touch_code(&w, stmt, 1, 1, NULL);
+  ct_ask_sum(&a, &s);
+  const char *sn = nt_kind(nt, stmt) == NK_CallNode ? nt_str(nt, stmt, "name") : NULL;
+  if (sn && nt_ref(nt, stmt, "receiver") < 0 && (ct_touch_defines(sn) || is_attr_name(sn))) {
+    ct_ask_name(&a, ct_tab_name(t, "method_added"), 1); ct_ask_name(&a, ct_tab_name(t, "singleton_method_added"), 1);
+  }
+  else if (a.work.n || s.runs) {
+    for (size_t i = 0; i < sizeof ct_touch_implied / sizeof *ct_touch_implied; i++) ct_ask_name(&a, ct_tab_name(t, ct_touch_implied[i]), 1);
+    /* the blocks kept before, which any call may run: a lambda, and a block
+       of a call but a builtin iteration's, whose code runs where it stands */
+    for (int i = 0; i < t->kept.n && !o->any; i++) {
+      CtRoot *r = &t->root[t->kept.v[i]];
+      ct_ask_sum(&a, ct_root_sum(&w, r, ct_own_in(r->own, in)));
+    }
+  }
+  ct_sum_free(&s);
+  for (int i = 0, all = 0; !o->any; i++) {
+    if (i == a.work.n) {
+      if (!a.every || all) break;
+      all = 1;
+      for (int j = 0; j < t->nnm; j++) if (t->nm[j].def.n) ct_ask_name(&a, j, 0);
+      if (i == a.work.n) break;
+    }
+    int nm = a.work.v[i] >> 1, on = a.work.v[i] & 1;
+    for (int j = 0; j < t->nm[nm].ncb; j++) ct_ask_name(&a, ct_tab_name(t, t->nm[nm].cb[j].name), 1);
+    for (int j = 0; j < t->nm[nm].def.n && !o->any; j++) {
+      CtRoot *r = &t->root[t->nm[nm].def.v[j]];
+      ct_ask_sum(&a, ct_root_sum(&w, r, on && ct_own_in(r->own, in)));
+    }
+    for (int q = 0; q < 2; q++) {
+      const CtIds *al = q ? &t->any_alias : &t->nm[nm].alias;
+      for (int j = 0; j < al->n; j++) if (al->v[j] < 0) o->any = 1; else ct_ask_name(&a, al->v[j], on);
+    }
+    /* ...and the accessors of the name */
+    for (int j = 0; j < t->nm[nm].attr.n && on; j++) {
+      const CtAttr *x = &t->attr[t->nm[nm].attr.v[j] >> 1];
+      if (ct_own_in(x->own, in)) ct_ask_iv(&a, x->iv, CT_IV_SPELLED | (t->nm[nm].attr.v[j] & 1));
+    }
+  }
+  for (int i = 0; i < a.work.n; i++) t->seen[a.work.v[i] >> 1] = 0;
+  free(a.work.v);
+  *names = o->iv; *written = o->wr;
+  return o->any ? -1 : o->n;
 }
 static int ct_macro_core(void *host, const char *meth) {
   CtMacroHost *m = host;
@@ -2635,11 +3317,8 @@ static int ct_name_unasked(void *arg, const char *name) {
 }
 static int ct_name_made(void *arg, const char *name) {
   struct CtMacroFacts *mf = arg;
-  if (mf->nmade == mf->cmade) {
-    mf->cmade = mf->cmade * 2 + 8;
-    mf->made = sp_xrealloc(mf->made, sizeof(char *) * (size_t)mf->cmade);
-  }
-  mf->made[mf->nmade++] = sp_xstrdup(name);
+  sp_strset_add_copy(&mf->made, name, 64);
+  ct_far_add(mf, &mf->spelled, name);
   return 1;
 }
 
@@ -3074,26 +3753,44 @@ static CtIv *ct_ivs_at(CtIvs *s, const char *nm) {
   for (int i = 0; i < s->n; i++) if (strcmp(s->iv[i].name, nm) == 0) return &s->iv[i];
   return NULL;
 }
-static void ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
+/* may v, or an object it holds, change in place? */
+static int ct_mv_object(Mv v);
+static int ct_mv_holds_object(Mv v) {
+  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
+  for (int i = 0; i < n; i++) if (ct_mv_object(v.a[i])) return 1;
+  return 0;
+}
+static int ct_mv_object(Mv v) {
+  if (v.k == MV_ARR || v.k == MV_HASH) return !v.frozen || ct_mv_holds_object(v);
+  return v.k == MV_STR && !v.frozen;
+}
+static CtIv *ct_ivs_put(CtIvs *s, const char *nm, Mv v, int known) {
   CtIv *x = ct_ivs_at(s, nm);
   if (!x) {
     SP_VEC_ENSURE(s->iv, s->cap, s->n + 1, 8);
     x = &s->iv[s->n++];
+    memset(x, 0, sizeof *x);
     x->name = sp_xstrdup(nm);
   }
+  if (s->held || (x->held & CT_HELD_WRITE) || ((x->held & CT_HELD_OBJ) && ct_mv_object(v))) known = 0;
   /* (an MV_REF names its object by a read of the class body that wrote
      it, which a later body, maybe another lexical scope, would not read so) */
-  x->v = v; x->known = (unsigned char)(known && !mv_holds_ref(v));
+  x->v = v; x->known = (unsigned char)(known && !mv_holds_ref(v)); x->shared = 0;
+  return x;
 }
-/* code that may write any of them ran: none is known, until a write after */
-static void ct_ivs_open(CtIvs *s) {
-  s->open = 1;
+/* code that may write any of them ran: none is known, until a write after,
+   or at all where that code is kept */
+static void ct_ivs_open(CtIvs *s, int kept) {
+  s->open = 1; s->held |= kept != 0;
   for (int i = 0; i < s->n; i++) s->iv[i].known = 0;
 }
 static void ct_ivs_copy(CtIvs *to, const CtIvs *from) {
   memset(to, 0, sizeof *to);
-  for (int i = 0; i < from->n; i++) ct_ivs_put(to, from->iv[i].name, from->iv[i].v, from->iv[i].known);
-  to->open = from->open;
+  for (int i = 0; i < from->n; i++) {
+    CtIv *x = ct_ivs_put(to, from->iv[i].name, from->iv[i].v, from->iv[i].known);
+    x->held = from->iv[i].held; x->shared = from->iv[i].shared;
+  }
+  to->open = from->open; to->held = from->held; to->lent = from->lent;
 }
 /* what name nm holds in s: 1 with *v when known */
 static int ct_ivs_value(CtIvs *s, const char *nm, Mv *v) {
@@ -3111,9 +3808,12 @@ static void ct_ivs_meet(CtIvs *a, CtIvs *b) {
       if (ct_ivs_at(&m, nm)) continue;
       Mv va, vb;
       int ka = ct_ivs_value(a, nm, &va), kb = ct_ivs_value(b, nm, &vb);
-      ct_ivs_put(&m, nm, va, ka && kb && va.k != MV_ARR && va.k != MV_HASH && mv_eq(va, vb));
+      CtIv *xa = ct_ivs_at(a, nm), *xb = ct_ivs_at(b, nm);
+      CtIv *x = ct_ivs_put(&m, nm, va, ka && kb && va.k != MV_ARR && va.k != MV_HASH && mv_eq(va, vb));
+      x->held = (unsigned char)((xa ? xa->held : 0) | (xb ? xb->held : 0));
+      x->shared = (unsigned char)((xa && xa->shared) || (xb && xb->shared));
     }
-  m.open = a->open || b->open;
+  m.open = a->open || b->open; m.held = a->held || b->held; m.lent = a->lent || b->lent;
   ct_ivs_free(a);
   *a = m;
 }
@@ -3133,15 +3833,32 @@ static int ct_def_touches_self(const NodeTable *nt, int id);
    record holds whose body writes no instance variable and calls nothing
    on self (`def self.calc_box_size = 32`, which a spliced
    `SIZE = public_send(:calc_box_size)` calls): one that leaves the state
-   as it is? A send's literal name is the method's. */
+   as it is? A send's literal name is the method's. Its node, or -1 */
 static int ct_ivs_quiet_def(Compiler *c, struct CtMacroFacts *f, int call) {
   const NodeTable *nt = c->nt;
   const char *nm = call_sent_name(nt, call, NULL);
   const LrDef *d = NULL;
   if (!nm || !f || f->s_cls < 0 || elab_method_at(c, f->s_cls, nm, 1, f->s_p, &d) != ELAB_YES || !d || d->kind != LR_DEF ||
       d->may || nt_kind(nt, d->node) != NK_DefNode)
-    return 0;
-  return !ct_def_touches_self(nt, nt_ref(nt, d->node, "body"));
+    return -1;
+  return ct_def_touches_self(nt, nt_ref(nt, d->node, "body")) || ct_def_touches_self(nt, nt_ref(nt, d->node, "parameters")) ? -1 : d->node;
+}
+/* The access a call of a class ivar's accessor stands for: `@x` and `@x = v`
+   of a class body are such calls once a block of the body, or a read,
+   names one of its class's ivars (desugar_body_ivars), as is
+   `Base.instance_variable_set(:@x, v)`. The accessor's kind + 1
+   (class_ivar_accessor_fmt), its ivar's name in iv; 0 for any other node */
+enum { CT_CIV_GET = 1, CT_CIV_SET, CT_CIV_DEFINED, CT_CIV_HAS };
+static int ct_civ_access(const NodeTable *nt, int id, char *iv, size_t cap) {
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm || !is_class_ivar_accessor_name(nm)) return 0;
+  for (int k = 0; k < CT_CIV_HAS; k++) {
+    size_t l = strlen(class_ivar_accessor_fmt[k]) - 2;   /* (its "%s") */
+    if (strncmp(nm, class_ivar_accessor_fmt[k], l) != 0) continue;
+    if (iv) snprintf(iv, cap, "@%s", nm + l);
+    return k + 1;
+  }
+  return 0;
 }
 /* does code id write an instance variable, or call a method on self */
 static NtWalkAction ct_def_touches_self_cb(const NodeTable *nt, int id, int depth, void *ud) {
@@ -3153,7 +3870,7 @@ static NtWalkAction ct_def_touches_self_cb(const NodeTable *nt, int id, int dept
   case NK_ForwardingSuperNode: return NT_WALK_STOP;
   case NK_CallNode: {
     int rv = nt_ref(nt, id, "receiver");
-    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return NT_WALK_STOP;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || ct_civ_access(nt, id, NULL, 0) == CT_CIV_SET) return NT_WALK_STOP;
     break;
   }
   default: break;
@@ -3163,38 +3880,429 @@ static NtWalkAction ct_def_touches_self_cb(const NodeTable *nt, int id, int dept
 static int ct_def_touches_self(const NodeTable *nt, int id) {
   return nt_walk_preorder(nt, id, ct_def_touches_self_cb, NULL);
 }
-typedef struct { Compiler *c; struct CtMacroFacts *f; int deep; } CtIvsWriteCtx;
+/* may call id reach code that writes self's ivars by itself: on self, any
+   but a quiet one; on another receiver (a local, a block parameter, the
+   class by name), one that may reach a method of the class's singleton (a
+   macro), or set or read its state by name */
+static int ct_ivs_call_writes(Compiler *c, struct CtMacroFacts *f, int id) {
+  const NodeTable *nt = c->nt;
+  int rv = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return !ct_ivs_quiet_call(nm) && ct_ivs_quiet_def(c, f, id) < 0;
+  return !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_ivar_remove_name(nm) || is_eval_exec_family(nm) ||
+         (f && f->s_cls >= 0 && elab_method_at(c, f->s_cls, nm, 1, f->s_p, NULL) != ELAB_NO);
+}
+typedef struct { Compiler *c; struct CtMacroFacts *f; } CtIvsWriteCtx;
 static NtWalkAction ct_ivs_may_write_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
   CtIvsWriteCtx *u = (CtIvsWriteCtx *)ud;
   switch (nt_kind(nt, id)) {
-  case NK_DefNode: return NT_WALK_SKIP;
-  case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: if (!u->deep) return NT_WALK_SKIP; break;
+  case NK_DefNode: case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: return NT_WALK_SKIP;
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
   case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: return NT_WALK_STOP;
   case NK_CallNode: {
-    /* on self, any but a quiet one; on another receiver (a local, a block
-       parameter, the class by name), one that may reach a method of the
-       class's singleton (a macro), or set or read its state by name */
-    int rv = nt_ref(nt, id, "receiver");
-    const char *nm = nt_str(nt, id, "name");
-    if ((rv < 0 || nt_kind(nt, rv) == NK_SelfNode) ? !ct_ivs_quiet_call(nm) && !ct_ivs_quiet_def(u->c, u->f, id) :
-        !nm || is_send_family(nm) || is_ivar_set_name(nm) || is_eval_exec_family(nm) ||
-        (u->f && u->f->s_cls >= 0 && elab_method_at(u->c, u->f->s_cls, nm, 1, u->f->s_p, NULL) != ELAB_NO))
-      return NT_WALK_STOP;
+    int civ = ct_civ_access(nt, id, NULL, 0);
+    if (civ ? civ == CT_CIV_SET : ct_ivs_call_writes(u->c, u->f, id)) return NT_WALK_STOP;
     break;
   }
   default: break;
   }
   return NT_WALK_CONTINUE;
 }
-/* deep: class and module bodies too (code between two of the class's
-   bodies, where a nested header may reopen it: `class Object; class Calc`) */
-static int ct_ivs_may_write_in(Compiler *c, struct CtMacroFacts *f, int id, int deep) {
-  CtIvsWriteCtx u = { c, f, deep };
+static int ct_ivs_may_write(Compiler *c, struct CtMacroFacts *f, int id) {
+  CtIvsWriteCtx u = { c, f };
   return nt_walk_preorder(c->nt, id, ct_ivs_may_write_cb, &u);
 }
-static int ct_ivs_may_write(Compiler *c, struct CtMacroFacts *f, int id) { return ct_ivs_may_write_in(c, f, id, 0); }
+/* Is a block given to a call of this name run where the call stands, and
+   not after? An iteration's, but on a constant (a module's own `each`),
+   where the program has a method of that name, or on a lazy enumerator,
+   which keeps it (`send(:lazy)` may make one) */
+static int ct_ivs_block_runs_here(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int rv = nt_ref(nt, id, "receiver");
+  if (rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv))) return 0;
+  for (; rv >= 0 && nt_kind(nt, rv) == NK_CallNode; rv = nt_ref(nt, rv, "receiver")) if (is_send_family(nt_str(nt, rv, "name"))) return 0;
+  static const char *const more[] = { "times", "upto", "downto", "step", "loop", "tap" };
+  int is = nm && ct_readonly_call(nm);
+  for (size_t i = 0; nm && !is && i < sizeof more / sizeof *more; i++) is = sp_streq(nm, more[i]);
+  return is && !an_user_defines_method(c, nm) && an_calls_named_first(c, "lazy") < 0;
+}
+/* the class's own method that call id, or a Method made of it, runs: how
+   the record holds it (ELAB_*), its def in *d */
+static int ct_ivs_reaches(Compiler *c, struct CtMacroFacts *f, const char *nm, const LrDef **d) {
+  *d = NULL;
+  return !nm || !f || f->s_cls < 0 ? ELAB_UNKNOWN : elab_method_at(c, f->s_cls, nm, 1, f->s_p, d);
+}
+/* May a call that runs def node d leave code behind that writes self's
+   ivars later: a lambda, a block that is kept or a Method, made there or in
+   a method of the class it calls? */
+typedef struct { Compiler *c; struct CtMacroFacts *f; int depth; } CtKeeps;
+static int ct_call_keeps(Compiler *c, struct CtMacroFacts *f, int id, int depth);
+static NtWalkAction ct_keeps_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  CtKeeps *u = (CtKeeps *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return NT_WALK_SKIP;
+  if (k == NK_LambdaNode) return ct_def_touches_self(nt, nt_ref(nt, id, "body")) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+  if (k != NK_CallNode) return NT_WALK_CONTINUE;
+  const char *nm = nt_str(nt, id, "name");
+  int b = nt_ref(nt, id, "block"), rv = nt_ref(nt, id, "receiver");
+  if (is_method_object_maker(nm) && nm[0] != 'i') return NT_WALK_STOP;
+  if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && !is_define_method_name(nm) && !ct_ivs_block_runs_here(u->c, id) &&
+      ct_def_touches_self(nt, nt_ref(nt, b, "body")))
+    return NT_WALK_STOP;
+  return (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) && ct_call_keeps(u->c, u->f, id, u->depth + 1) ? NT_WALK_STOP : NT_WALK_CONTINUE;
+}
+static int ct_call_keeps(Compiler *c, struct CtMacroFacts *f, int id, int depth) {
+  const LrDef *d;
+  const char *nm = call_sent_name(c->nt, id, NULL);
+  if (depth > 6) return 1;
+  if (!nm) nm = nt_str(c->nt, id, "name");
+  if (ct_ivs_reaches(c, f, nm, &d) != ELAB_YES || !d || nt_kind(c->nt, d->node) != NK_DefNode) return 0;
+  CtKeeps u = { c, f, depth };
+  return nt_walk_preorder(c->nt, nt_ref(c->nt, d->node, "body"), ct_keeps_cb, &u);
+}
+/* call id may write any of self's ivars: may it at a later point too? In
+   code that is kept, where it reaches the class's methods or its state by
+   name; anywhere, where it makes a Method of one, or keeps code itself */
+static int ct_ivs_call_held(Compiler *c, struct CtMacroFacts *f, int id, int kept) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name"), *sent = call_sent_name(nt, id, NULL);
+  const LrDef *d;
+  if (sent) nm = sent;
+  if (is_method_object_maker(nm) && nm[0] != 'i') {
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    return an < 1 || ct_ivs_reaches(c, f, vis_arg_name(nt, av[0]), &d) != ELAB_NO;
+  }
+  if (kept && (!nm || is_send_family(nm) || is_ivar_set_name(nm) || is_eval_exec_family(nm) || ct_ivs_reaches(c, f, nm, &d) != ELAB_NO)) return 1;
+  return ct_call_keeps(c, f, id, 0);
+}
+/* Is the ivar of accessor call id the class's whose state is followed: 1,
+   another class's (0), or not known (-1)? */
+static int ct_civ_of_class(Compiler *c, struct CtMacroFacts *f, int id) {
+  int rv = nt_ref(c->nt, id, "receiver");
+  if (rv < 0 || nt_kind(c->nt, rv) == NK_SelfNode) return -1;
+  int k = nt_is_const_ref_kind(nt_kind(c->nt, rv)) ? elab_class_ref_at(c, rv, NULL) : -1;
+  return k < 0 || !f || f->s_cls < 0 ? -1 : k == f->s_cls;
+}
+/* What code id leaves of st: an ivar it writes by name is not known after
+   it, nor is one whose object it may change or hand on (`@x << "z"`,
+   `Y = @x`); a call that may write any opens it. In a block that is kept
+   (CtIvsRun.kept) both may happen again later. goes: the value of id goes
+   on somewhere (CT_GOES), or only what it holds does (CT_GOES_IN: `each`'s
+   block, `first`, `map`). deep: class and module bodies as the class's own too (code
+   between two of the class's bodies, where a nested header may reopen it:
+   `class Object; class Calc`); one in the class's body has a self of its
+   own (other), and only names the class's (`Base.instance_variable_set`) */
+enum { CT_GOES = 1, CT_GOES_IN };
+typedef struct { Compiler *c; struct CtMacroFacts *f; CtIvs *st; int deep, kept, other; } CtIvsRun;
+/* ...ivar nm is written */
+static void ct_ivs_forget(CtIvsRun *u, const char *nm) {
+  if (!nm) { ct_ivs_open(u->st, u->kept); return; }
+  CtIv *x = ct_ivs_put(u->st, nm, mv_nil(), 0);
+  if (u->kept) x->held |= CT_HELD_WRITE;
+}
+/* ...the object ivar nm holds goes on: so do those a macro's run may have
+   given another ivar too */
+static void ct_ivs_hand_on(CtIvsRun *u, const char *nm, int goes) {
+  CtIvs *st = u->st;
+  CtIv *x = nm ? ct_ivs_at(st, nm) : NULL;
+  if (u->kept && nm) {
+    if (!x) { Mv v; int known = ct_ivs_value(st, nm, &v); x = ct_ivs_put(st, nm, v, known); }
+    x->held |= CT_HELD_OBJ;
+  }
+  int known = x && x->known, shared = 0;
+  if (known && !(goes == CT_GOES_IN ? ct_mv_holds_object(x->v) : ct_mv_object(x->v))) return;
+  if (known) x->known = 0;
+  for (int i = 0; i < st->n; i++) shared |= st->iv[i].shared;
+  for (int i = 0; i < st->n && shared; i++) if (ct_mv_object(st->iv[i].v)) st->iv[i].known = 0;
+}
+/* what the receiver of read-only call nm gives where its answer goes on by
+   goes: itself, what it holds, or nothing */
+static int ct_ivs_rgoes(const char *nm, int blk, int goes) {
+  static const char *const itself[] = { "each", "each_pair", "each_with_index", "to_a", "to_h", "to_s", "freeze", "tap" };
+  if (blk < 0 && ct_scalar_call(nm) && !sp_streq(nm, "to_s")) return 0;
+  for (size_t i = 0; goes == CT_GOES && i < sizeof itself / sizeof *itself; i++) if (sp_streq(nm, itself[i])) return CT_GOES;
+  return goes || blk >= 0 ? CT_GOES_IN : 0;
+}
+/* the methods read-only call nm of an Array or a Hash runs on what the
+   receiver or an argument holds, at any depth (`["a"].include?(x)` runs
+   String#==, `["a"].any?(x)` x's ===), which its own name does not tell. A
+   number runs `coerce` of what it is added to or compared with */
+static const char *ct_elem_runs(const char *nm, int i) {
+  static const struct { const char *nm, *runs[4]; } R[] = {
+    { "==", { "==", "hash", "eql?" } }, { "!=", { "==", "hash", "eql?" } }, { "include?", { "==", "hash", "eql?" } },
+    { "member?", { "==", "hash", "eql?" } }, { "index", { "==" } }, { "find_index", { "==" } }, { "count", { "==" } }, { "key", { "==" } },
+    { "sort", { "<=>", "coerce" } }, { "sort_by", { "<=>", "coerce" } }, { "min", { "<=>", "coerce" } }, { "max", { "<=>", "coerce" } },
+    { "sum", { "+", "coerce" } }, { "dig", { "dig" } }, { "any?", { "===" } }, { "all?", { "===" } }, { "none?", { "===" } },
+    { "inspect", { "inspect" } }, { "to_s", { "inspect" } }, { "join", { "to_str", "to_ary", "to_s" } }, { "flatten", { "to_ary" } },
+    { "eql?", { "eql?", "hash" } }, { "hash", { "hash" } }, { "uniq", { "hash", "eql?" } }, { "-", { "hash", "eql?" } },
+    { "&", { "hash", "eql?" } }, { "|", { "hash", "eql?" } }, { "[]", { "hash", "eql?" } }, { "fetch", { "hash", "eql?" } },
+    { "key?", { "hash", "eql?" } }, { "has_key?", { "hash", "eql?" } }, { "values_at", { "hash", "eql?" } },
+    { "fetch_values", { "hash", "eql?" } }, { "slice", { "hash", "eql?" } }, { "except", { "hash", "eql?" } }, { "merge", { "hash", "eql?" } },
+    { "to_h", { "hash", "eql?", "to_ary" } }, { "invert", { "hash", "eql?" } }, { "transform_keys", { "hash", "eql?" } }, { "group_by", { "hash", "eql?" } },
+  };
+  for (size_t k = 0; k < sizeof R / sizeof *R; k++) if (sp_streq(nm, R[k].nm)) return R[k].runs[i];
+  return NULL;
+}
+/* does v hold a value of kind k, at any depth */
+static int ct_mv_holds_kind(Mv v, MvKind k) {
+  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
+  for (int i = 0; i < n; i++) if (v.a[i].k == k || v.a[i].k == MV_REF || ct_mv_holds_kind(v.a[i], k)) return 1;
+  return 0;
+}
+/* May argument (or arguments) id be an object of a class of the program's:
+   anything but a literal of a core class, or an Array or Hash of those */
+static int ct_arg_may_be_own(const NodeTable *nt, int id) {
+  switch (id >= 0 ? nt_kind(nt, id) : NK_NONE) {
+  case NK_NONE: return 0;
+  case NK_ArgumentsNode: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode: {
+    int ch;
+    for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) if (ct_arg_may_be_own(nt, ch)) return 1;
+    return 0;
+  }
+  default: return !ct_text_const_lit(nt, id);
+  }
+}
+/* Does read-only call nm with arguments args hand its receiver, or what the
+   receiver holds, to a method of an argument's class (`"a" == x` runs x's ==
+   where x has a to_str, `["a"].sum(x)` x's +)? As ct_ivs_core_changed answers */
+static int ct_ivs_arg_changes(Compiler *c, int args, const char *nm) {
+  static const char *const takes[] = { "==", "eql?", "+", "===", "coerce" };
+  const char *runs;
+  if (!ct_arg_may_be_own(c->nt, args)) return 0;
+  /* (Comparable's == runs <=>) */
+  int eq = an_user_defines_method(c, "==") || an_user_defines_method(c, "<=>");
+  if (eq && (sp_streq(nm, "==") || sp_streq(nm, "!="))) return CT_GOES;
+  for (int j = 0; (runs = ct_elem_runs(nm, j)); j++)
+    for (size_t i = 0; i < sizeof takes / sizeof *takes; i++)
+      if (sp_streq(runs, takes[i]) && (i ? an_user_defines_method(c, runs) : eq)) return CT_GOES_IN;
+  return 0;
+}
+/* Is call nm on an object an ivar may hold (an Array, a Hash or a String)
+   one the program changes, or does it run one on what that object or an
+   argument holds? Its name does not say what it does then: it may change the
+   object, whether or not its answer is used. `!=` runs its receiver's `==`.
+   Where receiver rv is an ivar whose value is known, only its class counts,
+   and those of what it holds -- but not in a block that is kept, which may
+   find another value there. What of the object may change: itself (CT_GOES),
+   only what it holds (CT_GOES_IN), or nothing (0) */
+static int ct_ivs_core_changed(CtIvsRun *u, int rv, int args, const char *nm) {
+  static const struct { const char *cls; MvKind k; } C[] = { { "Array", MV_ARR }, { "Hash", MV_HASH }, { "String", MV_STR },
+    { "Integer", MV_INT }, { "Symbol", MV_SYM }, { "NilClass", MV_NIL }, { "TrueClass", MV_TRUE }, { "FalseClass", MV_FALSE },
+    { "Float", MV_UNDEF } };   /* (one no known value holds) */
+  const NodeTable *nt = u->c->nt;
+  char iv[256];
+  const char *nmiv = nt_kind(nt, rv) == NK_InstanceVariableReadNode ? nt_str(nt, rv, "name") :
+                     ct_civ_access(nt, rv, iv, sizeof iv) == CT_CIV_GET && ct_civ_of_class(u->c, u->f, rv) == 1 ? iv : NULL;
+  const CtIv *x = nmiv && !u->kept && !u->other ? ct_ivs_at(u->st, nmiv) : NULL;
+  if (x && !x->known) x = NULL;
+  if (!u->f) return CT_GOES;
+  int in = ct_ivs_arg_changes(u->c, args, nm);
+  if (in == CT_GOES) return in;
+  for (size_t i = 0; i < sizeof C / sizeof *C; i++) {
+    if (i < 3 && (!x || x->v.k == C[i].k)) {
+      CtRan ran[2] = { { C[i].cls, nm }, { C[i].cls, "==" } };
+      if (ct_ran_changed(u->c, u->f, ran, sp_streq(nm, "!=") ? 2 : 1)) return CT_GOES;
+    }
+    int held = !x || ct_mv_holds_kind(x->v, C[i].k);
+    const char *runs;
+    for (int j = 0; !in && (runs = ct_elem_runs(nm, j)); j++) {
+      /* (`sum` starts from an Integer or its argument, `["a"] | [1]` asks
+         1.eql?("a"), and `["a"].include?(1)` 1 == "a" where an Integer has a
+         to_str; `<=>` is asked of what the receiver holds) */
+      if (!held && !sp_streq(nm, "sum") && (args < 0 || sp_streq(runs, "<=>"))) continue;
+      if (C[i].k == MV_STR && sp_streq(nm, "join")) continue;   /* (join takes a String as it is) */
+      CtRan ran = { C[i].cls, runs };
+      if (ct_ran_changed(u->c, u->f, &ran, 1)) in = CT_GOES_IN;
+    }
+  }
+  return in;
+}
+static void ct_ivs_run(CtIvsRun *u, int id, int goes) {
+  const NodeTable *nt = u->c->nt;
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  int rgoes = CT_GOES, agoes = CT_GOES, rv = -1, args = -1, blk = -1, here = 1, other = 0;
+  switch (k) {
+  case NK_DefNode: return;
+  case NK_ClassNode: case NK_ModuleNode: case NK_SingletonClassNode: other = !u->deep; break;
+  case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
+  case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode: if (!u->other) ct_ivs_forget(u, nt_str(nt, id, "name")); break;
+  case NK_InstanceVariableReadNode: if (goes && !u->other) ct_ivs_hand_on(u, nt_str(nt, id, "name"), goes); return;
+  case NK_ForNode: rv = nt_ref(nt, id, "collection"); rgoes = CT_GOES_IN; break;
+  case NK_LambdaNode: here = 0; break;
+  case NK_CallNode: {
+    char iv[256];
+    const char *nm = nt_str(nt, id, "name");
+    int civ = ct_civ_access(nt, id, iv, sizeof iv);
+    rv = nt_ref(nt, id, "receiver"); args = nt_ref(nt, id, "arguments"); blk = nt_ref(nt, id, "block");
+    if (civ) {
+      if (ct_civ_of_class(u->c, u->f, id) == 0) ;
+      else if (civ == CT_CIV_SET) ct_ivs_forget(u, iv);
+      else if (civ == CT_CIV_GET && goes) ct_ivs_hand_on(u, iv, goes);
+      rv = -1;
+      break;
+    }
+    int own = rv < 0 || nt_kind(nt, rv) == NK_SelfNode;
+    if (u->other && own) ;   /* (that class's self) */
+    else if (ct_ivs_call_writes(u->c, u->f, id)) ct_ivs_open(u->st, ct_ivs_call_held(u->c, u->f, id, u->kept));
+    /* (a reader's answer is the ivar's object: `list << 1`) */
+    else if (own) {
+      int d = ct_ivs_quiet_def(u->c, u->f, id);
+      if (d >= 0) {
+        ct_ivs_run(u, nt_ref(nt, d, "body"), goes);
+        ct_ivs_run(u, nt_ref(nt, d, "parameters"), CT_GOES);   /* (`def self.list(v = @list) = v`) */
+      }
+    }
+    /* (a String's to_s is the String) */
+    int ro = rv >= 0 && ct_readonly_call(nm);
+    int op = rv >= 0 && nm && (sp_streq(nm, "+") || sp_streq(nm, "-") || sp_streq(nm, "&") || sp_streq(nm, "|"));
+    int changes = ro || op ? ct_ivs_core_changed(u, rv, args, nm) : CT_GOES;
+    if (changes != CT_GOES) {
+      rgoes = ro ? ct_ivs_rgoes(nm, blk, goes) : CT_GOES_IN;
+      /* (`inject(:<<)` calls it on what the receiver holds) */
+      if (!rgoes && (changes || (args >= 0 && (sp_streq(nm, "inject") || sp_streq(nm, "reduce"))))) rgoes = CT_GOES_IN;
+    }
+    /* (p answers its argument) */
+    if (rv < 0 && is_stmt_output_name(nm) && !an_user_defines_method(u->c, nm)) agoes = sp_streq(nm, "p") ? goes : 0;
+    here = blk < 0 || ct_ivs_block_runs_here(u->c, id);
+    break;
+  }
+  default: break;
+  }
+  int gives = k == NK_ArgumentsNode || k == NK_ParenthesesNode || k == NK_StatementsNode;   /* (passes its own on) */
+  int ch;
+  if (k == NK_EmbeddedStatementsNode) { gives = 1; goes = 0; }
+  u->other += other;
+  for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); ) {
+    if (ch == blk && nt_kind(nt, ch) == NK_BlockNode && is_define_method_name(nt_str(nt, id, "name"))) continue;   /* (an instance's, as a def's) */
+    int kept = !here && (k == NK_LambdaNode || ch == blk);
+    u->kept += kept;
+    ct_ivs_run(u, ch, ch == rv ? rgoes : ch == args ? agoes : gives ? goes : CT_GOES);
+    u->kept -= kept;
+  }
+  u->other -= other;
+}
+/* Is accessor call id one a block of the class's own body makes of its `@x`
+   (`[1].each { |n| @x = n }`), which is followed where the block stands? */
+static int ct_civ_of_own_body(struct CtMacroFacts *f, const NodeTable *nt, int id) {
+  int p = id < f->count ? f->parent[id] : -1;
+  while (p >= 0 && nt_kind(nt, p) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = p < f->count ? f->parent[p] : -1;
+  int h = p >= 0 && nt_kind(nt, p) != NK_DefNode ? nt_ref(nt, p, "constant_path") : -1, rv = nt_ref(nt, id, "receiver");
+  return h >= 0 && rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && ct_eq(nt_str(nt, h, "name"), nt_str(nt, rv, "name"));
+}
+/* the calls of code id, but those of a def, block or lambda in it */
+static NtWalkAction ct_ivs_far_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  struct CtMacroFacts *f = (struct CtMacroFacts *)ud;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) return NT_WALK_SKIP;
+  int e = k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1;
+  const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : e >= 0 && nt_kind(nt, e) == NK_SymbolNode ? nt_str(nt, e, "value") : NULL;
+  if (!nm) return NT_WALK_CONTINUE;
+  if (k == NK_CallNode) {
+    int rv = nt_ref(nt, id, "receiver");
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) return NT_WALK_CONTINUE;
+    if (is_class_ivar_accessor_name(nm) && ct_civ_of_own_body(f, nt, id)) return NT_WALK_CONTINUE;
+    const char *sent = call_sent_name(nt, id, NULL);
+    if (is_send_family(nm) && sent) nm = sent;
+  }
+  if (is_send_family(nm) || is_method_object_maker(nm) || is_ivar_access(nm) || is_eval_exec_family(nm) || is_class_ivar_accessor_name(nm)) f->far = 1;
+  else ct_far_add(f, &f->fars, nm);
+  return NT_WALK_CONTINUE;
+}
+static void ct_ivs_far_code(struct CtMacroFacts *f, const NodeTable *nt, int id) {
+  if (id >= 0 && !f->far) nt_walk_preorder(nt, id, ct_ivs_far_cb, f);
+}
+/* The names that code of the program's, run by a call that does not say so,
+   calls on another receiver: those in a def, a block or a lambda (`def to_s =
+   Base.list << 1`). far: one of them may be any name, or reads or writes an
+   ivar by name. Nodes added since the last question are read then */
+static void ct_ivs_far_names(Compiler *c, struct CtMacroFacts *f) {
+  const NodeTable *nt = c->nt;
+  if (nt->count < f->far_count) f->far_count = 0;
+  for (int id = f->far_count; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *w = k == NK_DefNode ? nt_str(nt, id, "name") : ct_lit_name(nt, id);
+    ct_far_add(f, &f->spelled, w);
+    if (w && k == NK_SymbolNode) {   /* (`attr_accessor :x` makes x= too) */
+      char set[256];
+      if (snprintf(set, sizeof set, "%s=", w) < (int)sizeof set) ct_far_add(f, &f->spelled, set);
+      else f->far = 1;
+    }
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) {
+      ct_ivs_far_code(f, nt, nt_ref(nt, id, "body"));
+      ct_ivs_far_code(f, nt, nt_ref(nt, id, "parameters"));
+    }
+  }
+  f->far_count = nt->count;
+}
+/* may such code reach the state of the class followed */
+static int ct_ivs_far(Compiler *c, struct CtMacroFacts *f) {
+  if (!f || f->s_cls < 0 || f->far || f->far_cls == f->s_cls + 1) return 1;
+  ct_ivs_far_names(c, f);
+  /* (a name the program does not spell the class has only where it may have
+     any: asked once, by one no program has) */
+  int is = f->far || elab_method_at(c, f->s_cls, " ", 1, f->s_p, NULL) != ELAB_NO;
+  for (int i = 0; i < f->nboth && !is; i++) is = elab_method_at(c, f->s_cls, f->both[i], 1, f->s_p, NULL) != ELAB_NO;
+  if (is) f->far_cls = f->s_cls + 1;
+  return is;
+}
+/* Does code id read an ivar of the class (CT_READS; CT_READS_HERE: in its own
+   text, not in a reader's it calls), may it run any method (CT_RUNS), does it
+   keep a value under a name (CT_STORES), and does it read a local or a
+   constant (CT_NAMES)? Only what is listed runs none:
+   `"#{x}"`, `[*x]`, a `case` and `a, b = x` each run one without a call */
+enum { CT_READS = 1, CT_RUNS = 2, CT_READS_HERE = 4, CT_STORES = 8, CT_NAMES = 16 };
+typedef struct { Compiler *c; struct CtMacroFacts *f; int what; } CtIvsReads;
+static NtWalkAction ct_ivs_reads_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  CtIvsReads *u = (CtIvsReads *)ud;
+  switch (nt_kind(nt, id)) {
+  case NK_DefNode: return NT_WALK_SKIP;
+  case NK_InstanceVariableReadNode: case NK_InstanceVariableOrWriteNode: case NK_InstanceVariableAndWriteNode:
+    u->what |= CT_READS | CT_READS_HERE; break;
+  case NK_InstanceVariableOperatorWriteNode: u->what |= CT_READS | CT_READS_HERE | CT_RUNS; break;   /* (`@x += 1` runs @x's +) */
+  case NK_CallNode: {
+    int civ = ct_civ_access(nt, id, NULL, 0), rv = nt_ref(nt, id, "receiver");
+    if (civ) { if (civ != CT_CIV_SET) u->what |= CT_READS | CT_READS_HERE; break; }
+    int d = rv < 0 || nt_kind(nt, rv) == NK_SelfNode ? ct_ivs_quiet_def(u->c, u->f, id) : -1;
+    if (d < 0) { u->what |= CT_RUNS; break; }
+    /* (the class's own reader does what its body does, and calls nothing on
+       self: `other.join` reads what `def self.other = @other` does) */
+    CtIvsReads in = { u->c, NULL, 0 };
+    nt_walk_preorder(nt, nt_ref(nt, d, "body"), ct_ivs_reads_cb, &in);
+    nt_walk_preorder(nt, nt_ref(nt, d, "parameters"), ct_ivs_reads_cb, &in);
+    u->what |= in.what & (CT_READS | CT_RUNS | CT_NAMES);
+    break;
+  }
+  case NK_LocalVariableWriteNode: case NK_ConstantWriteNode: u->what |= CT_STORES; break;
+  case NK_LocalVariableReadNode: case NK_ConstantReadNode: case NK_ConstantPathNode: u->what |= CT_NAMES; break;
+  case NK_StatementsNode: case NK_ParenthesesNode: case NK_ArgumentsNode: case NK_ArrayNode: case NK_SelfNode:
+  case NK_ParametersNode: case NK_RequiredParameterNode: case NK_OptionalParameterNode:
+  case NK_InstanceVariableWriteNode:
+  case NK_StringNode: case NK_SymbolNode: case NK_IntegerNode: case NK_FloatNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: break;
+  default: u->what |= CT_RUNS | CT_NAMES; break;   /* (`x += 1` reads x) */
+  }
+  return NT_WALK_CONTINUE;
+}
+static void ct_ivs_after(Compiler *c, struct CtMacroFacts *f, int id, int deep, int goes, CtIvs *st) {
+  CtIvsRun u = { c, f, st, deep, 0, 0 };
+  CtIvsReads r = { c, f, 0 };
+  if (id < 0) return;
+  ct_ivs_run(&u, id, goes);
+  /* a method that runs with an ivar's object at hand, or on it, may change
+     any of the state where some code does so by the class's name: here, or in
+     any later statement that has the object by another name (`x = @other`, or
+     `x = other` by the class's reader, then `x.join`) */
+  nt_walk_preorder(c->nt, id, ct_ivs_reads_cb, &r);
+  int reads = r.what & CT_READS, runs = r.what & CT_RUNS, stores = r.what & CT_STORES;
+  if (((runs && (reads || (st->lent && (r.what & CT_NAMES)))) || (stores && (r.what & CT_READS_HERE))) && ct_ivs_far(c, f)) ct_ivs_open(st, 0);
+  if (reads && (runs || stores)) st->lent = 1;
+}
 
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st);
 /* the arms of if or unless node n: its statements, and its else part (an
@@ -3202,13 +4310,13 @@ static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, 
 static int ct_ivs_branch(Compiler *c, struct CtMacroFacts *f, int n, int stop, CtIvs *st) {
   const NodeTable *nt = c->nt;
   int is_if = nt_kind(nt, n) == NK_IfNode;
-  if (ct_ivs_may_write(c, f, nt_ref(nt, n, "predicate"))) ct_ivs_open(st);
+  ct_ivs_after(c, f, nt_ref(nt, n, "predicate"), 0, 0, st);
   int then = nt_ref(nt, n, "statements"), el = nt_ref(nt, n, is_if ? "subsequent" : "else_clause");
   if (stop >= 0) {   /* the arm holding stop, from the state before the if */
     if (nt_subtree_contains(nt, then, stop)) return ct_ivs_list(c, f, then, stop, st);
     if (el >= 0 && nt_kind(nt, el) == NK_ElseNode) return ct_ivs_list(c, f, nt_ref(nt, el, "statements"), stop, st);
     if (el >= 0 && (nt_is_cond_kind(nt_kind(nt, el)))) return ct_ivs_branch(c, f, el, stop, st);
-    ct_ivs_open(st);
+    ct_ivs_open(st, 0);
     return 1;
   }
   CtIvs other;
@@ -3222,26 +4330,71 @@ static int ct_ivs_branch(Compiler *c, struct CtMacroFacts *f, int n, int stop, C
 }
 /* follow statement list `list` into st, up to statement stop (or within
    the statement that holds it): 1 when stop was reached */
+/* statement `nm = value` of the class body */
+static void ct_ivs_write(Compiler *c, struct CtMacroFacts *f, const char *nm, int value, CtIvs *st) {
+  CtEnv none; memset(&none, 0, sizeof none);
+  CtVal v;
+  int known = value >= 0 && ct_eval(c->nt, &none, value, &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
+  if (known && none.nran) known = f && !ct_ran_changed(c, f, none.ran, none.nran);   /* (`"a".upcase`, String#upcase the program's) */
+  ct_ivs_after(c, f, value, 0, CT_GOES, st);
+  ct_ivs_put(st, nm, known ? v.mv : mv_nil(), known);
+  ct_env_free(&none);
+}
+/* is value w v, or one v holds? */
+static int ct_mv_within(Mv w, Mv v) {
+  if (mv_eq(w, v)) return 1;
+  int n = v.k == MV_ARR ? v.n : v.k == MV_HASH ? 2 * v.n : 0;
+  for (int i = 0; i < n; i++) if (ct_mv_within(w, v.a[i])) return 1;
+  return 0;
+}
+/* A macro's run wrote the ivars of sw, maybe by changing the object one held
+   (`@list << x`): another that may hold that object too (shared, and with the
+   value the written one had) is not known after */
+static void ct_ivs_aliased(CtIvs *st, const CtIvs *sw) {
+  for (int i = 0; i < st->n; i++) {
+    CtIv *y = &st->iv[i];
+    int hit = 0;
+    for (int j = 0; j < sw->n; j++) if (sp_streq(sw->iv[j].name, y->name)) hit = -1;
+    if (hit || !y->known || !ct_mv_object(y->v)) continue;
+    for (int j = 0; j < sw->n && !hit; j++) {
+      const CtIv *x = ct_ivs_at(st, sw->iv[j].name);
+      if (!x || !(x->shared || y->shared)) continue;
+      hit = !x->known || (ct_mv_object(x->v) && (ct_mv_within(x->v, y->v) || ct_mv_within(y->v, x->v)));
+    }
+    if (hit) y->known = 0;
+  }
+}
 /* what statement s (holding no stop) leaves in st */
 static void ct_ivs_stmt(Compiler *c, struct CtMacroFacts *f, int s, CtIvs *st) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, s);
-  if (k == NK_InstanceVariableWriteNode) {
-    CtEnv none; memset(&none, 0, sizeof none);
-    CtVal v;
-    int known = ct_eval(nt, &none, nt_ref(nt, s, "value"), &v) && v.k == CT_VALUE && v.mv.k != MV_UNDEF;
-    ct_ivs_put(st, nt_str(nt, s, "name"), known ? v.mv : mv_nil(), known);
+  if (k == NK_InstanceVariableWriteNode) { ct_ivs_write(c, f, nt_str(nt, s, "name"), nt_ref(nt, s, "value"), st); return; }
+  if (nt_is_cond_kind(k)) { ct_ivs_branch(c, f, s, -1, st); return; }
+  char iv[256];
+  if (ct_civ_access(nt, s, iv, sizeof iv) == CT_CIV_SET && ct_civ_of_class(c, f, s) == 1) {
+    int an = 0;
+    const int *av = nt_call_args(nt, s, &an);
+    ct_ivs_write(c, f, iv, an == 1 ? av[0] : -1, st);
     return;
   }
-  if (nt_is_cond_kind(k)) { ct_ivs_branch(c, f, s, -1, st); return; }
   if (k == NK_CallNode && f)
     for (int j = 0; j < f->nscall; j++)
       if (f->scall[j] == s) {   /* a macro call left as written: what its run wrote */
-        for (int x = 0; x < f->sw[j].n; x++) ct_ivs_put(st, f->sw[j].iv[x].name, f->sw[j].iv[x].v, f->sw[j].iv[x].known);
-        if (f->sw[j].open) ct_ivs_open(st);
+        int blk = nt_ref(nt, s, "block");
+        ct_ivs_after(c, f, nt_ref(nt, s, "arguments"), 0, CT_GOES, st);
+        if (blk >= 0) {   /* (which it may keep) */
+          CtIvsRun u = { c, f, st, 0, 1, 0 };
+          ct_ivs_run(&u, blk, CT_GOES);
+        }
+        ct_ivs_aliased(st, &f->sw[j]);
+        for (int x = 0; x < f->sw[j].n; x++) {
+          CtIv *w = &f->sw[j].iv[x];
+          ct_ivs_put(st, w->name, w->v, w->known)->shared = (unsigned char)ct_mv_object(w->v);
+        }
+        if (f->sw[j].open || ct_call_keeps(c, f, s, 0)) ct_ivs_open(st, ct_ivs_call_held(c, f, s, 0));
         return;
       }
-  if (ct_ivs_may_write(c, f, s)) ct_ivs_open(st);
+  ct_ivs_after(c, f, s, 0, 0, st);
 }
 static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, CtIvs *st) {
   const NodeTable *nt = c->nt;
@@ -3253,12 +4406,53 @@ static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, 
     if (s == stop) return 1;
     if (stop >= 0 && nt_subtree_contains(nt, s, stop)) {
       if (nt_is_cond_kind(k)) return ct_ivs_branch(c, f, s, stop, st);
-      ct_ivs_open(st);
+      ct_ivs_open(st, 0);
       return 1;
     }
     ct_ivs_stmt(c, f, s, st);
   }
   return 0;
+}
+/* follow class cls's bodies up to call, from statement `at` of its opening
+   `open` on (0, 0: from the start, with st empty): 1 when call was reached,
+   0 when the bodies end first, st open. The state before the statement that
+   holds call is kept (b_*): K calls each under an `if` of their own, which
+   share no list, are followed once, not K times */
+static int ct_ivs_bodies(Compiler *c, struct CtMacroFacts *f, int cls, int call, int open, int at, CtIvs *st) {
+  const NodeTable *nt = c->nt;
+  for (int i = open, prev = -1;; i++, at = 0) {
+    int hdr = -1, body = elab_class_opening_body(c, cls, i, &hdr);
+    if (body == -2) { ct_ivs_open(st, 0); return 0; }
+    /* between two bodies, code that may reach the class (a call of a
+       name the program defines, a nested reopening) leaves the state
+       open; two headers in different lists are not followed between */
+    if (prev >= 0) {
+      int lp = elab_stmt_list(c, prev, NULL), lc = elab_stmt_list(c, hdr, NULL), sn = 0, ip = -1, ic = -1;
+      const int *ss = lp >= 0 && lp == lc ? nt_arr(nt, lp, "body", &sn) : NULL;
+      for (int k = 0; k < sn; k++) { if (ss[k] == prev) ip = k; if (ss[k] == hdr) ic = k; }
+      if (ip < 0 || ic < ip) ct_ivs_open(st, 0);
+      for (int k = ip + 1; ip >= 0 && k < ic; k++) ct_ivs_after(c, f, ss[k], 1, 0, st);
+    }
+    prev = hdr;
+    int n = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = at; k < n; k++) {
+      if (b[k] != call && !nt_subtree_contains(nt, b[k], call)) { ct_ivs_stmt(c, f, b[k], st); continue; }
+      ct_ivs_free(&f->b_st);
+      ct_ivs_copy(&f->b_st, st);
+      f->b_cls = cls; f->b_open = i; f->b_at = k; f->b_stmt = b[k];
+      if (b[k] == call) return 1;
+      if (nt_is_cond_kind(nt_kind(nt, b[k]))) return ct_ivs_branch(c, f, b[k], call, st);
+      ct_ivs_open(st, 0);
+      return 1;
+    }
+  }
+}
+/* does the statement b_st stands before still stand where it did */
+static int ct_ivs_body_kept(Compiler *c, const struct CtMacroFacts *f, int cls) {
+  int body = f->b_stmt >= 0 && f->b_cls == cls ? elab_class_opening_body(c, cls, f->b_open, NULL) : -1, n = 0;
+  const int *b = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+  return f->b_at < n && b[f->b_at] == f->b_stmt;
 }
 /* class cls's state where call stands: its bodies in the order the walk
    reached them, up to the call */
@@ -3274,23 +4468,15 @@ static void ct_class_state(Compiler *c, struct CtMacroFacts *f, int cls, int cal
     ct_ivs_copy(st, &f->c_st);
     for (int i = f->c_j; i < j; i++) ct_ivs_stmt(c, f, b[i], st);
   }
-  else
-    for (int i = 0, prev = -1;; i++) {
-      int hdr = -1, body = elab_class_opening_body(c, cls, i, &hdr);
-      if (body == -2) { ct_ivs_open(st); break; }
-      /* between two bodies, code that may reach the class (a call of a
-         name the program defines, a nested reopening) leaves the state
-         open; two headers in different lists are not followed between */
-      if (prev >= 0 && !st->open) {
-        int lp = elab_stmt_list(c, prev, NULL), lc = elab_stmt_list(c, hdr, NULL), sn = 0, ip = -1, ic = -1;
-        const int *ss = lp >= 0 && lp == lc ? nt_arr(nt, lp, "body", &sn) : NULL;
-        for (int k = 0; k < sn; k++) { if (ss[k] == prev) ip = k; if (ss[k] == hdr) ic = k; }
-        if (ip < 0 || ic < ip) ct_ivs_open(st);
-        for (int k = ip + 1; ip >= 0 && k < ic && !st->open; k++) if (ct_ivs_may_write_in(c, f, ss[k], 1)) ct_ivs_open(st);
-      }
-      prev = hdr;
-      if (ct_ivs_list(c, f, body, call, st)) break;
+  else {
+    int done = 0;
+    if (ct_ivs_body_kept(c, f, cls)) {
+      ct_ivs_copy(st, &f->b_st);
+      done = ct_ivs_bodies(c, f, cls, call, f->b_open, f->b_at, st);
+      if (!done) { ct_ivs_free(st); memset(st, 0, sizeof *st); }   /* (a call ahead of it) */
     }
+    if (!done) ct_ivs_bodies(c, f, cls, call, 0, 0, st);
+  }
   ct_ivs_free(&f->c_st);
   ct_ivs_copy(&f->c_st, st);
   f->c_cls = cls; f->c_list = list; f->c_j = j; f->c_ok = j < n && b[j] == call;
@@ -3369,7 +4555,7 @@ static int ct_loop_core_changed_at(const CtLoopAt *at, const CtRan *ran, int n) 
   struct CtMacroFacts *f = h ? ct_macro_facts(c, h) : NULL;
   int obj = comp_core_class(c, CORE_OBJECT);
   for (int i = 0; i < n; i++) {
-    if (f && name_list_has(f->made, f->nmade, ran[i].meth)) return 1;
+    if (f && sp_strset_has(&f->made, ran[i].meth)) return 1;
     int k = ran[i].cls ? comp_builtin_class_named(c, ran[i].cls) : -1;
     if (k < 0) k = obj;
     if (k >= 0 && elab_method_at(c, k, ran[i].meth, 0, at->p, NULL) != ELAB_NO) return 1;
@@ -3668,7 +4854,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   CtMacroHost mh = { c, cls, p, h, 0 };
   CtEnv e; memset(&e, 0, sizeof e);
   e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
-  e.self_sends_computed = ct_macro_sends_computed;
+  e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;
   /* self's state as the class's statements before the call leave it */
@@ -3676,7 +4862,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   ct_class_state(c, ct_macro_facts(c, h), cls, call, list, j, &st);
   /* (code ahead of the call the record does not follow wrote variables:
      none of self's is known) */
-  if (opaque_writes) ct_ivs_open(&st);
+  if (opaque_writes) ct_ivs_open(&st, 0);
   for (int i = 0; i < st.n; i++) {
     CtVal v; memset(&v, 0, sizeof v);
     if (st.iv[i].known) v.mv = st.iv[i].v;

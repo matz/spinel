@@ -1,0 +1,87 @@
+false
+true
+false
+true
+false
+nil == 5
+nil == 5
+nil == 6
+nil == 6
+nil == 1.5
+nil == 1.5
+true
+false
+false
+true
+false
+true
+nil == 5
+nil == 5
+nil == 1.5
+nil == 1.5
+nil == 1.5
+true
+false
+false
+false
+true
+nil == 5
+nil == 5
+nil == 5
+true
+false
+true
+nil == 5
+nil == 5
+true
+false
+nil == 5
+if
+nil == 6
+unless
+nil == 5
+nil == 5
+nil == 5
+nil == 5
+true
+false
+true
+true
+true
+false
+false
+true
+false
+false
+true
+false
+true
+false
+if
+unless
+nil == 5
+nil == 5
+true
+false
+true
+true
+nil == 1180591620717411303424
+nil == 1180591620717411303424
+false
+false
+nil == 5
+true
+false
+nil
+nil
+false
+false
+nil
+nil
+2
+nil == nil
+nil == 5
+"yes"
+"cmp 3"
+"cmp \"z\""
+"cmp [1]"

@@ -141,7 +141,7 @@ static const char *const fx_builtin_class_names[] = {
   "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", "Thread",
   "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue",
   "Thread::ConditionVariable", "Fiber", "MatchData", "Monitor", "Random",
-  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class",
+  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class", "File::Stat",
 };
 #define FX_NBUILTIN_CLASSES ((int)(sizeof fx_builtin_class_names / sizeof fx_builtin_class_names[0]))
 
@@ -299,6 +299,7 @@ static void fx_lock_init(void) {}
    waits, so a wait saves them and puts them back. */
 typedef struct {
   const void *kwhash;
+  const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
   int mm_why;
 } FxPark;

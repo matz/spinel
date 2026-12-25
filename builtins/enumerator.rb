@@ -14,19 +14,19 @@
 # them, where the others take one value, a step of several packed)
 def __enumw_map(recv)
   acc = []
-  recv.each { |*x| acc << yield(*x) }
+  recv.each { |*x| acc << yield(*x); nil }
   acc
 end
 
 def __enumw_select(recv)
   acc = []
-  recv.each { |x| acc << x if yield(x) }
+  recv.each { |x| acc << x if yield(x); nil }
   acc
 end
 
 def __enumw_reject(recv)
   acc = []
-  recv.each { |x| acc << x unless yield(x) }
+  recv.each { |x| acc << x unless yield(x); nil }
   acc
 end
 
@@ -35,19 +35,20 @@ def __enumw_filter_map(recv)
   recv.each do |*x|
     v = yield(*x)
     acc << v if v
+    nil
   end
   acc
 end
 
 def __enumw_sum0(recv)
   acc = 0
-  recv.each { |x| acc += yield(x) }
+  recv.each { |x| acc += yield(x); nil }
   acc
 end
 
 def __enumw_sum1(recv, init)
   acc = init
-  recv.each { |x| acc += yield(x) }
+  recv.each { |x| acc += yield(x); nil }
   acc
 end
 
@@ -61,13 +62,14 @@ def __enumw_uniq(recv)
       seen[k] = true
       acc << x
     end
+    nil
   end
   acc
 end
 
 def __enumw_sort_by(recv)
   pairs = []
-  recv.each { |x| pairs << [yield(x), x] }
+  recv.each { |x| pairs << [yield(x), x]; nil }
   pairs.sort_by { |pr| pr[0] }.map { |pr| pr[1] }
 end
 
@@ -77,6 +79,7 @@ def __enumw_zip1(recv, other)
   recv.each do |x|
     yield([x, other[i]])
     i += 1
+    nil
   end
   nil
 end
@@ -89,20 +92,26 @@ end
 def __enumw_inject0(recv)
   first = true
   acc = nil
-  recv.each do |x|
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
     if first
       acc = x
       first = false
     else
       acc = yield(acc, x)
     end
+    nil
   end
   acc
 end
 
 def __enumw_inject1(recv, init)
   acc = init
-  recv.each { |x| acc = yield(acc, x) }
+  recv.each do |*values|
+    x = values.length > 1 ? values : values[0]
+    acc = yield(acc, x)
+    nil
+  end
   acc
 end
 
@@ -161,10 +170,12 @@ def __enumw_each_slice(recv, n)
   buf = []
   recv.each do |x|
     buf << x
+    r = nil
     if buf.size == n
-      yield buf
+      r = yield buf
       buf = []
     end
+    r
   end
   yield buf unless buf.empty?
   recv
@@ -175,13 +186,15 @@ def __enumw_each_cons(recv, n)
   recv.each do |x|
     buf << x
     buf.shift if buf.size > n
-    yield buf.dup if buf.size == n
+    r = nil
+    r = yield buf.dup if buf.size == n
+    r
   end
   recv
 end
 
 def __enumw_each_entry(recv)
-  recv.each { |x| yield x }
+  recv.each { |x| yield x; nil }
   recv
 end
 

@@ -1,0 +1,31 @@
+Text: [:try_convert, :new]
+Deep: [:try_convert, :new]
+Fault: [:exception, :new]
+Key: [:exception, :new]
+List: [:try_convert, :[], :new]
+Moment: [:now, :new]
+Point: [:[], :members, :keyword_init?, :new]
+Pair: [:[], :members, :keyword_init?, :new]
+Fact: [:[], :members, :new]
+Plain: [:new]
+Mod: []
+true
+true
+true
+false
+[:x, :y]
+:none
+"boom"
+:none
+false
+false
+true
+false
+[false, true]
+[false, true]
+[true, true]
+false
+true
+true
+true
+[:mine]

@@ -1,0 +1,45 @@
+[0.5, nil]
+[0.5, nil, nil]
+[0.5, nil, nil, 2.5]
+[0.5, nil, nil, 2.5, 1.5, nil]
+[0.5, nil, nil, 2.5, 1.5, nil, nil]
+[0.5, nil, nil, 2.5, 1.5, nil, nil]
+nil
+3.5
+TypeError
+"no implicit conversion from nil to integer"
+[3.5, nil, nil, 2.5, 1.5, nil, nil]
+TypeError
+"no implicit conversion from nil to integer"
+TypeError
+"no implicit conversion from nil to integer"
+[nil, 3.5, nil, nil, 2.5, 1.5, nil, nil]
+true
+false
+0
+5
+TypeError
+"no implicit conversion from nil to integer"
+[nil, 3.5, nil, nil, 2.5, 1.5, nil, nil, nil]
+nil
+[nil, 3.5, 2.5, 1.5]
+[nil, nil, nil, nil]
+[nil, 1, 2]
+[nil, 1, 2, nil]
+TypeError
+"no implicit conversion from nil to integer"
+TypeError
+"no implicit conversion from nil to integer"
+TypeError
+"nil can't be coerced into Integer"
+false
+TypeError
+"nil can't be coerced into Float"
+TypeError
+"no implicit conversion from nil to integer"
+nil
+false
+nil
+{1 => 2.5, 3 => nil}
+[nil, nil, nil, nil]
+[nil, 1, 2, nil]

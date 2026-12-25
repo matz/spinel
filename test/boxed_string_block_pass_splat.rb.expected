@@ -1,0 +1,36 @@
+l l "hello"
+l l "hello"
+["l", "l"] "hello"
+hello hellp hellq "hello"
+LL"hello"
+["l", "l"]
+abc"a"
+["a", "b", "c"]
+true
+true
+ArgumentError: comparison of Integer with String failed
+false
+false
+ArgumentError: comparison of Integer with String failed
+ArgumentError: comparison of String with 1 failed
+ArgumentError: comparison of String with 1 failed
+true
+true
+true
+ArgumentError: wrong number of arguments (given 1, expected 2)
+"YYllo"
+"YYllo"
+"Zllo"
+"Zllo"
+ArgumentError: wrong number of arguments (given 4, expected 2, 3, or 5)
+ArgumentError: wrong number of arguments (given 4, expected 2, 3, or 5)
+"bllo"
+"bllo"
+"bllo"
+"bllo"
+ArgumentError: wrong number of arguments (given 1, expected 2..5)
+ArgumentError: wrong number of arguments (given 1, expected 2..5)
+TypeError: wrong argument type Regexp (must respond to :each)
+TypeError: wrong argument type Proc (must respond to :each)
+true
+["l", "l"]

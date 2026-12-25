@@ -1,0 +1,9 @@
+yaml 1
+yaml 2
+yaml 3
+wrong number of arguments (given 0, expected 1)
+undefined method 'zip' for an instance of String
+zip
+undefined method 'dump' for an instance of Pair
+plain 4
+300

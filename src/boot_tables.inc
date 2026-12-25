@@ -9,6 +9,9 @@ static const char *const sp_gen_boot_backtrace_locations[] = {
 static const char *const sp_gen_boot_builtins_comparable[] = {
   "l:__cmp_repr", "m:between?", "m:clamp"
 };
+static const char *const sp_gen_boot_builtins_did_you_mean[] = {
+  "m:original_message"
+};
 static const char *const sp_gen_boot_builtins_enumerable[] = {
   "l:__drop_while_enum", "l:__nmin_by", "l:__nmin_cmp_fail", "l:__nmin_filter", "l:__nmin_sort",
   "l:__no_false", "l:__take_while_enum", "m:all?", "m:any?", "m:count", "m:cycle", "m:drop_while",
@@ -84,6 +87,9 @@ static const char *const sp_gen_boot_builtins_ruby_module[] = {
 static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
+static const char *const sp_gen_boot_builtins_socket_open[] = {
+  "l:__sp_socket_open"
+};
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
 };
@@ -95,6 +101,9 @@ static const char *const sp_gen_boot_builtins_weak_key_map[] = {
 };
 static const char *const sp_gen_boot_builtins_weak_map[] = {
   "c:ObjectSpace::WeakMap"
+};
+static const char *const sp_gen_boot_detailed_message[] = {
+  "c:Spinel__DetailedMessage", "l:__sp_detailed_message"
 };
 static const char *const sp_gen_boot_io_buffer[] = {
   "c:IO::Buffer", "c:IOBufferPackage"
@@ -115,6 +124,7 @@ typedef struct { const char *lib; const char *const *entries; int n; } SpBootEnt
 static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "backtrace_locations", sp_gen_boot_backtrace_locations, 2 },
   { "builtins/comparable", sp_gen_boot_builtins_comparable, 3 },
+  { "builtins/did_you_mean", sp_gen_boot_builtins_did_you_mean, 1 },
   { "builtins/enumerable", sp_gen_boot_builtins_enumerable, 33 },
   { "builtins/enumerator", sp_gen_boot_builtins_enumerator, 62 },
   { "builtins/file_foreach_first", sp_gen_boot_builtins_file_foreach_first, 1 },
@@ -133,10 +143,12 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
+  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },
+  { "detailed_message", sp_gen_boot_detailed_message, 2 },
   { "io/buffer", sp_gen_boot_io_buffer, 2 },
   { "set", sp_gen_boot_set, 1 },
   { "time", sp_gen_boot_time, 13 },

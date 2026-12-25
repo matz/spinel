@@ -149,8 +149,7 @@ class Date
     #
     # Related: Date.julian_leap?.
     def gregorian_leap?(year)
-      raise TypeError, "expected numeric" unless year.is_a?(Numeric)
-      internal_gregorian_leap?(year)
+      internal_gregorian_leap?(whole_year(year))
     end
     alias_method :leap?, :gregorian_leap?
 
@@ -165,8 +164,7 @@ class Date
     #
     # Related: Date.gregorian_leap?.
     def julian_leap?(year)
-      raise TypeError, "expected numeric" unless year.is_a?(Numeric)
-      internal_julian_leap?(year)
+      internal_julian_leap?(whole_year(year))
     end
 
     # call-seq:
@@ -332,6 +330,7 @@ class Date
     # :nodoc:
     def _load(s)
       a = Marshal.load(s)
+      raise TypeError, "expected an array" unless Array === a
       obj = allocate
       obj.__send__(:_init_marshal_defaults)
       obj.marshal_load(a)
@@ -340,9 +339,27 @@ class Date
 
     private
 
+    # The year a leap year predicate asks about: a fraction goes down to the
+    # year it is in.
+    def whole_year(year)
+      return year if Integer === year
+      raise TypeError, "invalid year (not numeric)" unless Numeric === year
+      year.floor
+    end
+
+    # A start is read as NUM2DBL reads it, which names these on its own.
+    def start_operand(start)
+      case start
+      when String then raise TypeError, "no implicit conversion to float from string"
+      when nil    then raise TypeError, "no implicit conversion to float from nil"
+      when true   then raise TypeError, "no implicit conversion to float from true"
+      when false  then raise TypeError, "no implicit conversion to float from false"
+      end
+      start
+    end
+
     def validated_start(start)
-      raise TypeError, "no implicit conversion to float from string" if start.is_a?(String)
-      sg = Float(start)
+      sg = Float(start_operand(start))
       return sg if sg.infinite? || (sg >= 2298874 && sg <= 2426355)
 
       warn("invalid start is ignored", uplevel: 2) if $VERBOSE
@@ -353,8 +370,7 @@ class Date
     # warning, and the year decides the calendar as date_core.c guess_style does
     # (Julian before 1582, proleptic Gregorian after).
     def predicate_start(start, year)
-      raise TypeError, "no implicit conversion to float from string" if start.is_a?(String)
-      sg = Float(start)
+      sg = Float(start_operand(start))
       return sg if sg.infinite? || (sg >= 2298874 && sg <= 2426355)
 
       warn("invalid start is ignored", uplevel: 2) if $VERBOSE
@@ -740,8 +756,13 @@ class Date
   #    DateTime.new(2001,2,3,4,5,6,'+7').ajd	#=> (11769328217/4800)
   #    DateTime.new(2001,2,2,14,5,6,'-7').ajd	#=> (11769328217/4800)
   def ajd
-    r = Rational(@jd * 2 - 1, 2)
-    r + day_fraction
+    exact = exact_ajd
+    # whole only at a noon, where the C extension answers an Integer
+    exact.denominator == 1 ? exact.numerator : exact
+  end
+
+  private def exact_ajd
+    Rational(@jd * 2 - 1, 2) + day_fraction
   end
 
   # call-seq:
@@ -753,7 +774,7 @@ class Date
   #    DateTime.new(2001,2,3,4,5,6,'+7').amjd	#=> (249325817/4800)
   #    DateTime.new(2001,2,2,14,5,6,'-7').amjd	#=> (249325817/4800)
   def amjd
-    ajd - Rational(4800001, 2)
+    exact_ajd - Rational(4800001, 2)
   end
 
   # call-seq:
@@ -1052,7 +1073,7 @@ class Date
     when Date
       utc_parts <=> other.__send__(:utc_parts)
     when Numeric
-      cmp = ajd <=> other
+      cmp = exact_ajd <=> other
       cmp <=> 0 unless cmp.nil?
     else
       nil
@@ -1071,6 +1092,14 @@ class Date
     whole = seconds.floor
     [@jd, whole, Rational(seconds - whole)]
   end
+
+  # The C extension's Date has the time readers too, as private methods;
+  # DateTime's are public. They are 0 whatever the day fraction is.
+  private def hour = 0
+  private def min = 0
+  private def sec = 0
+  private def minute = min
+  private def second = sec
 
   def hash
     utc_parts.hash
@@ -1191,7 +1220,7 @@ class Date
     when Date
       # one answer for Date and DateTime alike, as the C extension's one
       # method gives it: a DateTime's offset counts
-      ajd - other.ajd
+      exact_ajd - other.__send__(:exact_ajd)
     when Integer
       _plus_days(-other)
     when Numeric
@@ -1235,8 +1264,11 @@ class Date
   # Julian Day number of the date +n+ months from self, clamping the day to the
   # closest earlier valid day in the target month.
   private def month_shifted_jd(n)
-    raise TypeError, "expected numeric" unless n.is_a?(Numeric)
     internal_civil unless @year
+    unless n.is_a?(Numeric)
+      named = n.nil? || n == true || n == false || n.is_a?(Symbol) ? n.inspect : n.class
+      raise TypeError, "#{named} can't be coerced into Integer"
+    end
     m2 = @month + n.floor
     y2 = @year + (m2 - 1).div(12)
     m2 = (m2 - 1) % 12 + 1
@@ -1372,8 +1404,7 @@ class Date
   # Returns an Enumerator if no block is given.
   def step(limit, step = 1)
     return to_enum(:step, limit, step) unless block_given?
-    if Integer === step && instance_of?(Date) && limit.instance_of?(Date) && !@day_fraction && limit.day_fraction == 0
-      raise ArgumentError, "step can't be 0" if step == 0
+    if Integer === step && instance_of?(Date) && limit.instance_of?(Date) && step != 0 && !@day_fraction && limit.day_fraction == 0
       limit_jd = limit.jd
       sg = @start
       if step > 0
@@ -1399,19 +1430,26 @@ class Date
     cmp = step <=> 0
     raise ArgumentError, "comparison of #{step.class} with 0 failed" if cmp.nil?
     if cmp > 0
-      while d <= limit
+      while limit_order(d, limit) <= 0
         yield d
         d = d + step
       end
     elsif cmp < 0
-      while d >= limit
+      while limit_order(d, limit) >= 0
         yield d
         d = d + step
       end
     else
-      raise ArgumentError, "step can't be 0"
+      # a step of nothing stays here until the block leaves
+      yield self while true
     end
     self
+  end
+
+  private def limit_order(date, limit)
+    order = date <=> limit
+    raise TypeError, "no implicit conversion from nil to integer" if order.nil?
+    order
   end
 
   # call-seq:
@@ -1631,6 +1669,9 @@ class Date
   #    end
   #
   def deconstruct_keys(keys)
+    unless keys.nil? || Array === keys
+      raise TypeError, "wrong argument type #{keys.class} (expected Array or nil)"
+    end
     if keys
       if keys.size == 1
         case keys[0]
@@ -1656,7 +1697,7 @@ class Date
         h
       end
     else
-      { year:, month:, day:, wday:, yday: }
+      { year:, month:, day:, yday:, wday: }
     end
   end
 
@@ -1911,6 +1952,13 @@ class Date
     @month = m + 3 - 12 * (m / 10)
     @year  = 100 * b + d - 4800 + m / 10
   end
+
+  # A Date is at midnight. DateTime has these as public methods.
+  private def hour = 0
+  private def min = 0
+  private def minute = 0
+  private def sec = 0
+  private def second = 0
 
   # Compute [cwyear, cweek] from the Julian Day. Recomputed on each access
   # rather than cached, since commercial fields are rarely read repeatedly.

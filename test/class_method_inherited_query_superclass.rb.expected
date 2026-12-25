@@ -1,0 +1,21 @@
+A
+B
+[true, Object]
+[true, A]
+[true, false]
+[true, true]
+[true, false]
+[false, true]
+[true, true]
+[false, true]
+[true, false]
+[true, true]
+true
+false
+true
+[true, "Object", "A", "A"]
+[true, "A", "B", "B"]
+[true, A, false]
+[true, B, true]
+[true, Object]
+[true, A]

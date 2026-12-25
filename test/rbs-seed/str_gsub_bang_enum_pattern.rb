@@ -17,7 +17,7 @@ def t(k)
   a0 = [7]
   begin
     x = r.gsub!(a0)
-  rescue NoMethodError
+  rescue NoMethodError, NotImplementedError
   end
   p :built
 end

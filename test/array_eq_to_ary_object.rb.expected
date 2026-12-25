@@ -1,0 +1,29 @@
+eq [1]
+true
+eq ["x"]
+true
+eq []
+true
+eq [1, "a"]
+true
+eq [1]
+false
+eq [1]
+true
+eq [1]
+true
+true
+false
+true
+false
+true
+false
+eq [1]
+true
+eq [1]
+when
+wrong number of arguments (given 1, expected 2)
+l
+r
+boom
+false

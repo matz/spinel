@@ -90,15 +90,24 @@ CLI_CASES = [
   { args: ["--irb", "-f", "--nocolorize", "--noprompt"],
     stdin: "IRB::RelineInputMethod.new(IRB::RegexpCompletor.new).rdoc_ri_driver.nil?\n",
     env: { "HOME" => Dir.tmpdir }, out: /^true\n+\z/ },
-  # a syntax and a call that Fluxpinel does not have raise in a session,
-  # and stop a program
-  { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "undef :\"a\#{1}\"\n1.succ { 2 }\n1 + 1\n",
+  # a syntax and a call that Fluxpinel does not have raise, in a session and
+  # in a program, which can rescue the error
+  { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "undef :\"a\#{1}\"\n[1].member?(1) { 2 }\n1 + 1\n",
     env: { "HOME" => Dir.tmpdir },
-    out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Integer#succ \(NotImplementedError\).*^2\n+\z/m },
-  { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
+    out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Array#member\? \(NotImplementedError\).*^2\n+\z/m },
+  { args: ["-e", "[1].member?(1) { 2 }"], out: /\A\z/, status: 1,
+    stderr: /unsupported block for the builtin Array#member\? \(NotImplementedError\)/ },
+  { args: ["-e", "begin; [1].member?(1) { 2 }; rescue NotImplementedError => e; puts e.message; end; puts :after"],
+    out: /\Afluxpinel: unsupported block for the builtin Array#member\?\nafter\n\z/ },
+  { args: ["-e", "require 'monitor'; begin; [1].member?(1) { 2 }; rescue NotImplementedError; puts :gap; end; puts :after"],
+    out: /\Agap\nafter\n\z/ },
+  # a method of the program in Object is ahead of the one of Kernel, and its block is not dropped
+  { args: ["-e", "class Object; def frozen? = yield; end; p 'a'.frozen? { 1 }"], out: /\A\z/, status: 1 },
+  { args: ["-e", "def itself = yield; p 1.itself { 1 }"], out: /\A\z/, status: 1 },
+  { args: ["-e", "class Object; def upcase = yield; end; p 'a'.upcase { 1 }"], out: /\A"A"\n\z/ },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
-    out: /\Acorrections: super\nminute: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
+    out: /\Acorrections: super\ninteger_at: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },
   # a redirection of a descriptor past 2 to a descriptor of the child
   # ([:child, fd]) is a form Fluxpinel does not make: a gap, not the
   # TypeError of a path
@@ -106,9 +115,9 @@ CLI_CASES = [
   { args: ["-e", "begin; exec('true', 3 => [:child, :out]); rescue ArgumentError => e; puts e.message; end"] },
   # spawn and system take a descriptor past 2 too (fx_spawn_fork), as exec does
   { args: ["-e", "system('sh', '-c', 'echo three >&3', 3 => $stdout); p $?.exitstatus"] },
-  # an irb that parses with ripper: --irb names the libraries and `make libs`
-  { args: ["-Iold_irb", "--irb"], out: /\A\z/, status: 1,
-    stderr: /\Afluxpinel: IRB does not load \(cannot load such file -- ripper\)\.\n.*irb \(1\.18 or later\).*`make libs`/m },
+  # an irb with no prism: --irb tells of the libraries and `make libs`
+  { args: ["--disable=gems", "-Iold_irb", "--irb"], out: /\A\z/, status: 1,
+    stderr: /\Afluxpinel: IRB does not load \(cannot load such file -- prism\)\.\n.*irb \(1\.18 or later\).*`make libs`/m },
   # the irb of the build is the one of IRB_LIBS, and no directory of
   # $LOAD_PATH is one of CRuby
   { args: ["-e", "require 'irb'; puts IRB::VERSION"], env: { "RUBYLIB" => nil }, out: /\A#{Regexp.escape(IRB_VERSION)}\n\z/ },
@@ -155,6 +164,8 @@ CLI_CASES = [
   # none of them. A feature ruby does not know gets its two warnings.
   { args: ["--disable-gems", "-e", "p defined?(Gem); p require('rubygems'); p defined?(Gem), require('rubygems')"] },
   { args: ["--disable=gems,did_you_mean", "-e", "p defined?(Gem), defined?(RbConfig)"] },
+  { args: ["--disable-did_you_mean", "-e", "p defined?(DidYouMean), defined?(Gem); p require('did_you_mean'), defined?(DidYouMean)"] },
+  { args: ["--disable=all", "--enable=gems", "-e", "p defined?(DidYouMean), defined?(Gem)"] },
   # a gem of RubyGems: the directories of GEM_HOME and GEM_PATH (gems has
   # no gemspec, so ruby does not find the gem there). The newer version
   # answers, the gem that it requires is found the same way, and the lib
@@ -171,6 +182,10 @@ CLI_CASES = [
   { args: ["--enable=frozen-string-literal", "-e", "p 'a'.frozen?, \"a\#{1}\".frozen?, String.new('a').frozen?"] },
   { args: ["--enable-frozen_string_literal", "-r./frozen_lit", "-e", "p FROZEN_LIT.frozen?, 'b'.frozen?"] },
   { args: ["--disable=frozen_string_literal", "-e", "p 'a'.frozen?"] },
+  { args: ["--disable=gem", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable-did_you", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable=al", "--enable=GE", "-e", "p defined?(Gem), defined?(DidYouMean)"] },
+  { args: ["--disable=jit,f-s", "-e", "p 1"] },
   { args: ["-e", "p 'a'.frozen?, 'a'.equal?('a'), \"a\#{1}\".frozen?"], out: /\Atrue\ntrue\nfalse\n\z/ },
   # a literal with a `\#{}` is mutable, as in spinel, unless the `\#{}` is a
   # static string: ruby freezes this one
@@ -244,6 +259,6 @@ CLI_CASES = [
   # a plain Time would be the wrong data
   *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|
     { args: ["-e", "class A < Time; #{hook}; end; Marshal.dump(A.at(0))"],
-      out: /\A\z/, status: 2, stderr: /unsupported Marshal of A, a Time subclass with/ }
+      out: /\A\z/, status: 1, stderr: /unsupported Marshal of A, a Time subclass with/ }
   end,
 ].freeze

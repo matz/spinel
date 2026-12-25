@@ -111,6 +111,7 @@ typedef struct {
   sp_int walk_base;                      /* the index of walk_buf's first item: a walk stores
                                             the item it reads and the ones after it, so a
                                             long or endless source is not stored whole */
+  sp_bool walk_slots;                    /* a run of a method (find, include?): its fiber has the Thread#[] slots of the caller */
   sp_bool walk_done;                     /* the source has no more items */
   sp_bool walk_answered;                 /* a walk of this generator ran to its end: gen_result holds
                                             what the body answered (sp_enum_walk_result) */

@@ -39,6 +39,7 @@ const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name);
 /* A call on a constant naming a class of the program that nothing answers: CRuby's NoMethodError at run time,
    once its receiver and arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b);
+int emit_call_cls_value_untaken(Compiler *c, int id, Buf *b);
 /* A call on a class method's self, or with no receiver there, that raises: CRuby's NoMethodError naming the
    class self is as the method runs, once the arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_cmethod_self_nomethod(Compiler *c, int id, Buf *b);
@@ -115,6 +116,7 @@ typedef struct { char msg[256]; int *cis; int ncis; } CtorArityArm;
 typedef struct { CtorArityArm *arms; int narms; } CtorArityArms;
 void emit_bigint_operand(Compiler *c, int node, Buf *b);
 int cmp_operand_may_be_nil(Compiler *c, int id);
+int emit_guard_kind_test(const char *cn, const char *v, Buf *b);
 int emit_poly_isa_test(Compiler *c, const char *cn, int cid, const char *v, int exact, Buf *b);
 void emit_pre_root(Compiler *c, TyKind t, int tmp);
 int emit_scalar_class_test(Compiler *c, int node, TyKind t, const char *cn, int mod, int exact, Buf *b);
@@ -399,6 +401,8 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
    class ci builds for: the receiver's value's (ctor_rt_id) for a site
    class, NULL for any other (codegen_call.c) */
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
+int emit_reopened_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int eval_args, int rt2,
+                          const char *cls, Buf *b);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
 CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);
@@ -457,6 +461,8 @@ void emit_struct_kw_member(Compiler *c, ClassInfo *cls, int a, int ht, Buf *b);
 int emit_struct_new_early(Compiler *c, int ci, int argc, const int *argv, int kwh, int *nunk_out, int *late_out, Buf *b);
 void emit_io_reopen_call(Compiler *c, int id, int recv, const char *name, Buf *b);
 int emit_reopen_block_call(Compiler *c, int id, int recv, int mi, const char *box_fn, Buf *b);
+/* `call`, a call of the proc form pf, as the value call `id` has */
+void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b);
 void emit_top_recv_effect(Compiler *c, int recv);
 /* Record the format this call needs and return the unit's formatter.
    Only a unit whose formats are all known to exclude float conversions
@@ -483,6 +489,10 @@ int emit_try_convert_boxed(Compiler *c, const char *cname, int arg, Buf *b);
 int re_src_has_backref(const char *s);
 int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b);
 void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
+int time_num_object(Compiler *c, int node);
+int time_num_boxed(Compiler *c, int node);
+void emit_time_num_boxed(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
@@ -521,7 +531,7 @@ void emit_unbox_or_keep(Compiler *c, TyKind want, int t, Buf *b);
 void emit_poly_kw_all(Compiler *c, int kwh, int th, int any, int ran, Buf *b);
 int file_block_param_poly(Compiler *c, int id, const char *pname);
 void gets_sep_arg_texts(Compiler *c, const int *argv, int argc, int strict, Buf *sep, Buf *lim, Buf *chomp);
-int io_line_args_spread(const NodeTable *nt, const int *argv, int argc);
+int io_line_args_spread(Compiler *c, const int *argv, int argc);
 char adapter_arg_kind(TyKind arr, int is_push, int is_set, int pos);
 int bm_call_needs_layout(const NodeTable *nt, int id, const int *argv, int argc);
 const char *bm_self_ctype(const Compiler *c, Scope *tm, int shift);
@@ -559,6 +569,7 @@ void emit_bind_call(Compiler *c, int id, int target, const int *argv, int argc, 
 void emit_instance_lookup_absent(Compiler *c, int lookup, const char *sym, const char *cls, Buf *b);
 void emit_instance_lookup_nomethod(Compiler *c, int id, int tv, Buf *b);
 void emit_bind_call_boxed(Compiler *c, int id, int target, int kn, const char *sym, const int *argv, int argc, Buf *b);
+int emit_bind_call_wrapper(Compiler *c, int id, int recv, int mi, int capture, int tu, int to, int tr, const int *argv, int argc, Buf *b);
 int emit_bind_call_held(Compiler *c, int id, int recv, const int *argv, int argc, Buf *b);
 int emit_bind_call_target(Compiler *c, int id, int recv, const CallPlan *plan, const int *argv, int argc, Buf *b);
 /* The arms of method mi, a dispatcher of defs a run-time condition chooses, that a Method captured of it may hold

@@ -787,6 +787,7 @@ static int ct_bind_params(const NodeTable *nt, CtEnv *e, int def, const CtVal *p
 static int ct_run_macro_as(const NodeTable *nt, CtEnv *e, int call, int def, CtVal *value);
 static void ct_locals_opaque(CtEnv *e);
 static void ct_residual_opaque(CtEnv *e);
+static void ct_residual_touches(CtEnv *e, int stmt);
 static int ct_run_macro(const NodeTable *nt, CtEnv *e, int call, int def) { return ct_run_macro_as(nt, e, call, def, NULL); }
 
 /* run the macro def for call in a frame of its own; with value, its value
@@ -1085,6 +1086,7 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
     if (!known) {
       f->vcode = av[1] + 1; ct_fx_snap(e, f); ct_fold_sends(nt, e, f, av[1]);
       if (e->self_sends_computed && e->self_sends_computed(e->host, av[1])) ct_residual_opaque(e);
+      else ct_residual_touches(e, av[1]);
       return 1;
     }
     f->val = v;
@@ -1259,7 +1261,7 @@ int ct_readonly_call(const char *nm) {
    a Hash, `each`), an object it holds (`[]`, `first`, `fetch`), or a new
    Array or Hash of those (`values`, `select`, `dup`): where the answer
    goes, the receiver's object goes too */
-static int ct_scalar_call(const char *nm) {
+int ct_scalar_call(const char *nm) {
   static const char *const S[] = {
     "key?", "has_key?", "include?", "member?", "empty?", "size", "length", "count", "any?", "none?", "all?", "nil?", "==", "!=",
     "frozen?", "index", "find_index", "inspect", "to_s", "join", "class", "is_a?", "kind_of?", "respond_to?", "hash", "eql?",
@@ -1480,6 +1482,27 @@ static void ct_residual_opaque(CtEnv *e) {
   ct_locals_opaque(e);
   e->opaque++;
 }
+/* A statement left as written calls code the run does not follow
+   (`Base.flip`, `declare(name)`): an instance variable of self that code
+   writes is not known after it, nor is one it reads that holds an object,
+   which it may change (`Base.list << x`), or any local that holds the same */
+static void ct_residual_touches(CtEnv *e, int stmt) {
+  const char *const *nm = NULL;
+  const unsigned char *wr = NULL;
+  if (!e->self_touches) return;
+  int n = e->self_touches(e->host, stmt, &nm, &wr);
+  if (n < 0) { ct_residual_opaque(e); return; }
+  for (int i = 0; i < n; i++) {
+    const CtLocal *l = ct_ivar(e, nm[i]);
+    Mv m = l && l->v.k == CT_VALUE ? l->v.mv : mv_undef();
+    int obj = m.k == MV_ARR || m.k == MV_HASH || (m.k == MV_STR && !m.frozen);
+    if (!wr[i] && !obj) continue;
+    if (m.k == MV_STR) ct_rstr_add(e, m, 0, NULL);
+    if (m.k == MV_ARR || m.k == MV_HASH) { int budget = 4096; ct_rstr_add(e, m, 0, &budget); ct_stale_obj(e, m); }
+    for (int j = 0; j < e->nesc; j++) if (strcmp(e->esc[j].into, nm[i]) == 0) ct_stale_obj(e, e->esc[j].obj);
+    ct_ivar_forget(e, nm[i]);
+  }
+}
 static void ct_residual_takes(const NodeTable *nt, CtEnv *e, int id, CtResCtx x) {
   if (id < 0) return;
   NodeKind k = nt_kind(nt, id);
@@ -1640,6 +1663,7 @@ int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
     if (ct_raises(nt, e, b[i])) { e->raised = b[i] + 1; e->raise_at = b[i]; e->raise_unsure = 0; break; }
     ct_residual_forgets(nt, e, b[i], nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode);
     if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
+    else ct_residual_touches(e, b[i]);
   }
   return 1;
 }

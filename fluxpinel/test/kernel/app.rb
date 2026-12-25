@@ -252,6 +252,58 @@ module FxKernel
   # the place and one local of it
   def self.scoped(scope, src, n) = Fluxpinel.eval_with(self, scope, src, ["n"], [n], "scoped", 1)
 
+  # A run of Fluxpinel for the kernel that a jump can end (a `return` of a
+  # Proc of a script): the line after the call tells that the kernel went
+  # on, and the ensure tells that its frame ended.
+  def self.jump_eval_with(pr)
+    r = Fluxpinel.eval_with(self, "Object", "pr.call", ["pr"], [pr], "jump", 1)
+    puts "after eval_with: #{r.inspect}"
+  ensure
+    puts "ensure eval_with"
+  end
+
+  def self.jump_call(pr)
+    r = Fluxpinel.call(pr, "call", nil)
+    puts "after call: #{r.inspect}"
+  ensure
+    puts "ensure call"
+  end
+
+  def self.jump_eval(src)
+    r = Fluxpinel.eval(src)
+    puts "after eval: #{r.inspect}"
+  ensure
+    puts "ensure eval"
+  end
+
+  # the same with the block of the call, which the kernel hands on
+  def self.jump_block(&b)
+    r = Fluxpinel.call(b, "call", [1])
+    puts "after block: #{r.inspect}"
+  ensure
+    puts "ensure block"
+  end
+
+  def self.jump_each(&b) = Fluxpinel.eval_with(self, "Object", "[1, 2].each(&b)", ["b"], [b], "jump", 1)
+
+  # an ensure that ends the jump with a return of its own
+  def self.jump_ensure_return(pr)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    return 9
+  end
+
+  # an ensure that runs a script, which has a jump of its own
+  def self.jump_ensure_script(pr, obj)
+    Fluxpinel.call(pr, "call", nil)
+  ensure
+    puts "ensure script: #{Fluxpinel.call(obj, "inner", nil).inspect}"
+  end
+
+  def self.yield_one(&b) = b.call(1)
+
+  def self.halt(v) = throw(:halt, v)
+
   # AOT code that drives a console session, as a socket server would
   #: (Array[String]) -> String
   def self.console(lines)

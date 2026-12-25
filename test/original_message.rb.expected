@@ -1,0 +1,23 @@
+[NameError, true]
+[NoMethodError, true]
+[KeyError, true]
+[NoMatchingPatternKeyError, true]
+[LoadError, true]
+[ArgumentError, false]
+[StopIteration, false]
+[FrozenError, false]
+"key not found: :b"
+"q"
+"no: r"
+"own"
+"mine"
+true
+false
+none
+n
+ArgumentError
+"new"
+[true, "own"]
+[true, "own"]
+[true, "k"]
+[false, :no]

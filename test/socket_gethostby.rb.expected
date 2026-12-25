@@ -1,0 +1,90 @@
+-- numeric hosts
+"127.0.0.1"
+[]
+true
+["127.0.0.1"]
+"127.0.0.1"
+[]
+true
+["\x7F\x00\x00\x01"]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+false
+"::1"
+[]
+true
+["::1"]
+"::1"
+[]
+true
+["\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"]
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Encoding:BINARY (ASCII-8BIT)>
+false
+["0.0.0.0", "0.0.0.0"]
+["255.255.255.255", "255.255.255.255"]
+["0.0.0.0", "0.0.0.0"]
+["127.0.0.1", "127.0.0.1"]
+["255.255.255.255", "\xFF\xFF\xFF\xFF"]
+-- localhost
+String
+Array
+true
+true
+true
+true
+-- by address
+String
+false
+Array
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+String
+false
+Array
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+String
+false
+Array
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+String
+false
+Array
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+String
+false
+Array
+true
+true
+#<Encoding:BINARY (ASCII-8BIT)>
+SocketError: host not found
+SocketError: host not found
+SocketError: host not found
+SocketError: host not found
+-- arguments
+SocketError: unknown socket domain: FOO
+TypeError: no implicit conversion of Array into Integer
+RangeError: integer 1099511627776 too big to convert to 'int'
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+TypeError: no implicit conversion of Float into String
+ArgumentError: string contains null byte
+ArgumentError: hostname too long (1100)
+Socket::ResolutionError
+-- getaddrinfo's reverse_lookup
+[[80, "127.0.0.1", "127.0.0.1"]]
+[[80, "127.0.0.1", "127.0.0.1"]]
+[[80, "127.0.0.1", "127.0.0.1"]]
+true
+true
+ArgumentError: invalid reverse_lookup flag: :other

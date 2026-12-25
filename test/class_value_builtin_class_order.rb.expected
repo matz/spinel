@@ -1,0 +1,22 @@
+[nil, 2]
+[nil, 2]
+[nil, 2]
+[3, 4]
+[{k: 4}, 1]
+source
+ArgumentError
+ZeroDivisionError
+[:clock, String]
+0
+1
+1
+/a+/
+path
+wrap
+more
+"wrong number of arguments (given 3, expected 1..2)"
+first
+second
+"undefined method 'at' for class String"
+Thread
+"ab"

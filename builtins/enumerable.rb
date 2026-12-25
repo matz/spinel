@@ -21,6 +21,10 @@
 # with `if block_given?` as its last statement, the block arm first: the
 # analyzer types a call with a block from that arm and a call without one
 # from the other, and the inliner keeps only the arm the call site takes.
+#
+# What a program's own each gets from its yield is the block's last value
+# here. CRuby's callbacks answer nil there, so a block that keeps books ends
+# with nil; one that only runs the program's block answers what it answers.
 module Enumerable
   def each_with_object(memo)
     if block_given?
@@ -34,11 +38,11 @@ module Enumerable
   def tally(hash = nil)
     __no_false(hash, "Hash") unless nil.equal?(hash)
     if hash
-      each { |x| hash[x] = hash.fetch(x, 0) + 1 }
+      each { |x| hash[x] = hash.fetch(x, 0) + 1; nil }
       hash
     else
       counts = {}
-      each { |x| counts[x] = counts.fetch(x, 0) + 1 }
+      each { |x| counts[x] = counts.fetch(x, 0) + 1; nil }
       counts
     end
   end
@@ -79,6 +83,7 @@ module Enumerable
         each do |x|
           seen << x
           yield x
+          nil
         end
         unless seen.empty?
           r = 1
@@ -98,7 +103,7 @@ module Enumerable
     if block_given?
       yes = []
       no = []
-      each { |x| (yield(x) ? yes : no) << x }
+      each { |x| (yield(x) ? yes : no) << x; nil }
       [yes, no]
     else
       __enum_named(each)
@@ -108,7 +113,7 @@ module Enumerable
   def group_by
     if block_given?
       groups = {}
-      each { |x| (groups[yield(x)] ||= []) << x }
+      each { |x| (groups[yield(x)] ||= []) << x; nil }
       groups
     else
       __enum_named(each)
@@ -143,6 +148,7 @@ module Enumerable
             best_key = key
             found = true
           end
+          nil
         end
         best
       end
@@ -179,6 +185,7 @@ module Enumerable
             best_key = key
             found = true
           end
+          nil
         end
         best
       end
@@ -216,6 +223,7 @@ module Enumerable
           max_key = key
           found = true
         end
+        nil
       end
       [min, max]
     else
@@ -249,6 +257,7 @@ module Enumerable
           max = x
           found = true
         end
+        nil
       end
       [min, max]
     else
@@ -271,6 +280,7 @@ module Enumerable
           max = x
           found = true
         end
+        nil
       end
       [min, max]
     end
@@ -282,6 +292,7 @@ module Enumerable
       each do |x|
         v = yield x
         out << v if v
+        nil
       end
       out
     else
@@ -314,6 +325,7 @@ module Enumerable
         else
           out << v
         end
+        nil
       end
       out
     else
@@ -324,7 +336,7 @@ module Enumerable
   def count
     if block_given?
       n = 0
-      each { |x| n += 1 if yield(x) }
+      each { |x| n += 1 if yield(x); nil }
       n
     else
       # unreached by the rewrite (desugar_builtin_enum_calls keeps a
@@ -332,7 +344,7 @@ module Enumerable
       # correct here for the same reason Enumerable#count itself walks
       # `each` rather than assuming a `size` method exists.
       n = 0
-      each { |x| n += 1 }
+      each { |x| n += 1; nil }
       n
     end
   end
@@ -445,7 +457,7 @@ module Enumerable
     end
   end
 
-  def rfind
+  def rfind(ifnone = nil)
     if block_given?
       # Only an Array reaches this walk, and it reads the array live at each
       # step, as the typed path's loop does: an element the block writes
@@ -453,16 +465,20 @@ module Enumerable
       # array the block shrinks is walked from its new end (CRuby's
       # rb_ary_rfind clamps the index the same way)
       found = nil
+      hit = false
       i = size
       while i > 0
         i -= 1
         x = self[i]
         if yield(x)
           found = x
+          hit = true
           break
         end
         i = size if i > size
       end
+      # (the ifnone callable answers when nothing matched, as find's does)
+      found = ifnone.call if !hit && !nil.equal?(ifnone)
       found
     else
       to_a.reverse.each
@@ -490,6 +506,7 @@ module Enumerable
           break
         end
         i += 1
+        nil
       end
       idx
     else
@@ -504,8 +521,9 @@ module Enumerable
     if block_given?
       i = 0
       each do |x|
-        yield x, i
+        r = yield x, i
         i += 1
+        r
       end
       # (an Enumerator's answers what its each answers, Enumerator#each_with_index)
       __enum_each_answer
@@ -531,7 +549,8 @@ module Enumerable
         raise unless e.receiver.equal?(recv)
         nil
       end
-      Enumerator.new(size) do |y|
+      # (inspecting as the call, `#<Enumerator: recv:each_with_index>`)
+      __enum_as_call(Enumerator.new(size) do |y|
         j = 0
         recv.each do |x|
           y << [x, j]
@@ -539,7 +558,7 @@ module Enumerable
         end
         # (Enumerator#each answers what each_with_index answers: the receiver)
         recv
-      end
+      end, recv, :each_with_index)
     end
   end
 
@@ -575,19 +594,19 @@ module Enumerable
   # and drop_while stops dropping at the first element.
   def __take_while_enum
     recv = self
-    Enumerator.new do |y|
+    __enum_as_call(Enumerator.new do |y|
       kept = []
       recv.each do |v|
         break unless y.yield(v)
         kept << v
       end
       kept
-    end
+    end, recv, :take_while)
   end
 
   def __drop_while_enum
     recv = self
-    Enumerator.new do |y|
+    __enum_as_call(Enumerator.new do |y|
       rest = []
       skip = true
       recv.each do |v|
@@ -595,7 +614,7 @@ module Enumerable
         rest << v unless skip
       end
       rest
-    end
+    end, recv, :drop_while)
   end
 
   # inject and reduce are the same method under two names in CRuby (an
@@ -622,6 +641,7 @@ module Enumerable
         else
           acc = yield(acc, x)
         end
+        nil
       end
       acc
     else
@@ -646,6 +666,7 @@ module Enumerable
         else
           acc = yield(acc, x)
         end
+        nil
       end
       acc
     else
@@ -663,9 +684,9 @@ module Enumerable
   def grep(pattern)
     out = []
     if block_given?
-      each { |x| out << yield(x) if pattern === x }
+      each { |x| out << yield(x) if pattern === x; nil }
     else
-      each { |x| out << x if pattern === x }
+      each { |x| out << x if pattern === x; nil }
     end
     out
   end
@@ -673,9 +694,9 @@ module Enumerable
   def grep_v(pattern)
     out = []
     if block_given?
-      each { |x| out << yield(x) unless pattern === x }
+      each { |x| out << yield(x) unless pattern === x; nil }
     else
-      each { |x| out << x unless pattern === x }
+      each { |x| out << x unless pattern === x; nil }
     end
     out
   end
@@ -719,6 +740,7 @@ module Enumerable
             limited = true
           end
         end
+        nil
       end
       __nmin_filter(keys, elems, n, rev) if keys.size > n
       # (sort_by takes each element's key once, in order, so j walks keys

@@ -166,6 +166,12 @@ static int fx_marshal_obj_dump(sp_mar_buf *b, int cls_id, void *p) {
   if (!exc && cls_id < FX_CLS_BASE) return fx_marshal_kernel.obj_dump ? fx_marshal_kernel.obj_dump(b, cls_id, p) : 0;
   FxClass *c = exc ? fx_class_of(sp_box_obj(p, cls_id)) : fx_class_by_id(cls_id);
   if (!c || c->native) return 0;
+  /* an instance of a subclass of a class of the runtime has a state that no dump holds */
+  int held = exc ? 1 : fx_queue_kind(c);
+  /* (one with a marshal_dump of the program does, or with a _dump where the class of the runtime has no marshal_dump) */
+  if (held > 1 && (fx_find_method(c, sp_sym_intern("marshal_dump")) || (held > 3 && fx_find_method(c, sp_sym_intern("_dump"))))) held = 1;
+  if (held == 2 || held == 3) sp_raise_cls("TypeError", sp_sprintf("can't dump %s", c->name));
+  if (held == 4 || held == 7 || held == 8) sp_raise_cls("TypeError", sp_sprintf("no _dump_data is defined for class %s", c->name));
   if (c->anon) sp_raise_cls("TypeError", sp_sprintf("can't dump anonymous class %s", c->name));
   sp_RbVal self = sp_box_obj(p, fx_is_bsub_class(c) ? fx_bsub_cls_id(c) : cls_id);
   SP_GC_ROOT_RBVAL(self);

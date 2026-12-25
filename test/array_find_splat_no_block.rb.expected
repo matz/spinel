@@ -1,0 +1,30 @@
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+[1, 2]
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+wrong number of arguments (given 2, expected 0..1)
+2
+[:find, Array, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:find, Integer, NoMethodError, "undefined method 'find' for an instance of Integer"]
+[:find, NilClass, NoMethodError, "undefined method 'find' for nil"]
+[:find, String, NoMethodError, "undefined method 'find' for an instance of String"]
+[:find, Plain, NoMethodError, "undefined method 'find' for an instance of Plain"]
+[:detect, Array, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:detect, Integer, NoMethodError, "undefined method 'detect' for an instance of Integer"]
+[:detect, NilClass, NoMethodError, "undefined method 'detect' for nil"]
+[:detect, String, NoMethodError, "undefined method 'detect' for an instance of String"]
+[:detect, Plain, NoMethodError, "undefined method 'detect' for an instance of Plain"]
+[:rfind, Array, ArgumentError, "wrong number of arguments (given 2, expected 0..1)"]
+[:rfind, Integer, NoMethodError, "undefined method 'rfind' for an instance of Integer"]
+[:rfind, NilClass, NoMethodError, "undefined method 'rfind' for nil"]
+[:rfind, String, NoMethodError, "undefined method 'rfind' for an instance of String"]
+[:rfind, Plain, NoMethodError, "undefined method 'rfind' for an instance of Plain"]

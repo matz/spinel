@@ -132,6 +132,10 @@ typedef struct {
      of a computed name, which may run any method of the program's: one that
      changes any object the run holds (ct_residual_opaque) */
   int (*self_sends_computed)(void *host, int stmt);
+  /* ...and the instance variables a method or a kept block that `stmt` may
+     run names, where self may be the class: written[i] tells a write from a
+     read. Their count, or -1 where any may be */
+  int (*self_touches)(void *host, int stmt, const char *const **names, const unsigned char **written);
   /* ...and how many such statements the run left as written */
   int opaque;
   void *host;
@@ -211,5 +215,6 @@ void ct_env_free(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);
+int ct_scalar_call(const char *nm);
 
 #endif

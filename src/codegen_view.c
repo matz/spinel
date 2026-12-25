@@ -73,7 +73,7 @@
 
 /* what an entry overrides: the node's type, one representation flag, or
    the arm context */
-enum { VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
+enum { VK_CORE_CLASS_IS = -25, VK_PRE_RESULT = -24, VK_IO_BUILTIN = -23, VK_RETYPE_FACE = -21, VK_IE_BODY = -20, VK_TYPE = -1, VK_ARM = -2, VK_FACE = -3, VK_STMT = -4, VK_TARGET = -7, VK_CONVERSION = -8,
        VK_CONST_READ = -9, VK_CLASS_IS = -10, VK_STR_TRANSFORM = -11, VK_BIND_PARKED = -12,
        VK_RANGE_TESTED = -13, VK_DISCARDED = -14, VK_STR_SHADOW = -15, VK_HEAD_HELD = -16,
        VK_NIL_TESTED = -17, VK_NILNARROW = -18, VK_BINDING = -19, VK_BOXED_TEMPS = -22 };
@@ -221,6 +221,16 @@ void view_unbind(int n) {
   /* Each pushed binding initializes its own metadata, so popping or
      shadowing a slot also hides its temporary and String handle. */
   g_argov.n = n;
+}
+
+/* See codegen_internal.h. */
+void view_bind_as(int node, int of) {
+  int slot = view_slot_for(of);
+  if (slot < 0) return;
+  argov_reserve();
+  int s = view_bind(node, "%s", g_argov.text[slot]);
+  g_argov.temps[s] = g_argov.temps[slot];
+  g_argov.flag[s] = g_argov.flag[slot];
 }
 
 /* See codegen_internal.h. A parked binding keeps its slot and its text; its
@@ -447,6 +457,8 @@ int view_push_typed_face(Compiler *c, int node, TyKind kind, int retype) {
   return tok;
 }
 
+int view_in_typed_face(void) { return view_face >= 0; }
+
 int view_face_top_is_retype(void) {
   return view_face >= 0 && view_stack[view_face].kind == VK_RETYPE_FACE;
 }
@@ -631,6 +643,23 @@ int view_class_is(Compiler *c, int node, unsigned reads) {
       return view_stack[i].saved;
     }
   return -1;
+}
+/* A Class-valued receiver known to be builtin class bid's value (builtin_class_id) for this emission, as
+   view_push_class_is says for a class of the program: view_core_class_is reads its name and marks the entry read */
+int view_push_core_class_is(Compiler *c, int node, int bid) {
+  int tok = view_open_mark(VK_CORE_CLASS_IS, node, bid, NULL);
+  view_stack[tok].c = c;
+  view_stack[tok].val = 0;
+  view_nodes++;
+  return tok;
+}
+const char *view_core_class_is(Compiler *c, int node, unsigned reads) {
+  for (int i = view_sp - 1; i >= 0; i--)
+    if (view_stack[i].kind == VK_CORE_CLASS_IS && view_stack[i].c == c && view_stack[i].id == node) {
+      view_stack[i].val |= (int)reads;
+      return builtin_class_name_of_id(view_stack[i].saved);
+    }
+  return NULL;
 }
 unsigned view_class_is_read(int tok) { return tok >= 0 && tok < view_sp ? (unsigned)view_stack[tok].val : 0; }
 

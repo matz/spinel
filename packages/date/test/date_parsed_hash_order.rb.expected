@@ -1,0 +1,35 @@
+{zone: "+09:00", hour: 4, min: 5, sec: 6, sec_fraction: (789/1000), year: 2001, mon: 2, mday: 3, offset: 32400}
+{zone: "EST", hour: 22, min: 20, offset: -18000}
+{wday: 6, zone: "JST", hour: 2, min: 29, sec: 34, year: 1999, mon: 8, mday: 28, offset: 32400}
+2001-02-03 {mday: 3, year: 2001, mon: 2}
+--02-03 {mday: 3, mon: 2}
+---03 {mday: 3}
+--02 {mon: 2}
+2001-034 {yday: 34, year: 2001}
+2001-W05-6 {cweek: 5, cwday: 6, cwyear: 2001}
+2001-W05 {}
+-W05-6 {cweek: 5, cwday: 6}
+-W-6 {cwday: 6}
+2001-02 {year: 2001, mon: 2}
+2001--03 {mday: 3, year: 2001}
+20010203 {mday: 3, year: 2001, mon: 2}
+--0203 {mday: 3, mon: 2}
+----03 {}
+2001034 {yday: 34, year: 2001}
+-034 {yday: 34}
+2001W056 {cweek: 5, cwday: 6, cwyear: 2001}
+01W056 {cweek: 5, cwday: 6, cwyear: 2001}
+-W056 {cweek: 5, cwday: 6}
+20010203T0405+0900 {mday: 3, year: 2001, mon: 2, hour: 4, min: 5, zone: "+0900", offset: 32400}
+2001-02-03T04:05:06.5Z {mday: 3, year: 2001, mon: 2, hour: 4, min: 5, sec: 6, sec_fraction: (1/2), zone: "Z", offset: 0}
+2001-W05T10:20 {}
+10:20:30Z {hour: 10, min: 20, sec: 30, zone: "Z", offset: 0}
+102030 {mday: 30, year: 2010, mon: 20}
+{wday: 6, zone: "+0000", hour: 2, min: 55, sec: 50, year: 1999, mon: 8, mday: 28, offset: 0}
+{mday: 3, year: 2001, mon: 2}
+{year: 2001, mon: 2, mday: 3, hour: 4, min: 5, sec: 6, zone: "Z", offset: 0}
+{year: 2001, mon: 2, mday: 3, hour: 4, min: 5, sec: 6, zone: "+00:00", offset: 0, sec_fraction: (7/1000)}
+{year: 2001, month: 2, day: 3, yday: 34, wday: 6}
+{year: 2001, month: 2, day: 3, yday: 34, wday: 6, hour: 4, min: 5, sec: 6, sec_fraction: (0/1), zone: "+07:00"}
+#<Date::Error: invalid date>
+#<Date: 2001-02-03 ((2451944j,0s,0n),+0s,2299161j)>

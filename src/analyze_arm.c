@@ -214,7 +214,8 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
   }
   /* The slot holds successive Ruby values. An array builder is
      separate: before binding, its append may look like an int shift. */
-  if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
+  if (init >= 0 && (ty_is_array(acc_ty) || ty_is_hash(acc_ty)) && repr_as_ty(c, tail) == TY_BOOL) acc_ty = TY_POLY;
+  else if (!ty_is_array(acc_ty) && !ty_is_hash(acc_ty)) {
     Repr br = repr_of(c, tail);
     TyKind bt = br.as_ty;
     /* (a value a `next` hands back of another kind than the tail's: `next "s" if c; a + 1` answers either, boxed) */
@@ -234,7 +235,7 @@ FoldSeed fold_seed(Compiler *c, int id, int block, int init, int tail, TyKind et
     else if (ty_is_numeric(bt)) acc_ty = fold_accumulator_type(acc_ty, bt);
     /* The binding, result and slot see the same successive values.
        A boxed tail cannot be assigned to a concrete object pointer. */
-    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY))
+    else if (init >= 0 && (ty_is_numeric(acc_ty) || ty_is_object(acc_ty) || et == TY_POLY || bt == TY_BOOL))
       acc_ty = fold_accumulator_type(acc_ty, br.kind == RK_BOXED ? TY_POLY : bt);
     /* With no seed the accumulator starts at the first element and kept that
        type however the block answered. A body that is an UNRESOLVED call --

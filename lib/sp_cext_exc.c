@@ -98,7 +98,7 @@ static void append(char **out, size_t *length, size_t *capacity, const char *tex
     }
     memcpy(*out + *length, text, n); *length += n; (*out)[*length] = 0;
 }
-static const char *format(const char *fmt, va_list args) {
+static const char *format(const char *fmt, va_list args, size_t *bytes) {
     char *out = NULL; size_t length = 0, capacity = 0;
     append(&out, &length, &capacity, "", 0);
     for (const char *p = fmt; *p;) {
@@ -110,6 +110,7 @@ static const char *format(const char *fmt, va_list args) {
         int star = 0;
         if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++;
         if (*p == '.') { p++; if (*p == '*') { star++; p++; } else while (*p >= '0' && *p <= '9') p++; }
+        const char *modifier = p;
         int longs = 0, size_t_arg = 0, short_arg = 0;
         for (;; p++) {
             if (*p == 'l') longs++;
@@ -119,6 +120,16 @@ static const char *format(const char *fmt, va_list args) {
             else break;
         }
         char conversion = *p;
+        /* Do not let an unsupported length select the wrong va_arg type. */
+        if (bytes && p != modifier) {
+            size_t m = (size_t)(p - modifier);
+            int integer = conversion && strchr("diuxXo", conversion);
+            int real = conversion && strchr("eEfFgGaA", conversion);
+            if (!(integer && ((m == 1 && strchr("lhz", *modifier)) ||
+                              (m == 2 && (*modifier == 'l' || *modifier == 'h') && modifier[1] == *modifier))) &&
+                !(real && m == 1 && (*modifier == 'L' || *modifier == 'l')))
+                sp_raise_cls("ArgumentError", "unsupported rb_sprintf length");
+        }
         if (!conversion) sp_raise_cls("ArgumentError", "invalid exception format");
         p++;
         char spec[64]; size_t spec_length = (size_t)(p - start);
@@ -128,9 +139,11 @@ static const char *format(const char *fmt, va_list args) {
         for (int i = 0; i < star; i++) widths[i] = va_arg(args, int);
         if ((conversion == 'i' || conversion == 'd') && *p == '\v') {
             p++;
-            VALUE value = longs ? (VALUE)va_arg(args, VALUE) : (VALUE)va_arg(args, int);
+            if (bytes && strcmp(spec, "%" PRIiPTR) && strcmp(spec, "%+" PRIiPTR))
+                sp_raise_cls("ArgumentError", "unsupported VALUE format");
+            VALUE value = va_arg(args, VALUE);
             const char *text = plus ? sp_poly_inspect(sp_cext_rbval(value)) : sp_poly_to_s(sp_cext_rbval(value));
-            append(&out, &length, &capacity, text, strlen(text));
+            append(&out, &length, &capacity, text, sp_str_byte_len(text));
             continue;
         }
         char piece[512]; int n;
@@ -148,7 +161,7 @@ static const char *format(const char *fmt, va_list args) {
         case 's': {
             const char *text = va_arg(args, const char *);
             n = PIECE(text ? text : "(null)");
-            if (n >= (int)sizeof piece && !star && spec_length == 2) { append(&out, &length, &capacity, text, strlen(text)); continue; }
+            if (text && n >= (int)sizeof piece && !star && spec_length == 2) { append(&out, &length, &capacity, text, strlen(text)); continue; }
             break;
         }
         case 'p': n = PIECE(va_arg(args, void *)); break;
@@ -156,24 +169,36 @@ static const char *format(const char *fmt, va_list args) {
         }
 #undef PIECE
         if (n < 0) sp_raise_cls("ArgumentError", "invalid exception format");
+        if (bytes && n >= (int)sizeof piece)
+            sp_raise_cls("ArgumentError", "rb_sprintf field too long");
         if (n >= (int)sizeof piece) n = (int)sizeof piece - 1;
         append(&out, &length, &capacity, piece, (size_t)n);
     }
+    if (bytes) *bytes = length;
     char *s = sp_str_alloc(length);
     memcpy(s, out, length + 1); free(out);
     return s;
 }
+VALUE rb_sprintf(const char *fmt, ...) {
+    size_t bytes;
+    va_list args;
+    va_start(args, fmt);
+    const char *s = format(fmt, args, &bytes);
+    va_end(args);
+    SP_GC_ROOT_STR(s);
+    return rb_str_new(s, (long)bytes);
+}
 void rb_raise(VALUE klass, const char *fmt, ...) {
     const char *name = class_name(klass);
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = format(fmt, args, NULL); va_end(args);
     SP_GC_ROOT_STR(message);
     rb_exc_raise(new_exception(name, message));
 }
 /* without CRuby's "file:line: " prefix: the Ruby frame that called the extension is not known here */
 void rb_warn(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = format(fmt, args, NULL); va_end(args);
     fprintf(stderr, "warning: %s\n", message);
 }
 void rb_warning(const char *fmt, ...) { (void)fmt; }
@@ -281,7 +306,7 @@ void rb_bug(const char *fmt, ...) {
 }
 void rb_fatal(const char *fmt, ...) {
     va_list args; va_start(args, fmt);
-    const char *message = format(fmt, args); va_end(args);
+    const char *message = format(fmt, args, NULL); va_end(args);
     sp_raise_cls("fatal", message);
 }
 #endif /* SP_CEXT: do not export rb_* symbols into a host CRuby extension. */

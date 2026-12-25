@@ -1,0 +1,10 @@
+"Base missing X"
+"Child missing X"
+:own
+"Base missing Y"
+"Child missing Y"
+"Child missing X"
+:own
+:X
+"uninitialized constant Plain::X"
+42

@@ -184,9 +184,15 @@ const char *sp_exc_msg_counted(const char *m, size_t n);   /* lib/sp_exc.c */
 const char *sp_exc_msg_counted_frozen(const char *m, size_t n);   /* the same, for a frozen String */
 const char *sp_exc_msg_plain(const char *m);   /* a frozen counted message as frozen text */
 const char *sp_exc_cat(int n, ...);   /* parts joined by byte length, NULs kept */
-const char *sp_exc_full_text(volatile sp_Exception *e, const char *msg);       /* the report, no call site, default options */
-const char *sp_exc_full_render(volatile sp_Exception *e, const char *msg,
-                               const struct sp_raise_site_s *site, int highlight, int bottom);
+/* the report, no call site, default options */
+const char *sp_exc_full_text(volatile sp_Exception *e);
+/* opts: the keywords full_message was given, a Hash, or nil */
+const char *sp_exc_full_render(volatile sp_Exception *e, const struct sp_raise_site_s *site,
+                               int highlight, int bottom, sp_RbVal opts);
+/* What the program's detailed_message answers for e (packages/detailed_message
+   installs the call, sp_exc_detailed_install), the class's name where that is
+   no String or an empty one; NULL when the program defines none. */
+extern const char *(*sp_user_exc_detailed_fn)(sp_Exception *e, int highlight, sp_RbVal opts);
 const char *sp_exc_detailed_text(volatile sp_Exception *e, const char *msg);   /* "msg (Class)" */
 const char *sp_exc_detailed_highlight(volatile sp_Exception *e, const char *msg);
 /* m is a Spinel String here (the generated code gives only those), so its header's
@@ -270,7 +276,11 @@ extern void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal 
 extern SP_TLS int sp_exc_user_raise;   /* set by the raise a program wrote (sp_raise_cls_u / sp_raise_u) */
 const char *sp_exc_to_s_fallback(sp_Exception *e);
 const char *sp_exc_to_s_text(sp_Exception *e);
-const char *sp_exc_inspect(void *p);   /* #<Cls: msg>, for the inspect dispatch */
+const char *sp_exc_inspect(void *p);   /* Exception's own #inspect: #<Cls: msg> */
+/* The program's #inspect for the exception's class (sp_user_exc_inspect);
+   NULL where its class has none. NULL when the program defines none. */
+extern const char *(*sp_user_exc_inspect_fn)(sp_Exception *);
+const char *sp_exc_inspect_v(void *p);   /* the text the exception's own class shows it as */
 sp_Exception *sp_exc_cause(volatile sp_Exception *ve);
 sp_RbVal sp_exc_result(volatile sp_Exception *ve);
 sp_RbVal sp_exc_result_acc(sp_Exception *e);   /* StopIteration#result, gated on the class */
@@ -324,6 +334,8 @@ sp_RbVal sp_exc_key_acc(sp_Exception *e);
 sp_RbVal sp_exc_receiver_acc(sp_Exception *e);
 sp_RbVal sp_exc_matchee_acc(sp_Exception *e);
 sp_RbVal sp_exc_args_acc(sp_Exception *e);
+/* lists a failed call's n arguments for it, and answers msg (lib/sp_poly_cold.c) */
+const char *sp_stage_args_msg(const char *msg, sp_int n, sp_RbVal *args);
 sp_RbVal sp_exc_path_acc(sp_Exception *e);   /* LoadError#path */
 sp_bool sp_exc_private_call_acc(sp_Exception *e);
 sp_RbVal sp_exc_exit_value_acc(sp_Exception *e);

@@ -18,6 +18,8 @@
 # A Tempfile is not a File, as CRuby's is not (it delegates to one): the
 # IO methods below are forwarded to the File it holds, and `to_io`
 # answers that File, which is how `$stdout.reopen(tempfile)` finds it.
+# Enumerable is mixed in here, where CRuby reaches it through the File, so
+# `is_a?(Enumerable)` answers true and not false.
 #
 # THE EXCLUSIVE CREATE IS THE POINT, not the unique name. The name is
 # guessable -- it carries the date, the pid and 32 bits of `rand`, the
@@ -29,10 +31,13 @@
 # OPTIONS. `mode:` is CRuby's extra integer open flags, ORed with
 # RDWR|CREAT|EXCL as CRuby does (so a String mode is a NoMethodError
 # there too); `encoding:` is passed to File.open; `binmode:` is applied
-# with #binmode once the file is open. `create(anonymous: true)` is the
+# with #binmode once the file is open. `external_encoding:` is `encoding:`'s
+# other name and `flags:` joins `mode:`, as File.open reads them. Any other
+# option is ignored, as File.open ignores the ones it does not know (a
+# `textmode:` changes nothing on POSIX). `create(anonymous: true)` is the
 # create-then-unlink CRuby falls back to where O_TMPFILE is missing; the
 # descriptor is rewrapped as `File.new(fd, path: "#{tmpdir}/")`, as CRuby
-# does. `textmode:` is not accepted. An `encoding:` other than UTF-8 or
+# does. An `encoding:` other than UTF-8 or
 # ASCII-8BIT is not kept (spinel's Strings are one or the other):
 # #external_encoding answers UTF-8 for it.
 #
@@ -47,6 +52,10 @@
 require "tmpdir"
 
 class Tempfile
+  # over #each: CRuby's reaches Enumerable's methods through the File
+  include Enumerable
+  VERSION = "0.3.1"
+
   # CRuby's Dir::Tmpname retry bound, and the same one packages/tmpdir
   # uses for directories.
   MAX_TRY = 10000
@@ -75,8 +84,8 @@ class Tempfile
   # file is closed after, but NOT removed: CRuby leaves that to the
   # finalizer, and so to the exit sweep here. It answers the block's value;
   # without a block, the Tempfile.
-  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
-    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm, mode: mode, encoding: encoding)
+  def self.open(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil, **options)
+    tempfile = new(basename, tmpdir, max_try: max_try, binmode: binmode, perm: perm, mode: mode, encoding: encoding, **options)
     return tempfile unless block_given?
     begin
       yield tempfile
@@ -92,7 +101,9 @@ class Tempfile
   # method whose whole contract is that nobody else can open it, and would
   # answer differently from CRuby for the same program.
   def self.create(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0,
-                  encoding: nil, anonymous: false, &block)
+                  encoding: nil, anonymous: false, **options, &block)
+    encoding ||= options[:external_encoding]
+    mode |= options[:flags] || 0
     file = create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     if anonymous
       # Gone from the directory before anyone sees it: only this
@@ -147,7 +158,7 @@ class Tempfile
     raise ArgumentError, "empty parent path" if parent.empty?
 
     tries = max_try || MAX_TRY
-    raise ArgumentError, "max_try must be positive" if tries < 1
+    tries = 1 if tries < 1   # the first name is always tried, as in CRuby
 
     # CREAT so the open creates, RDWR so the caller can read back what it
     # wrote -- a temp file written and then handed to something that
@@ -202,7 +213,9 @@ class Tempfile
   end
 
   # `perm:` is accepted and ignored, as create's is.
-  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil)
+  def initialize(basename = "", tmpdir = nil, max_try: nil, binmode: false, perm: 0600, mode: 0, encoding: nil, **options)
+    encoding ||= options[:external_encoding]
+    mode |= options[:flags] || 0
     @tmpfile = Tempfile.create_file(basename, tmpdir, max_try, binmode, mode, encoding)
     @binmode = binmode
     # what #open reopens with: the caller's flags and RDWR, without the
@@ -249,7 +262,7 @@ class Tempfile
   end
 
   # Reopen the closed file for reading and writing, from the start, and
-  # answer self. Its content is kept: CRuby drops the create and exclusive
+  # answer it. Its content is kept: CRuby drops the create and exclusive
   # flags here, and keeps the rest of the mode: flags (an APPEND file
   # still appends), encoding: and binmode.
   def open
@@ -257,7 +270,7 @@ class Tempfile
     path = @tmpfile.path
     @tmpfile = @encoding ? File.open(path, @mode, encoding: @encoding) : File.open(path, @mode)
     @tmpfile.binmode if @binmode
-    self
+    @tmpfile
   end
 
   # The size, flushed first; a closed Tempfile asks the file on disk.
@@ -333,4 +346,45 @@ class Tempfile
   def stat = @tmpfile.stat
   def chmod(mode) = @tmpfile.chmod(mode)
   def mtime = @tmpfile.mtime
+  def lstat = @tmpfile.lstat
+  def atime = @tmpfile.atime
+  def ctime = @tmpfile.ctime
+  def birthtime = @tmpfile.birthtime
+  def chown(owner, group) = @tmpfile.chown(owner, group)
+  def flock(operation) = @tmpfile.flock(operation)
+  def ungetbyte(byte) = @tmpfile.ungetbyte(byte)
+  def sysread(maxlen) = @tmpfile.sysread(maxlen)
+  def syswrite(object) = @tmpfile.syswrite(object)
+  def sysseek(offset, whence = IO::SEEK_SET) = @tmpfile.sysseek(offset, whence)
+  def read_nonblock(maxlen) = @tmpfile.read_nonblock(maxlen)
+  def write_nonblock(object) = @tmpfile.write_nonblock(object)
+  def pread(maxlen, offset) = @tmpfile.pread(maxlen, offset)
+  def pwrite(object, offset) = @tmpfile.pwrite(object, offset)
+  def each_codepoint(&block) = @tmpfile.each_codepoint(&block)
+  def fdatasync = @tmpfile.fdatasync
+  def tty? = @tmpfile.tty?
+  def isatty = @tmpfile.isatty
+  def to_i = @tmpfile.to_i
+  def pid = @tmpfile.pid
+  # no transcoding on read here, so the default's nil
+  def internal_encoding = nil
+  def set_encoding(external, internal = nil)
+    internal.nil? ? @tmpfile.set_encoding(external) : @tmpfile.set_encoding(external, internal)
+  end
+  def close_read = @tmpfile.close_read
+  def close_write = @tmpfile.close_write
+  def advise(advice, offset = 0, len = 0) = @tmpfile.advise(advice, offset, len)
+  def autoclose? = @tmpfile.autoclose?
+  def autoclose=(bool)
+    @tmpfile.autoclose = bool
+  end
+  def close_on_exec? = @tmpfile.close_on_exec?
+  def close_on_exec=(bool)
+    @tmpfile.close_on_exec = bool
+  end
+  def fcntl(command, argument = 0) = @tmpfile.fcntl(command, argument)
+  def timeout = @tmpfile.timeout
+  def timeout=(seconds)
+    @tmpfile.timeout = seconds
+  end
 end

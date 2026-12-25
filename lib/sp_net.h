@@ -25,6 +25,8 @@
 #ifndef SP_NET_H
 #define SP_NET_H
 
+#include <sys/types.h>   /* size_t, ssize_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -69,6 +71,8 @@ int sp_net_connect(const char *host, int port);
 int sp_net_connect_failed_addr(void *out, int cap);
 /* connect an existing fd to a packed sockaddr, waiting as connect does */
 int sp_net_connect_sa(int fd, const void *sa, int len);
+/* the same with a limit in seconds; -2 when it passed first */
+int sp_net_connect_sa_timeout(int fd, const void *sa, int len, double timeout_s);
 
 /* connect with a deadline: gives up after timeout_s seconds and returns -1
  * (a negative timeout_s waits as connect does). The deadline covers every
@@ -97,6 +101,13 @@ int sp_net_udp_recv_from(int fd, char *buf, int cap, char *ipbuf, int ipcap, int
 int sp_net_udp_recv_from_flags(int fd, char *buf, int cap, int flags, char *ipbuf, int ipcap, int *port_out);
 int sp_net_recv_from_addr(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
                           int *port_out, int *fam_out);
+int sp_net_recv_from_addr_now(int fd, char *buf, int cap, int flags, char *addrbuf, int addrcap,
+                              int *port_out, int *fam_out);
+/* recvmsg(2) / sendmsg(2) once, without waiting (lib/sp_net.c) */
+ssize_t sp_net_recvmsg_now(int fd, char *buf, size_t cap, int flags, void *ctl, size_t *ctllen, int *rflags,
+                           char *addrbuf, int addrcap, int *port_out, int *fam_out);
+void sp_net_close_rights(void *ctl, size_t ctllen, int peek);
+ssize_t sp_net_sendmsg_now(int fd, const char *data, size_t len, int flags, const char *sa, size_t salen);
 
 /* ---- UNIX-domain stream sockets ---- */
 int sp_net_unix_listen(const char *path, int backlog);
@@ -116,6 +127,7 @@ typedef struct {
     int  protocol;
     int  port;
     char ip[64];
+    char canon[256];   /* ai_canonname, "" for none (sp_net_getaddrinfo_hints) */
 } sp_net_addr_row;
 
 int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int socktype,
@@ -123,6 +135,20 @@ int sp_net_getaddrinfo_all(const char *host, int port, int want_family, int sock
 /* getaddrinfo(3) with family, socket type, protocol and AI_ flags */
 int sp_net_getaddrinfo_hints(const char *host, int port, int family, int socktype, int protocol,
                              int flags, sp_net_addr_row *rows, int cap);
+/* What gethostbyname(3) and gethostbyaddr(3) say of a host. `names` is
+   malloc'd: the name and each alias, NUL-terminated, and an empty string at
+   the end; `addrs` is malloc'd: naddrs addresses of addrlen bytes. */
+typedef struct {
+    int family, addrlen, naddrs;
+    char *names;
+    unsigned char *addrs;
+} sp_net_hostent;
+/* the stream addresses +host+ resolves to and its canonical name (empty when
+   the resolver gives none): the entry count, or -1 when the lookup failed */
+int sp_net_getaddrinfo_canon(const char *host, char *canon, int ccap, sp_net_addr_row *rows, int cap);
+/* 0 with *out filled (free its two buffers), or -1 when no host is found */
+int sp_net_host_by_name(const char *name, sp_net_hostent *out);
+int sp_net_host_by_addr(const void *addr, int len, int family, sp_net_hostent *out);
 /* the port a service name or a String of digits stands for, or -1 */
 int sp_net_service_port(const char *service, int socktype);
 

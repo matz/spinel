@@ -1,0 +1,24 @@
+0 true true true
+400 true true true
+200 true true true
+100 true true true
+44 true true true
+22 true true true
+11 true true true
+644 true true true
+755 true true true
+77 true true true
+["dev", "ino", "mode", "nlink", "uid", "gid", "rdev", "size", "blksize", "blocks", "atime", "mtime", "ctime"]
+"0100640"
+"3"
+"1"
+true
+true
+true
+true
+true
+true
+true
+true
+#<File::Stat dev
+mode=04

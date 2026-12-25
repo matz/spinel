@@ -14,6 +14,8 @@ class Shape
   end
   KEEP = proc { puts "kept" }
   def area = w * h
+  SIZES = []
+  2.times { |i| SIZES << i * 2 }
 end
 def helper
   yield

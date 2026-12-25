@@ -350,6 +350,11 @@ static int rtm_body_versions_only(Compiler *c, int k) {
    methods do. */
 static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
+  /* (a Method wrapper's call, `o.method(:respond_to?)`'s, runs after the capture that made the Method: what is
+     defined there is, where the wrapper's own def, placed ahead of the program, says nothing) */
+  Scope *ws = comp_scope_of(c, id);
+  int site = ws && ws->def_node >= 0 && nt_str(c->nt, ws->def_node, "bam_sym") ? (int)nt_int(c->nt, ws->def_node, "bam_site", 0) - 1 : -1;
+  int at = site >= 0 && site < c->nt->count ? site : id;
   if (rtm_class_side(c, id, recv)) return 0;
   int cid = -1, exc = 0, exc_reach = 0;
   if (recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode) {
@@ -361,7 +366,7 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     Scope *es = comp_scope_of(c, id);
     if (es && es->class_id >= 0) cid = es->class_id;
   }
-  int candidate = -1;
+  int candidate = -1, cell = 0;
   for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0;
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
@@ -376,12 +381,19 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
        or a dispatch among several hooks tests its own entries. */
     candidate = !held && candidate == -1 ? s : -2;
     ElabMeet m; const LrDef *out[8];
-    elab_call_meet(c, id, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
+    elab_call_meet(c, at, sc->class_id, RESPOND_TO_MISSING_NAME, 0, 0, &m, out, 8);
     if (m.at == ELAB_YES && m.d) continue;
-    if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, id))) continue;
+    if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, at))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
     if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
-    if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;
+    if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
+    int late = m.n == ELAB_SPAN_ANY && elab_method_late(c, RESPOND_TO_MISSING_NAME);
+    /* (one def whose place on the chain the record cannot order, in a module first opened under a condition, say: its
+       cell tells whether it has run, below) */
+    /* (not where an object's extend put the def in its singleton class: the module's cell does not tell whether the
+       extend ran) */
+    int by_extend = c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci > 0;
+    if (late || (m.n == ELAB_SPAN_ANY && cid >= 0 && !by_extend)) { cell |= late ? 2 : 1; continue; }
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {
       /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */
@@ -392,6 +404,9 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
       *guard = 1;
     }
   }
+  /* (the cell, also of a def the record puts before the call; where all are late ones, only if there is one) */
+  if (cell && (candidate < 0 || cid < 0)) { if (cell & 1) return 0; }
+  else if (cell) *guard = cell & 1 ? 2 : 3;
   /* (Exception's own respond_to_missing? returns false: with no def an
      exception may reach, respond_to? is the method table's answer) */
   if (*guard) *hook = candidate;
@@ -412,26 +427,137 @@ static int rtm_class_has_respond_to(Compiler *c, int id, int k) {
 }
 /* Is call id's receiver written as a constant naming a class of the program whose class side has a
    respond_to_missing? of the program's own (`def self.respond_to_missing?`, one in a `class << self`, an extended
-   module's)? CRuby's respond_to? on the class asks it. */
-static int rtm_class_own(Compiler *c, int id, int *hook) {
+   module's)? CRuby's respond_to? on the class asks it. One whose body may not run where the call does (a `class Class`
+   under a run-time condition) sets guard: the rewritten call tests its version cell. */
+static int rtm_class_own(Compiler *c, int id, int *hook, int *guard) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 0;
   int k = const_node_class_index(c, recv);
-  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
-  /* Class-side method tables stop before the instance-method tail.
-     A definition there can still answer for the class object. */
-  if (mi < 0 && !ml.unsure) {
+  int mi = -1;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) {
+    /* (a builtin class or module, `Integer`, `Comparable`: its reopening's own, then the first of the program's
+       instance methods of Class, Module, Object, Kernel and BasicObject its class object's chain meets) */
+    const char *rn = nt_str(c->nt, recv, "name");
+    int core = rn ? builtin_core_class_slot(rn) : -1;
+    if (core < 0 || (k >= c->nclasses || (k >= 0 && c->classes[k].is_native_class))) return 0;
+    int is_mod = is_builtin_module_name(rn);
+    if (k >= 0) mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    if (ml.unsure) return 0;
+    static const int owners[] = { CORE_CLASS_REOPEN, CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+    for (int i = 0; i < 6 && mi < 0; i++) {
+      if (is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) continue;
+      int ok = comp_core_class(c, owners[i]);
+      if (ok >= 0) mi = call_target(c, id, ok, RESPOND_TO_MISSING_NAME, CT_OWN, &ml);
+      if (ml.unsure) return 0;
+    }
+    /* (only where every def of the program's there is applied whenever its body runs: the call on a builtin class
+       value binds the first directly, past the cells of any) */
+    int sure = mi >= 0 && !c->scopes[mi].entry;
+    for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); sure && s >= 0; s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
+      const Scope *sc = &c->scopes[s];
+      int own = 0;
+      for (int i = 0; i < 6 && sc->class_id >= 0; i++)
+        own |= !(is_mod && (owners[i] == CORE_CLASS || owners[i] == CORE_CLASS_REOPEN)) && sc->class_id == comp_core_class(c, owners[i]);
+      if (own && !sc->is_cmethod && (sc->entry || sc->def_node < 0 || nt_int(c->nt, sc->def_node, "cond_lone", 0) ||
+                                     !elab_def_applied(c, sc->def_node))) sure = 0;
+    }
+    if (mi >= 0 && !sure) return 0;
+  }
+  else {
+    mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    /* Class-side method tables stop before the instance-method tail.
+       A definition there can still answer for the class object. */
+    if (mi >= 0 || ml.unsure) k = -1;
+  }
+  if (k >= 0) {
     const LrDef *v = NULL;
     int o = elab_method_at(c, k, RESPOND_TO_MISSING_NAME, 1, elab_point_of(c, id), &v);
     if (o == ELAB_YES && v && v->kind == LR_DEF && v->scope > 0) mi = v->scope;
   }
-  /* (a def applied whenever its body runs: one under a run-time condition is left to the method table) */
-  int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
-  if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+  /* (a version entry, of a held def's history: it tests the cells where the call runs, and its else arm is Kernel's
+     false, ver_named_kind) */
+  if (mi >= 0 && !ml.unsure && c->scopes[mi].entry) {
+    *hook = -1;
+    return 1;
+  }
+  int d = mi >= 0 && !ml.unsure ? c->scopes[mi].def_node : -1;
+  /* (a held def, cond_lone, is asked through its entry, which tests its cell where the call runs and answers Kernel's
+     false when the def did not run, as rtm_live_at's; one whose body may not run where the call does, its cell) */
+  if (d < 0 || nt_int(c->nt, d, "cond_dispatch", 0)) return 0;
+  if (!nt_int(c->nt, d, "cond_lone", 0) && !elab_def_applied(c, d)) *guard = 1;
   *hook = mi;
   return 1;
+}
+/* Is call id's receiver a class value, whose class only the run knows (a parameter, say), with a class of the program
+   it may hold whose class side has a respond_to_missing? of its own? The rewritten call dispatches by the class, and
+   one with no such hook answers Kernel's false. Left to the method table: a hook under a run-time condition, one the
+   call may meet before its def has run, and a program where Object's side has one, which every class answers. */
+static int rtm_class_value(Compiler *c, int id) {
+  static const int roots[] = { CORE_CLASS, CORE_CLASS_REOPEN, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  int recv = nt_ref(c->nt, id, "receiver"), any = 0, n = 0;
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(c->nt, recv)) ||
+      infer_type(c, recv) != TY_CLASS) return 0;
+  for (int i = 0; i < 6; i++) {
+    int r = comp_core_class(c, roots[i]);
+    if (r >= 0 && call_target(c, id, r, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 0;
+  }
+  if (call_target(c, id, -1, RESPOND_TO_MISSING_NAME, CT_TOP, NULL) >= 0) return 0;
+  const PolyCand *cands = comp_cmethod_candidates(c, RESPOND_TO_MISSING_NAME, &n);
+  for (int q = 0; q < n; q++) {
+    int k = cands[q].cls;
+    if (!comp_cv_arm_class(c, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, RESPOND_TO_MISSING_NAME, CT_CMETHOD, &ml);
+    if (mi < 0 && !ml.unsure) continue;
+    int d = mi >= 0 && !ml.unsure && !c->scopes[mi].entry ? c->scopes[mi].def_node : -1;
+    if (d < 0 || nt_int(c->nt, d, "cond_lone", 0) || nt_int(c->nt, d, "cond_dispatch", 0) || !elab_def_applied(c, d)) return 0;
+    ElabMeet m; const LrDef *out[1];
+    elab_call_meet(c, id, k, RESPOND_TO_MISSING_NAME, 1, 0, &m, out, 1);
+    if (!(m.at == ELAB_YES && m.d) && !(m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 && out[0]) &&
+        !elab_cmethod_before_call(c, id, k, RESPOND_TO_MISSING_NAME)) return 0;
+    any = 1;
+  }
+  return any;
+}
+/* The classes of the program whose class side has a respond_to? of its own, into out[0..RTM_OWN): a call on one runs
+   that method as written, and asks no respond_to_missing? after it (rtm_own_first). One call id cannot meet is left
+   out. How many; -1 where there are more, or where the call may meet the class before its respond_to? is made. */
+enum { RTM_OWN = 8 };
+static int rtm_own_classes(Compiler *c, int id, int *out) {
+  int n = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, k, RESPOND_TO_NAME, CT_CMETHOD, &ml);
+    if (mi < 0 || elab_class_after_call(c, id, k)) continue;
+    if (n == RTM_OWN || ml.unsure || c->scopes[mi].entry || !c->classes[k].name || c->classes[k].core_slot >= 0 ||
+        !elab_cmethod_before_call(c, id, k, RESPOND_TO_NAME)) return -1;
+    out[n++] = k;
+  }
+  return n;
+}
+/* `call`, the call as written, where the receiver (a copy of it, recv) is one of the classes ks, else `ask` */
+static int rtm_own_first(Compiler *c, NodeTable *nt, int recv, const int *ks, int n, int call, int ask) {
+  int any = -1;
+  for (int i = 0; i < n; i++) {
+    int kc = ast_const_read(nt, c->classes[ks[i]].name);
+    comp_node_set_class(c, kc, ks[i]);
+    int same = ast_call_args(nt, nt_clone_subtree(nt, recv), "equal?", &kc, 1);
+    nt_mark_builtin_call(nt, same);
+    if (any >= 0) {
+      int orn = nt_new_node(nt, "OrNode");
+      nt_node_set_ref(nt, orn, "left", any);
+      nt_node_set_ref(nt, orn, "right", same);
+      same = orn;
+    }
+    any = same;
+  }
+  int ifn = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, ifn, "predicate", any);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &call, 1));
+  nt_node_set_ref(nt, el, "statements", ast_stmts(nt, &ask, 1));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
 }
 /* Beside a respond_to? of the program's own: may respond_to? call id run one? A call on self asks
    rto_user_answers_self. A receiver typed as an instance of class k runs one where k's chain or the chain of a
@@ -453,11 +579,64 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
           call_target(c, id, j, RESPOND_TO_MISSING_NAME, CT_METHODS, NULL) >= 0) return 1;
     return 0;
   }
+  /* (a class value: as a boxed one, on the class side) */
+  if (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int ks[RTM_OWN];
+    return rto_object_side_answers(c, id) || rtm_own_classes(c, id, ks) < 0;
+  }
   if (!ty_is_object(rt)) return 1;
   int k = ty_object_class(rt);
   for (int j = 0; j < c->nclasses; j++)
     if ((j == k || is_descendant(c, j, k)) && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
   return 0;
+}
+/* `a&.respond_to?(x)`: call id becomes `(t = a; t.nil? ? nil : t.respond_to?(x))`, and the call of the other arm,
+   which the rewrite below takes, is returned. */
+static int rtm_under_defined(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v >= 0 && nt_paren_single(nt, v) == id) return 1;
+  }
+  return 0;
+}
+static int rtm_split_safe_nav(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, wr = -1, recv = nt_ref(nt, id, "receiver");
+  char t[64];
+  snprintf(t, sizeof t, "__rtm_q%s", comp_node_tag(c, id));
+  int temp = rtm_hold(c, nt, id, recv, t, &wr);
+  if (temp < 0) return -1;
+  int call = nt_clone_subtree(nt, id);
+  nt_set_safe_nav(nt, call, 0);
+  nt_node_set_ref(nt, call, "receiver", rtm_read(c, nt, id, recv, t, temp));
+  /* (nil.equal?(t): the receiver's own nil? is not run) */
+  int arg = rtm_read(c, nt, id, recv, t, temp);
+  int q = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &arg, 1);
+  nt_mark_builtin_call(nt, q);
+  int nil = nt_new_node(nt, "NilNode");
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &nil, 1);
+  nt_node_set_arr(nt, ns, "body", &call, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, iff, "predicate", q);
+  nt_node_set_ref(nt, iff, "statements", ys);
+  nt_node_set_ref(nt, iff, "subsequent", el);
+  int stm[2], sn = 0;
+  if (wr >= 0) stm[sn++] = wr;
+  stm[sn++] = iff;
+  int body = ast_stmts(nt, stm, sn);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  return call;
 }
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -475,8 +654,10 @@ int desugar_respond_to_missing(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    /* (a send's arm too, `k.__send__(name, :m, true)`, made after the program's own calls were rewritten: it keeps
+       the marks the dispatch finds it by, sd_reset_keeping_arm) */
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
-        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+        nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
@@ -487,19 +668,28 @@ int desugar_respond_to_missing(Compiler *c) {
        symbol. Convert once, after evaluating the optional argument. */
     int computed = !sym && !nt_is_nonpos_arg_kind(k0);
     int hook = -1, guard = 0;
-    if ((sym ? !*sym : !computed) || !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook))) continue;
+    if ((sym ? !*sym : !computed) ||
+        !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook, &guard) || rtm_class_value(c, id))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
     char cell[32];
-    int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, cell) : 0;
-    if (guard && !version) continue;
+    int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, guard >= 2, cell) : 0;
+    if (guard && guard != 3 && !version) continue;
     char sbuf[256];
     if (sym && strlen(sym) >= sizeof sbuf) continue;
     snprintf(sbuf, sizeof sbuf, "%s", sym ? sym : "");   /* copy before realloc */
+    if (nt_safe_nav(nt, id)) {
+      if (rtm_under_defined(nt, id)) continue;   /* (defined? reads the call as written) */
+      id = rtm_split_safe_nav(c, id);
+      if (id < 0) continue;
+      argv = nt_call_args(nt, id, &argc);
+    }
     int recv = nt_ref(nt, id, "receiver"), a1 = argc == 2 ? argv[1] : -1, a0 = argv[0];
     char tr[64], ti[64], tn[64];
     snprintf(tr, sizeof tr, "__rtm_r%s", comp_node_tag(c, id));
     snprintf(ti, sizeof ti, "__rtm_i%s", comp_node_tag(c, id));
     snprintf(tn, sizeof tn, "__rtm_n%s", comp_node_tag(c, id));
+    TyKind recv_t = recv >= 0 ? infer_type(c, recv) : TY_NIL;
+    int recv_const = recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv));
     int base = nt->count;
     int rw = -1, iw = -1, nw = -1;
     int rtemp = recv >= 0 ? rtm_hold(c, nt, id, recv, tr, &rw) : 0;
@@ -546,7 +736,11 @@ int desugar_respond_to_missing(Compiler *c) {
     nt_node_set_str(nt, mc, "send_blind", "1");
     int orn = nt_new_node(nt, "OrNode");
     nt_node_set_ref(nt, orn, "left", keep);
-    int answer = rtm_bool_of(nt, mc);
+    int answer = rtm_bool_of(nt, mc), ks[RTM_OWN], nks = 0;
+    /* (a class value or a boxed one: one of a class with a respond_to? of its own runs that. Where these can't be
+       told, a class with no hook raises, as before) */
+    if (own_rto && rtemp && (recv_t == TY_POLY || (recv_t == TY_CLASS && !recv_const))) nks = rtm_own_classes(c, id, ks);
+    if (nks < 0) nt_node_set_int(nt, mc, "rtm_both_unsure", 1);
     if (version) {
       int want = ast_int(nt, version);
       int live = ast_call_args(nt, ast_gvar_read(nt, cell), "==", &want, 1);
@@ -557,15 +751,26 @@ int desugar_respond_to_missing(Compiler *c) {
       answer = guarded;
     }
     nt_node_set_ref(nt, orn, "right", answer);
+    int whole = orn;
+    if (nks > 0) {
+      int own = nt_clone_subtree(nt, id), oa = nt_new_node(nt, "ArgumentsNode"), ov[2];
+      nt_node_set_int(nt, own, "rtm_or", 1);
+      nt_node_set_ref(nt, own, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
+      ov[0] = computed ? rtm_read(c, nt, id, a0, tn, ntemp) : nt_clone_subtree(nt, a0);
+      if (a1 >= 0) ov[1] = rtm_read(c, nt, id, a1, ti, itemp);
+      nt_node_set_arr(nt, oa, "arguments", ov, a1 >= 0 ? 2 : 1);
+      nt_node_set_ref(nt, own, "arguments", oa);
+      whole = rtm_own_first(c, nt, rr, ks, nks, own, orn);
+    }
     int stm[5], ns = 0;
     if (rw >= 0) stm[ns++] = rw;
     if (nw >= 0) stm[ns++] = nw;
     if (iw >= 0) stm[ns++] = iw;
     if (sw >= 0) stm[ns++] = sw;
-    stm[ns++] = orn;
+    stm[ns++] = whole;
     int body = ast_stmts(nt, stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", body);
     if (!computed) comp_sym_intern(c, sbuf);
     comp_grow_node_arrays(c);

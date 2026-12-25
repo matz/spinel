@@ -255,7 +255,8 @@ the next `spin lock` rewrites the pin.
 ### Offline and vendoring
 
 Fetched packages live in a shared cache (`$XDG_CACHE_HOME/spin/packages/`),
-keyed by the commit SHA. `spin vendor` copies the resolved tree into
+named by version and commit, so projects pinning different commits of one version share
+it. `spin vendor` copies the resolved tree into
 `vendor/packages/` for hermetic builds; with `SPIN_OFFLINE=1`, resolution uses
 only the cache and `vendor/` -- nothing touches the network.
 
@@ -320,7 +321,8 @@ sources = ["fast_ext.c"]
 ```
 
 `spin` compiles each named `.c` once into a shared cache keyed by
-(package, version, toolchain) -- set `CC` to choose the compiler -- and links the
+(package, version, toolchain) -- set `CC` to choose the compiler -- with the
+package's own root and the roots of its dependencies on `-I`, and links the
 objects into every dependent build. External libraries use the existing
 `ffi_lib` declaration and need no manifest entry.
 

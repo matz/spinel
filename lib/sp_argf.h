@@ -9,13 +9,19 @@
  * (ARGF's single-instance read cursor) follows the same pattern.
  */
 #include "sp_types.h"   /* sp_int */
+#include "sp_gc.h"      /* sp_static_gc_hdr */
 #include <stdio.h>      /* FILE */
 
 typedef struct{const char**data;sp_int len;}sp_Argv;
 extern sp_Argv sp_argv;               /* defined in the generated TU */
 
 typedef struct { FILE *cur; int started; const char *fname; } sp_Argf;
-extern sp_Argf sp_argf_obj;            /* defined in the generated TU */
+/* A static that a boxed value may hold has the header of an object ahead of it (sp_static_gc_hdr, sp_gc.h):
+   freeze and frozen? read and write it, and the collector leaves it alone. */
+typedef struct { sp_static_gc_hdr g; sp_Argf o; } sp_static_argf;
+_Static_assert(offsetof(sp_static_argf, o) == sizeof(sp_gc_hdr), "the header must sit immediately before ARGF");
+extern sp_static_argf sp_argf_box;     /* defined in the generated TU */
+#define sp_argf_obj (sp_argf_box.o)
 /* `$-i` (-i): ARGF edits the files it reads in place, the suffix of each
    backup ("" for none); NULL, the default, reads them as they are */
 extern const char *sp_argf_inplace;
@@ -24,7 +30,10 @@ extern const char *sp_argf_inplace;
    is what the ENV value points at, so that it has an identity, can share a
    slot with nil and boxes under SP_BUILTIN_ENV. */
 typedef struct { char unused; } sp_env_object;
-extern sp_env_object sp_env_obj;              /* defined in the generated TU */
+typedef struct { sp_static_gc_hdr g; sp_env_object o; } sp_static_env;
+_Static_assert(offsetof(sp_static_env, o) == sizeof(sp_gc_hdr), "the header must sit immediately before ENV");
+extern sp_static_env sp_env_box;       /* defined in the generated TU */
+#define sp_env_obj (sp_env_box.o)
 
 /* the ARGV-as-poly-array materialization cache: allocated lazily by
    sp_get_ARGV (lib/sp_cold.c), read by sp_re_mark_globals's GC root scan

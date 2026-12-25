@@ -1,0 +1,23 @@
+pos float "bcd\n"
+pos float boxed "bcd\n"
+pos string TypeError: no implicit conversion of String into Integer
+pos string boxed TypeError: no implicit conversion of String into Integer
+pos object TypeError: no implicit conversion of Object into Integer
+pos to_int 2
+pos to_int boxed 2
+lineno float 2
+lineno symbol TypeError: no implicit conversion of Symbol into Integer
+lineno string TypeError: no implicit conversion of String into Integer
+string integer TypeError: no implicit conversion of Integer into String
+string integer boxed TypeError: no implicit conversion of Integer into String
+string symbol TypeError: no implicit conversion of Symbol into String
+string array TypeError: no implicit conversion of Array into String
+string to_str "xyz"
+string to_str boxed "xyz"
+seek string TypeError: no implicit conversion of String into Integer
+seek string boxed TypeError: no implicit conversion of String into Integer
+seek whence TypeError: no implicit conversion of Symbol into Integer
+seek whence boxed TypeError: no implicit conversion of Symbol into Integer
+truncate TypeError: no implicit conversion of String into Integer
+new integer TypeError: no implicit conversion of Integer into String
+new symbol TypeError: no implicit conversion of Symbol into String

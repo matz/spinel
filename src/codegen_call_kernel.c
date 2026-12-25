@@ -119,6 +119,16 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
   buf_puts(b, "));");
   return 1;
 }
+/* argv[first..] gathered into a new rooted PolyArray _t<t>, a splat spread */
+void emit_splat_args(Compiler *c, int t, int first, int argc, const int *argv, Buf *b) {
+  emit_root_new(b, "sp_PolyArray", t, " ");
+  for (int k = first; k < argc; k++) {
+    if (emit_poly_concat_splat(c, t, argv[k], b)) { buf_puts(b, " "); continue; }
+    buf_printf(b, "sp_PolyArray_push(_t%d, ", t);
+    emit_boxed(c, argv[k], b);
+    buf_puts(b, "); ");
+  }
+}
 
 /* `p(*v)` / `p(a, *v)` as a value: how many arguments a splat gives is
    known only at run time. Gather them (a splat through sp_splat_to_array),
@@ -127,7 +137,7 @@ int emit_poly_concat_splat(Compiler *c, int t, int splat, Buf *b) {
 /* the inspect a value-form p or pp prints with (pp_leaves_own_inspect) */
 /* The line p writes an inspect result with: its byte count where the program has an inspect of its own, which
    may answer a String with a NUL byte in it (emit_p_one's, as a statement); a builtin inspect escapes the byte */
-static const char *p_line_fn(Compiler *c) {
+const char *p_line_fn(Compiler *c) {
   return any_class_defines(c, "inspect") ? "sp_p_line" : "sp_puts_line";
 }
 static const char *p_inspect_fn(Compiler *c, const char *name) {
@@ -460,6 +470,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
          a Complex with no imaginary part are among them (#3888): the Integer
          slot's own conversion, which truncates the Rational exactly where the
          trip through a double lost the low digits of a large one. */
+      else if (node_num_own_to_int(c, av[0])) {
+        buf_puts(b, "sp_poly_Integer("); emit_boxed(c, av[0], b); buf_puts(b, ")");
+      }
       else if (at == TY_RATIONAL || at == TY_COMPLEX) emit_int_expr(c, av[0], b);
       /* a user object converts through its own #to_int, #to_str and #to_i,
          each answer judged by the runtime as CRuby judges it; a class whose
@@ -915,6 +928,10 @@ int emit_op_kernel_rand(Compiler *c, const BopCtx *x, Buf *b) {
        builtin value, or a call ahead of a late def of the name. It keeps
        master's conversion, a TypeError for nil, until the raise renders
        there.) */
+    if (node_num_own_to_int(c, av[0])) {
+      buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
+      return 1;
+    }
     ReprKind a0k = repr_of(c, av[0]).kind;
     if (a0k == RK_BOXED || (a0k == RK_OPT && !nt_str(nt, id, "vis_enforce"))) {
       buf_puts(b, "sp_rand_poly(sp_random_default_get(), "); emit_boxed(c, av[0], b); buf_puts(b, ", 1)");
@@ -1089,14 +1106,9 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
-    if (argc >= 1) {
-      TyKind at2 = repr_as_ty(c, argv[0]);
-      buf_puts(b, "({ sp_abort_raise(");
-      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, "); (sp_int)0; })");
-    }
-    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
+    buf_puts(b, "({ ");
+    emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, "; (sp_int)0; })");
     return 1;
 
   default: return 0;
@@ -1460,6 +1472,13 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
   case KOUT_WARN:
     /* a warn's messages rendered as one String, each as puts writes it, for
        the write desugar_std_stream_bare_warn sends it to */
+    if (nt_int(nt, id, "warn_text", 0) == 3) {
+      /* with keywords or a splat: the statement emitter leaves it in _wsink */
+      buf_puts(b, "({ const char *_wsink = NULL; ");
+      emit_output_call(c, id, recv, b, 0);
+      buf_puts(b, "_wsink; })");
+      return 1;
+    }
     if (nt_int(nt, id, "warn_text", 0)) {
       int ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_cstr(b, ta, "sp_str_empty", " ");
@@ -1638,7 +1657,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
       if (frame) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_check_depth();\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;\n");
+        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
       }
@@ -1664,7 +1683,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n");
+        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
         /* a non-local unwind (a break to a scope outside the loop) passes
            through, as in the statement form (codegen_iter.c) */
         emit_indent(g_pre, g_indent + 1);

@@ -1,0 +1,32 @@
+[:compile, ["a"], {timeout: 1}]
+[:compile, ["a"], {}]
+[:linear, ["a"], {timeout: 1}]
+[:new, "a", "a", 0]
+[:new, "a", "a", 3]
+[:new, "a", "b", 0]
+[:compile, ["a"], {timeout: 1}]
+[:own, ["a"], {timeout: 1}]
+[:rect, [1, 2]]
+[:own, 1, 2]
+[:rect, [3, 4]]
+"polar 3 0"
+"polar 5 6"
+[:new, "a", "a", 1]
+[["a"], {k: 1}, nil]
+"wrong number of arguments (given 0, expected 1..2)"
+[[], {}, nil]
+[:fiber, 3, 4]
+[[3], {}, 3]
+[:fiber, 4, 8]
+[:new, "b", "c", 0]
+[:own, [1]]
+[[:own, [2, 0], nil]]
+[:own, [], 5]
+2.0
+[:own, 4]
+arg
+NoMethodError
+"private method 'new' called for class Hash"
+"private method 'new' called for class Proc"
+"private method 'new' called for class Hash"
+[:own, [1]]

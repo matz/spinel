@@ -1,0 +1,35 @@
+ArgumentError: same file: a and a
+ArgumentError: same file: a and link
+ArgumentError: same file: a and ./a
+cannot copy directory <base>/d to itself d/d
+"aaa"
+Errno::ENOENT: No such file or directory @ rb_sysopen - nodir/a
+Errno::ENOENT: No such file or directory @ rb_file_s_rename - (a, nodir/a)
+false
+["a", "b"]
+["a", "b", "f", "ln", "sub"]
+nil
+"100755"
+1
+7
+nil
+"f"
+["a", "b", "f", "ln", "sub"]
+nil
+false
+["a", "b", "f", "ln", "sub"]
+nil
+"d"
+Errno::EEXIST: File exists @ dir_s_mkdir - b
+nil
+true
+Errno::ENOENT: No such file or directory @ rb_file_s_rename - (missing, x)
+nil
+0
+["moved", "c"]
+false
+true
+0
+"f"
+0
+"d/f"

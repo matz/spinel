@@ -1,0 +1,27 @@
+test/warn_uplevel_block_value.rb:37: warning: checked is deprecated
+moved 1: #<Reading 4>
+test/warn_uplevel_block_value.rb:37: warning: checked is deprecated
+moved 2: #<Reading 5>
+test/warn_uplevel_block_value.rb:39: warning: checked is deprecated
+raises: TypeError: String can't be coerced into Integer
+test/warn_uplevel_block_value.rb:40: warning: checked is deprecated
+#<Reading 13>
+test/warn_uplevel_block_value.rb:41: warning: checked is deprecated
+#<Reading 4>
+test/warn_uplevel_block_value.rb:42: warning: checked is deprecated
+8
+test/warn_uplevel_block_value.rb:48: warning: checked is deprecated
+3+4
+test/warn_uplevel_block_value.rb:54: warning: checked is deprecated
+2
+test/warn_uplevel_block_value.rb:60: warning: checked is deprecated
+nil
+test/warn_uplevel_block_value.rb:61: warning: checked is deprecated
+9
+test/warn_uplevel_block_value.rb:67: warning: checked is deprecated
+#<Reading 4>
+test/warn_uplevel_block_value.rb:68: warning: checked is deprecated
+"3+1"
+5
+test/warn_uplevel_block_value.rb:70: warning: checked is deprecated
+#<Reading 5>

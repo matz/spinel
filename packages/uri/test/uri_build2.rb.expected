@@ -1,0 +1,8 @@
+"http://h/a%20b"
+"http://h/%C3%A9?q=1"
+"http://h/plain"
+"http://h/a%20b"
+bad component(expected absolute path component): /a b
+ArgumentError
+ArgumentError
+"http:"

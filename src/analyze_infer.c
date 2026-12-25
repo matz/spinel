@@ -1039,13 +1039,15 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
      too (see that function). Other names over non-numeric kinds still take
      the old path: the emitter does not yet box every per-site answer into a
      poly slot, so widening them fails to compile. */
+  /* An arm of a send of a computed name (dyn_name) is answered per site for
+     every name and kind: the send boxes what each arm emits. */
   /* A boxed site (a block answering a String or an Array, or nil) is
      answered per site too: its call is the boxed receiver's own, whose
      answer the slot holds. Declined, the yield kept the other site's kind
      and `yield.succ` stored the boxed site's value into an Integer. */
   if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
       !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
-        yield_site_per_kind_name(nt_str(nt, id, "name")))) return 0;
+        yield_site_per_kind_name(nt_str(nt, id, "name")) || nt_str(nt, id, "dyn_name"))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   busy = 1;

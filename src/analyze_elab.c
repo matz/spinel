@@ -13728,7 +13728,8 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     /* (to_s and inspect of a program class's own: the text of the class above through super() where no version has
        run, Kernel's or Exception's, ver_named_kind's VK_TEXT; not where the first def is made before any code of
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
-    if ((is_to_s_name(x->name) || is_inspect_name(x->name)) && !c->classes[h->a].is_builtin_const &&
+    if ((is_to_s_name(x->name) || is_inspect_name(x->name) || (is_exception_message(x->name) && class_is_exc_subclass(c, h->a))) &&
+        !c->classes[h->a].is_builtin_const &&
         (fv->may || !elab_accessor_first(c, fv->node, x->name, h->a)))
       return 1;
     int plain = lr_class_plain_for(c, h->a, x->name);
@@ -13990,18 +13991,20 @@ static void lr_late_make(Compiler *c) {
   }
   /* (and an implied conversion's: the call CRuby makes where the object has a method of the name, for which the
      plan's entry answers none made where it runs before the first version or where an undef or a removal is in
-     force, VF_IMPLIED) */
+     force, VF_IMPLIED; and the to_s or inspect a text is made with, whose entry's else arm is the text of the class
+     above) */
   for (int id = 0; id < c->nt->count; id++) {
     if (!nt_implied_possible(c->nt, id)) continue;
     NtImplied rows[8];
     int n = nt_implied_calls(c->nt, id, rows, 8), win = -1;
     ElabWindow w;
     for (int k = 0; k < n && k < 8; k++) {
-      LrVers *x = nt_implied_conversion(rows[k].name) ? lr_vers(r, rows[k].name) : NULL;
+      int conv = nt_implied_conversion(rows[k].name) != NULL, text = is_to_s_name(rows[k].name) || is_inspect_name(rows[k].name);
+      LrVers *x = conv || text ? lr_vers(r, rows[k].name) : NULL;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;
-        int before = lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, 1, &win, &w);
+        int before = conv && lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, conv, &win, &w);
         if (before < 0) break;
         if (before) { y->late = x->late = 2; x->pend--; }
       }

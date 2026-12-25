@@ -9557,6 +9557,31 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
   default_self_leave(sv_sb);
 }
 
+/* an argument no conversion fits into a parameter its RBS signature
+   types (an arm of a run-time dispatch this call may never take:
+   `m.classify("gear")` over two modules whose classify take a String
+   and an Array): the seed's TypeError where the call runs, as a boxed
+   argument's check raises it (emit_rbs_checked_text), not a refusal.
+   So does a `bool` one (a class value's `new` reaching a seeded
+   initialize's entry with an object of another class), which names
+   no class of its own. */
+static int rbs_param_misfit(Compiler *c, const LocalVar *p, int provided, TyKind at, TyKind pt) {
+  return p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
+         repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
+         (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt));
+}
+
+/* The raise of such an argument; `tail` is the parameter's C value after it. */
+static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, const char *tail, Buf *out) {
+  const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
+                   : conv_cls_name_of(c, pt);
+  int tv = ++g_tmp;
+  buf_printf(out, "({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, provided, out);
+  buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
+                  "sp_poly_class_name(_t%d))); %s; })", want, tv, tail);
+}
+
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out);
 
 /* A default is emitted in place at the call site, so one whose expression
@@ -10030,6 +10055,10 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
           else emit_expr(c, provided, out);
         }
 
+        /* (a boxed or numeric argument is emit_oint_expr's to convert) */
+        else if (oint_kind(pt) && slot_is_oint(p) && at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) &&
+                 rbs_param_misfit(c, p, provided, at, pt))
+          emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
         else if (oint_kind(pt) && slot_is_oint(p))
           emit_oint_expr(c, provided, pt, out);
         /* a Method's wrapper (`10.method(:+)`, `__bam_N`) takes what its
@@ -10098,25 +10127,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         else if (oint_kind(pt) && m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
                  slot_is_oint(scope_local(m, m->pnames[idx])))
           emit_oint_expr(c, provided, pt, out);
-        /* an argument no conversion fits into a parameter its RBS signature
-           types (an arm of a run-time dispatch this call may never take:
-           `m.classify("gear")` over two modules whose classify take a String
-           and an Array): the seed's TypeError where the call runs, as a boxed
-           argument's check raises it (emit_rbs_checked_text), not a refusal.
-           So does a `bool` one (a class value's `new` reaching a seeded
-           initialize's entry with an object of another class), which names
-           no class of its own. */
-        else if (p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
-                 repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
-                 (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt))) {
-          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
-                           : conv_cls_name_of(c, pt);
-          int tv = ++g_tmp;
-          buf_printf(out, "({ sp_RbVal _t%d = ", tv);
-          emit_boxed(c, provided, out);
-          buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
-                          "sp_poly_class_name(_t%d))); %s; })", want, tv, raise_tail_value_c(c, pt));
-        }
+        else if (rbs_param_misfit(c, p, provided, at, pt))
+          emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
         else {
           emit_obj_upcast_prefix(c, pt, at, out);
           emit_coerce(c, provided, pt, CO_HOLD, "a method argument", out);

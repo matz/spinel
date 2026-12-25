@@ -3696,6 +3696,7 @@ int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *nam
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask a boxed object's size */
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */
 int        const_single_write(Compiler *c, const char *name);   /* analyze_scope.c */

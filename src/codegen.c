@@ -24896,13 +24896,121 @@ static void emit_obj_succ_dispatch(Compiler *c, Buf *b) {
    before #coerce, as CRuby's flo_cmp does through rb_check_funcall; *ok is
    FALSE where no class of the program defines a zero-parameter one, and the
    comparison goes on to the coerce protocol. sp_obj_floor_dispatch is the
-   same switch for the floor of a coerced quotient (sp_obj_floor_hook). */
+   same switch for the floor of a coerced quotient (sp_obj_floor_hook), and
+   sp_obj_size_dispatch for the size a blockless cycle's is made of
+   (sp_obj_size_hook), where a Struct without one of its own answers its
+   members. */
+static int struct_members_of(Compiler *c, int k) {
+  for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+    if (c->classes[k].is_struct) return c->classes[k].nmembers;
+  return -1;
+}
+/* Each class's and module's own size, made once: SZ_STABLE where it is one method for the whole run, a def or an
+   attribute of the first body, which runs before there is an object of it; SZ_MOVES where it is replaced, undefined,
+   removed or an alias, or is defined under a condition or later. */
+enum { SZ_ABSENT, SZ_MOVES, SZ_STABLE };
+static unsigned char *g_size_own;
+static int own_size_state(Compiler *c, int j) {
+  ElabVersion vs[8];
+  int nv = elab_history_versions(c, j, 0, "size", vs, 8);
+  if (nv == 0) return SZ_ABSENT;
+  if (nv != 1 || (vs[0].v->kind != LR_DEF && vs[0].v->kind != LR_READER) || vs[0].v->may || vs[0].v->unplaced ||
+      vs[0].v->body || elab_history_first_unsure(c, j, 0, "size")) return SZ_MOVES;
+  if (elab_versions_late(c, "size", vs, nv) != 2) return SZ_STABLE;
+  int dn = c->classes[j].def_node, n = 0;
+  if (dn < 0 || (nt_kind(c->nt, dn) != NK_ClassNode && nt_kind(c->nt, dn) != NK_ModuleNode)) return SZ_MOVES;
+  int body = nt_ref(c->nt, dn, "body");
+  const int *st = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    int an = 0;
+    const int *av = nt_kind(c->nt, st[i]) == NK_CallNode ? nt_call_args(c->nt, st[i], &an) : NULL;   /* (`private def size`) */
+    if (st[i] == vs[0].v->node || (av && an == 1 && av[0] == vs[0].v->node)) return SZ_STABLE;
+  }
+  return SZ_MOVES;
+}
+static void cycle_size_owns_make(Compiler *c) {
+  free(g_size_own);
+  g_size_own = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int j = 0; j < c->nclasses; j++) g_size_own[j] = (unsigned char)own_size_state(c, j);
+}
+/* ...by a module k includes or prepends, at any depth: one whose size moves, or that is mixed in late? */
+static int mixin_size_moves(Compiler *c, int k, int late, int depth) {
+  int n = 0;
+  const LrMixin *m = elab_class_mixins(c, k, &n);
+  for (int i = 0; i < n; i++) {
+    if (m[i].kind != LR_INCLUDE && m[i].kind != LR_PREPEND) continue;
+    int mod = m[i].mod, lt = late || elab_mixin_may_not_run(&m[i]);
+    if (depth > 16) return 1;
+    if (mod < 0 || mod >= c->nclasses) {   /* (Enumerable and the other builtin modules have no size) */
+      const char *mn = m[i].ref >= 0 && nt_kind(c->nt, m[i].ref) == NK_ConstantReadNode ? nt_str(c->nt, m[i].ref, "name") : NULL;
+      if (mn && is_builtin_module_name(mn)) continue;
+      return 1;
+    }
+    if (g_size_own[mod] == SZ_MOVES || (g_size_own[mod] && lt) || mixin_size_moves(c, mod, lt, depth + 1)) return 1;
+  }
+  return 0;
+}
+/* May an object of class k answer another size than the one lookup finds (at class def) at some point of the run? */
+static int cycle_size_moves(Compiler *c, int k, int def) {
+  for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++) {
+    if (g_size_own[k] == SZ_MOVES || mixin_size_moves(c, k, 0, 0)) return 1;
+    if (g_size_own[k] == SZ_STABLE && k == def) return 0;
+  }
+  return 0;
+}
+/* What class k's arm in sp_obj_size_dispatch does: call its method, read its attribute, answer a Struct's members, or
+   refuse a size that is not one of these; NONE where the class has no size. */
+typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+static CycleSize cycle_size_arm(Compiler *c, int k) {
+  if (c->classes[k].is_native_class || !c->classes[k].instantiated ||
+      (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  CplanClassHook h = cplan_unary_hook(c, k, "size");
+  MethodLookup rl = { .def_class = -1 };
+  int attr = h.mi < 0 && call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
+  if (cycle_size_moves(c, k, h.mi >= 0 ? h.def_class : attr ? rl.def_class : -1)) return CYSZ_REFUSED;
+  if (h.mi >= 0) return CYSZ_METHOD;
+  if (call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) >= 0) return CYSZ_REFUSED;
+  if (attr) {
+    int ivx = rl.def_class >= 0 ? comp_ivar_index(&c->classes[rl.def_class], "@size") : -1;
+    TyKind t = ivx >= 0 ? c->classes[rl.def_class].ivar_types[ivx] : TY_UNKNOWN;
+    return t == TY_POLY || t == TY_INT || t == TY_FLOAT ? CYSZ_ATTR : CYSZ_REFUSED;
+  }
+  if (struct_members_of(c, k) >= 0) return CYSZ_MEMBERS;
+  return call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0 ? CYSZ_REFUSED : CYSZ_NONE;
+}
+/* ...the arms that are no call of a method; 0 for one that is */
+static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
+  if (how == CYSZ_METHOD) return 0;
+  if (how == CYSZ_NONE) return 1;
+  buf_printf(b, "    case %d: ", k);
+  if (how == CYSZ_MEMBERS) buf_printf(b, "return sp_box_int(%d);\n", struct_members_of(c, k));
+  else if (how == CYSZ_REFUSED)
+    buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"size of a cycle over an object whose size is an alias or a method_missing's, "
+                "takes arguments or changes while the program runs\");\n");
+  else {
+    MethodLookup rl = { .def_class = -1 };
+    call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
+    int d = rl.def_class, ivx = comp_ivar_index(&c->classes[d], "@size");
+    char obj[200], fld[260], bit[400];
+    snprintf(obj, sizeof obj, "((sp_%s *)v.v.p)->", c->classes[d].c_name);
+    snprintf(fld, sizeof fld, "%siv_size", obj);
+    buf_puts(b, "return ");
+    if (ivar_has_nilbit(c, d, ivx)) {
+      ivar_nilbit_test(c, d, ivx, obj, bit, sizeof bit);
+      buf_printf(b, "%s ? sp_box_nil() : ", bit);
+    }
+    emit_boxed_text(c, c->classes[d].ivar_types[ivx], fld, b);
+    buf_puts(b, ";\n");
+  }
+  return 1;
+}
 static void emit_obj_unary_dispatch(Compiler *c, Buf *b, const char *fname, const char *name) {
   buf_printf(b, "static sp_RbVal %s(sp_RbVal v, sp_bool *ok) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
   buf_puts(b, "  *ok = TRUE;\n  switch (v.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     CplanClassHook h = cplan_unary_hook(c, k, name);
+    if (sp_streq(name, "size") && emit_cycle_size_arm(c, k, cycle_size_arm(c, k), b)) continue;
     if (h.mi < 0) continue;
     int mi = h.mi, defcls = h.def_class;
     char self[160];
@@ -24924,7 +25032,10 @@ static void emit_obj_unary_dispatch(Compiler *c, Buf *b, const char *fname, cons
     /* (with the defaults of an infinite? whose parameters all have them) */
     emit_zero_arg_boxed_call(c, mi, self, b);
     buf_puts(b, ";\n");
-    if (guarded) buf_puts(b, "      break;\n");
+    /* (a Struct's members, until a size of its own is defined) */
+    if (guarded && sp_streq(name, "size") && struct_members_of(c, k) >= 0)
+      buf_printf(b, "      return sp_box_int(%d);\n", struct_members_of(c, k));
+    else if (guarded) buf_puts(b, "      break;\n");
   }
   buf_puts(b, "    default: break;\n  }\n  *ok = FALSE;\n  return sp_box_nil();\n}\n");
 }
@@ -25829,6 +25940,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static sp_RbVal sp_obj_infinite_dispatch(sp_RbVal v, sp_bool *ok);\n");
   if (g_cgp.has_user_floor)
     buf_puts(b, "static sp_RbVal sp_obj_floor_dispatch(sp_RbVal v, sp_bool *ok);\n");
+  if (g_cgp.has_cycle_size)
+    buf_puts(b, "static sp_RbVal sp_obj_size_dispatch(sp_RbVal v, sp_bool *ok);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "static void sp_user_init_copy_dispatch(sp_RbVal copy, sp_RbVal orig, int clone);\n");
   if (program_has_arysub(c))
@@ -26032,6 +26145,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_infinite_hook, sp_obj_infinite_dispatch);\n");
   if (g_cgp.has_user_floor)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_floor_hook, sp_obj_floor_dispatch);\n");
+  if (g_cgp.has_cycle_size)
+    buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_size_hook, sp_obj_size_dispatch);\n");
   if (g_cgp.has_user_init_copy)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_user_init_copy_hook, sp_user_init_copy_dispatch);\n");
   if (program_has_arysub(c)) buf_puts(b, "  SP_INSTALL_HOOK(sp_bsub_dup_hook, sp_arysub_dup_dispatch);\n");   /* #7449 */
@@ -34316,6 +34431,10 @@ static void prepare_program_hooks(Compiler *c) {
     if (cplan_succ_hook(c, k).mi >= 0 || (g_cgp.obj_range_used && cplan_range_linear_hook(c, k, NULL))) { g_cgp.has_user_succ = 1; break; }
   for (int k = 0; k < c->nclasses; k++)
     if (cplan_unary_hook(c, k, "infinite?").mi >= 0) { g_cgp.has_user_infinite = 1; break; }
+  int cycles = 0;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (comp_cycle_asks_size(c, id, 1)) { cycles = 1; break; }
+  if (cycles) cycle_size_owns_make(c);
+  for (int k = 0; cycles && k < c->nclasses && !g_cgp.has_cycle_size; k++) g_cgp.has_cycle_size = cycle_size_arm(c, k) != CYSZ_NONE;
   for (int k = 0; g_cgp.has_user_coerce && k < c->nclasses; k++) {
     int fmi = cplan_unary_hook(c, k, "floor").mi;
     if (fmi >= 0 && c->scopes[fmi].reachable && c->classes[k].instantiated) { g_cgp.has_user_floor = 1; break; }
@@ -34427,6 +34546,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.has_user_succ) emit_obj_succ_dispatch(c, body);
   if (g_cgp.has_user_infinite) emit_obj_unary_dispatch(c, body, "sp_obj_infinite_dispatch", "infinite?");
   if (g_cgp.has_user_floor) emit_obj_unary_dispatch(c, body, "sp_obj_floor_dispatch", "floor");
+  if (g_cgp.has_cycle_size) emit_obj_unary_dispatch(c, body, "sp_obj_size_dispatch", "size");
   if (g_cgp.has_user_init_copy) emit_user_init_copy_dispatch(c, body);
   if (program_has_arysub(c)) emit_arysub_dup_dispatch(c, body);
   if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);

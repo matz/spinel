@@ -6507,6 +6507,15 @@ extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
 static sp_obj_infinite_fn sp_obj_floor_hook = NULL;
 extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
 #endif
+/* `size` of a program's class that includes Enumerable, for the size of a cycle over it (sp_enum_own_size); the same
+   switch. */
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_size_hook_lib;
+#define sp_obj_size_hook sp_obj_size_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_size_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_size_hook_lib;
+#endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
 /* A String compared with a user object that answers #to_str: CRuby's
@@ -6720,6 +6729,13 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   }
   sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (comparable) return sp_oint_of(cmp);
+  /* an Array converts the other side through its #to_ary, as Array#<=> does */
+  if (sp_poly_is_user_obj(b) && a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) {
+    SP_GC_ROOT_RBVAL(a);
+    b = sp_poly_ary_operand(b); SP_GC_ROOT_RBVAL(b);
+    if (sp_poly_is_user_obj(b)) return sp_oint_nil();
+    return sp_poly_spaceship(a, b);
+  }
   if (a.tag == b.tag &&
       (a.tag == SP_TAG_NIL || (a.tag == SP_TAG_BOOL && a.v.b == b.v.b)))
     return sp_oint_of(0);
@@ -10727,6 +10743,7 @@ static SP_O0_INLINE sp_bool sp_poly_is_a_named(sp_RbVal v, const char *cn, int e
   return exact ? FALSE : sp_poly_kind_of_builtin(v, cn);
 }
 static SP_O0_INLINE sp_bool sp_poly_is_a_dyn(sp_RbVal v, sp_RbVal cls, int exact) {
+  if (cls.tag != SP_TAG_CLASS) sp_raise_cls("TypeError", "class or module required");
   return sp_poly_is_a_named(v, sp_poly_to_s(cls), exact);
 }
 static inline sp_int sp_poly_index_int(sp_RbVal a, sp_int i) {
@@ -14859,6 +14876,7 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v);
    an #each (sp_poly_lazy_src), and CRuby's TypeError for anything else */
 sp_Enumerator *sp_lazy_zip_src(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a
    Bignum lies past every finite bound, so only an open end can hold it, a

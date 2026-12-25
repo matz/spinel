@@ -47,6 +47,8 @@ cd "$ROOT" || exit 2
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
 # cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
+# cycle_size_arm, emit_cycle_size_arm: the size a boxed blockless cycle's is made of (sp_obj_size_hook), one switch for
+# every class with Enumerable, asked when the Enumerator's size is; no call names the object's size.
 FUNCS="
 src/compiler.c:cls_names_itself
 src/analyze.c:cr_live_reach_as
@@ -133,6 +135,8 @@ src/analyze_desugar.c:reduce_sym_split_by_owner
 src/analyze_pass.c:bare_call_on_class
 src/analyze_desugar.c:dsend_class_names
 src/codegen.c:object_cmp_ops_dispatched
+src/codegen.c:cycle_size_arm
+src/codegen.c:emit_cycle_size_arm
 src/codegen.c:root_conv_arm_method
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern

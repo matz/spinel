@@ -2186,6 +2186,15 @@ static int cr_dead_inits_update(Compiler *c) {
 }
 
 static void compute_reachable_once(Compiler *c, int typed);
+/* A blockless cycle on a receiver that may be a boxed object of the program: the Enumerator's size asks the object's
+   own (sp_obj_size_hook), which no call names. Before inference (typed 0) any receiver may be one. */
+int comp_cycle_asks_size(Compiler *c, int id, int typed) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "cycle")) return 0;
+  return !typed || ty_is_untyped(comp_ntype(c, recv));
+}
+
 void compute_reachable(Compiler *c, int typed) {
   /* (the marks are the program's as it stands: a node table edited since may have moved them) */
   if (g_dead_init) memset(g_dead_init, 0, (size_t)g_dead_init_n);
@@ -2586,6 +2595,9 @@ static void compute_reachable_once(Compiler *c, int typed) {
         MARK_NAME("coerce");
         break;
       }
+    if (SN_FIRST("size") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id)
+        if (comp_cycle_asks_size(c, id, typed)) { MARK_NAME("size"); break; }
     /* A number's named division by an object, and Integer#pow, ask the coerced pair for operators the call does not
        name (sp_poly_named_div_obj) */
     if (SN_FIRST("coerce") >= 0)
@@ -30320,6 +30332,14 @@ static void mark_empty_array_operands(Compiler *c) {
           int ek = empty_array_operand(c, av[k]);
           if (ek >= 0 && c->arr_want[ek] == TY_UNKNOWN) comp_set_arr_want(c, ek, want);
         }
+      }
+      /* a comparison of a value that is no container (`1.0 < []`), or a number's arithmetic, only reads the operand */
+      else if (an == 1 && !ty_is_unknown_or_void(rt) && rt != TY_POLY && !ty_is_object(rt) &&
+               (is_cmp_op(nm) || is_eq_op(nm) || sp_streq(nm, "<=>") || (ty_is_numeric(rt) && is_arith_op(nm)))) {
+        int ek = empty_array_operand(c, av[0]);
+        if (ek >= 0 && c->arr_want[ek] == TY_UNKNOWN) comp_set_arr_want(c, ek, TY_POLY_ARRAY);
+        else if (an_bare_empty_container(c, av[0]) && an_empty_container_kind(c, av[0]) == 2)
+          comp_set_empty_hash_arg(c, nt_paren_single(nt, av[0]), 1);
       }
     }
     if (!recv_empty) continue;

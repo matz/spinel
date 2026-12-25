@@ -15648,7 +15648,10 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
+    /* (what the call answers at this yield site is the Hash's, not asked again of the pairs) */
+    TyKind site = yield_site_type(c, id);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    if (site != comp_ntype(c, id)) view_push(c, id, site);
     /* The pairs are storage for Enumerable's loop. Looking up the
        method again could select Array's own find_all or select. */
     if (is_find_all_name(name)) {

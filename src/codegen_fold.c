@@ -2087,7 +2087,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     /* a pattern that is a Regexp or a String only at run time (an element
        of a mixed array, a splat read back out of one): both scans, the tag
        picking one, as sp_poly_pat_gsub does for the replacement form */
-    else if (repr_of(c, argv[0]).kind == RK_BOXED) polypat = 1;
+    else if (repr_of(c, argv[0]).kind == RK_BOXED || pattern_is_str_obj(c, argv[0])) polypat = 1;
     else return 0;
   }
   const char *p0 = block_param_name(c, block, 0); if (p0) p0 = rename_local(p0);

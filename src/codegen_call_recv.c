@@ -8542,6 +8542,8 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   }
   return 0;
 }
+/* a pattern that is an object taken as a String: a String subclass's instance, or one with a to_str */
+int pattern_is_str_obj(Compiler *c, int node) { return obj_tree_has_to_str(c, node, repr_as_ty(c, node)); }
 int str_pattern_always_wrong(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
@@ -9657,7 +9659,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     emit_repl_arg(c, argv[1], b);
     buf_puts(b, ")");
   }
-  else if ((is_substitution(name)) && argc == 2 && repr_as_ty(c, argv[0]) == TY_POLY &&
+  else if ((is_substitution(name)) && argc == 2 && (repr_as_ty(c, argv[0]) == TY_POLY || pattern_is_str_obj(c, argv[0])) &&
            repl_hash_suffix(repr_of(c, argv[1]))) {
     /* ...and with a Hash replacement, or one only the run types (a Hash or a
        String): the runtime matches by the pattern's engine (a String's own
@@ -9668,7 +9670,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     buf_printf(b, ", %d)", sp_streq(name, "sub") ? 1 : 0);
   }
   else if ((is_substitution(name)) && argc == 2 &&
-           repr_as_ty(c, argv[0]) == TY_POLY && !repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING)) {
+           (repr_as_ty(c, argv[0]) == TY_POLY || pattern_is_str_obj(c, argv[0])) && !repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING)) {
     /* a pattern that is a Regexp or a String only at runtime (an inflection
        rule read out of a [pattern, replacement] pair): the runtime picks
        the engine by its tag. The string-pattern path coerced the Regexp. */
@@ -9693,7 +9695,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
   }
   else if (sp_streq(name, "scan") && argc == 1 &&
            (re_lit_index(c, argv[0]) >= 0 || repr_as_ty(c, argv[0]) == TY_STRING ||
-            repr_as_ty(c, argv[0]) == TY_REGEX || repr_as_ty(c, argv[0]) == TY_POLY) &&
+            repr_as_ty(c, argv[0]) == TY_REGEX || repr_as_ty(c, argv[0]) == TY_POLY || pattern_is_str_obj(c, argv[0])) &&
            nt_ref(nt, id, "block") >= 0) {
     /* value-form scan { }: iterate in the prelude; the value is the
        receiver string (CRuby returns self from the block form). With
@@ -9714,6 +9716,15 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int need_snap = !live && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_String", th_ret, "\n", "sp_strface_h_bytes(%s)", r);
+    /* (an object's to_str runs ahead of the read of the subject, which it may change) */
+    if (re_idx < 0 && pattern_is_str_obj(c, argv[0])) {
+      Buf sb; memset(&sb, 0, sizeof sb);
+      emit_str_expr(c, argv[0], &sb);
+      tpat = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      emit_root_cstrf(g_pre, tpat, "\n", "sp_strface_bc_bytes(%s)", sb.p ? sb.p : "NULL");
+      free(sb.p);
+    }
     emit_indent(g_pre, g_indent);
     if (need_snap) buf_printf(g_pre, "const char *_t%d = sp_strbuf_read_own(_t%d);\n", tr, th_ret);
     else buf_printf(g_pre, "const char *_t%d = sp_strbuf_read(_t%d);\n", tr, th_ret);
@@ -9777,6 +9788,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     }
     /* a String pattern the body walks the subject with (below) is held
        in a temp, read by every turn */
+    else if (tpat >= 0) emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_str_scan(_t%d, _t%d)", tr, tpat);
     else if (subtree_reads_match_globals(c, body)) {
       Buf sb; memset(&sb, 0, sizeof sb);
       emit_str_expr(c, argv[0], &sb);
@@ -22082,7 +22094,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
     /* a String pattern with a Hash replacement: the match is looked up in
        the Hash, on the receiver's bytes (a receiver that is no String
        raises NoMethodError in sp_poly_recv_s) */
-    if (pty == TY_STRING && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
+    if ((pty == TY_STRING || pattern_is_str_obj(c, argv[0])) && repr_of(c, argv[1]).kind != RK_BOXED && repl_hash_suffix(repr_of(c, argv[1]))) {
       int boxed = repr_of(c, id).as_ty == TY_POLY;
       if (boxed) buf_puts(b, "sp_box_str_new(");
       buf_puts(b, "sp_poly_pat_gsub_v(");
@@ -22094,7 +22106,7 @@ static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const c
       if (boxed) buf_puts(b, ")");
       return 1;
     }
-    if ((pnk == NK_InterpolatedRegularExpressionNode) || pty == TY_REGEX ||
+    if ((pnk == NK_InterpolatedRegularExpressionNode) || pty == TY_REGEX || pattern_is_str_obj(c, argv[0]) ||
         (pty == TY_POLY && (!repr_hash_is(repr_of(c, argv[1]), TY_STRING, TY_STRING) ||
                             repr_of(c, argv[1]).kind != RK_BOXED))) {
       Buf rb; memset(&rb, 0, sizeof rb);

@@ -9112,12 +9112,13 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
       { *out = TY_STR_ARRAY; return 1; }
     }
     /* blockless gsub(pattern) and gsub!(pattern): an Enumerator of matches,
-       for a literal or a pattern held in a value (a Regexp, a String, or
-       either one boxed) */
+       for a literal or a pattern held in a value (a Regexp, a String,
+       either one boxed, or an object taken as a String) */
     if ((sp_streq(name, "gsub") || sp_streq(name, "gsub!")) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
         ((nt_kind(nt, argv[0]) == NK_RegularExpressionNode) ||
          infer_type(c, argv[0]) == TY_REGEX || infer_type(c, argv[0]) == TY_STRING ||
-         infer_type(c, argv[0]) == TY_POLY || ty_no_string_arg(infer_type(c, argv[0]))))
+         infer_type(c, argv[0]) == TY_POLY || ty_is_object(infer_type(c, argv[0])) ||
+         ty_no_string_arg(infer_type(c, argv[0]))))
       { *out = TY_ENUMERATOR; return 1; }
     if (sp_streq(name, "gsub")) { *out = TY_STRING; return 1; }
   }

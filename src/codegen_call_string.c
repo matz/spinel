@@ -609,7 +609,7 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     Repr pr = repr_of(c, argv[0]);
     TyKind pt = pr.as_ty;
     int bad = pt == TY_NIL || str_pattern_always_wrong(c, argv[0]);
-    if (!bad && gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
+    if (!bad && gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED && !pattern_is_str_obj(c, argv[0])) goto no_gsub_enum;
     /* the receiver into a rooted temp, then the pattern, then the checks: a frozen receiver (gsub!) and one that
        is no String raise once the pattern has run */
     int tsrc = ++g_tmp, tpat = ++g_tmp;
@@ -633,14 +633,15 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     /* The Enumerator is held in a rooted temporary: the label sp_sprintf
        builds in the same call allocates while it is otherwise held by
        nothing, and a collection there frees it. */
-    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", ten);
-    if (gre >= 0) buf_printf(b, "sp_re_scan(%s, _t%d)", re_pat_name(gre), tsg);
-    else buf_printf(b, "sp_scan_boxed(_t%d, _t%d)", tsg, tpat);
+    if (gre < 0 && pt != TY_REGEX && pt != TY_STRING)
+      buf_printf(b, "sp_Enumerator *_t%d = sp_enum_gsub_boxed(_t%d, _t%d, _t%d", ten, tsrc, tsg, tpat);
+    else if (gre >= 0) buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_re_scan(%s, _t%d))", ten, re_pat_name(gre), tsg);
+    else buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(sp_scan_boxed(_t%d, _t%d))", ten, tsg, tpat);
     /* The source is the receiver, which gsub!'s each changes
        (sp_enum_gsub_each): a variable's own String; any other receiver as a
        copy of its text. */
     int tbox = ++g_tmp;
-    buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
+    buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
     if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) buf_printf(b, "_t%d", tsrc);
     else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "

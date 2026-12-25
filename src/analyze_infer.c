@@ -13649,11 +13649,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* Runtime edits on self. A dynamic send has its own result below. */
+  /* Runtime edits on self. A send that is no edit has its own result below. */
   switch (dedit_shape(c, id, name)) {
     case DEDIT_SDEF: return TY_SYMBOL;
     case DEDIT_UNDEF: case DEDIT_REMOVE: return TY_CLASS;
-    case DEDIT_VIS: if (!is_send_family(name)) return TY_POLY; break;
+    case DEDIT_VIS: if (!is_send_family(name) || dedit_edit_call(c, id)) return TY_POLY; break;
   }
   /* An Enumerator reached through a marked to_a hop answers the
      generator's body value or the original collection. */

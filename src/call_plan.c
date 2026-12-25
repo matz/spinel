@@ -28168,15 +28168,25 @@ static int user_defines_beside_main(Compiler *c, const char *name) {
   free(top);
   return other || !main;
 }
+/* Kernel's functions that leave a block they are given unused, as CRuby was seen to: a literal block on their send
+   never runs, so neither its break nor its next can leave the send */
+static int kernel_fn_ignores_block(const char *nm) {
+  static const char *const names[] = { "format", "sprintf", "Integer", "Float", "String", "Array", "rand", "puts",
+                                       "print", "p", "printf", "putc", NULL };
+  for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
+  return 0;
+}
 static int send_kernel_fn_of(Compiler *c, int id, int nilq) {
   const NodeTable *nt = c->nt;
   const char *name = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int recv = name ? nt_ref(nt, id, "receiver") : -1, argc = 0;
-  /* (not a send with a block, whose break and next leave the send: the bare call's lowering of the block is its own;
-     nor one that keeps the visibility rules, a send of public_send) */
+  int blk = name ? nt_ref(nt, id, "block") : -1;
+  /* (not a send with a block, whose break and next leave the send: the bare call's lowering of the block is its own,
+     but for a literal one a function leaves unused; nor one that keeps the visibility rules, a send of public_send) */
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || !nt_str(nt, id, "send_blind") || cplan_call_enforces_vis(c, id) ||
       nt_safe_nav(nt, id) ||
-      nt_ref(nt, id, "block") >= 0 || cplan_builtin_call(c, id) || !kernel_private_method(name) ||
+      (blk >= 0 && !(nt_kind(nt, blk) == NK_BlockNode && kernel_fn_ignores_block(name))) ||
+      cplan_builtin_call(c, id) || !kernel_private_method(name) ||
       is_frame_reading_function(name))
     return 0;
   call_args(nt, id, &argc);

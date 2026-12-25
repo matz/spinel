@@ -61883,14 +61883,21 @@ int desugar_super_method_missing(Compiler *c) {
   free(parent);
   return changed;
 }
-static int mm_string_raise(Compiler *c, int id, int recv, const char *name, int args) {
+/* (a block argument, `[1].each(&make_block)`: CRuby runs it and its to_proc after the arguments, before it finds
+   no method. The error's argument list carries it, `[args].itself(&expr)`, which runs it there and gives the list) */
+static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
+    list = fwd_new_call(nt, list, "itself", -1);
+    nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
+    nt_node_set_ref(nt, list, "block", blk);
+  }
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];
-  snprintf(text, sizeof text, "undefined method '%s' for an instance of String", name);
+  snprintf(text, sizeof text, "undefined method '%s' for an instance of %s", name, cls);
   nt_node_set_str(nt, msg, "content", text);
   comp_sym_intern(c, name);
   return disp_raise_parts(c, name, msg, recv, list, 0, 0);
@@ -63745,8 +63752,8 @@ int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return renamed;
-  int str_class = comp_core_class(c, CORE_STRING);
-  int str_missing = str_class >= 0;
+  int str_class0 = comp_core_class(c, CORE_STRING);
+  int str_missing = str_class0 >= 0;
   int nc = c->nclasses;
   int mm_ver = ct_version_named(c, METHOD_MISSING_NAME);
   int *mm_cls_cache = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
@@ -63766,6 +63773,9 @@ int desugar_missing_method_calls(Compiler *c) {
       if (cs >= 0 && cs != CORE_OBJECT && cs != CORE_BASIC_OBJECT) mm_any_builtin = 1;
     }
     if (!any_blank_slate && !cplan_self_reaches_object(c, k)) any_blank_slate = 1;
+    /* (a reopened builtin value class, which an undef may take a name from) */
+    if (c->classes[k].core_slot >= 0 && c->classes[k].core_slot != CORE_OBJECT && c->classes[k].core_slot != CORE_BASIC_OBJECT &&
+        !c->classes[k].is_singleton_of) str_missing = 1;
   }
   if (!mm_any && !str_missing) {
     free(mm_cls_cache);
@@ -63818,7 +63828,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
-    if (!mm_any && !cplan_string_may_undef(c, nm)) continue;
+    if (!mm_any && !cplan_string_may_undef(c, nm) && !elab_name_has_undef(c, nm)) continue;
     /* (a defined? operand is not run: it answers for the name as written) */
     if (!parent) parent = an_parent_map(nt);
     { int d = parent ? parent[id] : -1;
@@ -63877,6 +63887,9 @@ int desugar_missing_method_calls(Compiler *c) {
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
+    /* (the builtin class an undef may take the name from: String, for a String or a box that may hold one, or the
+       class of a receiver typed as another builtin value, `[1].first` after `class Array; undef_method :first`) */
+    int str_class = str_class0, ucore = CORE_STRING;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), had_block = blk >= 0;
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
     /* (in a method of the roots every object has, cplan_root_selves, a bare call the reopen pass gave its `self.`
@@ -64020,12 +64033,22 @@ int desugar_missing_method_calls(Compiler *c) {
       reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
       /* (an object of the program's, or a box that may hold one) */
       TyKind rt = infer_type(c, r);
-      if ((rt == TY_STRING || rt == TY_POLY) && cls_fact_may_hold_builtin(c, r, CORE_STRING) &&
-          (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) && parent && parent[id] >= 0 && cplan_string_may_undef(c, nm)) {
+      if (rt != TY_STRING && rt != TY_POLY && !ty_is_object(rt) && rt != TY_NIL && rt != TY_BOOL &&
+          builtin_class_of_type(rt) && core_of_type(rt) >= 0 && comp_core_class(c, core_of_type(rt)) >= 0) {
+        ucore = core_of_type(rt);
+        str_class = comp_core_class(c, ucore);
+      }
+      if ((rt == TY_STRING || rt == TY_POLY || ucore != CORE_STRING) && cls_fact_may_hold_builtin(c, r, ucore) &&
+          parent && parent[id] >= 0 && cplan_builtin_may_undef(c, ucore, nm)) {
         int undef;
-        if (cplan_string_missing(c, id, nm, &str_mi, &undef)) {
-          if (undef < 0) str_guard = cplan_string_undef_guard(c, id, nm);
-          str_arm = undef < 0 ? str_guard >= 0 : str_mi >= 0;
+        if (cplan_builtin_missing(c, id, ucore, nm, &str_mi, &undef)) {
+          /* (a block literal stays with the call the builtin answers: only a hook's copy of the call needs it) */
+          if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && str_mi >= 0) undef = 0;
+          else if (undef < 0) str_guard = cplan_builtin_undef_guard(c, id, ucore, nm);
+          /* (a proved undef with no hook raises the call's NoMethodError: a typed receiver has no other arm that does) */
+          str_arm = undef < 0 ? str_guard >= 0 : undef > 0 && (str_mi >= 0 || rt != TY_POLY);
+          /* (another builtin's hook is the typed-builtin arms' below) */
+          if (ucore != CORE_STRING && str_mi >= 0) str_arm = 0;
           if (str_arm && str_mi >= 0) hook_guard = cplan_string_hook_guard(c, id, str_mi);
         }
       }
@@ -64320,6 +64343,8 @@ int desugar_missing_method_calls(Compiler *c) {
       if (sn > 0 && sv[0] == id) p = sa;
       else continue;
     }
+    /* (a missing builtin's NoMethodError names the receiver as it was before the arguments ran: held) */
+    if (str_arm) reread = 0;
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }
@@ -64451,9 +64476,9 @@ int desugar_missing_method_calls(Compiler *c) {
         dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
-        int er = local_read_like(nt, id, held);
+        int er = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = er;
-        int missing = mm_string_raise(c, id, er, nm, mm_copy(nt, a));
+        int missing = mm_builtin_raise(c, id, er, c->classes[str_class].name, nm, mm_copy(nt, a), mm_copy(nt, blk));
         dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, hook_guard, dispatch, missing, NULL);
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);

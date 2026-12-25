@@ -2343,12 +2343,16 @@ int cplan_mm_hook_def(const char *name, int sg);
 /* A String builtin may be undefined. *hook is the Ruby hook's scope or
    -1, and *undef is one for proved absence or negative for a live test. */
 int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef);
+/* ...the same for the builtin class of core slot core (CORE_ARRAY, CORE_RANGE, ...) */
+int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *hook, int *undef);
 /* Can an undef make a call to String's builtin name miss: String has a class
    id, the name has versions, and String's chain holds an undef of it in the
    record's version index (which places no node). 0 lets a pass skip the
    call without asking where it runs; the one test of it, which
    cplan_string_missing asks first. */
 int cplan_string_may_undef(Compiler *c, const char *name);
+/* ...the same for the builtin class of core slot core */
+int cplan_builtin_may_undef(Compiler *c, int core, const char *name);
 /* While on, cplan_chain_undef (the undef of a name on a class's chain the
    string questions above read) answers a class and name asked before as
    it did: for a pass that asks it of many sites and changes no chain. Off
@@ -2865,6 +2869,8 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name);
    only whether they tell it (0), making nothing. Asked in the
    desugaring, before the cells settle: the tests are the hook's reads. */
 int cplan_mm_hidden_vis(Compiler *c, int cls, const char *name, int priv, int prot, int plain);
+/* ...the same for the builtin class of core slot core */
+int cplan_builtin_undef_guard(Compiler *c, int id, int core, const char *name);
 /* A cell test for a conditional String#method_missing. A clear cell
    reaches the default hook. -1 when this test does not apply. */
 int cplan_string_hook_guard(Compiler *c, int id, int hook);

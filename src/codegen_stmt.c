@@ -10532,39 +10532,35 @@ static int find_hoistable_strlen(Compiler *c, int root) {
    in-place mutating method on it). Mirrors legacy body_mutates_var?. */
 static int subtree_changes_local_syn(Compiler *c, int root, const char *name);
 static int subtree_changes_local(Compiler *c, int root, const char *name) {
-  if (root < 0) return 0;
+  if (root < 0 || !name) return 0;
   /* a local that is the shared handle is changed through
      any name that holds it, a call's parameter or a dispatch's result
      (`px.pick(s) << x`): a subtree that runs code may change it */
   {
     Scope *sc = comp_scope_of(c, root);
-    LocalVar *lv = sc && name ? scope_local(sc, name) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, name) : NULL;
     if (lv && repr_of_slot(c, lv).handle && subtree_has_side_effect(c, root)) return 1;
   }
   return subtree_changes_local_syn(c, root, name);
 }
 static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
-  if (root < 0) return 0;
+  if (root < 0 || !name) return 0;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
   NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_CallNode) {
-      const char *mn = nt_str(nt, root, "name");
-      int recv = nt_ref(nt, root, "receiver");
-      if (mn && recv >= 0 &&
-          nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
-        /* Check both builtin mutations and operations that rebind the
-           receiver. Freezing alone leaves the bytes unchanged. */
-        if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
-      }
+  if (k == NK_CallNode) {
+    const char *mn = nt_str(nt, root, "name");
+    int recv = nt_ref(nt, root, "receiver");
+    if (mn && recv >= 0 &&
+        nt_kind(nt, recv) == NK_LocalVariableReadNode &&
+        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
+      /* Check both builtin mutations and operations that rebind the
+         receiver. Freezing alone leaves the bytes unchanged. */
+      if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
     }
-    if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) &&
-        nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), name))
-      return 1;
   }
+  if (nt_is_lvar_write_kind(k) && nt_str(nt, root, "name") &&
+      sp_streq(nt_str(nt, root, "name"), name))
+    return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_changes_local_syn(c, _ch, name)) return 1; }
   return 0;
 }

@@ -177,15 +177,17 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     /* (the public forms: a reopened Object's own methods that the chain does not reach and that the class
        inherits (cplan_object_def_reaches), at Object's visibility and presence where the list runs: the plan asks
        Object of each, REFL_OBJ) */
-    int k = comp_core_class(c, CORE_OBJECT), n0 = r->n, at_cls = r->at_cls;
+    /* (only the names shown: one noted hidden here would hide a builtin row of the name that the rows below show) */
+    int k = comp_core_class(c, CORE_OBJECT);
     if (k >= 0) {
-      r->at_cls = k;
-      refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
-      r->at_cls = at_cls;
-    }
-    for (int i = n0; i < r->n; i++) {
-      r->show[i] |= REFL_OBJ;
-      if (!cplan_object_def_reaches(c, cid, r->v[i])) r->show[i] &= (unsigned char)~REFL_SHOWN;
+      ReflNames o = { 0 };
+      refl_at(&o, r->at - 1, k, r->at_side);
+      if (!r->at) o.at = 0;
+      refl_own_instance_methods(c, k, pub, prot, priv, 1, &o);
+      for (int i = 0; i < o.n; i++)
+        if ((o.show[i] & REFL_SHOWN) && cplan_object_def_reaches(c, cid, o.v[i]) && refl_note(r, o.v[i], 1))
+          r->show[r->n - 1] |= REFL_OBJ;
+      refl_free(&o);
     }
   }
   int sk = class_struct_kind(c, cid);

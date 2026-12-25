@@ -23,3 +23,13 @@ class Object; def v; end; private :v; end
 p Foo.private_instance_methods.include?(:v)
 class Foo; private :v; end
 p Foo.private_instance_methods.include?(:v)
+
+# A def of Object's that the subclass does not take keeps the builtin's own
+# public method of that name in the list.
+class Object; def inspect; "i"; end; end
+class Zap; undef_method :inspect; end
+class Bar; end
+p Bar.instance_methods.include?(:inspect), Bar.new.public_methods.include?(:inspect)
+class Object; private def size; 0; end; end
+S = Struct.new(:a)
+p S.instance_methods.include?(:size), S.new(1).public_methods.include?(:size)

@@ -4847,8 +4847,8 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
       sp_RbVal _y = _pb ? sp_box_int(((sp_ProcessStatus *)b.v.p)->status) : b;
       return sp_poly_eq(_x, _y);
     } }
-  { sp_RbVal _u; if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b) && sp_obj_to_ary_fn &&
-                     sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = b.cls_id }).tag == SP_TAG_BOOL &&
+  { sp_RbVal _u; if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b) && sp_obj_has_to_ary_fn &&
+                     sp_obj_has_to_ary_fn(b) &&
                      sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
   /* Hash#== with an operand that is no Hash checks for a public #to_hash
      on the operand (row 10), and then returns `operand == hash` (rb_hash_equal) */

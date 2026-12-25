@@ -905,6 +905,7 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    one: Kernel#Array asks to_ary first, and only a class that defines it
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
+extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
 /* A program object's own #dig, which a dig walk that lands on it hands the
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */

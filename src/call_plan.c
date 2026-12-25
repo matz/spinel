@@ -10949,6 +10949,16 @@ static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion
   return 0;
 }
 /* See call_plan.h. */
+int cplan_conv_responds(Compiler *c, int cls, const char *name) {
+  if (!call_answers(c, -1, cls, name, 0, NULL) || cplan_method_vis(c, -1, cls, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  if (!cplan_undefined(c, cls, 0, name) || call_answers(c, -1, cls, name, CT_OWN, NULL)) return 1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  for (int j = 0; j < nv && j < VER_MAX_ARMS; j++)
+    if (vs[j].v->kind == LR_UNDEF && vs[j].v->early && !vs[j].v->may) return 0;
+  return 1;
+}
+/* See call_plan.h. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
   ElabVersion vs[VER_MAX_ARMS];

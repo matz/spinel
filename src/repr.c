@@ -545,6 +545,12 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
       return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form_ctx(c, a1a[1], ctx));
     }
+    /* On the safe-navigation re-entry (g_sn_skip) the `&.`'s nil belongs to
+       the guard around the call; the inner poly dispatch's own arms can still
+       answer a nil (a reader over a nullable scalar field, a method returning
+       nil), and its result slot has to hold it. */
+    if (ctx.sn_skip == node && rt == TY_POLY && nm &&
+        an_poly_dispatch_nullable(c, node, nm)) return 1;
     /* a receiver that stayed poly (or a rescued value, boxed for an attribute
        of its class's): the dispatch answers an oint when a
        target can answer nil (the analysis's dispatch set) -- except on the

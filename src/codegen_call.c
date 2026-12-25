@@ -8838,12 +8838,14 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          sp_streq(name, "cutime") || sp_streq(name, "cstime")) &&
         (repr_as_ty(c, id) == TY_FLOAT || g_arm.builtin_arm) &&
         !reopened_owns(c, id, "Object", name) && !reopened_owns(c, id, "Kernel", name)) {
-      int tv = ++g_tmp;
+      int tv = ++g_tmp, fo = repr_opt_producer(c, id);
+      if (fo) buf_puts(b, "sp_ofloat_of(");
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TMS"
                     " ? ((sp_Tms *)_t%d.v.p)->%s"
                     " : (sp_float)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0.0); })",
                  tv, tv, tv, name, name, tv);
+      if (fo) buf_puts(b, ")");
       return 1;
     }
   }
@@ -8866,12 +8868,14 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     /* the epoch second read off the boxed Time, the same value #to_i answers;
        there was no arm at all, so a Time read out of a container raised
        NoMethodError (#3866) */
-    int tv = ++g_tmp;
+    int tv = ++g_tmp, io = repr_opt_producer(c, id);
+    if (io) buf_puts(b, "sp_oint_of(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
                   " ? (sp_int)((sp_Time *)_t%d.v.p)->tv_sec"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"tv_sec\", _t%d)), 0); })",
                tv, tv, tv, tv);
+    if (io) buf_puts(b, ")");
     return 1;
   }
   /* Time#_dump off a boxed Time (its limit argument, as the typed arm's, is

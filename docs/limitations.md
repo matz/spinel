@@ -377,8 +377,11 @@ where no class from Options up to Struct defines its own `new`): the class is
 a Struct with those members below Options, and Options' methods answer with
 its members. As with `class S < Struct.new(:a)`, its `superclass` and
 `ancestors` are refused, since no class object stands for the anonymous
-Struct between. `class S < Class.new(Base) { ... }` works too, with
-the limits given below for a block.
+Struct between. In a module's method, `superclass` and `ancestors` on self
+are answered where the module is used by `extend` and `include` alone and no
+class which extends it is below, or above, a class with an anonymous
+superclass. `class S < Class.new(Base) { ... }` works too, with the limits
+given below for a block.
 
 A superclass may also be the call of a method that builds it (`class S <
 D.make(String)`), where the compiler can write the class out: the method takes

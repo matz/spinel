@@ -248,11 +248,23 @@ spinel: 1 refusal, nothing written
 == test/reject/allocate_native_struct_class.rb [promote] rc=1
 spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_above_extender.rb [default] rc=1
+spinel: test/reject/anon_superclass_above_extender.rb:3: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_above_extender.rb [promote] rc=1
+spinel: test/reject/anon_superclass_above_extender.rb:3: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [promote] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_below_extender.rb [default] rc=1
+spinel: test/reject/anon_superclass_below_extender.rb:4: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_below_extender.rb [promote] rc=1
+spinel: test/reject/anon_superclass_below_extender.rb:4: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_beside_class_method.rb:15: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class

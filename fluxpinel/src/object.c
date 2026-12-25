@@ -4077,11 +4077,12 @@ static int fx_ffi_attached_own(FxClass *k, const char *name) {
 }
 
 /* respond_to?(name, include_all): a method of the program or a builtin
-   method, else what respond_to_missing?(name, include_all) answers. A
-   private or protected method answers include_all, and the hook does not
-   run for it, as in CRuby. */
+   method, a private or protected one with include_all only, else what
+   respond_to_missing?(name, include_all) answers, as in CRuby. */
+/* defined? and public_method do not take the hook for a name that is a
+   private or protected method: hook_past_private is 0 for them. */
 static int fx_complex_lacks(const char *mn);   /* responds.c */
-static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
+static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
@@ -4096,15 +4097,19 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  /* (a private method answers only with the second argument, and else is missing for respond_to_missing?) */
-  if (sp_poly_truthy(all) && (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn))))) return sp_box_bool(1);
+  if (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn)))) {
+    if (sp_poly_truthy(all)) return sp_box_bool(1);
+    if (!hook_past_private) return sp_box_bool(0);
+  }
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();
-  sp_RbVal args[2] = { sp_box_sym(s), all };
+  sp_RbVal args[2] = { sp_box_sym(s), sp_box_bool(sp_poly_truthy(all)) };
   SP_GC_ROOT_RBVAL(args[1]);
   return sp_box_bool(sp_poly_truthy(fx_invoke(m, r, 2, args)));
 }
+
+static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) { return fx_respond_to_as(r, a, all, 1); }
 
 /* Raises ArgumentError when the keywords kw have another key than fk. */
 static void fx_only_keyword(sp_PolyPolyHash *kw, sp_RbVal fk) {
@@ -4253,6 +4258,14 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_is_fx_object(r) && fx_numeric_core(r, name, argc, argv, out)) return 1;
+  /* Kernel#display: the value, to the write of a port or of $stdout */
+  if (!strcmp(name, "display")) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    SP_GC_ROOT_RBVAL(r);
+    fx_send(argc ? argv[0] : fx_gvar_get("$stdout"), "write", 1, &r);
+    *out = sp_box_nil();
+    return 1;
+  }
   if (argc == 2 && !strcmp(name, "respond_to?")) {
     *out = fx_respond_to(r, argv[0], argv[1]);
     return 1;

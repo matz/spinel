@@ -2654,7 +2654,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     if (m && fx_builtin_shadows(r, m, mn)) m = NULL;
   }
   if (m && public_only && m->vis != FX_VIS_PUBLIC) return 0;
-  if (!m && !sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(!public_only)))) return 0;
+  if (!m && !sp_poly_truthy(fx_respond_to_as(r, name, sp_box_bool(!public_only), 0))) return 0;
   *out = fx_method_value_make(r, m, s, NULL, 0);
   if (m) {
     /* the entry that has m now: a prepend after this does not move the

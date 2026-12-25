@@ -5238,7 +5238,7 @@ static const char *fx_defined(FxFrame *f, const pm_node_t *n) {
     /* a call with a receiver, self.x too, asks for a public method, as CRuby */
     int hit;
     if (fx_defined_basic(r, name, 0, &hit)) return hit ? "method" : NULL;
-    return sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(0))) ? "method" : NULL;
+    return sp_poly_truthy(fx_respond_to_as(r, name, sp_box_bool(0), 0)) ? "method" : NULL;
   }
   case PM_YIELD_NODE:
     return f->block ? "yield" : NULL;

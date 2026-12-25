@@ -4431,6 +4431,22 @@ sp_bool sp_file_pipe_io(sp_File *io) {SP_GC_ROOT(io);
   sp_io_fd_unuse(io);
   return r == 0 && S_ISFIFO(st.st_mode);
 }
+/* A path that stats as the descriptor of io does, also when its file has another name or none by now. */
+const char *sp_io_fd_path(sp_File *io) {SP_GC_ROOT(io);
+  SP_IO_OPEN(io);
+  return sp_sprintf("/dev/fd/%d", fileno(io->fp));
+}
+static sp_bool sp_file_stat_arg(sp_File *io, const char *path, struct stat *st) {
+  if (!io) { sp_file_path_nil(path); return stat(path ? path : "", st) == 0; }
+  SP_IO_OPEN(io);
+  return fstat(fileno(io->fp), st) == 0;
+}
+sp_bool sp_file_identical_io(sp_File *a, const char *pa, sp_File *b, const char *pb) {
+  SP_GC_ROOT(a); SP_GC_ROOT(b);
+  struct stat sa, sb;
+  if (!sp_file_stat_arg(a, pa, &sa) || !sp_file_stat_arg(b, pb, &sb)) return 0;
+  return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
 sp_bool sp_file_identical(const char *a, const char *b) { sp_file_path_nil(a); sp_file_path_nil(b);
   struct stat sa, sb;
   if (stat(a ? a : "", &sa) != 0 || stat(b ? b : "", &sb) != 0) return 0;

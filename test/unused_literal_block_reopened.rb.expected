@@ -1,0 +1,7 @@
+"other"
+"other"
+:str_between
+true
+:store
+{a: 1}
+ArgumentError

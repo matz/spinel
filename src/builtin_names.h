@@ -184,6 +184,11 @@ const SpAritySpec *builtin_cmethod_row(const char *cls, const char *name);
    tell. For BU_RUNS, *nyield the values a step yields (-1: they differ) and *ycls the first one's class (NULL: it
    differs); either may be NULL. */
 BlockUse builtin_cmethod_block_use(const char *cls, const char *name, int *nyield, const char **ycls);
+/* ...and of builtin class cls's instance method m, as the instance rows say (BAB): BU_UNPROVED where the probe
+   did not prove it */
+BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, const char **ycls);
+/* Does some builtin class's instance method m leave a block it is given unused, and none of them run or keep it? */
+int builtin_name_ignores_block(const char *m);
 int builtin_kernel_fn_span(const char *name, int with_block, int *lo, int *hi);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 void builtin_cmethod_each(const char *cls, void (*fn)(void *, const char *), void *ud);
@@ -1011,6 +1016,7 @@ enum {
   LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
+  LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS        /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call

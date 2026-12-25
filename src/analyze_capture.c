@@ -543,6 +543,15 @@ int a_call_lifts_block(Compiler *c, int id) {
        values (sp_poly_callable_call_blk) */
     if (rt == TY_POLY && is_call_alias(name)) return 1;
   }
+  /* `k.new { }` where k may hold a builtin class: the run time builds its
+     Thread, Fiber, Enumerator, Proc, Array or Hash of the block's proc
+     (sp_class_value_new_fallback_blk, sp_builtin_class_new) */
+  if (recv >= 0 && is_new_name(name) && !nt_is_const_ref_kind(nt_kind(nt, recv)) && nt_kind(nt, recv) != NK_SelfNode) {
+    int lb = nt_ref(nt, id, "block");
+    TyKind rt = infer_type(c, recv);
+    if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && (rt == TY_CLASS || rt == TY_POLY) &&
+        cls_fact_may_be_builtin_class(c, recv)) return 1;
+  }
   if (a_hash_lifts_conflict(c, id)) return 1;
   /* and delete(key)'s, which the dispatch hands to sp_poly_delete_key_blk
      as a proc for a key the receiver misses */

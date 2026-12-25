@@ -1261,7 +1261,7 @@ int ct_readonly_call(const char *nm) {
    a Hash, `each`), an object it holds (`[]`, `first`, `fetch`), or a new
    Array or Hash of those (`values`, `select`, `dup`): where the answer
    goes, the receiver's object goes too */
-static int ct_scalar_call(const char *nm) {
+int ct_scalar_call(const char *nm) {
   static const char *const S[] = {
     "key?", "has_key?", "include?", "member?", "empty?", "size", "length", "count", "any?", "none?", "all?", "nil?", "==", "!=",
     "frozen?", "index", "find_index", "inspect", "to_s", "join", "class", "is_a?", "kind_of?", "respond_to?", "hash", "eql?",

@@ -18,6 +18,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"bytes", PF_RANDOM, 1, -1, -1},
   {"random_number", PF_RANDOM, 1, 1, -1},
   {"seed", PF_RANDOM, 0, -1, -1},
+  /* (state is private: a send reaches it, a call with a receiver raises, as the typed call does) */
+  {"state", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
   /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
@@ -183,6 +185,7 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
   {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"bsearch_index", PF_ARRAY, 0, 0, 0},
   {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
@@ -561,16 +564,9 @@ static int yield_site_listed(const char *name, TyKind recv) {
      own bop_rows row was also a TY_UNKNOWN placeholder, fixed alongside
      this), unlike -@ which already was. */
   if (!strcmp(name, "-@") || !strcmp(name, "+@")) return num || recv == TY_STRING;
-  /* itself alone also takes a Hash site (K-033) -- dup/clone already have
-     a concrete Hash row too, but widening them here is untested outside a
-     direct call and out of this fix's verified scope; freeze's Hash row is
-     a mutation (sp_gc_freeze), not a pure answer, and was never part of
-     K-033's finding either, so neither joins ty_is_hash(recv) here. */
-  if (!strcmp(name, "itself"))
-    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv) ||
-           ty_is_hash(recv);
-  if (!strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "freeze"))
-    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv);
+  /* (each answers a Hash as well as an Array: the copy, or the receiver) */
+  if (!strcmp(name, "itself") || !strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "freeze"))
+    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_is_array(recv) || ty_is_hash(recv);
   /* capitalize/downcase/upcase/swapcase: String and Symbol both have a
      concrete own-kind row (K-033). Before this entry, neither site was
      ever answered here, so the whole yield stayed unwidened and the
@@ -1033,6 +1029,8 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
       (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
     return TY_POLY;
+  /* (nor an Array's or a Hash's a comparison's answer) */
+  if (value == TY_BOOL && (ty_is_array(seed) || ty_is_hash(seed))) return TY_POLY;
   return seed;
 }
 

@@ -1,0 +1,26 @@
+[1, 2, 3]
+[1, 2, 3]
+[2, 4]
+[[1, 0], [2, 1]]
+1
+2
+3
+made
+each
+1
+done
+2
+1
+2
+nil
+each
+done
+each
+done
+[1, 2, 1, 2, 1]
+[1, 2, 1, 2, 1, 2]
+[]
+[]
+[]
+[]
+undefined method 'cycle' for an instance of Bare

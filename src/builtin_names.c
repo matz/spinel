@@ -327,14 +327,18 @@ static void bn_trait_init(void) {
     "prepended", "private", "protected", "public", "remove_const", "using");
   BN_ADD(BN_CLASS_OBJ_PRIV_MODULE,
     "append_features", "extend_object", "module_function", "prepend_features", "refine");
-  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "==", "!=", "!");
+  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "__id__", "==", "!=", "!");
   BN_ADD(BN_OBJ_OWNER_KERN,
     "class", "clone", "dup", "display", "enum_for", "eql?",
     "extend", "freeze", "frozen?", "hash", "inspect", "instance_of?",
     "instance_variable_get", "instance_variable_set", "instance_variables",
     "is_a?", "itself", "kind_of?", "method", "methods", "nil?",
     "object_id", "public_send", "respond_to?", "send",
-    "tap", "then", "to_s", "yield_self", "===");
+    "tap", "then", "to_s", "yield_self", "===",
+    /* (and Kernel's other public ones every object answers, CRuby's Kernel.public_instance_methods(false), but
+       those spinel refuses: define_singleton_method, singleton_class, singleton_method, remove_instance_variable) */
+    "!~", "<=>", "to_enum", "instance_variable_defined?", "public_method", "public_methods", "private_methods",
+    "protected_methods", "singleton_methods");
   BN_ADD(BN_OBJECT_METHOD_NAME,
     "!", "!=", "!~", "<=>", "==", "===", "__callee__", "__dir__", "__id__", "__method__",
     "__send__", "`", "class", "clone", "define_singleton_method", "display", "dup", "enum_for",
@@ -2734,6 +2738,63 @@ sp_builtin_cmeth_arity_spec_tbl[] = {
 #undef BALK
 #undef BAP
 
+/* BAB: what an instance method does with a block, where the probe proved it (builtin_arity.inc) */
+#define BAI(...)
+#define BAM(...)
+#define BAS(...)
+#define BAC(...)
+#define BAK(...)
+#define BACK(...)
+#define BAKT(...)
+#define BAP(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAB(c, m, u, ny, yc) {c, m, u, ny, yc},
+static const struct { const char *cls, *m; BlockUse use; int nyield; const char *ycls; } sp_builtin_bab_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, BU_UNPROVED, 0, NULL}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAP
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAB
+
+BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, const char **ycls) {
+  BlockUse u = BU_UNPROVED;
+  int i = 0;
+  for (; cls && m && sp_builtin_bab_tbl[i].cls; i++)
+    if (sp_streq(sp_builtin_bab_tbl[i].m, m) && sp_streq(sp_builtin_bab_tbl[i].cls, cls)) { u = sp_builtin_bab_tbl[i].use; break; }
+  if (nyield) *nyield = u == BU_RUNS ? sp_builtin_bab_tbl[i].nyield : 0;
+  if (ycls) *ycls = u == BU_RUNS ? sp_builtin_bab_tbl[i].ycls : NULL;
+  return u;
+}
+
+/* The names some builtin class's instance method of leaves a block unused (BU_IGNORES, BU_IGNORES_WARNS) and
+   none of them runs or keeps it */
+static SpStrSet bab_ign_set, bab_use_set;
+static int bab_ready = 0;
+int builtin_name_ignores_block(const char *m) {
+  if (!m) return 0;
+  if (!bab_ready) {
+    for (int i = 0; sp_builtin_bab_tbl[i].cls; i++) {
+      BlockUse u = sp_builtin_bab_tbl[i].use;
+      if (u == BU_IGNORES || u == BU_IGNORES_WARNS) sp_strset_add_ref(&bab_ign_set, sp_builtin_bab_tbl[i].m, 512);
+      else if (u != BU_UNPROVED) sp_strset_add_ref(&bab_use_set, sp_builtin_bab_tbl[i].m, 512);
+    }
+    bab_ready = 1;
+  }
+  return sp_strset_has(&bab_ign_set, m) && !sp_strset_has(&bab_use_set, m);
+}
+
 /* O(1) hash tables over sp_builtin_arity_tbl, built once on first lookup. */
 static int *bi_arity_ht = NULL;
 static unsigned bi_arity_mask = 0;
@@ -3448,6 +3509,10 @@ static const LowerRow lower_rows[] = {
   /* IO.pipe { |r, w| ... }: the pair yielded, both ends closed after */
   { LR_PIPE_BLOCK, "pipe", LR_RECV_CONST, "IO", NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
     "__sp_pipe", "builtins/io_pipe" },
+  /* (...and on a value that may be IO, `k.pipe { }`: the library is there for the call the class value's split
+     makes IO's, which desugar_dir_surface lowers by the class it names) */
+  { LR_PIPE_BLOCK, "pipe", LR_RECV_SOME, NULL, NULL, NULL, 0, 0, LR_BLOCK, 0, 0, 0,
+    "__sp_pipe", "builtins/io_pipe" },
   /* TCPSocket.open(host, port) { |s| ... }: the socket yielded, closed after */
   { LR_SOCKET_OPEN_BLOCK, "open", LR_RECV_CONST, "Socket", NULL, NULL, 0, -1, LR_BLOCK, 0, 0, 0,
     "__sp_socket_open", "builtins/socket_open" },
@@ -3620,6 +3685,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
+     CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
+  { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
+    "__sp_produce_size", "builtins/enumerator_produce_size" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

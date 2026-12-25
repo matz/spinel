@@ -25,7 +25,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
 int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc);
 int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv);
 int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable *nt);
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0);
 int emit_call_reflection_arms(Compiler *c, int id, Buf *b, const char *name, int recv, int argc, const int *argv, TyKind rt);
@@ -39,6 +39,7 @@ const char *cls_value_raise_name(const NodeTable *nt, int id, const char *name);
 /* A call on a constant naming a class of the program that nothing answers: CRuby's NoMethodError at run time,
    once its receiver and arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b);
+int emit_call_cls_value_untaken(Compiler *c, int id, Buf *b);
 /* A call on a class method's self, or with no receiver there, that raises: CRuby's NoMethodError naming the
    class self is as the method runs, once the arguments are evaluated; 0 (nothing emitted) for any other call */
 int emit_cmethod_self_nomethod(Compiler *c, int id, Buf *b);
@@ -59,6 +60,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
 int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt);
 int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_marshal_value_call(Compiler *c, int id, Buf *b);   /* codegen_call_module.c */
+int emit_num_step_bad_step(Compiler *c, int id, Buf *b);
 int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv);
 int emit_socket_option_cmethod(Compiler *c, Buf *b, const char *name, int recv, int argc, const int *argv);
@@ -400,6 +402,8 @@ void syserr_reinit_close(Compiler *c, int initm, int t, Buf *b);
    class ci builds for: the receiver's value's (ctor_rt_id) for a site
    class, NULL for any other (codegen_call.c) */
 const char *ctor_recv_rtid(Compiler *c, int ci, int recv, char *out, size_t n);
+int emit_reopened_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int eval_args, int rt2,
+                          const char *cls, Buf *b);
 int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int rt2, const char *cls,
                       Buf *b);
 CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b);

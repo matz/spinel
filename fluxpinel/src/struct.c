@@ -54,6 +54,7 @@ static int fx_record_kind(const FxClass *rk) {
 
 static FxClass *fx_class_anon(int is_module, FxClass *super, FxClass *lexical) {
   FxClass *k = fx_class_new(NULL, is_module, super, lexical);
+  k->by_program = 1;
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<%s:0x%016llx>", is_module ? "Module" : "Class",
                                             (unsigned long long)(uintptr_t)k)));
   k->anon = 1;
@@ -528,6 +529,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   int data = fx_record_kind(rk) == FX_REC_DATA;
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
+  if (!data && !blk && argc == 0 && fx_enum_over(r, name, out)) return 1;
   if (argc == 0 && FX_IS("members")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

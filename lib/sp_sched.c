@@ -24,6 +24,8 @@
 #ifdef __linux__
 #include <sys/prctl.h>  /* PR_SET_NAME (the sweeper threads' name) */
 #include <link.h>       /* dl_iterate_phdr (the static TLS size, for a thread's stack) */
+#include <sys/mman.h>   /* madvise (a new thread's unused tables) */
+#include "sp_exc_ctx.h" /* the handler stacks' depths */
 #endif
 #include <sys/wait.h>   /* waitpid (sp_sched_wait_child) */
 #include <signal.h>     /* preemption signal (SIGURG by default) */
@@ -154,6 +156,28 @@ static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 #define SP_WL_YIELD() ((void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0))
 #else
 #define SP_WL_YIELD() sched_yield()
+#endif
+/* Hand back the memory of this thread's big per-worker tables: the root stack
+   and the handler and catch stacks, 1.1 MB together, sized for the deepest
+   recursion and all but empty in a server. glibc writes zeros over a new
+   thread's whole static TLS, so every worker, sweeper and helper held all of
+   it resident. Called first thing in a thread, while the tables are still
+   zeros, which is what the pages read as when they come back. musl and macOS
+   leave them untouched until used. */
+#if defined(__linux__) && defined(__GLIBC__)
+extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX], sp_catch_stack[SP_CATCH_STACK_MAX];   /* lib/sp_exc.c */
+static void sp_thread_table_release(void *table, size_t len) {
+  uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  uintptr_t lo = ((uintptr_t)table + page - 1) & ~(page - 1), hi = ((uintptr_t)table + len) & ~(page - 1);
+  if (hi > lo) madvise((void *)lo, hi - lo, MADV_DONTNEED);
+}
+static void sp_thread_tables_release(void) {
+  sp_thread_table_release(sp_gc_roots, sizeof sp_gc_roots);
+  sp_thread_table_release(sp_exc_stack, sizeof sp_exc_stack);
+  sp_thread_table_release(sp_catch_stack, sizeof sp_catch_stack);
+}
+#else
+static void sp_thread_tables_release(void) {}
 #endif
 static inline void wl_lock(sp_wlock *l) {
   int spins = 0;
@@ -2829,6 +2853,7 @@ static void sp_cs_help_run(void) {
   sp_cs_finish(ran);
 }
 static void *sp_cs_sweeper_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
@@ -3068,6 +3093,7 @@ static void sp_sched_par_sweep(void) {
    than the inline trim used to leave. Trimming promptly after the request,
    which follows the sweep, hands back what the sweep freed. */
 static void *sp_trim_thread_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
@@ -4074,12 +4100,19 @@ sp_thread *sp_Thread_list_at(sp_int i) {
   return t ? t : &g_main_thread;
 }
 
-/* #status: "run" while runnable/running, "sleep" while blocked, false when it
-   finished normally, nil when it died with an unhandled exception. */
+/* The fiber f takes the kill signal queued on it: a #kill of the current
+   thread when f is its body, else a Fiber#kill. */
+void sp_sched_kill_taken(sp_Fiber *f) {
+  if (g_current && g_current != &g_main_thread && g_current->fiber == f) g_current->aborting = 1;
+}
+
+/* #status: "run" while runnable/running ("aborting" once a #kill unwinds it),
+   "sleep" while blocked, false when it finished normally, nil when it died with
+   an unhandled exception. */
 sp_RbVal sp_Thread_status(sp_thread *t) {
   switch (SP_TH_STATE(t)) {
     /* (a thread between the parks of one wait, sp_sched_wait_span, is asleep in it) */
-    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(t->wait_span ? &("\xff" "sleep")[1] : &("\xff" "run")[1]);
+    case SP_TH_RUNNING: case SP_TH_RUNNABLE: return sp_box_str_fresh(t->wait_span ? &("\xff" "sleep")[1] : t->aborting ? &("\xff" "aborting")[1] : &("\xff" "run")[1]);
     case SP_TH_BLOCKED:                       return sp_box_str_fresh(&("\xff" "sleep")[1]);
     default:                                  return t->has_exc ? sp_box_nil() : sp_box_bool(0);
   }
@@ -4285,6 +4318,7 @@ static int sp_sysmon_missed_start(int busy) {
   return 0;
 }
 static void *sp_sysmon_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   /* The monitor must never field a preemption signal itself. */
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
@@ -5124,6 +5158,7 @@ static int sp_worker_unlocked(int wid) {
 }
 
 static void *sp_worker_main(void *arg) {
+  sp_thread_tables_release();
   int wid = (int)(intptr_t)arg;
   sp_worker_id = wid;          /* TLS: read only by this worker */
   cnt_claim(wid);              /* its run counts (cnt_add) */
@@ -5817,7 +5852,7 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
       }
       return;
     }
-    if (is_kill) sp_fiber_raise_kill_self();   /* noreturn */
+    if (is_kill) { t->aborting = 1; sp_fiber_raise_kill_self(); }   /* noreturn */
     sp_fiber_reraise_inject(cls, msg, obj);    /* noreturn */
   }
   SCHED_LOCK();
@@ -6560,7 +6595,7 @@ const char *sp_Thread_inspect(sp_thread *t) {
   if (!t) return "nil";
   const char *st = "dead";
   switch (SP_TH_STATE(t)) {
-    case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = t->wait_span ? "sleep" : "run"; break;
+    case SP_TH_RUNNING: case SP_TH_RUNNABLE: st = t->wait_span ? "sleep" : t->aborting ? "aborting" : "run"; break;
     case SP_TH_BLOCKED: st = "sleep"; break;
     default: st = t->has_exc ? "aborting" : "dead"; break;
   }
@@ -6865,6 +6900,7 @@ static int *g_off_pipes, g_off_npipes, g_off_cpipes;   /* free pipes: read, writ
 enum { SP_OFFLOAD_MAX_THREADS = 64 };
 
 static void *sp_offload_main(void *u) {
+  sp_thread_tables_release();
   (void)u;
   sp_mutex_rt_lock(&g_off_mu);
   for (;;) {

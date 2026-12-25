@@ -2924,6 +2924,41 @@ static int block_site_tail_untyped(Compiler *c) {
   return !bd || n == 0 || ty_is_nil_void_or_unknown(repr_as_ty(c, bd[n - 1]));
 }
 
+/* The body of a caller's block, spliced into the callee, is the caller's
+   code: `self` and the emitting class, the lowered context and the block proc
+   a yield in it calls go back to the caller's, and each fallback moves up to
+   the block one level further out. */
+static void yield_hand_to_caller(void) {
+  if (g_cg.yield.self_fallback) {
+    g_cg.self.self = g_cg.yield.self_fallback;
+    g_cg.self.self_deref = g_cg.yield.self_deref_fallback;
+    g_cg.self.emitting_class_id = g_cg.yield.emitting_class_fallback;
+    g_cg.self.ie_class_id = g_cg.yield.ie_class_fallback;
+  }
+  /* the block one level out is now g_block_id: its self comes with it */
+  g_cg.yield.self_fallback = g_cg.yield.self_fallback2;
+  g_cg.yield.self_deref_fallback = g_cg.yield.self_deref_fallback2;
+  g_cg.yield.emitting_class_fallback = g_cg.yield.emitting_class_fallback2;
+  g_cg.yield.ie_class_fallback = g_cg.yield.ie_class_fallback2;
+  /* ... and the caller's lowered context & forwarded proc */
+  g_cg.fn.current_scope_is_lowered = g_cg.yield.lowered_fallback;
+  g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
+  g_cg.yield.proc_ref = g_cg.yield.proc_ref_fallback;
+  g_cg.yield.slot_ty = g_cg.yield.slot_ty_fallback;
+  g_cg.yield.slot_handle = g_cg.yield.slot_handle_fallback;
+  g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref_fallback2;
+  g_cg.yield.slot_ty_fallback = g_cg.yield.slot_ty_fallback2;
+  g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle_fallback2;
+}
+/* The fallback level that spliced block `was` consumed, refilled from the
+   yield-target entries when the block now current has one. */
+static void yield_refill_fallback(int was) {
+  int fe = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == was) ? g_ytgt[g_ytgt_cur].up : -1;
+  if (fe >= 0 && g_ytgt[fe].blk != g_cg.yield.block_id) fe = -1;
+  g_ytgt_cur = fe;
+  if (fe >= 0) yield_target_enter(fe);
+}
+
 /* The splice of the literal block g_block_id where a yield (or a call of
    the block) runs it: its parameters bound to site's arguments and its
    body emitted in place, as statements at `indent`, or with as_expr as a
@@ -3041,35 +3076,8 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   { const BlockRetHome *h = block_ret_home(blk);
     if (h) set_return_home(*h);
   }
-  /* likewise, the block body's `self` and emitting-class are the CALLER's */
-  if (g_cg.yield.self_fallback) {
-    g_cg.self.self = g_cg.yield.self_fallback;
-    g_cg.self.self_deref = g_cg.yield.self_deref_fallback;
-    g_cg.self.emitting_class_id = g_cg.yield.emitting_class_fallback;
-    g_cg.self.ie_class_id = g_cg.yield.ie_class_fallback;
-  }
-  /* the block one level out is now g_block_id: its self comes with it */
-  g_cg.yield.self_fallback = g_cg.yield.self_fallback2;
-  g_cg.yield.self_deref_fallback = g_cg.yield.self_deref_fallback2;
-  g_cg.yield.emitting_class_fallback = g_cg.yield.emitting_class_fallback2;
-  g_cg.yield.ie_class_fallback = g_cg.yield.ie_class_fallback2;
-  /* ... and the caller's lowered context & forwarded proc */
-  g_cg.fn.current_scope_is_lowered = g_cg.yield.lowered_fallback;
-  g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
-  g_cg.yield.proc_ref = g_cg.yield.proc_ref_fallback;
-  g_cg.yield.slot_ty = g_cg.yield.slot_ty_fallback;
-  g_cg.yield.slot_handle = g_cg.yield.slot_handle_fallback;
-  g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref_fallback2;
-  g_cg.yield.slot_ty_fallback = g_cg.yield.slot_ty_fallback2;
-  g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle_fallback2;
-  /* The fallback level just consumed, refilled from the yield-target entries
-     when the block now current has one */
-  {
-    int fe = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == svb) ? g_ytgt[g_ytgt_cur].up : -1;
-    if (fe >= 0 && g_ytgt[fe].blk != g_cg.yield.block_id) fe = -1;
-    g_ytgt_cur = fe;
-    if (fe >= 0) yield_target_enter(fe);
-  }
+  yield_hand_to_caller();
+  yield_refill_fallback(svb);
   /* A `next` in a yielded block leaves the BLOCK with its value */
   int nx_own = vp_first_jump(nt, bbody, VJ_NEXT) >= 0;
   char nxbuf[32]; int nx_tmp = 0;
@@ -3348,6 +3356,9 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
         buf_printf(&tb, "((void)(%s), %s)", eb.p ? eb.p : "0", default_value_from_compiler(c, want_ty));
         free(eb.p);
       }
+      /* (an if whose arms only raise is rendered boxed too) */
+      else if (!want_poly && !ty_is_nil_void_or_unknown(want_ty) && untyped_cond_node(c, bd3[bn3 - 1]))
+        emit_unresolved_coerced(c, bd3[bn3 - 1], want_ty, &tb);
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);
@@ -4501,22 +4512,9 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
     g_cg.yield.block_param_name = g_cg.yield.block_owner_param_name;
     g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
     int sv_ie_cls = g_cg.self.ie_class_id;
-    if (g_cg.yield.self_fallback) { g_cg.self.self = g_cg.yield.self_fallback; g_cg.self.self_deref = g_cg.yield.self_deref_fallback; g_cg.self.emitting_class_id = g_cg.yield.emitting_class_fallback; g_cg.self.ie_class_id = g_cg.yield.ie_class_fallback; }
-    g_cg.yield.self_fallback = g_cg.yield.self_fallback2;
-    g_cg.yield.self_deref_fallback = g_cg.yield.self_deref_fallback2;
-    g_cg.yield.emitting_class_fallback = g_cg.yield.emitting_class_fallback2;
-    g_cg.yield.ie_class_fallback = g_cg.yield.ie_class_fallback2;
-    /* ... and the caller's lowered context and block proc, as
-       emit_block_invoke hands them over: in a proc form (map's own, which
-       takes its block as a proc) a yield in the body calls that proc */
-    g_cg.fn.current_scope_is_lowered = g_cg.yield.lowered_fallback;
-    g_cg.fn.lowered_blk_name = g_cg.yield.lowered_blk_fallback;
-    g_cg.yield.proc_ref = g_cg.yield.proc_ref_fallback;
-    g_cg.yield.slot_ty = g_cg.yield.slot_ty_fallback;
-    g_cg.yield.slot_handle = g_cg.yield.slot_handle_fallback;
-    g_cg.yield.proc_ref_fallback = g_cg.yield.proc_ref_fallback2;
-    g_cg.yield.slot_ty_fallback = g_cg.yield.slot_ty_fallback2;
-    g_cg.yield.slot_handle_fallback = g_cg.yield.slot_handle_fallback2;
+    /* (in a proc form -- map's own, which takes its block as a proc -- a
+       yield in the body calls that proc) */
+    yield_hand_to_caller();
     CgLoopState svl = g_cg.loop;
     g_cg.loop.brk_ser_var = g_cg.yield.block_brk_var;
     g_cg.loop.brk_ensure_base = g_cg.yield.block_brk_ebase;
@@ -4529,12 +4527,7 @@ void emit_loop_body(Compiler *c, int body, Buf *b, int indent) {
        refill moves the fallback's own break scope one block further out): a
        yield or a block parameter's call in the caller's block finds the
        caller's own block, not none */
-    {
-      int fe = (g_ytgt_cur >= 0 && g_ytgt[g_ytgt_cur].blk == svb) ? g_ytgt[g_ytgt_cur].up : -1;
-      if (fe >= 0 && g_ytgt[fe].blk != g_cg.yield.block_id) fe = -1;
-      g_ytgt_cur = fe;
-      if (fe >= 0) yield_target_enter(fe);
-    }
+    yield_refill_fallback(svb);
     emit_loop_body(c, body, b, indent);
     g_cg.loop = svl;
     bi_method_side(&bi); ren_copy_free(&bi.k);
@@ -6457,7 +6450,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       if (p0) {
         emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = ", p0);
         /* (a match of the live scan is bytes, an element of the built Array its handle) */
-        if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
+        /* (a boxed parameter of a method body spliced in under a name of its own, which clv0 does not find) */
+        if (sclv && repr_of_slot(c, sclv).kind == RK_BOXED) buf_printf(b, "%s%s)", live ? "sp_box_str_new(" : ONE_SA_BOXO, live ? sc_get : sc_get_e);
+        else if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
         else buf_printf(b, "%s%s%s", str_handle_face_open(sc_handle), sc_get_e, str_handle_face_close(sc_handle));
         buf_puts(b, ";\n");
       }
@@ -8049,7 +8044,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       const char *rest = block_rest_name(c, block);
       if (op == ITER_OP_EACH &&
           ((p0 && !block_param_name(c, block, 1) && !(rest && *rest)) || block_lone_rest(c, block) || gather) &&
-          !(sn && strncmp(sn, "__enum", 6) == 0)) {
+          !(sn && strncmp(sn, "__enum", 6) == 0 && (an_enum_walk_scope(c, ss) || nt_str(nt, id, "written_name")))) {
         tpair = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, ta);
       }
@@ -9149,7 +9144,7 @@ static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int ind
   int gcl = ++g_tmp;
   emit_indent(b, indent); buf_printf(b, "int _gcb%d = sp_gc_nroots; (void)_gcb%d;\n", gcl, gcl);
   emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   emit_indent(b, indent + 1); buf_puts(b, "for (;;) {\n");
   /* The frame this loop opened is live for its body: a `return` from inside
@@ -9164,7 +9159,7 @@ static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int ind
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-  emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d;\n", gcl);
+  emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n", gcl);
   /* a non-local unwind (throw / valued break) lands here only because this
      frame sits between the thrower and its target -- pass it through, like
      every begin/rescue handler does. */
@@ -9189,8 +9184,8 @@ static void emit_step_frange_recv(Compiler *c, int recv, TyKind rt, Buf *b) {
     int rhi = nt_ref(nt, rn, "right"), tf = ++g_tmp, tl = ++g_tmp;
     Buf rpre = {0}, rval = {0};
     if (rhi >= 0) emit_split_pre(c, rhi, emit_boxed, &rpre, &rval);
-    buf_printf(b, "({ sp_RbVal _t%d = ", tf); emit_boxed(c, rlo, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tf);
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, rlo, tf, " ", b);
     buf_drain_to(&rpre, b);
     buf_printf(b, "sp_RbVal _t%d = %s; sp_range_frange_box(_t%d, _t%d, %d); })",
                tl, rval.p ? rval.p : "sp_box_nil()", tf, tl, nt_range_excl(nt, rn));
@@ -9738,6 +9733,14 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (op == ITER_OP_TIMES && (rt == TY_INT || rr.big))
     return emit_times_walk(c, &walk, rr.big, b, indent);
   if (op == ITER_OP_STEP) {
+    Buf bad; memset(&bad, 0, sizeof bad);
+    if (emit_num_step_bad_step(c, id, &bad)) {
+      emit_indent(b, indent);
+      buf_printf(b, "(void)%s;\n", bad.p);
+      free(bad.p);
+      return 1;
+    }
+    free(bad.p);
     int rv = emit_step_walk(c, &walk, rr, b, indent);
     if (rv >= 0) return rv;
   }

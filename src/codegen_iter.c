@@ -8047,7 +8047,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       const char *rest = block_rest_name(c, block);
       if (op == ITER_OP_EACH &&
           ((p0 && !block_param_name(c, block, 1) && !(rest && *rest)) || block_lone_rest(c, block) || gather) &&
-          !(sn && strncmp(sn, "__enum", 6) == 0)) {
+          !(sn && strncmp(sn, "__enum", 6) == 0 && (an_enum_walk_scope(c, ss) || nt_str(nt, id, "written_name")))) {
         tpair = ++g_tmp;
         emit_indent(b, indent); buf_printf(b, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, ta);
       }

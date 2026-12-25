@@ -20593,7 +20593,10 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          send: it raises NotImplementedError where it runs, the rest of the
          program going on. */
       if (nt_int(nt, id, "dyn_arm", 0)) {
-        buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); sp_box_nil(); })");
+        /* (the value no run reads is of the call's own type: a program's method of the name may give it one) */
+        TyKind dt = repr_of(c, id).kind == RK_BOXED ? TY_POLY : repr_as_ty(c, id);
+        buf_printf(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); %s; })",
+                   dt == TY_POLY || ty_is_unknown_or_void(dt) ? "sp_box_nil()" : default_value(dt));
         return 1;
       }
       refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");

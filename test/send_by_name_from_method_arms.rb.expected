@@ -1,0 +1,24 @@
+6
+2
+["a", "bb", "ccc"]
+3
+5
+[TypeError, "Range can't be coerced into Integer"]
+[TypeError, "Range can't be coerced into Integer"]
+[TypeError, "Range can't be coerced into Integer"]
+[TypeError, "Range can't be coerced into Integer"]
+[TypeError, "Range can't be coerced into Integer"]
+[TypeError, "no implicit conversion of Range into Integer"]
+[2.5, 6, 5.2]
+[(3/2), 9, 8.666666666666666]
+[4, 4, 3.25]
+[-4, -3, -3.25]
+["s", [TypeError, "String can't be coerced into Integer"], [TypeError, "String can't be coerced into Integer"]]
+[nil, [TypeError, "nil can't be coerced into Integer"], [TypeError, "nil can't be coerced into Integer"]]
+[0..1, [TypeError, "Range can't be coerced into Integer"], [TypeError, "Range can't be coerced into Integer"]]
+1
+1
+[ZeroDivisionError, "divided by 0"]
+[TypeError, ":a can't be coerced into Integer"]
+[TypeError, "Array can't be coerced into Integer"]
+7

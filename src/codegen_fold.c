@@ -4530,6 +4530,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      call's slot holds its nil (a block value that is a Proc call's) */
   else if (oint_kind(acc_ty) && repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
   /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
+  /* (into a slot that holds its nil, an Integer or Float that may be nil: its oint, a nil kept) */
+  else if (acc_ty == TY_POLY && repr_of(c, id).kind == RK_OPT && oint_kind(repr_as_ty(c, id)))
+    buf_printf(b, "%s(_t%d); })", oint_unbox(repr_as_ty(c, id)), tacc);
   else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_as_ty(c, id) != TY_UNKNOWN) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     emit_unbox_text(c, repr_as_ty(c, id), accn, b);

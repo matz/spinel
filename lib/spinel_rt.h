@@ -7385,6 +7385,16 @@ static SP_O0_INLINE sp_float sp_poly_float_operand(sp_RbVal v) {
   }
   return sp_poly_to_f(v);
 }
+/* ...and an Integer's fdiv divisor read out of a box: the same TypeError,
+   worded for the Integer receiver ("String can't be coerced into Integer") */
+static SP_O0_INLINE sp_float sp_int_fdiv_operand(sp_RbVal v) {
+  if (SP_UNLIKELY(!sp_poly_tower_p(v))) {
+    sp_float f;
+    if (sp_poly_numeric_obj_f(v, &f)) return f;
+    sp_poly_div_operand_fail(sp_box_int(0), v, NULL);
+  }
+  return sp_poly_to_f(v);
+}
 /* Numeric#fdiv: both operands as Floats, always a Float result (#3767). */
 /* Integer#fdiv where either Integer is a Bignum, as CRuby's
    rb_int_fdiv_double: divided by their gcd first, and then sp_int_fdiv's

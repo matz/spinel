@@ -18228,8 +18228,20 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
   } else if (md_class_answer(c, id, ci, qm, inherit, mask, out, &bits)) return 1;
   /* (none of the class's own: Object's answer where the query runs, as Object.method_defined? answers it) */
   if (inherit && bits == 0 && object_def_reaches(c, ci, rn, qm)) {
-    int oc = comp_core_class(c, CORE_OBJECT);
-    if (md_class_answer(c, id, oc, qm, 1, mask, out, &bits)) { out->cls = ci; return 1; }
+    /* (Object's answer where its cells tell it, or where the record places Object's one def before every run of the
+       query: Object's table answer alone holds the def that has not run yet) */
+    int oc = comp_core_class(c, CORE_OBJECT), obits = 0;
+    CplanPresArm o = *out;
+    int got = md_class_answer(c, id, oc, qm, 1, mask, &o, &obits);
+    int timed = got && o.ans == PRA_CELLS;
+    if (!timed) {
+      mtab_enter(c);
+      int mi = call_target(c, -1, oc, qm, CT_OWN, NULL);
+      mtab_leave(c);
+      timed = mi >= 0 && elab_def_before_call(c, id, c->scopes[mi].def_node);
+    }
+    if (timed && got) { *out = o; out->cls = ci; return 1; }
+    if (timed) bits = obits;
   }
   if (bits < 0) return 0;
   out->ans = (bits & mask) != 0;

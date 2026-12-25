@@ -43,3 +43,12 @@ class Object
 end
 p Q.instance_methods.include?(:length)
 p Q.new.methods.include?(:length)
+
+class R
+  def rr = respond_to?(:late_r)
+end
+def r_defined; R.method_defined?(:late_r); end
+p r_defined
+class Object
+  def late_r; end
+end

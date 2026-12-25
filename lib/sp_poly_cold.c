@@ -13080,6 +13080,87 @@ static sp_bool sp_num_range_cover_obj(sp_RbVal beg, sp_RbVal end, int excl, sp_R
   return 1;
 }
 
+/* chain(*ops): the operands are taken at the call, their contents as the chain runs */
+typedef struct { sp_PolyArray *srcs; } sp_chain_cap;
+static void sp_chain_cap_scan(void *p) { sp_gc_mark(((sp_chain_cap *)p)->srcs); }
+static void sp_chain_gen(sp_Fiber *f) {
+  sp_chain_cap *cap = (sp_chain_cap *)f->user_data;
+  sp_RbVal src = sp_box_nil(), out = sp_box_nil(), feed = sp_box_nil();
+  SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(out); SP_GC_ROOT_RBVAL(feed);
+  sp_Enumerator *run = NULL; SP_GC_ROOT(run);
+  sp_Fiber *fib = NULL; SP_GC_ROOT(fib);
+  sp_PolyArray *part = NULL; SP_GC_ROOT(part);
+  for (sp_int i = 0; i < cap->srcs->len; i++) {
+    src = cap->srcs->data[i];
+    if (src.tag == SP_TAG_NIL) sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for nil"));
+    if (!sp_poly_kind_of_builtin(src, "Enumerable"))
+      sp_raise_cls("NoMethodError", sp_sprintf("undefined method 'each' for an instance of %s",
+                                               sp_poly_class_name(src)));
+    if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_TIME_RANGE && src.v.p) sp_trange_iterate_raise();
+    if (src.tag == SP_TAG_OBJ && sp_poly_is_array_kind(src.cls_id)) {
+      for (sp_int j = 0; j < sp_poly_length(src); j++) sp_Fiber_yield(sp_poly_arr_get(src, j));
+      continue;
+    }
+    if (src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_RANGE && src.v.p &&
+        ((sp_Range *)src.v.p)->noend && !((sp_Range *)src.v.p)->nobeg) {
+      for (sp_int v = ((sp_Range *)src.v.p)->first;; v++) sp_Fiber_yield(sp_box_int(v));
+    }
+    /* an Enumerator, or a program's Enumerable, is pulled only as far as the chain is read */
+    sp_RbVal g = src.tag == SP_TAG_OBJ && src.cls_id == SP_BUILTIN_ENUMERATOR ? src : sp_poly_user_gen(src);
+    if (g.tag == SP_TAG_OBJ) {
+      run = sp_enum_fresh_run((sp_Enumerator *)g.v.p);
+      fib = NULL; feed = sp_box_nil();
+      sp_int cursor = 0;
+      while (sp_enum_run_pull(run, &fib, &cursor, feed, &out) == SP_ENUM_RUN_YIELD) feed = sp_Fiber_yield(out);
+      continue;
+    }
+    part = sp_enum_items_from(src);
+    for (sp_int j = 0; j < part->len; j++) sp_Fiber_yield(part->data[j]);
+  }
+}
+int sp_chain_own_size;   /* the program writes a #size of its own, which the chain's size does not call */
+static sp_RbVal sp_chain_size(sp_PolyArray *srcs) {
+  sp_int n = 0; int inf = 0;
+  for (sp_int i = 0; i < srcs->len; i++) {
+    sp_RbVal src = srcs->data[i];
+    if (src.tag != SP_TAG_OBJ || !src.v.p) return sp_box_nil();
+    if (sp_poly_is_array_kind(src.cls_id) || sp_poly_is_hash_kind(src.cls_id)) n += sp_poly_length(src);
+    else if (src.cls_id == SP_BUILTIN_RANGE) {
+      sp_Range *r = (sp_Range *)src.v.p;
+      if (r->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+      if (r->noend) inf = 1;
+      else n += sp_range_count_v(*r, 1).v.i;
+    }
+    else if (src.cls_id == SP_BUILTIN_ENUMERATOR) {
+      sp_RbVal s = sp_Enumerator_size((sp_Enumerator *)src.v.p);
+      if (s.tag == SP_TAG_INT) n += s.v.i;
+      else if (s.tag == SP_TAG_FLT) inf = 1;
+      else return sp_box_nil();
+    }
+    else if (strcmp(sp_poly_class_name(src), "Set") == 0 ||
+             (!sp_chain_own_size && sp_poly_kind_of_builtin(src, "Struct"))) n += sp_enum_items_from(src)->len;
+    else {
+      if (sp_chain_own_size)
+        sp_raise_cls("NotImplementedError", "Enumerator::Chain#size does not call the program's size");
+      return sp_box_nil();
+    }
+  }
+  return inf ? sp_box_float(1.0 / 0.0) : sp_box_int(n);
+}
+sp_RbVal sp_chain_size_of(const sp_Enumerator *e) { return sp_chain_size((sp_PolyArray *)e->source.v.p); }
+sp_Enumerator *sp_enum_chain_live(sp_RbVal sources) {
+  SP_GC_ROOT_RBVAL(sources);
+  sp_chain_cap *cap = (sp_chain_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_chain_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->srcs = sp_enum_items_from(sources);
+  sp_gc_wb((void *)cap);
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_chain_gen, cap, sp_box_nil());
+  SP_GC_ROOT(e);
+  e->source = sp_box_poly_array(cap->srcs); e->has_src = TRUE; e->meth = SPL("each");
+  e->is_chain = TRUE;
+  return e;
+}
+
 sp_bool sp_range_include_poly(sp_Range *r, sp_RbVal x) {
   if (r->nobeg && r->noend && !r->fe &&
       !(x.tag == SP_TAG_INT || x.tag == SP_TAG_FLT || x.tag == SP_TAG_BIGINT ||
@@ -17142,6 +17223,7 @@ const char *sp_enum_inspect(sp_Enumerator *e) {
   if (!e) return SPL("nil");
   SP_GC_ROOT(e);   /* the source's inspect allocates; e->meth is read after it */
   if (e->is_aseq) return sp_aseq_inspect(e);
+  if (e->is_chain && e->gen) return sp_sprintf("#<Enumerator::Chain: %s>", sp_poly_inspect(e->source));
   /* a generator standing for a call on an object with no each: the call (sp_enum_set_insp) */
   if (e->insp_meth) {
     const char *si = sp_poly_inspect(e->insp_src); SP_GC_ROOT_STR(si);

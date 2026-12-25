@@ -1,0 +1,65 @@
+"a: @x" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 4
+"a: `x" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 4
+"- %x" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 3
+"@a: 1" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 1
+"a: ]" => (<unknown>): did not find expected node content while parsing a block node at line 1 column 4
+"- ,x" => (<unknown>): did not find expected node content while parsing a block node at line 1 column 3
+"[a, @b]" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 5
+"{a: `b}" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 5
+"[|x]" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 2
+"[1,,2]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 4
+"[,]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"{a: 1,,}" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 7
+"[- a]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"[: x]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"[:a]" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 2
+"{a: :b}" => (<unknown>): did not find expected node content while parsing a flow node at line 1 column 5
+"[x :a]" => ["x :a"]
+"[&x , b]" => [nil, "b"]
+"{a: &x , b: !!str }" => {"a" => nil, "b" => ""}
+"[a:]" => (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 2
+"{a:,b}" => (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 2
+": x" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"- : x" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 3
+"a: 1\n: x" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"a: 1\n]: 2" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"a: ? b" => (<unknown>): mapping keys are not allowed in this context at line 1 column 4
+"a: *" => (<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 1 column 4
+"a: & b" => (<unknown>): did not find expected alphabetic or numeric character while scanning an anchor at line 1 column 4
+"- *a.b" => (<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 1 column 3
+"%a" => (<unknown>): found unknown directive name while scanning a directive at line 1 column 1
+"%YAML 2.0\n---\na" => (<unknown>): found incompatible YAML document at line 1 column 1
+"%YAML 1.1\na" => (<unknown>): did not find expected <document start> at line 1 column 1
+"%YAML 1.2\n--- a" => "a"
+"... \n" => (<unknown>): did not find expected node content while parsing a block node at line 1 column 1
+"a: \u0001" => (<unknown>): control characters are not allowed at line 1 column 1
+"a: \"\u007F\"" => (<unknown>): control characters are not allowed at line 1 column 1
+"-\ta" => (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 2
+"a:\tb" => {"a" => "b"}
+"a: b\n\tc: d" => (<unknown>): found a tab character that violates indentation while scanning a plain scalar at line 1 column 4
+"a: |\n x\n\ty" => (<unknown>): found a tab character where an indentation space is expected while scanning a block scalar at line 1 column 4
+"a: |0\n y" => (<unknown>): found an indentation indicator equal to 0 while scanning a block scalar at line 1 column 4
+"a: \"\\q\"" => (<unknown>): found unknown escape character while parsing a quoted scalar at line 1 column 4
+"a: \"\\x1\"" => (<unknown>): did not find expected hexdecimal number while parsing a quoted scalar at line 1 column 4
+"a: 1\nb" => (<unknown>): could not find expected ':' while scanning a simple key at line 2 column 1
+"a: \"x\" y" => (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"- [1] y" => (<unknown>): did not find expected '-' indicator while parsing a block collection at line 1 column 1
+"a\nb: 1" => (<unknown>): mapping values are not allowed in this context at line 2 column 2
+"a\n- b" => "a - b"
+"[a]: 1" => {["a"] => 1}
+"{a: 1}: y\nb: 2" => {{"a" => 1} => "y", "b" => 2}
+"a: 1\n[b, c]: 2" => {"a" => 1, ["b", "c"] => 2}
+"- [1]: y" => [{[1] => "y"}]
+"? - a\n: - b" => {["a"] => ["b"]}
+"[? a : b]" => [{"a" => "b"}]
+"[a\n b,\n c d\n\n e]" => ["a b", "c d\ne"]
+"{a: b\n c}" => {"a" => "b c"}
+"{a b\n c: 1}" => (<unknown>): did not find expected ',' or '}' while parsing a flow mapping at line 1 column 1
+"[\"a\":1, 'b':2]" => [{"a" => 1}, {"b" => 2}]
+"a: 'x'#c" => {"a" => "x"}
+"- &x\n- 1" => [nil, 1]
+"a: &x\n- 1" => {"a" => [1]}
+"a: &x k\n*x : 2" => {"a" => "k", "k" => 2}
+"  a: 1\nb: 2" => {"a" => 1}
+"'a' 'b'" => "a"
+["f.yml", 2, 1, 0, "did not find expected node content", "while parsing a flow node"]

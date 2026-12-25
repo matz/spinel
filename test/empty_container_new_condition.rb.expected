@@ -1,0 +1,13 @@
+:size
+:a
+:size
+:c
+1
+3
+false
+5
+:a
+:a
+NoMethodError
+NoMethodError
+:a

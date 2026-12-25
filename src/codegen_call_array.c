@@ -220,6 +220,17 @@ int emit_op_array_bsearch(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d = _t%d + (_t%d - _t%d) / 2;\n", mid, lo, hi, lo);
   if (bp) emit_bsearch_param(c, block, bp, k, rt, trecv, mid, live);
+  else if (block_rest_name(c, block) && *block_rest_name(c, block)) {
+    /* (a rest, `|*v|`, takes the probed element as the one value: bound to nothing, its reads were nil) */
+    Buf eb = {0};
+    char an[24], ix[24]; snprintf(an, sizeof an, "_t%d", trecv); snprintf(ix, sizeof ix, "_t%d", mid);
+    if (live) buf_printf(&eb, "sp_poly_arr_get(%s, %s)", an, ix);
+    else emit_elem_boxed_text(c, recv, rt, an, ix, &eb);
+    Buf vals = {0};
+    buf_printf(&vals, "sp_yielded_args(0, %s)", eb.p ? eb.p : "sp_box_nil()");
+    emit_boxed_step_binds(c, block, vals.p, g_pre, g_indent + 1, 0);
+    free(eb.p); free(vals.p);
+  }
 
   /* A next can supply a different kind than the tail. Keep such answers
      and nullable numbers boxed for the Enumerator's Ruby comparison rules. */
@@ -1063,7 +1074,18 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 /* Array#minmax without a block */
+static int emit_op_array_minmax_pair(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_minmax(Compiler *c, const BopCtx *x, Buf *b) {
+  /* (a call the analysis holds boxed, on a receiver only its dispatch arm sees as an Array, `__send__(:minmax)`
+     beside a class of the program's own minmax: the pair, boxed) */
+  if (repr_of(c, x->id).kind != RK_BOXED || !ty_is_array(x->rt)) return emit_op_array_minmax_pair(c, x, b);
+  Buf pb = {0};
+  if (!emit_op_array_minmax_pair(c, x, &pb)) { free(pb.p); return 0; }
+  emit_boxed_text(c, x->rt, pb.p ? pb.p : "NULL", b);
+  free(pb.p);
+  return 1;
+}
+static int emit_op_array_minmax_pair(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = x->name;
   int id = x->id, recv = x->recv, argc;
@@ -1861,16 +1883,15 @@ int emit_op_array_pred0(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind rt = x->rt;
   const char *k = array_kind(rt);
   if (rt == TY_POLY_ARRAY) {
-    /* count truthy elements; a poly element may be nil/false */
-    int t = ++g_tmp, ti = ++g_tmp, tn = ++g_tmp;
-    buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_expr(c, recv, b);
-    buf_printf(b, "; sp_int _t%d = 0; for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
-                  " if (sp_poly_truthy(sp_PolyArray_get(_t%d, _t%d))) _t%d++;",
-               tn, ti, ti, t, ti, t, ti, tn);
-    buf_puts(b, " (");
-    if (qa->kind == QK_ALL) buf_printf(b, "_t%d == sp_PolyArray_length(_t%d)", tn, t);
-    else buf_printf(b, "_t%d %s", tn, qa->cmp_op);
-    buf_puts(b, "); })");
+    if (qa->kind == QK_ALL) {
+      buf_puts(b, "sp_PolyArray_all_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_ANY) {
+      buf_puts(b, "sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    } else if (qa->kind == QK_NONE) {
+      buf_puts(b, "(!sp_PolyArray_any_truthy("); emit_expr(c, recv, b); buf_puts(b, "))");
+    } else {
+      buf_puts(b, "sp_PolyArray_one_truthy("); emit_expr(c, recv, b); buf_puts(b, ")");
+    }
     return 1;
   }
   /* scalar-element arrays never hold false: predicate is length-based.
@@ -2614,6 +2635,14 @@ int emit_call_append_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, "({ sp_PolyArray *_t%d = ", t);
       emit_fresh_lift_recv(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
+      /* a splat gives a count known only at run time: the arguments are gathered first */
+      if (nt_argv_has_splat(nt, argv, argc)) {
+        int ta = ++g_tmp;
+        emit_splat_args(c, ta, 0, argc, argv, b);
+        buf_printf(b, "if (_t%d->frozen) sp_raise_frozen_array_at(_t%d, SP_BUILTIN_POLY_ARRAY); ", t, t);
+        buf_printf(b, "sp_PolyArray_concat_into(_t%d, sp_box_poly_array(_t%d)); _t%d; })", t, ta, t);
+        return 1;
+      }
       /* every argument runs before a frozen receiver raises, as in CRuby */
       int vbase = g_tmp + 1; g_tmp += argc;
       for (int a = 0; a < argc; a++) {
@@ -3579,12 +3608,14 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
     v->range_receiver = rng;
     /* (a Range subclass instance is its Range boxed, whose call opens its
        own faces: the face here only keeps the receiver's kind) */
+    /* (asked before the face: clamp's reads the receiver's own class) */
+    int selfres = comp_arysub_self_result(c, id, hash);
     v->vr = view_push_typed_face(c, recv, k, rng);
     /* a call that answers its receiver: the Array emitter's answer -- the
        Array itself, or boxed where a `!` method answers nil when it
        changed nothing (BOPF_SELF_OR_NIL) -- is turned back into the
        instance below */
-    if (comp_arysub_self_result(c, id, hash)) {
+    if (selfres) {
       v->nat = (comp_arysub_answer(c, id, hash) & BOPF_SELF_OR_NIL) || k == TY_POLY ? TY_POLY : k;
       v->vi = view_push(c, id, v->nat);
     }

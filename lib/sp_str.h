@@ -91,6 +91,13 @@ static inline int sp_str_cmp_bytes(const char *a, const char *b) {
     if (ba == bb || sp_bytes_all_ascii(a, la)) return 0;
     return ba ? -1 : 1; }
 }
+/* sp_str_cmp_bytes for `<`, `>`, `<=` and `>=` on a String that can be nil, which has no such method. The test is in
+   the callee, so both operands have run, and it is the NULL test the byte length makes anyway. */
+SP_NORETURN SP_COLD void sp_nil_recv(const char *meth);
+static inline int sp_str_rel_bytes(const char *a, const char *b, const char *op) {
+  if (SP_UNLIKELY(!a)) sp_nil_recv(op);
+  return sp_str_cmp_bytes(a, b);
+}
 static inline void sp_str_split_push(sp_StrArray*a,const char*p,size_t n){
   char*r=sp_str_alloc_raw(n+1);
   memcpy(r,p,n);
@@ -274,6 +281,7 @@ sp_oint sp_str_byterindex_from(const char*s,const char*sub,sp_int pos);
 const char*sp_str_sub_range(const char*s,sp_int start,sp_int len);
 const char*sp_str_char_at_or_nil(const char*s,sp_int i);
 size_t sp_str_char_width(const char*s,size_t blen,size_t at);
+size_t sp_str_putc_len(const char *s, size_t blen);
 const char*sp_str_char_step(const char*s,size_t blen,size_t*at);
 const char*sp_str_sub_range_len(const char*s,sp_int cl,sp_int start,sp_int len);
 const char*sp_str_sub_range_r(const char*s,sp_int start,sp_int end_,sp_int excl);

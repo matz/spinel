@@ -1396,6 +1396,21 @@ const char *sp_exc_cat(int n, ...) {
 }
 /* "<Class>: <msg>" and "<msg> (<Class>)": the class display can allocate.
    Keep the message bytes the caller computed live until the copy. */
+/* The message an exception renders with: the program's #message where it has
+   one (sp_user_exc_message_fn), else the runtime's; the hook answers NULL
+   for a class that overrides nothing */
+static const char *sp_exc_cause_message(sp_Exception *c) {
+  const char *m = sp_user_exc_message_fn ? sp_user_exc_message_fn(c) : NULL;
+  return m ? m : sp_exc_message(c);
+}
+/* The exception's own line of a full_message: what the program's
+   detailed_message answers, else the message with its class. */
+static const char *sp_exc_render_detail(sp_Exception *e, int highlight, sp_RbVal opts) {
+  if (e && sp_user_exc_detailed_fn) return sp_user_exc_detailed_fn(e, highlight, opts);
+  const char *msg = sp_exc_cause_message(e);
+  SP_GC_ROOT_STR(msg);
+  return highlight ? sp_exc_detailed_highlight(e, msg) : sp_exc_detailed_text(e, msg);
+}
 /* One exception's own part of a full_message: the first frame, the
    detailed message (bold where highlighted) and a `from` line for each
    frame after it (a release build's backtrace is its raise point's frame
@@ -1403,9 +1418,11 @@ const char *sp_exc_cat(int n, ...) {
    place the call stands, `site` (`file:line:in 'full_message'`), where there
    is one. bottom lists the frames first, last first and numbered, and the
    message line after them. */
-static const char *sp_exc_render_one(sp_Exception *e, const char *msg,
-                                     const sp_raise_site_t *site, int highlight, int bottom) {
-  SP_GC_ROOT(e); SP_GC_ROOT_STR(msg);
+static const char *sp_exc_render_one(sp_Exception *e, const sp_raise_site_t *site,
+                                     int highlight, int bottom, sp_RbVal opts) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(opts);
+  const char *d = sp_exc_render_detail(e, highlight, opts);
+  SP_GC_ROOT_STR(d);
   sp_StrArray *bt = e ? sp_exc_backtrace(e) : NULL;
   SP_GC_ROOT(bt);
   const char *head = NULL;
@@ -1413,8 +1430,6 @@ static const char *sp_exc_render_one(sp_Exception *e, const char *msg,
   else if (site && site->line > 0 && site->file)
     head = sp_sprintf("%s:%d:in '%s'", site->file, site->line, site->label ? site->label : "full_message");
   SP_GC_ROOT_STR(head);
-  const char *d = highlight ? sp_exc_detailed_highlight(e, msg) : sp_exc_detailed_text(e, msg);
-  SP_GC_ROOT_STR(d);
   sp_int nf = head && bt && bt->len > 0 && sp_StrArray_get(bt, 0) ? bt->len : 0;
   const char *r = head ? sp_exc_cat(4, head, SPL(": "), d, SPL("\n")) : sp_exc_cat(2, d, SPL("\n"));
   SP_GC_ROOT_STR(r);
@@ -1445,13 +1460,6 @@ static const char *sp_exc_render_one(sp_Exception *e, const char *msg,
   }
   if (bottom) { memcpy(w, r, rl); w += rl; }
   return out;
-}
-/* The message a cause renders with: the program's #message where it has
-   one (sp_user_exc_message_fn), else the runtime's; the hook answers NULL
-   for a class that overrides nothing */
-static const char *sp_exc_cause_message(sp_Exception *c) {
-  const char *m = sp_user_exc_message_fn ? sp_user_exc_message_fn(c) : NULL;
-  return m ? m : sp_exc_message(c);
 }
 /* The exceptions shown so far, the exception itself first, CRuby's
    shown_causes set, each with its rendered part: a GC object that marks its
@@ -1523,30 +1531,29 @@ static const char *sp_exc_shown_join(const sp_exc_shown_t *s, const char *head, 
    #message that counts its calls, or that changes the exception, has the
    same effect in either order. highlight < 0 is CRuby's default: whether
    stderr is a terminal. */
-const char *sp_exc_full_render(volatile sp_Exception *ve, const char *msg,
-                               const sp_raise_site_t *site, int highlight, int bottom) {
+const char *sp_exc_full_render(volatile sp_Exception *ve, const sp_raise_site_t *site,
+                               int highlight, int bottom, sp_RbVal opts) {
   sp_Exception *e = (sp_Exception *)ve;   /* NULL for a nil $! */
-  SP_GC_ROOT(e); SP_GC_ROOT_STR(msg);
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(opts);
   if (highlight < 0) highlight = isatty(2) ? 1 : 0;
   sp_exc_shown_t *shown = sp_exc_shown_new(8);
   SP_GC_ROOT(shown);
   shown = sp_exc_shown_add(shown, e);
   /* the exception's own part, rendered before any cause's #message runs,
      as CRuby reads its message and backtrace first */
-  sp_exc_shown_set_part(shown, 0, sp_exc_render_one(e, msg, site, highlight, bottom));
+  sp_exc_shown_set_part(shown, 0, sp_exc_render_one(e, site, highlight, bottom, opts));
   sp_Exception *c = e ? e->cause : NULL;
   SP_GC_ROOT(c);
   for (; c && !sp_exc_shown_has(shown, c); c = c->cause) {
     shown = sp_exc_shown_add(shown, c);
-    const char *cm = sp_exc_cause_message(c); SP_GC_ROOT_STR(cm);
-    sp_exc_shown_set_part(shown, shown->n - 1, sp_exc_render_one(c, cm, site, highlight, bottom));
+    sp_exc_shown_set_part(shown, shown->n - 1, sp_exc_render_one(c, site, highlight, bottom, opts));
   }
   if (!bottom) return sp_exc_shown_join(shown, NULL, 0);
   return sp_exc_shown_join(shown, highlight ? SPL("\033[1mTraceback\033[m (most recent call last):\n")
                                             : SPL("Traceback (most recent call last):\n"), 1);
 }
-const char *sp_exc_full_text(volatile sp_Exception *ve, const char *msg) {
-  return sp_exc_full_render(ve, msg, NULL, -1, 0);
+const char *sp_exc_full_text(volatile sp_Exception *ve) {
+  return sp_exc_full_render(ve, NULL, -1, 0, sp_box_nil());
 }
 const char *sp_exc_detailed_text(volatile sp_Exception *ve, const char *msg) {
   sp_Exception *e = (sp_Exception *)ve;
@@ -1636,8 +1643,14 @@ const char *sp_exc_inspect(void *p) {
   return sp_exc_cat(5, SPL("#<"), cn, SPL(": "), msg, SPL(">"));
 }
 
+const char *(*sp_user_exc_inspect_fn)(sp_Exception *) = NULL;
+const char *sp_exc_inspect_v(void *p) {
+  const char *s = p && sp_user_exc_inspect_fn ? sp_user_exc_inspect_fn((sp_Exception *)p) : NULL;
+  return s ? s : sp_exc_inspect(p);
+}
 const char *(*sp_user_exc_to_s_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
+const char *(*sp_user_exc_detailed_fn)(sp_Exception *, int, sp_RbVal) = NULL;
 void *(*sp_user_exc_reinit_fn)(const char *cls, const char *msg, void *obj) = NULL;
 void *(*sp_user_exc_new_fn)(const char *cls, sp_int argc, const sp_RbVal *av) = NULL;
 SP_TLS int sp_exc_user_raise = 0;
@@ -2181,6 +2194,7 @@ int sp_at_exit_armed = 0;
 /* What the hooks read as `$!`: the exception ending the program, and after a
    hook that raises or exits, that hook's. */
 void *sp_at_exit_errinfo = NULL;
+void *sp_exc_detailed_proc = NULL;   /* the block packages/detailed_message installed */
 /* GC: the roots a raise keeps between its throw and the handler that takes
    it. Here rather than in the header, every program compiled its own copy of
    these markers. The window of the exception stack is [0, sp_exc_top]; the
@@ -2214,6 +2228,7 @@ void sp_mark_in_flight_exceptions(void) {
   for (int i = 0; i < sp_rescue_sp; i++)
     if (sp_exc_handling[i]) sp_gc_mark(sp_exc_handling[i]);  /* handled exceptions */
   if (sp_at_exit_errinfo) sp_gc_mark(sp_at_exit_errinfo);
+  if (sp_exc_detailed_proc) sp_gc_mark(sp_exc_detailed_proc);
 }
 /* The in-flight break values -- ensures between the throw and the landing can
    allocate and collect. */
@@ -2379,7 +2394,13 @@ static void sp_exc_print_uncaught_text(const char *cls, const char *msg, int cla
   fprintf(stderr, "%.*s (%s)\n", (int)(nl - text), text, shown);
   if (nl[1]) fprintf(stderr, "%s\n", nl + 1);
 }
-static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray *bt, int class_only) {
+static void sp_exc_print_uncaught_detail(const char *cls, const char *msg, int class_only, const char *detail) {
+  if (!detail) { sp_exc_print_uncaught_text(cls, msg, class_only); return; }
+  fwrite(detail, 1, sp_str_byte_len(detail), stderr);
+  fputc('\n', stderr);
+}
+/* detail: the whole text a program's detailed_message answered, or NULL */
+static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray *bt, int class_only, const char *detail) {
 #if SP_BT_AVAILABLE
   if (sp_bt_enabled && !bt && sp_bt_n > 0) bt = sp_bt_format(sp_bt_buf, sp_bt_n);
 #endif
@@ -2387,15 +2408,16 @@ static void sp_exc_write_uncaught(const char *cls, const char *msg, sp_StrArray 
      exception was given) */
   if (bt && bt->len > 0) {
     fprintf(stderr, "%s: ", sp_StrArray_get(bt, 0));
-    sp_exc_print_uncaught_text(cls, msg, class_only);
+    sp_exc_print_uncaught_detail(cls, msg, class_only, detail);
     for (sp_int _i = 1; _i < bt->len; _i++)
       fprintf(stderr, "\tfrom %s\n", sp_StrArray_get(bt, _i));
     return;
   }
-  sp_exc_print_uncaught_text(cls, msg, class_only);
+  sp_exc_print_uncaught_detail(cls, msg, class_only, detail);
 }
+/* (an embedder's own at_exit loop reports with it) */
 void sp_exc_print_uncaught(const char *cls, const char *msg, sp_StrArray *bt) {
-  sp_exc_write_uncaught(cls, msg, bt, 0);
+  sp_exc_write_uncaught(cls, msg, bt, 0, NULL);
 }
 /* The C stack ran out, or a handler stack did (sp_stack_too_deep). Either
    one CAN be rescued: the frames that filled the stack are about to be
@@ -2501,14 +2523,37 @@ static void *sp_exc_raise_cause(int cont, int pass, void *raised) {
 
 typedef struct {
   sp_Exception *exception;
-  const char *text;
+  const char *text;     /* its #message */
+  const char *detail;   /* or the program's detailed_message, in place of it */
+  void *errinfo;        /* what `$!` is in it; NULL for the exception */
 } sp_ExcReport;
 
 int sp_exc_protect(void (*fn)(void *), void *ctx);
 
 static void sp_exc_report_message(void *data) {
   sp_ExcReport *report = data;
-  report->text = sp_user_exc_message_fn(report->exception);
+  if (sp_user_exc_detailed_fn) {
+    /* `$!` is the error that ends the program, or the last one an at_exit
+       block raised (sp_exc_protect drops it when the method raises) */
+    int depth = sp_rescue_sp;
+    if (depth < SP_EXC_STACK_MAX) sp_exc_handling[sp_rescue_sp++] = report->errinfo ? report->errinfo : (void *)report->exception;
+    report->detail = sp_user_exc_detailed_fn(report->exception, isatty(2) ? 1 : 0, sp_box_nil());
+    sp_rescue_sp = depth;
+  }
+  else report->text = sp_user_exc_message_fn(report->exception);
+}
+
+/* Ask the program for the report's text; 1 when its method raised. */
+static int sp_exc_run_report(const char *cls, sp_ExcReport *report) {
+#ifdef SP_EXC_ABORT
+  sp_exc_reporting_class = cls;
+  sp_exc_report_message(report);
+  sp_exc_reporting_class = NULL;
+  return 0;
+#else
+  (void)cls;
+  return sp_exc_protect(sp_exc_report_message, report);
+#endif
 }
 
 SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
@@ -2602,7 +2647,7 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
      reads; with none of them to read it the raise skips them. The report reads
      it only through a #message or #to_s the program defines: one reading #key
      on an uncaught `{}.fetch(:a)` gets :a, as in CRuby */
-  int carried = sp_exc_top > 0 || sp_at_exit_armed || sp_user_exc_message_fn != NULL;
+  int carried = sp_exc_top > 0 || sp_at_exit_armed || sp_user_exc_message_fn != NULL || sp_user_exc_detailed_fn != NULL;
   /* NameError/NoMethodError#name: the runtime raisers' messages carry the
      offending name as the first quoted token ("undefined method 'foo' for
      ..."); materialize the carried object with #name set so a rescue binding
@@ -2728,7 +2773,9 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
   /* A reporting callback can itself raise. Keep the original exception
      and report its class when its message cannot be rendered. */
   int report_failed = 0;
-  if (sp_user_exc_message_fn) {
+  /* what a program's detailed_message is asked of, once the hooks have run */
+  sp_Exception *detailed = NULL; SP_GC_ROOT(detailed);
+  if (sp_user_exc_message_fn || sp_user_exc_detailed_fn) {
     sp_Exception *pending = sp_pending_exc_obj;
     SP_GC_ROOT(pending);
     sp_Exception *e = pending ? pending : sp_exc_new_impl(cls, msg, NULL, 1);
@@ -2745,17 +2792,14 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
         (sp_exc_cls_matches(cls, "KeyError") || sp_exc_cls_matches(cls, "NameError") || sp_exc_cls_matches(cls, "FrozenError"))) {
       e->has_key = 0; e->has_recv = 0;
     }
-    sp_ExcReport report = { e, NULL };
-    sp_pending_exc_obj = NULL;
-#ifdef SP_EXC_ABORT
-    sp_exc_reporting_class = cls;
-    sp_exc_report_message(&report);
-    sp_exc_reporting_class = NULL;
-#else
-    report_failed = sp_exc_protect(sp_exc_report_message, &report);
-#endif
-    sp_pending_exc_obj = pending;
-    if (report.text) msg = sp_msg_heapify(report.text);
+    if (sp_user_exc_detailed_fn) detailed = e;
+    else {
+      sp_ExcReport report = { e, NULL, NULL, NULL };
+      sp_pending_exc_obj = NULL;
+      report_failed = sp_exc_run_report(cls, &report);
+      sp_pending_exc_obj = pending;
+      if (report.text) msg = sp_msg_heapify(report.text);
+    }
   }
 #if SP_BT_AVAILABLE
   if (_bt_keep_n > 0) memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n);
@@ -2771,11 +2815,17 @@ SP_NORETURN SP_COLD void sp_raise_cls(const char *cls, const char *msg) {
        and a SIGSEGV keep theirs. The process then ends by the signal. */
     int signo = sp_exc_signal_of(cls, msg, ending);
     int quiet = signo && signo != SIGSEGV && (!strcmp(cls, "SignalException") || signo == SIGPIPE);
+    sp_ExcReport shown = { detailed, NULL, NULL, sp_at_exit_errinfo };
+    if (detailed && !quiet) {
+      sp_pending_exc_obj = NULL;
+      report_failed = sp_exc_run_report(cls, &shown);
+    }
+    SP_GC_ROOT_STR(shown.detail);
 #if SP_BT_AVAILABLE
     if (_bt_keep_n > 0) { memcpy(sp_bt_buf, _bt_keep, sizeof(void *) * (size_t)_bt_keep_n); sp_bt_n = _bt_keep_n; }
-    if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, _bt_obj, report_failed, shown.detail);
 #else
-    if (!quiet) sp_exc_write_uncaught(cls, msg, NULL, report_failed);
+    if (!quiet) sp_exc_write_uncaught(cls, msg, NULL, report_failed, shown.detail);
 #endif
     sp_exc_resignal(signo);
 #ifdef SP_EXC_ABORT
@@ -3180,7 +3230,19 @@ SP_COLD int sp_at_exit_drain(int status, int (*pop)(sp_Proc **), void (*begin)(v
         sp_StrArray *ebt = eobj ? sp_exc_backtrace((sp_Exception *)eobj) : NULL;
         if (!ebt) ebt = sp_backtrace_captured();
         SP_GC_ROOT(ebt);
-        sp_exc_print_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt);
+        sp_ExcReport report = { NULL, NULL, NULL, NULL };
+        int failed = 0;
+        if (sp_user_exc_detailed_fn) {
+          /* the object and its cause as the hooks after this one read them */
+          eobj = sp_exc_ending_obj(ecls ? ecls : "RuntimeError", emsg, eobj, sp_pending_cause);
+          report.exception = eobj;
+          void *cause = sp_pending_cause; SP_GC_ROOT(cause);
+          sp_pending_exc_obj = NULL;
+          failed = sp_exc_run_report(ecls ? ecls : "RuntimeError", &report);
+          sp_pending_cause = cause;   /* (the method's own raise left its) */
+        }
+        SP_GC_ROOT_STR(report.detail);
+        sp_exc_write_uncaught(ecls ? ecls : "RuntimeError", sp_exc_msg_resolve(emsg, eobj), ebt, failed, report.detail);
         st = 1;
       }
       /* the hooks after this one read it as `$!` */

@@ -1,0 +1,54 @@
+[nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil]
+[nil, nil, nil]
+[1, 2]
+[[1, 0], [2, 1]]
+{true => [1], false => [2]}
+2
+[nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil]
+[nil, nil, nil]
+[1, 2]
+[[1, 0], [2, 1]]
+{true => [1], false => [2]}
+2
+[nil, nil, nil, nil, nil]
+[nil, nil, nil, nil, nil]
+[nil, nil, nil]
+[]
+[]
+{}
+nil
+[2, 2, 2, 2, 2]
+[2, 2, 2, nil, nil]
+[2, 2, 2]
+[1, 2]
+[[1, 0], [2, 1]]
+{true => [1], false => [2]}
+2
+#<Enumerator: pair:group_by>
+#<Enumerator: pair:detect>
+1
+#<Enumerator: [1]:group_by>
+#<Enumerator: [1]:detect>
+1
+1
+1
+[1]
+[1, 1]
+nil
+nil
+[1, 2]
+nil
+nil
+[1]
+[:missing, :other]
+:made
+:made
+:made
+:made
+:made
+:made
+:made
+:made
+:made

@@ -52,7 +52,7 @@ raise cause:nil in rescue: msg=inner cause=nil a=[1, 3, 4]
 freeze+raise cause: [FrozenError, ArgumentError, "boom"] a=[1, 2, 3]
 uniq large: len=73 first5=[0, 1, 2, 3, 4] last3=[70, 71, 72]
 uniq 1/1.0: [1, 1.0, 2, 2.0]
-uniq NaN: len=2 both_nan=true
+uniq NaN: len=1 nan=true
 uniq custom: res=[1, 3, 2, 4] hashes=7 eqls=6
 group_by counts: keys=[1, 2] vals=[[1, 1, 1], [2, 2]] hashes=6 eqls=3
 group_by 1/1.0: keys=[1, 1.0, 2] vals=[[1, 1], [1.0, 1.0], [2]]

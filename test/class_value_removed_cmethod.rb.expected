@@ -1,0 +1,54 @@
+:c
+[:c, :c, :e]
+undefined method 'label' for class C
+undefined method 'label' for class D
+:e
+undefined method 'label' for class C
+[:e]
+undefined method 'label' for class C
+undefined method 'label' for class D
+:e
+undefined method 'label' for class C
+undefined method 'label' for class D
+:e
+undefined method 'label' for class C
+undefined method 'label' for class D
+:e
+[false, false, true]
+false
+false
+true
+undefined method 'label' for class C
+undefined method 'label' for class C
+undefined method 'label' for class D
+undefined method 'label' for class C
+undefined method 'label' for class D
+1
+undefined method 'only' for class S
+undefined method 'only' for class S
+:f
+[:f, :g]
+:f
+[:f, :f]
+undefined method 'name_of' for class F
+undefined method 'name_of' for class G
+undefined method 'name_of' for class F
+undefined method 'name_of' for class G
+F
+:name_of
+:again
+:again
+[:again, :again]
+"mine"
+"H"
+["H"]
+[:missing, :tag]
+[[:missing, :tag]]
+undefined method 'tag' for module M
+undefined method 'tag' for module M
+2
+undefined method 'num' for class T
+undefined method 'str' for class T
+undefined method 'slot=' for class T
+undefined method 'slot=' for class T
+4

@@ -45,8 +45,9 @@
 
    A program that defines a method a definition runs (inherited, included,
    method_added ...) has its definitions counted as code of the program's
-   too, and one that reopens a builtin class has the builtin operators
-   counted so. The pass also names, for each flagged bare read, the class or
+   too, and one that reopens a builtin class, or defines on one
+   (`def String.new`), for more than new names has the builtin operators and
+   constructors counted so. The pass also names, for each flagged bare read, the class or
    module it is written in (`const_cref`), as the error shows it.
 
    A constant bound once to an Integer or Float literal (its only write, no
@@ -72,7 +73,7 @@ typedef struct {
   char **crefs;      /* the lexical names of the classes and modules flagged reads are written in, as an error shows them */
   int ncrefs, ccrefs;
   int hooks;         /* a definition can run a hook of the program's */
-  int reopened;      /* a builtin class is reopened: its operators may be the program's */
+  int reopened;      /* a builtin class is reopened, with more than new names (cw_header_adds_names, cw_changes_singleton): its operators or its constructor may be the program's */
   int math_own;      /* the program defines on Math or reaches its singleton: its functions may be the program's */
   int native_own;    /* the program defines a method named as a native declaration, or method_missing: such a call may run it */
 } ConstWalk;
@@ -387,6 +388,90 @@ static void mark_subclass_presence_read(Compiler *c, const char *rn) {
   }
 }
 
+/* Is n a builtin's name whose operators or constructor the walk takes as the
+   builtin's (cw_value_walk), or the module a `class Class` is made into? */
+static int cw_builtin_name(const char *n) {
+  return n && (is_builtin_class_name(n) || is_builtin_reopen_name(n) || is_value_constructor(n, "new") ||
+               is_class_builder(n, "new") || is_class_builder(n, "define") || sp_streq(n, CLASS_REOPEN_NAME));
+}
+/* Is nm a name a builtin operator, constructor or class builder may call: a
+   core method's, `new` among them, or `define`, a class method's alone? */
+static int cw_core_name(const char *nm) {
+  return builtin_core_method_name(nm) || is_class_builder("Data", nm);
+}
+
+/* Does the header of a builtin class or module hold only defs of names no
+   core method has (`module Kernel; private; def JSON(o) = ...; end`)? Such
+   a method answers nothing a builtin operator or constructor calls, the
+   conversions and hooks included, as each is a core method's name.
+   Any other statement may change one, and so may a name a pass made of
+   another (`#`, `__`). */
+static int cw_header_adds_names(const NodeTable *nt, int id) {
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_ClassNode && k != NK_ModuleNode && k != NK_SingletonClassNode) return 0;
+  int body = nt_ref(nt, id, "body"), n = 0;
+  if (body < 0) return 1;
+  if (nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const int *ids = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_str(nt, ids[i], "name");
+    NodeKind sk = nt_kind(nt, ids[i]);
+    if (!nm) return 0;
+    /* a bare `private` */
+    if (sk == NK_CallNode && visibility_of_name(nm) && nt_ref(nt, ids[i], "receiver") < 0 &&
+        nt_ref(nt, ids[i], "arguments") < 0 && nt_ref(nt, ids[i], "block") < 0)
+      continue;
+    if (sk != NK_DefNode || nt_ref(nt, ids[i], "receiver") >= 0 || strchr(nm, '#') || strstr(nm, "__") ||
+        cw_core_name(nm))
+      return 0;
+  }
+  return 1;
+}
+
+/* May node id change what a builtin class or module answers itself, as
+   `String.new` (`def String.new(v)`, `class << Array`)? Only a def or a
+   singleton class of self, or of a class or module the program makes, does
+   not, nor one that adds new names only: any other receiver may hold a
+   builtin (`S = String; def S.new`). Self is a builtin in its header alone,
+   which cw_header_adds_names reads; elsewhere only a call the walk takes as
+   the program's code runs makes it one. */
+static int cw_changes_singleton(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k != NK_DefNode && k != NK_SingletonClassNode) return 0;
+  int r = k == NK_DefNode ? nt_def_receiver(nt, nt_ref(nt, id, "receiver")) : nt_ref(nt, id, "expression");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode) return 0;
+  if (nt_is_const_ref_kind(nt_kind(nt, r))) {
+    int ref = const_node_class_ref(c, r);
+    if (CLASS_REF_IS_PROG(ref) && c->classes[ref].core_slot < 0 && c->classes[ref].def_node >= 0 &&
+        !cw_builtin_name(c->classes[ref].name))
+      return 0;
+  }
+  if (k == NK_SingletonClassNode) return !cw_header_adds_names(nt, id);
+  const char *nm = nt_str(nt, id, "name");
+  return !nm || cw_core_name(nm);
+}
+
+/* May main's top level, a method of every value, answer a core method's name,
+   by a def there or a module it includes? The names a program defines are
+   those of its defs and its symbols (an alias's, define_method's); a
+   computed one may be any. An include at the top level is Object's in the
+   record, one in a block main's. */
+static int cw_main_answers_core(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  ANameHash asked = {0};
+  int found = 0;
+  for (int id = 0; id < nt->count && !found; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (!nm || anh_has(&asked, nm)) continue;
+    anh_add(&asked, nm);
+    found = builtin_core_method_name(nm) && (elab_main_answers(c, nm) || elab_reopen_answers(c, "Object", nm));
+  }
+  anh_free(&asked);
+  return found;
+}
+
 /* Mark the constants some assignment can follow a read of: LocalVar.const_early
    (see the header comment). */
 /* ---- `M.send(:remove_const, :K)` -----------------------------------------
@@ -579,6 +664,7 @@ void an_const_presence(Compiler *c) {
   const NodeTable *nt = c->nt;
   ConstWalk w = { .c = c, .nt = nt, .clean = 1, .par = comp_parent_map(c) };
   size_t nn = (size_t)(nt->count > 0 ? nt->count : 1), nc = (size_t)(c->nconsts > 0 ? c->nconsts : 1);
+  int new_names = 0;   /* a builtin's header adds new names only */
   w.settled = sp_xcalloc(nn, 1);
   w.seen = sp_xcalloc(nc, 1);
   w.plain = sp_xcalloc(nc, 1);
@@ -591,9 +677,13 @@ void an_const_presence(Compiler *c) {
     }
     else if (nt_is_class_or_mod_kind(k)) {
       const char *cn = class_def_key(c, id);
-      if (cn && (is_builtin_class_name(cn) || is_builtin_reopen_name(cn))) w.reopened = 1;
+      if (cw_builtin_name(cn)) {
+        if (cw_header_adds_names(nt, id)) new_names = 1;
+        else w.reopened = 1;
+      }
       if (is_math_module_name(cn)) w.math_own = 1;
     }
+    if (!w.reopened && cw_changes_singleton(c, id)) w.reopened = 1;
     /* def Math.f, class << Math, Math.define_singleton_method ... */
     if (k == NK_DefNode || k == NK_SingletonClassNode || k == NK_CallNode) {
       int r = nt_ref(nt, id, k == NK_SingletonClassNode ? "expression" : "receiver");
@@ -602,6 +692,7 @@ void an_const_presence(Compiler *c) {
         w.math_own = 1;
     }
   }
+  if (new_names && !w.reopened) w.reopened = cw_main_answers_core(c);
   prog_top_stmts(c, cw_top_stmt, &w);   /* the files' top levels, in load order */
   char *first_settled = sp_xcalloc(nc, 1), *early_reads = sp_xcalloc(nc, 1);
   for (int i = 0; i < c->nconsts; i++) {
@@ -693,12 +784,36 @@ void an_const_presence(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     const char *sn = cn ? call_sent_name(nt, id, NULL) : NULL;
-    if (!is_const_defined_name(sn)) continue;
+    /* (and a const_get of a name only the run gives, whose arms, emit_dynamic_const_get, ask the flag of a class
+       that may not be opened yet where the call runs: its NameError, as CRuby's) */
+    int dyn_get = cn && sp_streq(cn, "const_get") && sn == cn;
+    if (!is_const_defined_name(sn) && !dyn_get) continue;
     int argc = 0;
     const int *av = call_args(nt, id, &argc);
-    int arg_idx = is_const_defined_name(cn) ? 0 : 1;
+    int arg_idx = is_const_defined_name(cn) || dyn_get ? 0 : 1;
     if (argc <= arg_idx || !av) continue;
     NodeKind ak = nt_kind(nt, av[arg_idx]);
+    if (dyn_get && (ak == NK_SymbolNode || ak == NK_StringNode)) continue;
+    if (dyn_get) {
+      /* (the classes it may name by a leaf, whose header the call may run ahead of: a top-level class of Object's, a
+         class directly under the receiver's; one made for sure before the call's window is found by every run of
+         it, elab_def_before_call) */
+      int recv = nt_ref(nt, id, "receiver");
+      NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+      const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      int owner = rn && sp_streq(rn, "Object") ? -1 : nt_is_const_ref_kind(rk) ? const_node_class_index(c, recv) : -2;
+      ElabWindow win;
+      if (elab_call_window(c, id, &win) == ELAB_YES && win.never) continue;   /* (a body no run reaches) */
+      for (int kc = 0; kc < c->nclasses && owner != -2; kc++) {
+        const ClassInfo *ki = &c->classes[kc];
+        if (ki->presence_read || ki->def_node < 0 || ki->is_singleton_of || ki->enclosing_class != owner) continue;
+        int needs = an_class_needs_presence(c, kc), plain = needs ? 0 : class_first_header(c, kc);
+        if ((needs || plain) && class_presence_at(c, id, kc, plain, 1) &&
+            !elab_def_before_call(c, id, plain ? plain - 1 : ki->def_node))
+          c->classes[kc].presence_read = 1;
+      }
+      continue;
+    }
     const char *qm = NULL;
     if (ak == NK_SymbolNode) qm = nt_str(nt, av[arg_idx], "value");
     else if (ak == NK_StringNode) {
@@ -733,6 +848,17 @@ void an_const_presence(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     mark_subclass_presence_read(c, rn);
+  }
+  /* Module#constants lists a class or module once its header (or the write that makes it) has run: a program
+     that lists constants asks the flag of each class another one holds as its constant */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "constants")) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->def_node >= 0 && ci->enclosing_class >= 0 && !ci->is_singleton_of && !is_builtin_reopen(ci->name)) ci->presence_read = 1;
+    }
+    break;
   }
   /* ...and a `super` in a class method named subclasses reaches Class#subclasses
      of the receiving class, any class under the definer's: every subclass */

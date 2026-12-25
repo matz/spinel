@@ -1,0 +1,5 @@
+:q
+["uninitialized constant MISSING_NAME", :MISSING_NAME]
+Q
+:class_eval
+1

@@ -1,0 +1,3 @@
+a 1
+c NameError: wrong constant name kq
+s "x"

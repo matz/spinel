@@ -28,6 +28,10 @@
 # * GzipReader reads a whole member; a multi-member .gz stops after the first,
 #   as CRuby's does without #each_entry.
 module Zlib
+  # the versions of CRuby's extension and of the zlib whose output this makes
+  VERSION = "3.2.3"
+  ZLIB_VERSION = "1.3.1"
+
   MAX_WBITS = 15
 
   NO_COMPRESSION      = 0
@@ -45,6 +49,8 @@ module Zlib
   MAX_MEM_LEVEL = 9
   FILTERED      = 1
   HUFFMAN_ONLY  = 2
+  RLE           = 3
+  FIXED         = 4
   DEFAULT_STRATEGY = 0
 
   # ZStream#data_type: what zlib guesses the input is, from the first block
@@ -62,14 +68,40 @@ module Zlib
   class MemError < Error; end
   class BufError < Error; end
   class VersionError < Error; end
-  class GzipFile < Error
+
+  # What GzipReader and GzipWriter are. Like ZStream it is not made itself.
+  class GzipFile
     # CRuby's error for a gzip stream used out of order (a header field set
     # after the header went out, a closed stream)
     class Error < Zlib::Error; end
+
+    def initialize(*)
+      raise TypeError, "allocator undefined for #{self.class}"
+    end
+  end
+
+  # What Inflate and Deflate are.
+  class ZStream
+    def initialize(*)
+      raise TypeError, "allocator undefined for #{self.class}"
+    end
   end
 
   # the OS a gzip header names (CRuby's Zlib::OS_CODE on Unix)
+  OS_MSDOS = 0
+  OS_AMIGA = 1
+  OS_VMS = 2
   OS_UNIX = 3
+  OS_VMCMS = 4
+  OS_ATARI = 5
+  OS_OS2 = 6
+  OS_MACOS = 7
+  OS_ZSYSTEM = 8
+  OS_CPM = 9
+  OS_TOPS20 = 10
+  OS_WIN32 = 11
+  OS_QDOS = 12
+  OS_RISCOS = 13
   OS_UNKNOWN = 0xff
   OS_CODE = OS_UNIX
 
@@ -81,6 +113,7 @@ module Zlib
     native_func :inflate,    [:string, :int],       :string, "sp_zlib_inflate"
     native_func :inflate_part, [:string, :int, :int, :string], :string, "sp_zlib_inflate_part"
     native_func :inflate_at, [:int],                :int,    "sp_zlib_inflate_at"
+    native_func :inflate_used, [],                  :int,    "sp_zlib_inflate_used"
     native_func :deflate,    [:string, :int, :int], :string, "sp_zlib_deflate"
     # A Deflate's encoder (Zlib::DeflateState), and the calls on it
     native_func :deflater_run, [:any, :string, :int, :string, :int], :string, "sp_zlib_deflater_run"
@@ -108,12 +141,16 @@ module Zlib
   # The start value is an unsigned long, as CRuby converts it: a negative one
   # wraps, one past 64 bits is a RangeError.
   def crc32(str = "", crc = 0)
+    crc = __int(crc, 0)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if crc.bit_length > 64
+    return 0 if str.nil?
     Native.crc32(str, crc)
   end
 
   def adler32(str = "", adler = 1)
+    adler = __int(adler, 1)
     raise RangeError, "bignum too big to convert into 'unsigned long'" if adler.bit_length > 64
+    return 1 if str.nil?
     Native.adler32(str, adler)
   end
 
@@ -128,7 +165,72 @@ module Zlib
   end
 
   def zlib_version
-    "1.2.11"
+    ZLIB_VERSION
+  end
+
+  # The checksum of two runs of bytes one after the other, from the checksum
+  # of each and the length of the second: zlib's crc32_combine, which
+  # multiplies polynomials modulo the CRC's (bit 31 is x**0).
+  def crc32_combine(crc1, crc2, len2)
+    crc1 = __long(crc1, 64) & 0xffffffff
+    crc2 = __long(crc2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0 if n < 0
+    shift = 0x80000000    # x**0
+    power = 0x00800000    # x**8, a byte
+    while n > 0
+      shift = __crc_multiply(power, shift) if n & 1 == 1
+      power = __crc_multiply(power, power)
+      n >>= 1
+    end
+    __crc_multiply(shift, crc1) ^ crc2
+  end
+
+  def __crc_multiply(a, b)
+    product = 0
+    bit = 0x80000000
+    while bit > 0
+      product ^= b if a & bit != 0
+      b = b & 1 == 1 ? (b >> 1) ^ 0xedb88320 : b >> 1
+      bit >>= 1
+    end
+    product
+  end
+
+  # As crc32_combine; the two halves of an Adler-32 are sums modulo 65521.
+  def adler32_combine(adler1, adler2, len2)
+    adler1 = __long(adler1, 64) & 0xffffffff
+    adler2 = __long(adler2, 64) & 0xffffffff
+    n = __long(len2, 63)
+    return 0xffffffff if n < 0
+    n %= 65521
+    low = (adler1 & 0xffff) + (adler2 & 0xffff) + 65520
+    high = n * (adler1 & 0xffff) % 65521 + (adler1 >> 16) + (adler2 >> 16) + 65521 - n
+    # (zlib takes the modulus off so many times and no more, which shows only
+    # in what no string sums to)
+    low -= 65521 if low >= 65521
+    low -= 65521 if low >= 65521
+    high -= 131042 if high >= 131042
+    high -= 65521 if high >= 65521
+    (low | (high << 16)) & 0xffffffff
+  end
+
+  # A C long, unsigned when it has 64 bits
+  def __long(value, bits)
+    n = if value.is_a?(Integer)
+          value
+        elsif value.is_a?(Float)
+          value.to_i
+        elsif value.respond_to?(:to_int)
+          value.to_int
+        else
+          name = value.nil? || value == true || value == false ? value.inspect : value.class.to_s
+          raise TypeError, "no implicit conversion of #{name} into Integer"
+        end
+    if n.bit_length > bits
+      raise RangeError, "bignum too big to convert into '#{bits == 64 ? "unsigned long" : "long"}'"
+    end
+    n
   end
 
   # A malformed stream answers nil from the C side; the message it left behind
@@ -160,28 +262,61 @@ module Zlib
     raise Error, msg
   end
 
-  # A flush mode as CRuby takes it (FIXNUMARG): nil for the method's
-  # default, else converted to a C int -- to_int, a Float truncated -- so a
-  # larger one is a RangeError and a String a TypeError.
+  # An Integer argument as CRuby converts it: nil for its default, else
+  # to_int, a Float truncated, and a String a TypeError.
+  def __int(value, ifnil)
+    return ifnil if value.nil?
+    return value if value.is_a?(Integer)
+    return value.to_i if value.is_a?(Float)
+    unless value.respond_to?(:to_int, true)   # (a private one will do)
+      raise TypeError, "no implicit conversion of #{value.class} into Integer"
+    end
+    i = value.__send__(:to_int)
+    unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
+      got = Kernel.instance_method(:class).bind_call(i)
+      raise TypeError, "can't convert #{value.class} to Integer (#{value.class}#to_int gives #{got})"
+    end
+    i
+  end
+
+  # A flush mode, a level or a window size as CRuby takes it (FIXNUMARG): a C
+  # int, so a larger one is a RangeError.
   def __flush_mode(mode, ifnil)
-    return ifnil if mode.nil?
-    m = if mode.is_a?(Integer)
-          mode
-        elsif mode.is_a?(Float)
-          mode.to_i
-        elsif mode.respond_to?(:to_int)
-          i = mode.to_int
-          unless Integer === i   # (=== and bind_call: `i` can be a BasicObject)
-            got = Kernel.instance_method(:class).bind_call(i)
-            raise TypeError, "can't convert #{mode.class} to Integer (#{mode.class}#to_int gives #{got})"
-          end
-          i
-        else
-          raise TypeError, "no implicit conversion of #{mode.class} into Integer"
-        end
+    m = __int(mode, ifnil)
     raise RangeError, "integer #{m} too big to convert to 'int'" if m > 2147483647
     raise RangeError, "integer #{m} too small to convert to 'int'" if m < -2147483648
-    m
+    Integer(m)   # typed, so what a stream keeps of it is not boxed
+  end
+
+  # An option of a stream, in the range zlib takes.
+  def __option(value, ifnil, min, max)
+    n = __flush_mode(value, ifnil)
+    raise StreamError, "stream error" if n < min || n > max
+    n
+  end
+
+  def __level(level)
+    __option(level, DEFAULT_COMPRESSION, DEFAULT_COMPRESSION, BEST_COMPRESSION)
+  end
+
+  # A strategy is checked, and then not used (see the note at the top).
+  def __strategy(strategy)
+    __option(strategy, DEFAULT_STRATEGY, 0, 4)
+  end
+
+  # The bytes a stream is handed: a String, or what #to_str answers.
+  def __string(value)
+    return value if value.is_a?(String)
+    if value.nil? || true == value || false == value
+      raise TypeError, "no implicit conversion of #{value.inspect} into String"
+    end
+    unless value.respond_to?(:to_str, true)
+      raise TypeError, "no implicit conversion of #{value.class} into String"
+    end
+    str = value.__send__(:to_str)
+    return str if String === str
+    got = Kernel.instance_method(:class).bind_call(str)
+    raise TypeError, "can't convert #{value.class} to String (#{value.class}#to_str gives #{got})"
   end
 
   # ZStream#avail_out='s size, a C int as CRuby takes it. A negative one
@@ -200,22 +335,24 @@ module Zlib
   end
 
   def inflate(str)
-    raw_inflate(str, MAX_WBITS)
+    raw_inflate(__string(str), MAX_WBITS)
   end
 
   def deflate(str, level = DEFAULT_COMPRESSION)
-    raw_deflate(str, level, MAX_WBITS)
+    raw_deflate(__string(str), __level(level), MAX_WBITS)
   end
 
   def gunzip(str)
-    raw_inflate(str, MAX_WBITS + 16)
+    raw_inflate(__string(str), MAX_WBITS + 16)
   end
 
   # CRuby's Zlib.gzip writes the header GzipWriter writes (the time of the
   # call, XFL 2 at BEST_COMPRESSION and 4 at BEST_SPEED, OS Unix), not
   # libz's, around the same deflate body.
   def gzip(str, level: DEFAULT_COMPRESSION, strategy: nil)
-    lv = level.nil? ? DEFAULT_COMPRESSION : level
+    lv = __level(level)
+    __strategy(strategy)
+    str = __string(str)
     body = raw_deflate(str, lv, -MAX_WBITS)
     t = Time.now.to_i
     xfl = lv == BEST_COMPRESSION ? 2 : (lv == BEST_SPEED ? 4 : 0)
@@ -231,20 +368,24 @@ module Zlib
   # and keeps what the C side needs to go on: the input of the block being
   # read, where in it the last piece stopped, and the last 32K of output,
   # which is as far back as a match reaches.
-  class Inflate
+  class Inflate < ZStream
     WINDOW = 32768
 
     # With a block, the output goes to the block and the call answers nil,
     # as CRuby's does
     def self.inflate(str)
-      out = Zlib.raw_inflate(str, Zlib::MAX_WBITS)
+      out = Zlib.raw_inflate(Zlib.__string(str), Zlib::MAX_WBITS)
       return out unless block_given?
       yield out
       nil
     end
 
     def initialize(window_bits = Zlib::MAX_WBITS)
-      @window_bits = window_bits
+      wbits = Zlib.__option(window_bits, Zlib::MAX_WBITS, -15, 47)
+      # the window's size is the low four bits, 0 for the stream's own
+      bits = wbits < 0 ? -wbits : wbits & 15
+      raise StreamError, "stream error" if bits > 0 && bits < 8
+      @window_bits = wbits
       @stage = :header
       @gzip = false
       @buf = String.new
@@ -252,7 +393,7 @@ module Zlib
       @window = String.new
       @bit = 0
       @resume = 0
-      @check = window_bits < 0 ? 0 : 1
+      @check = wbits < 0 ? 0 : 1
       @total_in = 0
       @total_out = 0
       @closed = false
@@ -284,7 +425,7 @@ module Zlib
 
     def <<(str)
       ready
-      s = str.to_s
+      s = str.nil? ? "" : Zlib.__string(str)
       if finished?
         pass(s)
       else
@@ -318,7 +459,7 @@ module Zlib
     def inflate_output(str)
       ready
       return finish_output if str.nil?
-      s = str.to_s
+      s = Zlib.__string(str)
       if finished?
         pass(s)
         return String.new
@@ -376,7 +517,7 @@ module Zlib
     # never lost here).
     def set_dictionary(dict)
       ready
-      d = dict.to_s.b
+      d = Zlib.__string(dict).b
       raise StreamError, "stream error" if @dict_id.nil?
       raise DataError, "data error" unless Zlib.adler32(d) == @dict_id
       @dict_id = nil
@@ -476,7 +617,7 @@ module Zlib
       size = 0
       unless raw?
         return if @buf.bytesize < 2
-        @gzip = @window_bits >= 24 &&
+        @gzip = @window_bits >= 16 &&
           (@window_bits < 32 || (@buf.getbyte(0) == 0x1f && @buf.getbyte(1) == 0x8b))
         size = @gzip ? gzip_header : zlib_header
         return if size < 0
@@ -636,9 +777,9 @@ module Zlib
   # what CRuby holds in its output buffer: what #<< and #params wrote
   # (answered by the next call), and with a block what has not filled the
   # buffer yet.
-  class Deflate
+  class Deflate < ZStream
     def self.deflate(str, level = Zlib::DEFAULT_COMPRESSION)
-      out = Zlib.raw_deflate(str, level, Zlib::MAX_WBITS)
+      out = Zlib.raw_deflate(Zlib.__string(str), Zlib.__level(level), Zlib::MAX_WBITS)
       return out unless block_given?
       yield out
       nil
@@ -648,13 +789,17 @@ module Zlib
     # (16 + 9..15); anything else is a StreamError, as CRuby raises it.
     def initialize(level = Zlib::DEFAULT_COMPRESSION, window_bits = Zlib::MAX_WBITS,
                    mem_level = Zlib::DEF_MEM_LEVEL, strategy = Zlib::DEFAULT_STRATEGY)
-      unless (window_bits >= -15 && window_bits <= -9) || (window_bits >= 8 && window_bits <= 15) ||
-             (window_bits >= 25 && window_bits <= 31)
+      level = Zlib.__level(level)
+      wbits = Zlib.__flush_mode(window_bits, Zlib::MAX_WBITS)
+      Zlib.__option(mem_level, Zlib::DEF_MEM_LEVEL, 1, Zlib::MAX_MEM_LEVEL)
+      Zlib.__strategy(strategy)
+      unless (wbits >= -15 && wbits <= -9) || (wbits >= 8 && wbits <= 15) ||
+             (wbits >= 25 && wbits <= 31)
         raise StreamError, "stream error"
       end
       @level = level
-      @window_bits = window_bits
-      @z = DeflateState.new(level, window_bits)
+      @window_bits = wbits
+      @z = DeflateState.new(level, wbits)
       @finished = false
       @closed = false
       @started = false
@@ -692,7 +837,7 @@ module Zlib
     # answers, as in CRuby's buffer.
     def <<(str)
       ready
-      s = str.to_s
+      s = str.nil? ? "" : Zlib.__string(str)
       @pending << run(s, Zlib::NO_FLUSH, false) unless s.empty?
       self
     end
@@ -710,7 +855,7 @@ module Zlib
         mode = Zlib::FINISH
         go = true
       else
-        s = str.to_s
+        s = Zlib.__string(str)
         go = mode != Zlib::NO_FLUSH || !s.empty?
       end
       return take(go ? run(s, mode, false) : String.new) unless block_given?
@@ -745,6 +890,8 @@ module Zlib
     # and that output comes ahead of what the next call answers.
     def params(level, strategy)
       ready
+      level = Zlib.__level(level)
+      Zlib.__strategy(strategy)
       out = Native.deflater_params(@z, level)
       Zlib.__raise_code("stream error") if out.nil?
       @total_out += out.bytesize
@@ -759,7 +906,7 @@ module Zlib
     # wherever a block ends; gzip never.
     def set_dictionary(dict)
       ready
-      s = dict.to_s
+      s = Zlib.__string(dict)
       raise StreamError, "stream error" if gzip?
       Zlib.__check_code(Native.deflater_dictionary(@z, s, raw? ? 0 : 1))
       @dict_adler = Zlib.adler32(s, @dict_adler || 1) unless raw? || s.empty?
@@ -927,7 +1074,9 @@ module Zlib
   # GzipReader / GzipWriter over a whole file. CRuby's take an IO; these take
   # a path or an IO, because the block form on a path is what nearly every
   # caller writes and the IO form is one read away.
-  class GzipReader
+  class GzipReader < GzipFile
+    include Enumerable
+
     # The block's value is carried in a local rather than left as the value of
     # `begin ... ensure ... end`. Both are the same Ruby; the second form is
     # one spinel gets wrong today -- a yielding method whose TAIL is a begin/
@@ -937,7 +1086,7 @@ module Zlib
     #   p run { |x| x == 7 }   #=> true
     #   p run { |x| x * 3 }    #=> true, where CRuby says 21
     def self.open(path)
-      r = new(File.open(path.to_s, "rb"))
+      r = new(File.open(path, "rb"))
       return r unless block_given?
       result = nil
       begin
@@ -961,15 +1110,54 @@ module Zlib
       result
     end
 
-    # The whole stream is inflated on first use and read from memory: @data
+    # What the members of `io`, one after another, hold: a binary String, or
+    # with a block nil, once it was handed each line.
+    def self.zcat(io)
+      out = String.new
+      gz = new(io)
+      while true
+        if block_given?
+          gz.each { |line| yield line }
+        else
+          out << gz.read.b
+        end
+        rest = gz.unused
+        break if rest.nil?
+        gz = new(Member.new(rest))
+      end
+      block_given? ? nil : out
+    end
+
+    # What #zcat reads a member after the first from: the bytes left
+    class Member
+      def initialize(bytes)
+        @bytes = bytes
+        @at = 0
+      end
+
+      def read(n = nil)
+        return nil if n && @at >= @bytes.bytesize
+        s = @bytes.byteslice(@at, n || @bytes.bytesize - @at)
+        @at += s.bytesize
+        s
+      end
+    end
+
+    # The header is read and checked at once, as CRuby's; the rest of the
+    # stream is inflated on first use and read from memory: @data
     # is what is left to read (with what #ungetc pushed back in front of
     # @at), @at the read index into it, @pos the position CRuby reports
     # (bytes read less bytes pushed back: -1 after an ungetbyte at the start).
     # CRuby's options (external_encoding:, internal_encoding:, encoding:) are
     # taken and not modelled: the stream reads as the package's Strings do
-    def initialize(io, **options)
+    # What it reads a character, a line or the whole of is text, in the
+    # external encoding (UTF-8 unless one is given); a read of a number of
+    # bytes is binary.
+    def initialize(io, external_encoding: nil, **options)
       @io = io
+      @enc = external_encoding.nil? ? Encoding::UTF_8 : Encoding.find(external_encoding)
       @raw = nil
+      @used = 0
       @inflated = nil
       @data = nil
       @at = 0
@@ -980,6 +1168,46 @@ module Zlib
       @sync = false
       # where the gzip member starts in the IO: rewind goes back there
       @start = io.respond_to?(:pos) ? io.pos : 0
+      # the furthest @pos before bytes were pushed back
+      @top = 0
+      @head = String.new
+      __check_header
+    end
+
+    def __check_header
+      __head(10, "not in gzip format")
+      magic = @head.getbyte(0) == 0x1f && @head.getbyte(1) == 0x8b
+      raise Zlib::GzipFile::Error, "not in gzip format" unless magic
+      how = @head.getbyte(2)
+      raise Zlib::GzipFile::Error, "unsupported compression method #{how}" if how != 8
+      flags = @head.getbyte(3)
+      raise Zlib::GzipFile::Error, "multi-part gzip file is not supported" if flags & 2 != 0
+      raise Zlib::GzipFile::Error, "encrypted gzip file is not supported" if flags & 0x20 != 0
+      if flags & 0xc0 != 0   # (a signed char in CRuby)
+        raise Zlib::GzipFile::Error, "unknown flags 0x#{(flags < 128 ? flags & 0xc0 : 0xffffff00 | (flags & 0xc0)).to_s(16)}"
+      end
+      if flags & 4 != 0
+        __head(2)
+        __head(@head.getbyte(10) | (@head.getbyte(11) << 8))
+      end
+      __head_string if flags & 8 != 0
+      __head_string if flags & 16 != 0
+    end
+
+    # `n` bytes more of the header
+    def __head(n, short = "unexpected end of file")
+      while n > 0
+        s = @io.read(n)
+        raise Zlib::GzipFile::Error, short if s.nil? || s.empty?
+        @head << s.b
+        n -= s.bytesize
+      end
+    end
+
+    # a name or a comment, up to its NUL
+    def __head_string
+      __head(1)
+      __head(1) until @head.getbyte(@head.bytesize - 1) == 0
     end
 
     def __open_check
@@ -988,13 +1216,16 @@ module Zlib
 
     def data
       __open_check
-      @inflated ||= Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+      if @inflated.nil?
+        @inflated = Zlib.raw_inflate(__raw, Zlib::MAX_WBITS + 16)
+        @used = Native.inflate_used
+      end
       @data ||= @inflated
     end
 
     # the compressed bytes, read once
     def __raw
-      @raw ||= @io.read
+      @raw ||= @head + (@io.read || "").b
     end
 
     # bytes taken from the read index on
@@ -1005,6 +1236,22 @@ module Zlib
       out
     end
 
+    def external_encoding
+      @enc
+    end
+
+    def __text(s)
+      s.force_encoding(@enc)
+    end
+
+    # A caller's buffer keeps the encoding it has.
+    def __fill(outbuf, s)
+      enc = outbuf.encoding
+      outbuf.replace(s)
+      outbuf.force_encoding(enc)
+      outbuf
+    end
+
     def read(len = nil, outbuf = nil)
       raise ArgumentError, "negative length #{len} given" if len && len < 0
       d = data
@@ -1013,9 +1260,8 @@ module Zlib
         return nil
       end
       s = len.nil? ? __take(d.bytesize - @at) : __take(len)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      return __fill(outbuf, s) if outbuf
+      len.nil? && !s.empty? ? __text(s) : s
     end
 
     def readpartial(maxlen, outbuf = nil)
@@ -1031,9 +1277,7 @@ module Zlib
         raise EOFError, "end of file reached"
       end
       s = __take(maxlen)
-      return s unless outbuf
-      outbuf.replace(s)
-      outbuf
+      outbuf ? __fill(outbuf, s) : s
     end
 
     def eof?
@@ -1063,6 +1307,7 @@ module Zlib
       @data = @inflated
       @at = 0
       @pos = 0
+      @top = 0
       @lineno = 0
       0
     end
@@ -1086,7 +1331,7 @@ module Zlib
     def getc
       d = data
       return nil if @at >= d.bytesize
-      __take(__utf8_len(d, @at))
+      __text(__take(@enc == Encoding::BINARY ? 1 : __utf8_len(d, @at)))
     end
 
     # the length of the well-formed UTF-8 character at `at`, or 1: the second
@@ -1158,11 +1403,17 @@ module Zlib
       elsif sep.nil?
         e = d.bytesize
       else
-        i = d.byteindex(sep, @at)
+        i = d.byteindex(sep.b, @at)
         e = i ? i + sep.bytesize : d.bytesize
       end
-      e = @at + limit if limit && limit >= 0 && @at + limit < e
-      line = __take(e - @at)
+      if limit && limit >= 0 && @at + limit < e
+        # a limit inside a character takes the whole of it
+        e = @at + limit
+        if limit > 0 && @enc != Encoding::BINARY
+          e += 1 while e < d.bytesize && d.getbyte(e) & 0xc0 == 0x80
+        end
+      end
+      line = __text(__take(e - @at))
       while para && @at < d.bytesize && d.getbyte(@at) == 10
         @at += 1
         @pos += 1
@@ -1198,21 +1449,41 @@ module Zlib
     # push a String's bytes (an Integer: that character, or that byte) back
     # in front of the read position; the reported position goes back too
     def ungetc(c)
-      return nil if c.nil?
-      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)   # an Integer is a byte, as CRuby's
+      return ungetbyte(c) if c.is_a?(Integer)   # an Integer is a byte, as CRuby's
+      unless c.respond_to?(:to_str)
+        raise TypeError, "no implicit conversion of #{c.nil? ? "nil" : c.class} into String"
+      end
+      __unget(c.to_str)
       nil
     end
 
     def ungetbyte(c)
-      return nil if c.nil?
-      __unget(c.is_a?(Integer) ? (c & 0xff).chr : c.to_str)
+      raise TypeError, "no implicit conversion from nil to integer" if c.nil?
+      __unget(c.is_a?(String) ? c.byteslice(0, 1) : (Zlib.__flush_mode(c, 0) & 0xff).chr)
       nil
     end
 
     def __unget(s)
       d = data
-      @data = d.byteslice(0, @at) + s + d.byteslice(@at, d.bytesize - @at)
+      @top = @pos if @pos > @top
+      @data = d.byteslice(0, @at) + s.b + d.byteslice(@at, d.bytesize - @at)
       @pos -= s.bytesize
+    end
+
+    # the CRC-32 of what was read so far
+    def crc
+      __open_check
+      n = @pos > @top ? @pos : @top
+      n > 0 ? Zlib.crc32(@inflated.byteslice(0, n)) : 0
+    end
+
+    # The input past the member's end once all of it was read, nil before
+    # and when there is none. The whole input is read here, where CRuby has
+    # read 2048 bytes at a time: the IO's position goes with it either way.
+    def unused
+      return nil if @closed || !eof?
+      return nil if @used >= __raw.bytesize
+      __raw.byteslice(@used, __raw.bytesize - @used)
     end
 
     # The header's fields: the modification time, the name and comment if it
@@ -1286,17 +1557,16 @@ module Zlib
 
     # closes the IO too, unless #finish already ended the stream (then a no-op)
     def close
-      return nil if @finished
-      __open_check
+      return nil if @closed
       @closed = true
-      @io.close
-      nil
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 
-  class GzipWriter
+  class GzipWriter < GzipFile
     def self.open(path, level = Zlib::DEFAULT_COMPRESSION)
-      w = new(File.open(path.to_s, "wb"), level)
+      w = new(File.open(path, "wb"), level)
       return w unless block_given?
       result = nil
       begin
@@ -1326,7 +1596,8 @@ module Zlib
     # name and comment, XFL for the best/fastest levels, and the OS.
     def initialize(io, level = Zlib::DEFAULT_COMPRESSION, strategy = nil, **options)
       @io = io
-      @level = level.nil? ? Zlib::DEFAULT_COMPRESSION : level
+      @level = Zlib.__level(level)
+      Zlib.__strategy(strategy)
       @z = DeflateState.new(@level, -Zlib::MAX_WBITS)
       @mtime = nil
       @orig_name = nil
@@ -1462,8 +1733,15 @@ module Zlib
       @flush_owed = false
     end
 
-    # With sync on, the write is deflated with SYNC_FLUSH, as CRuby's.
-    def write(str)
+    # Answers how many bytes it wrote. With sync on, each write is deflated
+    # with SYNC_FLUSH, as CRuby's.
+    def write(*strs)
+      size = 0
+      strs.each { |str| size += __write(str) }
+      size
+    end
+
+    def __write(str)
       __open_check
       s = str.to_s
       __pay_flush
@@ -1476,7 +1754,7 @@ module Zlib
     end
 
     def <<(str)
-      write(str)
+      __write(str)
       self
     end
 
@@ -1495,24 +1773,40 @@ module Zlib
       self
     end
 
-    def puts(str = "")
-      s = str.to_s
-      write(s.end_with?("\n") ? s : "#{s}\n")
+    # A line for each argument, an Array's elements each their own.
+    def puts(*args)
+      __write("\n") if args.empty?
+      args.each { |a| __puts(a, []) }
       nil
+    end
+
+    # `within` holds the Arrays being written, to stop at one inside itself
+    def __puts(a, within)
+      list = a.is_a?(Array) ? a : (a.respond_to?(:to_ary) ? a.to_ary : nil)
+      if list.nil?
+        s = a.to_s
+        return __write(s.end_with?("\n") ? s : "#{s}\n")
+      end
+      return __write("[...]\n") if within.any? { |w| w.equal?(list) }
+      within.push(list)
+      list.each { |e| __puts(e, within) }
+      within.pop
+      0
     end
 
     def print(*args)
-      args.each { |a| write(a.to_s) }
+      args.each { |a| __write(a) }
       nil
     end
 
-    def printf(fmt, *args)
-      write(format(fmt, *args))
+    def printf(fmt = (raise ArgumentError, "too few arguments"), *args)
+      __write(format(fmt, *args))
       nil
     end
 
     def putc(c)
-      write(c.is_a?(Integer) ? (c & 0xff).chr : c.to_s.byteslice(0, 1))   # one byte, as CRuby's
+      raise TypeError, "no implicit conversion from nil to integer" if c.nil?
+      __write(c.is_a?(String) ? c.byteslice(0, 1) : (Zlib.__flush_mode(c, 0) & 0xff).chr)   # one byte, as CRuby's
       c
     end
 
@@ -1551,14 +1845,13 @@ module Zlib
       @io
     end
 
-    # finishes the member and closes the IO; a no-op after #finish. (The IO
-    # #finish answers is closed as it comes, with no local between: a local
-    # typed apart from #finish's boxed answer made C that did not compile in
-    # a large program.)
+    # finishes the member and closes the IO, which is the answer; a no-op
+    # after #finish or another #close
     def close
       return nil if @finished
-      finish.close
-      nil
+      finish
+      @io.close if @io.respond_to?(:close)
+      @io
     end
   end
 end

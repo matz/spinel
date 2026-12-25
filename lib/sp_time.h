@@ -157,6 +157,8 @@ const char *sp_timev_to_s_v(sp_Time t);     /* whole seconds only (Time#to_s) */
    calls. The _bang forms change the Time in place and answer it. */
 sp_Time *sp_time_ref(sp_Time v);
 sp_Time *sp_time_dup(const sp_Time *t);
+sp_Time *sp_time_clone(const sp_Time *t);
+void sp_time_modify(const sp_Time *t);   /* FrozenError for a frozen Time */
 sp_Time *sp_time_utc_bang(sp_Time *t);
 sp_Time *sp_time_localtime_bang(sp_Time *t);
 sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off);

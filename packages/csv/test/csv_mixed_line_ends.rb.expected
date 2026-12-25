@@ -1,0 +1,18 @@
+Unquoted fields do not allow new line <"\n"> in line 2.
+New line must be <"\n"> not <"\r\n"> in line 2.
+Unquoted fields do not allow new line <"\r\n"> in line 2.
+New line must be <"\r"> not <"\n"> in line 3.
+Any value after quoted field isn't allowed in line 2.
+Illegal end-of-line sequence outside of a quoted field <"\r\n"> in line 2.
+Illegal end-of-line sequence outside of a quoted field <"\r\n"> in line 2.
+Any value after quoted field isn't allowed in line 1.
+[["a"], ["b"], ["c"]]
+[["a"], ["b"]]
+[["a\r\nb", "\n"], ["c"]]
+[["a"], ["b\nc", nil]]
+[["a"], ["b\r"]]
+[["\"a\"\"b", "c"]]
+["a"]
+Unquoted fields do not allow new line <"\r\n"> in line 2.
+5000
+"Unquoted fields do not allow new line <\"\\n\"> in line 5001."

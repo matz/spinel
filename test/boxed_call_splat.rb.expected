@@ -1,0 +1,18 @@
+"object [3, 4]"
+-1
+12
+"object [3, 4]"
+"object [3, 4]"
+"object [3, 4]"
+ArgumentError: wrong number of arguments (given 2, expected 1)
+"object [1, 3, 4]"
+"object []"
+"object []"
+"object [1, 2, 3]"
+"object [\"x\", :y]"
+"object [1]"
+1
+7
+wrong number of arguments (given 1, expected 2)
+wrong number of arguments (given 3, expected 2)
+[1, 2, 3]

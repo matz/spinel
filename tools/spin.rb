@@ -565,7 +565,7 @@ def newest_native_input(dir, newest, excl)
 end
 
 # Where a package's compiled objects live. Shared across projects and keyed by
-# (package, version, toolchain), so the same package is not rebuilt for every
+# (package, version, commit when fetched from git, toolchain), so the same package is not rebuilt for every
 # consumer.
 #
 # SPIN_NATIVE_CACHE relocates it. Two reasons to want that, both from #4115:
@@ -593,6 +593,9 @@ def native_cache_dir(key)
   Dir.mkdir(d) unless Dir.exist?(d)
   d
 end
+
+# The directory of one package's objects in that cache.
+def native_objs_key(name, dir, version) = name + "-" + version + fetched_rev(dir) + "-" + cc_cache_key
 
 # Compile one package's carried C into the cache; returns the object list
 # of PLAIN (.o) entries only. For each .c, a companion "<stem>_mt.o" is
@@ -660,7 +663,7 @@ def native_objs_for(name, dir, version)
   # spellable as one. A CC of "sccache gcc" or "ccache cc" -- what CI and most
   # developer setups use -- put a space in the path, and the unquoted -o
   # argument below then split into two words at it.
-  odir = native_cache_dir(name + "-" + version + "-" + cc_cache_key)
+  odir = native_cache_dir(native_objs_key(name, dir, version))
   flags_file = File.join(odir,"pkg-config.flags")
   flags_changed = !File.file?(flags_file) || File.read(flags_file) != package_flags
   hdr = spinel_hdr_dir
@@ -1026,6 +1029,14 @@ def gem_version_of(dir)
   v == "" ? "0.0.0" : v
 end
 
+# "-<short sha>" for a package fetched from git, "" for any other directory. One version
+# can name many commits, so what is cached for a package is named by both.
+def fetched_rev(dir)
+  stamp = File.join(dir, ".spin-sha")
+  return "" unless File.exist?(stamp)
+  "-" + File.read(stamp).strip[0, 12].to_s
+end
+
 # Fetch (or reuse) a git source; returns "dir\nversion\nsha".
 def git_fetch(name, url, ref, want_sha)
   pkgs = cache_packages_dir
@@ -1076,9 +1087,9 @@ def git_fetch(name, url, ref, want_sha)
   spin_die("fetch failed: no HEAD sha for " + url) if sha == ""
   spin_die("fetch verify failed: wanted " + want_sha + ", got " + sha) if want_sha != "" && sha != want_sha
   ver = gem_version_of(tmp)
-  final = File.join(pkgs, name + "-" + ver)
+  final = File.join(pkgs, name + "-" + ver + "-" + sha[0, 12].to_s)
   stamp = File.join(final, ".spin-sha")
-  # Someone else may have published this exact version while we fetched. Take
+  # Someone else may have published this exact commit while we fetched. Take
   # theirs rather than removing it: a concurrent caller's `-I` already points
   # inside that directory, and `rm -rf` on it pulled the include path out from
   # under a build that was using it.
@@ -1324,7 +1335,7 @@ class Project
   # The source a carried-C object was compiled from, or "" when there is no
   # telling. A bundled package (the compiler's own packages/) compiles beside
   # its source. A dependency compiles into the shared object cache, one
-  # directory per (package, version, compiler) whose layout mirrors the
+  # directory per native_objs_key whose layout mirrors the
   # package tree -- so the object's path below that directory names its source
   # within the package. `_mt` marks the threaded variant of one source file.
   def native_source_for(obj)
@@ -1335,7 +1346,7 @@ class Project
     return beside if File.exist?(beside)
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      key = "/" + f[0] + "-" + f[2] + "-" + cc_cache_key + "/"
+      key = "/" + native_objs_key(f[0], f[1], f[2]) + "/"
       at = obj.index(key)
       next if at.nil?
       rel = obj[(at + key.length)..-1].to_s
@@ -1353,7 +1364,7 @@ class Project
   def native_source_parts(obj)
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      key = "/" + f[0] + "-" + f[2] + "-" + cc_cache_key + "/"
+      key = "/" + native_objs_key(f[0], f[1], f[2]) + "/"
       at = obj.index(key)
       next if at.nil?
       rel = obj[(at + key.length)..-1].to_s
@@ -1408,7 +1419,7 @@ class Project
       compiler = which(compiler) unless compiler.include?("/")
       helper = File.join(File.dirname(compiler), "spinel-cext-build")
       spin_die("C extension builder is missing: " + helper) unless File.executable?(helper)
-      cache = native_cache_dir("cext-" + fields[0] + "-" + fields[2])
+      cache = native_cache_dir("cext-" + fields[0] + "-" + fields[2] + fetched_rev(fields[1]))
       output_dirs = []
       native_build_libs_for(fields[0],fields[1],fields[2],@dep_features[fields[0]] || "", output_dirs)
       build_output = output_dirs.empty? ? "" : output_dirs[0]
@@ -2189,8 +2200,8 @@ def cmd_test(prj, files, regen, extra)
   nproc = 1 if nproc < 1
   stale = 0
   cached.each { |c| stale += 1 unless c }
-  # The compiler splits a generated unit of 4 MB or more into one part per
-  # core and compiles the parts at once (src/main.c, SPLIT_AUTO_BYTES). Inside
+  # The compiler splits a generated unit of 4 MB or more and compiles its parts
+  # at once, one a core as far as the memory goes (src/main.c, SPLIT_AUTO_BYTES). Inside
   # the slots xargs already fills, that nests: 4 large tests on 4 cores ran
   # 16 cc1 at once, each part re-reading the shared header and holding its
   # own few hundred MB, for no gain on cores that were already busy. When

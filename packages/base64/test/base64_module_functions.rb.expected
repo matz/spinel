@@ -1,0 +1,21 @@
+["YQ==", "YmI=", "Y2Nj"]
+"hello"
+1
+"__4gYQ"
+"\xFF\xFE a"
+[:decode64, :encode64, :strict_decode64, :strict_encode64, :urlsafe_decode64, :urlsafe_encode64]
+false
+private method 'encode64' called for an instance of Token
+undefined method 'unpack1' for nil
+undefined method 'unpack1' for nil
+undefined method 'end_with?' for nil
+no implicit conversion of nil into String
+undefined method 'unpack1' for an instance of Integer
+undefined method 'unpack1' for an instance of Integer
+undefined method 'end_with?' for an instance of Integer
+no implicit conversion of Integer into String
+undefined method 'unpack1' for an instance of Symbol
+undefined method 'unpack1' for an instance of Symbol
+undefined method 'ljust' for an instance of Symbol
+no implicit conversion of Symbol into String
+"cQ==\n"

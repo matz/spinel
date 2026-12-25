@@ -186,11 +186,13 @@ CLASS_TARGETS = {
   "Array"   => %w[new try_convert []],
   "String"  => %w[new try_convert],
   "Integer" => %w[sqrt try_convert],
+  "Complex" => %w[polar rect rectangular],
   "Math"    => %w[sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh
                   atanh log log2 log10 exp hypot ldexp frexp erf erfc gamma lgamma expm1 log1p],
   "Process" => %w[getpriority setpriority getrlimit setrlimit getsid kill clock_gettime clock_getres pid ppid
                   uid gid euid egid setproctitle times spawn waitpid2 wait2 wait waitpid
                   exec last_status],
+  "Module"  => %w[nesting],
   "Regexp"  => %w[new escape quote try_convert last_match union],
   "Random"  => %w[new rand srand bytes new_seed urandom],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],
@@ -211,11 +213,11 @@ CLASS_TARGETS = {
   # arity-only probing is safe here: every call is made with nil arguments,
   # which these constructors and entry points reject before acting
   "Signal"  => %w[signame list trap],
-  "Socket"  => %w[new getaddrinfo getnameinfo pair socketpair gethostname sockaddr_in
+  "Socket"  => %w[new getaddrinfo getnameinfo gethostbyname gethostbyaddr pair socketpair gethostname sockaddr_in
                   unpack_sockaddr_in pack_sockaddr_in sockaddr_un pack_sockaddr_un],
   # (BasicSocket's own class methods; for_fd is ahead of IO.for_fd)
   "BasicSocket" => %w[for_fd do_not_reverse_lookup do_not_reverse_lookup=],
-  "TCPSocket"  => %w[new open],
+  "TCPSocket"  => %w[new open gethostbyname],
   "TCPServer"  => %w[new open],
   "UNIXSocket" => %w[new open],
   "UNIXServer" => %w[new open],

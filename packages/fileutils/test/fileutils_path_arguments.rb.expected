@@ -1,0 +1,15 @@
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+Errno::ENOENT: No such file or directory @ dir_s_mkdir - 
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of nil into String
+[]
+["p/q", "r", "s"]
+["p", "r", "s"]
+["p", "r"]
+["s"]

@@ -1,0 +1,8 @@
+true
+Foo
+Class
+:made
+-1
+true
+true
+"undefined method 'nope' for class '#<Class:Foo>'"

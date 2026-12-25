@@ -1,0 +1,21 @@
+["k/l/m"]
+["a/b/c/"]
+["a", "a/x"]
+Errno::ENOTEMPTY: Directory not empty @ dir_s_rmdir - a
+["new"]
+5
+["new"]
+9
+Errno::ENOENT
+false
+Errno::ENOENT: No such file or directory @ apply2files - gone
+["gone", "a"]
+"40700"
+nil
+nil
+nil
+nil
+nil
+nil
+["n/m"]
+["a", "a/x", "new"]

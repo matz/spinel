@@ -80,6 +80,11 @@ static inline int sp_re_exec_attempt_range_ck(const mrb_regexp_pattern *pat, con
 /* the String methods that take a String or a Regexp: nil is neither, and
    CRuby's TypeError names the String it converts to */
 SP_NORETURN void sp_re_nil_pattern_str(void);
+/* a String taken as a pattern's source (match, match?): nil is TypeError */
+static inline const char *sp_re_pattern_src(const char *s) {
+  if (SP_UNLIKELY(!s)) sp_re_nil_pattern();
+  return s;
+}
 static inline int sp_re_exec_attempt_ck(const mrb_regexp_pattern *pat, const char *str, int64_t len, int64_t start,
                                         int *captures, int captures_size, int binary, int *attempt) {
   if (SP_UNLIKELY(!pat)) sp_re_nil_pattern();
@@ -91,6 +96,20 @@ int re_num_named(const mrb_regexp_pattern *pat);
 const char *re_named_name(const mrb_regexp_pattern *pat, int i, int *group_out);
 int re_named_group(const mrb_regexp_pattern *pat, const char *name);
 int sp_re_name_group(const mrb_regexp_pattern *pat, const char *name, const int *caps, int ncaps);
+/* The positions a search of pat needs room for, two a group. The arrays that
+   take one are sized by it, and hold at least SP_RE_INLINE_CAPS, which is
+   what a saved frame keeps without a block of its own. A Regexp's object
+   starts with this, so each search reads the number with one load. */
+#define SP_RE_INLINE_CAPS 64
+typedef struct { const void *program; int nregs; } sp_re_head;
+static inline int sp_re_ncaps(const mrb_regexp_pattern *pat) {
+  return pat ? ((const sp_re_head *)(const void *)pat)->nregs : SP_RE_INLINE_CAPS;
+}
+/* An array for the nc positions of a search: fixed for up to 31 groups, else
+   on the stack as long as the pattern needs */
+#define SP_RE_CAPS(name, nc) \
+  int name##_fix[SP_RE_INLINE_CAPS]; \
+  int *name = (nc) <= SP_RE_INLINE_CAPS ? name##_fix : (int *)__builtin_alloca(sizeof(int) * (size_t)(nc))
 
 /* `caps` holds ncap*2 positions and lives in the SAME block as the struct, so
    a MatchData costs what its match needs rather than what the widest one
@@ -107,7 +126,12 @@ typedef struct { const char *source; int ncap; const mrb_regexp_pattern *pat; in
    otherwise. (The GC hook marking only the current worker's registers is
    generalized to all workers when N>1 lands.) ---- */
 extern SP_TLS const char *sp_re_captures[10];
-extern SP_TLS int sp_re_caps[64];
+void sp_re_mark_late_groups(void);      /* marks the strings built for groups 10 and up */
+const char *sp_re_capture(sp_int n);   /* group n >= 1 of the last match, or NULL */
+/* The last match's positions: of its first SP_RE_INLINE_CAPS here, and of one
+   with more groups than these hold, all of them in sp_re_positions() */
+extern SP_TLS int sp_re_caps[SP_RE_INLINE_CAPS];
+const int *sp_re_positions(void);
 extern SP_TLS const char *sp_re_last_str;
 extern SP_TLS const mrb_regexp_pattern *sp_re_last_pat;
 extern SP_TLS const char *sp_re_match_str;
@@ -199,7 +223,8 @@ typedef struct {
   const mrb_regexp_pattern *pat;
   uint64_t gen;
   int lit, ncap;
-  int caps[64];
+  int caps[SP_RE_INLINE_CAPS];
+  sp_MatchData *big;   /* the positions, when caps cannot hold them */
 } sp_re_kept_match;
 void sp_re_keep_match(sp_re_kept_match *k);
 void sp_re_put_back_match(const sp_re_kept_match *k);
@@ -253,7 +278,8 @@ sp_MatchData *sp_re_last_matchdata(void);   /* $~ from the TLS match registers *
    path -- including an early `return` -- puts the caller's registers back. */
 typedef struct sp_re_frame {
   const char *captures[10];
-  int caps[64];
+  int caps[SP_RE_INLINE_CAPS];
+  int *caps_big;   /* malloc'd, when caps cannot hold the positions */
   const char *last_str, *match_str, *match_pre, *match_post;
   int last_ncap;
   const mrb_regexp_pattern *last_pat;

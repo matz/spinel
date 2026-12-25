@@ -179,7 +179,7 @@ module URI
     end
 
     def query=(v)
-      return @query = nil if v.nil?
+      return @query = nil unless v
       raise InvalidURIError, "query conflicts with opaque" unless @opaque.nil?
       @query = URI.normalize_query(v)
     end
@@ -265,7 +265,7 @@ module URI
     # components, of this class whatever the scheme -- a Hash (or keywords)
     # by name, or an Array of all nine in #component's order.
     def self.build(args = nil, **kw)
-      h = args.nil? ? kw : args
+      h = args.nil? && !kw.empty? ? kw : args
       if h.is_a?(Array) && h.size == 9
         a = h
         h = {}
@@ -305,7 +305,7 @@ module URI
     # Array of its components after the scheme, in order, or a Hash; the
     # scheme is the class's name.
     def self.components_hash(args, kw)
-      h = args.nil? ? kw : args
+      h = args.nil? && !kw.empty? ? kw : args
       comps = component
       if h.is_a?(Array) && h.size == comps.size - 1
         # built in its own Hash: stored into h, which also holds the
@@ -539,17 +539,28 @@ module URI
       end
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :registry, :path, :opaque, :query, :fragment].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :registry, :path, :opaque, :query, :fragment]
+      COMPONENT
     end
 
     def component
       self.class.component
     end
 
-    # Generic.build from a Hash or the components in order, as CRuby's build2.
+    # build, tried again with the String components percent-escaped where one
+    # of them has a character it may not have.
     def self.build2(args)
       build(args)
+    rescue InvalidComponentError
+      if args.is_a?(Array)
+        build(args.map { |x| x.is_a?(String) ? RFC2396_PARSER.escape(x) : x })
+      else
+        escaped = {}
+        args.each { |k, v| escaped[k] = v.is_a?(String) ? RFC2396_PARSER.escape(v) : v }
+        build(escaped)
+      end
     end
 
     def self.use_registry
@@ -765,8 +776,10 @@ module URI
       80
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query, :fragment].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :query, :fragment]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -818,14 +831,18 @@ module URI
   class FTP < Generic
     attr_reader :typecode
 
+    TYPECODE = ["a", "i", "d"].freeze
+    TYPECODE_PREFIX = ";type="
     DEFAULT_PORT = 21
 
     def self.default_port
       21
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :typecode].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :typecode]
+      COMPONENT
     end
 
     # Keywords, a Hash or [userinfo, host, port, path, typecode]; the path
@@ -906,8 +923,10 @@ module URI
   # A file URI has a host and a path and nothing else: "localhost" and no
   # host are both "", there is no port, and a userinfo cannot be set.
   class File < Generic
+    COMPONENT = [:scheme, :host, :path].freeze
+
     def self.component
-      [:scheme, :host, :path]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -974,8 +993,10 @@ module URI
       80
     end
 
+    COMPONENT = [:scheme, :userinfo, :host, :port, :path, :query].freeze
+
     def self.component
-      [:scheme, :userinfo, :host, :port, :path, :query]
+      COMPONENT
     end
 
     def self.build(args = nil, **kw)
@@ -1008,8 +1029,10 @@ module URI
     HEADER_REGEXP = /\A(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*(?:&(?:%\h\h|[!$'-.0-;@-Z_a-z~])*=(?:%\h\h|[!$'-.0-;@-Z_a-z~])*)*\z/
     EMAIL_REGEXP = /\A[a-zA-Z0-9.!\#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\z/
 
+    COMPONENT = [:scheme, :to, :headers].freeze
+
     def self.component
-      [:scheme, :to, :headers]
+      COMPONENT
     end
 
     # Keywords, a Hash or [to, headers]: +to+ a String or an Array of
@@ -1159,8 +1182,10 @@ module URI
       389
     end
 
+    COMPONENT = [:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions].freeze
+
     def self.component
-      [:scheme, :host, :port, :dn, :attributes, :scope, :filter, :extensions]
+      COMPONENT
     end
 
     # Keywords, a Hash or [host, port, dn, attributes, scope, filter,
@@ -1328,8 +1353,8 @@ module URI
   # with a space as "+", which is what CRuby does here (and what differs from
   # a path escape). The text is walked by byte and copied a run at a time, so
   # the time is linear in its length whatever characters it holds.
-  def self.encode_www_form_component(str)
-    encode_component(str, true)
+  def self.encode_www_form_component(str, enc = nil)
+    encode_component(enc.nil? ? str : form_text(str, enc), true)
   end
 
   # `encode_www_form_component` with a space as "%20", as CRuby's
@@ -1337,9 +1362,29 @@ module URI
   # out in place, rather than a second pass over the encoded text replacing
   # each "+" (every "+" the first pass writes stands for a space, a literal
   # "+" having been escaped to "%2B").
-  def self.encode_uri_component(str)
-    encode_component(str, false)
+  def self.encode_uri_component(str, enc = nil)
+    encode_component(enc.nil? ? str : form_text(str, enc), false)
   end
+
+  # The text transcoded to the encoding named, a character that encoding has
+  # none of written as "&#N;". Binary text is taken as it is.
+  def self.form_text(value, enc)
+    str = value.to_s
+    enc = Encoding.find(enc)
+    return str if str.encoding == Encoding::BINARY || enc == Encoding::BINARY
+    str = str.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+    return str if enc == Encoding::UTF_8
+    out = "".b
+    str.each_char do |c|
+      begin
+        out << c.encode(enc).b
+      rescue Encoding::UndefinedConversionError
+        out << "&##{c.ord};"
+      end
+    end
+    out
+  end
+  private_class_method :form_text
 
   # The percent-encoding shared by the two component encoders above: the
   # unreserved bytes copied a run at a time, a space as "+" with +plus+ and
@@ -1454,14 +1499,14 @@ module URI
   end
 
   # `URI.decode_www_form("a=1&b=x+y")` -> [["a", "1"], ["b", "x y"]]. Keys and
-  # values take the encoding argument, UTF-8 by default. `use__charset_` is not
-  # supported.
+  # values take the encoding argument, UTF-8 by default, or with
+  # use__charset_ the one a `_charset_` pair names.
   def self.decode_www_form(str, enc = Encoding::UTF_8, separator: "&", use__charset_: false, isindex: false)
     raise ArgumentError, "the input of URI.decode_www_form must be ASCII only string" unless str.ascii_only?
-    raise NotImplementedError, "URI.decode_www_form: use__charset_ is not supported" if use__charset_
     raise NotImplementedError, "URI.decode_www_form: an empty separator is not supported" if separator.empty?
     ary = []
     return ary if str.empty?
+    isindex0 = isindex
     pos = 0
     n = str.length
     sl = separator.length
@@ -1484,26 +1529,34 @@ module URI
         end
         isindex = false
       end
+      if use__charset_ && key == "_charset_"
+        named = get_encoding(val)
+        unless named.nil?
+          # the pairs before it are read in that encoding too
+          use__charset_ = false
+          return decode_www_form(str, named, separator: separator, isindex: isindex0)
+        end
+      end
       ary << [decode_www_form_lenient(key, enc), decode_www_form_lenient(val, enc)]
     end
     ary
   end
 
   # `URI.encode_www_form({"a" => 1, "b" => "x y"})` -> "a=1&b=x+y"
-  def self.encode_www_form(pairs)
+  def self.encode_www_form(pairs, enc = nil)
     parts = []
     pairs.each do |k, v|
-      key = encode_www_form_component(k)
+      key = encode_www_form_component(k, enc)
       if v.nil?
         parts << key
       elsif v.respond_to?(:to_ary)
         values = []
         v.to_ary.each do |item|
-          values << (item.nil? ? "" : "#{key}=#{encode_www_form_component(item)}")
+          values << (item.nil? ? "" : "#{key}=#{encode_www_form_component(item, enc)}")
         end
         parts << values.join("&")
       else
-        parts << "#{key}=#{encode_www_form_component(v)}"
+        parts << "#{key}=#{encode_www_form_component(v, enc)}"
       end
     end
     parts.join("&")
@@ -2024,8 +2077,9 @@ module URI
   # a time, as in `percent_decode_bytes`, rather than a one-character String
   # or a format for each byte.
   def self.normalize_query(v)
-    return nil if v.nil?
-    s = v.to_s.delete("\t\r\n")
+    return nil unless v
+    # a value with no #to_str is refused, as CRuby's writers refuse it
+    s = v.to_str.delete("\t\r\n")
     if (m = /%[^0-9A-Fa-f][^0-9A-Fa-f]/.match(s))
       raise InvalidURIError, "invalid percent escape: #{m[0]}"
     end
@@ -2055,8 +2109,8 @@ module URI
   # every byte outside "!".."~" as "%XX", copied a run at a time as
   # `normalize_query` copies.
   def self.normalize_fragment(v)
-    return nil if v.nil?
-    b = v.to_s.delete("\t\r\n").b
+    return nil unless v
+    b = v.to_str.delete("\t\r\n").b
     n = b.bytesize
     out = String.new
     run = 0
@@ -2252,6 +2306,14 @@ module URI
     RFC2396_PARSER.make_regexp(schemes)
   end
 
+  # URI()'s argument: a URI as it is, a String or what converts to one parsed.
+  def self.from_argument(uri)
+    return uri if uri.is_a?(Generic)
+    str = String.try_convert(uri)
+    raise ArgumentError, "bad argument (expected URI object or URI string)" if str.nil?
+    parse(str)
+  end
+
   # #merge's argument: a URI as it is, a String parsed.
   def self.for_merge(oth)
     if oth.is_a?(Generic)
@@ -2341,6 +2403,6 @@ module URI
 end
 
 # `URI("https://example.com/x")` -- the Kernel method every caller writes.
-def URI(str)
-  str.is_a?(URI::Generic) ? str : URI.parse(str)
-end
+def URI(uri) = URI.from_argument(uri)
+
+def Kernel.URI(uri) = URI.from_argument(uri)

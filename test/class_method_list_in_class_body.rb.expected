@@ -1,0 +1,32 @@
+[:a]
+[:a]
+[:a]
+true
+false
+[]
+[]
+[]
+[:b]
+[:b]
+[:b]
+false
+true
+true
+[:b, :c=]
+[:b, :c=]
+[:b, :c=]
+[:a]
+[:b, :c=]
+[:a]
+[:b, :c=]
+[true, true, true]
+[true, true, true]
+[false, false, false]
+[false, false, false]
+[false, false, false]
+[true, true, true]
+[true, true, true]
+[true, true, true]
+true
+true
+true

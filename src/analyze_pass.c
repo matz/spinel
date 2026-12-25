@@ -1241,6 +1241,11 @@ int infer_param_hash_value(Compiler *c) {
       if (lv->body_write != TY_UNKNOWN && ty_unify(hv, lv->body_write) != hv) continue;
       if (cur == TY_POLY && param_gets_other_hash_arg(c, sc, p, hv)) continue;
       if (empty_hash_default && !seedable) {
+        /* a kind of any key that the parameter's group gave it
+           (join_container_alias_groups) stays: another slot of the group
+           holds the same `{}`, so narrowed here it was joined back the next
+           round, and the two went on to the round cap */
+        if (cur == lv->ctr_join && ty_hash_key(cur) == TY_POLY) continue;
         /* only the key mismatch, and keep whatever value type is already
            settled unless the writes are more specific */
         if (ty_hash_key(cur) != kt) {

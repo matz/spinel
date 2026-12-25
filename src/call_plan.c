@@ -18198,6 +18198,8 @@ static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *q
   if (elab_name_has_undef(c, qm) || cplan_undefined(c, oc, 0, qm) || ver_chain_slot(c, oc, 0, qm)->removed ||
       name_list_has(c->classes[oc].removes, c->classes[oc].nremoves, qm) || elab_history_versions(c, oc, 0, qm, vs, 2) > 1)
     return 0;
+  /* (a method moved to Object from a guard class's reopening is that class's only: root_guard_admits) */
+  if (root_guard_marked(c, qm) && !root_guard_admits(c, oc, qm, ci >= 0 ? refl_builtin_root(c, ci) : rn)) return 0;
   mtab_enter(c);
   int own = call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0;
   mtab_leave(c);

@@ -32,8 +32,9 @@ int refl_note(ReflNames *r, const char *m, int show) {
    private where the list runs) stays hidden. */
 static void refl_note_row(ReflNames *r, const char *m, int show) {
   if (refl_note(r, m, show)) { r->show[r->n - 1] |= REFL_ROW; return; }
+  /* (a builtin row's name answers from the row, so not from Object where a reopened Object's def noted it: REFL_OBJ off) */
   for (int i = 0; i < r->n; i++)
-    if (sp_streq(r->v[i], m) && (r->show[i] & REFL_SHOWN)) r->show[i] |= REFL_ROW;
+    if (sp_streq(r->v[i], m) && (r->show[i] & REFL_SHOWN)) r->show[i] = (unsigned char)((r->show[i] | REFL_ROW) & ~REFL_OBJ);
 }
 /* See codegen_call_arms.h. */
 void refl_at(ReflNames *r, int id, int cls, unsigned side) {
@@ -173,20 +174,26 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
       int k = comp_core_class(c, roots[u]);
       if (k >= 0) refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
     }
-  } else if (bk < 0) {
+  } else if (bk < 0 && r->at) {
     /* (the public forms: a reopened Object's own methods that the chain does not reach and that the class
        inherits (cplan_object_def_reaches), at Object's visibility and presence where the list runs: the plan asks
-       Object of each, REFL_OBJ) */
+       Object of each, REFL_OBJ; not in a list made with no call to ask at, such as a boxed value's table, which
+       would show such a name before its def runs) */
     /* (only the names shown: one noted hidden here would hide a builtin row of the name that the rows below show) */
     int k = comp_core_class(c, CORE_OBJECT);
     if (k >= 0) {
       ReflNames o = { 0 };
       refl_at(&o, r->at - 1, k, r->at_side);
-      if (!r->at) o.at = 0;
       refl_own_instance_methods(c, k, pub, prot, priv, 1, &o);
-      for (int i = 0; i < o.n; i++)
-        if ((o.show[i] & REFL_SHOWN) && cplan_object_def_reaches(c, cid, o.v[i]) && refl_note(r, o.v[i], 1))
-          r->show[r->n - 1] |= REFL_OBJ;
+      /* (and only a name whose presence the plan answers where the list runs, or its cells tell: where it keeps
+         the final table's answer (PR_TABLE), a name listed there would show before its def runs) */
+      for (int i = 0; i < o.n; i++) {
+        CplanPresence pr;
+        if (!(o.show[i] & REFL_SHOWN) || !cplan_object_def_reaches(c, cid, o.v[i]) ||
+            cplan_presence(c, r->at - 1, k, 0, o.v[i], &pr) == PR_TABLE)
+          continue;
+        if (refl_note(r, o.v[i], 1)) r->show[r->n - 1] |= REFL_OBJ;
+      }
       refl_free(&o);
     }
   }

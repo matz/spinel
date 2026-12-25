@@ -53,6 +53,7 @@ static sp_RbVal mk_strbuf(void *h)  { sp_RbVal r; r.tag = SP_TAG_OBJ; r.cls_id =
 static sp_RbVal mk_bigint(void *p)  { sp_RbVal r; r.tag = SP_TAG_BIGINT; r.cls_id = 0; r.v.p = p; return r; }
 static sp_float poly_f(sp_RbVal v) { return v.tag == SP_TAG_FLT ? v.v.f : (sp_float)v.v.i; }
 static sp_int   poly_i(sp_RbVal v) { return v.tag == SP_TAG_INT ? v.v.i : (sp_int)v.v.f; }
+const char *sp_poly_class_name(sp_RbVal v);  /* sp_poly.c: a builtin's own class name */
 
 static void mar_raise(const char *cls, const char *msg) {
   if (sp_marshal_v.raise) sp_marshal_v.raise(cls, msg);
@@ -317,6 +318,26 @@ static int sp_mar_seen(sp_mar_buf *b, void *ptr) {
   b->nl++;
   return 0;
 }
+/* Keep v until the dump ends. */
+static void sp_mar_keep(sp_mar_buf *b, sp_RbVal v) {
+  if (b->nk == b->ck) {
+    size_t nc = b->ck * 2;
+    if (nc < b->ck || nc > SIZE_MAX / sizeof(sp_RbVal)) sp_oom_die();
+    int first = b->kept == b->kept0;
+    sp_RbVal *nv = (sp_RbVal *)realloc(first ? NULL : b->kept, nc * sizeof(sp_RbVal));
+    if (!nv) sp_oom_die();
+    if (first) memcpy(nv, b->kept0, sizeof b->kept0);
+    b->kept = nv;
+    b->ck = nc;
+  }
+  b->kept[b->nk++] = v;
+}
+/* sp_mar_seen of an object, which the writer keeps. */
+static int sp_mar_seen_obj(sp_mar_buf *b, sp_RbVal v) {
+  if (sp_mar_seen(b, v.v.p)) return 1;
+  if (v.v.p) sp_mar_keep(b, v);
+  return 0;
+}
 static void sp_mar_w_string(sp_mar_buf *b, const char *bytes, size_t len, int binary, void *identity);
 /* Is `ptr` written already (sp_mar_seen, without taking an id)? */
 static int sp_mar_written(sp_mar_buf *b, void *ptr) {
@@ -497,9 +518,21 @@ void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar) {
   const char *m = sp_exc_msg_text(e);
   sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, 2 + nivar);
   sp_mar_sym(b, "mesg");
-  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : (void *)m);
+  if (m) sp_mar_w_string(b, m, sp_str_byte_len(m), sp_str_is_binary(m), e->msg_h ? e->msg_h : m == e->msg ? (void *)m : NULL);
   else sp_mar_b(b, '0');
   sp_mar_sym(b, "bt"); { sp_StrArray *bt = sp_exc_backtrace(e); sp_mar_w(b, bt ? sp_box_str_array(bt) : mk_nil()); }
+}
+void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str) {
+  if (str.tag != SP_TAG_OBJ || str.cls_id != SP_BUILTIN_STRBUF) mar_raise("TypeError", "_dump() must return string");
+  sp_String *h = (sp_String *)str.v.p;
+  int bin = h && h->binary;
+  if (!bin) sp_mar_b(b, 'I');
+  sp_mar_b(b, 'u'); sp_mar_sym(b, cls);
+  sp_mar_bytes(b, h ? h->data : "", h ? (size_t)h->len : 0);
+  if (!bin) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, h && h->ascii_name ? 'F' : 'T'); }
+}
+void sp_mar_w_link(sp_mar_buf *b, void *p) {
+  if (!sp_mar_written(b, p)) sp_mar_seen(b, p);
 }
 void sp_mar_w_body(sp_mar_buf *b, sp_RbVal v) {
   if (sp_json_kind_fn(v) == 2) { sp_mar_w_hash(b, v); return; }
@@ -555,7 +588,8 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     int k = sp_bsub_cls_fn(v);
     if (k >= 0) {
       /* (a Time subclass instance takes its link id after its record, sp_mar_w_time_tail) */
-      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen(b, v.v.p)) return;
+      if (v.cls_id == SP_BUILTIN_TIME ? sp_mar_written(b, v.v.p) && sp_mar_seen(b, v.v.p) : sp_mar_seen_obj(b, v)) return;
+      if (v.cls_id == SP_BUILTIN_TIME) sp_mar_keep(b, v);
       if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, k, v.v.p))
         mar_raise("TypeError", "no marshal_dump is defined for this object");
       return;
@@ -592,10 +626,11 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
     case SP_TAG_OBJ:
       if (v.cls_id == SP_BUILTIN_STRBUF) {
         sp_String *h = (sp_String *)v.v.p;
+        if (h) sp_mar_keep(b, v);
         sp_mar_w_string(b, h ? h->data : "", h ? (size_t)h->len : 0, h && h->binary, h);
       }
       else if (v.cls_id == SP_BUILTIN_COMPLEX) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         const sp_Complex *c = (const sp_Complex *)v.v.p;
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Complex");
         sp_mar_seen(b, NULL);
@@ -608,7 +643,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
         sp_mar_w(b, im);
       }
       else if (v.cls_id == SP_BUILTIN_RATIONAL) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_int *q = (sp_int *)v.v.p;  /* sp_Rational = {num, den} */
         sp_mar_b(b, 'U'); sp_mar_sym(b, "Rational");
         sp_mar_seen(b, NULL);
@@ -617,35 +652,36 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       }
       else if (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
                v.cls_id == SP_BUILTIN_TIME_RANGE) {
-        if (sp_mar_seen(b, v.v.p)) break;
+        if (sp_mar_seen_obj(b, v)) break;
         sp_mar_w_range(b, v);
       }
-      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) sp_mar_w_time(b, v);
+      else if (v.cls_id == SP_BUILTIN_TIME && v.v.p) { sp_mar_keep(b, v); sp_mar_w_time(b, v); }
       else {
         int kind = sp_json_kind_fn ? sp_json_kind_fn(v) : 0;
         if (kind == 1) {  /* array */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_body(b, v);
         }
         else if (kind == 2) {  /* hash */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           sp_mar_w_hash(b, v);
         }
         else if (v.cls_id == SP_BUILTIN_EXCEPTION) {
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (sp_marshal_v.exceptions && sp_marshal_v.obj_dump && sp_marshal_v.obj_dump(b, v.cls_id, v.v.p)) break;
           sp_mar_w_exc_head(b, sp_exc_class_name((sp_Exception *)v.v.p), v.v.p, 0);
         }
         else if (v.cls_id >= 0) {  /* user object */
-          if (sp_mar_seen(b, v.v.p)) break;
+          if (sp_mar_seen_obj(b, v)) break;
           if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, v.cls_id, v.v.p))
             mar_raise("TypeError", "no marshal_dump is defined for this object");
         }
-        else mar_raise("TypeError", "no marshal_dump is defined for this object");
+        /* (a builtin the format has no record for: CRuby's words, naming its class) */
+        else mar_raise("TypeError", sp_sprintf("no _dump_data is defined for class %s", sp_poly_class_name(v)));
       }
       break;
     case SP_TAG_BIGINT: {
-      if (sp_mar_seen(b, v.v.p)) break;
+      if (sp_mar_seen_obj(b, v)) break;
       sp_Bigint *bg = (sp_Bigint *)v.v.p;
       size_t blen = sp_bigint_byte_len(bg);
       if (blen > SIZE_MAX - 2) sp_oom_die();
@@ -668,6 +704,7 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       /* (an id is no heap address: odd, so no object's link takes it) */
       void *key = v.cls_id == SP_CLASS_BY_NAME ? (void *)v.v.s : (void *)(uintptr_t)(((uint64_t)(uint32_t)v.v.i << 3) | 1);
       if (sp_mar_seen(b, key)) break;
+      sp_mar_keep(b, v);
       if (!sp_marshal_v.cls_name) mar_raise("TypeError", "unsupported value for Marshal.dump");
       int mod = 0;
       const char *shown = "";
@@ -681,9 +718,25 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
       mar_raise("TypeError", "unsupported value for Marshal.dump");
   }
 }
+/* The writers at work, in each thread, as sp_mar_active has the readers;
+   the lock is for both lists. */
+static sp_mar_buf *sp_mar_writers = NULL;
+#ifdef SP_THREADS
+static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
+#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
+#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
+#else
+#define SP_MAR_LOCK()   ((void)0)
+#define SP_MAR_UNLOCK() ((void)0)
+#endif
 /* Free a writer's heap buffers (output bytes, symbol table, object-link table)
    and the writer struct itself. */
 static void sp_mar_buf_done(sp_mar_buf *b) {
+  SP_MAR_LOCK();
+  for (sp_mar_buf **pp = &sp_mar_writers; *pp; pp = &(*pp)->prev)
+    if (*pp == b) { *pp = b->prev; break; }
+  SP_MAR_UNLOCK();
+  if (b->kept != b->kept0) free(b->kept);
   free(b->wsyms);
   free(b->sym_pool);
   free(b->p);
@@ -704,6 +757,10 @@ const char *sp_marshal_dump(sp_RbVal v) {
     sp_exc_arm(jb);
     sp_mar_buf *w = (sp_mar_buf *)calloc(1, sizeof *w);
     if (!w) sp_oom_die();
+    w->kept = w->kept0; w->ck = sizeof w->kept0 / sizeof *w->kept0;
+    SP_MAR_LOCK();
+    w->prev = sp_mar_writers; sp_mar_writers = w;
+    SP_MAR_UNLOCK();
     b = w;
     sp_mar_b(w, 4); sp_mar_b(w, 8);  /* major.minor = 4.8 */
     sp_mar_w(w, v);
@@ -760,20 +817,14 @@ typedef struct sp_mar_rd_s {
    (#11845). Nothing in the locked regions allocates, so no thread waits
    there on a collection. */
 static sp_mar_rd *sp_mar_active = NULL;
-#ifdef SP_THREADS
-static pthread_mutex_t sp_mar_lock = PTHREAD_MUTEX_INITIALIZER;
-#define SP_MAR_LOCK()   sp_mutex_rt_lock(&sp_mar_lock)
-#define SP_MAR_UNLOCK() sp_mutex_rt_unlock(&sp_mar_lock)
-#else
-#define SP_MAR_LOCK()   ((void)0)
-#define SP_MAR_UNLOCK() ((void)0)
-#endif
 void sp_marshal_mark_active(void) {
   for (sp_mar_rd *r = sp_mar_active; r; r = r->prev) {
     sp_mark_string(r->s);
     for (int i = 0; i < r->nobj; i++) sp_mark_rbval(r->objs[i]);
     for (int i = 0; i < r->nob; i++) { sp_mark_rbval(r->ob_v[i]); sp_mark_rbval(r->ob_iv[i]); }
   }
+  for (sp_mar_buf *b = sp_mar_writers; b; b = b->prev)
+    for (size_t i = 0; i < b->nk; i++) sp_mark_rbval(b->kept[i]);
 }
 static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
 static long sp_mar_rlong(sp_mar_rd *r) {
@@ -793,6 +844,13 @@ static long sp_mar_rlong(sp_mar_rd *r) {
     x |= (long)sp_mar_rb(r) << (8 * i);
   }
   return x;
+}
+/* sp_mar_rlong of a count that must be there: CRuby's ArgumentError where the stream ends in it */
+static long sp_mar_rcount(sp_mar_rd *r) {
+  int c = r->pos < r->len ? (signed char)r->s[r->pos] : 0;
+  size_t more = c >= -4 && c <= 4 ? (size_t)(c < 0 ? -c : c) : 0;
+  if (r->pos >= r->len || r->len - r->pos - 1 < more) mar_raise("ArgumentError", "marshal data too short");
+  return sp_mar_rlong(r);
 }
 static char *sp_mar_rstr(sp_mar_rd *r, long n) {
   if (n < 0) n = 0;
@@ -912,6 +970,33 @@ static sp_RbVal sp_mar_r_bsub(sp_mar_rd *r, int ivars) {
 static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
   sp_RbVal clssym = sp_mar_r0(r);
   const char *cn = (clssym.tag == SP_TAG_SYM && sp_sym_name_fn) ? sp_sym_name_fn((sp_sym)clssym.v.i) : "";
+  /* a class of the program's with a _load: the String, its encoding from
+     the ivars beside it (binary with none), handed to _load; the answer
+     takes its link id after, as CRuby registers it */
+  if (sp_marshal_v.userdef_has && sp_marshal_v.userdef_has(cn)) {
+    long n = sp_mar_rcount(r);
+    if (n < 0 || (size_t)n > r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+    sp_String *s = sp_String_new_inline_len(r->s + r->pos, n);
+    r->pos += (size_t)n;
+    sp_RbVal str = mk_strbuf(s); SP_GC_ROOT_RBVAL(str);
+    int enc = SP_STR_BINARY;
+    long niv = ivars ? sp_mar_rcount(r) : 0;
+    for (long i = 0; i < niv; i++) {
+      sp_RbVal k = sp_mar_r0(r); SP_GC_ROOT_RBVAL(k);
+      sp_RbVal val = sp_mar_r(r);
+      const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+      /* (:E true is UTF-8 and false US-ASCII; :encoding names another) */
+      if (!strcmp(kn, "E")) enc = val.tag == SP_TAG_BOOL && !val.v.b ? SP_STR_US_ASCII : SP_STR_UTF8;
+      else if (!strcmp(kn, "encoding")) {
+        const char *en = sp_rbval_string_bytes(val);
+        enc = en && (!strcasecmp(en, "ASCII-8BIT") || !strcasecmp(en, "BINARY")) ? SP_STR_BINARY : SP_STR_UTF8;
+      }
+    }
+    sp_String_force_encoding(s, enc);
+    sp_RbVal v = sp_marshal_v.userdef_load(cn, str);
+    int id = sp_mar_reg(r);
+    return r->objs[id] = v;
+  }
   /* (another class's record is a Time subclass's: an instance of the program's class of the name, made
      before the record is read, as CRuby finds the class first, which takes its own ivars (`@`) after it) */
   int sub = strcmp(cn, "Time") != 0;
@@ -924,7 +1009,7 @@ static sp_RbVal sp_mar_r_user(sp_mar_rd *r, int ivars) {
     sv = sp_marshal_v.obj_load ? sp_marshal_v.obj_load(cn, mk_nil(), uiv, &ok) : mk_nil();
     char em[320];
     if (!ok) { snprintf(em, sizeof em, "undefined class/module %.256s", cn); mar_raise("ArgumentError", em); }
-    /* (another class of the program's: its own _load is not run) */
+    /* (another class of the program's, one with no _load) */
     if (sv.tag != SP_TAG_OBJ || sv.cls_id != SP_BUILTIN_TIME || !sv.v.p || !sp_bsub_cls_fn || sp_bsub_cls_fn(sv) < 0)
       mar_raise("ArgumentError", "unsupported user class in Marshal.load");
   }
@@ -1588,7 +1673,14 @@ sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, vo
     r->prev = sp_mar_active; sp_mar_active = r;
     SP_MAR_UNLOCK();
     rd = r;
-    if (r->len >= 2) r->pos = 2;  /* skip the 4.8 version header */
+    /* the 4.8 version header: another major, or a later minor, is CRuby's
+       TypeError naming both */
+    if (r->len < 2) mar_raise("ArgumentError", "marshal data too short");
+    { int major = (unsigned char)r->s[0], minor = (unsigned char)r->s[1];
+      if (major != 4 || minor > 8)
+        mar_raise("TypeError", sp_sprintf("incompatible marshal file format (can't be read)\n"
+                                          "\tformat version 4.8 required; %d.%d given", major, minor)); }
+    r->pos = 2;
     sp_RbVal v = sp_mar_r(r);
     SP_GC_ROOT_RBVAL(v);
     sp_mar_memo_check(r, &v);

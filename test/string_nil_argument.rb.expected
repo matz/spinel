@@ -1,0 +1,58 @@
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+wrong argument type nil (expected Regexp)
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+no implicit conversion of nil into String
+wrong argument type nil (expected Regexp)
+#<MatchData "b">
+true
+"ac"
+"abcb"
+"abc"
+"abcb"
+"axcx"
+"abcb"
+undefined method 'match' for nil
+undefined method 'match?' for nil

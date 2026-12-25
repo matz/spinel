@@ -1,0 +1,9 @@
+true
+false
+NoMethodError
+true
+false
+String
+true
+false
+[:known, :orig, :same, :text]

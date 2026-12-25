@@ -1,0 +1,41 @@
+[:own, [4], 0, 0]
+[:own, [5], 0, 0]
+[:job, [4]]
+[:job, [5]]
+[:go, 4]
+[:go, 5]
+[:own, [], 0, 0]
+[:own, [1, 2], 0, 0]
+[:own, [1, 2], 0, 0]
+[:own, [4], 5, 0]
+[:own, [], 0, 1]
+2
+NoMethodError
+[:own, [7], 0, 0]
+PR
+aPRbPR
+PR
+PR
+3
+PR
+PR-3
+PR
+PR
+PR
+PR
+PI
+[PI]
+{a: PI}
+[PI, 3]
+PI
+PI
+PI
+"PR"
+"PR"
+"[]"
+"[PR]"
+["", "nil"]
+["PR", "PI"]
+""
+""
+"nil"

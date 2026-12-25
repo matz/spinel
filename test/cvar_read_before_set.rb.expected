@@ -1,0 +1,16 @@
+NameError
+"uninitialized class variable @@a in M"
+:@@a
+"method"
+1
+0
+[1, "two"]
+"uninitialized class variable @@list in Box"
+[1]
+[1]
+"uninitialized class variable @@s in Box"
+"s"
+2
+"uninitialized class variable @@c in Cond"
+:set
+3

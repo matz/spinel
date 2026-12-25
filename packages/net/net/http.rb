@@ -549,6 +549,7 @@ module Net
       @message = message
       @body = body
       @body_reader = nil
+      @body_sock = nil
       @decode_content = false
       @read = false
       @body_unavailable = headers.nil?
@@ -560,10 +561,48 @@ module Net
       end
     end
 
-    def reading_body(reader, decode_content)
+    # The session (Net::HTTP) the body is read from when it is asked for.
+    def __body_from(reader, decode_content)
       @body_reader = reader
       @decode_content = decode_content
       @body_unavailable = reader.nil?
+    end
+
+    # CRuby's: the body comes from sock (a Net::BufferedIO) for the length of
+    # the block and is read by the end of it. It answers the body, nil when
+    # the request's method or the response's class has none.
+    def reading_body(sock, reqmethodallowbody)
+      @body_sock = reqmethodallowbody && self.class.body_permitted? ? sock : nil
+      @body_unavailable = false
+      begin
+        yield
+        body
+      ensure
+        @body_sock = nil
+      end
+    end
+
+    # The body off sock, framed as the headers say (CRuby's read_body_0).
+    def __read_sock_body(sock, dest)
+      if chunked?
+        loop do
+          line = sock.readline
+          hex = line.slice(/[0-9a-fA-F]+/)
+          raise HTTPBadResponse, "wrong chunk size line: #{line}" if hex.nil?
+          break if hex.hex == 0
+          dest << sock.read(hex.hex)
+          sock.read(2)
+        end
+        nil until sock.readline.empty?
+      elsif (len = content_length || range_length)
+        dest << sock.read(len)
+      else
+        dest << sock.read_all
+      end
+    end
+
+    def inspect
+      "#<#{self.class} #{@code} #{@message} readbody=#{@read}>"
     end
 
     def body
@@ -577,7 +616,11 @@ module Net
       end
       raise ArgumentError, "both arg and block given for HTTP method" if dest && block
       raise IOError, "attempt to read body out of block" if @body_unavailable
-      if !@body_reader.nil? || (!@body.nil? && (dest || block))
+      if !@body_sock.nil?
+        out = block.nil? ? (dest || String.new) : ReadAdapter.new(block)
+        __read_sock_body(@body_sock, out)
+        @body = out
+      elsif !@body_reader.nil? || (!@body.nil? && (dest || block))
         out = block.nil? ? (dest || String.new) : ReadAdapter.new(block)
         if @body_reader.nil?
           out << @body
@@ -742,7 +785,7 @@ module Net
     end
 
     def body_stream=(io)
-      @body = ""
+      @body = nil
       @body_stream = io
     end
 
@@ -750,6 +793,10 @@ module Net
       @request_has_body = request_has_body
       @response_has_body = response_has_body
       __init_request(method, path, initheader)
+    end
+
+    def inspect
+      "#<#{self.class} #{@method}>"
     end
 
     def request_body_permitted? = @request_has_body
@@ -765,10 +812,11 @@ module Net
     # the request already holds; a request that permits a body and has none
     # gets an empty one.
     def set_body_internal(str)
-      if !str.nil? && (!@body.empty? || !@body_stream.nil?)
+      if !str.nil? && (!@body.nil? || !@body_stream.nil?)
         raise ArgumentError, "both of body argument and HTTPRequest#body set"
       end
       self.body = str unless str.nil?
+      self.body = "" if @body.nil? && @body_stream.nil? && request_body_permitted?
       nil
     end
 
@@ -790,9 +838,9 @@ module Net
         sock.write("0\r\n\r\n") if chunked?
         return nil
       end
-      # An unset body is "" here (nil in CRuby), and goes out without one.
-      self["content-length"] = @body.bytesize.to_s unless @body.empty?
-      sock.write(__exec_header(ver, path) + @body)
+      body = @body
+      self["content-length"] = body.bytesize.to_s unless body.nil?
+      sock.write(__exec_header(ver, path) + body.to_s)
       nil
     end
 
@@ -823,7 +871,7 @@ module Net
         (path.nil? || path.to_s.empty?) ? "/" : path.to_s
       end
       @header = {}
-      @body = ""
+      @body = nil
       @body_stream = nil
       @decode_content = false
       # CRuby's initialize_http_header strips each value and so raises
@@ -1045,8 +1093,11 @@ module Net
     def self.version_1_2 = true
     def self.version_1_2? = true
     def self.version_1_1? = false
-    def self.is_version_1_2? = true
-    def self.is_version_1_1? = false
+
+    class << self
+      alias is_version_1_1? version_1_1?
+      alias is_version_1_2? version_1_2?
+    end
 
     def self.default_port = 80
     def self.http_default_port = 80
@@ -1230,6 +1281,10 @@ module Net
       @started
     end
 
+    def inspect
+      "#<#{self.class} #{@address}:#{@port} open=#{started?}>"
+    end
+
     # Net::HTTP.start(host, port, use_ssl: true) { |http| ... }
     # `ipaddr:` is the connect target; `Host:` and the TLS hostname stay
     # `address`. `nil` reads as unset, which is what CRuby's default is.
@@ -1244,21 +1299,27 @@ module Net
       http.open_timeout = open_timeout
       http.read_timeout = read_timeout
       http.write_timeout = write_timeout
+      return http.start unless block_given?
       http.start { |h| yield h }
     end
 
-    # Net::HTTP.get(uri, headers) -> the body String.
-    def self.get(uri, headers = nil)
-      get_response(uri, headers).body
+    # Net::HTTP.get(uri, headers) or (host, path, port) -> the body String.
+    def self.get(uri_or_host, path_or_headers = nil, port = nil)
+      get_response(uri_or_host, path_or_headers, port).body
     end
 
-    # Net::HTTP.get_response(uri, headers) -> HTTPResponse.
-    def self.get_response(uri, headers = nil)
-      u = URI(uri)
+    # Net::HTTP.get_response(uri, headers) or (host, path, port) ->
+    # HTTPResponse.
+    def self.get_response(uri_or_host, path_or_headers = nil, port = nil, &block)
+      if path_or_headers.is_a?(String)
+        return new(uri_or_host.to_s, port || 80).start { |h| h.request_get(path_or_headers, &block) }
+      end
+      headers = path_or_headers
+      u = URI(uri_or_host)
       https = u.scheme == "https"
       http = new(u.host, u.port)
       http.use_ssl = https
-      http.start { |h| h.request(HTTPRequest.new("GET", u.request_uri, headers)) }
+      http.start { |h| h.request(HTTPRequest.new("GET", u.request_uri, headers), &block) }
     end
 
     def self.post(uri, body, headers = nil)
@@ -1525,8 +1586,14 @@ module Net
     end
     private :send_entity
 
+    # A constant, not a literal in the signature: where some caller hands the
+    # request classes a Hash of mixed keys, the literal widened with them and
+    # the parameter did not, and every one-argument delete was refused.
+    DELETE_HEADERS = { "Depth" => "Infinity" }.freeze
+    private_constant :DELETE_HEADERS
+
     # Sends Depth: Infinity unless headers are given, as in CRuby.
-    def delete(path, headers = { "Depth" => "Infinity" })
+    def delete(path, headers = DELETE_HEADERS)
       request(Delete.new(path, headers))
     end
 
@@ -1635,7 +1702,13 @@ module Net
     # An explicit block parameter also keeps the no-block spelling callable.
     # A request with no session is the session's only one, and asks the
     # server to close after it, as CRuby's does (write_request).
-    def request(req, &blk)
+    def request(req, body = nil, &blk)
+      # (ahead of the transport: a body given twice leaves the session open)
+      req.set_body_internal(body)
+      __request(req, &blk)
+    end
+
+    def __request(req, &blk)
       if !req.body_stream.nil? && !req.key?("content-length") && !req.chunked?
         raise ArgumentError, "Content-Length not given and Transfer-Encoding is not `chunked'"
       end
@@ -1925,7 +1998,7 @@ module Net
       # as CRuby's is.
       bodyless = method == "HEAD" || code[0, 1] == "1" || code == "204" || code == "304"
       res = build_response(version, code, message, headers, nil, fields)
-      res.reading_body(self, decode_content) unless bodyless
+      res.__body_from(self, decode_content) unless bodyless
       res
     end
 

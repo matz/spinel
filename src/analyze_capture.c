@@ -244,6 +244,15 @@ static int a_hash_lifts_conflict(Compiler *c, int id) {
   return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
+/* Does call id run on an object of a program class other than Object? */
+static int a_call_on_object(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), oc = comp_core_class(c, CORE_OBJECT);
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *ss = comp_scope_of(c, id);
+    return ss && ss->class_id >= 0 && ss->class_id != oc && !ss->is_cmethod;
+  }
+  return ty_is_object(infer_type(c, recv));
+}
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
    -- one lowered out of yield-inlining because it recurses (or yields from
    inside a lifted body)? Such a target cannot have the block spliced into it,
@@ -286,6 +295,8 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
         tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
         if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
+      /* (a method of Object's runs in its proc form, a_call_lifts_block) */
+      if (tmi < 0 && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -320,6 +331,8 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
     CplanIOBlock io = cplan_io_block(c, id, name);
     if (io.present) return io.takes;
   }
+  int xpf;
+  if (cplan_exc_block_arms(c, id, rt, name, &xpf)) return 1;
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
   if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
@@ -334,7 +347,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
   else if (rt == TY_NIL) cores[n++] = CORE_NILCLASS;
-  else if (ty_is_numeric(rt)) cores[n++] = CORE_NUMERIC;
+  else if (cplan_numeric_reach(c, id, rt, name)) cores[n++] = CORE_NUMERIC;
   else if (ty_is_array(rt)) cores[n++] = CORE_ARRAY;
   /* (Object's only for a name the builtin itself has no method of: the
      builtin arms take `[x].each { }` ahead of the fallback) */
@@ -462,7 +475,9 @@ int a_block_is_lifted(Compiler *c, int id) {
     int blk = nt_ref(nt, id, "block"), s = c->nscope[id], to[VER_MAX_ARMS], lifted = 0;
     if (nt_kind(nt, blk) != NK_BlockNode || s < 0 || s >= c->nscopes || c->scopes[s].class_id < 0) return 0;
     /* (any method the super may run: cplan_super_runs) */
-    for (int k = 0, n = cplan_super_runs(c, &c->scopes[s], to); k < n; k++)
+    int n = cplan_super_runs(c, &c->scopes[s], to);
+    if (!n) return cplan_exc_super_takes_block(c, &c->scopes[s]);
+    for (int k = 0; k < n; k++)
       lifted |= c->scopes[to[k]].blk_param && c->scopes[to[k]].blk_param[0] && !c->scopes[to[k]].yields;
     return lifted;
   }
@@ -493,6 +508,15 @@ static int a_any_cmethod_takes_block(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* The method of Object's (a reopening's, a top-level def's that reads self,
+   or a module's it includes) that call id reaches where the class of its
+   receiver has none, or -1. */
+int an_object_method_reached(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = oc >= 0 ? call_target(c, id, oc, name, 0, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].class_id == oc ? mi : -1;
+}
+
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -500,7 +524,11 @@ int a_call_lifts_block(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver");
   /* (not left to the program-method checks below: the boxed dispatch makes a forward's block a proc though no class defines the name) */
   { int fb = nt_ref(nt, id, "block");
-    if (recv >= 0 && fb >= 0 && nt_int(nt, fb, "fwd_made", 0) && infer_type(c, recv) == TY_POLY) return 1; }
+    if (recv >= 0 && fb >= 0 && nt_int(nt, fb, "fwd_made", 0)) {
+      TyKind frt = infer_type(c, recv);
+      /* (and a split arm's receiver may settle on an object, whose Object method takes the block as a proc) */
+      if (frt == TY_POLY || (ty_is_object(frt) && nt_int(nt, id, "fwd_bi_arm", 0))) return 1;
+    } }
   /* a literal block on a first-class proc's .call is lifted onto the
      _sp_proc_blk side-channel as a real proc (#2648), so its captures need
      cells exactly like any other escaping block */
@@ -540,6 +568,8 @@ int a_call_lifts_block(Compiler *c, int id) {
   int cls, class_recv, have_rt = 0;
   TyKind cached_rt = TY_UNKNOWN;
   int mi = a_block_call_target(c, id, 0, &cls, &class_recv, &have_rt, &cached_rt);
+  /* (an object whose class has none runs Object's or Kernel's method) */
+  if (mi < 0 && recv >= 0 && have_rt && ty_is_object(cached_rt)) mi = a_block_call_target(c, id, 1, &cls, &class_recv, &have_rt, &cached_rt);
   if (recv < 0) {
     /* self may be an instance of a subclass whose override of the method
        takes the block (a Phlex component's view_template): the call then
@@ -611,9 +641,7 @@ int a_call_lifts_block(Compiler *c, int id) {
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
       else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
-               (builtin_class_of_type(rt) || rt == TY_BOOL || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
-                rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
-               a_reopen_yielder_takes_block(c, id, rt, name))
+               root_receiver_class(rt) && a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc
          form receives it, so captured writes need cells. */
@@ -641,6 +669,14 @@ int a_call_lifts_block(Compiler *c, int id) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
         int bargs = nt_ref(nt, id, "arguments"), bn2 = 0;
         if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
+        /* the builtin arm of a dispatch over the program's methods of the name hands a Hash's fetch, and
+           an Enumerable's sum, the block as a proc (emit_poly_default_blk_arm), whether or not a program
+           method takes one */
+        if (nt_ref(nt, id, "block") >= 0 && bn2 == 1 && (sp_streq(name, "fetch") || is_sum_name(name))) {
+          int npc = 0;
+          comp_poly_candidates(c, name, &npc);
+          if (npc > 0) return 1;
+        }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
@@ -687,19 +723,19 @@ int a_call_lifts_block(Compiler *c, int id) {
       }
     }
   }
-  /* A yielding method of Object's (a reopening's, or a module's it
-     includes) that an object of a program class runs is not spliced: the
-     call goes to its proc-form clone with the block as a real proc
-     (emit_root_reopen_call, emit_reopen_block_call), so the block's
-     captures need cells. A spurious cell is a missed optimization. */
+  /* A method of Object's that yields, or takes a named `&b`, is not spliced
+     where an object of a program class runs it: the call goes to its
+     proc-form clone with the block as a real proc (emit_root_reopen_call,
+     emit_reopen_block_call), so the block's captures need cells. A spurious
+     cell is a missed optimization. */
   {
     int oc = comp_core_class(c, CORE_OBJECT);
     Scope *ss = comp_scope_of(c, id);
     int on_obj = recv < 0 || nt_kind(nt, recv) == NK_SelfNode
                      ? ss && ss->class_id >= 0 && ss->class_id != oc
                      : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
-    int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
-    if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
+    int om = on_obj ? an_object_method_reached(c, id, name) : -1;
+    if (om >= 0 && a_scope_takes_block(&c->scopes[om]) && (mi < 0 || mi == om)) return 1;
   }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];
@@ -976,6 +1012,11 @@ int an_boxed_bang_enum(Compiler *c, int id) {
   const char *nm = nt_str(nt, id, "name");
   if (is_hash_transform_bang(nm)) return !an_user_defines_or_reads(c, nm);
   if (!nm || is_hash_transform(nm)) return 0;
+  /* (one that only drops items stores no value of the block's into the receiver: held, it is the same Enumerator
+     the typed receiver's is, and a boxed receiver of no class that has the name raises where it is built) */
+  if ((sp_streq(nm, "select!") || sp_streq(nm, "filter!") || sp_streq(nm, "reject!") || sp_streq(nm, "keep_if") ||
+       sp_streq(nm, "delete_if")) && !an_user_defines_or_reads(c, nm))
+    return 1;
   int p = comp_recv_parent(c, id);
   if (p < 0 || nt_kind(nt, p) != NK_CallNode) return 0;
   const char *pn = nt_str(nt, p, "name");
@@ -1120,7 +1161,9 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || !s->is_proc_form || s->class_id < 0 || !s->name) return 0;
     int tmi = cplan_super_target(c, id, s, NULL);
-    return tmi >= 0 && c->scopes[tmi].is_proc_form;
+    /* (a reopened builtin exception's yielding method is called through its clone too) */
+    return tmi >= 0 && (c->scopes[tmi].is_proc_form ||
+                        (c->scopes[tmi].yields && c->scopes[tmi].class_id >= 0 && class_is_exc_reopen(c, c->scopes[tmi].class_id)));
   }
   if (k != NK_CallNode) return 0;
   int blk = nt_ref(nt, id, "block");

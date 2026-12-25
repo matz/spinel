@@ -1,0 +1,19 @@
+"<own (K)>"
+"I:#<K: own>"
+true
+true
+true
+false
+["none"]
+nil
+"<changed (K2)>"
+"2I:#<K2: q>"
+#<RuntimeError: in>
+Array
+true
+"g m (G)"
+"a \e[1mm (\e[1;4mKwA\e[m\e[1m)\e[m"
+"a m (KwA)"
+"b \e[1mm (\e[1;4mKwB\e[m\e[1m)\e[m"
+expected true or false as highlight: 1
+true

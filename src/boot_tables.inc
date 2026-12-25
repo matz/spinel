@@ -84,6 +84,9 @@ static const char *const sp_gen_boot_builtins_ruby_module[] = {
 static const char *const sp_gen_boot_builtins_socket_ifaddr[] = {
   "c:Socket::Ifaddr", "m:getifaddrs"
 };
+static const char *const sp_gen_boot_builtins_socket_open[] = {
+  "l:__sp_socket_open"
+};
 static const char *const sp_gen_boot_builtins_system_spawn[] = {
   "l:__sp_system_spawn"
 };
@@ -95,6 +98,9 @@ static const char *const sp_gen_boot_builtins_weak_key_map[] = {
 };
 static const char *const sp_gen_boot_builtins_weak_map[] = {
   "c:ObjectSpace::WeakMap"
+};
+static const char *const sp_gen_boot_detailed_message[] = {
+  "c:Spinel__DetailedMessage", "l:__sp_detailed_message"
 };
 static const char *const sp_gen_boot_io_buffer[] = {
   "c:IO::Buffer", "c:IOBufferPackage"
@@ -133,10 +139,12 @@ static const SpBootEntryTable sp_gen_boot_tables[] = {
   { "builtins/rbconfig", sp_gen_boot_builtins_rbconfig, 1 },
   { "builtins/ruby_module", sp_gen_boot_builtins_ruby_module, 1 },
   { "builtins/socket_ifaddr", sp_gen_boot_builtins_socket_ifaddr, 2 },
+  { "builtins/socket_open", sp_gen_boot_builtins_socket_open, 1 },
   { "builtins/system_spawn", sp_gen_boot_builtins_system_spawn, 1 },
   { "builtins/thread_group", sp_gen_boot_builtins_thread_group, 1 },
   { "builtins/weak_key_map", sp_gen_boot_builtins_weak_key_map, 1 },
   { "builtins/weak_map", sp_gen_boot_builtins_weak_map, 1 },
+  { "detailed_message", sp_gen_boot_detailed_message, 2 },
   { "io/buffer", sp_gen_boot_io_buffer, 2 },
   { "set", sp_gen_boot_set, 1 },
   { "time", sp_gen_boot_time, 13 },

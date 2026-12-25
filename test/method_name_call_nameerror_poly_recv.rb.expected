@@ -1,0 +1,8 @@
+NameError
+undefined method 'bar' for class 'A'
+NameError
+undefined method 'bar' for class 'B'
+NameError
+undefined method 'bar' for class 'Integer'
+NameError
+undefined method 'nope' for class '#<Class:A>'

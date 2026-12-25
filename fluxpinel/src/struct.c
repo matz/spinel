@@ -307,11 +307,16 @@ static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv) {
   if (rk->keyword_init == 1 || (rk->keyword_init == 0 && kw && argc == 1)) {
     if (argc > 1 || (argc == 1 && !kw))
       sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 0)", argc));
-    if (argc == 1) fx_record_unknown(rk, fx_record_keywords(self, rk, argv[0], NULL));
+    int seen[rk->nmembers ? rk->nmembers : 1];
+    memset(seen, 0, sizeof seen);
+    if (argc == 1) fx_record_unknown(rk, fx_record_keywords(self, rk, argv[0], seen));
+    for (int i = 0; i < rk->nmembers; i++)
+      if (!seen[i]) fx_rec_set(self, rk, i, sp_box_nil());
     return;
   }
   if (argc > rk->nmembers) sp_raise_cls("ArgumentError", "struct size differs");
-  for (int i = 0; i < argc; i++) fx_rec_set(self, rk, i, argv[i]);
+  /* a member with no argument is nil, also in a second initialize */
+  for (int i = 0; i < rk->nmembers; i++) fx_rec_set(self, rk, i, i < argc ? argv[i] : sp_box_nil());
 }
 
 /* Whether s is a constant path ("Foo", "::Foo::Bar", "Ä"): each name
@@ -340,6 +345,12 @@ static int fx_struct_sub_p(const FxClass *k) {
   const FxClass *s = k->super;
   while (s && s->cls_id >= 0 && !s->record) s = s->super;
   return s && s->cls_id < 0 && !strcmp(s->name, "Struct");
+}
+
+/* The classes that cannot have a subclass */
+static void fx_check_super(const FxClass *super) {
+  if (super->cls_id < 0 && !strcmp(super->name, "Class")) sp_raise_cls("TypeError", "can't make subclass of Class");
+  if (super->singleton) sp_raise_cls("TypeError", "can't make subclass of singleton class");
 }
 
 /* Class.new, Module.new, Struct.new, Data.define, and new, [] and members
@@ -382,12 +393,11 @@ static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, s
         if (!super || super->is_module)
           sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
                                                super ? "Module" : fx_class_of(argv[0])->name));
-        /* an instance of a subclass of an exception class is a runtime
-           sp_Exception (fx_exc_new); other builtin classes are a gap */
-        if (super->cls_id < 0 && super != L.object && strcmp(super->name, "BasicObject") && !fx_is_exc_class(super) &&
-            strcmp(super->name, "Array") && strcmp(super->name, "Hash") && strcmp(super->name, "String") &&
-            strcmp(super->name, "Time") && strcmp(super->name, "Module") && strcmp(super->name, "Numeric"))
-          fx_gap(sp_sprintf("Class.new with the builtin superclass %s", super->name));
+        /* (an instance of a subclass of a builtin class that has none here is a gap at its new, as after a class
+           statement) */
+        fx_check_super(super);
+        /* (Binding has no new) */
+        if (super->cls_id < 0 && !strcmp(super->name, "Binding")) fx_gap("Class.new with the builtin superclass Binding");
       }
       FxClass *c = fx_class_anon(mod, super, f ? f->cref : L.object);
       sp_RbVal cv = fx_class_box(c);

@@ -174,6 +174,8 @@ static inline void sp_str_lcache_drop(const char *s) {
 }
 void sp_str_lcache_clear(void);
 int  sp_gc_collection_wanted(void);
+extern int sp_gc_disabled;             /* GC.disable: no collection but one the program asks for */
+int  sp_gc_set_disabled(int off);       /* GC.disable / GC.enable: was it disabled before? */
 void sp_stw_collect(void);   /* lib/sp_sched.c: stop-the-world collect (threaded) */
 void sp_gc_collect_request(void);   /* explicit GC.start: same barrier, forced */
 
@@ -1262,6 +1264,8 @@ typedef struct {
                             AF_PACKET or AF_LINK address): its sockaddr's
                             bytes, with ip the text #inspect_sockaddr shows;
                             NULL for any other */
+  const char *canonname; /* the name getaddrinfo(3) answered for AI_CANONNAME;
+                            NULL without it */
 } sp_Addrinfo;
 /* Socket::Option: what #getsockopt answers. Spinel carries the integer-valued
    options only, so the payload is the int itself rather than a byte string. */

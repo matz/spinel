@@ -1,0 +1,13 @@
+[1, nil, 5, 7]
+[nil, nil, 5, 7]
+TypeError
+"no implicit conversion from nil to integer"
+[nil, nil, 5, 7]
+[5, nil, 5, 7]
+TypeError
+"no implicit conversion from nil to integer"
+nil
+nil
+5
+TypeError
+"no implicit conversion from nil to integer"

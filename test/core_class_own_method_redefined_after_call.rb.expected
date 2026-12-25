@@ -1,0 +1,18 @@
+"cba"
+1
+1
+2
+4
+1.5
+"UP"
+[2, 3]
+:own_reverse
+:own_first
+:own_fetch
+99
+:own_succ
+:own_abs
+:own_upcase
+[:own_succ, :own_succ]
+"CD"
+:own_upcase

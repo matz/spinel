@@ -1,0 +1,91 @@
+-- events, timeout
+nil
+4
+4
+nil
+4
+nil
+4
+ArgumentError: Events must be positive integer!
+ArgumentError: Events must be positive integer!
+ArgumentError: time interval must not be negative
+TypeError: can't convert String into time interval
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion from nil to integer
+RangeError: integer 1099511627776 too big to convert to 'int'
+RangeError: bignum too big to convert into 'long'
+-- timeout, mode
+io
+io
+io
+io
+io
+io
+io
+io
+io
+io
+io
+io
+nil
+nil
+nil
+io
+io
+io
+nil
+ArgumentError: unsupported mode: wrong
+ArgumentError: timeout given more than once
+ArgumentError: timeout given more than once
+TypeError: can't convert NilClass into time interval
+ArgumentError: time interval must not be negative
+RangeError: NaN out of Time range
+TypeError: can't convert String into time interval
+-- unread, then buffered
+1
+io
+true
+true
+1
+1
+1
+true
+true
+nil
+nil
+-- in a container
+nil
+nil
+true
+true
+true
+4
+io
+io
+io
+nil
+true
+NoMethodError: undefined method 'wait' for an instance of Integer
+NoMethodError: undefined method 'wait' for an instance of Integer
+-- other end closed
+1
+io
+-- closed
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+IOError: closed stream
+ArgumentError: unsupported mode: wrong
+ArgumentError: Events must be positive integer!
+-- a file, and a timeout of the handle's own
+5
+io
+nil
+nil
+nil
+-- woken by another thread
+1
+"sleep"
+true
+-- a ConditionVariable in a container
+false

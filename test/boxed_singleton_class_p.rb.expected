@@ -1,0 +1,21 @@
+true
+true
+false
+false
+false
+true
+false
+true
+true
+false
+[true, false, false, false, true, false, true, true, false]
+4
+true
+yes
+undefined method 'singleton_class?' for an instance of Integer
+true
+true
+:own
+false
+true
+NoMethodError

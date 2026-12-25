@@ -41,6 +41,11 @@ typedef struct sp_mar_buf_s {
   sp_mar_wsym *wsyms; size_t nws, cws;
   char *sym_pool; size_t sym_pool_len, sym_pool_cap;
   int e_sym_id_plus1;  /* cached symbol-link id + 1 for "E" (0 = not yet written) */
+  /* the values written so far, kept until the dump ends: the link table knows
+     an object by its address, which a freed one would pass on */
+  sp_RbVal *kept; size_t nk, ck;
+  sp_RbVal kept0[6];           /* the first of them: a small dump allocates no more */
+  struct sp_mar_buf_s *prev;   /* the writers at work (sp_marshal_mark_active) */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
@@ -58,6 +63,13 @@ void sp_mar_w_bsub_end(sp_mar_buf *b, sp_RbVal v);
 /* An exception's `o` record up to its own ivars: the class, `nivar` + 2, its
    message and its backtrace (an sp_Exception or a subclass laid out like one). */
 void sp_mar_w_exc_head(sp_mar_buf *b, const char *cls, void *p, long nivar);
+/* A _dump's record: `u`, the class and the String's bytes, under `I` with
+   its encoding beside it unless the String is binary; TypeError for an
+   answer that is no String. The caller has taken the object's link. */
+void sp_mar_w_userdef(sp_mar_buf *b, const char *cls, sp_RbVal str);
+/* Object p's link id, for one written with none yet: an instance of a Time
+   subclass, which takes it after its own `u` record, ahead of a `U`'s data. */
+void sp_mar_w_link(sp_mar_buf *b, void *p);
 
 /* Runtime vtable filled by the generated TU (sp_tu_init). The read side uses
    the sp_json_* hooks in sp_gc.h instead. */
@@ -93,6 +105,10 @@ typedef struct {
   int      exceptions;
   int      (*hash_kwflagged)(sp_RbVal h);                /* ruby2_keywords_hash?; the :K ivar */
   void     (*hash_kwflag)(sp_RbVal h);
+  /* a `u` record of a class of the program's with a _load: whether the
+     class named has one, and the object it answers for the String */
+  int      (*userdef_has)(const char *clsname);
+  sp_RbVal (*userdef_load)(const char *clsname, sp_RbVal str);
 } sp_marshal_vt;
 extern sp_marshal_vt sp_marshal_v;
 
@@ -110,5 +126,5 @@ void *sp_mar_memo_get(sp_RbVal v, int kind);
    holds it), and answers it */
 typedef sp_RbVal (*sp_mar_boxfn)(void *, const uint8_t *);
 void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst);
-void sp_marshal_mark_active(void);   /* mark the in-flight load tables (lib/sp_marshal.c) */
+void sp_marshal_mark_active(void);   /* mark the tables of the loads and dumps at work (lib/sp_marshal.c) */
 #endif /* SP_MARSHAL_H */

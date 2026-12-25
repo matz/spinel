@@ -11,7 +11,7 @@
 typedef struct Node {
     char *name, *bytes;
     size_t length;
-    int module, frozen, exported, opaque;
+    int module, frozen, exported, opaque, structure;
     char *superclass;
     unsigned index;
     struct Node *next;
@@ -31,6 +31,7 @@ static unsigned function_index;
 static char **symbols;
 static size_t symbol_count;
 static unsigned anonymous_index;
+VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_eException, rb_eStandardError, rb_eRuntimeError, rb_eTypeError;
@@ -114,6 +115,11 @@ static VALUE named(const char *name, int module) {
     n->name = copy(name); n->module = module;
     return (VALUE)n;
 }
+/* The declarations make a class from rb_struct_define as `Struct.new(...)`, where nothing else Init defines on
+ * it, under it or from it would land. */
+static void plain(VALUE v, const char *api) {
+    if (owner(v, api)->structure) refuse(api, "a class from rb_struct_define takes no definitions, constants or subclasses");
+}
 static void event(const char *kind, VALUE v) {
     fputs("{\"kind\":", events); quoted(events, kind);
     fputs(",\"owner\":", events); quoted(events, owner(v, kind)->name);
@@ -127,6 +133,7 @@ void sp_cext_record_begin(const char *name) {
     events = tmpfile();
     if (!events) refuse("recorder", "cannot create event spool");
 #define BUILTIN(var, name, module) var = named(name, module)
+    BUILTIN(rb_mKernel, "Kernel", 1);
     BUILTIN(rb_cBasicObject, "BasicObject", 0); BUILTIN(rb_cObject, "Object", 0);
     BUILTIN(rb_cClass, "Class", 0); BUILTIN(rb_cModule, "Module", 0);
     BUILTIN(rb_cString, "String", 0); BUILTIN(rb_cArray, "Array", 0);
@@ -160,6 +167,8 @@ void sp_cext_record_finish(void) {
 }
 static VALUE define(VALUE outer, const char *name, VALUE super, int module) {
     constant_name(name);
+    plain(outer,"rb_define_class/module");
+    if (!module) plain(super,"rb_define_class/module");
     const char *prefix = owner(outer, "rb_define_class/module")->name;
     size_t size = strlen(prefix) + strlen(name) + 3;
     char *full = alloc(size);
@@ -198,24 +207,27 @@ static void method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a, const cha
     event("method", o); field("name", n); field("scope", scope); field("visibility", visibility);
     fprintf(events, ",\"arity\":%d,\"function\":%u", a, function_index++); end();
 }
-void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"instance","public"); }
-void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"instance","private"); }
-void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { method(o,n,f,a,"singleton","public"); }
+void rb_define_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_method"); method(o,n,f,a,"instance","public"); }
+void rb_define_private_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_private_method"); method(o,n,f,a,"instance","private"); }
+void rb_define_singleton_method(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) { plain(o,"rb_define_singleton_method"); method(o,n,f,a,"singleton","public"); }
 void rb_define_module_function(VALUE o, const char *n, VALUE (*f)(ANYARGS), int a) {
+    plain(o,"rb_define_module_function");
     method(o,n,f,a,"instance","private"); method(o,n,f,a,"singleton","public");
 }
 void rb_define_alloc_func(VALUE o, VALUE (*f)(VALUE)) {
+    plain(o,"rb_define_alloc_func");
     if (!f) refuse("rb_define_alloc_func", "null allocator");
     event("allocator",o); fprintf(events, ",\"function\":%u", function_index++); end();
 }
-void rb_define_alias(VALUE o, const char *n, const char *old) { event("alias",o); field("name",n); field("original",old); end(); }
-void rb_define_attr(VALUE o, const char *n, int r, int w) {
+void rb_define_alias(VALUE o, const char *n, const char *old) { plain(o,"rb_define_alias"); event("alias",o); field("name",n); field("original",old); end(); }
+void rb_define_attr(VALUE o, const char *n, int r, int w) { plain(o,"rb_define_attr"); 
     event("attribute",o); field("name",n); fprintf(events, ",\"read\":%s,\"write\":%s",r?"true":"false",w?"true":"false"); end();
 }
-void rb_include_module(VALUE o, VALUE m) { event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
-void rb_extend_object(VALUE o, VALUE m) { event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
-void rb_undef_method(VALUE o, const char *n) { event("undef_method",o); field("name",n); end(); }
+void rb_include_module(VALUE o, VALUE m) { plain(o,"rb_include_module"); event("include",o); field("module",owner(m,"rb_include_module")->name); end(); }
+void rb_extend_object(VALUE o, VALUE m) { plain(o,"rb_extend_object"); event("extend",o); field("module",owner(m,"rb_extend_object")->name); end(); }
+void rb_undef_method(VALUE o, const char *n) { plain(o,"rb_undef_method"); event("undef_method",o); field("name",n); end(); }
 void rb_undef_alloc_func(VALUE o) {
+    plain(o,"rb_undef_alloc_func");
     if (owner(o,"rb_undef_alloc_func")->module == 1) refuse("rb_undef_alloc_func","expected a class");
     event("undef_allocator",o); end();
 }
@@ -237,6 +249,7 @@ VALUE rb_utf8_str_new(const char *s, long len) { return rb_str_new(s,len); }
 VALUE rb_utf8_str_new_cstr(const char *s) { return rb_str_new_cstr(s); }
 VALUE rb_str_freeze(VALUE v) { Node *n = node(v,"rb_str_freeze"); if (n->name || n->opaque) refuse("rb_str_freeze","expected string"); if (n->exported && !n->frozen) refuse("rb_str_freeze","freeze string constants before defining them"); n->frozen=1; return v; }
 void rb_define_const(VALUE o, const char *n, VALUE v) {
+    plain(o,"rb_define_const");
     constant_name(n);
     bind(o,n,v);
     event("constant",o); field("name",n); fputs(",\"value\":{\"type\":",events);
@@ -266,6 +279,24 @@ VALUE rb_class_new(VALUE super) {
     return define(rb_cObject, name, super, 0);
 }
 #define DENIED(api) refuse(api,"Ruby execution or runtime state is not allowed during Init")
+/* rb_struct_define(NULL, members..., NULL): a class under a generated name, as Class.new's, and its members */
+VALUE rb_struct_define(const char *name, ...) {
+    if (name) refuse("rb_struct_define","a named Struct under Struct:: is not supported");
+    char anonymous[256];
+    snprintf(anonymous, sizeof anonymous, "SpinelCextAnonymous_%s_%u", extension, anonymous_index++);
+    VALUE v = named(anonymous, 0);
+    bind(rb_cObject, anonymous, v);
+    owner(v, "rb_struct_define")->structure = 1;
+    event("struct", rb_cObject); field("path", anonymous); fputs(",\"members\":[", events);
+    va_list ap; va_start(ap, name);
+    const char *member;
+    for (int i = 0; (member = va_arg(ap, const char *)); i++) { if (i) fputc(',', events); quoted(events, member); }
+    va_end(ap);
+    fputc(']', events); end();
+    return v;
+}
+VALUE rb_struct_new(VALUE klass, ...) { (void)klass;DENIED("rb_struct_new"); }
+VALUE sp_cext_struct_get(VALUE v, int i) { (void)v;(void)i;DENIED("RSTRUCT_GET"); }
 VALUE rb_funcall(VALUE v, ID id, int argc, ...) {
     /* the one send Init may make: Class.new, with or without a superclass */
     if (v == rb_cClass && argc <= 1 && !strcmp(rb_id2name(id), "new")) {
@@ -301,6 +332,10 @@ int rb_const_defined(VALUE value,ID id) {
     return b && owner(b->value,"rb_const_defined")->builtin;
 }
 VALUE rb_eval_string(const char *s) { (void)s;DENIED("rb_eval_string"); }
+VALUE rb_sprintf(const char *fmt, ...) { (void)fmt; DENIED("rb_sprintf"); }
+VALUE rb_class_new_instance_kw(int n, const VALUE *a, VALUE k, int kw) {
+    (void)n; (void)a; (void)k; (void)kw; DENIED("rb_class_new_instance_kw");
+}
 void rb_raise(VALUE v,const char *s,...) { (void)v;(void)s;DENIED("rb_raise"); }
 void rb_exc_raise(VALUE v) { (void)v;DENIED("rb_exc_raise"); }
 VALUE rb_errinfo(void) { DENIED("rb_errinfo"); }

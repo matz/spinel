@@ -205,6 +205,10 @@ const char *rb_class2name(VALUE);
 void rb_check_type(VALUE, int);
 #define Check_Type(value,type) rb_check_type((VALUE)(value),(type))
 #define CLASS_OF(v) rb_obj_class((VALUE)(v))
+VALUE rb_utf8_str_new(const char *, long);
+VALUE rb_utf8_str_new_cstr(const char *);
+VALUE rb_sprintf(const char *, ...);
+#define OBJ_FREEZE(v) rb_obj_freeze((VALUE)(v))
 VALUE rb_obj_freeze(VALUE);
 VALUE rb_obj_frozen_p(VALUE);
 #define OBJ_FROZEN(v) RTEST(rb_obj_frozen_p((VALUE)(v)))
@@ -299,6 +303,13 @@ VALUE rb_sym2str(VALUE);
 int rb_proc_arity(VALUE);
 int rb_block_given_p(void);
 VALUE rb_block_proc(void);
+/* an anonymous Struct class (the name must be NULL), named by the constant Init binds it to; the members end in
+   NULL. rb_struct_new takes one value for each. */
+VALUE rb_struct_define(const char *, ...);
+VALUE rb_struct_new(VALUE, ...);
+VALUE sp_cext_struct_get(VALUE, int);
+#define RSTRUCT_GET(s, i) sp_cext_struct_get((VALUE)(s), (i))
+#define NORETURN(x) __attribute__((__noreturn__)) x
 VALUE rb_yield(VALUE);
 VALUE rb_yield_values(int, ...);
 VALUE rb_yield_values2(int, const VALUE *);

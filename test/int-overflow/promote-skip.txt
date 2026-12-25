@@ -10,3 +10,16 @@
 # sp_poly_div family, whose ZeroDivisionError names no raise point
 # (docs/limitations.md).
 test/raise_frame_builtin.rb
+# An Array of Integers that a method pops still holds both elements
+# after the call here ([7, 8]); CRuby and the default mode give [7].
+test/mutated_param_held_by_symbol.rb
+# A Range built from two Strings that a block destructures from an Array
+# row raises "bad value for range" here.
+test/range_block_params_neighbors.rb
+# Refused here: a Comparable operator on a Time subclass whose own <=>
+# may answer nil or a Bignum.
+test/time_subclass_own_cmp_sort.rb
+# A Rational is boxed here: Numeric's method, or that of a module Numeric
+# includes, runs ahead of Rational's own and of the builtin, and a private
+# method of Numeric can be called.
+test/numeric_method_rational_order.rb

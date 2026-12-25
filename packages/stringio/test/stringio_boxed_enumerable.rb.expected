@@ -1,0 +1,38 @@
+["cd\n", "ab\n", "ab\n"]
+["cd\n", "ab\n", "ab\n"]
+"cd\n"
+["cd\n", "ab\n"]
+3
+true
+["ab\n", "ab\n", "cd\n"]
+"ab\n"
+{"cd\n" => 1, "ab\n" => 2}
+"cd\nab\nab\n"
+["cd", "ab", "ab"]
+[3, 3, 3]
+["ab\n", "ab\n"]
+["cd\n"]
+["ab\n", "ab\n", "cd\n"]
+true
+"ab\n"
+{3 => ["cd\n", "ab\n", "ab\n"]}
+[["cd\n"], ["ab\n", "ab\n"]]
+[["cd\n", 0], ["ab\n", 1], ["ab\n", 2]]
+[["cd\n", "ab\n"], ["ab\n"]]
+[["cd\n", "ab\n"], ["ab\n", "ab\n"]]
+["cd\n", "ab\n", "ab\n"]
+[["cd\n", 1], ["ab\n", 2], ["ab\n", 3]]
+["cd\n"]
+["CD\n"]
+2
+["cd\n", "ab\n", "ab\n"]
+["cd\n", "ab\n", "ab\n"]
+"ab\n"
+["ab\n"]
+[]
+6
+"not opened for reading"
+["x", "y"]
+"x\n"
+["cd", "ab", "ab"]
+nil

@@ -76,7 +76,7 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"bsearch_index", PF_ARRAY | PF_ARRAY_LIVE, 0, 0, 1},
   /* minmax is Range's own, read off the endpoints (a Float Range cannot be
      walked), beside the Enumerable row below that walks a collection */
-  {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, -1},
+  {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_ORANGE, 0, 0, -1},
   /* The Enumerable names a boxed receiver shares with Array: its elements
      (a hash's [key, value] pairs) materialize into a poly array once. */
   {"minmax", PF_ENUM, 0, -1, -1}, {"tally", PF_ENUM, 0, -1, -1},
@@ -1028,6 +1028,11 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (seed == TY_NIL || value == TY_POLY || ty_is_object(value) ||
       value == TY_RATIONAL || value == TY_COMPLEX) return TY_POLY;
   if (ty_is_numeric(value) || ty_is_object(seed)) return ty_unify(seed, value);
+  /* (a number's, a String's, a Symbol's or a boolean's slot cannot hold a value of another kind the block
+     answers: `reduce(0) { |a, b| b > 1 }` kept true as 1, an Array did not build) */
+  if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
+      (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
+    return TY_POLY;
   return seed;
 }
 

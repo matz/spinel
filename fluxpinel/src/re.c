@@ -177,7 +177,8 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n) {
     if (p) return fx_re_box(p);
   }
   mrb_regexp_pattern *p;
-  if (PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE)) {
+  /* (the node of a literal in a condition has the same fields) */
+  if (PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE) || PM_NODE_TYPE_P(n, PM_MATCH_LAST_LINE_NODE)) {
     const pm_string_t *s = &((const pm_regular_expression_node_t *)n)->unescaped;
     p = fx_re_compile((const char *)pm_string_source(s), (int64_t)pm_string_length(s), fx_re_flags(n));
     fx_re_cache(n, p);
@@ -196,6 +197,16 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n) {
 
 static sp_RbVal fx_re_last(void) {
   return fx_re_md(sp_re_last_matchdata());
+}
+
+/* $~ = v: the match v, or nil, in the registers of the scope. */
+static void fx_re_set_last(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) { sp_re_clear_last_match(); return; }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_MATCHDATA || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected MatchData)", fx_conv_name(v)));
+  sp_MatchData *m = (sp_MatchData *)v.v.p;
+  if (m->pat) fx_re_md_set(m);
+  else sp_re_set_lit_match(m->source, m->caps[0], m->caps[1]);
 }
 
 /* $1, $2, ... */
@@ -267,6 +278,8 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   switch (PM_NODE_TYPE(n)) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+  case PM_MATCH_LAST_LINE_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
   case PM_MATCH_WRITE_NODE:
   case PM_NUMBERED_REFERENCE_READ_NODE:
   case PM_BACK_REFERENCE_READ_NODE:
@@ -618,15 +631,25 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
   SP_GC_ROOT_RBVAL(m);
   SP_GC_ROOT_RBVAL(v);
   int64_t slen = (int64_t)sp_str_byte_len(s), pos = 0;
-  int caps[64], matched = 0;
+  /* (room for the groups of the pattern: up to 31 fit in fix) */
+  const int ncaps = sp_re_ncaps(pat);
+  int fix[SP_RE_INLINE_CAPS];
+  int *wide = ncaps > SP_RE_INLINE_CAPS ? (int *)sp_gc_alloc(sizeof(int) * (size_t)ncaps, NULL, NULL) : NULL;
+  SP_GC_ROOT(wide);
+  int *caps = wide ? wide : fix;
+  int matched = 0;
+  sp_re_kept_match last = {0};
+  SP_GC_ROOT_STR(last.str);
+  SP_GC_ROOT(last.big);
   sp_re_clear_last_match();
   while (pos <= slen) {
-    int n = spinel_re_exec(pat, s, slen, pos, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, slen, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     matched = 1;
     int b = caps[0], e = caps[1];
     fx_re_subst_piece(&st, acc, s + pos, (size_t)(b - pos), sbin);
     sp_re_set_last_match(pat, s, caps, n);
+    if (!once) sp_re_keep_match(&last);
     m = fx_new_string_like(s, (const uint8_t *)s + b, (size_t)(e - b));
     if (blk) v = fx_y1(blk, m);
     else v = fx_send(hash, "[]", 1, &m);
@@ -642,37 +665,69 @@ static int fx_re_subst_each(sp_RbVal r, const char *name, sp_RbVal pv, sp_RbVal 
     if (once) break;
   }
   if (pos < slen) fx_re_subst_piece(&st, acc, s + pos, (size_t)(slen - pos), sbin);
+  /* gsub leaves $~ at its own last match, whatever the block matched; sub
+     leaves the match of the block */
+  sp_re_put_back_match(&last);
   /* the result, a String of its own, binary when the pieces made it so */
   size_t rl = (size_t)acc->len;
   char *res = sp_str_alloc(rl);
   if (rl) memcpy(res, sp_String_cstr(acc), rl);
   res[rl] = 0;
   if (st == 1) sp_str_mark_binary(res);
-  /* the block's own matches leave $~ at the last match of the call */
   return fx_re_subst_done(r, bang, matched, res, out);
 }
 
+/* A bang method on a frozen String raises, also where nothing matches: gsub! before it reads its arguments, and sub!
+   after. One that a conversion freezes later raises at the write. */
+static inline void fx_re_subst_frozen(sp_RbVal r, const char *name) {
+  if (r.tag == SP_TAG_OBJ && SP_UNLIKELY(sp_String_is_frozen((sp_String *)r.v.p))) fx_str_mut(r, name);
+}
+
+static int fx_re_is_subst(const char *name) { return FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"); }
+
+/* sub, gsub and their bang forms; tested: the arguments are Strings by the to_str of objects, and the test for a frozen
+   String is done (fx_re_subst_objs) */
 static int fx_re_subst(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
-                         sp_RbVal *out) {
-  if (!(FX_IS("sub") || FX_IS("gsub") || FX_IS("sub!") || FX_IS("gsub!"))) return 0;
-  if (argc == 2 && fx_is_hash(argv[1])) return fx_re_subst_each(r, name, argv[0], argv[1], NULL, out);
-  if (argc == 1 && blk) return fx_re_subst_each(r, name, argv[0], sp_box_nil(), blk, out);
+                         sp_RbVal *out, int tested) {
+  if (!fx_re_is_subst(name)) return 0;
+  const int once = name[0] == 's', bang = name[once ? 3 : 4] == '!';
+  if (bang && !once && !tested && argc > 0) fx_re_subst_frozen(r, name);
+  const int each = argc == 2 ? fx_is_hash(argv[1]) : argc == 1 && blk;
+  if (bang && once && !tested && each && (fx_is_string(argv[0]) || fx_is_regexp(argv[0]))) fx_re_subst_frozen(r, name);
+  if (each) return fx_re_subst_each(r, name, argv[0], argc == 2 ? argv[1] : sp_box_nil(), argc == 2 ? NULL : blk, out);
   /* gsub and gsub! with a pattern alone: the Enumerator of the call */
   if (argc == 1 && name[0] == 'g') {
-    if (name[strlen(name) - 1] == '!') fx_str_mut(r, name);
+    if (bang) fx_str_mut(r, name);
     sp_RbVal ea[2] = { sp_box_sym(sp_sym_intern(name)), argv[0] };
     *out = fx_to_enum(r, 2, ea);
     return 1;
   }
   if (argc == 0 && name[0] == 'g') sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1..2)");
   if (argc != 2) return 0;
-  int once = name[0] == 's', bang = name[strlen(name) - 1] == '!';
   const char *s = fx_re_subject(r, name);
   SP_GC_ROOT_STR(s);
   const char *rep = sp_poly_arg_str_chk(argv[1]);
+  if (bang && once && !tested && (fx_is_string(argv[0]) || fx_is_regexp(argv[0]))) fx_re_subst_frozen(r, name);
   sp_re_sub_matched = 0;
   const char *res = sp_poly_pat_gsub(argv[0], s, rep, once);
   return fx_re_subst_done(r, bang, sp_re_sub_matched, res, out);
+}
+
+/* The same with an object of the program among the arguments: the replacement converts before the pattern. */
+static int fx_re_subst_objs(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out) {
+  const int once = name[0] == 's', bang = name[once ? 3 : 4] == '!';
+  if (bang && !once) fx_re_subst_frozen(r, name);
+  sp_RbVal conv[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(conv[0]);
+  SP_GC_ROOT_RBVAL(conv[1]);
+  if (argc == 2 && !fx_is_hash(conv[1])) {
+    if (fx_is_fx_object(conv[1])) conv[1] = fx_to_str_arg(conv[1]);
+    (void)sp_poly_arg_str_chk(conv[1]);
+  }
+  if (fx_is_fx_object(conv[0])) conv[0] = fx_to_str_arg(conv[0]);
+  if (bang && once && (fx_is_string(conv[0]) || fx_is_regexp(conv[0]))) fx_re_subst_frozen(r, name);
+  return fx_re_subst(r, name, argc, conv, blk, out, 1);
 }
 
 /* scan with a block: each match, or the groups of each match, with $~ set.
@@ -690,13 +745,18 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
   const int64_t len = (int64_t)sp_str_byte_len(s);
   /* last: the start of the search of the last match */
   int64_t pos = 0, last = -1;
-  int caps[64];
+  /* (room for the groups of the pattern: up to 31 fit in fix) */
+  const int ncaps = sp_re_ncaps(pat);
+  int fix[SP_RE_INLINE_CAPS];
+  int *wide = ncaps > SP_RE_INLINE_CAPS ? (int *)sp_gc_alloc(sizeof(int) * (size_t)ncaps, NULL, NULL) : NULL;
+  SP_GC_ROOT(wide);
+  int *caps = wide ? wide : fix;
   while (pos <= len) {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, pos, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, len, pos, caps, ncaps, sp_str_is_binary(s));
     if (n <= 0 || caps[0] < 0) break;
     sp_re_set_last_match(pat, s, caps, n);
-    int pairs = (n > 64 ? 64 : n) / 2;
+    int pairs = (n > ncaps ? ncaps : n) / 2;
     if (pairs <= 1) {
       v = fx_new_string_like(s, (const uint8_t *)s + caps[0], (size_t)(caps[1] - caps[0]));
     } else {
@@ -720,7 +780,7 @@ static int fx_re_scan_each(sp_RbVal r, sp_RbVal pv, const FxBlock *blk, sp_RbVal
     sp_re_clear_last_match();
   } else {
     s = sp_poly_recv_s(r, "scan");
-    int n = spinel_re_exec(pat, s, len, last, caps, 64, sp_str_is_binary(s));
+    int n = spinel_re_exec(pat, s, len, last, caps, ncaps, sp_str_is_binary(s));
     if (n > 0 && caps[0] >= 0) sp_re_set_last_match(pat, s, caps, n);
     else sp_re_clear_last_match();
   }
@@ -740,7 +800,7 @@ static sp_RbVal fx_re_aref(const char *s, int argc, sp_RbVal *argv) {
 static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (fx_re_matcher(r, name, argc, argv, blk, out)) return 1;
-  if (fx_re_subst(r, name, argc, argv, blk, out)) return 1;
+  if (fx_re_subst(r, name, argc, argv, blk, out, 0)) return 1;
   /* scan with a String pattern finds the String itself, as CRuby does: the
      pattern is the String escaped, as the String forms of sub and gsub
      take it */

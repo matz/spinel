@@ -1,0 +1,11 @@
+deny 1 2
+react 1
+deny 1 3
+wrong number of arguments (given 2, expected 1)
+42
+"none"
+1
+2
+:one
+deny 0 2
+react 0

@@ -141,7 +141,7 @@ static const char *const fx_builtin_class_names[] = {
   "UDPSocket", "UNIXSocket", "UNIXServer", "Socket", "Thread",
   "Thread::Mutex", "Thread::Queue", "Thread::SizedQueue",
   "Thread::ConditionVariable", "Fiber", "MatchData", "Monitor", "Random",
-  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class",
+  "Addrinfo", "Socket::Option", "OpenStruct", "ARGF.class", "File::Stat",
 };
 #define FX_NBUILTIN_CLASSES ((int)(sizeof fx_builtin_class_names / sizeof fx_builtin_class_names[0]))
 
@@ -241,7 +241,9 @@ static void fx_lock(void) {
   int is_main = t == sp_Thread_main();
   if (waits) SP_ATOMIC_FETCH_ADD(&fx_lock_waiters, 1, __ATOMIC_RELAXED);
   if (waits && is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 1, __ATOMIC_RELEASE);
+  if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 1, __ATOMIC_SEQ_CST);
   sp_Mutex_lock(fx_walker_lock);
+  if (t && owner != t) SP_ATOMIC_STORE(&t->lock_wait, 0, __ATOMIC_SEQ_CST);
   if (is_main) SP_ATOMIC_STORE(&fx_lock_main_waits, 0, __ATOMIC_RELEASE);
   if (waits) {
     SP_ATOMIC_FETCH_ADD(&fx_lock_turns, 1, __ATOMIC_RELEASE);
@@ -263,8 +265,19 @@ static int fx_lock_depth(void) {
   return fx_walker_lock->depth + 1;
 }
 
+/* Whether t waits for the lock: from before it parks to after it has it, so
+   that the caller, who holds the lock, sees no moment between. */
+static int fx_lock_waits(sp_thread *t) {
+  return SP_ATOMIC_LOAD(&t->lock_wait, __ATOMIC_SEQ_CST) && SP_ATOMIC_LOAD(&t->state, __ATOMIC_ACQUIRE) != SP_TH_DEAD;
+}
+static void fx_lock_wait_mark(int on) {
+  sp_thread *t = sp_Thread_current();
+  if (t) SP_ATOMIC_STORE(&t->lock_wait, on, __ATOMIC_SEQ_CST);
+}
+
 /* Takes or gives up the lock until the running thread holds it n times. */
 static void fx_lock_set_depth(int n) {
+  fx_lock_wait_mark(0);   /* a raise can have ended the wait (FX_TRY_LANDED comes here) */
   for (int d = fx_lock_depth(); d > n; d--) fx_unlock();
   for (int d = fx_lock_depth(); d < n; d++) fx_lock();
 }
@@ -274,6 +287,7 @@ static void fx_lock_init(void) { fx_walker_lock = sp_Monitor_new(); }
 static void fx_lock(void) {}
 static void fx_unlock(void) {}
 static int fx_lock_depth(void) { return 0; }
+static int fx_lock_waits(sp_thread *t) { (void)t; return 0; }
 static void fx_lock_set_depth(int n) { (void)n; }
 static void fx_lock_init(void) {}
 #endif
@@ -342,7 +356,9 @@ static void fx_lock_slice(void) {
   if (now - fx_lock_slice_at < FX_LOCK_SLICE_SEC) return;
   fx_lock_slice_at = now;
   int w = SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED);
-  FX_UNLOCKED(for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
+  /* the short sleeps are a wait for the lock too (fx_lock_waits) */
+  FX_UNLOCKED(fx_lock_wait_mark(1);
+              for (int i = 0; i < 20 && SP_ATOMIC_LOAD(&fx_lock_waiters, __ATOMIC_RELAXED) >= w; i++) sp_sleep(0.0001));
 }
 #endif
 static void fx_poll(void) {

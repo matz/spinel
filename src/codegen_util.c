@@ -3888,19 +3888,20 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     if (b) buf_puts(b, g_cg.self.self);
     return 1;
   }
+  /* (a value route over a handle, `(+s)`, whose handle
+     already ran into a temp (emit_bang_self_handle): that temp holds it,
+     as a variable's slot does; a native reader a nil test ran ahead too,
+     `io.string << x`) */
+  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
+    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
+    return 1;
+  }
   /* a native method answering the String its object keeps: its handle
      form's call */
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "block") < 0 &&
       repr_native_string_reader(c, recv) && repr_native_call_handle(c, recv)) {
     if (!b) return 1;
     emit_native_string_handle(c, recv, b);
-    return 1;
-  }
-  /* (a value route over a handle, `(+s)`, whose handle
-     already ran into a temp (emit_bang_self_handle): that temp holds it,
-     as a variable's slot does) */
-  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
-    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
     return 1;
   }
   /* (an Object method's `@x` through its boxed self: the handle the box

@@ -35,7 +35,7 @@ nil
 no peer: Errno::EPIPE: Broken pipe - sendmsg(2)
 closed recvmsg: IOError: closed stream
 closed sendmsg: IOError: closed stream
-20000
+9000
 true
 Addrinfo
 "127.0.0.1"

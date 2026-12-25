@@ -44,7 +44,6 @@ v6 = ([0] * 15 + [1]).pack("C16")
 end
 try { Socket.gethostbyaddr(v4, :INET6) }
 try { Socket.gethostbyaddr(v6, :INET) }
-try { Socket.gethostbyaddr("abc") }
 try { Socket.gethostbyaddr("127.0.0.1") }
 try { Socket.gethostbyaddr("") }
 

@@ -11662,6 +11662,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      /* (a boxed value's arm is there on the chance: one the emitter has no form for, Encoding.find's of
+         `rows.find { |r| .. }` with no name, raises where it runs, emit_call_builtin_split_arm) */
+      if (armk[i] < 0 && !cls_typed) nt_node_set_int(nt, arm, "cvb_chance", 1);
       if (spl_arms) spl_arms[nspl++] = arm;
     }
     /* the pass that makes `K.now` a K ran before this arm existed */

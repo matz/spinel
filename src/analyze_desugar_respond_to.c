@@ -390,7 +390,10 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     int late = m.n == ELAB_SPAN_ANY && elab_method_late(c, RESPOND_TO_MISSING_NAME);
     /* (one def whose place on the chain the record cannot order, in a module first opened under a condition, say: its
        cell tells whether it has run, below) */
-    if (late || (m.n == ELAB_SPAN_ANY && cid >= 0)) { cell |= late ? 2 : 1; continue; }
+    /* (not where an object's extend put the def in its singleton class: the module's cell does not tell whether the
+       extend ran) */
+    int by_extend = c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci > 0;
+    if (late || (m.n == ELAB_SPAN_ANY && cid >= 0 && !by_extend)) { cell |= late ? 2 : 1; continue; }
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {
       /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */

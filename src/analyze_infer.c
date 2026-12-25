@@ -16192,6 +16192,7 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
 }
 
 int g_range_self_boxed;
+int g_string_self_boxed;
 int g_range_walk_owned;
 int ty_range_boxed_kind(TyKind t) {
   return t == TY_STR_RANGE || t == TY_FLOAT_RANGE || (!g_range_walk_owned && (t == TY_TIME_RANGE || t == TY_OBJ_RANGE));
@@ -16202,6 +16203,7 @@ int ty_range_reopened(TyKind t) {
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;
   if (g_range_self_boxed && sp_streq(cn, "Range")) return TY_POLY;
+  if (g_string_self_boxed && sp_streq(cn, "String")) return TY_POLY;
   if (sp_streq(cn, "String"))  return TY_STRING;
   if (sp_streq(cn, "Integer")) return TY_INT;
   if (sp_streq(cn, "Float"))   return TY_FLOAT;

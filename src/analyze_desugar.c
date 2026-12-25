@@ -1617,9 +1617,9 @@ int desugar_bare_object_reopen_calls(Compiler *c) {
   return changed;
 }
 
-/* The names the program's subclasses of Array (side 1) and Hash (side 2) define for their instances: methods,
-   included ones being theirs, attribute readers, aliases and prepended modules' methods. And those the
-   reopened classes define themselves (sides 4 and 8). */
+/* The names the program's subclasses of Array (side 1), Hash (side 2) and String (side 4, where a String's self is
+   boxed: g_string_self_boxed) define for their instances: methods, included ones being theirs, attribute readers,
+   aliases and prepended modules' methods. And those the reopened classes define themselves (sides 8, 16 and 32). */
 typedef struct { const char *name; int side; } SubName;
 typedef struct { SubName *v; int n, cap; } SubNames;
 static int sub_name_cmp(const void *a, const void *b) {
@@ -1627,7 +1627,7 @@ static int sub_name_cmp(const void *a, const void *b) {
   return x->side != y->side ? x->side - y->side : strcmp(x->name, y->name);
 }
 static void sub_name_add(SubNames *t, const char *name, int sides) {
-  for (int side = 1; side <= 8; side *= 2) {
+  for (int side = 1; side <= 32; side *= 2) {
     if (!name || !(sides & side)) continue;
     SP_VEC_ENSURE(t->v, t->cap, t->n + 1, 16);
     t->v[t->n].name = name; t->v[t->n++].side = side;
@@ -1635,21 +1635,21 @@ static void sub_name_add(SubNames *t, const char *name, int sides) {
 }
 static void sub_names_read(Compiler *c, SubNames *t) {
   char *sides = sp_xcalloc((size_t)c->nclasses + 1, 1);
-  static const char *const roots[] = { "Array", "Hash" };
-  for (int r = 0; r < 2; r++) {
+  static const char *const roots[] = { "Array", "Hash", "String" };
+  for (int r = 0; r < (g_string_self_boxed ? 3 : 2); r++) {
     int root = -1, nd = 0;
     for (int k = 0; k < c->nclasses && root < 0; k++)
       if (c->classes[k].name && sp_streq(c->classes[k].name, roots[r])) root = k;
     const int *ds = root >= 0 ? comp_descendants(c, root, &nd) : NULL;
-    if (root >= 0) sides[root] |= (char)(4 << r);
+    if (root >= 0) sides[root] |= (char)(8 << r);
     for (int i = 0; i < nd; i++) {
       const ClassInfo *ci = &c->classes[ds[i]];
       if (ds[i] == root) continue;
-      sides[ds[i]] |= (char)(r + 1);
+      sides[ds[i]] |= (char)(1 << r);
       for (int m = 0; m < ci->nprepended_mods; m++)
-        if (ci->prepended_mods[m] >= 0) sides[ci->prepended_mods[m]] |= (char)(r + 1);
-      for (int k = 0; k < ci->nreaders; k++) sub_name_add(t, ci->readers[k], r + 1);
-      for (int k = 0; k < ci->naliases; k++) sub_name_add(t, ci->alias_new[k], r + 1);
+        if (ci->prepended_mods[m] >= 0) sides[ci->prepended_mods[m]] |= (char)(1 << r);
+      for (int k = 0; k < ci->nreaders; k++) sub_name_add(t, ci->readers[k], 1 << r);
+      for (int k = 0; k < ci->naliases; k++) sub_name_add(t, ci->alias_new[k], 1 << r);
     }
   }
   for (int i = 0; i < c->nscopes; i++) {
@@ -1669,9 +1669,9 @@ static void defined_subtree_mark(const NodeTable *nt, int id, char *in) {
     for (int j = 0; j < n; j++) defined_subtree_mark(nt, a[j], in);
   }
 }
-/* A bare call in a method of a reopened Array or Hash, of a name a subclass of the program defines for itself,
-   runs the subclass's method on its instances: it goes as `self.name` does. One inside defined? stays bare, which
-   takes a private or protected method as CRuby does there. */
+/* A bare call in a method of a reopened Array, Hash or (with its self boxed) String, of a name a subclass of the
+   program defines for itself, runs the subclass's method on its instances: it goes as `self.name` does. One
+   inside defined? stays bare, which takes a private or protected method as CRuby does there. */
 int desugar_bare_reopen_override_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, read = 0;
@@ -1684,13 +1684,14 @@ int desugar_bare_reopen_override_calls(Compiler *c) {
     Scope *sc = comp_scope_of(c, id);
     int cls = sc && sc->name && !sc->is_cmethod ? sc->class_id : -1;
     const char *cn = cls >= 0 ? c->classes[cls].name : NULL, *nm = nt_str(nt, id, "name");
-    int side = !cn || !nm ? 0 : sp_streq(cn, "Array") ? 1 : sp_streq(cn, "Hash") ? 2 : 0;
+    int side = !cn || !nm ? 0 : sp_streq(cn, "Array") ? 1 : sp_streq(cn, "Hash") ? 2 :
+               g_string_self_boxed && sp_streq(cn, "String") ? 4 : 0;
     if (!side) continue;
     if (!read) { sub_names_read(c, &t); read = 1; }
     SubName key = { nm, side };
     if (!t.n || !bsearch(&key, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
     /* a Kernel method of neither has no `self.name` form to run on a plain receiver */
-    SubName own = { nm, side * 4 };
+    SubName own = { nm, side * 8 };
     if (!builtin_instance_method_known(cn, nm) && !bsearch(&own, t.v, (size_t)t.n, sizeof *t.v, sub_name_cmp)) continue;
     int sn = nt_new_node(nt, "SelfNode");
     if (sn < 0) continue;

@@ -18176,8 +18176,11 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
      passes none) */
   const Scope *ts = &c->scopes[mi];
   int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
-  buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p" : "%s((sp_%s *)%s.v.p",
-             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  /* (a method whose self is boxed, a reopened String's where a subclass has methods, takes the value) */
+  if (!vobj && repr_self_boxed(c, mi)) buf_printf(&cx, "%s(%s", mc_method(c, &c->scopes[mi]), v);
+  else
+    buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p" : "%s((sp_%s *)%s.v.p",
+               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
   /* a parameter a default or a rest fills (the method takes no argument
      otherwise, obj_conv_takes_none); a default that runs first leads the
      call in a statement expression */

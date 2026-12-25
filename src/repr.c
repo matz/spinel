@@ -1275,7 +1275,7 @@ int repr_boxed_to_s_operand(Compiler *c, int v) {
 static int scope_self_is_string(const Compiler *c, int scope) {
   if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
-  return !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
+  return !g_string_self_boxed && !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
 }
 
 int repr_self_handle(const Compiler *c, int scope) {
@@ -1294,6 +1294,7 @@ static int repr_class_is_boxed_self(const Compiler *c, int cls_id) {
   for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
     if (cls_id == comp_core_class(c, cores[i])) return 1;
   /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
+  if (g_string_self_boxed && cls_id == comp_core_class(c, CORE_STRING)) return 1;
   return g_range_self_boxed && cls_id == comp_core_class(c, CORE_RANGE);
 }
 
@@ -2251,7 +2252,7 @@ ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
   if (cls_id < 0 || cls_id >= c->nclasses) return SA_SELF_NONE;
   const char *cn = c->classes[cls_id].c_name;
   const char *rn = c->classes[cls_id].name;
-  if (cls_id == comp_core_class(c, CORE_STRING)) return SA_SELF_STRBUF;
+  if (cls_id == comp_core_class(c, CORE_STRING)) return g_string_self_boxed ? SA_SELF_BOXED : SA_SELF_STRBUF;
   if (cn && is_string_class_name(cn)) return SA_SELF_STR_BYTES;
   if (cn && sp_streq(cn, "Integer")) return SA_SELF_INT;
   if (cn && sp_streq(cn, "Float")) return SA_SELF_FLOAT;

@@ -13068,9 +13068,15 @@ static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str",
 static int conv_mm_wanted(Compiler *c) {
   static const char *const kernel[] = { "Integer", "Float", "Rational", "Complex", NULL };
   static const char *const format[] = { "to_f", "to_int", "to_i", NULL };
+  /* (the calls that convert an operand with #to_hash, as a `**` does: uses_kw_to_hash) */
+  static const char *const hash[] = { "merge", "merge!", "update", "Hash", "replace", "transform_keys", "<", "<=", ">", ">=",
+                                      "try_convert", "==", "!=", "eql?", NULL };
   for (int i = 0; kernel[i]; i++) if (an_calls_named_first(c, kernel[i]) >= 0) return 1;
   for (int i = 0; conv_mm_names[i]; i++) if (an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
-  if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) return 1;
+  if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
+    for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;
+    NT_FOREACH_KIND(c->nt, NK_AssocSplatNode, id) if (nt_ref(c->nt, id, "value") >= 0) return 1;
+  }
   int cap = 0, enc = 0, fmt = 0;
   for (int i = 0; format[i] && !fmt; i++) fmt = an_prog_names_method(format[i]) || an_scopes_named_first(c, format[i]) >= 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {

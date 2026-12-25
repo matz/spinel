@@ -15628,11 +15628,13 @@ static int body_extend_ancestor_unguarded(Compiler *c, int ci, int mod) {
   return 0;
 }
 
-/* Does module m, or a module it includes, define name (a def or an accessor)? */
+/* Does module m, or a module it includes, define name (a def, an accessor or an alias)? */
 static int module_tree_defines(Compiler *c, int m, const char *name, int depth) {
   if (m < 0 || m >= c->nclasses || depth > 32) return 0;
   ClassInfo *k = &c->classes[m];
   if (comp_method_in_class(c, m, name) >= 0 || comp_is_reader(k, name)) return 1;
+  for (int i = 0; i < k->naliases; i++)
+    if (!(k->alias_sg && k->alias_sg[i]) && sp_streq(k->alias_new[i], name)) return 1;
   size_t n = strlen(name);
   if (n > 1 && name[n - 1] == '=') {
     char *base = sp_xstrdup(name);
@@ -15645,10 +15647,17 @@ static int module_tree_defines(Compiler *c, int m, const char *name, int depth) 
     if (module_tree_defines(c, k->included_mods[i], name, depth + 1)) return 1;
   return 0;
 }
+/* Does class ci name a class method `name` with a singleton alias of its own (`class << self; alias name x; end`)? */
+static int class_sg_alias_own(Compiler *c, int ci, const char *name) {
+  ClassInfo *k = &c->classes[ci];
+  for (int i = 0; i < k->naliases; i++)
+    if (k->alias_sg && k->alias_sg[i] && sp_streq(k->alias_new[i], name)) return 1;
+  return 0;
+}
 /* Does module mod, or a module it includes, take away a name with `undef_method`, `undef` or `remove_method` in
    its own body? A method-body extend copies the modules' methods into class ci, and its copies do not follow such a
    removal: CRuby's lookup stops at the undef, or goes past the removed def. A name that ci answers with a singleton
-   method or accessor of its own is not asked, because that method answers before any module ci extends. */
+   method, accessor or alias of its own is not asked, because that method answers before any module ci extends. */
 static int body_extend_module_removes(Compiler *c, int ci, int mod, int depth) {
   if (mod < 0 || mod >= c->nclasses || depth > 32) return 0;
   ClassInfo *k = &c->classes[mod];
@@ -15659,7 +15668,7 @@ static int body_extend_module_removes(Compiler *c, int ci, int mod, int depth) {
       if (!module_tree_defines(c, mod, names[i], 0)) continue;
       int own = comp_cmethod_in_class(c, ci, names[i]);
       if (own >= 0 && !c->scopes[own].is_extend_copy) continue;
-      if (comp_sg_accessor_own(c, ci, names[i])) continue;
+      if (comp_sg_accessor_own(c, ci, names[i]) || class_sg_alias_own(c, ci, names[i])) continue;
       return 1;
     }
   }

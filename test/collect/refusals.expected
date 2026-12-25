@@ -630,6 +630,14 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/body_extend_module_removes_own_over_included.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
 spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_alias.rb [default] rc=1
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_alias.rb [promote] rc=1
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_included_method.rb [default] rc=1
 spinel: test/reject/body_extend_module_undefs_included_method.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_module_undefs_included_method.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)

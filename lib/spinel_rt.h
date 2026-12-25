@@ -7059,6 +7059,14 @@ static SP_O0_INLINE sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
   return sp_obj_clamp(v, lo, hi);
 }
+/* What Time#clamp answers, a Time: a program's own Time#<=> may pick a bound that is none, which has no place in a slot
+   typed Time */
+static sp_Time *sp_time_clamped(sp_RbVal v) SP_UNUSED;
+static SP_O0_INLINE sp_Time *sp_time_clamped(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("Time#clamp picked a bound of class %s, not a Time", sp_poly_class_name(v)));
+  return (sp_Time *)v.v.p;
+}
 /* Comparable#clamp(lo, hi) on a receiver whose `<=>` is undefined: CRuby's
    order before it calls it -- both bounds nil answers the receiver, both
    present and lo above hi is the ArgumentError -- else the NoMethodError

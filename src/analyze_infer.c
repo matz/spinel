@@ -16899,6 +16899,8 @@ TyKind infer_uncached(Compiler *c, int id) {
       /* ...and so does one on a receiver only known at run time, whose
          clamp is the boxed one (no bounds are folded there) */
       if (ct == TY_POLY) clamp_arg = 0;
+      /* a Time's takes the Range too, and no other fold reads a Time as a bound */
+      if (ct == TY_TIME || lt == TY_TIME || ht == TY_TIME) clamp_arg = 0;
     }
     if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
         (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))

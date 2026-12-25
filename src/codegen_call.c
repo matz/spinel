@@ -28214,10 +28214,42 @@ static void emit_bigint_nil_arm(Compiler *c, int id, Buf *b) {
   buf_printf(b, "%s; })", val.p ? val.p : "0");
   free(val.p);
 }
-/* The arguments of a call whose receiver is nil, run ahead of the raise. */
+/* Declare a temp holding node n's value, which `val` evaluates. */
+static void emit_bigint_split_temp(Compiler *c, int n, int t, const char *val, Buf *b) {
+  Repr r = repr_of(c, n);
+  emit_ctype(c, r.big ? TY_BIGINT : r.as_ty, b);
+  buf_printf(b, " _t%d = %s; ", t, val ? val : "0");
+  if (r.kind == RK_PTR) buf_printf(b, "SP_GC_ROOT(_t%d); ", t);
+}
+static int bigint_split_literal(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* The leading arguments, each evaluated once into a temp both arms read: an arm emitting an argument of its own
+   doubles the C at every level of a nested call. Writes the temps to `temps` (0: a literal) and returns how many
+   arguments it took; it stops at the first one it cannot hold, which keeps the order. */
+static int emit_bigint_split_args(Compiler *c, int argc, const int *argv, int *temps, int max, Buf *b) {
+  int i = 0;
+  for (; i < argc && i < max; i++) {
+    temps[i] = 0;
+    if (bigint_split_literal(c, argv[i])) continue;
+    Repr r = repr_of(c, argv[i]);
+    if (!bigint_split_holds(c, argv[i]) && !(r.as_ty == TY_BOOL && r.kind != RK_BOXED && r.kind != RK_OPT)) break;
+    Buf pre = {0}, *sv = cg_pre_capture(&pre);
+    Buf val = expr_buf(c, argv[i]);
+    cg_pre_restore(sv);
+    buf_drain_to(&pre, b);
+    temps[i] = ++g_tmp;
+    emit_bigint_split_temp(c, argv[i], temps[i], val.p, b);
+    free(val.p);
+  }
+  return i;
+}
+/* The arguments of a call whose receiver is nil that no temp holds, run ahead of the raise. */
 static void emit_bigint_nil_args(Compiler *c, int argc, const int *argv, Buf *b) {
   for (int i = 0; i < argc; i++) {
-    if (nt_kind(c->nt, argv[i]) == NK_KeywordHashNode || !subtree_has_side_effect(c, argv[i])) continue;
+    /* Not only one with a side effect: `1 / n` has none and can raise. */
+    if (nt_kind(c->nt, argv[i]) == NK_KeywordHashNode || bigint_split_literal(c, argv[i])) continue;
     Buf pre = {0}, val = {0}, *sv = cg_pre_capture(&pre);
     emit_expr_for_effect(c, argv[i], &val);
     cg_pre_restore(sv);
@@ -28229,10 +28261,11 @@ static void emit_bigint_nil_args(Compiler *c, int argc, const int *argv, Buf *b)
 }
 /* A call on or with a Bignum that may be nil (its NULL): nil's own answer or
    error for the NULL, the typed emission for the rest. */
+enum { BIGINT_SPLIT_ARGS = 4 };
 static int g_bigint_split_id = -1, g_bigint_split_done;   /* the call re-entered, and whether its argument is past the test too */
 static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
   int again = g_bigint_split_id == id;
-  if ((again && g_bigint_split_done) || g_subdispatch_id == id || g_argov.n + 2 >= MAX_ARG_OVERRIDE) return 0;
+  if ((again && g_bigint_split_done) || g_subdispatch_id == id || g_argov.n + 2 + BIGINT_SPLIT_ARGS >= MAX_ARG_OVERRIDE) return 0;
   int n = -1;
   const char *nm = NULL;
   BigintNilSplit k = bigint_nil_split_kind(c, id, again, &n, &nm);
@@ -28241,11 +28274,8 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
   if (held) {
     int tr = ++g_tmp;
     Buf rv = expr_buf(c, recv);
-    Repr hr = repr_of(c, recv);
     buf_puts(b, "({ ");
-    emit_ctype(c, hr.big ? TY_BIGINT : hr.as_ty, b);
-    buf_printf(b, " _t%d = %s; ", tr, rv.p ? rv.p : "0");
-    if (hr.kind == RK_PTR) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
+    emit_bigint_split_temp(c, recv, tr, rv.p, b);
     free(rv.p);
     view_bind_temp(recv, tr);
   }
@@ -28259,9 +28289,10 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
   buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, ov.p ? ov.p : "NULL", t);
   free(ov.p);
   int argc; const int *argv = nt_call_args(c->nt, id, &argc);
+  int atemps[BIGINT_SPLIT_ARGS], nheld = n == recv ? emit_bigint_split_args(c, argc, argv, atemps, BIGINT_SPLIT_ARGS, b) : 0, abound = 0;
   if (k == BNS_NO_METHOD || k == BNS_ARITY) {
     buf_printf(b, "if (SP_UNLIKELY(!_t%d)) { ", t);
-    emit_bigint_nil_args(c, argc, argv, b);
+    emit_bigint_nil_args(c, argc - nheld, argv + nheld, b);
     if (k == BNS_NO_METHOD) buf_printf(b, "sp_nil_recv(\"%s\"); } ", nm);
     else buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); } ", argc);
   }
@@ -28272,6 +28303,8 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
     buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", t);
   else buf_printf(b, "SP_LIKELY(_t%d != NULL) ? ", t);
   g_bigint_split_id = id; g_bigint_split_done = n != recv;
+  for (int i = 0; i < nheld; i++)
+    if (atemps[i]) { view_bind_temp(argv[i], atemps[i]); abound++; }
   view_bind_temp(n, t);
   emit_bigint_nil_arm(c, id, b);
   view_unbind(g_argov.n - 1);
@@ -28286,6 +28319,7 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
     view_pop(c, vw);
     view_unbind(g_argov.n - 1);
   }
+  while (abound-- > 0) view_unbind(g_argov.n - 1);
   g_bigint_split_id = svb; g_bigint_split_done = svd;
   buf_puts(b, "; })");
   if (held) { view_unbind(g_argov.n - 1); buf_puts(b, "; })"); }

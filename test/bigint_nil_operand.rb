@@ -92,3 +92,23 @@ try("args first") { pick(0) + note("argument", 1) }
 try("args raise") { pick(0) << Integer("x") }
 try("lambda arg") { note("left", 1) + from_lambda.call(note("right", 0)) }
 try("lambda arg") { note("left", 1) + from_lambda.call(note("right", 2)) }
+
+# An argument that raises comes before the error for the nil receiver, whether or not it has a side effect.
+zero = ARGV.size
+begin
+  pick(0) + (1 / zero)
+rescue ZeroDivisionError, NoMethodError => e
+  puts e.class
+end
+begin
+  pick(0).pow(note("first", 2), 1 / zero)
+rescue ZeroDivisionError, NoMethodError => e
+  puts e.class
+end
+
+# Each level evaluates its argument once, in the program and in the C.
+p pick(2) + (pick(2) + (pick(2) + (pick(2) + (pick(2) + (pick(2) + (pick(2) + (pick(2) + note("leaf", 1))))))))
+
+# A nil Bignum compared with a Float.
+p((pick(0) <=> 1.0), (1.0 <=> pick(0)), (pick(2) <=> 1.0), (1.0 <=> pick(2)))
+p((from_lambda.call(0) <=> 1.0), (1.0 <=> from_lambda.call(0)), (from_lambda.call(2) <=> 1.0))

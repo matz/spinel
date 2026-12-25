@@ -1180,13 +1180,16 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
        ill-typed C (#3009), and a double round-trip called a bignum equal to
        every Float within half an ulp of it. A NaN answers nil. */
     if ((lrt == TY_FLOAT && latr.big) || (lrt == TY_BIGINT && lat == TY_FLOAT)) {
-      int tc = ++g_tmp;
+      int tc = ++g_tmp, tl = ++g_tmp, tr = ++g_tmp, tb = lrt == TY_BIGINT ? tl : tr;
       oint_unwrap_open(c, id, TY_INT, b);
-      buf_printf(b, "({ int _t%d = sp_bigint_cmp_f(", tc);
-      emit_expr(c, lrt == TY_BIGINT ? recv : argv[0], b);
-      buf_puts(b, ", ");
-      emit_expr(c, lrt == TY_BIGINT ? argv[0] : recv, b);
-      buf_printf(b, "); _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })", tc, lrt == TY_BIGINT ? "" : "-", tc);
+      buf_printf(b, "({ %s_t%d = ", lrt == TY_BIGINT ? "sp_Bigint *" : "sp_float ", tl);
+      emit_expr(c, recv, b);
+      if (lrt == TY_BIGINT) buf_printf(b, "; SP_GC_ROOT(_t%d)", tl);
+      buf_printf(b, "; %s_t%d = ", lrt == TY_BIGINT ? "sp_float " : "sp_Bigint *", tr);
+      emit_expr(c, argv[0], b);
+      /* (a NULL Bignum is nil, which answers nil) */
+      buf_printf(b, "; int _t%d = _t%d ? sp_bigint_cmp_f(_t%d, _t%d) : 2; _t%d == 2 ? sp_oint_nil() : sp_oint_of((sp_int)(%s_t%d)); })",
+                 tc, tb, tb, tb == tl ? tr : tl, tc, lrt == TY_BIGINT ? "" : "-", tc);
       oint_unwrap_close(c, id, b);
       return 1;
     }

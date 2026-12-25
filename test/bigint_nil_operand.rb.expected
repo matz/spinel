@@ -92,3 +92,15 @@ lambda arg: TypeError: nil can't be coerced into Integer
 left
 right
 lambda arg: 1180591620717411303425
+ZeroDivisionError
+first
+ZeroDivisionError
+leaf
+9444732965739290427393
+nil
+nil
+1
+-1
+nil
+nil
+1

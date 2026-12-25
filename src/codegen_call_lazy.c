@@ -75,7 +75,7 @@ int lazy_endpoint_is_infinite(Compiler *c, int right) {
    name its op kind; `adj_only` marks a stage that only works adjacent to the
    terminal (ops collect terminal-first, so that is nops == 0). */
 enum { OP_MAP, OP_FILTER, OP_TAKEWHILE, OP_DROPWHILE, OP_FILTERMAP, OP_FLATMAP,
-       OP_TAKE, OP_DROP, OP_EACHSLICE, OP_EACHCONS, OP_WITHINDEX };
+       OP_TAKE, OP_DROP, OP_EACHSLICE, OP_EACHCONS, OP_WITHINDEX, OP_COMPACT, OP_UNIQ, OP_ZIP };
 static const struct { const char *nm; int kind; int negate; int adj_only; }
 LAZY_BLOCK_STAGE[] = {
   { "map",            OP_MAP,       0, 0 }, { "collect",        OP_MAP,       0, 0 },
@@ -632,6 +632,26 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       cur = lazy_resolve_chain(c, cur);
       continue;
     }
+    /* compact drops nil; uniq passes an element whose key (the element, or
+       its block's answer) it has not passed before; zip pairs each element
+       with the next of each argument's own walk (arg: the call, its
+       arguments read at the emission) */
+    if ((sp_streq(nm, "compact") || sp_streq(nm, "uniq") || sp_streq(nm, "zip")) &&
+        (sp_streq(nm, "uniq") || nt_ref(nt, cur, "block") < 0)) {
+      int zc; const int *zv = nt_call_args(nt, cur, &zc);
+      if (nops >= 16 || (!sp_streq(nm, "zip") && zc > 0)) return 0;
+      for (int k = 0; k < zc; k++) if (!zv || nt_kind(nt, zv[k]) == NK_SplatNode || nt_kind(nt, zv[k]) == NK_BlockArgumentNode) return 0;
+      int ub = nt_ref(nt, cur, "block");
+      if (ub >= 0 && nt_kind(nt, ub) != NK_BlockNode) return 0;
+      ops[nops].kind = sp_streq(nm, "compact") ? OP_COMPACT : sp_streq(nm, "uniq") ? OP_UNIQ : OP_ZIP;
+      ops[nops].block = ub; ops[nops].negate = 0;
+      ops[nops].arg = ops[nops].kind == OP_ZIP ? cur : -1;
+      ops[nops].cnt = -1; ops[nops].lim = -1;
+      nops++;
+      cur = nt_ref(nt, cur, "receiver");
+      cur = lazy_resolve_chain(c, cur);
+      continue;
+    }
     int cs = -1;
     for (int i = 0; LAZY_COUNTER_STAGE[i].nm; i++)
       if (sp_streq(nm, LAZY_COUNTER_STAGE[i].nm) &&
@@ -763,6 +783,34 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       /* 1 while still dropping; cleared at the first false predicate */
       ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "int _t%d = 1;\n", ops[oi].cnt);
+      continue;
+    }
+    if (ops[oi].kind == OP_UNIQ) {
+      ops[oi].cnt = ++g_tmp; emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_EqlSet _t%d = { NULL }; SP_GC_ROOT(_t%d.vals); SP_GC_ROOT(_t%d.tbl); sp_eqlset_init(&_t%d);\n",
+                 ops[oi].cnt, ops[oi].cnt, ops[oi].cnt, ops[oi].cnt);
+      continue;
+    }
+    if (ops[oi].kind == OP_ZIP) {
+      /* each argument walked as it is read, from a run of its own (an
+         endless one too): the walks are temps lim .. lim + 3 * n - 1, an
+         Enumerator, its fiber and its cursor for each, cnt a bit per
+         argument whose walk has ended */
+      int zc; const int *zv = nt_call_args(nt, ops[oi].arg, &zc);
+      ops[oi].lim = g_tmp + 1; g_tmp += 3 * zc;
+      ops[oi].cnt = ++g_tmp;
+      for (int k = 0; k < zc; k++) {
+        int te = ops[oi].lim + 3 * k, tf = te + 1, ti = te + 2;
+        Buf ab = {0}; emit_boxed(c, zv[k], &ab);
+        emit_indent(g_pre, g_indent);
+        emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_lazy_zip_src(%s)", ab.p ? ab.p : "sp_box_nil()");
+        free(ab.p);
+        emit_indent(g_pre, g_indent);
+        buf_printf(g_pre, "_t%d = sp_enum_prepare_run(_t%d); sp_Fiber *_t%d = sp_enum_run_fiber(_t%d); SP_GC_ROOT(_t%d); sp_int _t%d = 0;\n",
+                   te, te, tf, te, tf, ti);
+      }
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "unsigned long long _t%d = 0; (void)_t%d;\n", ops[oi].cnt, ops[oi].cnt);
       continue;
     }
     if (ops[oi].kind == OP_WITHINDEX) {
@@ -972,6 +1020,36 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
       buf_puts(g_pre, "continue;\n");
       continue;
     }
+    if (ops[oi].kind == OP_COMPACT) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (sp_poly_nil_p(%s)) continue;\n", vbuf);
+      continue;
+    }
+    if (ops[oi].kind == OP_UNIQ && ops[oi].block < 0) {
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (!sp_eqlset_insert(&_t%d, %s)) continue;\n", ops[oi].cnt, vbuf);
+      continue;
+    }
+    if (ops[oi].kind == OP_ZIP) {
+      int zc; nt_call_args(nt, ops[oi].arg, &zc);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w); sp_PolyArray_push(_w, %s);\n", vbuf);
+      for (int k = 0; k < zc; k++) {
+        int te = ops[oi].lim + 3 * k, tf = te + 1, ti = te + 2;
+        emit_indent(g_pre, g_indent + 2);
+        buf_printf(g_pre, "{ sp_RbVal _z = sp_box_nil(); SP_GC_ROOT_RBVAL(_z);\n");
+        emit_indent(g_pre, g_indent + 3);
+        buf_printf(g_pre, "if (!(_t%d & (1ULL << %d))) { if (sp_enum_run_pull(_t%d, &_t%d, &_t%d, sp_box_nil(), &_z) != SP_ENUM_RUN_YIELD) { _t%d |= 1ULL << %d; _z = sp_box_nil(); } "
+                          "else _z = sp_enum_step_item(_t%d->yields_pair, _z); }\n",
+                   ops[oi].cnt, k, te, tf, ti, ops[oi].cnt, k, te);
+        emit_indent(g_pre, g_indent + 3);
+        buf_puts(g_pre, "sp_PolyArray_push(_w, _z); }\n");
+      }
+      emit_indent(g_pre, g_indent + 2);
+      buf_printf(g_pre, "%s = sp_box_poly_array(_w); }\n", vbuf);
+      pair = "0";
+      continue;
+    }
     if (ops[oi].kind == OP_WITHINDEX) {
       emit_indent(g_pre, g_indent + 1);
       buf_puts(g_pre, "{ sp_PolyArray *_w = sp_PolyArray_new(); SP_GC_ROOT(_w);\n");
@@ -1037,7 +1115,14 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     if (carrier) emit_lazy_next_carrier(c, bbody, carrier, g_indent + 1);
     else emit_iter_step_lead(c, bbody, bn - 1, g_pre, g_indent + 1);
     if (bn < 1) continue;
-    if (ops[oi].kind == OP_MAP) {
+    if (ops[oi].kind == OP_UNIQ) {
+      /* the block's answer is the key; the element passes on as it was */
+      Buf eb; memset(&eb, 0, sizeof eb);
+      lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
+      emit_indent(g_pre, g_indent + 1);
+      buf_printf(g_pre, "if (!sp_eqlset_insert(&_t%d, %s)) continue;\n", ops[oi].cnt, eb.p ? eb.p : "sp_box_nil()"); free(eb.p);
+    }
+    else if (ops[oi].kind == OP_MAP) {
       Buf eb; memset(&eb, 0, sizeof eb);
       lazy_stage_value(c, bb[bn - 1], carrier, g_indent + 1, &eb);
       emit_indent(g_pre, g_indent + 1);
@@ -1119,6 +1204,14 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (tenum) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", tenum, tenum_fib);
+  }
+  for (int oi = 0; oi < nops; oi++) {
+    if (ops[oi].kind != OP_ZIP) continue;
+    int zc; nt_call_args(nt, ops[oi].arg, &zc);
+    for (int k = 0; k < zc; k++) {
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d);\n", ops[oi].lim + 3 * k, ops[oi].lim + 3 * k + 1);
+    }
   }
   for (int oi = 0; oi < nops; oi++) {
     if (ops[oi].kind != OP_EACHSLICE) continue;

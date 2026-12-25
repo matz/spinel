@@ -6,12 +6,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void nt_watch_note(NodeTable *nt, int id) {
+  if (nt->nwatched && nt->watched[nt->nwatched - 1] == id) return;
+  SP_VEC_ENSURE(nt->watched, nt->cwatched, nt->nwatched + 1, 256);
+  nt->watched[nt->nwatched++] = id;
+}
+void nt_watch_stop(NodeTable *nt) {
+  free(nt->watched);
+  nt->watched = NULL; nt->nwatched = nt->cwatched = 0; nt->watching = nt->watch_over = 0;
+}
 static inline void nt_note_edited(NodeTable *nt, int id) {
+  if (nt->watching) nt_watch_note(nt, id);
   if (nt->nedited && nt->edited[nt->nedited - 1] == id) return;
   if (nt->nedited == NT_EDITED_MAX) nt->edited_over = 1;
   else nt->edited[nt->nedited++] = id;
 }
-void nt_version_bump_unnoted(NodeTable *nt) { nt->version++; nt->lit_str_ver++; nt->edited_over = 1; }
+void nt_version_bump_unnoted(NodeTable *nt) { nt->version++; nt->lit_str_ver++; nt->edited_over = 1; nt->watch_over = 1; }
 static inline int nt_is_lit_str_kind(NodeKind k) {
   return k == NK_SymbolNode || k == NK_StringNode;
 }
@@ -844,6 +854,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->elab_mark) nt->elab_touched = 1;
   else if (count < nt->elab_low_edit) nt->elab_low_edit = count;
   if (count < 0 || count >= nt->count) return;
+  nt->watch_over = 1;
   if (nt->ndropped_targets) {
     int w = 0;
     for (int i = 0; i < nt->ndropped_targets; i++)
@@ -972,13 +983,16 @@ NodeTable *nt_new_table(void) {
 /* An edit of the type or a string field of node id: noted when the node is
    below the mark an index was built to (low_mark). */
 static void nt_low_touch(NodeTable *nt, int id) {
-  if (id < nt->low_mark && nt->low_edited_id != id)
-    nt->low_edited_id = nt->low_edited_id == NT_LOW_UNCHANGED ? id : NT_LOW_REBUILD;
+  if (id < nt->low_mark && nt->low_edited_id != id && nt->low_edited_id != NT_LOW_REBUILD) {
+    if (nt->nlow_ids < NT_LOW_MAX) nt->low_ids[nt->nlow_ids++] = nt->low_edited_id = id;
+    else nt->low_edited_id = NT_LOW_REBUILD;
+  }
   nt_elab_touch(nt, id);
 }
 void nt_low_watch(NodeTable *nt) {
   nt->low_mark = nt->count;
   nt->low_edited_id = NT_LOW_UNCHANGED;
+  nt->nlow_ids = 0;
 }
 /* (a node the index of defined names reads, nt_mdx_watch) */
 static inline int nt_mdx_kind(NodeKind k) {
@@ -1786,7 +1800,7 @@ static void nt_rename_note(NodeTable *nt, const char *from, const char *to) {
 char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return NULL;
-  nt->version++; nt->edited_over = 1;
+  nt->version++; nt->edited_over = 1; nt->watch_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
@@ -1845,7 +1859,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
     if (held && !nt_sym_has_ptr(nt, held, strlen(held))) free(held);
     return;
   }
-  nt->version++; nt->edited_over = 1;
+  nt->version++; nt->edited_over = 1; nt->watch_over = 1;
   if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
@@ -2198,6 +2212,7 @@ void nt_free(NodeTable *nt) {
     free(nd->s); free(nd->i); free(nd->r); free(nd->a);
   }
   free(nt->nodes);
+  free(nt->watched);
   free(nt->pass_flags);
   free(nt->const_id);
   free(nt->dropped_targets);

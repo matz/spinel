@@ -140,7 +140,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
     desugar_class_value_record_builders_at, desugar_class_value_record_builders_left,
-    "`v.define(:a)`, `v.new(:a)` on a value that may hold Data or Struct", desugar_class_value_record_builders_gate },
+    "`v.define(:a)`, `v.new(:a)`, `v[a: 1]` on a value that may hold Data, Struct, Class, Module or Hash", desugar_class_value_record_builders_gate },
   [LW_BODY_MIXIN_EACH] = { "desugar_body_mixin_each", 0, { NK_CallNode },
     desugar_body_mixin_each_at, desugar_body_mixin_each_left, "`LIST.each { |m| include m }` in a class body: a list of modules the program writes once" },
   [LW_BODY_SEND_DECL] = { "desugar_body_send_decl", LF_STMT | LF_FRAMES, { NK_NONE },
@@ -327,6 +327,8 @@ static void lower_scratch_reset(LowerCtx *lc) {
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
     for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
+    lc->send_defined[0] = lc->send_defined[1] = 0;
+    lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }
   if (!lc->span) free(lc->ids);   /* a span's are its gate's, kept for the step (span_ids) */
   lc->ids = NULL;

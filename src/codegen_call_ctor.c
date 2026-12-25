@@ -213,6 +213,12 @@ int emit_native_ctor(Compiler *c, int id, int ci, int argc, const int *argv, Buf
   for (int ai = 0; ai < m->nargs && ai < argc; ai++) {
     buf_puts(b, ", ");
     TyKind aw = ffi_spec_to_ty(m->args[ai]);
+    /* a nil String, or a value that may be one, to a constructor whose nil makes an object that holds
+       none (`native_share "new", "nil"`): its NULL */
+    if (ai == 0 && (m->share & NSH_NONE) && aw == TY_STRING &&
+        (repr_as_ty(c, argv[ai]) == TY_NIL || repr_of(c, argv[ai]).kind == RK_BOXED) &&
+        emit_native_value_arg(c, "string?", argv[ai], b))
+      continue;
     if (sp_streq(m->args[ai], "any")) emit_boxed(c, argv[ai], b);
     else if (sp_streq(m->args[ai], "text")) emit_to_s_expr(c, argv[ai], b);
     /* the typed-slot emitters carry the implicit conversion protocol
@@ -497,10 +503,15 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
   /* the 10-argument reversed form (sec, min, hour, day, mon, year, wday,
      yday, isdst, tz) accepted by the named class methods */
   if (!is_new && argc == 10) {
-    buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
+    buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "_dst");
     for (int i = 5; i >= 0; i--) {
       emit_int_expr(c, argv[i], b);
       if (i) buf_puts(b, ", ");
+    }
+    if (!is_utc) {
+      buf_puts(b, ", sp_poly_truthy(");
+      emit_boxed(c, argv[8], b);
+      buf_puts(b, ")");
     }
     buf_puts(b, ")");
     return 1;
@@ -1208,10 +1219,10 @@ void emit_stat_handle_only(int th, const char *name, Buf *b) {
              th, th, th, name, th);
 }
 
-/* The descriptor controls a boxed IO answers, at CRuby's arities: pos= and
+/* The descriptor controls a boxed IO answers, at CRuby's arities: pos=, lineno= and
    flock one argument, sysseek and fcntl one or two, advise one to three. */
 int boxed_desc_control_arity(const char *name, int argc) {
-  if (sp_streq(name, "pos=") || sp_streq(name, "flock")) return argc == 1;
+  if (sp_streq(name, "pos=") || sp_streq(name, "lineno=") || sp_streq(name, "flock")) return argc == 1;
   if (sp_streq(name, "sysseek") || sp_streq(name, "fcntl")) return argc >= 1 && argc <= 2;
   if (sp_streq(name, "advise")) return argc >= 1 && argc <= 3;
   return 0;
@@ -2458,6 +2469,11 @@ void emit_raise_class_value(Compiler *c, int id, int kn, int mn, Buf *b) {
              rt, raise_fn("sp_raise_exc"), rt);
   /* (a String message is kept as its handle, sp_raise_poly_msg_h) */
   if (mn >= 0) buf_printf(b, "%s_t%d, _t%d); })", raise_fn("sp_raise_poly_msg_h"), kt, mt);
+  /* (the answer of the `exception` call a raise of an object made, the desugar's mark: only an exception object
+     raises, anything else, a class too, is CRuby's "exception object expected") */
+  else if (nt_int(c->nt, nt_paren_single(c->nt, kn), "raise_exc_call", 0))
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_t%d.cls_id))) "
+                  "%s_t%d); sp_raise_cls(\"TypeError\", \"exception object expected\"); })", kt, kt, kt, kt, raise_fn("sp_raise_poly"), kt);
   else buf_printf(b, "%s_t%d); })", raise_fn("sp_raise_poly"), kt);
 }
 
@@ -2869,7 +2885,7 @@ static void switch_share(Compiler *c, Buf *b, size_t start, const char *head, co
         /* (what g_pbuf.procs or the prototypes hold ahead of this: a block's function, its
            capture struct, scan and parameter tables, a Hash's default-proc helper) */
         if ((t.n > 6 && memcmp(w, "_proc_", 6) == 0) || (t.n > 5 && memcmp(w, "_hdp_", 5) == 0) ||
-            dn_is(w, t.n, "_sp_iter_collect")) continue;
+            dn_is(w, t.n, "_sp_iter_collect") || dn_is(w, t.n, "_sp_iter_collect_max")) continue;
         if (!dn_temp_name(w, t.n)) { ok = 0; break; }
       }
       char nm[32], ty[160];
@@ -3755,6 +3771,13 @@ static void emit_struct_member_value(Compiler *c, ClassInfo *cls, int a, int vno
     else emit_expr(c, vnode, mv);
   }
   else if (ivt == TY_POLY && repr_of(c, vnode).kind != RK_BOXED) emit_boxed(c, vnode, mv);
+  /* a member another construction gives a Bignum: an Integer is promoted,
+     and a nil stays nil */
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind == RK_BOXED) {
+    buf_puts(mv, "sp_poly_as_bigint_or_nil("); emit_expr(c, vnode, mv); buf_puts(mv, ")");
+  }
+  else if (ivt == TY_BIGINT && repr_of(c, vnode).kind != RK_BOXED && !repr_of(c, vnode).big &&
+           ty_is_numeric(repr_as_ty(c, vnode))) emit_bigint_operand(c, vnode, mv);
   /* a String member a mutation reaches through another name: the handle */
   else if (ivt_h && repr_of(c, vnode).kind != RK_BOXED)
     emit_strbuf_ivar_store(c, vnode, mv);
@@ -5649,12 +5672,38 @@ static void emit_regexp_new_kw(Compiler *c, int kw) {
   if (kw < 0) return;
   Buf kb; memset(&kb, 0, sizeof kb);
   emit_boxed(c, kw, &kb);
+  int tk = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_re_new_kw_check(%s);\n", kb.p);
+  emit_root_rbval(g_pre, tk, kb.p, "\n");
   free(kb.p);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_names(_t%d);\n", tk);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_re_new_kw_check(_t%d);\n", tk);
 }
 
+/* kwv is the keywords of the call, or -1: they are evaluated after the pattern and the options, and ahead of
+   the compile, so the pattern is held boxed and converted after them; their hash is left in _t<tk> */
+static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, int tk, Buf *b);
 void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
+  /* `timeout:` is no option: the arguments ahead of the keywords are counted, then the keywords checked */
+  int kw = nt_argv_kwh(c->nt, argv, argc), pos = argc - (kw >= 0);
+  if ((kw >= 0 || pos > 2) && !nt_argv_has_splat(c->nt, argv, pos)) {
+    if (pos < 1 || pos > 2) {
+      buf_puts(b, "({ ");
+      for (int i = 0; i < argc; i++) emit_arg_effect_stmt(c, argv[i], NULL, b);
+      buf_printf(b, "sp_raise_arity(%d, 1, 2, 0); (mrb_regexp_pattern *)0; })", pos);
+      return;
+    }
+    int tk = ++g_tmp;
+    emit_regexp_args(c, pos, argv, argv[pos], tk, b);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_re_new_kw_check(_t%d);\n", tk);
+    return;
+  }
+  emit_regexp_args(c, argc, argv, -1, -1, b);
+}
+static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, int tk, Buf *b) {
   int tp = ++g_tmp, ts = ++g_tmp;
   /* the keywords are no options argument */
   int kw = argc > 1 && nt_kind(c->nt, argv[argc - 1]) == NK_KeywordHashNode ? argv[--argc] : -1;
@@ -5662,7 +5711,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      options (a second arg is ignored by CRuby in that case). Reading the
      source via sp_re_source avoids treating the pattern pointer as a
      C string (which yielded a garbage source, #2528). */
-  if (repr_as_ty(c, argv[0]) == TY_REGEX) {
+  if (kwv < 0 && repr_as_ty(c, argv[0]) == TY_REGEX) {
     Buf rv; memset(&rv, 0, sizeof rv);
     emit_expr(c, argv[0], &rv);
     /* the pattern once, and its source by its length: the source is the
@@ -5682,7 +5731,7 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
      box is copied as above (the options it carries, any second argument
      ignored as CRuby ignores it), anything else reads as the String. It
      read as a String throughout, and a Regexp raised TypeError. */
-  if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  if (kwv >= 0 || repr_of(c, argv[0]).kind == RK_BOXED) {
     int tv = ++g_tmp;
     Buf bv; memset(&bv, 0, sizeof bv);
     emit_boxed(c, argv[0], &bv);
@@ -5700,6 +5749,15 @@ void emit_regexp_new(Compiler *c, int argc, const int *argv, Buf *b) {
       free(ob.p);
     }
     emit_regexp_new_kw(c, kw);
+    if (kwv >= 0) {
+      Buf kb; memset(&kb, 0, sizeof kb);
+      emit_boxed(c, kwv, &kb);
+      emit_indent(g_pre, g_indent);
+      emit_root_rbval(g_pre, tk, kb.p, "\n");
+      free(kb.p);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "sp_re_new_kw_names(_t%d);\n", tk);
+    }
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);

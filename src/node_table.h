@@ -143,6 +143,8 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
+
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
@@ -195,11 +197,13 @@ typedef struct {
   /* The part of version that a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
   unsigned rename_version;
-  /* The count the named-call index covers (low_mark) and the ID edited below
-     it since nt_low_watch, or NT_LOW_UNCHANGED / NT_LOW_REBUILD. Appends
-     leave the watch unchanged. */
+  /* The count the named-call index covers (low_mark) and whether an ID below
+     it was edited since nt_low_watch: NT_LOW_UNCHANGED, the last one edited,
+     with each of them in low_ids[0..nlow_ids), or NT_LOW_REBUILD past what
+     the list holds. Appends leave the watch unchanged. */
   int low_mark;
   int low_edited_id;
+  int low_ids[NT_LOW_MAX], nlow_ids;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
      ArgumentsNode, DefNode, or node kind below it (sof_touched), the
@@ -252,6 +256,10 @@ typedef struct {
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;
+  /* The nodes edited since nt_watch_start, each as edited counts it, for one
+     reader that keeps a table over the program (nt_watch_start empties it);
+     watch_over where an edit named no node. Off (watching 0) but there. */
+  int *watched, nwatched, cwatched; unsigned char watching, watch_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -844,6 +852,9 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
+/* see NodeTable.watched */
+static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatched = 0; nt->watch_over = 0; }
+void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);
@@ -882,7 +893,6 @@ int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
-enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 /* Start watching the nodes below the count for edits (low_mark, low_edited_id). */
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */

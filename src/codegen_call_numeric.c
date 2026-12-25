@@ -627,7 +627,8 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
     if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
       /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
       buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
-    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL) {
+    } else if (repr_as_ty(c, argv[0]) == TY_RATIONAL ||
+               (repr_as_ty(c, argv[0]) == TY_POLY && repr_as_ty(c, id) == TY_POLY)) {
       /* a Rational exponent: the boxed power, a Rational for a whole one
          and a Float otherwise (the Integer read of the Rational raised to
          its truncation, 1 for 9.pow(1/2r)) */
@@ -1160,10 +1161,17 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int up = arm->a[0] == '1';
       int en = repr_as_ty(c, id) == TY_ENUMERATOR;
       int tr = ++g_tmp, tl = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       Repr ar = repr_of(c, argv[0]);
+      if (!ar.big && ar.as_ty != TY_INT) {
+        /* a limit that is no typed Integer is compared with each value as it is */
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", tr, r, tr);
+        emit_root_boxed_node(c, argv[0], tl, " ", b);
+        if (en) buf_printf(b, "(sp_Enumerator *)sp_poly_upto_enum(sp_box_bigint(_t%d), _t%d, %d).v.p; })", tr, tl, up);
+        else buf_printf(b, "sp_bigint_walk_array(_t%d, _t%d, %d); })", tr, tl, up);
+        break;
+      }
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       if (ar.big) emit_expr(c, argv[0], b);
-      else if (ty_is_object(ar.as_ty)) { buf_puts(b, "sp_bigint_new_int(sp_int_obj_walk_limit("); emit_boxed(c, argv[0], b); buf_printf(b, ", %d))", up); }
       else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", tl);
       if (en)
@@ -1233,10 +1241,10 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         emit_expr(c, argv[0], b);
         buf_puts(b, ")");
       }
-      else if (repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).kind == RK_BOXED) {
+      else if ((repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) == TY_RATIONAL) && repr_of(c, id).kind == RK_BOXED) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); %s(sp_box_bigint(_t%d), ", tr, r, tr, arm->a, tr);
-        emit_expr(c, argv[0], b);
+        emit_boxed(c, argv[0], b);
         buf_puts(b, "); })");
       }
       else emit_bigint_binop_call(c, b, r, arm->b, argv[0]);
@@ -1280,10 +1288,10 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
                    tp, tp,
                    tp, tq, tp, tm, tp);
       }
-      else if (repr_of(c, argv[0]).kind == RK_BOXED && repr_of(c, id).elem == TY_POLY) {
+      else if ((repr_of(c, argv[0]).kind == RK_BOXED || repr_as_ty(c, argv[0]) == TY_RATIONAL) && repr_of(c, id).elem == TY_POLY) {
         int tr = ++g_tmp;
         buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_poly_to_poly_array(sp_poly_divmod(sp_box_bigint(_t%d), ", tr, r, tr, tr);
-        emit_expr(c, argv[0], b);
+        emit_boxed(c, argv[0], b);
         buf_puts(b, ")); })");
       }
       else emit_bigint_pair_call(c, b, r, arm->a, arm->b, argv[0]);

@@ -1,0 +1,16 @@
+["a", false, true]
+["b", false, true]
+["c", false, true]
+["d", false, true]
+["e", false, true]
+["open_one", true, true]
+private method 'a' called for an instance of Box
+private method 'b' called for an instance of Box
+private method 'c' called for an instance of Box
+private method 'd' called for an instance of Box
+protected method 'e' called for an instance of Box
+o
+a
+[:e]
+default
+true

@@ -22,7 +22,9 @@ typedef struct mrb_regexp_pattern mrb_regexp_pattern;
    StringScanner#[] / #captures / #named_captures / #values_at can return
    numbered and named groups. caps holds [start,end) byte offsets into
    `source`, group 0 first; unmatched groups are -1. ncaps is the number
-   of valid ints (2 per group, group 0 included). `pat` is the regexp
+   of valid ints (2 per group, group 0 included). The positions of a pattern
+   with more than 31 groups are in `wide`, a block of the GC, while `is_wide`
+   is set. `pat` is the regexp
    pattern of the last successful regexp match (NULL for string-literal
    matches, getch/get_byte, dup/clone, or no match). */
 #define SP_SS_MAXCAP 64
@@ -43,6 +45,9 @@ typedef struct sp_StringScanner_s {
                                              and lookbehind read the whole string, not the rest */
   int                       ncaps;
   int                       caps[SP_SS_MAXCAP];
+  int                      *wide;
+  int                       wide_cap;
+  int                       is_wide;
 } sp_StringScanner;
 
 /* marks the source string; a subclass's scan calls it first */

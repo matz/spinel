@@ -589,41 +589,46 @@ static int emit_call_regexp_arms_inner(Compiler *c, int id, Buf *b, const NodeTa
     int gre = re_lit_index(c, argv[0]);
     Repr pr = repr_of(c, argv[0]);
     TyKind pt = pr.as_ty;
-    if (gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
-    int tsg = ++g_tmp, tpat = ++g_tmp, ten = ++g_tmp;
-    buf_printf(b, "({ const char *_t%d = ", tsg);
-    if (rt == TY_POLY) {
-      /* (gsub! refuses a frozen String at the call, as CRuby's does) */
-      buf_puts(b, name[4] == '!' ? "sp_poly_recv_s_mut(" : "sp_poly_recv_s(");
-      emit_expr(c, recv, b);
-      buf_printf(b, ", \"%s\")", name);
-    }
-    /* (and a typed one) */
-    else if (name[4] == '!') {
-      buf_puts(b, "sp_poly_recv_s_mut("); emit_boxed(c, recv, b); buf_puts(b, ", \"gsub!\")");
-    }
-    else emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", tsg, tpat);
+    int bad = pt == TY_NIL || str_pattern_always_wrong(c, argv[0]);
+    if (!bad && gre < 0 && pt != TY_REGEX && pt != TY_STRING && pr.kind != RK_BOXED) goto no_gsub_enum;
+    /* the receiver into a rooted temp, then the pattern, then the checks: a frozen receiver (gsub!) and one that
+       is no String raise once the pattern has run */
+    int tsrc = ++g_tmp, tpat = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tsrc);
+    emit_boxed(c, recv, b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tsrc, tpat);
     emit_boxed(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tpat);
+    if (bad) {
+      buf_printf(b, "sp_enum_bad_gsub(_t%d, _t%d, \"%s\"); })", tsrc, tpat, name);
+      return 1;
+    }
+    int tsg = ++g_tmp, ten = ++g_tmp;
+    /* a literal receiver still answers the Enumerator, as ruby/spec calls it */
+    int literal_enum = nt_kind(nt, recv) == NK_StringNode;
+    buf_printf(b, "const char *_t%d = sp_poly_recv_s%s(_t%d, \"%s\"); SP_GC_ROOT(_t%d); ",
+               tsg, name[4] == '!' && !literal_enum ? "_mut" : "", tsrc, name, tsg);
+    /* a boxed pattern of a wrong class raises when the Enumerator is walked (a stored one's is boxed) */
+    if (pr.kind == RK_BOXED)
+      buf_printf(b, "sp_poly_no_pattern(_t%d) ? sp_enum_bad_gsub(_t%d, _t%d, \"%s\") : ({ ", tpat, tsrc, tpat, name);
     /* The Enumerator is held in a rooted temporary: the label sp_sprintf
        builds in the same call allocates while it is otherwise held by
        nothing, and a collection there frees it. */
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
-                  "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", tpat, ten);
+    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_from(sp_box_str_array(", ten);
     if (gre >= 0) buf_printf(b, "sp_re_scan(%s, _t%d)", re_pat_name(gre), tsg);
     else buf_printf(b, "sp_scan_boxed(_t%d, _t%d)", tsg, tpat);
     /* The source is the receiver, which gsub!'s each changes
-       (sp_enum_gsub_each): a variable's own value, read again here; any
-       other receiver, evaluated once above, as a copy of its text. */
+       (sp_enum_gsub_each): a variable's own String; any other receiver as a
+       copy of its text. */
     int tbox = ++g_tmp;
-    NodeKind rk = nt_kind(nt, recv);
     buf_printf(b, ")); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", ten, tbox);
-    if (nt_is_lvar_or_ivar_read_kind(rk)) emit_boxed(c, recv, b);
+    if (nt_is_lvar_or_ivar_read_kind(nt_kind(nt, recv))) buf_printf(b, "_t%d", tsrc);
     else buf_printf(b, "sp_box_str_new(_t%d)", tsg);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); "
                   "sp_enum_with_gsub(_t%d, _t%d, _t%d, "
                   "sp_sprintf(\"%s(%%s)\", sp_poly_inspect(_t%d))); })",
                tbox, ten, tbox, tpat, name, tpat);
+    if (pr.kind == RK_BOXED) buf_puts(b, "; })");
     return 1;
   }
 no_gsub_enum:
@@ -2507,7 +2512,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
                   "    : sp_re_capture(_t%d)) : NULL;",
                cs.p, tn, tn, tn);
     buf_printf(b, " if (_t%d) {"
-                  " sp_int _b = sp_re_caps[2 * _t%d], _e = sp_re_caps[2 * _t%d + 1];"
+                  " sp_int _b = sp_re_positions()[2 * _t%d], _e = sp_re_positions()[2 * _t%d + 1];"
                   " sp_String_splice_bytes(_t%d, _b, _e - _b, NULL, 0, 0, 1); }"
                   " _t%d; })",
                th, tn, tn, t, th);

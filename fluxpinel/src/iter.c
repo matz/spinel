@@ -1616,7 +1616,8 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
   if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
-            : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
+            : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name) ||
+                !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))) return 0;   /* (Comparable's <) */
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
   if (!bound && fx_object_method_name(name) && !FX_IS("select")) return 0;

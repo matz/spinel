@@ -5133,7 +5133,7 @@ static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq,
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
   if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
   /* (super of a subclass's == is Array's or Hash's own: the boxed compare would ask the subclass's again) */
-  if (eq && g_cgp.prim_eq_open && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+  if (eq && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
     emit_poly_cmp_ordered(c, "sp_open_own_eq", recv, arg, b);
     return;
   }
@@ -14999,40 +14999,17 @@ static int emit_eq_container_arms(Compiler *c, int id, const NodeTable *nt, int 
   return 0;
 }
 
+static void emit_negated_eq_dispatch(Compiler *c, int id, int recv, TyKind rt, int ecid, int eqm2, Buf *b);
 /* Boxed equality arm (cplan_object_equality.boxed). Returns 1 emitted, -1 to decline to dispatch, 0 unused. */
 static int emit_eq_boxed_arm(Compiler *c, int id, int recv, int arg, TyKind rt,
                              CplanObjectEq cmp, int eq, Buf *b) {
   if (!cmp.boxed) return 0;
   /* A typed receiver's == wins over boxed identity comparison. */
   if (cmp.mi >= 0) {
-    int ueq_mi = cmp.mi, ueq_def = cmp.def_class;
-    if (emit_eq_on_nil_slot(c, id, recv, arg, ty_object_class(rt), "==", cmp.mi, eq, b)) return 1;
+    int ecid = ty_object_class(rt);
+    if (emit_eq_on_nil_slot(c, id, recv, arg, ecid, "==", cmp.mi, eq, b)) return 1;
     if (eq) return -1;
-    Scope *um = &c->scopes[ueq_mi];
-    LocalVar *up = um->nparams >= 1 ? scope_local(um, um->pnames[0]) : NULL;
-    TyKind upt = (up && up->type != TY_UNKNOWN) ? up->type : TY_POLY;
-    int uretb = (um->ret == TY_BOOL);
-    int ueh = expr_is_held_ref(c, recv), uet = 0;
-    if (!ueh) {
-      uet = ++g_tmp;
-      buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", c->classes[ueq_def].c_name, uet,
-                 c->classes[ueq_def].c_name);
-      emit_expr(c, recv, b);
-      buf_printf(b, "); SP_GC_ROOT(_t%d); ", uet);
-    }
-    buf_puts(b, "(!");
-    if (!uretb) buf_puts(b, "sp_poly_truthy(");
-    Buf us = {0}, ub = {0};
-    if (ueh) emit_expr(c, recv, &us); else buf_printf(&us, "_t%d", uet);
-    if (emit_arm_self_boxed(c, ty_object_class(rt), ueq_def, us.p, 0, &ub)) buf_printf(b, "%s(%s, ", mc_method(c, um), ub.p);
-    else buf_printf(b, "%s((sp_%s *)(%s), ", mc_method(c, um), c->classes[ueq_def].c_name, us.p);
-    free(us.p); free(ub.p);
-    if (upt == TY_POLY) emit_boxed(c, arg, b);
-    else emit_expr(c, arg, b);
-    buf_puts(b, ")");
-    if (!uretb) buf_puts(b, ")");
-    buf_puts(b, ")");
-    if (!ueh) buf_puts(b, "; })");
+    emit_negated_eq_dispatch(c, id, recv, rt, ecid, cmp.mi, b);
     return 1;
   }
   /* typed boxed, the call answers the program's == value itself */

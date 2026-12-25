@@ -39,3 +39,12 @@ true
 true
 true
 1
+[[false, true], [false, true], [false, true]]
+false
+true
+[[false, true], [false, true], [false, true]]
+false
+true
+[[true, true], [true, true], [true, true]]
+true
+true

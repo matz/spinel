@@ -47,3 +47,20 @@ v = V.new(1); w = V.new(2)
 p v < w, v >= w, v != w, v.between?(v, w), v.clamp(w, w).n
 class V; def <=>(o) = o.n <=> n; end
 p v < w, v >= w, v != w, v.between?(w, v), v.clamp(v, v).n
+
+# The answer's kind may change with the definition, against any operand.
+class Kind
+  def initialize(v) = @v = v
+  def ==(_o) = @v
+end
+def kinds(a, b, list) = p(list.map { |x| [a != x, b != x] }, a != 1, b != b)
+KINDS = [Kind.new(true), Kind.new(false), [1, "x", nil]]
+kinds(*KINDS)
+class Kind
+  def ==(_o) = (@v ? 0 : nil)
+end
+kinds(*KINDS)
+class Kind
+  def ==(_o) = nil
+end
+kinds(*KINDS)

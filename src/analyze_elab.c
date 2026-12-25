@@ -15616,9 +15616,10 @@ enum { LR_ENTRY_VIS = 2 };
    An entry after p that may run before it on the body's next run leaves
    the answer unknown. */
 /* Is v the entry of a def that a reopened Kernel's body makes, which desugar_kernel_reopen puts in main's table and
-   in Object's (kernel_def, on the def and on its copy)? */
+   in Object's (kernel_def, on the def and on its copy), or of a visibility word it copies into Object's
+   (kernel_word_copy)? */
 static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
-  return v && v->node >= 0 && nt_int(c->nt, v->node, "kernel_def", 0);
+  return v && v->node >= 0 && (nt_int(c->nt, v->node, "kernel_def", 0) || nt_int(c->nt, v->node, "kernel_word_copy", 0));
 }
 /* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf)? Kernel's
    singleton then answers `Kernel.m` ahead of Object's table, which these histories cannot tell from an instance call. */
@@ -17572,6 +17573,9 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
     for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
       const LrDef *w = k ? &t->v[i] : &h->v[i], *at = NULL;
       if (w->kind != LR_VIS) continue;
+      /* (a word that a reopened Kernel's body copies into Object's table runs on Kernel's copy of a def only, not on
+         an own def of Object's that lr_own answers ahead of it) */
+      if (nt_int(nt, w->node, "kernel_word_copy", 0) && !lr_kernel_entry(c, v)) continue;
       LoadPoint p = elab_point_of(c, w->node);
       int o = w->unplaced || w->body || v->body || p.region < 0 ? ELAB_UNKNOWN : lr_own(c, h, t, p, 0, 0, &at);
       if (o == ELAB_NO || o == LR_STOP || (o == ELAB_YES && at != v)) continue;   /* (it runs on another version, or on none) */

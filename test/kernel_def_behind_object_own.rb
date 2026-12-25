@@ -57,3 +57,12 @@ p run_h
 class Object; def greet_i; :obj; end; end
 module Kernel; module_function; def greet_i; :ker; end; end
 p Kernel.greet_i
+
+# a visibility word in Kernel changes Kernel's method only
+class Object; def greet_j; :obj; end; end
+module Kernel; def greet_j; :ker; end; private :greet_j; end
+module Kernel; def greet_k; :ker; end; private :greet_k; end
+class Object; def greet_k; :obj; end; end
+class Object; def greet_l; :obj; end; end
+module Kernel; private; def greet_l; :ker; end; end
+p KA.new.greet_j, 1.greet_j, KA.new.greet_k, 1.greet_l

@@ -365,10 +365,13 @@ int desugar_unused_literal_blocks(Compiler *c) {
     free(ids);
     changed = 1;
   }
+  if (sends && !read && (u.par = an_parent_map(nt))) {
+    ub_read_program(&u);
+    read = 1;
+  }
   free((void *)u.par);
   u.par = NULL;
-  if (sends && !read) ub_read_program(&u);
   ub_kept = u;
-  ub_kept_read = read || sends;
+  ub_kept_read = read;
   return changed;
 }

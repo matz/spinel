@@ -966,58 +966,28 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
   const char *k = array_kind(rt);
   int block = nt_ref(nt, id, "block");
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
-  if (rt == TY_POLY_ARRAY) {
-    if (is_intersect_name(name) && argc == 1 &&
-        (a0r.elem == TY_POLY || a0r.untyped || ty_is_array(a0) || a0r.kind == RK_BOXED)) {
-      buf_puts(b, "sp_PolyArray_intersect_p_eql("); emit_expr(c, recv, b); buf_puts(b, ", ");
-      if (a0r.untyped) buf_puts(b, "NULL");
-      else if (a0r.elem == TY_POLY) emit_expr(c, argv[0], b);
-      else {
-        /* a differently-stored Array argument coerces; Ruby has one Array */
-        buf_puts(b, "sp_poly_to_poly_array(");
-        Buf ab3; memset(&ab3, 0, sizeof ab3); emit_expr(c, argv[0], &ab3);
-        if (a0r.kind == RK_BOXED) buf_puts(b, ab3.p ? ab3.p : "sp_box_nil()");
-        else emit_boxed_text(c, a0, ab3.p ? ab3.p : "NULL", b);
-        free(ab3.p);
-        buf_puts(b, ")");
-      }
-      buf_puts(b, ")");
-      return 1;
-    }
-    return 0;
-  }
-  if (is_intersect_name(name) && argc == 1 &&
-      (a0r.elem == ty_array_elem(rt) || a0r.untyped || ty_is_array(a0) || a0r.kind == RK_BOXED)) {
-    /* Ruby has one Array; the storage kinds are ours. A receiver and an
-       argument of different kinds -- a mapped String array against a
-       poly-array constant, the shape this turned up in -- go through the
-       generic comparison rather than declining to a NoMethodError. */
-    if (a0r.elem == ty_array_elem(rt)) {
-      buf_printf(b, "sp_%sArray_intersect_p(", k); emit_expr(c, recv, b); buf_puts(b, ", ");
-      emit_expr(c, argv[0], b);
-      buf_puts(b, ")");
-      return 1;
-    }
-    if (a0r.untyped) {
-      buf_printf(b, "sp_%sArray_intersect_p(", k); emit_expr(c, recv, b); buf_puts(b, ", NULL)");
-      return 1;
-    }
-    /* sp_poly_intersect_p_eql coerces only the argument and reads the receiver
-       in place: two coercions as sibling arguments left the first one
-       unrooted while the second allocated, and the set it builds allocates
-       again. */
-    buf_puts(b, "sp_poly_intersect_p_eql(");
-    { Buf rb2; memset(&rb2, 0, sizeof rb2); emit_expr(c, recv, &rb2);
-      emit_boxed_text(c, rt, rb2.p ? rb2.p : "NULL", b); free(rb2.p); }
+  if (!is_intersect_name(name) || argc != 1) return 0;
+  if (a0r.elem == ty_array_elem(rt) || a0r.untyped) {
+    buf_printf(b, rt == TY_POLY_ARRAY ? "sp_PolyArray_intersect_p_eql(" : "sp_%sArray_intersect_p(", k);
+    emit_expr(c, recv, b);
     buf_puts(b, ", ");
-    { Buf ab2; memset(&ab2, 0, sizeof ab2); emit_expr(c, argv[0], &ab2);
-      if (a0r.kind == RK_BOXED) buf_puts(b, ab2.p ? ab2.p : "sp_box_nil()");
-      else emit_boxed_text(c, a0, ab2.p ? ab2.p : "NULL", b);
-      free(ab2.p); }
+    if (a0r.untyped) buf_puts(b, "NULL");
+    else emit_expr(c, argv[0], b);
     buf_puts(b, ")");
     return 1;
   }
-  return 0;
+  /* Ruby has one Array; the storage kinds are ours: an operand of another
+     kind goes boxed through the generic comparison. So does one that is no
+     Array, which the runtime converts by its #to_ary or raises CRuby's
+     TypeError for. The receiver is held across it. */
+  int tr = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tr);
+  { Buf rb2; memset(&rb2, 0, sizeof rb2); emit_expr(c, recv, &rb2);
+    emit_boxed_text(c, rt, rb2.p ? rb2.p : "NULL", b); free(rb2.p); }
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_intersect_p_eql(_t%d, ", tr, tr);
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, "); })");
+  return 1;
 }
 
 /* The operand inside the run-time conversion desugar_array_op_to_ary put around it, or `arg` itself */

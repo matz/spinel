@@ -15792,7 +15792,8 @@ sp_PolyArray *sp_PolyArray_difference_eql(sp_PolyArray *a, sp_PolyArray *b) {
 
 sp_bool sp_poly_intersect_p_eql(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
-  sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb);
+  if (a.tag == SP_TAG_NIL || !a.v.p) sp_nil_recv("intersect?");
+  sp_PolyArray *pb = sp_poly_set_operand(b); SP_GC_ROOT(pb);
   sp_RbVal bb = sp_box_poly_array(pb);
   sp_int na = sp_poly_arr_len(a), nb = pb ? pb->len : 0;
   if (!na || !nb) return 0;

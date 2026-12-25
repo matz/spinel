@@ -4154,6 +4154,10 @@ spinel: test/reject/num_array_count_matchdata_eq.rb:7: comparing a number with a
 spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_eq_operand_exception.rb [promote] rc=1
 spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_method.rb [default] rc=1
+spinel: test/reject/num_eq_operand_method.rb:8: comparing a number with a value of class Method, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_method.rb [promote] rc=1
+spinel: test/reject/num_eq_operand_method.rb:8: comparing a number with a value of class Method, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_eq_operand_regexp.rb [default] rc=1
 spinel: test/reject/num_eq_operand_regexp.rb:7: comparing a number with a value of class Regexp, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/num_eq_operand_regexp.rb [promote] rc=1

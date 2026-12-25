@@ -1571,6 +1571,10 @@ class Project
     f
   end
 
+  # The .rbs files that seed the build, wherever in the project they lie
+  # (compile_flags).
+  def seed_sigs = Dir.glob(File.join(@root, "**", "*.rbs")).sort.reject { |p| spinel_emitted_rbs?(p) }
+
   # The carried C's objects compile_flags links, a line each with the time of
   # both variants: a change of flags compiles them again at the same path.
   def linked_obj_times
@@ -1716,10 +1720,12 @@ def build_inputs(prj, entry, out, extra)
   graph.split("\n").each { |l| return "" if l.start_with?("site ") && l.end_with?(" -> set") }
   others = other_sources(prj.root, "test")
   prj.dep_paths.each { |d| others += other_sources(d) }
+  prj.seed_sigs.each { |p| others += "file rbs " + p + "\n" }
   compile_cmd(prj, entry, out, extra) + "\n" + prj.linked_obj_times + others + graph
 end
 
-# The newest mtime of the .rb files build_inputs names, -1 when one is missing.
+# The newest mtime of the .rb and .rbs files build_inputs names, -1 when one is
+# missing.
 def loaded_mtime(inputs)
   newest = -1
   inputs.split("\n").each do |l|
@@ -2217,9 +2223,9 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
-# Are the .rb files `stamp` recorded for `out` all there, and older? The scan of
-# the project leaves directories out (test/, build/, vendor/) that a program
-# may load a file from. True where it recorded none.
+# Are the .rb and .rbs files `stamp` recorded for `out` all there, and older?
+# The scan of the project leaves directories out (test/, build/, vendor/) that
+# a program may load a file from. True where it recorded none.
 def loaded_older?(stamp, out)
   inputs = File.exist?(stamp) ? File.read(stamp) : ""
   return true if inputs == ""
@@ -2248,6 +2254,11 @@ def cmd_build(prj, targets, extra)
   # things do too (a file a program writes there): built_from? tells them apart.
   root = File.mtime(prj.root).to_i
   need = root if root > need
+  # The .rbs files seed the build from the directories the scan leaves out too.
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
   native = 0

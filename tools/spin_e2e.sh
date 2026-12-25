@@ -1671,6 +1671,18 @@ sleep 1.1; OUT=$("$TE_BIN/spin" run 2>/dev/null | tail -1)
 [ "$OUT" = edited ] || fail "testedit: an edit of a loaded file under test/ did not rebuild: $OUT"
 mv test/helper.rb test/helper.old
 OUT=$("$TE_BIN/spin" build 2>&1) && fail "testedit: a build whose required file under test/ is gone passed: $OUT"
+# (so is a .rbs there, which seeds the build with the rest)
+printf 'puts "sigs"\n' > bin/testedit.rb
+printf 'class Sig\n  def a: (Integer) -> Integer\nend\n' > test/sig.rbs
+sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a .rbs under test/"
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a .rbs under test/ left alone rebuilt the executable: $OUT" ;; esac
+sleep 1.1; touch test/sig.rbs
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a .rbs under test/ did not rebuild" ;; esac
+mv test/sig.rbs test/sig.old
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) fail "testedit: a .rbs gone from test/ did not rebuild" ;; esac
 # (a binary built with flags of its own is not the plain build's)
 printf 'puts "plain"\n' > bin/testedit.rb
 sleep 1.1; "$TE_BIN/spin" build -- --no-line-map >/dev/null 2>&1 || fail "testedit: build with a flag"

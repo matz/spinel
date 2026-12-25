@@ -6877,9 +6877,8 @@ int desugar_array_op_to_ary(Compiler *c) {
     }
     if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY)) continue;
     if (!ty_is_array(infer_type(c, recv))) continue;
-    /* A selected program concat (or replace, union, ...) receives the
-       original argument. */
-    if ((sp_streq(nm, "concat") || named) && cplan_user_fresh(c, id).dispatch != CP_NONE) continue;
+    /* A selected program method of the name receives the original argument. */
+    if (cplan_user_fresh(c, id).dispatch != CP_NONE) continue;
     TyKind at = infer_type(c, av[0]);
     if (!ty_is_object(at)) continue;
     int mi = comp_implicit_to_ary_mi(c, id, av[0], ty_object_class(at)), root = 0;

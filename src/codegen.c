@@ -24933,12 +24933,13 @@ static void cycle_size_owns_make(Compiler *c) {
   g_size_own = sp_xcalloc((size_t)c->nclasses + 1, 1);
   for (int j = 0; j < c->nclasses; j++) g_size_own[j] = (unsigned char)own_size_state(c, j);
 }
-/* ...by a module k includes or prepends, at any depth: one whose size moves, or that is mixed in late? */
-static int mixin_size_moves(Compiler *c, int k, int late, int depth) {
+/* ...by a module k includes or prepends, at any depth: one whose size moves, or that is mixed in late? pre: k's own
+   prepends alone, for a k whose own size comes before what it includes. */
+static int mixin_size_moves(Compiler *c, int k, int pre, int late, int depth) {
   int n = 0;
   const LrMixin *m = elab_class_mixins(c, k, &n);
   for (int i = 0; i < n; i++) {
-    if (m[i].kind != LR_INCLUDE && m[i].kind != LR_PREPEND) continue;
+    if ((m[i].kind != LR_INCLUDE || pre) && m[i].kind != LR_PREPEND) continue;
     int mod = m[i].mod, lt = late || elab_mixin_may_not_run(&m[i]);
     if (depth > 16) return 1;
     if (mod < 0 || mod >= c->nclasses) {   /* (Enumerable and the other builtin modules have no size) */
@@ -24946,15 +24947,16 @@ static int mixin_size_moves(Compiler *c, int k, int late, int depth) {
       if (mn && is_builtin_module_name(mn)) continue;
       return 1;
     }
-    if (g_size_own[mod] == SZ_MOVES || (g_size_own[mod] && lt) || mixin_size_moves(c, mod, lt, depth + 1)) return 1;
+    if (g_size_own[mod] == SZ_MOVES || (g_size_own[mod] && lt) || mixin_size_moves(c, mod, 0, lt, depth + 1)) return 1;
   }
   return 0;
 }
 /* May an object of class k answer another size than the one lookup finds (at class def) at some point of the run? */
 static int cycle_size_moves(Compiler *c, int k, int def) {
   for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++) {
-    if (g_size_own[k] == SZ_MOVES || mixin_size_moves(c, k, 0, 0)) return 1;
-    if (g_size_own[k] == SZ_STABLE && k == def) return 0;
+    int own = g_size_own[k] == SZ_STABLE && k == def;
+    if (g_size_own[k] == SZ_MOVES || mixin_size_moves(c, k, own, 0, 0)) return 1;
+    if (own) return 0;
   }
   return 0;
 }

@@ -8016,6 +8016,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         CM0(CORE_TIME, "new", TY_TIME), { CORE_TIME, "_load", 1, 1, ACM_NO_SPLAT, TY_TIME },
         /* GC */
         CM0(CORE_GC, "start", TY_NIL), CM0(CORE_GC, "compact", TY_NIL),
+        { CORE_GC, "enable", 0, 0, 0, TY_BOOL }, { CORE_GC, "disable", 0, 0, 0, TY_BOOL },
         { CORE_GC, "total_time", 0, 0, 0, TY_INT }, { CORE_GC, "count", 0, 0, 0, TY_INT },
         /* Encoding */
         { CORE_ENCODING, "find", 1, 1, 0, TY_POLY },

@@ -213,6 +213,7 @@ int desugar_instance_method_mixins(Compiler *c);
 int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci); /* codegen.c */
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int builtin_object_method_known(const char *m);
 int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
 int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */
@@ -474,6 +475,10 @@ int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational
 int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
+int an_enum_reopen_ran(Compiler *c, int id);
+int an_enum_reopen_serves(Compiler *c, int id, TyKind rt, const char *nm);
+int an_enum_reopen_copy(Compiler *c, int id, TyKind rt, const char *nm);
+int demr_user_method_ignores_block(Compiler *c, int er);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
 int an_name_binder_free(Compiler *c, const char *name);
 /* ...as how asks (NB_*): does no def (NB_NO_DEFS: no def counts), alias, define_method, attr_* or Struct / Data

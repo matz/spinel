@@ -27625,6 +27625,14 @@ static int fwi_next(const char *name, int root, int i, int *at) {
    is? A nested def, class or module has locals of its own and is not
    searched; a block or a lambda writes the local of its scope and is. This
    runs ahead of the nil fact (analyze_nil.c), which is not known yet. */
+/* What the `&b` forwards ask of the local each passes, answered ahead of the pass's first rewrite: a rewrite
+   keeps what the program does, so the answers stand, where asked after it they index the whole table again.
+   Per read node, 1 no and 2 yes: a closure writes it, it may be nil, it may be other than a callable */
+enum { FWA_CLOSURE, FWA_NIL, FWA_OTHER, FWA_ASKS };
+static struct { const NodeTable *nt; unsigned char *ans; int n; } fwa;
+static int fwa_get(const NodeTable *nt, int cx, int ask) {
+  return fwa.nt == nt && cx >= 0 && cx < fwa.n ? fwa.ans[cx * FWA_ASKS + ask] : 0;
+}
 static int fwd_local_writes_nil_walk(Compiler *c, int e, const char *name, int top, int depth, int other);
 /* Is write node w (of `name`) one that may store nil (with `other`, neither
    nil nor a callable), as the walk below asks of it? */
@@ -27699,6 +27707,8 @@ static int fwd_local_writes_nil_walk(Compiler *c, int e, const char *name, int t
    nil nor a callable: a write may store one, or it is a parameter. */
 static int fwd_local_may_nil_d(Compiler *c, int cx, int depth, int other) {
   const NodeTable *nt = c->nt;
+  int was = depth ? 0 : fwa_get(nt, cx, other ? FWA_OTHER : FWA_NIL);
+  if (was) return was - 1;
   const char *cn = nt_str(nt, cx, "name");
   Scope *ms = comp_scope_of(c, cx);
   if (!cn || !ms) return 0;
@@ -27740,6 +27750,8 @@ static int fwd_closure_written_near(Compiler *c, const char *cn, int root, int d
    below it counts. */
 static int fwd_local_closure_written(Compiler *c, int cx) {
   const NodeTable *nt = c->nt;
+  int was = fwa_get(nt, cx, FWA_CLOSURE);
+  if (was) return was - 1;
   const char *cn = nt_str(nt, cx, "name");
   Scope *ms = comp_scope_of(c, cx);
   int root = ms ? (ms->def_node >= 0 ? ms->def_node : (ms->body >= 0 ? ms->body : nt->root_id)) : nt->root_id;
@@ -28356,6 +28368,26 @@ static void fwd_split_safe_nav(Compiler *c, int id) {
   comp_stamp_new_scope(c, base, encl);
 }
 
+/* Ask both of each `&local` among the calls (fwa), ahead of any rewrite */
+static void fwa_fill(Compiler *c, const int *calls, int ncalls, int n0) {
+  const NodeTable *nt = c->nt;
+  fwa.nt = NULL;
+  free(fwa.ans);
+  fwa.ans = NULL;
+  if (ncalls < 2) return;
+  unsigned char *ans = sp_xcalloc((size_t)n0 * FWA_ASKS + 1, 1);
+  for (int i = 0; i < ncalls; i++) {
+    int blk = nt_ref(nt, calls[i], "block");
+    int cx = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+    if (cx < 0 || cx >= n0 || nt_kind(nt, cx) != NK_LocalVariableReadNode) continue;
+    ans[cx * FWA_ASKS + FWA_CLOSURE] = (unsigned char)(1 + fwd_local_closure_written(c, cx));
+    ans[cx * FWA_ASKS + FWA_NIL] = (unsigned char)(1 + fwd_local_may_nil_d(c, cx, 0, 0));
+    ans[cx * FWA_ASKS + FWA_OTHER] = (unsigned char)(1 + fwd_local_may_nil_d(c, cx, 0, 1));
+  }
+  fwa.nt = nt;
+  fwa.ans = ans;
+  fwa.n = n0;
+}
 int desugar_value_callable_forwards(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -28389,6 +28421,7 @@ int desugar_value_callable_forwards(Compiler *c) {
       if (is_proc_literal(c, pids[i])) a_type_proc_block_param(c, pids[i], a_proc_params_node(c, pids[i]));
     if (pids != pbuf) free(pids);
   }
+  fwa_fill(c, calls, ncalls, n0);
   for (int q = 0; q < ncalls; q++) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -29335,6 +29368,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     changed = 1;
   }
   fwm_end();
+  fwa.nt = NULL;
   free(calls);
   return changed;
 }

@@ -12231,7 +12231,7 @@ int poly_arm_count(Compiler *c, Scope *m, int kwh, int pos_argc, int splat,
     int dflt = m->pdefault && m->pdefault[i] >= 0;
     int slot = i == m->rest_idx || i == m->kwrest_idx;
     if ((slot || dflt) && i < m->nrequired) need--;
-    if (!slot && (!pn || (pn[0] == '_' && pn[1] == '_'))) judged = 0;
+    if (!slot && (!pn || scope_param_synthesized(c, m, i))) judged = 0;
   }
   if (!judged) {
     if (splat >= 0) return 1;

@@ -7493,10 +7493,26 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
   return ver_chain_undef(c, cls, 0, name) != 0;
 }
 /* See call_plan.h. */
+/* Is method name builtin class ci's own (String#upcase, not Kernel's frozen?)? An undef in Object, Kernel or a
+   module stands behind it on the chain and takes nothing away: only one on ci's own level, or on a module ci
+   prepends, does. */
+static int builtin_own_method(Compiler *c, int ci, const char *name) {
+  return builtin_owns_instance_method(c->classes[ci].name, name);
+}
+static int builtin_level_undef(Compiler *c, int ci, const char *name) {
+  const ClassInfo *ki = &c->classes[ci];
+  if (elab_own_has_undef(c, ci, name)) return 1;
+  for (int m = 0; m < ki->nprepended_mods; m++) {
+    int p = ki->prepended_mods[m];
+    if (p >= 0 && p < c->nclasses && elab_own_has_undef(c, p, name)) return 1;
+  }
+  return 0;
+}
 int cplan_builtin_may_undef(Compiler *c, int core, const char *name) {
   int ci = comp_core_class(c, core);
   return ci >= 0 && ci < c->nclasses && elab_method_versions(c, name) &&
-         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name);
+         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name) &&
+         (!builtin_own_method(c, ci, name) || builtin_level_undef(c, ci, name));
 }
 int cplan_string_may_undef(Compiler *c, const char *name) {
   return cplan_builtin_may_undef(c, CORE_STRING, name);
@@ -27218,6 +27234,23 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
   if (cplan_builtin_call(c, id) || !cplan_builtin_may_undef(c, core, name)) return 0;
   int ci = comp_core_class(c, core);
   *undef = cplan_undef_before(c, id, ci, name) ? 1 : cplan_undef_at(c, id, ci, name);
+  /* (the builtin's own method: the undef the chain stops at may be Object's, behind it. Only one on ci's own level
+     proves the miss; where none is proved, the run's cells tell) */
+  if (*undef == 1 && builtin_own_method(c, ci, name)) {
+    int framed = elab_plan_enter(c, id);
+    LoadPoint p = elab_point_of(c, id);
+    int own = 0;
+    if (p.region >= 0) own = elab_own_undef_at(c, ci, name, p);
+    /* (in a method body, as instance_removal_before asks: the undef has run where the def does, and no version of
+       the name comes after it) */
+    else if (elab_in_method_body(c, id)) {
+      int def = cplan_enclosing_def(c, id);
+      LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+      own = dp.region >= 0 && elab_own_undef_at(c, ci, name, dp) && !elab_method_recorded_after(c, ci, name, dp);
+    }
+    if (framed) elab_plan_leave(c);
+    if (!own) *undef = -1;
+  }
   if (!*undef) return 0;
   *hook = cplan_mm_owner(c, id, ci, 0).hook;
   return 1;

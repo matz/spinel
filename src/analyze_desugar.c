@@ -4636,7 +4636,7 @@ static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const T
 /* Does subtree id of a top-level def read its self for what it answers: a `self`, a super, or a bare call of a name
    a class or module of the program defines (class_names) or of an Object method that reports on its receiver? (Not
    a Kernel function, `raise` or `puts`, which a def reading nothing else runs the same on any self.) */
-static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie) {
+static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie, const TpoEntry *ents, int nent) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
@@ -4652,10 +4652,13 @@ static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *c
     if (anh_has(class_names, nm)) return 1;
     if (ie && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) return 1;
     for (int i = 0; reports[i]; i++) if (sp_streq(reports[i], nm)) return 1;
+    /* (a name no method of the program or of Kernel answers: one a class makes at run time, or its method_missing's) */
+    int ti = tpo_find(ents, nent, nm);
+    if ((ti < 0 || !ents[ti].has_def) && !builtin_object_method_known(nm) && !is_kernel_module_function(nm)) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (tpo_strict_reads_self(nt, ch, class_names, ie)) return 1;
+    if (tpo_strict_reads_self(nt, ch, class_names, ie, ents, nent)) return 1;
   return 0;
 }
 /* The top-level def (no receiver, in no class or module) call id stands in, or -1 */
@@ -4723,8 +4726,8 @@ static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent
     int di = in_cls ? -1 : tpo_find(ents, nent, nt_str(nt, d, "name"));
     int ie = di >= 0 && !(tpo_optional_block_def(nt, d) && anh_has(&bare_names, nt_str(nt, d, "name")));
     if (di >= 0 && !ents[di].blocked &&
-        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names, ie) ||
-         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie)))
+        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names, ie, ents, nent) ||
+         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie, ents, nent)))
       ents[di].self_via = 1;
   }
   anh_free(&class_names);

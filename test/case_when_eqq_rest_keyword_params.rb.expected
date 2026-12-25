@@ -30,3 +30,4 @@ called 2 :d
 [:cls_in_array, :y]
 [:cls_grep, [2], [2]]
 [:written, true, true, true, true]
+[:value_object, :y, true]

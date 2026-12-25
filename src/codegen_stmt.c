@@ -8924,6 +8924,16 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
    value. The arm and subject stay rooted across the call. A nil arm matches
    only a nil subject; return 0 for other patterns so the caller can use its
    existing typed comparisons. */
+/* May the subject a `when cond` (or a pattern's value) tests, of type pt in _t<t>, be nil: one beside its nil flag
+   (case_subject_oint), the case's subject where it may be, and any where the arm stands in no `case ... when`. */
+static int when_subject_may_nil(Compiler *c, int cond, int t, TyKind pt) {
+  char oref[24];
+  if (case_subject_oint(t, pt, oref, sizeof oref)) return 1;
+  int host = ic_operand_host(c, cond);
+  int owner = host >= 0 ? comp_parent_map(c)[host] : -1;
+  int pred = owner >= 0 && nt_kind(c->nt, owner) == NK_CaseNode ? nt_ref(c->nt, owner, "predicate") : -1;
+  return pred < 0 || repr_of(c, pred).may_nil;
+}
 /* `when cond`, an object of the program's class, whose === (or the == Kernel#=== runs) is outside the shape a
    direct call passes (eqq_takes_one: a rest, a keyword, an optional before a required one, a default that needs
    the method's frame): `cond === subject` with both boxed, as a boxed pattern asks it (sp_poly_case_eq), whose
@@ -8935,6 +8945,7 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   int wcid = ty_object_class(wpt), wn = ic_operand_host(c, cond);
   int nd = 0;
   const int *ds = comp_descendants(c, wcid, &nd);
+  int may_nil = when_subject_may_nil(c, cond, t, pt);
   for (int j = -1; j < nd; j++) {
     int k = j < 0 ? wcid : ds[j];
     if (!c->classes[k].instantiated) continue;
@@ -8942,7 +8953,7 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
     int via_eq = 0;
     int mi = cplan_case_eqq_target(c, wn, cond, k, &ml, &via_eq);
     if (mi < 0) continue;
-    if (!user_binop_arm_takes(c, k, via_eq ? "==" : "===", pt)) {
+    if (!user_binop_arm_takes(c, k, via_eq ? "==" : "===", pt, may_nil)) {
       unsupported_feature(c, cond, "a `when` value whose #=== (or #==) takes a keyword, a rest or a default "
                                    "that needs its frame, where the boxed call cannot pass the subject");
       buf_puts(b, "0");
@@ -8971,8 +8982,9 @@ static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety
   MethodLookup wml;
   int via_eq = 0;   /* (Object#=== is rb_equal: the arm itself matches before its == runs) */
   int weq = cplan_case_eqq_target(c, wn, cond, wcid, &wml, &via_eq);
-  /* (a value object's plain one is the caller's; one outside that shape goes through the operator table too) */
-  if (comp_ty_value_obj(c, wpt)) return weq >= 0 && !eqq_takes_one(c, weq) ? emit_when_eqq_boxed(c, cond, t, pt, b) : 0;
+  /* (a value object, which the direct calls below take by pointer, goes through the operator table, whose arm
+     takes it by value, whatever the shape: emit_when_eqq_boxed) */
+  if (comp_ty_value_obj(c, wpt)) return weq >= 0 ? emit_when_eqq_boxed(c, cond, t, pt, b) : 0;
   if (weq < 0 && wml.why == MLW_RECORD) {
     if (via_eq) emit_when_eqeq_gone(c, cond, t, pt, b);
     else emit_when_eqq_gone_raise(c, cond, t, b);
@@ -9217,8 +9229,8 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
       continue;
     }
     /* (one outside the shape a direct call passes asks the operator table, which binds the value as a written
-       call does: emit_when_eqq_boxed) */
-    if (!one && user_binop_arm_takes(c, k, "===", pt)) {
+       call does, and so does a value object's, which the table's arm takes by value: emit_when_eqq_boxed) */
+    if ((!one || c->classes[k].is_value_type) && user_binop_arm_takes(c, k, "===", pt, when_subject_may_nil(c, cond, t, pt))) {
       int ts = ++g_tmp;
       char sref[24], oref[24]; snprintf(sref, sizeof sref, "_t%d", t);
       int opt = case_subject_oint(t, pt, oref, sizeof oref);

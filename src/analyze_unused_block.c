@@ -120,7 +120,8 @@ static void ub_define(UbProgram *u, const char *nm, int uses, int node) {
   if (!uses) return;
   if (sp_streq(nm, "initialize") || sp_streq(nm, "new") || sp_streq(nm, "allocate")) {
     const char *hn = ub_owner_name(u, node);
-    if (!hn || sp_streq(hn, "Object") || sp_streq(hn, "BasicObject")) u->made_any = 1;
+    /* (Object's are every object's, Class's and Module's every class's) */
+    if (!hn || sp_streq(hn, "Object") || sp_streq(hn, "BasicObject") || sp_streq(hn, "Class") || sp_streq(hn, "Module")) u->made_any = 1;
     else sp_strset_add_copy(&u->made_in, hn, 64);
   }
   sp_strset_add_copy(&u->uses, nm, 256);
@@ -178,10 +179,10 @@ static void ub_aliases(UbProgram *u, const int *pairs, int npairs) {
         on = vis_arg_name(nt, nt_ref(nt, pairs[i], "old_name"));
       }
       if (!nn || !on) { u->any = 1; continue; }
-      if (sp_strset_has(&u->uses, nn)) continue;
+      int known = sp_strset_has(&u->uses, nn);   /* (its class may be another's: recorded below still) */
       int def = sp_strset_has(&u->defs, on);
       int uses = sp_strset_has(&u->uses, on) || (def ? ub_builtin_answers(on) && !ub_builtin_ignores(on) : !ub_builtin_ignores(on));
-      if (uses || !sp_strset_has(&u->defs, nn)) changed = 1;
+      if (!known && (uses || !sp_strset_has(&u->defs, nn))) changed = 1;
       ub_define(u, nn, uses, pairs[i]);
     }
   }

@@ -3428,15 +3428,17 @@ int cplan_capture_recv_class(Compiler *c, int id, int *read);
    reaches the builtin through call_target's answer. */
 int cplan_self_builtin(Compiler *c, int id);
 /* Is every class method `name` of program class cls defined after call id
-   runs, as the record proves it (a method list's accessor asks too)? A reflection asked there (`C.respond_to?(:z)`
+   runs, as the record proves it (ct_before_versions, the proof a method
+   list's accessor asks too)? A reflection asked there (`C.respond_to?(:z)`
    before `def C.z`) then finds none. The proof holds where none is live
    where the call runs (at its load point; in a method body, at every call
    of the method, all before the def), the call runs at no time after that
-   (not in a lambda, an END body or a block kept for later). A block the
-   record cannot prove runs at once counts too: the call of the name there
-   is the NoMethodError of a method not yet defined, and the reflection
-   answers as that call does. 0 for a class whose chain the record does
-   not know. The respond_to? a
+   (not in a lambda, an END body or a block kept for later), and every
+   block between it and the body it runs in runs at once
+   (elab_blocks_run_at_once: a builtin iterator's on a literal, one a
+   program method runs before answering, or one an iterator's name runs
+   that no method of the program's nor a lazy enumerator takes over); 0
+   for a class whose chain the record does not know. The respond_to? a
    `defined?(C.z)` is answered by (desugar_defined_method_call) asks at
    the point of the call `C.z` (the defined?'s). */
 int cplan_cmethod_later(Compiler *c, int id, int cls, const char *name);

@@ -13861,6 +13861,14 @@ static int rms_compare_op(const char *s) {
   for (int i = 0; ops[i]; i++) if (sp_streq(s, ops[i])) return 1;
   return 0;
 }
+/* An operator the folds have an emitter for of numbers only. The receiver's type may not be known yet
+   (a method's call), so it is the block form unless the receiver holds numbers. */
+static int rms_block_op(Compiler *c, int id, const char *s) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !(sp_streq(s, "<<") || sp_streq(s, "%") || sp_streq(s, "=~"))) return 0;
+  TyKind rt = infer_type(c, recv);
+  return !ty_is_num_array(rt) && rt != TY_RANGE && rt != TY_FLOAT_RANGE;
+}
 static int desugar_reduce_method_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -13885,7 +13893,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     if (ba >= 0) {
       int ex = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
       bsym = ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? sym_static_value(c, ex) : NULL;
-      if (!bsym || !rms_compare_op(bsym)) continue;
+      if (!bsym || !(rms_compare_op(bsym) || rms_block_op(c, id, bsym))) continue;
     }
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;
@@ -13893,8 +13901,9 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     if (bsym ? an > 1 : !av || an < 1 || an > 2) continue;
     const char *sym = bsym ? bsym : sym_static_value(c, av[an - 1]);
     if (!sym || !*sym) continue;
-    /* only an identifier-named method, or a comparison: the other operators keep their fold emitters */
-    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_') && !rms_compare_op(sym))
+    /* only an identifier-named method, a comparison, or an operator they lack: the other operators keep their fold emitters */
+    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_') && !rms_compare_op(sym) &&
+        !rms_block_op(c, id, sym))
       continue;
     if (rms_builtin_reopened(c, id, nm)) continue;
     int *own = sp_streq(nm, "reduce") ? &own_reduce : &own_inject;

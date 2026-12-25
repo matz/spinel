@@ -1921,6 +1921,39 @@ static TyKind pm_object_deconstruct_array(Compiler *c, int pat, TyKind scrut) {
   return ty_is_array(rt) ? rt : TY_POLY_ARRAY;
 }
 
+static int masgn_local_take(Compiler *c, LocalVar *lv, TyKind t, int node);
+/* A local a pattern binds takes t. A plain local was reset by the round, so
+   re-deriving it reports nothing (the end-of-pass sweep does). A parameter is
+   not reset: it widens as an assignment in the body widens it, and that is a
+   change. Kept at its call sites' type, a Float parameter held an Integer
+   subject as 1.0. `known` is 0 while the subject has no type yet: the boxed
+   guess made for it is undone for a local, but would stay on a parameter.
+   A `**x` left whole keeps its Hash (rbp_def_kwrest splits the others). */
+static int pm_is_kwrest(const Scope *ms, const LocalVar *lv) {
+  return lv && lv->is_param && ms->kwrest_idx >= 0 && ms->pnames[ms->kwrest_idx] && sp_streq(lv->name, ms->pnames[ms->kwrest_idx]);
+}
+/* See analyze_internal.h. */
+int pm_param_kept(const Scope *ms, const LocalVar *lv) {
+  return lv->is_block_param || (lv->is_param && lv->rbs_seeded) || pm_is_kwrest(ms, lv);
+}
+static int pm_local_take(Compiler *c, Scope *ms, LocalVar *lv, TyKind t, int known, int node) {
+  if (!lv || lv->is_block_param) return 0;
+  if (pm_is_kwrest(ms, lv)) return 0;
+  if (lv->is_param) return known ? masgn_local_take(c, lv, t, node) : 0;
+  TyKind mg = ty_unify(lv->type, t);
+  if (mg != lv->type) lv_set_type(lv, mg);
+  return 0;
+}
+
+/* The local bound to the whole subject (`in x`, `P => x`) takes its type */
+static int pm_subject_take(Compiler *c, Scope *ms, LocalVar *lv, TyKind t, int node) {
+  if (lv && lv->is_param) return pm_local_take(c, ms, lv, t, 1, node);
+  if (!lv || lv->is_block_param) return 0;
+  unsigned char rfe0 = lv->range_float_end;
+  slot_take(c, lv, t, node);
+  return lv->range_float_end != rfe0;
+}
+
 static int pm_seed_locals_poly(Compiler *c, Scope *ms, int pat) {
   const NodeTable *nt = c->nt;
   int changed = 0;
@@ -1930,13 +1963,12 @@ static int pm_seed_locals_poly(Compiler *c, Scope *ms, int pat) {
   if (pk == NK_LocalVariableTargetNode) {
     const char *lnm = nt_str(nt, pat, "name");
     LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-    /* No `changed` here, for the reason on infer_write_types' reset: this runs
-       inside that pass, so the slot was cleared to UNKNOWN moments ago and
-       seeding it POLY looks like a change every round even when the answer is
-       last round's. The end-of-pass sweep reports it. (#4116) */
-    if (lv && !lv->is_param && !lv->is_block_param)
-      lv_set_type(lv, ty_unify(lv->type, TY_POLY));
-    return changed;
+    /* No change reported for a plain local, for the reason on
+       infer_write_types' reset: this runs inside that pass, so the slot was
+       cleared to UNKNOWN moments ago and seeding it POLY looks like a change
+       every round even when the answer is last round's. The end-of-pass sweep
+       reports it. (#4116) */
+    return pm_local_take(c, ms, lv, TY_POLY, 1, pat);
   }
   if (pk == NK_CapturePatternNode) {
     changed |= pm_seed_locals_poly(c, ms, nt_ref(nt, pat, "target"));
@@ -1972,6 +2004,35 @@ static int pm_is_container_pat(const NodeTable *nt, int pat) {
   NodeKind pk = nt_kind(nt, pat);
   return pk == NK_ArrayPatternNode || pk == NK_FindPatternNode ||
          pk == NK_HashPatternNode;
+}
+
+/* Each local an array pattern's element binds (`[x]`, `[P => x => y]`) takes
+   the element's type. */
+static int pm_elem_take(Compiler *c, Scope *ms, int elem, int array_pat, TyKind arr, int known) {
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
+     binding is poly -- not int. TY_INT here reinterpreted a boxed
+     element's bits and produced garbage. An object scrutinee's elements
+     come from its own #deconstruct, whose return type says what they
+     are; only an object with none left to ask keeps the legacy default. */
+  TyKind elem_t = ty_is_array(arr) ? ty_array_elem(arr) : TY_UNKNOWN;
+  TyKind darr = pm_object_deconstruct_array(c, array_pat, arr);
+  TyKind et = (elem_t != TY_UNKNOWN) ? elem_t
+            : (darr != TY_UNKNOWN) ? ty_array_elem(darr)
+            : ty_is_object(arr) ? TY_INT : TY_POLY;
+  while (elem >= 0) {
+    int cap = nt_kind(nt, elem) == NK_CapturePatternNode;
+    int tgt = cap ? nt_ref(nt, elem, "target") : elem;
+    elem = cap ? nt_ref(nt, elem, "value") : -1;
+    if (tgt < 0 || nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
+    const char *nm = nt_str(nt, tgt, "name");
+    LocalVar *lv = nm ? scope_local(ms, nm) : NULL;
+    /* A numeric array holds nil in a gap, which the element may bind */
+    if (lv && ty_is_num_array(arr) && !lv->rbs_seeded && !pm_param_kept(ms, lv)) lv->nullable_int = 1;
+    changed |= pm_local_take(c, ms, lv, et, known, tgt);
+  }
+  return changed;
 }
 
 static int lv_is_handle_of(const Compiler *c, const LocalVar *lv, TyKind t);
@@ -2087,11 +2148,7 @@ static int infer_case_pattern_locals(Compiler *c) {
         if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode && scrutinee_t != TY_UNKNOWN) {
           const char *lnm = nt_str(nt, tgt, "name");
           LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-          if (lv && !lv->is_param && !lv->is_block_param) {
-            unsigned char rfe0 = lv->range_float_end;
-            slot_take(c, lv, scrutinee_t, pred);
-            if (lv->range_float_end != rfe0) changed = 1;
-          }
+          changed |= pm_subject_take(c, ms, lv, scrutinee_t, pred);
         }
         pat = nt_ref(nt, pat, "value");
       }
@@ -2137,10 +2194,8 @@ static int infer_case_pattern_locals(Compiler *c) {
             if (nt_kind(nt, btgt) != NK_LocalVariableTargetNode) continue;
             const char *lnm = nt_str(nt, btgt, "name");
             LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-            if (!lv || lv->is_param || lv->is_block_param) continue;
             TyKind et = (vt != TY_UNKNOWN && vt != TY_NIL) ? vt : TY_POLY;
-            TyKind mg = ty_unify(lv->type, et);
-            if (mg != lv->type) lv_set_type(lv, mg);   /* reset slot: the sweep reports */
+            changed |= pm_local_take(c, ms, lv, et, scrutinee_t != TY_UNKNOWN, btgt);
           }
         }
         /* `**rest` binds a Hash: a name another arm binds an Array (`*rest`)
@@ -2161,48 +2216,39 @@ static int infer_case_pattern_locals(Compiler *c) {
               nt_kind(nt, inner) != NK_LocalVariableTargetNode) continue;
           const char *snm = nt_str(nt, inner, "name");
           LocalVar *lv = snm ? scope_local(ms, snm) : NULL;
-          if (!lv || lv->is_param || lv->is_block_param) continue;
-          TyKind mg = ty_unify(lv->type, arr_t);
-          if (mg != lv->type) lv_set_type(lv, mg);   /* reset slot: the sweep reports */
+          changed |= pm_local_take(c, ms, lv, arr_t, scrutinee_t != TY_UNKNOWN, inner);
         }
         int rn = 0;
         const int *reqs = nt_arr(nt, pat, "requireds", &rn);
         for (int k = 0; k < rn; k++) {
           const char *lty2 = nt_type(nt, reqs[k]);
-          NodeKind lty2_k = nt_kind(nt, reqs[k]);
           if (!lty2) continue;
-          int tgt = reqs[k];
-          /* a `lit => x` window capture binds its target to an element */
-          if (lty2_k == NK_CapturePatternNode) {
-            tgt = nt_ref(nt, reqs[k], "target");
-            if (tgt < 0 || nt_kind(nt, tgt) == NK_NONE) continue;
+          /* a `lit => x => y` window capture binds each target to an element */
+          for (int one = reqs[k]; one >= 0;) {
+            int cap = nt_kind(nt, one) == NK_CapturePatternNode;
+            int tgt = cap ? nt_ref(nt, one, "target") : one;
+            one = cap ? nt_ref(nt, one, "value") : -1;
+            if (tgt < 0 || nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
+            const char *lnm = nt_str(nt, tgt, "name");
+            LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
+            if (!lv || lv->is_block_param) continue;
+            TyKind et = (elem_t != TY_UNKNOWN) ? elem_t : TY_POLY;
+            changed |= pm_local_take(c, ms, lv, et, scrutinee_t != TY_UNKNOWN, tgt);
+            /* A sparse numeric array can contain a gap at any index. A
+               successful user matcher can bind that nil to the target. */
+            if (ty_is_num_array(arr_t) && ty_is_int_or_float(lv->type) && !lv->rbs_seeded)
+              lv->nullable_int = 1;
           }
-          if (nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
-          const char *lnm = nt_str(nt, tgt, "name");
-          LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-          if (!lv || lv->is_param || lv->is_block_param) continue;
-          TyKind et = (elem_t != TY_UNKNOWN) ? elem_t : TY_POLY;
-          TyKind mg = ty_unify(lv->type, et);
-          if (mg != lv->type) lv_set_type(lv, mg);
-          /* A sparse numeric array can contain a gap at any index. A
-             successful user matcher can bind that nil to the target. */
-          if (ty_is_num_array(arr_t) && ty_is_int_or_float(mg) && !lv->rbs_seeded)
-            lv->nullable_int = 1;
         }
       }
       /* Bind simple LV target to scrutinee type */
       if (bind_lv_node >= 0 && scrutinee_t != TY_UNKNOWN) {
         const char *lnm = nt_str(nt, bind_lv_node, "name");
         LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-        if (lv && !lv->is_param && !lv->is_block_param) {
-          unsigned char rfe0 = lv->range_float_end;
-          slot_take(c, lv, scrutinee_t, pred);
-          if (lv->range_float_end != rfe0) changed = 1;
-        }
+        changed |= pm_subject_take(c, ms, lv, scrutinee_t, pred);
       }
       /* Handle ArrayPatternNode requireds and rest splat */
       if (array_pat >= 0) {
-        TyKind elem_t = ty_is_array(array_scrutinee) ? ty_array_elem(array_scrutinee) : TY_UNKNOWN;
         int np = 0; const int *posts = nt_arr(nt, array_pat, "posts", &np);
         int apn = 0;
         const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
@@ -2217,24 +2263,7 @@ static int infer_case_pattern_locals(Compiler *c) {
             changed |= pm_seed_locals_poly(c, ms, el);
             continue;
           }
-          if (nt_kind(nt, el) == NK_CapturePatternNode) el = nt_ref(nt, el, "target");
-          if (el < 0 || nt_kind(nt, el) != NK_LocalVariableTargetNode) continue;
-          const char *lnm = nt_str(nt, el, "name");
-          LocalVar *lv = lnm ? scope_local(ms, lnm) : NULL;
-          if (!lv || lv->is_param || lv->is_block_param) continue;
-          /* A numeric array holds nil in a gap, which the element may bind */
-          if (ty_is_num_array(array_scrutinee) && !lv->rbs_seeded) lv->nullable_int = 1;
-          /* A poly/untyped VALUE scrutinee yields boxed elements, so a required
-             binding is poly -- not int. TY_INT here reinterpreted a boxed
-             element's bits and produced garbage. An object scrutinee's elements
-             come from its own #deconstruct, whose return type says what they
-             are; only an object with none left to ask keeps the legacy default. */
-          TyKind darr = pm_object_deconstruct_array(c, array_pat, array_scrutinee);
-          TyKind et = (elem_t != TY_UNKNOWN) ? elem_t
-                    : (darr != TY_UNKNOWN) ? ty_array_elem(darr)
-                    : ty_is_object(array_scrutinee) ? TY_INT : TY_POLY;
-          TyKind mg = ty_unify(lv->type, et);
-          if (mg != lv->type) lv_set_type(lv, mg);
+          changed |= pm_elem_take(c, ms, el, array_pat, array_scrutinee, scrutinee_t != TY_UNKNOWN);
         }
         /* rest splat: *name gets array type */
         int rest_nid = nt_ref(nt, array_pat, "rest");
@@ -2247,7 +2276,7 @@ static int infer_case_pattern_locals(Compiler *c) {
               nt_kind(nt, inner) == NK_LocalVariableTargetNode) {
             const char *rnm = nt_str(nt, inner, "name");
             LocalVar *lv = rnm ? scope_local(ms, rnm) : NULL;
-            if (lv && !lv->is_param && !lv->is_block_param) {
+            if (lv && !lv->is_block_param) {
               /* A poly/untyped VALUE scrutinee deconstructs to a boxed (poly)
                  array, so its rest slice is a poly array -- not an int array.
                  TY_INT_ARRAY reinterpreted sp_poly_slice's boxed poly array and
@@ -2256,8 +2285,7 @@ static int infer_case_pattern_locals(Compiler *c) {
               TyKind rest_arr = ty_is_array(array_scrutinee) ? array_scrutinee
                               : (darr2 != TY_UNKNOWN) ? darr2
                               : ty_is_object(array_scrutinee) ? TY_INT_ARRAY : TY_POLY_ARRAY;
-              TyKind mg = ty_unify(lv->type, rest_arr);
-              if (mg != lv->type) lv_set_type(lv, mg);
+              changed |= pm_local_take(c, ms, lv, rest_arr, scrutinee_t != TY_UNKNOWN, inner);
             }
           }
         }
@@ -26151,8 +26179,9 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
         pat = cap ? nt_ref(nt, pat, "value") : -1;
         if (tgt < 0 || nt_kind(nt, tgt) != NK_LocalVariableTargetNode) continue;
         const char *nm = nt_str(nt, tgt, "name");
-        LocalVar *lv = nm ? scope_local(comp_scope_of(c, conds[k]), nm) : NULL;
-        if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
+        Scope *ms = comp_scope_of(c, conds[k]);
+        LocalVar *lv = nm ? scope_local(ms, nm) : NULL;
+        if (!lv || lv->is_block_param || lv->rbs_seeded || pm_is_kwrest(ms, lv)) continue;
         TyKind m = ty_unify(lv->type, t);
         if (m != lv->type) { lv_set_type(lv, m); changed = 1; }
       }

@@ -533,7 +533,8 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Has an undef on cls's own slot of name run by p, with no version of the name since (elab_own_removed_at's ask,
    for an undef)? */
 int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
-/* Does cls's own instance history of name hold an undef, at any point (1 where the record is not made yet)? */
+/* Does cls's own instance history of name hold an undef or a removal, at any point (1 where the record is not made
+   yet)? */
 int elab_own_has_undef(Compiler *c, int cls, const char *name);
 /* The undef or removal leaving no method of the program at p, including
    mixins. Only an undef stops lookup before a builtin ancestor. */

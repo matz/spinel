@@ -18009,7 +18009,7 @@ int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
 int elab_own_has_undef(Compiler *c, int cls, const char *name) {
   if (!c->lrec || !name) return 1;
   const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
-  for (int i = 0; h && i < h->n; i++) if (h->v[i].kind == LR_UNDEF) return 1;
+  for (int i = 0; h && i < h->n; i++) if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 1;
   return 0;
 }
 

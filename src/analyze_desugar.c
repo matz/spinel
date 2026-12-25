@@ -60928,6 +60928,177 @@ int desugar_self_const_get(Compiler *c) {
   return changed;
 }
 
+/* ---- Kernel's tap and then below a subclass's own ----------------------------
+ *
+ *   class Page; def lit = tap { .. }; end
+ *   class Home < Page; def tap = yield(self); end
+ *
+ * A call on a Page object runs Kernel's method inline, which skips Home's. So
+ * the topmost class of the program above such an override gets Kernel's method
+ * as a def of its own, and the call dispatches as for any overridden method:
+ *
+ *   def tap = (yield(self); self)        def then = yield(self)
+ */
+static void kyo_add_def(NodeTable *nt, int cls, const char *name) {
+  int body = class_def_body(nt, cls);
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
+    body = fwd_new_node_like(nt, cls, "StatementsNode");
+    nt_node_set_arr(nt, body, "body", NULL, 0);
+    class_def_set_body(nt, cls, body);
+  }
+  int d = fwd_new_node_like(nt, cls, "DefNode"), db = fwd_new_node_like(nt, cls, "StatementsNode");
+  int y = fwd_new_node_like(nt, cls, "YieldNode"), args = fwd_new_node_like(nt, cls, "ArgumentsNode");
+  int me = fwd_new_node_like(nt, cls, "SelfNode");
+  nt_node_set_arr(nt, args, "arguments", &me, 1);
+  nt_node_set_ref(nt, y, "arguments", args);
+  int st[2] = { y, -1 };
+  if (sp_streq(name, "tap")) st[1] = fwd_new_node_like(nt, cls, "SelfNode");
+  nt_node_set_arr(nt, db, "body", st, st[1] >= 0 ? 2 : 1);
+  nt_node_set_str(nt, d, "name", name);
+  nt_node_set_ref(nt, d, "body", db);
+  nt_node_set_int(nt, d, "kernel_standin", 1);   /* (no method a reflection lists) */
+  int bn = 0; const int *bs = nt_arr(nt, body, "body", &bn);
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+  out[0] = d;
+  if (bn) memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
+  nt_node_set_arr(nt, body, "body", out, bn + 1);
+  free(out);
+}
+/* The def of `name` a class body writes for its instances, or -1 */
+static int kyo_body_def(const NodeTable *nt, int cls, const char *name) {
+  int body = class_def_body(nt, cls), n = 0;
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  for (int k = 0; k < n; k++)
+    if (nt_kind(nt, st[k]) == NK_DefNode && nt_ref(nt, st[k], "receiver") < 0 && nt_str(nt, st[k], "name") &&
+        sp_streq(nt_str(nt, st[k], "name"), name)) return st[k];
+  return -1;
+}
+/* Does the subtree at id hold a `break` or `redo`, or with ret a `return`? */
+static int kyo_breaks(const NodeTable *nt, int id, int depth, int ret) {
+  if (id < 0) return 0;
+  if (nt_kind(nt, id) == NK_BreakNode || nt_kind(nt, id) == NK_RedoNode || (ret && nt_kind(nt, id) == NK_ReturnNode) || depth > 200) return 1;
+  int n = nt_num_refs(nt, id);
+  for (int i = 0; i < n; i++)
+    if (kyo_breaks(nt, nt_ref_at(nt, id, i), depth + 1, ret)) return 1;
+  n = nt_num_arrs(nt, id);
+  for (int i = 0; i < n; i++) {
+    int m = 0;
+    const int *el = nt_arr_at(nt, id, i, &m);
+    for (int k = 0; k < m; k++)
+      if (kyo_breaks(nt, el[k], depth + 1, ret)) return 1;
+  }
+  return 0;
+}
+/* Is the def of `name` as Kernel's one the program can tell from Kernel's?
+   A block that breaks cannot leave through it, nor one that redoes be run
+   again, nor one that returns through a call with a receiver; method(:name) and
+   method_defined?(:name, false) show where it stands; and a def in Object is
+   nearer than one above it. */
+static int kyo_must_stand_aside(const NodeTable *nt, const char *name, int n0) {
+  int passed = 0, breaks = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (class_def_is_class(nt, id)) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (cn && (sp_streq(cn, "Object") || sp_streq(cn, "BasicObject"))) {
+        if (kyo_body_def(nt, id, name) >= 0) return 1;
+        int body = class_def_body(nt, id), bn = 0;
+        const int *st = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+        for (int s = 0; s < bn; s++) {
+          int an = 0;
+          const int *av = nt_kind(nt, st[s]) == NK_CallNode && sp_streq(nt_str(nt, st[s], "name"), "define_method") ?
+                          nt_call_args(nt, st[s], &an) : NULL;
+          const char *lit = an ? sym_or_str_literal(nt, av[0]) : NULL;
+          if (lit && sp_streq(lit, name)) return 1;
+        }
+      }
+    }
+    if (k != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int blk = nt_ref(nt, id, "block"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    int maker = is_method_object_maker(nm), defq = an == 2 && strstr(nm, "method_defined?");
+    if (an >= 1 && (maker || defq)) {
+      const char *lit = sym_or_str_literal(nt, av[0]);
+      if (!lit || sp_streq(lit, name)) return 1;
+    }
+    if (blk < 0) continue;
+    if (nt_kind(nt, blk) == NK_BlockNode) {
+      int body = nt_ref(nt, blk, "body");
+      breaks |= kyo_breaks(nt, body, 0, 1);
+      if ((sp_streq(nm, name) || is_send_family(nm)) &&
+          kyo_breaks(nt, body, 0, nt_ref(nt, id, "receiver") >= 0)) return 1;
+    }
+    else if (sp_streq(nm, name) || is_send_family(nm)) {
+      int ex = nt_ref(nt, blk, "expression");
+      passed |= ex < 0 || nt_kind(nt, ex) != NK_SymbolNode;
+    }
+  }
+  return passed && breaks;
+}
+int desugar_kernel_yield_override(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const names[] = { "tap", "then", "yield_self" };
+  int n0 = nt->count, changed = 0;
+  int *parent = NULL;
+  ScgQual q; memset(&q, 0, sizeof q);
+  for (int ni = 0; ni < 3; ni++) {
+    const char *name = names[ni];
+    /* a block may reach the name, no call of it goes without one, and each
+       def of it stands in a class body */
+    int defs = 0, blocks = 0, other = 0;
+    for (int id = 0; id < n0; id++) {
+      NodeKind k = nt_kind(nt, id);
+      const char *nm = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+      if (!nm) continue;
+      if (k == NK_DefNode) defs += sp_streq(nm, name);
+      else if (sp_streq(nm, name)) { if (nt_ref(nt, id, "block") >= 0) blocks = 1; else other = 1; }
+      else if (is_send_family(nm) && nt_ref(nt, id, "block") >= 0) blocks = 1;
+      else if (is_send_family(nm)) {   /* (a send of then with no block wants an Enumerator, which the def cannot give; tap raises either way) */
+        int an = 0;
+        const int *av = nt_call_args(nt, id, &an);
+        const char *lit = an >= 1 ? sym_or_str_literal(nt, av[0]) : NULL;
+        other |= lit && sp_streq(lit, name) && !sp_streq(name, "tap");
+      }
+    }
+    if (!defs || !blocks || other || kyo_must_stand_aside(nt, name, n0)) continue;
+    if (!parent) {
+      parent = an_parent_map(nt);
+      if (!parent) break;
+      scg_qual_build(nt, parent, n0, &q);
+    }
+    int placed = 0;
+    for (int m = 0; m < n0; m++)
+      if (class_def_is_class(nt, m) && kyo_body_def(nt, m, name) >= 0) placed++;
+    if (placed != defs) continue;
+    for (int m = 0; m < n0; m++) {
+      if (!class_def_is_class(nt, m) || q.grp[m] < 0 || kyo_body_def(nt, m, name) < 0) continue;
+      int top = -1, has = 0;
+      for (int g = scg_qual_super(nt, parent, &q, q.grp[m]), i = 0; g >= 0 && i < 64; g = scg_qual_super(nt, parent, &q, g), i++) {
+        for (int x = q.head[g]; x >= 0; x = q.next[x]) has |= kyo_body_def(nt, x, name) >= 0;
+        top = g;
+      }
+      if (top < 0 || has) continue;
+      /* (a root class of the program's own, below Object) */
+      int ok = 1;
+      for (int x = q.head[top]; x >= 0; x = q.next[x]) {
+        int sup = class_def_super(nt, x);
+        const char *sn = sup >= 0 ? nt_str(nt, sup, "name") : NULL;
+        ok &= class_def_is_class(nt, x) && (sup < 0 || (sn && sp_streq(sn, "Object")));
+      }
+      if (!ok || !q.qn[q.head[top]] || is_builtin_class_name(q.qn[q.head[top]])) continue;
+      kyo_add_def(nt, q.head[top], name);
+      changed = 1;
+    }
+  }
+  if (parent) scg_qual_free(&q, n0);
+  free(parent);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* `k.const_get(:NAME)` with a class in k, NAME held by two or more class bodies and not at the top level: the
    read `k::NAME`, which asks the class at run time (the literal rule has no one constant to fold to). A name
    the program makes private keeps const_get, which reads it, as does a program with a const_get or a

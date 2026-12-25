@@ -773,11 +773,13 @@ static const char *fx_hook_to_path(int cls_id, void *p) {
 /* The conversions of a program object that the runtime asks for by number
    (sp_obj_conv): 0 to_int, 1 to_i, 2 to_f, 3 to_str, 4 to_f of a Numeric
    of the program (TypeError when it has none), 5 to_hash. Answers 0 when
-   the class has no such method; with out, the answer of the call. */
+   the class has no such method; with out, the answer of the call. 10 asks
+   whether the object answers a public to_hash, for Hash#==, and calls none. */
 static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
   static const char *const names[] = { "to_int", "to_i", "to_f", "to_str", "to_f", "to_hash" };
   sp_RbVal v = sp_box_obj(p, cls_id);
   SP_GC_ROOT_RBVAL(v);
+  if (which == 10) return fx_responds_to_conv(v, "to_hash");
   if (which == 4 && !fx_is_a(v, fx_builtin("Numeric"))) return 0;
   FxMethod *m = fx_hook_method(v, names[which]);
   if (!m && which == 4)
@@ -788,7 +790,7 @@ static int fx_hook_conv_u(int cls_id, void *p, int which, sp_RbVal *out) {
 }
 
 static int fx_hook_conv(int cls_id, void *p, int which, sp_RbVal *out) {
-  if (which < 0 || which > 5 || fx_kernel_cls(cls_id)) return 0;
+  if (which < 0 || (which > 5 && which != 10) || fx_kernel_cls(cls_id)) return 0;
   int r;
   FX_HOOKED(r = fx_hook_conv_u(cls_id, p, which, out));
   return r;

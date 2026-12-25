@@ -2745,8 +2745,16 @@ static int fx_object_root(const FxClass *k) {
          (!k->is_module && k->cls_id >= FX_CLS_BASE);
 }
 
-/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method. */
+/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method, by the respond_to? of the
+   program where it has one, which gets the name alone (rb_respond_to). */
 static int fx_responds_to_conv(sp_RbVal v, const char *name) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (rt) {
+    SP_GC_SAVE();
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal arg = sp_box_sym(sp_sym_intern(name));
+    return sp_poly_truthy(fx_invoke(rt, v, 1, &arg)) && L.ctl == FX_CTL_NONE;
+  }
   return sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern(name)), sp_box_bool(0)));
 }
 

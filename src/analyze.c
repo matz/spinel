@@ -66732,6 +66732,7 @@ void analyze_program(Compiler *c) {
      (#8530): the fixpoint's binding of a boxed receiver's call reads it */
   AN_PHASE("cls_facts", an_cls_facts(c));
   an_pin_value_enum_yielders(c);
+  mark_stopped_loops(c);   /* (before a pass folds a test of a loop's value) */
   g_fixpoint_total_rounds = 0;
   double tm_fp = sp_timing_now();
   AN_STEP_V("an_phase_infer_fixpoint", an_phase_infer_fixpoint(c));

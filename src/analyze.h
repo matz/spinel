@@ -2213,6 +2213,9 @@ int block_param_used_up(Compiler *c, int blk, const char *nm, int value);
    Kernel#loop rescues (analyze_util.c)? 0 only when nothing in it, nor any
    method it calls by name, can: its emitters then open no setjmp frame. */
 int loop_may_stop(Compiler *c, int loop_call);
+/* Before the types are inferred: mark each `loop` whose value is read and that a StopIteration may end, whose answer is
+   then that exception's result, so boxed. With no type known a call is any method's of its name, so none is missed. */
+void mark_stopped_loops(Compiler *c);
 /* The name of a numbered block parameter (`_1`..`_9`) on this parameters node:
    the slot its block owns (`B<n>_<tag>__1`). Every site that needs the name goes here. */
 const char *numbered_param_name(Compiler *c, int params_node, int idx);

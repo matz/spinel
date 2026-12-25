@@ -10540,39 +10540,35 @@ static int find_hoistable_strlen(Compiler *c, int root) {
    in-place mutating method on it). Mirrors legacy body_mutates_var?. */
 static int subtree_changes_local_syn(Compiler *c, int root, const char *name);
 static int subtree_changes_local(Compiler *c, int root, const char *name) {
-  if (root < 0) return 0;
+  if (root < 0 || !name) return 0;
   /* a local that is the shared handle is changed through
      any name that holds it, a call's parameter or a dispatch's result
      (`px.pick(s) << x`): a subtree that runs code may change it */
   {
     Scope *sc = comp_scope_of(c, root);
-    LocalVar *lv = sc && name ? scope_local(sc, name) : NULL;
+    LocalVar *lv = sc ? scope_local(sc, name) : NULL;
     if (lv && repr_of_slot(c, lv).handle && subtree_has_side_effect(c, root)) return 1;
   }
   return subtree_changes_local_syn(c, root, name);
 }
 static int subtree_changes_local_syn(Compiler *c, int root, const char *name) {
-  if (root < 0) return 0;
+  if (root < 0 || !name) return 0;
   const NodeTable *nt = c->nt;
-  const char *ty = nt_type(nt, root);
   NodeKind k = nt_kind(nt, root);
-  if (ty) {
-    if (k == NK_CallNode) {
-      const char *mn = nt_str(nt, root, "name");
-      int recv = nt_ref(nt, root, "receiver");
-      if (mn && recv >= 0 &&
-          nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-          nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
-        /* Check both builtin mutations and operations that rebind the
-           receiver. Freezing alone leaves the bytes unchanged. */
-        if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
-      }
+  if (k == NK_CallNode) {
+    const char *mn = nt_str(nt, root, "name");
+    int recv = nt_ref(nt, root, "receiver");
+    if (mn && recv >= 0 &&
+        nt_kind(nt, recv) == NK_LocalVariableReadNode &&
+        nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), name)) {
+      /* Check both builtin mutations and operations that rebind the
+         receiver. Freezing alone leaves the bytes unchanged. */
+      if (!is_freeze_family(mn) && (bop_name_mutates(mn, 0) || is_string_rebind_mutator(mn))) return 1;
     }
-    if ((k == NK_LocalVariableWriteNode || k == NK_LocalVariableOperatorWriteNode ||
-         k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) &&
-        nt_str(nt, root, "name") && sp_streq(nt_str(nt, root, "name"), name))
-      return 1;
   }
+  if (nt_is_lvar_write_kind(k) && nt_str(nt, root, "name") &&
+      sp_streq(nt_str(nt, root, "name"), name))
+    return 1;
   { int _ch; for (NtChildIter _ci = nt_children(nt, root); nt_child_next(nt, &_ci, &_ch); ) if (subtree_changes_local_syn(c, _ch, name)) return 1; }
   return 0;
 }
@@ -11823,7 +11819,9 @@ static int hc_reads_var(Compiler *c, int n, const char *text) {
 /* The counter half of the proof hc_bounded_index and hc_walk_counter make:
    `prev`, the statement just ahead of a loop, sets the local `in` to an
    Integer literal (0 with zero_start, at least 0 without), and `in += 1`
-   closes the loop's body `body` and is its only write of `in` there. A
+   closes the loop's body `body` and is its only write of `in` there. With
+   zero_start, `in = -1` ahead of a body that opens with the step is the
+   same counter: the pass's index from the step on. A
    loop inside the body of a program that runs Ruby code at its polls is
    out (a thread, a finalizer or a trap could write `in` there). */
 static int hc_counter_steps(Compiler *c, int prev, int body, const char *in, int zero_start) {
@@ -11832,19 +11830,21 @@ static int hc_counter_steps(Compiler *c, int prev, int body, const char *in, int
       !sp_streq(nt_str(nt, prev, "name"), in)) return 0;
   int pv = nt_ref(nt, prev, "value");
   if (pv < 0 || nt_kind(nt, pv) != NK_IntegerNode || nt_str(nt, pv, "bigval")) return 0;
-  long long v0 = nt_int(nt, pv, "value", -1);
-  if (zero_start ? v0 != 0 : v0 < 0) return 0;
+  long long v0 = nt_int(nt, pv, "value", -2);
+  int first = zero_start && v0 == -1;
+  if (!first && (zero_start ? v0 != 0 : v0 < 0)) return 0;
   if (nt_kind(nt, body) != NK_StatementsNode) return 0;
   int bn = 0;
   const int *bs = nt_arr(nt, body, "body", &bn);
   if (bn < 1) return 0;
-  int inc = bs[bn - 1];
+  if (first && vp_first_jump(nt, body, VJ_REDO) >= 0) return 0;   /* (a redo steps again on the same pass) */
+  int at = first ? 0 : bn - 1, inc = bs[at];
   if (nt_kind(nt, inc) != NK_LocalVariableOperatorWriteNode || !nt_str(nt, inc, "name") ||
       !sp_streq(nt_str(nt, inc, "name"), in) || !nt_str(nt, inc, "binary_operator") ||
       !sp_streq(nt_str(nt, inc, "binary_operator"), "+")) return 0;
   int one = nt_ref(nt, inc, "value");
   if (one < 0 || nt_kind(nt, one) != NK_IntegerNode || nt_int(nt, one, "value", 0) != 1) return 0;
-  for (int k = 0; k < bn - 1; k++) if (subtree_changes_local(c, bs[k], in)) return 0;
+  for (int k = 0; k < bn; k++) if (k != at && subtree_changes_local(c, bs[k], in)) return 0;
   if ((g_cgp.uses_threads || g_cgp.uses_finalizers || g_cgp.uses_traps) && hc_subtree_loops(nt, body)) return 0;
   return 1;
 }
@@ -12278,7 +12278,8 @@ static int hc_find_local_read(const NodeTable *nt, int n, const char *nm) {
 }
 /* A counter that is a block loop's index: `i = 0` the statement just ahead
    of the loop `id` (hc_prev_stmt), and `i += 1` the last statement of its
-   body `body`, its only write of i. At every read in the body i is at most
+   body `body`, its only write of i (or `i = -1`, and the step the first
+   statement: each_with_index). At every read in the body i is at most
    the pass's index (a `next` that skips the step leaves it lower), so it
    lies in [0, trip) as the loop's own index does: hc_bounded_index's proof,
    for an array's walk. NULL, or i's name with *bic its C variable (on the

@@ -32537,6 +32537,15 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
           is_exc_name(c->classes[i].name) || is_builtin_class_name(c->classes[i].name)) continue;
       buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", c->classes[i].name, i);
     }
+    /* (a reopened builtin exception class, `class IOError; def self.name`: its class value carries the
+       reopening's index, as the constant's does, so the class-value arms find its class methods) */
+    for (int i = 0; i < c->nclasses; i++) {
+      const char *nm = c->classes[i].name;
+      if (!nm || (any && class_is_exc_subclass(c, i)) || !is_builtin_reopen(nm) || !is_builtin_exception_name(nm) ||
+          comp_class_is_module(c, &c->classes[i]))
+        continue;
+      buf_printf(b, "  if(!strcmp(cls,\"%s\"))return ((sp_Class){%d});\n", nm, i);
+    }
     buf_puts(b, "  return ((sp_Class){-1, cls});\n}\n");
     /* The modules each exception class includes, for the module-aware match.
        Reuses the same include walk sp_class_ancestors is built from, so

@@ -17654,7 +17654,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         const char *ivname = NULL;
         ivname = ivar_name_of(c->classes[mod_id].readers[r]);
         comp_ivar_intern(&c->classes[ci], ivname, IVS_INST);
-        comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
+        /* (one that is a method of its own is copied with the defs below) */
+        if (!elab_inst_attr_late(c, mod_id, c->classes[mod_id].readers[r])) comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
       }
       /* (its aliases too, as methods of the module: an entry of the class's
          alias table would answer behind the class's own method) */

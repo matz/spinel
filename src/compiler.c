@@ -3710,16 +3710,41 @@ static int chain_lookup_alias_pf(Compiler *c, int class_id, const char *name, in
   return c->scopes[m].pf_clone - 1;
 }
 int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
-/* The method `name` that a program reopening of a builtin ancestor of root's builtin superclass holds, in CRuby's
-   lookup order, its class into *dc; -1 for none. A reopening that is a class of root's own chain was asked already. */
-static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
-  if (comp_class_is_module(c, &c->classes[root]) || c->classes[root].core_slot >= 0) return -1;
+/* The program's reopenings of the builtin classes and modules that root's builtin superclass descends from, in
+   CRuby's lookup order, into out (at most cap); how many. A reopening that is a class of root's own chain is asked
+   there already. */
+static int core_above_classes(Compiler *c, int root, int *out, int cap) {
+  if (root < 0 || root >= c->nclasses || comp_class_is_module(c, &c->classes[root]) || c->classes[root].core_slot >= 0) return 0;
   const char *bn = builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
-  for (int i = 0; bn && (a = builtin_ancestor_at(bn, i)); i++) {
+  int n = 0;
+  for (int i = 0; bn && n < cap && (a = builtin_ancestor_at(bn, i)); i++) {
     int k = comp_core_class(c, builtin_core_class_slot(a));
-    if (k < 0 || k == root) continue;
-    int m = sm_lookup(c, k, name, 0);
-    if (m >= 0) { IMEMO_DEP_SCOPE(m); *dc = k; return m; }
+    if (k >= 0 && k != root) out[n++] = k;
+  }
+  return n;
+}
+/* The method `name` that module or class k holds with the modules it mixes in: its prepends (latest first), its own
+   scopes, then its includes (latest first), each module's own mixins likewise; its owner into *dc, -1 for none. */
+static int sm_lookup_mixed(Compiler *c, int k, const char *name, int *dc, int depth) {
+  if (k < 0 || k >= c->nclasses || depth > 16) return -1;
+  const ClassInfo *ci = &c->classes[k];
+  for (int i = ci->nprepended_mods - 1; i >= 0; i--) {
+    int m = sm_lookup_mixed(c, ci->prepended_mods[i], name, dc, depth + 1);
+    if (m >= 0) return m;
+  }
+  int m = sm_lookup(c, k, name, 0);
+  if (m >= 0) { *dc = k; return m; }
+  for (int i = ci->nincluded_mods - 1; i >= 0; i--)
+    if ((m = sm_lookup_mixed(c, ci->included_mods[i], name, dc, depth + 1)) >= 0) return m;
+  return -1;
+}
+/* The method `name` that a reopening above root (core_above_classes) holds, with its mixins, its class into *dc;
+   -1 for none. */
+static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
+  int ks[32], n = core_above_classes(c, root, ks, 32);
+  for (int i = 0; i < n; i++) {
+    int m = sm_lookup_mixed(c, ks[i], name, dc, 0);
+    if (m >= 0) { IMEMO_DEP_SCOPE(m); return m; }
   }
   return -1;
 }
@@ -4715,11 +4740,20 @@ int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
    method copied in from an included module carries the module's declaration:
    the copy's scope names the module (origin_module_ci) and the module's own
    table holds the `private`/`protected` its body said. */
+static int core_above_classes(Compiler *c, int root, int *out, int cap);
 static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, int *at) {
+  int root = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
     ClassInfo *ci = &c->classes[cid];
     int i = vis_ix_find(ci, name);
     if (i >= 0) { if (at) *at = cid; return ci->vis_kinds[i]; }
+    root = cid;
+  }
+  /* (and the reopenings of the builtins above the chain's builtin superclass, chain_lookup_core_above) */
+  int ks[32], n = core_above_classes(c, root, ks, 32);
+  for (int j = 0; j < n; j++) {
+    int i = vis_ix_find(&c->classes[ks[j]], name);
+    if (i >= 0) { if (at) *at = ks[j]; return c->classes[ks[j]].vis_kinds[i]; }
   }
   return -1;
 }

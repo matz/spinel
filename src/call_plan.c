@@ -13815,6 +13815,19 @@ static int *chain_core_reopenings(Compiler *c, int cls, int *n) {
     for (int p = cls; p >= 0 && !dup; p = c->classes[p].parent) dup |= p == k;
     if (!dup) out[cnt++] = k;
   }
+  /* (with the modules they mix in, whose methods the lookup reaches there too) */
+  for (int i = 0; i < cnt && cnt < 64; i++) {
+    const ClassInfo *ci = &c->classes[out[i]];
+    for (int pass = 0; pass < 2; pass++) {
+      int nm = pass ? ci->nincluded_mods : ci->nprepended_mods;
+      const int *ms = pass ? ci->included_mods : ci->prepended_mods;
+      for (int j = 0; j < nm && cnt < 64; j++) {
+        int dup = ms[j] < 0 || ms[j] >= c->nclasses;
+        for (int q = 0; q < cnt && !dup; q++) dup |= out[q] == ms[j];
+        if (!dup) out[cnt++] = ms[j];
+      }
+    }
+  }
   *n = cnt;
   return out;
 }

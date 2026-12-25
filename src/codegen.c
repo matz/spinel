@@ -23774,7 +23774,7 @@ int class_has_obj_cmp_arm(Compiler *c, int k) {
 /* The box id of the Array or Hash kind t a builtin subclass instance
    embeds (SP_BUILTIN_POLY_ARRAY, SP_BUILTIN_SYM_POLY_HASH, ...): 0 for
    another kind */
-static int embedded_box_id(TyKind t, char *out, size_t n) {
+int embedded_box_id(TyKind t, char *out, size_t n) {
   if (ty_is_hash(t) && ty_hash_cname(t)) {
     char id[40]; size_t j = 0;
     for (const char *p = ty_hash_cname(t); *p && j + 2 < sizeof id; p++) {

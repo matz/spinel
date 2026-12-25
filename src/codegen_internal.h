@@ -2429,6 +2429,7 @@ int emit_native_super_splat_call(Compiler *c, int id, int cid, const char *name,
 int emit_native_count_mismatch(Compiler *c, int id, int cid, const char *name, int kind,
                                int recv, int argc, const int *argv, Buf *b);
 void emit_ctype(Compiler *c, TyKind t, Buf *b);
+int embedded_box_id(TyKind t, char *out, size_t n);   /* the box id of an Array or Hash kind (SP_BUILTIN_INT_ARRAY, ...) */
 void emit_repr_ctype(Compiler *c, Repr slot, Buf *b);
 void emit_storage_ctype(Compiler *c, TyKind t, Buf *b);
 const char *ptr_array_stamp(Compiler *c, TyKind t);   /* "SP_PTR_ELEM_x, cls" for sp_box_ptr_array_k (#4486) */

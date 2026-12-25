@@ -709,6 +709,13 @@ void emit_ary_conv_checked(Compiler *c, int op, TyKind ak, int call, int def, in
   view_unbind(sv);
 }
 
+/* Has class t's object a #to_ary, a method or a reader, whose answer's type obj_container_conv does not know? The
+   run time converts it then, and checks the answer. */
+static int obj_to_ary_runtime(Compiler *c, int op, TyKind t) {
+  if (!ty_is_object(t) || comp_ary_is_array_proper(c, ty_object_class(t))) return 0;
+  int site = ic_operand_host(c, op), cid = ty_object_class(t);
+  return cplan_implied_target(c, site, op, cid, "to_ary", 0, NULL) >= 0 || call_attr_target(c, site, cid, "to_ary", 0, NULL);
+}
 /* Array#product's operand as an Array: an array passes; an object converts
    through #to_ary; any other class is CRuby's TypeError. Answers the Array
    kind the text is typed as. */
@@ -728,7 +735,7 @@ static TyKind emit_product_operand(Compiler *c, int node, TyKind at, Buf *b) {
      implicit-conversion TypeError CRuby raises for anything else (a String,
      nil). Declared as the poly array it holds, the box did not build. */
   /* (and so is a Class or a Module value: its TypeError names the class it is an instance of) */
-  if (at == TY_POLY || at == TY_CLASS) {
+  if (at == TY_POLY || at == TY_CLASS || obj_to_ary_runtime(c, node, at)) {
     buf_puts(b, "sp_poly_set_operand("); emit_boxed(c, node, b); buf_puts(b, ")");
     return TY_POLY_ARRAY;
   }
@@ -1050,19 +1057,20 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
         at[j] = kz ? zk : TY_POLY_ARRAY;
         continue;
       }
-      int zcid = ty_object_class(at[j]);
-      int no_each = zcid >= 0 && cplan_implied_target(c, id, argv[j], zcid, "each", 0, NULL) < 0;
-      /* a #to_ary with no settled type is asked at run time; nil from it leaves an object with no :each, whose
-         #to_a does not stand in for one */
-      if (no_each && cplan_implied_target(c, id, argv[j], zcid, "to_ary", 0, NULL) >= 0) {
+      if (obj_to_ary_runtime(c, argv[j], at[j])) {
+        /* (nil from #to_ary leaves the object, which #each then walks) */
+        int each = cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) >= 0;
         int tv = ++g_tmp;
-        buf_printf(b, " sp_PolyArray *_t%d = ({ sp_RbVal _t%d = sp_poly_ary_operand(", tb[j], tv);
-        emit_boxed(c, argv[j], b);
-        buf_printf(b, "); if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", \"wrong argument type %s (must respond to :each)\"); "
-                      "sp_zip_arg_n(_t%d, %s); }); SP_GC_ROOT(_t%d);", tv, class_ruby_name(c, zcid), tv, rlen, tb[j]);
+        buf_printf(b, " sp_PolyArray *_t%d = ({ sp_RbVal _t%d = sp_poly_ary_operand(", tb[j], tv); emit_boxed(c, argv[j], b);
+        buf_puts(b, "); ");
+        if (!each)
+          buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (must respond to :each)\", sp_poly_class_name(_t%d))); ", tv, tv);
+        buf_printf(b, "sp_zip_arg_n(_t%d, %s); }); SP_GC_ROOT(_t%d);", tv, rlen, tb[j]);
         at[j] = TY_POLY_ARRAY;
         continue;
       }
+      int zcid = ty_object_class(at[j]);
+      int no_each = zcid >= 0 && cplan_implied_target(c, id, argv[j], zcid, "each", 0, NULL) < 0;
       if (no_each) {
         /* sp_zip_arg would send :each and answer NoMethodError; the
            class is settled, so name CRuby's TypeError here */

@@ -7866,12 +7866,24 @@ int proc_form_live(Compiler *c, int s) {
   if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A block capture or recursive yield can turn the source into a
+     callable function after cloning. Calls then use that function
+     directly (scope_proc_form_of), including a forwarded block. */
+  /* (but a prepend's or an include's copy, `__prep <n> m` or `__inc <n> m`: the super of the method in front of it
+     names the clone, emit_super_shadow) */
+  if (si < 0 || (c->scopes[si].reachable && (c->scopes[si].yields || c->scopes[si].shadow != SHADOW_NONE))) return 1;
   /* A version entry made for the arguments of some calls has no clone of its
      own and runs the one of the entry of its name (pf_by_name): a call it
      answers names that clone though nothing reaches the entry it was made
      from. */
   const Scope *src = &c->scopes[si];
+  /* (a method a prepend's or an include's copy of its name may stand in front of, a late include's among them, whose
+     copy is made after the call was planned: the copy's clone hands the block on by its super, emit_super_shadow) */
+  if (src->reachable && src->name)
+    for (int i = 0; i < c->nshadow_copies; i++) {
+      const Scope *x = &c->scopes[c->shadow_copies[i]];
+      if (x->reachable && x->shadow_user && sp_streq(x->shadow_user, src->name)) return 1;
+    }
   if (src->entry && src->name)
     for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
       if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;

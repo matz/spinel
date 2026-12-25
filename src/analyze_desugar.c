@@ -19072,6 +19072,17 @@ static void dtb_mm_name(Compiler *c, int mi, const char *nm) {
   }
 }
 
+/* is nm a line of list, names one to a line? */
+static int dsend_line_listed(const char *list, const char *nm) {
+  size_t n = strlen(nm);
+  for (const char *q = list; q && *q; ) {
+    const char *e = strchr(q, '\n');
+    size_t len = e ? (size_t)(e - q) : strlen(q);
+    if (len == n && !strncmp(q, nm, n)) return 1;
+    q = e ? e + 1 : NULL;
+  }
+  return 0;
+}
 /* may the receiver recv hold a class object of the program's? */
 static int dsend_may_hold_class(Compiler *c, int recv) {
   for (int k = 0; k < c->nclasses; k++)
@@ -19673,7 +19684,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       NodeKind rk = nt_kind(nt, rest[k]);
       if (rk == NK_SplatNode || rk == NK_KeywordHashNode) rest_variadic = 1;
     }
-    int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nuse + 1)); int narm = 0;   /* (and the method_missing arm) */
+    int *arms = (int *)sp_xmalloc(sizeof(int) * (size_t)(nuse + 1)); int narm = 0, nreused = 0;   /* (and the method_missing arm) */
+    /* (the names whose arm was made with no block, dsend_no_block: a kept arm is one made as it would be made now) */
+    char *noblk_was = nt_str(nt, id, "dsend_noblk_names") ? sp_xstrdup(nt_str(nt, id, "dsend_noblk_names")) : NULL;
+    Buf noblk = {0};
     /* (the list an arm of a name that takes no keywords is handed where
        the `**` operand would ride as one more positional, which
        kwsplat_hold_kwless_list held: dsend_kwless_fallback) */
@@ -19726,6 +19740,18 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* (a public_send reaches no Kernel function on self, which the arm
          below would make the bare call: Kernel's are private. Its arm
          raises the NoMethodError CRuby's does, emit_dynamic_send_arm) */
+      /* (an arm made before a split handed the send's method_missing another name, mm_relower_sends: kept as it is,
+         with what the passes since did to it) */
+      { int on = 0, old = -1; const int *ov = nt_arr(nt, id, "dyn_send_old_arms", &on);
+        for (int q = 0; q < on && old < 0; q++) {
+          const char *qn = nt_str(nt, ov[q], "dyn_name");
+          if (qn && sp_streq(qn, use[k])) old = ov[q];
+        }
+        int want_nb = sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k]);
+        if (old >= 0 && want_nb == dsend_line_listed(noblk_was, use[k])) {
+          if (want_nb) { buf_puts(&noblk, use[k]); buf_puts(&noblk, "\n"); }
+          arms[narm++] = old; nreused++; continue;
+        } }
       int kpriv = sp_streq(nm, "public_send") && recv >= 0 && nt_kind(nt, recv) == NK_SelfNode && !sock_name &&
                   (is_kernel_module_function(use[k]) || kernel_private_method(use[k])) && !dsend_self_may_define(c, id, use[k]);
       /* (an arm with no argument has no arguments
@@ -19806,7 +19832,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         }
       }
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
-      if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) nt_node_set_int(nt, call, "dsend_no_block", 1);
+      if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) {
+        nt_node_set_int(nt, call, "dsend_no_block", 1);
+        buf_puts(&noblk, use[k]); buf_puts(&noblk, "\n");
+      }
       else if (sblk >= 0 && !dsend_writer_drops_block(c, id, recv, sblk, use[k]))
         nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
@@ -19909,7 +19938,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
     }
     nt_node_set_arr(nt, id, "dyn_send_arms", arms, narm);
-    for (int g = 0; g < DSEND_MISS_MAX; g++) if (nt_str(nt, id, dsend_miss_names_key[g])) nt_node_set_str(nt, id, dsend_miss_names_key[g], "");
+    /* (a kept arm keeps its names' way to the default, dsend_miss_defer, which marked it split) */
+    if (!nreused)
+      for (int g = 0; g < DSEND_MISS_MAX; g++) if (nt_str(nt, id, dsend_miss_names_key[g])) nt_node_set_str(nt, id, dsend_miss_names_key[g], "");
+    nt_node_set_arr(nt, id, "dyn_send_old_arms", NULL, 0);
+    if (noblk.len || noblk_was) nt_node_set_str(nt, id, "dsend_noblk_names", noblk.p ? noblk.p : "");
+    free(noblk.p); free(noblk_was);
     if (no_lit_relower) nt_node_set_int(nt, id, "dyn_send_no_lit_relower", 1);
     if (sock) nt_node_set_int(nt, id, "sock_send", 1);
     if (amiss.len) nt_node_set_str(nt, id, "dyn_arity_miss", amiss.p);
@@ -59211,6 +59245,10 @@ static void mm_sends_gather(NodeTable *nt) {
     s->n[s->len++] = n;
   }
 }
+/* (the scopes whose sends mm_relower_sends cleared in this run of desugar_missing_method_calls: the old arms, which
+   no dispatch reaches now, are not split, dsend_arm_owner) */
+static unsigned char *g_mm_relowered;
+static int g_mm_relowered_n;
 static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm, int blk) {
   if (mi < 0) return;
   dtb_mm_name(c, mi, nm);
@@ -59229,8 +59267,20 @@ static void mm_relower_sends(Compiler *c, NodeTable *nt, int mi, const char *nm,
       has = an && sp_streq(an, nm) && !(blk && nt_int(nt, arms[i], "dsend_no_block", 0));
     }
     if (dn == 0 || has) continue;
+    /* (the arms of the names it had are kept, and only the new name's made, desugar_dynamic_send: made again
+       whole at each name a split hands on, the send's arms were most of the nodes a delegator's program grew by) */
+    { int *keep = sp_xmalloc(sizeof(int) * (size_t)dn), nk = 0;
+      for (int i = 0; i < dn; i++) {
+        /* (not the name's own arm, made with no block where the name now comes with one) */
+        const char *an = nt_str(nt, arms[i], "dyn_name");
+        if (nt_int(nt, arms[i], "dsend_mm", 0) || (an && sp_streq(an, nm))) continue;
+        keep[nk++] = arms[i];
+      }
+      nt_node_set_arr(nt, n, "dyn_send_old_arms", keep, nk);
+      free(keep); }
     nt_node_set_arr(nt, n, "dyn_send_arms", NULL, 0);
     nt_node_set_int(nt, n, "dyn_send_complete", 0);
+    if (g_mm_relowered && mi < g_mm_relowered_n) g_mm_relowered[mi] = 1;
   }
 }
 /* An assignment's value held in __mm_v<id> where it is evaluated, and the
@@ -60846,10 +60896,32 @@ static const char *const dsend_miss_cls_key[DSEND_MISS_MAX] = {
    case to the default (emit_dynamic_send). The lists are the send's, not the arm's: a later pass may rewrite the
    arm. 0, and the arm is split as another call is, where the default does not take each of the classes, or one of
    them is no plain class of the program's whose chain never held the name. */
-static int dsend_miss_defer(Compiler *c, int p, int id, int r, const char *nm, const int *mm_cls_cache,
+/* The send whose arm holds call id, a dynamic send's arm or a call the splat's lowering staged in one
+   (`x.itself((t = ...; if t.size == 1 then recv.m(t[0]) ...))`): the nearest node that keeps the arm's name, *arm,
+   and its parent in the pass's map. -2 for an arm no send holds: one a relowering replaced, in an earlier round (no
+   parent: the map reaches arms through their send) or in this run (g_mm_relowered). Its call runs nowhere, and
+   splitting it made nodes every round. -1 where the call is in no arm. */
+static int dsend_arm_owner(Compiler *c, const int *parent, int pmax, int id, int *arm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int x = id;
+  while (x >= 0 && x < pmax && !nt_str(nt, x, "dyn_name")) x = parent[x];
+  if (x < 0 || x >= pmax) return -1;
+  *arm = x;
+  int sc = c->nscope[id];
+  if (g_mm_relowered && sc >= 0 && sc < g_mm_relowered_n && g_mm_relowered[sc]) return -2;
+  int p = parent[x];
+  if (p < 0) return -2;
+  return nt_kind(nt, p) == NK_CallNode && is_send_family(nt_str(nt, p, "name")) ? p : -1;
+}
+static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, int r, const char *nm, const int *mm_cls_cache,
                             const int *miss, int nmiss) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const char *dn = nt_str(nt, id, "dyn_name");
+  int arm = id, p = dsend_arm_owner(c, parent, pmax, id, &arm);
+  const char *dn = p >= 0 ? nt_str(nt, arm, "dyn_name") : NULL;
+  /* (a staged arm: its staging reads leaves only, which the default reads again; a split by the splat's length,
+     dyn_arm_below, is the arm's own) */
+  if (arm != id && (nt_str(nt, arm, "dyn_arm_below") || nt_ref(nt, arm, "dsend_kernel_guard") >= 0 ||
+                    nt_int(nt, arm, "dsend_kernel_priv", 0) || nt_int(nt, arm, "kernel_recv", 0))) return 0;
   if (p < 0 || !dn || !sp_streq(dn, nm) || nt_kind(nt, p) != NK_CallNode || !is_send_family(nt_str(nt, p, "name"))) return 0;
   NodeKind rk = nt_kind(nt, r);
   if (!nt_is_lvar_or_ivar_read_kind(rk)) return 0;
@@ -60861,7 +60933,7 @@ static int dsend_miss_defer(Compiler *c, int p, int id, int r, const char *nm, c
   if ((sb >= 0 && nt_kind(nt, sb) != NK_BlockArgumentNode) || (ab >= 0 && nt_kind(nt, ab) != NK_BlockArgumentNode)) return 0;
   int na = 0, own = 0;
   const int *arms = nt_arr(nt, p, "dyn_send_arms", &na);
-  for (int i = 0; i < na && !own; i++) own = arms[i] == id;
+  for (int i = 0; i < na && !own; i++) own = arms[i] == arm;
   int mm = own ? arms[na - 1] : -1;
   if (mm < 0 || !nt_int(nt, mm, "dsend_mm", 0)) return 0;
   int an = 0;
@@ -60966,6 +61038,8 @@ int desugar_missing_method_calls(Compiler *c) {
      split rebuilt the map, #12542) */
   elab_hold(c, 1);
   mm_super_hold(c, 1);
+  g_mm_relowered_n = c->nscopes;
+  g_mm_relowered = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
   for (int id = 0; id < n0; id++) {
     /* (a dynamic send's arm is split as the call it stands for is: a class the receiver may be that misses
        the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
@@ -60993,6 +61067,7 @@ int desugar_missing_method_calls(Compiler *c) {
     { int d = parent ? parent[id] : -1;
       while (d >= 0 && d < n0 && (nt_kind(nt, d) == NK_StatementsNode || nt_kind(nt, d) == NK_ParenthesesNode)) d = parent[d];
       if (d >= 0 && d < n0 && nt_kind(nt, d) == NK_DefinedNode) continue; }
+    { int arm0; if (nt_int(nt, id, "dyn_arm", 0) && parent && dsend_arm_owner(c, parent, pmax, id, &arm0) == -2) continue; }
     /* a name every object answers: no class the receiver can be misses it,
        so there is nothing to split. Asked once here: asked of each class in
        turn below (mm_answers), after that class's own lookup, it was a fifth
@@ -61356,7 +61431,7 @@ int desugar_missing_method_calls(Compiler *c) {
         !root_split && !rself && !ie_self && !nansg && !typed_builtin) {
       if (!parent) parent = an_parent_map(nt);
       if (parent && !mm_split_declines(c, id, r, blk, reread, 0, 0, 0, 0, parent, miss, nmiss) &&
-          dsend_miss_defer(c, parent[id], id, r, nm, mm_cls_cache, miss, nmiss)) {
+          dsend_miss_defer(c, parent, pmax, id, r, nm, mm_cls_cache, miss, nmiss)) {
         for (int i = 0; i < nmiss; i++) mm_relower_sends(c, nt, mm_user(c, id, miss[i]), nm, had_block);
         changed = 1;
         continue;
@@ -61682,6 +61757,7 @@ int desugar_missing_method_calls(Compiler *c) {
     changed = 1;
   }
   cplan_chain_undef_hold(0);
+  free(g_mm_relowered); g_mm_relowered = NULL; g_mm_relowered_n = 0;
   c->an.ivn_entries_hold = 0;
   c->an.vsite_hold = 0;
   c->an.vsite_hold_ready = 0;

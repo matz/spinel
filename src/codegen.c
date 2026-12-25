@@ -31799,6 +31799,11 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
       "    return sp_poly_builtin_class(v);\n"
       "  default: return ((sp_Class){-116});\n"
       "  }\n}\n"
+      /* instance_of? of a boxed value: a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no class,
+         and its own class name is the one compared (one call where each site wrote it out) */
+      "static SP_UNUSED sp_bool sp_poly_instance_of(sp_RbVal v, sp_Class k) {\n"
+      "  return (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION && v.v.p) ? strcmp(((sp_Exception *)v.v.p)->cls_name, sp_class_to_s(k)) == 0\n"
+      "                                                                           : sp_class_eq(sp_poly_get_class(v), k);\n}\n"
       /* a boxed exception walks its program class's cell-aware ancestry first
          (so conditional/method-body includes on E < StandardError are observed)
          and then falls back to its name chain (Errno::ENOENT -> SystemCallError

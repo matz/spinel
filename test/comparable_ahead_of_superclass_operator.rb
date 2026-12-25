@@ -91,7 +91,7 @@ end
 %i[< >= ==].each { |op| p [Kid.new(1), Kid.new(2)].inject(op) }
 
 # an object's own method comes ahead of both
-one = Kid.new(1)
+one = Via.new(1)
 def one.<(o) = :own_object_lt
 p one < b
 

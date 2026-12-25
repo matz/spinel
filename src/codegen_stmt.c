@@ -3840,6 +3840,18 @@ static int emit_cond_andor(Compiler *c, int id, TyKind t, Buf *b) {
   return 1;
 }
 
+/* See codegen_internal.h. */
+int cond_ty_null_is_nil(TyKind t) {
+  return ty_is_string(t) || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || ty_is_object(t) ||
+      t == TY_PROC || t == TY_MATCHDATA || t == TY_EXCEPTION ||
+      t == TY_BIGINT || t == TY_REGEX || t == TY_CURRY || t == TY_FIBER || t == TY_THREAD || t == TY_QUEUE || t == TY_MUTEX || t == TY_CONDVAR || t == TY_RANDOM || t == TY_DIR || t == TY_ADDRINFO || t == TY_SOCKOPT ||
+      t == TY_METHOD || t == TY_IO || t == TY_ARGF || t == TY_ENUMERATOR || t == TY_OPENSTRUCT || t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
+      t == TY_PROCESS_STATUS || t == TY_ENV ||
+      /* a Time is an sp_Time pointer, NULL for nil (an optional parameter
+         defaulting to nil that another call passes a Time, #11343) */
+      t == TY_TIME;
+}
+
 void emit_cond(Compiler *c, int id, Buf *b) {
   /* A yield whose block, at the site being inlined, ends in a call no class
      answers: the resolution gate lowers that call to its NoMethodError raise
@@ -3927,14 +3939,7 @@ void emit_cond(Compiler *c, int id, Buf *b) {
      value is falsy when NULL. Every other concrete value is truthy. */
   /* a value-type object is never a NULL pointer -- it is always truthy */
   if (comp_ty_value_obj(c, t)) { buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 1)"); return; }
-  if (ty_is_string(t) || ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || ty_is_object(t) ||
-      t == TY_PROC || t == TY_MATCHDATA || t == TY_EXCEPTION ||
-      t == TY_BIGINT || t == TY_REGEX || t == TY_CURRY || t == TY_FIBER || t == TY_THREAD || t == TY_QUEUE || t == TY_MUTEX || t == TY_CONDVAR || t == TY_RANDOM || t == TY_DIR || t == TY_ADDRINFO || t == TY_SOCKOPT ||
-      t == TY_METHOD || t == TY_IO || t == TY_ARGF || t == TY_ENUMERATOR || t == TY_OPENSTRUCT || t == TY_TIME_RANGE || t == TY_OBJ_RANGE ||
-      t == TY_PROCESS_STATUS || t == TY_ENV ||
-      /* a Time is an sp_Time pointer, NULL for nil (an optional parameter
-         defaulting to nil that another call passes a Time, #11343) */
-      t == TY_TIME) {
+  if (cond_ty_null_is_nil(t)) {
     buf_puts(b, "(("); emit_expr(c, id, b); buf_puts(b, ") != 0)"); return;
   }
   if (oint_kind(t)) { emit_oint_truthy(c, id, t, b); return; }

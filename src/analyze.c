@@ -45088,7 +45088,8 @@ static void mark_nullable_int_locals(Compiler *c) {
       int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block"), win = id;
       if (!rn2 || recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
       /* ... and so does an iteration over the rows it hands on
-         (`a.each_cons(2).map { |w, x| }`) */
+         (`a.each_cons(2).map { |w, x| }`, `a.each_cons(2).with_index(1).map { |(w, x), i| }`) */
+      int via_wi = 0;
       if (strbuf_elem_first_iterator(rn2) && !sp_streq(rn2, "each_with_index") &&
           !sp_streq(rn2, "each_with_object") && nt_kind(nt, recv) == NK_CallNode &&
           nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
@@ -45096,16 +45097,25 @@ static void mark_nullable_int_locals(Compiler *c) {
         rn2 = nt_str(nt, win, "name");
         recv = nt_ref(nt, win, "receiver");
         if (recv < 0) continue;
+        if (sp_streq(rn2, "with_index") && nt_kind(nt, recv) == NK_CallNode &&
+            nt_ref(nt, recv, "block") < 0 && nt_str(nt, recv, "name")) {
+          via_wi = 1;
+          win = recv;
+          rn2 = nt_str(nt, win, "name");
+          recv = nt_ref(nt, win, "receiver");
+          if (recv < 0) continue;
+        }
       }
       int cons = sp_streq(rn2, "each_cons");
       if (!cons && !sp_streq(rn2, "each_slice")) continue;
       int ca = nt_ref(nt, win, "arguments");
       int an = 0; const int *av = ca >= 0 ? nt_arr(nt, ca, "arguments", &an) : NULL;
       if (an != 1) continue;
-      int bp = nt_ref(nt, blk, "parameters");
-      int params = bp >= 0 ? nt_ref(nt, bp, "parameters") : -1;
-      int pn = 0; const int *reqs = params >= 0 ? nt_arr(nt, params, "requireds", &pn) : NULL;
-      if (!reqs || pn < 2) continue;
+      int multi = block_param_is_multi(c, blk, 0);
+      if (via_wi && !multi) continue;
+      int pn = multi ? block_param_multi_count(c, blk, 0) : 0;
+      if (!multi) while (block_param_name(c, blk, pn)) pn++;
+      if (pn < 2 && !multi) continue;
       long long n = nt_kind(nt, av[0]) == NK_IntegerNode ? nt_int(nt, av[0], "value", 0) : 0;
       int en = -1;
       if (nt_kind(nt, recv) == NK_ArrayNode) {
@@ -45116,7 +45126,7 @@ static void mark_nullable_int_locals(Compiler *c) {
       int full_rows = n > 0 && (cons || (en >= 0 && en % n == 0));
       Scope *bsc = comp_scope_of(c, blk);
       for (int pk = 0; pk < pn; pk++) {
-        const char *pnm = nt_str(nt, reqs[pk], "name");
+        const char *pnm = multi ? block_param_multi_leaf(c, blk, 0, pk) : block_param_name(c, blk, pk);
         LocalVar *plv = pnm && bsc ? scope_local(bsc, pnm) : NULL;
         if (!plv || (!ty_is_int_or_float(plv->type)) || plv->nullable_int) continue;
         int past_n = n > 0 ? pk >= n : pk > 0;   /* a size not written out may be 1 */
@@ -64132,14 +64142,23 @@ static void an_phase_proc_returns(Compiler *c) {
           if (recv < 0 || infer_type(c, recv) != TY_POLY_ARRAY) continue;
           Scope *bs = comp_scope_of(c, blk);
           if (!bs) continue;
+          if (slice_first && block_param_is_multi(c, blk, 0)) {
+            int lc = block_param_multi_count(c, blk, 0);
+            for (int li = 0; li < lc; li++) {
+              const char *ln = block_param_multi_leaf(c, blk, 0, li);
+              LocalVar *pv = ln ? scope_local(bs, ln) : NULL;
+              if (pv && (pv->type == TY_INT || pv->type == TY_FLOAT || pv->type == TY_STRING))
+                { lv_set_type(pv, TY_POLY); changed = 1; }
+            }
+          }
           for (int k = 0; k < 8; k++) {
             const char *pnm = block_param_name(c, blk, k);
             if (!pnm) break;
             if (idx_second && k == 1) continue;
             LocalVar *pv = scope_local(bs, pnm);
             if (!pv) continue;
-            if (slice_first && k == 0) {
-              if (PW_TYPED_ARR(pv->type)) { lv_set_type(pv, TY_POLY_ARRAY); changed = 1; }
+            if (slice_first && k == 0 && PW_TYPED_ARR(pv->type)) {
+              lv_set_type(pv, TY_POLY_ARRAY); changed = 1;
               continue;
             }
             if (pv->type == TY_INT || pv->type == TY_FLOAT || pv->type == TY_STRING)

@@ -6113,22 +6113,50 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
    its element type, and the plain assignment did not build (as
    emit_row_param_bind). An Integer or Float row's element keeps its nil
    into an oint parameter or a box. */
+static const char *row_param_nil_expr(Compiler *c, LocalVar *lv) {
+  if (!lv || lv->type == TY_UNKNOWN) return NULL;
+  TyKind pt = lv->type;
+  if (oint_kind(pt) && slot_is_oint(lv)) return oint_nil(pt);
+  return nil_value(pt) ? nil_value(pt) : default_value_from_compiler(c, pt);
+}
+
 static void row_elem_for_param(Compiler *c, int block, const char *pn, const char *k,
-                               int ta, int ti, int off, Buf *out) {
+                               int ta, int ti, int off, int ts, Buf *out) {
   Scope *sc = comp_scope_of(c, block);
   LocalVar *lv = sc ? scope_local(sc, pn) : NULL;
   int num = sp_streq(k, "Int") || sp_streq(k, "Float");
   int oget = num && lv && (lv->type == TY_POLY || (oint_kind(lv->type) && slot_is_oint(lv)));
   char acc[96]; snprintf(acc, sizeof acc, "sp_%sArray_%s(_t%d, _t%d + %d)", k, oget ? "oget" : "get", ta, ti, off);
-  if (lv && sp_streq(k, "Poly") && (ty_is_int_or_float(lv->type)))
-    flatmap_coerce_from_poly(lv->type, 0, slot_is_oint(lv), acc, out);
-  else if (oget && lv->type == TY_POLY) buf_printf(out, "%s(%s)", oint_box(sp_streq(k, "Int") ? TY_INT : TY_FLOAT), acc);
+  Buf val = {0};
+  if (lv && sp_streq(k, "Poly") && !ty_is_untyped(lv->type)) {
+    if (ty_is_int_or_float(lv->type))
+      flatmap_coerce_from_poly(lv->type, 0, slot_is_oint(lv), acc, &val);
+    else
+      emit_unbox_nilable_repr(c, repr_of_slot(c, lv), acc, &val);
+  }
+  else if (oget && lv->type == TY_POLY) buf_printf(&val, "%s(%s)", oint_box(sp_streq(k, "Int") ? TY_INT : TY_FLOAT), acc);
+  else if (lv && sp_streq(k, "Int") && lv->type == TY_BIGINT) {
+    int to = ++g_tmp;
+    buf_printf(&val, "({ sp_oint _t%d = sp_IntArray_oget(_t%d, _t%d + %d); _t%d.nil ? (sp_Bigint *)NULL : sp_bigint_new_int(_t%d.v); })",
+               to, ta, ti, off, to, to);
+  }
+  else if (oget && sp_streq(k, "Int") && lv->type == TY_FLOAT) {
+    int to = ++g_tmp;
+    buf_printf(&val, "({ sp_oint _t%d = sp_IntArray_oget(_t%d, _t%d + %d); _t%d.nil ? sp_ofloat_nil() : sp_ofloat_of((sp_float)_t%d.v); })",
+               to, ta, ti, off, to, to);
+  }
   /* (one representation: a String element into the parameter's face) */
   else if (lv && sp_streq(k, "Str") && ty_is_string(repr_of_slot(c, lv).as_ty)) {
     int dh = repr_of_slot(c, lv).handle;
-    buf_printf(out, "%ssp_StrArray_get_e(_t%d, _t%d + %d)%s", str_handle_face_open(dh), ta, ti, off, str_handle_face_close(dh));
+    buf_printf(&val, "%ssp_StrArray_get_e(_t%d, _t%d + %d)%s", str_handle_face_open(dh), ta, ti, off, str_handle_face_close(dh));
   }
-  else buf_puts(out, acc);
+  else if (lv && sp_streq(k, "Str") && lv->type == TY_POLY)
+    buf_printf(&val, "sp_strface_box_h(sp_StrArray_get_e(_t%d, _t%d + %d))", ta, ti, off);
+  else buf_puts(&val, acc);
+  const char *nil = (off > 0 && ts >= 0) ? row_param_nil_expr(c, lv) : NULL;
+  if (nil) buf_printf(out, "(%d < _t%d ? (%s) : %s)", off, ts, val.p ? val.p : "0", nil);
+  else buf_puts(out, val.p ? val.p : "0");
+  free(val.p);
 }
 
 /* Shared prolog for array.each_slice(n).map / each_cons(n)[.with_index(off)].map:
@@ -6203,7 +6231,7 @@ static int emit_collect_each_slice_map(Compiler *c, int id, int recv, int block,
       if (!ln) continue;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "lv_%s = ", rename_local(ln));
-      row_elem_for_param(c, block, ln, k, ta, ti, li, g_pre); buf_puts(g_pre, ";\n");
+      row_elem_for_param(c, block, ln, k, ta, ti, li, ts, g_pre); buf_puts(g_pre, ";\n");
     }
   }
   else if (np > 1) {
@@ -6211,7 +6239,7 @@ static int emit_collect_each_slice_map(Compiler *c, int id, int recv, int block,
       const char *pn = block_param_name(c, block, pj); if (!pn) break;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "lv_%s = ", rename_local(pn));
-      row_elem_for_param(c, block, pn, k, ta, ti, pj, g_pre); buf_puts(g_pre, ";\n");
+      row_elem_for_param(c, block, pn, k, ta, ti, pj, ts, g_pre); buf_puts(g_pre, ";\n");
     }
   }
   else {
@@ -6283,32 +6311,18 @@ static int emit_collect_each_cons_map(Compiler *c, int id, int recv, int block, 
     for (int li = 0; li < lc; li++) {
       const char *ln = block_param_multi_leaf(c, block, 0, li);
       if (!ln) continue;
-      Buf eb = {0}; row_elem_for_param(c, block, ln, kec, ta, ti, li, &eb);
+      Buf eb = {0}; row_elem_for_param(c, block, ln, kec, ta, ti, li, tn, &eb);
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "lv_%s = %s;\n", rename_local(ln), eb.p);
       free(eb.p);
     }
   }
   else if (np > 1) {
-    /* |a, b| flat multi-param: box poly-typed params over scalar windows (#2915). */
-    TyKind et_ec = arr_r.elem;
-    Scope *bsc = comp_scope_of(c, block);
     for (int pj = 0; pj < np; pj++) {
       const char *pn = block_param_name(c, block, pj); if (!pn) break;
-      LocalVar *plv = bsc ? scope_local(bsc, pn) : NULL;
-      Repr ppr = plv ? repr_of_slot(c, plv) : (Repr){ .as_ty = TY_POLY };
-      TyKind ppt = ppr.as_ty;
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "lv_%s = ", rename_local(pn));
-      char acc[80]; typed_elem_getf(acc, sizeof acc, arr_ec, kec, "_t%d, _t%d + %d", ta, ti, pj);
-      if (ppt == TY_POLY && et_ec == TY_STRING)
-        buf_printf(g_pre, "sp_strface_box_h(sp_%sArray_get%s(_t%d, _t%d + %d))", kec, typed_elem_store_sfx(arr_ec), ta, ti, pj);
-      else if (et_ec == TY_POLY && !ty_is_untyped(ppt)) {
-        if (oint_kind(ppt) && slot_is_oint(plv)) buf_printf(g_pre, "%s(%s)", oint_unbox(ppt), acc);
-        else emit_unbox_repr(c, ppr, acc, g_pre);
-      }
-      else row_elem_for_param(c, block, pn, kec, ta, ti, pj, g_pre);
-      buf_puts(g_pre, ";\n");
+      row_elem_for_param(c, block, pn, kec, ta, ti, pj, tn, g_pre); buf_puts(g_pre, ";\n");
     }
   }
   else if (np == 1) {
@@ -6350,7 +6364,11 @@ static int emit_collect_each_cons_with_index_map(Compiler *c, int id, int recv, 
   int ec_recv = nt_ref(nt, wi_recv, "receiver");
   int ec_argc; const int *ec_argv = nt_call_args(nt, wi_recv, &ec_argc);
   int wi_argc; const int *wi_argv = nt_call_args(nt, recv, &wi_argc);
-  if (ec_argc != 1 || ec_recv < 0) return 0;
+  if (ec_argc != 1 || ec_recv < 0 || wi_argc > 1 ||
+      (wi_argc == 1 && wi_argv &&
+       (nt_is_nonpos_arg_kind(nt_kind(nt, wi_argv[0])) ||
+        nt_kind(nt, wi_argv[0]) == NK_ForwardingArgumentsNode)))
+    return 0;
   Repr arr_r = repr_of(c, ec_recv);
   TyKind arr_wi = arr_r.as_ty;
   if (!ty_is_array(arr_wi)) return 0;
@@ -6385,26 +6403,13 @@ static int emit_collect_each_cons_with_index_map(Compiler *c, int id, int recv, 
   }
   if (block_param_is_multi(c, block, 0)) {
     int lc = block_param_multi_count(c, block, 0);
-    Scope *bsc = comp_scope_of(c, block);
-    TyKind elem_ty = arr_r.elem;
     for (int li = 0; li < lc; li++) {
       const char *ln = block_param_multi_leaf(c, block, 0, li);
       if (!ln) continue;
-      const char *lnr = rename_local(ln);
-      LocalVar *lvw = bsc ? scope_local(bsc, ln) : NULL;
-      TyKind lv_ty = lvw ? lvw->type : TY_UNKNOWN;
+      Buf eb = {0}; row_elem_for_param(c, block, ln, kwi, ta, ti, li, tn, &eb);
       emit_indent(g_pre, g_indent + 1);
-      if (lv_ty == TY_POLY && !ty_is_untyped(elem_ty)) {
-        char esw[64];
-        typed_elem_getf(esw, sizeof esw, arr_wi, kwi, "_t%d, _t%d + %d", ta, ti, li);
-        Buf bxw = {0}; emit_boxed_elem_read(c, elem_ty, esw, &bxw);
-        buf_printf(g_pre, "lv_%s = %s;\n", lnr, bxw.p ? bxw.p : esw); free(bxw.p);
-      }
-      else {
-        Buf eb = {0}; row_elem_for_param(c, block, ln, kwi, ta, ti, li, &eb);
-        buf_printf(g_pre, "lv_%s = %s;\n", lnr, eb.p);
-        free(eb.p);
-      }
+      buf_printf(g_pre, "lv_%s = %s;\n", rename_local(ln), eb.p);
+      free(eb.p);
     }
   }
   else {

@@ -18932,6 +18932,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* The no-each rewrite retains the original call only for its
        result type. Its receiver already performs the missing dispatch. */
     if (nt_int(nt, id, "ene_kept", 0)) continue;
+    /* (left whole for its own lowering, which a `to_a` put before the walk would hide it from) */
+    if (sbwi_waits(c, id, n0)) continue;
     mtab_pop(c, mt_pass);
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");

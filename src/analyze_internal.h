@@ -1532,6 +1532,7 @@ LowerFn name_anon_block_kwrest_at, name_anon_block_kwrest_left;             /* a
 LowerFn desugar_rightward_pattern_at, desugar_rightward_pattern_left;       /* analyze_desugar.c */
 LowerFn desugar_match_predicate_at, desugar_match_predicate_left;
 LowerFn desugar_sort_by_with_index_at, desugar_sort_by_with_index_left;
+int sbwi_waits(Compiler *c, int id, int n0);   /* analyze_desugar.c: a sort_by.each_with_index { } left for desugar_hash_iter_with_index */
 LowerFn desugar_anon_block_param_at, desugar_anon_block_param_left;
 LowerFn desugar_multi_value_jump_at, desugar_multi_value_jump_left;
 int an_block_param_targets(NodeTable *nt, int pn, int mw);

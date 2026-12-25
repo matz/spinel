@@ -24647,7 +24647,7 @@ static int lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cl
       if ((bn && core_method_vis(bn, m, 1, NULL) != 0) || lr_record_root(c, cls)) return 0;
       v = -1;
     }
-    if (v >= 0) {
+    if (v >= 0) {   /* (-3 falls to the record's own answer below) */
       ans = pub ? v == SP_VIS_PUBLIC : v != SP_VIS_PRIVATE;
       comp_def_asked_add(c, m);
       nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");
@@ -34404,8 +34404,21 @@ static int lr_bv_walk_from(Compiler *c, LrBVis *b, int cls, int sg) {
 }
 /* The visibility (SP_VIS_*) of the method `name` that an instance of cls finds at point p, as method_defined? asks:
    the walk of the chain (lr_bv_walker), the builtin tables and the record's Struct and Data members included; -1
-   where nothing owns it, -2 where the record cannot follow the chain. The origin is no class of the chain, so
+   where nothing owns it, -2 where the record cannot follow the chain, -3 where a module mixed into a core
+   reopening holds the name (the walk reads core ancestry from the table, so it cannot place it). The origin is no class of the chain, so
    cls's own table is read too, and a record class's own members. */
+/* Whether module m, or a module that m includes or prepends, holds `name`: a def or word of the program's, or a
+   builtin table entry of a core module. 1 also where the record cannot name a mixin's module. */
+static int lr_module_holds_name(Compiler *c, int m, const char *name, int depth) {
+  if (m < 0 || m >= c->nclasses || depth > 16) return 1;
+  const LrHist *h = lr_hist(c->lrec, m, 0, name, 0);
+  if (h && h->n) return 1;
+  if (core_method_vis(c->classes[m].name, name, 0, NULL) > 0) return 1;
+  const LrClass *mr = lr_class(c->lrec, m);
+  for (int i = 0; mr && i < mr->nmix; i++)
+    if (lr_module_holds_name(c, elab_mixin_module(c, &mr->mix[i]), name, depth + 1)) return 1;
+  return 0;
+}
 static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (cls < 0 || cls >= c->nclasses || p.region < 0 || !lr_ready(c, p)) return -2;
   LrBVis b = { c, name, p, -1, -1, c->nclasses, 0, -1 };
@@ -34415,6 +34428,11 @@ static int lr_defined_vis_at(Compiler *c, int cls, const char *name, LoadPoint p
      `class E < RuntimeError`, is not seen: where a reopening's own entries for the name change the table's answer, the record cannot say) */
   for (int k = 0; k < c->nclasses; k++) {
     if (k == cls || !lr_core_reopening(c, k)) continue;
+    /* (nor a module that the reopening includes or prepends, `module Enumerable; prepend Hide; end` with a private
+       min_by in Hide: where such a module holds the name, -3 keeps the record's own answer, as before) */
+    const LrClass *kr = lr_class(c->lrec, k);
+    for (int i = 0; kr && i < kr->nmix; i++)
+      if (lr_module_holds_name(c, elab_mixin_module(c, &kr->mix[i]), name, 0)) return -3;
     int module = comp_class_is_module(c, &c->classes[k]);
     int t = core_method_vis(c->classes[k].name, name, !module, NULL);
     const LrHist *h = lr_hist(c->lrec, k, 0, name, 0);

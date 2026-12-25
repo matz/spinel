@@ -77,3 +77,15 @@ class WordErr < StandardError; include GMsg; end
 class UndefErr < ArgumentError; include GFull; end
 class WordHash < Hash; include GMin; end
 puts "worded #{WordErr.new.gm} #{UndefErr.new.gf} #{WordHash.new.gn}"
+# A module prepended into a reopened builtin ancestor, with a private method
+# of the guarded name: CRuby sees the private one, so the include runs.
+module HideMinBy; private def min_by(*) = super; end
+module Enumerable; prepend HideMinBy; end
+module MinByImpl; def min_by = "impl"; end
+module MinByMix
+  def self.included(k)
+    k.include MinByImpl unless k.method_defined?(:min_by)
+  end
+end
+class MinByHash < Hash; include MinByMix; end
+p MinByHash.ancestors.include?(MinByImpl)

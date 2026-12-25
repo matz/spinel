@@ -14617,15 +14617,21 @@ static int eq_boxed_takes_array(Compiler *c, int id, int op, int cls) {
   LocalVar *p = scope_local(m, m->pnames[pi]);
   return !p || p->type == TY_UNKNOWN || p->type == TY_POLY || (own && p->type == TY_POLY_ARRAY);
 }
-/* ...and that of each class below cls, an object of which the operand may be,
-   each with a public to_ary that is a method (the boxed == asks no reader). */
-static int eq_boxed_takes_array_all(Compiler *c, int id, int op, int cls) {
+/* What Array#== makes of an operand of class cls, or of a class below it that
+   an object of the program has: 0 where none has a public to_ary, so the
+   answer is false; 1 where the boxed == answers for each; -1 where it does
+   not (a private to_ary, a reader, or an == it does not run with an Array). */
+static int eq_array_operand_asks(Compiler *c, int id, int op, int cls) {
+  int asks = 0, odd = 0;
   for (int k = 0; k < c->nclasses; k++) {
     if (k != cls && (!c->classes[k].instantiated || !is_descendant(c, k, cls))) continue;
-    if (cplan_implied_target(c, id, op, k, "to_ary", 0, NULL) < 0 ||
-        cplan_method_vis(c, id, k, "to_ary", 0, NULL) != SP_VIS_PUBLIC || !eq_boxed_takes_array(c, id, op, k)) return 0;
+    int m = cplan_implied_target(c, id, op, k, "to_ary", 0, NULL) >= 0;
+    if (!m && !call_attr_target(c, id, k, "to_ary", 0, NULL)) continue;
+    if (cplan_method_vis(c, id, k, "to_ary", 0, NULL) != SP_VIS_PUBLIC) { odd = 1; continue; }
+    asks = 1;
+    if (!m || !eq_boxed_takes_array(c, id, op, k)) odd = 1;
   }
-  return 1;
+  return !asks ? 0 : odd ? -1 : 1;
 }
 /* The C test that == operand node of type t is nil at run time, into b; 0
    where its slot holds none (a literal, a value object) or it is boxed. */
@@ -15149,9 +15155,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       int ra = ty_is_array(rt) || ty_is_obj_array(rt) || eq_empty_array_literal(c, recv);
       int aa = ty_is_array(a0) || ty_is_obj_array(a0) || eq_empty_array_literal(c, argv[0]);
       int oc = ra && ty_is_object(a0) ? ty_object_class(a0) : -1;
-      int conv = oc >= 0 && (cplan_implied_target(c, id, argv[0], oc, "to_ary", 0, NULL) >= 0 ||
-                             call_attr_target(c, id, oc, "to_ary", 0, NULL)) &&
-                 cplan_method_vis(c, id, oc, "to_ary", 0, NULL) == SP_VIS_PUBLIC;
+      int conv = oc >= 0 ? eq_array_operand_asks(c, id, argv[0], oc) : 0;
       if ((oc >= 0 && !conv) ||
           (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)))) {
         /* two slots that both hold nil are equal */
@@ -15167,13 +15171,9 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", eq ? 0 : 1);
         return 1;
       }
-      /* (not for a to_ary that is a reader, or an == the boxed == does not run
-         with an Array) */
-      if (conv) {
-        if (eq_boxed_takes_array_all(c, id, argv[0], oc)) {
-          emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
-          return 1;
-        }
+      if (conv > 0) {
+        emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+        return 1;
       }
     }
     /* hash == hash */

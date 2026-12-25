@@ -296,6 +296,12 @@ spinel: 1 refusal, nothing written
 == test/reject/array_eq_to_ary_private_in_subclass.rb [promote] rc=1
 spinel: test/reject/array_eq_to_ary_private_in_subclass.rb:10: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
 spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_public_in_subclass.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_public_in_subclass.rb:12: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_public_in_subclass.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_public_in_subclass.rb:12: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
 == test/reject/array_eq_to_ary_spaceship_nil.rb [default] rc=1
 spinel: test/reject/array_eq_to_ary_spaceship_nil.rb:6: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
 spinel: 1 refusal, nothing written

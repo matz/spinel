@@ -52101,6 +52101,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0, serial = 0, named = 0;
   ANameHash defnames = {0};   /* (the program's def names, for a run-time site's block: cn_rt_body) */
+  struct { int host, is_module, cls; char *sup; } *bare = NULL;   /* the shared site classes of a held Class's blockless arms */
+  int nbare = 0, cbare = 0;
   int *parent = an_build_parent_index(nt, n0);
   if (!parent) return 0;
   int *super_core = cn_super_cores(c, parent, n0);
@@ -52301,6 +52303,24 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       if (nt_is_class_or_mod_kind(ak)) { host_st = nt_ref(nt, a, "body"); break; }
       if (ak == NK_ProgramNode) { host_st = nt_ref(nt, a, "statements"); break; }
     }
+    /* (the arms of the calls on a held Class or Module, desugar_class_value_record_builders, that write one superclass
+       in one body share a site class: each evaluation has a record of its own, and a class for each call would be
+       one more arm of each dispatch on a class value) */
+    int shares = rt && omitted && host_st >= 0 && nt_int(nt, id, "cvr_arm", 0);
+    const char *sup_name = shares && super_node >= 0 ? nt_str(nt, super_node, "name") : NULL;
+    int shared = -1;
+    for (int q = 0; shares && q < nbare && shared < 0; q++)
+      if (bare[q].host == host_st && bare[q].is_module == is_module &&
+          (sup_name ? bare[q].sup && sp_streq(bare[q].sup, sup_name) : !bare[q].sup)) shared = bare[q].cls;
+    if (shared >= 0) {
+      elab_builder_note(c, id, EB_RT_BARE, shared);
+      cn_neutralize(nt, blk);
+      nt_node_set_ref(nt, id, "block", -1);
+      cn_neutralize(nt, nt_ref(nt, id, "arguments"));
+      nt_node_set_ref(nt, id, "arguments", -1);
+      changed = 1;
+      continue;
+    }
     if (!reads_outer && host_st >= 0 && nt_kind(nt, host_st) == NK_StatementsNode) {
       /* an anonymous class that is the same every time: name it */
       int rn2 = 0; const int *rs = nt_arr(nt, host_st, "body", &rn2);
@@ -52312,6 +52332,11 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
       if (cls < 0) continue;
       nt_node_set_int(nt, cls, "class_new_anonymous", rt ? 3 : 2);
       if (rt && omitted) nt_node_set_int(nt, cls, "rt_bare", 1);
+      if (shares) {
+        SP_VEC_ENSURE(bare, cbare, nbare + 1, 8);
+        bare[nbare].host = host_st; bare[nbare].is_module = is_module; bare[nbare].cls = cls;
+        bare[nbare++].sup = sup_name ? sp_xstrdup(sup_name) : NULL;
+      }
       /* (one class for every evaluation of a block: register_rt_sites) */
       if (!rt && !omitted && cn_site_repeats(nt, parent, id)) nt_node_set_int(nt, cls, "class_new_static_repeat", 1);
       nt_node_set_int(nt, cls, "block_made_body", 1);
@@ -52376,6 +52401,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     changed = 1;
   }
   free(parent);
+  for (int q = 0; q < nbare; q++) free(bare[q].sup);
+  free(bare);
   free(super_core);
   anh_free(&defnames);
   if (changed) comp_grow_node_arrays(c);

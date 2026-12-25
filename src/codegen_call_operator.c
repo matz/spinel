@@ -2571,9 +2571,8 @@ int emit_call_operator_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           else if (ty_is_object(rt) && comp_ty_value_obj(c, rt)) {
             buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 0)");
           }
-          else if (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || ty_is_object(rt) ||
-                   (rt == TY_BIGINT && !bigint_not_overridden(c, id)) || rt == TY_PROC ||
-                   rt == TY_MATCHDATA || rt == TY_EXCEPTION || rt == TY_FIBER || rt == TY_IO) {
+          else if (rt == TY_SYMBOL) { buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == (sp_sym)-1)"); }
+          else if (cond_ty_null_is_nil(rt) && !(rt == TY_BIGINT && bigint_not_overridden(c, id))) {
             buf_puts(b, "(("); emit_expr(c, recv, b); buf_puts(b, ") == 0)");  /* NULL pointer is falsy */
           }
           else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 0)"); }  /* always-truthy -> false */

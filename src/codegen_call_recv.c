@@ -13393,6 +13393,9 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
   if (recv >= 0 && ty_is_object(rt) && !c->classes[ty_object_class(rt)].is_struct &&
       (is_text_conversion(name)) && argc == 0 &&
       (cplan_builtin_call(c, id) || !obj_str_cname(c, recv, ty_object_class(rt), is_inspect_name(name))) &&
+      /* (not where an undef of the name has taken it away: the call's NoMethodError, as for any other name) */
+      (cplan_builtin_call(c, id) ||
+       !cplan_undef_proved(c, id, ty_object_class(rt), name)) &&
       /* a native class may bind its own to_s/inspect (IO::Buffer does);
          that declared method wins over the default renderer */
       comp_native_method_find(c, ty_object_class(rt), name, 0, 0) < 0) {
@@ -13513,12 +13516,35 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       if (nt_kind(nt, recv) == NK_SelfNode && call_misses_enum_each(c, id))
         return emit_unresolved_call(c, id, b);
       TyKind ret_ty = repr_as_ty(c, id);
+      const char *rdef = ret_ty == TY_RANGE ? "(sp_Range){0}" : ret_ty == TY_UNKNOWN ? "sp_box_nil()" : default_value_from_compiler(c, ret_ty);
+      /* The receiver and the arguments run before the call raises, as in
+         CRuby. A receiver that can hold nil is nil's call, not the class's. */
+      int hold = recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt);
+      int ht = ++g_tmp;
+      buf_puts(b, "({ ");
+      if (hold) {
+        buf_printf(b, "void *_u%d = (void *)(", ht); emit_expr(c, recv, b); buf_puts(b, "); ");
+      } else if (recv >= 0) {
+        buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+      }
+      for (int i = 0; i < argc; i++) {
+        buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
+      }
+      if (hold) {
+        buf_printf(b, "if (!_u%d) ", ht);
+        if (ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))
+          buf_printf(b, "_u%d = (void *)\"%s\"; else ", ht, is_inspect_name(name) ? "nil" : "");
+        else buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for nil\"); ", name);
+      }
       {
         char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
-        buf_puts(b, "(sp_raise_cls(\"NoMethodError\",");
+        buf_puts(b, "sp_raise_cls(\"NoMethodError\",");
         if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
-        buf_printf(b, "),%s)", ret_ty == TY_RANGE ? "(sp_Range){0}" : ret_ty == TY_UNKNOWN ? "sp_box_nil()" : default_value_from_compiler(c, ret_ty));
+        buf_puts(b, "); ");
       }
+      if (hold && ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))
+        buf_printf(b, "(const char *)_u%d; })", ht);
+      else buf_printf(b, "%s; })", rdef);
       return 1;
     }
     /* instance_variable_get(:@x) / instance_variable_set(:@x, v) with a literal

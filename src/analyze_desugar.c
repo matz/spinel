@@ -11372,12 +11372,18 @@ static int cvb_new_block_call(const NodeTable *nt, int id) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_name_is(nt, id, SYM_NEW) &&
          nt_ref(nt, blk, "parameters") < 0 && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body"));
 }
+/* Is call id's block a bound Method wrapper's own, `&__bam_b`? */
+static int cvb_bam_block(const NodeTable *nt, int id) {
+  int blk = nt_ref(nt, id, "block");
+  int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  return ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b");
+}
 /* Does call id's block keep it from cvb_split (any block but cvb_mask_call's)? */
 static int cvb_block_kept(const NodeTable *nt, int id) {
-  int blk = nt_ref(nt, id, "block");
   /* (a bound Method wrapper's `&__bam_b`: a read, which each arm's copy of the call reads again) */
+  if (cvb_bam_block(nt, id)) return 0;
+  int blk = nt_ref(nt, id, "block");
   int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
-  if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b")) return 0;
   /* (nor a local's Proc, `k.pipe(&pr)`, which each arm reads again, nor a literal block that defines nothing, each
      arm's copy of it, but a maker's, as above: one with parameters only where one arm takes it, cvb_split) */
   if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) return 0;
@@ -11696,6 +11702,14 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     /* not Kernel.gets or Kernel.readline where none of Kernel's is compiled
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
+    /* a bound Method wrapper's block goes only to the program's own
+       definition: Kernel's puts given a block argument is refused where the
+       program defines a to_proc (an_output_block_ok) */
+    if (bn && cvb_bam_block(nt, id) && !cvb_bam_redefined(c, recv, bn, nm)) continue;
+    /* (nor a local's Proc, `x.puts(&pr)`, to one of those functions, which ignore it: refused the same) */
+    if (bn && sp_streq(bn, "Kernel") && nt_ref(nt, id, "block") >= 0 &&
+        nt_kind(nt, nt_ref(nt, id, "block")) == NK_BlockArgumentNode &&
+        (is_text_print(nm) || is_inspect_print(nm) || sp_streq(nm, "putc") || sp_streq(nm, "printf") || sp_streq(nm, "warn"))) continue;
     if (bn && is_line_read(nm) && sp_streq(bn, "Kernel") && (argc > 0 || comp_gets_reads_last(c))) continue;
     /* (nor one the program gives that class method, where the dispatch runs the program's: a Class value's, Complex's
        makers by `extend`, and one whose arm would refuse the keywords) */
@@ -11734,7 +11748,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      each subclass at each one only grew the C and joined the maker's value to what the index answers) */
   if (rs0 && sp_streq(nm, "[]") && cvb_set_any_class(c, rs0)) rs0 = NULL;
   for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
-  if (na == 0 && !reflect && !nsub && !tryc) { free(arms); free(armk); return 0; }
+  if (na == 0 && ((!reflect && !nsub && !tryc) || cvb_bam_block(nt, id))) { free(arms); free(armk); return 0; }
   int nbarm = na;
   /* nor a value whose class set lists no builtin Class object (`bc`), nor
      the Class object of a builtin an arm names that the program reopens:
@@ -62230,14 +62244,21 @@ int desugar_super_method_missing(Compiler *c) {
   free(parent);
   return changed;
 }
-static int mm_string_raise(Compiler *c, int id, int recv, const char *name, int args) {
+/* (a block argument, `[1].each(&make_block)`: CRuby runs it and its to_proc after the arguments, before it finds
+   no method. The error's argument list carries it, `[args].itself(&expr)`, which runs it there and gives the list) */
+static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
+    list = fwd_new_call(nt, list, "itself", -1);
+    nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
+    nt_node_set_ref(nt, list, "block", blk);
+  }
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];
-  snprintf(text, sizeof text, "undefined method '%s' for an instance of String", name);
+  snprintf(text, sizeof text, "undefined method '%s' for an instance of %s", name, cls);
   nt_node_set_str(nt, msg, "content", text);
   comp_sym_intern(c, name);
   return disp_raise_parts(c, name, msg, recv, list, 0, 0);
@@ -62933,9 +62954,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
      a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
      unless an undef on the class side takes the name away (class_side_undef) */
-  { const char *own = NULL;
-    int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-    int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+  const char *own = NULL;
+  int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
+  { int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
@@ -62949,6 +62970,42 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
+  /* (a class object is an Object too: a public method the program gives Object, Kernel or a module included in
+     them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
+     rules: an undef or a private word in force at the call takes it away, mm_answers. A private or protected
+     method the lookup meets first, the class's own singleton one (closed, or a private_class_method word on an
+     inherited name) or Class's and Module's builtin one, ends the lookup there, and the call goes to the hook.
+     A method that only BasicObject has is left to the hook's own rules: Object's chain stands in front of it) */
+  int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module"))) ||
+              (outside && mi < 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL));
+  if (!ahead && !cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
+    /* (the instance side's pair: mm_answers, and mm_kernel_closed keeps a private Kernel builtin, `K.sleep`,
+       missing to the caller. An undef_method in a Kernel reopening takes Kernel's method away from every
+       object, a class too) */
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    int stop = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
+    /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object; a module is no
+       instance of Class, so only Module's stands on its path) */
+    for (int s = comp_class_is_module(c, &c->classes[k]) ? 1 : 0; s < 2 && !stop; s++) {
+      int mc = comp_core_class(c, s ? CORE_MODULE : CORE_CLASS);
+      if (mc >= 0 && mc < c->nclasses && cplan_undef_before(c, id, mc, nm)) stop = 1;
+    }
+    /* (a private or protected method of a module, one included in Object, hides a public one behind it, Kernel's,
+       so the call stays missing: where a module that a builtin reopening mixes in holds the name so, the hook
+       keeps the call, as before) */
+    LoadPoint cp = elab_point_of(c, id);
+    for (int m = 0; m < c->nclasses && !stop; m++) {
+      if (!comp_class_is_module(c, &c->classes[m]) || !builtin_reopen_includes_module(c, m)) continue;
+      int mv = elab_method_vis_at(c, m, nm, 0, cp);
+      if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
+    }
+    /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
+       rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
+    if (!stop && oc >= 0 && oc < c->nclasses &&
+        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
+        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES)
+      return 0;
+  }
   return 1;
 }
 
@@ -64095,8 +64152,8 @@ int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return renamed;
-  int str_class = comp_core_class(c, CORE_STRING);
-  int str_missing = str_class >= 0;
+  int str_class0 = comp_core_class(c, CORE_STRING);
+  int str_missing = str_class0 >= 0;
   int nc = c->nclasses;
   int mm_ver = ct_version_named(c, METHOD_MISSING_NAME);
   int *mm_cls_cache = sp_xmalloc(sizeof(int) * (size_t)(nc > 0 ? nc : 1));
@@ -64116,6 +64173,9 @@ int desugar_missing_method_calls(Compiler *c) {
       if (cs >= 0 && cs != CORE_OBJECT && cs != CORE_BASIC_OBJECT) mm_any_builtin = 1;
     }
     if (!any_blank_slate && !cplan_self_reaches_object(c, k)) any_blank_slate = 1;
+    /* (a reopened builtin value class, which an undef may take a name from) */
+    if (c->classes[k].core_slot >= 0 && c->classes[k].core_slot != CORE_OBJECT && c->classes[k].core_slot != CORE_BASIC_OBJECT &&
+        !c->classes[k].is_singleton_of) str_missing = 1;
   }
   if (!mm_any && !str_missing) {
     free(mm_cls_cache);
@@ -64168,7 +64228,7 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (no method_missing of the program's: only a String call that an undef
        may make miss is split, and every other call keeps its plan, as the
        pass's early return had it before String's misses were planned) */
-    if (!mm_any && !cplan_string_may_undef(c, nm)) continue;
+    if (!mm_any && !cplan_string_may_undef(c, nm) && !elab_name_has_undef(c, nm)) continue;
     /* (a defined? operand is not run: it answers for the name as written) */
     if (!parent) parent = an_parent_map(nt);
     { int d = parent ? parent[id] : -1;
@@ -64227,6 +64287,9 @@ int desugar_missing_method_calls(Compiler *c) {
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
     int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
+    /* (the builtin class an undef may take the name from: String, for a String or a box that may hold one, or the
+       class of a receiver typed as another builtin value, `[1].first` after `class Array; undef_method :first`) */
+    int str_class = str_class0, ucore = CORE_STRING;
     int a = nt_ref(nt, id, "arguments"), blk = nt_ref(nt, id, "block"), had_block = blk >= 0;
     /* (`self.m` in a block the map runs on one class asks that class, as a bare `m` there does: its self is typed boxed) */
     /* (in a method of the roots every object has, cplan_root_selves, a bare call the reopen pass gave its `self.`
@@ -64370,12 +64433,22 @@ int desugar_missing_method_calls(Compiler *c) {
       reread = rk == NK_SelfNode || rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode;
       /* (an object of the program's, or a box that may hold one) */
       TyKind rt = infer_type(c, r);
-      if ((rt == TY_STRING || rt == TY_POLY) && cls_fact_may_hold_builtin(c, r, CORE_STRING) &&
-          (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) && parent && parent[id] >= 0 && cplan_string_may_undef(c, nm)) {
+      if (rt != TY_STRING && rt != TY_POLY && !ty_is_object(rt) && rt != TY_NIL && rt != TY_BOOL &&
+          builtin_class_of_type(rt) && core_of_type(rt) >= 0 && comp_core_class(c, core_of_type(rt)) >= 0) {
+        ucore = core_of_type(rt);
+        str_class = comp_core_class(c, ucore);
+      }
+      if ((rt == TY_STRING || rt == TY_POLY || ucore != CORE_STRING) && cls_fact_may_hold_builtin(c, r, ucore) &&
+          parent && parent[id] >= 0 && cplan_builtin_may_undef(c, ucore, nm)) {
         int undef;
-        if (cplan_string_missing(c, id, nm, &str_mi, &undef)) {
-          if (undef < 0) str_guard = cplan_string_undef_guard(c, id, nm);
-          str_arm = undef < 0 ? str_guard >= 0 : str_mi >= 0;
+        if (cplan_builtin_missing(c, id, ucore, nm, &str_mi, &undef)) {
+          /* (a block literal stays with the call the builtin answers: only a hook's copy of the call needs it) */
+          if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && str_mi >= 0) undef = 0;
+          else if (undef < 0) str_guard = cplan_builtin_undef_guard(c, id, ucore, nm);
+          /* (a proved undef with no hook raises the call's NoMethodError: a typed receiver has no other arm that does) */
+          str_arm = undef < 0 ? str_guard >= 0 : undef > 0 && (str_mi >= 0 || rt != TY_POLY);
+          /* (another builtin's hook is the typed-builtin arms' below) */
+          if (ucore != CORE_STRING && str_mi >= 0) str_arm = 0;
           if (str_arm && str_mi >= 0) hook_guard = cplan_string_hook_guard(c, id, str_mi);
         }
       }
@@ -64670,6 +64743,8 @@ int desugar_missing_method_calls(Compiler *c) {
       if (sn > 0 && sv[0] == id) p = sa;
       else continue;
     }
+    /* (a missing builtin's NoMethodError names the receiver as it was before the arguments ran: held) */
+    if (str_arm) reread = 0;
     Scope *sc = !reread || guard ? comp_scope_of(c, id) : NULL;
     /* (no check below declines a writer: sd_hold_call_operands fails only for `...`) */
     if (hold_value) { mm_hold_written_value(c, nt, id, a, parent, n0); p = parent[id]; }
@@ -64801,9 +64876,9 @@ int desugar_missing_method_calls(Compiler *c) {
         dispatch = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), MM_WHY_NONE);
       }
       if (dispatch < 0 || hook_guard >= 0) {
-        int er = local_read_like(nt, id, held);
+        int er = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = er;
-        int missing = mm_string_raise(c, id, er, nm, mm_copy(nt, a));
+        int missing = mm_builtin_raise(c, id, er, c->classes[str_class].name, nm, mm_copy(nt, a), mm_copy(nt, blk));
         dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, hook_guard, dispatch, missing, NULL);
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);

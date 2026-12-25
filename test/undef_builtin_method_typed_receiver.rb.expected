@@ -1,0 +1,4 @@
+undefined method 'first' for an instance of Array
+false
+undefined method 'upcase' for an instance of String
+false

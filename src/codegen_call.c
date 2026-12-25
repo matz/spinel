@@ -35080,7 +35080,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
 
   if (emit_call_store_value_arms(c, id, b, nt, name, recv, argc, argv, rt)) return;
 
-  if (emit_call_print_arms(c, b, nt, name, recv, argc, argv, rt)) return;
+  if (emit_call_print_arms(c, id, b, nt, name, recv, argc, argv, rt)) return;
 
   if (emit_call_reopen_arms(c, id, b, nt, name, recv, rt)) return;
 

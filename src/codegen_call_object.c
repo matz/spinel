@@ -3587,7 +3587,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
 }
 
 /* printing a value: $stderr.puts / print, and to_s / inspect / nil? on an object no arm above answered */
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   enum {
     PRM_NONE = 0,
     PRM_PUTS,
@@ -3671,6 +3671,10 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
   switch (prm) {
   case PRM_INSPECT:
   case PRM_TO_S:
+    /* (an undef of the name that has run where the call runs: the call's NoMethodError, not the default text) */
+    if (ty_is_object(rt) && !cplan_builtin_call(c, id) &&
+        cplan_undef_proved(c, id, ty_object_class(rt), name))
+      return 0;
     if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
       if (prm == PRM_INSPECT) {
         /* default Object#inspect: the generated per-class ivar walk */

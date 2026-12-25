@@ -15985,7 +15985,12 @@ void register_extends(Compiler *c) {
           if (!has_stmt || mixin_body_late_stmt(c, ci, body) < 0 || !body_extend_args_ok(c, s))
             body_stmt_declined = 1;
           for (int q = j; q < n && mx[q].stmt == s && !body_stmt_declined; q++)
-            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) || body_extend_module_removes(c, ci, mx[q].mod)))
+            /* (a module an unconditional extend before it already brought is a repeat that copies nothing: its
+               undefs are in force already) */
+            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) ||
+                                   (body_extend_module_removes(c, ci, mx[q].mod) &&
+                                    !(mx[q].kind != LR_SG_PREPEND &&
+                                      mixin_already_brought(c, ci, mx[q].mod, LR_EXTEND, uncond_seen, nuncond, NULL, -1)))))
               body_stmt_declined = 1;
           if (body_stmt_declined)
             nt_node_set_int((NodeTable *)c->nt, s, "body_extend_declined", 1);

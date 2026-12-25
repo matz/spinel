@@ -13304,7 +13304,10 @@ int an_push_widens_fresh(Compiler *c, int id) {
   if (!nm || !(push || cat || ins || is_prepend_alias(nm))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0) return 0;
-  TyKind rt = infer_type(c, recv);
+  /* Once the types are sealed the receiver is read as the current view has
+     it: inferring it again would overwrite the box emit_call_reboxed pins it
+     to, and the rest of the dispatch would box the box. */
+  TyKind rt = c->repr_sealed ? comp_ntype(c, recv) : infer_type(c, recv);
   /* `(a; fresh)` answers its last statement's Array, held by nothing else either */
   while (nt_kind(nt, recv) == NK_ParenthesesNode) {
     int body = nt_ref(nt, recv, "body"), cnt = 0;

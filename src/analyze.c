@@ -61709,8 +61709,12 @@ static void an_phase_method_backstops(Compiler *c) {
      kept a return narrow until now): the locals re-join the writes whose
      values widened (rejoin_local_writes). */
   for (int iter = 0; iter < 8; iter++) {
-    int ch = rejoin_local_writes(c);
+    int rj = rejoin_local_writes(c);
+    int ch = rj;
     ch |= widen_arrays_from_map_bang(c);
+    /* (and on into the parameters they are passed to: a Method's wrapper's receiver, rejoined from the capture's
+       receiver, hands it to the copy of a builtin written in Ruby, `__bam_r.each_with_index`) */
+    if (rj) ch |= infer_param_types_settle(c);
     ch |= infer_return_types(c);
     if (!ch) break;
   }

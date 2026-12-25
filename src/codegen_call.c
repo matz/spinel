@@ -33149,6 +33149,25 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
   int recv_only = 0;
   for (int k = 0; RECV_ONLY[k]; k++) recv_only |= sp_streq(rcn, RECV_ONLY[k]);
   builtin |= recv_only;
+  /* A constant CRuby holds under a builtin class or module, `IO::WaitWritable`, which no class of the program is,
+     is a builtin module's as well: its Method (`IO::WaitWritable.method(:===)`) has no compiled function to bind,
+     and raises NotImplementedError where the capture runs, the rest of the program going on. It was taken as a
+     capture on nothing, a nil whose call raised NoMethodError. */
+  if (!builtin && rci < 0 && nt_kind(nt, recv) == NK_ConstantPathNode && is_cruby_scoped_const(rcn)) {
+    int par = nt_ref(nt, recv, "parent");
+    const char *pn = par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    if (pn && (is_builtin_class_name(pn) || is_builtin_module_name(pn)) && const_node_class_index(c, par) < 0) {
+      Buf msg = {0};
+      buf_printf(&msg, "spinel: %s::%s.method(:%s), a Method of a builtin module's %s, is not supported: "
+                       "call %s::%s.%s directly, or wrap it in a lambda", pn, rcn, sym ? sym : "?",
+                 sym && sp_streq(sym, "===") ? "Module#===" : "method", pn, rcn, sym ? sym : "?");
+      buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", ");
+      emit_str_literal(b, msg.p);
+      free(msg.p);
+      buf_puts(b, "); (sp_BoundMethod *)0; })");
+      return 1;
+    }
+  }
   /* A builtin class answers no class method of a name no builtin's or library's class method row holds, no
      Object, Kernel, Module or Class method is, and the program defines no method of, nor answers by
      respond_to_missing?: the capture raises CRuby's NameError where it runs (`String.method(:minmax)`) */

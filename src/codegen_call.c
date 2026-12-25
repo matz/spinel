@@ -20530,6 +20530,8 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), an = 0;
   /* (a block's answer is no Enumerator of the call's; Struct#each counts the members) */
   if (nt_ref(c->nt, id, "block") >= 0 || nt_int(c->nt, id, "struct_own_each", 0)) return 0;
+  /* (a cycle asks the object itself, whatever class it is of) */
+  if (sp_streq(nt_str(c->nt, id, "name"), "cycle") && comp_cycle_object(c, recv) >= 0) return 0;
   /* (a builtins/ copy, `__enum_group_by(ary)`, takes the Array first) */
   const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
                 ? nt_call_args(c->nt, id, &an) : NULL;
@@ -21671,9 +21673,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       ty_is_array(repr_as_ty(c, recv)) && sp_streq(name, "cycle")) {
     /* held across the count, as each_slice(n) holds its receiver */
     Buf rcn;
-    int crr = irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
+    int obj = comp_cycle_object(c, recv);
+    int crr = obj >= 0 ? obj : irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
     int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, TY_POLY, b, &rcn);
-    buf_printf(b, "sp_Enumerator_new_cycle(%s, ", rcn.p);
+    buf_printf(b, "%s(%s, ", obj >= 0 ? "sp_poly_cycle_n" : "sp_Enumerator_new_cycle", rcn.p);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     free(rcn.p);
     if (ccn) buf_puts(b, "; })");

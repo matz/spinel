@@ -24958,12 +24958,21 @@ static int cycle_size_moves(Compiler *c, int k, int def) {
   }
   return 0;
 }
-/* What class k's arm in sp_obj_size_dispatch does: call its method, read its attribute, answer a Struct's members, or
+/* The binding a package's native class, k or the nearest above it (*nc), gives `size`; -1 for none */
+static int native_size_of(Compiler *c, int k, int *nc) {
+  for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+    if (c->classes[k].is_native_class) { *nc = k; return comp_native_method_find(c, k, "size", 0, 0); }
+  return -1;
+}
+/* What class k's arm in sp_obj_size_dispatch does: call its method or a package's, read its attribute, answer a Struct's members, or
    refuse a size that is not one of these; NONE where the class has no size. */
-typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
 static CycleSize cycle_size_arm(Compiler *c, int k) {
-  if (c->classes[k].is_native_class || !c->classes[k].instantiated ||
-      (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  if (!c->classes[k].instantiated || (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  int nc = -1, nm = native_size_of(c, k, &nc);
+  if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
+    return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
+  if (c->classes[k].is_native_class) return CYSZ_NONE;
   CplanClassHook h = cplan_unary_hook(c, k, "size");
   MethodLookup rl = { .def_class = -1 };
   int attr = h.mi < 0 && call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
@@ -24984,6 +24993,10 @@ static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
   if (how == CYSZ_NONE) return 1;
   buf_printf(b, "    case %d: ", k);
   if (how == CYSZ_MEMBERS) buf_printf(b, "return sp_box_int(%d);\n", struct_members_of(c, k));
+  else if (how == CYSZ_NATIVE) {
+    int nc = -1, nm = native_size_of(c, k, &nc);
+    buf_printf(b, "return sp_box_int(%s((%s *)v.v.p));\n", c->native_methods[nm].csym, c->classes[nc].c_struct);
+  }
   else if (how == CYSZ_REFUSED)
     buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"size of a cycle over an object whose size is an alias or a method_missing's, "
                 "takes arguments or changes while the program runs\");\n");

@@ -6165,7 +6165,6 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
-  r->yields_pair = e->yields_pair;
   if (sp_enum_nests(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("cycle"), 0, sp_box_nil());
   return r;
 }
@@ -6174,7 +6173,6 @@ sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
 sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, n, TRUE, sp_box_nil());
-  r->yields_pair = e->yields_pair;
   return r;
 }
 /* A blockless cycle(n) over an Array: the Array is read as it is walked, each round as long as it is by then */

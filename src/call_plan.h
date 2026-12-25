@@ -522,13 +522,14 @@ enum { VF_NONE, VF_PRIVATE, VF_PUBLIC, VF_VCALL, VF_SUPER, VF_IMPLIED };
 /* A record index constructor still calls [] after lowering to new. */
 const char *call_node_own_name(const NodeTable *nt, int id);
 /* The names call node id itself calls, into out: a call's or an attribute
-   target's name, a `recv.m op= v`'s reader and writer; how many (0 for any
-   other node). call_target binds a call of one of them to the method
-   version it runs; a method the language calls for the node keeps the
-   last version. Super contributes the enclosing method's original name.
-   A send of a literal name (`send`, `__send__`, `public_send`) calls that
-   name too, a second one. */
-int call_node_names(Compiler *c, int id, const char *out[2]);
+   target's name, a `recv.m op= v`'s reader and writer, the op of any
+   `x op= v`; how many (0 for any other node). call_target binds a call of
+   one of them to the method version it runs; a method the language calls
+   for the node keeps the last version. Super contributes the enclosing
+   method's original name. A send of a literal name (`send`, `__send__`,
+   `public_send`) calls that name too, a second one. */
+#define CALL_NAMES_MAX 3
+int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]);
 /* The calls node id makes CRuby make that the plan binds by version: an
    implied call whose lowering asks the plan which method it runs
    (cplan_implied_target), as its row of tools/implied_calls.yml says

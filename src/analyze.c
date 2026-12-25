@@ -61908,6 +61908,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("lower_pty_spawn_block", lower_pty_spawn_block(c));               /* PTY.spawn(...) { } -> PTY.__spawn_block(...) { } */
     ch |= AN_PASS("desugar_call_or_write_reopen", desugar_call_or_write_reopen(c, 0));     /* r.x ||= v on a reopened builtin with a def writer, or on a poly r -> the two calls */
     ch |= AN_PASS("desugar_index_op_write_user", desugar_index_op_write_user(c));      /* obj[k] ||= v on a user [] / []= -> the calls */
+    ch |= AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c));          /* x += v on an object with a + of its own -> x = x + v */
     ch |= AN_PASS("desugar_index_assign_value", desugar_index_assign_value(c));       /* x = (obj[k] = v) on a program []= -> (v1 = v; obj[k] = v1; v1) */
     ch |= AN_PASS("desugar_main_self_call", desugar_main_self_call(c));           /* self.m on main with a top-level def m -> m */
     ch |= AN_PASS("desugar_cmethod_cvar_reflection", desugar_cmethod_cvar_reflection(c)); /* class_variable_get(:@@x) in def self.m -> K.class_variable_get */
@@ -62569,6 +62570,8 @@ static void an_phase_infer_fixpoint(Compiler *c) {
      join typed, so derive once more. Each round denies a join for good,
      so the joins bound the rounds. */
   if (AN_PASS("cls_fact_join_settle", cls_fact_join_settle(c))) continue;
+  /* (`x += v` where only the re-narrow shows x to be an object) */
+  if (AN_PASS("desugar_var_op_write_user", desugar_var_op_write_user(c))) continue;
   break;
   }
 }

@@ -7533,7 +7533,7 @@ int an_fwd_block_callable_value(Compiler *c, int id) {
 
 TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int base_mi, TyKind r,
                          int call_id) {
-  int nd = 0;
+  int nd = 0, opw = call_id >= 0 && nt_int(c->nt, call_id, "op_write", 0);
   const int *ds = call_id >= 0 && cplan_pinned(c, call_id) ? NULL : comp_descendants(c, cid, &nd);
   for (int i = 0; i < nd; i++) {
     /* (a descendant no reached code names has no instance, and the dispatch
@@ -7543,8 +7543,10 @@ TyKind dispatch_ret_over(Compiler *c, int cid, const char *name, int cmeth, int 
     if (c->classes[ds[i]].unreferenced) continue;
     int kmi = call_target(c, call_id, ds[i], name, cmeth ? CT_CMETHOD : 0, NULL);
     if (kmi < 0 || kmi == base_mi) continue;
-    r = ty_unify(r, call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id)
-                                                          : (TyKind)c->scopes[kmi].ret);
+    TyKind kr = call_id >= 0 && c->scopes[kmi].yields ? method_call_ret(c, kmi, call_id) : (TyKind)c->scopes[kmi].ret;
+    /* (`x op= v` leaves x the class it has where an override answers an object of a class below it) */
+    if (opw && ty_is_object(r) && ty_is_object(kr) && is_descendant(c, ty_object_class(kr), ty_object_class(r))) continue;
+    r = ty_unify(r, kr);
   }
   return r;
 }

@@ -3381,39 +3381,6 @@ int subtree_writes_var(Compiler *c, int id, const char *nm, int kind) {
   return 0;
 }
 
-/* An operator op-assigned to a local of class cid2 that a switch arm can
-   call directly: one parameter, no block (yielded, or a `&` parameter named
-   or not), and an answer of cid2's class or one below (emit_op_assign_lv) */
-static int opa_fits(Compiler *c, const Scope *s, int cid2) {
-  TyKind r = (TyKind)s->ret;
-  return s->nparams == 1 && !s->yields && !s->blk_param && ty_is_object(r) &&
-         (ty_object_class(r) == cid2 || is_descendant(c, ty_object_class(r), cid2));
-}
-/* Does class k, strictly below cid2, answer op with an operator of its own
-   (not mi2, the class's) that fits and takes the argument (of type p2t) as
-   it is or boxed? *ks and *kdef: that operator and its class */
-static int opa_arm(Compiler *c, int id, const char *op, int cid2, int k, int mi2, TyKind p2t,
-                   Scope **ks, int *kdef) {
-  if (k == cid2 || !is_descendant(c, k, cid2)) return 0;
-  MethodLookup kl = { .def_class = -1 };
-  int km = call_target(c, id, k, op, 0, &kl);
-  if (km < 0 || km == mi2 || kl.def_class < 0) return 0;
-  /* (a private or protected one raises; the class's call keeps its answer) */
-  if (cplan_method_vis(c, id, k, op, 0, NULL) != SP_VIS_PUBLIC) return 0;
-  Scope *s = &c->scopes[km];
-  LocalVar *kp = s->nparams >= 1 ? scope_local(s, s->pnames[0]) : NULL;
-  if (!kp || !(kp->type == p2t || (kp->type == TY_POLY && p2t != TY_POLY)) || !opa_fits(c, s, cid2)) return 0;
-  /* (an Integer or Float the class's operator takes with its nil beside it
-     goes only to one that takes it so too, or boxed; a plain one is lifted
-     in the arm) */
-  Scope *bs = &c->scopes[mi2];
-  LocalVar *bp = bs->nparams >= 1 ? scope_local(bs, bs->pnames[0]) : NULL;
-  if (bp && slot_is_oint(bp) && kp->type != TY_POLY && !(kp->type == p2t && slot_is_oint(kp))) return 0;
-  if (ks) *ks = s;
-  if (kdef) *kdef = kl.def_class;
-  return 1;
-}
-
 /* The read side of a local's `x OP= v`. Ruby reads x before it evaluates v,
    but the arms below spell the read as `lval` beside the rhs, and C leaves
    the order of the two unspecified: `x += (x = 100.0; 2.25)` became
@@ -3602,22 +3569,6 @@ void emit_named_op_write(Compiler *c, int id, int value, Buf *b) {
   free(ref.p);
 }
 
-/* A user-defined OP in target OP= rhs takes the same argument as a
-   method call. Finish its prelude before opening the temporary's
-   declaration, since a nested call can emit statements of its own. */
-static int emit_op_assign_argument(Compiler *c, Scope *m, LocalVar *param, int rhs) {
-  int t = ++g_tmp;
-  Buf value = {0};
-  if (param) emit_arg_or_default(c, m, 0, rhs, &value);
-  else emit_expr(c, rhs, &value);
-  emit_indent(g_pre, g_indent);
-  if (param) emit_slot_ctype(c, param, g_pre);
-  else emit_ctype(c, repr_as_ty(c, rhs), g_pre);
-  buf_printf(g_pre, " _t%d = %s;\n", t, value.p);
-  free(value.p);
-  return t;
-}
-
 static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
                               const char *lval) {
   const NodeTable *nt = c->nt;
@@ -3785,58 +3736,6 @@ static void emit_op_assign_lv(Compiler *c, int id, Buf *b, int indent,
     }
     if (k && (vt == t || rhs_empty_lit) && emit_array_op_assign(c, lval, t, op, v, b))
       return;
-  }
-  if (ty_is_object(t)) {
-    MethodLookup ml = { .def_class = -1 };
-    int cid2 = ty_object_class(t);
-    int mi2 = call_target(c, id, cid2, op, 0, &ml);
-    if (mi2 >= 0) {
-      Scope *ms2 = &c->scopes[mi2];
-      LocalVar *p2 = ms2->nparams >= 1 ? scope_local(ms2, ms2->pnames[0]) : NULL;
-      TyKind p2t = p2 ? p2->type : repr_as_ty(c, v);
-      /* A class below with an operator of its own: the object may be of
-         that class. A switch on the class the object is gives an arm to
-         each such class whose operator takes the argument as the class's
-         does (or boxed) and answers an object the local holds; the class's
-         own objects, and the rest, take the class's operator as before */
-      int narms = 0;
-      if (p2 && ml.def_class >= 0 && cplan_overridden(c, cid2, op, 0) && !comp_ty_value_obj(c, t) &&
-          !class_is_exc_subclass(c, cid2) && opa_fits(c, ms2, cid2))
-        for (int k = 0; k < c->nclasses; k++) narms += opa_arm(c, id, op, cid2, k, mi2, p2t, NULL, NULL);
-      const char *rd = lv_op_assign_src(c, lval, t, cap, rtn, sizeof rtn);
-      int atmp2 = emit_op_assign_argument(c, ms2, p2, v);
-      int p2o = p2 && slot_is_oint(p2);
-      /* (the answer cast to the local's class where it is an object of a
-         class below it, `def -(o) = Silver.new` into a Coin local) */
-      TyKind mr = (TyKind)ms2->ret;
-      int below = ty_is_object(mr) && ty_object_class(mr) != cid2 && is_descendant(c, ty_object_class(mr), cid2);
-      char cast[300] = "";
-      if (below || narms) snprintf(cast, sizeof cast, "(sp_%s *)", c->classes[cid2].c_name);
-      if (narms) {
-        /* (the switch reads the object's class: a nil local raises the
-           NoMethodError `x + 1` raises, after the argument has run) */
-        buf_printf(b, "if (SP_UNLIKELY(!(%s))) sp_nil_recv_raise(\"%s\"); ", rd, op);
-        buf_puts(b, "switch ("); emit_obj_dispatch_key(c, cid2, rd, b); buf_puts(b, ") {");
-        for (int k = 0; k < c->nclasses; k++) {
-          Scope *ks = NULL; int kdef = -1;
-          if (!opa_arm(c, id, op, cid2, k, mi2, p2t, &ks, &kdef)) continue;
-          LocalVar *kp = scope_local(ks, ks->pnames[0]);
-          char at[32]; snprintf(at, sizeof at, "_t%d", atmp2);
-          Buf ab; memset(&ab, 0, sizeof ab);
-          if (kp->type == TY_POLY && p2o) buf_printf(&ab, "%s(%s)", oint_box(p2t), at);
-          else if (kp->type == TY_POLY && p2t != TY_POLY) emit_boxed_repr(c, repr_rendered(c, p2t, repr_of_slot(c, p2).handle), at, &ab);
-          else if (slot_is_oint(kp) && !p2o) buf_printf(&ab, "%s(%s)", oint_of(p2t), at);
-          buf_printf(b, " case %d: %s = %s%s((sp_%s *)%s, %s); break;", k, lval, cast,
-                     mc_method(c, ks), c->classes[kdef].c_name, rd, ab.p ? ab.p : at);
-          free(ab.p);
-        }
-        buf_puts(b, " default: ");
-      }
-      buf_printf(b, "%s = %s%s((sp_%s *)%s, _t%d);", lval, cast, mc_method(c, ms2),
-                 c->classes[ml.def_class].c_name, rd, atmp2);
-      buf_puts(b, narms ? " break; }\n" : "\n");
-      return;
-    }
   }
   /* Poly local (e.g. an int seeded then widened by a float op): defer the
      arithmetic to the runtime's tag-dispatching sp_poly_<op>. */
@@ -21984,158 +21883,9 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       }
     }
     else if (emit_array_op_assign(c, ref, vt, op, nt_ref(nt, id, "value"), b)) { }
-    else if (op && ty_is_object(vt)) {
-      MethodLookup ml = { .def_class = -1 };
-      int icid = ty_object_class(vt);
-      int imi = call_target(c, id, icid, op, 0, &ml);
-      if (imi >= 0) {
-        Scope *ims = &c->scopes[imi];
-        LocalVar *ip = ims->nparams >= 1 ? scope_local(ims, ims->pnames[0]) : NULL;
-        /* Even an implicit argument conversion can rebind the ivar. */
-        char saved[32];
-        const char *rd = lv_op_assign_src(c, ref, vt, 1, saved, sizeof saved);
-        int iatmp = emit_op_assign_argument(c, ims, ip, nt_ref(nt, id, "value"));
-        buf_printf(b, "%s = %s((sp_%s *)%s, _t%d);\n",
-                   ref, mc_method(c, ims),
-                   c->classes[ml.def_class].c_name, rd, iatmp);
-      }
-      else {
-        buf_printf(b, "%s %s= ", ref, op);
-        emit_expr(c, nt_ref(nt, id, "value"), b); buf_puts(b, ";\n");
-      }
-    }
+    else if (op && ty_is_object(vt)) unsupported(c, id, "ivar op= on an object whose method_missing would take it");
     else if (op && vt == TY_POLY) {
-      /* @ivar OP= rhs where ivar is poly (e.g. nil | user_object). Scan for a
-         unique user class defining OP and dispatch through .v.p cast. */
-      int poly_defcls = -1, poly_mi = -1;
-      for (int _ci = 0; _ci < c->nclasses; _ci++) {
-        /* a class with no instance never reaches the slot, and its operator's
-           body may never be emitted: the arm called a function the C never
-           defined (#10902). The other arm's sp_poly_add still reaches a
-           user operator through the binop hook. */
-        if (!c->classes[_ci].instantiated) continue;
-        MethodLookup ml = { .def_class = -1 };
-        int _mi2 = call_target(c, id, _ci, op, 0, &ml);
-        /* (...nor does an operator nothing reaches, whose body is not emitted either: Set#- beside a counter
-           `@iter -= 1` the promote mode boxes) */
-        if (_mi2 >= 0 && !c->scopes[_mi2].reachable) continue;
-        if (_mi2 >= 0) { poly_mi = _mi2; poly_defcls = ml.def_class; break; }
-      }
-      /* (not where a subclass of String, Array or Hash defines OP: the arm
-         below tests one class, and its other arm's builtin helper skipped
-         that subclass's method; emit_poly_op_assign runs it, then the
-         helper, whose binop hook reaches the other classes' OP) */
-      if (poly_mi >= 0 && poly_defcls >= 0 && !bsub_op_call(c, id, op)) {
-        int ival = nt_ref(nt, id, "value");
-        Repr rhstr = repr_of(c, ival);
-        TyKind rhst = rhstr.as_ty;
-        Scope *pms = &c->scopes[poly_mi];
-        LocalVar *pp = pms->nparams >= 1 ? scope_local(pms, pms->pnames[0]) : NULL;
-        Repr ppr = (pp && pp->type != TY_UNKNOWN) ? repr_of_slot(c, pp) : rhstr;
-        TyKind paramt = ppr.as_ty;
-        int paramt_h = ppr.handle;
-        if (paramt == TY_UNKNOWN) { paramt = TY_INT; paramt_h = 0; }
-        int iatmp = ++g_tmp;
-        /* render the value into a side buffer FIRST: an RHS that is itself a
-           call hoists its own argument temps through g_pre, and emitting it
-           while this declaration line is half-written spliced those
-           statements into the initializer -- `@result += sum(0)` with a
-           widened sum came out as a declaration inside a declaration (#4204) */
-        const char *pnum = sp_streq(op, "+") ? "sp_poly_add" : sp_streq(op, "-") ? "sp_poly_sub"
-                         : sp_streq(op, "*") ? "sp_poly_mul" : sp_streq(op, "/") ? "sp_poly_div"
-                         : sp_streq(op, "%") ? "sp_poly_mod" : sp_streq(op, "|") ? "sp_poly_bor"
-                         : sp_streq(op, "&") ? "sp_poly_band" : sp_streq(op, "^") ? "sp_poly_bxor"
-                         : sp_streq(op, "<<") ? "sp_poly_shl" : sp_streq(op, ">>") ? "sp_poly_shr"
-                         : sp_streq(op, "**") ? "sp_poly_pow_recv" : NULL;
-        Buf irv; memset(&irv, 0, sizeof irv);
-        /* the temp is declared with the OPERATOR's parameter type, so the
-           call-site value has to be converted into it (a raw sp_int landed
-           in an sp_RbVal slot, #3733). A value of another kind than the
-           parameter's -- an Integer where the user `+` takes a String by its
-           signature -- is held boxed instead: converted once, the other arm
-           (sp_poly_add) was handed the converted value, which did not
-           compile for an Integer and raised TypeError for a box (#9131).
-           The user arm unboxes it to its parameter, the other takes the box. */
-        TyKind tmpt = paramt;
-        int tmpt_h = paramt_h;
-        if (paramt != TY_POLY && (rhst != paramt || paramt_h) && pnum) { tmpt = TY_POLY; tmpt_h = 0; }
-        if (tmpt == TY_POLY && rhstr.kind != RK_BOXED) emit_boxed(c, ival, &irv);
-        else if (tmpt != TY_POLY && rhstr.kind == RK_BOXED) {
-          Buf rvb; memset(&rvb, 0, sizeof rvb); emit_expr(c, ival, &rvb);
-          emit_unbox_repr(c, repr_rendered(c, paramt, paramt_h), rvb.p ? rvb.p : "sp_box_nil()", &irv);
-          free(rvb.p);
-        }
-        else if (tmpt_h) emit_strbuf_handle_of(c, ival, &irv);
-        else emit_expr(c, ival, &irv);
-        emit_indent(g_pre, g_indent);
-        emit_repr_ctype(c, repr_rendered(c, tmpt, tmpt_h), g_pre);
-        buf_printf(g_pre, " _t%d = %s;\n", iatmp, irv.p ? irv.p : "");
-        free(irv.p);
-        if (tmpt == TY_POLY) {
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "SP_GC_ROOT_RBVAL(_t%d);\n", iatmp);
-        }
-        /* the user arm's argument: the temp, or its box unboxed to the parameter */
-        char uarg[96];
-        if (tmpt == paramt && tmpt_h == paramt_h) snprintf(uarg, sizeof uarg, "_t%d", iatmp);
-        else { char itn[24]; snprintf(itn, sizeof itn, "_t%d", iatmp);
-               Buf ub; memset(&ub, 0, sizeof ub); emit_unbox_repr(c, repr_rendered(c, paramt, paramt_h), itn, &ub);
-               snprintf(uarg, sizeof uarg, "%s", ub.p ? ub.p : itn); free(ub.p); }
-        /* The operator method can `return nil` (a NULL reference); box a
-           reference-type result via sp_box_nullable_obj so NULL becomes nil, not
-           a truthy wrapper. A value-type class is never NULL, and its operator
-           answers a STRUCT: sp_box_vobj_<C> is the boxer that takes one and
-           heap-copies it, the same one every other value-type arm uses. The
-           by-value/by-pointer pair below moves with it (#4278). */
-        int pval = c->classes[poly_defcls].is_value_type;
-        char pboxbuf[160];
-        if (pval)
-          snprintf(pboxbuf, sizeof pboxbuf, "sp_box_vobj_%s(", c->classes[poly_defcls].c_name);
-        const char *pbox = pval ? pboxbuf : "sp_box_nullable_obj((void *)(";
-        const char *pboxc = pval ? ")" : "), %d)";
-        /* The slot is POLY: the user operator is only the right answer when the
-           value really is an instance of that class. An Integer in the same
-           slot takes the numeric path, as it does everywhere else a poly
-           receiver dispatches to a user arm (#3733). */
-        /* ...the bit and shift operators as well: with one user `|` in the
-           program an Integer slot was read as that class's object and the
-           program crashed (#5469) */
-        if (pnum) buf_printf(b, "%s = ((%s).tag == SP_TAG_OBJ && (%s).cls_id == %d) ? ",
-                             ref, ref, ref, poly_defcls);
-        else buf_printf(b, "%s = ", ref);
-        /* A value-type class takes `self` BY VALUE, so the boxed payload has
-           to be dereferenced -- `*(sp_X *)v.p`, the same unboxing the poly
-           dispatch arms make. Passing the pointer straight in did not compile
-           (#4278, the op-assign twin of #4091). */
-        /* The result is boxed as the operator returns it: a `+` that answers
-           a String, an Integer or a value of another kind (a poly sp_RbVal)
-           was cast to an object pointer, which did not compile, and an
-           object of another class was stamped with this one's id. Only a
-           return inference left unknown keeps the object box. */
-        Buf opc; memset(&opc, 0, sizeof opc);
-        buf_printf(&opc, "%s(%s(sp_%s *)(%s).v.p, %s)",
-                   mc_method(c, pms),
-                   pval ? "*" : "",
-                   c->classes[poly_defcls].c_name, ref, uarg);
-        if (pms->ret != TY_UNKNOWN) emit_boxed_ret_call(c, pms, opc.p, b);
-        else {
-          buf_printf(b, "%s%s", pbox, opc.p);
-          if (pval) buf_puts(b, pboxc);
-          else buf_printf(b, pboxc, poly_defcls);
-        }
-        free(opc.p);
-        if (pnum) {
-          /* the OTHER runtime kind folds the SAME evaluated value: re-emitting
-             the RHS ran its side effects twice (#4204) */
-          buf_printf(b, " : %s(%s, ", pnum, ref);
-          if (tmpt == TY_POLY) buf_printf(b, "_t%d", iatmp);
-          else { char itn[24]; snprintf(itn, sizeof itn, "_t%d", iatmp);
-                 emit_boxed_text(c, paramt, itn, b); }
-          buf_puts(b, ")");
-        }
-        buf_puts(b, ";\n");
-      }
-      else if (emit_poly_op_assign(c, ref, op, nt_ref(nt, id, "value"), 1, b)) { }
+      if (emit_poly_op_assign(c, ref, op, nt_ref(nt, id, "value"), 1, b)) { }
       else {
         buf_printf(b, "%s %s= ", ref, op);
         emit_expr(c, nt_ref(nt, id, "value"), b); buf_puts(b, ";\n");

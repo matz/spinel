@@ -10985,9 +10985,11 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int object_mi = cplan_object_default(c, id, name);
   if (is_ivar_reflection_name(name) && object_mi >= 0)
     bt = (TyKind)c->scopes[object_mi].ret;
-  /* (so is a name no builtin has: the answer recorded for the arm was read before the method's own type settled, an
-     Integer where `def one(n) = n + 1` came to answer a box; a String answered as its handle is boxed as recorded) */
-  else if (object_mi >= 0 && !builtin_object_method_known(name) && !builtin_some_class_answers_ahead_of(name, "Object") &&
+  /* (so is a name no builtin of a value has: the answer recorded for the arm was read before the method's own type
+     settled, an Integer where `def one(n) = n + 1` came to answer a box; a String answered as its handle is boxed as
+     recorded. A class of CRuby's tables alone, whose instances no box holds, is none: Gem::SourceFetchProblem's
+     `error`) */
+  else if (object_mi >= 0 && !builtin_object_method_known(name) && !cplan_builtin_row_ahead(c, id, name) &&
            !ty_is_unknown_or_void((TyKind)c->scopes[object_mi].ret) && !repr_method_ret_is_handle(&c->scopes[object_mi]))
     bt = (TyKind)c->scopes[object_mi].ret;
   /* a writer's arm run for its effect (tr < 0), whose value is its

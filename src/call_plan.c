@@ -16683,9 +16683,15 @@ static int bam_kernel_super_none(Compiler *c, int mi) {
   int bo = comp_builtin_class_named(c, "BasicObject");
   return bo < 0 || call_target(c, -1, bo, sym, CT_METHODS, NULL) < 0;
 }
+static int super_method_of_entry(Compiler *c, int mi);
+/* Is mi the table entry of a name a conditional mixin may put a copy in front of (`prepend M if c`), whose Method
+   holds one of the bodies the table answers (cplan_method_held), each with its own super_method? */
+static int boxed_table_entry(Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && super_method_of_entry(c, mi);
+}
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
   int named = c->scopes[mi].entry == ENTRY_NAMED;
-  if (named || (c->scopes[mi].entry && cplan_versioned_capture(c, mi))) {
+  if (named || (c->scopes[mi].entry && (cplan_versioned_capture(c, mi) || boxed_table_entry(c, mi)))) {
     int to[2 * (VER_MAX_ARMS + 1)];
     int n = named ? boxed_named_parents(c, mi, to) : cplan_method_held(c, mi, capture, to);
     for (int i = 0; i < n; i++) {
@@ -16761,6 +16767,7 @@ static void boxed_super_wrapper(Compiler *c, BoxedSupers *p, int capture, int mi
 
 typedef struct { int capture, mi, unbound, wrapper_parent; } BoxedCapture;
 
+
 /* The methods a boxed value node may hold as a Method, each with the
    capture, scope and binding at the use, at most cap: a send by a
    name the run gives (`o.method(s)`, whose arms desugar_dynamic_send made,
@@ -16795,7 +16802,7 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       if (mi < 0) continue;
       const int pf = scope_proc_form_of(c, mi);
       if (c->scopes[mi].entry) {
-        if (!cplan_versioned_capture(c, mi)) return -1;
+        if (!cplan_versioned_capture(c, mi) && !boxed_table_entry(c, mi)) return -1;
       }
       else if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
       MethodKind kind = method_expr_kind(c, one >= 0 ? node : a);

@@ -408,8 +408,7 @@ class DateTime < Date
   # The Julian Day number and seconds are given in UTC; the offset and start
   # (cutover) follow.
   def inspect
-    utc_total = @jd * 86400 + @hour * 3600 + @min * 60 + @sec - @of
-    utc_jd, utc_sec = utc_total.divmod(86400)
+    utc_jd, utc_sec, _ = utc_parts
     nano = @sec_fraction * 1_000_000_000
     nano_s = nano.denominator == 1 ? nano.numerator.to_s : "(#{nano.numerator}/#{nano.denominator})"
     of_s = @of < 0 ? "-#{-@of}" : "+#{@of}"

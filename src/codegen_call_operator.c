@@ -1107,6 +1107,22 @@ static int cmp_is_empty_hash_lit(const NodeTable *nt, int n) {
   return en == 0;
 }
 
+static void emit_boxed_str_obj_spaceship(Compiler *c, int id, int recv, int arg, Buf *b) {
+  int boxed = repr_of(c, id).kind == RK_BOXED;
+  int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, arg);
+  /* (a boxed answer keeps a program <=>'s own value, a Bignum, a Float
+     or a Rational: sp_poly_spaceship_v) */
+  if (boxed)
+    buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_box_oint(sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d)) : sp_poly_spaceship_v(_t%d, _t%d))",
+               ta, ta, tb, ta, tb);
+  else {
+    oint_unwrap_open(c, id, TY_INT, b);
+    buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d) : sp_poly_spaceship(_t%d, _t%d))",
+               ta, ta, tb, ta, tb);
+    oint_unwrap_close(c, id, b);
+  }
+}
+
 /* `<=>` arms across scalars, strings, symbols, times, arrays, hashes, objects, and boxed values. */
 static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name,
                                int recv, const int *argv, TyKind rt) {
@@ -1145,19 +1161,7 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       ty_is_object(lat) && latr.kind != RK_VOBJ) {
     /* (a builtin class's <=> the program reopens answers first, as below) */
     if (lrt == TY_POLY && emit_cmp_reopen_arm(c, id, recv, argv, b)) return 1;
-    int boxed = repr_of(c, id).kind == RK_BOXED;
-    int ta = hoist_boxed_rooted(c, recv), tb = hoist_boxed_rooted(c, argv[0]);
-    /* (a boxed answer keeps a program <=>'s own value, a Bignum, a Float
-       or a Rational: sp_poly_spaceship_v) */
-    if (boxed)
-      buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_box_oint(sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d)) : sp_poly_spaceship_v(_t%d, _t%d))",
-                 ta, ta, tb, ta, tb);
-    else {
-      oint_unwrap_open(c, id, TY_INT, b);
-      buf_printf(b, "(sp_rbval_is_string(_t%d) ? sp_str_cmp_obj(sp_rbval_string_bytes(_t%d), _t%d) : sp_poly_spaceship(_t%d, _t%d))",
-                 ta, ta, tb, ta, tb);
-      oint_unwrap_close(c, id, b);
-    }
+    emit_boxed_str_obj_spaceship(c, id, recv, argv[0], b);
     return 1;
   }
   /* nil <=> nil is 0; nil <=> anything-else is nil (#2383), unless the program gives NilClass its own */
@@ -1325,11 +1329,7 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         recv_is_sym = 1;
     }
     if (!recv_is_sym) {
-      int boxed_out = repr_of(c, id).kind == RK_BOXED;
-      emit_spaceship_res_open(c, id, boxed_out, b);
-      buf_puts(b, "sp_str_cmp_obj("); emit_expr(c, recv, b);
-      buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
-      emit_spaceship_res_close(c, id, boxed_out, b);
+      emit_boxed_str_obj_spaceship(c, id, recv, argv[0], b);
       return 1;
     }
   }
@@ -1728,10 +1728,9 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     TyKind h_a0 = (a0t == TY_UNKNOWN && cmp_is_empty_hash_lit(nt, argv[0])) ? TY_STR_POLY_HASH : a0t;
     const RelOp *hro = find_rel_op(name);
     if (ty_is_hash(h_rt) && ty_is_hash(h_a0) && hro) {
-      buf_puts(b, "sp_poly_hash_subset(");
-      if (hro->flip) { emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, recv, b); }
-      else { emit_boxed(c, recv, b); buf_puts(b, ", "); emit_boxed(c, argv[0], b); }
-      buf_printf(b, ", %d)", hro->strict);
+      int ta = hoist_boxed_rooted(c, recv), tb2 = hoist_boxed_rooted(c, argv[0]);
+      if (hro->flip) buf_printf(b, "sp_poly_hash_subset(_t%d, _t%d, %d)", tb2, ta, hro->strict);
+      else buf_printf(b, "sp_poly_hash_subset(_t%d, _t%d, %d)", ta, tb2, hro->strict);
       return 1;
     }
     /* any other argument: the boxed relation converts it with to_hash

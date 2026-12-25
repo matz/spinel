@@ -11539,7 +11539,15 @@ static int bam_class_value_object_method(Compiler *c, int id) {
   const char *sym = method_sym_arg(c, id);
   int hit = 0;
   for (int i = 0; sym && names[i] && !hit; i++) hit = sp_streq(sym, names[i]);
-  return hit && !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
+  if (!hit) return 0;
+  /* (a constant names the class: another class's method of the name is no answer of it) */
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int k = class_recv_static_ci(c, recv);
+    return (k < 0 || call_target(c, -1, k, sym, CT_CMETHOD, NULL) < 0) && !class_value_reopened(c, sym) &&
+           cplan_root_method(c, id, "Object", sym, NULL) < 0;
+  }
+  return !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
 }
 
 /* `C.method(:name)`: a Method of one of a class value's own readers, where the program gives the class no
@@ -11794,7 +11802,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
       /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
       else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
-               !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) {
+               ((!an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) ||
+                (!imcap && nt_is_const_ref_kind(nt_kind(nt, recv)) && infer_type(c, recv) == TY_CLASS))) {
         if (sp_streq(sym, "!")) unop = 1; else binop = 1;
       }
       if (!binop && !unop && !own_def) continue;

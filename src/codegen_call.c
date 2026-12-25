@@ -33330,6 +33330,9 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
     unsupported_feature(c, id, msg);
   }
   if ((rci >= 0 && !is_builtin_reopen(c->classes[rci].name)) || holder_const(c, -1, rcn, NULL)) return 0;
+  /* (a path naming a builtin whole, IO::WaitWritable or Process::Status: its leaf alone names none) */
+  const char *qn = rci < 0 ? const_reopen_builtin_name(c, recv) : NULL;
+  if (qn) rcn = qn;
   /* the CRuby constants spinel models only as call receivers, beside the
      builtin class and module table */
   static const char *const RECV_ONLY[] = { "ENV", "FileTest", "Marshal", "Random",

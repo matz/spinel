@@ -24253,11 +24253,12 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
   return call;
 }
 /* A splat uses the same lookup window for a concrete operand and for
-   each class reaching an inlined yield. Struct supplies its own to_a. */
+   each class reaching an inlined yield. Struct supplies its own to_a, and
+   Enumerable one to a class that includes it. */
 static int splat_has_to_a(Compiler *c, int id, int val, int cid) {
   for (int k = cid; k >= 0; k = c->classes[k].parent)
     if (c->classes[k].is_struct) return 1;
-  return class_answers_own(c, id, val, cid, "to_a");
+  return class_answers_own(c, id, val, cid, "to_a") || an_enum_reaches(c, cid) == 1;
 }
 
 static int splat_sequence(NodeTable *nt, int bind, int result) {

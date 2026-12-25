@@ -6709,8 +6709,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* a lone rest takes the step's values */
     if (has_rest2 && !gather2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
-                 rename_local(restn2), tpair2, trecv2, ti2, tpair2);
+      emit_local_ref(c, block, restn2, g_pre);
+      buf_printf(g_pre, " = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+                 tpair2, trecv2, ti2, tpair2);
     }
     /* a `next <v>` answers for this element: the body writes a slot and the
        push below reads it, where the bare `continue` of a tail read skipped

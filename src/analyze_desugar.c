@@ -59352,6 +59352,11 @@ static int nil_split_may_nil(Compiler *c, int n, int depth) {
     int seen[8], nseen = 0;
     /* (a boxed receiver: the reader of each class that has one) */
     int boxed = cls < 0 && rt == TY_POLY;
+    for (int k = 0; cn && boxed && k < c->nclasses; k++) {
+      int up = c->classes[k].parent;
+      if (!comp_is_reader(&c->classes[k], cn) || (up >= 0 && up < c->nclasses && comp_is_reader(&c->classes[up], cn))) continue;
+      if (nil_split_ivar_may_nil(c, k, ivar_name_of(cn), depth)) return 1;
+    }
     for (int k = 0; cn && (cls >= 0 || boxed) && depth <= 2 && k < c->nclasses; k++) {
       if (boxed ? comp_class_is_module(c, &c->classes[k]) : (k != cls && !is_descendant(c, k, cls))) continue;
       int mi = call_target(c, n, k, cn, 0, NULL);

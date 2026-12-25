@@ -3496,6 +3496,12 @@ static SP_INLINE const char *sp_poly_match_subject(sp_RbVal v) {
   sp_raise_nomethod(sp_nomethod_msg("match", v));
   return NULL;
 }
+/* ...its miss with the call's arguments staged on the NoMethodError (#args): any value but a String or a Symbol */
+SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
+static SP_INLINE const char *sp_poly_match_miss_args(sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args("match", v, n, args));
+  return NULL;
+}
 /* The value `$0 = v` stores: a frozen String of its own, as CRuby's $0 is,
    copied from an unfrozen one (a later change to that String shows in the
    copy no more). nil or another class raises TypeError before the store,
@@ -8313,6 +8319,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
+                                 to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
 sp_RbVal sp_kernel_array_v(sp_RbVal x);   /* boxed: an Array of any kind as itself */
 /* Issues #770, #789: NULL + bounds guard. Out-of-range set no-ops. */

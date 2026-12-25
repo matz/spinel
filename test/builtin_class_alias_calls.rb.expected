@@ -1,0 +1,51 @@
+1..3
+1...3
+["a", "b", "c"]
+4..5
+[1, "b"]
+[1]
+[0, 2]
+{1 => 2}
+{3 => 4}
+{1 => 2}
+5
+"a"
+3
+4
+(1+2i)
+(1+0.0i)
+2
+3
+1
+[0, 1, 2]
+3
+#<struct Point x=1, y=2>
+3
+#<data Fact v=4>
+10
+true
+true
+true
+"hi!"
+7
+Base
+true
+1..2
+3..4
+{1 => 2}
+{3 => 4}
+5..6
+7..8
+9..10
+1..1
+1
+5
+[1, 2, 1, 2]
+3..3
+undefined method 'nope' for class Range
+"no implicit conversion of String into Integer"
+"no implicit conversion of Symbol into Integer"
+"no implicit conversion of Array into Integer"
+"no implicit conversion of nil into Integer"
+"no implicit conversion of true into Integer"
+"no implicit conversion of Hash into Integer"

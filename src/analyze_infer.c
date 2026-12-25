@@ -4882,15 +4882,16 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
-  int tails[32], any = 0;
-  int nsite = yield_block_tails(c, ymi, tails, 32);
-  for (int s = 0; s < nsite; s++) {
+  int few[32], *tails = few, any = 0, every = 1;
+  int nsite = yield_block_tails_all(c, ymi, &tails, 32);
+  for (int s = 0; s < nsite && every; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
     if (bt == TY_UNKNOWN) continue;
     any = 1;
-    if (!yield_recv_chain_kind(c, call, bt, &rr)) return 0;
+    every = yield_recv_chain_kind(c, call, bt, &rr);
   }
-  return any;
+  if (tails != few) free(tails);
+  return any && every;
 }
 /* The names a class of the program answers other than by a def, which the scopes' own index has: its accessors on either
    side (a writer by its base), its aliases, its prepended links and its native bindings. Built once and built again when
@@ -12863,9 +12864,11 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
   const NodeTable *nt = c->nt;
   /* A retargeted `x.send(:m)` depends on the program's method ancestry and
      yielding scopes, not just the builtin receiver and argument kinds. */
-  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && nt_ref(nt, id, "block") < 0) {
+  /* (a literal block, `true.send(:m) { }`, the def leaves unread: it neither yields nor names a block parameter) */
+  int blk = nt_ref(nt, id, "block");
+  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
-    if (smi >= 0 && !(smi < c->nscopes && c->scopes[smi].yields)) {
+    if (smi >= 0 && !(smi < c->nscopes && (c->scopes[smi].yields || (blk >= 0 && c->scopes[smi].blk_param)))) {
       TyKind srt = infer_type(c, recv);
       if (!send_blind_recv_owns(c, id, recv, srt, name)) { *out = an_user_call(c, id, smi, UC_SEND_BLIND, -1); return 1; }
       /* a boxed receiver answers by its class, the dispatch or the

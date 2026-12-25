@@ -11453,7 +11453,8 @@ sp_RbVal sp_poly_prec_n(sp_RbVal v, sp_int n, int op) {
     if (n > 0) return sp_box_rational(q);
     return sp_box_int(q.num / q.den);
   }
-  sp_raise_poly_nomethod(nm, v);
+  /* (NoMethodError#args: the digit count the call gave) */
+  sp_raise_cls("NoMethodError", sp_nomethod_msg_args(nm, v, 1, (sp_RbVal[]){ sp_box_int(n) }));
 }
 
 sp_float sp_bigint_fdiv(sp_Bigint *x, sp_Bigint *y) {
@@ -21562,10 +21563,15 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
   return sp_box_poly_array(sp_kernel_array(x));
 }
+int sp_md_array_own;
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
     if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_poly_array(sp_splat_to_array(x));   /* Time#to_a */
+    if (x.cls_id == SP_BUILTIN_MATCHDATA && x.v.p && sp_md_array_own != 2) {
+      if (sp_md_array_own) sp_raise_cls("NotImplementedError", "Array() of a MatchData does not call the program's to_ary or to_a");
+      return sp_MatchData_to_a((sp_MatchData *)x.v.p);
+    }
     /* An existing poly array is returned as-is, preserving object identity as
        CRuby's Array(arr) does. A typed array cannot be returned directly (the
        result is a poly array), so its elements are copied. */
@@ -25913,7 +25919,8 @@ sp_RbVal sp_poly_round_n_m(sp_RbVal v, sp_int n, int ov) {
     if (n > 0) return sp_brat_box_m(q, scale, ov);
     return sp_box_bigint(sp_bigint_mul(q, scale));
   }
-  sp_raise_poly_nomethod("round", v);
+  /* (NoMethodError#args: the digit count the call gave) */
+  sp_raise_cls("NoMethodError", sp_nomethod_msg_args("round", v, 1, (sp_RbVal[]){ sp_box_int(n) }));
 }
 
 sp_RbVal sp_poly_round_half_m(sp_RbVal v, sp_int n, sp_RbVal mode, int ov) {

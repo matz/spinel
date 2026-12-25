@@ -3867,12 +3867,14 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
-  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && nt_ref(nt, id, "block") < 0) {
+  /* (with a literal block the def leaves unread: it neither yields nor names a block parameter) */
+  int sblk = nt_ref(nt, id, "block");
+  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     /* (main's singleton method, `def self.m` at the top level, is main's
        alone: another receiver's send of the name raises NoMethodError) */
     if (smi >= 0 && c->scopes[smi].is_cmethod && nt_kind(nt, recv) != NK_SelfNode) smi = -1;
-    if (smi >= 0 && !c->scopes[smi].yields) {
+    if (smi >= 0 && !c->scopes[smi].yields && !(sblk >= 0 && c->scopes[smi].blk_param)) {
       if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
         cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
         return;
@@ -15909,6 +15911,13 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
     *bname = "Kernel";
     return -1;
   }
+  /* (a Struct's or a Data class's new and [], the wrapper of bam_class_new: singleton methods the class's making
+     defines, owned by its singleton class, not Class) */
+  int kc = m->def_node >= 0 ? (int)nt_int(c->nt, m->def_node, "bam_ctor", 0) - 1 : -1;
+  if (kc >= 0 && kc < c->nclasses && (c->classes[kc].is_struct || c->classes[kc].is_data)) {
+    *sg = !unbound;
+    return kc;
+  }
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
@@ -22727,6 +22736,17 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
   }
   return why;
 }
+/* See call_plan.h. */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc) {
+  int fresh = 0;
+  TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
+  if (fresh) {
+    int fa = 0; (void)call_args(c->nt, recv, &fa);
+    const char *why = cbi_identity_refusal(c, id, recv, ht);
+    return !why && fa > 1 ? "Hash.new takes one default here" : why;
+  }
+  return argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
+}
 
 ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
   NodeKind ek = nt_kind(nt, enc);
@@ -23056,17 +23076,10 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_COMPARE_BY_ID: {
     TyKind rt = comp_recv_type(c, recv);
     if (ty_is_hash(rt) && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
-      int fresh = 0;
-      TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
-      const char *cbi_why = NULL;
-      if (fresh) {
-        int fa = 0; (void)call_args(nt, recv, &fa);
-        cbi_why = cbi_identity_refusal(c, id, recv, ht);
-        if (!cbi_why && fa > 1) cbi_why = "Hash.new takes one default here";
-      } else {
-        cbi_why = argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
-      }
-      if (cbi_why) {
+      const char *cbi_why = cplan_cbi_why(c, id, recv, rt, argc);
+      /* (an arm of a run-time name's dispatch raises NotImplementedError where it runs, emit_hash_compare_by_identity:
+         the rest of the program goes on) */
+      if (cbi_why && !nt_int(nt, id, "dyn_arm", 0)) {
         snprintf(buf, cap, "Hash#compare_by_identity (identity-keyed hashing): %s", cbi_why);
         why = buf;
       }

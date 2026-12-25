@@ -4224,7 +4224,7 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
       Repr selftyr = repr_of(c, id);
       TyKind selfty = selftyr.as_ty;
       int has_init = rac >= 1 && rav &&
-                     nt_kind(nt, rav[0]) != NK_SymbolNode;
+                     (nt_kind(nt, rav[0]) != NK_SymbolNode || nt_ref(nt, id, "block") >= 0);
       if (has_init) {
         /* an empty {} / [] seed defaults to StrPolyHash / a poly array, but the
            reduce RESULT may have inferred a different concrete variant (e.g.
@@ -4820,8 +4820,16 @@ void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (bn == 0) { buf_puts(cb, "0"); return; }
   int arm = step_arm_begin();
+  TyKind tt = repr_as_ty(c, bb[bn - 1]);
+  /* (a tail of no value, nil, or a call that always raises and so has no type, `v.sum` on an Integer: false, after
+     it runs) */
+  if (ty_is_nil_or_void(tt) || tt == TY_UNKNOWN) {
+    buf_puts(cb, "((void)(");
+    emit_expr(c, bb[bn - 1], cb);
+    buf_puts(cb, "), 0)");
+  }
   /* (a boxed value is tested by Ruby's truth rules even where the caller would read it raw) */
-  if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
+  else if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
   else emit_cond(c, bb[bn - 1], cb);
   step_arm_end(c, arm);
 }

@@ -2027,6 +2027,14 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      not the raw bytes pointer -- the `.method` capture's own arm above. */
   int strbuf_self = !bam_poly && method_call_param_shift(c, x->id, t2) &&
     repr_of_slot(c, scope_local(&c->scopes[t2], c->scopes[t2].pnames[0])).handle;
+  /* A builtin value the self slot has no kind for (a bignum, a Rational, a Range, a Float, a Time), bound to a method
+     that takes its self boxed (Object's, Numeric's): the Method keeps the whole box, as a boxed Float's is kept */
+  int tc2 = c->scopes[t2].class_id;
+  int cell_self = !unproven && !bam_poly && !strbuf_self && tc2 >= 0 && c->classes[tc2].is_builtin_const &&
+                  !method_call_param_shift(c, x->id, t2) && infer_builtin_self(c, tc2) == TY_POLY &&
+                  rr.as_ty != TY_STRING && !ty_is_object(ot) && !ty_is_array(rr.as_ty) && !ty_is_hash(rr.as_ty) &&
+                  rr.as_ty != TY_NIL && rr.as_ty != TY_POLY && rr.as_ty != TY_UNKNOWN &&
+                  (rr.kind == RK_BOXED || (rr.as_ty != TY_BOOL && rr.as_ty != TY_SYMBOL && rr.as_ty != TY_INT));
   if (unproven && !bam_poly) {
     /* the boxed obj answers the instance test; the self it keeps is the
        same value in the ABI's own form -- a scalar kind's payload, an
@@ -2047,13 +2055,14 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   else if (bam_poly) { self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1; }
   else if (strbuf_self) { self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1; self_box_ty = TY_STRING; }
   else if (rr.as_ty == TY_STRING) { self_kind = "SP_BM_SELF_STR"; self_is_str = 1; self_rooted = 1; }
-  else if ((ty_is_object(ot) || needs_root(rr.as_ty)) && rr.kind != RK_BOXED && rr.kind != RK_VOBJ) {
+  else if (!cell_self && (ty_is_object(ot) || needs_root(rr.as_ty)) && rr.kind != RK_BOXED && rr.kind != RK_VOBJ) {
     self_kind = "SP_BM_SELF_OBJ"; self_rooted = 1;
     if (ty_is_array(rr.as_ty) || ty_is_hash(rr.as_ty)) self_box_ty = rr.as_ty;
   }
   else if (rr.as_ty == TY_BOOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_BOOL";
   else if (rr.as_ty == TY_SYMBOL && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_SYM";
   else if (rr.as_ty == TY_INT && rr.kind != RK_BOXED) self_kind = "SP_BM_SELF_INT";
+  else if (cell_self) self_kind = "SP_BM_SELF_RBVAL";
   else return 0;
   /* The constructor allocates: hold the fresh `obj` (`...bind(C.new)`)
      in a rooted C temporary across it, or the only reference can be
@@ -2102,8 +2111,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
        Integer bound into an Object reopening keeps SP_BM_SELF_INT, a
        class value its class record (self_cls below carries its id) */
     snprintf(self_kind_expr, sizeof self_kind_expr,
-      "(_t%d.tag == SP_TAG_INT ? SP_BM_SELF_INT : _t%d.tag == SP_TAG_BOOL ? SP_BM_SELF_BOOL : _t%d.tag == SP_TAG_SYM ? SP_BM_SELF_SYM : _t%d.tag == SP_TAG_CLASS ? SP_BM_SELF_CLASS : _t%d.tag == SP_TAG_FLT ? SP_BM_SELF_RBVAL : SP_BM_SELF_OBJ)",
-      tchk, tchk, tchk, tchk, tchk);
+      "(_t%d.tag == SP_TAG_INT ? SP_BM_SELF_INT : _t%d.tag == SP_TAG_BOOL ? SP_BM_SELF_BOOL : _t%d.tag == SP_TAG_SYM ? SP_BM_SELF_SYM : _t%d.tag == SP_TAG_CLASS ? SP_BM_SELF_CLASS : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? SP_BM_SELF_RBVAL : SP_BM_SELF_OBJ)",
+      tchk, tchk, tchk, tchk, tchk, tchk);
     self_kind = self_kind_expr;
   }
   if (bam_poly) {
@@ -2115,15 +2124,20 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
     buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                 " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", bt, bt, bt, tbr);
   }
+  else if (cell_self) {
+    int tb = ++g_tmp;
+    emit_root_boxed_node(c, argv[0], tb, " ", b);
+    buf_printf(b, "void *_t%d = sp_bm_rbval_cell(_t%d); SP_GC_ROOT(_t%d); ", bt, tb, bt);
+  }
   else {
     int tcell = -1;
     if (poly_self && tchk >= 0) {
-      /* a boxed Float keeps its whole box in an sp_RbVal cell: no word in
-         the self slot carries a double. The constructor's own alloc may
+      /* a boxed Float or bignum keeps its whole box in an sp_RbVal cell: no
+         word in the self slot carries a double, nor a bignum's tag. The constructor's own alloc may
          collect, so the cell rides a rooted temp across it. */
       tcell = ++g_tmp;
-      buf_printf(b, "void *_t%d = _t%d.tag == SP_TAG_FLT ? sp_bm_rbval_cell(_t%d) : (void *)NULL; SP_GC_ROOT(_t%d); ",
-                 tcell, tchk, tchk, tcell);
+      buf_printf(b, "void *_t%d = _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? sp_bm_rbval_cell(_t%d) : (void *)NULL; SP_GC_ROOT(_t%d); ",
+                 tcell, tchk, tchk, tchk, tcell);
     }
     buf_printf(b, "void *_t%d = (void *)(", bt);
     if (tchk >= 0) {
@@ -2134,8 +2148,8 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
            the SP_BM_SELF_CLASS convention (a name where only the name
            identifies it, NULL under the class id self_cls carries); a
            nil NULL, as a nil self reads as nil */
-        buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
-                   tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
+        buf_printf(b, "(_t%d.tag == SP_TAG_BOOL ? (void *)(sp_int)_t%d.v.b : _t%d.tag == SP_TAG_INT || _t%d.tag == SP_TAG_SYM ? (void *)_t%d.v.i : _t%d.tag == SP_TAG_FLT || _t%d.tag == SP_TAG_BIGINT ? _t%d : _t%d.tag == SP_TAG_CLASS ? (_t%d.cls_id == SP_CLASS_BY_NAME ? (void *)_t%d.v.s : (void *)NULL) : _t%d.tag == SP_TAG_NIL ? (void *)NULL : (void *)_t%d.v.p)",
+                   tchk, tchk, tchk, tchk, tchk, tchk, tchk, tcell, tchk, tchk, tchk, tchk, tchk);
       else
         emit_unbox_repr(c, repr_rendered(c, ot_self, ot_self_handle), _rn, b);
     }

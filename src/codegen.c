@@ -1955,6 +1955,12 @@ static void emit_int_expr_ex(Compiler *c, int node, int strict, Buf *b) {
      went into the slot without: a Rational truncates toward zero, and a
      Complex answers its real part only when its imaginary part is an exact
      zero (sp_complex_to_int). */
+  /* (the program's own #to_int, where it gives the class one) */
+  if (node_num_own_to_int(c, node)) {
+    g_conv.emitted++;
+    buf_puts(b, "sp_poly_arg_int_chk("); emit_boxed(c, node, b); buf_puts(b, ")");
+    return;
+  }
   if (repr_as_ty(c, node) == TY_RATIONAL) {
     int tq = ++g_tmp;
     buf_printf(b, "({ sp_Rational _t%d = ", tq); emit_expr(c, node, b);
@@ -2125,13 +2131,15 @@ void emit_int_expr_nilable(Compiler *c, int node, Buf *b) {
   emit_int_expr_ex(c, node, 0, b);
 }
 
+static int prog_num_own_to_int(Compiler *c, const char *cn);
 /* A Range endpoint in an index: the one Integer slot where nil is not the
    TypeError the strict arms raise but an absent bound -- `s[nil..]` and
    `s[ix..]` on a missed `index` are both the beginless Range covering the
    whole receiver. `none` is the bound the arm already uses for the endpoint
    the literal omits (0 for a begin, -1 or the length for an end), so the
-   written-out `s[nil..]` and the omitted `s[..]` take the same path (#4896). */
-void emit_int_expr_bound(Compiler *c, int node, const char *none, Buf *b) {
+   written-out `s[nil..]` and the omitted `s[..]` take the same path (#4896).
+   `other` is the Range's other end, -1 for none. */
+void emit_int_range_end(Compiler *c, int node, int other, const char *none, Buf *b) {
   if (repr_as_ty(c, node) == TY_NIL) {   /* the literal, and anything typed nil */
     buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_printf(b, "), (sp_int)(%s))", none);
     return;
@@ -2149,10 +2157,14 @@ void emit_int_expr_bound(Compiler *c, int node, const char *none, Buf *b) {
     int tn = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tn);
     emit_expr(c, node, b);
-    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_int)(%s) : sp_poly_arg_int_chk(_t%d); })", tn, none, tn);
+    buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? (sp_int)(%s) : %s(_t%d); })", tn, none,
+               other >= 0 && repr_as_ty(c, other) != TY_NIL && prog_num_own_to_int(c, "Complex") ? "sp_poly_range_end_int" : "sp_poly_arg_int_chk", tn);
     return;
   }
   emit_int_expr_ex(c, node, 1, b);
+}
+void emit_int_expr_bound(Compiler *c, int node, const char *none, Buf *b) {
+  emit_int_range_end(c, node, -1, none, b);
 }
 
 
@@ -2178,7 +2190,7 @@ void emit_to_int_expr(Compiler *c, int node, Buf *b) {
    (sp_poly_seed_arg) or typed, where a C long slot raises. */
 void emit_seed_expr(Compiler *c, int node, Buf *b) {
   Repr r = repr_of(c, node);
-  if (r.kind == RK_BOXED) {
+  if (r.kind == RK_BOXED || node_num_own_to_int(c, node)) {
     buf_puts(b, "sp_poly_seed_arg("); emit_boxed(c, node, b); buf_puts(b, ")");
   }
   else if (r.big) {
@@ -18602,12 +18614,66 @@ static const char *const root_conv_names[] = { "to_int", "to_str", "to_path" };
 /* sp_root_conv_fn: a builtin value's conversion (main's and Object.new's included) through the roots' method, which
    CRuby's lookup reaches from a class with none of its own; a top-level def that reads self only on main, whose self
    its lowering takes */
+/* "self is of a class the reopening gave conv to", where Object's method conv was moved from a guard class's
+   reopening (`class Rational; def to_int`); 0, with nothing written, for a method of the roots' own */
+/* " && (the marks)" where the class g has the moved def's method only from a point of the program on: its branches
+   each test a mark (desugar_builtin_reopen_methods) */
+static void emit_reopen_ran_test(Compiler *c, const char *conv, const char *g, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int mi = root_conv_arm_method(c, -1, conv), n = 0, nb = 0;
+  const int *body = nt_arr(nt, nt_ref(nt, c->scopes[mi].def_node, "body"), "body", &nb);
+  Buf t = {0};
+  for (int f = nb ? body[0] : -1; f >= 0 && nt_kind(nt, f) == NK_IfNode; f = nt_ref(nt, f, "subsequent")) {
+    int pred = nt_ref(nt, f, "predicate"), marked = nt_kind(nt, pred) == NK_AndNode, ac = 0;
+    const int *av = nt_call_args(nt, marked ? nt_ref(nt, pred, "left") : pred, &ac);
+    if (ac != 1 || !sp_streq(nt_str(nt, av[0], "name") ? nt_str(nt, av[0], "name") : "", g) || nt_int(nt, f, "mo_builtin", 0)) continue;
+    if (!marked) { free(t.p); return; }
+    av = nt_call_args(nt, nt_ref(nt, pred, "right"), &ac);
+    buf_printf(&t, "%s", n++ ? " || " : "");
+    buf_puts(&t, "sp_poly_truthy("); emit_boxed(c, av[0], &t); buf_puts(&t, ")");
+  }
+  if (n) buf_printf(b, " && (%s)", t.p);
+  free(t.p);
+}
+static int emit_root_conv_guard(Compiler *c, const char *conv, Buf *b) {
+  static const char *const G[] = { "Regexp", "Proc", "Date", "DateTime", "Rational", "Complex", NULL };
+  if (!root_guard_marked(c, conv)) return 0;
+  int n = 0;
+  for (int g = 0; G[g]; g++) {
+    if (!root_guard_admits(c, comp_core_class(c, CORE_OBJECT), conv, G[g])) continue;
+    if (n++) buf_puts(b, " || ");
+    buf_puts(b, "(");
+    emit_poly_isa_test(c, G[g], -1, "self", 0, b);
+    emit_reopen_ran_test(c, conv, G[g], b);
+    buf_puts(b, ")");
+  }
+  return n;
+}
+/* Does the program give builtin class cn (Rational, Complex) a #to_int of its own? */
+static int prog_num_own_to_int(Compiler *c, const char *cn) {
+  return root_conv_arm_method(c, -1, "to_int") >= 0 && root_guard_marked(c, "to_int") &&
+         root_guard_admits(c, comp_core_class(c, CORE_OBJECT), "to_int", cn);
+}
+int node_num_own_to_int(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  return (t == TY_RATIONAL || t == TY_COMPLEX) && prog_num_own_to_int(c, t == TY_RATIONAL ? "Rational" : "Complex");
+}
+int node_may_own_to_int(Compiler *c, int node) {
+  return node_num_own_to_int(c, node) || (repr_of(c, node).kind == RK_BOXED &&
+                                          (prog_num_own_to_int(c, "Rational") || prog_num_own_to_int(c, "Complex")));
+}
 static void emit_root_conv_fn(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal sp_root_conv_rt(int which, sp_RbVal self, int *found) {\n  *found = 1; switch (which) {\n");
   for (int w = 0; w < 3; w++) {
     int rm = root_conv_arm_method(c, -1, root_conv_names[w]);
     if (rm < 0) continue;
+    /* (3: a Rational's or Complex's own #to_int, which the runtime asks apart from the roots': those have the
+       builtin's ahead of Object's) */
+    if (!w && (prog_num_own_to_int(c, "Rational") || prog_num_own_to_int(c, "Complex"))) buf_puts(b, "    case 3:\n");
     buf_printf(b, "    case %d: { ", w);
+    Buf gb = {0};
+    if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
+    free(gb.p);
     if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
       buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
     buf_puts(b, "sp_RbVal r = ");

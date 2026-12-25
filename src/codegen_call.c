@@ -33991,11 +33991,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         int en = 0; const int *elems = nt_arr(nt, urecv, "elements", &en);
         int tr = ++g_tmp;
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tr, " ");
-        for (int a = 0; a < uargc; a++) {
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", tr); emit_boxed(c, uargv[a], b); buf_puts(b, "); ");
-        }
+        /* the receiver's elements run first, as CRuby evaluates them; a splat spreads */
         for (int e = 0; e < en; e++) {
+          if (emit_poly_concat_splat(c, tr, elems[e], b)) { buf_puts(b, " "); continue; }
           buf_printf(b, "sp_PolyArray_push(_t%d, ", tr); emit_boxed(c, elems[e], b); buf_puts(b, "); ");
+        }
+        for (int a = 0; a < uargc; a++) {
+          buf_printf(b, "sp_PolyArray_insert(_t%d, %d, ", tr, a); emit_boxed(c, uargv[a], b); buf_puts(b, "); ");
         }
         buf_printf(b, "_t%d; })", tr);
         return;

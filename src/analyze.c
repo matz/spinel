@@ -16087,6 +16087,7 @@ typedef struct {
   int *stream_kind_cids[ES_N];
   int stream_kind_n[ES_N];
   int root_init, root_n, *root_cids;   /* the classes enum_root_split asks */
+  int noted_default_procs;             /* demr_note_default_procs has run */
 } DemrPass;
 
 static int demr_name_has_top_or_alias(Compiler *c, const char *nm) {
@@ -16432,6 +16433,22 @@ static int demr_recv_may_be_enumerator(Compiler *c, int recv) {
   return cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR);
 }
 
+/* Does the program write default_proc= on local lv? The pass's first ask flags each such local in one walk */
+static int demr_gets_default_proc(Compiler *c, DemrPass *ctx, const LocalVar *lv) {
+  const NodeTable *nt = c->nt;
+  if (ctx->noted_default_procs) return lv->gets_default_proc;
+  ctx->noted_default_procs = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    int recv = nt_ref(nt, id, "receiver");
+    if (!cn || !sp_streq(cn, "default_proc=") || recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
+    const char *rn = nt_str(nt, recv, "name");
+    Scope *sc = comp_scope_of(c, recv);
+    LocalVar *w = rn && sc ? scope_local(sc, rn) : NULL;
+    if (w) w->gets_default_proc = 1;
+  }
+  return lv->gets_default_proc;
+}
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -17020,11 +17037,16 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
         const char *dvn = nt_str(nt, drc, "name");
         LocalVar *dlv = (dsc && dvn) ? scope_local(dsc, dvn) : NULL;
         /* (a parameter, or a local every write of which is an empty Hash: a block's parameter an inlined body
-           binds is given a value that is no Hash of its own) */
-        if (dlv && dlv->type == TY_UNKNOWN && demr_recv_ty(c, rty) == TY_UNKNOWN &&
-            (dlv->is_param || local_all_writes_empty_hash_or_new(c, dsc, dvn))) {
-          lv_set_type(dlv, TY_SYM_POLY_HASH);
-          *changed = 1;
+           binds is given a value that is no Hash of its own. A Hash.new with a default or a block counts where
+           the local gets default_proc=, as a Hash of any keys: a store by another name may give it one) */
+        if (dlv && dlv->type == TY_UNKNOWN && demr_recv_ty(c, rty) == TY_UNKNOWN) {
+          TyKind dt = dlv->is_param || local_all_writes_empty_hash_or_new(c, dsc, dvn) ? TY_SYM_POLY_HASH
+                      : local_all_writes_hash_new_or_empty(c, dsc, dvn) && demr_gets_default_proc(c, ctx, dlv)
+                        ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+          if (dt != TY_UNKNOWN) {
+            lv_set_type(dlv, dt);
+            *changed = 1;
+          }
         }
       }
       return 1;

@@ -319,6 +319,7 @@ typedef struct {
   const FxClass *bowner;  /* a builtin method: the owner that the lookup found when the value was made, or NULL */
   int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
   unsigned char waiter_pid; /* unbound Method#unbind of a Process.detach waiter's #pid */
+  int own_init;       /* an initialize that CRuby has below the owner found here (fx_init_below) */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
 

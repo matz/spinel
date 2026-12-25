@@ -1,3 +1,4 @@
+# spinel: int64
 # Time.new(string): precision:, a zone with seconds, a date with only a zone, and what each bad string raises
 def e(n)
   t = yield

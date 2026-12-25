@@ -4249,6 +4249,7 @@ void emit_proc_ret_unbox(Compiler *c, TyKind rty, Buf *b) {
      they took the generic pointer cast at the end -- casting a pointer to a
      struct, which does not compile. The hash variants were missing too, and
      those read another variant's layout silently (#3998). */
+  if (rty == TY_BIGINT) { emit_unbox_nilable_text(c, rty, "_sp_proc_poly_ret", b); return; }
   emit_unbox_text(c, rty, "_sp_proc_poly_ret", b);
 }
 
@@ -28777,6 +28778,178 @@ void emit_call(Compiler *c, int id, Buf *b) {
   class_arg_leave(saved);
 }
 
+/* Is node n a Bignum pointer that can be NULL, a nil? */
+int bigint_node_may_nil(Compiler *c, int n) {
+  if (n < 0) return 0;
+  Repr r = repr_of(c, n);
+  return r.big && r.may_nil && nn_bigint_can_be_nil(c->nt, n);
+}
+/* Does nil answer the name, so that a nil receiver is no NoMethodError? */
+static int bigint_nil_answers(Compiler *c, int id, const char *nm) {
+  static const char *const own[] = { "&", "|", "^", "=~", "to_a", "to_h", "to_i", "to_f", "to_r", "to_c", "rationalize", NULL };
+  return str_in(nm, own) || builtin_object_method_known(nm) || cplan_nil_program_responds(c, id, nm, 1) >= 0;
+}
+/* What a NULL operand of a call does: raise ahead of the typed emission, or
+   take the boxed dispatch. Only an answer true or false takes the dispatch:
+   its two sides then have one C type. */
+typedef enum { BNS_NONE, BNS_NO_METHOD, BNS_ARITY, BNS_COERCE, BNS_INDEX, BNS_ZERO, BNS_BOXED } BigintNilSplit;
+/* Can receiver n be held in a temp of its own type ahead of the argument? */
+static int bigint_split_holds(Compiler *c, int n) {
+  Repr r = repr_of(c, n);
+  return r.big || (ty_is_int_or_float(r.as_ty) && r.kind != RK_OPT && r.kind != RK_BOXED) || (ty_is_array(r.as_ty) && r.kind == RK_PTR);
+}
+static BigintNilSplit bigint_nil_split_kind(Compiler *c, int id, int recv_done, int *operand, const char **name) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "bx_name");   /* (a call rewritten onto a builtin's copy: the name the program wrote) */
+  if (!nm) nm = cplan_call_name(nt, id);
+  int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
+  /* (these read a NULL as nil themselves) */
+  if (!nm || sp_streq(nm, "<=>") || sp_streq(nm, "!") || sp_streq(nm, "nil?") || recv < 0 || nt_safe_nav(nt, id) || nt_int(nt, id, "nil_split_kept", 0) ||
+      (args >= 0 && nt_args_has_splat(nt, args))) return BNS_NONE;
+  *name = nm;
+  int boxed = repr_as_ty(c, id) == TY_BOOL && nt_ref(nt, id, "block") < 0;
+  if (!recv_done && bigint_node_may_nil(c, recv)) {
+    *operand = recv;
+    if (!bigint_nil_answers(c, id, nm)) return BNS_NO_METHOD;
+    if (is_to_i_name(nm) && repr_of(c, id).big) return BNS_ZERO;
+    if (is_to_s_name(nm) && args >= 0) return BNS_ARITY;
+    /* Not nil's own answer, true or false: the call is typed a Bignum, which has no room for it. */
+    if (is_bit_op(nm) && repr_of(c, id).big) return BNS_NO_METHOD;
+    return boxed ? BNS_BOXED : BNS_NONE;
+  }
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc != 1 || !bigint_node_may_nil(c, argv[0])) return BNS_NONE;
+  TyKind rt = repr_as_ty(c, recv);
+  /* The split evaluates the argument ahead of a receiver it does not hold. */
+  if (!recv_done && !bigint_split_holds(c, recv) &&
+      (subtree_has_side_effect(c, recv) || subtree_has_side_effect(c, argv[0]))) return BNS_NONE;
+  *operand = argv[0];
+  if (ty_is_numeric(rt) && (is_arith_op(nm) || is_int_bit_op(nm))) return BNS_COERCE;
+  if (ty_is_array(rt) && sp_streq(nm, "[]")) return BNS_INDEX;
+  return boxed && (is_cmp_op(nm) || is_eq_or_ne(nm) || sp_streq(nm, "===") || sp_streq(nm, "eql?") || sp_streq(nm, "equal?"))
+         ? BNS_BOXED : BNS_NONE;
+}
+static void emit_bigint_nil_arm(Compiler *c, int id, Buf *b) {
+  Buf pre = {0}, val = {0}, *sv = cg_pre_capture(&pre);
+  emit_call(c, id, &val);
+  cg_pre_restore(sv);
+  buf_puts(b, "({ ");
+  buf_drain_to(&pre, b);
+  buf_printf(b, "%s; })", val.p ? val.p : "0");
+  free(val.p);
+}
+/* Declare a temp holding node n's value, which `val` evaluates. */
+static void emit_bigint_split_temp(Compiler *c, int n, int t, const char *val, Buf *b) {
+  Repr r = repr_of(c, n);
+  emit_ctype(c, r.big ? TY_BIGINT : r.as_ty, b);
+  buf_printf(b, " _t%d = %s; ", t, val ? val : "0");
+  if (r.kind == RK_PTR) buf_printf(b, "SP_GC_ROOT(_t%d); ", t);
+}
+static int bigint_split_literal(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  return k == NK_IntegerNode || k == NK_FloatNode || k == NK_TrueNode || k == NK_FalseNode;
+}
+/* The leading arguments, each evaluated once into a temp both arms read: an arm emitting an argument of its own
+   doubles the C at every level of a nested call. Writes the temps to `temps` (0: a literal) and returns how many
+   arguments it took; it stops at the first one it cannot hold, which keeps the order. */
+static int emit_bigint_split_args(Compiler *c, int argc, const int *argv, int *temps, int max, Buf *b) {
+  int i = 0;
+  for (; i < argc && i < max; i++) {
+    temps[i] = 0;
+    if (bigint_split_literal(c, argv[i])) continue;
+    Repr r = repr_of(c, argv[i]);
+    if (!bigint_split_holds(c, argv[i]) && !(r.as_ty == TY_BOOL && r.kind != RK_BOXED && r.kind != RK_OPT)) break;
+    Buf pre = {0}, *sv = cg_pre_capture(&pre);
+    Buf val = expr_buf(c, argv[i]);
+    cg_pre_restore(sv);
+    buf_drain_to(&pre, b);
+    temps[i] = ++g_tmp;
+    emit_bigint_split_temp(c, argv[i], temps[i], val.p, b);
+    free(val.p);
+  }
+  return i;
+}
+/* The arguments of a call whose receiver is nil that no temp holds, run ahead of the raise. */
+static void emit_bigint_nil_args(Compiler *c, int argc, const int *argv, Buf *b) {
+  for (int i = 0; i < argc; i++) {
+    /* Not only one with a side effect: `1 / n` has none and can raise. */
+    if (nt_kind(c->nt, argv[i]) == NK_KeywordHashNode || bigint_split_literal(c, argv[i])) continue;
+    Buf pre = {0}, val = {0}, *sv = cg_pre_capture(&pre);
+    emit_expr_for_effect(c, argv[i], &val);
+    cg_pre_restore(sv);
+    buf_puts(b, "{ ");
+    buf_drain_to(&pre, b);
+    buf_printf(b, "(void)(%s); } ", val.p ? val.p : "0");
+    free(val.p);
+  }
+}
+/* A call on or with a Bignum that may be nil (its NULL): nil's own answer or
+   error for the NULL, the typed emission for the rest. */
+enum { BIGINT_SPLIT_ARGS = 4 };
+static int g_bigint_split_id = -1, g_bigint_split_done;   /* the call re-entered, and whether its argument is past the test too */
+static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
+  int again = g_bigint_split_id == id;
+  if ((again && g_bigint_split_done) || g_subdispatch_id == id || g_argov.n + 2 + BIGINT_SPLIT_ARGS >= MAX_ARG_OVERRIDE) return 0;
+  int n = -1;
+  const char *nm = NULL;
+  BigintNilSplit k = bigint_nil_split_kind(c, id, again, &n, &nm);
+  if (k == BNS_NONE) return 0;
+  int recv = nt_ref(c->nt, id, "receiver"), held = n != recv && !again && bigint_split_holds(c, recv);
+  if (held) {
+    int tr = ++g_tmp;
+    Buf rv = expr_buf(c, recv);
+    buf_puts(b, "({ ");
+    emit_bigint_split_temp(c, recv, tr, rv.p, b);
+    free(rv.p);
+    view_bind_temp(recv, tr);
+  }
+  int t = ++g_tmp, svb = g_bigint_split_id, svd = g_bigint_split_done, svs = g_subdispatch_id;
+  /* Not hoisted: the operand's prelude would run ahead of the receiver held above. */
+  Buf opre = {0}, *svp = cg_pre_capture(&opre);
+  Buf ov = expr_buf(c, n);
+  cg_pre_restore(svp);
+  buf_puts(b, "({ ");
+  buf_drain_to(&opre, b);
+  buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, ov.p ? ov.p : "NULL", t);
+  free(ov.p);
+  int argc; const int *argv = nt_call_args(c->nt, id, &argc);
+  int atemps[BIGINT_SPLIT_ARGS], nheld = n == recv ? emit_bigint_split_args(c, argc, argv, atemps, BIGINT_SPLIT_ARGS, b) : 0, abound = 0;
+  if (k == BNS_NO_METHOD || k == BNS_ARITY) {
+    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) { ", t);
+    emit_bigint_nil_args(c, argc - nheld, argv + nheld, b);
+    if (k == BNS_NO_METHOD) buf_printf(b, "sp_nil_recv(\"%s\"); } ", nm);
+    else buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given %d, expected 0)\"); } ", argc);
+  }
+  else if (k == BNS_COERCE)
+    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"nil can't be coerced into %s\"); ", t,
+               repr_as_ty(c, recv) == TY_FLOAT ? "Float" : "Integer");
+  else if (k == BNS_INDEX)
+    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", t);
+  else buf_printf(b, "SP_LIKELY(_t%d != NULL) ? ", t);
+  g_bigint_split_id = id; g_bigint_split_done = n != recv;
+  for (int i = 0; i < nheld; i++)
+    if (atemps[i]) { view_bind_temp(argv[i], atemps[i]); abound++; }
+  view_bind_temp(n, t);
+  emit_bigint_nil_arm(c, id, b);
+  view_unbind(g_argov.n - 1);
+  if (k == BNS_ZERO) buf_puts(b, " : sp_bigint_new_int(0)");
+  if (k == BNS_BOXED) {
+    buf_puts(b, " : ");
+    view_bind(n, "sp_box_nil()");
+    int vw = view_push(c, n, TY_POLY);
+    g_subdispatch_id = id;
+    emit_bigint_nil_arm(c, id, b);
+    g_subdispatch_id = svs;
+    view_pop(c, vw);
+    view_unbind(g_argov.n - 1);
+  }
+  while (abound-- > 0) view_unbind(g_argov.n - 1);
+  g_bigint_split_id = svb; g_bigint_split_done = svd;
+  buf_puts(b, "; })");
+  if (held) { view_unbind(g_argov.n - 1); buf_puts(b, "; })"); }
+  return 1;
+}
+
 /* A marked remove_const (an_const_removals): the value, the flag cleared
    (the slot keeps the value rooted) */
 /* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
@@ -28933,6 +29106,7 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }
+  if (emit_bigint_nil_split(c, id, b)) return;
   if (emit_pinned_vis_raise(c, id, b)) return;
   if (emit_forwarding_vis_guard(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;

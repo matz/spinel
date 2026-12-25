@@ -490,8 +490,8 @@ module JSON
   # A State's generate answers the io it was given, or the String; with no io
   # only the String. One the program defines may answer something else.
   def self.__text(s) # :nodoc:
-    return s if s.is_a?(String)
-    raise NotImplementedError, "a JSON::State generate that answers no String is not supported in Spinel's json"
+    raise NotImplementedError, "a JSON::State generate that answers no String is not supported in Spinel's json" unless s.is_a?(String)
+    Kernel.String(s)   # (the same String, typed as one: it asks no to_s, which the program may define)
   end
 
   def self.fast_generate(obj, opts = nil)

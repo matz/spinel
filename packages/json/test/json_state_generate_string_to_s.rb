@@ -10,3 +10,10 @@ p JSON.pretty_generate([true], {})
 state = JSON::State.new(space: " ")
 p JSON.generate([true], state)
 p JSON.pretty_generate([true], state)
+
+# Nor is a String() of the program's own.
+module Kernel
+  def String(x) = "mine"
+end
+p JSON.generate([1], {})
+p JSON.pretty_generate([1], {})

@@ -41,3 +41,27 @@ m = :tap_it
 p k.new.send(m) { @n - 1 }
 twice = proc { @n * 2 }
 p k.new.tap_it(&twice)
+
+# The call that runs the block is itself the receiver of a call of the method.
+class Chained
+  attr_reader :n
+
+  def initialize(n) = @n = n
+
+  def f(stop = false, &b)
+    return n if stop
+    instance_exec(&b).f(true) { 2 }
+  end
+
+  def g(&b) = instance_exec(&b).h { Chained.new(n + 1) }
+
+  def h(&b)
+    r = instance_exec(&b)
+    return r.g { 7 } if n > 100
+    r
+  end
+end
+
+p Chained.new(1).f { Chained.new(n + 4) }
+p Chained.new(1).g { Chained.new(n + 4) }.n
+[Chained.new(3), nil].each { |c| p c.f { Chained.new(n * 2) } if c }

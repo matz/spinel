@@ -12368,6 +12368,25 @@ static int ct_main_own(Compiler *c, int id, const char *name) {
 static int ct_on_main(Compiler *c, int id, const char *name) {
   return ct_runs_on_main(c, id) && ct_main_own(c, id, name) == 1;
 }
+/* May self of an instance method of class k find its own method of `name`, ahead of Object's: k or a class below it
+   holds one by any road the tables know (a def, an accessor, an alias, a mixin), or a method of the name stands in
+   any class or module of the program but Object (a singleton def on one object too)? */
+static int ct_below_answers(Compiler *c, int k, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
+    const Scope *t = &c->scopes[si];
+    if (t->is_cmethod || (t->class_id >= 0 && t->class_id != oc && t->class_id != c->toplevel_class)) return 1;
+  }
+  mtab_enter(c);   /* (the plan's own read: the tables of k and of each class below it) */
+  int found = 0;
+  for (int a = 0; a < c->nclasses && !found; a++) {
+    if (a != k && !is_descendant(c, a, k)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    found = call_target(c, -1, a, name, 0, &ml) >= 0 || ml.kind == ML_ATTR;
+  }
+  mtab_leave(c);
+  return found;
+}
 /* Does call id, at a load point, run on main (ct_runs_on_main) where an
    undef of `name` on main's singleton stops the lookup
    (elab_main_singleton_at's ELAB_STOP): no method of Object's chain nor a
@@ -12389,13 +12408,18 @@ static int ct_main_stopped(Compiler *c, int id, const char *name) {
     LoadPoint p = elab_point_of(c, id);
     int s = p.region >= 0 ? elab_main_singleton_at(c, name, p, &d) : ELAB_UNKNOWN;
     if (framed) elab_plan_leave(c);
-    stop = s == ELAB_STOP || (s == ELAB_NO && cplan_undef_before(c, id, -1, name));
+    stop = s == ELAB_STOP || (s == ELAB_NO && (cplan_undef_before(c, id, -1, name) ||
+                                               cplan_undef_before(c, id, comp_core_class(c, CORE_OBJECT), name)));
   }
   /* (or an undef in a module main extends or Object includes or prepends: the main-chain fact's stop. It holds for a
      top-level def's call too, whose self is its caller's, main or another object, both of which the fact asks) */
   if (!stop) {
     const Scope *s = comp_scope_of(c, id);
     stop = s && s->class_id < 0 && !s->is_cmethod && cplan_main_chain_step(c, id, name) == EMC_STOP;
+    /* (or, in an instance method of a class, an undef in Object that the record places before every run of the
+       call: the top-level def is Object's method, so no object's lookup finds it there) */
+    if (!stop && s && !s->is_cmethod && ct_self_of_method(c, id, s))
+      stop = cplan_undef_before(c, id, comp_core_class(c, CORE_OBJECT), name) && !ct_below_answers(c, s->class_id, name);
   }
   if (!stop) return 0;
   /* (a program method_missing main reaches, its singleton's or Object's,
@@ -15795,7 +15819,12 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
      method of the program's nor a builtin's answers it) */
   if (!cr && ct_main_stopped(c, id, name)) {
     if (anon) *anon = -1;
-    cm_self_name(c, -1, self_text, cap);
+    /* (in an instance method, self is an object: the run time names it, from an empty text) */
+    if (ct_runs_on_main(c, id)) cm_self_name(c, -1, self_text, cap);
+    else {
+      if (cap) self_text[0] = '\0';
+      if (!nt_vcall(nt, id)) return CM_NOMETHOD_SELF;
+    }
     return nt_vcall(nt, id) ? CM_NAMEERROR : CM_NOMETHOD;
   }
   int ci = cr ? cplan_const_recv_class(c, id, recv, NULL) : cplan_self_class(c, id);

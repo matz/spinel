@@ -23533,9 +23533,11 @@ int emit_self_undef_raise(Compiler *c, int id, Buf *b) {
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
   char self[160];
+  self[0] = '\0';
   int anon = -1, kind = cplan_missing(c, id, self, sizeof self, &anon);
   if (kind == CM_NONE) return 0;
-  emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
+  /* (a NameError with no self text, in an instance method: the run time describes self) */
+  emit_missing_raise(c, id, kind, NULL, kind == CM_NAMEERROR && anon < 0 && !self[0] ? NULL : self, -1, anon, NULL, id, b);
   return 1;
 }
 /* A constructor rejected at lookup still evaluates its operands. Its

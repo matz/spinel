@@ -3937,6 +3937,22 @@ static int poly_case_own_value_list(Compiler *c, const PolyTemps *T, const PolyK
   return to;
 }
 
+/* The program's root method as the dispatch's default (emit_poly_root_default),
+   which reads each keyword's value from the temp the dispatch evaluated it
+   into: the keyword hash has no temp of its own, and the call would run its
+   values again. */
+static int emit_poly_root_default_kw(Compiler *c, int id, int recv, const char *name, const PolyTemps *T,
+                                     const PolyKw *kw, int tr, Buf *b) {
+  int mark = g_argov.n;
+  for (int e = 0; kw->kwtmp && e < kw->kwn; e++) {
+    int v = nt_ref(c->nt, kw->kwels[e], "value");
+    if (v >= 0) bind_poly_arg_temp(c, v, kw->kwty[e], kw->kwtmp[e]);
+  }
+  int whole = emit_poly_root_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h, T->ret, T->tv, tr, b);
+  view_unbind(mark);
+  return whole;
+}
+
 /* The builtin `case` arms a poly dispatch with arguments writes after its
    class arms: an Array's index, push, unshift, pack, join, include?,
    index and intersect?, an IO's write, read and the rest, a Time's
@@ -4396,6 +4412,8 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       }
     if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
     buf_puts(b, " break;");
+    /* (the program's root method, an Object#push, is the whole default: no class answers the name ahead) */
+    int push_whole = 0;
     /* A Queue's timed push answers the queue, or nil when the wait for
        room timed out; the runtime names any other value's error */
     if (q_timed) {
@@ -4419,12 +4437,17 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        no arm claimed left the result at its nil initializer: `nil.push(1)`
        answered nil with nothing raised (#4485). A Queue is the one other
        builtin with a push, and sp_poly_shl owns it. */
-    else buf_printf(b, " default: if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
-                       " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", tv, tv, name, tv);
+    else {
+      buf_puts(b, " default:");
+      push_whole = emit_poly_root_default_kw(c, id, nt_ref(nt, id, "receiver"), name, T, kw, tr, b) == 2;
+      if (!push_whole)
+        buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
+                      " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", tv, tv, name, tv);
+    }
     /* push with other than one argument on a queue: SizedQueue#push(obj,
        non_block) is one push with a flag, and a count the queue does not
        take is its ArgumentError, named by its own range */
-    int q_flag = !q_timed && cop == CN_PUSH && argc != 1 && splat_a < 0;
+    int q_flag = !q_timed && !push_whole && cop == CN_PUSH && argc != 1 && splat_a < 0;
     if (q_flag) {
       int tq = ++g_tmp;
       buf_printf(b, " { sp_RbVal _t%d[%d] = {", tq, argc > 0 ? argc : 1);
@@ -4438,7 +4461,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (argc == 0) buf_puts(b, " sp_box_nil()");
       buf_printf(b, " }; sp_poly_queue_push_n(_t%d, %d, _t%d); }", tv, argc, tq);
     }
-    for (int a = 0; a < argc && !q_flag && !q_timed; a++) {
+    for (int a = 0; a < argc && !q_flag && !q_timed && !push_whole; a++) {
       if (nt_kind(nt, argv[a]) == NK_SplatNode) {
         int ti = ++g_tmp;
         buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_PolyArray_length(_t%d); _t%d++)"
@@ -4453,7 +4476,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
       if (kb) buf_puts(b, " }");
       free(ab.p);
     }
-    if (!q_timed) {
+    if (!q_timed && !push_whole) {
       if (ret == TY_POLY) buf_printf(b, " _t%d = _t%d;", tr, tv);
       buf_puts(b, " break;");
     }
@@ -4908,10 +4931,10 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
    `gen`, after the program's root method (an Object#[]) for every value no
    builtin answers the name for ahead of Object (emit_poly_root_default). */
 static void emit_poly_aref_default(Compiler *c, int id, int recv, const char *name, const PolyTemps *T,
-                                   const char *gen, Buf *b) {
+                                   const PolyKw *kw, const char *gen, Buf *b) {
   TyKind ret = T->ret;
   buf_puts(b, " default:");
-  if (emit_poly_root_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h, ret, T->tv, T->tr, b) == 2)
+  if (emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b) == 2)
     return;
   buf_printf(b, " _t%d = ", T->tr);
   if (ret == TY_POLY) buf_puts(b, gen);
@@ -5081,7 +5104,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     size_t dl_pos = b->len;   /* the builtin fallback below reads it */
     /* (the program's root method for the values no class answers ahead, the whole default where none does:
        cplan_root_default) */
-    int root_whole = emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, is_setter_val ? -1 : tr, b) == 2;
+    int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, is_setter_val ? -1 : tr, b) == 2;
     /* `replace` reaches this dispatch only because a user class owns the
        name; a String, Array or Hash receiver still has to be replaced
        rather than told it has no such method. Same shape as the to_i /
@@ -5399,7 +5422,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
              is_first ? "first" : "last", rv, cx.p ? cx.p : nx);
     free(cx.p);
     if (ret == TY_POLY) {
-      buf_printf(b, " default:%s _t%d = %s;%s break;", kwb.p ? kwb.p : "", tr, gen, kw_block ? " }" : "");
+      buf_puts(b, " default:");
+      if (emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) != 2)
+        buf_printf(b, "%s _t%d = %s;%s break;", kwb.p ? kwb.p : "", tr, gen, kw_block ? " }" : "");
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_FIRSTN, -1, TY_UNKNOWN, PC_SAME);
     }
     free(kwb.p);
@@ -5459,7 +5484,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
        was typed from the user arm alone has no room for it: unboxing an
        Array into a `const char *` slot is worse than the raise. */
     if (ret == TY_POLY) {
-      buf_printf(b, " default: _t%d = %s; break;", tr, gen);
+      buf_puts(b, " default:");
+      if (emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) != 2)
+        buf_printf(b, " _t%d = %s; break;", tr, gen);
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_KEYS, -1, TY_UNKNOWN, PC_SAME);
     }
     free(ab.p);
@@ -5476,13 +5503,15 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     else {
       emit_kwh_pos_hash(c, kw, 1, &mb);
     }
-    if (ret == TY_POLY)
-      buf_printf(b, " default: _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH); break;",
+    buf_puts(b, " default:");
+    int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) == 2;
+    if (!root_whole && ret == TY_POLY)
+      buf_printf(b, " _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH); break;",
                  tr, tv, mb.p ? mb.p : "sp_box_nil()");
     /* Never leave the switch without a default: with every user arm
        dropped as incompatible, an armless switch fell through and the
        call answered the result temp's zero initializer, silently. */
-    else buf_printf(b, " default: sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
+    else if (!root_whole) buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
     free(mb.p);
   }
   /* `x[a, b]` beside a user class's own two-argument `[]`: a String or
@@ -5499,7 +5528,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     }
     char gen[400];
     snprintf(gen, sizeof gen, "sp_poly_slice_or_call(_t%d, %s)", tv, ab2.p ? ab2.p : "sp_box_nil(), sp_box_nil()");
-    emit_poly_aref_default(c, id, recv, name, T, gen, b);
+    emit_poly_aref_default(c, id, recv, name, T, kw, gen, b);
     free(ab2.p);
   }
   /* cover?: no builtin but a Range has the method; a receiver of another
@@ -5533,7 +5562,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                db.p ? db.p : "sp_box_nil()");
     else
       snprintf(gen, sizeof gen, "sp_poly_index_poly(_t%d, %s)", tv, kb.p ? kb.p : "sp_box_nil()");
-    emit_poly_aref_default(c, id, recv, name, T, gen, b);
+    emit_poly_aref_default(c, id, recv, name, T, kw, gen, b);
     free(kb.p); free(db.p);
   }
   view_unbind(kwmark);

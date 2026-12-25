@@ -50,6 +50,7 @@ p s.each_with_index.map { |x, i| x * i }
 # a receiver known only at run time
 [s, [4, 5]].each do |r|
   r.each_entry { |x| 7 }
+  r.each_with_index { |x, i| 7 }
   p r.take_while { |x| x > 0 }
   p r.drop_while { |x| x > 3 }
   e = r.take_while
@@ -71,6 +72,7 @@ t = Pairs.new
 t.each_entry { |x| 7 }
 t.each_with_index { |x, i| 7 }
 t.each_with_object([]) { |x, a| 7 }
+[t, [4]].each { |r| r.each_with_index { |x, i| 7 } }
 
 # an each that stops at a true answer walks to its end
 class Asker

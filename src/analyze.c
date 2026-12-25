@@ -61834,24 +61834,29 @@ static int slot_widened_since(Compiler *c, const SlotTypesSnap *sn, int v) {
 }
 /* A copy of each_with_index counts after its yield (`yield x, i; i += 1`, builtins/enumerable.rb), so an each of the
    program's got the counter where CRuby hands it what the block answered. In a copy whose receiver is an object of
-   the program's the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a Range's walk reads no answer, and
-   one kept in a local would cost it the element read at the counter and box what the block pushes. */
+   the program's, or a boxed one that may be, the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a
+   Range's walk reads no answer, and one kept in a local would cost it the element read at the counter and box what
+   the block pushes. The walk of a class whose #each yields several values is bound to its helper
+   (enum_copy_each_bind). */
 static int desugar_ewi_block_answer(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  const char *const walks[] = { "each", enum_walk_helper(EW_ONE) };
   int ch = 0;
-  for (int id = an_calls_named_first(c, "each"), next; id >= 0; id = next) {
+  for (int w = 0; w < 2; w++) for (int id = an_calls_named_first(c, walks[w]), next; id >= 0; id = next) {
     next = an_calls_named_next(id);
     int blk = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
     int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n != 2 || nt_kind(nt, st[0]) != NK_YieldNode || nt_kind(nt, st[1]) != NK_LocalVariableOperatorWriteNode) continue;
+    /* (a parameter renamed into the copy is assigned first: `x = <the block's>`) */
+    int at = n == 3 && nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? 1 : 0;
+    if (n != at + 2 || nt_kind(nt, st[at]) != NK_YieldNode || nt_kind(nt, st[at + 1]) != NK_LocalVariableOperatorWriteNode) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0 || sc->nparams < 1) continue;
     LocalVar *p = scope_local(sc, sc->pnames[0]);
-    if (!p || !ty_is_object(p->type)) continue;
-    int y = st[0], count = st[1], base = nt->count;
-    int three[3] = { te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
-    nt_node_set_arr(nt, body, "body", three, 3);
+    if (!p || !(ty_is_object(p->type) || (p->type == TY_POLY && prog_defines_method_named(nt, "each")))) continue;
+    int first = st[0], y = st[at], count = st[at + 1], base = nt->count;
+    int four[4] = { first, te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
+    nt_node_set_arr(nt, body, "body", four + 1 - at, 3 + at);
     comp_stamp_nodes_from(c, base, id);
     scope_local_intern(&c->scopes[comp_scope_of(c, id)->idx], "__enum_v");
     ch = 1;

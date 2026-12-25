@@ -2217,6 +2217,16 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
+# Are the .rb files `stamp` recorded for `out` all there, and older? The scan of
+# the project leaves directories out (test/, build/, vendor/) that a program
+# may load a file from. True where it recorded none.
+def loaded_older?(stamp, out)
+  inputs = File.exist?(stamp) ? File.read(stamp) : ""
+  return true if inputs == ""
+  loaded = loaded_mtime(inputs)
+  loaded >= 0 && File.mtime(out).to_i > loaded
+end
+
 # Is `out` built from `inputs`, as `stamp` recorded them, and newer than all of
 # them, though some .rb file of the project or of a dependency is newer still?
 # The dates alone do not tell: a require resolves to another file, an old one,
@@ -2263,14 +2273,14 @@ def cmd_build(prj, targets, extra)
     stamp = File.join(bindir, ".#{t}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
     entry = File.join(prj.root, "bin/#{t}.rb")
+    inputs_stamp = File.join(bindir, ".#{t}.inputs")
     current = File.exist?(out) && extra == "" && had == mode
-    if current && File.mtime(out).to_i > need
+    if current && File.mtime(out).to_i > need && loaded_older?(inputs_stamp, out)
       puts "build #{t} (up to date)"
       next
     end
     # (read before the compile, so it names no file the compile did not see)
     inputs = build_inputs(prj, entry, out, extra)
-    inputs_stamp = File.join(bindir, ".#{t}.inputs")
     if current && built_from?(prj, out, inputs_stamp, inputs, native)
       puts "build #{t} (up to date)"
       next
@@ -2278,7 +2288,9 @@ def cmd_build(prj, targets, extra)
     puts "build #{t}"
     compile(prj, entry, out, extra)
     File.write(inputs_stamp, inputs)
-    File.write(stamp, mode)
+    # (flags of one build make another kind of binary, which a plain build does
+    # not reuse: --exceptions=abort links another runtime)
+    File.write(stamp, extra == "" ? mode : mode + " " + extra)
   end
 end
 

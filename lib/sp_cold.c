@@ -3850,6 +3850,7 @@ sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence);
 sp_RbVal sp_File_flock(sp_File *f, sp_int op);
 sp_int sp_File_fsync(sp_File *f);
 sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v);
+sp_int sp_poly_arg_int(sp_RbVal v);
 SP_NORETURN void sp_raise_nil_to_int(int of_wording);
 const char *sp_file_ftype(const char *path);
 sp_bool sp_file_readable(const char *path);
@@ -4373,14 +4374,13 @@ sp_RbVal sp_File_putc(sp_File *f, sp_RbVal v) {
     if (len) { SP_IO_OPEN(f); sp_File_put_char(f, bytes, len); }
     return v;
   }
+  /* anything else is converted as an Integer that a C int holds, before the
+     stream is looked at, and its low byte is written */
+  sp_int n = v.tag == SP_TAG_INT ? v.v.i : sp_poly_arg_int(v);
+  if (n > INT_MAX || n < INT_MIN)
+    sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)n, n < 0 ? "small" : "big"));
   SP_IO_OPEN(f);
-  if (v.tag == SP_TAG_INT) sp_File_put_byte(f, (int)(v.v.i & 0xff));
-  /* anything else is no character: CRuby converts it as an Integer and
-     raises for nil (the boxed nil wrote nothing and answered nil) */
-  else if (v.tag == SP_TAG_NIL) sp_raise_nil_to_int(0);
-  else if (v.tag == SP_TAG_FLT && v.v.f > -9.0e18 && v.v.f < 9.0e18) sp_File_put_byte(f, (int)((sp_int)v.v.f & 0xff));
-  else if (v.tag == SP_TAG_BOOL)
-    sp_raise_cls("TypeError", v.v.b ? "no implicit conversion of true into Integer" : "no implicit conversion of false into Integer");
+  sp_File_put_byte(f, (int)(n & 0xff));
   return v;
 }
 const char *sp_file_ftype(const char *path) {SP_GC_ROOT_STR(path); sp_file_path_nil(path);

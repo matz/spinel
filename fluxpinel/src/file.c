@@ -448,7 +448,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   if ((FX_IS("expand_path") || FX_IS("absolute_path")) && (argc == 1 || argc == 2)) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
-    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 ? sp_poly_arg_path(argv[1]) : NULL));
+    *out = sp_box_str_new(sp_file_expand_path(path, argc == 2 && argv[1].tag != SP_TAG_NIL ? sp_poly_arg_path(argv[1]) : NULL));
     return 1;
   }
   if (FX_IS("absolute_path?") && argc == 1) {
@@ -1100,6 +1100,7 @@ static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBloc
     if (FX_IS(fx_dir_names[i])) known = 1;
   /* any other name (respond_to?, scan) is not a path call */
   if (!known) return 0;
+  if (argc == 0 && (FX_IS("new") || FX_IS("open"))) fx_arity_error(0, 1, 0, 0);
   if (FX_IS("glob") || FX_IS("[]")) return fx_dir_glob(name, argc, argv, blk, out);
   if (argc == 0 && !blk) {
     if (FX_IS("pwd") || FX_IS("getwd")) { *out = sp_box_str_new(sp_dir_pwd()); return 1; }
@@ -1556,6 +1557,7 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     *out = sp_box_int(fx_io_copy_stream(argc, argv));
     return 1;
   }
+  if ((FX_IS("open") || FX_IS("new")) && argc == 0) fx_arity_error(0, 1, k->name[0] == 'I' ? 1 : 2, 0);
   if (k->name[0] == 'I') return 0;
   if ((FX_IS("open") || FX_IS("new")) && argc >= 1 && argc <= 4) {
     sp_File *f = fx_file_open(argc, argv);

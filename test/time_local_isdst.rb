@@ -1,5 +1,5 @@
 # Time.local with ten arguments: isdst picks one of two equal local times
-ENV["TZ"] = "US/Eastern"
+ENV["TZ"] = "America/New_York"
 p Time.local(0, 0, 1, 30, 10, 2005, nil, nil, true, nil), Time.local(0, 0, 1, 30, 10, 2005, nil, nil, false, nil), Time.local(0, 0, 1, 30, 10, 2005, nil, nil, 1, nil), Time.local(0, 0, 1, 30, 10, 2005, nil, nil, nil, nil)
 p Time.local(0, 30, 2, 3, 4, 2005, nil, nil, true, nil), Time.local(0, 0, 12, 1, 7, 2005, nil, nil, false, nil), Time.mktime(0, 0, 12, 1, 1, 2005, nil, nil, true, nil), Time.gm(0, 0, 1, 30, 10, 2005, nil, nil, true, nil)
 ENV["TZ"] = "America/Caracas"

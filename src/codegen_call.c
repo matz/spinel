@@ -7569,6 +7569,18 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     buf_puts(b, "sp_enum_pairs_new("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
+  /* __enum_as_call(e, recv, :m): the generator e of a blockless method's
+     copy, inspecting as the call it stands for, `#<Enumerator: recv:m>` */
+  if (recv < 0 && sp_streq(name, "__enum_as_call") && argc == 3 &&
+      repr_as_ty(c, argv[0]) == TY_ENUMERATOR && nt_kind(nt, argv[2]) == NK_SymbolNode) {
+    int ts = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, argv[1], ts, " ", b);
+    buf_puts(b, "sp_enum_set_insp("); emit_expr(c, argv[0], b);
+    buf_printf(b, ", _t%d, ", ts);
+    emit_str_literal(b, nt_str(nt, argv[2], "value"));
+    buf_puts(b, ", 0, sp_box_nil()); })");
+    return 1;
+  }
   /* __enum_sizeless(each): find(ifnone)'s Enumerator, the plain each whose
      size is nil, as a search's is */
   if (recv < 0 && sp_streq(name, "__enum_sizeless") && argc == 1) {

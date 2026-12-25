@@ -6723,6 +6723,19 @@ static void emit_pm_elem_bind(Compiler *c, LocalVar *plv, const char *k, TyKind 
   else buf_puts(b, gx);
 }
 
+/* The value of a `when` or an `in` arm that ends in an empty container v (`[]`, `{}`, `Array.new`, `Hash.new`), for
+   the case's result type rt. It reads TY_UNKNOWN for want of an element type, and has a value all the same. What it
+   hoists goes to pre. 0 when rt holds no such container. */
+static int emit_empty_arm_value(Compiler *c, int v, TyKind rt, Buf *pre, Buf *b) {
+  Buf *sv_pre = g_pre;
+  g_pre = pre;
+  int done = 1;
+  if (rt == TY_POLY) emit_boxed(c, v, b);
+  else done = emit_empty_container_for_slot(c, nt_paren_single(c->nt, v), rt, b);
+  g_pre = sv_pre;
+  return done && b->p;
+}
+
 static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int res_oint, int cr,
                                Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -6742,37 +6755,14 @@ static void emit_pm_body_value(Compiler *c, int stmts, TyKind rt, int res_oint, 
   if (stmts_diverge(c, stmts)) { emit_stmt(c, last, b, indent); return; }
   Repr lr = repr_of(c, last);
   TyKind lt = lr.as_ty;
-  /* An empty `[]` / `{}` caches TY_UNKNOWN because it has no ELEMENT type
-     yet, not because it has no value; running it for effect left the arm at
-     the default. Build it against the arm's result type, as the `when` form
-     and the if-as-value form do. */
-  {
-    int elen = 0;
-    NodeKind ek = nt_kind(nt, last);
-    if (lt == TY_UNKNOWN &&
-        (ek == NK_ArrayNode || ek == NK_HashNode) &&
-        (nt_arr(nt, last, "elements", &elen), elen == 0)) {
-      const char *txt = NULL;
-      char buf[128];
-      if (ek == NK_ArrayNode) {
-        const char *rk = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
-        if (rk) { snprintf(buf, sizeof buf, "sp_%sArray_new()", rk); txt = buf; }
-        else if (rt == TY_POLY) { txt = "sp_box_poly_array(sp_PolyArray_new())"; }
-      }
-      else {
-        const char *hc = ty_hash_cname(rt);
-        if (hc) { snprintf(buf, sizeof buf, "sp_%sHash_new()", hc); txt = buf; }
-        else if (rt == TY_POLY) {
-          snprintf(buf, sizeof buf, "sp_box_obj(sp_StrPolyHash_new(), %s)",
-                   hash_box_cls(TY_STR_POLY_HASH));
-          txt = buf;
-        }
-      }
-      if (txt) {
-        emit_indent(b, indent);
-        buf_printf(b, "_t%d = %s;\n", cr, txt);
-        return;
-      }
+  if (lt == TY_UNKNOWN && node_is_empty_container(c, last)) {
+    Buf ev = {0}, epre = {0};
+    if (emit_empty_arm_value(c, last, rt, &epre, &ev)) {
+      buf_drain_to(&epre, b);
+      emit_indent(b, indent);
+      buf_printf(b, "_t%d = %s;\n", cr, ev.p);
+      free(ev.p);
+      return;
     }
   }
   if (lt == TY_NIL || lt == TY_UNKNOWN || lt == TY_VOID) {
@@ -10135,36 +10125,13 @@ static void emit_case_branch_value(Compiler *c, int stmts, TyKind rt, int res_oi
   const int *bb = stmts >= 0 ? nt_arr(nt, stmts, "body", &n) : NULL;
   for (int k = 0; k < n - 1; k++) emit_stmt(c, bb[k], b, 0);
   TyKind lt = n > 0 ? repr_as_ty(c, bb[n - 1]) : TY_NIL;
-  /* An empty `[]`/`{}` tail caches TY_UNKNOWN on its own -- an empty literal
-     carries no element type until something supplies one -- so build it
-     against the case's own result type here, the same role g_cg.fn.ret_type plays
-     for an empty literal in a method's tail position (mirrors
-     emit_ternary_arm's handling of the same literal in an if/unless value
-     position). Falling through to the value-less-tail arm below would run it
-     for effect and leave _crN at rt's default instead. */
-  if (n > 0 && lt == TY_UNKNOWN) {
-    NodeKind lk = nt_kind(nt, bb[n - 1]);
-    int len = 0;
-    if (lk == NK_ArrayNode) {
-      nt_arr(nt, bb[n - 1], "elements", &len);
-      const char *rk = rt == TY_POLY_ARRAY ? "Poly" : array_kind(rt);
-      if (len == 0 && rk) { buf_printf(b, "_cr%d = sp_%sArray_new(); ", cr, rk); return; }
-      /* A branch merged with one of another kind types the whole case POLY,
-         and the empty literal is then a BOXED empty array rather than a typed
-         one: `case ... then [] else "x" end` is [] in CRuby, and leaving it to
-         the value-less arm below answered nil. */
-      if (len == 0 && rt == TY_POLY) {
-        buf_printf(b, "_cr%d = sp_box_poly_array(sp_PolyArray_new()); ", cr); return;
-      }
-    }
-    else if (nt_is_hash_kind(lk)) {
-      nt_arr(nt, bb[n - 1], "elements", &len);
-      const char *hc = ty_hash_cname(rt);
-      if (len == 0 && hc) { buf_printf(b, "_cr%d = sp_%sHash_new(); ", cr, hc); return; }
-      if (len == 0 && rt == TY_POLY) {
-        buf_printf(b, "_cr%d = sp_box_obj(sp_StrPolyHash_new(), %s); ",
-                   cr, hash_box_cls(TY_STR_POLY_HASH)); return;
-      }
+  if (n > 0 && lt == TY_UNKNOWN && node_is_empty_container(c, bb[n - 1])) {
+    Buf ev = {0}, epre = {0};
+    if (emit_empty_arm_value(c, bb[n - 1], rt, &epre, &ev)) {
+      buf_drain_to(&epre, b);
+      buf_printf(b, "_cr%d = %s; ", cr, ev.p);
+      free(ev.p);
+      return;
     }
   }
   /* a value-less tail (nil/void/unknown -- e.g. an arm ending in `puts` or

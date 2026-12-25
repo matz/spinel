@@ -21618,6 +21618,8 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
+  /* (a respond_to? that tests the cell of every def a dispatcher stands for: cdef_guard_respond_to) */
+  if (!c->nver_refl && !c->nver_refl_priv && nt_int(c->nt, id, "cond_disp_guarded", 0) == c->ncond_disp) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   const char *q = an ? method_sym_arg(c, id) : NULL;
   /* (a name Ruby makes private by itself, which the builtin has on every object, answers the same whether the branch

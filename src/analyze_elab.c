@@ -13411,10 +13411,19 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
   lr_run_points(c);
   return lr_runs_in(c->lrec, p.seq, q.seq) > 0;
 }
+/* Does a class answer `name` on itself with no argument, as an entry's else arm calls it (ver_named_kind's VK_BUILTIN):
+   a class operation, or superclass, which has no row there and no module answers? */
+static int lr_class_reader(const char *name, int mod) {
+  return bop_class_answers(name, 0, 0) || (!mod && sp_streq(name, "superclass"));
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name));
+  /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
+  /* (nor Module's def of a method Class has, superclass, which no class reaches) */
+  int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));
+  int of_classes = of_class && lr_class_reader(x->name, 0);
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
@@ -13432,7 +13441,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
      (refl_fixed) keep it off, and a Method's maker leaves it to the makers, *maker) */
   /* (a class side's: a reader that reports the class side, not a method_defined? of the instance side's) */
-  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name)
+  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name)
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name);
   /* (none on a reopened builtin's class side whose own singleton method answers the name ahead of the def,
      lr_builtin_singleton_ends: a reader finds the name there before the def as after it, so its answer and the
@@ -13441,7 +13450,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (!extent && !beside && !held_builtin &&
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || ((r->refl_sg_any || r->refl_sg_cells) && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
-  *maker = !extent && !beside && !cside && !str_reader && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
+  *maker = !extent && !beside && !cside && !str_reader && !of_class && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
   /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
      A Method of an override can ask for its parent before that accessor
      runs. Let the maker's window reach the usual late-accessor check. */
@@ -13451,9 +13460,9 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   }
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
-  if (str_reader || beside || lr_body_word_of(h)) return 1;
+  if (str_reader || of_classes || beside || lr_body_word_of(h)) return 1;
   if (cside)
-    return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
+    return lr_class_reader(x->name, comp_class_is_module(c, &c->classes[h->a])) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
            (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && (lr_hist_unsure_version(h) || lr_code_ahead_of(c, h->a, fv))) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
@@ -13652,7 +13661,8 @@ static void lr_late_make(Compiler *c) {
     const int *pav = call_args(c->nt, id, &pac);
     int mk = -1;   /* (and a Method's maker of a literal name, which a history the makers alone ask meets, lr_late_asked) */
     if (pq && is_method_presence_query(pq) == 1 && pa < pac) {
-      const char *qn = vis_arg_name(c->nt, pav[pa]);
+      const char *qn = vis_arg_name(c->nt, pav[pa]), *bn = bam_wrapper_symbol(c->nt, pav[pa]) ? nt_str(c->nt, pav[pa], "bam_sym") : NULL;
+      if (bn) qn = bn;   /* (a maker retargeted at a wrapper: the name the program captured) */
       if (qn && !is_method_object_maker(pq)) pk = nn, nm[nn++] = qn;
       else if (qn) mk = nn, nm[nn++] = qn;
     }
@@ -21044,6 +21054,14 @@ static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_c
         const LrHist *h = lr_hist(r, owners[i], side, name, 0);
         if (h) lr_span_take(c, h, cls, sg, p0, p1, w->post, &acc);
       }
+    /* (and a class method's lookup goes on into the reopened Class's and Module's instance methods, lr_sg_tail_of) */
+    int tail[LR_TAIL_N];
+    for (int i = sg && cls >= 0 ? lr_sg_tail_of(c, cls, tail) : 2; i < 2; i++) {
+      int own = tail[i] < 0 || (i == 1 && class_only_method(name) && !comp_class_is_module(c, &c->classes[cls]));
+      for (int k = 0; k < no && !own; k++) own = owners[k] == tail[i];
+      const LrHist *h = own ? NULL : lr_hist(r, tail[i], 0, name, 0);
+      if (h) lr_span_take(c, h, cls, sg, p0, p1, w->post, &acc);
+    }
   }
   else
     for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) lr_span_take(c, &r->hist[i], cls, sg, p0, p1, w->post, &acc);

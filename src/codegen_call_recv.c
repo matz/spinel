@@ -971,11 +971,13 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
          #each enumerates; any other is the scalar's TypeError */
       int zdef = -1;
       TyKind zk = obj_container_conv(c, argv[j], at[j], "to_ary", &zdef);
-      /* (nil from it leaves the object: one with an #each goes to the run time, which walks that) */
-      if (zk != TY_UNKNOWN && cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0) {
+      if (zk != TY_UNKNOWN) {
         const char *kz = zk == TY_POLY_ARRAY ? "Poly" : array_kind(zk);
         buf_printf(b, " sp_%sArray *_t%d = ", kz ? kz : "Poly", tb[j]);
-        emit_ary_conv_checked(c, argv[j], kz ? zk : TY_POLY_ARRAY, -1, zdef, 1, b);
+        /* (nil is the TypeError only where there is no #each to walk) */
+        if (cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0)
+          emit_ary_conv_checked(c, argv[j], kz ? zk : TY_POLY_ARRAY, -1, zdef, 1, b);
+        else emit_obj_container_conv(c, argv[j], zdef, "to_ary", b);
         /* rooted: the answer is the conversion's own allocation, read
            across every row the loop below allocates */
         buf_printf(b, "; SP_GC_ROOT(_t%d);", tb[j]);

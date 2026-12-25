@@ -798,6 +798,12 @@ spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a bloc
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/body_mixin_splat_unfrozen_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/body_sg_prepend_module_undefs_own_name.rb [default] rc=1
+spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
+== test/reject/body_sg_prepend_module_undefs_own_name.rb [promote] rc=1
+spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
 spinel: 1 refusal, nothing written

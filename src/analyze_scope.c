@@ -15660,8 +15660,9 @@ static int class_sg_alias_own(Compiler *c, int ci, const char *name) {
    its own body? A method-body extend copies the modules' methods into class ci, and its copies do not follow such a
    removal: CRuby's lookup stops at the undef, or goes past the removed def. A name that ci answers with a singleton
    method, accessor or alias of its own is not asked, because that method answers before any module ci extends.
+   A singleton prepend (prepend != 0) puts the module ahead of those methods, so there every such name is asked.
    seen marks the modules walked already, so each module of the include graph is asked once. */
-static int body_extend_module_removes_in(Compiler *c, int ci, int mod, unsigned char *seen) {
+static int body_extend_module_removes_in(Compiler *c, int ci, int mod, int prepend, unsigned char *seen) {
   if (mod < 0 || mod >= c->nclasses || seen[mod]) return 0;
   seen[mod] = 1;
   ClassInfo *k = &c->classes[mod];
@@ -15673,6 +15674,7 @@ static int body_extend_module_removes_in(Compiler *c, int ci, int mod, unsigned 
       int defines = module_tree_defines(c, mod, names[i], tseen);
       free(tseen);
       if (!defines) continue;
+      if (prepend) return 1;
       int own = comp_cmethod_in_class(c, ci, names[i]);
       if (own >= 0 && !c->scopes[own].is_extend_copy) continue;
       if (comp_sg_accessor_own(c, ci, names[i]) || class_sg_alias_own(c, ci, names[i])) continue;
@@ -15680,13 +15682,13 @@ static int body_extend_module_removes_in(Compiler *c, int ci, int mod, unsigned 
     }
   }
   for (int j = 0; j < k->nincluded_mods; j++)
-    if (body_extend_module_removes_in(c, ci, k->included_mods[j], seen)) return 1;
+    if (body_extend_module_removes_in(c, ci, k->included_mods[j], prepend, seen)) return 1;
   return 0;
 }
-static int body_extend_module_removes(Compiler *c, int ci, int mod) {
+static int body_extend_module_removes(Compiler *c, int ci, int mod, int prepend) {
   if (mod < 0 || mod >= c->nclasses) return 0;
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-  int r = body_extend_module_removes_in(c, ci, mod, seen);
+  int r = body_extend_module_removes_in(c, ci, mod, prepend, seen);
   free(seen);
   return r;
 }
@@ -15988,7 +15990,7 @@ void register_extends(Compiler *c) {
             /* (a module an unconditional extend before it already brought is a repeat that copies nothing: its
                undefs are in force already) */
             if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) ||
-                                   (body_extend_module_removes(c, ci, mx[q].mod) &&
+                                   (body_extend_module_removes(c, ci, mx[q].mod, mx[q].kind == LR_SG_PREPEND) &&
                                     !(mx[q].kind != LR_SG_PREPEND &&
                                       mixin_already_brought(c, ci, mx[q].mod, LR_EXTEND, uncond_seen, nuncond, NULL, -1)))))
               body_stmt_declined = 1;

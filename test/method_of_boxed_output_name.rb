@@ -17,3 +17,7 @@ x = [Out.new, Kernel, Conv, 1][ARGV.size]
   p m.call
 end
 p [4].map(&Conv.new)
+# The same of a call that is given a local's Proc, or a block of its own.
+pr = proc { 5 }
+p x.puts(&pr), x.print(1, &pr), x.printf(&pr), x.warn(&pr), x.p(&pr)
+p x.puts { 6 }, x.p(2) { 7 }

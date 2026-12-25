@@ -2852,6 +2852,9 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name);
 int cplan_self_class_new_kind(Compiler *c, int id, int k);
 /* Whether the load record places an active undef on the chain before this call. */
 int cplan_undef_before(Compiler *c, int id, int cls, const char *name);
+/* Does the record prove an undef of name on cls's chain has run where call id runs, with no def of the name
+   since (cplan_undef_before, or cplan_undef_at's 1)? */
+int cplan_undef_proved(Compiler *c, int id, int cls, const char *name);
 /* A conversion runs after the operator's argument. Can the load
    record rule it out for the whole evaluation? */
 int cplan_conversion_removed(Compiler *c, int site, int cls, const char *name);

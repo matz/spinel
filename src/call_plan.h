@@ -1013,7 +1013,7 @@ int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
-int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]);
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cell[32]);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);

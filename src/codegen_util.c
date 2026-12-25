@@ -47,15 +47,17 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
-/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
-   def, and one that returns before the call defines nothing, so the refusal is the run's */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: marked by the scope walk, or in
+   a copy of a module's method, which is a hook in the class that extends it */
 static int hook_define_method(const Compiler *c, int node) {
   if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  if (nt_int(c->nt, node, "dm_hook", 0)) return 1;
   int sc = c->nscope[node];
   const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
   return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
 }
 int defer_refusals_at(const Compiler *c, int node) {
+  /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
   if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
@@ -1555,6 +1557,18 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   return 0;
 }
 
+/* The builtin names that answer true or false on a value of every builtin kind that has them, but for a Class's
+   orderings, which answer nil too. */
+static int yield_site_test_name(const char *op, int ac, TyKind rt) {
+  static const char *const none[] = { "!", NULL };
+  static const char *const one[] = { "==", "!=", "===", "<", "<=", ">", ">=", "is_a?", "kind_of?", "instance_of?", NULL };
+  const char *const *t = ac == 0 ? none : ac == 1 ? one : NULL;
+  if (ac == 2) return sp_streq(op, "between?");
+  if (rt == TY_CLASS && is_cmp_op(op) && !is_eq_op(op)) return 0;
+  for (int k = 0; t && t[k]; k++) if (sp_streq(op, t[k])) return 1;
+  return 0;
+}
+
 /* A builtin whose result follows its receiver's kind, called on a yield:
    yield.abs on an Integer block is an Integer, on a Float block a Float;
    yield.first on a String Array block is a String. The call is lowered from
@@ -1577,7 +1591,7 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   int recv = nt_ref(nt, id, "receiver");
   if (!op || recv < 0) return 0;
   if (nt_kind(nt, recv) != NK_YieldNode && nt_kind(nt, recv) != NK_CallNode) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (!yield_chain_block_unused((Compiler *)c, id)) return 0;
   if (comp_ntype_settled(c, id) != TY_POLY) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
@@ -1613,6 +1627,17 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
       !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
     *out = TY_STRING;
+    return 1;
+  }
+  /* a comparison or a test of a builtin value is a plain true or false, which the call emits at this site whatever
+     the analysis joined over the others: the poly node read as a box, and `out = !yield(x)` stored a C int into a
+     boxed slot (#18855) */
+  if (rt != TY_POLY && !ty_is_object(rt) && !ty_is_unknown_or_void(rt) && yield_site_test_name(op, ac, rt)) {
+    *out = TY_BOOL;
+    return 1;
+  }
+  if (ac == 1 && sp_streq(op, "<=>") && (ty_is_int_or_float(rt) || ty_is_string(rt))) {
+    *out = TY_INT;
     return 1;
   }
   return 0;
@@ -6069,7 +6094,7 @@ static int body_is_call_on_raise(Compiler *c, int mi) {
 }
 
 /* Does a class below mi's own define `nm`, which a self call in mi's class may dispatch to? */
-static int overridden_below(Compiler *c, int id, int mi, const char *nm) {
+int overridden_below(Compiler *c, int id, int mi, const char *nm) {
   int owner = c->scopes[mi].class_id;
   if (owner < 0) return 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -8804,6 +8829,15 @@ int scope_refuses_keywords(Compiler *c, const Scope *m) {
    time spells the same through sp_raise_kw_error. */
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
   snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
+}
+/* Is the Symbol key of element `at` of the n keyword elements ELS given again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n) {
+  const char *kn = nt_str(nt, nt_ref(nt, els[at], "key"), "value");
+  for (int i = at + 1; kn && i < n; i++) {
+    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), kn)) return 1;
+  }
+  return 0;
 }
 /* Appends one name, already inspected, to such a list. */
 void kw_names_add(char *list, size_t n, int *count, const char *inspected) {

@@ -1629,6 +1629,9 @@ typedef struct {
      computed name (#8592): one byte per (scope, parameter) slot, 0 unknown,
      1 no, 2 yes; rebuilt when the node table grew */
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
+  unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
+  unsigned send_name_waits_from;   /* ...their count where the walk under way began */
+  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
   char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
@@ -1748,6 +1751,9 @@ typedef struct {
                       lists; built once (dsn_builtin_names) */
                    char **bi; int nbi, bi_built; ANameHash bi_seen;
                    const char *bi_held[16]; int nbi_held;
+                   /* the names asked which some class has a class method
+                      of, and those none has (dsend_cmethod_named) */
+                   ANameHash cm_yes, cm_no;
                    ANameHash lits; } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
@@ -1780,6 +1786,8 @@ typedef struct {
      as a def's, a Symbol's or a String's, as an_note_written_names reads
      the tree */
   int writes_hook_name;
+  char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
+  int hook_ndefs;          /* the nodes it was filed over, 0 before */
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
@@ -2033,6 +2041,7 @@ typedef struct {
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
   int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
+  int md_array_own;
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2361,6 +2370,8 @@ typedef struct {
   struct NewInits *new_inits;   /* the initialize methods a `new` of a class may run, by class (call_plan.c, cplan_new_initializers) */
   struct AttrFacts *attr_facts;   /* whether a name's only attr_* call on a class chain comes first, by (class, name) (call_plan.c, ct_attr_point) */
   struct ExcWritersMemo *exc_writers;   /* the exception classes whose writer of an attribute a rescued value's write reaches, by name (call_plan.c) */
+  struct ExcOrder *exc_order;   /* the class bodies that touch a method name, and when they run, as written (call_plan.c) */
+  struct ExcRespondsMemo *exc_responds;   /* the classes a respond_to? on a rescued value asks, by name (call_plan.c) */
   struct NewSites *new_sites;   /* the initialize each `new` site runs, by (site, class, name) (call_plan.c, cplan_hook_target) */
   /* per method scope, made once (call_plan.c, cplan_scope_facts): whether
      it holds a super that reaches no method, and whether a method_missing
@@ -2408,6 +2419,7 @@ typedef struct {
      are kept, and a call that reaches a later prepend's copy binds its
      guard entry */
   int ver_built;
+  unsigned ver_memo_gen;   /* ver_memo_drop counts here (yvt_sup_index) */
   /* --method-table-check: the reads of the method tables made outside
      call_target (method_table_check.h); NULL without the flag */
   struct MethodTableCheck *mtab;
@@ -2585,6 +2597,7 @@ typedef struct {
    no longer holds and it runs an iteration afresh. */
 int cmr_opt_begin(Compiler *c);
 void cmr_opt_iter(int opt);
+void cmr_opt_drop_typed(Compiler *c);
 int cmr_opt_exit(Compiler *c, int *opt);
 void cmr_opt_end(Compiler *c, int *opt);
 /* A scope's shape moved: its name, its class, is_cmethod, its entry kind or the flags that say what copy it is and what it
@@ -3029,6 +3042,11 @@ const char *const_reopen_builtin_name(Compiler *c, int recv);
 const char *const_recv_builtin_name(Compiler *c, int recv);
 int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
+/* Can an instance of program class cid be no module or class: cid is no
+   module, no reopened Object or BasicObject (whose methods every object,
+   a class too, has), and neither Module nor Class is on its chain, as a
+   class of it or as the superclass its root names? */
+int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).
@@ -3070,6 +3088,7 @@ void       comp_class_set_def(Compiler *c, int k, int node);   /* the one writer
 int        comp_any_computed_ivar_set(Compiler *c);
 int        comp_is_wellknown_const(const char *cn);
 void       comp_freeze_top_level_names(Compiler *c);
+void comp_thaw_top_level_names(void);
 const char *comp_wellknown_const_at(int i);
 int        const_name_resolves_top_level(Compiler *c, const char *cn);
 /* Does constant segment node seg (a ConstantReadNode or a path's segment)
@@ -3189,6 +3208,7 @@ int an_lazy_next_call(const NodeTable *nt, int node);
 int an_lazy_past_window(const NodeTable *nt, int call); /* an unfused stage follows this window */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */
+int an_enum_walk_scope(Compiler *c, const Scope *s);   /* is s no method of a reopened Enumerable (a copy of one)? */
 int an_lazy_sn_guard_src(Compiler *c, int id);      /* the node a `&.` lazy terminal's guard tests, or -1 */
 int an_lazy_link_guarded_above(Compiler *c, int n); /* a lazy chain link whose terminal's guard tests the source */
 int poly_str_iter_enum(Compiler *c, int id);        /* boxed String iterator answers an Enumerator (analyze_infer_recv.c) */
@@ -3266,6 +3286,7 @@ const char *time_strict_parser_call(Compiler *c, int id);
 int        class_eval_reopen_class(Compiler *c, int id, int enclosing_class);
 int        class_reopen_cmethod(Compiler *c, int call, int recv, const char *name); /* a method the program adds to Class (or to Module), run by `call` (-1: no call) */
 int        module_reopen_class(Compiler *c);
+int        class_value_reopened(Compiler *c, const char *name);
 int        reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own);   /* a reopening's copy of a Class or Module instance method, not its `def self.x` */   /* the `class Module` reopening, or -1 */
 int        class_reopen_own_cmethod(Compiler *c, int si);   /* scope si is either reopening's own copy of its method */
 int        module_const_class_cmethod(Compiler *c, int call, int ci, const char *name);   /* `Module.x`: Class's copy where both reopenings give x */
@@ -3320,6 +3341,9 @@ unsigned   comp_scope_index_gen(void);
 void       comp_class_shape_changed(void);
 /* ... and how many times it has: a memo over the chain's answers stamps it. */
 unsigned   comp_class_shape_gen(void);
+/* What a method lookup's answer rests on, as the lookup memo checks it: 0 while no answer can be kept */
+#define COMP_LOOKUP_STAMP 11
+int        comp_lookup_stamp(const Compiler *c, unsigned out[COMP_LOOKUP_STAMP]);
 unsigned   comp_locals_gen(void);
 unsigned   comp_ivar_gen(void);
 int        comp_scope_moving(void);   /* a scope is moved for an instance_exec block right now */
@@ -3533,6 +3557,8 @@ int cls_fact_names_record_class(Compiler *c, const ClsSet *rc, int id, int ci);
 /* May the value of node be the Enumerator Class object: a set that names
    it (ec), one of any builtin class's Class object, or no bound at all */
 int cls_fact_may_be_enum_class(Compiler *c, int node);
+/* ...or any builtin's Class object */
+int cls_fact_may_be_builtin_class(Compiler *c, int node);
 /* May the value at `node` be an instance of builtin class `core` (CORE_*; -1
    for a class the core table does not list) or of a builtin class below it?
    1 when the facts cannot say: no fact (a node made after the pass), every
@@ -3686,6 +3712,8 @@ int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *na
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
+int        comp_cycle_asks_size(Compiler *c, int id, int typed);   /* a blockless cycle that may ask an object's own size */
+int        comp_cycle_object(Compiler *c, int recv);   /* the program object a cycle's receiver walks, or -1 */
 /* The one write of constant `name` in the program (a ConstantWriteNode), or -1 where it is written
    never or more than once: an alias (`Impl = ::Hash`, `Impl = Base`) is followed through it. */
 int        const_single_write(Compiler *c, const char *name);   /* analyze_scope.c */
@@ -3800,6 +3828,9 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
    adds descendants of owners, NO_ANC adds ancestors of owners. */
 enum { NO_ALWAYS = 1, NO_DESC = 2, NO_ANC = 4 };
 int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n);
+/* 1 when some class owns a scope, attr_reader, or alias named `name` (or
+   NameOwners is unavailable); 0 when no class owns `name`. */
+int comp_name_has_any_owner(Compiler *c, const char *name);
 int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize (codegen.c) */
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);
@@ -3840,6 +3871,7 @@ enum { SUPER_OBJ_SAME = 1, SUPER_OBJ_FALSE, SUPER_OBJ_FROZEN, SUPER_OBJ_SELF, SU
    or Kernel's ==, equal?, eql?, !, nil?, frozen?, itself or
    respond_to_missing?: SUPER_OBJ_*,
    else 0 */
+int comp_super_rest_respond_to_missing(Compiler *c, const Scope *s, const char *uname, int id);
 int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, int id);
 /* A bare super's plain operands: the parameters of s's def it passes on, the
    requireds then the optionals, as parameter nodes into out (up to cap; out

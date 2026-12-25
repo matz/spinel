@@ -5377,6 +5377,17 @@ static void sp_names_detailed_message_call(SpNamesWalk *w, const pm_call_node_t 
   if (a->size > at && sp_names_literal(a->nodes[at], "detailed_message")) sp_names_detailed_message(w);
 }
 
+/* May this undef or removal take `original_message` away (it names it, or a
+   name the run computes)? builtins/did_you_mean is left out of such a
+   program: CRuby's method is not the class's own to take. */
+static void sp_names_taken(SpNamesWalk *w, const pm_node_t *name) {
+  const pm_string_t *s = !name ? NULL
+    : PM_NODE_TYPE(name) == PM_SYMBOL_NODE ? &((const pm_symbol_node_t *)name)->unescaped
+    : PM_NODE_TYPE(name) == PM_STRING_NODE ? &((const pm_string_node_t *)name)->unescaped : NULL;
+  if (!s || (pm_string_length(s) == 16 && !memcmp(pm_string_source(s), "original_message", 16)))
+    sp_names_add(w->s, "x:", "original_message", 16);
+}
+
 static bool sp_names_visit(const pm_node_t *n, void *data) {
   SpNamesWalk *w = data;
   switch (PM_NODE_TYPE(n)) {
@@ -5415,6 +5426,13 @@ static bool sp_names_visit(const pm_node_t *n, void *data) {
             (nm->length == 10 && !memcmp(nm->start, "each_entry", 10)) || (nm->length == 5 && !memcmp(nm->start, "cycle", 5)))
           sp_names_add(w->s, "l:", "__enumw_map", strlen("__enumw_map")); }
       sp_names_call(w, cn);
+      if (cn->arguments && (sp_pm_name_is(w->p, cn->name, "undef_method") || sp_pm_name_is(w->p, cn->name, "remove_method")))
+        for (size_t i = 0; i < cn->arguments->arguments.size; i++) sp_names_taken(w, cn->arguments->arguments.nodes[i]);
+      break;
+    }
+    case PM_UNDEF_NODE: {
+      const pm_undef_node_t *u = (const pm_undef_node_t *)n;
+      for (size_t i = 0; i < u->names.size; i++) sp_names_taken(w, u->names.nodes[i]);
       break;
     }
     case PM_DEFINED_NODE: w->defined = ((const pm_defined_node_t *)n)->value; break;
@@ -7532,6 +7550,7 @@ static int sp_graph_boot(SpLoadGraph *g, const char *source_file, SpNames *facts
       SpBootLib *b = &libs[i];
       if (b->loaded || !sp_boot_lib_named(facts, b, dyn)) continue;
       if (sp_names_has(facts, "w:Ruby") && !strcmp(b->lib, "builtins/ruby_module")) continue;
+      if (sp_names_has(facts, "x:original_message") && !strcmp(b->lib, "builtins/did_you_mean")) continue;
       b->loaded = changed = 1;
       int from = g->nfile;
       if (b->rides) sp_graph_addon_load(g, b);

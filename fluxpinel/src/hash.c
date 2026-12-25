@@ -94,10 +94,15 @@ static int fx_hash_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
       for (sp_int i = 0; i < SP_HLEN(o); i++) sp_PolyPolyHash_set(h, o->keys[o->order[i]], o->vals[o->order[i]]);
     } else if (fx_is_array(from)) {
       for (sp_int i = 0; i < sp_poly_length(from); i++) {
-        sp_RbVal pair = sp_poly_arr_get(from, i);
-        sp_int pn = fx_is_array(pair) ? sp_poly_length(pair) : -1;
+        sp_RbVal given = sp_poly_arr_get(from, i), pair = fx_try_convert_by(given, "to_ary", "Array", fx_is_array);
+        if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+        SP_GC_ROOT_RBVAL(pair);
+        if (pair.tag == SP_TAG_NIL)
+          sp_raise_cls("ArgumentError", sp_sprintf("wrong element type %s at %lld (expected array)",
+                                                   given.tag == SP_TAG_NIL || given.tag == SP_TAG_BOOL ? sp_poly_inspect(given) : sp_poly_class_name(given), (long long)i));
+        sp_int pn = sp_poly_length(pair);
         if (pn < 1 || pn > 2)
-          sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)(pn < 0 ? 0 : pn)));
+          sp_raise_cls("ArgumentError", sp_sprintf("invalid number of elements (%lld for 1..2)", (long long)pn));
         sp_PolyPolyHash_set(h, sp_poly_arr_get(pair, 0), pn == 2 ? sp_poly_arr_get(pair, 1) : sp_box_nil());
       }
     } else {
@@ -387,10 +392,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
-    /* KeyError#receiver and #key: the runtime keeps them for the raise */
-    sp_exc_stage_recv(r);
-    sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    fx_key_missing(r, argv[0]);
   }
   /* fetch_values: fetch of each key; the block gets a missing key */
   if (FX_IS("fetch_values")) {
@@ -406,9 +408,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
         if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         sp_PolyArray_push(a, y);
       } else {
-        sp_exc_stage_recv(r);
-        sp_exc_stage_key(argv[i]);
-        sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[i])));
+        fx_key_missing(r, argv[i]);
       }
     }
     *out = sp_box_poly_array(a);

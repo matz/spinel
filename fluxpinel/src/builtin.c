@@ -689,8 +689,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       if (!strcmp(name, "to_h")) { *out = sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH); return 1; }
     }
     /* String#to_s answers the String itself, so a change to it shows */
-    if (!strcmp(name, "to_s")) { *out = fx_is_string(r) ? r : sp_poly_to_s_box(r); return 1; }
-    if (!strcmp(name, "inspect")) { *out = sp_box_str_new(sp_str_dup(sp_poly_inspect(r))); return 1; }
+    if (!strcmp(name, "to_s")) { *out = fx_is_string(r) ? r : fx_display_builtin(r, 't'); return 1; }
+    if (!strcmp(name, "inspect")) { *out = fx_display_builtin(r, 'i'); return 1; }
     /* the value that a Hash key hashes by; it differs from CRuby's numbers.
        A row of the table (Regexp, MatchData) comes first. */
     if (!strcmp(name, "hash")) {
@@ -1646,8 +1646,28 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
    before the receiver. */
 static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
+/* Whether a builtin method passes the mark of kept keywords on (fx_flagged_kw):
+   the calls that CRuby's VM makes itself do, a method written in C does not. */
+static int fx_passes_kept(sp_RbVal recv, const char *name) {
+  if (!strcmp(name, "send") || !strcmp(name, "__send__")) return 1;
+  if (!strcmp(name, "new")) return fx_class_value(recv) != NULL;
+  return recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_PROC &&
+         (!strcmp(name, "call") || !strcmp(name, "()") || !strcmp(name, "yield") || !strcmp(name, "===") ||
+          !strcmp(name, "[]"));
+}
+static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  const void *const kept = fx_flagged_kw;
+  if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  fx_flagged_kw = NULL;
+  if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;
+  fx_flagged_kw = kept;   /* (no such builtin method: method_missing gets the mark) */
+  return 0;
+}
+static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out) {
   /* (a File::Stat has the methods of a stream in the table of the runtime) */
   if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
@@ -1961,8 +1981,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (fx_builtin_call(recv, name, argc, argv, blk, &out)) {
     return out;
   }
-  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")))
+  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+    if (name[0] == 'p') fx_flagged_kw = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
+  }
   /* a method of Object (a top-level def) after the builtin methods of
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */
@@ -2022,11 +2044,11 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
 /* p v to the object that $stdout holds: its write takes the inspect and a
    newline, or each of them when it is a write of the program, as CRuby
    calls a write of one argument. */
-static void fx_p_to(sp_RbVal so, sp_RbVal v) {
+static void fx_p_to(sp_RbVal so, sp_RbVal v, int pp) {
   sp_RbVal line[2] = { sp_box_nil(), sp_box_nil() };
   SP_GC_ROOT_RBVAL(line[0]);
   SP_GC_ROOT_RBVAL(line[1]);
-  line[0] = sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  line[0] = sp_box_str_new(sp_str_dup(pp ? sp_pp_inspect(v) : sp_poly_inspect(v)));
   line[1] = fx_new_string((const uint8_t *)"\n", 1);
   if (fx_is_fx_object(so)) {
     fx_send(so, "write", 1, &line[0]);
@@ -2310,7 +2332,17 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   /* Array(v), Hash(v) and String(v), as the helpers of the runtime and
      CRuby convert them */
-  if (!strcmp(name, "Array") && argc == 1) { *out = sp_box_poly_array(sp_kernel_array(argv[0])); return 1; }
+  if (!strcmp(name, "Array") && argc == 1) {
+    /* (the program's edits of MatchData#to_a are not seen here: a MatchData is wrapped) */
+    sp_RbVal v = argv[0];
+    if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) {
+      sp_PolyArray *w = sp_PolyArray_new(); SP_GC_ROOT(w);
+      sp_PolyArray_push(w, v);
+      *out = sp_box_poly_array(w);
+    }
+    else *out = sp_box_poly_array(sp_kernel_array(v));
+    return 1;
+  }
   if (!strcmp(name, "Hash") && argc == 1) { *out = sp_kernel_hash(argv[0]); return 1; }
   if (!strcmp(name, "String") && argc == 1) { *out = fx_kernel_String(argv[0]); return 1; }
   /* Rational(a), Rational(a, b) and exception: false */
@@ -2396,15 +2428,16 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   /* pp prints as p does: Fluxpinel does not wrap a wide value */
   if (!strcmp(name, "p") || !strcmp(name, "pp")) {
+    const int pp = name[1] == 'p';
     if (fx_gvar_stdout(&so)) {
       SP_GC_ROOT_RBVAL(so);
-      for (int i = 0; i < argc; i++) fx_p_to(so, argv[i]);
+      for (int i = 0; i < argc; i++) fx_p_to(so, argv[i], pp);
     } else {
       /* the write of a line can wait (a full pipe), so it runs with no
          walker lock; the text is rooted, as a lock on its way back can
          collect */
       for (int i = 0; i < argc; i++) {
-        const char *s = sp_poly_inspect(argv[i]);
+        const char *s = pp ? sp_pp_inspect(argv[i]) : sp_poly_inspect(argv[i]);
         SP_GC_ROOT_STR(s);
         FX_UNLOCKED(sp_puts_str_line(s));
       }

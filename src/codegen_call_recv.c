@@ -4242,7 +4242,9 @@ int emit_op_array_find(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b) {
-  if (x->rt != TY_POLY_ARRAY) return 0;
+  const TyKind rt = x->rt;
+  const int num = g_cgp.prim_eq_open && ty_is_num_array(rt);   /* (with a block; without one emit_open_eq_search has it) */
+  if (rt != TY_POLY_ARRAY && !num) return 0;
   const NodeTable *nt = c->nt;
   int id = x->id, recv = x->recv;
   int argc;
@@ -4252,12 +4254,15 @@ int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b) {
     /* delete(v) { not-found value }: yield the block's value on a miss */
     int dbody = nt_ref(nt, dblk, "body");
     int dbn = 0; if (dbody >= 0) nt_arr(nt, dbody, "body", &dbn);
-    if (dbn >= 1) {
-      Buf rb; int ch = hold_recv_open(c, recv, TY_POLY_ARRAY, b, &rb);
+    if (dbn >= 1 && (!num || an_delete_asks_open_eq(c, id, rt, argv[0]))) {
+      Buf rb; int ch = hold_recv_open(c, recv, rt, b, &rb);
       int tdr = ++g_tmp, tdn = ++g_tmp;
       /* the value is bound once, for the delete and for the block's parameter */
       buf_puts(b, "({ "); tdn = hold_operand(c, argv[0], TY_POLY, 1, tdn, 1, " ", b);
-      buf_printf(b, "int _found%d; sp_RbVal _t%d = sp_PolyArray_delete_found(%s, _t%d, &_found%d);", tdr, tdr, rb.p, tdn, tdr);
+      if (num)
+        buf_printf(b, "int _found%d; sp_RbVal _t%d = sp_open_delete_found(sp_box_nullable_obj((void *)(%s), %s), _t%d, &_found%d);", tdr, tdr, rb.p,
+                   rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY" : "SP_BUILTIN_FLT_ARRAY", tdn, tdr);
+      else buf_printf(b, "int _found%d; sp_RbVal _t%d = sp_PolyArray_delete_found(%s, _t%d, &_found%d);", tdr, tdr, rb.p, tdn, tdr);
       free(rb.p);
       Buf pbind; memset(&pbind, 0, sizeof pbind);
       const char *pp0 = block_param_name(c, dblk, 0);
@@ -4270,6 +4275,7 @@ int emit_op_array_delete(Compiler *c, const BopCtx *x, Buf *b) {
       return 1;
     }
   }
+  if (num) return 0;
   Buf rb; int ch = hold_recv_open(c, recv, TY_POLY_ARRAY, b, &rb);
   buf_printf(b, "sp_PolyArray_delete(%s, ", rb.p); free(rb.p);
   emit_boxed(c, argv[0], b); buf_puts(b, ")");
@@ -4867,6 +4873,37 @@ int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* include?, index, find_index, rindex, count and delete of a value on an
+   Integer or Float Array, where the program reopens a primitive's ==: the
+   boxed scan, which asks it. Not where neither the elements, nil among
+   them, nor the value can be of a class that is reopened (a number's own ==
+   asks another value's). */
+static int emit_open_eq_search(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+  if (!g_cgp.prim_eq_open || !ty_is_num_array(rt) || argc != 1 || nt_ref(c->nt, id, "block") >= 0 ||
+      nt_kind(c->nt, argv[0]) == NK_SplatNode) return 0;
+  int inc = is_membership_alias(name), ix = is_index_query(name), del = sp_streq(name, "delete");
+  /* (delete asks what typed its result) */
+  if (!(del ? an_delete_asks_open_eq(c, id, rt, argv[0]) : an_open_eq_reaches(c, g_cgp.prim_eq_open, rt, argv[0]))) return 0;
+  if (!inc && !ix && !del && !sp_streq(name, "count")) return 0;
+  const char *k = array_kind(rt);
+  int ta = ++g_tmp, tv = ++g_tmp;
+  char box[96];
+  snprintf(box, sizeof box, "sp_box_nullable_obj((void *)_t%d, %s)", ta, rt == TY_INT_ARRAY ? "SP_BUILTIN_INT_ARRAY" : "SP_BUILTIN_FLT_ARRAY");
+  Buf s = {0};
+  buf_printf(&s, "({ sp_%sArray *_t%d = ", k, ta); emit_recv_rooted(c, recv, ta, rt, &s);
+  emit_root_boxed_node(c, argv[0], tv, " ", &s);
+  buf_printf(&s, "if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", ta, name);
+  if (inc) buf_printf(&s, "sp_poly_arr_include_eq(%s, _t%d); })", box, tv);
+  else if (ix) buf_printf(&s, "sp_box_oint(sp_poly_arr_index_val(%s, _t%d, %d)); })", box, tv, is_rindex_name(name) ? 1 : 0);
+  else if (del && repr_of(c, id).kind == RK_BOXED) buf_printf(&s, "sp_poly_delete_key(%s, _t%d); })", box, tv);
+  else if (del) buf_printf(&s, "%s(_t%d, _t%d); })", rt == TY_INT_ARRAY ? "sp_IntArray_delete_eq" : "sp_FloatArray_delete_eq", ta, tv);
+  else buf_printf(&s, "sp_poly_count_val(%s, _t%d); })", box, tv);
+  if (ix) emit_index_answer(c, id, s.p, b);
+  else buf_puts(b, s.p);
+  free(s.p);
+  return 1;
+}
+
 static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt, TyKind a0, TyKind res, int *out) {
   if (!(recv >= 0 && ty_is_array(rt))) return 0;
   if (emit_scalar_array_conversion(c, id, recv, rt, name, argc, b)) { *out = 1; return 1; }
@@ -4887,6 +4924,7 @@ static int emit_typed_array_call(Compiler *c, int id, Buf *b, const NodeTable *n
     *out = emit_poly_array_dig(c, recv, argc, argv, b);
     return 1;
   }
+  if (emit_open_eq_search(c, id, name, recv, argc, argv, rt, b)) { *out = 1; return 1; }
   /* Try the planned row before the remaining kind-specific fallbacks. */
   if (emit_builtin_op(c, id, recv, rt, name, b)) { *out = 1; return 1; }
   if ((sp_streq(name, "[]") || sp_streq(name, "slice")) && argc == 1 && a0 == TY_ENUMERATOR)
@@ -7494,8 +7532,15 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
 /* Hash#compare_by_identity on a typed hash (#9171): the plan refuses
    unrepresentable shapes (CRF_CALL_SHAPE); here we emit the identity variant. */
 static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind rt, int argc, Buf *b) {
-  (void)argc;
   const NodeTable *nt = c->nt;
+  /* (an arm of a run-time name's dispatch, which the plan does not refuse: it raises where it runs) */
+  if (nt_int(nt, id, "dyn_arm", 0) && cplan_cbi_why(c, id, recv, rt, argc)) {
+    int th = ++g_tmp;
+    buf_printf(b, "({ sp_%sHash *_t%d = ", ty_hash_cname(rt), th);
+    emit_expr(c, recv, b);
+    buf_printf(b, "; sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); _t%d; })", th);
+    return 1;
+  }
   refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
   int fresh = 0;
   TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
@@ -7714,6 +7759,20 @@ static int emit_hash_merge_plain(Compiler *c, int id, int recv, int arg, TyKind 
     TyKind mk = obj_container_conv(c, arg, at, "to_hash", &mdef);
     if (mk == rt && mdef >= 0) return emit_typed_merge_copy(c, recv, arg, rt, at_repr, mdef, -1, b);
     if (mk != TY_UNKNOWN) return emit_hash_merge_to_hash_widen(c, recv, arg, mk, mdef, b);
+    /* a #to_hash whose Hash only the run knows merges into a copy, as
+       merge! converts it */
+    if (c->uses_kw_to_hash && merge_arg_dyn_to_hash(c, arg, at) && repr_of(c, id).kind != RK_BOXED) {
+      int td = ++g_tmp, ta = ++g_tmp;
+      buf_printf(b, "({ sp_%sHash *_t%d = sp_%sHash_dup(", hn, td, hn);
+      emit_expr(c, recv, b);
+      buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", td, ta);
+      emit_boxed(c, arg, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_conv(_t%d, 0); "
+                    "if (_t%d.tag == SP_TAG_NIL) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Hash\"); "
+                    "sp_poly_hash_merge_into(sp_box_obj(_t%d, %s), _t%d); _t%d; })",
+                 ta, ta, ta, ta, ta, td, hash_box_cls(rt), ta, td);
+      return 1;
+    }
     /* conv_cls_name_of leaves a Complex and a Rational to the numeric
        slots, which convert them; neither has a #to_hash */
     const char *mcn = at == TY_COMPLEX || at == TY_RATIONAL ? conv_builtin_class_name(at)
@@ -7943,10 +8002,11 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
      Float#== hand it to the object's own == -- except where the
      program redefines the values' own ==, which that compare does
      not call */
-  int vobj = !poly && value_obj_compares(c, arg);
+  int vobj = !poly && (g_cgp.prim_eq_open || value_obj_compares(c, arg));
   const char *hvc = hv == TY_INT ? "Integer" : hv == TY_FLOAT ? "Float" :
                     ty_is_string(hv) ? "String" : hv == TY_SYMBOL ? "Symbol" : NULL;
-  if (vobj && hvc && program_defines_eq_on(c, id, hvc)) {
+  /* (the boxed compare asks a primitive's reopened ==, and not String's) */
+  if (vobj && hvc && (!g_cgp.prim_eq_open || (ty_is_string(hv) && value_obj_compares(c, arg))) && program_defines_eq_on(c, id, hvc)) {
     unsupported_feature(c, id, "Hash#value? of a user object defining == in a typed Hash");
     return 0;
   }
@@ -7957,6 +8017,11 @@ static int emit_hash_value_query(Compiler *c, int id, int recv, int arg, TyKind 
     int th = ++g_tmp, ta = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
     buf_puts(b, "({ "); th = hold_operand(c, recv, TY_POLY, 1, th, 1, " ", b);
     ta = hold_operand(c, arg, TY_POLY, vobj, ta, 1, " ", b);   /* (a native object boxed) */
+    if (g_cgp.prim_eq_open) {
+      if (!recv_never_nil(c, recv)) buf_printf(b, "if (SP_UNLIKELY(_t%d.tag == SP_TAG_NIL)) sp_nil_recv(\"%s\"); ", th, name);
+      buf_printf(b, "sp_open_hash_has_value(_t%d, _t%d); })", th, ta);
+      return 1;
+    }
     buf_printf(b, "sp_bool _t%d = 0;", tr);
     buf_printf(b, " for (sp_int _t%d = 0; _t%d < sp_poly_length(_t%d); _t%d++) {"
                   " sp_RbVal _k, _v; sp_poly_hash_pair(_t%d, _t%d, &_k, &_v);"
@@ -9704,7 +9769,11 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, block_param_name(c, blk, 0)) : NULL;
         int dh = repr_of_slot(c, lv).handle;
-        buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
+        /* (a boxed subject narrowed to a String in a `when` keeps its boxed parameter) */
+        if (lv && repr_of_slot(c, lv).kind == RK_BOXED)
+          buf_printf(g_pre, "lv_%s = %s%s);\n", p0r, live ? "sp_box_str_new(" : ONE_SA_BOXO, value);
+        else
+          buf_printf(g_pre, "lv_%s = %s%s%s;\n", p0r, str_face_conv_open(!live, dh), value, str_face_conv_close(!live, dh));
       }
     }
     /* keyword parameters take their defaults, a **kwrest an empty Hash */
@@ -12675,6 +12744,8 @@ void emit_native_super_call(Compiler *c, int id, int nm, int argc, const int *ar
 static int emit_native_binding_call(Compiler *c, int id, int cid, const char *name, int recv,
                                     int argc, const int *argv, Buf *b) {
   const NodeTable *nt = c->nt;
+  /* a bound #initialize is private: `send` alone reaches it */
+  if (sp_streq(name, "initialize") && !nt_str(nt, id, "send_blind")) return 0;
   /* IO::Buffer fast path: get_value/set_value with a LITERAL type symbol
      lowers to the typed accessor (sp_IOBuffer_get_i and friends) --
      no symbol decode, and no boxing the typed slot can hold. The
@@ -15591,7 +15662,10 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
     free(rb.p);
+    /* (what the call answers at this yield site is the Hash's, not asked again of the pairs) */
+    TyKind site = yield_site_type(c, id);
     ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+    if (site != comp_ntype(c, id)) view_push(c, id, site);
     /* The pairs are storage for Enumerable's loop. Looking up the
        method again could select Array's own find_all or select. */
     if (is_find_all_name(name)) {
@@ -16153,6 +16227,24 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
       }
       argov0 = g_argov.n;
       emit_args_in_source_order(c, margv, margc, g_pre);
+    }
+  }
+  /* a blockless combination or permutation reads the boxed Array itself as it is walked, not a copy */
+  if (kind == PF_ARRAY && !has_blk && repr_as_ty(c, id) == TY_ENUMERATOR &&
+      (sp_streq(name, "combination") || sp_streq(name, "permutation") ||
+       sp_streq(name, "repeated_combination") || sp_streq(name, "repeated_permutation"))) {
+    int cargc = 0;
+    const int *cargv = call_args(nt, id, &cargc);
+    if (cargc == 1 || (cargc == 0 && sp_streq(name, "permutation"))) {
+      int tv = ++g_tmp, tn = ++g_tmp;
+      buf_printf(val, "({ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tv, rs, tv, tn);
+      if (cargc == 0) buf_puts(val, "sp_box_nil()");
+      else if (nt_kind(nt, cargv[0]) == NK_SplatNode) { buf_puts(val, "sp_box_int("); emit_int_expr(c, cargv[0], val); buf_puts(val, ")"); }
+      else emit_boxed(c, cargv[0], val);
+      buf_printf(val, "; sp_poly_ary_combinator(_t%d, _t%d, %d, %d); })", tv, tn, combinator_kind(name), cargc == 0);
+      free(zab.p);
+      free(rb.p);
+      return repr_rendered(c, TY_ENUMERATOR, 0);
     }
   }
   emit_indent(g_pre, g_indent);
@@ -20515,11 +20607,13 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          the name alone, a user class's own compare_by_identity was rejected. */
       /* An arm of a run-time name's dispatch (dyn_arm) runs only when the name
          is this one, which the program spelling it anywhere gives every such
-         send. A probe drops the arm (its send then raises NoMethodError); one
-         emitted outside a probe, a builtin Method wrapper's, raises here. */
+         send: it raises NotImplementedError where it runs, the rest of the
+         program going on. */
       if (nt_int(nt, id, "dyn_arm", 0)) {
-        if (g_unsup.probe) longjmp(g_unsup.recover, 1);
-        buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); sp_box_nil(); })");
+        /* (the value no run reads is of the call's own type: a program's method of the name may give it one) */
+        TyKind dt = repr_of(c, id).kind == RK_BOXED ? TY_POLY : repr_as_ty(c, id);
+        buf_printf(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); %s; })",
+                   dt == TY_POLY || ty_is_unknown_or_void(dt) ? "sp_box_nil()" : default_value(dt));
         return 1;
       }
       refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");

@@ -1,0 +1,18 @@
+-1
+1
+0
+nil
+nil
+nil
+[#<Pathname:a>, #<Pathname:a/b>, #<Pathname:a/b/c>, #<Pathname:a-b>, #<Pathname:a.b>]
+#<Pathname:a/c>
+false
+undefined method '<' for an instance of Pathname
+true
+false
+true
+#<Pathname:a/b>
+"a/b/changed"
+"a/b/changed"
+false
+true

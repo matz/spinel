@@ -32,8 +32,11 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
   return NULL;
 }
 
+static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta);
+static void fx_display_note(const FxMethod *m);
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
+  fx_display_note(m);
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
   if (m->name == const_added) fx_const_added_seen = 1;
@@ -370,11 +373,11 @@ static int fx_undef_hides(sp_RbVal recv, sp_sym name) {
   return fx_undef_in(fx_lookup_class(recv), name, 0);
 }
 
+static const char *fx_name_arg(sp_RbVal v);
 /* The method name an argument of alias_method and its kin gives. */
 static sp_sym fx_method_name_arg(sp_RbVal v, const char *name) {
-  if (v.tag != SP_TAG_SYM && !fx_is_string(v))
-    sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
-  return v.tag == SP_TAG_SYM ? (sp_sym)v.v.i : sp_sym_intern(sp_poly_recv_s(v, name));
+  (void)name;
+  return v.tag == SP_TAG_SYM ? (sp_sym)v.v.i : sp_sym_intern(fx_name_arg(v));
 }
 
 /* ---- classes ---- */
@@ -1165,6 +1168,7 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   SP_GC_ROOT_RBVAL(v);
   FxClass *base = fx_class_of(v);
   FxClass *k = fx_class_new(NULL, 0, base, base);
+  k->by_program = 1;
   fx_class_set_name(k, fx_name_dup(sp_sprintf("#<Class:#<%s:0x%016llx>>", base->name,
                                             (unsigned long long)(uintptr_t)v.v.p)));
   k->singleton = 1;
@@ -3200,14 +3204,47 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
   sp_PolyArray_set(o->iv, slot, v);
 }
 
+/* A name as a Symbol or a String, which a to_str gives once. */
+static sp_RbVal fx_name_value(sp_RbVal v) {
+  if (v.tag == SP_TAG_SYM || fx_is_string(v)) return v;
+  sp_RbVal s = fx_try_convert_by(v, "to_str", "String", fx_is_string);
+  if (s.tag == SP_TAG_NIL) sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
+  return s;
+}
+/* The NameError for a name, which keeps it as it was given. */
+SP_NORETURN static void fx_bad_name(sp_RbVal recv, sp_RbVal v, const char *n, const char *message) {
+  sp_exc_stage_recv(recv);
+  if (fx_is_string(v)) sp_exc_stage_name_str(n);
+  else sp_exc_stage_name(n);
+  sp_raise_cls("NameError", sp_exc_msg_given(message));
+}
+/* Whether n, the text of v, is a name after the skip characters of its sigil. */
+static const char *fx_name_message(const char *before, const char *n, const char *after) {
+  const char *m = sp_str_concat(before, n);
+  SP_GC_ROOT_STR(m);
+  return sp_str_concat(m, after);
+}
+static int fx_plain_name(sp_RbVal v, const char *n, int skip) {
+  return sp_sym_plain_name_p(n + skip, FALSE) && sp_str_byte_len(n) == strlen(n) &&
+         (!fx_is_string(v) || sp_str_valid_encoding(n));
+}
+static sp_sym fx_ivar_name(sp_RbVal recv, sp_RbVal v) {
+  v = fx_name_value(v);
+  SP_GC_ROOT_RBVAL(v);
+  const char *n = fx_name_arg(v);
+  if (n[0] != '@' || !fx_plain_name(v, n, 1))
+    fx_bad_name(recv, v, n, fx_name_message(SPL("'"), n, SPL("' is not allowed as an instance variable name")));
+  return sp_sym_intern(n);
+}
 /* Object#remove_instance_variable: the value, and the slot marked gone
    (FX_IVAR_GONE). NameError for a name the object has no variable of and
    for a name that is no ivar's; FrozenError for a frozen object, which
    an immediate value is. */
 static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
   SP_GC_ROOT_RBVAL(self);
-  sp_ivar_name_check(namev);
-  const char *name = fx_name_arg(namev);
+  namev = fx_name_value(namev);
+  SP_GC_ROOT_RBVAL(namev);
+  const char *name = sp_sym_to_s(fx_ivar_name(self, namev));
   SP_GC_ROOT_STR(name);
   sp_RbVal h = fx_ivar_holder(self);
   FxObject *o = fx_is_fx_object(h) && !fx_is_native_obj(h) ? (FxObject *)h.v.p : NULL;
@@ -3217,13 +3254,13 @@ static sp_RbVal fx_ivar_remove(sp_RbVal self, sp_RbVal namev) {
     fx_raise_frozen(self);
   /* a builtin value: its variable is in the map of the runtime */
   if (fx_ivar_in_map(self, h)) {
-    sp_exc_stage_name(name);
+    if (!sp_bivar_defined(self, sp_sym_intern(name)))
+      fx_bad_name(self, namev, name, sp_sprintf("instance variable %s not defined", name));
     return sp_bivar_remove_obj(sp_bivar_key(self), sp_sym_intern(name));
   }
   int slot = o ? fx_ivar_slot(fx_class_by_id(o->cls_id), sp_sym_intern(name), 0) : -1;
   if (slot < 0 || !o->iv || slot >= o->iv->len || fx_ivar_gone(o->iv->data[slot])) {
-    sp_exc_stage_name(name);
-    sp_raise_cls("NameError", sp_sprintf("instance variable %s not defined", name));
+    fx_bad_name(self, namev, name, sp_sprintf("instance variable %s not defined", name));
   }
   sp_RbVal v = o->iv->data[slot];
   sp_RbVal gone = sp_box_nil();
@@ -3414,7 +3451,7 @@ static const char *fx_obj_text(int cls_id, void *p, const char *name) {
     sp_RbVal r = sp_box_nil();
     if (fx_location_core(obj, name, 0, NULL, NULL, &r)) return sp_poly_to_s(r);
   }
-  const char *s = fx_main_like(obj) ? NULL : fx_user_string(obj, name);
+  const char *s = fx_main_like(obj) ? NULL : SP_PP_USER(fx_user_string(obj, name));
   if (s) return s;
   return name[0] == 't' ? fx_default_to_s(cls_id, p) : fx_default_inspect(cls_id, p);
 }
@@ -3433,7 +3470,118 @@ static sp_RbVal fx_bsub_text(FxClass *k, void *p, const char *name, int *found) 
   }
   sp_RbVal v = sp_box_obj(p, fx_bsub_cls_id(k));
   SP_GC_ROOT_RBVAL(v);
-  return sp_box_str_new(sp_poly_to_s(fx_invoke(m, v, 0, NULL)));
+  return sp_box_str_new(SP_PP_USER(sp_poly_to_s(fx_invoke(m, v, 0, NULL))));
+}
+
+/* The builtin value whose own to_s ('t') or inspect ('i') runs now, or 0: the hook below leaves it to the runtime once */
+static SP_TLS sp_RbVal fx_display_own;
+static SP_TLS char fx_display_skip;
+
+static sp_RbVal fx_display_builtin(sp_RbVal v, char which) {
+  fx_display_own = v;
+  fx_display_skip = which;
+  sp_RbVal r = which == 't' ? (fx_bsub_tail(v) ? sp_box_str_new(sp_poly_to_s(v)) : sp_poly_to_s_box(v)) : sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  fx_display_skip = 0;
+  return r;
+}
+
+/* The inspect, or the to_s, that the program gives a builtin value (sp_builtin_display_fn): by a subclass, by a
+   method of the object alone, or by the builtin class opened again. */
+static sp_RbVal fx_display_text(sp_RbVal v, int inspect, int *found) {
+  const sp_sym s = sp_sym_intern(inspect ? "inspect" : "to_s");
+  FxClass *k = fx_lookup_class(v);
+  FxMethod *m = k ? fx_find_method(k, s) : NULL;
+  if (!m) return sp_box_nil();
+  /* one of Object or Kernel comes after that of the builtin class */
+  const char *on = m->owner->name;
+  if (m->owner == L.object || !strcmp(on, "Kernel") || !strcmp(on, "BasicObject")) {
+    const FxClass *b = fx_builtin_method_owner(fx_class_of(v), s, 0);
+    if (b && b != L.object && strcmp(b->name, "Kernel")) return sp_box_nil();
+  }
+  SP_GC_ROOT_RBVAL(v);
+  *found = 1;
+  return sp_box_str_new(SP_PP_USER(sp_poly_to_s(fx_invoke(m, v, 0, NULL))));
+}
+
+static sp_RbVal (*fx_display_kernel)(sp_RbVal v, int inspect, int *found);
+static int fx_display_plain;   /* a builtin class or a module has such a method, so an Integer or nil can have it */
+
+static sp_RbVal fx_hook_display(sp_RbVal v, int inspect, int *found) {
+  if (v.tag != SP_TAG_OBJ && !fx_display_plain && !fx_display_kernel && !fx_is_string(v)) {
+    *found = 0;
+    return v;
+  }
+  const int own = fx_display_skip == (inspect ? 'i' : 't') && fx_display_own.tag == v.tag && fx_display_own.v.p == v.v.p;
+  fx_display_skip = 0;
+  *found = 0;
+  /* a class and an object of the program have hooks of their own, a String is its to_s, and pp lays out an Array, a
+     Hash, a Range and a MatchData itself */
+  if (own || v.tag == SP_TAG_CLASS || fx_is_fx_object(v) || (!inspect && fx_is_string(v)) ||
+      (v.tag == SP_TAG_OBJ && sp_pp_printing && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
+                                                      sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MATCHDATA)))
+    goto runtime;
+  /* (a value of a builtin class itself, with no method of its own) */
+  if (!fx_display_plain && !fx_display_kernel && !fx_bsub_tail(v) && !fx_is_exc(v) && !(fx_singletons && fx_singleton_of(v, 0))) goto runtime;
+  sp_RbVal r = sp_box_nil();
+  if (!(v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))) FX_HOOKED(r = fx_display_text(v, inspect, found));
+  if (!*found && fx_display_kernel) r = fx_display_kernel(v, inspect, found);
+  if (*found) return r;
+runtime:
+  /* the runtime writes the to_s of these by sp_poly_inspect, which is not their inspect of the program */
+  if (!inspect && v.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_MUTEX ||
+                                          v.cls_id == SP_BUILTIN_QUEUE || v.cls_id == SP_BUILTIN_CONDVAR)) {
+    fx_display_own = v;
+    fx_display_skip = 'i';
+  }
+  return sp_box_nil();
+}
+
+/* The KeyError of a fetch, with the receiver and the key. An error in the inspect of the key leaves the default text
+   of the key, and an inspect of more than 65 characters is cut, as in CRuby. */
+static __attribute__((noreturn)) void fx_key_missing(sp_RbVal r, sp_RbVal key) {
+  SP_GC_ROOT_RBVAL(r);
+  SP_GC_ROOT_RBVAL(key);
+  const char *text = NULL;
+  SP_GC_ROOT_STR(text);
+  if (key.tag != SP_TAG_OBJ) text = sp_poly_inspect(key);
+  else {
+    const int depth = fx_fs()->depth, catch_top = sp_catch_top, brk_top = sp_brk_top;
+    sp_proc_home *ret_head = sp_proc_ret_head;
+    FX_TRY_PUSH();
+    if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
+      text = sp_poly_inspect(key);
+      sp_exc_top--;
+    } else {
+      FX_TRY_LANDED(depth);
+      if (sp_unwind_kind == SP_UNWIND_NONE && !strcmp(fx_caught().cls, "FiberKillSignal")) fx_reraise(fx_caught());
+      sp_catch_top = catch_top;
+      sp_brk_top = brk_top;
+      sp_proc_ret_head = ret_head;
+      sp_unwind_kind = SP_UNWIND_NONE;
+      text = sp_sprintf("#<%s:0x%016llx>", fx_class_of(key)->name, (unsigned long long)(uintptr_t)key.v.p);
+    }
+  }
+  size_t chars = 0, cut = 0;
+  for (size_t i = 0; text[i]; i++)
+    if (((unsigned char)text[i] & 0xC0) != 0x80 && ++chars == 63) cut = i;
+  if (chars > 65) text = sp_sprintf("%.*s...", (int)cut, text);
+  sp_exc_stage_recv(r);
+  sp_exc_stage_key(key);
+  sp_raise_cls("KeyError", sp_sprintf("key not found: %s", text));
+}
+
+/* The hook costs a call for each value that the runtime writes, so it is there only once the program has such a method. */
+static void fx_display_note(const FxMethod *m) {
+  static sp_sym inspect = -1, to_s = -1;
+  if (inspect < 0) { inspect = sp_sym_intern("inspect"); to_s = sp_sym_intern("to_s"); }
+  if (m->name != inspect && m->name != to_s) return;
+  const FxClass *k = m->owner;
+  while (k && !k->is_module && !k->singleton && k->cls_id >= FX_CLS_BASE && k != L.object) k = k->super;
+  if (!k || (k == L.object && m->owner != L.object)) return;
+  if (k == m->owner && !k->singleton) fx_display_plain = 1;
+  if (sp_builtin_display_fn == fx_hook_display) return;
+  fx_display_kernel = sp_builtin_display_fn;
+  sp_builtin_display_fn = fx_hook_display;
 }
 
 /* The hooks answer a String box and set *found, as the runtime asks
@@ -3884,10 +4032,20 @@ static void fx_object_init(void) {
 
 /* ---- builtin methods of every object ---- */
 
-static const char *fx_name_arg(sp_RbVal v) {
+static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
+static const char *fx_name_arg_as(sp_RbVal v, int constant) {
   if (v.tag == SP_TAG_SYM) return sp_sym_to_s((sp_sym)v.v.i);
-  return sp_poly_recv_s(v, "send");
+  if (fx_is_string(v)) return sp_poly_recv_s(v, "send");
+  sp_RbVal s = fx_try_convert_by(v, "to_str", "String", fx_is_string);
+  if (s.tag == SP_TAG_NIL)
+    sp_raise_cls("TypeError", constant ? sp_sprintf("no implicit conversion of %s into String", fx_conv_name(v))
+                                       : sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(v)));
+  const char *t = sp_poly_recv_s(s, "send");
+  return sp_sym_to_s(sp_sym_intern_n(t, sp_str_byte_len(t)));   /* (the String can go) */
 }
+static const char *fx_name_arg(sp_RbVal v) { return fx_name_arg_as(v, 0); }
+/* The same for const_get and const_defined?, whose TypeError has the words of a conversion. */
+static const char *fx_const_name_arg(sp_RbVal v) { return fx_name_arg_as(v, 1); }
 
 /* Whether name is a private method of Module or Class (ruby2_keywords, inherited), for a class or module r. */
 static int fx_module_private(sp_RbVal r, const char *name) {
@@ -3904,6 +4062,20 @@ static int fx_module_private(sp_RbVal r, const char *name) {
   return sp_core_method_vis(k->is_module ? "Module" : "Class", name, 1, &via) == 4;
 }
 
+/* Whether r has a public builtin method of the name, with no method or hook of the program asked. */
+static int fx_responds_builtin(sp_RbVal r, const char *mn) {
+  return fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) || fx_file_responds(r, mn) ||
+         fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
+}
+static int fx_library_code(const pm_node_t *n);   /* load.c */
+/* The same for a function that FFI or Fiddle attached to the class k: the hook of a program is not asked. */
+static int fx_ffi_attached_own(FxClass *k, const char *name) {
+  const FxMethod *hook = fx_find_smethod(k, sp_sym_intern("__ffi_attached?"));
+  if (hook && !(hook->kind == FX_M_DEF && hook->def && fx_library_code(&hook->def->base))) return 0;
+  sp_RbVal key;
+  return fx_ffi_attached(fx_class_box(k), name, &key) != 0;
+}
+
 /* respond_to?(name, include_all): a method of the program or a builtin
    method, else what respond_to_missing?(name, include_all) answers. A
    private or protected method answers include_all, and the hook does not
@@ -3918,8 +4090,7 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
   if (!pm && !hidden) pm = fx_find_method(fx_lookup_class(r), s);
   int yes = pm && pm->vis == FX_VIS_PUBLIC;
   if (!yes && !pm && !hidden && !(fx_is_complex(r) && fx_complex_lacks(mn)))
-    yes = fx_builtin_responds(r, mn) || fx_record_responds(r, mn) || fx_process_responds(r, mn) ||
-          fx_file_responds(r, mn) || fx_prelude_has(r, mn) || fx_rs_responds(r, mn);
+    yes = fx_responds_builtin(r, mn);
   if (!yes && !pm && !hidden) {
     sp_RbVal key;
     yes = fx_ffi_attached(r, mn, &key) != 0;
@@ -4253,7 +4424,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   if (argc == 1) {
     sp_RbVal a = argv[0];
     if (!strcmp(name, "instance_variable_defined?")) {
-      *out = sp_box_bool(fx_ivar_defined(r, sp_sym_intern(fx_name_arg(a))));
+      *out = sp_box_bool(fx_ivar_defined(r, fx_ivar_name(r, a)));
       return 1;
     }
     if (!strcmp(name, "is_a?") || !strcmp(name, "kind_of?") || !strcmp(name, "instance_of?")) {
@@ -4288,10 +4459,12 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     }
     /* method and public_method: a Method value (iter.c) */
     if (!strcmp(name, "method") || !strcmp(name, "public_method")) {
+      /* (a to_str runs once, and before the text of the class is made, which it could free) */
+      a = sp_box_sym(sp_sym_intern(fx_name_arg(a)));
       if (fx_method_value_new(r, a, name[0] == 'p', out)) return 1;
       const char *on = r.tag == SP_TAG_CLASS ? sp_sprintf("#<Class:%s>", fx_class_value(r)->name)
                                             : fx_class_of(r)->name;
-      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", fx_name_arg(a), on));
+      sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '%s'", sp_sym_to_s((sp_sym)a.v.i), on));
     }
     if (!strcmp(name, "singleton_method")) {
       sp_sym s = sp_sym_intern(fx_name_arg(a));
@@ -4305,8 +4478,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
       sp_raise_cls("NameError", sp_sprintf("undefined singleton method '%s' for '%s'", sp_sym_to_s(s), sp_poly_to_s(r)));
     }
     if (!strcmp(name, "instance_variable_get")) {
-      sp_ivar_name_check(a);
-      *out = fx_ivar_get(r, sp_sym_intern(fx_name_arg(a)));
+      *out = fx_ivar_get(r, fx_ivar_name(r, a));
       return 1;
     }
     if (!strcmp(name, "remove_instance_variable")) { *out = fx_ivar_remove(r, a); return 1; }
@@ -4322,8 +4494,7 @@ static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     return 1;
   }
   if (argc == 2 && !strcmp(name, "instance_variable_set")) {
-    sp_ivar_name_check(argv[0]);
-    fx_ivar_set(r, sp_sym_intern(fx_name_arg(argv[0])), argv[1]);
+    fx_ivar_set(r, fx_ivar_name(r, argv[0]), argv[1]);
     *out = argv[1];
     return 1;
   }
@@ -4375,15 +4546,27 @@ static void fx_define_vis(FxClass *k, FxMethod *m, int singleton, int vis) {
 }
 
 /* attr_*; inside class << self, the accessors are class methods. */
-static void fx_attr(FxClass *k, int reader, int writer, int singleton, int vis, int argc, sp_RbVal *argv) {
+/* Answers the names of the methods: [:x, :x=] for attr_accessor :x */
+static sp_RbVal fx_attr(FxClass *k, int reader, int writer, int singleton, int vis, int argc, sp_RbVal *argv) {
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) {
-    const char *n = fx_name_arg(argv[i]);
-    sp_sym ivar = sp_sym_intern(sp_sprintf("@%s", n));
-    if (reader) fx_define_vis(k, fx_method_new(FX_M_READER, sp_sym_intern(n), NULL, ivar, k), singleton, vis);
-    if (writer)
-      fx_define_vis(k, fx_method_new(FX_M_WRITER, sp_sym_intern(sp_sprintf("%s=", n)), NULL, ivar, k), singleton,
-                      vis);
+    sp_RbVal v = fx_name_value(argv[i]);
+    SP_GC_ROOT_RBVAL(v);
+    const char *n = fx_name_arg(v);
+    if (!fx_plain_name(v, n, 0)) fx_bad_name(fx_class_box(singleton ? fx_meta_of(k) : k), v, n, fx_name_message(SPL("invalid attribute name '"), n, SPL("'")));
+    sp_sym name = sp_sym_intern(n), ivar = sp_sym_intern(sp_sprintf("@%s", n));
+    if (reader) {
+      fx_define_vis(k, fx_method_new(FX_M_READER, name, NULL, ivar, k), singleton, vis);
+      sp_PolyArray_push(a, sp_box_sym(name));
+    }
+    if (writer) {
+      sp_sym set = sp_sym_intern(sp_sprintf("%s=", sp_sym_to_s(name)));
+      fx_define_vis(k, fx_method_new(FX_M_WRITER, set, NULL, ivar, k), singleton, vis);
+      sp_PolyArray_push(a, sp_box_sym(set));
+    }
   }
+  return sp_box_poly_array(a);
 }
 
 /* Whether an ancestor of k is a builtin class or module other than
@@ -4481,7 +4664,12 @@ static int fx_r2k_eligible(const FxMethod *m) {
 /* Sets the visibility of the method name of k, or of the singleton
    method: a method of an ancestor gets a copy in k, and a builtin method
    gets an entry (FX_M_BUILTIN). */
+static int fx_library_class(const FxClass *k);   /* load.c */
+/* singleton: 1 for the class methods of k, 2 for those of its singleton class, which are not modeled: no name is
+   refused there. */
 static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
+  const int check = singleton == 1;
+  singleton = singleton != 0;
   FxMethod *m = fx_table_get(singleton ? &k->smethods : &k->methods, name);
   if (m) { m->vis = vis; return; }
   m = singleton ? fx_find_smethod(k, name) : fx_find_method(k, name);
@@ -4498,6 +4686,16 @@ static void fx_set_vis(FxClass *k, int singleton, int vis, sp_sym name) {
   if (!singleton && fx_no_builtin_method(k, n))
     sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for %s '%s'", n, k->is_module ? "module" : "class",
                                          k->name));
+  int via;
+  /* (a builtin class can lack a method here that CRuby has) */
+  if (check && k->by_program && !fx_library_class(k) &&
+      !fx_responds_builtin(fx_class_box(k), n) && !fx_ffi_attached_own(k, n) && !fx_kernel_private(n) && !fx_module_private(fx_class_box(k), n) &&
+      /* (Class undefines what is for a module alone) */
+      (!sp_core_method_vis(k->is_module ? "Module" : "Class", n, 1, &via) ||
+       (!k->is_module && (!strcmp(n, "module_function") || !strcmp(n, "refine") || !strcmp(n, "append_features") ||
+                          !strcmp(n, "prepend_features") || !strcmp(n, "extend_object")))) &&
+      strcmp(n, "singleton_method_added") && strcmp(n, "gem_original_require"))
+    sp_raise_cls("NameError", sp_sprintf("undefined method '%s' for class '#<Class:%s>'", n, k->name));
   fx_define_vis(k, fx_method_new(FX_M_BUILTIN, name, NULL, 0, k), singleton, vis);
 }
 
@@ -4513,8 +4711,6 @@ static void fx_set_vis_args(FxClass *k, int singleton, int vis, int argc, sp_RbV
       }
       continue;
     }
-    if (a.tag != SP_TAG_SYM && !fx_is_string(a))
-      sp_raise_cls("TypeError", sp_sprintf("%s is not a symbol nor a string", sp_poly_inspect(a)));
     fx_set_vis(k, singleton, vis, sp_sym_intern(fx_name_arg(a)));
   }
 }
@@ -5472,16 +5668,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       writer = argv[1].v.b;
       argc = 1;
     }
-    fx_attr(k, reader, writer, meta || (f && f->singleton_defs == 1), fx_scope_vis(f), argc, argv);
-    /* the names of the methods: [:x, :x=] for attr_accessor :x */
-    sp_PolyArray *a = sp_PolyArray_new();
-    SP_GC_ROOT(a);
-    for (int i = 0; i < argc; i++) {
-      const char *n = fx_name_arg(argv[i]);
-      if (reader) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(n)));
-      if (writer) sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(sp_sprintf("%s=", n))));
-    }
-    *out = sp_box_poly_array(a);
+    *out = fx_attr(k, reader, writer, meta || (f && f->singleton_defs == 1), fx_scope_vis(f), argc, argv);
     return 1;
   }
   if (!strcmp(name, "alias_method") && argc == 2) {
@@ -5683,7 +5870,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       fx_set_scope_vis(f, vis);
       if (f->singleton_defs == 2) f->singleton_defs = 0;
     }
-    fx_set_vis_args(k, cm || meta || (f && f->singleton_defs == 1), vis, argc, argv);
+    fx_set_vis_args(k, cm && meta ? 2 : cm || meta || (f && f->singleton_defs == 1), vis, argc, argv);
     *out = cm ? r : fx_vis_answer(argc, argv);
     return 1;
   }
@@ -5774,13 +5961,13 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   /* const_get(name, inherit = true): a String name may be a path (A::B,
      or ::A::B from Object); a Symbol is one constant name */
   if ((argc == 1 || argc == 2) && !strcmp(name, "const_get")) {
-    const char *cn = fx_name_arg(argv[0]);
+    const char *cn = fx_const_name_arg(argv[0]);
     *out = fx_const_get_path(kc, cn, argv[0].tag == SP_TAG_SYM, argc == 1 || sp_poly_truthy(argv[1]));
     return 1;
   }
   /* const_set(name, value): a constant name starts with a capital */
   if (argc == 2 && !strcmp(name, "const_set")) {
-    const char *cn = fx_name_arg(argv[0]);
+    const char *cn = fx_is_string(argv[0]) ? fx_const_name_arg(argv[0]) : fx_name_arg(argv[0]);
     if (!fx_const_name_ok(cn)) fx_const_wrong_name(kc, cn);
     sp_sym sym = sp_sym_intern(cn);
     sp_RbVal val = argv[1];
@@ -5795,7 +5982,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_sym s;
     sp_RbVal v;
     int first, inherit = argc == 1 || sp_poly_truthy(argv[1]);
-    const FxClass *in = fx_const_walk(kc, fx_name_arg(argv[0]), argv[0].tag == SP_TAG_SYM, inherit, 1, &s, &first);
+    const FxClass *in = fx_const_walk(kc, fx_const_name_arg(argv[0]), argv[0].tag == SP_TAG_SYM, inherit, 1, &s, &first);
     *out = sp_box_bool(in && (inherit ? fx_const_in(in, s, &v, first || in == L.object, 0) : fx_const_own_read(in, s, &v, 0)));
     return 1;
   }

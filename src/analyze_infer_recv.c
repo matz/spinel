@@ -1124,7 +1124,7 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           TyKind bt = block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1]));
           /* A block can change the accumulator's class even when the
              array itself has a single concrete element type. */
-          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) ||
+          if (ty_is_numeric(bt) || ty_is_numeric(it) || ty_is_object(it) || bt == TY_BOOL ||
               ty_array_elem(rt) == TY_POLY)
             it = fold_accumulator_type(it, bt);
           /* a block that may answer nil (`{ nil }`, a method answering
@@ -1134,6 +1134,10 @@ int infer_array_reduce(Compiler *c, int id, TyKind rt, TyKind *out) {
           if (it != TY_POLY && fold_seed_slot_has_no_nil(it) && fold_block_may_answer_nil(c, rblk))
             it = TY_POLY;
         }
+        /* (an Array or Hash seed compared: `inject([1]) { |a, b| a == b }`) */
+        else if (rbn > 0 && (ty_is_array(it) || ty_is_hash(it)) &&
+                 block_value_join_ty(c, rbody, infer_type(c, rbb[rbn - 1])) == TY_BOOL)
+          it = TY_POLY;
         /* An ARRAY seed is reassigned to the block's value too. A boxed
            result -- `a + r` over a poly element -- cannot go back into the
            seed's typed array slot, and the C compiler rejected the whole
@@ -1952,6 +1956,15 @@ int infer_object_call(Compiler *c, int id, TyKind rt, TyKind *out) {
          subtree, so the result covers them all (a yielding one answers this
          call's block, not its last splice's) */
       *out = dispatch_ret_over(c, cid, name, 0, mi, r, id);
+      /* (an exception reopening's method is picked among the reopenings by the runtime class, which the call
+         answers: boxed where one answers another type, as infer_exception_call has it) */
+      if (cplan_exc_object_reopened(c, id, cid, name)) {
+        int n;
+        CplanExcArm *arms = cplan_exc_arms(c, id, name, EXC_CALL, -1, &n);
+        for (int q = 0; q < n; q++)
+          if (method_call_ret(c, arms[q].mi, id) != *out) { *out = TY_POLY; break; }
+        free(arms);
+      }
       return 1;
     }
     if (is_text_conversion(name)) { *out = TY_STRING; return 1; }
@@ -1975,7 +1988,7 @@ int poly_blockless_walk_enum_name(const char *name) {
   return sp_streq(name, "sort_by") || sp_streq(name, "group_by") || sp_streq(name, "min_by") ||
          sp_streq(name, "max_by") || sp_streq(name, "minmax_by") || sp_streq(name, "partition") ||
          sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map") ||
-         sp_streq(name, "find_index");
+         sp_streq(name, "find_index") || sp_streq(name, "bsearch_index");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */

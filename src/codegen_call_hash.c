@@ -390,6 +390,13 @@ int emit_op_hash_key(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, guard ? "); })" : ")");
     return 1;
   }
+  if (g_cgp.prim_eq_open) {
+    buf_puts(b, "({ ");
+    int th = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", b), ta = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", b);
+    buf_printf(b, "sp_open_hash_key(_t%d, _t%d); })", th, ta);
+    if (guard) buf_puts(b, "; })");
+    return 1;
+  }
   int tp = ++g_tmp, tv = ++g_tmp, tr = ++g_tmp, ti = ++g_tmp;
   /* (the pairs and the value stay rooted: a program's == the scan calls may
      allocate) */
@@ -1307,14 +1314,16 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   }
   else if (!is_rassoc) {
     /* assoc: the key boxed, == the argument (a key's == can run user code) */
+    /* (a reopened primitive's == is not asked: docs/limitations.md) */
+    const char *keq = g_cgp.prim_eq_open ? "sp_poly_rb_equal_core" : "sp_poly_rb_equal";
     if (rt == TY_POLY_POLY_HASH)
-      buf_printf(b, " if (sp_poly_rb_equal(_t%d->keys[_t%d->order[_t%d]], _t%d)) {", th, th, ti, ta);
+      buf_printf(b, " if (%s(_t%d->keys[_t%d->order[_t%d]], _t%d)) {", keq, th, th, ti, ta);
     else {
       trk = ++g_tmp;
       buf_printf(b, " __auto_type _t%d = %s;", trk, hash_order_key(rt, th, ti));
       emit_operand_root(c, kt, 0, trk, b);
       char key[24]; snprintf(key, sizeof key, "_t%d", trk);
-      buf_puts(b, " if (sp_poly_rb_equal(");
+      buf_printf(b, " if (%s(", keq);
       emit_hash_key_boxed(c, kt, key, b);
       buf_printf(b, ", _t%d)) {", ta);
     }
@@ -1327,7 +1336,9 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
     if (vt == TY_POLY) buf_printf(b, "%s;", vget);
     else if (vt == TY_INT) buf_printf(b, "%s(%s);", ibox, vget);
     else { emit_held_boxed_text(c, typed_elem_held(rt), vget, b); buf_puts(b, ";"); }
-    buf_printf(b, " SP_GC_ROOT_RBVAL(_rv%d); if (sp_poly_rb_equal(_rv%d, _t%d)) {", ti, ti, ta);
+    /* (CRuby asks the argument: `arg == value`) */
+    if (g_cgp.prim_eq_open) buf_printf(b, " SP_GC_ROOT_RBVAL(_rv%d); if (sp_poly_rb_equal(_t%d, _rv%d)) {", ti, ta, ti);
+    else buf_printf(b, " SP_GC_ROOT_RBVAL(_rv%d); if (sp_poly_rb_equal(_rv%d, _t%d)) {", ti, ti, ta);
   }
   /* build pair */
   buf_printf(b, " _t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tr, tr);

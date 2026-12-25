@@ -149,6 +149,7 @@ typedef struct FxClass {
                                        class; an alias >= FX_CLS_BASE for Object */
   const char *name;                 /* "A::B" */
   int is_module;
+  int by_program;                   /* a class or module statement, or Class.new and its kin, of the program made it */
   struct FxClass *super;          /* NULL for BasicObject and for a module */
   struct FxClass *lexical;        /* the class or module around the first body: the
                                        lexical scope of a frame that has no nest of
@@ -553,12 +554,15 @@ static inline void fx_strs_insert(sp_StrArray *a, sp_int i, const char *s) {
 }
 
 /* fx_tu.c: FX_UNLOCKED keeps the call state of this thread over a wait */
+static const void *fx_flagged_kw;   /* walk.c */
 static void fx_park_save(FxPark *p) {
+  p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
   p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
+  fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
   L.mm_why = p->mm_why;
@@ -1031,6 +1035,7 @@ static sp_RbVal fx_class_cmp_int(sp_RbVal c);   /* array.c */
 static __attribute__((noreturn)) void fx_range_expected(sp_RbVal g);   /* object.c */
 static int fx_is_kernel_object(sp_RbVal v);
 static int fx_basic_only(sp_RbVal r, const char *name);
+static __attribute__((noreturn)) void fx_key_missing(sp_RbVal r, sp_RbVal key);
 static sp_int fx_identity_hash(sp_RbVal v);
 static int fx_kernel_after(const FxClass *c, const FxMethod *m);
 static int fx_unknown_builtin(const char *name);

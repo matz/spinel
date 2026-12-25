@@ -207,12 +207,14 @@ int stdlib_name_from_source(const char *n);
 int builtin_class_parent_id(int id);
 int desugar_builtin_reopen_named_superclass(Compiler *c);
 int desugar_builtin_reopen_self_class(Compiler *c);
+int desugar_exc_reopen_bare_calls(Compiler *c);
 const char *zsuper_rest_local(Compiler *c, const int *par, int at, const char *nm, char *cp, size_t cap);
 int desugar_time_singleton_bare_ctor(Compiler *c);
 int desugar_instance_method_mixins(Compiler *c);
 int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci); /* codegen.c */
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int builtin_object_method_known(const char *m);
 int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
 int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */
@@ -231,6 +233,7 @@ int basicobject_own_method(const char *n);
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
@@ -431,6 +434,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag);
 TyKind yield_value_type(Compiler *c, int mi);
 /* Tail expressions of the blocks reaching `mi`'s yield (see analyze_util.c). */
 int yield_block_tails(Compiler *c, int mi, int *out, int max);
+int yield_block_tails_all(Compiler *c, int mi, int **out, int max);
 /* The NextNode ids of a block body that leave that block (vp_each_jump: a
    nested block's, lambda's, def's or loop's own `next` excluded), and its
    BreakNodes too while yield_block_tails_next is 2, at most max; answers how
@@ -450,6 +454,7 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
    (`...`, `&` of the block parameter) rather than a proc value of its own. */
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
+int yield_boxed_site(Compiler *c, int mi);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
@@ -474,6 +479,10 @@ int an_rational_operand_no_number(Compiler *c, TyKind t);   /* a Kernel#Rational
 int an_defines_for_class_value(Compiler *c, const char *name);
 int an_enum_own_find_index(Compiler *c, int id);
 int an_enum_prog_method(Compiler *c, const char *nm);
+int an_enum_reopen_ran(Compiler *c, int id);
+int an_enum_reopen_serves(Compiler *c, int id, TyKind rt, const char *nm);
+int an_enum_reopen_copy(Compiler *c, int id, TyKind rt, const char *nm);
+int demr_user_method_ignores_block(Compiler *c, int er);
 /* Can no method of the program take `name`: no def of it or of method_missing, and no alias, define_method, attr_* or Struct / Data member that names it (or names a method only the run time knows)? */
 int an_name_binder_free(Compiler *c, const char *name);
 /* ...as how asks (NB_*): does no def (NB_NO_DEFS: no def counts), alias, define_method, attr_* or Struct / Data
@@ -660,11 +669,12 @@ void walk_scope(Compiler *c, int id, int scope_idx, int class_id);
    may raise or leave it): LrStmt.blk, skip, unsure. A block whose call
    keeps it to run later (defer: a define_method's, a proc's, at_exit's, a
    Thread's) keeps the three of the block around it: one in a block that
-   never runs is never made. */
+   never runs is never made. norun: inside an iterator's block that may run no time (its count not sure, or surely
+   zero), whatever frame opens under it: a class body there runs only where the block does. */
 typedef struct {
   int e, file, top, frame, depth, rep;
   int list;   /* the statement list the node is an element of (a StatementsNode), -1 for a lone expression */
-  unsigned char may, partial, kind, bits, defer, fmay, fpartial, sure, kept, rescued, bmay, blk, skip, unsure;
+  unsigned char may, partial, kind, bits, defer, fmay, fpartial, sure, kept, rescued, bmay, blk, skip, unsure, norun;
 } ElabPos;
 enum { EP_NODE, EP_SPINE, EP_LIST, EP_NEW };
 ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp);
@@ -850,6 +860,10 @@ int infer_param_hash_value(Compiler *c);
 int visit_super_new_initializers(Compiler *c, int id, Scope *s, int reach,
                                  int (*visit)(Compiler *, int, int));
 int bind_call_params(Compiler *c, int call_id, int mi);
+/* Does NilClass's method mi leave what its calls pass as it is, so that its parameters can be boxed without a store the
+   caller's object misses: it only reads them, and an Array or a Hash does not leave by its answer? *given (NULL at
+   first, the caller frees it) holds what the calls pass, read once for the methods asked about. */
+int nil_method_reads_params(Compiler *c, int mi, unsigned char **given);
 int param_src_misfits(Compiler *c, Scope *m, LocalVar *p, TyKind ct, const int *argv,
                       const ArgLayout *L);
 void call_layout(Compiler *c, Scope *m, const int *argv, int argc, ArgLayout *L);
@@ -977,6 +991,8 @@ const struct BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt);
 int an_matchdata_opt_int(Compiler *c, int call, TyKind rt, const char *name, int argc);
 /* bop_result_args with the call's arguments' kinds (inferred) */
 TyKind an_bop_result(Compiler *c, const struct BuiltinOp *op, TyKind rt, int id, int argc, const int *argv);
+int an_open_eq_reaches(Compiler *c, int open, TyKind rt, int arg);
+int an_delete_asks_open_eq(Compiler *c, int id, TyKind rt, int arg);
 /* the facts bop_result_args reads beside the operands' kinds (BOPX_*) */
 int an_bop_facts(Compiler *c, const struct BuiltinOp *op, int id);
 /* method_call_ret(c, mi, id) for a call an arm of infer_call bound to the
@@ -1003,6 +1019,7 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args);
 int step_kw_own_method(Compiler *c, int id);
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names);
 void kw_names_add(char *list, size_t n, int *count, const char *inspected);
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n);
 void kw_key_inspect(const char *kn, int is_sym, char *out, size_t n);
 /* A range endpoint that is the infinite Float constant (analyze_infer.c). */
 int infer_end_is_float_inf(Compiler *c, int right);
@@ -1080,6 +1097,8 @@ int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
+int an_fiber_raise_scope(Compiler *c, int si);
+int an_fiber_raise_defined(Compiler *c);
 int an_call_blk_is_own_param(Compiler *c, int id);   /* recv.m(.., &block), block the method's own `&block` */
 int lower_transform_keys_mapping(Compiler *c, int id, int late);   /* transform_keys(mapping) -> a block */
 int an_time_kwsplat_split(Compiler *c, int call);   /* Time.new(*a, **h) -> h.key?(:in) ? Time.new(*a, in: ..) : Time.new(*a) */
@@ -1106,6 +1125,7 @@ int desugar_root_scoped_constants(Compiler *c);
 void desugar_reopened_builtin_constants(Compiler *c);
 int desugar_singleton_body_ivars(Compiler *c);
 int desugar_singleton_reflect_attrs(Compiler *c);
+int desugar_once_or_const_writes(Compiler *c);
 const char *errno_canonical_name(const char *n);   /* analyze_util.c */
 int errno_const_listed(const char *n);   /* analyze_util.c: Errno::N is a CRuby Errno constant */
 const char *const_node_errno_name(Compiler *c, int v);   /* analyze_util.c: Errno::N path to static name */
@@ -1218,6 +1238,7 @@ int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
 int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
+int desugar_object_definers(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);
 int desugar_method_missing_super(Compiler *c);
@@ -1243,6 +1264,7 @@ int desugar_math_runtime_vis(Compiler *c);
 int desugar_eval_block_self_param(Compiler *c);
 int desugar_builtin_class_eval(Compiler *c);
 int desugar_class_eval_block_stmts(Compiler *c);
+int desugar_class_eval_guard_jump(Compiler *c);
 int desugar_class_eval_value_tail(Compiler *c);
 int desugar_class_eval_value_hoist(Compiler *c);
 int desugar_iter_block_vis_words(Compiler *c);
@@ -1254,6 +1276,8 @@ int toplevel_include_object_eligible(Compiler *c, int st);
 const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
+int args_seen_copies(Compiler *c, int args, int **out);
+int desugar_builtin_class_alias_reads(Compiler *c);
 int desugar_table_loop_defines(Compiler *c);
 int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);
@@ -1261,6 +1285,7 @@ int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
+void desugar_missing_to_hash(Compiler *c);
 int desugar_dynamic_const_get_arms(Compiler *c);
 int desugar_value_const_missing(Compiler *c);
 int desugar_reopen_implicit_self(Compiler *c);
@@ -1268,6 +1293,7 @@ int desugar_handle_ivars(Compiler *c);
 int desugar_fiber_prepended_init(Compiler *c);
 int desugar_handle_reopen_self_recv(Compiler *c);
 int desugar_call_or_write_reopen(Compiler *c, int settled);
+int ct_node_binds(const NodeTable *nt, int id, const char *meth);
 int ct_method_defined(const NodeTable *nt, const char *meth);   /* the program defines `meth` anywhere (analyze_ct.c) */
 int ct_method_defined_from(const NodeTable *nt, const char *meth, int from);   /* ...in the nodes from `from` on */
 int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth);   /* ...where a class or module value reaches it */
@@ -1604,6 +1630,7 @@ void an_lower_module_nesting(Compiler *c, int id);
 int type_block_rest_params(Compiler *c);
 void check_block_rest_support(Compiler *c);
 int desugar_dynamic_send(Compiler *c);
+int desugar_kind_query_nonclass(Compiler *c);
 int desugar_class_value_eval_blocks(Compiler *c);
 void expand_static_splat_args(Compiler *c, int from, int count);
 int dsend_kwless_fallback(Compiler *c, int id);   /* an arm of a send's held kwless list (kwsplat_hold_kwless_list) */
@@ -1749,6 +1776,8 @@ int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
+int desugar_const_op_write_value(Compiler *c);
+int desugar_rescue_eqq(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int builtin_name_under_scope(Compiler *c, const char *nm);
@@ -1795,6 +1824,7 @@ int ffi_attach_direct(const NodeTable *nt, int call, const char **fname, const c
 int ffi_attach_direct_stmt(const NodeTable *nt, int body, int call);
 int rewrite_ffi_dynamic_calls(Compiler *c);
 int desugar_builtin_reopen_const_reads(Compiler *c);
+int desugar_builtin_inherited_const_paths(Compiler *c);
 int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
 int note_root_names_both(Compiler *c);
@@ -1835,6 +1865,8 @@ void refuse_superclass_expr(Compiler *c, int id, const char *what);
 int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap);
 int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap);
 int desugar_superclass_maker(Compiler *c, HostStep *h);   /* analyze_supermaker.c: class X < M.make(C) -> the class make builds, ahead of X */
+int desugar_unused_literal_blocks(Compiler *c);   /* analyze_unused_block.c: xs.take(2) { } -> xs.take(2), where no method the call reaches runs a block */
+int unused_block_name(const char *nm);   /* ...and is nm such a name on every receiver, for an arm of a run-time name's send? */
 void superclass_maker_check(Compiler *c, int id);   /* ...and, as the walk enters such a class, whether the call reaches that def there */
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is
@@ -1928,6 +1960,12 @@ struct YvtIndex {
   const NodeTable *nt;
   int ntc, n, sup_n;
   int *ids, *sup_ids;
+  /* the sup_ids entries by the method each may run, in order (yvt_sup_index): the chain of scope t from
+     sup_head[t] along sup_next, sup_at the entry */
+  int *sup_head, *sup_tail, *sup_at, *sup_next, sup_nl, sup_nsc;
+  unsigned char *sup_depth;   /* the least depth each was filed at */
+  unsigned sup_memo_gen;      /* Compiler.ver_memo_gen as filed */
+  unsigned sup_stamp[COMP_LOOKUP_STAMP];
   /* per sup_ids entry: the key of the name its super asks for, 0 where a method of
      any name may be what it reaches (yield_value_type_via_super) */
   unsigned *sup_key;

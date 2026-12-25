@@ -22,11 +22,7 @@
 static int forwarding_call_arity(Compiler *c, const char *mname) {
   const NodeTable *nt = c->nt;
   int maxarg = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !sp_streq(cn, mname)) continue;
+  for (int id = an_calls_named_first(c, mname); id >= 0; id = an_calls_named_next(id)) {
     int a = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (an == 0) continue;
@@ -184,10 +180,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
          param named after each forwarded key lets the positional forward carry
          it (#1288). Collect the union of keys across the call sites. */
       const NodeTable *nt = c->nt;
-      for (int id = 0; id < nt->count; id++) {
-        NodeKind k = nt_kind(nt, id);
-        if (k != NK_CallNode || !nt_str(nt, id, "name") ||
-            !sp_streq(nt_str(nt, id, "name"), s->name)) continue;
+      for (int id = an_calls_named_first(c, s->name); id >= 0; id = an_calls_named_next(id)) {
         int an; const int *av = nt_call_args(nt, id, &an);
         if (nt_argv_kwh(nt, av, an) < 0) continue;
         add_kwhash_key_params(nt, s, av[an - 1]);
@@ -1824,6 +1817,12 @@ int module_reopen_class(Compiler *c) {
   int k = comp_core_class(c, CORE_MODULE);
   return k >= 0 && sp_streq(c->classes[k].name, "Module") && c->classes[k].enclosing_class < 0 ? k : -1;
 }
+/* Does the program's reopening of Class or of Module define instance method name, which every class value answers by? */
+int class_value_reopened(Compiler *c, const char *name) {
+  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  for (int i = 0; i < 2; i++) if (r[i] >= 0 && call_target(c, -1, r[i], name, 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* ...the class-side copy reopening k (the Class one or the Module one) holds of
    an instance method of Class, or of Module, which register_extends makes on it
    as on every class and module: name's, or -1. Not a `def self.x` of the
@@ -2516,11 +2515,8 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self) {
   int kinds = an_user_method_kinds(c, name);
   return (kinds & UDM_ANY_SELF) || (kinds & (class_self ? UDM_CLASS_SELF : UDM_INSTANCE_SELF));
 }
-/* Can an instance of program class cid be no module or class: cid is no
-   module, no reopened Object or BasicObject (whose methods every object,
-   a class too, has), and neither Module nor Class is on its chain, as a
-   class of it or as the superclass its root names? */
-static int an_instances_plain(Compiler *c, int cid) {
+/* See compiler.h. */
+int an_instances_plain(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
       (c->classes[cid].name && is_object_base_name(c->classes[cid].name)))
     return 0;
@@ -3471,6 +3467,80 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   free(mname);
 }
 
+static int is_method_hook_name(const char *n) {
+  return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added"));
+}
+/* "<class> <name>" where node n, a def or an alias, gives the class's singleton method `name`, from the class and
+   module headers around it; 0 where it gives none, or one of an object no header names */
+static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par, int n, const char *name, char *out, size_t cap) {
+  int on = nt_kind(nt, n) == NK_DefNode ? nt_ref(nt, n, "receiver") : -1, h = par[n], parts = 0;
+  const char *part[32];
+  while (h >= 0 && !nt_is_module_body_kind(nt_kind(nt, h))) {
+    if (nt_kind(nt, h) == NK_DefNode || nt_is_block_kind(nt_kind(nt, h))) return 0;
+    h = par[h];
+  }
+  if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) {
+    if (on >= 0) return 0;
+    on = nt_ref(nt, h, "expression");
+    h = par[h];
+  }
+  if (on < 0) return 0;
+  const char *k = nt_is_const_ref_kind(nt_kind(nt, on)) ? const_key_at(c, on) : NULL;
+  if (!k && nt_kind(nt, on) != NK_SelfNode) return 0;
+  for (; h >= 0; h = par[h]) {
+    NodeKind hk = nt_kind(nt, h);
+    if (hk == NK_DefNode || hk == NK_SingletonClassNode || nt_is_block_kind(hk)) return 0;
+    if (hk != NK_ClassNode && hk != NK_ModuleNode) continue;
+    const char *hn = const_key_at(c, nt_ref(nt, h, "constant_path"));
+    if (!hn || parts >= 31) return 0;
+    if (!parts && k && !sp_streq(k, hn)) part[parts++] = k;
+    part[parts++] = hn;
+  }
+  if (!parts && k) part[parts++] = k;
+  size_t at = 0;
+  for (int i = parts - 1; i >= 0; i--) {
+    int w = snprintf(out + at, cap - at, "%s%s", part[i], i ? "::" : " ");
+    if (w < 0 || (size_t)w >= cap - at) return 0;
+    at += (size_t)w;
+  }
+  return parts && (size_t)snprintf(out + at, cap - at, "%s", name) < cap - at;
+}
+/* The defs a class aliases as its method_added or singleton_method_added hook, by node (Compiler.hook_defs), filed
+   once, ahead of the clones the walk makes: a clone's calls were read in its original */
+static void hook_defs_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  c->hook_ndefs = nt->count;
+  SpStrIntMap hooks = { 0 };
+  const int *par = NULL;
+  char key[512];
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int to = nt_ref(nt, a, "new_name"), from = nt_ref(nt, a, "old_name");
+    const char *o = to >= 0 && from >= 0 && is_method_hook_name(nt_str(nt, to, "value")) ? nt_str(nt, from, "value") : NULL;
+    if (!o) continue;
+    if (!par) par = comp_parent_map(c);
+    if (singleton_method_key(c, nt, par, a, o, key, sizeof key)) sp_strint_put_copy(&hooks, key, 1, 64);
+  }
+  if (par) {
+    c->hook_defs = sp_xcalloc((size_t)nt->count + 1, 1);
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && singleton_method_key(c, nt, par, d, dn, key, sizeof key) && sp_strint_get(&hooks, key, 0)) c->hook_defs[d] = 1;
+    }
+  }
+  sp_strint_free_owned(&hooks);
+}
+
+/* Is scope sc a method_added or singleton_method_added hook, by its name or by an alias in its class? The hook runs
+   on each def, and one that returns ahead of a define_method it cannot lower defines nothing */
+static int in_method_hook(Compiler *c, int sc) {
+  if (sc <= 0) return 0;
+  int d = c->scopes[sc].def_node, def = d >= 0 && nt_kind(c->nt, d) == NK_DefNode;
+  if ((c->scopes[sc].is_cmethod || (def && nt_ref(c->nt, d, "receiver") >= 0)) &&
+      is_method_hook_name(def ? nt_str(c->nt, d, "name") : c->scopes[sc].name)) return 1;
+  if (!def) return 0;
+  if (!c->hook_ndefs) hook_defs_build(c);
+  return c->hook_defs && d < c->hook_ndefs && c->hook_defs[d];
+}
 /* A define_method block that takes keywords and stays a block (one that reads a local of the code around it,
    which a def would not see, dm_keywords_to_def): its method scope takes positional parameters only, and the call
    sites bind keywords from a def's parameters, which it has not. Its keywords become a **rest of its own, and the
@@ -3890,10 +3960,15 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
           !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
         NodeTable *nt = (NodeTable *)c->nt;
-        int umk_kept = umk_edit_begin(c, id);
+        int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
         file_detached(c, nt_ref(nt, id, "block"), ds, 0);
-        file_detached(c, an, ds, 0);
+        /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
+        if (hook) {
+          nt_node_set_int(nt, id, "dm_hook", 1);
+          nt_node_set_ref(nt, id, "dm_held", an);
+        }
+        else file_detached(c, an, ds, 0);
         nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
         /* what the call was, for a class-body macro whose body it is
            (ct_macro_form): its name, arguments and block */
@@ -7667,6 +7742,39 @@ static int alias_rebind_supported(Compiler *c, const ClassInfo *cls, const char 
   return no + nk + np == 0;
 }
 
+static int raise_in_place(Compiler *c, int node, const char *msg);
+/* Is call id an extend, or an include or a prepend that may reach a class's
+   singleton class (one with a receiver, or inside `class << x`)? */
+static int alias_mixin_may_bind(const NodeTable *nt, const int *par, int id) {
+  const char *m = nt_str(nt, id, "name");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int sent = 0;
+  if (m && is_send_family(m) && ac > 0) {
+    NodeKind wk = nt_kind(nt, av[0]);
+    const char *word = wk == NK_SymbolNode ? nt_str(nt, av[0], "value") : wk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (word) { m = word; sent = 1; }
+  }
+  if (!m) return 0;
+  if (sp_streq(m, "extend")) return 1;
+  if (!sp_streq(m, "include") && !sp_streq(m, "prepend")) return 0;
+  if (sent || nt_ref(nt, id, "receiver") >= 0) return 1;
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_SingletonClassNode) return 1;
+  return 0;
+}
+/* Is statement s other than the one event that may bind the class method nw?
+   A def, an alias or a definer of the name (or of a name the scan can't
+   read) anywhere, an undef, or a mixin that may bring the name. */
+static int alias_other_binding(Compiler *c, int s, const char *nw) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int id = 0; id < nt->count; id++) {
+    if (id == s || ext_def_in_builtins(nt, id)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_UndefNode || ct_node_binds(nt, id, nw) || (k == NK_CallNode && alias_mixin_may_bind(nt, par, id))) return 1;
+  }
+  return 0;
+}
 static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const char *od, int s, int singleton) {
   alias_refuse_early_call(c, cls, nw, s, singleton);
   int cid = cls->name ? (int)(cls - c->classes) : -1;
@@ -7685,6 +7793,12 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
       if (cls->alias_builtin[i] == 2 && sp_streq(cls->alias_old[i], nw) &&
           !alias_rebind_supported(c, cls, nw, cls->alias_new[i], comp_cmethod_in_class(c, cid, od))) {
         char msg[512];
+        snprintf(msg, sizeof msg, "spinel: %s.%s: rebinding a builtin singleton method captured by an alias is not supported", cls->name, nw);
+        /* the statement raises where it runs, and binds nothing. Refused
+           instead: a wrapped `new`, as a class held as a value would run past
+           it, and a name the program binds or removes anywhere else, whose events
+           the analysis would order around this statement */
+        if (!sp_streq(nw, "new") && s >= 0 && !alias_other_binding(c, s, nw) && raise_in_place(c, s, msg)) return;
         snprintf(msg, sizeof msg, "%s.%s: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md", cls->name, nw);
         unsupported_feature(c, s, msg);
       }
@@ -8207,9 +8321,11 @@ static int alias_exc_reopened_above(Compiler *c, int cls, const char *t, LoadPoi
   }
   for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
     int k = is_exc_name(a) ? comp_class_at_ruby_path(c, a) : -1;
-    if (k < 0 || k == cls) continue;
-    int at = elab_method_at(c, k, t, 0, p, d);
+    int at = k < 0 || k == cls ? ELAB_NO : elab_method_at(c, k, t, 0, p, d);
     if (at != ELAB_NO) return at == ELAB_YES;
+    /* (the class's own reader, SystemExit#status, is nearer than a def above it) */
+    const char *const *own = gated_exception_accessor_owners(t);
+    for (int o = 0; own && o < 4 && own[o]; o++) if (sp_streq(own[o], a)) return 0;
   }
   return 0;
 }
@@ -15636,29 +15752,37 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
   }
   return 0;
 }
+/* Put `raise NotImplementedError, msg` where the statement node stands in its
+   list: 0 where it stands in none */
+static int raise_in_place(Compiler *c, int node, const char *msg) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int list = par ? par[node] : -1, bn = 0;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, list, "body", &bn);
+  int at = -1;
+  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
+  if (at < 0) return 0;
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
+  nt_node_set_arr(nt, list, "body", nb, bn);
+  free(nb);
+  return 1;
+}
+
 /* An include or a prepend of a `class << K` body that may not run (sg_mixin_may_not_run, lr_foreign_mixin), which no
    copy of the module's guarded by whether it ran stands for: the statement raises NotImplementedError where it runs,
    naming the module and the class, in place of mixing nothing in */
 static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = comp_parent_map(c);
-  int list = par ? par[node] : -1, bn = 0;
-  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
-  const int *b = nt_arr(nt, list, "body", &bn);
-  int at = -1;
-  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
-  if (at < 0) return;
   const char *nm = nt_str(nt, node, "name"), *mn = class_ruby_name(c, mod), *cn = class_ruby_name(c, cls);
   char msg[384];
   snprintf(msg, sizeof msg, "spinel: %s %s in the singleton class of %s, under a condition or in a body that may not run, "
            "is not supported", nm ? nm : "include", mn ? mn : "the module", cn ? cn : "the class");
-  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-  int rz = ast_call_args(nt, -1, "raise", ea, 2);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
-  nt_node_set_arr(nt, list, "body", nb, bn);
-  free(nb);
-  nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+  if (raise_in_place(c, node, msg)) nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
 }
 /* Is extend stmt of ci in a begin with a rescue, an else or an ensure, where the program removes a method of its
    module mod or of ci's class side? (The record then follows no removal past the begin: the extend is left out, as
@@ -21643,6 +21767,7 @@ static int bc_merge(int a, int r) {
 }
 
 static BcMod *bc_mod(Bc *b, const char *name, int create);
+static int bc_inc_names_nothing(Bc *b, const char *mn);
 static int bc_own_table(Bc *b, const char *k, const char *n, char **hit) {
   char *fn = bc_join(k, n);
   if (bc_has(&b->defs, fn)) { if (hit && !*hit) *hit = fn; else free(fn); return BC_FOUND; }
@@ -21813,7 +21938,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   if (b->global_unknown || bc_has(&b->unknown_set, n)) return BC_UNSURE;
   /* a module the program includes somewhere it cannot name may bring it */
   for (int i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.slots[i]) continue;
+    if (!b->unknown_inc.slots[i] || bc_inc_names_nothing(b, b->unknown_inc.slots[i])) continue;
     BcSet s2 = {0}; char *h2 = NULL;
     int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
@@ -21864,6 +21989,18 @@ static char *bc_resolve_name(Bc *b, int id) {
   return NULL;
 }
 
+/* Does the module an include on a receiver the model cannot name spells, mn, name no constant at all: a bare name
+   the program writes nowhere (no header, value or const_set of it, no const_missing to answer it) and no builtin's?
+   Where such an include runs it raises NameError before it mixes anything in, so it brings no constant. */
+static int bc_inc_names_nothing(Bc *b, const char *mn) {
+  if (!mn || !*mn || strchr(mn, ':') || mn[0] == '#' || b->has_const_missing || b->cm_unattributed) return 0;
+  if (is_toplevel_const_name(mn) || is_builtin_class_name(mn) || is_builtin_module_const_name(mn) || is_builtin_exception_name(mn)) return 0;
+  if (bc_has(&b->defs, mn) || bc_has(&b->nested, mn) || bc_has(&b->sg_held, mn) || bc_has(&b->builtin_held, mn) ||
+      bc_has(&b->written, mn) || bc_has(&b->written_leaf, mn) || bc_has(&b->unknown_set, mn) || bc_mod(b, mn, 0))
+    return 0;
+  for (int i = 0; i < b->nal; i++) if (b->al[i].from && sp_streq(b->al[i].from, mn)) return 0;
+  return 1;
+}
 static void bc_define(Bc *b, const char *full) {
   if (!full) return;
   bc_add(&b->defs, full);
@@ -22380,7 +22517,7 @@ static int bc_scoped_lookup(Bc *b, const char *p, const char *n) {
   bc_set_free(&seen); free(hit);
   if (r != 0) return r;
   for (int i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.slots[i]) continue;
+    if (!b->unknown_inc.slots[i] || bc_inc_names_nothing(b, b->unknown_inc.slots[i])) continue;
     BcSet s2 = {0}; char *h2 = NULL;
     int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);

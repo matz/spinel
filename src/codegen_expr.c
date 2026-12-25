@@ -1208,8 +1208,16 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
      sibling is) */
   { TyKind at = repr_as_ty(c, nd);
     int nd1 = nt_paren_single(nt, nd);
+    /* (a tap of one, `stop.tap { }`, answers its receiver: no value either, whose boxed nil is never reached) */
+    int tapped = 0;
+    while (nd1 >= 0 && nt_kind(nt, nd1) == NK_CallNode && nt_ref(nt, nd1, "receiver") >= 0 &&
+           nt_kind(nt, nt_ref(nt, nd1, "block")) == NK_BlockNode && is_tap_name(nt_str(nt, nd1, "name")) &&
+           !user_defines_or_reads(c, "tap")) {
+      nd1 = nt_paren_single(nt, nt_ref(nt, nd1, "receiver"));
+      tapped = 1;
+    }
     int no_val = nd1 >= 0 && nt_kind(nt, nd1) == NK_CallNode && call_answers_no_value(c, nd1) &&
-                 (at == TY_STRING || at == TY_UNKNOWN) && res != TY_STRING;
+                 (at == TY_STRING || at == TY_UNKNOWN || (tapped && at == TY_POLY)) && (res != TY_STRING || tapped);
     if ((ty_is_nil_or_void(at) || no_val || yield_hands_no_value(c, nd)) && !ty_is_untyped(res) &&
         !ty_is_nil_or_void(res)) {
       Buf ab; memset(&ab, 0, sizeof ab);
@@ -3614,6 +3622,13 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
   if (par_nm && sp_streq(par_nm, "Complex")) {
     static const BuiltinScopedConstRow rows[] = {
       {"I", "sp_complex_ii(0, 1)", SC_RAW},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
+  }
+  if (par_nm && sp_streq(par_nm, "Marshal")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"MAJOR_VERSION", "((sp_int)4)", SC_RAW},
+      {"MINOR_VERSION", "((sp_int)8)", SC_RAW},
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
@@ -7009,6 +7024,18 @@ static int range_rat_walk_end(Compiler *c, int id, int right, Buf *hi, int oint)
   return 1;
 }
 
+/* Is end one that no Integer Range holds: a value of a class other than Integer, Float, String, Symbol, nil, true or
+   false, or an Integer past 64 bits? (emit_range_literal raises CRuby's ArgumentError for a String beside a number.) */
+static int range_end_unheld(Compiler *c, int end) {
+  if (end < 0) return 0;
+  Repr r = repr_of(c, end);
+  if (r.big) return 1;
+  if (r.kind == RK_BOXED) return 0;
+  TyKind t = r.as_ty;
+  return t == TY_RATIONAL || t == TY_COMPLEX || t == TY_TIME || t == TY_CLASS || t == TY_PROC || t == TY_REGEX ||
+         t == TY_METHOD || ty_is_range(t) || ty_is_object(t) || ty_is_hash(t) || ty_is_array(t);
+}
+
 /* A Range literal in value position (a..b, a...b, endless and beginless) */
 static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) {
   int left = nt_ref(nt, id, "left");
@@ -7165,6 +7192,14 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     TyKind lt = lr.as_ty;
     Repr rr2 = repr_of(c, right);
     TyKind rt2 = rr2.as_ty;
+    /* Range.new through a constant alias: ends a Range cannot hold raise where the call runs, as on a class value */
+    if (nt_int(nt, id, "alias_recv", 0) && (range_end_unheld(c, left) || range_end_unheld(c, right))) {
+      buf_puts(b, "({ ");
+      if (left >= 0) { emit_expr_for_effect(c, left, b); buf_puts(b, "; "); }
+      if (right >= 0) { emit_expr_for_effect(c, right, b); buf_puts(b, "; "); }
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for class Range\"); sp_range_new(0, 0, %d); })", excl);
+      return 1;
+    }
     /* sp_Range's bounds are sp_int, so a Bignum bound has nowhere to live;
        emit_int_expr below would hand a pointer to an sp_int parameter and
        the C compiler would reject it with a warning-shaped diagnostic far
@@ -7323,8 +7358,9 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
 int g_paren_raised_node = -1;
 static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
-   copies, the sequence may need a box even when this tail is concrete. */
-static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
+   copies, the sequence may need a box even when this tail is concrete.
+   `n` is how many expressions the sequence has. */
+static TyKind emit_paren_tail(Compiler *c, Repr result, int n, int tail, Buf *b) {
   Repr r = repr_of(c, tail);
   TyKind t = r.as_ty;
   if (result.kind == RK_BOXED && r.kind != RK_BOXED) {
@@ -7334,6 +7370,14 @@ static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
       emit_boxed(c, tail, b);
       return TY_POLY;
     }
+  }
+  /* a yield (or a call of the block) whose block only leaves by a jump has no value here: its splice ends in an
+     int filler, and an untyped sequence is read as a box (`a << (f; yield)` with a `{ break v }` block) */
+  if (n > 1 && ty_is_nil_void_or_unknown(t) && yield_hands_no_value(c, tail)) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, tail, b);
+    buf_puts(b, "), sp_box_nil())");
+    return t;
   }
   /* (one whose emission leads with a raise helper, every one SP_NORETURN,
      is noted: a scalar slot the sequence feeds takes its own zero for it,
@@ -7383,7 +7427,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   g_paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
-    emit_paren_tail(c, result, tail, b);
+    emit_paren_tail(c, result, n, tail, b);
     buf_puts(b, ")");
     if (g_paren_tail_raised) g_paren_raised_node = id;
     return;
@@ -7393,7 +7437,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
      held temps have no effects and can stay in the enclosing prelude. */
   Buf pre = {0}, value = {0};
   Buf *save = cg_pre_capture(&pre);
-  TyKind t = emit_paren_tail(c, result, tail, &value);
+  TyKind t = emit_paren_tail(c, result, n, tail, &value);
   int raised = g_paren_tail_raised;
   cg_pre_restore(save);
   if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);
@@ -7410,6 +7454,14 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   g_paren_raised_node = raised && !hoist ? id : -1;
 }
 
+/* Does the instance_exec or class_eval block being spliced hold its self
+   boxed (emit_call_instance_eval_arms' splice on a value typed no Class)? */
+static int ie_splice_self_boxed(Compiler *c) {
+  int call = g_cg.self.ie_nil_ivars - 1;
+  if (call < 0 || g_cg.self.ie_class_id >= 0 || !g_cg.self.self) return 0;
+  int recv = nt_ref(c->nt, call, "receiver");
+  return recv >= 0 && repr_as_ty(c, recv) != TY_CLASS;
+}
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
@@ -7417,6 +7469,7 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
        forward already has the class receiver in its native form. */
     TyKind want = repr_as_ty(c, id);
     if (g_cg.self.ie_rself_on) { emit_unbox_text(c, want, "_sp_rself", b); return; }
+    if (ie_splice_self_boxed(c)) { emit_unbox_text(c, want, g_cg.self.self, b); return; }
     if (want == TY_POLY) {
       Buf tb = {0};
       g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;
@@ -7476,37 +7529,100 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
    before the values: all the targets', in Ruby's order (the splat's, the
    rights' and those nested in a `(a, b)` too). Each is held in a rooted temp
    that its node reads through the override table. */
-static void masgn_hold_target_parts(Compiler *c, int id) {
+/* does part v only raise, throw or exit, so that nothing behind it is reached? */
+static int masgn_part_never_returns(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (node_diverges(c, v) || call_never_returns(c, v)) return 1;
+  if (nt_kind(nt, v) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  const char *nm = nt_str(nt, v, "name");
+  /* (a name nil does not answer, with no type: the call raises) */
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_NIL)
+    return nm && repr_as_ty(c, v) == TY_UNKNOWN && !is_nil_method(nm);
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  int mi = nm ? comp_self_call_mi(c, v, nm) : -1;
+  return mi >= 0 && scope_always_raises(c, mi) && !overridden_below(c, v, mi, nm);
+}
+typedef enum { MP_LEAVE, MP_NEVER_RETURNS, MP_NIL, MP_HOLD, MP_STUCK } MasgnPart;
+/* What the value form does with a target's receiver or index ahead of the right side; MP_STUCK runs something and
+   cannot be held or run in place */
+static MasgnPart masgn_target_part(Compiler *c, int id, int v, int index, int scalar) {
+  if (masgn_part_never_returns(c, v)) return MP_NEVER_RETURNS;
+  if (!subtree_has_side_effect(c, v) && !masgn_value_changes(c, id, v) && !masgn_part_jumps(c->nt, v) &&
+      !operand_op_may_raise(c, v)) return MP_LEAVE;
+  Repr rp = repr_of(c, v);
+  /* (a part that only returns nil has no value to hold) */
+  if (rp.as_ty == TY_NIL && (!index || scalar)) return MP_NIL;
+  if (ty_is_nil_void_or_unknown(rp.as_ty) || rp.kind == RK_STRUCT || rp.kind == RK_VOBJ) return MP_STUCK;
+  return MP_HOLD;
+}
+static int masgn_hold_target_parts(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int nf = masgn_flat_targets(nt, id, NULL, 0);
-  int *flat = nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL;
+  if (nf <= 0) return 0;
+  int *flat = alloca(sizeof(int) * (size_t)nf);
   masgn_flat_targets(nt, id, flat, 0);
+  int *part = alloca(sizeof(int) * 2 * (size_t)nf);
+  int *scalar = alloca(sizeof(int) * (size_t)nf);
+  MasgnPart *how = alloca(sizeof(MasgnPart) * 2 * (size_t)nf);
+  /* a part that would go ahead of a stuck one keeps the order of the stores for the whole assignment */
+  int stuck = 0, reordered = 0, any_scalar = 0, ended = 0;
   for (int i = 0; i < nf; i++) {
     NodeKind tk = nt_kind(nt, flat[i]);
-    if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode) continue;
+    int target = tk == NK_IndexTargetNode || tk == NK_CallTargetNode;
     int args = tk == NK_IndexTargetNode ? nt_ref(nt, flat[i], "arguments") : -1, an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int parts[2] = { nt_ref(nt, flat[i], "receiver"), an == 1 ? av[0] : -1 };
+    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver") : -1;
+    part[2 * i + 1] = an == 1 ? av[0] : -1;
+    /* a `[]=` of nil or a number is one there is none of: its index is held boxed */
+    TyKind recv_t = part[2 * i] >= 0 ? repr_as_ty(c, part[2 * i]) : TY_UNKNOWN;
+    scalar[i] = tk == NK_IndexTargetNode &&
+                (recv_t == TY_NIL || recv_t == TY_INT || recv_t == TY_FLOAT || recv_t == TY_BOOL || recv_t == TY_SYMBOL);
+    any_scalar |= scalar[i];
     for (int p = 0; p < 2; p++) {
-      int v = parts[p];
-      if (v < 0 || g_argov.n >= MAX_ARG_OVERRIDE ||
-          !(subtree_has_side_effect(c, v) || masgn_value_changes(c, id, v))) continue;
-      Repr rp = repr_of(c, v);
-      TyKind vt = rp.as_ty;
-      if (ty_is_nil_void_or_unknown(vt) ||
-          rp.kind == RK_STRUCT || rp.kind == RK_VOBJ) continue;
-      Buf vb; memset(&vb, 0, sizeof vb);
-      emit_expr(c, v, &vb);
-      int t = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      emit_ctype(c, vt, g_pre);
-      buf_printf(g_pre, " _t%d = %s; ", t, vb.p ? vb.p : "");
-      emit_gc_root_tmp(c, vt, t, g_pre);
-      buf_puts(g_pre, "\n");
-      free(vb.p);
-      view_bind_temp(v, t);
+      int v = part[2 * i + p];
+      how[2 * i + p] = v < 0 ? MP_LEAVE : masgn_target_part(c, id, v, p, scalar[i]);
+      /* (nothing behind a part that never returns is reached) */
+      if (ended) continue;
+      if (how[2 * i + p] == MP_STUCK) stuck = 1;
+      else if (how[2 * i + p] != MP_LEAVE && stuck) reordered = 1;
+      ended = how[2 * i + p] == MP_NEVER_RETURNS;
     }
   }
+  /* (a `[]=` there is none of builds only with its parts ahead of the right side) */
+  if (stuck && any_scalar) unsupported(c, id, "multiple assignment index target non-array/hash");
+  for (int j = 0; j < 2 * nf; j++) {
+    int v = part[j], p = j % 2;
+    if (how[j] == MP_LEAVE || how[j] == MP_STUCK || g_argov.n >= MAX_ARG_OVERRIDE) continue;
+    if (reordered && !(subtree_has_side_effect(c, v) || masgn_value_changes(c, id, v))) continue;
+    Repr rp = repr_of(c, v);
+    TyKind vt = rp.as_ty;
+    if (reordered && (ty_is_nil_void_or_unknown(vt) || rp.kind == RK_STRUCT || rp.kind == RK_VOBJ)) continue;
+    if (!reordered && how[j] != MP_HOLD) {
+      Buf nb; memset(&nb, 0, sizeof nb);
+      emit_expr(c, v, &nb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", nb.p ? nb.p : "0");
+      free(nb.p);
+      if (how[j] == MP_NEVER_RETURNS) return 1;
+      view_bind(v, "sp_box_nil()");
+      continue;
+    }
+    int boxed = scalar[j / 2] && p == 1 && vt != TY_POLY;
+    Buf vb; memset(&vb, 0, sizeof vb);
+    if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
+    else emit_expr(c, v, &vb);
+    int t = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    emit_ctype(c, vt, g_pre);
+    buf_printf(g_pre, " _t%d = %s; ", t, vb.p ? vb.p : "");
+    emit_gc_root_tmp(c, vt, t, g_pre);
+    buf_puts(g_pre, "\n");
+    free(vb.p);
+    if (boxed) view_bind_typed_temp(c, v, t, TY_POLY);
+    else view_bind_temp(v, t);
+  }
+  return 0;
 }
 /* The Proc ABI returns a box. An optional number keeps its nil bit until
    consumed. A boxed block.call already has its answer type (#3886), while
@@ -7783,7 +7899,12 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   int *back = en > 0 ? alloca(sizeof(int) * (size_t)en) : NULL;
   for (int i = 0; i < en; i++) back[i] = 0;
   ViewMark mark = view_mark();
-  masgn_hold_target_parts(c, id);
+  /* (behind a part which never returns there is nothing to assign) */
+  if (masgn_hold_target_parts(c, id)) {
+    emit_expr(c, value, b);
+    view_unwind(mark);
+    return;
+  }
   for (int i = els ? 0 : -1; i < en; i++) {
     int v = i < 0 ? one : els[i];
     if (v < 0 || g_argov.n >= MAX_ARG_OVERRIDE) continue;

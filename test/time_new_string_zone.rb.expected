@@ -1,0 +1,56 @@
++09:00 2000-01-01 00:00:00 +0900
+2000-01-01 00:00:00.5 +0900
++0900 2000-01-01 00:00:00 +0900
+2000-01-01 00:00:00.5 +0900
++09 2000-01-01 00:00:00 +0900
+2000-01-01 00:00:00.5 +0900
++09:00:30 2000-01-01 00:00:00 +090030
+2000-01-01 00:00:00.5 +090030
++090030 2000-01-01 00:00:00 +090030
+2000-01-01 00:00:00.5 +090030
+-0330 2000-01-01 00:00:00 -0330
+2000-01-01 00:00:00.5 -0330
+-00:00 2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00.5 UTC
+A 2000-01-01 00:00:00 +0100
+2000-01-01 00:00:00.5 +0100
+M 2000-01-01 00:00:00 +1200
+2000-01-01 00:00:00.5 +1200
+N 2000-01-01 00:00:00 -0100
+2000-01-01 00:00:00.5 -0100
+Y 2000-01-01 00:00:00 -1200
+2000-01-01 00:00:00.5 -1200
+J ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: J
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: J
+Z 2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00.5 UTC
+z ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: z
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: z
+utc 2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00.5 UTC
+UTC 2000-01-01 00:00:00 UTC
+2000-01-01 00:00:00.5 UTC
+GMT ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: GMT
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: GMT
+xx ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: xx
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: xx
++9 ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +9
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +9
++9:00 ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +9:00
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +9:00
++09:0 ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +09:0
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +09:0
++09:60 ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +09:60
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +09:60
++0960 ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +0960
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +0960
++25:00 ArgumentError: utc_offset out of range
+ArgumentError: utc_offset out of range
+2000-01-01 00:00:00 +0900
+2000-01-01 00:00:00 +0900
+ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: xx
+ArgumentError: mon out of range
+ArgumentError: mday out of range
+ArgumentError: can't parse: "2000-01-01 00:00:00 +09:00\n"
+ArgumentError: can't parse: "2000-01-01 00:00:00 "
+ArgumentError: can't parse: " 2000-01-01 00:00:00 +0900"

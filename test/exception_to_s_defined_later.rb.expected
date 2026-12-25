@@ -1,0 +1,41 @@
+Ex
+Ex
+s
+s
+fx1
+fx1
+q|q|q|q (Ex)
+Sub|Sub|Sub|Sub (Sub)
+fx1|fx1|fx1|fx1 (Fx)
+m m
+m
+m m
+m
+late:Ex
+late:Ex
+late:s
+late:s
+fx1
+fx1
+late:q|late:q|late:q|late:q (Ex)
+late:Sub|late:Sub|late:Sub|late:Sub (Sub)
+late:m late:m
+late:m
+late:m late:m
+late:m
+fx2|fx2|fx2|fx2 (Fx)
+submsg
+late:s
+late:s|submsg|late:s|submsg (Sub)
+late:m submsg
+late:m
+late:Ex,late:s
+["late:Ex", "late:s", "fx2"]
+#<Plain:
+plain
+early
+early
+early
+again
+again
+again

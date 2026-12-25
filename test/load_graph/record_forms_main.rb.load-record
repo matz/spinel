@@ -57,7 +57,6 @@ Watched#r: reader#17 end=yes
 const Own: write#19
 Own.attr_writer: def#20 end=yes
 form #21 runs code
-Own#w=: writer#21 end=yes
 Own#v: reader#22 end=yes
 post: after #25
 extent def included line 8: from=#13 sure=never count=many kept=no

@@ -3713,9 +3713,12 @@ int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
 /* The program's reopenings of the builtin classes and modules that root's builtin superclass descends from, in
    CRuby's lookup order, into out (at most cap); how many. A reopening that is a class of root's own chain is asked
    there already. */
-static int core_above_classes(Compiler *c, int root, int *out, int cap) {
+static int core_above_classes(Compiler *c, int from, int root, int *out, int cap) {
   if (root < 0 || root >= c->nclasses || comp_class_is_module(c, &c->classes[root])) return 0;
-  /* (a reopened builtin at the root goes on into the builtins above it, `class String` for `class S < String`) */
+  /* (a reopened builtin at the root goes on into the builtins above it for a program class below it, `class String`
+     for `class S < String`; for the reopened builtin's own instances, `5.m` with `class Numeric; def m`, the
+     builtin's existing path answers) */
+  if (c->classes[root].core_slot >= 0 && from == root) return 0;
   const char *bn = c->classes[root].core_slot >= 0 ? core_class_name(c->classes[root].core_slot)
                                                     : builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
   int n = 0;
@@ -3734,14 +3737,14 @@ static int core_above_classes(Compiler *c, int root, int *out, int cap) {
    (and for a name the builtin superclass answers).
    A reopened builtin module (Enumerable, Comparable) answers only through the copies its hosts already get, where self
    keeps the receiver's own type, so it is left to them. */
-static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
+static int chain_lookup_core_above(Compiler *c, int from, int root, const char *name, int *dc) {
   /* (a name the builtin superclass itself answers keeps the builtin's own path, a reopened Exception's `cause`) */
   const char *bn = root >= 0 && root < c->nclasses && c->classes[root].core_slot >= 0 ? core_class_name(c->classes[root].core_slot)
                                                                                       : builtin_class_name_of_id(class_builtin_parent(c, root));
   const char *a;
   for (int i = 0; bn && (a = builtin_ancestor_at(bn, i)); i++)
     if (builtin_owns_instance_method(a, name)) return -1;
-  int ks[32], n = core_above_classes(c, root, ks, 32);
+  int ks[32], n = core_above_classes(c, from, root, ks, 32);
   for (int i = 0; i < n; i++) {
     if (comp_class_is_module(c, &c->classes[ks[i]])) continue;
     int m = sm_lookup(c, ks[i], name, 0);
@@ -3792,7 +3795,7 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
   }
   /* (past the chain's root, the builtin classes and modules its builtin superclass descends from: the program's
      reopening of one, `class Exception; def m` above `class E < RuntimeError`, holds the instance methods it adds) */
-  if (mi < 0 && root >= 0 && is_cm == 0 && !bi) mi = chain_lookup_core_above(c, root, rn, &dc);
+  if (mi < 0 && root >= 0 && is_cm == 0 && !bi) mi = chain_lookup_core_above(c, start, root, rn, &dc);
   /* A class-side alias of an inherited method resumes at the ancestor that
      owned it, but the receiver's own copy of that body (one made for a class
      below, which runs it with that class as self) is the same method */
@@ -4741,7 +4744,7 @@ int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
    method copied in from an included module carries the module's declaration:
    the copy's scope names the module (origin_module_ci) and the module's own
    table holds the `private`/`protected` its body said. */
-static int core_above_classes(Compiler *c, int root, int *out, int cap);
+static int core_above_classes(Compiler *c, int from, int root, int *out, int cap);
 static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, int *at) {
   int root = -1;
   for (int cid = class_id; cid >= 0; cid = c->classes[cid].parent) {
@@ -4751,7 +4754,7 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
     root = cid;
   }
   /* (and the reopenings of the builtins above the chain's builtin superclass, chain_lookup_core_above) */
-  int ks[32], n = core_above_classes(c, root, ks, 32);
+  int ks[32], n = core_above_classes(c, class_id, root, ks, 32);
   for (int j = 0; j < n; j++) {
     int i = vis_ix_find(&c->classes[ks[j]], name);
     if (i >= 0) { if (at) *at = ks[j]; return c->classes[ks[j]].vis_kinds[i]; }

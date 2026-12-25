@@ -22985,6 +22985,9 @@ int desugar_enum_no_each_call(Compiler *c) {
    another object may be the self of is left as it is. */
 static int print_is_builtin(Compiler *c, int id, int recv) {
   if (recv >= 0) {
+    /* (a print the program gives a package's class, a StringIO's by a reopening or a module it includes) */
+    TyKind rt = infer_type(c, recv);
+    if (ty_is_object(rt) && call_answers(c, id, ty_object_class(rt), "print", 0, NULL)) return 0;
     int ci = comp_core_class(c, CORE_IO);
     return !(ci >= 0 && call_answers(c, id, ci, "print", 0, NULL)) && !cplan_object_side_answers(c, id, "print", 0, 1);
   }

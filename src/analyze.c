@@ -9467,6 +9467,13 @@ static int splat_counts_block(const NodeTable *nt, const char *name, int blk) {
   return bx >= 0 && nt_kind(nt, bx) == NK_LocalVariableReadNode &&
          (sp_streq(name, "step") || sp_streq(name, "upto") || sp_streq(name, "downto"));
 }
+static int splat_recv_builtin_const(Compiler *c, int id);
+/* `File.open(*args, &b)`, b a local: the class method takes its counts with the block as without, and each count's call
+   takes the one read of b */
+static int splat_class_block(Compiler *c, int id, int blk) {
+  int bx = blk >= 0 && nt_kind(c->nt, blk) == NK_BlockArgumentNode ? nt_ref(c->nt, blk, "expression") : -1;
+  return bx >= 0 && nt_kind(c->nt, bx) == NK_LocalVariableReadNode && splat_recv_builtin_const(c, id);
+}
 static int splat_bam_block(const NodeTable *nt, int blk) {
   return blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_int(nt, blk, "fwd_non_nil", 0);
 }
@@ -45198,6 +45205,12 @@ static int splat_value_or_block_name(const char *name) {
   return sp_streq(name, "index") || sp_streq(name, "rindex") || sp_streq(name, "find_index") ||
          sp_streq(name, "count");
 }
+/* Is the receiver of call id a constant naming a builtin class or module? Not Kernel, whose functions a program's
+   method of the name may stand before. */
+static int splat_recv_builtin_const(Compiler *c, int id) {
+  int r = nt_ref(c->nt, id, "receiver");
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, r)) && !nt_name_is(c->nt, r, SYM_KERNEL) && const_recv_builtin_name(c, r) != NULL;
+}
 /* An arm of a dynamic send (`public_send(*args)`) on a receiver whose class
    only the run time knows takes the rest of the list into whatever builtin
    its name is: the counts come from CRuby's arity tables, over every class
@@ -45209,6 +45222,10 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
                                int *lo, int *hi, int *variadic) {
   if (!nt_int((NodeTable *)c->nt, id, "dyn_arm", 0)) return 0;
   int l, h;
+  /* (an arm split again for a builtin class the value may be, `File.open(*a)`: the class method's counts are its own,
+     splat_builtin_spec_range; by an instance's method of the name its last arm handed the Array over as the path) */
+  if (splat_recv_builtin_const(c, id) && builtin_cmethod_span(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")), name, &l, &h))
+    return 0;
   /* (a receiverless arm of a Kernel function that takes no block, `throw`
      or `exit` behind `send(*args, &b)`, ignores the block as CRuby does:
      the blockless counts are its counts) */
@@ -46412,6 +46429,9 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int ctor = range ? -1 : splat_constructor_arity(c, nt, id, cnm, &ctor_lo);
   if (range) { lo = range[0]; hi = range[1]; variadic = 0; spec = 1; }
   else if (ctor >= 0) { lo = ctor_lo; hi = ctor; variadic = 0; }
+  /* (a builtin's class method by its constant, ahead of the list: `File.split(*a)` is not String#split) */
+  else if (splat_recv_builtin_const(c, id) && (blk < 0 || splat_class_block(c, id, blk)) &&
+           splat_builtin_spec_range(c, id, cnm, &lo, &hi)) { variadic = 0; spec = 1; }
   else if (!splat_builtin_range(cnm, &lo, &hi, &variadic)) {
     if (splat_dyn_arm_range(c, id, cnm, blk >= 0, &lo, &hi, &variadic)) odyn = 1;
     /* another builtin name the list above leaves out. A block-carrying
@@ -46419,7 +46439,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
        (splat_bam_block), which each arm takes (fwd_blk below); another
        block keeps the call whole, for the forwards that split it by the
        block (lower_transform_keys_mapping) */
-    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) && !splat_counts_block(nt, cnm, blk) &&
+    else if ((blk >= 0 && !splat_value_or_block_name(cnm) && !splat_bam_block(nt, blk) && !splat_counts_block(nt, cnm, blk) && !splat_class_block(c, id, blk) &&
               (!string_edit_ignores_block(nt, id, cnm) || splat_blk_other_local(c, id, blk))) ||
              !splat_builtin_spec_range(c, id, cnm, &lo, &hi)) return 0;
     else { variadic = 0; spec = 1; }
@@ -46500,7 +46520,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
         bn && sp_streq(bn, "__bam_b")) fwd_blk = 1;
   }
   /* ...and the block step, upto and downto run, read of a local: each arm runs it */
-  if (blk >= 0 && splat_counts_block(nt, cnm, blk)) fwd_blk = 1;
+  if (blk >= 0 && (splat_counts_block(nt, cnm, blk) || (spec && splat_class_block(c, id, blk)))) fwd_blk = 1;
   int dyn_blk = 0;
   if (blk >= 0 && !subst && !vob && !is_binary_operator(cnm) && !odyn && !fwd_blk && ctor < 0) {
     /* A dynamic send's arm for a splat_builtin_range name carries the send's
@@ -46592,7 +46612,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      one argument, a C error, so the arms take each count, as they do for
      delete and count) */
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
+  /* (a builtin's constant whose class method gave the counts, splat_builtin_spec_range, reaches no method of the
+     program's: `def open(*a)` in some class left a `File.open(*a)` made for a boxed value its Array for the path) */
+  int const_own = spec && !range && splat_recv_builtin_const(c, id);
+  if (variadic != 2 && !kfn_own && !const_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];
@@ -47408,7 +47431,8 @@ void expand_static_splat_args(Compiler *c, int from, int count) {
            either: splat_bam_block) */
         ((nt_ref(nt, id, "block") >= 0 && !splat_value_or_block_name(cnm) &&
           !splat_static_len_known(c, id, argv[sp_at]) && !string_edit_ignores_block(nt, id, cnm) &&
-          !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block"))) ||
+          !splat_bam_block(nt, nt_ref(nt, id, "block")) && !splat_counts_block(nt, cnm, nt_ref(nt, id, "block")) &&
+          !splat_class_block(c, id, nt_ref(nt, id, "block"))) ||
          !splat_builtin_spec_range(c, id, cnm, NULL, NULL))) continue;
     /* ...but the name has to BE the builtin. A receiverless call to a
        top-level `def count(*args)` is the user's own variadic method, and

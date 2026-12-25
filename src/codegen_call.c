@@ -28418,7 +28418,10 @@ static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) 
 }
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
-  if (g_cvb_probe_id == id || g_unsup.probe || defer_refusals_at(c, id)) return 0;
+  /* (in an arm of a send of a run-time name, itself under the probe: refused there, a builtin's call took the whole
+     arm with it, and the program's own method of the name answered NoMethodError) */
+  int in_send = g_unsup.probe && nt_int(nt, id, "cvb_send_arm", 0);
+  if (g_cvb_probe_id == id || (g_unsup.probe && !in_send) || defer_refusals_at(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int on_arm = cvb_builtin_arm_value(nt, recv);
   /* (a call the program made on a constant alias of the builtin, desugar_builtin_class_alias_reads: one refused on
@@ -28426,7 +28429,7 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   int alias = !on_arm && nt_int(nt, id, "alias_recv", 0);
   if (!on_arm && !alias && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!on_arm && (!rn || !(alias || cget_builtin_arm_name(c, rn)))) return 0;
+  if (!on_arm && (!rn || !(alias || in_send || cget_builtin_arm_name(c, rn)))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the

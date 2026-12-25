@@ -1076,7 +1076,8 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        exit and returns the block's value (#2821) */
     if ((is_open_constructor(name)) && argc >= 1) {
       int dblk = nt_ref(nt, id, "block");
-      if (dblk < 0) {
+      /* (Dir.new takes no block: one given is left unused) */
+      if (dblk < 0 || is_new_name(name)) {
         buf_puts(b, "sp_Dir_new("); emit_path_expr(c, argv[0], b); buf_puts(b, ")");
         return 1;
       }

@@ -1275,6 +1275,13 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     Buf ab; memset(&ab, 0, sizeof ab);
     emit_expr(c, nd, &ab);
     int un = nt_value_unwrap(c->nt, nd);
+    int tail = un;   /* (the value of a sequence, `(s = a; if .. end)`, is its last statement's) */
+    while (nt_kind(nt, tail) == NK_ParenthesesNode) {
+      int sn = 0, body = nt_ref(nt, tail, "body");
+      const int *sv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+      if (!sv || sn < 1) break;
+      tail = nt_value_unwrap(nt, sv[sn - 1]);
+    }
     /* An arm that compiles to a NoMethodError raise (e.g. `u.details` where u is
        unresolvable) evaluates to sp_RbVal but never returns; the sibling arm has
        the concrete result type, so coerce the raise to it -- `(raise, default)`
@@ -1290,8 +1297,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
         (text_diverges(ab.p) || (jump >= 0 && dv && !sp_streq(dv, jump_placeholder(c, jump))))) {
       emit_arm_default(c, res, ab.p, dv, b);
     }
-    else if (ab.p && repr_as_ty(c, un) == TY_UNKNOWN && !ty_is_untyped(res) &&
-             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
+    else if (ab.p && repr_as_ty(c, tail) == TY_UNKNOWN && !ty_is_untyped(res) &&
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, tail)) || nt_is_logical_op_kind(nt_kind(nt, tail))))
       emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls

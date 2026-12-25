@@ -14529,8 +14529,9 @@ static void delegated_cond_probe(Compiler *c, int id, void *ctx, Buf *b) {
 int emit_delegated_equality(Compiler *c, int id, int negate, Buf *b) {
   const CallPlan p = cplan_user(c, id);
   if (p.mi < 0 || p.chain || p.via != UC_INST || !p.delegate || !is_equality_name(p.delegate)) return 0;
-  TyKind er = dispatch_ret_over(c, p.owner_ci, p.delegate, 0,
-                               p.mi, c->scopes[p.mi].ret, -1);
+  /* (a call bound to one method answers as that one, whatever a class below has) */
+  TyKind er = p.dispatch < CP_SWITCH ? c->scopes[p.mi].ret
+            : dispatch_ret_over(c, p.owner_ci, p.delegate, 0, p.mi, c->scopes[p.mi].ret, -1);
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   const int *argv = call_args(c->nt, id, &argc);
   if (argc == 1 && emit_eq_on_nil_slot(c, id, recv, argv[0], p.owner_ci, p.delegate, p.mi, !negate, b)) return 1;

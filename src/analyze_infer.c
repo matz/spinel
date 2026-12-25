@@ -8338,18 +8338,18 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
       TyKind vrt = infer_type(c, recv);
       if (vrt == TY_POLY || vrt == TY_CLASS) { *out = TY_POLY; return 1; }
     }
-    /* File.open / File.new without a block -> a typed IO handle */
+    /* File.open without a block, and File.new, which ignores one -> a typed IO handle */
     if ((bcore == CORE_FILE || bcore == CORE_FILETEST) && is_open_constructor(name)) {
       int blk = nt_ref(nt, id, "block");
-      if (blk < 0) { *out = TY_IO; return 1; }
+      if (blk < 0 || is_new_name(name)) { *out = TY_IO; return 1; }
       const char *bp0 = block_param_name(c, blk, 0);
       Scope *bs = bp0 ? comp_scope_of(c, blk) : NULL;
       LocalVar *blv = (bs && bp0) ? scope_local(bs, bp0) : NULL;
       if (blv && !an_pure_reads) lv_set_type(blv, TY_IO);
       /* File.open's block form answers the block's value (file_open_answer_block):
-         its last statement's type, as Mutex#synchronize's. File.new ignores a
-         block and answers the file; a block with a `next` or `break`, or an empty
-         one (which the predicate does not take), keeps the boxed answer. */
+         its last statement's type, as Mutex#synchronize's; a block with a `next`
+         or `break`, or an empty one (which the predicate does not take), keeps
+         the boxed answer. */
       if (file_open_answer_block(c, id) == blk) {
         int fbd = nt_ref(nt, blk, "body"), fbn = 0;
         const int *fbb = fbd >= 0 ? nt_arr(nt, fbd, "body", &fbn) : NULL;

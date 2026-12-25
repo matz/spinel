@@ -1703,6 +1703,7 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
+int cplan_cls_value_builtin_untaken(Compiler *c, int id, const char *name);
 /* Does this class need the saved constructor rewrite before a call
    on a class value can be retargeted to method_missing? */
 int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name);
@@ -1835,6 +1836,8 @@ int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
 int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_own_eq_name(Compiler *c, const char *name);
+int exc_own_object_call(Compiler *c, int id, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
@@ -1874,6 +1877,8 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc);
    when the call writes into a holder of another hash variant; sets *fresh_out = 1
    and returns the holder's hash TyKind in that case, else sets *fresh_out = 0
    and returns rt. */
+/* Why Hash#compare_by_identity call id on recv (of hash type rt, argc arguments) is not followed, or NULL */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc);
 TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out);
 
 typedef enum {

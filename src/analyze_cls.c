@@ -8456,6 +8456,15 @@ int cls_fact_may_be_enum_class(Compiler *c, int node) {
   return !s || s->all || s->ec || cls_set_any_builtin_class(s);
 }
 /* See compiler.h. */
+int cls_fact_may_be_builtin_class(Compiler *c, int node) {
+  const ClsSet *s = cls_fact_node(c, node);
+  if (!s || s->all || s->ec || s->bc) return 1;
+  /* (the Class object of one the program reopens is a member) */
+  for (int k = cls_set_next(s, c->cls_fact_ncls - 1); k >= 0 && k - c->cls_fact_ncls < c->nclasses; k = cls_set_next(s, k))
+    if (is_builtin_class_name(c->classes[k - c->cls_fact_ncls].name)) return 1;
+  return 0;
+}
+/* See compiler.h. */
 int cls_fact_may_hold_builtin(Compiler *c, int node, int core) {
   const ClsSet *s = cls_fact_node(c, node);
   if (!s || core == CORE_NILCLASS) return 1;

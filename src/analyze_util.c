@@ -5303,6 +5303,9 @@ static void yvt_build(Compiler *c) {
   const NodeTable *nt = c->nt;
   int n = nt->count;
   free(y->ids); free(y->sup_ids); free(y->alias_name); free(y->fwd); free(y->sup_key);
+  free(y->sup_head); free(y->sup_tail); free(y->sup_at); free(y->sup_next); free(y->sup_depth);
+  y->sup_head = y->sup_tail = y->sup_at = y->sup_next = NULL;
+  y->sup_depth = NULL;
   y->sup_key = NULL;
   y->alias_name = NULL; y->fwd = NULL;
   y->ids = sp_xmalloc((size_t)(n > 0 ? n : 1) * sizeof(int));
@@ -5489,6 +5492,7 @@ void yvt_free(Compiler *c) {
   YvtIndex *y = c->yvt;
   if (!y) return;
   free(y->ids); free(y->sup_ids); free(y->sup_key); free(y->alias_name); free(y->fwd);
+  free(y->sup_head); free(y->sup_tail); free(y->sup_at); free(y->sup_next); free(y->sup_depth);
   free(y->nm_head); free(y->nm_next); free(y->always);
   anh_free(&y->tg_names);
   for (int i = 0; i < y->tg_nowned; i++) free(y->tg_owned[i]);
@@ -6264,6 +6268,57 @@ static TyKind yvt_join(TyKind a, TyKind b) {
 }
 /* With `all`, the supers' methods answer every block they are entered with
    (method_block_value), not the first. */
+/* The supers filed by what each may run: its plan's target and, of a version entry, the methods its arms run.
+   Kept while the lookups keep their answers; 0 when they do not. A walk of every super per method grew as the
+   methods times the supers. */
+static void yvt_sup_file(YvtIndex *y, int t, int ii, int depth, const Compiler *c, int *cap) {
+  if (t < 0 || t >= y->sup_nsc) return;
+  int last = y->sup_tail[t];
+  /* (filed already: a shallower visit still runs on, to what the deeper one was too deep to reach) */
+  if (last >= 0 && y->sup_at[last] == ii) {
+    if (y->sup_depth[last] <= depth) return;
+    y->sup_depth[last] = (unsigned char)depth;
+  }
+  else {
+    if (y->sup_nl == *cap) {
+      *cap = *cap ? 2 * *cap : 64;
+      y->sup_at = sp_xrealloc(y->sup_at, sizeof(int) * (size_t)*cap);
+      y->sup_next = sp_xrealloc(y->sup_next, sizeof(int) * (size_t)*cap);
+      y->sup_depth = sp_xrealloc(y->sup_depth, (size_t)*cap);
+    }
+    int l = y->sup_nl++;
+    y->sup_at[l] = ii; y->sup_next[l] = -1; y->sup_depth[l] = (unsigned char)depth;
+    if (last >= 0) y->sup_next[last] = l; else y->sup_head[t] = l;
+    y->sup_tail[t] = l;
+  }
+  int to[VER_MAX_ARMS + 1], n = depth < 3 && c->scopes[t].entry != ENTRY_NONE ? ver_entry_targets((Compiler *)c, t, to, NULL) : 0;
+  for (int k = 0; k < n; k++) if (to[k] != t) yvt_sup_file(y, to[k], ii, depth + 1, c, cap);
+}
+static int yvt_sup_index(Compiler *c, YvtIndex *y) {
+  unsigned now[COMP_LOOKUP_STAMP];
+  if (!comp_lookup_stamp(c, now)) return 0;
+  if (y->sup_head && y->sup_memo_gen == c->ver_memo_gen && !memcmp(now, y->sup_stamp, sizeof now)) return 1;
+  free(y->sup_head); free(y->sup_tail); free(y->sup_at); free(y->sup_next); free(y->sup_depth);
+  y->sup_at = y->sup_next = NULL; y->sup_depth = NULL; y->sup_nl = 0; y->sup_nsc = c->nscopes;
+  y->sup_memo_gen = c->ver_memo_gen;
+  y->sup_head = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  y->sup_tail = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1));
+  for (int i = 0; i <= c->nscopes; i++) y->sup_head[i] = y->sup_tail[i] = -1;
+  int cap = 0;
+  for (int ii = 0; ii < y->sup_n; ii++) {
+    Scope *cs = comp_scope_of(c, y->sup_ids[ii]);
+    if (!cs || cs->class_id < 0 || !cs->name) continue;
+    yvt_sup_file(y, cplan_super_target(c, y->sup_ids[ii], cs, NULL), ii, 0, c, &cap);
+  }
+  /* (a lookup that moved what the answers rest on keeps none) */
+  unsigned after[COMP_LOOKUP_STAMP];
+  memcpy(y->sup_stamp, now, sizeof now);
+  if (!comp_lookup_stamp(c, after) || memcmp(now, after, sizeof now) || y->sup_memo_gen != c->ver_memo_gen) {
+    y->sup_stamp[0] = now[0] + 1;
+    return 0;   /* (this ask walks them all, as with nothing kept) */
+  }
+  return 1;
+}
 static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   for (int i = 0; i < c->an.yvt_depth; i++)
     if (c->an.yvt_mi[i] == mi) return TY_UNKNOWN;
@@ -6278,7 +6333,17 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
   const char *mn = comp_scope_user_name(&c->scopes[mi]);
   unsigned mkey = mn ? yvt_name_key(mn) : 0;
   if (c->scopes[mi].shadow == SHADOW_PREP || (mn && !sp_streq(comp_scope_def_name(c, &c->scopes[mi]), mn))) mkey = 0;
-  for (int ii = 0; ii < y->sup_n; ii++) {
+  /* (the supers filed under mi, ascending as the walk took them; a walk of them all while nothing is kept) */
+  int filed = mi < c->nscopes && yvt_sup_index(c, y), l = filed && mi < y->sup_nsc ? y->sup_head[mi] : -1;
+  int nsup = 0, *sups = NULL;
+  if (filed) {   /* (copied: a nested ask may file them again) */
+    for (int k = l; k >= 0; k = y->sup_next[k]) nsup++;
+    sups = sp_xmalloc(sizeof(int) * (size_t)(nsup + 1));
+    for (int k = l, i = 0; k >= 0; k = y->sup_next[k]) sups[i++] = y->sup_at[k];
+  }
+  else nsup = y->sup_n;
+  for (int q = 0; q < nsup; q++) {
+    int ii = filed ? sups[q] : q;
     if (mkey && y->sup_key[ii] && y->sup_key[ii] != mkey) continue;
     Scope *cs = comp_scope_of(c, y->sup_ids[ii]);
     if (!cs || cs->class_id < 0 || !cs->name) continue;
@@ -6287,7 +6352,7 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
     /* where the call plan binds that super: the next shadow in its own
        class (an earlier include's or extend's copy), or the superclass
        chain's method, or a version entry one of whose arms runs mi */
-    if (!cplan_target_runs(c, cplan_super_target(c, y->sup_ids[ii], cs, NULL), mi)) continue;
+    if (!filed && !cplan_target_runs(c, cplan_super_target(c, y->sup_ids[ii], cs, NULL), mi)) continue;
     /* `super(a) { }` in the child: its own literal block is what mi's
        yield runs, not a block of the child's callers (none reaches it) */
     int sb = nt_ref(nt, y->sup_ids[ii], "block");
@@ -6310,6 +6375,7 @@ static TyKind yvt_via_super(Compiler *c, int mi, int all) {
     if (ft == TY_UNKNOWN) continue;
     result = all ? yvt_join(result, ft) : (result == TY_UNKNOWN) ? ft : ty_unify(result, ft);
   }
+  free(sups);
   c->an.yvt_depth--;
   return result;
 }
@@ -6324,6 +6390,18 @@ TyKind method_block_value(Compiler *c, int mi) {
      or the nil was converted to a Float and raised TypeError */
   if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
   return t;
+}
+/* Every tail yield_block_tails finds, past the caller's buffer *out of max too: a full one may have left some out, so
+   *out is then an array of its own, which the caller frees. Answers their count. */
+int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
+  int n = yield_block_tails(c, mi, *out, max), *v = NULL;
+  while (n >= max) {
+    max *= 4;
+    v = sp_xrealloc(v, (size_t)max * sizeof *v);
+    n = yield_block_tails(c, mi, v, max);
+  }
+  if (v) *out = v;
+  return n;
 }
 /* Whether a yield-inlined method's block value type DIVERGES across its call
    sites (one caller's block returns int, another's an object): the shared
@@ -6347,16 +6425,17 @@ int yield_value_diverges(Compiler *c, int mi) {
      Compare the sites themselves instead: two that answer different types
      diverge whether or not a union exists for them. */
   {
-    int tails[32];
-    int nsite = yield_block_tails(c, mi, tails, 32);
+    int few[32], *tails = few, nsite = yield_block_tails_all(c, mi, &tails, 32), differ = 0;
     TyKind seen = TY_UNKNOWN; int have = 0;
-    for (int i = 0; i < nsite; i++) {
+    for (int i = 0; i < nsite && !differ; i++) {
       TyKind bt = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
       if (bt == TY_VOID) bt = TY_NIL;
       if (bt == TY_UNKNOWN) continue;
       if (!have) { seen = bt; have = 1; continue; }
-      if (bt != seen) return 1;
+      differ = bt != seen;
     }
+    if (tails != few) free(tails);
+    if (differ) return 1;
   }
   /* The blocks a super chain hands down reach the yield too: a child's
      `def m = super` entered with `{ 1 }` at one call and `{ "s" }` at
@@ -8479,6 +8558,14 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     k = ty_object_class(rt);
     if (cplan_missing_method(c, node, k)) return -1;
     goto found;
+  }
+  /* (a boxed value's capture behind its instance_of? test: the class's method_missing wrapper,
+     desugar_missing_method_obj) */
+  if (rt == TY_POLY && nt_int(nt, node, "mm_target", 0) > 0) {
+    int mw = cplan_capture_missing(c, node);
+    if (mw >= 0 && cls) *cls = c->scopes[mw].class_id;
+    if (mw >= 0 && sg) *sg = 0;
+    return mw;
   }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {

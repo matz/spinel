@@ -1,0 +1,7 @@
+spinel: Time.now: rebinding a builtin singleton method captured by an alias is not supported
+Time
+Time
+spinel: Dir.exist?: rebinding a builtin singleton method captured by an alias is not supported
+true
+spinel: Regexp.escape: rebinding a builtin singleton method captured by an alias is not supported
+"a\\.b"

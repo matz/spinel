@@ -18,6 +18,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"bytes", PF_RANDOM, 1, -1, -1},
   {"random_number", PF_RANDOM, 1, 1, -1},
   {"seed", PF_RANDOM, 0, -1, -1},
+  /* (state is private: a send reaches it, a call with a receiver raises, as the typed call does) */
+  {"state", PF_RANDOM, 0, -1, -1},
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
   /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
@@ -1033,6 +1035,8 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
       (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
     return TY_POLY;
+  /* (nor an Array's or a Hash's a comparison's answer) */
+  if (value == TY_BOOL && (ty_is_array(seed) || ty_is_hash(seed))) return TY_POLY;
   return seed;
 }
 

@@ -7016,6 +7016,18 @@ static int range_rat_walk_end(Compiler *c, int id, int right, Buf *hi, int oint)
   return 1;
 }
 
+/* Is end one that no Integer Range holds: a value of a class other than Integer, Float, String, Symbol, nil, true or
+   false, or an Integer past 64 bits? (emit_range_literal raises CRuby's ArgumentError for a String beside a number.) */
+static int range_end_unheld(Compiler *c, int end) {
+  if (end < 0) return 0;
+  Repr r = repr_of(c, end);
+  if (r.big) return 1;
+  if (r.kind == RK_BOXED) return 0;
+  TyKind t = r.as_ty;
+  return t == TY_RATIONAL || t == TY_COMPLEX || t == TY_TIME || t == TY_CLASS || t == TY_PROC || t == TY_REGEX ||
+         t == TY_METHOD || ty_is_range(t) || ty_is_object(t) || ty_is_hash(t) || ty_is_array(t);
+}
+
 /* A Range literal in value position (a..b, a...b, endless and beginless) */
 static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) {
   int left = nt_ref(nt, id, "left");
@@ -7172,6 +7184,14 @@ static int emit_range_literal(Compiler *c, int id, Buf *b, const NodeTable *nt) 
     TyKind lt = lr.as_ty;
     Repr rr2 = repr_of(c, right);
     TyKind rt2 = rr2.as_ty;
+    /* Range.new through a constant alias: ends a Range cannot hold raise where the call runs, as on a class value */
+    if (nt_int(nt, id, "alias_recv", 0) && (range_end_unheld(c, left) || range_end_unheld(c, right))) {
+      buf_puts(b, "({ ");
+      if (left >= 0) { emit_expr_for_effect(c, left, b); buf_puts(b, "; "); }
+      if (right >= 0) { emit_expr_for_effect(c, right, b); buf_puts(b, "; "); }
+      buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'new' for class Range\"); sp_range_new(0, 0, %d); })", excl);
+      return 1;
+    }
     /* sp_Range's bounds are sp_int, so a Bignum bound has nowhere to live;
        emit_int_expr below would hand a pointer to an sp_int parameter and
        the C compiler would reject it with a warning-shaped diagnostic far

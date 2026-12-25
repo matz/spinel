@@ -225,6 +225,7 @@ static const struct {
 static int fx_poly_helper(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   for (size_t i = 0; i < sizeof fx_poly_helpers / sizeof fx_poly_helpers[0]; i++) {
     if (strcmp(fx_poly_helpers[i].name, name)) continue;
+    if ((name[0] == 'f' || name[0] == 'c') && fx_is_numeric_obj(r)) return 0;   /* (fx_numeric_core) */
     if (argc == 0 && fx_poly_helpers[i].fn1) { *out = fx_poly_helpers[i].fn1(r); return 1; }
     if (argc == 1 && fx_poly_helpers[i].fn2) { *out = fx_poly_helpers[i].fn2(r, argv[0]); return 1; }
   }
@@ -2309,7 +2310,17 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   /* Array(v), Hash(v) and String(v), as the helpers of the runtime and
      CRuby convert them */
-  if (!strcmp(name, "Array") && argc == 1) { *out = sp_box_poly_array(sp_kernel_array(argv[0])); return 1; }
+  if (!strcmp(name, "Array") && argc == 1) {
+    /* (the program's edits of MatchData#to_a are not seen here: a MatchData is wrapped) */
+    sp_RbVal v = argv[0];
+    if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_MATCHDATA) {
+      sp_PolyArray *w = sp_PolyArray_new(); SP_GC_ROOT(w);
+      sp_PolyArray_push(w, v);
+      *out = sp_box_poly_array(w);
+    }
+    else *out = sp_box_poly_array(sp_kernel_array(v));
+    return 1;
+  }
   if (!strcmp(name, "Hash") && argc == 1) { *out = sp_kernel_hash(argv[0]); return 1; }
   if (!strcmp(name, "String") && argc == 1) { *out = fx_kernel_String(argv[0]); return 1; }
   /* Rational(a), Rational(a, b) and exception: false */

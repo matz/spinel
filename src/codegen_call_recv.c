@@ -505,31 +505,6 @@ int elem_nil_marked(Compiler *c, int recv, TyKind rt) {
   return elem_nil_sentinel(c, recv, rt) && nullable_int_elem_array(c, recv);
 }
 
-/* An array literal of plain elements (no splat): what CRuby's VM answers
-   min and max of without building the array (opt_newarray_send). A literal
-   whose elements are all static -- numbers, nil, true, false, a Symbol, a
-   Regexp or a plain String (frozen here) -- is a prebuilt array in CRuby
-   instead, whose min and max are Array#min and #max. */
-static int static_literal_elem(const NodeTable *nt, int n) {
-  switch (nt_kind(nt, n)) {
-    case NK_IntegerNode: case NK_FloatNode: case NK_RationalNode: case NK_ImaginaryNode:
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_SymbolNode:
-    case NK_RegularExpressionNode: case NK_StringNode: return 1;
-    default: return 0;
-  }
-}
-static int array_literal_plain(Compiler *c, int recv) {
-  const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode) return 0;
-  int en = 0; const int *el = nt_arr(nt, recv, "elements", &en);
-  int all_static = 1;
-  for (int e = 0; el && e < en; e++) {
-    if (nt_kind(nt, el[e]) == NK_SplatNode) return 0;
-    if (!static_literal_elem(nt, el[e])) all_static = 0;
-  }
-  return en > 0 && !all_static;
-}
-
 /* `[a, b, c].min` on a literal of Integers or of Floats that cannot be nil:
    the extreme of the values, compared in place, with no array built. The
    array was a fresh allocation per call, and in a hot loop (an edit
@@ -3821,7 +3796,7 @@ else {
      nil check and a boxed literal's comparisons name the pair that
      way round, where Array#max's on an array value is the other. */
   if ((is_minmax_query(name)) && argc == 0 && block < 0 &&
-      array_literal_plain(c, recv)) {
+      cplan_array_lit_plain(c, recv)) {
     int want_max = sp_streq(name, "max");
     if (rt == TY_POLY_ARRAY) {
       buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b); buf_printf(b, ", %d)", want_max);
@@ -4181,7 +4156,7 @@ int emit_op_array_extreme(Compiler *c, const BopCtx *x, Buf *b) {
      literal, including the operands named when comparison fails. */
   int enum_members = nt_kind(nt, recv) == NK_CallNode &&
       nt_name_is(nt, recv, SYM_U_ENUM_TO_A);
-  if (array_literal_plain(c, recv) || enum_members) {
+  if (cplan_array_lit_plain(c, recv) || enum_members) {
     buf_puts(b, "sp_PolyArray_minmax_lit("); emit_expr(c, recv, b);
     buf_printf(b, ", %d)", sp_streq(name, "max"));
     return 1;

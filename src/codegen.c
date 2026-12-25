@@ -3264,12 +3264,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
 }
 
-/* The function that builds the general Array out of a typed one of
-   Integers, Floats or Strings; NULL for another kind. */
-static const char *array_lift_fn(TyKind t) {
-  return t == TY_INT_ARRAY ? "sp_PolyArray_from_int_array" : t == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
-       : t == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
-}
 /* See codegen_internal.h. */
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int lt = ++g_tmp;
@@ -3292,12 +3286,12 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 }
 /* See codegen_internal.h. */
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
-  buf_printf(b, "%s ? %s(%s) : NULL", src, array_lift_fn(t), src);
+  buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
 /* See codegen_internal.h. */
 int box_lift_marked(Compiler *c, int node, TyKind t) {
   node = nt_paren_single(c->nt, node);
-  if (!array_lift_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
+  if (!repr_array_widen_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
   if (c->box_lift_arr[node]) return 1;
   /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
   int v = -1;

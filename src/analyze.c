@@ -36183,7 +36183,13 @@ static void pf_settle_blk_cell_clones(Compiler *c) {
    sp_file_world_* answer an sp_oint. */
 int file_stat_nil_call(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  /* (a block the builtin leaves unused is none: `v.size { }` and `v.size(&b)` are the blockless call, as their
+     emission reads them) */
+  if (nt_ref(nt, v, "block") >= 0) {
+    const char *bn = nt_str(nt, v, "name");
+    if (!bn || !builtin_ignores_block_at(c, v, bn)) return 0;
+  }
   const char *nm = nt_str(nt, v, "name");
   int rc = nt_ref(nt, v, "receiver");
   if (!nm || rc < 0) return 0;
@@ -52011,7 +52017,21 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      Hash#dig), which keeps the method a function that a dig walk calls on
      a nested instance; nor does a super from a module prepended into a
      builtin hand the method's block on, which would make a yielding method of the builtin's reopening) */
-  if (kfn || own_block_only || builtin_read_ignores_block(mname)) {
+  /* (a method a subclass's own supers into keeps its shape, SafeBuffer#concat under Loud#concat: the
+     subclass's super and its super_method reach it as a method that takes a block; a survey of the class's
+     descendants, which no call stands behind) */
+  int sup_sub = 0;
+  if (s->class_id >= 0 && builtin_read_ignores_block(mname)) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, s->class_id, &nd);
+    mtab_enter(c);
+    for (int i = 0; i < nd && !sup_sub; i++) {
+      int dm = comp_method_in_chain(c, ds[i], mname, NULL);
+      sup_sub = dm >= 0 && c->scopes[dm].class_id == ds[i];
+    }
+    mtab_leave(c);
+  }
+  if (kfn || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     arysub_super_into(c, id, id, mname, init, args, -1, kfn);
     return;
   }

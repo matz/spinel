@@ -3386,7 +3386,8 @@ share-spec-check:
 
 # The arity tables in codegen_call.c against the CRuby they were generated
 # from: regenerates them in memory and fails on any drift. It probes for
-# about 90 s, so it stays out of the gate. It needs a CRuby 4.0 with its
+# most of an hour on a loaded machine (the instance methods' block use is
+# the bulk of it), so it stays out of the gate. It needs a CRuby 4.0 with its
 # default json and time gems (the generator activates them), any patch
 # release; point it at one with `make arity-spec-check ARITY_RUBY=/path/to/ruby`.
 ARITY_RUBY ?= ruby

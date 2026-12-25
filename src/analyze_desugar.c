@@ -61219,6 +61219,22 @@ static int dsend_miss_defer(Compiler *c, const int *parent, int pmax, int id, in
   nt_node_set_int(nt, id, "mm_split", 1);
   return 1;
 }
+/* A call split for the classes its receiver could be then (mm_split_cls, the class ids, -1 for nil) is asked again
+   once the receiver's type moves (mm_split_rt): a type the early rounds guess (a String Array's element, before a
+   method's return widened it to the general Array) left a class that came later with no method_missing arm, and the
+   call raised NoMethodError for it. Its new arms are for the classes not taken before. */
+static int mm_split_revisit(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  long long was = nt_int(nt, id, "mm_split_rt", 0);
+  int r = nt_ref(nt, id, "receiver");
+  if (!was || r < 0 || nt_int(nt, id, "dyn_arm", 0)) return 0;
+  return (long long)infer_type(c, r) + 1 != was;
+}
+static int mm_split_covered(const char *list, int k) {
+  for (const char *q = list; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : "")
+    if (atoi(q) == k) return 1;
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -61271,9 +61287,17 @@ int desugar_missing_method_calls(Compiler *c) {
     /* (a dynamic send's arm is split as the call it stands for is: a class the receiver may be that misses
        the name, `size` another class answers, or whose method a public_send cannot reach, takes it to
        method_missing, as CRuby's dispatch does whatever spelled the name) */
-    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "mm_split", 0) ||
+    if (nt_kind(nt, id) != NK_CallNode || (nt_int(nt, id, "mm_split", 0) && !mm_split_revisit(c, id)) ||
         cplan_builtin_call(c, id) || nt_int(nt, id, "defined_ask", 0) ||
         nt_int(nt, id, "kernel_recv", 0)) continue;
+    /* (the classes an earlier split of the call took, copied: the table may move its strings) */
+    char covered_buf[256]; const char *covered = NULL;
+    if (nt_int(nt, id, "mm_split", 0) && nt_str(nt, id, "mm_split_cls")) {
+      snprintf(covered_buf, sizeof covered_buf, "%s", nt_str(nt, id, "mm_split_cls"));
+      covered = covered_buf;
+    }
+    int revisit = nt_int(nt, id, "mm_split", 0);
+    if (revisit) nt_node_set_int(nt, id, "mm_split_rt", (long long)infer_type(c, nt_ref(nt, id, "receiver")) + 1);
     const char *nm = nt_str(nt, id, "name");
     int r = nt_ref(nt, id, "receiver");
     /* (a call of the compiler's own, __mm_why_set's among them, is never missing: a desugared
@@ -61651,6 +61675,14 @@ int desugar_missing_method_calls(Compiler *c) {
         }
       }
     }
+    if (revisit && nmiss > 0) {
+      int keep = 0;
+      for (int i = 0; i < nmiss; i++) if (!mm_split_covered(covered, miss[i])) miss[keep++] = miss[i];
+      if (str_arm && mm_split_covered(covered, str_class)) str_arm = 0;
+      nmiss = keep;
+    }
+    if (revisit && nil_arm && mm_split_covered(covered, -1)) nil_arm = 0;
+    if (revisit && (nvmiss || own_vis || top_closed || root_split || dyn)) continue;
     if (nmiss < 0 || (nmiss == 0 && !nil_arm && !nvmiss)) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
     if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, typed_builtin, 0, parent, miss, nmiss)) others = bk_only = 0;
@@ -61929,6 +61961,15 @@ int desugar_missing_method_calls(Compiler *c) {
       replacement = mm_if_call(nt, id, fwd_nil_test(nt, tr), mm, replacement, es < 0 ? &es : NULL);
     }
     nt_node_set_int(nt, id, "mm_split", 1);
+    if (r >= 0 && !dyn) {
+      Buf cl = {0};
+      if (covered && *covered) buf_puts(&cl, covered);
+      for (int i = 0; i < nmiss; i++) { char b[16]; snprintf(b, sizeof b, "%d,", miss[i]); buf_puts(&cl, b); }
+      if (nil_arm) buf_puts(&cl, "-1,");
+      nt_node_set_str(nt, id, "mm_split_cls", cl.p ? cl.p : "");
+      nt_node_set_int(nt, id, "mm_split_rt", (long long)infer_type(c, r) + 1);
+      free(cl.p);
+    }
     if (hold >= 0) {
       int saved = local_read_like(nt, id, held);
       clones[ncl++] = saved;

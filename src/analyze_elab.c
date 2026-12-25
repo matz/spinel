@@ -22033,10 +22033,35 @@ static int lr_readers_meet(Compiler *c, LoadRecord *r, int kind, int key, int cl
    made at def node `def` on cls's chain (its singleton's when sg) or to an
    entry holding it, from the versions the call may meet (elab_call_meet,
    lr_call_meets)? */
+/* Might a send by a name the run gives (`C.__send__(m)`), which names no method the readers can file, reach a class
+   method of cls? A receiver a constant names reaches it where it is cls or a class under it, another receiver may.
+   Not a send in the version's own body, def, which runs only once the version is reached */
+static int elab_computed_send_reaches(Compiler *c, int cls, int def) {
+  const NodeTable *nt = c->nt;
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  const int *par = NULL;
+  for (int q = 0; q < 3; q++)
+    for (int id = an_calls_named_first(c, sends[q]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0;
+      const int *av = nt_call_args(nt, id, &ac);
+      if (ac < 1 || call_sent_name(nt, id, NULL) || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+      if (!par) par = comp_parent_map(c);
+      int in_def = 0;
+      for (int p = par[id]; p >= 0 && !in_def; p = par[p]) in_def = p == def;
+      if (in_def) continue;
+      int recv = nt_ref(nt, id, "receiver");
+      if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) return 1;
+      int k = lr_class_ref_at(c, recv, NULL);
+      if (k < 0 || lr_under(c, k, cls)) return 1;
+    }
+  return 0;
+}
 int elab_version_called(Compiler *c, int cls, int sg, const char *name, int def) {
   LoadRecord *r = elab_fresh(c);
   if (!r->recorded || !name || def < 0 || cls < 0) return 0;
   sg = sg ? 1 : 0;
+  /* (on the class side, a send by a computed name to the class: its name is any the class answers) */
+  if (sg && elab_computed_send_reaches(c, cls, def)) return 1;
   lr_readers(c, r);
   /* the readers whose self is cls or a class under it, or a class cls is
      under, or any */

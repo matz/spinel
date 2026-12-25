@@ -5296,6 +5296,7 @@ static const struct { const char *name; int ar; } hook_op_table[] = {
   { "==", 1 }, { "!=", 1 }, { "[]", 1 }, { "===", 1 },
   { "eql?", 1 }, { "coerce", 1 },
   { "[]=", 2 },
+  { "to_s", 0 }, { "inspect", 0 }, { "message", 0 },
 };
 int cplan_hook_op_arity(const char *name) {
   if (!name) return -1;
@@ -9828,8 +9829,7 @@ static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsig
    its point (ct_undefined_at), it does not run any time after it
    (ct_after_point), and every block around it runs at once
    (elab_blocks_run_at_once)? A presence question there finds none at
-   every run (call_target's MLW_RECORD for a name with no method scope,
-   and cplan_cmethod_later). */
+   every run (call_target's MLW_RECORD for a name with no method scope). */
 static int ct_before_versions(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi) {
   if (!ct_undefined_at(c, id, cls, name, flags, mi)) return 0;
   int framed = elab_plan_enter(c, id);
@@ -9971,7 +9971,13 @@ int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi) {
 int cplan_cmethod_later(Compiler *c, int id, int cls, const char *name) {
   int asked = id >= 0 ? (int)nt_int(c->nt, id, "defined_ask", 0) : 0;
   if (asked) id = asked - 1;   /* defined?'s respond_to?: at the call it asks of */
-  return id >= 0 && cls >= 0 && ct_before_versions(c, id, cls, name, CT_CMETHOD, -1);
+  /* (ct_before_versions' proof, with the receivers typed: `a.each` runs its block as `[1].each` does, also in a program
+     that names an #each of its own or sends a name the record cannot read) */
+  if (id < 0 || cls < 0 || !ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1)) return 0;
+  int framed = elab_plan_enter(c, id);
+  int before = !ct_after_point(c, id) && elab_blocks_run_at_once_typed(c, id);
+  if (framed) elab_plan_leave(c);
+  return before;
 }
 /* See call_plan.h. */
 int cplan_site_self_class(Compiler *c, int id, const Scope **cm) {
@@ -29096,6 +29102,10 @@ static int ver_else_block(Compiler *c, int cls, int sg, int last, int els, const
 static int ver_super_held(Compiler *c, int sg, const char *name, int last);
 static int ver_end_mm_arms(Compiler *c, int cls, int sg, const char *name, int ar, int *blk, int *spliced, int end_here, int els_to, int last,
                            int els, int why);
+/* Is name a text of exception class cls that Exception answers until the program's first version of it runs? */
+static int ver_exc_text(Compiler *c, int cls, const char *name) {
+  return cls >= 0 && class_is_exc_subclass(c, cls) && (is_to_s_name(name) || is_exception_message(name));
+}
 /* Mark closed face arms (dynamic visibility cells and statically closed arms)
    to dispatch to the class chain's method_missing (missing = 1) or to any
    descendant's method_missing via ver_end_mm_arms (missing = 2), matching CRuby
@@ -29204,6 +29214,7 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      constructor, a core class's under it too) */
   if (late && nd && (vis || !ct_versioned_string_reader(c, rcls, sg, name)) &&
       (!ver_builtin_chain(c, rcls, sg, name, ar, blk) || (!sg && (is_initialize_name(name) || is_initialize_copy_name(name))) ||
+       (!sg && ver_exc_text(c, rcls, name)) ||
        (sg && is_new_name(name) && rcls >= 0 && !comp_class_is_module(c, &c->classes[rcls])) ||
        (sg && !removed && ver_builtin_cside(c, rcls, name, ar).answer != BSA_UNKNOWN) ||   /* (a remove of the def leaves CRuby no builtin singleton method to answer: unknown) */
        (!sg && (removed || vs[nd - 1].v->may || vs[nd - 1].v->body || ver_cond_accessor(c, &vs[nd - 1])) && !builtin_object_method_known(name) &&
@@ -31544,7 +31555,7 @@ static int ver_named_kind(Compiler *c, const VerNamedAsks *q, int cls, int sg, c
   }
   /* (a class's own respond_to_missing? with no version run: Kernel's, which the class object reaches, false) */
   if (sg && cls >= 0 && sp_streq(name, RESPOND_TO_MISSING_NAME)) return farther ? VK_KEEP : VK_BUILTIN;
-  if (!sg && cls >= 0 && ar >= -1 && (is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) return VK_TEXT;
+  if (!sg && cls >= 0 && ar >= -1 && (((is_inspect_name(name) || is_to_s_name(name)) && builtin_every_object_answers(name, 0)) || ver_exc_text(c, cls, name))) return VK_TEXT;
   if (is_method_missing_method(name) && !farther && ar != 0 && ver_basic_mm_eligible(c, cls, sg))
     return VK_BASIC_MM;
   /* (a record class's own builtin takes `*r, **k` passed on too: ar -1) */
@@ -38017,6 +38028,13 @@ CplanClassHook cplan_exc_text_hook(Compiler *c, int i, int want_message) {
   int mi_tos = call_target(c, -1, i, "to_s", CT_METHODS, &ml_tos);
   if (mi_msg >= 0 && !c->scopes[mi_msg].reachable) mi_msg = -1;
   if (mi_tos >= 0 && !c->scopes[mi_tos].reachable) mi_tos = -1;
+  /* (the version in force where the program runs, or Exception's own text ahead of the first: the chain's entry) */
+  for (int m = want_message; m >= 0; m--) {
+    int e = cplan_hook_entry(c, i, m ? "message" : "to_s", 0);
+    if ((m ? mi_msg : mi_tos) >= 0 && e >= 0 && c->scopes[e].reachable && !c->scopes[e].replaced && c->scopes[e].class_id == i)
+      return (CplanClassHook){ e, i };
+    if (m && mi_msg >= 0) break;
+  }
   if (want_message && mi_msg >= 0) return (CplanClassHook){ mi_msg, ml_msg.def_class };
   if (mi_tos >= 0) return (CplanClassHook){ mi_tos, ml_tos.def_class };
   return (CplanClassHook){ -1, -1 };

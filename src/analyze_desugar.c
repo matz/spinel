@@ -6835,9 +6835,10 @@ int desugar_compose_method_operand(Compiler *c) {
    program object whose class answers #to_ary with an Array: CRuby converts
    such an operand through to_ary, so the call takes `w.to_ary` at the AST,
    where the object operand raised NoMethodError (#7407 converts a boxed one
-   at run time). Only when to_ary is known to answer an Array, which is when
-   the conversion and the call agree. An Array subclass instance is an Array
-   already and keeps its own elements. */
+   at run time). A to_ary known to answer an Array is called as it is; one
+   that may answer another value converts at run time (__ary_operand), which
+   checks the answer. An Array subclass instance is an Array already and
+   keeps its own elements. */
 int desugar_array_op_to_ary(Compiler *c) {
   int n_to_ary = -1;
   const int *resp = comp_name_responders(c, "to_ary", 0, &n_to_ary);
@@ -6900,10 +6901,20 @@ int desugar_array_op_to_ary(Compiler *c) {
     /* (CRuby calls to_ary with no argument: one whose parameters are all
        optional takes the call as well, its defaults run) */
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (mi < 0 || !ty_is_array(c->scopes[mi].ret)) continue;
+    if (mi < 0) continue;
     if (c->scopes[mi].nparams != 0 &&
         (dn < 0 || nt_kind(nt, dn) != NK_DefNode || !def_params_all_optional(nt, nt_ref(nt, dn, "parameters")))) continue;
     int base = nt->count;
+    if (!ty_is_array(c->scopes[mi].ret)) {
+      /* (concat converts its operands in codegen; an answer not typed yet waits) */
+      if (root || c->scopes[mi].ret == TY_UNKNOWN || sp_streq(nm, "concat")) continue;
+      int conv = ast_call_args(nt, -1, sp_streq(nm, "<=>") ? "__ary_operand_boxed" : "__ary_operand", &av[0], 1);
+      nt_mark_builtin_call(nt, conv);
+      nt_node_set_ref(nt, id, "arguments", ast_args(nt, &conv, 1));
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     int tp = nt_new_node(nt, "CallNode");
     int na = nt_new_node(nt, "ArgumentsNode");
     if (tp < 0 || na < 0) continue;
@@ -18913,6 +18924,8 @@ static VoAction dsend_recv_unsettled_node(VoWalk *w, int n, int depth, void *ud)
   case NK_TrueNode: case NK_FalseNode: case NK_InterpolatedStringNode: case NK_RangeNode: case NK_HashNode:
     return VO_STOP_0;
   case NK_LocalVariableReadNode:
+    /* (a block's parameter has no write to follow: `objs.each { |o| [o, 1][0].send(n) }`) */
+    return infer_type(c, n) == TY_UNKNOWN ? VO_STOP_1 : VO_CONT;
   case NK_ParenthesesNode: case NK_StatementsNode: case NK_ElseNode: case NK_IfNode: case NK_UnlessNode:
   case NK_CaseNode: case NK_CaseMatchNode: case NK_BeginNode: case NK_RescueModifierNode:
   case NK_AndNode: case NK_OrNode:
@@ -63573,6 +63586,9 @@ int desugar_nil_count_arg(Compiler *c) {
     if (nt_safe_nav(nt, id)) continue;
     int base = nt->count;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    /* (a cycle over a program object keeps the hop beside it in each arm, and holds the object) */
+    int obj = nt_ref(nt, id, "block") < 0 && sp_streq(nm, "cycle") ? comp_cycle_object(c, recv) : -1;
+    if (obj >= 0) recv = obj;
     NodeKind rk = nt_kind(nt, recv);
     int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
     int aheld = ak != NK_LocalVariableReadNode;
@@ -63589,8 +63605,8 @@ int desugar_nil_count_arg(Compiler *c) {
       body[nb++] = w;
       int r1 = ast_lvar_read(nt, rn), r2 = ast_lvar_read(nt, rn);
       nt_node_set_int(nt, r1, "depth", 0); nt_node_set_int(nt, r2, "depth", 0);
-      nt_node_set_ref(nt, with, "receiver", r1);
-      nt_node_set_ref(nt, without, "receiver", r2);
+      nt_node_set_ref(nt, obj >= 0 ? nt_ref(nt, with, "receiver") : with, "receiver", r1);
+      nt_node_set_ref(nt, obj >= 0 ? nt_ref(nt, without, "receiver") : without, "receiver", r2);
     }
     int test_of;
     if (aheld) {

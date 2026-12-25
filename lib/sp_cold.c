@@ -5923,19 +5923,22 @@ static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, s
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run);
   sp_PolyArray *seen = sp_enum_derived_items(run);
-  if (!run->exhausted) {
+  /* (cons: a counted cycle, arg its passes left) */
+  if (!run->exhausted && !(run->cons && run->arg <= 0)) {
     if (sp_enum_derived_pull(run, sp_box_nil(), out) == SP_ENUM_RUN_YIELD) {
       sp_PolyArray_push(seen, *out);
       return SP_ENUM_RUN_YIELD;
     }
     run->exhausted = TRUE;
+    run->arg--;
   }
-  if (!seen->len) {
+  if (!seen->len || (run->cons && run->arg <= 0)) {
     *out = sp_box_nil();
     return SP_ENUM_RUN_RETURN;
   }
   *out = seen->data[run->index];
   run->index = (run->index + 1) % seen->len;
+  if (run->cons && run->index == 0) run->arg--;
   return SP_ENUM_RUN_YIELD;
 }
 
@@ -6154,17 +6157,24 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
   capture->memo = sp_box_nil();
   sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
   r->source = e->source;
-  return sp_enum_inherit_size(r, e);
+  sp_enum_inherit_size(r, e);
+  if (r->size_own) { r->size_own = 0; r->size = sp_box_nil(); }   /* (asked of e when it is: sp_enum_derived_size) */
+  return r;
 }
 
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
-  r->yields_pair = e->yields_pair;
   if (sp_enum_nests(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("cycle"), 0, sp_box_nil());
   return r;
 }
 
+/* ...n times over */
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, n, TRUE, sp_box_nil());
+  return r;
+}
 /* A blockless cycle(n) over an Array: the Array is read as it is walked, each round as long as it is by then */
 typedef struct {
   sp_EnumDirect direct;
@@ -6299,7 +6309,7 @@ static sp_RbVal sp_enum_derived_size(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   const sp_EnumDerivedRun *run = (const sp_EnumDerivedRun *)direct;
   sp_RbVal z = sp_Enumerator_size(run->source);
-  if (cycle) return z.tag == SP_TAG_NIL || (z.tag == SP_TAG_INT && z.v.i == 0) ? z : sp_box_float(1.0 / 0.0);
+  if (cycle) return sp_enum_cycle_size(z, run->cons ? sp_box_int(run->arg) : sp_box_nil());
   if (!groups) return z;
   sp_int n = run->arg;
   if (z.tag == SP_TAG_INT) return sp_box_int(run->cons ? (z.v.i >= n ? z.v.i - n + 1 : 0) : z.v.i / n + (z.v.i % n > 0));
@@ -7802,6 +7812,10 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  if (SP_UNLIKELY(e->size_own)) {
+    if (e->size_own == 1) return sp_enum_own_size(e);
+    sp_raise_cls("NotImplementedError", "size of an Enumerator over a cycle of an object with a size of its own");
+  }
   if (SP_UNLIKELY(e->is_aseq)) {
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);

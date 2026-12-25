@@ -1,0 +1,17 @@
+[1, "two", 1]
+[1, "two", 1, "two"]
+[]
+Infinity
+6
+0
+[[1, "two", 1], ["two"]]
+2
+1
+"two"
+1
+#<Enumerator: #<struct Pair a=1, b="two">:cycle(2)>
+14
+[1, 2, 1, 2]
+4
+[9, 9]
+undefined method 'cycle' for an instance of Point

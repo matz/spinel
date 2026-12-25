@@ -1023,7 +1023,19 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
   int block = nt_ref(nt, id, "block");
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
   if (!is_replace_name(name) || argc != 1) return 0;
+  /* (an operand converted at run time, desugar_array_op_to_ary, is: after the frozen check) */
+  int operand = argv[0];
+  if (nt_kind(nt, operand) == NK_CallNode && nt_ref(nt, operand, "receiver") < 0 &&
+      cplan_builtin_call(c, operand) && sp_streq(nt_str(nt, operand, "name"), "__ary_operand"))
+    operand = call_args(nt, operand, &argc)[0];
   if (rt == TY_POLY_ARRAY) {
+    if (operand != argv[0]) {
+      int t = ++g_tmp, ts = ++g_tmp;
+      buf_printf(b, "({ sp_PolyArray *_t%d = ", t); emit_recv_rooted(c, recv, t, x->rt, b);
+      ts = hold_operand(c, operand, TY_POLY, 1, ts, 1, " ", b);
+      buf_printf(b, "sp_PolyArray_replace_from(_t%d, _t%d); })", t, ts);
+      return 1;
+    }
     if (a0r.elem == TY_POLY) {
       buf_puts(b, "sp_PolyArray_replace("); emit_expr(c, recv, b); buf_puts(b, ", "); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
@@ -1031,7 +1043,10 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
     /* ...and a source of ANOTHER kind, which `[1, 2].replace(["x"])` is:
        the widening makes the receiver poly, and the source is read through
        the boxed accessors rather than needing an arm of its own (#4339). */
-    if (ty_is_array(rt) && (ty_is_array(a0) || a0r.kind == RK_BOXED)) {
+    /* (a program object through its #to_ary, where the receiver was an empty literal of no kind yet when
+       desugar_array_op_to_ary ran) */
+    if (ty_is_array(rt) && (ty_is_array(a0) || a0r.kind == RK_BOXED ||
+                            (ty_is_object(a0) && !conv_to_ary_misfit(c, a0)))) {
       buf_puts(b, "sp_PolyArray_replace_from("); emit_expr(c, recv, b);
       buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       return 1;
@@ -1054,10 +1069,10 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
       (a0r.kind == RK_BOXED || a0r.elem == TY_POLY || (ty_is_array(a0) && a0r.elem != ty_array_elem(rt)))) {
     int t = ++g_tmp, ts = ++g_tmp, tc = ++g_tmp;
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_recv_rooted(c, recv, t, x->rt, b);
-    ts = hold_operand(c, argv[0], TY_POLY, 1, ts, 1, " ", b);
-    buf_printf(b, "if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"
-                  " sp_raise_cls(\"TypeError\", sp_sprintf(\"no implicit conversion of %%s into Array\","
-                  " sp_poly_class_name(_t%d))); ", ts, ts, ts);
+    ts = hold_operand(c, operand, TY_POLY, 1, ts, 1, " ", b);
+    /* (a frozen receiver raises before the operand's to_ary runs) */
+    buf_printf(b, "if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s); _t%d = sp_poly_ary_arg_ck(_t%d); ",
+               t, t, t, array_frozen_cls(rt), ts, ts);
     char src[32]; snprintf(src, sizeof src, "_t%d", ts);
     emit_ctype(c, rt, b); buf_printf(b, " _t%d = ", tc); emit_unbox_text(c, rt, src, b);
     buf_printf(b, "; sp_%sArray_replace(_t%d, _t%d); _t%d; })", k, t, tc, t);
@@ -2306,6 +2321,11 @@ int emit_op_array_cycle_endless(Compiler *c, const BopCtx *x, Buf *b) {
     buf_puts(b, "sp_poly_cycle(sp_box_obj(");
     emit_expr(c, rr, b);
     buf_puts(b, ", SP_BUILTIN_ENUMERATOR))");
+    return 1;
+  }
+  int obj = comp_cycle_object(c, r);
+  if (obj >= 0) {
+    buf_puts(b, "sp_poly_cycle("); emit_boxed(c, obj, b); buf_puts(b, ")");
     return 1;
   }
   int tcy = ++g_tmp;

@@ -14169,13 +14169,45 @@ static int tap_recv_answers_no_value(Compiler *c, int node) {
   if (recv < 0 || !nm || !(sp_streq(nm, "tap") || is_then_alias(nm))) return 0;
   return call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
 }
+static int splice_jump_found(const NodeTable *nt, int jump, void *ud) { (void)nt; (void)jump; (void)ud; return 1; }
+/* Is body a statement list that ends in a return from the method and has no
+   `next` or `break` of the block's own, which gives the call a value? */
+static int stmts_end_in_return(const NodeTable *nt, int body) {
+  int n = 0;
+  const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+  int last = n > 0 ? nt_paren_single(nt, st[n - 1]) : -1;
+  if (last < 0 || vp_each_jump(nt, body, VJ_BREAK | VJ_NEXT, splice_jump_found, NULL)) return 0;
+  NodeKind k = nt_kind(nt, last);
+  return k == NK_ReturnNode || ((k == NK_ParenthesesNode || k == NK_BeginNode) && stmts_end_in_return(nt, nt_ref(nt, last, "body")));
+}
+/* `recv.instance_eval { return v }` (instance_exec's, class_eval's), whose
+   block's last statement leaves the method, the sequence such a call on a
+   receiver of one class is lowered to (`(__ie = recv; ...; return v).itself`),
+   or a call handed either: the C it leaves for its value is a placeholder of another
+   kind, the held receiver, never read */
+static int splice_leaves_method(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, node) == NK_ParenthesesNode) return stmts_end_in_return(nt, nt_ref(nt, node, "body"));
+  if (nt_kind(nt, node) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, node, "name");
+  if (name && sp_streq(name, "itself") && nt_ref(nt, node, "receiver") >= 0) return splice_leaves_method(c, nt_ref(nt, node, "receiver"));
+  int blk = is_instance_eval_family(name) ? nt_ref(nt, node, "block") : -1;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && stmts_end_in_return(nt, nt_ref(nt, blk, "body"))) return 1;
+  int argc;
+  const int *argv = nt_call_args(nt, node, &argc);
+  for (int i = 0; i < argc; i++) if (splice_leaves_method(c, argv[i])) return 1;
+  return 0;
+}
 static int emit_tail_void_call(Compiler *c, int node, Buf *b) {
-  if (nt_kind(c->nt, node) != NK_CallNode || repr_of(c, node).as_ty == TY_UNKNOWN ||
-      !call_names_only_void_methods_of(c, node, 1))
-    return 0;
   TyKind slot = g_cg.fn.res.var && g_cg.fn.res.ty != TY_UNKNOWN ? g_cg.fn.res.ty : g_cg.fn.ret_type;
+  if (!(slot != TY_UNKNOWN && slot != TY_VOID && splice_leaves_method(c, node)) &&
+      (nt_kind(c->nt, node) != NK_CallNode || repr_of(c, node).as_ty == TY_UNKNOWN ||
+       !call_names_only_void_methods_of(c, node, 1)))
+    return 0;
   buf_puts(b, "((void)("); emit_expr_for_effect(c, node, b); buf_puts(b, "), ");
   if (g_cg.fn.res.var ? g_cg.fn.res.poly : slot == TY_POLY) buf_puts(b, "sp_box_nil()");
+  /* (a by-value object slot takes a struct) */
+  else if (comp_ty_value_obj(c, slot)) buf_puts(b, raise_tail_value_c(c, slot));
   else emit_ret_nil(c, slot, b);
   buf_puts(b, ")");
   return 1;

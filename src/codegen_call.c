@@ -16915,11 +16915,20 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     }
     /* `+`, `-`, `*` or `/` on a value whose class has none (an Exception, a
        Range, a Regexp, a Proc): CRuby's NoMethodError where the call runs,
-       whatever the operand */
-    if (argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
+       whatever the operand. The Float operand of an operator on a Hash, a
+       Symbol, nil, true or false, and of one a String has none of, too: the
+       Float arms below read any receiver as a number, `h * 1.0` in the arm
+       an `h.is_a?(Float)` does not take among them */
+    int no_op = argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
         (rt == TY_EXCEPTION || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
          rt == TY_REGEX || rt == TY_PROC) &&
-        !user_defines_or_reads(c, name)) {
+        !user_defines_or_reads(c, name);
+    if (argc == 1 && a0 == TY_FLOAT && is_arith_op(name) &&
+        (ty_is_hash(rt) || rt == TY_SYMBOL || rt == TY_NIL || rt == TY_BOOL || rt == TY_EXCEPTION || rt == TY_RANGE ||
+         rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_REGEX || rt == TY_PROC ||
+         (rt == TY_STRING && (sp_streq(name, "-") || sp_streq(name, "/") || sp_streq(name, "**")))) &&
+        comp_builtin_kind_reopen_mi(c, id, rt, name) < 0) no_op = 1;
+    if (no_op) {
       int tr = ++g_tmp, ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
       emit_root_boxed_node(c, argv[0], ta, " ", b);
@@ -20521,6 +20530,8 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver"), an = 0;
   /* (a block's answer is no Enumerator of the call's; Struct#each counts the members) */
   if (nt_ref(c->nt, id, "block") >= 0 || nt_int(c->nt, id, "struct_own_each", 0)) return 0;
+  /* (a cycle asks the object itself, whatever class it is of) */
+  if (sp_streq(nt_str(c->nt, id, "name"), "cycle") && comp_cycle_object(c, recv) >= 0) return 0;
   /* (a builtins/ copy, `__enum_group_by(ary)`, takes the Array first) */
   const int *av = recv < 0 && nt_str(c->nt, id, "name") && strncmp(nt_str(c->nt, id, "name"), "__enum_", 7) == 0
                 ? nt_call_args(c->nt, id, &an) : NULL;
@@ -21474,10 +21485,12 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       buf_puts(b, "({ ");
       if (argc) { buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); "); }
       /* rindex walks from the back, and its Enumerator yields that way */
-      buf_printf(b, "sp_Enumerator *_t%d = sp_enum_ary_each(", te);
+      int search = sp_streq(name, "bsearch_index");
+      buf_printf(b, "sp_Enumerator *_t%d = %s(", te, search ? "sp_poly_each_enum" : "sp_enum_ary_each");
       emit_enum_maker_source(c, recv, b);
       const char *lab = nt_str(nt, id, "enum_label");
-      buf_printf(b, ", %d); _t%d->meth = SPL(\"%s\"); ", sp_streq(name, "rindex"), te, lab ? lab : name);
+      buf_printf(b, ", %s); _t%d->meth = SPL(\"%s\"); ",
+                 search ? "\"bsearch_index\"" : sp_streq(name, "rindex") ? "1" : "0", te, lab ? lab : name);
       /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
       if (enum_over_sizeless_obj(c, id)) buf_printf(b, "_t%d->size_nil = TRUE; ", te);
       buf_printf(b, "_t%d; })", te);
@@ -21660,9 +21673,10 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
       ty_is_array(repr_as_ty(c, recv)) && sp_streq(name, "cycle")) {
     /* held across the count, as each_slice(n) holds its receiver */
     Buf rcn;
-    int crr = irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
+    int obj = comp_cycle_object(c, recv);
+    int crr = obj >= 0 ? obj : irange_member_hop(c, recv);   /* (an Integer Range's own, its inspect's) */
     int ccn = hold_recv_open(c, crr >= 0 ? crr : recv, TY_POLY, b, &rcn);
-    buf_printf(b, "sp_Enumerator_new_cycle(%s, ", rcn.p);
+    buf_printf(b, "%s(%s, ", obj >= 0 ? "sp_poly_cycle_n" : "sp_Enumerator_new_cycle", rcn.p);
     emit_int_expr(c, argv[0], b); buf_puts(b, ")");
     free(rcn.p);
     if (ccn) buf_puts(b, "; })");

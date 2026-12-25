@@ -439,6 +439,12 @@ static const BuiltinOp bop_rows[] = {
   /* receiverless builtins (BOP_KERNEL): a call with no receiver that cplan_kernel_row hands to its row; the result is the row's, the text is over the arguments. BOPF_INTERNAL: the compiler's own calls, which the program neither writes nor shadows. */
   { BOP_KERNEL, "__enum_resume_collect", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_resume_collect($b0, $s1)", 0, 0, BOPF_INTERNAL },
+  /* (an Array operation's operand converted through its #to_ary at run time: the Array, else CRuby's TypeError; and
+     for <=>, that object boxed, which the call converts itself, once: desugar_array_op_to_ary) */
+  { BOP_KERNEL, "__ary_operand", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
+    "sp_poly_set_operand($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__ary_operand_boxed", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
+    "$b0", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_start", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_start($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_step", 2, 2, BF_NONE, TY_POLY, BOPE_TEMPLATE,

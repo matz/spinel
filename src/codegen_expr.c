@@ -7447,6 +7447,14 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   g_paren_raised_node = raised && !hoist ? id : -1;
 }
 
+/* Does the instance_exec or class_eval block being spliced hold its self
+   boxed (emit_call_instance_eval_arms' splice on a value typed no Class)? */
+static int ie_splice_self_boxed(Compiler *c) {
+  int call = g_cg.self.ie_nil_ivars - 1;
+  if (call < 0 || g_cg.self.ie_class_id >= 0 || !g_cg.self.self) return 0;
+  int recv = nt_ref(c->nt, call, "receiver");
+  return recv >= 0 && repr_as_ty(c, recv) != TY_CLASS;
+}
 static int g_ie_rself_raw;
 static void emit_self_expr(Compiler *c, int id, Buf *b) {
   if (!g_ie_rself_raw && nt_int(c->nt, id, "ie_rself", 0)) {
@@ -7454,6 +7462,7 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
        forward already has the class receiver in its native form. */
     TyKind want = repr_as_ty(c, id);
     if (g_cg.self.ie_rself_on) { emit_unbox_text(c, want, "_sp_rself", b); return; }
+    if (ie_splice_self_boxed(c)) { emit_unbox_text(c, want, g_cg.self.self, b); return; }
     if (want == TY_POLY) {
       Buf tb = {0};
       g_ie_rself_raw = 1; emit_self_expr(c, id, &tb); g_ie_rself_raw = 0;

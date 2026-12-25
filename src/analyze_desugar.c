@@ -65617,19 +65617,25 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
    ahead of the constant keeps its path, and its NameError. */
 static const char *bq_leaf(const NodeTable *nt, int cp);
 static int bq_builtin(const char *q);
-typedef struct { const char *nm; int at; } BicName;       /* at: the top-level statement that makes it readable */
+/* at: the top-level statement that makes it readable; mixed: a mixin brought it; maybe: under a condition or in a block */
+typedef struct { const char *nm; int at, mixed, maybe; } BicName;
 typedef struct { BicName *v; int n, cap; } BicNames;
 /* own: the constants of cn; ors: those a `||=` gives it where it has none; open: it may have others;
    seen: the modules collected, each with the first statement it was collected from */
 typedef struct { BicNames own, ors, seen; int open; } BicHeld;
 typedef struct { const char *cn; BicHeld h; const char *anc[8]; int nanc; } BicOwner;
-typedef struct { Compiler *c; const int *tb; int tn; int *top; BicOwner *v; int n, cap; ANameHash shadow; int user_cg, changed; } Bic;
+typedef struct { Compiler *c; const int *tb; int tn; int *top; BicOwner *v; int n, cap; ANameHash shadow, tops; int user_cg, changed; } Bic;
 static void bic_add(BicNames *w, const char *nm, int at) {
   if (!nm) return;
   for (int i = 0; i < w->n; i++)
     if (sp_streq(w->v[i].nm, nm)) { if (at < w->v[i].at) w->v[i].at = at; return; }
   SP_VEC_ENSURE(w->v, w->cap, w->n + 1, 8);
-  w->v[w->n].nm = nm; w->v[w->n++].at = at;
+  w->v[w->n].nm = nm; w->v[w->n].mixed = w->v[w->n].maybe = 0; w->v[w->n++].at = at;
+}
+/* did a mixin that ran for sure bring nm? */
+static int bic_mixed_sure(const BicNames *w, const char *nm) {
+  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i].nm, nm)) return w->v[i].mixed && !w->v[i].maybe;
+  return 0;
 }
 static int bic_at(const BicNames *w, const char *nm) {
   for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i].nm, nm)) return w->v[i].at;
@@ -65670,8 +65676,11 @@ static void bic_call(const Bic *x, int n, int at, BicHeld *out) {
   if (!sp_streq(nm, "include") && !sp_streq(nm, "prepend")) return;
   for (; a < an; a++) {
     /* (a name that a nested module has too may mean that one) */
-    if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str(nt, av[a], "name") && !anh_has(&x->shadow, nt_str(nt, av[a], "name")))
+    if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str(nt, av[a], "name") && !anh_has(&x->shadow, nt_str(nt, av[a], "name"))) {
+      int had = out->own.n;
       bic_collect(x, nt_str(nt, av[a], "name"), at, 1, out);
+      for (int g = had; g < out->own.n; g++) out->own.v[g].mixed = 1;
+    }
     /* (a `Module.new` with no block holds none) */
     else if (nt_kind(nt, av[a]) != NK_CallNode || !nt_name_is(nt, av[a], SYM_NEW) || nt_ref(nt, av[a], "block") >= 0 ||
              nt_ref(nt, av[a], "arguments") >= 0 || !bic_names(nt, nt_ref(nt, av[a], "receiver"), "Module")) out->open = 1;
@@ -65692,7 +65701,9 @@ static void bic_body(const Bic *x, int n, const char *cn, int at, BicHeld *out) 
     int rv = nt_ref(nt, n, "receiver");
     if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) bic_call(x, n, at, out);
   }
+  int had = out->own.n;
   { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) bic_body(x, _ch, cn, at, out); }
+  for (int g = had; g < out->own.n; g++) out->own.v[g].maybe = 1;
 }
 /* the constants the program gives cn: in its top-level bodies, by a path, by a call sent to it; those of the
    modules it mixes in with them. None is readable before statement `from`. One made where the record of the
@@ -65782,6 +65793,24 @@ static int bic_true(const Bic *x, const char *nm) {
   }
   return 1;
 }
+/* the builtin above cn that a read of nm in statement i finds it in, or NULL */
+static const char *bic_holder(Bic *x, const char *cn, const char *nm, int i, int later) {
+  int k = (int)(bic_owner(x, cn) - x->v);
+  /* (its own comes first, but for one that a later statement makes) */
+  int own = bic_at(&x->v[k].h.own, nm);
+  if ((own >= 0 && (later || own <= i || own >= x->tn)) || x->v[k].h.open || bic_ruby_has(x->c, cn, nm)) return NULL;
+  for (int a = 0; a < x->v[k].nanc; a++) {
+    const char *an = x->v[k].anc[a];
+    const BicHeld *h = &bic_owner(x, an)->h;
+    int at = bic_at(&h->own, nm);
+    if (at < 0 && !bic_unsure(h, nm) && !bic_ruby_has(x->c, an, nm)) continue;
+    if (at < 0 || at >= x->tn || (!later && at >= i)) return NULL;
+    /* (`Integer::Q ||= v` writes where nothing above Integer has Q yet, or has a nil or a false one) */
+    if (bic_unsure(&x->v[k].h, nm) && (at >= bic_at(&x->v[k].h.ors, nm) || !bic_true(x, nm))) return NULL;
+    return an;
+  }
+  return NULL;
+}
 /* the read of nm through the class node par names: `Integer::Q`, `Integer.const_get(:Q)` */
 static void bic_read(Bic *x, int par, const char *nm, int i, int later, int nested) {
   NodeTable *nt = (NodeTable *)x->c->nt;
@@ -65790,45 +65819,70 @@ static void bic_read(Bic *x, int par, const char *nm, int i, int later, int nest
   const char *cn = root || pk == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
   if (!cn || !nm || sp_streq(cn, "Object") || !(is_builtin_class_name(cn) || is_builtin_exception_name(cn)) ||
       (!root && nested && anh_has(&x->shadow, cn))) return;
-  int k = (int)(bic_owner(x, cn) - x->v);
-  /* (its own comes first, but for one that a later statement makes) */
-  int own = bic_at(&x->v[k].h.own, nm);
-  if ((own >= 0 && (later || own <= i || own >= x->tn)) || x->v[k].h.open || bic_ruby_has(x->c, cn, nm)) return;
-  for (int a = 0; a < x->v[k].nanc; a++) {
-    const char *an = x->v[k].anc[a];
-    const BicHeld *h = &bic_owner(x, an)->h;
-    int at = bic_at(&h->own, nm);
-    if (at < 0 && !bic_unsure(h, nm) && !bic_ruby_has(x->c, an, nm)) continue;
-    if (at < 0 || at >= x->tn || (!later && at >= i)) return;
-    /* (`Integer::Q ||= v` writes where nothing above Integer has Q yet, or has a nil or a false one) */
-    if (bic_unsure(&x->v[k].h, nm) && (at >= bic_at(&x->v[k].h.ors, nm) || !bic_true(x, nm))) return;
-    nt_node_set_str(nt, par, "name", an);
-    /* (`::Numeric` where a class of that name nested around the read would answer the bare one) */
-    if (!root && nested && anh_has(&x->shadow, an)) nt_node_set_type(nt, par, "ConstantPathNode");
-    x->changed = 1;
-    return;
-  }
+  const char *an = bic_holder(x, cn, nm, i, later);
+  if (!an) return;
+  nt_node_set_str(nt, par, "name", an);
+  /* (`::Numeric` where a class of that name nested around the read would answer the bare one) */
+  if (!root && nested && anh_has(&x->shadow, an)) nt_node_set_type(nt, par, "ConstantPathNode");
+  x->changed = 1;
 }
-static void bic_walk(Bic *x, int n, int i, int later, int nested) {
+/* the bare read n in a top-level body of the builtin cn: `Q` in `class Integer` becomes `Numeric::Q`, or `Integer::Q`
+   for one a module mixed into Integer itself holds. A constant the class writes is left to the passes that move its
+   methods out. Where the top level has the name too, a mixin has to bring it, for sure and ahead of the body: a call made
+   before it finds the top-level one */
+static void bic_bare(Bic *x, int n, const char *cn, int i, int later) {
+  NodeTable *nt = (NodeTable *)x->c->nt;
+  const char *nm = nt_str(nt, n, "name");
+  if (!nm || sp_streq(nm, cn)) return;
+  int k = (int)(bic_owner(x, cn) - x->v);
+  if (anh_has(&x->tops, nm)) later = 0;
+  const char *an = NULL;
+  const BicNames *own = &x->v[k].h.own;
+  for (int g = 0; g < own->n; g++)
+    if (sp_streq(own->v[g].nm, nm) && own->v[g].mixed && own->v[g].at < x->tn && (later || own->v[g].at <= i) &&
+        !x->v[k].h.open && !bic_unsure(&x->v[k].h, nm) && !bic_ruby_has(x->c, cn, nm)) an = cn;
+  if (!an) an = bic_holder(x, cn, nm, i, later);
+  if (!an || (anh_has(&x->tops, nm) && !bic_mixed_sure(&bic_owner(x, an)->h.own, nm))) return;
+  int par = fwd_new_node_like(nt, n, "ConstantReadNode");
+  if (par < 0) return;
+  nt_node_set_str(nt, par, "name", an);
+  if (anh_has(&x->shadow, an)) nt_node_set_type(nt, par, "ConstantPathNode");
+  nt_node_set_type(nt, n, "ConstantPathNode");
+  nt_node_set_ref(nt, n, "parent", par);
+  nt_node_set_int(nt, n, "lexical_read", 1);   /* (spelled bare: a private constant answers it) */
+  x->changed = 1;
+}
+/* the builtin class whose top-level body statement st is, or NULL */
+static const char *bic_header(const Bic *x, int st) {
+  const NodeTable *nt = x->c->nt;
+  if (st < 0 || nt_kind(nt, st) != NK_ClassNode) return NULL;
+  int cp = nt_ref(nt, st, "constant_path");
+  const char *cn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? key_name(x->c, cp) : cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  return cn && bic_names(nt, cp, cn) && !sp_streq(cn, "Object") && (is_builtin_class_name(cn) || is_builtin_exception_name(cn)) ? cn : NULL;
+}
+/* cref: the builtin whose body holds n, with no other body between them */
+static void bic_walk(Bic *x, int n, int i, int later, int nested, const char *cref) {
   if (n < 0) return;
   const NodeTable *nt = x->c->nt;
   NodeKind k = nt_kind(nt, n);
+  if (k == NK_ConstantReadNode && cref) { bic_bare(x, n, cref, i, later); return; }
   if (k == NK_ConstantPathNode) bic_read(x, nt_ref(nt, n, "parent"), nt_str(nt, n, "name"), i, later, nested);
   if (k == NK_CallNode && nt_name_is(nt, n, SYM_CONST_GET) && !x->user_cg) {
     int ac = 0; const int *av = nt_call_args(nt, n, &ac);
     if (ac == 1) bic_read(x, nt_ref(nt, n, "receiver"), an_literal_name(nt, av[0]), i, later, nested);
   }
   if (k == NK_DefNode || k == NK_LambdaNode) later = 1;
+  if (nt_is_module_body_kind(k)) cref = nested ? NULL : bic_header(x, n);
   if (nt_is_class_or_mod_kind(k)) nested = 1;
   /* (a header's own path and a write's target read nothing) */
   int skip = nt_is_class_or_mod_kind(k) ? nt_ref(nt, n, "constant_path")
            : k == NK_ConstantPathWriteNode || k == NK_ConstantPathOrWriteNode || k == NK_ConstantPathAndWriteNode ||
              k == NK_ConstantPathOperatorWriteNode ? nt_ref(nt, n, "target") : -1;
-  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (_ch != skip) bic_walk(x, _ch, i, later, nested); }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) if (_ch != skip) bic_walk(x, _ch, i, later, nested, cref); }
 }
 int desugar_builtin_inherited_const_paths(Compiler *c) {
   const NodeTable *nt = c->nt;
-  Bic x = { c, NULL, 0, NULL, NULL, 0, 0, { 0 }, 0, 0 };
+  Bic x = { c, NULL, 0, NULL, NULL, 0, 0, { 0 }, { 0 }, 0, 0 };
   int *tfile = NULL, *tb = prog_top_seq(c, &x.tn, &tfile), any = 0;
   x.tb = tb;
   /* (nothing to do unless a top-level statement opens a builtin, writes a path or mixes into one) */
@@ -65869,10 +65923,12 @@ int desugar_builtin_inherited_const_paths(Compiler *c) {
         if (nm && !anh_has(&x.shadow, nm)) anh_add(&x.shadow, nm);
       }
     x.user_cg = rsc_may_define_const_get(nt, nt->count);
-    for (int i = 0; i < x.tn; i++) bic_walk(&x, tb[i], i, 0, 0);
+    for (int i = 0; i < x.tn; i++) brc_top_writes(c, nt, tb[i], &x.tops);
+    for (int i = 0; i < x.tn; i++) bic_walk(&x, tb[i], i, 0, 0, NULL);
+    if (x.changed) comp_grow_node_arrays(c);
   }
   for (int i = 0; i < x.n; i++) { free(x.v[i].h.own.v); free(x.v[i].h.ors.v); free(x.v[i].h.seen.v); }
-  free(x.v); free(x.top); anh_free(&x.shadow); free(tb); free(tfile);
+  free(x.v); free(x.top); anh_free(&x.shadow); anh_free(&x.tops); free(tb); free(tfile);
   return x.changed;
 }
 

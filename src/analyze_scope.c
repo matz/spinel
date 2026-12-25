@@ -21796,16 +21796,19 @@ static int bc_anc(Bc *b, const char *k, const char *n, BcSet *seen, char **hit, 
   if (!is_module && !(m && (m->super || m->super_unknown)) && !sp_streq(k, "BasicObject"))
     r = bc_merge(r, bc_anc(b, "", n, seen, hit, depth + 1));
   /* a builtin class's own superclass chain is not walked above: a builtin
-     the program gives the name (`class Integer::Unit`) may sit on it. One
-     of k's ancestors in CRuby's tables is asked for the name; a class the
-     tables lack may have any of them above it */
-  if (builtin && !is_module && r != BC_FOUND && bc_has(&b->builtin_held, n)) {
-    int held = !builtin_ancestor_at(k, 0);
+     the program gives the name (`class Integer::Unit`), or mixes a module
+     that has it into, may sit on it. Each of k's ancestors in CRuby's tables
+     is asked for the name; a class the tables lack may have any of them
+     above it */
+  if (builtin && !is_module && r != BC_FOUND) {
+    int held = !builtin_ancestor_at(k, 0) && bc_has(&b->builtin_held, n);
     const char *a;
     for (int i = 0; !held && (a = builtin_ancestor_at(k, i)) != NULL; i++) {
-      char *fn = bc_join(a, n);
-      held = bc_has(&b->defs, fn);
-      free(fn);
+      held = bc_own_table(b, a, n, NULL) != 0;
+      BcMod *am = bc_mod(b, a, 0);
+      if (!am) continue;
+      held |= am->inc_unknown;
+      for (int g = 0; !held && g < am->ninc; g++) held = bc_anc(b, am->inc[g], n, seen, NULL, depth + 1) != 0;
     }
     if (held) r = bc_merge(r, BC_UNSURE);
   }

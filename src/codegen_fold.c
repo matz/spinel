@@ -9352,10 +9352,11 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      call it is an argument of) */
   int call = provided >= 0 ? par[provided] : -1;
   while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
-  /* (a call in parentheses whose statement drops the value, `(same(a));`,
-     is not used: an_def_value_used counts any parenthesized call as used) */
-  VpUp up;
-  if (call >= 0 && vp_climb(nt, par, call, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_DROPPED) return 0;
+  /* (a call whose statement drops the value is not used, in parentheses,
+     `(same(a));`, though an_def_value_used counts any parenthesized call as
+     used, or at the end of a branch, where a rewrite puts a call on a
+     receiver that may be nil) */
+  if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
@@ -10394,6 +10395,30 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
 static int param_synthesized(const char *name) {
   return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0;
 }
+/* Is node id one the parser made, or a copy of one? */
+static int node_from_source(Compiler *c, int id) {
+  for (int hop = 0; id >= c->parsed_nodes && hop < 64; hop++) id = nt_clone_source(c->nt, id);
+  return id >= 0 && id < c->parsed_nodes;
+}
+int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
+  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+  if (!param_synthesized(m->pnames[i])) return 0;
+  int pn = scope_params_node(c, (int)(m - c->scopes));
+  for (int l = 0; pn >= 0 && l < 4; l++) {
+    int n = 0;
+    const int *ps = nt_arr(c->nt, pn, lists[l], &n);
+    for (int k = 0; k < n; k++) {
+      const char *nm = nt_str(c->nt, ps[k], "name");
+      if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, ps[k]);
+    }
+  }
+  for (int l = 0; pn >= 0 && l < 2; l++) {
+    int r = nt_ref(c->nt, pn, l ? "keyword_rest" : "rest");
+    const char *nm = r >= 0 ? nt_str(c->nt, r, "name") : NULL;
+    if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, r);
+  }
+  return 1;
+}
 
 /* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
@@ -10408,7 +10433,7 @@ static int params_synthesized(Compiler *c, const Scope *m) {
   int rs = arity_recv_slot(c, m);
   for (int i = rs; i < m->nparams && !m->super_behind; i++)
     if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || param_synthesized(m->pnames[i]))) return 1;
+        (!m->pnames[i] || scope_param_synthesized(c, m, i))) return 1;
   return 0;
 }
 /* The arguments a *rest and its posts are laid out over: the positionals,
@@ -13037,7 +13062,7 @@ static int rest_shortfall_required(Compiler *c, Scope *m) {
   int rs = arity_recv_slot(c, m), nreq = rs, sp = method_is_sym_proc(c, m);
   for (int i = rs; i < m->nparams; i++) {
     if (i == m->rest_idx) continue;
-    if (!m->pnames[i] || (!sp && param_synthesized(m->pnames[i])) ||
+    if (!m->pnames[i] || (!sp && scope_param_synthesized(c, m, i)) ||
         callee_has_kwarg(c, m, m->pnames[i])) return -1;
     if (!m->pdefault || m->pdefault[i] < 0) nreq++;
   }
@@ -13053,7 +13078,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
   if (r >= 0 || m->rest_idx < 0 || m->cs_synth) return r;
   if (!callee_declares_kwargs(c, m) && m->kwrest_idx < 0) return -1;
   for (int i = 0; i < m->nparams; i++)
-    if (!m->pnames[i] || param_synthesized(m->pnames[i])) return -1;
+    if (!m->pnames[i] || scope_param_synthesized(c, m, i)) return -1;
   int req = 0, tot = 0;
   positional_arity(c, m, &req, &tot);
   return req;
@@ -13161,7 +13186,7 @@ static int arity_unjudged(Compiler *c, Scope *m) {
   if (params_are_call_args(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
-    if (m->pnames[i] && param_synthesized(m->pnames[i]) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
+    if (m->pnames[i] && scope_param_synthesized(c, m, i) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
   int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
   int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
   return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
@@ -15202,7 +15227,7 @@ static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, 
   }
   if (params_are_call_args(c, pm)) return 1;
   for (int i = 0; i < pm->nparams; i++)
-    if (pm->pnames[i] && param_synthesized(pm->pnames[i])) return 0;
+    if (pm->pnames[i] && scope_param_synthesized(c, pm, i)) return 0;
   return 1;
 }
 

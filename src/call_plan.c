@@ -1487,6 +1487,10 @@ void cplan_root_ahead_free(Compiler *c) {
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
+int cplan_builtin_row_ahead(Compiler *c, int id, const char *name) {
+  return cplan_root_ahead(c, id, name)->nbi > 0;
+}
+/* See call_plan.h. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name"), *obj = core_class_name(CORE_OBJECT);
@@ -25974,8 +25978,12 @@ static void cpoly_prearms_n(Compiler *c, int id, const char *name, int argc, con
   cpoly_cases_n(c, id, name, argc, argv, ret, atmp_ty, &ps, splat_a, p, cap);
   /* (a root default no class answers ahead of is the whole default: no tail after it) */
   int root_whole = cplan_poly_has_family(p, PB_ND_GENERIC) && cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
-  /* ...and the [] and fetch defaults, which take it ahead of their builtin read (emit_poly_aref_default) */
-  if (cplan_poly_has_family(p, PB_ND_AREF2) || cplan_poly_has_family(p, PB_ND_AREF))
+  int q_timed = splat_a < 0 && kw.kwall < 0 && kw.kwn == 1 && !sp_streq(name, "append") && an_queue_timeout_arg(nt, id) >= 0;
+  /* ...and the [] and fetch defaults, which take it ahead of their builtin read (emit_poly_aref_default), those of
+     first(n), delete, dig, values_at and merge, and a push's, but a Queue's timed one */
+  if (cplan_poly_has_family(p, PB_ND_AREF2) || cplan_poly_has_family(p, PB_ND_AREF) ||
+      cplan_poly_has_family(p, PB_ND_FIRSTN) || cplan_poly_has_family(p, PB_ND_KEYS) ||
+      cplan_poly_has_family(p, PB_ND_MERGE) || (ps.push && !q_timed))
     (void)cpoly_root_default_n(c, id, ret, is_setter_val, p, cap);
   if (cplan_poly_has_family(p, PB_ND_GENERIC) && !root_whole && !cplan_poly_has_family(p, PB_ND_REPLACE) &&
       !cplan_poly_has_family(p, PB_ND_UPTO) &&

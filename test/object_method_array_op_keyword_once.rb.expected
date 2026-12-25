@@ -1,0 +1,7 @@
+[[:merge, 1], [:merge, 2]]
+[[:delete, 3], [:delete, 4]]
+[[:dig, 5], [:dig, 6]]
+[[:push, 1, 7], [:push, 1, 8]]
+[[:first, 1, 9], [:first, 1, 10]]
+[[:fetch, 1, 11], [:fetch, 1, 12]]
+12

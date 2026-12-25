@@ -35740,6 +35740,9 @@ static int cdef_lone_alone(const NodeTable *nt, const char *nm, int own) {
   if (builtin_method_known_any(nm) || core_method_name_any(nm) || cdef_name_inherited_at(nt, nm, own, 1)) return 0;
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
+    int nn = k == NK_AliasMethodNode ? nt_ref(nt, id, "new_name") : -1;
+    const char *al = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (al && (is_respond_to_name(al) || sp_streq(al, RESPOND_TO_MISSING_NAME))) return 0;
     const char *cn = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
     if (!cn) continue;
     if (k == NK_DefNode) {
@@ -73737,6 +73740,20 @@ int desugar_class_eval_value_tail(Compiler *c) {
 static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
+    int nn = nt_ref(nt, d, "new_name");
+    if (nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    const char *cn = nt_str(nt, d, "name");
+    int an = 0, at = 0;
+    const int *av = cn ? nt_call_args(nt, d, &an) : NULL;
+    if (an > 1 && is_send_family(cn)) cn = sym_or_str_literal(nt, av[at++]);   /* (`send(:define_method, :first)`) */
+    if (!cn || at >= an || !(sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") || sp_streq(cn, "alias_method")))
+      continue;
+    const char *s = sym_or_str_literal(nt, av[at]);
+    if (s && sp_streq(s, nm)) return 1;
+  }
   return 0;
 }
 /* Has element e of a literal an effect when the literal runs? (making a Proc has none) */

@@ -2,10 +2,12 @@
 def status(pid) = Process.waitpid2(pid)[1].exitstatus
 
 p status(Process.spawn("sh", "-c", "exit 4", rlimit_cpu: 10))
-p status(Process.spawn("sh", "-c", "test $(umask) = 0022 && exit 5", umask: 18))
+File.umask(0o022)
+p status(Process.spawn("sh", "-c", "test $(umask) = 0077 && exit 5", umask: 63))
 p status(Process.spawn("sh", "-c", "exit 6", in: File::NULL, out: File::NULL, err: File::NULL, rlimit_cpu: 10, umask: 18))
+p status(Process.spawn("sh", "-c", "test $(umask) = 0022 && exit 8"))
 p system("exit 0", rlimit_cpu: 10)
-p system("test $(umask) = 0022", umask: 18, out: File::NULL)
+p system("test $(umask) = 0077", umask: 63, out: File::NULL)
 
 def run(name, seconds, *args)
   status(Process.spawn(name, *args, out: File::NULL, rlimit_cpu: seconds.to_i))

@@ -2774,7 +2774,7 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
              the LAST arg is treated as opts only if it is a Hash literal.
              The opts hash is unpacked at the call site: for each known key
              (:in, :out, :err, :pgroup, :rlimit_cpu, :rlimit_as, :chdir,
-             :unsetenv_others, :close_others) we
+             :unsetenv_others, :close_others, :umask) we
              emit a sp_poly_hash_get_pair_val call, resolve the value to a
              primitive (Integer fd, true, Integer, String), and push it into
              a flat PolyArray. The runtime (sp_process_spawn) takes the
@@ -2954,6 +2954,9 @@ int emit_call_builtin_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable 
             int found = ++g_tmp;
             buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
                           "sp_box_sym(sp_sym_intern(\"close_others\")), &_t%d)); }", found, topts, tlast, found);
+            /* Slot 12: umask, absent the same way. */
+            buf_printf(b, " { sp_bool _t%d; sp_PolyArray_push(_t%d, sp_poly_hash_get_pair_val(_t%d, "
+                          "sp_box_sym(sp_sym_intern(\"umask\")), &_t%d)); }", found, topts, tlast, found);
           }
           if (is_exec)   /* Kernel#exec: the process becomes the command, with the options applied to it, or raises its Errno */
             buf_printf(b, " sp_process_exec(_t%d, sp_box_poly_array(_t%d), sp_box_poly_array(_t%d)); sp_int _r = 0;", tcmd, targs, topts);

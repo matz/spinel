@@ -164,6 +164,7 @@ static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
 
 static int fx_no_builtin_method(const FxClass *k, const char *name);
 static int fx_row_singleton(const char *cls, const char *name);
+static int fx_row_own_singleton(const char *cls, const char *name);
 static int fx_kernel_private(const char *name);
 static int fx_object_method_name(const char *name);
 
@@ -1254,6 +1255,15 @@ static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *na
 /* The same, with the arguments of the call (NoMethodError#args). */
 static __attribute__((noreturn)) void fx_no_method_args(sp_RbVal self, const char *name, int argc, sp_RbVal *argv,
                                                         int why) {
+  /* the builtin method_missing itself: the error is about the name it is given */
+  if (!strcmp(name, "method_missing") && why == FX_MISS_METHOD) {
+    if (!argc) sp_raise_cls("ArgumentError", "no method name given");
+    if (argv[0].tag != SP_TAG_SYM)
+      sp_raise_cls("ArgumentError", sp_sprintf("method name must be a Symbol but %s is given", sp_poly_class_name(argv[0])));
+    name = sp_sym_to_s((sp_sym)argv[0].v.i);
+    argc--;
+    argv++;
+  }
   sp_PolyArray *a = sp_PolyArray_new();
   SP_GC_ROOT(a);
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
@@ -3817,7 +3827,8 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  if (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn)))) return sp_box_bool(sp_poly_truthy(all));
+  /* (a private method answers only with the second argument, and else is missing for respond_to_missing?) */
+  if (sp_poly_truthy(all) && (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn))))) return sp_box_bool(1);
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();
@@ -5006,8 +5017,30 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
       return 1;
     }
     if (mask && name[strlen(name) - 1] == '?' && (argc == 1 || argc == 2)) {
-      FxMethod *m = fx_find_smethod(k->attached, sp_sym_intern(fx_name_arg(argv[0])));
-      *out = sp_box_bool(m && ((mask >> m->vis) & 1));
+      const char *mn = fx_name_arg(argv[0]);
+      const sp_sym ms = sp_sym_intern(mn);
+      FxMethod *m = fx_find_smethod(k->attached, ms);
+      /* past the singleton classes, the methods of Module or Class: of the program, then the builtin ones */
+      const int up = !m && !fx_undef_in(k->attached, ms, 1) && (argc == 1 || sp_poly_truthy(argv[1]));
+      const FxClass *of = fx_builtin(k->attached->is_module ? "Module" : "Class");
+      if (up) m = fx_find_method(of, ms);
+      int vis = m ? (int)m->vis : -1;
+      if (up && !m && !fx_undef_in(of, ms, 0)) {
+        /* (a builtin class has its own first, Kernel.puts and File.open, and Integer has no new) */
+        const FxClass *own = k->attached;
+        while (own && own->cls_id >= FX_CLS_BASE) own = own->super;
+        const int function = fx_kernel_private(mn);
+        const int hook = !strncmp(mn, "initialize", 10) || !strcmp(mn, "respond_to_missing?") || !strcmp(mn, "pp") ||
+                         !strcmp(mn, "gem");
+        if ((own && fx_row_own_singleton(own->name, mn)) || (function && own && !strcmp(own->name, "Kernel") && !hook) ||
+            fx_rs_instance(of->name, mn))
+          vis = (!strcmp(mn, "new") && !fx_rs_responds(fx_class_box(k->attached), mn)) ||
+                        (!strcmp(mn, "allocate") && !strcmp(k->attached->name, "Module"))
+                    ? -1 : FX_VIS_PUBLIC;
+        else if (function || fx_module_private(fx_class_box(k->attached), mn))
+          vis = FX_VIS_PRIVATE;
+      }
+      *out = sp_box_bool(vis >= 0 && ((mask >> vis) & 1));
       return 1;
     }
     if (argc == 1 && (!strcmp(name, "==") || !strcmp(name, "equal?") || !strcmp(name, "eql?"))) {

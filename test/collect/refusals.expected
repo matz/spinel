@@ -284,6 +284,36 @@ spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_struct_ancestors.rb [promote] rc=1
 spinel: test/reject/anon_superclass_struct_ancestors.rb:6: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
+== test/reject/array_eq_operand_subclass_rbs_param.rb [default] rc=1
+spinel: test/reject/array_eq_operand_subclass_rbs_param.rb:7:3: warning: inline RBS: the return type of == is not applied: the method is overridden in a related class, and not every definition declares the same return representation (its parameter types are applied)
+spinel: test/reject/array_eq_operand_subclass_rbs_param.rb:11: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_operand_subclass_rbs_param.rb [promote] rc=0
+spinel: test/reject/array_eq_operand_subclass_rbs_param.rb:7:3: warning: inline RBS: the return type of == is not applied: the method is overridden in a related class, and not every definition declares the same return representation (its parameter types are applied)
+== test/reject/array_eq_to_ary_private_in_subclass.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_private_in_subclass.rb:10: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_private_in_subclass.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_private_in_subclass.rb:10: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_public_in_subclass.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_public_in_subclass.rb:12: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_public_in_subclass.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_public_in_subclass.rb:12: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_nil.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_nil.rb:6: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_nil.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_nil.rb:6: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_no_parameter.rb [default] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_no_parameter.rb:7: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
+== test/reject/array_eq_to_ary_spaceship_no_parameter.rb [promote] rc=1
+spinel: test/reject/array_eq_to_ary_spaceship_no_parameter.rb:7: unsupported equality: node N (CallNode `==`) recv=ArrayNode/ty18 argc=1 arg0ty1000
+spinel: 1 refusal, nothing written
 == test/reject/array_fresh_row_pushed_later.rb [default] rc=1
 spinel: test/reject/array_fresh_row_pushed_later.rb:7: an Array push given a String, which no conversion keeps in its sp_int slot
 spinel: 1 refusal, nothing written

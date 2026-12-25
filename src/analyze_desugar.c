@@ -65582,6 +65582,43 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
   }
   return changed;
 }
+/* (a bare call `m(a)` or `self.m(a)` in a class method of a class, `send(:m, a)` there made one: self is the class or a subclass of
+   it, none of which answers m as a class method, nor Class, Module, Object or Kernel, while one has a class-side
+   method_missing: as `v.m(a)` below) */
+static int mm_cmethod_bare_hit(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const Scope *ss = comp_scope_of(c, id);
+  if (!ss || !ss->is_cmethod || ss->class_id < 0 || ie_block_self_class_of(c, id) != -1) return 0;
+  int k0 = ss->class_id;
+  if (comp_class_is_module(c, &c->classes[k0]) || c->classes[k0].is_native_class || c->classes[k0].core_slot >= 0) return 0;
+  if (nt_vcall(nt, id)) return 0;
+  if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
+      nt_int(nt, id, "attr_write", 0)) return 0;
+  if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Module", nm, 0) ||
+      builtin_method_answers("Class", nm, 0) || builtin_cmethod_name_any(nm) ||
+      builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm) ||
+      call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, k0, &nd);
+  int argc = 0; nt_call_args(nt, id, &argc);
+  /* (one hook for them all: the call written so is bound to one method, which a subclass's own would not be) */
+  int hook = -2;
+  for (int j = -1; j < nd; j++) {
+    int k = j < 0 ? k0 : ds[j];
+    if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) return 0;
+    MethodLookup mh; memset(&mh, 0, sizeof mh);
+    int h = call_target(c, id, k, "method_missing", CT_CMETHOD, &mh);
+    if (h < 0 || mh.unsure || (hook != -2 && h != hook)) return 0;
+    hook = h;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) return 0;
+  }
+  return hook >= 0;
+}
 int desugar_missing_cvalue_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -65593,6 +65630,11 @@ int desugar_missing_cvalue_calls(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nm && mm_cmethod_bare_hit(c, id, nm)) {
+      hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+      hit[nhit++] = id;
+      continue;
+    }
     if (r < 0 || !nm || r >= c->cls_fact_n || nt_kind(nt, r) == NK_SelfNode) continue;
     /* (only Class objects of the program's classes, and nil or builtin values none of whose classes answers the
        name or has a hook of the program's: those raise NoMethodError naming it, as BasicObject's method_missing

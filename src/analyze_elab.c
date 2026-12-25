@@ -13685,6 +13685,7 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
 static int lr_class_reader(const char *name, int mod) {
   return bop_class_answers(name, 0, 0) || (!mod && sp_streq(name, "superclass"));
 }
+enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or reader of the name) */
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
@@ -13738,6 +13739,13 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
               (core_class_value_answers("Class#", x->name) || builtin_class_id_answers(class_builtin_parent(c, h->a), x->name, 1))));
   if (h->a >= 0 && !comp_class_is_module(c, &c->classes[h->a])) {
     if (is_initialize_name(x->name) && lr_hist_unsure_version(h)) return 1;
+    /* (what a super in a subclass's initialize or initialize_copy reaches: with no version run, BasicObject's or
+       Kernel's, which the entry's else arm answers, ver_named_kind's VK_INIT and VK_NOOP. A new, a dup and a clone ask
+       for themselves, new_hook_meets_none) */
+    if ((is_initialize_name(x->name) || is_initialize_copy_name(x->name)) && lr_class_plain_for(c, h->a, x->name)) {
+      *maker = LR_ASK_SUPER;
+      return 1;
+    }
     /* (to_s and inspect of a program class's own: the text of the class above through super() where no version has
        run, Kernel's or Exception's, ver_named_kind's VK_TEXT; not where the first def is made before any code of
        the program's can show an instance, elab_accessor_first: its later versions keep the cells a call reads) */
@@ -13871,6 +13879,44 @@ static int lr_super_may_reach(Compiler *c, const Scope *site, const LrHist *y) {
   }
   return 0;
 }
+/* Can the version cells tell which def of hook x (initialize, initialize_copy) is live on the chains that hold class
+   cls's: is none of them a module's or one the record does not place? A module's behind a class's history leaves the
+   entry no else arm (ver_init_else_kind's VK_KEEP), and an unplaced def writes no cell. A body's def of a barred kin
+   name (initialize_copy: lr_name_held) is in no history: none in the program may be so, whichever class it is for
+   (read from the tree: the record may still be in the making) */
+static int lr_node_in_body(Compiler *c, int node) {
+  const int *par = comp_parent_map(c);
+  for (int p = par[node]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_block_kind(k)) return 1;
+    if (k == NK_ClassNode || k == NK_ModuleNode) return 0;
+  }
+  return 0;
+}
+static int lr_hook_defs_tell(Compiler *c, const LrVers *x, int cls) {
+  const LoadRecord *r = c->lrec;
+  LoadPoint none = { -1, -1, -1 };
+  if (lr_kin_barred(x->name, 0)) {
+    NT_FOREACH_KIND(c->nt, NK_DefNode, d)
+      if (sp_streq(nt_str(c->nt, d, "name"), x->name) && lr_node_in_body(c, d)) return 0;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+      int ac = 0;
+      const int *av = nt_name_is(c->nt, id, SYM_DEFINE_METHOD) ? call_args(c->nt, id, &ac) : NULL;
+      if (av && ac > 0 && vis_arg_name(c->nt, av[0]) && sp_streq(vis_arg_name(c->nt, av[0]), x->name) && lr_node_in_body(c, id)) return 0;
+    }
+  }
+  for (int i = x->first; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    int blind = h->a <= LR_MAIN || comp_class_is_module(c, &c->classes[h->a]);
+    if (h->b || !h->n) continue;
+    for (int j = 0; j < h->n && !blind; j++) blind = lr_unplaced_def(&h->v[j]);
+    if (!blind) continue;
+    if (h->a <= LR_MAIN) return 0;
+    for (int k = 0; k < c->nclasses; k++)
+      if ((k == cls || lr_chain_may_hold(c, k, 0, cls, none)) && (k == h->a || lr_chain_may_hold(c, k, 0, h->a, none))) return 0;
+  }
+  return 1;
+}
 /* Does a call at node id run on history y before its first version that surely runs, its window *w opened the first
    time it is asked (*win: -1 not yet, 0 none, 1 open)? 1 where it does, 0 where it does not or the record places no
    such version, -1 where the call has no window. With conv, an implied conversion's: one on an object of a class
@@ -13907,13 +13953,14 @@ static void lr_late_make(Compiler *c) {
       int maker = 0;
       /* (a method_missing's is asked by every call that misses, past any reader of its name) */
       int mm = !y->b && is_method_missing_method(x->name) && lr_first_version(y);
-      y->late = mm || lr_late_asked(c, x, y, nh, &maker) ? (maker ? 4 : 1) : 3;
+      y->late = mm || lr_late_asked(c, x, y, nh, &maker) ? (maker == LR_ASK_SUPER ? 5 : maker ? 4 : 1) : 3;
       /* (a held Kernel-row name's: its condition may not have run, and its entry's else arm is the row, whichever builtin answers the name) */
       if (lr_first_version(y) && elab_version_held_row(lr_first_version(y), x->name, y->b)) { y->late = x->late = 2; continue; }
       /* An interruptible removal can expose the same fallback as a
          call before the definition, even without an early reader. */
       if (y->ordered_remove) { y->late = x->late = 2; continue; }
       if (y->late == 3) continue;
+      if (y->late == 5) { x->pend++; if (x->late == 3) x->late = 1; continue; }
       if (lr_version_extent(c, y, lr_first_version(y)) || lr_body_word_of(y) ||
           ((mm || (!y->b && is_initialize_name(x->name))) && lr_version_may_lack(c, y, lr_first_version(y)))) y->late = x->late = 2;   /* (a method body's, or a region's: before its extent opens, lr_version_order; a body's word: lr_body_word_of; an unsure initialize: explicit send/call may reach it absent; so may a missed call an unsure method_missing) */
       else { x->pend++; if (x->late == 3) x->late = 1; }
@@ -14037,9 +14084,12 @@ static void lr_late_make(Compiler *c) {
       if (elab_call_window(c, id, &w) != ELAB_YES) continue;
       for (int h = x->first; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
-        if (y->late != 1 || !lr_super_may_reach(c, site, y)) continue;
+        if ((y->late != 1 && y->late != 5) || !lr_super_may_reach(c, site, y)) continue;
         LoadPoint q = elab_point_of(c, lr_first_version(y)->node);
-        if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq) { y->late = x->late = 2; x->pend--; }
+        if (q.region >= 0 && w.from.region == q.region && w.from.seq < q.seq && (y->late != 5 || lr_hook_defs_tell(c, x, y->a))) {
+          y->late = x->late = 2;
+          x->pend--;
+        }
       }
     }
   }

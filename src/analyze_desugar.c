@@ -35770,7 +35770,7 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
       int sh = self_new && is_super ? 3 : fwd_target_shape(fx, def, id, is_super);
       /* a bare or forwarding super that reaches only a builtin's method, from calls that differ in their positional
          count: the builtin takes each count, spread from the rest, as a call of it does */
-      if (sh == -1 && is_super && !nlead && fwd_fixed_arity(fx, dname) == -1 && fwd_keywords_spread(fx, dname) &&
+      if (sh == -1 && is_super && !nlead && fwd_fixed_arity(fx, dname) < 0 && fwd_keywords_spread(fx, dname) &&
           fwd_string_counts_ok(fx, def, id, is_super, dname) && fwd_super_only_builtin(fx, def, dname)) sh = FWD_BUILTIN;
       if (!is_super) only_super = 0;
       else if (!is_zsuper && (ac > 1 || nlead)) shifted = 1;
@@ -35829,7 +35829,11 @@ static int fwd_rest_callee_pass(Compiler *c, FwdCtx *fx, int wait) {
         else if (arity == -2 || (arity == -1 && fwd_keywords_spread(fx, dname) &&
                                  (fwd_uncalled_rest(dname) ||
                                   (!nlead && fwd_string_counts_ok(fx, def, id, is_super, dname))))) {
-          if (arity == -2 && !fwd_uncalled_rest(dname)) { ok = 0; break; }
+          if (arity == -2 && !fwd_uncalled_rest(dname) &&
+              (nlead || !fwd_keywords_spread(fx, dname) || !fwd_string_counts_ok(fx, def, id, is_super, dname))) {
+            ok = 0;
+            break;
+          }
           nt_node_set_int(nt, def, "fwd_builtin", 1);
           sh = 1 | (sp_streq(dname, "each") ? 4 : 0) | fwd_caller_channels(fx, dname, 2, 0);
         }

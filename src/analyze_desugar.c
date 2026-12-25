@@ -53517,6 +53517,90 @@ int desugar_mixin_ternary_arg(Compiler *c) {
   return changed;
 }
 
+/* A top-level `include M` that may not run (under a condition, in a loop, a rescue clause or the block of an
+   iterator that keeps main as self) -> `class ::Object; include M; end` in its place: main's include is Object's,
+   and in Object's body the guarded include gives Object the module where the statement runs, as a top-level one
+   made for sure gives it through main's (toplevel_includes) */
+static int tci_iterator(const char *nm) {
+  static const char *const its[] = { "each", "times", "loop", "each_with_index", "upto", "downto", "step", "tap", "then", NULL };
+  for (int i = 0; nm && its[i]; i++) if (sp_streq(nm, its[i])) return 1;
+  return 0;
+}
+/* (of modules the program defines, by the name a module's header writes, mods[0], and that no other include
+   names, mods[1]: another, one no file defines above all, stays main's, whose NameError the load record answers) */
+static int tci_include_stmt(const NodeTable *nt, int st, const SpStrSet *mods) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 && nt_ref(nt, st, "block") < 0
+                 ? nt_str(nt, st, "name") : NULL;
+  int ac = 0; const int *av = nm && sp_streq(nm, "include") ? nt_call_args(nt, st, &ac) : NULL;
+  for (int i = 0; i < ac; i++)
+    if (nt_kind(nt, av[i]) != NK_ConstantReadNode || !sp_strset_has(&mods[0], nt_str(nt, av[i], "name")) ||
+        sp_strset_has(&mods[1], nt_str(nt, av[i], "name"))) return 0;
+  return ac > 0;
+}
+static int tci_walk(NodeTable *nt, int n, int may, const SpStrSet *mods) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k) || nt_is_block_kind(k) || k == NK_LambdaNode) return 0;
+  if (k == NK_CallNode) {
+    int blk = nt_ref(nt, n, "block");
+    return blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && tci_iterator(nt_str(nt, n, "name")) ? tci_walk(nt, nt_ref(nt, blk, "body"), 1, mods) : 0;
+  }
+  int changed = 0, sub = may || k == NK_IfNode || k == NK_UnlessNode || k == NK_WhileNode || k == NK_UntilNode ||
+                       k == NK_ForNode || k == NK_CaseNode || k == NK_RescueNode || k == NK_RescueModifierNode;
+  if (k == NK_StatementsNode) {
+    int bn = 0; const int *bb = nt_arr(nt, n, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int st = bb[i];
+      if (!(may && tci_include_stmt(nt, st, mods))) { changed |= tci_walk(nt, st, may, mods); bb = nt_arr(nt, n, "body", &bn); continue; }
+      int oc = fwd_new_node_like(nt, st, "ClassNode"), ocp = fwd_new_node_like(nt, st, "ConstantPathNode"), ob = fwd_new_node_like(nt, st, "StatementsNode");
+      nt_node_set_ref(nt, ocp, "parent", -1);
+      nt_node_set_str(nt, ocp, "name", "Object");
+      nt_node_set_ref(nt, oc, "constant_path", ocp);
+      nt_node_set_ref(nt, oc, "superclass", -1);
+      nt_node_set_arr(nt, ob, "body", &st, 1);
+      nt_node_set_ref(nt, oc, "body", ob);
+      bb = nt_arr(nt, n, "body", &bn);
+      int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+      memcpy(nb, bb, sizeof(int) * (size_t)bn);
+      nb[i] = oc;
+      nt_node_set_arr(nt, n, "body", nb, bn);
+      free(nb);
+      bb = nt_arr(nt, n, "body", &bn);
+      changed = 1;
+    }
+    return changed;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, n); nt_child_next(nt, &_ci, &_ch); ) changed |= tci_walk(nt, _ch, sub, mods); }
+  return changed;
+}
+int desugar_toplevel_cond_include(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (sp_streq(nt_str(nt, d, "name"), "include")) return 0;
+  SpStrSet mods[2] = { { 0 }, { 0 } }, seen = { 0 };
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int cp = nt_ref(nt, m, "constant_path");
+    const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    if (mn) sp_strset_add_ref(&mods[0], mn, 16);
+  }
+  /* (not a module another include anywhere names: a repeat include of one Object has is a no-op, which a guarded
+     copy in front of the first would not be) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+    int ac = 0; const int *av = nm && sp_streq(nm, "include") ? nt_call_args(nt, id, &ac) : NULL;
+    for (int i = 0; i < ac; i++) {
+      const char *an = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
+      if (an && !sp_strset_add_ref(&seen, an, 16)) sp_strset_add_ref(&mods[1], an, 16);
+    }
+  }
+  sp_strset_free_refs(&seen);
+  int changed = 0;
+  for (int r = 0, nr = nt_nroots(nt); mods[0].n && r < nr; r++) changed |= tci_walk(nt, prog_root_stmts(c, r), 0, mods);
+  sp_strset_free_refs(&mods[0]);
+  sp_strset_free_refs(&mods[1]);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_mixin_args_split(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int hooked = 0;

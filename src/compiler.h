@@ -3496,6 +3496,14 @@ int        comp_method_vis_declared(Compiler *c, int class_id, const char *name,
    instance_eval/exec trampoline (def m(args,&b); instance_eval/exec(args,&b); end)?
    Returns 1 (eval) / 2 (exec) / 0. */
 int        comp_trampoline_kind(Compiler *c, int mi);
+/* Return the constant-ref receiver node of a bare, blockless singleton-reader
+   call (`Const.reader`), or -1 if `call_id` does not have that shape. */
+static inline int comp_sg_reader_call_recv(const NodeTable *nt, int call_id) {
+  if (call_id < 0 || nt_kind(nt, call_id) != NK_CallNode) return -1;
+  if (nt_ref(nt, call_id, "block") >= 0 || nt_ref(nt, call_id, "arguments") >= 0) return -1;
+  int recv = nt_ref(nt, call_id, "receiver");
+  return (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))) ? recv : -1;
+}
 /* The distinct constant classes written to a singleton reader, in source
    order. Zero if the set is unknown or empty. The caller frees *out. */
 int        comp_sg_reader_candidates(Compiler *c, int call_id, int **out);

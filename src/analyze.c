@@ -47090,6 +47090,12 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       nt_node_set_arr(nt, an, "arguments", args, m);
     }
     nt_node_set_ref(nt, cl, "arguments", an);
+    /* (transform_keys's arm of one argument takes the mapping as the load's lowering takes one written so: left
+       a call of the mapping, `t.transform_keys!(*a)` found no method for it) */
+    if (m == 1 && nt_ref(nt, cl, "block") < 0 && !nt_int(nt, cl, "dyn_arm", 0) &&
+        (sp_streq(cnm, "transform_keys") || sp_streq(cnm, "transform_keys!")) &&
+        lower_transform_keys_mapping(c, cl, 2) && sp_streq(cnm, "transform_keys!"))
+      transform_bang_splice(c, cl, 1);
     /* the block's arm is the call the site's copy of the Enumerable method
        serves (desugar_builtin_enum_calls ran before this) */
     if (vob && m == 0 && nt_int(nt, id, "enum_copy", -1) >= 0) {

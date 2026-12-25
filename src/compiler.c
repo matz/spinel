@@ -1927,6 +1927,14 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
   return vo_walk_run(c, &cfg, node, c);
 }
 
+/* (a builtin's Method wrapper, `def __bam_N(__bam_r, __bam_a) = __bam_r[__bam_a]`: its boxed argument is whatever a
+   `.call` of the Method passes, which no write in the program shows) */
+static int bam_boxed_arg(Compiler *c, int node) {
+  const char *vn = comp_ntype(c, node) == TY_POLY ? nt_str(c->nt, node, "name") : NULL;
+  if (!vn || strncmp(vn, "__bam_a", 7) != 0) return 0;
+  const Scope *s = comp_scope_of(c, node);
+  return s && s->def_node >= 0 && nt_str(c->nt, s->def_node, "bam_sym") != NULL;
+}
 /* Can node's value be a Range, by its form: a Range-typed value, a read of
    a slot one was written into, an arm of a conditional, or a call of a
    method whose value can be one (Scope.ret_range)? Read through VoWalk
@@ -1941,7 +1949,7 @@ int value_may_be_range(Compiler *c, int node) {
   case NK_RangeNode:
     return 1;
   case NK_LocalVariableReadNode:
-    return local_range_held(c, node);
+    return local_range_held(c, node) || bam_boxed_arg(c, node);
   case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
   case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_SelfNode:

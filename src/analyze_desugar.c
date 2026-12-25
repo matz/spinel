@@ -19057,11 +19057,17 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   const char *anc = core_class_ancestors(bcls);
   int is_enum = anc ? core_ancestry_contains(anc, "Enumerable") : 0;
   int is_num = anc ? core_ancestry_contains(anc, "Numeric") : is_numeric_class_name(bcls);
-  int is_cmp = anc ? core_ancestry_contains(anc, "Comparable") : is_num;
   DsendCoreCtx cx = { own, nown, cap, seen };
-  if (is_enum) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
-  if (is_cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
-  if (is_num) core_own_methods_each("Numeric", 7, dsend_add_core_public, &cx);
+  if (!anc && is_num) anc = "Comparable Numeric";
+  /* (the class's own too: the rows above hold no method whose count is not proved, IO#puts) */
+  for (const char *p = anc; p && *p;) {
+    size_t l; const char *next = core_ancestor_step(p, &l);
+    if (l == 6 && !strncmp(p, "Object", 6)) break;
+    /* (a class value's are not: undef_method and its like, refused as a call, would refuse the send) */
+    if (!(l == 5 && !strncmp(p, "Class", 5)) && !(l == 6 && !strncmp(p, "Module", 6)))
+      core_own_methods_each(p, l, dsend_add_core_public, &cx);
+    p = next;
+  }
   const char *pcls[] = { bcls, "Object", is_num ? "Numeric" : NULL, is_enum ? "Enumerable" : NULL };
   for (int r = 0; r < 4; r++) {
     int pci = pcls[r] ? comp_builtin_class_named(c, pcls[r]) : -1;
@@ -36146,7 +36152,8 @@ static void cdef_method_name(NodeTable *nt, int id, const char *base) {
    false. Such a question is refused: respond_to?, method_defined? and its
    kin, instance_method, method and public_method naming it, or naming a
    method only the run time knows. Refused at compile time where reachable
-   (feature_limit, "cond_def_reflect"). The lists of methods are asked of
+   (feature_limit, "cond_def_reflect"), but a respond_to? the def's cell
+   answers (cdef_guard_respond_to). The lists of methods are asked of
    the receiver's chain by the call plan (ver_list_held). */
 static void cdef_refuse(NodeTable *nt, int id, const char *flag) {
   int args = nt_new_node(nt, "ArgumentsNode");
@@ -36171,22 +36178,6 @@ static int cdef_reader_same_either_way(const NodeTable *nt, const char *nm, int 
   if (!is_implicitly_private_name(name)) return 0;
   if (is_respond_to_name(nm)) return 1;
   return ac < 2 || nt_kind(nt, av[1]) == NK_TrueNode;
-}
-static void cdef_refuse_reflection(NodeTable *nt, const char *const *lone, int nlone) {
-  int n0 = nt->count;
-  for (int id = 0; id < n0; id++) {
-    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
-    if (!nm || is_method_presence_query(nm) != 1) continue;
-    int args = nt_ref(nt, id, "arguments"), ac = 0, hit = 0;
-    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &ac) : NULL;
-    if (ac < 1) continue;
-    NodeKind ak = nt_kind(nt, av[0]);
-    const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
-                    ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-    for (int j = 0; j < nlone && !hit; j++)
-      hit = (!q || sp_streq(q, lone[j])) && !cdef_reader_same_either_way(nt, nm, ac, av, lone[j]);
-    if (hit) cdef_refuse(nt, id, "cond_def_reflect");
-  }
 }
 
 /* Does call `id` name `nm` (or, for a writer `nm`, its base) among its
@@ -36230,6 +36221,120 @@ static int cdef_name_inherited_at(const NodeTable *nt, const char *nm, int own, 
 /* ...the forms other than a def: an accessor, Struct member, define_method or alias of the name, or a builtin */
 static int cdef_name_inherited_forms(const NodeTable *nt, const char *nm) {
   return cdef_name_inherited_at(nt, nm, -1, 0);
+}
+
+/* Is lone def `own` the one method of its name any object of the program can have, so that where its branch did not run
+   respond_to? finds none? Not with a name another def, accessor, define_method or alias may give (one of a name only
+   the run knows may give any), nor a builtin class's, nor in a program with a respond_to? or respond_to_missing? */
+static int cdef_lone_alone(const NodeTable *nt, const char *nm, int own) {
+  static const char *const makers[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", "define_method",
+    "define_singleton_method", "alias_method", NULL };
+  if (builtin_method_known_any(nm) || core_method_name_any(nm) || cdef_name_inherited_at(nt, nm, own, 1)) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int nn = k == NK_AliasMethodNode ? nt_ref(nt, id, "new_name") : -1;
+    const char *al = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (al && (is_respond_to_name(al) || sp_streq(al, RESPOND_TO_MISSING_NAME))) return 0;
+    const char *cn = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!cn) continue;
+    if (k == NK_DefNode) {
+      if (is_respond_to_name(cn) || sp_streq(cn, RESPOND_TO_MISSING_NAME)) return 0;
+      continue;
+    }
+    int maker = 0, ac;
+    for (int i = 0; makers[i] && !maker; i++) maker = sp_streq(cn, makers[i]);
+    if (!maker) continue;
+    if (cdef_call_names(nt, id, "respond_to?") || cdef_call_names(nt, id, RESPOND_TO_MISSING_NAME) || cdef_call_names(nt, id, nm)) return 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    int named = sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") ? ac > 1 : ac;
+    for (int i = 0; i < (named > 1 || ac < 2 ? ac : 1); i++)
+      if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_StringNode) return 0;
+  }
+  return 1;
+}
+/* `x.respond_to?(n)` where a name that may be n is a lone def's under a run-time condition: the answer as written,
+   which takes the def as made, and not that name with the def's cell unset,
+     x.respond_to?(k = n) && !((k == :m || k == "m") && nil == $cell)
+   0 where a def's cell does not tell (alone[j], cdef_lone_alone): the caller refuses. */
+static int cdef_guard_respond_to(Compiler *c, int id, const char *q, char *const *lone, char (*sels)[64], const char *alone, int nlone) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ac;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (!is_respond_to_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || ac < 1 || ac > 2 ||
+      nt_is_nonpos_arg_kind(nt_kind(nt, av[0])) || (ac == 2 && nt_is_nonpos_arg_kind(nt_kind(nt, av[1])))) return 0;
+  /* (the name is converted ahead of the flag, where CRuby evaluates the flag first) */
+  if (!q && ac == 2 && subtree_has_side_effect(c, av[1])) return 0;
+  for (int j = 0; j < nlone; j++) if ((!q || sp_streq(q, lone[j])) && !alone[j]) return 0;
+  int keep = nt_clone_subtree(nt, id), whole = keep, ka = nt_ref(nt, keep, "arguments");
+  char tn[64];
+  snprintf(tn, sizeof tn, "__cdq_%s", comp_node_tag(c, id));
+  if (!q) {
+    nt_node_set_int(nt, keep, "cond_disp_guarded", nt_int(nt, keep, "cond_disp_guarded", 0) + nlone);   /* (ver_refl_named) */
+    int kn, kv[2] = { -1, -1 };
+    const int *k0 = nt_arr(nt, ka, "arguments", &kn);
+    for (int i = 0; i < kn; i++) kv[i] = k0[i];
+    int w = cdef_local(nt, "LocalVariableWriteNode", tn);
+    /* (as respond_to? takes it: an object's to_str runs once, ahead of the comparison) */
+    int conv = ast_call_args(nt, -1, "__rtm_method_name", kv, 1);
+    nt_mark_builtin_call(nt, conv);
+    nt_node_set_ref(nt, w, "value", conv);
+    kv[0] = w;
+    nt_node_set_arr(nt, ka, "arguments", kv, kn);
+  }
+  for (int j = 0; j < nlone; j++) {
+    if (q && !sp_streq(q, lone[j])) continue;
+    int cell = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
+    nt_node_set_str(nt, cell, "name", sels[j]);
+    int absent = ast_call(nt, nt_new_node(nt, "NilNode"), "==", ast_args(nt, &cell, 1));
+    nt_mark_builtin_call(nt, absent);
+    if (!q) {
+      int lit[2] = { ast_sym(nt, lone[j]), ast_str(nt, lone[j]) }, eq[2];
+      for (int i = 0; i < 2; i++) {
+        eq[i] = ast_call(nt, lit[i], "==", ast_args(nt, (int[]){ cdef_local(nt, "LocalVariableReadNode", tn) }, 1));
+        nt_mark_builtin_call(nt, eq[i]);
+      }
+      int is = nt_new_node(nt, "OrNode"), both = nt_new_node(nt, "AndNode");
+      nt_node_set_ref(nt, is, "left", eq[0]);
+      nt_node_set_ref(nt, is, "right", eq[1]);
+      nt_node_set_ref(nt, both, "left", is);
+      nt_node_set_ref(nt, both, "right", absent);
+      absent = both;
+    }
+    int there = ast_call(nt, nt_new_node(nt, "FalseNode"), "==", ast_args(nt, &absent, 1));
+    nt_mark_builtin_call(nt, there);
+    int and = nt_new_node(nt, "AndNode");
+    nt_node_set_ref(nt, and, "left", whole);
+    nt_node_set_ref(nt, and, "right", there);
+    whole = and;
+  }
+  int body = cdef_stmts(nt, whole);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  return 1;
+}
+/* Each presence question a lone def's name may be asked in: guarded, or refused (sels NULL: no cell tells) */
+static void cdef_answer_reflection(Compiler *c, char *const *lone, char (*sels)[64], const int *defs, int nlone) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char *alone = NULL;
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm || is_method_presence_query(nm) != 1) continue;
+    int ac, hit = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1) continue;
+    NodeKind ak = nt_kind(nt, av[0]);
+    const char *q = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                    ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    for (int j = 0; j < nlone && !hit; j++)
+      hit = (!q || sp_streq(q, lone[j])) && !cdef_reader_same_either_way(nt, nm, ac, av, lone[j]);
+    if (!hit) continue;
+    if (sels && !alone) {
+      alone = sp_xcalloc((size_t)nlone, 1);
+      for (int j = 0; j < nlone; j++) alone[j] = sels[j][0] && defs[j] >= 0 && cdef_lone_alone(nt, lone[j], defs[j]);
+    }
+    if (!sels || !cdef_guard_respond_to(c, id, q, lone, sels, alone, nlone)) cdef_refuse(nt, id, "cond_def_reflect");
+  }
+  free(alone);
 }
 
 /* `raise NoMethodError.new(msg, :name, [<args>], receiver: self)`, a
@@ -38694,6 +38799,7 @@ int desugar_conditional_defs(Compiler *c) {
   int serial = 0, groups = 0;
   char **lone = NULL;   /* the names a single def under a run-time condition defines, or several none of which may run */
   char (*lsel)[64] = NULL;   /* (and the cell each one's branch writes) */
+  int *ldef = NULL;   /* (and its dispatcher) */
   int nlone = 0;
   for (int gx = 0; gx < cg->ngrp; gx++) {
     CdefGroup *r = &cg->grp[gx];
@@ -38800,7 +38906,9 @@ int desugar_conditional_defs(Compiler *c) {
                     cdef_group_name_alone(nt, g, ng, base))) {
       lone = sp_xrealloc(lone, sizeof(char *) * (size_t)(nlone + 1));
       lsel = sp_xrealloc(lsel, sizeof *lsel * (size_t)(nlone + 1));
+      ldef = sp_xrealloc(ldef, sizeof *ldef * (size_t)(nlone + 1));
       lsel[nlone][0] = '\0';
+      ldef[nlone] = -1;
       lone[nlone++] = sp_xstrdup(base);
     }
     char msg[512], sel[64];
@@ -38911,6 +39019,7 @@ int desugar_conditional_defs(Compiler *c) {
     }
     int def = disp_def_build(nt, g[ng - 1].def, base, nt_ref(nt, g[ng - 1].def, "receiver") >= 0, ar, blk,
                              arm, ng, els);
+    if (lone_at) ldef[nlone - 1] = def;
     free(arm);
     free(nm);
     /* the dispatcher answers the name before any arm's branch has run,
@@ -38946,7 +39055,7 @@ int desugar_conditional_defs(Compiler *c) {
   }
   cdef_free_groups(cg);
   c->cond_groups = NULL;
-  if (nlone) cdef_refuse_reflection(nt, (const char *const *)lone, nlone);
+  if (nlone) cdef_answer_reflection(c, lone, lsel, ldef, nlone);
   /* (a class method's lone def keeps no instance method of its name: its words are left as they were) */
   int nw = 0;
   for (int i = 0; i < nlone; i++)
@@ -38955,6 +39064,7 @@ int desugar_conditional_defs(Compiler *c) {
   for (int i = 0; i < nlone; i++) free(lone[i]);
   free(lone);
   free(lsel);
+  free(ldef);
   comp_grow_node_arrays(c);
   return groups > 0;
 }
@@ -51139,7 +51249,7 @@ int desugar_body_inherited_alias_at(Compiler *c, LowerCtx *lc, int id) {
     /* (a question about it by name answers as if the branch had run, as a
        lone conditional def's would: refused, cdef_refuse_reflection) */
     const char *fnm = nt_str(nt, repl, "name");
-    if (fnm) cdef_refuse_reflection(nt, &fnm, 1);
+    if (fnm) cdef_answer_reflection(c, (char *[]){ (char *)fnm }, NULL, NULL, 1);
     return 1;
   }
   int did = prim ? prim_alias_rewrite_stmt(nt, cls, lc->body, k, id, nt->count, &repl)
@@ -74723,6 +74833,20 @@ int desugar_class_eval_value_tail(Compiler *c) {
 static int cpv_named_by_program(const NodeTable *nt, const char *nm) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
+    int nn = nt_ref(nt, d, "new_name");
+    if (nn >= 0 && nt_str(nt, nn, "value") && sp_streq(nt_str(nt, nn, "value"), nm)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, d) {
+    const char *cn = nt_str(nt, d, "name");
+    int an = 0, at = 0;
+    const int *av = cn ? nt_call_args(nt, d, &an) : NULL;
+    if (an > 1 && is_send_family(cn)) cn = sym_or_str_literal(nt, av[at++]);   /* (`send(:define_method, :first)`) */
+    if (!cn || at >= an || !(sp_streq(cn, "define_method") || sp_streq(cn, "define_singleton_method") || sp_streq(cn, "alias_method")))
+      continue;
+    const char *s = sym_or_str_literal(nt, av[at]);
+    if (s && sp_streq(s, nm)) return 1;
+  }
   return 0;
 }
 /* Has element e of a literal an effect when the literal runs? (making a Proc has none) */
@@ -74743,8 +74867,9 @@ static int bsv_const_calls(Compiler *c, int x) {
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
       const char *nm = ak == NK_SymbolNode || ak == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;
       if (!nm) return 1;
+      /* (a parent that is a call or a variable may read the constant itself) */
       for (int p = x; p >= 0; p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_paren_single(nt, nt_ref(nt, p, "parent")) : -1)
-        if (hd_named(nt, p, nm)) return 1;
+        if (!nt_is_const_ref_kind(nt_kind(nt, p)) || hd_named(nt, p, nm)) return 1;
     }
   return 0;
 }
@@ -74945,6 +75070,26 @@ static int cpv_target_of(Compiler *c, int v) {
   }
   return t;
 }
+/* ...or, for a call that takes a method's name or a Method (`define_method(:m, [im, 1][0])`,
+   `K.instance_method({ a: :x }[:a])`), the part picked for its *at-th argument or a later one: the passes that find
+   the method read the argument as written */
+static int cpv_arg(Compiler *c, int id, int *at) {
+  static const char *const by[] = { "define_method", "define_singleton_method", "instance_method", "public_instance_method",
+    "method", "public_method", NULL };
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int named = 0, an = 0;
+  for (int i = 0; nm && by[i] && !named; i++) named = sp_streq(nm, by[i]);
+  const int *av = named ? nt_call_args(nt, id, &an) : NULL;
+  for (int t; *at < an; ++*at) if ((t = cpv_target_of(c, av[*at])) >= 0) return t;
+  return -1;
+}
+/* The literal a part was picked out of, no longer in the program: its Symbols and Strings spell no name of a method
+   to a pass that reads every node */
+static void cpv_drop(NodeTable *nt, int n) {
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) cpv_drop(nt, ch); }
+  nt_node_reset(nt, n, "NilNode");
+}
 static int cpv_target(Compiler *c, int id, int *holder, const char **field) {
   const NodeTable *nt = c->nt;
   int v = nt_ref(nt, id, "value"), t = cpv_target_of(c, v);
@@ -74957,12 +75102,22 @@ static int cpv_target(Compiler *c, int id, int *holder, const char **field) {
 }
 int desugar_const_picked_value_left(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
-  int h; const char *f;
-  return cpv_target(c, id, &h, &f) >= 0;
+  int h, at = 0; const char *f;
+  return (nt_kind(c->nt, id) == NK_CallNode ? cpv_arg(c, id, &at) : cpv_target(c, id, &h, &f)) >= 0;
 }
 int desugar_const_picked_value_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int h; const char *f;
+  int h, at = 0; const char *f;
+  if (nt_kind(nt, id) == NK_CallNode) {
+    int t, any = 0;
+    for (; (t = cpv_arg(c, id, &at)) >= 0; any = 1) {
+      int an, old = nt_call_args(nt, id, &an)[at], part = nt_clone_subtree(nt, t);
+      nt_replace_child(nt, nt_ref(nt, id, "arguments"), old, part);
+      cpv_drop(nt, old);
+    }
+    if (any) comp_grow_node_arrays(c);
+    return any;
+  }
   int t = cpv_target(c, id, &h, &f);
   if (t < 0) return 0;
   /* (the part leaves its old place, which holds a nil now: one parent) */

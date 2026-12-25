@@ -21692,6 +21692,8 @@ static int instance_reads_entry(Compiler *c, int id, const struct VerEntry *e) {
 static int ver_refl_named(Compiler *c, int id) {
   int args = nt_ref(c->nt, id, "arguments"), an = 0;
   if (!c->nver_refl && !c->nver_refl_priv && !c->ncond_disp) return 0;
+  /* (a respond_to? that tests the cell of every def a dispatcher stands for: cdef_guard_respond_to) */
+  if (!c->nver_refl && !c->nver_refl_priv && nt_int(c->nt, id, "cond_disp_guarded", 0) == c->ncond_disp) return 0;
   if (args >= 0) nt_arr(c->nt, args, "arguments", &an);
   const char *q = an ? method_sym_arg(c, id) : NULL;
   /* (a name Ruby makes private by itself, which the builtin has on every object, answers the same whether the branch
@@ -28599,7 +28601,8 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
   if (cls >= 0) comp_descendants(c, cls, &nd);
   if (cls < 0) snprintf(msg, sizeof msg, "%s '%s'%s for main", what, name, verb);
   else if (!sg && (cls == comp_core_class(c, CORE_OBJECT) || cls == comp_core_class(c, CORE_BASIC_OBJECT) ||
-                   cls == comp_core_class(c, CORE_KERNEL))) {
+                   cls == comp_core_class(c, CORE_KERNEL) || cls == comp_core_class(c, CORE_NILCLASS) ||
+                   sp_streq(class_ruby_name(c, cls), "TrueClass") || sp_streq(class_ruby_name(c, cls), "FalseClass"))) {
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
     return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }
@@ -32836,7 +32839,7 @@ static struct VerGuard *ver_need_history_guard(Compiler *c, int cls, int sg, con
 /* A late lookup can find a lone hook even when the caller can run
    before its definition. Use the same version cell as presence readers.
    A chain with several versions needs ordinary version dispatch. */
-int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]) {
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cell[32]) {
   const Scope *s = &c->scopes[mi];
   if (s->is_cmethod_copy) {
     int src = comp_def_oldest(c, s->def_node);
@@ -32845,13 +32848,23 @@ int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]) {
   }
   int cls = s->class_id, sg = s->is_cmethod != 0;
   LoadPoint def = elab_point_of(c, s->def_node);
-  /* (a def before the call needs no cell where its body runs whenever the program does) */
-  if (cls < 0 || def.region < 0 || (elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE && elab_def_applied(c, s->def_node))) return 0;
-  ElabVersion v[1];
-  if (elab_history_versions(c, cls, sg, s->name, v, 1) != 1 || v->v->node != s->def_node) return 0;
+  /* (a def before the call needs no cell where its body runs whenever the program does, unless the caller asks for
+     one always) */
+  if (cls < 0 || def.region < 0 || (!always && elab_cmp(def, elab_point_of(c, id)) == PROG_BEFORE && elab_def_applied(c, s->def_node))) return 0;
+  ElabVersion v[8];
+  int nv = elab_history_versions(c, cls, sg, s->name, v, 8), at = -1;
+  /* (a module's method a class holds as its own: the module's history) */
+  if (!nv && !sg && s->origin_module_ci > 0) nv = elab_history_versions(c, cls = s->origin_module_ci - 1, sg, s->name, v, 8);
+  /* (an undef or a removal leaves another number in the cell) */
+  for (int i = 0; i < nv; i++) {
+    if (v[i].v->kind == LR_UNDEF || v[i].v->kind == LR_REMOVE) continue;
+    if (at >= 0 || v[i].v->node != s->def_node) return 0;
+    at = i;
+  }
+  if (at < 0) return 0;
   ver_need_history_guard(c, cls, sg, s->name);
-  ver_cell_name(v->cell, cell);
-  return v->n;
+  ver_cell_name(v[at].cell, cell);
+  return v[at].n;
 }
 /* ...and one whose versions' visibility cells a presence reader reads too (VerGuard.vis): a module's own instance
    side's, or a builtin's class side's (sg) */

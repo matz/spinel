@@ -2783,7 +2783,7 @@ const char *nt_content(const NodeTable *nt, int id) {
   return nt_str_cold(nd, NT_CONTENT_KEY, SP_FIELD_DISC(NT_CONTENT_KEY, NT_CONTENT_KEY_LEN));
 }
 
-/* Does any node under root have kind k? Descends every ref and array field (the walk is bounded: a tree deeper than 200 has none). */
+/* Does any node under root have kind k? Descends every ref and array field. */
 typedef struct { int id, depth; } NtWalkItem;
 
 int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
@@ -2839,7 +2839,7 @@ int nt_walk_preorder(const NodeTable *nt, int root, NtWalkFn fn, void *ud) {
 }
 
 static NtWalkAction nt_has_kind_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  if (depth > 200) return NT_WALK_SKIP;
+  (void)depth;
   return nt_kind(nt, id) == *(const NodeKind *)ud ? NT_WALK_STOP : NT_WALK_CONTINUE;
 }
 int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k) {
@@ -2847,7 +2847,7 @@ int nt_subtree_has_kind(const NodeTable *nt, int root, NodeKind k) {
 }
 typedef struct { const NodeKind *ks; int nk; } NtKindSet;
 static NtWalkAction nt_has_any_kind_cb(const NodeTable *nt, int id, int depth, void *ud) {
-  if (depth > 200) return NT_WALK_SKIP;
+  (void)depth;
   const NtKindSet *s = (const NtKindSet *)ud;
   NodeKind k = nt_kind(nt, id);
   for (int i = 0; i < s->nk; i++) if (k == s->ks[i]) return NT_WALK_STOP;
@@ -2864,6 +2864,40 @@ static NtWalkAction nt_contains_cb(const NodeTable *nt, int id, int depth, void 
 int nt_subtree_contains(const NodeTable *nt, int root, int target) {
   if (target < 0) return 0;
   return nt_walk_preorder(nt, root, nt_contains_cb, &target);
+}
+int nt_subtree_has_name(const NodeTable *nt, int root, const char *name) {
+  const char *nm = nt_str(nt, root, "name");
+  if (nm && sp_streq(nm, name)) return 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, root); nt_child_next(nt, &it, &ch);) if (nt_subtree_has_name(nt, ch, name)) return 1;
+  return 0;
+}
+void nt_subtree_mark(const NodeTable *nt, int root, unsigned char *mark) {
+  if (root < 0 || root >= nt->count || mark[root]) return;
+  mark[root] = 1;
+  int ch;
+  for (NtChildIter it = nt_children(nt, root); nt_child_next(nt, &it, &ch);) nt_subtree_mark(nt, ch, mark);
+}
+const char *nt_const_write_name(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+    case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+    case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+      return nt_str(nt, id, "name");
+    case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+    case NK_ConstantPathOperatorWriteNode:
+      return nt_str(nt, nt_ref(nt, id, "target"), "name");
+    default: return NULL;
+  }
+}
+int nt_in_top_or_class_body(const NodeTable *nt, const int *par, int id) {
+  while (id >= 0 && id < nt->count) {
+    int st = par[id], up = st >= 0 ? par[st] : -1;
+    if (up < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
+    if (nt_kind(nt, up) == NK_ProgramNode) return 1;
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, up)) || nt_ref(nt, up, "body") != st) return 0;
+    id = up;
+  }
+  return 0;
 }
 int nt_num_refs(const NodeTable *nt, int id) {
   const SpNode *nd = node_at(nt, id);

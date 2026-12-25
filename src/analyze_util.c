@@ -2515,6 +2515,48 @@ const char *an_literal_name(const NodeTable *nt, int node) {
   /* (a String literal as the parser gives it holds its text as content) */
   return v ? v : nt_str(nt, node, "content");
 }
+/* A bare visibility word (`private`, `module_function`, no receiver and no
+   argument): the visibility (BVIS_*) it gives the defs after it in its
+   statement list, a class or module body's, else 0. It defines nothing of its
+   own: in a method's body it only warns. */
+int an_visibility_word(const NodeTable *nt, int id) {
+  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+         nt_ref(nt, id, "block") < 0 ? visibility_of_name(nt_str(nt, id, "name")) : 0;
+}
+/* Does class or module node id reopen a builtin class or module at the top
+   level (`class Array`, no superclass), one that exists before any body
+   of the program's runs? */
+int an_reopens_builtin(const Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (!nt_is_class_or_mod_kind(k) || (k == NK_ClassNode && nt_ref(c->nt, id, "superclass") >= 0)) return 0;
+  const char *cn = class_def_key(c, id);
+  return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) && !is_object_base_name(cn);
+}
+/* Does a block in the subtree at root take a parameter of this name, which
+   hides the method's own from its body? */
+int an_subtree_param_named(const NodeTable *nt, int root, const char *name) {
+  if (nt_is_param_kind(nt_kind(nt, root))) {
+    const char *pn = nt_str(nt, root, "name");
+    if (pn && sp_streq(pn, name)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, root); nt_child_next(nt, &it, &ch);) if (an_subtree_param_named(nt, ch, name)) return 1;
+  return 0;
+}
+/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
+int an_paren_tail(const NodeTable *nt, int n) {
+  while (nt_kind(nt, n) == NK_ParenthesesNode) {
+    int cnt = 0; const int *st = nt_arr(nt, nt_ref(nt, n, "body"), "body", &cnt);
+    if (cnt < 1) return -1;
+    n = st[cnt - 1];
+  }
+  return n;
+}
+void *an_grow(void *p, int n, int *cap, size_t sz) {
+  if (n < *cap) return p;
+  *cap = *cap ? *cap * 2 : 16;
+  return sp_xrealloc(p, sz * (size_t)*cap);
+}
 /* Does the program alias method `a` or `b` (NULL for none): an `alias` or an `alias_method` whose old name is one of
    them, or is no literal name (it may be)? The copy an alias makes keeps the method it found.
    The old names are read once per table state (g_al_names, and g_al_open where one is no literal): a call plan asks
@@ -9693,16 +9735,6 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
-/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
-static int name_paren_tail(const NodeTable *nt, int n) {
-  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
-    int body = nt_ref(nt, n, "body"), cnt = 0;
-    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
-    if (cnt < 1) return -1;
-    n = st[cnt - 1];
-  }
-  return n;
-}
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
 static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
@@ -9718,7 +9750,7 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
       int r = nt_ref(nt, n, "receiver"), an = 0;
       const int *av = nt_call_args(nt, n, &an);
       /* (either side in parentheses is the value of its last statement: `s << (log; "x")`) */
-      int rv = r >= 0 ? name_paren_tail(nt, r) : -1, a0 = an == 1 && av ? name_paren_tail(nt, av[0]) : -1;
+      int rv = r >= 0 ? an_paren_tail(nt, r) : -1, a0 = an == 1 && av ? an_paren_tail(nt, av[0]) : -1;
       int rs = rv >= 0 && nt_kind(nt, rv) == NK_StringNode, as = a0 >= 0 && nt_kind(nt, a0) == NK_StringNode;
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }

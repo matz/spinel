@@ -257,20 +257,6 @@ static int rf_quiet_refine(const NodeTable *nt, int id) {
   for (int i = 0; i < n; i++) if (nt_kind(nt, ss[i]) != NK_DefNode || nt_ref(nt, ss[i], "receiver") >= 0) return 0;
   return 1;
 }
-/* the name of constant node `id` written or opened, NULL for another node */
-static const char *rf_const_leaf(const NodeTable *nt, int id) {
-  switch (nt_kind(nt, id)) {
-  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode: case NK_ConstantOperatorWriteNode:
-  case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
-    return nt_str(nt, id, "name");
-  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
-  case NK_ConstantPathOperatorWriteNode: {
-    int t = nt_ref(nt, id, "target");
-    return t >= 0 ? nt_str(nt, t, "name") : NULL;
-  }
-  default: return NULL;
-  }
-}
 /* how many class or module bodies open a constant of leaf name nm, and
    whether any other write gives one a value (-1): a constant write, or a
    `const_set` of the name */
@@ -284,7 +270,7 @@ static int rf_openings(const NodeTable *nt, const char *nm) {
       if (cn && sp_streq(cn, nm)) n++;
       continue;
     }
-    const char *wn = rf_const_leaf(nt, id);
+    const char *wn = nt_const_write_name(nt, id);
     if (wn && sp_streq(wn, nm)) return -1;
     /* (`const_set(:X, ..)`: a computed name's keeps the pass off altogether) */
     if (k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "const_set")) {

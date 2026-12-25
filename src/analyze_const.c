@@ -521,10 +521,6 @@ static int cr_recv_owner(Compiler *c, int call, int recv) {   /* -2: not known *
   int k = const_get_recv_class(c, call, recv);
   return k == CG_OBJECT ? -1 : k >= 0 ? cr_owner(c, k) : -2;
 }
-static const char *cr_literal(const NodeTable *nt, int n) {
-  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
-  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 /* The names the program removes, sorted, each with what one walk of the
    program says of it: the constants of the leaf, the owners that write it,
    and whether a use tests or names more than the flag does (an `||=`, `&&=`
@@ -561,7 +557,7 @@ static int cr_uses(Compiler *c, CrName *names, int nn) {
       const char *cn = nt_str(nt, id, "name");
       int ac = 0; const int *av = nt_call_args(nt, id, &ac);
       int at = cn && is_const_set_name(cn) ? 0 : 1;
-      const char *v = ac > at ? cr_literal(nt, av[at]) : NULL;
+      const char *v = ac > at ? an_literal_name(nt, av[at]) : NULL;
       if (!v) return 0;
       CrName *u = cr_find(names, nn, v);
       if (u) cr_write(u, cr_recv_owner(c, id, nt_ref(nt, id, "receiver")));
@@ -611,7 +607,7 @@ static void an_const_removals(Compiler *c) {
     if (sent && sp_streq(cn, "public_send")) continue;
     if (sent && (sp_streq(cn, "__send__") ? own_usend : own_send)) continue;
     int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-    const char *leaf = ac == (sent ? 2 : 1) ? cr_literal(nt, av[ac - 1]) : NULL;
+    const char *leaf = ac == (sent ? 2 : 1) ? an_literal_name(nt, av[ac - 1]) : NULL;
     int owner = leaf ? cr_recv_owner(c, id, recv) : -2;
     if (owner == -2) continue;
     SP_VEC_ENSURE(calls, ccap, ncalls + 1, 8);

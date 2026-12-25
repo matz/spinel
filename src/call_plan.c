@@ -2005,13 +2005,10 @@ static void order_touch(struct ExcOrder *o, const char *name, int body, int plai
   o->touch[o->ntouch] = (OrderTouch){ body, plain, sp_strint_get(&o->names, name, -1) };
   sp_strint_put_ref(&o->names, name, o->ntouch++, 64);
 }
-static const char *order_literal(const NodeTable *nt, int v) {
-  return nt_kind(nt, v) == NK_SymbolNode ? nt_str(nt, v, "value") : nt_kind(nt, v) == NK_StringNode ? nt_str(nt, v, "content") : NULL;
-}
 static void order_walk(NodeTable *nt, struct ExcOrder *o, int id, int body, int plain, int once);
 /* The names a declaration of a class body lists: a literal, a def or an Array of them */
 static void order_names(NodeTable *nt, struct ExcOrder *o, int v, int body, int plain, int once, int writer) {
-  const char *s = order_literal(nt, v);
+  const char *s = an_literal_name(nt, v);
   if (s) {
     order_touch(o, s, body, plain);
     if (writer) { char w[300]; snprintf(w, sizeof w, "%s=", s); order_touch(o, w, body, plain); }
@@ -2048,12 +2045,12 @@ static int order_call(NodeTable *nt, struct ExcOrder *o, int id, int body, int p
   /* (a name asked about, called or printed is not touched) */
   int skip = nm[0] && nm[strlen(nm) - 1] == '?' ? an : is_send_family(nm) || sp_streq(nm, "method") ? 1
            : rv < 0 && (sp_streq(nm, "p") || sp_streq(nm, "puts") || sp_streq(nm, "raise")) ? an : 0;
-  if (is_send_family(nm) && an && (!order_literal(nt, av[0]) || an > 1)) skip = 0;
+  if (is_send_family(nm) && an && (!an_literal_name(nt, av[0]) || an > 1)) skip = 0;
   if (is_send_family(nm) && an > 1)
-    for (int i = 1; i < an; i++) if (!order_literal(nt, av[i])) order_touch(o, "", -1, 0);
+    for (int i = 1; i < an; i++) if (!an_literal_name(nt, av[i])) order_touch(o, "", -1, 0);
   if (!skip) return 0;
   for (int i = 0; i < an; i++)
-    if (i >= skip || !order_literal(nt, av[i])) order_walk(nt, o, av[i], -1, 0, once);
+    if (i >= skip || !an_literal_name(nt, av[i])) order_walk(nt, o, av[i], -1, 0, once);
   if (rv >= 0) order_walk(nt, o, rv, -1, 0, once);
   if (nt_ref(nt, id, "block") >= 0) order_walk(nt, o, nt_ref(nt, id, "block"), -1, 0, once);
   return 1;
@@ -2095,7 +2092,7 @@ static void order_walk(NodeTable *nt, struct ExcOrder *o, int id, int body, int 
     body = -1;
   }
   else if (k == NK_SymbolNode || k == NK_StringNode) {
-    const char *s = order_literal(nt, id);
+    const char *s = an_literal_name(nt, id);
     if (s && !o->quiet) order_touch(o, s, -1, 0);
     return;
   }
@@ -17777,12 +17774,6 @@ static void capt_add(Compiler *c, const char *name) {
   }
   c->capt_names[c->ncapt++] = name;
 }
-/* A Symbol's or String's text, or NULL */
-static const char *capt_literal(const NodeTable *nt, int n) {
-  if (n < 0) return NULL;
-  return nt_kind(nt, n) == NK_SymbolNode ? nt_str(nt, n, "value")
-         : nt_kind(nt, n) == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 static int capt_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* A receiverless capture in the instance_eval of a value that is no object of the program's: its self's
    class is not the one the raise would name */
@@ -17809,11 +17800,11 @@ static void capt_collect(Compiler *c) {
     if (!ext_def_in_builtins(nt, s) && x >= 0 && nt_kind(nt, x) != NK_SelfNode) c->capt_state = 2;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
-    if (!ext_def_in_builtins(nt, a)) capt_add(c, capt_literal(nt, nt_ref(nt, a, "new_name")));
+    if (!ext_def_in_builtins(nt, a)) capt_add(c, an_literal_name(nt, nt_ref(nt, a, "new_name")));
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
     int un = 0; const int *uv = nt_arr(nt, u, "names", &un);
-    if (!ext_def_in_builtins(nt, u)) for (int k = 0; k < un; k++) capt_add(c, capt_literal(nt, uv[k]));
+    if (!ext_def_in_builtins(nt, u)) for (int k = 0; k < un; k++) capt_add(c, an_literal_name(nt, uv[k]));
   }
   NT_FOREACH_KIND(nt, NK_CallNode, q) {
     const char *qn = nt_str(nt, q, "name");
@@ -17821,7 +17812,7 @@ static void capt_collect(Compiler *c) {
     int an = 0; const int *av = nt_call_args(nt, q, &an);
     int k = 0;
     if ((sp_streq(qn, "send") || sp_streq(qn, "__send__") || sp_streq(qn, "public_send")) && an > 0 &&
-        capt_literal(nt, av[0])) { qn = capt_literal(nt, av[0]); k = 1; }
+        an_literal_name(nt, av[0])) { qn = an_literal_name(nt, av[0]); k = 1; }
     if (sp_streq(qn, "extend") || sp_streq(qn, "singleton_class") || sp_streq(qn, "define_singleton_method")) c->capt_state = 2;
     if (sp_streq(qn, "instance_eval") || sp_streq(qn, "instance_exec")) {
       int r = nt_ref(nt, q, "receiver"), b = nt_ref(nt, q, "block");
@@ -17830,10 +17821,10 @@ static void capt_collect(Compiler *c) {
     int attr = sp_streq(qn, "attr_reader") || sp_streq(qn, "attr_writer") || sp_streq(qn, "attr_accessor") ||
                sp_streq(qn, "attr");
     if (attr) {
-      for (; k < an; k++) capt_add(c, capt_literal(nt, av[k]));
+      for (; k < an; k++) capt_add(c, an_literal_name(nt, av[k]));
     }
     else if (sp_streq(qn, "define_method") || sp_streq(qn, "alias_method")) {
-      const char *m = k < an ? capt_literal(nt, av[k]) : NULL;
+      const char *m = k < an ? an_literal_name(nt, av[k]) : NULL;
       if (m) capt_add(c, m);
       else c->capt_state = 2;
     }

@@ -1388,16 +1388,6 @@ static const char *slot_zero(Compiler *c, TyKind t) {
   return default_value_from_compiler(c, t);
 }
 
-/* Is `id` somewhere inside the subtree at `root`? */
-static int node_in_subtree(const NodeTable *nt, int root, int id) {
-  if (root < 0) return 0;
-  if (root == id) return 1;
-  int ch;
-  for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); )
-    if (node_in_subtree(nt, ch, id)) return 1;
-  return 0;
-}
-
 /* A NameError's class and those above it (rescue_chain_catches) */
 static const char *const nameerror_above[] = { "NameError", "StandardError", "Exception", "Object", "BasicObject",
                                                "Kernel", NULL };
@@ -1414,11 +1404,11 @@ static int const_ref_is_rescued(Compiler *c, int id) {
     if (k == NK_BeginNode) {
       int rc = nt_ref(nt, b, "rescue_clause");
       if (rc < 0 || !rescue_chain_catches(c, rc, nameerror_above, 1)) continue;
-      if (node_in_subtree(nt, nt_ref(nt, b, "statements"), id)) return 1;
+      if (nt_subtree_contains(nt, nt_ref(nt, b, "statements"), id)) return 1;
     }
     /* `X rescue fallback` catches StandardError, so it catches this too */
     else if (k == NK_RescueModifierNode &&
-             node_in_subtree(nt, nt_ref(nt, b, "expression"), id)) return 1;
+             nt_subtree_contains(nt, nt_ref(nt, b, "expression"), id)) return 1;
   }
   return 0;
 }
@@ -1432,7 +1422,7 @@ static int const_ref_is_guarded(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_AndNode, b) {
     if (!comp_defined_guard_false(c, nt_ref(nt, b, "left"))) continue;
-    if (node_in_subtree(nt, nt_ref(nt, b, "right"), id)) return 1;
+    if (nt_subtree_contains(nt, nt_ref(nt, b, "right"), id)) return 1;
   }
   return 0;
 }

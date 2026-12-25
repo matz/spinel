@@ -14580,10 +14580,6 @@ static int rvl_plain_body(Compiler *c, const NodeTable *nt, const int *parent, i
          ci->core_slot < 0 && !is_builtin_reopen(ci->name) && !core_class_ancestors(ci->name) &&
          class_builtin_parent(c, k) == -116 && !ci->is_native_class && !ci->rt_family && !ci->is_singleton_of;
 }
-static const char *rvl_lit(const NodeTable *nt, int n) {
-  NodeKind k = nt_kind(nt, n);
-  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 /* May what a send or a method(...) of this name reaches make a method the
    scan does not see? A name it cannot read (NULL) may. */
 static int rvl_makes_methods(const char *v) {
@@ -14607,7 +14603,7 @@ static int rvl_kernel_header(const NodeTable *nt, const int *parent, int k) {
       av = call_args(nt, bv[i], &an);
     else return 0;
     for (int j = 0; j < an; j++)
-      if (nt_kind(nt, av[j]) == NK_DefNode ? nt_ref(nt, av[j], "receiver") >= 0 : !rvl_lit(nt, av[j])) return 0;
+      if (nt_kind(nt, av[j]) == NK_DefNode ? nt_ref(nt, av[j], "receiver") >= 0 : !an_literal_name(nt, av[j])) return 0;
   }
   NT_FOREACH_KIND(nt, NK_SelfNode, s)
     if (nt_within(parent, s, m)) return 0;
@@ -14645,7 +14641,7 @@ static void rvl_scan(Compiler *c) {
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     if (all || !seen[a]) continue;
-    const char *an = rvl_lit(nt, nt_ref(nt, a, "new_name"));
+    const char *an = an_literal_name(nt, nt_ref(nt, a, "new_name"));
     if (!an) { all = 1; break; }
     if (!rvl_plain_body(c, nt, parent, rvl_holder(nt, parent, a), 0)) sp_strset_add_copy(&rvl_cache.made, an, 64);
   }
@@ -14675,7 +14671,7 @@ static void rvl_scan(Compiler *c) {
        the Symbol scan below does not see it) */
     /* (with no argument at all it is an accessor, `request.method`, or
        raises for want of a name) */
-    if (str_in(un, rvl_name_takers) && (an > 0 ? rvl_makes_methods(rvl_lit(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
+    if (str_in(un, rvl_name_takers) && (an > 0 ? rvl_makes_methods(an_literal_name(nt, av[0])) : nt_ref(nt, u, "arguments") >= 0)) { all = 1; break; }
     if (!str_in(un, rvl_binders)) continue;
     int rc = nt_ref(nt, u, "receiver");
     int plain = (rc < 0 || nt_kind(nt, rc) == NK_SelfNode) && !sp_streq(un, "define_singleton_method") &&
@@ -14686,7 +14682,7 @@ static void rvl_scan(Compiler *c) {
     for (int i = 0; i < last; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if (ak == NK_KeywordHashNode || ak == NK_BlockArgumentNode || ak == NK_TrueNode || ak == NK_FalseNode) continue;
-      const char *v = rvl_lit(nt, av[i]);
+      const char *v = an_literal_name(nt, av[i]);
       if (!v) { all = 1; break; }
       if (plain) continue;
       sp_strset_add_copy(&rvl_cache.made, v, 64);
@@ -15159,10 +15155,6 @@ static int rnm_aliases_giver(const char *old) {
 }
 static const NodeTable *rnm_nt; static unsigned rnm_ver; static int rnm_count = -1, rnm_ans;
 static const char **rnm_named; static int rnm_nnamed, rnm_cnamed;
-static const char *rnm_literal_str(const NodeTable *nt, int a) {
-  NodeKind k = nt_kind(nt, a);
-  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
-}
 static void rnm_scan(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (rnm_nt == nt && rnm_count == nt->count && rnm_ver == nt->version) return;
@@ -15170,7 +15162,7 @@ static void rnm_scan(Compiler *c) {
   rnm_nnamed = 0;
   for (int pass = 0; pass < 2; pass++)
     NT_FOREACH_KIND(nt, pass ? NK_StringNode : NK_SymbolNode, id) {
-      const char *v = rnm_literal_str(nt, id);
+      const char *v = an_literal_name(nt, id);
       if (!v || !fresh_array_builtin_name(v)) continue;
       int seen = 0;
       for (int q = 0; q < rnm_nnamed && !seen; q++) seen = sp_streq(rnm_named[q], v);
@@ -15199,14 +15191,14 @@ static void rnm_scan(Compiler *c) {
       int a = nt_ref(nt, id, "arguments"), an = 0;
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
       if (kind == RNM_NONE && is_send_family(nm)) {
-        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        const char *sv = an > 0 ? an_literal_name(nt, av[0]) : NULL;
         if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
         continue;
       }
       if (kind == RNM_NONE) continue;
       if (kind == RNM_DENY) { ans = 1; break; }
       if (kind == RNM_MAKER) {
-        const char *sv = an > 0 ? rnm_literal_str(nt, av[0]) : NULL;
+        const char *sv = an > 0 ? an_literal_name(nt, av[0]) : NULL;
         if (!sv || rnm_kind(sv) != RNM_NONE || is_send_family(sv)) { ans = 1; break; }
         continue;
       }
@@ -15224,9 +15216,9 @@ static void rnm_scan(Compiler *c) {
          of define_method and define_singleton_method, each of the others' */
       int named = sp_streq(nm, "alias_method") ? 2 : (sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method")) ? 1 : an;
       if (an < named || (named == 0 && an == 0 && !sp_streq(nm, "attr"))) { ans = 1; break; }
-      for (int q = 0; q < named && !ans; q++) if (!rnm_literal_str(nt, av[q])) ans = 1;
+      for (int q = 0; q < named && !ans; q++) if (!an_literal_name(nt, av[q])) ans = 1;
       if (ans) break;
-      if (sp_streq(nm, "alias_method") && rnm_aliases_giver(rnm_literal_str(nt, av[1]))) { ans = 1; break; }
+      if (sp_streq(nm, "alias_method") && rnm_aliases_giver(an_literal_name(nt, av[1]))) { ans = 1; break; }
     }
   rnm_nt = nt; rnm_count = nt->count; rnm_ver = nt->version; rnm_ans = ans;
 }
@@ -16005,16 +15997,6 @@ static void container_masgn_target_literals(Compiler *c, int tgt, ContainerLiter
   container_destructure_list(c, &rows, di, out, depth);
   free_container_literals(&rows);
 }
-/* The value of n, the last statement of parentheses `(a; b)` it may be */
-static int cl_paren_tail(const NodeTable *nt, int n) {
-  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
-    int body = nt_ref(nt, n, "body"), cnt = 0;
-    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
-    if (cnt < 1) return -1;
-    n = st[cnt - 1];
-  }
-  return n;
-}
 static int is_container_elem_iter_name(const char *cn) {
   static const char *const elem_iters[] = { "each", "each_pair", "each_value", "each_with_index", "map", "collect",
     "flat_map", "filter_map", "select", "filter", "reject", "each_with_object", "find", "detect", "sort_by", "min_by",
@@ -16734,7 +16716,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
     }
     if (!elem_read || nt_ref(nt, n, "block") >= 0) return;
     /* (`pair[1]` of the pair a Hash's iterator binds is a value of the Hash) */
-    int pix = an == 1 && av ? cl_paren_tail(nt, av[0]) : -1;
+    int pix = an == 1 && av ? an_paren_tail(nt, av[0]) : -1;
     if (r >= 0 && pix >= 0 && sp_streq(nm, "[]") && nt_kind(nt, r) == NK_LocalVariableReadNode &&
         nt_kind(nt, pix) == NK_IntegerNode && nt_int(nt, pix, "value", -1) == 1) {
       const char *pn = nt_str(nt, r, "name");

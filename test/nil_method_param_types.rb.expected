@@ -1,0 +1,56 @@
+true
+true
+false
+true
+true
+0
+nil
+0
+true
+false
+true
+7
+"s"
+1
+0
+8
+"st"
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+NoMethodError
+:nil_eq
+:nil_eq
+:nil_eq
+:nil_eq
+:nil_eq
+[:cmp, 4]
+[:cmp, 7]
+[:cmp, "s"]
+[:eql, 4]
+[:eql, 7]
+[:eql, "s"]
+[:at, 0]
+[:at, "s"]
+[:at, :a]
+[:at, 0]
+[:plus, 4]
+[:plus, "t"]
+[:one, :l]
+[:one, 4]
+[:two, 1, "s"]
+[:two, "a", 2]
+[:opt, 4, 3]
+[:opt, 1.5, "q"]
+[:rest, 7, 1]
+[:rest, "s"]
+[:one, :sym]
+[:one, 2.5]
+nil

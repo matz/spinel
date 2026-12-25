@@ -62593,9 +62593,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
      a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
      unless an undef on the class side takes the name away (class_side_undef) */
-  { const char *own = NULL;
-    int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-    int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+  const char *own = NULL;
+  int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
+  { int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
@@ -62609,6 +62609,42 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
+  /* (a class object is an Object too: a public method the program gives Object, Kernel or a module included in
+     them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
+     rules: an undef or a private word in force at the call takes it away, mm_answers. A private or protected
+     method the lookup meets first, the class's own singleton one (closed, or a private_class_method word on an
+     inherited name) or Class's and Module's builtin one, ends the lookup there, and the call goes to the hook.
+     A method that only BasicObject has is left to the hook's own rules: Object's chain stands in front of it) */
+  int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module"))) ||
+              (outside && mi < 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL));
+  if (!ahead && !cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
+    /* (the instance side's pair: mm_answers, and mm_kernel_closed keeps a private Kernel builtin, `K.sleep`,
+       missing to the caller. An undef_method in a Kernel reopening takes Kernel's method away from every
+       object, a class too) */
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    int stop = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
+    /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object; a module is no
+       instance of Class, so only Module's stands on its path) */
+    for (int s = comp_class_is_module(c, &c->classes[k]) ? 1 : 0; s < 2 && !stop; s++) {
+      int mc = comp_core_class(c, s ? CORE_MODULE : CORE_CLASS);
+      if (mc >= 0 && mc < c->nclasses && cplan_undef_before(c, id, mc, nm)) stop = 1;
+    }
+    /* (a private or protected method of a module, one included in Object, hides a public one behind it, Kernel's,
+       so the call stays missing: where a module that a builtin reopening mixes in holds the name so, the hook
+       keeps the call, as before) */
+    LoadPoint cp = elab_point_of(c, id);
+    for (int m = 0; m < c->nclasses && !stop; m++) {
+      if (!comp_class_is_module(c, &c->classes[m]) || !builtin_reopen_includes_module(c, m)) continue;
+      int mv = elab_method_vis_at(c, m, nm, 0, cp);
+      if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
+    }
+    /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
+       rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
+    if (!stop && oc >= 0 && oc < c->nclasses &&
+        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
+        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES)
+      return 0;
+  }
   return 1;
 }
 

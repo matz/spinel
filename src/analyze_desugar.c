@@ -48211,12 +48211,23 @@ static int sym_proc_call2(BsB *b, const char *recv, const char *mn, int second) 
 /* (the least and the largest count over the bodies walked, -1 for none, and whether one is not known) */
 typedef struct { int lo, hi, open; } BvSeen;
 typedef struct { int *ids; int n, cap; BvSeen *seen; } BvHanded;
+/* Does node only test the `&b` named bpn (`if b`, `b && x`, `b.nil?`) or ask what kind of Proc it is? */
+static int block_param_tested(const NodeTable *nt, int node, const char *bpn) {
+  static const char *const ask[] = { "nil?", "!", "lambda?", "arity", "class", NULL };
+  NodeKind k = nt_kind(nt, node);
+  int at = -1;
+  if (nt_is_cond_kind(k)) at = nt_ref(nt, node, "predicate");
+  else if (k == NK_AndNode) at = nt_ref(nt, node, "left");
+  else if (k == NK_CallNode && nt_str(nt, node, "name") && str_in(nt_str(nt, node, "name"), ask)) at = nt_ref(nt, node, "receiver");
+  return at >= 0 && nt_kind(nt, at) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, at, "name"), bpn);
+}
 static int block_values_in(const NodeTable *nt, int node, const char *bpn, int n, int *calls, int *reads,
                            int *sups, BvHanded *hand) {
   if (node < 0 || node >= nt->count || (n == -2 && !hand->seen)) return n;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return n;
   int args = -2;
+  if (bpn && block_param_tested(nt, node, bpn)) (*calls)++;
   if (k == NK_YieldNode) args = nt_ref(nt, node, "arguments");
   else if (bpn && k == NK_LocalVariableReadNode && sp_streq(nt_str(nt, node, "name"), bpn)) (*reads)++;
   else if (bpn && k == NK_CallNode) {
@@ -48374,6 +48385,157 @@ int sym_block_values(Compiler *c, int id) {
   return recv >= 0 && iter_shape_count(rt, nm, argc, &elem, &hash_pair) == 2 ? 2 : 0;
 }
 
+/* The most values the body under `node` passes its method's block, by a
+   `yield` or a call of the `&b` named `bpn`, 0 for none. A splat's count is
+   not known, and is left out.
+   `*hand` gets each call or super b is handed on to. */
+static int block_values_most(const NodeTable *nt, int node, const char *bpn, BvHanded *hand) {
+  if (node < 0 || node >= nt->count) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  int args = -2, most = 0;
+  if (k == NK_YieldNode) args = nt_ref(nt, node, "arguments");
+  else if (k == NK_CallNode || nt_is_super_kind(k)) {
+    int r = nt_ref(nt, node, "receiver"), hb = nt_ref(nt, node, "block");
+    const char *cn = nt_str(nt, node, "name");
+    if (k == NK_CallNode && bpn && r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && cn &&
+        sp_streq(nt_str(nt, r, "name"), bpn) && (is_call_or_yield(cn) || sp_streq(cn, "[]")))
+      args = nt_ref(nt, node, "arguments");
+    int pass = hb < 0 && nt_is_super_kind(k);
+    if (hb >= 0 && nt_kind(nt, hb) == NK_BlockArgumentNode) {
+      int he = nt_ref(nt, hb, "expression");
+      pass = he < 0 || (bpn && nt_kind(nt, he) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, he, "name"), bpn));
+    }
+    if (pass) {
+      SP_VEC_ENSURE(hand->ids, hand->cap, hand->n + 1, 4);
+      hand->ids[hand->n++] = node;
+    }
+  }
+  if (args != -2) {
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &most) : NULL;
+    if (most > 8 || nt_argv_has(nt, av, most, NT_ARG_SPLAT | NT_ARG_FORWARDING)) most = 0;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) {
+    int m = block_values_most(nt, ch, bpn, hand);
+    if (m > most) most = m;
+  }
+  return most;
+}
+static int method_block_most(Compiler *c, int mi, int depth) {
+  if (mi < 0 || mi >= c->nscopes || depth > 8 || c->scopes[mi].def_node < 0) return 0;
+  Scope *ms = &c->scopes[mi];
+  BvHanded hand = {0};
+  int most = block_values_most(c->nt, nt_ref(c->nt, ms->def_node, "body"), ms->blk_param, &hand);
+  for (int i = 0; i < hand.n; i++) {
+    int hm = nt_is_super_kind(nt_kind(c->nt, hand.ids[i])) ? cplan_super_target(c, hand.ids[i], ms, NULL)
+                                                           : backprop_call_target(c, hand.ids[i]);
+    /* (a builtin b is handed on to, `a.inject(&b)`, passes what it passes) */
+    int m = hm < 0 ? sym_block_values(c, hand.ids[i]) : hm != mi ? method_block_most(c, hm, depth + 1) : 0;
+    if (m > most) most = m;
+  }
+  free(hand.ids);
+  return most;
+}
+
+/* The most values a method of the program that call `id` reaches passes its
+   block, where no fixed count of block parameters serves it
+   (sym_block_values); -1 where one does, or the call reaches none. */
+int sym_block_open(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int n = user_block_values(c, id), recv = nt_ref(nt, id, "receiver"), most = -1;
+  if (n >= 2) return -1;
+  if (n == 0)
+    return method_block_most(c, nt_kind(nt, id) == NK_SuperNode ? cplan_super_target(c, id, comp_scope_of(c, id), NULL)
+                                                                : backprop_call_target(c, id), 0);
+  if (recv < 0 || !nm || is_reduce_alias(nm) || infer_type(c, recv) != TY_POLY) return -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    int mi = call_target(c, id, k, nm, CT_METHODS, NULL);
+    if (mi < 0 || (!c->scopes[mi].yields && !c->scopes[mi].blk_param)) continue;
+    int m = method_block_most(c, mi, 0);
+    if (m > most) most = m;
+  }
+  return most;
+}
+
+/* The block of a Symbol passed to such a method: a branch on how many values
+   it is called with, `lo` to `hi` of them, each sending the rest to the first,
+     { |*r| r.length == 2 ? r[0].m(r[1]) : raise ArgumentError, "..." }
+   `by` >= 0 is the Symbol's read, sent by public_send. */
+int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int blk = nt_ref(nt, id, "block"), base = nt->count;
+  char rn[48], *mn = sp_xstrdup(by >= 0 ? "public_send" : name), want[48];
+  snprintf(rn, sizeof rn, "__spo_%s", comp_node_tag(c, blk));
+  if (lo == hi) snprintf(want, sizeof want, ", expected %d)", lo - 1);
+  else snprintf(want, sizeof want, ", expected %d..%d)", lo - 1, hi - 1);
+  BsB b = { nt, 1, blk };
+  int one = nt_new_int(nt, 1), end = nt_new_str_like(nt, -1, want);
+  int given = bs_bcall(&b, bs_bcall(&b, bs_bcall(&b, bs_read(&b, rn), "length", NULL, 0), "-", &one, 1), "to_s", NULL, 0);
+  int text = bs_bcall(&b, nt_new_str_like(nt, -1, "wrong number of arguments (given "), "+", &given, 1);
+  text = bs_bcall(&b, text, "+", &end, 1);
+  int none = nt_new_str_like(nt, -1, "no receiver given");
+  text = bs_if(&b, bs_len_gt(&b, rn, 0), &text, 1, &none, 1);
+  int ra[2] = { ast_const_read(nt, "ArgumentError"), text };
+  int arm = ast_call_args(nt, -1, "raise", ra, 2);
+  nt_mark_builtin_call(nt, arm);
+  for (int k = hi; k >= lo; k--) {
+    int av[9], an = 0, len = nt_new_int(nt, k);
+    if (by >= 0) av[an++] = nt_clone_subtree(nt, by);
+    for (int j = 1; j < k; j++) av[an++] = bs_index(&b, rn, j);
+    int call = bs_call(&b, bs_index(&b, rn, 0), mn, av, an);
+    nt_node_set_str(nt, call, "vis_enforce", "1");
+    arm = bs_if(&b, bs_bcall(&b, bs_bcall(&b, bs_read(&b, rn), "length", NULL, 0), "==", &len, 1), &call, 1, &arm, 1);
+  }
+  free(mn);
+  int rest = bs_new(&b, "RestParameterNode"), params = bs_new(&b, "ParametersNode");
+  int bparams = bs_new(&b, "BlockParametersNode"), block = bs_new(&b, "BlockNode");
+  if (!b.ok) return 0;
+  nt_node_set_str(nt, rest, "name", rn);
+  nt_node_set_ref(nt, params, "rest", rest);
+  nt_node_set_ref(nt, bparams, "parameters", params);
+  nt_node_set_ref(nt, block, "parameters", bparams);
+  nt_node_set_ref(nt, block, "body", bs_stmts(&b, &arm, 1));
+  nt_node_set_int(nt, block, "stp_arity", 1);
+  nt_node_set_ref(nt, id, "block", block);
+  comp_stamp_scope_from(c, base, id);
+  LocalVar *lv = scope_local_intern(comp_scope_of(c, block), rn);
+  if (lv) lv->is_block_param = 1;
+  return 1;
+}
+
+/* `m(&:+)`, or `m(&:gcd)` spelled a block, of such a method. An operator has
+   no block yet; a name's one-parameter block is kept unless a call in the
+   method's body passes it two values or more. */
+int desugar_open_sym_block(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int sup = 0; sup < 2; sup++)
+  NT_FOREACH_KIND(nt, sup ? NK_SuperNode : NK_CallNode, id) {
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0) continue;
+    int lit = nt_kind(nt, blk) == NK_BlockArgumentNode, ex = lit ? nt_ref(nt, blk, "expression") : -1;
+    const char *mn = !lit ? (nt_kind(nt, blk) == NK_BlockNode ? sym_proc_block_name(nt, blk) : NULL)
+                   : ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? nt_str(nt, ex, "value") : NULL;
+    if (!mn || !*mn) continue;
+    /* (desugar_enum_pair_lone_param serves a settled count, a super's and an operator's three or more aside) */
+    int n = sup || lit ? user_block_values(c, id) : 0;
+    int most = n >= (sup ? 2 : 3) ? n : sym_block_open(c, id);
+    if (most < (lit ? 0 : 2)) continue;
+    int lo = 1, hi = most;
+    if (lit) {
+      int set = sp_streq(mn, "[]="), un = sp_streq(mn, "!");
+      lo = un ? 1 : set ? 3 : 2;
+      hi = un ? 1 : set ? 4 : sp_streq(mn, "[]") ? 3 : 2;
+      /* (the program's own may take as many as are yielded) */
+      if (!un && most > hi && an_user_defines_method(c, mn)) hi = most;
+    }
+    changed |= sym_block_arms(c, id, mn, -1, lo, hi);
+  }
+  return changed;
+}
+
 /* Does comparator `nm` (sort, min, max, minmax) over `recv` compare
    elements no typed emitter compares itself -- Arrays, a Hash's pairs,
    objects, a receiver known only at run time -- so that an operator symbol
@@ -48427,6 +48589,7 @@ static int desugar_enum_pair_op_sym(Compiler *c, int id, int recv, int blk, cons
   nt_node_set_ref(nt, bparams, "parameters", params);
   nt_node_set_ref(nt, blocknode, "parameters", bparams);
   nt_node_set_ref(nt, blocknode, "body", body);
+  if (user_block_values(c, id) == 2) nt_node_set_int(nt, blocknode, "stp_arity", 1);
   nt_node_set_ref(nt, id, "block", blocknode);
   nt_node_set_int(nt, blocknode, "spa_op_orig", blk + 1);   /* (the `&:m` it was, for desugar_enum_pair_lone_param) */
   comp_stamp_scope_from(c, base, id);

@@ -3346,6 +3346,9 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
         buf_printf(&tb, "((void)(%s), %s)", eb.p ? eb.p : "0", default_value_from_compiler(c, want_ty));
         free(eb.p);
       }
+      /* (an if whose arms only raise is rendered boxed too) */
+      else if (!want_poly && !ty_is_nil_void_or_unknown(want_ty) && untyped_cond_node(c, bd3[bn3 - 1]))
+        emit_unresolved_coerced(c, bd3[bn3 - 1], want_ty, &tb);
       else emit_expr(c, bd3[bn3 - 1], &tb);
       cg_pre_leave(svp3);
       buf_drain_to(&tb, b);

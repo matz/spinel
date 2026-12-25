@@ -6455,7 +6455,9 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
       if (p0) {
         emit_indent(b, bodyIndent); buf_printf(b, "lv_%s = ", p0);
         /* (a match of the live scan is bytes, an element of the built Array its handle) */
-        if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
+        /* (a boxed parameter of a method body spliced in under a name of its own, which clv0 does not find) */
+        if (sclv && repr_of_slot(c, sclv).kind == RK_BOXED) buf_printf(b, "%s%s)", live ? "sp_box_str_new(" : ONE_SA_BOXO, live ? sc_get : sc_get_e);
+        else if (live) emit_strbuf_param_bind(c, sclv, TY_STRING, sc_get, b);
         else buf_printf(b, "%s%s%s", str_handle_face_open(sc_handle), sc_get_e, str_handle_face_close(sc_handle));
         buf_puts(b, ";\n");
       }

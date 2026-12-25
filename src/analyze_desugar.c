@@ -24660,6 +24660,15 @@ static int fwd_one_plain_arg(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
   return ac == 1 && av && nt_kind(nt, av[0]) != NK_SplatNode && nt_kind(nt, av[0]) != NK_KeywordHashNode;
 }
+/* Is each argument of call id, if it has one, positional and no splat? */
+static int fwd_plain_args(const NodeTable *nt, int id) {
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  for (int k = 0; k < ac; k++) {
+    NodeKind ak = nt_kind(nt, av[k]);
+    if (ak == NK_SplatNode || ak == NK_KeywordHashNode) return 0;
+  }
+  return 1;
+}
 /* Do call id's arguments let a boxed receiver's `&b` take the branch on its block, the blockless call where the
    method was given none: no argument (each_slice(n)'s two arms have no common type yet), or upto's and downto's
    one limit, whose blockless forms answer an Enumerator on each receiver that has them */
@@ -27787,6 +27796,13 @@ int desugar_value_callable_forwards(Compiler *c) {
          and the call raised NoMethodError for a String. */
       arity = 1;
       pty[0] = TY_STRING;
+    }
+    else if (rt == TY_POLY && (is_integer_iteration(name) ? fwd_plain_args(nt, id) : is_scan_name(name) && fwd_one_plain_arg(nt, id)) &&
+             !recv_may_reach_program_method(c, id, rt, name)) {
+      /* times, upto, downto, step and scan on a boxed receiver yield one value each, boxed as a literal block's
+         parameter is. Their arms run a literal block's body: left as `&b`, they walked with no body at all. */
+      arity = 1;
+      pty[0] = TY_POLY;
     }
     else if (rt == TY_IO && fwd_io_one_param_iter(c, id, name)) {
       /* A File or IO's line, character and byte loops yield one value each:

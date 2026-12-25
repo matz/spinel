@@ -1041,6 +1041,7 @@ int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
    does; one that does not compares unguarded. */
 int cmp_body_asks_eq(Compiler *c, int mi);
 int class_obj_cmp_arm_known(int k);
+int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at);   /* sp_user_binop_dispatch's arm for k's op takes an argument of type at */
 int class_has_obj_cmp_arm(Compiler *c, int k);   /* sp_obj_cmp_dispatch has class k's arm */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);

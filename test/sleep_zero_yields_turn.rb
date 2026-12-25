@@ -17,7 +17,7 @@ start = Queue.new
 slot = [0]
 seen = Queue.new
 threads = (1..4).map { |n| meet(start, slot, seen, n) }
-4.times { start << true }
+start.close   # wakes all four at once
 p threads.map(&:value)
 p 4.times.map { seen.pop }.any?
 

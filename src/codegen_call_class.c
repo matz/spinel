@@ -7011,7 +7011,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* Module#set_temporary_name on a class value, where the program neither writes nor hides a method of the name: the receiver and
      the argument, then the permanent-name check, then the name */
-  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && comp_ntype(c, recv) == TY_CLASS &&
+  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && repr_class_value(c, recv) &&
       nt_ref(nt, id, "block") < 0 && !an_prog_touches_method(c, name)) {
     int t = ++g_tmp, v = ++g_tmp;
     buf_printf(b, "({ sp_Class _t%d = ", t);

@@ -1958,6 +1958,14 @@ int repr_range_value(const Compiler *c, int v) {
   Repr r = repr_of(c, v);
   return r.as_ty == TY_RANGE && r.kind != RK_BOXED;
 }
+int repr_class_value(const Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.as_ty == TY_CLASS && r.kind != RK_BOXED;
+}
+int repr_proc_value(const Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.as_ty == TY_PROC && r.kind != RK_BOXED;
+}
 
 Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   Repr r;

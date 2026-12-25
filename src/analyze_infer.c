@@ -4539,7 +4539,7 @@ static TyKind an_reader_ret(Compiler *c, int k, int rdcls, const char *name) {
   return r == TY_POLY && (is_len_alias(name) || sp_streq(name, "to_i")) ? TY_UNKNOWN : r;
 }
 
-static TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t) {
+TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t) {
   if (ty_is_untyped(t) || !name) return t;
   /* The builtin-only re-derivation asks what this call would be if NO user
      class owned the name, so the union with a user return is the one thing it

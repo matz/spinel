@@ -74,3 +74,32 @@ class K6
 end
 p K6.go(0)
 p K6.new.foo
+# A method that only calls super, or one the word never names, leaves the edit.
+class K7
+  def self.private(n) = super
+  def foo = 7
+  def self.go(i)
+    word = i == 0 ? :private : :protected
+    send(word, :foo) { |n| [:ran, n] }
+  end
+end
+K7.go(0)
+begin
+  K7.new.foo
+rescue NoMethodError => e
+  puts e.message
+end
+class K8
+  def self.public(n) = yield(n)
+  def foo = 8
+  def self.go(i)
+    word = i == 0 ? :private : :protected
+    send(word, :foo) { |n| [:ran, n] }
+  end
+end
+K8.go(0)
+begin
+  K8.new.foo
+rescue NoMethodError => e
+  puts e.message
+end

@@ -20086,15 +20086,20 @@ static int thread_start_def_on_thread(Compiler *c, const int *par, int def, int 
     const char *dm = thread_define_call(nt, def, &a0);
     if (!dm || !forms_ok) return 0;
     sing = is_define_singleton_method_name(dm);   /* `define_singleton_method` defines where `def self.x` does */
-    /* (a define call that may not run, under an `if` or a `rescue`, is no override the later passes can follow:
+    /* (a define call that may not run, under an `if`, a `rescue` or a block, is no override the later passes can follow:
        they bind its block as if it ran, so the call keeps the Thread.new rewrite, as before) */
     for (int p = par[def]; p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p)); p = par[p]) {
       NodeKind k = nt_kind(nt, p);
       if (k == NK_DefNode) return 0;
       if (k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode || k == NK_WhileNode ||
           k == NK_UntilNode || k == NK_ForNode || k == NK_AndNode || k == NK_OrNode || k == NK_RescueModifierNode ||
-          k == NK_RescueNode || k == NK_BeginNode)
+          k == NK_RescueNode || k == NK_BeginNode || k == NK_LambdaNode)
         return 0;
+      /* (a block runs when its method yields, so only an eval block, which the loop below reads, may hold one) */
+      if (k == NK_BlockNode) {
+        const char *bn = par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode ? nt_str(nt, par[p], "name") : NULL;
+        if (!bn || !is_eval_exec_family(bn)) return 0;
+      }
     }
     if (dr >= 0 && nt_kind(nt, nt_paren_single(nt, dr)) != NK_SelfNode)
       return sing ? thread_const_node(nt, dr) : thread_singleton_class_node(nt, dr);

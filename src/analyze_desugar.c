@@ -18857,9 +18857,26 @@ int desugar_kind_query_nonclass(Compiler *c) {
   }
   return changed;
 }
+/* `send(v, name) { }` where v holds one of the visibility words: they run no block, and the send without it is the
+   edit of the run's log (dedit_edit_call) the arms would not make. */
+static int dsend_drop_vis_block(Compiler *c) {
+  static const char *const sends[] = { "send", "__send__" };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  for (int i = 0; i < 2; i++)
+    for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
+      int blk = nt_ref(nt, id, "block");
+      if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+      nt_node_set_ref(nt, id, "block", -1);
+      if (dedit_edit_call(c, id) == DEDIT_VIS) changed = 1;
+      else nt_node_set_ref(nt, id, "block", blk);
+    }
+  return changed;
+}
 int desugar_dynamic_send(Compiler *c) {
+  int changed = dsend_drop_vis_block(c);
   dsn_memo_begin(c);
-  int changed = desugar_dynamic_send_inner(c);
+  changed |= desugar_dynamic_send_inner(c);
   dsn_memo_end(c);
   return changed;
 }
@@ -51603,10 +51620,11 @@ int desugar_core_initialize_calls(Compiler *c) {
       else continue;
     }
     else if (core == CORE_STRING) {
-      if (blk >= 0) continue;
       if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
       else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
       else continue;
+      /* (String's own initialize runs no block) */
+      nt_node_set_ref(nt, id, "block", -1);
     }
     else {
       if (ac > 1 || (ac == 1 && blk >= 0)) continue;

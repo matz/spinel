@@ -3086,7 +3086,8 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
   /* an Integer Range has Enumerable#to_h: its elements are no pairs, so a
      non-empty one is CRuby's TypeError, and an empty one is {} */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) {
-    if (sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+    if (((sp_Range *)v.v.p)->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (!((sp_Range *)v.v.p)->noend && sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
     sp_raise_cls("TypeError", "wrong element type Integer (expected array)");
   }
   /* Test the walk: a digit Range can yield members even if min is nil. */

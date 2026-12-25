@@ -1778,6 +1778,21 @@ static int to_h_pairs_walked(Compiler *c, int id) {
   }
   return 0;
 }
+/* Does to_h call id refuse an element in Enumerable#to_h's words, which name no index? The block form of a receiver
+   that is no Array (NT_PF_TO_H_PAIRS), and a call on the members a hop of the compiler's own listed. */
+static int to_h_enumerable_words(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (to_h_pairs_walked(c, id)) return 1;
+  int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_pass_flag(nt, id, NT_PF_HASH_BRACKETS)) return 0;
+  const char *rn = nt_str(nt, r, "name");
+  /* (a blockless each typed as the Array it walks is an Enumerator in Ruby, as desugar_to_h_block reads it) */
+  if (rn && nt_ref(nt, r, "block") < 0 && nt_ref(nt, r, "arguments") < 0 && nt_ref(nt, r, "receiver") >= 0 &&
+      (sp_streq(rn, "each") || sp_streq(rn, "each_entry") || sp_streq(rn, "map") || sp_streq(rn, "collect")) &&
+      cplan_user(c, r).mi < 0) return 1;
+  return nt_str(nt, r, "enum_hop") != NULL || nt_int(nt, r, "made_to_a", 0) || (rn && (sp_streq(rn, "__enum_to_a") || sp_streq(rn, "__enum_to_a_raw") || sp_streq(rn, "__enum_to_a_args"))) ||
+         repr_as_ty(c, r) == TY_ENUMERATOR;
+}
 /* to_h on an Array of Integers, Floats or Strings: no element is a pair, so
    the call raises CRuby's TypeError, or answers {} when the Array is empty.
    A program with a def, alias or define_method of to_h in a class or module
@@ -1791,7 +1806,7 @@ static int emit_scalar_array_conversion(Compiler *c, int id, int recv, TyKind rt
     return 0;
   /* (the pairs a Hash's, a Range's or an Enumerator's block form mapped are
      refused with Enumerable#to_h's words, NT_PF_TO_H_PAIRS) */
-  buf_printf(b, "((sp_PolyPolyHash *)%s(", to_h_pairs_walked(c, id) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
+  buf_printf(b, "((sp_PolyPolyHash *)%s(", to_h_enumerable_words(c, id) ? "sp_poly_to_h_pairs_val" : "sp_poly_to_h_val");
   emit_boxed(c, recv, b); buf_puts(b, ").v.p)");
   return 1;
 }
@@ -2181,7 +2196,7 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
        is an ArgumentError and a non-array a TypeError, where the extra
        elements were simply dropped (#3616). Hash[...] desugars to this
        same emitter but is laxer, so it opts out. */
-    if (to_h_pairs_walked(c, id))
+    if (to_h_enumerable_words(c, id))
     /* a Hash's, a Range's or an Enumerator's block form: Enumerable#to_h's
        words, which name no index and say nil, true and false as themselves */
     buf_printf(b, " if (_t%d.tag != SP_TAG_OBJ || !sp_poly_is_array_kind(_t%d.cls_id))"

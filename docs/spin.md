@@ -321,7 +321,8 @@ sources = ["fast_ext.c"]
 ```
 
 `spin` compiles each named `.c` once into a shared cache keyed by
-(package, version, toolchain) -- set `CC` to choose the compiler -- and links the
+(package, version, toolchain) -- set `CC` to choose the compiler -- with the
+package's own root and the roots of its dependencies on `-I`, and links the
 objects into every dependent build. External libraries use the existing
 `ffi_lib` declaration and need no manifest entry.
 

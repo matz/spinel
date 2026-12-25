@@ -7931,12 +7931,15 @@ static int lr_stored_code_defines(Compiler *c, int direct, int depth) {
    default proc)? Such a call runs program code no method of the name
    holds, which the record does not follow: the Enumerator's and
    Enumerable's own methods (Enumerator::Lazy's force and eager besides),
-   and those of the others that run it. */
+   and those of the others that run it. Not Enumerator's initialize_copy,
+   which copies what it holds, nor its inspect, which asks its receiver and
+   its arguments for theirs: neither runs the block. */
 static int lr_name_runs_stored_block(const char *name) {
   static const char *const runs[] = {
     "value", "join", "resume", "transfer", "call", "()", "yield", "[]", "===", "to_proc", "dig", "default", "values_at",
     "fetch_values", "force", "eager" };
   for (size_t i = 0; i < sizeof runs / sizeof *runs; i++) if (sp_streq(name, runs[i])) return 1;
+  if (sp_streq(name, "initialize_copy") || sp_streq(name, "inspect")) return 0;
   return core_method_vis("Enumerator", name, 0, NULL) > 0 || core_method_vis("Enumerable", name, 0, NULL) > 0;
 }
 

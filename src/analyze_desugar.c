@@ -19313,8 +19313,129 @@ static int dsend_drop_vis_block(Compiler *c) {
     }
   return changed;
 }
+static int fwd_hoist_temp(Compiler *c, int id, int k, int e, int *stm, int *ns);
+static int fwd_arg_slots(const NodeTable *nt, int a);
+static int fwd_arg_hoist(Compiler *c, int id, int k, int a, int early, int late, int expands, int *stm, int *ns);
+static int fwd_splat_expands(const NodeTable *nt, const int *av, int ac, int k);
+static int fwd_stable_operand(Compiler *c, int e);
+static int fwd_subtree_writes(const NodeTable *nt, int e, const char *name, int closures, int inside);
+static int mm_if_call(NodeTable *nt, int id, int pred, int yes, int no, int *else_stmts);
+/* Is id a send of a name known only at run time, which takes an arm per name? */
+static int dsend_runtime_name(const NodeTable *nt, int id) {
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int n = 0;
+  const int *av = nm && is_send_family(nm) ? nt_call_args(nt, id, &n) : NULL;
+  return n > 0 && av && !nt_is_str_or_sym_kind(nt_kind(nt, av[0]));
+}
+/* Operand e of send id, its receiver or its name, into a temp where it acts or where one of the operands behind it
+   may change what it reads */
+static int dsend_hold_ahead(Compiler *c, int id, int k, int e, int *stm, int *ns) {
+  const NodeTable *nt = c->nt;
+  int hold = bo_may_act(c, e) || !fwd_stable_operand(c, e);
+  if (!hold && nt_kind(nt, e) == NK_LocalVariableReadNode) {
+    const char *vn = nt_str(nt, e, "name");
+    hold = fwd_subtree_writes(nt, nt_ref(nt, id, "arguments"), vn, 0, 0) || fwd_subtree_writes(nt, nt_ref(nt, id, "block"), vn, 0, 0);
+  }
+  if (!hold) return e;
+  int r = fwd_hoist_temp(c, id, k, e, stm, ns);
+  cls_fact_same(c, r, e);
+  return r;
+}
+/* The arms of a send share its receiver and its arguments, and one of those that is such a send itself is then under
+   each arm: a walk of the program went through the innermost of n nested ones once for each way to it, the arms to the
+   power of n. Where operand `last` of send id (0 the receiver, then the arguments, the `&expr` behind them) holds one,
+   the operands up to it run into temps ahead of the send, in order, and the arms share the temps' reads. */
+enum { DSA_TEMP = 1 << 12 };   /* (its temps' numbers, apart from those the forwards make for the same call) */
+static void dsend_hold_operands(Compiler *c, int id, int last) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, encl = c->nscope[id], argc = 0, ns = 0, slots = 5;
+  const int *v = nt_call_args(nt, id, &argc);
+  int *av = sp_xmalloc(sizeof(int) * (size_t)argc);
+  memcpy(av, v, sizeof(int) * (size_t)argc);
+  for (int k = 0; k < argc; k++) slots += fwd_arg_slots(nt, av[k]);
+  int *stm = sp_xmalloc(sizeof(int) * (size_t)slots);
+  int recv = nt_ref(nt, id, "receiver"), safe = recv >= 0 && nt_safe_nav(nt, id), r0 = recv, nilt = -1;
+  if (recv >= 0) recv = dsend_hold_ahead(c, id, DSA_TEMP, recv, stm, &ns);
+  if (recv != r0) nt_node_set_ref(nt, id, "receiver", recv);
+  if (!last || (safe && recv != r0)) {
+    comp_stamp_new_scope(c, base, encl);
+    fwd_wrap_call(c, id, stm, ns);
+    if (!last) { free(av); free(stm); return; }
+    id = stm[ns];   /* (the call now: the test reads the temp ahead of it) */
+  }
+  if (safe) {
+    nilt = fwd_new_call(nt, nt_clone_subtree(nt, recv), "nil?", -1);
+    nt_mark_builtin_call(nt, nilt);
+    nt_set_safe_nav(nt, id, 0);
+    ns = 0;
+  }
+  if (nt_kind(nt, av[0]) != NK_SplatNode) av[0] = dsend_hold_ahead(c, id, DSA_TEMP + 1, av[0], stm, &ns);
+  /* (a splat ahead of a held operand is copied, which may change its Array; an anonymous `*` has no name to change) */
+  else if (nt_ref(nt, av[0], "expression") >= 0) av[0] = fwd_arg_hoist(c, id, DSA_TEMP + 1, av[0], INT_MAX, 0, 1, stm, &ns);
+  for (int k = 1; k < argc && k <= last; k++)
+    av[k] = fwd_arg_hoist(c, id, DSA_TEMP + 1 + k, av[k], INT_MAX, 0, k < last || fwd_splat_expands(nt, av, argc, k), stm, &ns);
+  if (last == argc) {
+    int blk = nt_ref(nt, id, "block");
+    nt_node_set_ref(nt, blk, "expression", fwd_hoist_temp(c, id, DSA_TEMP + 1 + argc, nt_ref(nt, blk, "expression"), stm, &ns));
+  }
+  nt_node_set_arr(nt, nt_ref(nt, id, "arguments"), "arguments", av, argc);
+  comp_stamp_new_scope(c, base, encl);
+  fwd_wrap_call(c, id, stm, ns);
+  if (nilt >= 0) {
+    /* (`&.`: neither the name nor an argument runs for nil) */
+    int seq = nt_new_node(nt, "ParenthesesNode"), nilv = nt_new_node(nt, "NilNode");
+    nt_node_set_ref(nt, seq, "body", nt_ref(nt, id, "body"));
+    int one = mm_if_call(nt, id, nilt, nilv, seq, NULL), st = nt_new_node(nt, "StatementsNode");
+    nt_node_set_arr(nt, st, "body", &one, 1);
+    nt_node_set_ref(nt, id, "body", st);
+    comp_stamp_new_scope(c, base, encl);
+  }
+  free(av); free(stm);
+}
+/* Holds the operands of each send that has another send of a run-time name in its receiver or an argument */
+static int desugar_nested_sends(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, nnew = 0, nsend = 0, *par = NULL, *at = NULL, nat = 0, cat = 0;
+  for (int f = 0; send_family_names[f]; f++)
+    for (int id = an_calls_named_first(c, send_family_names[f]); id >= 0 && id < n0; id = an_calls_named_next(id))
+      if (dsend_runtime_name(nt, id)) { nsend++; nnew += !nt_int(nt, id, "dsa_seen", 0); }
+  if (!nnew) return 0;
+  if (nsend > 1) par = du_parent_map(nt);
+  for (int f = 0; send_family_names[f]; f++)
+    for (int id = an_calls_named_first(c, send_family_names[f]); id >= 0 && id < n0; id = an_calls_named_next(id)) {
+      if (!dsend_runtime_name(nt, id) || nt_int(nt, id, "dsa_seen", 0)) continue;
+      nt_node_set_int(nt, id, "dsa_seen", 1);
+      if (!par) continue;
+      /* the nearest such send around it, and the operand of that send it is in */
+      int p = id, up = par[id], op = -1;
+      for (; up >= 0 && nt_kind(nt, up) != NK_DefNode && !dsend_runtime_name(nt, up); up = par[p]) {
+        if (nt_kind(nt, up) == NK_ArgumentsNode) op = p;
+        p = up;
+      }
+      if (up < 0 || nt_kind(nt, up) == NK_DefNode) continue;
+      int argc = 0, last = -1, dn = 0;
+      const int *av = nt_call_args(nt, up, &argc);
+      nt_arr(nt, up, "dyn_send_arms", &dn);
+      if (dn > 0) continue;
+      if (p == nt_ref(nt, up, "receiver")) last = 0;
+      else if (p == nt_ref(nt, up, "arguments")) { for (int k = 1; k < argc; k++) if (av[k] == op) last = k; }
+      else if (p == nt_ref(nt, up, "block") && nt_kind(nt, p) == NK_BlockArgumentNode) last = argc;
+      if (last < 0) continue;
+      int in_defined = 0;
+      for (int q = par[up]; q >= 0 && !in_defined && nt_kind(nt, q) != NK_StatementsNode; q = par[q]) in_defined = nt_kind(nt, q) == NK_DefinedNode;
+      if (in_defined) continue;
+      int was = (int)nt_int(nt, up, "dsa_last", -1);
+      if (was < 0) { SP_VEC_ENSURE(at, cat, nat + 1, 8); at[nat++] = up; }
+      if (last > was) nt_node_set_int(nt, up, "dsa_last", last);
+    }
+  free(par);
+  for (int k = 0; k < nat; k++) dsend_hold_operands(c, at[k], (int)nt_int(nt, at[k], "dsa_last", 0));
+  free(at);
+  return nat > 0;
+}
 int desugar_dynamic_send(Compiler *c) {
   int changed = dsend_drop_vis_block(c);
+  changed |= desugar_nested_sends(c);
   dsn_memo_begin(c);
   changed |= desugar_dynamic_send_inner(c);
   dsn_memo_end(c);

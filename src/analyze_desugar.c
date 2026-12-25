@@ -9609,11 +9609,17 @@ static int enum_name_alias_checks(Compiler *c) {
    the body's default for the defs after it (and its `attr_accessor :n` defines n and n=), as `tap { public }` does (a block in the body shares the body's frame; the
    record places a lambda's body as a later one). Only a parameterless literal whose body holds a bare word and nothing
    a block reads differently is rewritten, and only as a statement of the body. */
+/* The block call n passes: -1 where it passes none, as `&nil` does */
+static int cvb_block_of(const NodeTable *nt, int n) {
+  int b = nt_ref(nt, n, "block");
+  int e = b >= 0 && nt_kind(nt, b) == NK_BlockArgumentNode ? nt_paren_single(nt, nt_ref(nt, b, "expression")) : -1;
+  return e >= 0 && nt_kind(nt, e) == NK_NilNode ? -1 : b;
+}
 /* st is `-> { ... }.call` or `proc { ... }.call` (lambda { }) whose body cvb_scan accepts: the block, else -1;
    *lam is the lambda literal, or -1 for a proc. */
 static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   *lam = -1;
-  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "block") >= 0 || nt_ref(nt, st, "arguments") >= 0) return -1;
+  if (nt_kind(nt, st) != NK_CallNode || cvb_block_of(nt, st) >= 0 || nt_ref(nt, st, "arguments") >= 0) return -1;
   const char *cn = nt_str(nt, st, "name");
   /* (`(proc { private }).call`: the literal in parentheses is the literal) */
   int r = nt_paren_single(nt, nt_ref(nt, st, "receiver"));
@@ -9706,6 +9712,8 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) { *call_par = par; return n; }
   switch (nt_kind(nt, n)) {
     case NK_CallNode:
+      /* (`nil&.foo(-> { private }.call)` runs no argument) */
+      if (nt_safe_nav(nt, n) && nt_kind(nt, nt_paren_single(nt, nt_ref(nt, n, "receiver"))) == NK_NilNode) return -1;
       /* (a call with a block runs its receiver and arguments first, once, in order: `(-> { private }.call).tap { }`;
          its block is no operand) */
       if (nt_ref(nt, n, "block") >= 0) {
@@ -9842,7 +9850,8 @@ static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
       return -1;
   }
   int ch;
-  int blk = k == NK_CallNode ? nt_ref(nt, n, "block") : -1, args = k == NK_CallNode && nt_safe_nav(nt, n) ? nt_ref(nt, n, "arguments") : -1;
+  int blk = k == NK_CallNode ? cvb_block_of(nt, n) : -1;
+  int args = k == NK_CallNode && nt_safe_nav(nt, n) ? nt_ref(nt, n, "arguments") : -1;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
     if (ch != blk && (f = cvb_stored_word(c, body, bb, i, ch)) != -1) w = ch == args ? -2 : f;
   if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) w = -2;   /* (`l.call.tap(&q)`: q may hold a word) */
@@ -71914,9 +71923,20 @@ static int cpv_same_int(const NodeTable *nt, int a, int b) {
   if (x || y) return x && y && sp_streq(x, y);
   return nt_int(nt, a, "value", 0) == nt_int(nt, b, "value", 0);
 }
-/* May a call write a constant (`Object.const_set(:K, J)`)? */
-static int bsv_const_calls(Compiler *c) {
-  return an_calls_named_first(c, "const_set") >= 0 || an_calls_named_first(c, "remove_const") >= 0;
+/* May a call write a constant named in the read x (`Object.const_set(:K, J)`)? One with another literal name does not. */
+static int bsv_const_calls(Compiler *c, int x) {
+  static const char *const by[] = { "const_set", "remove_const" };
+  const NodeTable *nt = c->nt;
+  for (int k = 0; k < 2; k++)
+    for (int id = an_calls_named_first(c, by[k]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0; const int *av = nt_call_args(nt, id, &an);
+      NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+      const char *nm = ak == NK_SymbolNode || ak == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;
+      if (!nm) return 1;
+      for (int p = x; p >= 0; p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_paren_single(nt, nt_ref(nt, p, "parent")) : -1)
+        if (hd_named(nt, p, nm)) return 1;
+    }
+  return 0;
 }
 /* The part call v picks out of the Array or Hash literal lit by a literal index or key, or -1 */
 static int cpv_pick_from(Compiler *c, int v, int lit) {
@@ -72024,7 +72044,7 @@ static int bsv_written(Compiler *c, int body, const int *bb, int *i, int x, int 
                   !(nt_kind_traits(nt_kind(nt, nt_ref(nt, val, "receiver"))) & NTK_READ))) return -1;
   *kept = 1;
   *i = at;
-  if (cst && bsv_const_calls(c)) return -1;
+  if (cst && bsv_const_calls(c, x)) return -1;
   if (!cst) return bsv_local_uses(nt, body, w, nm, kept) ? val : -1;
   const int *par = nt_parents(nt);
   for (int id = 0; par && id < nt->count; id++) if (!bsv_use(nt, id, par[id], w, nm, 1, kept)) return -1;
@@ -72095,7 +72115,7 @@ int desugar_local_class_eval_recv(Compiler *c) {
     int kept = 1, one = 1;
     const char *vn = nt_kind(nt, v) != NK_SelfNode ? nt_str(nt, v, "name") : NULL;
     for (int x = 0; vn && one && x < nt->count; x++) one = nt_is_const_ref_kind(nt_kind(nt, x)) || bsv_use(nt, x, -1, -1, vn, 1, &kept);
-    if (!one || (vn && bsv_const_calls(c))) continue;
+    if (!one || (vn && bsv_const_calls(c, v))) continue;
     nt_node_set_ref(nt, id, "receiver", nt_clone_subtree(nt, v));
     changed = 1;
   }

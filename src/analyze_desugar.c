@@ -30124,6 +30124,13 @@ static int sbwi_deferred(Compiler *c, int id, int n0) {
   return src >= 0 && program_defines_name(c->nt, n0, "sort_by") && infer_type(c, src) != TY_UNKNOWN &&
          !sort_by_is_own(c, src);
 }
+/* ... or one whose receiver a later round may still type: the passes that would take the each_with_index for
+   themselves leave it whole */
+int sbwi_waits(Compiler *c, int id, int n0) {
+  int blk, wi_off, src = sbwi_site(c->nt, id, &blk, &wi_off);
+  if (src < 0 || !program_defines_name(c->nt, n0, "sort_by")) return 0;
+  return infer_type(c, src) == TY_UNKNOWN ? g_infer_optimistic : !sort_by_is_own(c, src);
+}
 static int sbwi_lower(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blk, wi_off;
@@ -44176,6 +44183,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       int ce = cb >= 0 && nt_kind(nt, cb) == NK_BlockArgumentNode ? nt_ref(nt, cb, "expression") : -1;
       if (ce >= 0 && nt_kind(nt, ce) != NK_SymbolNode && infer_type(c, ce) == TY_UNKNOWN) continue;
     }
+    /* (a sort_by.each_with_index { }, which its own lowering takes: desugar_hash_iter_with_index) */
+    if (sp_streq(name, "each_with_index") && sbwi_waits(c, id, n0)) continue;
     TyKind rt = infer_type(c, recv);
     /* a reopened Enumerable's method of a name an Array, Hash or Range takes from Enumerable is
        the call's, with or without a block: the typed emitters' blockless

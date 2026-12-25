@@ -1506,7 +1506,12 @@ void emit_kw_flag(Compiler *c, int node, Buf *out);
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
 int  method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
-void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b);
+void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b);
+/* The arguments of call id, which a raise refuses, evaluated in order as statements into ops, and the expression
+   that lists them for NoMethodError#args into stage. 0, with nothing written, for a forwarded list. */
+int  emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage);
+/* emit_poly_vis_precheck of a setter, its value held in _t<tval>. */
+void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b);
 void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
 /* The per-class `case` arms that store `src` into each candidate class's
    `base` writer slot through the object pointer text `objp` (codegen_stmt.c).
@@ -3382,6 +3387,8 @@ typedef struct BoxedTemps BoxedTemps;
 void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_form(int node, int t, int optional);
 int view_bind_temp_read(int node, const char *reader, int t);
+/* Bind node, a copy of node `of`, as `of` is bound; nothing where it is not. */
+void view_bind_as(int node, int of);
 void view_unbind(int n);
 /* Newest binding of this exact node, or -1. Valid until the view changes. */
 int view_slot_for(int node);
@@ -3781,6 +3788,7 @@ void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, B
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);
 int emit_poly_call(Compiler *c, int id, Buf *b);
+int str_pattern_always_wrong(Compiler *c, int node);
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b);
 int diagnose_eval_call(Compiler *c, int id);
 int diagnose_unsupported_call(Compiler *c, int id);

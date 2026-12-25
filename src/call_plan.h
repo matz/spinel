@@ -56,6 +56,10 @@ extern int g_range_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);
+/* Does the program give Range an each or a to_a of its own? The runtime's walks of a Range of Times or objects
+   would not run it, so those two kinds are then not reopened. */
+extern int g_range_walk_owned;
+int ty_range_boxed_kind(TyKind t);   /* a Range, not of Integers, the reopening's methods may run */
 /* Does the reopening's method of `name`, which call id finds on Range, run a Range of kind rk (Strings or Floats)
    with self boxed: a name CRuby's Range has no method of, or, for a Range of Strings, `sum` defined in Range itself
    (not through a module), whose super is the Array's over to_a (BSP_ELEMENTS)? Another name CRuby's Range answers
@@ -1415,6 +1419,9 @@ int cplan_raise_initialize(Compiler *c, int id);
    an exception class at run time (not a constant naming one)? Its arm for
    each exception class runs cplan_new_arm_initialize's initialize. */
 int cplan_raise_class_value(Compiler *c, int id);
+/* Does the constant at node hold its class as a value the analysis does not name (`E = pick(classes)`)? A raise of
+   it then reads the value, as for a local: the constant's name is no class. */
+int cplan_raise_const_value(Compiler *c, int node);
 /* Is call id an explicit call of initialize (`o.initialize`, the
    `o.send(:initialize)` desugared to it, a bare `initialize` in an
    instance method) that binds — or on a boxed receiver, may reach — an
@@ -3917,6 +3924,9 @@ int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWor
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
 int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm);
+/* ...and an instance method nm: every def of it is in the body of a method no call reaches, and nothing else (an
+   alias, a define_method, an accessor, a method_missing) makes it */
+int cplan_method_never_defined(Compiler *c, const char *nm);
 /* Is module m's instance-method list (`Mod.instance_methods`, `Mod.instance_methods(false)`, their public, private and
    protected forms) listable ahead of time: the module and the modules it includes are defined by `module` bodies
    and mix in nothing but each other through statements of the body itself, no two of them that are not one
@@ -4124,6 +4134,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
                                        int argc, const int *argv, int force_ia);
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
+int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
 
 /* Settled runtime protocol/hook dispatch target for a program class:
    `mi` is the callable method scope (-1 for none), `def_class` the defining

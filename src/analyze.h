@@ -67,6 +67,8 @@ int poly_cls_value_reaches(Compiler *c, int call, int k);
    capture inherited a root. The dispatch (poly_cls_value_cands) and the
    call's type (an_class_concrete) both ask it, so they take the same arms. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi);
+/* May program class k be held in a value, and has it its try_convert from bn (String, Array or Hash) above it alone? */
+int try_convert_inherits(Compiler *c, int k, const char *bn);
 /* A class method of `name` on one of the Class values the boxed receiver of
    `call` holds, as far as the walk bounds them (poly_cls_value_reaches): a
    String face then answers only part of the call, and the call's type meets
@@ -2373,6 +2375,7 @@ const char *method_sym_arg(Compiler *c, int node);   /* :sym arg name, or NULL *
 int is_method_obj_call(Compiler *c, int node);        /* is node a method(:sym) call? */
 int method_value_leaves_or_nil(Compiler *c, int mi, int *out, int cap); /* the values a method may answer, a nil adding none; -1 when unknown */
 int method_obj_target_mi(Compiler *c, int node);      /* target method scope idx, or -1 */
+int method_bound_copy(Compiler *c, int node, int mi);   /* mi, or the copy a bound object runs */
 /* A `method(:sym)` on self (bare or `self.`) in an instance method, or on a local's or an
    ivar's read holding an object of the program's: the subclasses of the receiver's class on
    whose instances sym binds another method than the capture's own target

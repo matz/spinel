@@ -522,11 +522,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
     return;
   }
-  /* a Regexp, Rational or Complex where the program reopens its inspect
+  /* a Regexp, Rational, Complex or Proc where the program reopens its inspect
      (Object's method under the class's guard): printed boxed, which runs it
      through the display hook, rooted for the call */
-  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX) &&
-      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : "Complex", 1)) {
+  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_PROC || t == TY_CURRY) &&
+      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : "Proc", 1)) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -6869,6 +6869,11 @@ static int emit_pm_bind_container_poly(Compiler *c, PmCx *px, int spat, const ch
 static void emit_pm_bind_pattern(Compiler *c, PmCx *px, int pat, const char *src_poly, int indent, Buf *b, Scope *sc) {
   const NodeTable *nt = c->nt;
   NodeKind pk = nt_kind(nt, pat);
+  if (pk == NK_LocalVariableTargetNode) {
+    const char *lnm = nt_str(nt, pat, "name");
+    if (lnm) emit_pm_typed_assign(c, sc, lnm, src_poly, b, indent);
+    return;
+  }
   /* A top-level `<pattern> => name` binds the whole scrutinee to name, then
      recurses into the inner pattern. */
   if (pk == NK_CapturePatternNode) {
@@ -6878,7 +6883,7 @@ static void emit_pm_bind_pattern(Compiler *c, PmCx *px, int pat, const char *src
       const char *lnm = nt_str(nt, tgt, "name");
       if (lnm) emit_pm_typed_assign(c, sc, lnm, src_poly, b, indent);
     }
-    emit_pm_bind_container_poly(c, px, nt_ref(nt, pat, "value"), src_poly, indent, b, sc);
+    emit_pm_bind_pattern(c, px, nt_ref(nt, pat, "value"), src_poly, indent, b, sc);
     return;
   }
   emit_pm_bind_container_poly(c, px, pat, src_poly, indent, b, sc);
@@ -7000,7 +7005,7 @@ static void emit_pm_bind_hash_poly(Compiler *c, PmCx *px, int pat, const char *h
     buf_printf(b, ", &_t%d);\n", tf);
     char ve[24]; snprintf(ve, sizeof ve, "_t%d", tv);
     if (lnm) emit_pm_typed_assign(c, sc, lnm, ve, b, indent + 1);
-    if (sub >= 0) emit_pm_bind_container_poly(c, px, sub, ve, indent + 1, b, sc);
+    if (sub >= 0) emit_pm_bind_pattern(c, px, sub, ve, indent + 1, b, sc);
     emit_indent(b, indent); buf_puts(b, "}\n");
   }
   /* `**rest`: a copy of the hash without the listed keys */
@@ -7780,6 +7785,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     int arm_guard = -1, arm_guard_negate = 0;
     pat = pm_unwrap_guard(nt, pat, &arm_guard, &arm_guard_negate);
     pk = nt_kind(nt, pat);
+    /* `P => a => b` matches as P alone; the names are bound once it has */
+    int caps = pat;
+    while (pk == NK_CapturePatternNode) {
+      pat = nt_ref(nt, pat, "value");
+      pk = nt_kind(nt, pat);
+    }
     if (pk == NK_NONE) continue;
 
     emit_indent(b, indent); buf_puts(b, "{\n");
@@ -8214,6 +8225,12 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     int guard = arm_guard;
     int array_pat = -1;
 
+    for (int cp = caps; cp >= 0 && nt_kind(nt, cp) == NK_CapturePatternNode; cp = nt_ref(nt, cp, "value")) {
+      int tgt = nt_ref(nt, cp, "target");
+      if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
+        emit_pattern_bind(c, id, pred, nt_str(nt, tgt, "name"), pt, t, body_indent, b);
+    }
+
     if (pk == NK_LocalVariableTargetNode) {
       const char *lnm = nt_str(nt, pat, "name");
       emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
@@ -8233,17 +8250,6 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         }
       }
     }
-    else if (pk == NK_CapturePatternNode) {
-      int tgt = nt_ref(nt, pat, "target");
-      if (tgt >= 0 &&
-          nt_kind(nt, tgt) == NK_LocalVariableTargetNode) {
-        const char *lnm = nt_str(nt, tgt, "name");
-        emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
-      }
-      int val = nt_ref(nt, pat, "value");
-      if (val >= 0 && nt_kind(nt, val) == NK_ArrayPatternNode)
-        array_pat = val;
-    }
     else if (pk == NK_ArrayPatternNode) {
       array_pat = pat;
     }
@@ -8262,33 +8268,38 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
           int key = nt_ref(nt, elms[i], "key");
           int vpat = nt_ref(nt, elms[i], "value");
           if (key < 0) continue;
+          /* a typed value's `=> a => b` binds each name in turn (a boxed one's chain is walked below) */
+          for (int vp = vpat, one = 1; one || vp >= 0; one = 0,
+               vp = hvt != TY_POLY && vp >= 0 && nt_kind(nt, vp) == NK_CapturePatternNode &&
+                    pm_target_name(nt, nt_ref(nt, vp, "value")) ? nt_ref(nt, vp, "value") : -1) {
           /* resolve the bound local name: shorthand uses the key symbol */
           const char *lnm = NULL;
           int vsub = -1;   /* nested container value pattern to descend into */
-          if (vpat < 0 || (nt_kind(nt, vpat) == NK_ImplicitNode)) {
+          if (vp < 0 || (nt_kind(nt, vp) == NK_ImplicitNode)) {
             if (nt_kind(nt, key) == NK_SymbolNode) lnm = nt_str(nt, key, "value");
           }
-          else if (nt_kind(nt, vpat) == NK_LocalVariableTargetNode) {
-            lnm = nt_str(nt, vpat, "name");
+          else if (nt_kind(nt, vp) == NK_LocalVariableTargetNode) {
+            lnm = nt_str(nt, vp, "name");
           }
-          else if (nt_kind(nt, vpat) == NK_CapturePatternNode) {
-            int tgt = nt_ref(nt, vpat, "target");
+          else if (nt_kind(nt, vp) == NK_CapturePatternNode) {
+            int tgt = nt_ref(nt, vp, "target");
             if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
               lnm = nt_str(nt, tgt, "name");
-            vsub = nt_ref(nt, vpat, "value");
+            vsub = nt_ref(nt, vp, "value");
           }
-          else vsub = vpat;
+          else vsub = vp;
           /* a nested container value ({a: {b:}}, {data: [*, y, *]}) binds its
              inner names from the fetched value through the poly binders */
           if (vsub >= 0 && hvt == TY_POLY && nt_type(nt, vsub) &&
               (nt_kind(nt, vsub) == NK_HashPatternNode ||
                nt_kind(nt, vsub) == NK_ArrayPatternNode ||
-               nt_kind(nt, vsub) == NK_FindPatternNode)) {
+               nt_kind(nt, vsub) == NK_FindPatternNode || nt_kind(nt, vsub) == NK_CapturePatternNode ||
+               nt_kind(nt, vsub) == NK_LocalVariableTargetNode)) {
             Buf vg; memset(&vg, 0, sizeof vg);
             buf_printf(&vg, "sp_%sHash_get(_t%d, ", hn, arm_t);
             emit_hash_key(c, key, ty_hash_key(arm_pt), &vg); buf_puts(&vg, ")");
             emit_indent(b, body_indent); buf_puts(b, "{\n");
-            emit_pm_bind_container_poly(c, px, vsub, vg.p, body_indent + 1, b, hsc);
+            emit_pm_bind_pattern(c, px, vsub, vg.p, body_indent + 1, b, hsc);
             emit_indent(b, body_indent); buf_puts(b, "}\n");
             free(vg.p);
           }
@@ -8321,6 +8332,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
             emit_indent(b, body_indent);
             pm_bind_lhs(c, id, lnm, b); buf_printf(b, "sp_%sHash_get(_t%d, ", hn, arm_t);
             emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
+          }
           }
         }
         /* `**rest`: copy every pair whose key is not among the listed ones */
@@ -8420,14 +8432,16 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
       const int *posts = nt_arr(nt, array_pat, "posts", &npost);
       for (int i = 0; i < apn; i++) {
         /* `Class => x`: the class check ran in the arm condition; bind x */
-        const char *lnm = pm_target_name(nt, reqs[i]);
-        if (!lnm) continue;
+        for (int el = reqs[i]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+        const char *lnm = pm_target_name(nt, el);
+        if (!lnm) break;
         emit_indent(b, body_indent);
         pm_bind_lhs(c, id, lnm, b);
         LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
         char gx[64]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, %dLL", arm_t, i);
         emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
         buf_puts(b, ";\n");
+        }
       }
       if (rest_nid >= 0 &&
           nt_kind(nt, rest_nid) == NK_SplatNode) {
@@ -8453,14 +8467,16 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
       }
       /* posts bind from the tail: post j is at index len - (npost - j). */
       for (int j = 0; j < npost; j++) {
-        const char *lnm = pm_target_name(nt, posts[j]);
-        if (!lnm) continue;
+        for (int el = posts[j]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+        const char *lnm = pm_target_name(nt, el);
+        if (!lnm) break;
         emit_indent(b, body_indent);
         pm_bind_lhs(c, id, lnm, b);
         LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
         char gx[80]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, _t%d->len - %lldLL", arm_t, arm_t, (long long)(npost - j));
         emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
         buf_puts(b, ";\n");
+        }
       }
       }
     }
@@ -15200,6 +15216,7 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
         const char *qn = class_ruby_name(c, uci);
         if (qn) ename = qn;
       }
+      else if (class_is_exc_reopen(c, rci)) ename = c->classes[rci].name;   /* (`X = KeyError; rescue X`) */
       /* use hierarchy-aware check for exception classes */
       int is_exc_cls = (ename && is_exc_name(ename)) ||
                        (uci >= 0 && class_is_exc_subclass(c, uci));
@@ -18046,7 +18063,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
     TyKind cvt = c->classes[cid].cvar_types[cx];
     emit_indent(b, indent);
     emit_cvar_set_flag(c, cid, nm, 0, b);
-    buf_printf(b, "cvar_%s_%s = ", c->classes[cid].name, nm + 2);
+    buf_printf(b, "cvar_%s_%s = ", comp_class_sym(&c->classes[cid]), nm + 2);
     if (cvar_is_oint(c, cid, cx)) masgn_conv_o(c, cvt, vt, val, b);
     else masgn_conv_h(c, id, cvt, h.r.handle, vt, vt_h, val, b);
     buf_puts(b, ";\n");
@@ -18219,7 +18236,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
         else buf_puts(b, "sp_box_nil()");
       }
       else buf_puts(b, val);
-      buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
+      buf_puts(b, "; "); emit_setter_vis_precheck(c, tgt, tv, at, at_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -20253,7 +20270,7 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       if (cv_idx < 0) { unsupported(c, id, "multiple assignment class variable target unregistered"); continue; }
       emit_indent(b, indent);
       emit_cvar_set_flag(c, cv_cid, cnm, 0, b);
-      buf_printf(b, "cvar_%s_%s = ", c->classes[cv_cid].name, cnm + 2);
+      buf_printf(b, "cvar_%s_%s = ", comp_class_sym(&c->classes[cv_cid]), cnm + 2);
       TyKind cvt = cvh.r.as_ty;
       TyKind valt = tmpts ? tmpts[i] : repr_as_ty(c, els[i]);
       if (cvt == TY_POLY && valt != TY_POLY) emit_boxed_tmp_h(c, valt, tmpts_h ? tmpts_h[i] : 0, tmps[i], b);
@@ -21109,7 +21126,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
-            buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
+            buf_puts(b, " "); emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
             buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -21397,7 +21414,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       }
       cls_slot = 1;
       emit_indent(b, indent);
-      buf_printf(b, "civ_%s_%s = ", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
+      buf_printf(b, "civ_%s_%s = ", comp_class_sym(&c->classes[g_cg.self.class_body_id]), iv_c(nm + 1));
     }
     /* Top-level method (class_id<0, not cmethod): use Toplevel pseudo-class global. */
     else if (cws && cws->class_id < 0 && !cws->is_cmethod &&
@@ -21412,7 +21429,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
       emit_indent(b, indent);
       if (cws && cws->is_cmethod && cws->class_id >= 0) {
         cls_slot = 1;
-        buf_printf(b, "civ_%s_%s = ", c->classes[cws->class_id].name, iv_c(nm + 1));
+        buf_printf(b, "civ_%s_%s = ", comp_class_sym(&c->classes[cws->class_id]), iv_c(nm + 1));
       }
     }
     const char *vty = nt_type(nt, v);
@@ -23664,7 +23681,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           int an = 0;
           const int *av = sn ? call_args(nt, st, &an) : NULL;
           if (sn && an == 0 && sp_streq(sn, "public")) continue;
-          if (nt_kind(nt, st) == NK_NilNode) continue;
+          if (nt_kind(nt, st) == NK_NilNode || nt_int(nt, st, "sg_included", 0)) continue;
           if (sn && an == 1 && (sp_streq(sn, "private") || sp_streq(sn, "protected"))) st = av[0];
           if (nt_kind(nt, st) != NK_DefNode || nt_ref(nt, st, "receiver") >= 0) {
             unsupported_feature(c, stmts[k], "`class << obj` with a statement other than `def`, `private def` "
@@ -24003,6 +24020,29 @@ static void emit_protected_stmt(Compiler *c, int id, Buf *b, int indent, NodeKin
   }
 }
 
+/* Does parenthesized statement x hold, as its last statement (a version flag's write may stand ahead), a define_method or define_singleton_method
+   call, or a conditional, in parentheses or not, one of whose branches does (`(c ? (define_method(:m) { }) : nil)`)? */
+static int paren_holds_definer(const NodeTable *nt, int x, int depth) {
+  if (x < 0 || depth > 8) return 0;
+  NodeKind k = nt_kind(nt, x);
+  if (k == NK_ParenthesesNode) {
+    int pb = nt_ref(nt, x, "body"), pn = 0;
+    const int *pv = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    return pn >= 1 && paren_holds_definer(nt, pv[pn - 1], depth + 1);
+  }
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, x, "name");
+    return depth > 0 && (is_define_method_name(nm) || is_define_singleton_method_name(nm));
+  }
+  if (k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode) {
+    int st = nt_ref(nt, x, "statements"), sn = 0;
+    const int *sv = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
+    if (sn == 1 && paren_holds_definer(nt, sv[0], depth + 1)) return 1;
+    int alt = k == NK_IfNode ? nt_ref(nt, x, "subsequent") : k == NK_UnlessNode ? nt_ref(nt, x, "else_clause") : -1;
+    return depth > 0 && alt >= 0 && paren_holds_definer(nt, alt, depth + 1);
+  }
+  return 0;
+}
 static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
@@ -24028,6 +24068,13 @@ static void emit_stmt_node(Compiler *c, int id, Buf *b, int indent) {
       int before_others = 0;
       for (int q = 0; q + 1 < un && !before_others; q++) before_others = uv[q] == id;
       if (before_others && pn == 1 && (nt_kind(nt, pv[0]) == NK_IfNode || nt_kind(nt, pv[0]) == NK_UnlessNode)) {
+        emit_stmts(c, pb, b, indent);
+        return;
+      }
+      /* (nor does a define_method in parentheses, `(define_method(:m) { })`, or a conditional there one of
+         whose branches is one, a statement whose value goes unread like the bare call's: the statement
+         form makes the method) */
+      if (paren_holds_definer(nt, id, 0)) {
         emit_stmts(c, pb, b, indent);
         return;
       } }

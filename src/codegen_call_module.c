@@ -1753,6 +1753,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"stat", MOD_LIT0, 0, 0, "sp_gc_stat()", 0}, {"total_time", MOD_LIT0, 0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))", 0},
       {"count", MOD_LIT0, 0, 0, "((sp_int)sp_gc_cycle)", 0}, {"start", GCOP_START_KW, 1, 1, NULL, 0},
       {"stat", GCOP_STAT_KEY, 1, 1, NULL, 0},
+      {"enable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(0))", 0}, {"disable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(1))", 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_gc_arms, name, argc);
     if (arm) {

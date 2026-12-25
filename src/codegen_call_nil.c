@@ -1268,7 +1268,9 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
   char rtext[32] = "";
   emit_nil_target_head_r(c, id, &hb, "", 0, 0, &mark, &held, rtext, sizeof rtext);
   size_t pre0 = g_pre ? g_pre->len : 0;
-  Buf cb = {0}, nb = {0};
+  Buf cb = {0}, nb = {0}, nops = {0}, nstage = {0};
+  /* (the arguments, held ahead of the test, for the raise's #args) */
+  if (nil_private) emit_call_args_stage(c, id, &nops, &nstage);
   int vt = view_push_nil_tested(c, r, 1);
   /* the two are the arms of a choice on the receiver, as a dispatch
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
@@ -1295,7 +1297,11 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     else if (want.kind == RK_PTR && c_type_name(want.as_ty) == NULL && !ty_is_object(want.as_ty)) buf_puts(&pv, default_value_from_compiler(c, want.as_ty));
     else if (want.kind == RK_PTR) { buf_puts(&pv, "(("); emit_ctype(c, want.as_ty, &pv); buf_puts(&pv, ")NULL)"); }
     else buf_puts(&pv, default_value_from_compiler(c, want.as_ty));
-    buf_printf(&nb, "(sp_exc_stage_recv(sp_box_nil()), sp_raise_cls(\"NoMethodError\", \"%s method '%s' called for nil\"), %s)",
+    /* (the list, in a statement expression of its own where the arguments are statements) */
+    buf_puts(&nb, "(");
+    if (nops.len) buf_printf(&nb, "({ %s%s; }), ", nops.p, nstage.p);
+    else if (nstage.len) buf_printf(&nb, "%s, ", nstage.p);
+    buf_printf(&nb, "sp_exc_stage_recv(sp_box_nil()), sp_raise_cls(\"NoMethodError\", \"%s method '%s' called for nil\"), %s)",
                cvis == SP_VIS_PROTECTED ? "protected" : "private", nt_str(nt, id, "name"), pv.p);
     free(pv.p);
   }
@@ -1341,7 +1347,7 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
     buf_printf(b, "(%s)", vb.p);
   }
   else buf_printf(b, "({ %s%s; })", hb.p ? hb.p : "", vb.p);
-  free(hb.p); free(cb.p); free(nb.p); free(nv.p); free(rb.p); free(vb.p);
+  free(hb.p); free(cb.p); free(nb.p); free(nv.p); free(rb.p); free(vb.p); free(nops.p); free(nstage.p);
   return 1;
 }
 

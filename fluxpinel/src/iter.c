@@ -1566,6 +1566,25 @@ static int fx_enum_include(sp_RbVal r, sp_RbVal x, sp_RbVal *out) {
   return 1;
 }
 
+/* Whether the prelude's Enumerable takes the call: the block, or the pattern
+   of any? and its kin, then runs inside each. A count of arguments it has no
+   method for stays with the Array of the values (max(2), count(x)). */
+static int fx_enum_streams(const char *name, int argc, const FxBlock *blk) {
+  if (FX_IS("any?") || FX_IS("all?") || FX_IS("none?") || FX_IS("one?")) return argc <= 1;
+  if (!blk) return 0;
+  if (FX_IS("each_with_index") || FX_IS("each_entry")) return 1;
+  if (FX_IS("each_with_object")) return argc == 1;
+  /* (in bytecode these take several times the CPU of the walk in C) */
+  if (FX_IS("flat_map") || FX_IS("collect_concat") || FX_IS("group_by") ||
+      FX_IS("each_slice") || FX_IS("each_cons") || FX_IS("drop_while"))
+    return 0;
+  if (FX_IS("cycle") || FX_IS("sum") || FX_IS("inject") || FX_IS("reduce") ||
+      FX_IS("find") || FX_IS("detect"))
+    return argc <= 1;
+  if (FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by")) return 0;
+  return argc == 0;
+}
+
 /* The methods of Enumerable on an object whose class includes Enumerable
    and defines each, but not the method. A method that can stop early
    (first, take, find, include?, find_index, take_while) stops the each;
@@ -1621,6 +1640,34 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   /* (an Enumerator of the Array of the values would not be one over r) */
   if (!blk && FX_IS("each_with_object")) return 0;
   SP_GC_ROOT_RBVAL(r);
+  /* The Array of the values has no Enumerator of partition and group_by over r, and an object with no size may
+     have an each with no end. */
+  sp_RbVal slice_size;
+  if (!blk && !bound) {
+    int plain = argc == 0 && fx_enum_blockless_enumerator(name, argc);
+    if (FX_IS("each_slice") || FX_IS("each_cons")) {
+      if (argc != 1)
+        sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1)", argc));
+      /* (the size converts once, and a bad one raises at the call) */
+      slice_size = sp_box_int(sp_poly_arg_int_chk(argv[0]));
+      argv = &slice_size;
+      fx_send(sp_box_poly_array(sp_PolyArray_new()), name, 1, argv);
+    }
+    int regroup = argc == 0 && (FX_IS("partition") || FX_IS("group_by"));
+    if (regroup || plain) {
+      int sized = fx_find_method(fx_lookup_class(r), sp_sym_intern("size")) != NULL;
+      if (regroup || !sized) {
+        sp_RbVal call = sp_box_sym(sp_sym_intern(name));
+        *out = fx_to_enum(r, 1, &call);
+        /* (the Enumerator's size is the receiver's, where it has one) */
+        if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
+        return 1;
+      }
+    }
+  }
+  if (fx_enum_streams(name, argc, blk) && fx_enum_helpers_builtin() &&
+      fx_prelude_enum_call(r, name, argc, argv, blk, out))
+    return 1;
   FxEnumWalk w = { .mode = FX_EN_COLLECT, .limit = -1, .arg = sp_box_nil(), .found = sp_box_nil() };
   w.acc = sp_PolyArray_new();
   SP_GC_ROOT(w.acc);

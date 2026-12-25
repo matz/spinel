@@ -8346,7 +8346,7 @@ int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   }
   return 0;
 }
-static int str_pattern_always_wrong(Compiler *c, int node) {
+int str_pattern_always_wrong(Compiler *c, int node) {
   TyKind t = repr_as_ty(c, node);
   if (t == TY_REGEX || t == TY_NIL || ty_is_untyped(t)) return 0;
   if (t == TY_BOOL) return 1;
@@ -9030,6 +9030,29 @@ static int str_arms_byte_search(Compiler *c, Buf *b, const char *name, int argc,
     if (argc == 2) emit_int_expr(c, argv[1], b);
     else if (reverse) buf_printf(b, "(sp_int)sp_str_byte_len(_t%d)", ts);
     else buf_puts(b, "0");
+    buf_puts(b, "); })");
+  }
+  else if (str_needle_p(c, argv[0]) || ty_no_string_arg(repr_as_ty(c, argv[0]))) {
+    int str = repr_as_ty(c, argv[0]) == TY_STRING;
+    if (str && (argc == 1 || !subtree_has_side_effect(c, argv[1]))) {
+      buf_printf(b, "sp_str_%s%s(%s, ", name, argc == 2 ? "_from" : "", r);
+      emit_str_expr(c, argv[0], b);
+      if (argc == 2) { buf_puts(b, ", "); emit_int_expr(c, argv[1], b); }
+      buf_puts(b, ")");
+      return 1;
+    }
+    /* C leaves the order of a call's operands open: the receiver, the needle and the offset go into temps, and the
+       needle is converted last, past the offset's own conversion and checks, as CRuby's */
+    int tr = ++g_tmp, tn = ++g_tmp, to = ++g_tmp;
+    buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); ", tr, r, tr);
+    if (str) { buf_printf(b, "const char *_t%d = ", tn); emit_str_expr(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tn); }
+    else { buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[0], b); buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn); }
+    if (argc == 2) { buf_printf(b, "sp_int _t%d = ", to); emit_int_expr(c, argv[1], b); buf_puts(b, "; "); }
+    buf_printf(b, "sp_str_%s%s(_t%d, ", name, argc == 2 ? "_from" : "", tr);
+    if (str) buf_printf(b, "_t%d", tn);
+    else if (argc == 2) buf_printf(b, "sp_str_byte_needle(_t%d, _t%d, %d, _t%d)", tr, to, reverse, tn);
+    else buf_printf(b, "sp_poly_arg_str_chk(_t%d)", tn);
+    if (argc == 2) buf_printf(b, ", _t%d", to);
     buf_puts(b, "); })");
   }
   /* (any other value converts, or raises, as index's needle does) */
@@ -13423,7 +13446,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
         char head[200]; snprintf(head, sizeof head, "undefined method '%s' for an instance of ", name);
         buf_puts(b, "(sp_raise_cls(\"NoMethodError\",");
         if (!anon_class_text(c, cid, NULL, head, b)) buf_printf(b, "\"%s%s\"", head, c->classes[cid].name);
-        buf_printf(b, "),%s)", ret_ty == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, ret_ty));
+        buf_printf(b, "),%s)", ret_ty == TY_RANGE ? "(sp_Range){0}" : ret_ty == TY_UNKNOWN ? "sp_box_nil()" : default_value_from_compiler(c, ret_ty));
       }
       return 1;
     }
@@ -16805,6 +16828,12 @@ static int emit_face_switch(Compiler *c, int id, unsigned own, Buf *b) {
       emit_face_kind_test(kind, box, &arms);
       buf_printf(&arms, " || (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE))", box, box);
     }
+    /* (the Enumerable arm takes a Range of objects too: one with an arm of its own here keeps it) */
+    else if (kind == PF_ENUM && (own & PF_ORANGE)) {
+      buf_puts(&arms, "(");
+      emit_face_kind_test(kind, box, &arms);
+      buf_printf(&arms, " && !(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OBJ_RANGE))", box, box);
+    }
     else emit_face_kind_test(kind, box, &arms);
     buf_puts(&arms, " { ");
     if (pre.p) buf_puts(&arms, pre.p);
@@ -18009,7 +18038,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          raises before the switch, as the statement's does (the dispatch's
          builtin default re-entering this call ran its own: g_pd_skip) */
       buf_puts(b, " ");
-      if (g_arm.pd_skip != id) emit_poly_vis_precheck(c, id, tv, b);
+      if (g_arm.pd_skip != id) emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -18409,12 +18438,12 @@ static ClassIvarSlot class_ivar_slot(Compiler *c, int k, const char *sym, char *
   HolderRef h;
   ClassIvarSlot kind = holder_class_ivar(c, k, sym, &h);
   if (kind == CIV_ACCESSOR) {
-    snprintf(out, n, "sg_%s_%s", c->classes[k].name, sym + 1);
+    snprintf(out, n, "sg_%s_%s", comp_class_sym(&c->classes[k]), sym + 1);
     *t = TY_POLY;
     *t_h = 0;
   }
   else if (kind == CIV_DECLARED) {
-    snprintf(out, n, "civ_%s_%s", c->classes[k].name, iv_c(sym + 1));
+    snprintf(out, n, "civ_%s_%s", comp_class_sym(&c->classes[k]), iv_c(sym + 1));
     *t = h.r.as_ty == TY_UNKNOWN ? TY_INT : h.r.as_ty;
     *t_h = h.r.handle;
   }

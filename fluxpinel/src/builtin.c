@@ -1297,6 +1297,7 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   return 1;
 }
 
+static int fx_block_ignored(sp_RbVal recv, const char *name);
 /* Whether a builtin method does not read the block of the call, as in
    CRuby: the call goes on as one with no block. count, index, find_index
    and rindex read their argument and not the block. */
@@ -1525,8 +1526,20 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && fx_to_c(recv, name, argc, out)) return 1;
   if (!blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
   if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
+  /* a value with no singleton class of its own: nil, true and false take
+     the method in their class, and any other raises TypeError */
+  if (!strcmp(name, "define_singleton_method") && (blk ? argc == 1 : argc == 2)) {
+    *out = fx_define_proc_method(fx_extend_target(recv), 0, FX_VIS_PUBLIC, argc, argv, blk);
+    return 1;
+  }
   if (blk) {
     if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
+    /* a method that does not read its block, by the table of CRuby's */
+    if (fx_block_ignored(recv, name)) {
+      if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
+      *out = fx_send(recv, name, argc, argv);
+      return 1;
+    }
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method of no builtin, with a hook that takes it */
     if (!fx_object_method_name(name) && fx_find_hook(recv, "method_missing")) return 0;
@@ -2112,6 +2125,10 @@ static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
     sp_RbVal av[2] = { sp_box_sym(sp_sym_intern("dig")), sp_box_bool(1) };
     FxMethod *rt = fx_find_hook(v, "respond_to?");
     plain = !sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av) : fx_respond_to(v, av[0], av[1]));
+    /* (a respond_to? that says yes with no method behind it) */
+    if (!plain && fx_is_fx_object(v) && !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")) &&
+        !fx_find_hook(v, "method_missing") && !fx_record_of(fx_class_of(v)))
+      plain = 1;
     const FxClass *k = fx_class_value(v);
     if (plain && k && !k->is_module) cls = sp_sprintf("#<Class:%s>", k->name);
   }

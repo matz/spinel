@@ -76,9 +76,18 @@ static const sp_DsendRow *sp_dsend_find(const sp_DsendClass *tab, int32_t ncls, 
   return NULL;
 }
 
+/* The program's NoMethodError, with the call's arguments listed for its #args. */
+static SP_NOINLINE sp_RbVal sp_dsend_miss(const sp_DsendTable *t, sp_RbVal recv, sp_sym name, int argc,
+                                          const sp_RbVal *argv, int why) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(recv);
+  sp_stage_args_msg(NULL, argc, (sp_RbVal *)argv);
+  return t->miss(recv, name, why);
+}
+
 static sp_RbVal sp_dsend_call(const sp_DsendTable *t, const sp_DsendRow *r, sp_RbVal recv, sp_sym name,
                               int argc, const sp_RbVal *argv, struct sp_Proc *blk, int kwpos) {
-  if (r->flags & SP_DSEND_NEEDS_SITE) return t->miss(recv, name, SP_DSEND_MISS_SITE);
+  if (r->flags & SP_DSEND_NEEDS_SITE) return sp_dsend_miss(t, recv, name, argc, argv, SP_DSEND_MISS_SITE);
   if ((r->flags & SP_DSEND_ARITY) && (argc < r->amin || (r->amax >= 0 && argc > r->amax)))
     sp_raise_arity(argc, r->amin, r->amax, NULL);
   return r->fn(recv, argc, argv, blk, kwpos);
@@ -93,7 +102,7 @@ sp_RbVal sp_dsend_dyn(sp_RbVal recv, sp_sym name, int argc, const sp_RbVal *argv
      own class methods; any other value holds none of the program's */
   if (recv.tag == SP_TAG_OBJ && recv.v.p) { tab = t->inst; ci = recv.cls_id; }
   else if (recv.tag == SP_TAG_CLASS) { tab = t->meta; ci = recv.cls_id; }
-  if (!tab || ci < 0 || ci >= t->ncls) return t->miss(recv, name, SP_DSEND_MISS_UNDEFINED);
+  if (!tab || ci < 0 || ci >= t->ncls) return sp_dsend_miss(t, recv, name, argc, argv, SP_DSEND_MISS_UNDEFINED);
 
   sp_DsendCacheEntry *ent = &sp_dsend_cache[sp_dsend_cache_slot(tab, ci, name)];
   if (SP_LIKELY(ent->tab == tab && ent->ci == ci && ent->name == name)) {
@@ -105,7 +114,7 @@ sp_RbVal sp_dsend_dyn(sp_RbVal recv, sp_sym name, int argc, const sp_RbVal *argv
         if (!vis) { ent->tab = NULL; goto slow_miss; }
       }
       if (public_only && vis != SP_DSEND_PUBLIC)
-        return t->miss(recv, name, vis == SP_DSEND_PROTECTED ? SP_DSEND_MISS_PROTECTED : SP_DSEND_MISS_PRIVATE);
+        return sp_dsend_miss(t, recv, name, argc, argv, vis == SP_DSEND_PROTECTED ? SP_DSEND_MISS_PROTECTED : SP_DSEND_MISS_PRIVATE);
       return sp_dsend_call(t, cr, recv, name, argc, argv, blk, kwpos);
     } else {
       if (SP_UNLIKELY(cr->flags & SP_DSEND_GUARDED) && !cr->live()) {
@@ -125,7 +134,7 @@ slow_miss:;
   if (r) {
     ent->tab = tab; ent->row = r; ent->ci = ci; ent->name = name; ent->is_mm = 0;
     if (public_only && vis != SP_DSEND_PUBLIC)
-      return t->miss(recv, name, vis == SP_DSEND_PROTECTED ? SP_DSEND_MISS_PROTECTED : SP_DSEND_MISS_PRIVATE);
+      return sp_dsend_miss(t, recv, name, argc, argv, vis == SP_DSEND_PROTECTED ? SP_DSEND_MISS_PROTECTED : SP_DSEND_MISS_PRIVATE);
     return sp_dsend_call(t, r, recv, name, argc, argv, blk, kwpos);
   }
   /* CRuby's dispatch calls the receiver's method_missing, private or not,
@@ -142,5 +151,5 @@ slow_miss:;
     for (int i = 0; i < argc; i++) av[i + 1] = argv[i];
     return sp_dsend_call(t, mm, recv, t->mm_sym, argc + 1, av, blk, kwpos);
   }
-  return t->miss(recv, name, SP_DSEND_MISS_UNDEFINED);
+  return sp_dsend_miss(t, recv, name, argc, argv, SP_DSEND_MISS_UNDEFINED);
 }

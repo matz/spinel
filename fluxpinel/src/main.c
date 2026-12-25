@@ -193,9 +193,9 @@ static const char fx_usage[] =
   "  --irb-port PORT Open IRB to each telnet connection on 127.0.0.1:PORT\n"
   "  --console       Read Ruby from stdin, one line at a time, as irb does\n"
   "  --enable=list   Turn features on, --disable=list off: gems (Gem and\n"
-  "                  RbConfig before the program), frozen_string_literal\n"
-  "                  (both are on by default); the other features of ruby\n"
-  "                  are accepted and change nothing\n";
+  "                  RbConfig before the program), did_you_mean,\n"
+  "                  frozen_string_literal (on by default); the other\n"
+  "                  features of ruby are accepted and change nothing\n";
 
 /* A wrong command line ends Fluxpinel, as it ends ruby. fx_options runs
    before the runtime starts, so these use no string of the runtime. */
@@ -212,9 +212,10 @@ static __attribute__((noreturn)) void fx_opt_invalid(const char *dash, const cha
 static int fx_opt_names(const char *name, const char *s);
 /* The features of --enable=list and --disable=list, or of --enable-name:
    the names of ruby, in any case, with - for _ and each word cut short
-   (fx_opt_names: gem, did_you), each one in the list that
-   commas separate. Fluxpinel has gems and frozen_string_literal, both on
-   by default; the other names change nothing, and "all" names them all.
+   (fx_opt_names: gem, did_you), each one in the list that commas
+   separate. Fluxpinel has gems, did_you_mean and frozen_string_literal,
+   which are on by default; the other names change nothing, and "all"
+   names them all.
    A name ruby does not know gets its two warnings, and the program runs. */
 static void fx_opt_features(int on, const char *list, const char *opt) {
   static const char *const names[] = { "gems", "error_highlight", "did_you_mean", "syntax_suggest", "rubyopt",
@@ -232,6 +233,7 @@ static void fx_opt_features(int on, const char *list, const char *opt) {
                       "rubyopt, frozen_string_literal, yjit, zjit].\n");
     }
     if (which == 0 || which == 8) fx_gems = on;
+    if (which == 2 || which == 8) fx_did_you_mean = on;
     if (which == 5 || which == 8) fx_frozen_literals = on;
     p += n;
   }
@@ -299,12 +301,11 @@ static int fx_options(int argc, char **argv) {
     if (a[0] != '-' || !a[1]) break;   /* the file, or "-" for stdin */
     if (!strcmp(a, "--")) { i++; break; }
     /* the arguments after --irb are the options of IRB */
-    if (!strcmp(a, "--irb")) { fx_irb = fx_gap_raises = 1; i++; break; }
+    if (!strcmp(a, "--irb")) { fx_irb = 1; i++; break; }
     if (a[1] == '-') {
       if (!strcmp(a, "--irb-port")) {
         if (i + 1 >= argc || !fx_is_port(argv[i + 1])) fx_opt_fail("--irb-port needs a port number", "", "ArgumentError");
         fx_irb_port = argv[++i];
-        fx_gap_raises = 1;
       }
       else if (!strcmp(a, "--console")) fx_opt.console = 1;
       else if (!strncmp(a, "--enable", 8) || !strncmp(a, "--disable", 9)) {
@@ -750,7 +751,7 @@ int main(int argc, char **argv) {
 #elif defined(FX_KERNEL_MAIN)
   L.path = argv[0];
   int skip = 0;
-  if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = fx_gap_raises = 1; skip = 1; }
+  if (argc > 1 && !strcmp(argv[1], "--irb")) { fx_irb = 1; skip = 1; }
   /* --irb-port PORT at any place before a "--": the two arguments go, and
      the entry gets the others in their order */
   for (int i = 1; !fx_irb && i < argc && strcmp(argv[i], "--"); i++) {
@@ -760,7 +761,6 @@ int main(int argc, char **argv) {
       return 1;
     }
     fx_irb_port = argv[i + 1];
-    fx_gap_raises = 1;
     for (int j = i; j + 2 <= argc; j++) argv[j] = argv[j + 2];
     argc -= 2;
     break;
@@ -776,7 +776,7 @@ int main(int argc, char **argv) {
 #ifdef FX_IRB_LIBS
   /* a binary with IRB: --irb ARG... opens IRB with ARG... as its options */
   if (argc > 1 && !strcmp(argv[1], "--irb")) {
-    fx_irb = fx_gap_raises = 1;
+    fx_irb = 1;
     L.path = "irb";
     L.args++;
     L.nargs--;

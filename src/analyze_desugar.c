@@ -37880,7 +37880,8 @@ static void refuse_conv_hook_block_arg(Compiler *c, int site, int e, int depth) 
 /* The builtin methods that convert an argument to a String through its
    to_str, with the argument positions that do (bit i for argument i), on
    a String receiver; a receiver of `File`, `Regexp` or `String` names a
-   class method; no receiver, Kernel#String. String#+ is emit_string_add_bytes's. */
+   class method; no receiver, Kernel#String. String#+ is emit_string_add_bytes's. (Not String#==
+   or ===: they ask whether the operand responds to to_str, and never call it.) */
 static const struct { const char *recv, *name; unsigned pos; } to_str_takers[] = {
   { "", "concat", ~0u }, { "", "<<", ~0u }, { "", "prepend", ~0u }, { "", "insert", 2 },
   { "", "replace", 1 }, { "", "start_with?", ~0u }, { "", "end_with?", ~0u }, { "", "include?", 1 },
@@ -37890,7 +37891,7 @@ static const struct { const char *recv, *name; unsigned pos; } to_str_takers[] =
   { "", "squeeze!", ~0u }, { "", "tr", 3 }, { "", "tr!", 3 }, { "", "tr_s", 3 }, { "", "tr_s!", 3 },
   { "", "ljust", 2 }, { "", "rjust", 2 }, { "", "center", 2 }, { "", "partition", 1 },
   { "", "rpartition", 1 }, { "", "casecmp", 1 }, { "", "casecmp?", 1 }, { "", "<=>", 1 },
-  { "", "==", 1 }, { "", "===", 1 }, { "", "each_line", 1 }, { "", "lines", 1 },
+  { "", "each_line", 1 }, { "", "lines", 1 },
   { "", "crypt", 1 }, { "", "chomp", 1 }, { "", "chomp!", 1 }, { "", "delete_prefix", 1 },
   { "", "delete_prefix!", 1 }, { "", "delete_suffix", 1 }, { "", "delete_suffix!", 1 },
   { "", "unpack", 1 }, { "", "unpack1", 1 }, { "", "encode", ~0u }, { "", "encode!", ~0u },
@@ -37968,9 +37969,21 @@ static int chk_exc_def(Compiler *c, int id, int k, const char *name) {
 }
 /* Does String#== ask the == the program gives builtin class cls? Where its
    value has a public to_str, and whatever the =='s visibility. (Time's is
-   Comparable's, which asks the String's <=>, with none of its own too.) */
+   Comparable's, which asks the String's <=>, and a number's asks the String's == back, with none of their own too.) */
 static int chk_str_eq_asks(Compiler *c, int id, const char *cls) {
-  return chk_public_to_str(c, id, cls) && (sp_streq(cls, "Time") || chk_own_def(c, id, cls, "=="));
+  return chk_public_to_str(c, id, cls) && (sp_streq(cls, "Time") || is_numeric_class_name(cls) || sp_streq(cls, "Rational") || sp_streq(cls, "Complex") ||
+                                         chk_own_def(c, id, cls, "=="));
+}
+/* The builtin class whose value, held in a boxed operand, String#== would ask so (chk_str_eq_asks), or NULL */
+static const char *chk_str_eq_asks_boxed(Compiler *c, int id) {
+  static const char *const own[] = { "Integer", "Float", "Rational", "Complex", "Time" };
+  for (size_t i = 0; i < sizeof own / sizeof own[0]; i++) if (chk_str_eq_asks(c, id, own[i])) return own[i];
+  for (int i = 0; i < chk_n; i++) {
+    const char *k = chk_pairs[i][0];
+    if (sp_streq(chk_pairs[i][1], "==") && !sp_streq(k, "String") && !is_object_base_name(k) && !sp_streq(k, "Kernel") &&
+        chk_str_eq_asks(c, id, k)) return k;
+  }
+  return NULL;
 }
 /* String#== hands an operand that has a public to_str to the operand's own
    ==. Refuse call `id`, a compare of a String (or of a String Array's or
@@ -37989,6 +38002,9 @@ static void refuse_str_eq_operand(Compiler *c, int id, int v) {
     }
     if (!both) return;
     cls = "Exception";
+  }
+  else if (t == TY_POLY) {
+    if (!(cls = chk_str_eq_asks_boxed(c, id))) return;
   }
   else {
     /* (a literal true or false is of its own class, another Boolean of either) */
@@ -38125,11 +38141,9 @@ static void refuse_to_str_takers(Compiler *c) {
       if (!(pos & (1u << a)) || nt_kind(nt, av[a]) == NK_KeywordHashNode) continue;
       /* (`s << 5` and `s.concat(5)` append the codepoint; String() and
          Regexp.escape answer a Symbol right: String() calls its to_str,
-         Regexp.escape takes its name; `==` and `===` answer an Array and a
-         Symbol right: false, as their own == answers) */
+         Regexp.escape takes its name) */
       TyKind at = chk_type(c, av[a]);
       const char *also = sp_streq(nm, "<<") || sp_streq(nm, "concat") ? "Integer"
-                       : sp_streq(nm, "==") || sp_streq(nm, "===") ? "Array Symbol"
                        : !rk || sp_streq(nm, "escape") || sp_streq(nm, "quote") ? "Symbol" : NULL;
       refuse_conv_hook_ty(c, av[a], at, "to_str", also);
     }

@@ -5142,6 +5142,14 @@ spinel: 1 refusal, nothing written
 == test/reject/string_encode_xml_option.rb [promote] rc=1
 spinel: test/reject/string_encode_xml_option.rb:5: String#encode with the xml: option
 spinel: 1 refusal, nothing written
+== test/reject/string_eq_boxed_builtin_own_eq.rb [default] rc=1
+spinel: test/reject/string_eq_boxed_builtin_own_eq.rb:7: comparing a String with a value of class TrueClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_boxed_builtin_own_eq.rb [promote] rc=1
+spinel: test/reject/string_eq_boxed_builtin_own_eq.rb:7: comparing a String with a value of class TrueClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_integer_to_str.rb [default] rc=1
+spinel: test/reject/string_eq_integer_to_str.rb:5: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_integer_to_str.rb [promote] rc=1
+spinel: test/reject/string_eq_integer_to_str.rb:5: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_eq_operand_exception_to_str.rb [default] rc=1
 spinel: test/reject/string_eq_operand_exception_to_str.rb:13: comparing a String with a value of class Exception, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_eq_operand_exception_to_str.rb [promote] rc=1
@@ -5771,9 +5779,9 @@ spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value
 == test/reject/to_str_hook_end_with.rb [promote] rc=1
 spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 == test/reject/to_str_hook_eq.rb [default] rc=1
-spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+spinel: test/reject/to_str_hook_eq.rb:9: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/to_str_hook_eq.rb [promote] rc=1
-spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+spinel: test/reject/to_str_hook_eq.rb:9: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/to_str_hook_gsub.rb [default] rc=1
 spinel: test/reject/to_str_hook_gsub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 == test/reject/to_str_hook_gsub.rb [promote] rc=1

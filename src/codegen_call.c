@@ -10971,6 +10971,11 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
   int object_mi = cplan_object_default(c, id, name);
   if (is_ivar_reflection_name(name) && object_mi >= 0)
     bt = (TyKind)c->scopes[object_mi].ret;
+  /* (so is a name no builtin has: the answer recorded for the arm was read before the method's own type settled, an
+     Integer where `def one(n) = n + 1` came to answer a box; a String answered as its handle is boxed as recorded) */
+  else if (object_mi >= 0 && !builtin_object_method_known(name) && !builtin_some_class_answers_ahead_of(name, "Object") &&
+           !ty_is_unknown_or_void((TyKind)c->scopes[object_mi].ret) && !repr_method_ret_is_handle(&c->scopes[object_mi]))
+    bt = (TyKind)c->scopes[object_mi].ret;
   /* a writer's arm run for its effect (tr < 0), whose value is its
      argument's temp: the synthesized writers take the argument as it is,
      whatever the analysis recorded for an answer nothing reads */

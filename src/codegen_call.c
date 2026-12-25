@@ -14615,6 +14615,16 @@ static int eq_boxed_takes_array(Compiler *c, int cls) {
   LocalVar *p = scope_local(m, m->pnames[pi]);
   return !p || p->type == TY_UNKNOWN || p->type == TY_POLY || (own && p->type == TY_POLY_ARRAY);
 }
+/* ...and that of each class below cls, an object of which the operand may be,
+   each with a public to_ary that is a method (the boxed == asks no reader). */
+static int eq_boxed_takes_array_all(Compiler *c, int cls) {
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != cls && (!c->classes[k].instantiated || !is_descendant(c, k, cls))) continue;
+    if (call_target(c, -1, k, "to_ary", 0, NULL) < 0 ||
+        cplan_method_vis(c, -1, k, "to_ary", 0, NULL) != SP_VIS_PUBLIC || !eq_boxed_takes_array(c, k)) return 0;
+  }
+  return 1;
+}
 /* The C test that == operand node of type t is nil at run time, into b; 0
    where its slot holds none (a literal, a value object) or it is boxed. */
 static int eq_operand_nil_test(Compiler *c, int node, TyKind t, Buf *b) {
@@ -15157,8 +15167,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       /* (not for a to_ary that is a reader, or an == the boxed == does not run
          with an Array) */
       if (conv) {
-        char msg[512];
-        if (cplan_to_ary_hook(c, oc, msg, sizeof msg).mi >= 0 && eq_boxed_takes_array(c, oc)) {
+        if (eq_boxed_takes_array_all(c, oc)) {
           emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
           return 1;
         }

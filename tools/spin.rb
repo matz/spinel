@@ -1564,7 +1564,7 @@ end
 # The executables' inputs leave the project's test/ out (tests: false); the
 # test binaries' take it.
 # rb: false leaves the .rb files out, for an executable whose own the
-# compiler names (loaded_mtime).
+# compiler names (build_inputs).
 def inputs_mtime(prj, tests: true, rb: true)
   newest = newest_mtime(prj.root, 0, tests ? nil : "test", rb: rb)
   prj.dep_paths.each { |d| newest = newest_mtime(d, newest, rb: rb) }
@@ -1576,22 +1576,28 @@ def inputs_mtime(prj, tests: true, rb: true)
   newest
 end
 
-# The newest mtime of the .rb files executable `entry` loads, by the
-# compiler's own load graph (it parses the program and stops): a source the
-# program does not load, one a generator it builds writes among them, is no
-# input of it. -1 when the graph does not name every file: a require whose
-# path is computed, or a program that does not parse.
-def loaded_mtime(prj, entry)
+# What executable `entry` is built from: the command that compiles it, whose
+# paths name the C extensions' configurations by content, and the compiler's
+# load graph (it parses the program and stops), which names each .rb file the
+# program loads and what each of its requires resolves to. "" when the graph
+# does not name every file: a require whose path is computed, or a program
+# that does not parse.
+def build_inputs(prj, entry, out, extra)
   tmp = ENV["TMPDIR"].to_s
   tmp = "/tmp" if tmp == ""
-  out = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
-  ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(out)} 2>/dev/null")
-  graph = File.exist?(out) ? File.read(out) : ""
-  File.unlink(out) if File.exist?(out)
-  return -1 unless ok
+  dump = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
+  ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(dump)} 2>/dev/null")
+  graph = File.exist?(dump) ? File.read(dump) : ""
+  File.unlink(dump) if File.exist?(dump)
+  return "" unless ok
+  graph.split("\n").each { |l| return "" if l.start_with?("site ") && l.end_with?(" -> set") }
+  compile_cmd(prj, entry, out, extra) + "\n" + graph
+end
+
+# The newest mtime of the files build_inputs names, -1 when one is missing.
+def loaded_mtime(inputs)
   newest = -1
-  graph.split("\n").each do |l|
-    return -1 if l.start_with?("site ") && l.end_with?(" -> set")
+  inputs.split("\n").each do |l|
     next unless l.start_with?("file ")
     path = l.split(" ", 3)[2]
     return -1 unless File.file?(path)
@@ -2055,12 +2061,15 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
-# Is `out` newer than what executable `entry` is built from, though some .rb
-# file of the project or of a dependency is newer still?
-def newer_than_sources?(prj, entry, out, native)
+# Is `out` built from `inputs`, as `stamp` recorded them, and newer than all of
+# them, though some .rb file of the project or of a dependency is newer still?
+# The dates alone do not tell: a require resolves to another file, an old one,
+# once the file it named is deleted.
+def built_from?(prj, out, stamp, inputs, native)
+  return false if inputs == "" || !File.exist?(stamp) || File.read(stamp) != inputs
   built = File.mtime(out).to_i
   return false unless built > native && built > inputs_mtime(prj, tests: false, rb: false)
-  loaded = loaded_mtime(prj, entry)
+  loaded = loaded_mtime(inputs)
   loaded >= 0 && built > loaded
 end
 
@@ -2094,13 +2103,21 @@ def cmd_build(prj, targets, extra)
     stamp = File.join(bindir, ".#{t}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
     entry = File.join(prj.root, "bin/#{t}.rb")
-    if File.exist?(out) && extra == "" && had == mode &&
-       (File.mtime(out).to_i > need || newer_than_sources?(prj, entry, out, native))
+    current = File.exist?(out) && extra == "" && had == mode
+    if current && File.mtime(out).to_i > need
+      puts "build #{t} (up to date)"
+      next
+    end
+    # (read before the compile, so an edit made during it is seen by the next)
+    inputs = build_inputs(prj, entry, out, extra)
+    inputs_stamp = File.join(bindir, ".#{t}.inputs")
+    if current && built_from?(prj, out, inputs_stamp, inputs, native)
       puts "build #{t} (up to date)"
       next
     end
     puts "build #{t}"
     compile(prj, entry, out, extra)
+    File.write(inputs_stamp, inputs)
     File.write(stamp, mode)
   end
 end

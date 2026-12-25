@@ -1515,11 +1515,25 @@ printf 'puts "part"\n' > gen/part.rb
 printf 'require_relative "../gen/part"\n' > bin/testedit.rb
 sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a part"
 sleep 1.1; touch gen/part.rb
-OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
-case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a loaded file did not rebuild" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a loaded file failed: $OUT"
+case "$OUT" in "build testedit"*) ;; *) fail "testedit: an edit of a loaded file did not rebuild: $OUT" ;; esac
 sleep 1.1; touch spin.toml
-OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
-case "$OUT" in *"(up to date)"*) fail "testedit: a manifest edit did not rebuild" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after a manifest edit failed: $OUT"
+case "$OUT" in "build testedit"*) ;; *) fail "testedit: a manifest edit did not rebuild: $OUT" ;; esac
+# (a require that names another file now, though an older one, is a new input;
+# so is one that names none)
+mkdir -p part
+printf 'puts "old"\n' > part/part.rb; touch -t 200001010000 part/part.rb
+printf 'puts "new"\n' > part.rb
+printf 'require "part"\n' > bin/testedit.rb
+sleep 1.1; [ "$("$TE_BIN/spin" run 2>/dev/null | tail -1)" = new ] || fail "testedit: part.rb was not loaded"
+mv part.rb part.moved
+sleep 1.1; touch gen/out.rb
+OUT=$("$TE_BIN/spin" run 2>/dev/null | tail -1)
+[ "$OUT" = old ] || fail "testedit: the code of a file no longer there still ran: $OUT"
+mv part/part.rb part.old
+sleep 1.1; touch gen/out.rb
+OUT=$("$TE_BIN/spin" build 2>&1) && fail "testedit: a build whose required file is gone passed: $OUT"
 
 # --- a locked commit is fetched alone, whichever object format it has ----------
 # `git fetch --depth 1` of a pinned commit needs a repository in the commit's

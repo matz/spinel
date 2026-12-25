@@ -10945,6 +10945,23 @@ static int bam_kfn_owners(Compiler *c, const char *sym, const char **guards) {
     }
   return nguard;
 }
+/* The program's classes and modules that answer Kernel function sym with a singleton method of their own or an
+   inherited one (`def self.puts`), where the class may be a value: into ks[BAM_KFN_CLASSES], their count, -1 where
+   there are more or an answer is unsure. bam_kfn_owners names the classes whose instances do. */
+enum { BAM_KFN_CLASSES = 8 };
+static int bam_kfn_class_owners(Compiler *c, const char *sym, const char **ks) {
+  int n = 0;
+  /* (not an_user_defines_method, which asks for an instance's) */
+  for (int k = 0; an_scopes_named_first(c, sym) >= 0 && k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!ci->name || ci->core_slot >= 0 || ci->is_native_class) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, -1, k, sym, CT_CMETHOD, &ml) < 0 && !ml.unsure) continue;
+    if (n == BAM_KFN_CLASSES || ml.unsure) return -1;
+    ks[n++] = ci->name;
+  }
+  return n;
+}
 
 static const char *bool_value_class(const NodeTable *nt, int n);
 /* recv.method(:format): a Kernel function's name, which the receiver's class neither defines nor has from its
@@ -10966,7 +10983,7 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
   if (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &tml) >= 0 || tml.unsure) return 0;
   TyKind rt = infer_type(c, recv);
   const char *cname = NULL;
-  const char *guards[4];
+  const char *guards[4], *clsg[BAM_KFN_CLASSES];
   int nguard = 0;
   if (nt_int(nt, id, "bam_kfn_arm", 0)) return 0;
   if (rt == TY_POLY) {
@@ -10974,7 +10991,7 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
        one on an instance of a class with a method of its own of the name is that class's capture:
        `recv.is_a?(K) ? recv.public_method(:format) : raise(...)`) */
     if ((nguard = bam_kfn_owners(c, sym, guards)) < 0) return 0;
-    if (nguard && !nt_int(nt, id, "public_capture", 0)) return 0;
+    if (!nt_int(nt, id, "public_capture", 0) && (nguard || bam_kfn_class_owners(c, sym, clsg) != 0)) return 0;
     if (nt_int(nt, id, "public_capture", 0) && subtree_has_side_effect(c, recv)) return 0;
   }
   else if (ty_is_object(rt)) {
@@ -12483,11 +12500,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
        The call on the receiver alone raised NoMethodError for a private method on an Object. */
     int kfn_else = -1, kfn_arm = 1;
     {
-      const char *kg[4];
-      int nk = -1;
+      const char *kg[4], *kc[BAM_KFN_CLASSES];
+      int nk = -1, nkc = -1;
       if (poly_self && rt == TY_POLY && !bsm && !main_sg && !nt_int(nt, id, "public_capture", 0) &&
           nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
-          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0) {
+          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0 &&
+          (nkc = bam_kfn_class_owners(c, sym, kc)) >= 0) {
         /* (a fixed count fewer than the function takes, `m.call` of `x.method(:putc)`: CRuby's ArgumentError, as
            the bare call it stands for has no lowering of that count) */
         const char *kexp = nfwd != BAM_VARIADIC ? kernel_fn_too_few(sym, nfwd) : NULL;
@@ -12505,11 +12523,11 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_mark_builtin_call(nt, kfn_else);
         }
         int guard = -1;
-        for (int g = 0; g < nk; g++) {
+        for (int g = 0; g < nk + nkc; g++) {
           int zero = nt_new_node(nt, "IntegerNode");
           nt_node_set_int(nt, zero, "value", 0);
           int self0 = ast_call(nt, ast_lvar_read(nt, "__bam_r"), "[]", ast_args(nt, &zero, 1));
-          int t = te_call(nt, self0, "is_a?", te_args1(nt, te_const(nt, kg[g])), -1);
+          int t = te_call(nt, self0, g < nk ? "is_a?" : "equal?", te_args1(nt, te_const(nt, g < nk ? kg[g] : kc[g - nk])), -1);
           nt_mark_builtin_call(nt, t);
           if (guard < 0) { guard = t; continue; }
           int or = nt_new_node(nt, "OrNode");
@@ -12528,7 +12546,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_node_set_ref(nt, ifn, "predicate", guard);
           /* (a program's method of the name takes the call's block, as a wrapper with no such name hands it on
              below; the builtins' of these names read none) */
-          int own = an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
+          int own = nkc > 0 || an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
           nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
           nt_node_set_ref(nt, ifn, "subsequent", el);
           body = ast_stmts(nt, &ifn, 1);

@@ -15000,6 +15000,19 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     }
     return 1;
   }
+  /* A builtin value against an exception: equal only where both are nil, or
+     where a number asks the exception's own == (sp_poly_eq_slow). A String
+     asks one with a to_str too, which is refused. */
+  if (argc == 1 && recv >= 0 && a0 == TY_EXCEPTION && a0r.kind != RK_BOXED &&
+      (sp_streq(name, "===") || is_eq_or_ne(name)) &&
+      (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT || rt == TY_RATIONAL || rt == TY_COMPLEX || rt == TY_STRING ||
+       rt == TY_SYMBOL || rt == TY_BOOL || rt == TY_NIL) &&
+      !(rt == TY_STRING && exc_has_to_str(c))) {
+    if (sp_streq(name, "!=")) buf_puts(b, "(!");
+    emit_poly_cmp_ordered(c, "sp_poly_eq", recv, argv[0], b);
+    if (sp_streq(name, "!=")) buf_puts(b, ")");
+    return 1;
+  }
   /* `===` on a scalar comparable (bool/int/float/string/symbol) is case
      equality == value equality. Range/Class/Regexp `===` have their own
      handlers and fall through here. */

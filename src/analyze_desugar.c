@@ -70334,6 +70334,26 @@ int desugar_builtin_ivars(Compiler *c) {
     int *nb = NULL, nnb = 0, attrs = 0;
     for (int k = 0; k < bn; k++) {
       if (nt_kind(nt, bs[k]) == NK_CallNode && biv_attr_defs(nt, bs[k], &nb, &nnb)) { attrs = 1; continue; }
+      /* (`private attr_writer :a`: the defs, then the visibility call given their names, `private :a=`) */
+      const char *vn = nt_kind(nt, bs[k]) == NK_CallNode && nt_ref(nt, bs[k], "receiver") < 0 ? nt_str(nt, bs[k], "name") : NULL;
+      int vac = 0; const int *vav = vn && visibility_of_name(vn) ? nt_call_args(nt, bs[k], &vac) : NULL;
+      if (vac == 1 && nt_kind(nt, vav[0]) == NK_CallNode) {
+        int from = nnb;
+        if (biv_attr_defs(nt, vav[0], &nb, &nnb)) {
+          int syms[64], ns = 0;
+          for (int q = from; q < nnb && ns < 64; q++) {
+            syms[ns] = fwd_new_node_like(nt, bs[k], "SymbolNode");
+            nt_node_set_str(nt, syms[ns++], "value", nt_str(nt, nb[q], "name"));
+          }
+          int vis = fwd_new_node_like(nt, bs[k], "CallNode"), va = nt_new_node(nt, "ArgumentsNode");
+          nt_node_set_arr(nt, va, "arguments", syms, ns);
+          nt_node_set_str(nt, vis, "name", vn);
+          nt_node_set_ref(nt, vis, "arguments", va);
+          xc_push(&nb, &nnb, vis);
+          attrs = 1;
+          continue;
+        }
+      }
       xc_push(&nb, &nnb, bs[k]);
     }
     if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }

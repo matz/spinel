@@ -905,6 +905,7 @@ extern int (*sp_obj_yields_pair_fn)(sp_RbVal);   /* a program Enumerable whose e
    one: Kernel#Array asks to_ary first, and only a class that defines it
    answers here (#4187). */
 extern sp_RbVal (*sp_obj_to_ary_fn)(sp_RbVal);
+extern int (*sp_obj_has_to_ary_fn)(sp_RbVal);   /* has its class a public #to_ary? calls nothing */
 /* A program object's own #dig, which a dig walk that lands on it hands the
    keys left, as CRuby's rb_obj_dig calls it: (object, key count, keys,
    *found set where its class has one). */
@@ -970,6 +971,9 @@ extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
 /* raises where one of two boxed Times being compared is an uninitialized
    instance of a subclass. NULL in a program with no such class. */
 extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
+/* the program's Time#==, which containers compare two boxed Times by. NULL
+   where the program defines none. */
+extern sp_bool (*sp_time_user_eq_fn)(void *a, void *b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */

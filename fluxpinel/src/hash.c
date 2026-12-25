@@ -166,7 +166,7 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
   if (m) {
     c = fx_invoke(m, v, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
-  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, &c)) {
+  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, rt != NULL, &c)) {
     return x;
   } else if (L.ctl != FX_CTL_NONE) {
     return NULL;
@@ -392,10 +392,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
-    /* KeyError#receiver and #key: the runtime keeps them for the raise */
-    sp_exc_stage_recv(r);
-    sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    fx_key_missing(r, argv[0]);
   }
   /* fetch_values: fetch of each key; the block gets a missing key */
   if (FX_IS("fetch_values")) {
@@ -411,9 +408,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
         if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         sp_PolyArray_push(a, y);
       } else {
-        sp_exc_stage_recv(r);
-        sp_exc_stage_key(argv[i]);
-        sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[i])));
+        fx_key_missing(r, argv[i]);
       }
     }
     *out = sp_box_poly_array(a);
@@ -615,9 +610,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     /* an object of the program that responds to a public to_hash (or whose
        respond_to_missing? says it does): the answer of other == self
        (other.eql?(self) for eql?), as CRuby's rb_hash_equal */
-    if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0]) &&
-        sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_hash")), sp_box_bool(0)))) {
-      *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
+    if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0])) {
+      /* (asked once: the comparison of the runtime would ask a second time) */
+      *out = sp_box_bool(fx_responds_to_conv(argv[0], "to_hash") && sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
       return 1;
     }
     if (FX_IS("eql?")) {

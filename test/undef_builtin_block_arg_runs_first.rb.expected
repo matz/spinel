@@ -1,0 +1,11 @@
+make_block ran
+to_proc ran
+undefined method 'each' for an instance of Array
+make_block ran
+to_proc ran
+undefined method 'map' for an instance of Array
+undefined method 'each' for an instance of Array
+undefined method 'each' for an instance of Array
+make_block ran
+to_proc ran
+undefined method 'each' for an instance of Array

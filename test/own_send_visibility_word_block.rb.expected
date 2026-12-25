@@ -1,0 +1,5 @@
+[:private, :foo]
+1
+2
+[:foo, :private]
+3

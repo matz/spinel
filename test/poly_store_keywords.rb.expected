@@ -1,0 +1,10 @@
+k
+x
+["k", {scope: "x", who: "me"}]
+k
+x
+{"k" => {scope: "x", who: "me"}}
+[201, {scope: "x"}]
+{b: 1}
+5
+{a: {b: 1}, "last" => 5}

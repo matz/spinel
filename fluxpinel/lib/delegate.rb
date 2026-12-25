@@ -30,6 +30,12 @@ class Delegator
     if has && target.respond_to?(m)
       target.__send__(m, *args, &block)
     else
+      if ::Kernel.private_method_defined?(m)
+        # one the program wrote runs on the delegator; a builtin function on Kernel
+        own = ::Kernel.instance_method(m)
+        return own.bind_call(self, *args, &block) if own.source_location
+        return ::Kernel.__send__(m, *args, &block) if ::Kernel.respond_to?(m)
+      end
       super(m, *args, &block)
     end
   end

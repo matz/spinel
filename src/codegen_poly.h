@@ -125,7 +125,7 @@ typedef struct {
 void emit_poly_class_row(Compiler *c, const char *name, const PolyTemps *T, Buf *b);
 int  emit_poly_callable_kwh_decl(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T,
                                  const PolyKw *kw, Buf *b);
-void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
+void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps, const PolyTemps *T, const PolyKw *kw, Buf *b);
 void emit_poly_str_aset_prearm(Compiler *c, int recv, const PolySpecialsN *ps, const PolyTemps *T, Buf *b);
 void emit_poly_str_aset_recv(Compiler *c, int recv, const PolySpecialsN *ps, const int *argv, Buf *b);
 int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg, int callable_shape, Buf *b);
@@ -162,7 +162,7 @@ static inline int kwh_param_fits(TyKind kpt, int kwall_any) {
   return kwall_any && (kpt == TY_STR_INT_HASH || kpt == TY_STR_STR_HASH || kpt == TY_STR_POLY_HASH);
 }
 int poly_call_blk_proc(Compiler *c, int id, int have);
-int  emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa, const int *atmp,
+int  emit_poly_callable_spread_prearm(Compiler *c, int id, const char *name, int sa, const int *atmp,
                                       const TyKind *atmp_ty, const unsigned char *atmp_h, int st, const char *kwpos, int blk,
                                       int tv, int tr, TyKind ret, Buf *b);
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
@@ -190,6 +190,7 @@ int  poly_cls_sg_cands(Compiler *c, int id, const char *name, int argc, const Po
 int  poly_is_cls_reflect_name(const char *name);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
 int  poly_key_prim(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
+void emit_poly_obj_default_class_guard(Compiler *c, int id, const char *name, int tv, Buf *b);
 int  emit_poly_obj_default0(Compiler *c, int id, const char *name, int argc, TyKind ret, int tv, int tr,
                             int *blk_tmp0, Buf *b);
 

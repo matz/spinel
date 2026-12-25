@@ -1617,6 +1617,7 @@ sp_StrArray*sp_str_split(const char*s,const char*sep){if(!s)sp_nil_recv("split")
   SP_GC_ROOT_STR(s);
   sp_str_check_valid(s);
   SP_GC_ROOT_STR(sep);
+  sp_str_check_valid(sep);   /* the separator's bytes too */
   sp_StrArray*a=sp_StrArray_new();
   sp_str_split_into(a,s,sep);
   return a;
@@ -1650,6 +1651,7 @@ sp_StrArray*sp_str_split_limit(const char*s,const char*sep,sp_int n){if(!s)sp_ni
   sp_StrArray*a=sp_StrArray_new();
   SP_GC_ROOT(a);
   const char*pe=s+sp_str_byte_len(s);
+  if(n!=1)sp_str_check_valid(sep);
   if(pe==s)return a;
   if(n!=1)sp_str_check_valid(s);   /* a limit of 1 answers the String whole, unread, as CRuby does */
   size_t sl=sp_str_byte_len(sep);
@@ -2307,10 +2309,30 @@ static char *sp_str_filter_bytes(const char *s, size_t bl, const uint8_t drop[25
    and tr_s! answer self then, even where every one maps to itself (CRuby's
    tr_trans `modify`), which the result's bytes cannot tell. */
 SP_TLS int sp_str_tr_hit;
-/* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
-const char *sp_str_tr(const char *s, const char *from, const char *to) {
-  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
-  if (!s) sp_nil_recv("tr");
+/* tr_s over one-byte characters: a run of translated bytes that maps to one
+   byte is written once. Answers the length, and writes when `dst` is given. */
+static inline size_t sp_tr_squeeze_bytes(const char *s, size_t bl, const uint8_t hit[256],
+                                         const uint8_t map[256], char *dst, int *any) {
+  size_t n = 0;
+  int last = -1, found = 0;   /* the last byte written, when it was a translated one */
+  for (size_t i = 0; i < bl; i++) {
+    unsigned char b = (unsigned char)s[i];
+    if (hit[b]) {
+      found = 1;
+      b = map[b];
+      if ((int)b == last) continue;
+      last = (int)b;
+    }
+    else last = -1;
+    if (dst) dst[n] = (char)b;
+    n++;
+  }
+  *any |= found;
+  return n;
+}
+/* tr, and tr_s when `squeeze`: one body, inlined into each with the flag a
+   constant, so that neither tests it per character. */
+static SP_INLINE const char *sp_str_tr_impl(const char *s, const char *from, const char *to, int squeeze) {
   sp_str_tr_hit = 0;
   if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
   /* a BINARY replacement with high bytes makes the result BINARY, its bytes
@@ -2319,6 +2341,10 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
   int sbin = sp_str_is_binary(s);
   int tobin = !sbin && sp_str_is_binary(to) && !sp_str_ascii_only(to);
   if (tobin && !sp_str_ascii_only(s))
+    sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
+  size_t bl = sp_str_byte_len(s);
+  int from_a7 = !tobin || sp_str_ascii_only(from);
+  if (!from_a7 && bl > 0 && !sp_str_is_binary(from))
     sp_raise_cls("Encoding::CompatibilityError", "incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)");
   int bin = sbin || tobin;
   size_t fbl = sp_str_byte_len(from);
@@ -2333,197 +2359,42 @@ const char *sp_str_tr(const char *s, const char *from, const char *to) {
     if (fcps != fstack) free(fcps);
     sp_tr_raise_bad();
   }
-  size_t bl = sp_str_byte_len(s);
   int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
   int all_ascii = bin || s_a7;
   uint8_t hit[256], map[256];
   uint32_t rep256[256];
   size_t hi_from_count = 0;
   int one_to_one = sp_tr_build_tables(fcps, fn, negate, tcps, tn, bin, all_ascii, hit, rep256, map, &hi_from_count);
-  if (one_to_one) {
-    if (fcps != fstack) free(fcps);
-    if (tcps != tstack) free(tcps);
-    char *r = sp_str_alloc(bl);
-    int any = 0;
-    for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
-    sp_str_tr_hit = any;
-    if (bin) sp_str_mark_binary(r);
-    if (!bin || bl == 0) sp_str_mark_ascii7(r);
-    return r;
-  }
-  if (tn == 0 && all_ascii) {
-    if (fcps != fstack) free(fcps);
-    if (tcps != tstack) free(tcps);
-    const char *r = sp_str_filter_bytes(s, bl, hit, bin, s_a7);
-    sp_str_tr_hit = sp_str_byte_len(r) != bl;
-    return r;
-  }
-  sp_tr_hi_map hi_map;
-  hi_map.tab = NULL;
-  if (hi_from_count > 0 && fn > 8) {
-    if (!sp_tr_hi_map_init(&hi_map, fcps, fn, tcps, tn, hi_from_count)) {
-      if (fcps != fstack) free(fcps);
-      if (tcps != tstack) free(tcps);
-      sp_oom_die();
-    }
-  }
-  if (bl > (SIZE_MAX - 1) / 4) {
-    sp_tr_hi_map_free(&hi_map);
-    if (fcps != fstack) free(fcps);
-    if (tcps != tstack) free(tcps);
-    sp_oom_die();
-  }
-  size_t cap = bl * 4 + 1;
-  char *buf = (char *)malloc(cap);
-  if (!buf) {
-    sp_tr_hi_map_free(&hi_map);
-    if (fcps != fstack) free(fcps);
-    if (tcps != tstack) free(tcps);
-    sp_oom_die();
-  }
-  size_t n = 0;
-  const char *p = s, *pe = s + bl;
+  /* A character replaced, which is when the answer takes a BINARY
+     replacement's encoding. Beside an ASCII set tr_s takes that encoding as a
+     change of its own, for any receiver but one of NULs alone (CRuby compares
+     each character with the byte after it): tr_s! answers self then with no
+     character replaced. */
   int any = 0;
-  while (p < pe) {
-    uint32_t cp;
-    int cn = bin ? (cp = (unsigned char)*p, 1) : sp_utf8_decode(p, &cp);
-    int in_set;
-    uint32_t rep = 0;
-    if (cp < 256) {
-      in_set = hit[cp];
-      if (in_set && tn > 0) rep = rep256[cp];
-    } else if (hi_from_count == 0) {
-      in_set = negate;
-      if (in_set && tn > 0) rep = tcps[tn - 1];
-    } else if (hi_map.tab) {
-      uint32_t found_rep = 0;
-      int found = sp_tr_hi_lookup(&hi_map, cp, &found_rep);
-      in_set = negate ? !found : found;
-      if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : found_rep;
-    } else {
-      size_t mi = fn;
-      for (size_t j = fn; j > 0; j--) if (fcps[j - 1] == cp) { mi = j - 1; break; }
-      in_set = negate ? (mi == fn) : (mi < fn);
-      if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
-    }
-    any |= in_set;
-    if (in_set && tn > 0) {
-      if (bin) buf[n++] = (char)rep;
-      else n += (size_t)sp_utf8_encode(rep, buf + n);
-    } else if (!in_set) {
-      memcpy(buf + n, p, (size_t)cn);
-      n += (size_t)cn;
-    }
-    p += cn;
-  }
-  buf[n] = 0;
-  sp_tr_hi_map_free(&hi_map);
-  sp_str_tr_hit = any;
-  if (fcps != fstack) free(fcps);
-  if (tcps != tstack) free(tcps);
-  char *r = sp_str_alloc(n);
-  memcpy(r, buf, n + 1);
-  free(buf);
-  if (tobin) sp_str_mark_binary(r);
-  if (n == 0) sp_str_mark_ascii7(r);
-  return sp_str_bin_like(s, r);
-}
-const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
-  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
-  if (!s) sp_nil_recv("tr_s");
-  sp_str_tr_hit = 0;
-  if (!from || !to) sp_raise_cls("TypeError", "no implicit conversion of nil into String");
-  int bin = sp_str_is_binary(s);
-  size_t fbl = sp_str_byte_len(from);
-  int negate = (fbl > 1 && from[0] == '^');
-  uint32_t fstack[256], tstack[256];
-  size_t fn = 0, tn = 0;
-  int err = 0;
-  uint32_t *fcps = sp_charset_decode_buf(from + negate, fbl - (size_t)negate, bin, fstack, 256, &fn, &err);
-  if (err) sp_tr_raise_bad();
-  uint32_t *tcps = sp_charset_decode_buf(to, sp_str_byte_len(to), bin, tstack, 256, &tn, &err);
-  if (err) {
-    if (fcps != fstack) free(fcps);
-    sp_tr_raise_bad();
-  }
-  size_t bl = sp_str_byte_len(s);
-  int s_a7 = bin ? sp_str_is_ascii7(s) : sp_str_check_ascii(s, bl);
-  int all_ascii = bin || s_a7;
-  uint8_t hit[256], map[256];
-  uint32_t rep256[256];
-  size_t hi_from_count = 0;
-  int one_to_one = sp_tr_build_tables(fcps, fn, negate, tcps, tn, bin, all_ascii, hit, rep256, map, &hi_from_count);
+  if (squeeze && tobin && from_a7)
+    for (size_t i = 0; !any && i < bl; i++) any = s[i] != 0;
   if (one_to_one) {
     if (fcps != fstack) free(fcps);
     if (tcps != tstack) free(tcps);
     char *r;
-    size_t out_n;
-    int any = 0;
-    if (bl <= 1024) {
+    size_t n = bl;
+    if (!squeeze) {
+      r = sp_str_alloc(bl);
+      for (size_t i = 0; i < bl; i++) { r[i] = (char)map[(unsigned char)s[i]]; any |= hit[(unsigned char)s[i]]; }
+    } else if (bl <= 1024) {
       char sb[1024];
-      size_t n = 0;
-      int last_emit = -1;
-      int last_was_tr = 0;
-      for (size_t i = 0; i < bl; i++) {
-        unsigned char b = (unsigned char)s[i];
-        if (hit[b]) {
-          any = 1;
-          unsigned char em = map[b];
-          if (last_was_tr && (int)em == last_emit) continue;
-          sb[n++] = (char)em;
-          last_emit = (int)em;
-          last_was_tr = 1;
-        } else {
-          sb[n++] = (char)b;
-          last_emit = (int)b;
-          last_was_tr = 0;
-        }
-      }
-      out_n = n;
+      n = sp_tr_squeeze_bytes(s, bl, hit, map, sb, &any);
       r = sp_str_alloc(n);
       if (n) memcpy(r, sb, n);
     } else {
-      size_t out_len = 0;
-      int last_emit = -1;
-      int last_was_tr = 0;
-      for (size_t i = 0; i < bl; i++) {
-        unsigned char b = (unsigned char)s[i];
-        if (hit[b]) {
-          any = 1;
-          unsigned char em = map[b];
-          if (last_was_tr && (int)em == last_emit) continue;
-          out_len++;
-          last_emit = (int)em;
-          last_was_tr = 1;
-        } else {
-          out_len++;
-          last_emit = (int)b;
-          last_was_tr = 0;
-        }
-      }
-      out_n = out_len;
-      r = sp_str_alloc(out_len);
-      size_t n = 0;
-      last_emit = -1;
-      last_was_tr = 0;
-      for (size_t i = 0; i < bl; i++) {
-        unsigned char b = (unsigned char)s[i];
-        if (hit[b]) {
-          unsigned char em = map[b];
-          if (last_was_tr && (int)em == last_emit) continue;
-          r[n++] = (char)em;
-          last_emit = (int)em;
-          last_was_tr = 1;
-        } else {
-          r[n++] = (char)b;
-          last_emit = (int)b;
-          last_was_tr = 0;
-        }
-      }
+      n = sp_tr_squeeze_bytes(s, bl, hit, map, NULL, &any);
+      r = sp_str_alloc(n);
+      sp_tr_squeeze_bytes(s, bl, hit, map, r, &any);
     }
     sp_str_tr_hit = any;
-    if (bin) sp_str_mark_binary(r);
-    if (!bin || out_n == 0) sp_str_mark_ascii7(r);
+    int rbin = tobin ? any : bin;
+    if (rbin) sp_str_mark_binary(r);
+    if (!rbin || n == 0) sp_str_mark_ascii7(r);
     return r;
   }
   if (tn == 0 && all_ascii) {
@@ -2533,23 +2404,15 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
     sp_str_tr_hit = sp_str_byte_len(r) != bl;
     return r;
   }
+  /* past here the receiver is UTF-8: the bytes of a BINARY one, or beside a
+     BINARY replacement, always map one to one or are deleted above */
   sp_tr_hi_map hi_map;
   hi_map.tab = NULL;
-  if (hi_from_count > 0 && fn > 8) {
-    if (!sp_tr_hi_map_init(&hi_map, fcps, fn, tcps, tn, hi_from_count)) {
-      if (fcps != fstack) free(fcps);
-      if (tcps != tstack) free(tcps);
-      sp_oom_die();
-    }
-  }
-  if (bl > (SIZE_MAX - 1) / 4) {
-    sp_tr_hi_map_free(&hi_map);
-    if (fcps != fstack) free(fcps);
-    if (tcps != tstack) free(tcps);
-    sp_oom_die();
-  }
-  size_t cap = bl * 4 + 1;
-  char *buf = (char *)malloc(cap);
+  /* at most four bytes in the answer for each of the receiver's */
+  char *buf = NULL;
+  if ((hi_from_count == 0 || fn <= 8 || sp_tr_hi_map_init(&hi_map, fcps, fn, tcps, tn, hi_from_count)) &&
+      bl <= (SIZE_MAX - 1) / 4)
+    buf = (char *)malloc(bl * 4 + 1);
   if (!buf) {
     sp_tr_hi_map_free(&hi_map);
     if (fcps != fstack) free(fcps);
@@ -2558,12 +2421,11 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   }
   size_t n = 0;
   const char *p = s, *pe = s + bl;
-  int any = 0;
-  uint32_t last_emit = 0;
-  int has_last = 0, last_was_translated = 0;
+  uint32_t last = 0;
+  int last_translated = 0;   /* squeeze only a translated character after an equal one */
   while (p < pe) {
     uint32_t cp;
-    int cn = bin ? (cp = (unsigned char)*p, 1) : sp_utf8_decode(p, &cp);
+    int cn = sp_utf8_decode(p, &cp);
     int in_set;
     uint32_t rep = 0;
     if (cp < 256) {
@@ -2584,28 +2446,14 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
       if (in_set && tn > 0) rep = negate ? tcps[tn - 1] : (mi < tn ? tcps[mi] : tcps[tn - 1]);
     }
     any |= in_set;
-    uint32_t emit_cp;
-    int translated = 0;
-    if (in_set) {
-      if (tn > 0) {
-        emit_cp = rep;
-        translated = 1;
-      } else {
-        p += cn; continue;
-      }
-    } else {
-      emit_cp = cp;
-      translated = 0;
-    }
-    /* Squeeze only when both the previous and current emit were
-       translated, AND the emitted codepoints match. */
-    if (!(has_last && last_was_translated && translated && last_emit == emit_cp)) {
-      if (translated && bin) buf[n++] = (char)emit_cp;
-      else if (translated) n += (size_t)sp_utf8_encode(emit_cp, buf + n);
-      else { memcpy(buf + n, p, (size_t)cn); n += (size_t)cn; }
-      last_emit = emit_cp;
-      has_last = 1;
-      last_was_translated = translated;
+    if (!in_set) {
+      memcpy(buf + n, p, (size_t)cn);
+      n += (size_t)cn;
+      last_translated = 0;
+    } else if (tn > 0 && !(squeeze && last_translated && last == rep)) {
+      n += (size_t)sp_utf8_encode(rep, buf + n);
+      last = rep;
+      last_translated = 1;
     }
     p += cn;
   }
@@ -2619,6 +2467,17 @@ const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
   free(buf);
   if (n == 0) sp_str_mark_ascii7(r);
   return sp_str_bin_like(s, r);
+}
+/* Issue #798: guard NULL inputs (CRuby treats nil/no-op gracefully). */
+const char *sp_str_tr(const char *s, const char *from, const char *to) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
+  if (!s) sp_nil_recv("tr");
+  return sp_str_tr_impl(s, from, to, 0);
+}
+const char *sp_str_tr_s(const char *s, const char *from, const char *to) {
+  SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(from); SP_GC_ROOT_STR(to);
+  if (!s) sp_nil_recv("tr_s");
+  return sp_str_tr_impl(s, from, to, 1);
 }
 const char *sp_str_delete_n(const char *s, const char **chars, sp_int n) {
   SP_GC_ROOT_STR(s);

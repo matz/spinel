@@ -1,0 +1,65 @@
+Enumerator
+1
+Enumerator
+"#<Enumerator: [1, 3, 5, 7]:bsearch_index>"
+nil
+1
+Enumerator
+1
+Enumerator
+"#<Enumerator: [1, 2.5]:bsearch_index>"
+nil
+nil
+Enumerator
+nil
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of String
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Range
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for an instance of Hash
+NoMethodError: undefined method 'bsearch_index' for nil
+NoMethodError: undefined method 'bsearch_index' for nil
+NoMethodError: undefined method 'bsearch_index' for nil
+NoMethodError: undefined method 'bsearch_index' for nil
+NilClass
+NoMethodError: undefined method 'bsearch_index' for nil
+4
+5
+[5, 7]
+[5]
+2
+5
+5
+7
+nil
+[[5, 0], [7, 1]]
+3.5
+[3.5, 9]
+[3.5]
+2
+3.5
+3.5
+9
+nil
+[[3.5, 0], [9, 1]]
+5
+[5, 7]
+5
+[7]
+[5, 9]
+5
+[nil]
+1

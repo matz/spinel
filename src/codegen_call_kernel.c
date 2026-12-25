@@ -589,8 +589,9 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
        one-element array (matching the precise inference); everything else
        routes through the runtime coercion, which yields a poly array. */
     TyKind at = repr_as_ty(c, av[0]);
-    /* a boxed one answers boxed: an Array as itself, of any kind */
-    if (at == TY_POLY && repr_as_ty(c, id) == TY_POLY) {
+    /* a boxed call answers boxed: an Array as itself, of any kind (a splice may hand a typed value
+       where the call is typed boxed, as #each's yield in an Enumerable class) */
+    if (repr_as_ty(c, id) == TY_POLY) {
       buf_puts(b, "sp_kernel_array_v("); emit_boxed(c, av[0], b); buf_puts(b, ")");
       return 1;
     }
@@ -677,6 +678,11 @@ int emit_op_kernel_conv(Compiler *c, const BopCtx *x, Buf *b) {
         emit_expr(c, av[0], b);
         buf_printf(b, "); SP_GC_ROOT(_t%d); %s(_t%d%s); })", tao, mc_method(c, &c->scopes[ami]), tao, kconv_blk_arg(c, ami));
       }
+    }
+    /* (a yield typed by the program block, inlined with a block that answers nil: the call keeps its kind) */
+    else if (at == TY_NIL && ty_is_array(repr_as_ty(c, id)) && repr_as_ty(c, id) != TY_POLY_ARRAY) {
+      buf_puts(b, "({ "); emit_expr_for_effect(c, av[0], b);
+      buf_printf(b, "; sp_%sArray_new(); })", array_kind(repr_as_ty(c, id)));
     }
     else { buf_puts(b, "sp_kernel_array("); emit_boxed(c, av[0], b); buf_puts(b, ")"); }
     return 1;
@@ -1490,9 +1496,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       for (int k = 0; k < argc; k++) {
         if (gated) {
           int tv = ++g_tmp;
-          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
-          emit_boxed(c, argv[k], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          buf_puts(b, "{ ");
+          emit_root_boxed_node(c, argv[k], tv, " ", b);
           if (vh.r.as_ty == TY_POLY)
             buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
           else buf_printf(b, "(void)_t%d; ", tv);
@@ -2309,6 +2314,7 @@ static void emit_env_arity_err(Compiler *c, int id, int eac, const int *eav, con
 int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv) {
   if (emit_kernel_fn(c, id, recv, name, 1, b)) return 1;
   /* eval(string) / Kernel.eval(string): a hard AOT boundary (see helper). */
+  if (emit_text_eval_hole(c, id, b)) return 1;
   if (diagnose_eval_call(c, id)) return 1;
   /* Fiber[:k] / Fiber.current[:k] -> sp_Fiber_storage_get */
   if (recv >= 0 && argc == 1 && is_aref_name(name) && fiber_storage_recv(c, nt, recv)) {
@@ -2501,7 +2507,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                 else emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", &dv);
                 cg_pre_leave(sv_dp);
                 buf_drain_to(&dpre, b);
-                buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
+                /* (a block ending in a break leaves no value) */
+                if (dpoly && nt_kind(nt, dval) == NK_BreakNode) buf_printf(b, "(void)(%s); ", dv.p ? dv.p : "0");
+                else buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
                 free(dv.p);
               }
               buf_puts(b, "} ");

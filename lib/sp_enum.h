@@ -78,6 +78,10 @@ typedef struct {
                                              Range (a Range of Strings counts no members without
                                              walking them), and what is built on such an
                                              Enumerator inherits it (sp_gc_alloc zero-fills) */
+  unsigned char size_own;                /* #size is made of a program object's own, asked when it is
+                                            (sp_enum_own_size): 1 a cycle over the object, `size` its count
+                                            or nil; 2 an Enumerator built on one with no walk of its
+                                            own (sp_enum_derived_size), whose size is refused */
   sp_bool endless;                       /* an argless #cycle: the items are one round, and
                                              #next / #peek start over at their end, so the
                                              enumerator never stops (sp_gc_alloc zero-fills) */
@@ -290,7 +294,8 @@ enum { SP_ENUM_DER_PAIRS, SP_ENUM_DER_SLICES, SP_ENUM_DER_CONS };
    out as a derived one's are, by sp_enum_der_items, so their kinds are the
    same numbers; has_ary tells the two apart) */
 enum { SP_ENUM_ARY_PAIRS = SP_ENUM_DER_PAIRS, SP_ENUM_ARY_SLICES = SP_ENUM_DER_SLICES,
-       SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV };
+       SP_ENUM_ARY_CONS = SP_ENUM_DER_CONS, SP_ENUM_ARY_EACH, SP_ENUM_ARY_REV,
+       SP_ENUM_ARY_BSEARCH };
 /* An Enumerator over the Array arr (boxed) that reads it as it is walked:
    its items, laid out from the Array as the kind (SP_ENUM_ARY_*) lays them
    out (the offset or the group size arg), again whenever the Array has
@@ -353,10 +358,14 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
 
 sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
+/* What a cycle over a program object is long, made of the size s of the object (lib/sp_poly_cold.c) */
+sp_RbVal sp_enum_own_size(sp_Enumerator *e);
+sp_RbVal sp_enum_cycle_size(sp_RbVal s, sp_RbVal n);
 /* An Enumerator built on `e` (with_index, each_slice, cycle, ...) has the size
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
   if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
+  if (e && e->size_own) r->size_own = 2;
   return r;
 }
 

@@ -221,7 +221,9 @@ void desugar_cext_decls(Compiler *c) {
     if (ac) memcpy(av, av0, sizeof(int) * (size_t)ac);
     Buf b = {0}; int slot = -1, arity = 0;
     if (sp_streq(name, "__cext_extension")) {
-      need(c, site, ac, 3);
+      /* (and, from a recorder that knows them, the host's facts: closed, errinfo, the constant paths read by
+         a literal name; cext-record.rb's host_facts. The class facts do not read them yet) */
+      if (ac != 3) need(c, site, ac < 5 ? ac : 5, 5);
       const char *en = text(c, site, av[0]), *init = text(c, site, av[1]);
       if (integer(c, site, av[2]) != 1) unsupported_feature(c, site, "unsupported C extension manifest version");
       if (strncmp(init, "Init_", 5)) unsupported_feature(c, site, "invalid C extension initializer");
@@ -231,7 +233,19 @@ void desugar_cext_decls(Compiler *c) {
         if (sp_streq(c->cext_extensions[q].name, en)) unsupported_feature(c, site, "duplicate C extension manifest");
       ext = c->n_cext_extensions++;
       c->cext_extensions = sp_xrealloc(c->cext_extensions, sizeof(CextExtension) * (size_t)c->n_cext_extensions);
-      c->cext_extensions[ext] = (CextExtension){sp_xstrdup(en), sp_xstrdup(init), 0, 0};
+      c->cext_extensions[ext] = (CextExtension){sp_xstrdup(en), sp_xstrdup(init), 0, 0, 0, 0, NULL, 0};
+      if (ac >= 5) {
+        CextExtension *e = &c->cext_extensions[ext];
+        e->host_known = 1;
+        e->host_closed = boolean(c, site, av[3]);
+        e->host_errinfo = boolean(c, site, av[4]);
+        e->host_paths = ac > 5 ? sp_xmalloc(sizeof(char *) * (size_t)(ac - 5)) : NULL;
+        for (int q = 5; q < ac; q++) {
+          const char *hp = text(c, site, av[q]);
+          path(c, site, hp);
+          e->host_paths[e->nhost_paths++] = sp_xstrdup(hp);
+        }
+      }
       buf_printf(&b, "__cext_init(%d)", ext);
     } else {
       if (ext < 0) unsupported_feature(c, site, "C extension declaration precedes its manifest header");
@@ -477,6 +491,12 @@ void desugar_cext_decls(Compiler *c) {
     free(av); free(name);
   }
   if (c->n_cext_extensions) comp_grow_node_arrays(c);
+}
+int cext_host_closed(const Compiler *c) {
+  if (!c->n_cext_extensions) return 0;
+  for (int e = 0; e < c->n_cext_extensions; e++)
+    if (!c->cext_extensions[e].host_known || !c->cext_extensions[e].host_closed) return 0;
+  return 1;
 }
 int cext_scope(const Compiler *c, int mi) {
   return c->n_cext_extensions && mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&

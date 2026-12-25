@@ -2087,7 +2087,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     /* a pattern that is a Regexp or a String only at run time (an element
        of a mixed array, a splat read back out of one): both scans, the tag
        picking one, as sp_poly_pat_gsub does for the replacement form */
-    else if (repr_of(c, argv[0]).kind == RK_BOXED) polypat = 1;
+    else if (repr_of(c, argv[0]).kind == RK_BOXED || pattern_is_str_obj(c, argv[0])) polypat = 1;
     else return 0;
   }
   const char *p0 = block_param_name(c, block, 0); if (p0) p0 = rename_local(p0);
@@ -3244,7 +3244,7 @@ int emit_cycle_bounded_expr(Compiler *c, int id, Buf *b) {
   int pr = nt_ref(nt, recv, "receiver");
   /* an Enumerator's cycle (through its to_a hop) is cycled as it is pulled
      (sp_poly_cycle): a generator runs only as far as first reads it */
-  if (enum_hop_enumerator(c, pr) >= 0) return 0;
+  if (enum_hop_enumerator(c, pr) >= 0 || comp_cycle_object(c, pr) >= 0) return 0;
   Repr rr = repr_of(c, pr);
   TyKind rt = rr.as_ty;
   if (!ty_is_array(rt)) return 0;
@@ -4530,6 +4530,9 @@ int emit_reduce_block_expr(Compiler *c, int id, Buf *b) {
      call's slot holds its nil (a block value that is a Proc call's) */
   else if (oint_kind(acc_ty) && repr_opt_producer(c, id)) buf_printf(b, "%s(_t%d); })", oint_of(acc_ty), tacc);
   /* ...and a boxed accumulator (a seedless fold whose block answers another kind) into the call's own slot */
+  /* (into a slot that holds its nil, an Integer or Float that may be nil: its oint, a nil kept) */
+  else if (acc_ty == TY_POLY && repr_of(c, id).kind == RK_OPT && oint_kind(repr_as_ty(c, id)))
+    buf_printf(b, "%s(_t%d); })", oint_unbox(repr_as_ty(c, id)), tacc);
   else if (acc_ty == TY_POLY && repr_of(c, id).kind != RK_BOXED && repr_as_ty(c, id) != TY_UNKNOWN) {
     char accn[24]; snprintf(accn, sizeof accn, "_t%d", tacc);
     emit_unbox_text(c, repr_as_ty(c, id), accn, b);
@@ -4820,8 +4823,16 @@ void emit_iter_step_cond(Compiler *c, const IterStep *st, int raw, Buf *cb) {
   int bn = 0; const int *bb = body >= 0 ? nt_arr(c->nt, body, "body", &bn) : NULL;
   if (bn == 0) { buf_puts(cb, "0"); return; }
   int arm = step_arm_begin();
+  TyKind tt = repr_as_ty(c, bb[bn - 1]);
+  /* (a tail of no value, nil, or a call that always raises and so has no type, `v.sum` on an Integer: false, after
+     it runs) */
+  if (ty_is_nil_or_void(tt) || tt == TY_UNKNOWN) {
+    buf_puts(cb, "((void)(");
+    emit_expr(c, bb[bn - 1], cb);
+    buf_puts(cb, "), 0)");
+  }
   /* (a boxed value is tested by Ruby's truth rules even where the caller would read it raw) */
-  if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
+  else if (raw && repr_of(c, bb[bn - 1]).kind != RK_BOXED) emit_expr(c, bb[bn - 1], cb);
   else emit_cond(c, bb[bn - 1], cb);
   step_arm_end(c, arm);
 }
@@ -6701,8 +6712,9 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     /* a lone rest takes the step's values */
     if (has_rest2 && !gather2) {
       emit_indent(g_pre, g_indent + 2);
-      buf_printf(g_pre, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
-                 rename_local(restn2), tpair2, trecv2, ti2, tpair2);
+      emit_local_ref(c, block, restn2, g_pre);
+      buf_printf(g_pre, " = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem));\n",
+                 tpair2, trecv2, ti2, tpair2);
     }
     /* a `next <v>` answers for this element: the body writes a slot and the
        push below reads it, where the bare `continue` of a tail read skipped
@@ -6763,6 +6775,11 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
     else if (bn2 < 1) buf_puts(&vb2, "sp_box_nil()");
     else if (res_poly2) emit_boxed(c, bb2[bn2 - 1], &vb2);
+    /* (a tail that is a break leaves the walk: no element is stored) */
+    else if (nt_kind(nt, bb2[bn2 - 1]) == NK_BreakNode) {
+      emit_stmt(c, bb2[bn2 - 1], g_pre, g_indent);
+      buf_puts(&vb2, res_r2.elem == TY_STRING ? "NULL" : default_value_from_compiler(c, res_r2.elem));
+    }
     /* (a tail that can answer nil, `f(k)` of a method whose value may be nil, is read in its oint form and stored
        with its nil: read as a plain number, the nil raised) */
     else if (*nil_store_sfx(c, rk2, bb2[bn2 - 1])) { emit_elem_store_value(c, rk2, bb2[bn2 - 1], &vb2); tail_o2 = 1; }
@@ -7599,6 +7616,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     emit_root_rbval(g_pre, tres, NULL, "\n");
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tv, NULL, "\n");
+  /* However the walk is left, the source's run is closed: its `ensure` runs before the call answers */
+  int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
+  int eid = region ? ++g_tmp : 0;
+  if (region) emit_walk_ensure_open(c, eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tg, tg);
   emit_indent(g_pre, g_indent);
@@ -7607,6 +7628,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  g_cg.fn.exc_frame_depth++;   /* (a return in the block pops this frame too) */
+  /* (an ensure in the block ends its own jumps there, not in the walk's region) */
+  CgLoopState sv_loop = g_cg.loop;
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth; g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "for (;;) {\n");
   int din = g_indent + 2;
@@ -7701,6 +7726,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "SP_EXC_POP(1);\n");
+  g_cg.loop = sv_loop;
+  g_cg.fn.exc_frame_depth--;
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
@@ -7715,6 +7742,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (region) completed = emit_walk_ensure_cleanup(eid, g_pre, g_indent);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d->fib);\n", te, te);
+  if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
@@ -9320,10 +9352,11 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      call it is an argument of) */
   int call = provided >= 0 ? par[provided] : -1;
   while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
-  /* (a call in parentheses whose statement drops the value, `(same(a));`,
-     is not used: an_def_value_used counts any parenthesized call as used) */
-  VpUp up;
-  if (call >= 0 && vp_climb(nt, par, call, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_DROPPED) return 0;
+  /* (a call whose statement drops the value is not used, in parentheses,
+     `(same(a));`, though an_def_value_used counts any parenthesized call as
+     used, or at the end of a branch, where a rewrite puts a call on a
+     receiver that may be nil) */
+  if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
@@ -9542,6 +9575,31 @@ void emit_arg_or_default(Compiler *c, Scope *m, int idx, int provided, Buf *out)
   g_cg.yield = sv_yield;
   g_arm_dflt.self = sv_arm;
   default_self_leave(sv_sb);
+}
+
+/* an argument no conversion fits into a parameter its RBS signature
+   types (an arm of a run-time dispatch this call may never take:
+   `m.classify("gear")` over two modules whose classify take a String
+   and an Array): the seed's TypeError where the call runs, as a boxed
+   argument's check raises it (emit_rbs_checked_text), not a refusal.
+   So does a `bool` one (a class value's `new` reaching a seeded
+   initialize's entry with an object of another class), which names
+   no class of its own. */
+static int rbs_param_misfit(Compiler *c, const LocalVar *p, int provided, TyKind at, TyKind pt) {
+  return p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
+         repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
+         (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt));
+}
+
+/* The raise of such an argument; `tail` is the parameter's C value after it. */
+static void emit_rbs_param_misfit(Compiler *c, int provided, TyKind pt, const char *tail, Buf *out) {
+  const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
+                   : conv_cls_name_of(c, pt);
+  int tv = ++g_tmp;
+  buf_printf(out, "({ sp_RbVal _t%d = ", tv);
+  emit_boxed(c, provided, out);
+  buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
+                  "sp_poly_class_name(_t%d))); %s; })", want, tv, tail);
 }
 
 static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provided, Buf *out);
@@ -10017,6 +10075,10 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
           else emit_expr(c, provided, out);
         }
 
+        /* (a boxed or numeric argument is emit_oint_expr's to convert) */
+        else if (oint_kind(pt) && slot_is_oint(p) && at != TY_NIL && at != TY_POLY && !ty_is_numeric(at) &&
+                 rbs_param_misfit(c, p, provided, at, pt))
+          emit_rbs_param_misfit(c, provided, pt, oint_nil(pt), out);
         else if (oint_kind(pt) && slot_is_oint(p))
           emit_oint_expr(c, provided, pt, out);
         /* a Method's wrapper (`10.method(:+)`, `__bam_N`) takes what its
@@ -10085,25 +10147,8 @@ static void emit_arg_or_default_fill(Compiler *c, Scope *m, int idx, int provide
         else if (oint_kind(pt) && m && idx >= 0 && idx < m->nparams && m->pnames[idx] &&
                  slot_is_oint(scope_local(m, m->pnames[idx])))
           emit_oint_expr(c, provided, pt, out);
-        /* an argument no conversion fits into a parameter its RBS signature
-           types (an arm of a run-time dispatch this call may never take:
-           `m.classify("gear")` over two modules whose classify take a String
-           and an Array): the seed's TypeError where the call runs, as a boxed
-           argument's check raises it (emit_rbs_checked_text), not a refusal.
-           So does a `bool` one (a class value's `new` reaching a seeded
-           initialize's entry with an object of another class), which names
-           no class of its own. */
-        else if (p && p->rbs_seeded && !ty_is_unknown_or_void(at) &&
-                 repr_coerce_text_form(c, provided, at, pt, CO_HOLD) == CF_REFUSE &&
-                 (ty_is_array(pt) || ty_is_hash(pt) || pt == TY_BOOL || conv_cls_name_of(c, pt))) {
-          const char *want = ty_is_array(pt) ? "Array" : ty_is_hash(pt) ? "Hash" : pt == TY_BOOL ? "true or false"
-                           : conv_cls_name_of(c, pt);
-          int tv = ++g_tmp;
-          buf_printf(out, "({ sp_RbVal _t%d = ", tv);
-          emit_boxed(c, provided, out);
-          buf_printf(out, "; sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (expected %s)\", "
-                          "sp_poly_class_name(_t%d))); %s; })", want, tv, raise_tail_value_c(c, pt));
-        }
+        else if (rbs_param_misfit(c, p, provided, at, pt))
+          emit_rbs_param_misfit(c, provided, pt, raise_tail_value_c(c, pt), out);
         else {
           emit_obj_upcast_prefix(c, pt, at, out);
           emit_coerce(c, provided, pt, CO_HOLD, "a method argument", out);
@@ -10350,6 +10395,30 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
 static int param_synthesized(const char *name) {
   return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0;
 }
+/* Is node id one the parser made, or a copy of one? */
+static int node_from_source(Compiler *c, int id) {
+  for (int hop = 0; id >= c->parsed_nodes && hop < 64; hop++) id = nt_clone_source(c->nt, id);
+  return id >= 0 && id < c->parsed_nodes;
+}
+int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
+  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+  if (!param_synthesized(m->pnames[i])) return 0;
+  int pn = scope_params_node(c, (int)(m - c->scopes));
+  for (int l = 0; pn >= 0 && l < 4; l++) {
+    int n = 0;
+    const int *ps = nt_arr(c->nt, pn, lists[l], &n);
+    for (int k = 0; k < n; k++) {
+      const char *nm = nt_str(c->nt, ps[k], "name");
+      if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, ps[k]);
+    }
+  }
+  for (int l = 0; pn >= 0 && l < 2; l++) {
+    int r = nt_ref(c->nt, pn, l ? "keyword_rest" : "rest");
+    const char *nm = r >= 0 ? nt_str(c->nt, r, "name") : NULL;
+    if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, r);
+  }
+  return 1;
+}
 
 /* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
@@ -10364,7 +10433,7 @@ static int params_synthesized(Compiler *c, const Scope *m) {
   int rs = arity_recv_slot(c, m);
   for (int i = rs; i < m->nparams && !m->super_behind; i++)
     if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || param_synthesized(m->pnames[i]))) return 1;
+        (!m->pnames[i] || scope_param_synthesized(c, m, i))) return 1;
   return 0;
 }
 /* The arguments a *rest and its posts are laid out over: the positionals,
@@ -12993,7 +13062,7 @@ static int rest_shortfall_required(Compiler *c, Scope *m) {
   int rs = arity_recv_slot(c, m), nreq = rs, sp = method_is_sym_proc(c, m);
   for (int i = rs; i < m->nparams; i++) {
     if (i == m->rest_idx) continue;
-    if (!m->pnames[i] || (!sp && param_synthesized(m->pnames[i])) ||
+    if (!m->pnames[i] || (!sp && scope_param_synthesized(c, m, i)) ||
         callee_has_kwarg(c, m, m->pnames[i])) return -1;
     if (!m->pdefault || m->pdefault[i] < 0) nreq++;
   }
@@ -13009,7 +13078,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
   if (r >= 0 || m->rest_idx < 0 || m->cs_synth) return r;
   if (!callee_declares_kwargs(c, m) && m->kwrest_idx < 0) return -1;
   for (int i = 0; i < m->nparams; i++)
-    if (!m->pnames[i] || param_synthesized(m->pnames[i])) return -1;
+    if (!m->pnames[i] || scope_param_synthesized(c, m, i)) return -1;
   int req = 0, tot = 0;
   positional_arity(c, m, &req, &tot);
   return req;
@@ -13117,15 +13186,16 @@ static int arity_unjudged(Compiler *c, Scope *m) {
   if (params_are_call_args(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
-    if (m->pnames[i] && param_synthesized(m->pnames[i]) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
+    if (m->pnames[i] && scope_param_synthesized(c, m, i) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
   int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
   int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
   return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
 }
 
+/* A splat operand of a type that is no Array: nil, a number, or any object that converts by no to_a of its own (one
+   that has one is an Array by now, desugar_splat_to_a). The runtime's splat makes its list, `[v]`, or [] for nil. */
 int splat_operand_is_scalar(TyKind t) {
-  return t == TY_NIL || t == TY_INT || t == TY_BIGINT || t == TY_FLOAT || t == TY_STRING ||
-         t == TY_SYMBOL || t == TY_BOOL;
+  return !ty_is_untyped(t) && t != TY_VOID && !ty_is_array(t) && !ty_is_hash(t);
 }
 
 /* The positional count of a call with a splat among its positionals, as
@@ -15157,7 +15227,7 @@ static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, 
   }
   if (params_are_call_args(c, pm)) return 1;
   for (int i = 0; i < pm->nparams; i++)
-    if (pm->pnames[i] && param_synthesized(pm->pnames[i])) return 0;
+    if (pm->pnames[i] && scope_param_synthesized(c, pm, i)) return 0;
   return 1;
 }
 

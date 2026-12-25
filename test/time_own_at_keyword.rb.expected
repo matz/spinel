@@ -1,0 +1,4 @@
+[1, 2, {}]
+[1, 2, {bar: 3}]
+[1, 2, {in: "UTC"}]
+unknown keyword: :foo

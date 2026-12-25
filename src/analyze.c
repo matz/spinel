@@ -46523,28 +46523,69 @@ static int kwt_time_singleton_def(Compiler *c, LowerCtx *lc, int d) {
 }
 /* Call `id`'s keywords written beside a `**h` (`in: z, **h`) gathered into one
    `**{in: z, **h}`, which Ruby reads alike and the split below takes: the
-   keyword emitters read the written names alone, and h was never evaluated. */
-static void kwt_gather_keywords(NodeTable *nt, int id) {
+   keyword emitters read the written names alone, and h was never evaluated.
+   `any`: a list with no `**`, or with a key that is no Symbol, too, whose
+   call raises: a `&blk` runs and converts after the values, as in CRuby,
+   and the block, which nothing calls, goes. */
+static void kwt_gather_keywords(Compiler *c, int id, int any) {
+  NodeTable *nt = (NodeTable *)c->nt;
   int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, splats = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
   if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return;
   int kh = av[n - 1];
   const int *el = nt_arr(nt, kh, "elements", &en);
-  if (en < 2) return;
-  for (int i = 0; i < en; i++) {
+  if (en < (any ? 1 : 2)) return;
+  for (int i = 0; i < en && !any; i++) {
     if (nt_kind(nt, el[i]) == NK_AssocSplatNode) { splats++; continue; }
     int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
     if (key < 0 || nt_kind(nt, key) != NK_SymbolNode) return;
   }
-  if (!splats) return;
+  if (!splats && !any) return;
   int *els = sp_xmalloc(sizeof(int) * (size_t)en);
   memcpy(els, el, sizeof(int) * (size_t)en);
   int hash = nt_new_node(nt, "HashNode");
   nt_node_set_arr(nt, hash, "elements", els, en);
   free(els);
+  int blk = any ? nt_ref(nt, id, "block") : -1;
+  int be = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (be >= 0 && nt_kind(nt, be) != NK_SymbolNode) {
+    char tn[32];
+    snprintf(tn, sizeof tn, "__kwtb%d", nt->count);
+    be = sd_bcall(nt, "__blk_conv", -1, &be, 1);
+    c->uses_blk_conv = 1;
+    int st[3] = { kwb_lv(nt, NULL, tn, hash), be, kwb_lv(nt, NULL, tn, -1) };
+    hash = kwb_seq(nt, st, 3);
+  }
+  if (blk >= 0) nt_node_set_ref(nt, id, "block", -1);
   int sp = nt_new_node(nt, "AssocSplatNode");
   nt_node_set_ref(nt, sp, "value", hash);
   nt_node_set_arr(nt, kh, "elements", &sp, 1);
+}
+/* Do call `id`'s written keywords, with no `**` among them, hold a key that
+   kwt_rows[row] does not take? */
+static int kwt_unknown_key(NodeTable *nt, int row, int id) {
+  int an = nt_ref(nt, id, "arguments"), n = 0, en = 0, unknown = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+  if (n < 1 || nt_kind(nt, av[n - 1]) != NK_KeywordHashNode) return 0;
+  const int *el = nt_arr(nt, av[n - 1], "elements", &en);
+  for (int i = 0; i < en; i++) {
+    int key = nt_kind(nt, el[i]) == NK_AssocNode ? nt_ref(nt, el[i], "key") : -1;
+    if (key < 0) return 0;
+    const char *kn = nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    if (!kn || (!kwb_is(kn, kwt_rows[row][1]) && !(kwt_rows[row][2] && kwb_is(kn, kwt_rows[row][2])))) unknown = 1;
+  }
+  return unknown;
+}
+/* Does the program define a singleton method `nm` of Time, or shadow `Time`? */
+static int kwt_time_taken(Compiler *c, LowerCtx *lc, const char *nm) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int i = 0; i < lc->nids; i++)
+    if (kwb_is(nt_str(nt, lc->ids[i], "name"), nm) && kwt_time_singleton_def(c, lc, lc->ids[i])) return 1;
+  if (lc->prog_memo[0] < 0) {
+    const int *par = lower_parents(c, lc);
+    lc->prog_memo[0] = kwt_time_shadowed(c, par, lc->parent_n);
+  }
+  return lc->prog_memo[0] != 0;
 }
 /* The kwt_rows row of call `id` when it is `Time.<m>(..., **h)` on the core
    Time class, the `**h` its only keyword operand and each positional a
@@ -46557,20 +46598,17 @@ static int kwt_row(Compiler *c, LowerCtx *lc, int id) {
   for (int i = 0; nm && kwt_rows[i][0]; i++) if (sp_streq(nm, kwt_rows[i][0])) row = i;
   int r = nt_ref(nt, id, "receiver");
   if (row < 0 || r < 0 || nt_kind(nt, r) != NK_ConstantReadNode || !kwb_is(nt_str(nt, r, "name"), "Time")) return -1;
+  /* (a written key it does not take raises as one in a `**h` does: `foo: 1` is read as `**{foo: 1}`) */
+  int unknown = kwt_unknown_key(nt, row, id);
+  if (unknown && kwt_time_taken(c, lc, nm)) return -1;
   int first = nt->count;
-  kwt_gather_keywords(nt, id);
+  kwt_gather_keywords(c, id, unknown);
   comp_grow_node_arrays(c);
   for (int j = first; j < nt->count; j++) {
     c->nscope[j] = c->nscope[id];
   }
   if (!kwt_leaf_args(nt, id)) return -1;
-  for (int i = 0; i < lc->nids; i++)
-    if (kwb_is(nt_str(nt, lc->ids[i], "name"), nm) && kwt_time_singleton_def(c, lc, lc->ids[i])) return -1;
-  if (lc->prog_memo[0] < 0) {
-    const int *par = lower_parents(c, lc);
-    lc->prog_memo[0] = kwt_time_shadowed(c, par, lc->parent_n);
-  }
-  return lc->prog_memo[0] ? -1 : row;
+  return kwt_time_taken(c, lc, nm) ? -1 : row;
 }
 /* The same row for an arm of the splat dispatch, `Time.public_send(:new,
    *args, **opts)` among them, which is made after the lowering ran: the

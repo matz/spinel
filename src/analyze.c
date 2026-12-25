@@ -19986,7 +19986,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
     /* (an undef of the name on the class's chain that has run at the call: the call's NoMethodError, not the
        element array's method; an undef of each still reaches the method, which raises at its each) */
-    if (!enum_super && cplan_enum_undefined(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }
+    if (!enum_super && cplan_enum_undefined(c, id, cid, qn) &&
+        !(nt_kind(nt, recv) == NK_SelfNode && enum_sub_defines(c, cid, qn))) { changed |= enum_unrename(nt, id); continue; }   /* (an explicit self can be a subclass, as for a bare call) */
     /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
        class that mixes it in, itself, through a superclass or through an included
        module (whose own minmax builtins/enumerable.rb also answers); a class with a

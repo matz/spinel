@@ -38,17 +38,21 @@ class UeP
   def each; yield 1; yield 2; end
   undef reduce
   def run = reduce(0, :+)
+  def run_self = self.reduce(0, :+)
 end
 class UePSub < UeP; prepend Enumerable; end
 p UePSub.new.run
+p UePSub.new.run_self
 
 # The receiver and the arguments run before the call raises.
 class UeF
   include Enumerable
   def each; yield 1; yield 2; end
-  undef_method :first
+  undef_method :first, :map
 end
 def ue_make; puts "receiver"; UeF.new; end
 uf = UeF.new
 begin; uf.first(puts("argument") || 1); rescue NoMethodError => e; p e.name; end
 begin; ue_make.first; rescue NoMethodError => e; p e.name; end
+def ue_block; puts "block"; proc { |x| x }; end
+begin; uf.map(&ue_block); rescue NoMethodError => e; p e.name; end

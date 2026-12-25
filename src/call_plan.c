@@ -26027,6 +26027,7 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     /* an undef on k's chain below the method stops the lookup there: no arm,
        and k's values reach the default's NoMethodError, as a call on k does */
     if (mi >= 0 && cplan_undef_stops(c, id, k, name)) continue;
+    if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
     /* an attr reader given arguments reads its ivar once the run finds
        them empty (spreads), and raises ArgumentError otherwise */
     if (mi < 0 && reader_args && cpoly_reader_arm(c, id, k, name, ret, &slot_oint, p, &cap)) continue;
@@ -26034,7 +26035,6 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     char arm_exp[600];
     int arm_fit = poly_arm_count(c, &c->scopes[mi], kwh, pos_argc, splat_a, arm_exp, sizeof arm_exp);
     if (arm_fit == 0) continue;
-    if (!c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
     if (arm_fit < 0) { cpoly_add(p, &cap, PA_ARITY, k, mi, TY_UNKNOWN, PC_VOID); continue; }
     if (!scope_has_callable_symbol(c, mi) && !scope_needs_proc_form(c, mi)) continue;
     int pfi = scope_proc_form_of(c, mi);

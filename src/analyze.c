@@ -62218,13 +62218,10 @@ static void an_phase_proc_returns(Compiler *c) {
           int bn = 0; const int *bb = nt_arr(nt, sc->body, "body", &bn);
           if (bn > 0) pr = proc_ret_of(c, bb[bn - 1]);
         }
-        for (int id = 0; id < nt->count; id++) {
-          NodeKind ty_k = nt_kind(nt, id);
-          if (ty_k == NK_ReturnNode && comp_scope_of(c, id) == sc) {
-            int a = nt_ref(nt, id, "arguments"); int an = 0;
-            const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-            if (an > 0) pr = proc_ret_of(c, av[0]);
-          }
+        for (int id = comp_ret_first(c, s); id >= 0; id = comp_ret_next(c, id)) {
+          int a = nt_ref(nt, id, "arguments"); int an = 0;
+          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+          if (an > 0) pr = proc_ret_of(c, av[0]);
         }
         if (pr != TY_UNKNOWN && sc->ret_proc_ret != (int)pr) { scope_set_ret_proc_ret(sc, (int)pr); changed = 1; }
       }

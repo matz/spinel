@@ -4699,11 +4699,11 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
    inside `module Underscore::Rails` must not resolve through the nested
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
-static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, int depth) {
+static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out) {
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
-  if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode)) {
+  if (is_mod || ty_k == NK_ConstantWriteNode) {
     const char *nm = NULL;
     if (is_mod) {
       int cp = nt_ref(nt, node, "constant_path");
@@ -4715,10 +4715,10 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
     else nm = nt_str(nt, node, "name");
     if (nm && !anh_has(out, nm)) anh_add(out, nm);
   }
-  int ndepth = depth + (is_mod ? 1 : 0);
+  if (is_mod) return;   /* (what is under it is not at the top level) */
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    const_top_level_walk(nt, ch, out, ndepth);
+    const_top_level_walk(nt, ch, out);
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -4735,7 +4735,7 @@ static const ANameHash *const_top_level_names(const NodeTable *nt) {
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names, 0);
+      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
     g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;

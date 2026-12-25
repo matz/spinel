@@ -20682,7 +20682,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
     if ((recv < 0 || nt_kind(nt, recv) == NK_SelfNode || elab_body_mixin_guarded(c, id)) && nm &&
         (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) &&
         call_in_def_body(nt, id) && diagnose_unsupported_call(c, id)) return 1;
-    if ((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && (sp_streq(nm, "include") || sp_streq(nm, "extend") ||
+    if ((recv < 0 || sc_attr) && nm && !nt_int(nt, id, "mixin_own_call", 0) && !nt_int(nt, id, "attr_own_call", 0) && (sp_streq(nm, "include") || sp_streq(nm, "extend") ||
                            sp_streq(nm, "prepend") || sp_streq(nm, "module_function") ||
                            sp_streq(nm, "private") || sp_streq(nm, "protected") ||
                            sp_streq(nm, "public") || sp_streq(nm, "attr_reader") ||

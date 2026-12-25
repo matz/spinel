@@ -3277,7 +3277,7 @@ static int scg_const_arg_shape(const NodeTable *nt, int node) {
   int sc; const int *sv = nt_call_args(nt, node, &sc);
   if (sc != 1 || nt_kind(nt, sv[0]) != NK_SymbolNode) return 0;
   const char *sym = nt_str(nt, sv[0], "value");
-  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13));
+  return sym && (!strncmp(sym, "__spinel_cg_", 12) || !strncmp(sym, "__spinel_cgp_", 13) || !strncmp(sym, "__spinel_cgi_", 13));
 }
 static void reject_dynamic_mixin_args(Compiler *c) {
   const NodeTable *nt = c->nt;
@@ -14132,6 +14132,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
     }
     /* symbol-to-symbol comparisons need BOTH sides as text */
     if (an_interpose_recv_call(c, id, "to_s", -1) < 0) continue;
+    if (sp_streq(nm, "[]") && nt_is_lvar_or_ivar_read_kind(rk)) nt_node_set_int(nt, id, "sym_slice", 1);   /* (node_is_container_read) */
     /* symbol ARGUMENTS to the comparisons also read as their names; to the
        others but =~ (start_with?(:a), match(:a), [:a]) a Symbol is the String
        method's TypeError, as it is CRuby's */
@@ -16106,13 +16107,27 @@ static int desugar_class_literal_ctors(Compiler *c) {
    have run (`Target = Class.new if cond`) and whose outer scope holds it for certain reads the
    inner constant where it was written and the outer one where it was not:
    `(defined?(::A::B::Target) ? ::A::B::Target : ::A::Target)`. */
+typedef struct { int id, par, inner, outer, iw, ow, from, to; } FallOut;
 static int desugar_const_fall_out(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
+  /* (every read is asked before the first edit: the record is rebuilt at a question after one,
+     and the parent map and the node arrays are taken once) */
+  FallOut *v = NULL;
+  int nv = 0, cap = 0;
+  const int *parents = NULL;
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     if (id >= n0) break;
-    int inner = -1, outer = -1, iw = -1, ow = -1;
-    if (!elab_const_may_fall_out(c, id, &inner, &outer, &iw, &ow)) continue;
+    FallOut f = { .id = id, .inner = -1, .outer = -1, .iw = -1, .ow = -1 };
+    if (!elab_const_may_fall_out(c, id, &f.inner, &f.outer, &f.iw, &f.ow)) continue;
+    SP_VEC_ENSURE(v, cap, nv + 1, 8);
+    v[nv++] = f;
+  }
+  if (nv) parents = nt_parents(nt);
+  for (int i = 0; i < nv; i++) v[i].par = parents[v[i].id];
+  int grown = nt->count;
+  for (int i = 0; i < nv; i++) {
+    int id = v[i].id, inner = v[i].inner, outer = v[i].outer, iw = v[i].iw, ow = v[i].ow;
     const char *nm = nt_str(nt, id, "name");
     const char *ip = inner >= 0 ? class_ruby_name(c, inner) : NULL;
     const char *op = outer >= 0 ? class_ruby_name(c, outer) : NULL;
@@ -16120,7 +16135,7 @@ static int desugar_const_fall_out(Compiler *c) {
     /* (a constant written as nil has no type to share with the outer one) */
     if (iw >= 0 && nt_ref(nt, iw, "value") >= 0 && nt_kind(nt, nt_ref(nt, iw, "value")) == NK_NilNode) continue;
     /* (defined? of such a read is "constant" either way: the outer one is there) */
-    int asked = nt_parents(nt)[id];
+    int asked = v[i].par;
     if (asked >= 0 && nt_kind(nt, asked) == NK_DefinedNode) {
       nt_node_set_type(nt, asked, "StringNode");
       nt_node_set_str(nt, asked, "content", "constant");
@@ -16134,12 +16149,10 @@ static int desugar_const_fall_out(Compiler *c) {
     if (!tmp) continue;
     int st = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
     const int *ts = st >= 0 ? nt_arr(tmp, st, "body", &tn) : NULL;
-    int par = nt_parents(nt)[id], base = nt->count;
-    int imp = tn == 1 && par >= 0 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+    int base = nt->count;
+    int imp = tn == 1 && v[i].par >= 0 ? comp_import_subtree(c, tmp, ts[0]) : -1;
     nt_free(tmp);
     if (imp < 0) continue;
-    comp_grow_node_arrays(c);
-    for (int k = base; k < nt->count; k++) c->nscope[k] = c->nscope[id];
     /* the leaves read the constants the writes made: the entities the record keyed (the deeper path
        is the inner constant's, the other the outer's) */
     int icid = nt_const_id(nt, iw), ocid = nt_const_id(nt, ow), idepth = 1;
@@ -16158,7 +16171,12 @@ static int desugar_const_fall_out(Compiler *c) {
     nt_node_set_type(nt, id, "ParenthesesNode");
     nt_node_set_ref(nt, id, "body", nt_kind(nt, imp) == NK_ParenthesesNode ? nt_ref(nt, imp, "body") : imp);
     changed = 1;
+    v[i].from = base; v[i].to = nt->count;   /* (the nodes added, scoped below) */
   }
+  if (nt->count > grown) comp_grow_node_arrays(c);
+  for (int i = 0; i < nv; i++)
+    for (int k = v[i].from; k < v[i].to; k++) c->nscope[k] = c->nscope[v[i].id];
+  free(v);
   return changed;
 }
 
@@ -44837,7 +44855,7 @@ static int splat_recv_is_to_str_of_self(const NodeTable *nt, int r) {
   return nm && (sp_streq(nm, "to_str") || sp_streq(nm, "to_s")) && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
 }
 /* Is class k a program class under String (a subclass, not String's own reopening)? */
-static int splat_class_is_string_sub(Compiler *c, int k) {
+int class_is_string_sub(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   for (int n = 0; k >= 0 && k < c->nclasses && n < 64; n++) {
     int dn = c->classes[k].def_node, sup = dn >= 0 ? nt_ref(nt, dn, "superclass") : -1;
@@ -46449,7 +46467,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       if (!s->name || !sp_streq(s->name, cnm)) continue;
       /* (a String receiver, not a boxed value, is a plain String: the method of a subclass of String is not the one
          it reaches, `to_str.gsub(*, **)` in a subclass's own gsub) */
-      if (recv >= 0 && !s->is_cmethod && splat_class_is_string_sub(c, s->class_id) &&
+      if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
           (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
            (nt_int(nt, recv, "held_recv", 0) > 0 &&
             (infer_type(c, (int)nt_int(nt, recv, "held_recv", 0) - 1) == TY_STRING ||

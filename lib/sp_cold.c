@@ -10521,11 +10521,17 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
    double so `sleep(0.5)` actually waits 500ms; the legacy `sleep((unsigned)0.5)`
    cast truncated to 0 and returned immediately. POSIX uses
    nanosleep(); Windows uses Sleep() (milliseconds). Negative or NaN
-   inputs no-op. */
+   inputs no-op. A zero one gives the other threads a turn, as CRuby's does:
+   it returned at once, and threads that meet by `sleep 0` ran one after
+   another on one worker. */
 void sp_sleep(sp_float s) {
   if (!(s > 0.0)) {
 #ifdef SP_THREADS
-    if (s == 0.0) sp_fiber_fire_inject_if_pending();
+    if (s == 0.0) {
+      extern void sp_Thread_pass(void);   /* lib/sp_sched.c */
+      sp_Thread_pass();
+      sp_fiber_fire_inject_if_pending();
+    }
 #endif
     return;
   }

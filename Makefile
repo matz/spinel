@@ -1415,6 +1415,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -q 'static sp_PointValue sp_PointValue_new(' "$$tmp/oir.c" && ! grep -q 'iv_unused;' "$$tmp/oir.c" || { echo "infer-test: FAIL (an Object setter changes unrelated layouts)"; ok=0; }; \
 	$(SPINEL) test/string_unpack_int_array.rb -c --no-line-map -o "$$tmp/sui.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (string_unpack_int_array: -c)"; ok=0; }; \
 	grep -Fq 'static inline sp_int sp_rb_sum(' "$$tmp/sui.c" || { echo "infer-test: FAIL (a sum over unpack(\"V*\") kept the words boxed)"; ok=0; }; \
+	$(SPINEL) test/yield_sites_agree_unboxed.rb -c --no-line-map -o "$$tmp/ysa.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile yield_sites_agree_unboxed)"; ok=0; }; \
+	grep -Fq 'static inline sp_int sp_rb_last_of(' "$$tmp/ysa.c" && grep -Fq 'static inline sp_int sp_Tree___enum_s_inject(' "$$tmp/ysa.c" || { echo "infer-test: FAIL (a method whose sites' blocks all answer an Integer returned it boxed, for another method's blocks)"; ok=0; }; \
 	$(SPINEL) test/subclass_only_method_answer.rb -c --no-line-map -o "$$tmp/soma.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subclass_only_method_answer: -c)"; ok=0; }; \
 	grep -Fq 'static inline sp_int sp_area_sum(' "$$tmp/soma.c" || { echo "infer-test: FAIL (a method only the subclasses define, called on an object held as their base, answered its Integer boxed)"; ok=0; }; \
 	$(SPINEL) test/subclass_only_reader_answer.rb -c --no-line-map -o "$$tmp/sora.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subclass_only_reader_answer: -c)"; ok=0; }; \

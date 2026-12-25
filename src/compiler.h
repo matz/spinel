@@ -782,9 +782,11 @@ typedef struct {
                                body: the method's value is its own tail, not
                                the block's, unlike the self-recursive form */
   int lowered_ret_open; /* a lowered method whose return was not typed yet
-                           when it was lowered: it follows the body after
-                           (analyze_pass). 2 while it holds the TY_INT slot
-                           the lowering declared, which the body replaces */
+                           when it was lowered, or was typed by the first of
+                           call sites whose blocks answer different types:
+                           it follows the body after (analyze_pass). 2 while
+                           it holds the TY_INT slot the lowering declared,
+                           which the body replaces; 3 where the sites differ */
   int lowered_carries_block_value; /* the self-recursive lowering, for a method
                                whose RETURN VALUE comes out of a `yield`
                                (`return yield if ...`). Then the call site is
@@ -2577,6 +2579,7 @@ typedef struct {
     int infer_getter_write_pending;
     int ie_rself_done;
     int ie_bind_lambda;   /* a define_method of a Proc value runs it as a lambda (__ie_bind) */
+    int yield_ret_boxed;   /* the return of a lowered yielder whose sites' blocks differ was boxed after its callers read it typed: a block that calls it may answer a box now (analyze_pass) */
     int yvt_unify_all;
     int yvt_poly_join;   /* yield_value_type: a site on a boxed receiver joins its unknown block, as poly */
     int yvt_mi[32];

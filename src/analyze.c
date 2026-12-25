@@ -62725,6 +62725,11 @@ static int an_lower_yielders(Compiler *c) {
   }
   if (!any_cand) { free(cand); return 0; }
   unsigned char *ycycle = an_yield_call_cycles(c, cand);
+  /* The methods whose call sites' blocks answer different types: asked before
+     any is lowered, as a yield of a lowered one answers boxed (cand 2). Where
+     the first site's value is a box already, the body was typed from it. */
+  for (int mi = 1; mi < ns; mi++)
+    if (cand[mi] && yield_value_type(c, mi) != TY_POLY && yield_value_diverges(c, mi)) cand[mi] = 2;
   /* Collect calls whose blocks use the enclosing block once per scope,
      rather than scanning all CallNodes for every candidate on every pass. */
   typedef struct { int id, next; } YcEntry;
@@ -62840,8 +62845,10 @@ static int an_lower_yielders(Compiler *c) {
        whose value comes out of a yield keeps its boxed carrier. */
     /* (a Hash value is typed before the lowering by the block's value the splice gave: its yield's answer is boxed
        once the method is one function, which widens the Hash the body builds past the type the return holds) */
-    if ((ret_untyped || ty_is_hash(m->ret)) && !m->lowered_carries_block_value && !m->lowered_ret_open)
-      m->lowered_ret_open = 1;
+    /* (so is a value the yield reaches another way, `1.then { yield }` or a local, where the sites' blocks answer
+       different types: the first one's typed it) */
+    if ((ret_untyped || cand[mi] == 2 || ty_is_hash(m->ret)) && !m->lowered_carries_block_value && !m->lowered_ret_open)
+      m->lowered_ret_open = cand[mi] == 2 ? 3 : 1;
     if (!m->blk_param) m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, m->blk_param);
     if (yblk) {

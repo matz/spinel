@@ -347,7 +347,8 @@ int sp_exc_cls_matches(const char *raised, const char *target) {
      second copy here, and the two drifted (Errno::* / SystemCallError reached
      only one of them, so `rescue SystemCallError` missed what #is_a? matched). */
   const char *cls = raised;
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  /* (a class's ancestry ends: no depth to cap) */
+  while (cls) {
     if (sp_exc_level_matches(cls, target)) return 1;
     const char *parent = NULL;
     /* user hierarchy first */
@@ -370,7 +371,7 @@ int sp_exc_cls_matches(const char *raised, const char *target) {
 int sp_exc_nearest_cls(const char *raised, const char *const *targets, int n) {
   if (!raised) return -1;
   const char *cls = sp_exc_canonical_name(raised);
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  while (cls) {
     for (int i = 0; i < n; i++)
       if (sp_exc_level_matches(cls, sp_exc_canonical_name(targets[i]))) return i;
     const char *parent = NULL;
@@ -416,7 +417,7 @@ int sp_exc_is_standard_error(const char *raised) {
     "Interrupt", "SystemExit", "SystemStackError", "fatal", NULL
   };
   const char *cls = raised;
-  for (int depth = 0; depth < 30 && cls; depth++) {
+  while (cls) {
     if (!strcmp(cls, "StandardError")) return 1;
     for (int i = 0; NONSTD[i]; i++)
       if (!strcmp(cls, NONSTD[i])) return 0;
@@ -1765,7 +1766,7 @@ sp_int sp_exc_is_a(volatile sp_Exception *ve, const char *cn) {
   /* find the exception's class chain and check if cn appears in it */
   const char *cls = e->cls_name;
   int used_parent = 0;
-  for (int depth = 0; depth < 20 && cls; depth++) {
+  while (cls) {
     if (!strcmp(cls, cn)) return 1;
     const char *parent = sp_exc_parent_of_name(cls);
     if (!parent) {

@@ -37997,7 +37997,8 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
      (post-fixpoint); re-deriving from the body would break that ABI. */
   if (sc->is_lowered_yield) {
     /* ...except where it answers its own tail, with no carrier, and its
-       return was not typed yet when it was lowered (lowered_ret_open): a
+       return was not typed yet when it was lowered, or its sites' blocks
+       answer different types (lowered_ret_open): a
        value typed only afterwards, in the backstop rounds, joins it here.
        Kept at the lowering's, the each_with_object a receiver of either an
        Array or an Enumerable class reaches (its yield sits in a lifted
@@ -38009,13 +38010,20 @@ static int irt_scope(Compiler *c, int s, IrtCtx *x) {
        and an Array kind a later pass narrowed it to is not joined with the
        body's general Array (the two unify to the boxed scalar, as
        ret_oa_pin says above). */
+    /* (once such a return is boxed, a block that calls the method may answer
+       a box where it typed another lowered method's return: that one
+       follows its body as well) */
+    if (!sc->lowered_ret_open && !sc->lowered_carries_block_value && c->an.yield_ret_boxed &&
+        sc->ret != TY_POLY && yield_answer_boxed(c, (int)(sc - c->scopes)))
+      sc->lowered_ret_open = 1;
     if (sc->lowered_ret_open && sc->body >= 0) {
       TyKind br = infer_type(c, sc->body);
       if (has_ret && !ty_is_unknown_or_void(ret_acc))
         br = ty_is_unknown_or_void(br) ? ret_acc : ty_unify(br, ret_acc);
       if (!ty_is_unknown_or_void(br) && !(ty_is_array(sc->ret) && ty_is_array(br))) {
         TyKind w = sc->lowered_ret_open == 2 || ty_is_unknown_or_void(sc->ret) ? br : ty_unify(sc->ret, br);
-        sc->lowered_ret_open = 1;
+        if (w == TY_POLY && w != sc->ret && sc->lowered_ret_open == 3) c->an.yield_ret_boxed = 1;
+        if (sc->lowered_ret_open == 2) sc->lowered_ret_open = 1;
         if (w != sc->ret) { scope_set_ret(sc, w); ch = 1; }
       }
     }
@@ -38429,7 +38437,7 @@ static uint64_t irt_skip_key(Compiler *c) {
   h = irt_mix(h, (uint64_t)comp_vis_gen); h = irt_mix(h, (uint64_t)comp_instantiated_gen);
   h = irt_mix(h, (uint64_t)(unsigned)g_infer_optimistic);
   h = irt_mix(h, (uint64_t)(unsigned)c->an.ret_no_new_poly); h = irt_mix(h, (uint64_t)(unsigned)c->an.infer_ignore_brk);
-  h = irt_mix(h, (uint64_t)(unsigned)c->an.final_bind_pass);
+  h = irt_mix(h, (uint64_t)(unsigned)c->an.final_bind_pass); h = irt_mix(h, (uint64_t)(unsigned)c->an.yield_ret_boxed);
   /* (the modes ret_seed_holds and the inferences read) */
   h = irt_mix(h, (uint64_t)(unsigned)c->an.seed_box_settled); h = irt_mix(h, (uint64_t)(unsigned)g_infer_write_round);
   h = irt_mix(h, (uint64_t)(unsigned)g_enum_late); h = irt_mix(h, (uint64_t)(unsigned)(an_ie_class_id + 1));

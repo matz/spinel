@@ -9832,8 +9832,7 @@ static int ct_undefined_at(Compiler *c, int id, int cls, const char *name, unsig
    its point (ct_undefined_at), it does not run any time after it
    (ct_after_point), and every block around it runs at once
    (elab_blocks_run_at_once)? A presence question there finds none at
-   every run (call_target's MLW_RECORD for a name with no method scope,
-   and cplan_cmethod_later). */
+   every run (call_target's MLW_RECORD for a name with no method scope). */
 static int ct_before_versions(Compiler *c, int id, int cls, const char *name, unsigned flags, int mi) {
   if (!ct_undefined_at(c, id, cls, name, flags, mi)) return 0;
   int framed = elab_plan_enter(c, id);
@@ -9975,7 +9974,13 @@ int cplan_sg_slot_call(Compiler *c, int id, int ci, const char *name, int mi) {
 int cplan_cmethod_later(Compiler *c, int id, int cls, const char *name) {
   int asked = id >= 0 ? (int)nt_int(c->nt, id, "defined_ask", 0) : 0;
   if (asked) id = asked - 1;   /* defined?'s respond_to?: at the call it asks of */
-  return id >= 0 && cls >= 0 && ct_before_versions(c, id, cls, name, CT_CMETHOD, -1);
+  /* (ct_before_versions' proof, with the receivers typed: `a.each` runs its block as `[1].each` does, also in a program
+     that names an #each of its own or sends a name the record cannot read) */
+  if (id < 0 || cls < 0 || !ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1)) return 0;
+  int framed = elab_plan_enter(c, id);
+  int before = !ct_after_point(c, id) && elab_blocks_run_at_once_typed(c, id);
+  if (framed) elab_plan_leave(c);
+  return before;
 }
 /* See call_plan.h. */
 int cplan_site_self_class(Compiler *c, int id, const Scope **cm) {
@@ -27269,6 +27274,8 @@ PolyPlan cplan_poly_cls_values(Compiler *c, int id) {
    nor a block: 1. */
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
+  /* (the non-nil arm of a nil split, desugar_nilable_object_nil_methods: its receiver is not nil) */
+  if (nt_int(nt, id, "nil_split_kept", 0)) return 0;
   int args = nt_ref(nt, id, "arguments");
   int has_splat = args >= 0 && nt_args_has_splat(nt, args);
   if (!has_splat && nt_ref(nt, id, "block") < 0) return 1;
@@ -27290,6 +27297,9 @@ static int nil_scalar_may_nil(Compiler *c, int v) {
   if (nullable_int_value(c, v)) return 1;
   return nt_kind(c->nt, v) == NK_InstanceVariableReadNode && ivar_read_slot_is_oint(c, v);
 }
+int cplan_nil_scalar_value(Compiler *c, int v, TyKind t) {
+  return ty_is_string(t) ? repr_of(c, v).may_nil : nil_scalar_may_nil(c, v);
+}
 int cplan_nil_scalar_reach(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
@@ -27305,7 +27315,7 @@ int cplan_nil_scalar_reach(Compiler *c, int id) {
   int nk0 = comp_core_class(c, CORE_NILCLASS);
   MethodLookup nml = { .def_class = -1 };
   if (nk0 < 0 || call_target(c, -1, nk0, name, CT_METHODS, &nml) < 0 || nml.def_class != nk0) return 0;
-  if (core == CORE_STRING ? !repr_of(c, recv).may_nil : !nil_scalar_may_nil(c, recv)) return 0;
+  if (!cplan_nil_scalar_value(c, recv, rt)) return 0;
   CplanNilLookup nl = cplan_nil_lookup(c, id, name);
   if (nl.mi < 0 || nl.owner != CNL_NILCLASS) return 0;
   /* a method of the name on Kernel, BasicObject or at the top level, or

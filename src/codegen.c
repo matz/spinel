@@ -10870,7 +10870,15 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
        def runs, the call raises NoMethodError, as one to a new name does */
     int sg_as_obj = !sg_builtin || sg_parent_answers_as_object(c, sg_par, s->name);
     Buf db; memset(&db, 0, sizeof db);
-    if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
+    /* (respond_to_missing? an extend copies onto an object, which a respond_to? asks of the object whatever the
+       extend did: before the extend runs the object has Kernel's, false) */
+    TyKind rrt = repr_method_ret_ty(s);
+    if (pm < 0 && s->name && sp_streq(s->name, RESPOND_TO_MISSING_NAME) && s->origin_module_ci &&
+        (rrt == TY_BOOL || rrt == TY_POLY)) {
+      buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n", s->class_id,
+                 rrt == TY_BOOL ? "0" : "sp_box_bool(0)");
+    }
+    else if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
       /* an override of one of Object's own: before its statement runs (and
          in a #dup) the object answers as Object does */
       buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n",
@@ -24958,12 +24966,21 @@ static int cycle_size_moves(Compiler *c, int k, int def) {
   }
   return 0;
 }
-/* What class k's arm in sp_obj_size_dispatch does: call its method, read its attribute, answer a Struct's members, or
+/* The binding a package's native class, k or the nearest above it (*nc), gives `size`; -1 for none */
+static int native_size_of(Compiler *c, int k, int *nc) {
+  for (int h = 0; k >= 0 && k < c->nclasses && h < 64; k = c->classes[k].parent, h++)
+    if (c->classes[k].is_native_class) { *nc = k; return comp_native_method_find(c, k, "size", 0, 0); }
+  return -1;
+}
+/* What class k's arm in sp_obj_size_dispatch does: call its method or a package's, read its attribute, answer a Struct's members, or
    refuse a size that is not one of these; NONE where the class has no size. */
-typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
+typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
 static CycleSize cycle_size_arm(Compiler *c, int k) {
-  if (c->classes[k].is_native_class || !c->classes[k].instantiated ||
-      (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  if (!c->classes[k].instantiated || (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  int nc = -1, nm = native_size_of(c, k, &nc);
+  if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
+    return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
+  if (c->classes[k].is_native_class) return CYSZ_NONE;
   CplanClassHook h = cplan_unary_hook(c, k, "size");
   MethodLookup rl = { .def_class = -1 };
   int attr = h.mi < 0 && call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
@@ -24984,6 +25001,10 @@ static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
   if (how == CYSZ_NONE) return 1;
   buf_printf(b, "    case %d: ", k);
   if (how == CYSZ_MEMBERS) buf_printf(b, "return sp_box_int(%d);\n", struct_members_of(c, k));
+  else if (how == CYSZ_NATIVE) {
+    int nc = -1, nm = native_size_of(c, k, &nc);
+    buf_printf(b, "return sp_box_int(%s((%s *)v.v.p));\n", c->native_methods[nm].csym, c->classes[nc].c_struct);
+  }
   else if (how == CYSZ_REFUSED)
     buf_puts(b, "sp_raise_cls(\"NotImplementedError\", \"size of a cycle over an object whose size is an alias or a method_missing's, "
                 "takes arguments or changes while the program runs\");\n");
@@ -28943,7 +28964,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (nt_int(nt, id, "attr_splat", 0) || nt_int(nt, id, "attr_name", 0) ||
         nt_str(nt, id, "alias_absent")) continue;
     if (dk == 2 && (nt_str(nt, id, "mixin_bad_arg") ||
-                    nt_int(nt, id, "mixin_const_later", 0))) continue;
+                    nt_int(nt, id, "mixin_const_later", 0) || mixin_reads_maybe_absent(c, id))) continue;
     int ci = c->node_cbody && id < c->node_cap ? c->node_cbody[id] : -1;
     if (nt_kind(nt, gp) == NK_SingletonClassNode) {
       int sx = nt_ref(nt, gp, "expression");

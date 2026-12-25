@@ -2192,7 +2192,20 @@ int comp_cycle_asks_size(Compiler *c, int id, int typed) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "cycle")) return 0;
-  return !typed || ty_is_untyped(comp_ntype(c, recv));
+  return !typed || ty_is_untyped(comp_ntype(c, recv)) || comp_cycle_object(c, recv) >= 0;
+}
+/* The program object under `recv`, the __enum_to_a hop a cycle's receiver takes: a blockless cycle goes over the object
+   itself, as a boxed one's does (sp_poly_cycle), for the hop walks the whole #each and has the Array's size. -1 where
+   recv is no such hop, or is an Array subclass's, whose cycle is Array's and is sized by its length. */
+int comp_cycle_object(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !sp_streq(nt_str(nt, recv, "name"), "__enum_to_a")) return -1;
+  int obj = nt_ref(nt, recv, "receiver");
+  TyKind t = obj >= 0 ? comp_ntype(c, obj) : TY_UNKNOWN;
+  if (t == TY_UNKNOWN && obj >= 0) t = infer_type(c, obj);
+  if (!ty_is_object(t)) return -1;
+  int cid = ty_object_class(t);
+  return comp_ary_root(c, cid) < 0 && comp_enum_reaches(c, cid) ? obj : -1;
 }
 
 void compute_reachable(Compiler *c, int typed) {
@@ -50468,28 +50481,22 @@ static int propagate_ivars_up(Compiler *c) {
    NULL. Made inline-only for its block_given?, the stored `blk` named a local
    the splice never declared (Benchmark::Job#item: `@list << [label, blk]`). */
 static int scope_has_yield_node(Compiler *c, Scope *ms) {
-  for (int id = 0; id < c->nt->count; id++)
-    if (nt_kind(c->nt, id) == NK_YieldNode && comp_scope_of(c, id) == ms) return 1;
+  NT_FOREACH_KIND(c->nt, NK_YieldNode, id) if (comp_scope_of(c, id) == ms) return 1;
   return 0;
 }
 
 static int blk_param_escapes(Compiler *c, Scope *ms) {
   const NodeTable *nt = c->nt;
   if (!ms || !ms->blk_param || !ms->blk_param[0] || ms->def_node < 0) return 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) == NK_YieldNode && comp_scope_of(c, id) == ms) return 0;
-  }
+  if (scope_has_yield_node(c, ms)) return 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
     if (comp_scope_of(c, id) != ms) continue;
     const char *n = nt_str(nt, id, "name");
     if (!n || !sp_streq(n, ms->blk_param)) continue;
-    int used = 0;
-    for (int k = 0; k < nt->count && !used; k++) {
-      NodeKind kk = nt_kind(nt, k);
-      if (kk == NK_CallNode && nt_ref(nt, k, "receiver") == id) used = 1;
-      else if (kk == NK_BlockArgumentNode && nt_ref(nt, k, "expression") == id) used = 1;
-    }
-    if (!used) return 1;
+    int up = nt_parents((NodeTable *)nt)[id];
+    NodeKind uk = up >= 0 ? nt_kind(nt, up) : NK_NONE;
+    if (!(uk == NK_CallNode && nt_ref(nt, up, "receiver") == id) &&
+        !(uk == NK_BlockArgumentNode && nt_ref(nt, up, "expression") == id)) return 1;
   }
   return 0;
 }
@@ -59471,6 +59478,7 @@ static int an_latch_range_self_boxed(Compiler *c) {
 }
 
 static int lower_pty_spawn_block(Compiler *c);
+static int desugar_ewi_block_answer(Compiler *c);
 /* The monotone inference + desugar fixpoint rounds (and proc-form/type clones
    between them). Shared by an_phase_infer_fixpoint (optimistic=1) and
    an_phase_post_fixpoint's late RBS seed settlement (optimistic=0, starting
@@ -59768,6 +59776,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
          widest hash the way any yielding method's does */
       AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
     }
+    ch |= AN_PASS("desugar_ewi_block_answer", desugar_ewi_block_answer(c));           /* an each of the program's reads the block's answer */
     ch |= AN_PASS("desugar_builtin_scalar_calls", desugar_builtin_scalar_calls(c));     /* recv.m(a) -> __int_m(recv, a) etc */
     ch |= AN_PASS("narrow_empty_array_args_by_yield", narrow_empty_array_args_by_yield(c)); /* f([]) { |m| m << 1 }: the [] is an int array */
     if (!c->an.infer_getter_write_pending)
@@ -61833,6 +61842,32 @@ static int slot_widened_since(Compiler *c, const SlotTypesSnap *sn, int v) {
   }
   ivar_slots_free(&isl);
   return hit;
+}
+/* A copy of each_with_index counts after its yield (`yield x, i; i += 1`, builtins/enumerable.rb), so an each of the
+   program's got the counter where CRuby hands it what the block answered. In a copy whose receiver is an object of
+   the program's the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a Range's walk reads no answer, and
+   one kept in a local would cost it the element read at the counter and box what the block pushes. */
+static int desugar_ewi_block_answer(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int ch = 0;
+  for (int id = an_calls_named_first(c, "each"), next; id >= 0; id = next) {
+    next = an_calls_named_next(id);
+    int blk = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
+    int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n != 2 || nt_kind(nt, st[0]) != NK_YieldNode || nt_kind(nt, st[1]) != NK_LocalVariableOperatorWriteNode) continue;
+    Scope *sc = comp_scope_of(c, id);
+    if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0 || sc->nparams < 1) continue;
+    LocalVar *p = scope_local(sc, sc->pnames[0]);
+    if (!p || !ty_is_object(p->type)) continue;
+    int y = st[0], count = st[1], base = nt->count;
+    int three[3] = { te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
+    nt_node_set_arr(nt, body, "body", three, 3);
+    comp_stamp_nodes_from(c, base, id);
+    scope_local_intern(&c->scopes[comp_scope_of(c, id)->idx], "__enum_v");
+    ch = 1;
+  }
+  return ch;
 }
 /* The receiver parameter of each copy of a builtin written in Ruby (bw_enum_copy_of: `__enum_each_with_index__0`)
    the program's own code hands a local or an ivar the backstops widened to the general Array after the copy had

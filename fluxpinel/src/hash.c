@@ -392,10 +392,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     if (sp_PolyPolyHash_has_key(h, argv[0])) { *out = sp_PolyPolyHash_get(h, argv[0]); return 1; }
     if (blk) { *out = fx_y1(blk, argv[0]); return 1; }
     if (argc == 2) { *out = argv[1]; return 1; }
-    /* KeyError#receiver and #key: the runtime keeps them for the raise */
-    sp_exc_stage_recv(r);
-    sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    fx_key_missing(r, argv[0]);
   }
   /* fetch_values: fetch of each key; the block gets a missing key */
   if (FX_IS("fetch_values")) {
@@ -411,9 +408,7 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
         if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
         sp_PolyArray_push(a, y);
       } else {
-        sp_exc_stage_recv(r);
-        sp_exc_stage_key(argv[i]);
-        sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[i])));
+        fx_key_missing(r, argv[i]);
       }
     }
     *out = sp_box_poly_array(a);

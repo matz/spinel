@@ -22,11 +22,7 @@
 static int forwarding_call_arity(Compiler *c, const char *mname) {
   const NodeTable *nt = c->nt;
   int maxarg = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !sp_streq(cn, mname)) continue;
+  for (int id = an_calls_named_first(c, mname); id >= 0; id = an_calls_named_next(id)) {
     int a = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (an == 0) continue;
@@ -184,10 +180,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
          param named after each forwarded key lets the positional forward carry
          it (#1288). Collect the union of keys across the call sites. */
       const NodeTable *nt = c->nt;
-      for (int id = 0; id < nt->count; id++) {
-        NodeKind k = nt_kind(nt, id);
-        if (k != NK_CallNode || !nt_str(nt, id, "name") ||
-            !sp_streq(nt_str(nt, id, "name"), s->name)) continue;
+      for (int id = an_calls_named_first(c, s->name); id >= 0; id = an_calls_named_next(id)) {
         int an; const int *av = nt_call_args(nt, id, &an);
         if (nt_argv_kwh(nt, av, an) < 0) continue;
         add_kwhash_key_params(nt, s, av[an - 1]);

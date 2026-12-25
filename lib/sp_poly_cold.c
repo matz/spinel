@@ -744,6 +744,7 @@ sp_bool (*sp_obj_comparable_hook_lib)(int cls_id);
 sp_obj_succ_fn sp_obj_succ_hook_lib;
 sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 sp_obj_infinite_fn sp_obj_floor_hook_lib;
+sp_obj_infinite_fn sp_obj_size_hook_lib;
 int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
 sp_user_aset_fn sp_user_aset_hook_lib;
 sp_orange_walk_fn sp_orange_walk_lib;   /* the generated unit's Range walk (SP_ORANGE_WALK) */
@@ -17311,9 +17312,23 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   return items;
 }
 
-static sp_RbVal sp_poly_cycle_src(sp_RbVal v);
+/* A cycle over the program object v, whose class includes Enumerable: its #each is run only as far as the cycle is
+   read, and a Struct's members stand for one. Its size is v's own times n (endless for nil), asked when it is */
+static sp_Enumerator *sp_poly_cycle_obj(sp_RbVal v, sp_RbVal n) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_RbVal g = sp_poly_user_gen(v);
+  sp_Enumerator *e = g.tag == SP_TAG_OBJ ? (sp_Enumerator *)g.v.p : sp_Enumerator_new_from(v);
+  SP_GC_ROOT(e);
+  sp_Enumerator *u = n.tag == SP_TAG_NIL ? sp_Enumerator_cycle_gen(e) : sp_Enumerator_cycle_gen_n(e, n.v.i);
+  SP_GC_ROOT(u);
+  u->size_own = 1;
+  u->size = n;
+  return sp_enum_with_src(u, v, n.tag == SP_TAG_NIL ? SPL("cycle") : sp_sprintf("cycle(%lld)", (long long)n.v.i));
+}
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
-  v = sp_poly_cycle_src(v);
+  SP_GC_ROOT_RBVAL(v);
+  sp_poly_cycle_recv_chk(v);
+  if (sp_poly_is_user_obj(sp_arr_res(v))) return sp_poly_cycle_obj(v, sp_box_nil());
   /* a generator or endless Enumerator is cycled as it is pulled: draining
      it first never returns for an endless one */
   if (v.cls_id == SP_BUILTIN_ENUMERATOR &&
@@ -23120,25 +23135,38 @@ void sp_poly_cycle_recv_chk(sp_RbVal v) { v = sp_arr_res(v);
        v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE ||
        (v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)))
     return;
+  /* (a program's object whose class reaches Enumerable) */
+  if (sp_poly_is_user_obj(v) && v.v.p && sp_poly_kind_of_builtin(v, "Enumerable")) return;
   sp_raise_nomethod(sp_nomethod_msg("cycle", v));
 }
-/* What a blockless cycle walks: the elements a program object's #each
-   yields, where its class reaches Enumerable (one walk of each, the rounds
-   replaying it, as CRuby's Enumerable#cycle does), or the receiver itself */
-static sp_RbVal sp_poly_cycle_src(sp_RbVal v) {
-  sp_RbVal a = sp_obj_each_elems(v);
-  if (!sp_poly_nil_p(a)) return a;
-  sp_poly_cycle_recv_chk(v);
-  return v;
-}
 sp_int sp_poly_cycle_count(sp_RbVal v, sp_RbVal n) {
-  /* (a program object is checked as cycle walks it, sp_poly_cycle_src) */
-  if (!sp_poly_is_user_obj(sp_arr_res(v))) sp_poly_cycle_recv_chk(v);
+  sp_poly_cycle_recv_chk(v);
   if (n.tag == SP_TAG_BIGINT) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
   return sp_poly_arg_int_chk(n);
 }
 sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n) {
-  return sp_Enumerator_new_cycle(sp_poly_cycle_src(v), n);
+  SP_GC_ROOT_RBVAL(v);
+  sp_poly_cycle_recv_chk(v);
+  return sp_poly_is_user_obj(sp_arr_res(v)) ? sp_poly_cycle_obj(v, sp_box_int(n)) : sp_Enumerator_new_cycle(v, n);
+}
+/* A cycle's size, as CRuby's enum_cycle_size makes it of its receiver's: nil and 0 as they are, endless without a
+   count, and the receiver's size times the count */
+sp_RbVal sp_enum_cycle_size(sp_RbVal s, sp_RbVal n) {
+  if (s.tag == SP_TAG_NIL || (s.tag == SP_TAG_INT && s.v.i == 0)) return s;
+  if (n.tag == SP_TAG_NIL) return sp_box_float(INFINITY);
+  if (n.v.i <= 0) return sp_box_int(0);
+  if (s.tag == SP_TAG_FLT) return sp_box_float(s.v.f * (sp_float)n.v.i);
+  sp_int z;
+  if (s.tag != SP_TAG_INT || __builtin_mul_overflow(s.v.i, n.v.i, &z))
+    sp_raise_cls("NotImplementedError", "size of a cycle that is no Integer of the word or Float");
+  return sp_box_int(z);
+}
+/* ...of a program object: the size its class answers, asked now, or nil where it has none */
+sp_RbVal sp_enum_own_size(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_bool ok = FALSE;
+  sp_RbVal s = sp_obj_size_hook ? sp_obj_size_hook(e->source, &ok) : sp_box_nil();
+  return ok ? sp_enum_cycle_size(s, e->size) : sp_box_nil();
 }
 sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && x.cls_id == SP_BUILTIN_RANGE) return sp_range_cover_rng(*r, *(sp_Range *)x.v.p);

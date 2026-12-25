@@ -2186,6 +2186,15 @@ static int cr_dead_inits_update(Compiler *c) {
 }
 
 static void compute_reachable_once(Compiler *c, int typed);
+/* A blockless cycle on a receiver that may be a boxed object of the program: the Enumerator's size asks the object's
+   own (sp_obj_size_hook), which no call names. Before inference (typed 0) any receiver may be one. */
+int comp_cycle_asks_size(Compiler *c, int id, int typed) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "cycle")) return 0;
+  return !typed || ty_is_untyped(comp_ntype(c, recv));
+}
+
 void compute_reachable(Compiler *c, int typed) {
   /* (the marks are the program's as it stands: a node table edited since may have moved them) */
   if (g_dead_init) memset(g_dead_init, 0, (size_t)g_dead_init_n);
@@ -2586,6 +2595,9 @@ static void compute_reachable_once(Compiler *c, int typed) {
         MARK_NAME("coerce");
         break;
       }
+    if (SN_FIRST("size") >= 0)
+      NT_FOREACH_KIND(c->nt, NK_CallNode, id)
+        if (comp_cycle_asks_size(c, id, typed)) { MARK_NAME("size"); break; }
     /* A number's named division by an object, and Integer#pow, ask the coerced pair for operators the call does not
        name (sp_poly_named_div_obj) */
     if (SN_FIRST("coerce") >= 0)

@@ -6501,6 +6501,15 @@ extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
 static sp_obj_infinite_fn sp_obj_floor_hook = NULL;
 extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
 #endif
+/* `size` of a program's class that includes Enumerable, for the size of a cycle over it (sp_enum_own_size); the same
+   switch. */
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_size_hook_lib;
+#define sp_obj_size_hook sp_obj_size_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_size_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_size_hook_lib;
+#endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
 /* A String compared with a user object that answers #to_str: CRuby's
@@ -14852,6 +14861,7 @@ sp_Enumerator *sp_poly_cycle(sp_RbVal v);
    an #each (sp_poly_lazy_src), and CRuby's TypeError for anything else */
 sp_Enumerator *sp_lazy_zip_src(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a
    Bignum lies past every finite bound, so only an open end can hold it, a

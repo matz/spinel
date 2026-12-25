@@ -5923,19 +5923,22 @@ static sp_EnumRunStep sp_enum_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, s
   sp_EnumDerivedRun *run = (sp_EnumDerivedRun *)direct;
   SP_GC_ROOT(run);
   sp_PolyArray *seen = sp_enum_derived_items(run);
-  if (!run->exhausted) {
+  /* (cons: a counted cycle, arg its passes left) */
+  if (!run->exhausted && !(run->cons && run->arg <= 0)) {
     if (sp_enum_derived_pull(run, sp_box_nil(), out) == SP_ENUM_RUN_YIELD) {
       sp_PolyArray_push(seen, *out);
       return SP_ENUM_RUN_YIELD;
     }
     run->exhausted = TRUE;
+    run->arg--;
   }
-  if (!seen->len) {
+  if (!seen->len || (run->cons && run->arg <= 0)) {
     *out = sp_box_nil();
     return SP_ENUM_RUN_RETURN;
   }
   *out = seen->data[run->index];
   run->index = (run->index + 1) % seen->len;
+  if (run->cons && run->index == 0) run->arg--;
   return SP_ENUM_RUN_YIELD;
 }
 
@@ -5981,12 +5984,22 @@ static sp_Enumerator *sp_enum_derived(sp_Enumerator *e, sp_EnumRunStep (*pull)(s
   capture->memo = sp_box_nil();
   sp_Enumerator *r = sp_Enumerator_new_direct(&capture->direct, size);
   r->source = e->source;
-  return sp_enum_inherit_size(r, e);
+  sp_enum_inherit_size(r, e);
+  if (r->size_own) r->size_own = 2;
+  return r;
 }
 
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, 0, FALSE, sp_box_nil());
+  r->yields_pair = e->yields_pair;
+  return r;
+}
+
+/* ...n times over */
+sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
+  SP_GC_ROOT(e);
+  sp_Enumerator *r = sp_enum_derived(e, sp_enum_cycle_pull, n, TRUE, sp_box_nil());
   r->yields_pair = e->yields_pair;
   return r;
 }
@@ -7541,6 +7554,20 @@ static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
   }
   return FALSE;
 }
+/* The size of a walk derived from an Enumerator whose own size is asked of a program's object (size_own 2) */
+static sp_RbVal sp_enum_derived_size(sp_Enumerator *e) {
+  sp_EnumDerivedRun *capture = (sp_EnumDerivedRun *)e->gen_cap;
+  sp_RbVal s = sp_Enumerator_size(capture->source);
+  if (s.tag == SP_TAG_NIL) return s;
+  if (capture->direct.pull == sp_enum_cycle_pull) return sp_enum_cycle_size(s, sp_box_nil());
+  if (capture->direct.pull != sp_enum_regroup_pull || (s.tag == SP_TAG_FLT && isinf(s.v.f) && s.v.f > 0)) return s;
+  sp_int n = capture->arg;
+  if (s.tag != SP_TAG_INT || n <= 0) sp_raise_cls("NotImplementedError", "size of a group of a cycle whose size is no Integer");
+  sp_int z = s.v.i;
+  if (capture->cons) return sp_box_int(z >= n ? z - n + 1 : 0);
+  return sp_box_int(z / n + (z % n > 0));
+}
+
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -7548,6 +7575,11 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
      unknown until it is walked: nil, though the items here are a snapshot */
   if (e->gen_label) return sp_box_nil();
   if (e->size_nil) return sp_box_nil();
+  if (SP_UNLIKELY(e->size_own)) {
+    if (e->size_own == 1) return sp_enum_own_size(e);
+    if (e->size_own == 2) return sp_enum_derived_size(e);
+    sp_raise_cls("NotImplementedError", "size of an Enumerator over a cycle of an object with a size of its own");
+  }
   if (SP_UNLIKELY(e->is_aseq)) {
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);

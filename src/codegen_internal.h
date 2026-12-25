@@ -3051,6 +3051,8 @@ int program_has_arysub(Compiler *c);
 int class_puts_to_ary(Compiler *c, int site, int op, int cls);   /* codegen.c: an instance of cls or a class below it answers the to_ary puts node site asks of op */
 int program_has_basic_object(Compiler *c);
 int program_has_blank_slate(Compiler *c);
+/* a call of a === or == method of scope ws, tested as `if` tests its answer */
+void emit_eqq_answer_cond(Compiler *c, Scope *ws, const char *call, Buf *b);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */

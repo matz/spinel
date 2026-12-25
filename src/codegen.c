@@ -25589,6 +25589,17 @@ static int prog_cmp_asks_eq(Compiler *c) {
   return asks;
 }
 
+static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
+  Scope *s = &c->scopes[mi];
+  int boxed = repr_of_slot(c, scope_local(s, s->pnames[0])).kind == RK_BOXED;
+  Buf call; memset(&call, 0, sizeof call);
+  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s)", mc_method(c, s), boxed ? "sp_box_time(" : "", boxed ? ")" : "");
+  buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b) {\n  SP_GC_SAVE();\n"
+              "  SP_GC_ROOT(a); SP_GC_ROOT(b);\n  return ");
+  emit_eqq_answer_cond(c, s, call.p, b);
+  buf_puts(b, ";\n}\n");
+  free(call.p);
+}
 /* Generate sp_obj_eq_dispatch: a cls_id switch that compares two same-class
    Struct/Data instances field by field (each field via sp_poly_eq), so they
    compare by VALUE inside Array/Hash equality, include?/index/uniq, and as
@@ -25718,6 +25729,21 @@ static int ffi_source_may_define(const char *src) {
   return 0;
 }
 
+/* The program's `Time#==` in the shape a container's compare can call (one
+   Time or boxed parameter), or -1. */
+static int program_time_eq(Compiler *c) {
+  int ci = comp_core_class(c, CORE_TIME);
+  mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
+  int mi = ci >= 0 ? comp_method_in_class(c, ci, "==") : -1;
+  mtab_leave(c);
+  if (mi < 0) return -1;
+  Scope *s = &c->scopes[mi];
+  if (!s->reachable || s->yields || s->nparams != 1 || s->ret == TY_UNKNOWN) return -1;
+  LocalVar *p = scope_local(s, s->pnames[0]);
+  if (!p) return -1;
+  Repr r = repr_of_slot(c, p);
+  return r.kind == RK_BOXED || r.as_ty == TY_TIME ? mi : -1;
+}
 /* #set_backtrace given Locations (packages/backtrace_locations) reads each
    frame's line from the object itself, so no #to_s is compiled for it or run */
 static int emit_bt_loc_frame(Compiler *c, Buf *b) {
@@ -25849,6 +25875,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
+  if (program_time_eq(c) >= 0)
+    buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
   /* the class a Struct's or Data's hash is salted with, from the object's
      runtime class id: the class Ruby sees, so a synthesized singleton
      subclass hashes as its parent (singleton_visible_ci). The typed inline
@@ -26010,6 +26038,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_hash_hook, sp_gen_obj_hash);\n  SP_INSTALL_HOOK(sp_obj_eql_hook, sp_gen_obj_eql);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_eq_hook, sp_obj_eq_dispatch);\n");
+  if (program_time_eq(c) >= 0)
+    buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
   if (program_has_own_cmethod_eqq(c))
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
@@ -34401,6 +34431,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);
   /* Struct/Data value-== hook (after the class struct definitions). */
   if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
+  if (program_time_eq(c) >= 0) emit_time_user_eq(c, program_time_eq(c), body);
   /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
   if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
   emit_guarded_struct_hash(c, body);

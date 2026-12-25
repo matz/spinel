@@ -970,6 +970,9 @@ extern sp_bool (*sp_time_hash_fn)(sp_RbVal v, sp_int *h);
 /* raises where one of two boxed Times being compared is an uninitialized
    instance of a subclass. NULL in a program with no such class. */
 extern void (*sp_time_cmp_check_fn)(sp_RbVal a, sp_RbVal b);
+/* the program's Time#==, which containers compare two boxed Times by. NULL
+   where the program defines none. */
+extern sp_bool (*sp_time_user_eq_fn)(void *a, void *b);
 /* is program class cls_id a blank slate (class X < BasicObject) that lacks
    method m: Object's universal names are not its (generated
    sp_blank_slate_rt). NULL in a program with no such class. */

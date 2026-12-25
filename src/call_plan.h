@@ -1204,6 +1204,9 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    the method undefined at the site: an undefined `===` raises, an undefined `==` (*via_eq 1) raises for any but
    the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
    via_eq may be NULL */
+/* The === an object of class cls runs: its class chain's, else one the program
+   gives Object or Kernel. -1: none of the program's. */
+int cplan_eqq_method(Compiler *c, int site, int op, int cls, MethodLookup *ml);
 int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a

@@ -10624,6 +10624,7 @@ sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
     return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
   return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
 }
+static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box);
 /* A blockless each, each_entry or reverse_each on a boxed receiver: the
    Enumerator over the members sp_poly_enum_chk reads, which hands a Range
    of the program's objects on as its member Array, so its missing size is
@@ -10643,6 +10644,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
       (((sp_Range *)v.v.p)->nobeg || ((sp_Range *)v.v.p)->noend))
     return sp_Enumerator_new_from_rev(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
+      !sp_srange_value(v.v.p).last) return sp_range_rev_noend_enum(v);
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   /* an Enumerator's own each answers it, not a list of its members: a generator may have no end */
@@ -17600,6 +17603,15 @@ sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
   return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
 }
 
+/* A blockless reverse_each on a Range with no end to start from: the Enumerator is made, and raises when it is
+   walked */
+static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_Enumerator *e = sp_enum_raise_lazy("TypeError", "can't iterate from NilClass");
+  e->source = box; e->has_src = TRUE; e->meth = SPL("reverse_each");
+  sp_gc_wb((void *)e);
+  return e;
+}
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
@@ -17608,13 +17620,13 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
      end, as it is pulled */
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p) {
     sp_Range *r = (sp_Range *)arr.v.p;
-    if (r->noend && !r->fe) sp_range_nil_begin_raise();
+    if (r->noend && !r->fe) return sp_range_rev_noend_enum(arr);
     if (r->nobeg && !r->fe && (r->step == 0 || r->step == 1) && !(r->excl && r->last == INTPTR_MIN)) {
       sp_endless_range_cap *cap = (sp_endless_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
       SP_GC_ROOT(cap);
       cap->first = r->excl ? r->last - 1 : r->last; cap->step = -1;
       sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_float(INFINITY));
-      e->source = arr; e->meth = SPL("reverse_each");
+      e->source = arr; e->has_src = TRUE; e->meth = SPL("reverse_each");
       return e;
     }
   }

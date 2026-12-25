@@ -3693,13 +3693,13 @@ int range_enum_redispatch(Compiler *c, int id) {
      silently miscompiling. (A non-literal receiver, e.g. `r = (1.0..5.0);
      r.find`, is the pre-existing int-only-sp_Range limitation, not detectable
      here.) */
-  /* blockless each_entry/select/reject/sort_by/find_index: an Enumerator over the Range
+  /* blockless each_entry/select/reject/sort_by/find_index/reverse_each: an Enumerator over the Range
      itself (the blockless arms of emit_range_call), which lists no member,
      so a beginless or endless one is walked as it is read (#3062, #3840) */
   if (block < 0 && argc == 0 &&
       (sp_streq(name, "each_entry") || sp_streq(name, "select") || sp_streq(name, "filter") ||
        sp_streq(name, "find_all") || sp_streq(name, "reject") || sp_streq(name, "sort_by") ||
-       sp_streq(name, "find_index"))) return 1;
+       sp_streq(name, "find_index") || sp_streq(name, "reverse_each"))) return 1;
   int rn = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
   if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
     int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");

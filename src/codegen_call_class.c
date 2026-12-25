@@ -8812,6 +8812,10 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   TyKind want3 = want_repr.as_ty;
   int want3_h = want3 == TY_STRING && (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id));
   int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
+  /* (nor has one whose answer no one gets, and the slot, typed from the receiver's own class, may not hold it: a
+     statement's, `room.start(now) if starts` beside Object's own start, or one whose count is an ArgumentError) */
+  if (!void3 && want_repr.kind == RK_PTR && ty_is_object(want3) && repr_method_ret_ty(&c->scopes[mi]) != want3 &&
+      (vp_dropped(nt, comp_parent_map(c), id) || !method_takes_call_args(c, &c->scopes[mi], id))) void3 = 1;
   if (void3) buf_puts(b, "(");
   Buf call = {0};
   if (top) {

@@ -14594,6 +14594,7 @@ sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg);
 typedef struct { sp_RbVal lim; } sp_enum_cmp_raise_cap;
 void sp_enum_cmp_raise_scan(void *p);
 void sp_enum_cmp_raise_gen(sp_Fiber *f);
+sp_Enumerator *sp_enum_upto_cmp_raise(sp_RbVal recv, sp_RbVal lim, int up);
 sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
 /* Lazy stepping for a blockless #each over an endless integer range: rather
    than materialize (impossible -- sp_enum_items_from raises RangeError), yield
@@ -14777,6 +14778,9 @@ void sp_int_step_cap_scan(void *p);
    which leaves the walk empty unless it starts there: the Enumerator walk,
    sp_int_step_enum, reads the Bignum itself) */
 sp_int sp_int_step_lim(sp_RbVal v, int up);
+int sp_int_step_past_word(sp_RbVal lim);
+sp_RbVal sp_int_step_next(sp_RbVal v, sp_int step);
+sp_int sp_poly_walk_limit_away(sp_RbVal v, int up, int *away);
 /* The Range a blockless #upto (`up`) or #downto from `recv` with a boxed
    limit stands for where its chain keeps it: a Bignum away from the walk
    leaves it empty, and one toward it would walk past the Integer word, which

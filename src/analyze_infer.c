@@ -1989,8 +1989,12 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
    (emit_poly_str_upto); with an Integer limit the Integer face keeps it.
    `poly.downto(lim)` with a limit that is boxed or a Bignum likewise: a
    Bignum receiver walks down boxed, where the Integer face converted it
-   and raised RangeError (#12801). */
-int an_poly_str_upto(Compiler *c, int id) {
+   and raised RangeError (#12801). an_poly_str_upto also declines a name the
+   program defines, asked first: emission asks too, and inferring a receiver a
+   re-entry holds boxed would write its object type over that view. The
+   dispatch's default arm asks an_poly_str_upto_emits, which reads the types
+   recorded and infers nothing. */
+static int an_upto_call_form(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
@@ -2002,11 +2006,22 @@ int an_poly_str_upto(Compiler *c, int id) {
   if (!name || !(is_upto_name(name) || down) || recv < 0 || an < 1 || an > (down ? 1 : 2)) return 0;
   if (nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   if (nt_call_has_block_arg(nt, id)) return 0;
-  /* (the program's own name first: emission asks too, and inferring a receiver a re-entry
-     holds boxed would write its object type over that view) */
-  if (an_user_defines_or_reads(c, name) || infer_type(c, recv) != TY_POLY) return 0;
-  TyKind lt = infer_type(c, av[0]);
-  return an == 2 || lt == TY_STRING || lt == TY_POLY || lt == TY_BIGINT;
+  return 1;
+}
+static int an_upto_types(int argc, TyKind recv, TyKind lim) {
+  return recv == TY_POLY && (argc == 2 || lim == TY_STRING || lim == TY_POLY || lim == TY_BIGINT);
+}
+int an_poly_str_upto(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  if (!nm || an_user_defines_or_reads(c, nm) || !an_upto_call_form(c, id)) return 0;
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  if (infer_type(c, nt_ref(c->nt, id, "receiver")) != TY_POLY) return 0;
+  return an_upto_types(an, TY_POLY, infer_type(c, av[0]));
+}
+int an_poly_str_upto_emits(Compiler *c, int id) {
+  if (!an_upto_call_form(c, id)) return 0;
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  return an_upto_types(an, repr_as_ty(c, nt_ref(c->nt, id, "receiver")), repr_as_ty(c, av[0]));
 }
 
 int call_breaks(Compiler *c, int id) {

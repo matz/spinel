@@ -16714,7 +16714,7 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* a block that breaks reaches here inside its break wrapper
      (emit_brk_wrapped_call), which delivers the break's value */
-  if (!an_poly_str_upto(c, id) || (call_breaks(c, id) && id != g_cg.loop.brk_skip_id)) return 0;
+  if (!(an_poly_str_upto(c, id) || (g_arm.pd_skip == id && an_poly_str_upto_emits(c, id))) || (call_breaks(c, id) && id != g_cg.loop.brk_skip_id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   int argc;
   const int *argv = call_args(nt, id, &argc);
@@ -16748,22 +16748,42 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
                       " _t%d = sp_StrArray_from_string_range(sp_poly_recv_s(_t%d, \"upto\"), sp_poly_arg_str_chk(_t%d[0]), %s); }\n",
                tr, tx, ts, tr, tl, ex);
   else buf_puts(g_pre, "if (0) ;\n");
+  /* a limit that is no number is the comparison's ArgumentError: with no
+     block the Enumerator raises it when walked (kind 4) */
+  char bad[200];
+  if (block < 0) snprintf(bad, sizeof bad, "_t%d = 4;", tx);
+  else snprintf(bad, sizeof bad, "sp_raise_cls(\"ArgumentError\", sp_sprintf(\"comparison of Integer with %%s failed\", sp_poly_cmp_err_repr(_t%d[0])));", tl);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_INT) { _t%d = 2;", tr, tx);
   if (argc == 2) buf_puts(g_pre, " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 2, expected 1)\");");
   buf_printf(g_pre, " if (_t%d[0].tag == SP_TAG_BIGINT) _t%d = 3;", tl, tx);
   buf_printf(g_pre, " else if (_t%d[0].tag == SP_TAG_INT) _t%d = _t%d[0].v.i;"
                     " else if (_t%d[0].tag == SP_TAG_FLT) _t%d = sp_flt_range_bound(_t%d[0].v.f, %d);"
-                    " else _t%d = sp_poly_walk_limit(_t%d[0], %d); }\n",
-             tl, th, tl, tl, th, tl, !down, th, tl, !down);
+                    " else ",
+             tl, th, tl, tl, th, tl, !down);
+  /* (with no block the Enumerator raises for a limit that is no number, when walked) */
+  if (block < 0)
+    buf_printf(g_pre, "if (!sp_poly_numeric_p(_t%d[0]) && !sp_poly_is_rational(_t%d[0]) && !sp_poly_is_brat(_t%d[0]) &&"
+                      " !(_t%d[0].tag == SP_TAG_OBJ && _t%d[0].cls_id >= 0)) _t%d = 4; else ", tl, tl, tl, tl, tl, tx);
+  /* (sp_int_step_lim floors or ceils a Rational past 64 bits) */
+  buf_printf(g_pre, "_t%d = sp_poly_is_brat(_t%d[0]) ? sp_int_step_lim(_t%d[0], %d) : sp_poly_walk_limit(_t%d[0], %d);"
+                    /* (past the word on either side: counted by comparison, so empty or on into Bignums) */
+                    " if (sp_int_step_past_word(_t%d[0])) _t%d = 3; }\n",
+             th, tl, tl, !down, tl, !down, tl, tx);
+  /* (a Bignum runs the program's own Integer method, which the dispatch
+     has no arm for: the builtin does not stand in for it) */
+  if (call_target(c, -1, comp_core_class(c, CORE_INTEGER), nm, CT_METHODS, NULL) >= 0) {
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_BIGINT) sp_raise_cls(\"RangeError\", \"bignum too big to convert into 'long'\");\n", tr);
+  }
   /* a Bignum counts boxed, compared by value (a limit that is no number
      is the comparison's ArgumentError) */
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else if (_t%d.tag == SP_TAG_BIGINT) { _t%d = 3;%s"
-                    " if (!(_t%d[0].tag == SP_TAG_INT || _t%d[0].tag == SP_TAG_BIGINT || _t%d[0].tag == SP_TAG_FLT))"
-                    " sp_raise_cls(\"ArgumentError\", sp_sprintf(\"comparison of Integer with %%s failed\", sp_poly_cmp_err_repr(_t%d[0]))); }\n",
+                    " if (!(sp_poly_numeric_p(_t%d[0]) || sp_poly_is_rational(_t%d[0]) || sp_poly_is_brat(_t%d[0])))"
+                    " %s }\n",
              tr, tx, argc == 2 ? " sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 2, expected 1)\");" : "",
-             tl, tl, tl, tl);
+             tl, tl, tl, bad);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "else sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", _t%d, %d, _t%d));\n", down ? "downto" : "upto", tr, argc, tl);
   int tc = ++g_tmp;
@@ -16771,25 +16791,20 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
   emit_root_rbvalf(g_pre, tc, "\n", "_t%d", tr);
   if (block < 0) {
     /* the Enumerator over the String's, the Integer's or the Bignum's
-       members, labeled with the call; an Integer's walks as far as it is
-       read, to a Bignum limit too (sp_int_step_enum), and a Bignum's is
-       laid out ahead */
-    int tb = ++g_tmp;
-    emit_indent(g_pre, g_indent);
-    emit_root_ptr(g_pre, "sp_PolyArray", tb, NULL, "\n");
-    emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "if (_t%d == 3 && _t%d.tag == SP_TAG_BIGINT) { _t%d = sp_PolyArray_new(); while (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0)"
-                      " { sp_PolyArray_push(_t%d, _t%d); _t%d = %s(_t%d, sp_box_int(1)); } }\n",
-               tx, tr, tb, tc, tl, down ? ">=" : "<=", tb, tc, tc, down ? "sp_poly_sub" : "sp_poly_add", tc);
+       members, labeled with the call: an Integer's or a Bignum's walks as far
+       as it is read (sp_int_step_enum, sp_poly_upto_enum) */
+    buf_printf(b, "(_t%d == 4 ? sp_box_nullable_obj((void *)sp_enum_upto_cmp_raise(_t%d, _t%d[0], %d), SP_BUILTIN_ENUMERATOR) : ",
+               tx, tr, tl, !down);
     if (down)
-      buf_printf(b, "sp_box_nullable_obj((void *)(_t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(_t%d)), _t%d, \"downto\", _t%d, %d)"
-                    " : sp_int_step_enum(sp_range_new_step(_t%d.v.i, _t%d, 0, -1LL), _t%d.v.i, \"downto\", _t%d[0])), SP_BUILTIN_ENUMERATOR)",
-                 tx, tr, tb, tr, tl, argc, tr, th, tr, tl);
+      buf_printf(b, "(_t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_poly_upto_enum(_t%d, _t%d[0], 0)"
+                    " : sp_box_nullable_obj((void *)sp_int_step_enum(sp_range_new_step(_t%d.v.i, _t%d, 0, -1LL), _t%d.v.i, \"downto\", _t%d[0]), SP_BUILTIN_ENUMERATOR))",
+                 tx, tr, tr, tl, tr, th, tr, tl);
     else
-      buf_printf(b, "sp_box_nullable_obj((void *)(_t%d == 1 ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_STR_ARRAY)), _t%d, \"upto\", _t%d, %d)"
-                    " : _t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_poly_array(_t%d)), _t%d, \"upto\", _t%d, %d)"
-                    " : sp_int_step_enum((sp_Range){ .first = _t%d.v.i, .last = _t%d, .excl = 0 }, _t%d.v.i, \"upto\", _t%d[0])), SP_BUILTIN_ENUMERATOR)",
-                 tx, ts, tr, tl, argc, tx, tr, tb, tr, tl, argc, tr, th, tr, tl);
+      buf_printf(b, "(_t%d == 3 && _t%d.tag == SP_TAG_BIGINT ? sp_poly_upto_enum(_t%d, _t%d[0], 1)"
+                    " : sp_box_nullable_obj((void *)(_t%d == 1 ? sp_enum_step_labeled(sp_Enumerator_new_from(sp_box_nullable_obj((void *)_t%d, SP_BUILTIN_STR_ARRAY)), _t%d, \"upto\", _t%d, %d)"
+                    " : sp_int_step_enum((sp_Range){ .first = _t%d.v.i, .last = _t%d, .excl = 0 }, _t%d.v.i, \"upto\", _t%d[0])), SP_BUILTIN_ENUMERATOR))",
+                 tx, tr, tr, tl, tx, ts, tr, tl, argc, tr, th, tr, tl);
+    buf_puts(b, ")");
     return 1;
   }
   const char *p0o = block_param_name(c, block, 0);
@@ -16814,8 +16829,10 @@ static int emit_poly_str_upto(Compiler *c, int id, Buf *b) {
     buf_printf(g_pre, "else if (_t%d == 2) { if (_t%d.v.i > _t%d || (uintptr_t)_t%d > (uintptr_t)_t%d - (uintptr_t)_t%d.v.i) break; _t%d = sp_box_int(_t%d.v.i + _t%d); }\n",
                tx, tr, th, ti, th, tr, te, tr, ti);
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "else { if (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0) break; _t%d = _t%d; _t%d = %s(_t%d, sp_box_int(1)); }\n",
-             tc, tl, down ? "<" : ">", te, tc, tc, down ? "sp_poly_sub" : "sp_poly_add", tc);
+  /* (a step of -1 by addition: with sp_poly_sub here, gcc 13 compiled the
+     Integer branch above at half the speed) */
+  buf_printf(g_pre, "else { if (sp_poly_cmp_ck(_t%d, _t%d[0]) %s 0) break; _t%d = _t%d; _t%d = sp_int_step_next(_t%d, %d); }\n",
+             tc, tl, down ? "<" : ">", te, tc, tc, tc, down ? -1 : 1);
   if (p0) {
     char es[24]; snprintf(es, sizeof es, "_t%d", te);
     emit_iter_param_assign(c, block, p0o, p0, TY_POLY, es, g_pre, g_indent + 1);

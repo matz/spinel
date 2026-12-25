@@ -2780,6 +2780,10 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
                through a different entry point than emit_boxed_text picks */
             if (ty_is_array(fac) || fac == TY_ENUMERATOR) natg = fac;
           }
+          /* a blockless map there makes the Enumerator a plain call does */
+          if (ret2 == TY_POLY && natg == TY_POLY && nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+              poly_blockless_enum_name(nt_str(nt, id, "name")) &&
+              cplan_targets(c, id, NULL, 0) == 0 && !cplan_boxed_own_call(c, id)) natg = TY_ENUMERATOR;
           int gbox = (!sn_ptr && ret2 == TY_POLY && natg != TY_POLY &&
                       !ty_is_unknown_or_void(natg));
           /* an Integer / Float answer: the call's own oint, or its plain

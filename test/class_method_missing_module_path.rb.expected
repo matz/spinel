@@ -6,3 +6,8 @@ object
 mm:pre
 mm:on_mod
 object
+object
+mm:cond_cls
+kernel
+object
+mm:class_only

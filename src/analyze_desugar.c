@@ -63889,21 +63889,8 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        Object or Kernel mixes in, hides a public one behind it, Kernel's, so the call stays missing: where such a
        module holds the name so, the hook keeps the call, as before. A module only another builtin mixes in,
        String's, stands on no class object's path) */
-    static const int path[] = { CORE_CLASS, CORE_MODULE, CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
     for (int m = 0; m < c->nclasses && !stop; m++) {
-      if (!comp_class_is_module(c, &c->classes[m]) || !builtin_reopen_includes_module(c, m)) continue;
-      int on = 0;
-      for (int s = first; s < 5 && !on; s++) {
-        int pc = comp_core_class(c, path[s]);
-        if (pc < 0 || pc >= c->nclasses) continue;
-        /* (past Object's own def, only its prepends come first) */
-        if (ownd && path[s] != CORE_CLASS && path[s] != CORE_MODULE) {
-          if (path[s] == CORE_OBJECT) on = class_mixes_module(c, pc, m, 1);
-          continue;
-        }
-        on = class_mixes_module(c, pc, m, 0);
-      }
-      if (!on) continue;
+      if (!comp_class_is_module(c, &c->classes[m]) || !module_on_class_object_path(c, m, ownd, first)) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
       if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
     }

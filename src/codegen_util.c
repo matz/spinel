@@ -8107,16 +8107,39 @@ static int tmc_prog_module_in_builtin(Compiler *c, const char *self_cls, int mod
   }
   return uncertain ? -1 : 0;
 }
-/* See codegen_internal.h. */
-int class_mixes_module(Compiler *c, int k, int mod, int prepends_only) {
-  if (k < 0 || k >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
-  if (!prepends_only) return tmc_includes(c, k, mod) != 0;
+/* Does class k mix in program module mod only through its prepends (the record's, or analysis's where the record
+   does not hold the mixin)? 1 also where the record may not have run the mixin. */
+static int class_prepends_module(Compiler *c, int k, int mod) {
   int nmx = 0;
   const LrMixin *mx = elab_class_mixins(c, k, &nmx);
   for (int i = 0; i < nmx; i++) {
     if (mx[i].kind != LR_PREPEND) continue;
     int x = elab_mixin_module(c, &mx[i]);
     if (x < 0 || x >= c->nclasses || x == mod || tmc_includes(c, x, mod) != 0) return 1;
+  }
+  const ClassInfo *ci = &c->classes[k];
+  for (int i = 0; i < ci->nprepended_mods; i++) {
+    int x = ci->prepended_mods[i];
+    if (x < 0 || x >= c->nclasses || x == mod || tmc_includes(c, x, mod) != 0) return 1;
+  }
+  return 0;
+}
+/* See codegen_internal.h. */
+int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv) {
+  if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *n = c->classes[k].name;
+    /* (Class's reopening is a module of its own, CLASS_REOPEN_NAME) */
+    int creo = k == comp_core_class(c, CORE_CLASS_REOPEN);
+    if (!n || (!creo && builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
+    if (tmc_includes(c, k, mod) == 0) continue;
+    int slot = creo ? CORE_CLASS_REOPEN : c->classes[k].core_slot;
+    /* (a builtin no class object descends from, String or Array, is off the path) */
+    if (slot == CORE_OBJECT) { if (!object_own || class_prepends_module(c, k, mod)) return 1; }
+    else if (slot == CORE_KERNEL || slot == CORE_BASIC_OBJECT) { if (!object_own) return 1; }
+    /* (a module is no instance of Class) */
+    else if ((slot == CORE_CLASS || slot == CORE_CLASS_REOPEN) && module_recv) continue;
+    else if (slot < 0 || slot == CORE_CLASS || slot == CORE_MODULE || slot == CORE_CLASS_REOPEN) return 1;
   }
   return 0;
 }

@@ -43,3 +43,32 @@ module OnKernel; private def on_kernel = "kernel"; end
 module Kernel; include OnKernel; end
 class Object; def on_kernel = "object"; end
 puts K.on_kernel
+
+# A module under a condition: Object's own def still comes first, and an
+# include into Class that runs stops the lookup.
+module CondObject; private def cond_obj = "cond"; end
+class Object; include CondObject if ARGV.size < 5; end
+class Object; def cond_obj = "object"; end
+puts K.cond_obj
+
+module CondClass; private def cond_cls = "cond"; end
+class Class; include CondClass if ARGV.size < 5; end
+module Kernel; def cond_cls = "kernel"; end
+puts K.cond_cls
+
+# Kernel's public def answers when only Array mixes in the private module.
+module OnArray2; private def via_array = "array"; end
+class Array; include OnArray2; end
+module Kernel; def via_array = "kernel"; end
+puts K.via_array
+
+# A module receiver is no instance of Class, so a module that Class
+# includes does not stop its lookup.
+module ClassOnly; private def class_only = "class"; end
+class Class; include ClassOnly; end
+class Object; def class_only = "object"; end
+module ModK
+  def self.method_missing(n, *a) = "mm:#{n}"
+end
+puts ModK.class_only
+puts K.class_only

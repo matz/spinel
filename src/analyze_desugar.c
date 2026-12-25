@@ -266,6 +266,11 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
   nt_replace_child(nt, par, id, paren);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
+  /* (the guarded value is the call's: what it can be is what the call could, which a call on it reads, as the
+     method_missing split does for `k.new.foo` with B's method_missing) */
+  cls_fact_same(c, kept, id);
+  cls_fact_same(c, ifn, id);
+  cls_fact_same(c, paren, id);
   /* (C's arm is the constant's call: a builtin subclass's maker, `Row.new("s")` for a String's, is lowered as the
      written one was, by the pass that ran before this arm existed) */
   an_rewrite_array_subclass_new(c, id);

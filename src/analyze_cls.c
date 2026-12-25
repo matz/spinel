@@ -5062,8 +5062,8 @@ static void cf_send_writers(CF *f, int v, int r, const int *argv, int argc) {
   Compiler *c = f->c;
   Scope *sc = &c->scopes[cf_scope_of(f, v)];
   int ks = r >= 0 ? cf_set_of(f, r) : sc->def_node >= 0 && sc->class_id >= 0 ? f->desc[sc->class_id] : CF_EMPTY;
-  const ClsSet *s = &f->pool[ks];
   for (int k = 0; k < c->nclasses; k++) {
+    const ClsSet *s = &f->pool[ks];   /* (read for each class: the writers bound below may add a set, which moves the pool) */
     int in = s->all;
     if (!in) in = cls_set_has(s, k);
     for (int x = in ? k : -1; x >= 0; x = c->classes[x].parent)

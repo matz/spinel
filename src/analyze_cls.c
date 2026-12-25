@@ -43,6 +43,7 @@
    desugar's) have no fact and hold every class. */
 
 #include "analyze_internal.h"
+#include "cext_bridge.h"
 #include <limits.h>
 #include "builtin_names.h"
 #include "call_plan.h"
@@ -7158,6 +7159,13 @@ static int cf_new_exec(CF *f, int id, int procs) {
    calls takes a block from elsewhere (`instance_exec(&pr)`). A method
    whose block parameter is stored or passed on as a value is taken as
    handing it on. */
+static int cf_exec_call(CF *f, const char *nm);
+/* does a C extension call by a literal name a method that runs a block under another self (its stubs) */
+static int cf_cext_execs(CF *f) {
+  for (int i = 0; i < f->c->n_cext_stubs; i++)
+    if (f->c->cext_stubs[i].key && cf_exec_call(f, f->c->cext_stubs[i].key)) return 1;
+  return 0;
+}
 static void cf_collect_exec(CF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
@@ -7181,6 +7189,9 @@ static void cf_collect_exec(CF *f) {
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       int mi = cf_owner_def(f, id, 1, NULL);
       if (mi < 0 || f->exec_esc[mi]) continue;
+      /* (a C extension's method hands its block to the C, which calls it with the block's own self where the
+         host is closed and calls no instance_exec or kin by name) */
+      if (cext_scope(c, mi) && cext_host_closed(c) && !cf_cext_execs(f)) continue;
       Scope *m = &c->scopes[mi];
       const char *nm = nt_str(nt, id, "name");
       if (!m->blk_param || !m->blk_param[0] || !nm || !sp_streq(nm, m->blk_param)) continue;

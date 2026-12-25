@@ -16746,7 +16746,12 @@ static const char *lr_core_above(Compiler *c, int cls) {
     int slot = builtin_core_class_slot(a);
     if (slot < 0) return NULL;
     int k = comp_core_class(c, slot);
-    if (k >= 0 && k != cls && lr_class(c->lrec, k)) any = 1;
+    if (k < 0 || k == cls || !lr_class(c->lrec, k)) continue;
+    /* (a reopened builtin module reaches the host's subclasses only where the host gets copies of its methods,
+       Enumerable's: a reopened Comparable's methods and mixins answer no call there, so the walk keeps the
+       builtin's whole ancestry as one step, as before) */
+    if (builtin_core_is_module(slot) && slot != CORE_ENUMERABLE) return NULL;
+    any = 1;
   }
   return any ? bn : NULL;
 }

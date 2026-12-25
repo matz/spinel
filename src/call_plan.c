@@ -13850,6 +13850,7 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
     ncand += nk;
     free(ks);
   }
+  free(core);
   own = cand;
   qsort(cand, (size_t)ncand, sizeof *cand, scope_id_cmp);
   ncand = scope_ids_uniq(cand, ncand);

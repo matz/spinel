@@ -10324,6 +10324,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
     return sp_Enumerator_new_from_rev(v);
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
+  /* an Enumerator's own each answers it, not a list of its members: a generator may have no end */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p && strcmp(m, "each") == 0) return (sp_Enumerator *)v.v.p;
   /* an Array's is read as it is walked (sp_enum_ary_new) */
   if (sp_enum_ary_recv(v)) {
     sp_Enumerator *e = sp_enum_ary_each(v, strcmp(m, "reverse_each") == 0);

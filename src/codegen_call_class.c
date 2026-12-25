@@ -8850,7 +8850,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (rt == TY_RANDOM) {
       const CallPlan pl = cplan_user(c, id);
       if (pl.mi >= 0 && pl.via == UC_REOPEN && pl.dispatch == CP_DIRECT &&
-          pl.owner_ci == comp_core_class(c, CORE_RANDOM)) {
+          pl.owner_ci == comp_core_class(c, CORE_RANDOM) &&
+          !runs_before_each_def(c, id, pl.owner_ci, name)) {
         int mi = pl.mi, ci = pl.owner_ci;
         if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
         if (g_plan_check) ucall_observe(c, id, mi, ci, 0);

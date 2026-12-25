@@ -2941,6 +2941,9 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
     if (fx_load_call(n, f->self, 1, name, argc, argv, &out)) return out;
   }
   if (f->self.tag == SP_TAG_CLASS && fx_class_core(NULL, f->self, name, argc, argv, blk, &out)) return out;
+  /* The default Class and Module hooks return nil, including with a block. */
+  if (sk && argc == 1 && (fx_class_hook_name(sk, name) || !strcmp(name, "singleton_method_added")))
+    return sp_box_nil();
   /* an object of the program: the defaults of Object, which do not call
      the hooks (to_s through a hook would call the program's to_s again) */
   if (fx_is_fx_object(f->self)) {
@@ -3045,12 +3048,6 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
       fx_send(f->self, "initialize_copy", 1, argv);
     return f->self;
   }
-  /* the hooks of Class and Module do nothing by default: a super from the
-     hook of the program answers nil. inherited is a hook of Class, which
-     a module does not have. */
-  if (f->self.tag == SP_TAG_CLASS && argc == 1 &&
-      (fx_class_hook_name(fx_class_value(f->self), name) || !strcmp(name, "singleton_method_added")))
-    return sp_box_nil();
   /* the hooks of BasicObject for a singleton method do the same on any
      receiver, but from a method that the program gives to BasicObject
      itself: no hook is after that one */

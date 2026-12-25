@@ -24630,6 +24630,33 @@ sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg) {
   SP_GC_ROOT_RBVAL(arg);
   return sp_poly_call_aref(v, arg);
 }
+/* Marshal.load's proc and freeze:, for each value read (sp_marshal_load_each): the value is frozen, but for a class or a
+   module, with no `freeze` of the program's called, and a plain String is the one of its bytes that -str answers. The
+   proc gets it then, a link too, and its answer, not frozen, takes the value's place. */
+sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
+  const sp_marshal_each *e = (const sp_marshal_each *)ctx;
+  SP_GC_ROOT_RBVAL(v);
+  if (e->freeze && !link && v.tag != SP_TAG_CLASS) {
+    if (sp_rbval_is_string(v) && !(sp_bsub_cls_fn && sp_bsub_cls_fn(v) >= 0))
+      v = sp_box_str_new(e->uminus(sp_rbval_string_bytes(v)));
+    else v = sp_poly_freeze(v);
+    *obj = v;
+  }
+  return e->proc.tag == SP_TAG_NIL ? v : sp_poly_call_aref(e->proc, v);
+}
+/* Marshal.load's source, boxed: an IO's bytes, or a String */
+const char *sp_marshal_src(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_File_read((sp_File *)v.v.p);
+  return sp_poly_arg_str_chk(v);
+}
+/* The proc argument, checked: nil is none */
+void sp_marshal_proc_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC)) return;
+  /* (a Method's parameters are typed by the calls the program writes, which this is none of) */
+  if (sp_poly_is_user_obj(v) || (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_METHOD || v.cls_id == SP_BUILTIN_CURRY)))
+    sp_raise_cls("NotImplementedError", "Marshal.load calling anything but a Proc is not supported");
+  sp_raise_nomethod(sp_nomethod_msg("call", v));
+}
 sp_RbVal sp_poly_index_kw(sp_RbVal recv, sp_RbVal idx) {
   if (recv.tag == SP_TAG_OBJ && recv.v.p && recv.cls_id == SP_BUILTIN_PROC) {
     SP_GC_ROOT_RBVAL(idx);

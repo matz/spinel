@@ -19945,7 +19945,8 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   if (marshal_container_copies(t)) {
     buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_printf(b, "); return %s != NULL || val.tag == SP_TAG_NIL; }\n", expr);
+    /* (the copy of one Marshal.load froze is frozen) */
+    buf_printf(b, "); if (!m && sp_poly_frozen(val)) sp_poly_freeze(sp_mar_bx_%d(s, NULL)); return %s != NULL || val.tag == SP_TAG_NIL; }\n", k, expr);
   }
   else {
     const char *refuses = marshal_kind_refuses(t);
@@ -20086,7 +20087,11 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
   const char *oarr_box = any_oarr
     ? "  if (v->obj == 3) return *(void **)s ? sp_box_ptr_array_k(*(void **)s, SP_PTR_ELEM_OBJ, v->arg) : sp_box_nil();\n" : "";
   const char *oarr_load = any_oarr
-    ? "        if (v->obj == 3) *(sp_PtrArray **)(o + v->off) = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+    ? "        if (v->obj == 3) {\n"
+      "          sp_PtrArray *a = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+      "          if (a && sp_poly_frozen(val)) a->frozen = 1;\n"
+      "          *(sp_PtrArray **)(o + v->off) = a;\n"
+      "        }\n"
       "        else\n" : "";
   buf_printf(b,
     "static sp_RbVal sp_mar_iv_box(const sp_mar_iv *v, char *o) {\n"

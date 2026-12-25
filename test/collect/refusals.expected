@@ -1905,13 +1905,11 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_marshal_load_through_const_missing.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_marshal_load_with_a_proc.rb [default] rc=1
-spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:8: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 2 refusals, nothing written
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_marshal_load_with_a_proc.rb [promote] rc=1
-spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:8: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
 spinel: test/reject/class_macro_after_marshal_load_with_a_proc.rb:4: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 2 refusals, nothing written
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_program_nested_send.rb [default] rc=1
 spinel: test/reject/class_macro_after_program_nested_send.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_program_nested_send.rb [promote] rc=1

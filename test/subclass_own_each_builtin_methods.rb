@@ -1,0 +1,50 @@
+# Methods that Array or Hash define themselves walk the elements, even in a
+# subclass with its own each. Only the names that Array or Hash get from
+# Enumerable walk the subclass's each.
+
+class TenTimes < Array
+  def each
+    super { |x| yield x * 10 }
+  end
+end
+l = TenTimes.new([1, 2, 3])
+p l.find_index { |x| x == 2 }
+p l.find { |x| x > 1 }
+p l.detect { |x| x == 3 }
+p l.count { |x| x > 1 }
+p l.none? { |x| x > 5 }
+p l.one? { |x| x == 1 }
+p l.minmax
+# from Enumerable: these walk the subclass's each
+p l.each_slice(2).to_a
+p l.filter_map { |x| x }
+p l.inject { |a, b| a + b }
+
+class Deeper < TenTimes; end
+d = Deeper.new([4, 5])
+p d.find { |x| x > 4 }
+p d.each_entry.to_a
+
+module EachTwice
+  def each
+    super { |x| yield x; yield x }
+  end
+end
+class Twice < Array
+  include EachTwice
+end
+t = Twice.new([1, 2])
+p t.count { |x| x == 1 }
+
+class OneEntry < Hash
+  def each
+    yield :z, 9
+    self
+  end
+end
+h = OneEntry.new
+h[:a] = 1
+h[:b] = 2
+p h.any? { |k, v| v == 2 }
+p h.map { |k, v| v }
+p h.select { |k, v| v > 1 }

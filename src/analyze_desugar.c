@@ -45441,6 +45441,9 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
             ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 ||
               (sp_streq(name, "each_with_index") && nca == 0)) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* (a Hash or Array subclass with its own #each walks that #each only for a name the builtin has from
+         Enumerable: one Hash or Array defines itself walks the elements) */
+      if (ok && an_builtin_sub_own_each(c, ci) && !an_builtin_root_enum_each(c, ci, qn)) ok = 0;
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */
       if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&

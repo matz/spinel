@@ -6637,6 +6637,12 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
          call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
 }
 
+/* Is ci a Hash or Array subclass with an #each of the program's, whose methods that Hash or Array defines itself
+   (Array#find_index, Hash#any?) walk the elements, not that #each? */
+int an_builtin_sub_own_each(Compiler *c, int ci) {
+  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
+}
+
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;
 static int an_guard_enum_call(Compiler *c, int id, int recv, EnumGuard test) {
   NodeTable *nt = (NodeTable *)c->nt;

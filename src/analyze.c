@@ -66364,6 +66364,7 @@ void analyze_program(Compiler *c) {
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);
   an_note_sent_names(c);
+  exc_order_note(c);   /* (the class bodies and the queries as written) */
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

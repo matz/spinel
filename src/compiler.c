@@ -842,6 +842,8 @@ void comp_free(Compiler *c) {
   new_sites_free(c);
   attr_facts_free(c);
   exc_writers_free(c);
+  exc_responds_free(c);
+  exc_order_free(c);
   free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next); free(c->ver_init_cls);
   c->ver_ix = c->ver_ix_next = c->ver_names = c->ver_names_next = NULL; c->ver_init_cls = NULL;
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;

@@ -2889,6 +2889,7 @@ static inline const void *sp_poly_identity_ptr(sp_RbVal v) {
   return v.v.p;
 }
 sp_int sp_rbval_hash_key(sp_RbVal v);   /* with the Hash key machinery below */
+sp_int sp_hash_answer_word(sp_RbVal v);
 SP_UNUSED sp_PolyArray *sp_orange_to_a(const sp_ObjRange *r);
 /* The Range walk, as the cold half (lib/sp_poly_cold.c) reaches it: the walk
    calls the program's succ and <=> through hooks the generated unit keeps
@@ -3142,6 +3143,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_ary_operand(sp_RbVal v) {
 /* The same for an operand CRuby converts strictly (to_ary of + - | &
    concat product): a #to_ary that answers nil is the TypeError too */
 SP_COLD SP_NOINLINE sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v);
+/* The TypeError of an operand v whose typed #to_ary answered nil (`zip`: which has no #each either) */
+SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip);
 
 /* One element of Array#to_h, converted as CRuby's rb_check_array_type: a
    program object with #to_ary (public or not) becomes that Array. One with
@@ -3735,7 +3738,14 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
+static SP_O0_INLINE sp_bool sp_poly_io_is_stat(sp_RbVal v);
+const char *sp_Dir_path(sp_Dir *d);
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
+  /* an open File or Dir is its own path (a stream with none, or with an empty one as a UNIXSocket, reads as nil) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_DIR || (v.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(v)))) {
+    const char *p = v.cls_id == SP_BUILTIN_DIR ? sp_Dir_path((sp_Dir *)v.v.p) : sp_IO_path((sp_File *)v.v.p);
+    return p && *p ? p : sp_poly_arg_str_chk(sp_box_nil());
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_path_fn) {
     SP_GC_ROOT_RBVAL(v);   /* across the user #to_path, as sp_poly_check_str_obj roots it */
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
@@ -3749,6 +3759,29 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);
+}
+/* The same for a test that stats: an open File is asked by its descriptor. */
+const char *sp_io_fd_path(sp_File *io);
+static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_stat_path(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !sp_poly_io_is_stat(v)) return sp_io_fd_path((sp_File *)v.v.p);
+  return sp_poly_arg_path(v);
+}
+/* File.identical?: an open File is taken by its descriptor. A path /dev/fd/N does not do here: macOS gives its
+   stat the device of fdesc. */
+sp_bool sp_file_identical_io(sp_File *a, const char *pa, sp_File *b, const char *pb);
+static SP_O0_INLINE SP_NOINLINE sp_bool sp_file_identical_boxed(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_File *fa = a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(a) ? (sp_File *)a.v.p : NULL;
+  sp_File *fb = b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(b) ? (sp_File *)b.v.p : NULL;
+  const char *pa = fa ? NULL : sp_poly_arg_path(a);
+  SP_GC_ROOT_STR(pa);
+  const char *pb = fb ? NULL : sp_poly_arg_path(b);
+  return sp_file_identical_io(fa, pa, fb, pb);
+}
+/* The same for a test of the mode bits, which an open File has no path for. */
+static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_mode_path(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_poly_arg_str_chk_slow(v);
+  return sp_poly_arg_path(v);
 }
 /* IO#reopen(other) with a boxed or user-object argument. CRuby asks anything
    but a String for #to_io first (rb_io_check_io) and reopens onto that IO's
@@ -8406,6 +8439,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
@@ -8934,8 +8969,13 @@ sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok);
    String its #to_str answers (CRuby's get_pat_quoted), or the TypeError
    naming the Regexp it wanted; any other value is left for the caller to
    take as a Regexp or a String or to refuse. */
+/* ... and so is a Rational or a Complex whose class the program gives a #to_str */
+static SP_INLINE SP_UNUSED int sp_poly_pattern_converts(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || (sp_root_conv_fn && (v.cls_id == SP_BUILTIN_RATIONAL ||
+                                 v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)));
+}
 static SP_INLINE SP_UNUSED sp_RbVal sp_poly_pattern_conv(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_pattern_chk(v, 0);
+  if (sp_poly_pattern_converts(v)) return sp_poly_pattern_chk(v, 0);
   return v;
 }
 /* match? / match on a boxed operand, ahead of the poly match helpers,
@@ -9599,6 +9639,12 @@ sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg);
    alone (a Range, a Time: a by-value struct): the box is held while the
    Proc runs */
 sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
+/* Marshal.load(s, proc, freeze: b): what sp_marshal_load_each hands sp_marshal_each_value. uminus is the generated
+   unit's sp_str_uminus_val, whose table of frozen Strings sp_poly_cold.c has no copy of. */
+typedef struct { sp_RbVal proc; int freeze; const char *(*uminus)(const char *); } sp_marshal_each;
+sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
+const char *sp_marshal_src(sp_RbVal v);
+void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);
@@ -9867,6 +9913,9 @@ static SP_INLINE sp_bool sp_poly_io_lines_p(sp_RbVal v) {
 static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
   return sp_poly_io_lines_p(v) ? sp_io_lines_enumerator((sp_File *)v.v.p) : v;
 }
+/* The to_a of a boxed File or IO (its lines from where it is), Dir (its names)
+   or ENV (its pairs); NULL for any other value */
+sp_PolyArray *sp_poly_handle_items(sp_RbVal v);
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);
@@ -11388,6 +11437,7 @@ static SP_O0_INLINE sp_RbVal sp_poly_to_a_m(sp_RbVal v) { v = sp_arr_res(v);
 sp_Time sp_timev_at_args(sp_RbVal args);
 /* Time.at(v) with v boxed: an Integer or a Rational read exactly (sp_poly_cold.c) */
 sp_Time sp_timev_at_sec(sp_RbVal sec);
+sp_Time *sp_time_at_num(sp_RbVal sec);   /* ...with a subsecond argument after it (sp_poly_cold.c) */
 sp_RbVal sp_time_num_v(sp_RbVal v);   /* sp_poly_cold.c: an object as the number of seconds a Time takes */
 sp_Time sp_timev_shift_obj(sp_Time t, sp_RbVal offset, int neg);
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
@@ -14564,6 +14614,7 @@ sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg);
 typedef struct { sp_RbVal lim; } sp_enum_cmp_raise_cap;
 void sp_enum_cmp_raise_scan(void *p);
 void sp_enum_cmp_raise_gen(sp_Fiber *f);
+sp_Enumerator *sp_enum_upto_cmp_raise(sp_RbVal recv, sp_RbVal lim, int up);
 sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
 /* Lazy stepping for a blockless #each over an endless integer range: rather
    than materialize (impossible -- sp_enum_items_from raises RangeError), yield
@@ -14650,6 +14701,7 @@ int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
 extern int sp_array_own_to_int;
 sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
+sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/
@@ -14747,6 +14799,9 @@ void sp_int_step_cap_scan(void *p);
    which leaves the walk empty unless it starts there: the Enumerator walk,
    sp_int_step_enum, reads the Bignum itself) */
 sp_int sp_int_step_lim(sp_RbVal v, int up);
+int sp_int_step_past_word(sp_RbVal lim);
+sp_RbVal sp_int_step_next(sp_RbVal v, sp_int step);
+sp_int sp_poly_walk_limit_away(sp_RbVal v, int up, int *away);
 /* The Range a blockless #upto (`up`) or #downto from `recv` with a boxed
    limit stands for where its chain keeps it: a Bignum away from the walk
    leaves it empty, and one toward it would walk past the Integer word, which

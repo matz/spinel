@@ -1557,7 +1557,9 @@ int emit_bsearch_expr(Compiler *c, int id, Buf *b) {
   }
   else {
     emit_indent(g_pre, g_indent + 1);
-    buf_printf(g_pre, "if (%s) { _t%d = sp_oint_of(_t%d); %s }\n", cb.p ? cb.p : "0", tres, tmid, left);
+    int leaves = fa_t == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1]);   /* (its C value may be a boxed nil) */
+    buf_printf(g_pre, "if (%s%s%s) { _t%d = sp_oint_of(_t%d); %s }\n", leaves ? "((void)(" : "", cb.p ? cb.p : "0",
+               leaves ? "), 0)" : "", tres, tmid, left);
     emit_indent(g_pre, g_indent + 1); buf_printf(g_pre, "else %s\n", right);
   }
   free(cb.p);
@@ -2087,7 +2089,7 @@ int emit_gsub_block_expr(Compiler *c, int id, Buf *b) {
     /* a pattern that is a Regexp or a String only at run time (an element
        of a mixed array, a splat read back out of one): both scans, the tag
        picking one, as sp_poly_pat_gsub does for the replacement form */
-    else if (repr_of(c, argv[0]).kind == RK_BOXED) polypat = 1;
+    else if (repr_of(c, argv[0]).kind == RK_BOXED || pattern_is_str_obj(c, argv[0])) polypat = 1;
     else return 0;
   }
   const char *p0 = block_param_name(c, block, 0); if (p0) p0 = rename_local(p0);
@@ -5391,8 +5393,7 @@ int emit_sortby_expr(Compiler *c, int id, Buf *b) {
   if (kt == TY_UNKNOWN && block_tail_is_unresolved(c, bb[bn - 1])) kt = TY_POLY;
   /* A tail that leaves the block (`break v`, `return v`) answers no key:
      the first element's block runs it, and the key is a nil never read */
-  NodeKind tk = nt_kind(nt, bb[bn - 1]);
-  if ((tk == NK_BreakNode || tk == NK_ReturnNode) && kt == TY_UNKNOWN) kt = TY_VOID;
+  if (kt == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1])) kt = TY_VOID;
   /* scalar, poly, symbol, or ARRAY key (the multi-key sort idiom
      `sort_by { [a, b] }` -- sp_poly_cmp orders boxed arrays element-wise) */
   /* A key whose value IS nil types VOID/NIL. It still boxes (emit_boxed_text
@@ -6072,6 +6073,7 @@ static void emit_block_value_into_inner(Compiler *c, int block, const char *dest
        whose value never comes (`(c and next 9; throw :t)`): a throw's C value
        is a boxed nil, which a typed `dest` does not take. */
     int is_cf = nt_is_jump(nt, tail) || (tk == NK_BeginNode && begin_diverges(c, tail)) ||
+                (repr_as_ty(c, tail) == TY_UNKNOWN && block_tail_leaves(c, tail)) ||
                 cplan_diverges(c, tail, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
     if (is_cf) emit_stmt(c, tail, g_pre, bi);
     else {
@@ -7616,6 +7618,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     emit_root_rbval(g_pre, tres, NULL, "\n");
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tv, NULL, "\n");
+  /* However the walk is left, the source's run is closed: its `ensure` runs before the call answers */
+  int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
+  int eid = region ? ++g_tmp : 0;
+  if (region) emit_walk_ensure_open(c, eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tg, tg);
   emit_indent(g_pre, g_indent);
@@ -7624,6 +7630,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  g_cg.fn.exc_frame_depth++;   /* (a return in the block pops this frame too) */
+  /* (an ensure in the block ends its own jumps there, not in the walk's region) */
+  CgLoopState sv_loop = g_cg.loop;
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth; g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "for (;;) {\n");
   int din = g_indent + 2;
@@ -7718,6 +7728,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "SP_EXC_POP(1);\n");
+  g_cg.loop = sv_loop;
+  g_cg.fn.exc_frame_depth--;
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
@@ -7732,6 +7744,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (region) completed = emit_walk_ensure_cleanup(eid, g_pre, g_indent);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d->fib);\n", te, te);
+  if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",
@@ -7985,7 +8002,7 @@ int emit_find_index_poly_expr(Compiler *c, int id, Buf *b) {
   Repr bvr = repr_of(c, bb[bn - 1]);
   TyKind bvt = bvr.as_ty;
   emit_indent(g_pre, bi);
-  if (ty_is_nil_or_void(bvt))
+  if (ty_is_nil_or_void(bvt) || (bvt == TY_UNKNOWN && block_tail_leaves(c, bb[bn - 1])))
     buf_printf(g_pre, "(void)(%s);\n", cb.p ? cb.p : "0");
   else if (bvr.kind == RK_BOXED || bvt == TY_UNKNOWN)
     buf_printf(g_pre, "if (sp_poly_truthy(%s)) { _t%d = sp_oint_of(_t%d); break; }\n", cb.p ? cb.p : "0", tres, ti);
@@ -9337,10 +9354,11 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      call it is an argument of) */
   int call = provided >= 0 ? par[provided] : -1;
   while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
-  /* (a call in parentheses whose statement drops the value, `(same(a));`,
-     is not used: an_def_value_used counts any parenthesized call as used) */
-  VpUp up;
-  if (call >= 0 && vp_climb(nt, par, call, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_DROPPED) return 0;
+  /* (a call whose statement drops the value is not used, in parentheses,
+     `(same(a));`, though an_def_value_used counts any parenthesized call as
+     used, or at the end of a branch, where a rewrite puts a call on a
+     receiver that may be nil) */
+  if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);
@@ -10379,6 +10397,30 @@ int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc) {
 static int param_synthesized(const char *name) {
   return name[0] == '_' && name[1] == '_' && strncmp(name, "__anon_", 7) != 0;
 }
+/* Is node id one the parser made, or a copy of one? */
+static int node_from_source(Compiler *c, int id) {
+  for (int hop = 0; id >= c->parsed_nodes && hop < 64; hop++) id = nt_clone_source(c->nt, id);
+  return id >= 0 && id < c->parsed_nodes;
+}
+int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
+  static const char *const lists[] = { "requireds", "optionals", "posts", "keywords" };
+  if (!param_synthesized(m->pnames[i])) return 0;
+  int pn = scope_params_node(c, (int)(m - c->scopes));
+  for (int l = 0; pn >= 0 && l < 4; l++) {
+    int n = 0;
+    const int *ps = nt_arr(c->nt, pn, lists[l], &n);
+    for (int k = 0; k < n; k++) {
+      const char *nm = nt_str(c->nt, ps[k], "name");
+      if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, ps[k]);
+    }
+  }
+  for (int l = 0; pn >= 0 && l < 2; l++) {
+    int r = nt_ref(c->nt, pn, l ? "keyword_rest" : "rest");
+    const char *nm = r >= 0 ? nt_str(c->nt, r, "name") : NULL;
+    if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, r);
+  }
+  return 1;
+}
 
 /* Is m's parameter list the compiler's plumbing, a parameter other than the rest and the `**` unnamed or named
    `__...`? Not the builtin's parameters the method behind a guard's copies takes (Scope.super_behind), which are its
@@ -10393,7 +10435,7 @@ static int params_synthesized(Compiler *c, const Scope *m) {
   int rs = arity_recv_slot(c, m);
   for (int i = rs; i < m->nparams && !m->super_behind; i++)
     if (i != m->rest_idx && i != m->kwrest_idx &&
-        (!m->pnames[i] || param_synthesized(m->pnames[i]))) return 1;
+        (!m->pnames[i] || scope_param_synthesized(c, m, i))) return 1;
   return 0;
 }
 /* The arguments a *rest and its posts are laid out over: the positionals,
@@ -13022,7 +13064,7 @@ static int rest_shortfall_required(Compiler *c, Scope *m) {
   int rs = arity_recv_slot(c, m), nreq = rs, sp = method_is_sym_proc(c, m);
   for (int i = rs; i < m->nparams; i++) {
     if (i == m->rest_idx) continue;
-    if (!m->pnames[i] || (!sp && param_synthesized(m->pnames[i])) ||
+    if (!m->pnames[i] || (!sp && scope_param_synthesized(c, m, i)) ||
         callee_has_kwarg(c, m, m->pnames[i])) return -1;
     if (!m->pdefault || m->pdefault[i] < 0) nreq++;
   }
@@ -13038,7 +13080,7 @@ static int rest_required_for(Compiler *c, Scope *m) {
   if (r >= 0 || m->rest_idx < 0 || m->cs_synth) return r;
   if (!callee_declares_kwargs(c, m) && m->kwrest_idx < 0) return -1;
   for (int i = 0; i < m->nparams; i++)
-    if (!m->pnames[i] || param_synthesized(m->pnames[i])) return -1;
+    if (!m->pnames[i] || scope_param_synthesized(c, m, i)) return -1;
   int req = 0, tot = 0;
   positional_arity(c, m, &req, &tot);
   return req;
@@ -13146,7 +13188,7 @@ static int arity_unjudged(Compiler *c, Scope *m) {
   if (params_are_call_args(c, m)) return 0;
   if (m->cs_synth) return 1;
   for (int i = arity_recv_slot(c, m); i < m->nparams; i++)
-    if (m->pnames[i] && param_synthesized(m->pnames[i]) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
+    if (m->pnames[i] && scope_param_synthesized(c, m, i) && strncmp(m->pnames[i], "__bam_", 6) != 0) return 1;
   int pn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1;
   int kwr = pn >= 0 ? nt_ref(c->nt, pn, "keyword_rest") : -1;
   return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
@@ -15187,7 +15229,7 @@ static int dispatch_count_judged(Compiler *c, const Scope *pm, const int *argv, 
   }
   if (params_are_call_args(c, pm)) return 1;
   for (int i = 0; i < pm->nparams; i++)
-    if (pm->pnames[i] && param_synthesized(pm->pnames[i])) return 0;
+    if (pm->pnames[i] && scope_param_synthesized(c, pm, i)) return 0;
   return 1;
 }
 

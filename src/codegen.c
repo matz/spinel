@@ -1806,6 +1806,19 @@ int ty_no_string_arg(TyKind t) {
   return !ty_is_string(t) && conv_wrong_cls_name(t) != NULL;
 }
 
+/* conv_wrong_cls_name for a slot that takes a String, where a Rational and a Complex are wrong too (a numeric slot
+   converts them, so the name above leaves them out) */
+const char *conv_wrong_str_cls_name(TyKind t) {
+  return t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : conv_wrong_cls_name(t);
+}
+
+/* Does the program give Rational or Complex, whichever T is, a to_str: its own, or one of a class or module above it? */
+int num_has_to_str(TyKind t) {
+  if (t != TY_RATIONAL && t != TY_COMPLEX) return 0;
+  return conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str") || conv_hook_owner("Numeric", "to_str") ||
+         conv_hook_owner("Comparable", "to_str");
+}
+
 /* The Ruby class name a TypeError should name for any settled static kind:
    the scalar and container names above, "nil" for nil, and a user class by
    its own name. NULL only where the kind is not settled (poly, unknown). */
@@ -1846,9 +1859,15 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
   /* a builtin value with no conversion of its own (nil none to an Integer) converts through the program's at the
      roots, which the runtime calls (sp_root_conv) */
   int wrong = t == TY_BOOL || (t == TY_NIL ? want == TY_STRING && !nil_ok
-                                           : conv_wrong_cls_name(t) && !(want == TY_STRING && ty_is_string(t)) &&
+                                           : (want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t)) &&
+                                             !(want == TY_STRING && ty_is_string(t)) &&
                                              !(want == TY_INT && ty_is_numeric(t)));
-  if (wrong && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
+  /* (a to_str the program gives another builtin class stands at the roots too, and is none of these two's) */
+  int other = want == TY_STRING && (t == TY_RATIONAL || t == TY_COMPLEX) && !num_has_to_str(t);
+  if (wrong && want == TY_STRING && num_has_to_str(t) && !conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str"))
+    unsupported_feature(c, node, "an implicit conversion of a Rational or a Complex through the to_str of Numeric or Comparable; "
+                                 "call to_str explicitly here");
+  if (wrong && !other && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
     if (want == TY_INT) g_conv.emitted++;
     int tmp = 0;
     Buf *hb = want == TY_INT ? NULL : conv_hold_begin(b, &tmp), *ob = hb ? hb : b;
@@ -1866,7 +1885,8 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
        truncation arm above); stringish kinds belong in a String slot. */
     if (want == TY_STRING && (ty_is_string(t))) return 0;
     if (want == TY_INT && (ty_is_numeric(t))) return 0;
-    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node) : conv_wrong_cls_name(t);
+    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node)
+                   : want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t);
     if (!cn) return 0;
     buf_puts(b, "({ (void)(");
     emit_expr_for_effect(c, node, b);
@@ -2707,11 +2727,12 @@ static int to_path_arity_text(Compiler *c, int mi, char *out, size_t cap) {
   return 1;
 }
 
-void emit_path_expr(Compiler *c, int node, Buf *b) {
+/* `slot`: what takes a boxed one, sp_poly_arg_path or one of its kin */
+void emit_path_expr_slot(Compiler *c, int node, const char *slot, Buf *b) {
   if (yield_site_type(c, node) == TY_POLY) {
     int tmp; Buf *hb = conv_hold_begin(b, &tmp);
     Buf *ob = hb ? hb : b;
-    buf_puts(ob, "sp_poly_arg_path("); emit_expr(c, node, ob); buf_puts(ob, ")");
+    buf_printf(ob, "%s(", slot); emit_expr(c, node, ob); buf_puts(ob, ")");
     if (hb) conv_hold_end(tmp);
     return;
   }
@@ -2739,7 +2760,7 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
                     cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0))) {
       int tmp; Buf *hb = conv_hold_begin(b, &tmp);
       Buf *ob = hb ? hb : b;
-      buf_puts(ob, "sp_poly_arg_path("); emit_boxed(c, node, ob); buf_puts(ob, ")");
+      buf_printf(ob, "%s(", slot); emit_boxed(c, node, ob); buf_puts(ob, ")");
       if (hb) conv_hold_end(tmp);
       return;
     }
@@ -2804,6 +2825,8 @@ void emit_path_expr(Compiler *c, int node, Buf *b) {
   }
   emit_str_expr(c, node, b);
 }
+
+void emit_path_expr(Compiler *c, int node, Buf *b) { emit_path_expr_slot(c, node, "sp_poly_arg_path", b); }
 
 /* The operand of a String COMPARISON -- #<=>, #casecmp, #casecmp?, and the
    ordered operators and #between? Comparable builds on #<=>. CRuby asks a
@@ -3264,12 +3287,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
 }
 
-/* The function that builds the general Array out of a typed one of
-   Integers, Floats or Strings; NULL for another kind. */
-static const char *array_lift_fn(TyKind t) {
-  return t == TY_INT_ARRAY ? "sp_PolyArray_from_int_array" : t == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
-       : t == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
-}
 /* See codegen_internal.h. */
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int lt = ++g_tmp;
@@ -3292,12 +3309,12 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 }
 /* See codegen_internal.h. */
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
-  buf_printf(b, "%s ? %s(%s) : NULL", src, array_lift_fn(t), src);
+  buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
 /* See codegen_internal.h. */
 int box_lift_marked(Compiler *c, int node, TyKind t) {
   node = nt_paren_single(c->nt, node);
-  if (!array_lift_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
+  if (!repr_array_widen_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
   if (c->box_lift_arr[node]) return 1;
   /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
   int v = -1;
@@ -7761,6 +7778,7 @@ const char *method_ret_zero(Compiler *c, const Scope *s) {
 static TyKind builtin_self_pointer_type(ScopeSelfKind sk) {
   switch (sk) {
     case SA_SELF_TIME:   return TY_TIME;
+    case SA_SELF_REGEX:  return TY_REGEX;
     case SA_SELF_THREAD: return TY_THREAD;
     case SA_SELF_FIBER:  return TY_FIBER;
     case SA_SELF_RANDOM: return TY_RANDOM;
@@ -17065,7 +17083,7 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
   switch (t) {
     case TY_STRING: buf_puts(b, "(sp_rbval_is_string(val) ? (sp_String *)val.v.p : NULL)"); break;
     case TY_BOOL:   buf_puts(b, "(val.tag == SP_TAG_BOOL ? val.v.b : 0)"); break;
-    case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : 0)"); break;
+    case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : (sp_sym)-1)"); break;
     /* a Bignum whose value fits the inline representation arrives INT-tagged
        (sp_box_bigint normalizes, #4594): convert rather than answer NULL */
     case TY_BIGINT: buf_puts(b, "(val.tag == SP_TAG_NIL ? NULL : sp_poly_as_bigint(val))"); break;
@@ -17377,6 +17395,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       switch (repr_self_kind_for(c, dc, mi)) {
         case SA_SELF_SYM:   snprintf(self, sizeof self, "(sp_sym)v.v.i"); break;
         case SA_SELF_TIME:  snprintf(self, sizeof self, "(sp_Time *)v.v.p"); break;
+        case SA_SELF_REGEX: snprintf(self, sizeof self, "(mrb_regexp_pattern *)v.v.p"); break;
         case SA_SELF_RANGE: snprintf(self, sizeof self, "*(sp_Range *)v.v.p"); break;
         case SA_SELF_BOXED: snprintf(self, sizeof self, "v"); break;
         case SA_SELF_VOBJ:  snprintf(self, sizeof self, "*(sp_%s *)v.v.p", c->classes[dc].c_name); break;
@@ -18004,7 +18023,33 @@ static void emit_obj_to_ary_entry_dispatch(Compiler *c, Buf *protos, Buf *defs) 
   }
   buf_puts(defs, "    default: return sp_box_nil();\n  }\n}\n");
 }
+static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
+/* sp_obj_has_to_ary, installed as sp_obj_has_to_ary_fn: has the class a public
+   to_ary, a def or a reader, whatever its parameters? Array#== asks no more of
+   an operand that is no Array (rb_respond_to), and calls nothing. */
+static int class_has_public_to_ary(Compiler *c, int i) {
+  ClassInfo *ci = &c->classes[i];
+  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  return cplan_conv_responds(c, i, "to_ary");
+}
+static int public_to_ary_any(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) if (class_has_public_to_ary(c, i)) return 1;
+  return 0;
+}
+static void emit_obj_has_to_ary(Compiler *c, Buf *b) {
+  if (!public_to_ary_any(c)) return;
+  buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v) {\n");
+  emit_hook_cls_switch(c, b);
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_has_public_to_ary(c, i)) continue;
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "to_ary", "return 0;", b);
+    buf_puts(b, "return 1;\n");
+  }
+  buf_puts(b, "    default: return 0;\n  }\n}\n");
+}
 static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
+  emit_obj_has_to_ary(c, b);
   if (!obj_to_ary_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
@@ -18147,8 +18192,11 @@ void emit_obj_to_ary_call(Compiler *c, int mi, int defc, const char *v, Buf *b) 
      passes none) */
   const Scope *ts = &c->scopes[mi];
   int takes_blk = ts->blk_param && ts->blk_param[0] && !ts->yields;
-  buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p" : "%s((sp_%s *)%s.v.p",
-             mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
+  /* (a method whose self is boxed, a reopened String's where a subclass has methods, takes the value) */
+  if (!vobj && repr_self_boxed(c, mi)) buf_printf(&cx, "%s(%s", mc_method(c, &c->scopes[mi]), v);
+  else
+    buf_printf(&cx, vobj ? "%s(*(sp_%s *)%s.v.p" : "%s((sp_%s *)%s.v.p",
+               mc_method(c, &c->scopes[mi]), c->classes[defc].c_name, v);
   /* a parameter a default or a rest fills (the method takes no argument
      otherwise, obj_conv_takes_none); a default that runs first leads the
      call in a statement expression */
@@ -18788,9 +18836,18 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
       char self_arg[128];
       conv_bridge_self(c, tmi, callee, self_arg, sizeof self_arg);
       bridge_call_text(c, tmi, self_arg, &call);
-      buf_printf(b, "    case %d: %sreturn sp_obj_to_int_answer(cls_id, ", i, with_ok ? "*ok = 1; " : "");
-      emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
-      buf_puts(b, ");\n");
+      if (conv_hook_is_mm(c, tmi)) {
+        /* (a method_missing's answer for none: the class's row for none) */
+        buf_printf(b, "    case %d: { sp_RbVal _mr = ", i);
+        emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
+        buf_printf(b, "; if (_mr.tag == SP_TAG_SYM && _mr.v.i == %d) { %s } %sreturn sp_obj_to_int_answer(cls_id, _mr); }\n",
+                   comp_sym_intern(c, "__mmc_none"), dflt, with_ok ? "*ok = 1; " : "");
+      }
+      else {
+        buf_printf(b, "    case %d: %sreturn sp_obj_to_int_answer(cls_id, ", i, with_ok ? "*ok = 1; " : "");
+        emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
+        buf_puts(b, ");\n");
+      }
       free(call.p);
       continue;
     }
@@ -18846,7 +18903,9 @@ static void emit_conv_bridge(Compiler *c, Buf *b, const char *mname, TyKind want
    argument through its #to_r (row 8), else its #to_int (row 0)
    (Compiler.uses_rat_conv; sp_poly_kernel_rational judges the answer), or a
    lone Kernel#Complex operand through its #to_c (row 9, Compiler.uses_c_conv).
-   Row 10 probes for a public #to_hash. */
+   Row 10 probes for a public #to_hash, and row 11, where only a
+   method_missing may answer #to_r (row 8's probe is 2), asks the
+   respond_to_missing? of the program about it. */
 static const char *kconv_name(int w) {
   switch (w) {
     case 0: return "to_int";
@@ -18872,6 +18931,20 @@ static int kconv_row_wanted(Compiler *c, int w) {
 static void kconv_self(Compiler *c, int tmi, int callee, char *out, size_t n) {
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "%s(sp_%s *)p", comp_ty_value_obj(c, ty_object(callee)) ? "*" : "", c->classes[callee].c_name);
+}
+/* The row's answer, method tmi's boxed value by call: with no `out`, whether the class has the method. One that
+   calls a method_missing for the conversion (conv_hook_is_mm) answers none where that answers :__mmc_none. */
+static void emit_kconv_answer(Compiler *c, int tmi, const char *call, Buf *b) {
+  if (conv_hook_is_mm(c, tmi)) {
+    buf_puts(b, "if (!out) return 2; *out = ");
+    emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
+    buf_printf(b, "; if (out->tag == SP_TAG_SYM && out->v.i == %d) { *out = sp_box_nil(); return 0; } return 1;\n",
+               comp_sym_intern(c, "__mmc_none"));
+    return;
+  }
+  buf_puts(b, "if (out) *out = ");
+  emit_boxed_ret_call(c, &c->scopes[tmi], call, b);
+  buf_puts(b, "; return 1;\n");
 }
 /* Both conversion bridges call the version in force where the program
    runs. A removed method can reveal the one in an ancestor. */
@@ -18933,13 +19006,13 @@ static void emit_kconv_row(Compiler *c, int i, int w, int *rows, Buf *b) {
   bridge_call_text(c, tmi, self_arg, &call);
   buf_printf(b, "      case %d: ", w);
   emit_conv_row_live(c, i, kconv_name(w), "return 0;", b);
-  buf_puts(b, "if (out) *out = ");
-  emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
-  buf_puts(b, "; return 1;\n");
+  emit_kconv_answer(c, tmi, call.p, b);
   free(call.p);
 }
 static void emit_kconv_bridge(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
+    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
+    if (ask.def_class == i && !repr_self_boxed(c, ask.mi)) emit_bridge_decl(c, ask.mi, i, b);
     for (int w = 0; w < 10; w++) {
       if (!kconv_row_wanted(c, w)) continue;
       CplanClassHook h = cplan_conv_bridge_hook(c, i, kconv_name(w), TY_UNKNOWN, 1, NULL);
@@ -18968,9 +19041,8 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
         char self_arg[160];
         kconv_self(c, tmi, callee, self_arg, sizeof self_arg);
         bridge_call_text(c, tmi, self_arg, &call);
-        buf_puts(b, "      case 4: if (out) *out = ");
-        emit_boxed_ret_call(c, &c->scopes[tmi], call.p, b);
-        buf_puts(b, "; return 1;\n");
+        buf_puts(b, "      case 4: ");
+        emit_kconv_answer(c, tmi, call.p, b);
         free(call.p);
       }
       /* one with no #to_f at all is rb_to_float's TypeError, which is also
@@ -18985,12 +19057,24 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     for (int w = 5; w < 10; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
-    if (c->uses_to_hash_eq) {
-      int callee10 = cplan_conv_bridge_hook(c, i, "to_hash", TY_UNKNOWN, 1, NULL).def_class;
-      if (callee10 >= 0 && cplan_method_vis(c, -1, callee10, "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
-        if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-        buf_puts(b, "      case 10: return 1;\n");
-      }
+    if (c->uses_to_hash_eq && cplan_conv_responds(c, i, "to_hash")) {
+      if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      buf_puts(b, "      case 10: ");
+      emit_conv_row_live(c, i, "to_hash", "return 0;", b);
+      buf_puts(b, "return 1;\n");
+    }
+    /* row 11: respond_to?(:to_r) of a class whose #to_r only a method_missing answers */
+    CplanClassHook ask = cplan_conv_asks_to_r(c, i);
+    if (ask.mi >= 0) {
+      if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      Buf call; memset(&call, 0, sizeof call);
+      char self_arg[160];
+      kconv_self(c, ask.mi, ask.def_class, self_arg, sizeof self_arg);
+      bridge_call_text(c, ask.mi, self_arg, &call);
+      buf_puts(b, "      case 11: return sp_poly_truthy(");
+      emit_boxed_ret_call(c, &c->scopes[ask.mi], call.p, b);
+      buf_puts(b, ");\n");
+      free(call.p);
     }
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }
@@ -19424,7 +19508,20 @@ static void emit_obj_to_str_bridge(Compiler *c, Buf *b) {
         buf_printf(b, "    case %d: { if (!p) return sp_box_bool(1); ", k);
         emit_root_conv_call(c, rm, "k", b);
         buf_puts(b, "return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n");
+        continue;
       }
+      if (reader.name || !c->has_conv_mm) continue;
+      /* (a method_missing of the program's that may answer it, desugar_conv_method_missing: none where it answers
+         none, and no #to_str to a probe, which calls nothing) */
+      CplanClassHook m = cplan_conv_bridge_hook(c, k, "to_str", TY_UNKNOWN, 1, NULL);
+      if (!conv_hook_is_mm(c, m.mi)) continue;
+      char self[160];
+      snprintf(self, sizeof self, "%s((sp_%s *)p)", comp_ty_value_obj(c, ty_object(m.def_class)) ? "*" : "", c->classes[m.def_class].c_name);
+      buf_printf(b, "    case %d: { if (!p) { *found = 0; return sp_box_nil(); } sp_RbVal r = ", k);
+      emit_zero_arg_boxed_call(c, m.mi, self, b);
+      buf_printf(b, "; if (r.tag == SP_TAG_SYM && r.v.i == %d) { *found = 0; return sp_box_nil(); }"
+                    " SP_GC_ROOT_RBVAL(r); return sp_str_cmp_conv(r, sp_box_obj(p, k)) ? r : sp_box_nil(); }\n",
+                 comp_sym_intern(c, "__mmc_none"));
       continue;
     }
     /* (a NULL object is a probe: true, the class has a #to_str, which
@@ -19831,7 +19928,27 @@ static void emit_cext_marshal_check(Compiler *c, Buf *b) {
    by table rows, where an arm per class and a branch per ivar in each of
    the two functions grew it by code, and a load finds its class by binary
    search over the sorted names instead of comparing each in turn. */
-/* the conversion pair of kind t */
+/* The class an ivar of kind t takes, for the message that refuses another */
+static const char *marshal_kind_name(TyKind t) {
+  const char *n = t == TY_BOOL ? "true or false" : t == TY_RATIONAL ? "Rational" : t == TY_NIL ? "nil" : conv_wrong_cls_name(t);
+  return n ? n : "another class";
+}
+/* Has a field of kind t no nil of its own? (An Integer's or Float's is its nil byte, where it has one.) */
+static int marshal_kind_no_nil(TyKind t) { return t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_RATIONAL; }
+/* A stream may hold any value for an ivar, where the program's own code fixed its type: the test, ahead of the
+   store, that sends back a value the scalar kind t would change. "" for a kind whose store itself tells (NULL). */
+static const char *marshal_kind_refuses(TyKind t) {
+  switch (t) {
+    case TY_INT: case TY_BIGINT: return "if (val.tag != SP_TAG_INT && val.tag != SP_TAG_BIGINT && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_FLOAT:    return "if (val.tag != SP_TAG_FLT && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_BOOL:     return "if (val.tag != SP_TAG_BOOL) return 0; ";
+    case TY_SYMBOL:   return "if (val.tag != SP_TAG_SYM && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_RATIONAL: return "if (val.tag != SP_TAG_OBJ || (val.cls_id != SP_BUILTIN_RATIONAL && val.cls_id != SP_BUILTIN_BIG_RATIONAL)) return 0; ";
+    case TY_NIL:      return "if (val.tag != SP_TAG_NIL) return 0; ";
+    default:          return "";
+  }
+}
+/* the conversion pair of kind t; the loading one answers whether the ivar takes the value */
 static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   char *ct = ivar_field_ctype(c, t);
   char expr[256]; snprintf(expr, sizeof expr, "(*(%s *)s)", ct);
@@ -19840,14 +19957,17 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   /* a container the ivar's type takes a copy of: one copy per loaded
      container, so two ivars that shared it share the copy (sp_mar_memo_get) */
   if (marshal_container_copies(t)) {
-    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
+    buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_puts(b, "); }\n");
+    /* (the copy of one Marshal.load froze is frozen) */
+    buf_printf(b, "); if (!m && sp_poly_frozen(val)) sp_poly_freeze(sp_mar_bx_%d(s, NULL)); return %s != NULL || val.tag == SP_TAG_NIL; }\n", k, expr);
   }
   else {
-    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
+    const char *refuses = marshal_kind_refuses(t);
+    buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { %s%s = ", k, refuses, expr);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_puts(b, "; }\n");
+    if (*refuses || t == TY_POLY) buf_puts(b, "; return 1; }\n");
+    else buf_printf(b, "; return %s != NULL || val.tag == SP_TAG_NIL; }\n", expr);
   }
   free(ct);
 }
@@ -19981,7 +20101,11 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
   const char *oarr_box = any_oarr
     ? "  if (v->obj == 3) return *(void **)s ? sp_box_ptr_array_k(*(void **)s, SP_PTR_ELEM_OBJ, v->arg) : sp_box_nil();\n" : "";
   const char *oarr_load = any_oarr
-    ? "        if (v->obj == 3) *(sp_PtrArray **)(o + v->off) = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+    ? "        if (v->obj == 3) {\n"
+      "          sp_PtrArray *a = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+      "          if (a && sp_poly_frozen(val)) a->frozen = 1;\n"
+      "          *(sp_PtrArray **)(o + v->off) = a;\n"
+      "        }\n"
       "        else\n" : "";
   buf_printf(b,
     "static sp_RbVal sp_mar_iv_box(const sp_mar_iv *v, char *o) {\n"
@@ -20090,6 +20214,19 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
                 : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
+  /* a value whose class is not the one the program's own code gives the ivar is refused: its field has no place for
+     it, and an object's would read it as an object of that class */
+  buf_puts(b,
+    "static int sp_mar_obj_fits(sp_RbVal val, int want) {\n"
+    "  if (val.tag != SP_TAG_OBJ) return 0;\n"
+    "  int k = val.cls_id >= 0 ? val.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(val) : -1;\n"
+    "  while (k >= 0 && k != want) k = sp_mar_par[k];\n"
+    "  return k >= 0;\n"
+    "}\n"
+    "static void sp_mar_iv_refuse(sp_RbVal val, const char *iv, const char *cls, const char *want) {\n"
+    "  sp_raise_cls(\"TypeError\", sp_sprintf(\"%s loaded into %s of %s, which this program types as %s\",\n"
+    "    val.tag == SP_TAG_NIL ? \"nil\" : sp_poly_class_name(val), iv, cls, want));\n"
+    "}\n");
   buf_printf(b,
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
@@ -20137,8 +20274,13 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
     "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
     "%s"
-    "        if (v->obj) *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
-    "        else sp_mar_ux[v->arg](o + v->off, val);\n"
+    "        if (v->obj) {\n"
+    "          if (val.tag != SP_TAG_NIL && !sp_mar_obj_fits(val, v->arg))\n"
+    "            sp_mar_iv_refuse(val, nm, name, sp_class_to_s((sp_Class){v->arg, NULL}));\n"
+    "          *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
+    "        }\n"
+    "        else if ((val.tag == SP_TAG_NIL && v->nb < 0 && sp_mar_kind[v->arg].no_nil) || !sp_mar_ux[v->arg](o + v->off, val))\n"
+    "          sp_mar_iv_refuse(val, nm, name, sp_mar_kind[v->arg].name);\n"
     "        if (v->wb) sp_gc_wb(p);\n"
     /* a loaded nil sets the ivar's nil byte; a value clears it */
     "        if (v->nb >= 0) *(uint8_t *)(o + v->nb) = val.tag == SP_TAG_NIL;\n"
@@ -20331,9 +20473,16 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal (*const sp_mar_bx[])(void *, const uint8_t *) = {");
   for (int k = 0; k < R.nk; k++) buf_printf(b, "%s sp_mar_bx_%d", k ? "," : "", k);
   buf_puts(b, R.nk ? " };\n" : " NULL };\n");
-  buf_puts(b, "static void (*const sp_mar_ux[])(void *, sp_RbVal) = {");
+  buf_puts(b, "static int (*const sp_mar_ux[])(void *, sp_RbVal) = {");
   for (int k = 0; k < R.nk; k++) buf_printf(b, "%s sp_mar_ux_%d", k ? "," : "", k);
   buf_puts(b, R.nk ? " };\n" : " NULL };\n");
+  buf_puts(b, "static const struct { const char *name; int no_nil; } sp_mar_kind[] = {");
+  for (int k = 0; k < R.nk; k++)
+    buf_printf(b, "%s { \"%s\", %d }", k ? "," : "", marshal_kind_name(R.kinds[k]), marshal_kind_no_nil(R.kinds[k]));
+  buf_puts(b, R.nk ? " };\n" : " { NULL, 0 } };\n");
+  buf_puts(b, "static const int sp_mar_par[] = {");
+  for (int k = 0; k < c->nclasses; k++) buf_printf(b, "%s %d", k ? "," : "", c->classes[k].parent);
+  buf_puts(b, c->nclasses > 0 ? " };\n" : " -1 };\n");
   buf_puts(b, "static const char sp_mar_pool[] =\n");
   buf_puts(b, R.pool.p ? R.pool.p : "\"\"\n");
   buf_puts(b, ";\n");
@@ -21608,6 +21757,7 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
     case SA_SELF_BOXED:     buf_puts(b, g_cg.self.self); break;
     case SA_SELF_RANGE:     emit_boxed_text(c, TY_RANGE, g_cg.self.self, b); break;
     case SA_SELF_TIME:      emit_boxed_text(c, TY_TIME, g_cg.self.self, b); break;
+    case SA_SELF_REGEX:     emit_boxed_text(c, TY_REGEX, g_cg.self.self, b); break;
     default:                emit_boxed_text(c, ty_object(cls), g_cg.self.self, b); break;
   }
 }
@@ -23643,7 +23793,7 @@ int class_has_obj_cmp_arm(Compiler *c, int k) {
 /* The box id of the Array or Hash kind t a builtin subclass instance
    embeds (SP_BUILTIN_POLY_ARRAY, SP_BUILTIN_SYM_POLY_HASH, ...): 0 for
    another kind */
-static int embedded_box_id(TyKind t, char *out, size_t n) {
+int embedded_box_id(TyKind t, char *out, size_t n) {
   if (ty_is_hash(t) && ty_hash_cname(t)) {
     char id[40]; size_t j = 0;
     for (const char *p = ty_hash_cname(t); *p && j + 2 < sizeof id; p++) {
@@ -25343,7 +25493,7 @@ static int class_is_hashkey(Compiler *c, int k) {
   return 1;
 }
 
-/* 1 if instantiated class k defines #hash but keeps Object#eql?: a key of it
+/* 1 if instantiated class k defines #hash, or reads it, but keeps Object#eql?: a key of it
    is still the same key only as itself, but CRuby calls its #hash wherever
    it hashes the key, and the program can watch that call */
 static int class_is_hashonly_key(Compiler *c, int k) {
@@ -25353,7 +25503,8 @@ static int class_is_hashonly_key(Compiler *c, int k) {
      class's stays identity */
   if (!ci->instantiated || ci->is_value_type) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
-  if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
+  if (cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
+  if (h_mi < 0) return cplan_hash_reader_ivar(c, k, NULL) >= 0;
   Scope *h_m = &c->scopes[h_mi];
   return hash_method_emits(h_m);
 }
@@ -25368,7 +25519,8 @@ static int class_is_valuekey(Compiler *c, int k) {
      rb_struct_eql read the members themselves) */
   return ci->instantiated && (ci->is_struct || ci->is_data) &&
          cplan_op_hook(c, k, "eql?", 1).mi < 0 &&
-         cplan_op_hook(c, k, "hash", 0).mi < 0;
+         cplan_op_hook(c, k, "hash", 0).mi < 0 &&
+         cplan_hash_reader_ivar(c, k, NULL) < 0;   /* (a member named hash is its hash) */
 }
 
 /* 1 if instantiated class k is a Struct/Data whose eql? is the field-wise
@@ -25502,7 +25654,14 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     char fld[600];
     snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", rcn, iv_c(rn));
     buf_printf(b, "    case %d: ", label);
-    if (c->classes[rd].ivar_types[ivx] == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
+    TyKind ivt = c->classes[rd].ivar_types[ivx];
+    if (ivt == TY_POLY) buf_printf(b, "return sp_hash_answer_word(%s);\n", fld);
+    else if (ivt != TY_INT) {
+      buf_puts(b, "return sp_hash_answer_word(");
+      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
+      emit_member_boxed_text(c, &c->classes[rd], ivx, objp, fld, b);
+      buf_puts(b, ");\n");
+    }
     else if (ivar_has_nilbit(c, rd, ivx)) {
       char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
       char bit[400]; ivar_nilbit_test(c, rd, ivx, objp, bit, sizeof bit);
@@ -25541,7 +25700,7 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
   else if (m->ret == TY_INT)
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
   else
-    buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
+    buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
   free(hargs.p);
   if (h_guarded) {
     buf_puts(b, " }");
@@ -26014,6 +26173,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
+  if (public_to_ary_any(c))
+    buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
   if (obj_dig_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
   if (obj_deconstruct_any(c)) {
@@ -26333,6 +26494,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_chain_own_size = 1;\n");
   if (c->md_array_own)
     buf_printf(b, "  sp_md_array_own = %d;\n", c->md_array_own);
+  if (c->io_array_own)
+    buf_printf(b, "  sp_io_array_own = %d;\n", c->io_array_own);
   if (obj_to_a_any(c, -1, -1))
     buf_puts(b, "  sp_obj_to_a_fn = sp_obj_to_a;\n");
   if (obj_each_a_any(c))
@@ -26343,6 +26506,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
+  if (public_to_ary_any(c))
+    buf_puts(b, "  sp_obj_has_to_ary_fn = sp_obj_has_to_ary;\n");
   if (obj_dig_any(c))
     buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
   /* the global of a $stdout or $stderr the program assigns, which a spawn

@@ -1404,6 +1404,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -Fq 'static inline sp_float sp_rb_w_sum(' "$$tmp/sora.c" || { echo "infer-test: FAIL (an attr_reader only the subclasses define, called on an object held as their base, answered its Float boxed)"; ok=0; }; \
 	$(SPINEL) test/hash_store_boxed_unbounded.rb -c --no-line-map -o "$$tmp/hbu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_store_boxed_unbounded: -c)"; ok=0; }; \
 	! grep -q 'sp_PolyPolyHash_new' "$$tmp/hbu.c" || { echo "infer-test: FAIL (an unbounded boxed store widened a known Hash)"; ok=0; }; \
+	$(SPINEL) test/infer/method_capture_push_keeps_int_array.rb -c --no-line-map -o "$$tmp/mcp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (method_capture_push_keeps_int_array: -c)"; ok=0; }; \
+	{ ! grep -q 'sp_PolyArray_new' "$$tmp/mcp.c" && grep -q 'sp_IntArray \* lv_out' "$$tmp/mcp.c" && grep -q 'sp_IntArray \* lv_t' "$$tmp/mcp.c"; } || { echo "infer-test: FAIL (an Integer store through a Method of << or push boxed the Array of Integers it fits)"; ok=0; }; \
 	$(SPINEL) test/hash_key_walk_param_same_name.rb -c --no-line-map -o "$$tmp/hkw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_key_walk_param_same_name: -c)"; ok=0; }; \
 	grep -Fq 'static inline sp_StrIntHash * sp_A_s_w(' "$$tmp/hkw.c" && grep -Eq '^static inline sp_Str[A-Za-z]*Hash \* sp_TodoApp_s_tag_counts\(' "$$tmp/hkw.c" || { echo "infer-test: FAIL (a walk parameter boxed for a round keyed its empty Hash poly)"; ok=0; }; \
 	$(SPINEL) test/container_alias_untracked_local.rb -c --no-line-map -o "$$tmp/cau.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (container_alias_untracked_local: -c)"; ok=0; }; \
@@ -2467,6 +2469,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	if grep -q ': warning: ' "$$tmp/oad.err" || ! grep -q 'sp_PtrArray \* iv_jobs;' "$$tmp/oad.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable with dup among its uses is an array of pointers)"; cat "$$tmp/oad.err"; ok=0; fi; \
 	$(SPINEL) test/object_array_ivar_dup_dest.rb --warn-widen -c --no-line-map -o "$$tmp/oadd.c" 2> "$$tmp/oadd.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup_dest)"; cat "$$tmp/oadd.err"; ok=0; }; \
 	if grep -q ': warning: ' "$$tmp/oadd.err" || ! grep -q 'sp_PtrArray \* iv_snap;' "$$tmp/oadd.c" || ! grep -q 'sp_PtrArray \* iv_last;' "$$tmp/oadd.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable that holds a dup of another is an array of pointers)"; cat "$$tmp/oadd.err"; ok=0; fi; \
+	$(SPINEL) test/object_array_param_empty_literal.rb -c --no-line-map -o "$$tmp/oape.c" >/dev/null 2> "$$tmp/oape.err" || { echo "infer-test: FAIL (compile object_array_param_empty_literal)"; cat "$$tmp/oape.err"; ok=0; }; \
+	if grep -q 'did not converge' "$$tmp/oape.err" || ! grep -q 'sp_PtrArray \* iv_nets;' "$$tmp/oape.c"; then echo "infer-test: FAIL (an empty [] argument beside a changed dup leaves the parameter an array of pointers, and the inference settles)"; cat "$$tmp/oape.err"; ok=0; fi; \
 	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives warn_widen_module_ivar_array warn_widen_empty_module_method; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, a hidden method the program did not write, or a module method copied into its users; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \
@@ -2651,6 +2655,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	! grep -q 'did not converge' "$$tmp/mrr.err" || { echo "infer-test: FAIL (a String mutator's receiver snapshot inside a proc was rebound to a fresh snapshot every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/param_object_index_write_converges.rb -c --no-line-map -o "$$tmp/poi.c" >/dev/null 2>"$$tmp/poi.err" || { echo "infer-test: FAIL (compile param_object_index_write_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/poi.err" || { echo "infer-test: FAIL (a parameter two classes with their own []= reach was narrowed to a Hash by its String-keyed writes and met the objects again every round: the fixpoint ran to its cap)"; ok=0; }; \
+	$(SPINEL) test/array_boxed_push_conditional_alias_converges.rb -c --no-line-map -o "$$tmp/bpc.c" >/dev/null 2>"$$tmp/bpc.err" || { echo "infer-test: FAIL (compile array_boxed_push_conditional_alias_converges)"; ok=0; }; \
+	! grep -q 'did not converge' "$$tmp/bpc.err" || { echo "infer-test: FAIL (a boxed push into a local that is one of two other locals' Arrays pinned them again every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/empty_hash_default_any_key_group_converges.rb -c --no-line-map -o "$$tmp/ehd.c" >/dev/null 2>"$$tmp/ehd.err" || { echo "infer-test: FAIL (compile empty_hash_default_any_key_group_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ehd.err" || { echo "infer-test: FAIL (a parameter with an empty Hash default was narrowed and joined with its group's Hash of any key again every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/infer/when_boxed_keeps_capture_typed.rb -c --no-line-map -o "$$tmp/wbk.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile when_boxed_keeps_capture_typed)"; ok=0; }; \
@@ -3743,6 +3749,10 @@ ALIAS_RECEIVERS_LIMIT ?= 2.2
 # code (test/scale/alias_raise_targets.sh), at 400 and 800 sites: the same
 # question, asked by the raise and the rescue arm (const_node_match_class).
 ALIAS_RAISE_LIMIT ?= 2.2
+# Computed sends nested in each other's arguments (test/scale/nested_sends.sh),
+# at 2 and 4 deep: with the argument under each arm of the send, the walks
+# met the innermost one once for each way to it, 585x.
+NESTED_SENDS_LIMIT ?= 1.6
 # Open method histories (test/scale/cond_defs.sh), compiled to C at K=200 and
 # K=400: K define_methods under a run-time condition and K defs in one
 # iterator's block of one class, and K classes with one of each. Each history
@@ -3750,6 +3760,9 @@ ALIAS_RAISE_LIMIT ?= 2.2
 # one statement list are placed in one rebuild of it, where one copy of the
 # list per write grew as K^2.
 COND_DEFS_LIMIT ?= 2.2
+# N methods made twice and called after each version, in a class with a
+# definer nothing calls (test/scale/uncalled_definer.sh), at N=200 and N=400.
+UNCALLED_DEFINER_LIMIT ?= 2.3
 # `...` forwarders of one name (test/scale/dot_forwarders.sh) in 200 and 400
 # classes: each walked the program for the def around each sibling's call,
 # 7.4x.
@@ -3837,6 +3850,11 @@ SPLICES_LIMIT ?= 2.2
 # index, and each spliced send was resolved before its name was read: 3.09x,
 # and 2.42x with the index mended and the name read first.
 CONCERN_HOOKS_LIMIT ?= 2.7
+# Classes that each write and read one instance variable name, on the class
+# and on an instance (test/scale/class_ivars.sh), at N=100 and N=200: 2.02x,
+# and 2.43x when a reader's variable was followed by its bare name over each
+# class's writes and a call on a named class was bound to each class.
+CLASS_IVARS_LIMIT ?= 2.2
 # Class-body macros (test/scale/class_macros.sh), compiled to C at N=100
 # and N=200 classes of ten calls each to a
 # superclass's define_method macro: the walk runs each call at its point and
@@ -3864,6 +3882,10 @@ CLASS_MACRO_STATE_LIMIT ?= 2.2
 # once for the program (ct_macro_touches), 2.00x; walked again after each
 # expansion, 2.65x (3.00x at the next doubling).
 CLASS_MACRO_LEFT_CALLS_LIMIT ?= 2.2
+# One class of K instance variable writes and K macro calls in turn
+# (test/scale/class_macro_ivars.sh), under graph at K = 200 and 400: a
+# call's copy of the state that searched itself for each name read 5.7x.
+CLASS_MACRO_IVARS_LIMIT ?= 2.3
 # N classes that each write and read a constant SIZE and nest a class In
 # (test/scale/const_collisions.sh), at N = 400 and 800: the work of the
 # constant steps alone (prepare_class_headers, elab_prov_apply,
@@ -4193,6 +4215,9 @@ CLASS_METHOD_DEFINED_LIMIT ?= 2.3
 # that cuts nothing it holds (umk_edit_begin), 2.13x. The limit sits
 # between them.
 COMPUTED_DEFINER_MACROS_LIMIT ?= 2.4
+# N classes each handing a parameter to define_method
+# (test/scale/definer_param_names.sh), compiled at N=200 and N=400.
+DEFINER_PARAM_NAMES_LIMIT ?= 2.7
 # N classes that each define a method of one name, call it on a bare `new` in a
 # class method and define it again (test/scale/bare_new_versions.sh), compiled
 # to C at N=200 and N=400. Asking each such call of each class that defines the
@@ -4379,6 +4404,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen yield_super_calls 200 ys2.rb; gen yield_super_calls 400 ys4.rb; \
 	ysa=$$(sw -c -o "$$tmp/ys2.c" "$$tmp/ys2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ysb=$$(sw -c -o "$$tmp/ys4.c" "$$tmp/ys4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen class_ivars 100 civ1.rb; gen class_ivars 200 civ2.rb; \
+	civa=$$(sw -c -o "$$tmp/civ1.c" "$$tmp/civ1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	civb=$$(sw -c -o "$$tmp/civ2.c" "$$tmp/civ2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macros 100 m1.rb; gen class_macros 200 m2.rb; \
 	ma=$$(sw -c -o "$$tmp/m1.c" "$$tmp/m1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mb=$$(sw -c -o "$$tmp/m2.c" "$$tmp/m2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4395,15 +4423,22 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen class_macro_state 200 cs2.rb; gen class_macro_state 400 cs4.rb; \
 	csa=$$(sw -c -o "$$tmp/cs2.c" "$$tmp/cs2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	csb=$$(sw -c -o "$$tmp/cs4.c" "$$tmp/cs4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen class_macro_ivars 200 cv2.rb; gen class_macro_ivars 400 cv4.rb; \
+	cva=$$(sw -c -o "$$tmp/cv2.c" "$$tmp/cv2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	cvb=$$(sw -c -o "$$tmp/cv4.c" "$$tmp/cv4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macro_left_calls 100 ml1.rb; gen class_macro_left_calls 200 ml2.rb; \
 	mla=$$(sw -c -o "$$tmp/ml1.c" "$$tmp/ml1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mlb=$$(sw -c -o "$$tmp/ml2.c" "$$tmp/ml2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen dot_forwarders 200 df2.rb; gen dot_forwarders 400 df4.rb; \
 	dfa=$$(sw -c -o "$$tmp/df2.c" "$$tmp/df2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	dfb=$$(sw -c -o "$$tmp/df4.c" "$$tmp/df4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen nested_sends 2 nd2.rb; gen nested_sends 4 nd4.rb; \
+	nda=$$(sw -c -o "$$tmp/nd2.c" "$$tmp/nd2.rb") && ndb=$$(sw -c -o "$$tmp/nd4.c" "$$tmp/nd4.rb") && \
 	gen cond_defs 200 q2.rb; gen cond_defs 400 q4.rb; \
 	qa=$$(sw -c -o "$$tmp/q2.c" "$$tmp/q2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	qb=$$(sw -c -o "$$tmp/q4.c" "$$tmp/q4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen uncalled_definer 200 ud2.rb; gen uncalled_definer 400 ud4.rb; \
+	uda=$$(sw -c -o "$$tmp/ud2.c" "$$tmp/ud2.rb") && udb=$$(sw -c -o "$$tmp/ud4.c" "$$tmp/ud4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_qualification "400 nested" yn4.rb; gen class_qualification "800 nested" yn8.rb; \
 	gen class_qualification "400 top" yt4.rb; gen class_qualification "800 top" yt8.rb; \
 	yna=$$(sw --emit-rbs -o "$$tmp/yn4.rbs" "$$tmp/yn4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4547,6 +4582,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen computed_definer_macros 200 cdm1.rb; gen computed_definer_macros 400 cdm2.rb; \
 	cdma=$$(sws an_desugar_register -c -o "$$tmp/cdm1.c" "$$tmp/cdm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cdmb=$$(sws an_desugar_register -c -o "$$tmp/cdm2.c" "$$tmp/cdm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen definer_param_names 200 dp2.rb; gen definer_param_names 400 dp4.rb; \
+	dpna=$$(sw -c -o "$$tmp/dp2.c" "$$tmp/dp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	dpnb=$$(sw -c -o "$$tmp/dp4.c" "$$tmp/dp4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen bare_new_versions 200 bnv1.rb; gen bare_new_versions 400 bnv2.rb; \
 	bnva=$$(sw -c -o "$$tmp/bnv1.c" "$$tmp/bnv1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	bnvb=$$(sw -c -o "$$tmp/bnv2.c" "$$tmp/bnv2.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4608,6 +4646,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$cfoa" ] || [ -z "$$cfob" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
+	   [ -z "$$civa" ] || [ -z "$$civb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
 	   [ -z "$$ysa" ] || [ -z "$$ysb" ] || \
 	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$mca" ] || [ -z "$$mcb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$bnva" ] || [ -z "$$bnvb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ] || [ -z "$$eawa" ] || [ -z "$$eawb" ] || [ -z "$$epra" ] || [ -z "$$eprb" ] || [ -z "$$arna" ] || [ -z "$$arnb" ] || [ -z "$$arra" ] || [ -z "$$arrb" ]; then \
@@ -4687,6 +4726,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$cnha" -v b="$$cnhb" -v lim="$(CONCERN_HOOKS_LIMIT)" 'BEGIN { if (a <= 0 || b <= 0) exit 1; r = b / a; \
 	  printf "scale-test: Concern hook work at 2x the modules is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (an expanded hook read the program again: see desugar_class_value_class_eval, an_calls_named_first and lr_feat_name_called)"; exit 1; }; \
+	awk -v a="$$civa" -v b="$$civb" -v lim="$(CLASS_IVARS_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: instance variable work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a reader of an instance variable read the writes of each class: see ivar_owner_write_ids)"; exit 1; }; \
 	awk -v a="$$ma" -v b="$$mb" -v lim="$(CLASS_MACROS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class-body macro's splice rebuilt a whole-program fact: see ct_macro_form and host_splice)"; exit 1; }; \
@@ -4702,6 +4744,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$csa" -v b="$$csb" -v lim="$(CLASS_MACRO_STATE_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro state work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a macro call followed the class's state from the body's start: see ct_class_state)"; exit 1; }; \
+	awk -v a="$$cva" -v b="$$cvb" -v lim="$(CLASS_MACRO_IVARS_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: class-body macro work at 2x the instance variables is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a macro call's copy of the class's state was searched for each name: see ct_ivs_copy)"; exit 1; }; \
 	awk -v a="$$mla" -v b="$$mlb" -v lim="$(CLASS_MACRO_LEFT_CALLS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro left call work at 2x the classes and calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a macro call walked the program for what a call left as written touches: see ct_macro_touches)"; exit 1; }; \
@@ -4710,9 +4755,15 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  r = b / a; \
 	  printf "scale-test: same-name forwarder work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each forwarder read the program again for its callers: see fwd_call_counts_but)"; exit 1; }; \
+	awk -v a="$$nda" -v b="$$ndb" -v lim="$(NESTED_SENDS_LIMIT)" 'BEGIN { r = b / a; \
+	  printf "scale-test: nested computed send work at 2x the depth is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (the arms of a send shared an argument that is a send itself: see desugar_nested_sends)"; exit 1; }; \
 	awk -v a="$$qa" -v b="$$qb" -v lim="$(COND_DEFS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: open method history work at 2x the histories is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the open histories' entries or their cell writes grew superlinearly: see ver_named_one and ver_cells_write)"; exit 1; }; \
+	awk -v a="$$uda" -v b="$$udb" -v lim="$(UNCALLED_DEFINER_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: method versions beside an uncalled definer at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each call of a class body asked the defs of its callees again: see lr_opaque_unread)"; exit 1; }; \
 	awk -v na="$$yna" -v nb="$$ynb" -v ta="$$yta" -v tb="$$ytb" -v lim="$(CLASS_QUAL_LIMIT)" 'BEGIN { a = na - ta; b = nb - tb; \
 	  r = b / (a < 1 ? 1 : a); \
 	  printf "scale-test: nested class qualification work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
@@ -4835,6 +4886,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$cdma" -v b="$$cdmb" -v lim="$(COMPUTED_DEFINER_MACROS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: computed definer macro work at 2x the macros is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin)"; exit 1; }; \
+	awk -v a="$$dpna" -v b="$$dpnb" -v lim="$(DEFINER_PARAM_NAMES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: definer parameter name work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (each definer named by a parameter walked the whole program: see ct_names_build)"; exit 1; }; \
 	awk -v a="$$bnva" -v b="$$bnvb" -v lim="$(BARE_NEW_VERSIONS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: bare-new version work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a call on a bare new in a class method was asked of each class that defines its name: see ct_self_new_class)"; exit 1; }; \

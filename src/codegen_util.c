@@ -2770,8 +2770,7 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
       NT_FOREACH_KIND(nt, wk, id) {
         HolderRef h;
         if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
-        int j = comp_cvar_index(&c->classes[h.cid], nt_str(nt, id, "name"));
-        if (j >= 0) set[h.cid][j] = 1;
+        if (h.idx >= 0) set[h.cid][h.idx] = 1;
       }
     }
     int cap = 0;
@@ -5372,9 +5371,7 @@ void emit_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how
     int t = ++g_tmp;
     const char *ct = from == TY_INT_ARRAY ? "sp_IntArray *"
                    : from == TY_FLOAT_ARRAY ? "sp_FloatArray *" : "sp_StrArray *";
-    const char *fn = from == TY_INT_ARRAY ? "sp_PolyArray_from_int_array"
-                   : from == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
-                                            : "sp_PolyArray_from_str_array";
+    const char *fn = repr_array_widen_fn(from);
     buf_printf(b, "({ %s _t%d = (%s); _t%d ? %s(_t%d) : NULL; })", ct, t, text, t, fn, t);
     RCCT(CF_ARRAY_WIDEN);
     return;

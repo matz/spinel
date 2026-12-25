@@ -1,0 +1,18 @@
+[0, 4]
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+nil
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+#<TypeError: wrong argument type Late (must respond to :each)>
+["q"]
+#<TypeError: can't convert Ms to Array (Ms#to_ary gives NilClass)>
+#<TypeError: can't convert LS to Array (LS#to_ary gives NilClass)>
+#<TypeError: can't convert LS to Array (LS#to_ary gives NilClass)>
+#<TypeError: no implicit conversion of nil into Array>
+#<TypeError: no implicit conversion of nil into Array>
+#<TypeError: can't convert Late to Array (Late#to_ary gives NilClass)>
+["a", "q"]
+[[0, 4]]
+[[0, 4]]

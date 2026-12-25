@@ -21,6 +21,7 @@ typedef struct {
   FxProc *proc;        /* the block that the fiber runs; NULL for to_enum */
   sp_PolyArray *args;    /* a Thread: the arguments of Thread.new; to_enum: of the method */
   int kind;
+  int mm_why;            /* a Fiber: the miss reason of the fiber that made it (FxFrameStack) */
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
   int kw;                /* to_enum, Thread.new: the last of args is the keywords of the call */
@@ -56,6 +57,7 @@ static FxFiberData *fx_fiber_data(const FxBlock *blk, int kind) {
   d->proc = p;
   d->args = NULL;
   d->kind = kind;
+  d->mm_why = L.fs ? fx_fs()->mm_why : FX_MISS_METHOD;
   d->recv = sp_box_nil();
   d->meth = NULL;
   d->self = sp_box_nil();
@@ -125,6 +127,14 @@ static void fx_fiber_body(sp_Fiber *f) {
   FxFrameStack *fs = fx_fs_new(f);
   fx_fs_put(f, fs);
   L.fs = fs;
+  /* a Fiber takes the miss reason of its maker; a generator, which CRuby makes at its first value, that of the
+     fiber that asks for the value; a Thread starts with none */
+  if (d->kind == FX_FIB_FIBER) {
+    fs->mm_why = d->mm_why;
+  } else if (d->kind != FX_FIB_THREAD && f->resumer) {
+    int i = fx_fs_slot(f->resumer);
+    if (L.fstacks[i].fiber) fs->mm_why = L.fstacks[i].fs->mm_why;
+  }
   /* the arguments of the block: Thread.new's, the yielder of a generator,
      or what the first resume passed */
   sp_PolyArray *args = sp_PolyArray_new();

@@ -18,6 +18,7 @@ ECError: peer public key is not a point on this curve: error:0800006B:elliptic c
 ECError: unknown or unsupported curve: error:04000067:object identifier routines::unknown object name
 ECError: private key is not a scalar on this curve
 ECError: private key is not a scalar on this curve
-OpenSSL::Digest::DigestError: unsupported digest algorithm: MD5
+"d5c2fff59181bda3b80ed859ba4179499ab002350d53b0bd6fac996c1bdbb0e8"
+OpenSSL::Digest::DigestError
 OpenSSL::KDF::KDFError: length exceeds 8160 for SHA256
 ["OpenSSL::PKey::PKeyError", "OpenSSL::OpenSSLError", "StandardError", "Exception"]

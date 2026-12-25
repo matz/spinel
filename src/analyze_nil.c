@@ -2227,6 +2227,12 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
         nf_bind_params(f, id, k, av, an);
       }
     }
+    else if (r >= 0 && an > 0) {
+      /* a String, Integer or Float call that may rebox to NilClass's method
+         binds its arguments into NilClass's method too */
+      int nmi = cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), comp_ntype(c, r));
+      if (nmi >= 0) nf_bind_params(f, id, nmi, av, an);
+    }
     /* an attr writer: its ivar */
     const char *base = NULL;
     if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {
@@ -2647,10 +2653,9 @@ int nil_fact_block_value(Compiler *c, int id) {
 
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {
   if (cid < 0 || cid >= c->nclasses || !ivn) return 1;
-  const ClassInfo *ci = &c->classes[cid];
-  for (int i = 0; i < ci->n_ivar_obj_may_nil && i < ci->nivars; i++)
-    if (sp_streq(ci->ivars[i], ivn)) return ci->ivar_obj_may_nil[i];
-  return 1;
+  ClassInfo *ci = (ClassInfo *)&c->classes[cid];   /* (its index by name is a cache) */
+  int i = comp_ivar_index(ci, ivn);
+  return i < 0 || i >= ci->n_ivar_obj_may_nil || ci->ivar_obj_may_nil[i];
 }
 
 int nil_elem_fact_node(const Compiler *c, int node) {

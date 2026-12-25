@@ -831,6 +831,29 @@ static void arm_arity_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, vo
   if (scope_dmp_gread(c, mi) >= 0) { buf_puts(b, "sp_proc_lambda_arity("); emit_dmp_proc(c, scope_dmp_gread(c, mi), b); buf_puts(b, ")"); return; }
   buf_printf(b, "(sp_int)%d", mi >= 0 && method_scope_arity(c, mi, &ar) ? ar : (int)(intptr_t)ud);
 }
+/* The classes that may answer sym as a class method, the ones a boxed capture's class side asks its site about: the
+   candidates the name's memo keeps (comp_cmethod_candidates), found once per name and not per capture. `new` is each
+   class's own (cplan_user_new), so every class is asked: NULL with *n the class count. */
+static const PolyCand *wrapper_cmethod_classes(Compiler *c, const char *sym, int *n) {
+  if (is_new_name(sym)) { *n = c->nclasses; return NULL; }
+  return comp_cmethod_candidates(c, sym, n);
+}
+/* `test ? rendering : ` for each class whose class method sym a boxed capture's wrapper may hold (`k.method(:read)` on
+   a Class value _t<tbr>), as the capture's source arm (emit_capture_source) names the method; its parameters and arity
+   are emit_class_recv_arms's */
+static void emit_wrapper_cmethod_desc(Compiler *c, int site, const char *sym, int tbr, int unbound, Buf *b) {
+  if (site < 0 || !sym) return;
+  int nk;
+  const PolyCand *ks = wrapper_cmethod_classes(c, sym, &nk);
+  for (int i = 0; i < nk; i++) {
+    int k = ks ? ks[i].cls : i, cm = cplan_cmethod_target(c, site, k, sym, CT_CAPTURE);
+    if (cm < 0) continue;
+    buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d) ? ", tbr, tbr, k);
+    emit_method_desc_literal(c, -1, cm, k, sym, unbound, b);
+    buf_puts(b, " : ");
+  }
+}
+
 /* Class's or Module's own method sym as its Method answers: the arity, -2 for none the facts have, and the parameter
    list into ps. CRuby writes each in C, so its accepted counts tell both: unnamed ones, or a rest. */
 static int class_own_builtin_arity(int mod, const char *sym, Buf *ps) {
@@ -1435,6 +1458,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   }
   free(fallback);
   if (!unbound) emit_priv_recv_arms(c, site, sym, PRA_DESC, tbr, b);
+  emit_wrapper_cmethod_desc(c, site, sym, tbr, unbound, b);
   const char *cown = unbound ? NULL : class_value_builtin_owner(c, mi, sym);
   if (cown) {
     Buf ps = {0};
@@ -1875,6 +1899,9 @@ int emit_op_method_unbind(Compiler *c, const BopCtx *x, Buf *b) {
 /* The Method of the method pmip, one step up the chain of the Method in temp _t<tvp>, bound to its receiver: a
    yielding target is called through the clone that is emitted for it (#3399). */
 static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_unb, const char *self, int self_cls, int taken, Buf *b);
+/* (set while a boxed capture's class-side parent is made: the source Method is the wrapper's, bound to its receiver,
+   where the class method's parent binds none) */
+static int g_super_rb_none = 0;
 static void emit_super_method_value_on(Compiler *c, int recv, int tvp, int pmip, int sup_unb, const char *self, Buf *b) {
   const int pfi = scope_proc_form_of(c, pmip), fmip = pfi >= 0 ? pfi : pmip;
   int dflt = c->scopes[fmip].class_id, known = method_node_recv_class(c, recv, -1);
@@ -1925,6 +1952,7 @@ static void emit_super_method_value_cls(Compiler *c, int tvp, int pmip, int sup_
     int _ab = method_legacy_int_abi(c, fmip, !sup_unb, _s, sizeof _s, &_fx, &_rs, &_rt);
     int _pa = method_poly_abi(c, fmip, !sup_unb, &_pf, &_prt);
     char _rbb[32]; snprintf(_rbb, sizeof _rbb, "_t%d->recv_bound", tvp);
+    if (g_super_rb_none) snprintf(_rbb, sizeof _rbb, "0");
     /* the parent's binding is the source Method's: an instance method
        is receiver-bound, a class method is not */
     int _prb = c->scopes[pmip].class_id >= 0 && !c->scopes[pmip].is_cmethod;
@@ -1960,12 +1988,128 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
   emit_super_target(c, pmip, (SuperCapture){ recv, tvp, method_expr_kind(c, recv) == MK_UNBOUND, NULL }, b);
 }
 
+/* The parent of a class's class method a boxed capture's wrapper may hold (`k.method(:read)` on a Class value):
+   up is CPLAN_ARM_NONE where nothing is behind it, WRAPPER_UP_BUILTIN where a builtin's method is (Class's own
+   `name`), whose Method no capture made, and CPLAN_SUPER_UNMODELED where the parent has versions or no function, or cmethod_step_unmodeled says so */
+enum { WRAPPER_UP_BUILTIN = -1000 };
+typedef struct { int cls, up; } WrapperParent;
+/* Is a builtin's method behind the last class method of the name in cls's class chain: a class method of the builtin
+   class it is under, or an instance method of Class or Module? */
+static int cmethod_behind_is_builtin(Compiler *c, int cls, const char *sym) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, cls, &self);
+  return !root || builtin_singleton(root, sym, BSG_ANY).any ||
+         builtin_super_owner(comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class", sym, 0);
+}
+/* Is the step from class method cm to its parent up (CPLAN_ARM_NONE: none) one the class value's super_method cannot
+   take: a module extended into a class on the way has the name (a class's own method takes the place of the copy the
+   extend made), or the parent's body depends on the class it runs on (instance variables, `new`, a class method k has
+   its own of), which its function takes from its own class and not from the class value k? */
+static int cmethod_step_unmodeled(Compiler *c, int k, int cm, int up, const char *sym) {
+  int stop = up >= 0 ? c->scopes[up].class_id : -1;
+  static const NodeKind iv[] = { NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode, NK_InstanceVariableOperatorWriteNode,
+                                 NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
+  int has_new = 0;
+  if (up >= 0 && stop != k && (nt_subtree_has_any_kind(c->nt, c->scopes[up].def_node, iv, (int)(sizeof iv / sizeof *iv)) ||
+                               cmethod_needs_specialization(c, up, k, stop, &has_new) || has_new)) return 1;
+  for (int j = c->scopes[cm].class_id, g = 0; j >= 0 && j != stop && g < c->nclasses; j = c->classes[j].parent, g++)
+    for (int e = 0; e < c->classes[j].nextended_mods; e++) {
+      int m = comp_method_in_class(c, c->classes[j].extended_mods[e], sym);
+      if (m >= 0 && c->scopes[m].def_node != c->scopes[cm].def_node) return 1;
+    }
+  return 0;
+}
+/* The parents of the wrapper `mi`, one per class that has the method, *n of them. NULL where there is none. The
+   caller frees it. */
+static WrapperParent *wrapper_cmethod_parents(Compiler *c, int mi, int *n) {
+  const NodeTable *nt = c->nt;
+  int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1, nk;
+  const char *sym = dn >= 0 ? nt_str(nt, dn, "bam_sym") : NULL;
+  *n = 0;
+  if (site < 0 || !sym) return NULL;
+  const PolyCand *ks = wrapper_cmethod_classes(c, sym, &nk);
+  if (nk <= 0) return NULL;
+  WrapperParent *r = sp_xmalloc(sizeof *r * (size_t)nk);
+  for (int i = 0; i < nk; i++) {
+    int k = ks ? ks[i].cls : i, cm = cplan_cmethod_target(c, site, k, sym, CT_CAPTURE), up;
+    if (cm < 0) continue;
+    int ok = cplan_boxed_super_step(c, cm, &up);
+    /* (a version's cell is written for the readers the plan knows, which this is none of) */
+    if (!ok || (up >= 0 && c->scopes[up].entry)) up = CPLAN_SUPER_UNMODELED;
+    else if (ok < 0 || up < 0) up = cmethod_behind_is_builtin(c, k, sym) ? WRAPPER_UP_BUILTIN : CPLAN_ARM_NONE;
+    if (up != WRAPPER_UP_BUILTIN && up != CPLAN_SUPER_UNMODELED && cmethod_step_unmodeled(c, k, cm, up, sym))
+      up = CPLAN_SUPER_UNMODELED;
+    r[(*n)++] = (WrapperParent){ k, up };
+  }
+  if (!*n) { free(r); return NULL; }
+  return r;
+}
+/* `cond ? parent : ` for each class cup names, on the boxed receiver _t<trv> the wrapper Method _t<tvp> holds: the
+   parent bound to the class value, `Parent(Root).read`, the class the capture was taken on its self */
+static void emit_wrapper_cmethod_supers(Compiler *c, const WrapperParent *cup, int ncup, int src, int tvp, int trv, Buf *b) {
+  /* (an UnboundMethod has let go of the class value that tells the parent) */
+  if (ncup > 0)
+    buf_printf(b, "_t%d && _t%d->unbound ? (sp_raise_cls(\"NotImplementedError\", \"spinel: super_method of an UnboundMethod of a class value's method is not supported\"), (sp_BoundMethod *)NULL) : ", tvp, tvp);
+  for (int i = 0; i < ncup; i++) {
+    int k = cup[i].cls, up = cup[i].up;
+    buf_printf(b, "_t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d ? ", trv, trv, k);
+    if (up == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else if (up == CPLAN_SUPER_UNMODELED) buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: super_method of a class value's method whose parent Spinel does not resolve is not supported\"), (sp_BoundMethod *)NULL)");
+    else if (up < 0) buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method of a class method whose parent is a builtin's is not supported\"), (sp_BoundMethod *)NULL)");
+    else {
+      g_super_rb_none = 1;
+      emit_super_method_value_cls(c, tvp, up, 0, "NULL, SP_BM_SELF_NONE", k, k, b);
+      g_super_rb_none = 0;
+    }
+    buf_puts(b, " : ");
+  }
+}
+
+/* The wrappers of the program's boxed captures (`k.method(:read)`) of a name some class has a class method of, *n of
+   them: found once, and again only where the tables grew, not at each super_method. */
+static const int *cmethod_wrappers(Compiler *c, int *n) {
+  static const Compiler *of;
+  static int nodes, nscopes, count, cap, *v;
+  if (of != c || nodes != c->nt->count || nscopes != c->nscopes) {
+    of = c; nodes = c->nt->count; nscopes = c->nscopes; count = 0;
+    char *seen = sp_xcalloc((size_t)c->nscopes + 1, 1);
+    for (int a = an_calls_named_first(c, "method"); a >= 0; a = an_calls_named_next(a)) {
+      int mi = is_method_obj_call(c, a) && method_expr_kind(c, a) != MK_UNBOUND ? method_obj_target_mi(c, a) : -1, nk = 0;
+      if (mi < 0 || seen[mi] || !bam_poly_wrapper(c, mi)) continue;
+      seen[mi] = 1;
+      int dn = c->scopes[mi].def_node;
+      const char *sym = dn >= 0 ? nt_str(c->nt, dn, "bam_sym") : NULL;
+      if (sym) wrapper_cmethod_classes(c, sym, &nk);
+      if (nk <= 0) continue;
+      SP_VEC_ENSURE(v, cap, count + 1, 8);
+      v[count++] = mi;
+    }
+    free(seen);
+  }
+  *n = count;
+  return v;
+}
+
 /* Boxed values and typed locals can both lose their unique capture
    site. Dispatch by the function and binding the Method actually holds. */
 static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
   CplanBoxedSuper *arm;
   int n = cplan_boxed_super_methods(c, recv, &arm);
-  if (!n) return 0;
+  /* (a boxed Method may hold a boxed capture's wrapper of a class method, `[k.method(:read)].first`: its parent is
+     the class value's, by the class the wrapper holds) */
+  int nw = 0, nwr = 0;
+  const int *wr = boxed ? cmethod_wrappers(c, &nwr) : NULL;
+  int *wm = sp_xcalloc((size_t)nwr + 1, sizeof *wm), *ncup = sp_xcalloc((size_t)nwr + 1, sizeof *ncup);
+  WrapperParent **wcup = sp_xcalloc((size_t)nwr + 1, sizeof *wcup);
+  for (int i = 0; i < nwr; i++) {
+    /* (a capture only asked what it is, `k.method(:read).arity`, has a wrapper the C does not write, and no Method
+       holds it) */
+    if (!scope_written(c, &c->scopes[wr[i]])) continue;
+    WrapperParent *cup = wrapper_cmethod_parents(c, wr[i], &ncup[nw]);
+    if (!cup) continue;
+    wm[nw] = wr[i]; wcup[nw++] = cup;
+  }
+  if (!n && !nw) { free(arm); free(wm); free(ncup); free(wcup); return 0; }
   int tv = boxed ? ++g_tmp : 0, tvp = ++g_tmp;
   if (boxed) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
@@ -1990,9 +2134,17 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
     emit_super_target(c, arm[i].parent, sc, b);
     buf_puts(b, " : ");
   }
+  for (int w = 0; w < nw; w++) {
+    int trv = ++g_tmp;
+    buf_printf(b, "_t%d && _t%d->fn == (sp_int)(uintptr_t)&%s ? ({ sp_RbVal _t%d = _t%d->held ? sp_PolyArray_get((sp_PolyArray *)_t%d->self, 0) : sp_box_nil(); ",
+               tvp, tvp, mc_method(c, &c->scopes[wm[w]]), trv, tvp, tvp);
+    emit_wrapper_cmethod_supers(c, wcup[w], ncup[w], recv, tvp, trv, b);
+    buf_puts(b, "(sp_BoundMethod *)NULL; }) : ");
+    free(wcup[w]);
+  }
   if (boxed) buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"super_method\", _t%d)), (sp_BoundMethod *)NULL)), SP_BUILTIN_METHOD); })", tv);
   else buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method of a local that may hold more than one method is not supported\"), (sp_BoundMethod *)NULL); })");
-  free(arm);
+  free(arm); free(wm); free(ncup); free(wcup);
   return 1;
 }
 
@@ -2017,7 +2169,11 @@ static int emit_poly_capture_super_method(Compiler *c, int src, Buf *b) {
     arms[i].mi = up;
     if (up >= 0) live = 1;
   }
-  if (!live) { free(arms); return 0; }
+  /* (the class side: a Class value's capture of its class method, `k.method(:read)`, whose parent is the
+     superclass's class method, as the capture's source arm (emit_capture_source) names it) */
+  int ncup;
+  WrapperParent *cup = wrapper_cmethod_parents(c, mi, &ncup);
+  if (!live && !ncup) { free(arms); return 0; }
   int tvp = ++g_tmp, trv = ++g_tmp;
   buf_printf(b, "({ sp_BoundMethod *_t%d = ", tvp);
   emit_expr(c, src, b);
@@ -2033,8 +2189,9 @@ static int emit_poly_capture_super_method(Compiler *c, int src, Buf *b) {
     emit_super_target(c, up, (SuperCapture){ src, tvp, 0, self }, b);
     buf_puts(b, " : ");
   }
+  emit_wrapper_cmethod_supers(c, cup, ncup, src, tvp, trv, b);
   buf_puts(b, "(sp_BoundMethod *)NULL; })");
-  free(arms);
+  free(arms); free(cup);
   return 1;
 }
 
@@ -5121,12 +5278,27 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       int mk = c->scopes[mi].class_id;
       if (mk >= 0 && mk < c->nclasses && !c->classes[mk].is_value_type) { wk = mk; wpt = ty_object(mk); }
     }
-    if (wk >= 0) {
+    /* (and a typed Array or Hash of the builtins', the receiver boxed where its Method's stores widened it to
+       be: `->(s) { s.method(:<<).call("!") }.call(out)`. One holding that kind binds through the wrapper; one
+       of another kind or class is the NameError below, as for an object) */
+    char wbid[64] = "";
+    Buf wct = {0};
+    if (wk < 0 && wpt != TY_UNKNOWN && wpt != TY_POLY && (ty_is_array(wpt) || ty_is_hash(wpt)) &&
+        embedded_box_id(wpt, wbid, sizeof wbid))
+      emit_ctype(c, wpt, &wct);
+    if (wk >= 0 || wct.p) {
       int t = ++g_tmp, n0 = g_argov.n;
       buf_printf(b, "({ sp_RbVal _t%d = ", t);
       emit_expr(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
-      view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      if (wk >= 0) {
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ", t, t, t, wk);
+        view_bind(recv, "((sp_%s *)_t%d.v.p)", c->classes[wk].c_name, t);
+      }
+      else {
+        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %s) ? ", t, t, t, wbid);
+        view_bind(recv, "((%s)_t%d.v.p)", wct.p, t);
+        free(wct.p);
+      }
       int vw = view_push(c, recv, wpt);
       int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
       view_pop(c, vw);

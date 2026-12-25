@@ -2654,7 +2654,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     if (m && fx_builtin_shadows(r, m, mn)) m = NULL;
   }
   if (m && public_only && m->vis != FX_VIS_PUBLIC) return 0;
-  if (!m && !sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(!public_only)))) return 0;
+  if (!m && !sp_poly_truthy(fx_respond_to_as(r, name, sp_box_bool(!public_only), 0))) return 0;
   *out = fx_method_value_make(r, m, s, NULL, 0);
   if (m) {
     /* the entry that has m now: a prepend after this does not move the
@@ -2841,8 +2841,16 @@ static int fx_object_root(const FxClass *k) {
          (!k->is_module && k->cls_id >= FX_CLS_BASE);
 }
 
-/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method. */
+/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method, by the respond_to? of the
+   program where it has one, which gets the name alone (rb_respond_to). */
 static int fx_responds_to_conv(sp_RbVal v, const char *name) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (rt) {
+    SP_GC_SAVE();
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal arg = sp_box_sym(sp_sym_intern(name));
+    return sp_poly_truthy(fx_invoke(rt, v, 1, &arg)) && L.ctl == FX_CTL_NONE;
+  }
   return sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern(name)), sp_box_bool(0)));
 }
 
@@ -3957,11 +3965,16 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return fx_frange_core(argv[0], name, 1, &r, out);
   if (argc == 1 && (FX_IS("include?") || FX_IS("member?") || FX_IS("cover?") || FX_IS("==="))) {
     sp_RbVal a = argv[0];
-    /* nil..nil covers any value */
-    if (g->nobeg && g->noend && (FX_IS("cover?") || FX_IS("==="))) { *out = sp_box_bool(1); return 1; }
-    /* a Rational compares exactly with the ends, and a Bignum lies past
-       every finite end */
-    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a)) {
+    /* nil..nil covers any value, and includes a number or a Time */
+    if (g->nobeg && g->noend) {
+      if (!FX_IS("cover?") && !FX_IS("===") && !fx_is_a(a, fx_builtin("Numeric")) && !fx_is_a(a, fx_builtin("Time")))
+        sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+      *out = sp_box_bool(1);
+      return 1;
+    }
+    /* a Rational compares exactly with the ends, a Bignum lies past every
+       finite end, and an object (a BigDecimal) compares by <=> */
+    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a) || sp_poly_is_user_obj(a)) {
       *out = sp_box_bool(sp_range_cover_poly((sp_Range *)g, a));
       return 1;
     }

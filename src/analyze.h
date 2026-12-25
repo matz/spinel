@@ -404,6 +404,7 @@ typedef struct {
                            reach: the word changes the names from that one on only where the names ahead of it are present, so it writes the
                            visibility cells as it passes each name, between the tests (elab_version_word), whatever condition holds the word */
   unsigned char multi;  /* a self-receiver definer in an inherited class method recorded on each class self may be: its cell write selects by self's class */
+  unsigned char unread; /* an opaque entry's: it may define only for a definer whose name the record cannot read (lr_opaque_unread) */
   unsigned char inherited; /* LR_VIS repeating inherited visibility leaves no local forwarding entry */
   unsigned char ordered_remove; /* Readers can observe only a prefix of this removal. */
   unsigned char alias_snapshot; /* LR_ALIAS_PENDING until resolved, LR_ALIAS_CELL for a run-time copy. */
@@ -807,6 +808,9 @@ int elab_method_edit_unrecorded(Compiler *c, const char *name);
    do the methods its versions give have more than one visibility (a
    module's private one and a class's public one)? */
 int elab_method_vis_varies(Compiler *c, const char *name);
+/* May a visibility word name the method on the chain of cls (sg: its singleton's), whatever the point: a word in an
+   ancestor's body, or any word of the name where the record does not hold the chain? */
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name);
 /* ...is every entry of `name` a def or a visibility word that runs whenever
    the program does (on a straight-line path, under no condition, not cut
    short by a raise, in no body), so that the record's answer at a point is
@@ -2018,11 +2022,16 @@ int poly_blockless_walk_enum_name(const char *name);
    cannot say -- an `Integer?` and an `Integer` are both TY_INT -- so codegen
    asks this before choosing between sp_box_int and sp_box_oint at a poly
    boundary. Valid only after analyze_program has settled the marking. */
+int nn_bigint_can_be_nil(const NodeTable *nt, int v);
 int nullable_int_value(Compiler *c, int id);
 /* Same as nullable_int_value, except when id == builtin_call the program's
    methods and readers of the name are not targets (used by poly dispatch
    builtin arms re-entering the call node). Pass -1 for normal queries. */
 int nullable_int_value_for(Compiler *c, int id, int builtin_call);
+/* Whether the poly dispatch of call id can itself answer a nil scalar (a
+   method answering nil or a reader over a scalar field), not counting the
+   nil a safe-navigation guard adds. */
+int an_poly_dispatch_nullable(Compiler *c, int id, const char *name);
 /* 1: the typed Integer-valued Hash `node` evaluates to (TY_STR_INT_HASH /
    TY_INT_INT_HASH) may hold a nil VALUE; 0 for every other kind and for
    node < 0 (DESIGN.md D3b-ii) */
@@ -2169,6 +2178,7 @@ int loop_never_completes(Compiler *c, int node);
    value on break, so its result type widens to poly. */
 int call_breaks(Compiler *c, int id);
 int an_poly_str_upto(Compiler *c, int id);   /* a boxed upto a String receiver may take */
+int an_poly_str_upto_emits(Compiler *c, int id);   /* ...the same at emission, whatever the program defines */
 int an_int_step_range_chain(Compiler *c, int id); /* a blockless times/upto/downto kept as its Range */
 int an_blockless_tuples_kept(Compiler *c, int id); /* a blockless combination & co. kept as its Array */
 /* Scope of an inline-able yielding user method a block-bearing CallNode

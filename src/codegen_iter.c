@@ -1596,7 +1596,7 @@ static uint8_t block_tail_mutator_flags(const char *s) {
     {"prepend", 0, BTV_STR_MUT | BTV_ARR_ADD},
     {"push",    0, BTV_ARR_ADD},
     {"append",  0, BTV_ARR_ADD},
-    {"<<",      0, BTV_ARR_ADD},
+    {"<<",      0, BTV_STR_MUT | BTV_ARR_ADD},
     {"unshift", 0, BTV_ARR_ADD},
     {"clear",   0, BTV_ARR_CLEAR},
     {"store",   0, BTV_HASH_STORE},
@@ -1705,7 +1705,7 @@ static int block_tail_needs_value_form(Compiler *c, int id) {
      no break has a value) */
   if (cplan_kernel_loop(c, id) && !cplan_top_self_held(c, id) && nt_ref(nt, id, "arguments") < 0) return 1;
   /* receiver mutators whose statement form is void while the Ruby call answers
-     the receiver or stored value: String concat/replace/insert/prepend (#8400),
+     the receiver or stored value: String <</concat/replace/insert/prepend (#8400),
      Array push/append/<</concat/insert/unshift/prepend/clear, Hash store, and
      Array/Hash []= */
   if (recv >= 0) {
@@ -5306,7 +5306,7 @@ static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
 /* A filter compacts its Array and an Enumerator closes its generator
    on every exit. Both wrap the loop in an ensure, so next stays local
    to the loop. Emit the Array or generator cleanup after popping the frame. */
-static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
+void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
   emit_restart_region_open(b, eid, indent);
   emit_indent(b, indent); buf_printf(b, "int _excf%d = 0;\n", eid);
@@ -5321,7 +5321,7 @@ static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   g_cg.fn.exc_frame_depth++;
 }
 
-static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
+EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
   g_cg.fn.exc_frame_depth--;
   emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
@@ -5339,7 +5339,7 @@ static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
   return completed;
 }
 
-static void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
+void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
   emit_indent(b, indent); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_restart_region_close(b, completed, indent);
   emit_ensure_exit(c, completed, b, indent);
@@ -6725,12 +6725,16 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
     int own_lim = repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]));
+    int taway = 0;   /* a boxed limit behind the counter and past the word: the count excludes its end */
     if (own_lim && big_recv) emit_boxed(c, argv[0], &hi);   /* (bounded by sp_bigint_walk_from) */
     else if (own_lim) {
       /* a boxed limit, or an object, which its own comparison bounds: a Float or a Rational stops at its floor (upto) or
          ceiling (downto), and one that is no number is the comparison's
          ArgumentError (sp_poly_walk_limit) */
-      buf_puts(&hi, "sp_poly_walk_limit("); emit_boxed(c, argv[0], &hi); buf_printf(&hi, ", %d)", up);
+      taway = ++g_tmp;
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d = 0;\n", taway);
+      buf_puts(&hi, "sp_poly_walk_limit_away("); emit_boxed(c, argv[0], &hi); buf_printf(&hi, ", %d, &_t%d)", up, taway);
     }
     else emit_expr(c, argv[0], &hi);
     int ti = ++g_tmp;
@@ -6837,8 +6841,10 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
       char f[48], cnt[256], from[256];
       if (nt_kind(nt, recv) == NK_IntegerNode) snprintf(f, sizeof f, "%s", lo.p);
       else { int tf = ++g_tmp; emit_indent(b, indent); buf_printf(b, "sp_int _t%d = %s;\n", tf, lo.p); snprintf(f, sizeof f, "_t%d", tf); }
-      snprintf(cnt, sizeof cnt, "sp_range_walk_count(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
-      snprintf(from, sizeof from, "sp_range_walk_from(%s, %s, 0, %s)", f, hi.p, up ? "1" : "-1");
+      char ex[24] = "0";
+      if (taway) snprintf(ex, sizeof ex, "_t%d", taway);
+      snprintf(cnt, sizeof cnt, "sp_range_walk_count(%s, %s, %s, %s)", f, hi.p, ex, up ? "1" : "-1");
+      snprintf(from, sizeof from, "sp_range_walk_from(%s, %s, %s, %s)", f, hi.p, ex, up ? "1" : "-1");
       emit_int_count_walk_head(b, indent, cnt, from, f, up ? "1" : "-1", cval, sizeof cval);
     }
     else {

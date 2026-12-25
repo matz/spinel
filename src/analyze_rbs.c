@@ -2989,7 +2989,7 @@ static int seed_new_initialize(Compiler *c, int id, const char *name) {
     Scope *in = comp_scope_of(c, id);
     if (in && in->is_cmethod && in->class_id >= 0) rc = in->class_id;
   }
-  return rc >= 0 ? call_target(c, id, rc, "initialize", 0, NULL) : -1;
+  return rc >= 0 ? call_target(c, id, rc, "initialize", CT_IMPLIED, NULL) : -1;
 }
 
 /* Resolve direct call targets for --strict-rbs: covers ConstantPathNode,

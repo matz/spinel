@@ -34,6 +34,7 @@ static struct {
   sp_RbVal (*class_cmp)(sp_RbVal a, sp_RbVal b);
   const char *(*exc_parent)(const char *name);
   sp_RbVal (*to_ary)(sp_RbVal v);
+  int (*has_to_ary)(sp_RbVal v);
   sp_RbVal (*to_a)(sp_RbVal v);
   sp_int (*to_int)(int cls_id, void *p, int *ok);
   sp_RbVal (*to_str)(int cls_id, void *p, int *found);
@@ -301,7 +302,6 @@ typedef struct {
   const void *kwhash;
   const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
-  int mm_why;
 } FxPark;
 static void fx_park_save(FxPark *p);
 static void fx_park_restore(const FxPark *p);
@@ -429,6 +429,7 @@ void fx_tu_hooks(void) {
   fx_kernel_hooks.class_cmp = sp_class_cmp_fn;
   fx_kernel_hooks.exc_parent = sp_user_exc_parent_fn;
   fx_kernel_hooks.to_ary = sp_obj_to_ary_fn;
+  fx_kernel_hooks.has_to_ary = sp_obj_has_to_ary_fn;
   fx_kernel_hooks.to_a = sp_obj_to_a_fn;
   fx_kernel_hooks.to_int = sp_obj_to_int_fn;
   fx_kernel_hooks.to_str = sp_obj_to_str_fn;

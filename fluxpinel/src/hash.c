@@ -166,7 +166,7 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
   if (m) {
     c = fx_invoke(m, v, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
-  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, &c)) {
+  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, rt != NULL, &c)) {
     return x;
   } else if (L.ctl != FX_CTL_NONE) {
     return NULL;
@@ -610,9 +610,9 @@ static int fx_hash_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     /* an object of the program that responds to a public to_hash (or whose
        respond_to_missing? says it does): the answer of other == self
        (other.eql?(self) for eql?), as CRuby's rb_hash_equal */
-    if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0]) &&
-        sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_hash")), sp_box_bool(0)))) {
-      *out = sp_box_bool(sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
+    if (!fx_is_hash(argv[0]) && fx_is_fx_object(argv[0])) {
+      /* (asked once: the comparison of the runtime would ask a second time) */
+      *out = sp_box_bool(fx_responds_to_conv(argv[0], "to_hash") && sp_poly_truthy(fx_send(argv[0], name, 1, &r)));
       return 1;
     }
     if (FX_IS("eql?")) {

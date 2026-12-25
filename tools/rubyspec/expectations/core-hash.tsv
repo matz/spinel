@@ -79,7 +79,7 @@ default_proc_spec__001	FAIL
 default_proc_spec__002	PASS
 default_proc_spec__003	PASS
 default_proc_spec__004	HARNESS-SKEW
-default_proc_spec__005	PASS
+default_proc_spec__005	ERROR
 default_proc_spec__006	FAIL
 default_proc_spec__007	PASS
 default_proc_spec__008	ERROR

@@ -1,0 +1,32 @@
+1
+1.5
+"s"
+:q
+true
+[1]
+{a: 1}
+3
+"d"
+Puppy
+"e"
+Pages
+Ratio: Integer loaded into @v of Ratio, which this program types as Float
+Word: Integer loaded into @v of Word, which this program types as String
+Word: loaded Word
+Name: String loaded into @v of Name, which this program types as Symbol
+Name: loaded Name
+nil
+Flag: nil loaded into @v of Flag, which this program types as true or false
+Flag: Integer loaded into @v of Flag, which this program types as true or false
+List: String loaded into @v of List, which this program types as Array
+Table: Array loaded into @v of Table, which this program types as Hash
+Kennel: String loaded into @v of Kennel, which this program types as Dog
+Kennel: Array loaded into @v of Kennel, which this program types as Dog
+Kennel: Count loaded into @v of Kennel, which this program types as Dog
+Kennel: loaded Kennel
+Book: Array loaded into @v of Book, which this program types as Pages
+refused or kept
+refused or kept
+refused or kept
+refused or kept
+refused or kept

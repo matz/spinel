@@ -64,6 +64,7 @@
 #include "builtin_names.h"
 #include "call_plan.h"
 #include "ct_eval.h"
+#include "sp_strtab.h"
 
 /* two names, either of which may be missing (NULL), are the same */
 static int ct_eq(const char *a, const char *b) { return a && b && sp_streq(a, b); }
@@ -575,7 +576,39 @@ static int ct_local_frame(const NodeTable *nt, const int *parent, int node) {
   }
   return -1;
 }
-static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int node, const char *meth, int depth);
+/* The nodes ct_name_can_be and ct_param_can_be look for, filed once for a scan of the table (at its first
+   local name): a local's writes and parameters by name and frame, the defs, aliases and calls by the method
+   name they concern. A walk of the table per name grew as the names times the program. */
+typedef struct { int built, n, cap; SpStrIntMap head; struct { int id, next; } *link; } CtNames;
+static void ct_names_free(CtNames *x) { sp_strint_free_owned(&x->head); free(x->link); }
+/* The key a name is filed under, the whole name in it: in `buf`, or where it
+   is longer in a block the caller frees */
+static char *ct_names_key(char *buf, size_t cap, char tag, const char *name, int frame) {
+  size_t need = (size_t)snprintf(buf, cap, "%c%d\x01%s", tag, frame, name) + 1;
+  if (need <= cap) return buf;
+  char *big = sp_xmalloc(need);
+  snprintf(big, need, "%c%d\x01%s", tag, frame, name);
+  return big;
+}
+static void ct_names_add(CtNames *x, char tag, const char *name, int frame, int id) {
+  char buf[512];
+  if (!name) return;
+  char *key = ct_names_key(buf, sizeof buf, tag, name, frame);
+  if (x->n == x->cap) { x->cap = x->cap ? 2 * x->cap : 64; x->link = sp_xrealloc(x->link, sizeof *x->link * (size_t)x->cap); }
+  x->link[x->n].id = id;
+  x->link[x->n].next = sp_strint_get(&x->head, key, 0);
+  sp_strint_put_copy(&x->head, key, ++x->n, 256);
+  if (key != buf) free(key);
+}
+/* the first link filed so, 0 for none; x->link[i - 1] is link i */
+static int ct_names_first(const CtNames *x, char tag, const char *name, int frame) {
+  char buf[512];
+  char *key = ct_names_key(buf, sizeof buf, tag, name, frame);
+  int first = sp_strint_get(&x->head, key, 0);
+  if (key != buf) free(key);
+  return first;
+}
+static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, CtNames *x, int node, const char *meth, int depth);
 /* Can the text an interpolated String or Symbol `node` makes be `meth`:
    where meth holds its literal parts in order, the first at its start and
    the last at its end (`"#{name}_default"` makes no const_set) */
@@ -610,19 +643,15 @@ static int ct_interp_can_be(const NodeTable *nt, int node, const char *meth) {
    a name read by ct_name_can_be; a splat ahead of the place passes anything. A send whose name the scan
    can't read passes the arguments it is given, which the scan reads at
    the send: it is not read as a caller of every method. */
-static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, int d, int i, const char *meth, int depth) {
+static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, CtNames *x, int d, int i, const char *meth, int depth) {
   const char *dn = nt_str(nt, d, "name");
   if (!dn) return 1;
   int defs = 0;
-  for (int id = 0; id < count; id++) if (nt_kind(nt, id) == NK_DefNode && ct_eq(nt_str(nt, id, "name"), dn)) defs++;
+  for (int l = ct_names_first(x, 'd', dn, 0); l; l = x->link[l - 1].next) defs++;
   if (defs != 1) return 1;
-  for (int id = 0; id < count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_AliasMethodNode) {
-      if (ct_eq(nt_str(nt, nt_ref(nt, id, "old_name"), "value"), dn)) return 1;
-      continue;
-    }
-    if (k != NK_CallNode) continue;
+  if (ct_names_first(x, 'a', dn, 0)) return 1;
+  for (int l = ct_names_first(x, 'c', dn, 0); l; l = x->link[l - 1].next) {
+    int id = x->link[l - 1].id;
     int an = 0, from = 0;
     const int *av = call_args(nt, id, &an);
     const char *sent = call_sent_name(nt, id, &from);
@@ -639,7 +668,7 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, in
       if (nt_is_nonpos_arg_kind(ak)) return 1;
     }
     if (from + i >= an) continue;   /* too few arguments: not a call of this def */
-    if (ct_name_can_be(nt, parent, count, av[from + i], meth, depth + 1)) return 1;
+    if (ct_name_can_be(nt, parent, count, x, av[from + i], meth, depth + 1)) return 1;
   }
   return 0;
 }
@@ -650,7 +679,40 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, in
    place (ct_param_can_be); one a block takes, or a multiple assignment or
    an operator write gives, is any name. Anything else -- a call's answer,
    a splat -- is any name. */
-static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int node, const char *meth, int depth) {
+static int ct_is_name_write(NodeKind w) {
+  return w == NK_LocalVariableWriteNode || w == NK_LocalVariableOrWriteNode || w == NK_LocalVariableAndWriteNode;
+}
+static void ct_names_build(const NodeTable *nt, const int *parent, int count, CtNames *x) {
+  x->built = 1;
+  for (int id = 0; id < count; id++) {
+    NodeKind w = nt_kind(nt, id);
+    if (ct_is_name_write(w) || w == NK_LocalVariableOperatorWriteNode || w == NK_LocalVariableTargetNode ||
+        w == NK_RequiredParameterNode || w == NK_OptionalParameterNode || w == NK_RestParameterNode ||
+        w == NK_RequiredKeywordParameterNode || w == NK_OptionalKeywordParameterNode ||
+        w == NK_KeywordRestParameterNode || w == NK_BlockParameterNode)
+      ct_names_add(x, 'w', nt_str(nt, id, "name"), ct_local_frame(nt, parent, id), id);
+    else if (w == NK_DefNode) ct_names_add(x, 'd', nt_str(nt, id, "name"), 0, id);
+    else if (w == NK_AliasMethodNode) ct_names_add(x, 'a', nt_str(nt, nt_ref(nt, id, "old_name"), "value"), 0, id);
+    else if (w == NK_CallNode) {
+      /* under the name it sends, and under each other name ct_param_can_be reads it for */
+      int an = 0, from = 0;
+      const int *av = call_args(nt, id, &an);
+      const char *sent = call_sent_name(nt, id, &from);
+      if (!sent) continue;
+      ct_names_add(x, 'c', sent, 0, id);
+      if (an > from && is_method_object_maker(sent)) {
+        const char *lit = ct_lit_name(nt, av[from]);
+        if (lit && !ct_eq(lit, sent)) ct_names_add(x, 'c', lit, 0, id);
+      }
+      if (ct_eq(sent, "alias_method") && an - from == 2) {
+        const char *lit = ct_lit_name(nt, av[from + 1]);
+        if (lit && !ct_eq(lit, sent)) ct_names_add(x, 'c', lit, 0, id);
+      }
+      if (is_new_name(sent) && !ct_eq(sent, "initialize")) ct_names_add(x, 'c', "initialize", 0, id);
+    }
+  }
+}
+static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, CtNames *x, int node, const char *meth, int depth) {
   if (node < 0 || depth > 3) return 1;
   NodeKind k = nt_kind(nt, node);
   const char *lit = ct_lit_name(nt, node);
@@ -659,18 +721,14 @@ static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int
   if (k != NK_LocalVariableReadNode) return 1;
   const char *vn = nt_str(nt, node, "name");
   int frame = ct_local_frame(nt, parent, node), seen = 0;
-  for (int id = 0; id < count; id++) {
+  if (!x->built) ct_names_build(nt, parent, count, x);
+  for (int l = vn ? ct_names_first(x, 'w', vn, frame) : 0; l; l = x->link[l - 1].next) {
+    int id = x->link[l - 1].id;
     NodeKind w = nt_kind(nt, id);
-    int write = w == NK_LocalVariableWriteNode || w == NK_LocalVariableOrWriteNode || w == NK_LocalVariableAndWriteNode;
-    int any = w == NK_LocalVariableOperatorWriteNode || w == NK_LocalVariableTargetNode ||
-              w == NK_RequiredParameterNode || w == NK_OptionalParameterNode || w == NK_RestParameterNode ||
-              w == NK_RequiredKeywordParameterNode || w == NK_OptionalKeywordParameterNode ||
-              w == NK_KeywordRestParameterNode || w == NK_BlockParameterNode;
-    if (!write && !any) continue;
-    if (!ct_eq(nt_str(nt, id, "name"), vn) || ct_local_frame(nt, parent, id) != frame) continue;
+    int write = ct_is_name_write(w);
     seen = 1;
     if (write) {
-      if (ct_name_can_be(nt, parent, count, nt_ref(nt, id, "value"), meth, depth + 1)) return 1;
+      if (ct_name_can_be(nt, parent, count, x, nt_ref(nt, id, "value"), meth, depth + 1)) return 1;
       continue;
     }
     /* a required parameter of the def itself: read at the def's calls */
@@ -679,7 +737,7 @@ static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int
       const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
       for (int j = 0; j < rn; j++) if (rq[j] == id) at = j;
       if (at >= 0) {
-        if (ct_param_can_be(nt, parent, count, frame, at, meth, depth)) return 1;
+        if (ct_param_can_be(nt, parent, count, x, frame, at, meth, depth)) return 1;
         continue;
       }
     }
@@ -689,7 +747,7 @@ static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, int
 }
 /* Does definer call `call` name `meth`, or a name that may be it: ct_call_names
    with a name the scan can't read at once read down to its texts (ct_name_can_be) */
-static int ct_call_may_name(const NodeTable *nt, const int *parent, int count, int call, const char *meth) {
+static int ct_call_may_name(const NodeTable *nt, const int *parent, int count, CtNames *x, int call, const char *meth) {
   int an = 0, from = 0;
   const int *av = call_args(nt, call, &an);
   const char *namer = call_sent_name(nt, call, &from);
@@ -699,7 +757,7 @@ static int ct_call_may_name(const NodeTable *nt, const int *parent, int count, i
   for (int i = from; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_TrueNode || k == NK_FalseNode) continue;   /* attr's writer flag names no method */
-    if (ct_name_can_be(nt, parent, count, av[i], meth, 0)) return 1;
+    if (ct_name_can_be(nt, parent, count, x, av[i], meth, 0)) return 1;
     if (!is_method_list_call(namer)) break;   /* define_method / alias_method: the first names the method */
   }
   return 0;
@@ -724,7 +782,7 @@ static int ct_call_may_name(const NodeTable *nt, const int *parent, int count, i
    that is not a constant (`klass.define_method(name)`), defines a method of
    that receiver's instances, which reach a class value only were the
    variable to hold Module or Class itself: not counted. */
-int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth) {
+static int ct_defined_for_class_values(const NodeTable *nt, const int *parent, CtNames *x, const char *meth) {
   static const char *const roots[] = { "Module", "Class", "Object", "BasicObject", "Kernel", NULL };
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -739,7 +797,7 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
       if (!ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) continue;
     }
     else if (k == NK_CallNode) {
-      if (!ct_call_may_name(nt, parent, nt->count, id, meth)) continue;
+      if (!ct_call_may_name(nt, parent, nt->count, x, id, meth)) continue;
       recv = nt_ref(nt, id, "receiver");
       const char *cn = nt_str(nt, id, "name");
       int sing = (cn && ct_eq(cn, "define_singleton_method")) ||
@@ -777,6 +835,13 @@ int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, c
     if (!sn || ct_eq(sn, "Module") || ct_eq(sn, "Class") || !is_builtin_class_name(sn)) return 1;
   }
   return 0;
+}
+
+int ct_method_defined_for_class_values(const NodeTable *nt, const int *parent, const char *meth) {
+  CtNames x = { 0 };
+  int r = ct_defined_for_class_values(nt, parent, &x, meth);
+  ct_names_free(&x);
+  return r;
 }
 
 /* For the desugar's unroll of a class body's table loop (dmu_unroll_one):
@@ -3750,7 +3815,7 @@ static void ct_macro_drop(NodeTable *nt, CtBind *b, CtEnv *e, int **tid, int *tn
    that may run code of the program's on self (a call the walk did not
    run as a macro) leaves the state open: nothing not listed is known. */
 static CtIv *ct_ivs_at(CtIvs *s, const char *nm) {
-  for (int i = 0; i < s->n; i++) if (strcmp(s->iv[i].name, nm) == 0) return &s->iv[i];
+  for (int i = 0; i < s->n; i++) if (sp_streq(s->iv[i].name, nm)) return &s->iv[i];
   return NULL;
 }
 /* may v, or an object it holds, change in place? */
@@ -3786,9 +3851,10 @@ static void ct_ivs_open(CtIvs *s, int kept) {
 }
 static void ct_ivs_copy(CtIvs *to, const CtIvs *from) {
   memset(to, 0, sizeof *to);
-  for (int i = 0; i < from->n; i++) {
-    CtIv *x = ct_ivs_put(to, from->iv[i].name, from->iv[i].v, from->iv[i].known);
-    x->held = from->iv[i].held; x->shared = from->iv[i].shared;
+  SP_VEC_ENSURE(to->iv, to->cap, from->n, 8);
+  for (to->n = 0; to->n < from->n; to->n++) {
+    to->iv[to->n] = from->iv[to->n];
+    to->iv[to->n].name = sp_xstrdup(from->iv[to->n].name);
   }
   to->open = from->open; to->held = from->held; to->lent = from->lent;
 }
@@ -4867,7 +4933,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
     CtVal v; memset(&v, 0, sizeof v);
     if (st.iv[i].known) v.mv = st.iv[i].v;
     else v.mv.k = MV_UNDEF;
-    ct_env_ivar_set(&e, st.iv[i].name, v);
+    ct_env_ivar_seed(&e, st.iv[i].name, v);
   }
   e.ivar_open = st.open;
   int seeded = e.nivar;

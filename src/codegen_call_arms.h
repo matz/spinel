@@ -493,7 +493,7 @@ void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
 int time_num_object(Compiler *c, int node);
 int time_num_boxed(Compiler *c, int node);
 void emit_time_num_boxed(Compiler *c, int node, Buf *b);
-void emit_time_at_sec(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, int subsec, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);
@@ -589,6 +589,8 @@ int method_node_recv_class(Compiler *c, int recv, int dflt);
 int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *out_ret);
 int method_scope_arity(Compiler *c, int target, int *out);
 int scope_params_node(Compiler *c, int mi);
+/* Is m's parameter i, which has a name, the compiler's own: `__...`, and not one the program's def or define_method wrote? */
+int scope_param_synthesized(Compiler *c, const Scope *m, int i);
 void emit_bm_legacy_ok(Buf *b, int tmp, int argc, const char *arg_sig);
 void emit_int_recv_named(Compiler *c, int recv, const char *name, Buf *b);
 void emit_upto_recv(Compiler *c, int recv, int lim, Buf *b);

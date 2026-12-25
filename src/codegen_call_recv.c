@@ -1057,14 +1057,13 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
         at[j] = kz ? zk : TY_POLY_ARRAY;
         continue;
       }
-      if (obj_to_ary_runtime(c, argv[j], at[j])) {
-        /* (nil from #to_ary leaves the object, which #each then walks) */
-        int each = cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) >= 0;
+      /* (one with an #each too converts in sp_zip_arg below, which walks it where #to_ary answers nil) */
+      if (obj_to_ary_runtime(c, argv[j], at[j]) &&
+          cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0) {
         int tv = ++g_tmp;
         buf_printf(b, " sp_PolyArray *_t%d = ({ sp_RbVal _t%d = sp_poly_ary_operand(", tb[j], tv); emit_boxed(c, argv[j], b);
         buf_puts(b, "); ");
-        if (!each)
-          buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (must respond to :each)\", sp_poly_class_name(_t%d))); ", tv, tv);
+        buf_printf(b, "if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", sp_sprintf(\"wrong argument type %%s (must respond to :each)\", sp_poly_class_name(_t%d))); ", tv, tv);
         buf_printf(b, "sp_zip_arg_n(_t%d, %s); }); SP_GC_ROOT(_t%d);", tv, rlen, tb[j]);
         at[j] = TY_POLY_ARRAY;
         continue;

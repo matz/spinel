@@ -1,0 +1,52 @@
+evaluated
+ArgumentError: comparison of String with 9 failed
+evaluated
+ArgumentError: comparison of Integer with String failed
+first
+second
+ArgumentError: comparison of Integer with :y failed
+TypeError: :bad can't be coerced into Integer
+TypeError: :"a b" can't be coerced into Integer
+TypeError: :bad can't be coerced into Integer
+TypeError: :bad can't be coerced into Float
+evaluated
+TypeError: String can't be coerced into Float
+TypeError: :bad can't be coerced into Integer
+ArgumentError: comparison of Integer with :bad failed
+ArgumentError: comparison of Float with :"a b" failed
+ArgumentError: comparison of Integer with :bad failed
+evaluated
+[:nil, "x", 9]
+evaluated
+[:nil, "x", 9]
+first
+second
+[:nil, 1, :y]
+[:nil, :bad]
+[:nil, :"a b"]
+[:nil, :bad]
+[:nil, :bad]
+evaluated
+[:nil, "x"]
+[:nil, :bad]
+[:nil, :bad, 9]
+[:nil, 1, :"a b"]
+[:nil, :bad]
+false
+false
+low
+high
+false
+false
+ArgumentError: comparison of Integer with :bad failed
+true
+false
+[:nil, 6, :bad]
+[:nil, 6, "s"]
+low
+high
+[:nil, 6, [1]]
+[:nil, 8, nil]
+[:nil, 1, :bad]
+[:nil, (2/1), 9]
+[:nil, 9, (2/1)]

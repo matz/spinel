@@ -63225,6 +63225,25 @@ static int nil_split_prog_name(Compiler *c, int id, const char *nm) {
   int mi = nk >= 0 ? call_target(c, id, nk, nm, 0, &ml) : -1;
   return mi >= 0 && ml.def_class == nk && c->scopes[mi].def_node >= 0;
 }
+/* Does call id of a name the builtin type rt has (no method of the program's
+   for rt) take the split too: NilClass's method of the name answers another
+   type than the builtin, whose slot does not hold nil's answer? */
+static int nil_split_builtin_differs(Compiler *c, int id, TyKind rt, const char *nm, unsigned char **given) {
+  int core = rt == TY_STRING ? CORE_STRING : rt == TY_INT ? CORE_INTEGER : rt == TY_FLOAT ? CORE_FLOAT
+           : ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : -1;
+  int obj = ty_is_object(rt), k = obj ? ty_object_class(rt) : core >= 0 ? comp_core_class(c, core) : -1;
+  int mi = call_target(c, id, comp_core_class(c, CORE_NILCLASS), nm, 0, NULL);
+  /* (a method that may change its arguments has them typed by its callers, which the nil side's call would narrow) */
+  if (mi >= 0 && !nil_method_reads_params(c, mi, given)) return 0;
+  /* (an object of a class with no <=> has Object's, which NilClass's answers ahead of) */
+  if (obj && (call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL))) return 0;
+  if (obj && sp_streq(nm, "<=>")) return 1;
+  /* (an operator but [] keeps its own emission, which tests the nil) */
+  if ((core < 0 && !obj) || !(nm[0] == '_' || isalpha((unsigned char)nm[0]) || sp_streq(nm, "[]"))) return 0;
+  if (mi < 0 || (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) || !builtin_instance_name_known(nm)) return 0;
+  TyKind bt = infer_type(c, id), nr = (TyKind)c->scopes[mi].ret;
+  return !ty_is_untyped(bt) && !ty_is_unknown_or_void(bt) && nr != TY_UNKNOWN && nr != bt;
+}
 typedef struct { int id; const char *name; unsigned char always; } NilSplitCand;   /* always: 2 for a NilClass method of the program's */
 static struct {
   const NodeTable *nt; int cnt, n, cap; unsigned ver; unsigned long edits;
@@ -63282,7 +63301,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     if (ns_cache.n > 1) qsort(ns_cache.items, (size_t)ns_cache.n, sizeof ns_cache.items[0], cmp_nil_split_cand);
     ns_cache.nt = nt; ns_cache.cnt = n0; ns_cache.ver = nt->version; ns_cache.edits = nt->edits;
   }
-  int changed = 0;
+  int changed = 0, *picks = NULL, npicks = 0, cpicks = 0;
+  unsigned char *given = NULL;
   for (int ci = 0; ci < ns_cache.n; ci++) {
     int id = ns_cache.items[ci].id;
     int always = ns_cache.items[ci].always;
@@ -63308,15 +63328,16 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     TyKind rt = infer_type(c, recv);
     /* (and a String's call of a method a reopening of String defines: its answer for a String, nil's for nil) */
     int sk = rt == TY_STRING ? comp_core_class(c, CORE_STRING) : -1;
-    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0) continue;
+    int differs = nil_split_prog_name(c, id, nm) && nil_split_builtin_differs(c, id, rt, nm, &given);
+    if (sk >= 0 && call_target(c, id, sk, nm, 0, NULL) < 0 && !differs) continue;
     /* (a Bignum is held by its pointer too, whose NULL is the nil: the call of Integer's method would take it;
        an Integer or a Float that may be nil takes the split for a NilClass method of the program's, whose
        answer need not fit the number's method's slot) */
     int onum = (rt == TY_INT || rt == TY_FLOAT) && always == 2;
-    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0) continue;
+    if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
-    if (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k)) continue;
+    if (!differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;
     for (int i = 0; i < argc; i++) {
@@ -63324,7 +63345,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       splat |= ak == NK_SplatNode || ak == NK_BlockArgumentNode;
     }
     if (splat) continue;
-    if (always == 2) {
+    if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
+    else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
       if (call_target(c, id, k, nm, 0, NULL) < 0 && call_attr_target(c, id, k, nm, 0, NULL) == 0) continue;
     } else if (!always) {
@@ -63335,7 +63357,22 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
       int own = call_target(c, id, k, nm, 0, NULL) >= 0 || call_attr_target(c, id, k, nm, 0, NULL) != 0;
       if (own && nil_split_served(c, id, nm, argc, argv)) continue;
     }
-    if (!nil_split_may_nil(c, recv, 0)) continue;
+    /* (a builtin's answer that may be nil, `s[7, 1].empty?`, is told by its representation) */
+    if (!nil_split_may_nil(c, recv, 0) &&
+        !(differs && (rt == TY_STRING || ty_is_int_or_float(rt)) && cplan_nil_scalar_value(c, recv, rt))) continue;
+    SP_VEC_ENSURE(picks, cpicks, npicks + 1, 16);
+    picks[npicks++] = id;
+  }
+  /* (rewritten once the types are read: an edit between two reads would have the load order built again for each) */
+  unsigned char *done = npicks ? sp_xcalloc((size_t)n0, 1) : NULL;
+  for (int pi = 0; pi < npicks; pi++) {
+    int id = picks[pi];
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    /* (a receiver split here has another type now: the call waits for the next round) */
+    int up = recv;
+    while (up >= 0 && up < n0 && !done[up] && nt_kind(nt, up) == NK_CallNode) up = nt_ref(nt, up, "receiver");
+    if (up >= 0 && up < n0 && done[up]) continue;
     Scope *es = comp_scope_of(c, id);
     if (!es) continue;
     char rn[64];
@@ -63357,6 +63394,8 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     int pa = ast_args(nt, &rd, 1);
     int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "==", pa);
     nt_node_set_ref(nt, pred, "block", -1);
+    nt_mark_builtin_call(nt, pred);   /* (the program's NilClass#== is no nil test) */
+    nt_set_ignore_visibility(nt, pred, 1);   /* (nor is a private one's refusal) */
     int tst = ast_stmts(nt, &nilc, 1);
     int kst = ast_stmts(nt, &keep, 1);
     int kel = nt_new_node(nt, "ElseNode"); nt_node_set_ref(nt, kel, "statements", kst);
@@ -63369,9 +63408,16 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     /* (a computed send's arm keeps the marks the dispatch finds it by) */
     sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", ost);
+    /* (a computed send finds its arm by these marks, as the method_missing split leaves them) */
+    if (nt_int(nt, keep, "dyn_arm", 0)) nt_node_set_int(nt, id, "dyn_arm", nt_int(nt, keep, "dyn_arm", 0));
+    if (nt_int(nt, keep, "dyn_fwd", 0)) nt_node_set_int(nt, id, "dyn_fwd", nt_int(nt, keep, "dyn_fwd", 0));
+    if (nt_str(nt, keep, "dyn_name")) nt_node_set_str(nt, id, "dyn_name", nt_str(nt, keep, "dyn_name"));
+    if (nt_str(nt, keep, "dyn_arm_below")) nt_node_set_str(nt, id, "dyn_arm_below", nt_str(nt, keep, "dyn_arm_below"));
     comp_stamp_scope_from(c, base, id);
+    done[id] = 1;
     changed = 1;
   }
+  free(done); free(picks); free(given);
   nt_work_step("desugar_nilable_object_nil_methods", work);
   return changed;
 }
@@ -75712,6 +75758,7 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 /* So is one in the body of a reopened builtin module (`module Comparable; begin def m = 1 end; end`), whose
    defs the classes mixing it in take from the body's statements. */
 static int plain_begin_unwrap(NodeTable *nt, int body);
+static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_last);
 static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped);
 static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
 /* A call with no receiver (or `self.`) in a `class << self` body is made on the singleton class, which has Module's,
@@ -76267,6 +76314,8 @@ int desugar_sclass_plain_begin(Compiler *c) {
     if (is_mixin_hook_def_name(nt_str(nt, d, "name")))
       for (int g = 0; g < 16 && hook_paren_recv_hoist(nt, d); g++) changed = 1;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+  /* (a begin whose ensure does nothing at the top level, `begin; module Enumerable; ...; end; ensure; nil; end`) */
+  NT_FOREACH_KIND(nt, NK_ProgramNode, d) changed |= plain_begin_unwrap_ex(nt, nt_ref(nt, d, "statements"), 2, 0);
   /* (a class's or a module's too, `begin attr_reader :label end`, whose statements declare as bare ones do; a begin
      last in the body only where nothing reads the definition's value (an_node_dropped): the body's value is the
      begin's) */
@@ -76465,8 +76514,32 @@ static int pbu_has_mixin(const NodeTable *nt, int n) {
   { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (pbu_has_mixin(nt, ch)) return 1; }
   return 0;
 }
+/* Is begin st's ensure clause one that does nothing, `ensure nil` or one of literals alone (an empty one too), around
+   definitions alone? Then the begin runs as its statements do: the clause neither changes the value nor stops a
+   raise or a jump. */
+static int pbu_ensure_quiet(const NodeTable *nt, int st) {
+  int en = nt_ref(nt, st, "ensure_clause");
+  if (en < 0) return 1;
+  /* (and a begin of definitions alone, defs, aliases and class or module bodies: one that may raise in its body keeps
+     the begin, where the record reads the statements after the raise as ones that do not run) */
+  int bs = nt_ref(nt, st, "statements"), bn = 0;
+  const int *bv = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    NodeKind k = nt_kind(nt, bv[i]);
+    if (k != NK_DefNode && k != NK_AliasMethodNode && !nt_is_class_or_mod_kind(k)) return 0;
+  }
+  int es = nt_ref(nt, en, "statements"), n = 0;
+  const int *v = es >= 0 ? nt_arr(nt, es, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, v[i]);
+    if (k != NK_NilNode && k != NK_TrueNode && k != NK_FalseNode && k != NK_IntegerNode && k != NK_FloatNode &&
+        k != NK_SymbolNode && k != NK_StringNode) return 0;
+  }
+  return 1;
+}
 /* mode 0: every plain begin; 1: not one with a mixin (which the record stages where the begin runs), nor the last
-   statement where keep_last */
+   statement where keep_last; 2: only one whose ensure does nothing (pbu_ensure_quiet), at the top level, where a
+   plain begin is read as it stands */
 static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_last) {
   int changed = 0;
   {
@@ -76475,7 +76548,8 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
     for (int i = 0; i < bn; i++) {
       int st = bb[i];
       if (nt_kind(nt, st) != NK_BeginNode || nt_ref(nt, st, "rescue_clause") >= 0 ||
-          nt_ref(nt, st, "else_clause") >= 0 || nt_ref(nt, st, "ensure_clause") >= 0)
+          nt_ref(nt, st, "else_clause") >= 0 || !pbu_ensure_quiet(nt, st) ||
+          (mode == 2 && nt_ref(nt, st, "ensure_clause") < 0))
         continue;
       if (mode == 1 && (pbu_has_mixin(nt, st) || (keep_last && i == bn - 1))) continue;
       int s = nt_ref(nt, st, "statements"), sn = 0;
@@ -76493,6 +76567,7 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
          body they stand in now, not the begin's list) */
       if (s >= 0) nt_node_set_arr(nt, s, "body", NULL, 0);
       nt_node_set_ref(nt, st, "statements", -1);
+      nt_node_set_ref(nt, st, "ensure_clause", -1);
       bb = nt_arr(nt, body, "body", &bn);
       /* (the spliced statements are looked at again: a begin among them, `begin begin ... end end`, is unwrapped
          too; each splice takes one begin out, so this ends) */

@@ -2481,6 +2481,8 @@ PolyPlan cplan_poly_sub(Compiler *c, int id);
    NilClass answers, and for the other values nothing or Object's public
    method: dispatched boxed (PB_SUBDISPATCH) */
 int cplan_nil_scalar_reach(Compiler *c, int id);
+/* May v, a String, Integer or Float by its type t, be nil? */
+int cplan_nil_scalar_value(Compiler *c, int v, TyKind t);
 /* Structural lookup for argument binding and dispatch shape. The live
    operator also accounts for a reopening that still runs the builtin. */
 typedef struct { int mi, via_eq; } CplanMatchOp;

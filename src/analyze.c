@@ -20234,29 +20234,153 @@ int desugar_marshal_restore_at(Compiler *c, LowerCtx *lc, int id) {
    initialize, which a program's Thread subclass is refused for anyway).
    Done first, so every pass that recognizes a thread's block reads one
    spelling. Keep a call whose name Thread overrides, whether by
-   `def Thread.start`, a def in `class << Thread`, or a class method in
-   a Thread reopening. Another class's `def self.start` beside a Thread
-   reopening that defines other methods is no such override. */
+   `def Thread.start`, a def in `class << Thread`, a class method in
+   a Thread reopening, `define_singleton_method` on Thread (or on self in its
+   body), `define_method` on `Thread.singleton_class` (also through `send`),
+   or a def in a `Thread.singleton_class.class_eval` or `Thread.instance_eval`
+   block. Another class's `def self.start` beside a Thread reopening that
+   defines other methods is no such override. */
+static int thread_const_node(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  n = nt_paren_single(nt, n);
+  const char *rn = top_level_const_name(nt, n);
+  return rn && sp_streq(rn, "Thread");
+}
+/* `Thread.singleton_class` */
+static int thread_singleton_class_node(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  n = nt_paren_single(nt, n);
+  if (nt_kind(nt, n) != NK_CallNode) return 0;
+  const char *nm = nt_str(nt, n, "name");
+  int ac = 0;
+  nt_call_args(nt, n, &ac);
+  return nm && sp_streq(nm, "singleton_class") && ac == 0 && thread_const_node(nt, nt_ref(nt, n, "receiver"));
+}
+/* The define call a node makes: the call itself, or the method that a send
+   of :define_method names (*arg0 gets the argument that names the method) */
+static const char *thread_define_call(const NodeTable *nt, int id, int *arg0) {
+  *arg0 = -1;
+  if (nt_kind(nt, id) != NK_CallNode) return NULL;
+  const char *nm = nt_str(nt, id, "name");
+  int n = 0;
+  const int *args = nt_call_args(nt, id, &n);
+  if (!nm || n < 1) return NULL;
+  if (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) {
+    const char *sent = vis_arg_name(nt, args[0]);
+    /* (a sent :define_singleton_method is left out: the later passes do not see the method it defines) */
+    if (n < 2 || !sent || !is_define_method_name(sent)) return NULL;
+    *arg0 = args[1];
+    return sent;
+  }
+  if (!is_alias_method_name(nm) && !is_define_method_name(nm) && !is_define_singleton_method_name(nm)) return NULL;
+  *arg0 = args[0];
+  return nm;
+}
+/* Does the program define its own method with this name? */
+static int thread_prog_defines(const NodeTable *nt, const char *name) {
+  for (int id = 0; id < nt->count; id++)
+    if (nt_kind(nt, id) == NK_DefNode && sp_streq(nt_str(nt, id, "name"), name)) return 1;
+  return 0;
+}
+/* Does definition def run whenever the program loads? Only statements, parentheses, a class or module body, a
+   begin without rescue (or its ensure) and an eval block may lie above it: an if, a loop, a rescue, another block
+   or a lambda may not run, and the later passes bind a define call's block as if it ran. */
+static int thread_def_runs_at_load(const NodeTable *nt, const int *par, int def) {
+  int ch = def;
+  for (int p = par[def]; p >= 0; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_ParenthesesNode || k == NK_EnsureNode || k == NK_ProgramNode ||
+        k == NK_BlockNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k))
+      continue;
+    if (k == NK_BeginNode && ((nt_ref(nt, p, "statements") == ch && nt_ref(nt, p, "rescue_clause") < 0) ||
+                              nt_ref(nt, p, "ensure_clause") == ch))
+      continue;
+    if (k == NK_CallNode && nt_ref(nt, p, "block") == ch && is_eval_exec_family(nt_str(nt, p, "name")) &&
+        !thread_prog_defines(nt, nt_str(nt, p, "name")))
+      continue;
+    return 0;
+  }
+  return 1;
+}
+/* Whether a define-call or eval-block override, which the gate counts since these forms joined the receiverless
+   define_method and alias_method calls, may count: it must run whenever the program loads, its calls must be the
+   builtins (the program defines no method with their names), and no class or module named Thread may sit inside
+   another (`App::Thread`), which a bare `Thread` in its body would name instead of the builtin. */
+static int thread_new_form_ok(Compiler *c, const int *par, int def, int eval_call) {
+  const NodeTable *nt = c->nt;
+  if (!thread_def_runs_at_load(nt, par, def)) return 0;
+  if (nt_kind(nt, def) == NK_CallNode && thread_prog_defines(nt, nt_str(nt, def, "name"))) return 0;
+  int a0;
+  const char *dm = nt_kind(nt, def) == NK_CallNode ? thread_define_call(nt, def, &a0) : NULL;
+  if (dm && thread_prog_defines(nt, dm)) return 0;
+  if (eval_call >= 0 && thread_prog_defines(nt, nt_str(nt, eval_call, "name"))) return 0;
+  if (thread_prog_defines(nt, "singleton_class")) return 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    /* (a constant named Thread that the program sets, `Thread = Other`, also names another class) */
+    if (k == NK_ConstantWriteNode && sp_streq(nt_str(nt, id, "name"), "Thread")) return 0;
+    if (k == NK_ConstantPathWriteNode) {
+      int t = nt_ref(nt, id, "target");
+      if (t >= 0 && sp_streq(nt_str(nt, t, "name"), "Thread")) return 0;
+    }
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int cp = nt_ref(nt, id, "constant_path");
+    if (cp < 0 || !sp_streq(nt_str(nt, cp, "name"), "Thread")) continue;
+    /* (`class App::Thread`, or `class Thread` inside another class or module; `class ::Thread` is the builtin) */
+    if (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0) return 0;
+    if (nt_kind(nt, cp) == NK_ConstantPathNode) continue;
+    for (int q = par[id]; q >= 0; q = par[q])
+      if (nt_is_class_or_mod_kind(nt_kind(nt, q))) return 0;
+  }
+  return 1;
+}
 static int thread_start_def_on_thread(Compiler *c, const int *par, int def) {
   const NodeTable *nt = c->nt;
-  int dr = nt_ref(nt, def, "receiver");
-  if (dr >= 0) dr = nt_def_receiver(nt, dr);
-  if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) {
-    const char *rn = top_level_const_name(nt, dr);
-    return rn && sp_streq(rn, "Thread");
+  int dr = nt_ref(nt, def, "receiver"), sing, form = nt_kind(nt, def) == NK_CallNode;
+  if (form) {
+    int a0;
+    const char *dm = thread_define_call(nt, def, &a0);
+    if (!dm) return 0;
+    /* (a receiverless define_method or alias_method, read as before; every other define call is a newer form) */
+    const char *cn = nt_str(nt, def, "name");
+    int older = dr < 0 && cn && !sp_streq(cn, "send") && !sp_streq(cn, "__send__") && !sp_streq(cn, "public_send") &&
+                !is_define_singleton_method_name(dm);
+    if (!older && !thread_new_form_ok(c, par, def, -1)) return 0;
+    sing = is_define_singleton_method_name(dm);   /* `define_singleton_method` defines where `def self.x` does */
+    if (dr >= 0 && nt_kind(nt, nt_paren_single(nt, dr)) != NK_SelfNode)
+      return sing ? thread_const_node(nt, dr) : thread_singleton_class_node(nt, dr);
+  } else {
+    if (dr >= 0) dr = nt_def_receiver(nt, dr);
+    if (dr >= 0 && nt_kind(nt, dr) != NK_SelfNode) return thread_const_node(nt, dr);
+    sing = dr >= 0;   /* `def self.x` names the body's class; a bare def, only under its `class << self` */
   }
-  int sing = dr >= 0;   /* `def self.x` names the body's class; a bare def, only under its `class << self` */
   for (int p = par[def]; p >= 0; p = par[p]) {
     NodeKind k = nt_kind(nt, p);
     if (k == NK_DefNode) return 0;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
+      int call = par[p], r = nt_ref(nt, call, "receiver");
+      const char *cn = nt_str(nt, call, "name");
+      if (!is_eval_exec_family(cn)) continue;
+      /* (a receiverless or self eval in a body runs on that body's class: read on, as before) */
+      if (r < 0 || nt_kind(nt, nt_paren_single(nt, r)) == NK_SelfNode) continue;
+      /* (an eval block sets self, and a class_eval the definee, to its receiver: one on another target ends the
+         search, as the def defines there) */
+      if (!thread_new_form_ok(c, par, def, call)) return 0;
+      if (is_class_eval_family(cn)) {
+        /* (a bare def in Thread.singleton_class's, a `def self.x` in Thread's) */
+        if (thread_singleton_class_node(nt, r)) return !sing;
+        if (thread_const_node(nt, r)) return sing;
+        return 0;
+      }
+      /* (a def in Thread.instance_eval defines on Thread's singleton class, bare or `def self.x`; a define call
+         there is left out, as the later passes do not define it) */
+      return thread_const_node(nt, r) && !form;
+    }
     if (k == NK_SingletonClassNode) {
       /* This check runs before LW_PAREN_OPERANDS. */
       int ex = nt_paren_single(nt, nt_ref(nt, p, "expression"));
       if (sing) return 0;
-      if (nt_kind(nt, ex) != NK_SelfNode) {
-        const char *rn = top_level_const_name(nt, ex);
-        return rn && sp_streq(rn, "Thread");
-      }
+      if (nt_kind(nt, ex) != NK_SelfNode) return thread_const_node(nt, ex);
       sing = 1;
       continue;
     }
@@ -20271,13 +20395,8 @@ static const char *thread_start_def_name(const NodeTable *nt, int id) {
   NodeKind k = nt_kind(nt, id);
   if (k == NK_DefNode) return nt_str(nt, id, "name");
   if (k == NK_AliasMethodNode) return vis_arg_name(nt, nt_ref(nt, id, "new_name"));
-  if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || (!is_alias_method_name(nm) && !is_define_method_name(nm))) return NULL;
-    int n = 0;
-    const int *args = nt_call_args(nt, id, &n);
-    if (n > 0) return vis_arg_name(nt, args[0]);
-  }
+  int a0;
+  if (k == NK_CallNode && thread_define_call(nt, id, &a0)) return vis_arg_name(nt, a0);
   return NULL;
 }
 int desugar_thread_start_gate(Compiler *c, LowerCtx *lc) {

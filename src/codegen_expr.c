@@ -1673,9 +1673,10 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
          poly/unknown) is a raise-all returning sp_RbVal; into a pointer-backed
          slot, keep the raise for effect but yield the slot's typed NULL so the
          assignment compiles -- the raise aborts before the NULL is reached
-         (#2457). */
+         (#2457). So is one behind the statements of a receiver in
+         parentheses, `(a; b).map { }`. */
       const char *ivtxt = vval.p ? vval.p : "";
-      if (emitted_no_method(ivtxt) ||
+      if (emitted_no_method(ivtxt) || text_diverges(ivtxt) ||
           strncmp(ivtxt, "(sp_raise_cls(", 14) == 0) {
         Buf w; memset(&w, 0, sizeof w);
         buf_printf(&w, "(%s, %s)", ivtxt, default_value_from_compiler(c, t));

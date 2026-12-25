@@ -7172,6 +7172,7 @@ static void cf_collect_exec(CF *f) {
   int procs = 0;
   for (int changed = 1; changed; ) {
     changed = 0;
+    int cext_free = -1;   /* (cf_cext_execs reads exec_esc, which a pass may grow: asked again the next) */
     NT_FOREACH_KIND(nt, NK_BlockArgumentNode, id) {
       int e = nt_ref(nt, id, "expression");
       if (e >= 0 && nt_kind(nt, e) == NK_SymbolNode) continue;
@@ -7189,12 +7190,15 @@ static void cf_collect_exec(CF *f) {
     NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
       int mi = cf_owner_def(f, id, 1, NULL);
       if (mi < 0 || f->exec_esc[mi]) continue;
-      /* (a C extension's method hands its block to the C, which calls it with the block's own self where the
-         host is closed and calls no instance_exec or kin by name) */
-      if (cext_scope(c, mi) && cext_host_closed(c) && !cf_cext_execs(f)) continue;
       Scope *m = &c->scopes[mi];
       const char *nm = nt_str(nt, id, "name");
       if (!m->blk_param || !m->blk_param[0] || !nm || !sp_streq(nm, m->blk_param)) continue;
+      /* (a C extension's method hands its block to the C, which calls it with the block's own self where the
+         host is closed and calls no instance_exec or kin by name; asked of a read of the block, once a pass) */
+      if (cext_scope(c, mi)) {
+        if (cext_free < 0) cext_free = cext_host_closed(c) && !cf_cext_execs(f);
+        if (cext_free) continue;
+      }
       int p = f->par ? f->par[id] : -1;
       if (p >= 0 && nt_kind(nt, p) == NK_BlockArgumentNode) continue;
       if (p >= 0 && nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id) {

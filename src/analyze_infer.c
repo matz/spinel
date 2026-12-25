@@ -5243,6 +5243,15 @@ TyKind infer_call(Compiler *c, int id) {
       answers = c->scopes[m].class_id >= 0 && !ty_is_unknown_or_void((TyKind)c->scopes[m].ret);
     if (answers) t = TY_POLY;
   }
+  /* a String, Integer or Float call whose name NilClass defines publicly
+     dispatches boxed at codegen (cplan_nil_scalar_reach -> emit_call_reboxed),
+     so its return type must be TY_POLY to hold NilClass's answer and keep
+     emit_poly_builtin_default_at aligned with the TY_POLY-receiver default. */
+  if (!an_builtin_only && !ty_is_untyped(t) && t != TY_VOID) {
+    int nrv = nt_ref(c->nt, id, "receiver");
+    if (nrv >= 0 && cplan_nil_scalar_target(c, id, cplan_call_name(c->nt, id), infer_type(c, nrv)) >= 0)
+      t = TY_POLY;
+  }
   /* a Class value the boxed receiver holds answers by its class method of
      the name, which the dispatch arms ahead of the builtin's shortcut
      (cplan_cls_value_arm): the slot holds that answer too */
@@ -12830,17 +12839,42 @@ static int infer_regexp_call(Compiler *c, int id, const NodeTable *nt, const cha
 }
 
 /* A query on a class constant (a Struct class's members and keyword_init?, Math.sqrt, the try_converts) and the container-read pre-arms (infer_call_inner's rules, in their order) */
-/* Does every cover? a class of the program's own defines, among those the
-   receiver of call `id` may hold, answer a truth value? One not known yet
-   counts, as the fixpoint widens it once it is. */
-static int user_cover_answers_bool(Compiler *c, int id) {
+/* Does every method (instance or class) or ivar reader of name `nm` that the
+   receiver of call `id` may dispatch to answer `want`? Yields check both the
+   method and its proc form (called by poly dispatch); unknown method returns
+   count as compatible so the fixpoint can widen once settled, whereas an ivar
+   reader must already match `want` (an unset ivar is boxed). */
+static int user_scope_answers_ty(Compiler *c, int mi, TyKind want) {
+  if (mi < 0 || mi >= c->nscopes) return 1;
+  IMEMO_DEP_SCOPE(mi);
+  TyKind r = (TyKind)c->scopes[mi].ret;
+  if (r != want && !(r == TY_UNKNOWN && g_infer_optimistic)) return 0;
+  if (c->scopes[mi].yields) {
+    int pf = scope_proc_form_of(c, mi);
+    if (pf < 0) return 0;
+    IMEMO_DEP_SCOPE(pf);
+    TyKind pfr = (TyKind)c->scopes[pf].ret;
+    if (pfr != want && !(pfr == TY_UNKNOWN && g_infer_optimistic)) return 0;
+  }
+  return 1;
+}
+static int user_cands_answer_ty(Compiler *c, int id, const char *nm, TyKind want) {
+  if (an_builtin_only) return 1;
   int n = 0;
-  const char *nm = "cover?";
   const PolyCand *pcs = comp_poly_candidates_at(c, id, nm, &n);
   for (int i = 0; i < n; i++) {
-    if (pcs[i].native || pcs[i].mi < 0) continue;
-    TyKind r = (TyKind)c->scopes[cplan_cand_target(c, id, nm, &pcs[i], 0)].ret;
-    if (r != TY_BOOL && r != TY_UNKNOWN) return 0;
+    if (!an_poly_class_live(c, pcs[i].cls)) continue;
+    if (pcs[i].native && comp_native_binding_class(c, pcs[i].cls, nm) >= 0) return 0;
+    if (pcs[i].mi >= 0) {
+      if (!user_scope_answers_ty(c, cplan_cand_target(c, id, nm, &pcs[i], 0), want)) return 0;
+    } else if (pcs[i].rdcls >= 0) {
+      if (an_reader_ret(c, pcs[i].cls, pcs[i].rdcls, nm) != want) return 0;
+    }
+  }
+  int cn = 0;
+  const PolyCand *ccs = comp_cmethod_candidates_at(c, id, nm, &cn);
+  for (int i = 0; i < cn; i++) {
+    if (!user_scope_answers_ty(c, cplan_cand_target(c, id, nm, &ccs[i], CT_CMETHOD), want)) return 0;
   }
   return 1;
 }
@@ -12910,8 +12944,8 @@ static int infer_constant_query_call(Compiler *c, int id, const NodeTable *nt, c
     /* a Range answers a truth value, and so does a class of the program's
        own whose cover? does; one answering anything else ("odd", a boxed
        @v) is answered as it is, so the call is boxed */
-    if (sp_streq(name, "cover?")) { *out = user_cover_answers_bool(c, id) ? TY_BOOL : TY_POLY; return 1; }
-    if (sp_streq(name, "gcdlcm")) { *out = TY_POLY_ARRAY; return 1; }   /* a Bignum pair stays boxed (#4665) */
+    if (sp_streq(name, "cover?")) { *out = user_cands_answer_ty(c, id, "cover?", TY_BOOL) ? TY_BOOL : TY_POLY; return 1; }
+    if (sp_streq(name, "gcdlcm")) { *out = user_cands_answer_ty(c, id, "gcdlcm", TY_POLY_ARRAY) ? TY_POLY_ARRAY : TY_POLY; return 1; }   /* a Bignum pair stays boxed (#4665) */
     if (sp_streq(name, "sum") && nt_ref(nt, id, "block") < 0) { *out = TY_POLY; return 1; }
     if ((is_reduce_alias(name)) &&
         nt_ref(nt, id, "block") < 0 && infer_type(c, argv[0]) == TY_SYMBOL) { *out = TY_POLY; return 1; }

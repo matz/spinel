@@ -47445,6 +47445,10 @@ int desugar_builtin_scalar_calls(Compiler *c) {
        comes first, which keeps this call for its non-nil arm, desugar_nilable_object_nil_methods) */
     if ((rt == TY_BIGINT || ((rt == TY_INT || rt == TY_FLOAT) && nil_split_onum_name(name))) && !nt_int(nt, id, "nil_split_kept", 0) && name && nil_split_prog_name(c, id, name) &&
         nil_split_may_nil(c, recv, 0)) continue;
+    /* A String, Integer or Float call that may dispatch to NilClass's public
+       method (cplan_nil_scalar_target): keep the call intact so inference
+       widens it to TY_POLY and emit_call_reboxed dispatches nil to NilClass. */
+    if (name && cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), rt) >= 0) continue;
     int cargc = 0; nt_call_args(nt, id, &cargc);
     int ok = bx_recv_concrete(bx, rt) && !bx_bigint_direct(nt, bx, rt, name, cargc, copy);
     const char *cmp_cls = ok ? NULL : bx_cmp_own_class(c, id, bx, copy, recv, rt, name);
@@ -64684,7 +64688,7 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     nt_node_set_int(nt, keep, "nil_split_kept", 1);
     int rd = ast_lvar_read(nt, rn);
     int pa = ast_args(nt, &rd, 1);
-    int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "==", pa);
+    int pred = ast_call(nt, nt_new_node(nt, "NilNode"), "equal?", pa);
     nt_node_set_ref(nt, pred, "block", -1);
     nt_mark_builtin_call(nt, pred);   /* (the program's NilClass#== is no nil test) */
     nt_set_ignore_visibility(nt, pred, 1);   /* (nor is a private one's refusal) */

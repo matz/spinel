@@ -1609,6 +1609,12 @@ int poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, in
      entered it and had the member written into its bytes. */
   if (!cls0_cand2 && c->nclasses > 0 && kwh < 0 && splat_a < 0)
     cls0_cand2 = cplan_struct_aset(c, 0, name, argc);
+  /* An attr_reader on class 0 also takes a `case 0:` arm (for its arity check)
+     even when argc > 0; guard the switch key so boxed scalars do not alias it. */
+  if (!cls0_cand2 && c->nclasses > 0 &&
+      (c->classes[0].instantiated || class_is_prim_reopen(c, 0)) &&
+      call_attr_target(c, call, 0, name, CT_ATTR, NULL))
+    cls0_cand2 = 1;
   return cls0_cand2;
 }
 
@@ -2631,6 +2637,7 @@ int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const P
       char nv[64]; snprintf(nv, sizeof nv, "sp_poly_int_digits(_t%d, 10)", tv);
       buf_printf(b, " default: _t%d = ", tr);
       if (ret == TY_POLY) emit_boxed_text(c, TY_INT_ARRAY, nv, b);
+      else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_IntArray_to_poly(%s)", nv);
       else buf_puts(b, nv);
       buf_puts(b, "; break;");
       obj_default_done = 1;
@@ -3200,7 +3207,9 @@ void poly_specials_n(Compiler *c, int id, const char *name, int argc, const int 
   TyKind cvr = repr_as_ty(c, id);
   int is_cover = sop == SPN_COVER && argc == 1 &&
                  (!cplan_recv_user_defines(c, name) || cvr == TY_BOOL || cvr == TY_POLY);
-  int is_gcdlcm = sop == SPN_GCDLCM && argc == 1 && !cplan_recv_user_defines(c, name);
+  int is_gcdlcm = sop == SPN_GCDLCM && argc == 1 &&
+                  !cplan_recv_user_defines(c, name) && !user_defines_or_reads(c, name) &&
+                  cvr == TY_INT_ARRAY;
   /* try_convert on a class known only at run time: a constant receiver
      has its typed emitter, but `[Array, 0][0].try_convert(x)` reached no
      arm at all and the call lowered to the unresolved-method raise. The
@@ -5251,7 +5260,9 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
          alone, which is every program where the colliding class's own
          arity keeps it out of the candidate set. */
       if (SP_NUM_ARM[ai].kind == NPA_PAIR &&
-          ret != TY_POLY && ret != TY_POLY_ARRAY && ret != TY_INT_ARRAY)
+          ret != TY_POLY &&
+          (SP_NUM_ARM[ai].box_as != TY_UNKNOWN ? ret != SP_NUM_ARM[ai].box_as
+                                               : (ret != TY_POLY_ARRAY && ret != TY_INT_ARRAY)))
         buf_printf(b, " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); break;", name, tv);
       else {
         buf_printf(b, " _t%d = ", tr);
@@ -5276,6 +5287,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
             break;
           case NPA_INT_ARRAY:
             if (ret == TY_POLY) emit_boxed_text(c, TY_INT_ARRAY, gv9, b);
+            else if (ret == TY_POLY_ARRAY) buf_printf(b, "sp_IntArray_to_poly(%s)", gv9);
             else buf_puts(b, gv9);
             break;
           case NPA_BOOL:

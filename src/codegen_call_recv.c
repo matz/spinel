@@ -20897,7 +20897,21 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          The inference answered these boxed (pred, pow, ceildiv, gcd, lcm) or as
          the fitting kind (digits, gcdlcm) in infer_poly_call. */
       if (nt_ref(nt, id, "block") < 0 && !user_defines_or_reads(c, name)) {
-        int has_user = 0;
+        int has_cmeth = 0;
+        if (!g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id &&
+            cplan_boxed_cmethod(c, id, name)) {
+          CMethodArms cm = cplan_boxed_cmethods(c, id, name, argc, argv);
+          has_cmeth = cm.n > 0 || cm.has_accessor;
+          free(cm.arm);
+        }
+        int is_gcdlcm = sp_streq(name, "gcdlcm");
+        TyKind rt = repr_as_ty(c, id);
+        int rt_boxed = rt == TY_POLY || rt == TY_UNKNOWN;
+        int rt_ok = is_gcdlcm       ? (rt == TY_POLY_ARRAY || rt_boxed) :
+                    arm->flag == 3  ? (rt == TY_INT_ARRAY || rt == TY_POLY_ARRAY || rt_boxed) :
+                    arm->flag >= 4  ? (rt == TY_BOOL || rt_boxed) :
+                                      rt_boxed;
+        int has_user = has_cmeth || !rt_ok;
         for (int kk = 0; kk < c->nclasses && !has_user; kk++)
           if (comp_poly_arm_defines_n(c, kk, name, argc)) has_user = 1;
         if (!has_user) {
@@ -20907,18 +20921,28 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
             buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ", "); emit_boxed(c, argv[1], b); buf_puts(b, ")");
           }
           else if (arm->flag >= 4) {
+            if (rt_boxed) buf_puts(b, "sp_box_bool(");
             buf_puts(b, "sp_poly_int_bits_test("); emit_boxed(c, recv, b); buf_puts(b, ", ");
             emit_boxed(c, argv[0], b);
             buf_printf(b, ", %d)", (int)(arm->flag - 4));
+            if (rt_boxed) buf_puts(b, ")");
           }
           else if (arm->flag == 3) {
+            if (rt_boxed) buf_puts(b, "sp_box_int_array(");
+            else if (rt == TY_POLY_ARRAY) buf_puts(b, "sp_IntArray_to_poly(");
             buf_puts(b, "sp_poly_int_digits("); emit_boxed(c, recv, b); buf_puts(b, ", ");
             if (argc == 1) emit_to_int_expr(c, argv[0], b); else buf_puts(b, "10");
             buf_puts(b, ")");
+            if (rt_boxed || rt == TY_POLY_ARRAY) buf_puts(b, ")");
           }
           else if (arm->flag == 0) { buf_printf(b, "%s(", arm->fn); emit_boxed(c, recv, b); buf_puts(b, ")"); }
-          else { buf_printf(b, "%s(", arm->fn); emit_boxed(c, recv, b);
-                 buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")"); }
+          else {
+            int box_arr = is_gcdlcm && rt_boxed;
+            if (box_arr) buf_puts(b, "sp_box_poly_array(");
+            buf_printf(b, "%s(", arm->fn); emit_boxed(c, recv, b);
+            buf_puts(b, ", "); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+            if (box_arr) buf_puts(b, ")");
+          }
           /* each of these but a lone pow's takes its operands as C arguments */
           if (!(arm->flag == 2 && argc == 1)) c->args_in_call = recv;
           return 1;

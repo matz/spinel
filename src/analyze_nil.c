@@ -2227,6 +2227,12 @@ static void nf_calls(NF *f, int **yields, int *nyields) {
         nf_bind_params(f, id, k, av, an);
       }
     }
+    else if (r >= 0 && an > 0) {
+      /* a String, Integer or Float call that may rebox to NilClass's method
+         binds its arguments into NilClass's method too */
+      int nmi = cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), comp_ntype(c, r));
+      if (nmi >= 0) nf_bind_params(f, id, nmi, av, an);
+    }
     /* an attr writer: its ivar */
     const char *base = NULL;
     if (mi < 0 && an == 1 && r >= 0 && ty_is_object(comp_ntype(c, r)) && (base = setter_base(cn)) != NULL) {

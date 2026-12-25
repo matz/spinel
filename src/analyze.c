@@ -43946,6 +43946,11 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
         int bci = bcn >= 0 ? comp_core_class(c, bcn) : -1;
         int bmi = bci >= 0 ? call_target(c, id, bci, nt_str(nt, id, "name"), CT_OWN, NULL) : -1;
         if (bmi >= 0) mi = bmi;
+        /* ... and a public NilClass method a nullable String, Integer or Float
+           receiver may dispatch to at run time (cplan_nil_scalar_reach): its
+           parameters take the nil an argument can carry too */
+        int nmi = cplan_nil_scalar_target(c, id, cplan_call_name(nt, id), rt);
+        if (nmi >= 0) changed |= mark_nullable_params_of_call(c, id, nmi);
       }
       /* `W.new(k)` binds initialize's parameters, and `W.build(k)` a class
          method's: neither receiver is an instance, so the arm above cannot

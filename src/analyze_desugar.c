@@ -4338,6 +4338,21 @@ static int tpo_stmt_of(const NodeTable *nt, int st) {
   return st;
 }
 
+/* The statements of the block a top-level statement's receiverless call holds (`describe "x" do def helper ... end`),
+   whose defs are top-level defs as one in an `if` is; -1 for any other statement, and for a call that runs its block
+   on another self or keeps it as a method's body */
+static int tpo_block_stmts(const NodeTable *nt, int st) {
+  static const char *const rebinds[] = { "instance_eval", "instance_exec", "class_eval", "class_exec", "module_eval",
+                                         "module_exec", "define_method", "define_singleton_method", "refine", NULL };
+  if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return -1;
+  int blk = nt_ref(nt, st, "block");
+  const char *nm = nt_str(nt, st, "name");
+  if (!nm || blk < 0 || nt_kind(nt, blk) != NK_BlockNode) return -1;
+  for (int i = 0; rebinds[i]; i++) if (sp_streq(nm, rebinds[i])) return -1;
+  int body = nt_ref(nt, blk, "body");
+  return body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? body : -1;
+}
+
 static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top_body,
                            TpoEntry **ents, int *nent, int *cap) {
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return;
@@ -4439,6 +4454,14 @@ static void tpo_scan_stmts(const NodeTable *nt, int stmts, int *sect, int in_top
       *sect = saved;
       continue;
     }
+    int inner = tpo_block_stmts(nt, st);
+    if (inner >= 0) {
+      int s2 = BVIS_PRIVATE;
+      tpo_scan_expr(nt, nt_ref(nt, st, "arguments"), 0, ents, nent, cap);
+      tpo_scan_expr(nt, nt_ref(nt, nt_ref(nt, st, "block"), "parameters"), 0, ents, nent, cap);
+      tpo_scan_stmts(nt, inner, &s2, 0, ents, nent, cap);
+      continue;
+    }
     tpo_scan_expr(nt, st, 0, ents, nent, cap);
   }
 }
@@ -4530,7 +4553,14 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
       int ec = nt_ref(nt, st, "else_clause");
       if (ec >= 0) tpo_mark_self_stmts(nt, nt_ref(nt, ec, "statements"), 0, ents, nent, visited);
     }
-    else tpo_mark_late_refs(nt, st, ents, nent);
+    else {
+      int inner = tpo_block_stmts(nt, st);
+      if (inner >= 0) {
+        tpo_mark_late_refs(nt, nt_ref(nt, st, "arguments"), ents, nent);
+        tpo_mark_self_stmts(nt, inner, 0, ents, nent, visited);
+      }
+      else tpo_mark_late_refs(nt, st, ents, nent);
+    }
   }
 }
 
@@ -4866,6 +4896,10 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
       int ec = nt_ref(nt, st, "else_clause");
       if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(nt, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
       *sect = saved;
+    }
+    else {
+      int inner = tpo_block_stmts(nt, st), s2 = BVIS_PRIVATE;
+      if (inner >= 0) changed |= tpo_rewrite_stmts(nt, inner, &s2, 0, ents, nent);
     }
   }
   /* (a list's value is its last statement's, the def's name, which the reopening of Object around it does not answer

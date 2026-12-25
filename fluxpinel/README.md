@@ -274,6 +274,8 @@ xpin: built plug with the interpreter for those 2 places in 29.3 s
   that the interpreter runs a small part of it.
 - [docs/targets.md](docs/targets.md) has the results and the numbers
   of the target apps.
+- [docs/work_items.md](docs/work_items.md) has the work items and the
+  points to decide later.
 
 `--with-irb` puts IRB in the binary with the interpreter. The binary runs
 the program as before. With `--irb` as its first argument, it loads the

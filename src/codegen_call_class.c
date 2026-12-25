@@ -2403,8 +2403,12 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
           int flagged = const_has_flag(cgv);
           if (flagged) {
             const char *cgq = cg_rk >= 0 && !is_object_root(c->classes[cg_rk].name) ? class_ruby_name(c, cg_rk) : NULL;
-            buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
-                       cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
+            if (g_cget_cls >= 0)
+              buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d))))), ",
+                         cg_key, cg_qm, g_cget_cls);
+            else
+              buf_printf(b, "((cst_%s__set ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s%s%s\")), ",
+                         cg_key, cgq ? cgq : "", cgq ? "::" : "", cg_qm);
           }
           if (cgv && cgh.r.handle && !native_handle_wanted(c, id)) str_read_named_handle(b, "cst_", cg_key);
           else buf_printf(b, "cst_%s", cg_key);
@@ -2472,7 +2476,9 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
       /* stage the receiver (the module const_get was sent to) so #receiver is
          it, not nil; #name is recovered from the message (#3034) */
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
-      buf_puts(b, "), sp_exc_stage_recv("); emit_boxed(c, recv, b);
+      buf_puts(b, "), sp_exc_stage_recv(");
+      if (g_cget_cls >= 0) buf_printf(b, "sp_box_class(_t%d)", g_cget_cls);
+      else emit_boxed(c, recv, b);
       buf_puts(b, "), ");
       if (!const_initial_ok(cg_qm)) { emit_const_wrong_name_stage(c, argv[0], cg_qm, 0, b); buf_puts(b, ", "); }
       buf_puts(b, "sp_raise_cls(\"NameError\", ");
@@ -2491,7 +2497,9 @@ static int emit_const_get_call(Compiler *c, int id, Buf *b, int recv, int argc, 
             (is_builtin_class_name(rcv_nm) || is_builtin_module_name(rcv_nm))) qn = rcv_nm;
         /* a reopened Object is a class of the program, but its constants are
            the top-level ones, named unqualified (#9468) */
-        if (qn && !sp_streq(qn, "Object")) {
+        if (g_cget_cls >= 0)
+          buf_printf(b, "sp_sprintf(\"uninitialized constant %%s::%s\", sp_class_val_name(sp_box_class(_t%d)))", cg_qm, g_cget_cls);
+        else if (qn && !sp_streq(qn, "Object")) {
           buf_printf(b, "\"uninitialized constant %s::%s\"", qn, cg_qm);
         }
         else {
@@ -4472,6 +4480,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
+      if (emit_reopened_new_arm(c, id, ci, argc, atmp, 1, 0, rt2, kv, b)) continue;
       if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
       if (emit_new_vis_arm(c, id, ci, 0, b)) continue;
       if (ctor_block_arm_refused(c, id, ci)) { ctor_block_refused_arm(c, id, ci, 0, b); continue; }
@@ -4514,6 +4523,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     char kv[24]; snprintf(kv, sizeof kv, "_t%d", kt);
     CtorArityArms aerr = {0};
     for (int ci = 0; ci < c->nclasses; ci++) {
+      if (emit_reopened_new_arm(c, id, ci, 0, NULL, 1, 0, rt2, kv, b)) continue;
       if (is_builtin_reopen(c->classes[ci].name)) continue;
       /* A MODULE has no `new`, and no constructor is emitted for one: giving it
          an arm called an sp_<Module>_new that nothing defines, and the program
@@ -4698,6 +4708,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     for (int ci = 0; ci < c->nclasses; ci++) {
       /* a class of the program's the receiver may hold (not one its fact
          says it never is: `k < Base ? k : nil`) */
+      if (emit_reopened_new_arm(c, id, ci, argc, atmp, 1, 0, rt2, kv, b)) continue;
       if (!cplan_new_arm_class(c, recv, ci)) continue;
       const unsigned char *only = poly_new_only_for(id);
       if (only && !only[ci]) continue;
@@ -4812,7 +4823,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
   if (recv >= 0 && sp_streq(name, "allocate")) {
     int oc = allocate_on_own_class(c, id);
     if (oc >= 0 && c->classes[oc].is_native_class)
-      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.");
+      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.");
     if (oc >= 0 && !class_is_exc_subclass(c, oc)) { emit_own_class_alloc(c, id, oc, b); return 1; }
   }
   if (recv >= 0 && sp_streq(name, "allocate") && argc == 0 && repr_as_ty(c, recv) == TY_CLASS &&
@@ -4834,7 +4845,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
     /* a native struct's class has no pool for allocate to draw from: the
        C named one and did not build */
     if (acid >= 0 && c->classes[acid].is_native_class)
-      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.");
+      unsupported_feature(c, id, "Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.");
     if (acid >= 0) {
       char rcb[256];
       emit_obj_alloc_expr(c, acid, ctor_recv_rtid(c, acid, recv, rcb, sizeof rcb), b);
@@ -6718,6 +6729,13 @@ static void emit_cls_value_nomethod(Compiler *c, int id, int recv, const char *s
   TyKind rt = repr_as_ty(c, id);
   if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
+}
+/* A builtin's class method in a form no arm of the split took, on a class value (cplan_cls_value_builtin_untaken) */
+int emit_call_cls_value_untaken(Compiler *c, int id, Buf *b) {
+  const char *name = nt_str(c->nt, id, "name");
+  if (!cplan_cls_value_builtin_untaken(c, id, name)) return 0;
+  emit_cls_value_nomethod(c, id, nt_ref(c->nt, id, "receiver"), NULL, name, b);
+  return 1;
 }
 /* Where `id` stands under `root`: 0 not there (a copy's node, an include's or
    an extend's, stands elsewhere), 1 reached as root runs, 2 in the body of a
@@ -8850,7 +8868,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     if (rt == TY_RANDOM) {
       const CallPlan pl = cplan_user(c, id);
       if (pl.mi >= 0 && pl.via == UC_REOPEN && pl.dispatch == CP_DIRECT &&
-          pl.owner_ci == comp_core_class(c, CORE_RANDOM)) {
+          pl.owner_ci == comp_core_class(c, CORE_RANDOM) &&
+          !runs_before_each_def(c, id, pl.owner_ci, name)) {
         int mi = pl.mi, ci = pl.owner_ci;
         if (emit_reopen_block_call(c, id, recv, mi, NULL, b)) return 1;
         if (g_plan_check) ucall_observe(c, id, mi, ci, 0);

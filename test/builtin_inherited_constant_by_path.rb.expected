@@ -1,0 +1,33 @@
+uninitialized constant Integer::Q
+4
+4
+4
+4
+3
+3
+:nested
+:deep
+"constant"
+nil
+4
+6
+2
+true
+1
+7
+4
+"io"
+8
+8
+9
+9
+"path"
+:mixed
+:rooted
+:sent
+:late
+"none"
+4
+[2, 4, "constant", 3]
+10
+uninitialized constant String::Q

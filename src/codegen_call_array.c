@@ -1241,7 +1241,14 @@ int emit_op_array_nmin(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, " (void)sp_PolyArray_nmin(%s(_t%d), _t%d, %d);",
                  rt == TY_INT_ARRAY ? "sp_IntArray_to_poly" : "sp_FloatArray_to_poly", t, tn, want_max);
     }
-    buf_printf(b, " _t%d = sp_%sArray_sort(_t%d); SP_GC_ROOT(_t%d);", t, k, t, t);
+    /* (a String Array holding nil too; its sort would raise for none of
+       them, which compares nothing) */
+    if (rt == TY_STR_ARRAY)
+      buf_printf(b, " if (sp_StrArray_has_nil(_t%d)) (void)sp_PolyArray_nmin(sp_StrArray_to_poly_handles(_t%d), _t%d, %d);"
+                    " _t%d = _t%d ? sp_StrArray_sort(_t%d) : sp_StrArray_new(); SP_GC_ROOT(_t%d);",
+                 t, t, tn, want_max, t, tn, t, t);
+    else
+      buf_printf(b, " _t%d = sp_%sArray_sort(_t%d); SP_GC_ROOT(_t%d);", t, k, t, t);
     if (want_max) buf_printf(b, " sp_%sArray_reverse_bang(_t%d);", k, t);
     buf_printf(b, " sp_%sArray_slice(_t%d, 0, _t%d); })", k, t, tn);
     return 1;

@@ -404,7 +404,8 @@ int infer_numeric_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   /* clamp(Float range): the clamped-to bound keeps its Float class; the result
      is boxed (Float, or Int for an in-range Int receiver) -> poly. */
   if ((ty_is_int_or_float(rt)) && sp_streq(name, "clamp") && argc == 1 &&
-      comp_ntype(c, argv[0]) == TY_FLOAT_RANGE) { *out = TY_POLY; return 1; }
+      (comp_ntype(c, argv[0]) == TY_FLOAT_RANGE ||
+       comp_ntype(c, argv[0]) == TY_TIME_RANGE || comp_ntype(c, argv[0]) == TY_STR_RANGE)) { *out = TY_POLY; return 1; }
   /* round(n, half:) with a count that may be negative may pass the word, as
      the keyword-less round does: a boxed Integer or Bignum (sp_int_round_half) */
   if (rt == TY_INT && sp_streq(name, "round") && nt_argv_kwh(nt, argv, argc) >= 0)

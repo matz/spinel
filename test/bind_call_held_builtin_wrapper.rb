@@ -20,3 +20,10 @@ def blk = (puts "blk"; proc { |x| x * 2 })
 u = [Array.instance_method(:map), 1][0]
 p u.bind_call([1, 2], &blk)
 p u.bind_call([1, 2]) { |x| x + 1 }
+# (a held Kernel#method is an explicit error, never nil)
+k = [Kernel.instance_method(:method), 1][0]
+begin
+  p k.bind_call(5, :succ).call == 6
+rescue NotImplementedError
+  p true
+end

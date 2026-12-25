@@ -1904,6 +1904,8 @@ static const BuiltinOp bop_rows[] = {
   { TY_TIME, "-",         1,   1, BF_ANY, TY_TIME,       BOPE_TEMPLATE, "sp_time_add($r, -(sp_float)($e0))", TY_UNKNOWN },
   { TY_TIME, "-",          0, 127, BF_ANY, TY_TIME,       BOPE_NONE },
   { TY_TIME, "clamp",      2,   2, BF_ANY, TY_TIME,       BOPE_NONE },  /* self or a bound */
+  { TY_TIME, "clamp",      1,   1, BF_ANY, TY_TIME,       BOPE_TEMPLATE,
+    "({ sp_RbVal _t$t = sp_box_time($r); SP_GC_ROOT_RBVAL(_t$t); sp_time_clamped(sp_poly_clamp_range_box(_t$t, $b0)); })", TY_UNKNOWN },
   { TY_TIME, "to_a",       0,   0, BF_ANY, TY_POLY_ARRAY, BOPE_NONE },
   { TY_TIME, "to_r",      0,   0, BF_ANY, TY_RATIONAL,   BOPE_TEMPLATE, "({ SP_TIME_TMP(_t$t) = $r; sp_time_to_r_v(_t$t); })", TY_UNKNOWN },
   { TY_TIME, "floor",     0,   0, BF_ANY, TY_TIME,       BOPE_TEMPLATE, "sp_time_round_to($r, 0, 0)", TY_UNKNOWN },  /* ndigits 0: whole seconds (#3089) */

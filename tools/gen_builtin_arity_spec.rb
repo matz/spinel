@@ -193,8 +193,8 @@ CLASS_TARGETS = {
                   uid gid euid egid setproctitle times spawn waitpid2 wait2 wait waitpid
                   exec last_status],
   "Module"  => %w[nesting],
-  "Regexp"  => %w[new escape quote try_convert last_match union],
-  "Random"  => %w[new rand srand bytes new_seed urandom],
+  "Regexp"  => %w[new compile escape quote try_convert last_match union linear_time? timeout],
+  "Random"  => %w[new rand srand bytes new_seed urandom random_number],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],
   "Kernel"  => %w[format sprintf Integer Float String Array Hash Rational Complex
                   throw catch raise fail rand srand caller lambda proc binding block_given?

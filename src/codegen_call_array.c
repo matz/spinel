@@ -2408,10 +2408,16 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
   char go[64];
   if (qa->kind == QK_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
   else snprintf(go, sizeof go, "_t%d < %d", tcnt, qa->str_limit);
+  /* `Klass === element`: a class's own class method `===` answers first (sp_poly_case_eq asks
+     sp_cmeth_eqq_hook), as a `when Klass` and grep ask it; else the is_a? test */
+  const char *test = class_value_may_own_eqq(c, argv[0]) ? "sp_poly_case_eq(sp_box_class(_t%d), sp_poly_each_elem(_t%d, _t%d))"
+                                                       : NULL;
   buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
-                " if (sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)) _t%d++; ",
-             tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tc2, tcnt);
+                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d) if (",
+             tn, tcnt, ti, go, ti, ta, ti, tn);
+  if (test) buf_printf(b, test, tc2, ta, ti);
+  else buf_printf(b, "sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)", ta, ti, tc2);
+  buf_printf(b, ") _t%d++; ", tcnt);
   if (an_program_sees_close(c)) buf_printf(b, "sp_poly_walk_close(_t%d); ", ta);
   if (qa->kind == QK_ALL) buf_printf(b, "_t%d == _t%d; })", tcnt, tn);
   else buf_printf(b, "_t%d %s; })", tcnt, qa->cmp_op);

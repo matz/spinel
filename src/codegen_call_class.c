@@ -6982,6 +6982,9 @@ static int some_class_own_cmethod_eqq(Compiler *c, int row) {
   return 0;
 }
 
+/* See codegen_internal.h. */
+int class_value_may_own_eqq(Compiler *c, int row) { return some_class_own_cmethod_eqq(c, row); }
+
 /* `<class value> === subject` where a class has its own class method `===`: a switch on the class value clv (the
    node recv) whose arm for each such class calls the method with sref (of type at, oref its sp_oint when it may
    be nil), into `_r<r>`, and dflt for the other classes. pre comes before the switch. row: the operand of the

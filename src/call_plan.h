@@ -1128,6 +1128,8 @@ CplanStringValue cplan_string_value(Compiler *c, int id);
 /* Object's fallback for receivers no class arm took. A rewritten
    builtin super bypasses the program method. Returns its scope or -1. */
 int cplan_object_default(Compiler *c, int id, const char *name);
+/* Does a builtin class with a row of its own, one a boxed value can be of, answer name ahead of Object? */
+int cplan_builtin_row_ahead(Compiler *c, int id, const char *name);
 /* Whether a reopening on Object or Kernel supplies a fallback for
    values outside the boxed builtin's domain. */
 int cplan_poly_root_override(Compiler *c, int id, const char *name);

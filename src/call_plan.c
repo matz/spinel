@@ -1487,6 +1487,10 @@ void cplan_root_ahead_free(Compiler *c) {
   free(c->root_ahead); c->root_ahead = NULL; c->nroot_ahead = c->croot_ahead = 0;
 }
 /* See call_plan.h. */
+int cplan_builtin_row_ahead(Compiler *c, int id, const char *name) {
+  return cplan_root_ahead(c, id, name)->nbi > 0;
+}
+/* See call_plan.h. */
 int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, int cap, int *nahead) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name"), *obj = core_class_name(CORE_OBJECT);

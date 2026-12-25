@@ -1873,15 +1873,17 @@ static TyKind splice_incoming_elem(Compiler *c, int id, int rhs) {
 /* A splice source of a kind decided at run time (`a[s, l] = v`, v boxed)
    that the class facts show may be a value the typed array's elements
    cannot take: a Symbol or a Float spliced into an Array of Integers is
-   one element of its own in CRuby, where the typed store raised. A source
-   the facts cannot bound, or one that can only be an Array (its elements
-   spliced in, as a typed one's are), nil or of the elements' own kind,
-   keeps the run-time check as before. */
+   one element of its own in CRuby, where the typed store raised. So may
+   a source the facts cannot bound: the run-time check raised for a String
+   out of a mixed Hash, which CRuby splices in. One that can only be an
+   Array (its elements spliced in, as a typed one's are), nil or of the
+   elements' own kind keeps the run-time check as before. */
 static int splice_boxed_foreign(Compiler *c, int v, TyKind elem) {
   const ClsSet *s = v >= 0 ? cls_fact_node(c, v) : NULL;
   /* (a builtin of a class the core table lacks may be any value; a set of
      every class bounds nothing, when the program has classes to bound) */
-  if (!s || s->all || cls_bk_has(s, CLS_BK_OTHER) || (c->cls_fact_ncls > 0 && cls_fact_unbounded(c, v))) return 0;
+  if (!s) return 0;
+  if (s->all || cls_bk_has(s, CLS_BK_OTHER) || (c->cls_fact_ncls > 0 && cls_fact_unbounded(c, v))) return 1;
   if (s->n > 0 || s->os) return 1;
   int own = elem == TY_INT ? CORE_INTEGER : elem == TY_FLOAT ? CORE_FLOAT : elem == TY_STRING ? CORE_STRING :
             elem == TY_SYMBOL ? CORE_SYMBOL : -1;
@@ -8774,6 +8776,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
       if (kt == TY_RANGE && !recv_hash_like(c, recv)) {
         is_splice = 1; vt = splice_incoming_elem(c, id, argv[1]);
         splice_arr = ty_is_array(infer_type(c, argv[1])) && vt != TY_POLY_ARRAY;
+        /* (a boxed source that may be no Array, as a[start, len] = v's below) */
+        if (vt == TY_POLY) {
+          TyKind st2 = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+          if (ty_is_array(st2) && st2 != TY_POLY_ARRAY && splice_boxed_foreign(c, argv[1], ty_array_elem(st2)))
+            vt = TY_POLY_ARRAY;
+        }
       }
       /* an empty [] / {} literal value carries no element type but is
          definite container evidence: treat it as poly so an int-keyed

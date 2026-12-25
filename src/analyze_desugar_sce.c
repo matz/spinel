@@ -6502,6 +6502,166 @@ int desugar_included_bare_builtin(Compiler *c, int body, const char *cn) {
   return changed;
 }
 
+/* The instance method names the program's exception classes and modules give, gathered once for the pass and
+   asked by name: `named` the classes' defs and Symbols (attr_reader, alias, define_method) and the modules'; `hidden` the names one of them passes to `private` or `protected`, `probed` those the program
+   calls under a `defined?`. */
+typedef struct { SpStrIntMap named, hidden, probed; int built; } ExcNames;
+static void exc_gather_hidden(const NodeTable *nt, int n, ExcNames *x) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ArrayNode) {
+    int en = 0; const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) exc_gather_hidden(nt, el[i], x);
+  }
+  else if (nt_is_str_or_sym_kind(k)) {
+    const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+    if (v) sp_strint_put_copy(&x->hidden, v, 1, 64);
+  }
+}
+static void exc_gather_probed(const NodeTable *nt, int n, ExcNames *x) {
+  if (n < 0) return;
+  const char *nm = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (nm) sp_strint_put_copy(&x->probed, nm, 1, 64);
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) exc_gather_probed(nt, ch, x);
+}
+/* the names under node n, short of a nested class or module */
+static void exc_gather_names(const NodeTable *nt, int n, ExcNames *x) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_module_body_kind(k)) return;
+  if (k == NK_DefNode) {
+    const char *dn = nt_str(nt, n, "name");
+    if (nt_ref(nt, n, "receiver") < 0 && dn) {
+      sp_strint_put_copy(&x->named, dn, 1, 64);
+    }
+    return;
+  }
+  if (k == NK_SymbolNode) {
+    const char *v = nt_str(nt, n, "value");
+    if (v) sp_strint_put_copy(&x->named, v, 1, 64);
+  }
+  const char *m = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (m && (sp_streq(m, "private") || sp_streq(m, "protected"))) {
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) exc_gather_hidden(nt, av[i], x);
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    exc_gather_names(nt, nt_ref_at(nt, n, j), x);
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++) exc_gather_names(nt, ids[q], x);
+  }
+}
+/* The exception classes are those whose written superclass is a builtin exception, and then, name by name,
+   those written under one of them. */
+static void exc_names_build(const NodeTable *nt, ExcNames *x) {
+  x->built = 1;
+  int n = nt->count, nq = 0;
+  int *queue = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), *next = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  SpStrIntMap under = { 0 };   /* superclass name -> the first class node written under it, plus one */
+  for (int m = 0; m < n; m++) {
+    if (nt_kind(nt, m) == NK_DefinedNode) exc_gather_probed(nt, m, x);
+    if (class_def_is_module(nt, m)) { exc_gather_names(nt, class_def_body(nt, m), x); continue; }
+    int sup = class_def_is_class(nt, m) ? class_def_super(nt, m) : -1;
+    const char *sn = sup >= 0 ? nt_str(nt, sup, "name") : NULL;
+    if (!sn) continue;
+    if (is_exc_name(sn)) queue[nq++] = m;
+    else {
+      next[m] = sp_strint_get(&under, sn, 0);
+      sp_strint_put_copy(&under, sn, m + 1, 64);
+    }
+  }
+  SpStrIntMap seen = { 0 };
+  for (int q = 0; q < nq; q++) {
+    int m = queue[q];
+    exc_gather_names(nt, class_def_body(nt, m), x);
+    const char *cn = class_def_name(nt, m);
+    if (!cn || sp_strint_get(&seen, cn, 0)) continue;
+    sp_strint_put_copy(&seen, cn, 1, 64);
+    for (int u = sp_strint_get(&under, cn, 0); u; u = next[u - 1]) queue[nq++] = u - 1;
+  }
+  sp_strint_free_owned(&under);
+  sp_strint_free_owned(&seen);
+  free(queue);
+  free(next);
+}
+/* Does an exception class of the program's, or a module, define instance method nm, so that `self.nm` calls it
+   as the bare call does? Not where `self.` may differ: a name whose visibility one of them changes or that stands
+   under a `defined?`, a name Object or Kernel defines, and an argument to a method of Exception's own. */
+static int exc_reopen_overridable(Compiler *c, ExcNames *x, const char *nm, int has_args) {
+  static const char *const own[] = { "==", "backtrace", "backtrace_locations", "cause", "detailed_message",
+    "exception", "full_message", "inspect", "message", "respond_to?", "set_backtrace", "to_s", NULL };
+  for (int i = 0; has_args && own[i]; i++)
+    if (sp_streq(nm, own[i])) return 0;
+  /* (a name Object or Kernel defines is not asked about on self) */
+  if (is_object_method_name(nm)) return 0;
+  if (!x->built) exc_names_build(c->nt, x);
+  if (sp_strint_get(&x->hidden, nm, 0) || sp_strint_get(&x->probed, nm, 0)) return 0;
+  return sp_strint_get(&x->named, nm, 0);
+}
+static int exc_bare_walk(Compiler *c, ExcNames *x, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  /* (a name under `defined?` stays bare: on self it asks the visibility too) */
+  if (nt_is_module_body_kind(k) || k == NK_DefNode || k == NK_DefinedNode) return 0;
+  int changed = 0, skip_blk = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    int blk = nt_ref(nt, n, "block");
+    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_block_self_call(rn, nm)) skip_blk = blk;
+    if (r < 0 && nm && exc_reopen_overridable(c, x, nm, nt_ref(nt, n, "arguments") >= 0)) {
+      int self = nt_new_node(nt, "SelfNode");
+      nt_node_set_int(nt, self, "node_line", nt_int(nt, n, "node_line", 0));
+      nt_node_set_int(nt, self, "node_file", nt_int(nt, n, "node_file", 0));
+      nt_node_set_int(nt, self, "node_col", nt_int(nt, n, "node_col", 0));
+      nt_set_self_receiver(nt, n, self);
+      changed = 1;
+    }
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (nt_ref_at(nt, n, j) != skip_blk) changed |= exc_bare_walk(c, x, nt_ref_at(nt, n, j));
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *src = nt_arr_at(nt, n, j, &an);
+    if (an <= 0) continue;
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)an);
+    memcpy(ids, src, sizeof(int) * (size_t)an);
+    for (int q = 0; q < an; q++) changed |= exc_bare_walk(c, x, ids[q]);
+    free(ids);
+  }
+  return changed;
+}
+/* A bare call in a method of a reopened builtin exception class runs on self, whose class may be a subclass that
+   defines the name: it is spelled on self, as `self.name` dispatches. */
+int desugar_exc_reopen_bare_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);
+  ExcNames names = { 0 };
+  for (int n = 0; n < n0; n++) {
+    if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
+    int cp = nt_ref(nt, n, "constant_path"), body = nt_ref(nt, n, "body");
+    if (cp < 0 || body < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+    const char *cn = key_name(c, cp);
+    if (!cn || !is_exc_name(cn)) continue;
+    int bn = 0; const int *sts = nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int d = (sts = nt_arr(nt, body, "body", &bn))[i];
+      if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
+      changed |= exc_bare_walk(c, &names, nt_ref(nt, d, "body"));
+    }
+  }
+  free(top);
+  sp_strint_free_owned(&names.named);
+  sp_strint_free_owned(&names.hidden);
+  sp_strint_free_owned(&names.probed);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* Mark the class bodies not nested in another class or module: a
    program's own `Foo::String` shares the builtin's name but is a class of
    its own, with subclasses allowed. */

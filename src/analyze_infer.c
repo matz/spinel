@@ -4758,19 +4758,30 @@ static int arith_right_operand(const NodeTable *nt, int n) {
    each site's call is typed from that table at codegen
    (yield_builtin_method_site_type). A proc-form or lowered method runs one
    body for every site, with no per-site typing to lean on. */
+/* Is call `id` on such a chain given no block, or one that nothing runs
+   (`yield.clamp(0..5) { }`), so that it answers as the call without it? A
+   method of the program by that name may take the block. Codegen's
+   yield_builtin_method_site_type asks it too, so the two agree. */
+int yield_chain_block_unused(Compiler *c, int id) {
+  if (nt_ref(c->nt, id, "block") < 0) return 1;
+  const char *nm = nt_str(c->nt, id, "name");
+  return call_unused_block(c, id) >= 0 && builtin_ignores_block_at(c, id, nm) && !an_user_defines_or_reads(c, nm);
+}
 /* The yield at the root of a chain of such builtins (`yield.reverse.first`),
-   or -1. Each link must be a block-less call. The chain goes on through an
+   or -1. Each link must be a call with no block, or with one its builtin
+   leaves unused (yield_chain_block_unused). The chain goes on through an
    arithmetic operator's right operand where its receiver leads to no yield
    (`(10 - yield).floor`). */
-static int yield_recv_chain_root_in(const NodeTable *nt, int n, int depth) {
+static int yield_recv_chain_root_in(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
   if (n < 0 || depth >= 16) return -1;
   if (nt_kind(nt, n) == NK_YieldNode) return n;
-  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return -1;
-  int y = yield_recv_chain_root_in(nt, nt_ref(nt, n, "receiver"), depth + 1);
-  return y >= 0 ? y : yield_recv_chain_root_in(nt, arith_right_operand(nt, n), depth + 1);
+  if (nt_kind(nt, n) != NK_CallNode || !yield_chain_block_unused(c, n)) return -1;
+  int y = yield_recv_chain_root_in(c, nt_ref(nt, n, "receiver"), depth + 1);
+  return y >= 0 ? y : yield_recv_chain_root_in(c, arith_right_operand(nt, n), depth + 1);
 }
-static int yield_recv_chain_root(const NodeTable *nt, int call) {
-  return yield_recv_chain_root_in(nt, call, 0);
+static int yield_recv_chain_root(Compiler *c, int call) {
+  return yield_recv_chain_root_in(c, call, 0);
 }
 /* arg1's kind and whether a one-argument Range literal's own bound is
    Float-typed -- see the declaration in analyze_internal.h. Only reads
@@ -4807,8 +4818,8 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
   if (nt_kind(nt, node) == NK_YieldNode) { *out = bt; return 1; }
   TyKind rk;
   int recv = nt_ref(nt, node, "receiver"), rhs = arith_right_operand(nt, node);
-  int on_recv = yield_recv_chain_root(nt, recv) >= 0;
-  int on_rhs = recv >= 0 && yield_recv_chain_root(nt, rhs) >= 0;
+  int on_recv = yield_recv_chain_root(c, recv) >= 0;
+  int on_rhs = recv >= 0 && yield_recv_chain_root(c, rhs) >= 0;
   if (on_recv) { if (!yield_recv_chain_kind(c, recv, bt, &rk)) return 0; }
   else if (!on_rhs) return 0;
   else {
@@ -4877,7 +4888,7 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
 static int yield_recv_builtin_every_site(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, call) != NK_CallNode) return 0;
-  int y = yield_recv_chain_root(nt, call);
+  int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
@@ -11397,8 +11408,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
+  /* (raise and fail never run a block they are given, a `break` in it included, and never return) */
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && nt_ref(c->nt, id, "block") < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 &&
+        (nt_ref(c->nt, id, "block") < 0 || (vr->flags & BOPF_DIVERGES)) && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -16027,7 +16040,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
           const char *tn = nt_str(nt, w, "name");
           if (tn && (is_tap_name(tn) || is_then_alias(tn)) && nt_kind(nt, nt_ref(nt, w, "block")) == NK_BlockNode &&
               yvd_once(c, ymi, &dv)) { poly = 1; break; }
-          break;
+          if (!yield_chain_block_unused(c, w)) break;
         }
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;

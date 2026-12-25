@@ -20544,8 +20544,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        of the fixpoint, `(w = o; w = nil if c; w)` names only the nil
        while o, a parameter, is not typed yet, and its arms shared the
        sequence itself, whose last value a String arm's handle step
-       rewrote into its own call. */
-    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL)) {
+       rewrote into its own call. A receiver a yield gives takes one
+       whatever its type: drt is one site's block's, and the arms were
+       typed on it, or on another site's, one by one. */
+    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL || fpi_has_yield(nt, recv))) {
       char tname[64]; snprintf(tname, sizeof tname, "__dsr_%s", comp_node_tag(c, id));
       int tw = nt_new_node(nt, "LocalVariableWriteNode"), tp = nt_new_node(nt, "LocalVariableReadNode");
       int ta = nt_new_node(nt, "LocalVariableReadNode");
@@ -52927,8 +52929,9 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
 }
 
 /* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
-   assigns, no default of the list reads (the default runs before the split's write), and no nested block or
-   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
+   assigns and no default of the list reads (the default runs before the split's write)? One a nested block or
+   lambda captures too: the local it becomes has a cell per iteration, as any local of the block. A parameter
+   written with a leading underscore says it is unused: it keeps its slot. */
 static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
@@ -52937,9 +52940,7 @@ static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   for (int i = 0; i < on; i++) if (rbp_reads(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
   int kn = 0; const int *kws = nt_arr(nt, ps, "keywords", &kn);
   for (int i = 0; i < kn; i++) if (rbp_reads(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
-  /* a parameter a nested block or lambda captures keeps its one cell per
-     iteration, which only a block parameter has */
-  return !rbp_captured(nt, body, pn, 0);
+  return 1;
 }
 
 int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {

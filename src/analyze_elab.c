@@ -23300,6 +23300,22 @@ static int lr_const_mod_further(Compiler *c, int cls, int mc, LoadPoint p, int p
   int sup = lr_super(c, cls);
   return sup >= LR_MAIN && lr_search(c, sup, 0, NULL, mc, p, 0, 0, NULL, 0) != ELAB_NO;
 }
+/* Is mixin m a statement of the body of cls's one header, the only write of its name in the program, that nothing in
+   the body may skip? A lookup through cls's ancestors meets cls only where that header ran, so m ran too, though the
+   header stands under a condition (`class K < Base; include A; end if c`, read as K::X after it) */
+static int lr_mix_in_sole_header(Compiler *c, const LrMixin *m, int cls) {
+  const LoadRecord *r = c->lrec;
+  if (cls < 0 || cls >= c->nclasses || m->cond || m->may || m->unplaced || m->node < 0 || m->node >= r->n) return 0;
+  int me = r->at[m->node], def = c->classes[cls].def_node;
+  if (me < 0 || r->st[me].fmay || r->st[me].fpartial || r->st[me].frame < 0 || def < 0 ||
+      r->st[r->st[me].frame].node != def || !nt_is_class_or_mod_kind(nt_kind(c->nt, def)))
+    return 0;
+  int cp = nt_ref(c->nt, def, "constant_path"), n = 0;
+  const char *nm = cp >= 0 ? lr_written_name(c->nt, cp) : NULL;
+  if (!nm) return 0;
+  for (int i = lr_srcw_next(r, c->nt, nm, -1, 0); i >= 0 && n < 2; i = lr_srcw_next(r, c->nt, nm, i, 0)) n++;
+  return n == 1;
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
@@ -23397,7 +23413,8 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
         int ix = fk ? i-- : j--;
         LrMixin *m = &lk->mix[ix];
         if (m->kind != (pass == 0 ? LR_PREPEND : LR_INCLUDE)) continue;
-        int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m) && !lr_mix_ran_with(c, m, p));
+        int b = lr_mixed_before(c, m, p, late, elab_mixin_may(c, m) && !lr_mix_ran_with(c, m, p) &&
+                                                !(fk && lr_mix_in_sole_header(c, m, cls)));
         if (b == ELAB_NO) continue;
         int mc = lr_mixin_class(c, m);
         int dupu = 0;

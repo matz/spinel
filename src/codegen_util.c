@@ -1108,7 +1108,7 @@ static int builtin_call_keeps_objects(Compiler *c, int id) {
         !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
   }
   else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
-  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 0;
+  if (cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm)) return 0;
   int ac;
   const int *av = nt_call_args(nt, id, &ac);
   for (int i = 0; i < ac; i++)

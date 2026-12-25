@@ -1,21 +1,16 @@
-[:a, NoMethodError]
-[:b, NoMethodError]
-[:c, NoMethodError]
+[:a, :reduce]
+[:b, :reduce]
+[:c, :reduce]
 3
-NoMethodError
-NoMethodError
-NoMethodError
+:reduce
+:reduce
+:reduce
 [10, 20]
-map: NoMethodError
-to_a: NoMethodError
-sum: NoMethodError
-min: NoMethodError
-first: NoMethodError
-include: NoMethodError
-sort: NoMethodError
-slice: NoMethodError
-sel: NoMethodError
-reduce: NoMethodError
 [3, 4]
-map: NoMethodError
+:map
+:map
 [4]
+[3, 4]
+[]
+[]
+Enumerator

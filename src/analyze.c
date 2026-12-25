@@ -18450,6 +18450,16 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
   return cache.ids;
 }
 
+/* Does a subclass of class ci define a method of the name itself? A bare call in ci's methods may then run on
+   that subclass, where the name answers: the undef raise of the bare call does not take such a self. */
+static int enum_sub_defines(Compiler *c, int ci, const char *name) {
+  int nd = 0;
+  const int *ds = comp_descendants(c, ci, &nd);
+  for (int i = 0; i < nd; i++)
+    if (!c->classes[ds[i]].unreferenced && call_target(c, -1, ds[i], name, CT_OWN, NULL) >= 0) return 1;
+  return 0;
+}
+
 /* A blockless each_slice(n) or each_cons(n), or find_index(value) or
    find_index { }: an Enumerator, or a search, that reads the receiver's
    #each only as far as its reader asks (a.each_slice(2).first,
@@ -19535,7 +19545,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
       if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
       /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
-      if (cplan_enum_undefined(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
+      if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       /* (one given arguments for #each takes self for its receiver, and the
          redirect below hands them on, as for an explicit receiver) */
       int ian = 0; call_args(nt, id, &ian);
@@ -19969,8 +19979,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
     /* (an undef of the name on the class's chain that has run at the call: the call's NoMethodError, not the
-       element array's method) */
-    if (!enum_super && (cplan_enum_undefined(c, id, cid, qn) || cplan_enum_undefined(c, id, cid, "each"))) { changed |= enum_unrename(nt, id); continue; }
+       element array's method; an undef of each still reaches the method, which raises at its each) */
+    if (!enum_super && cplan_enum_undefined(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }
     /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
        class that mixes it in, itself, through a superclass or through an included
        module (whose own minmax builtins/enumerable.rb also answers); a class with a

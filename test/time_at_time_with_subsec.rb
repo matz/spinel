@@ -1,3 +1,4 @@
+# spinel: int64 -- a third of a second is kept exactly with 128-bit arithmetic alone; a 32-bit target keeps the nanosecond
 # Time.at takes a Time alone, or with in:. With a subsecond argument after it
 # the first must be a number, and a Time is none.
 def try

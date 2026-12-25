@@ -30129,6 +30129,14 @@ static void mark_empty_array_operands(Compiler *c) {
           if (ek >= 0 && c->arr_want[ek] == TY_UNKNOWN) comp_set_arr_want(c, ek, want);
         }
       }
+      /* a comparison of a value that is no container (`1.0 < []`), or a number's arithmetic, only reads the operand */
+      else if (an == 1 && !ty_is_unknown_or_void(rt) && rt != TY_POLY && !ty_is_object(rt) &&
+               (is_cmp_op(nm) || is_eq_op(nm) || sp_streq(nm, "<=>") || (ty_is_numeric(rt) && is_arith_op(nm)))) {
+        int ek = empty_array_operand(c, av[0]);
+        if (ek >= 0 && c->arr_want[ek] == TY_UNKNOWN) comp_set_arr_want(c, ek, TY_POLY_ARRAY);
+        else if (an_bare_empty_container(c, av[0]) && an_empty_container_kind(c, av[0]) == 2)
+          comp_set_empty_hash_arg(c, nt_paren_single(nt, av[0]), 1);
+      }
     }
     if (!recv_empty) continue;
     /* `[] + a` takes a's kind ... */

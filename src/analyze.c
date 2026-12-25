@@ -6060,7 +6060,11 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     st[n++] = nt_new_node(nt, "SelfNode");
     int ys = ast_stmts(nt, st, n);
     int nm = ast_sym(nt, name);
-    int en = ast_call(nt, -1, "to_enum", ast_args(nt, &nm, 1));
+    /* (sized by the member count, as Struct's own is: the size argument desugar_to_enum_size_blocks,
+       which has run, makes of a size block) */
+    int ea[2] = { nm, nt_new_int(nt, cls->nmembers) };
+    int en = ast_call(nt, -1, "to_enum", ast_args(nt, ea, 2));
+    nt_node_set_int(nt, en, "te_size", 1);
     int ns = ast_stmts(nt, &en, 1);
     int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
     nt_node_set_ref(nt, el, "statements", ns);
@@ -19399,6 +19403,9 @@ static int desugar_enum_method_recv(Compiler *c) {
        enumerator. (each_entry was already renamed to each upstream.) */
     if (c->classes[cid].is_struct && nt_ref(nt, id, "block") < 0 &&
         (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
+      /* (an #each the program writes runs, and answers what it does) */
+      int em = sp_streq(nm, "each") ? call_target(c, id, cid, "each", CT_METHODS, NULL) : -1;
+      if (em >= 0 && !scope_is_struct_synth(c, em)) continue;
       if (an_interpose_recv_call(c, id, "__enum_to_a", -1) < 0) continue;
       /* the array's blockless #each yields the Enumerator; each_entry keeps its
          own name (array #each_entry with no block also materializes one) */

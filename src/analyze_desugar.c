@@ -56821,9 +56821,9 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
      method called on a receiver is missing to its caller, and CRuby's dispatch hands it to method_missing;
      a send or __send__ the lowering retargeted (send_blind) reaches the private one too (`K.send(:format, ..)`),
      unless an undef on the class side takes the name away (class_side_undef) */
-  { const char *own = NULL;
-    int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
-    int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
+  const char *own = NULL;
+  int vis = core_method_vis(comp_class_is_module(c, &c->classes[k]) ? "Module" : "Class", nm, 1, &own);
+  { int bclosed = vis == 1 && outside && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL);
     if ((vis == 1 && !bclosed) || (vis > 1 && nt_str(nt, id, "send_blind") && class_side_undef(c, id, k, nm) != 1)) return 0; }
   /* (the call's own ask of the plan, as the call would make it: the class side's chain at the call's point,
      not the tables' last definition; an answer for a body the fixpoint has not reached yet is no proof the
@@ -56839,8 +56839,11 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
   /* (a class object is an Object too: a public method the program gives Object, Kernel, BasicObject or a module
      included in them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
-     rules: an undef or a private word in force at the call takes it away, mm_answers) */
-  if (!cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
+     rules: an undef or a private word in force at the call takes it away, mm_answers. A private or protected
+     method the lookup meets first, the class's own singleton one (closed) or Class's and Module's builtin one,
+     ends the lookup there, and the call goes to the hook) */
+  int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module")));
+  if (!ahead && !cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
     int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     /* (an undef_method in a Kernel reopening takes Kernel's method away from every object, a class too) */
     int kernel_undef = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);

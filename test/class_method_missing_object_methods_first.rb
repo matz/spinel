@@ -52,3 +52,21 @@ module Kernel; def kk = "kk"; end
 p J.kk
 module Kernel; undef_method :kk; end
 p J.kk
+# A private method the lookup meets ahead of Object ends the lookup, and the
+# call goes to the hook: the class's own private singleton method, or a
+# private method of Module (included).
+class Object; def shadowed = "object"; def included(*) = "obj-included"; end
+class PrivSelf
+  def self.method_missing(n, *a) = "mm:#{n}"
+  class << self
+    private def shadowed = "priv"
+  end
+end
+puts PrivSelf.shadowed
+class PrivWord
+  def self.method_missing(n, *a) = "mm:#{n}"
+  def self.shadowed = "priv"
+  private_class_method :shadowed
+end
+puts PrivWord.shadowed
+puts PrivWord.included(1)

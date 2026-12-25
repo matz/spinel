@@ -15,3 +15,6 @@ mm:nope
 "cmm:bar"
 "kk"
 "cmm:kk"
+mm:shadowed
+mm:shadowed
+mm:included

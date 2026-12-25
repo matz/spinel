@@ -45085,6 +45085,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int via_enum = m != 0;
     hash_pair = 0;
     if (m == 0) m = iter_shape_count(rt, nm, argc, &elem, &hash_pair);
+    /* tap and then yield their receiver: one with no type yet after the optimistic rounds (`[].then`) is spread by
+       what it holds when the block runs */
+    if (m == 0 && !g_infer_optimistic && rt == TY_UNKNOWN && argc == 0 && is_tap_alias(nm)) {
+      m = 1;
+      elem = TY_POLY;
+    }
     /* A method's parameter may hold, at this round, the type of one caller's
        argument the narrowing of an `is_a?` arm has not yet taken out (json's
        `__hash(h)`, typed an Integer Array from `generate([5])` though only a
@@ -45209,6 +45215,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       int cr = bs_new(&b, "ConstantReadNode");
       if (cr >= 0) nt_node_set_str(nt, cr, "name", "Array");
       int pred = bs_call(&b, bs_read(&b, argn[0]), "is_a?", &cr, 1);
+      if (pred >= 0) nt_mark_builtin_call(nt, pred);
       pro[np++] = bs_if(&b, pred, dw, nd, sw, ns);
     }
     for (int i = 0; i < np; i++) if (pro[i] < 0) b.ok = 0;
@@ -59993,6 +60000,10 @@ int desugar_missing_method_calls(Compiler *c) {
     for (int i = 0; i < ncl; i++) mm_copy_note(nt, r, clones[i], 0);
     if (replacement != id) mm_copy_note(nt, id, replacement, 0);
     mm_copy_facts(c, nt->count);
+    /* (a dynamic send runs its receiver and arguments once ahead of its arms: a copy in an arm is read as what it
+       copies is, dsend_bind_copies) */
+    for (int k = 0; dyn && k < mm_copy_hi && mm_copy_mark + k < nt->count; k++)
+      if (mm_copy_of[k] >= 0 && mm_copy_mark + k != replacement) nt_node_set_int(nt, mm_copy_mark + k, "dsend_copy_of", mm_copy_of[k] + 1);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
       mm_relower_sends(c, nt, mi, nm, had_block);
@@ -61760,9 +61771,9 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         last = bif;
       }
       /* a name every Object has (to_s, inspect, ==): the other classes keep
-         Object's own method, which the else arm reaches by super (not hash:
-         a super in Object#hash does not compile) */
-      if (is_object_method_name(mname) && !sp_streq(mname, "hash")) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
+         Object's own method, which the else arm reaches by super (not a hash
+         with parameters, which that super would pass on) */
+      if (is_object_method_name(mname) && (!sp_streq(mname, "hash") || nt_ref(nt, d, "parameters") < 0)) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
       else {
         rc = fwd_new_node_like(nt, d, "CallNode");
         int ra = fwd_new_node_like(nt, d, "ArgumentsNode");

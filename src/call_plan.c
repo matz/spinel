@@ -4386,6 +4386,7 @@ void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, 
     Scope *sc = comp_scope_of(c, id);
     if (sc && !comp_super_shadow(c, comp_super_site(c, sc))) own = cplan_super_chain_mi(c, id, sc, ci, name, NULL);
   }
+  if (!cmeth && own >= 0 && comp_module_undef_hides(c, ci, name, own)) return;
   if (own >= 0)
     fprintf(stderr, "plan-check: cplan-missing: %s node %d %s: chain %d\n", site, id, name, own);
 }
@@ -8683,7 +8684,7 @@ static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name)
   if (caller == CPLAN_SELF_UNKNOWN) caller = scope;
   ElabVersion vs[VER_MAX_ARMS];
   for (int a = rcls, k = 0; a >= 0 && a < c->nclasses && k <= c->nclasses; a = c->classes[a].parent, k++)
-    if (elab_history_versions(c, a, 0, name, vs, 1) > 0 && !cplan_protected_owner_open(c, caller, 0, a)) return 1;
+    if (elab_history_versions(c, a, 0, name, vs, 1) != 0 && !cplan_protected_owner_open(c, caller, 0, a)) return 1;
   /* (and a module's history on the chain: an include's or a prepend's copy is the module's method, whose owner a
      protected one is open to is the module, open to a caller whose self may be kind_of? it: caller_may_be_kind_of) */
   for (int i = 0, nv = elab_chain_versions(c, rcls, 0, name, vs, VER_MAX_ARMS); i < nv; i++) {
@@ -8750,7 +8751,7 @@ static int ct_call_face(Compiler *c, int id, int rcls, int sg, const char *name,
   if (face == VF_PRIVATE && sg && id >= 0 && elab_method_may_be_protected(c, name) && self_is_main(c, id) &&
       prog_is_top_scope(c, comp_scope_of(c, id))) {
     ElabVersion vs[1];
-    if (elab_history_versions(c, rcls, 1, name, vs, 1) > 0) face = VF_PUBLIC;
+    if (elab_history_versions(c, rcls, 1, name, vs, 1) != 0) face = VF_PUBLIC;
   }
   return face;
 }
@@ -12620,7 +12621,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   }
   /* (a remove_method on the chain that has run where the call runs and left no method of the name: none, as the
      record proves it; the tables keep the method for the calls before it, ct_removed_at) */
-  if (r >= 0 && ct_removed_at(c, id, cls, name, flags)) {
+  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
@@ -19208,6 +19209,15 @@ int cplan_bare_raises(Compiler *c, int id) {
 int cplan_bare_raises_at(Compiler *c, int id, int iec) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
+  /* (in an instance_eval block: self's class has lost the name to an included module's undef, and no top-level method
+     stands for it) */
+  if (iec >= 0 && !nt_str(nt, id, "vis_enforce") && nt_ref(nt, id, "block") < 0) {
+    const char *nm = nt_str(nt, id, "name");
+    MethodLookup ml = { .kind = ML_NONE };
+    if (nm && call_target(c, id, iec, nm, 0, &ml) < 0 && ml.why == MLW_RECORD &&
+        call_target(c, id, -1, nm, CT_TOP | CT_INCLUDED, NULL) < 0)
+      return 1;
+  }
   if (!nt_str(nt, id, "vis_enforce")) return nt_ref(nt, id, "block") < 0 ? cplan_bare_raises(c, id) : bare_all_undef_raise(c, id);
   BareVisRaise v = cplan_bare_vis_raise(c, id, iec, 0);
   return v.inst || v.cls;
@@ -36593,6 +36603,28 @@ int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, con
   return r >= 0 ? r : nil_answers_name(qm) || sp_streq(qm, "rationalize");
 }
 
+/* Does recv read a MatchData slot that may hold nil? Not where nil answers
+   by a respond_to_missing? of the program's on NilClass, Kernel or the top
+   level, which the static answer does not read. */
+int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt) {
+  if (rt != TY_MATCHDATA || !node_may_be_null_nil(c, recv)) return 0;
+  int k = comp_builtin_class_named(c, "NilClass");
+  mtab_enter(c);   /* (the plan's own read: a respond_to_missing? of nil's) */
+  int hook = k >= 0 && comp_method_in_class(c, k, "respond_to_missing?") >= 0;
+  mtab_leave(c);
+  if (hook) return 0;
+  /* (Kernel's def is filed with the top level's) */
+  return call_target(c, -1, -1, "respond_to_missing?", CT_TOP, NULL) < 0;
+}
+/* Does a module prepended to NilClass give the name? A guarded call of it on
+   a nil MatchData slot does not reach it, and the branch would not build. */
+static int cplan_nil_prepends(Compiler *c, const char *name) {
+  int k = comp_builtin_class_named(c, "NilClass");
+  mtab_enter(c);   /* (the plan's own read: the copy the table holds) */
+  int mi = k >= 0 ? comp_method_in_class(c, k, name) : -1;
+  mtab_leave(c);
+  return mi >= 0 && c->scopes[mi].is_prepend_copy;
+}
 int cplan_static_respond_to_cond(Compiler *c, int pred) {
   const NodeTable *nt = c->nt;
   if (pred < 0 || nt_kind(nt, pred) != NK_CallNode) return -1;
@@ -36625,6 +36657,9 @@ int cplan_static_respond_to_cond(Compiler *c, int pred) {
   if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && nil_prog &&
       (((ty_is_string(rt)) && repr_of(c, recv).may_nil) ||
        ((ty_is_int_or_float(rt)) && repr_has_opt(c, recv))))
+    return -1;
+  if (rto.ans >= 0 && rto.ans != nil_too && recv >= 0 && cplan_matchdata_may_be_nil(c, recv, rt) &&
+      !cplan_nil_prepends(c, qm))
     return -1;
   return rto.ans;
 }
@@ -36705,6 +36740,8 @@ CplanClassHook cplan_op_hook(Compiler *c, int k, const char *op, int ar) {
   if (ent >= 0) return (CplanClassHook){ ent, k };
   MethodLookup ml = { .def_class = -1 };
   int mi = call_target(c, -1, k, op, CT_METHODS | CT_SHARED, &ml);
+  /* (a guard class's hash moved onto Object is not k's: k keeps the builtin's) */
+  if (mi >= 0 && sp_streq(op, "hash") && root_guard_marked(c, op) && root_guard_hides(c, k, op)) return (CplanClassHook){ -1, -1 };
   return (CplanClassHook){ mi, ml.def_class };
 }
 

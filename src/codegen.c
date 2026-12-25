@@ -21859,6 +21859,14 @@ static void emit_super_unsupported(Compiler *c, int id, const char *what, const 
   { int ln; const char *file = unsup_pos(c, id, &ln); char at[600]; snprintf(at, sizeof at, "%s:%d: %s", file, ln, msg); emit_c_escaped(b, at); }
   buf_printf(b, "\"; })), %s)", raise_tail_value_node(c, id));
 }
+/* Does the program have a Struct or Data whose hash Object's method, holding a guard class's, answers by its
+   members (emit_guarded_struct_hash)? */
+static int struct_hash_used(Compiler *c) {
+  if (!root_guard_marked(c, "hash")) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if (c->classes[k].instantiated && (c->classes[k].is_struct || c->classes[k].is_data)) return 1;
+  return 0;
+}
 /* emit_super's arms BSUP_SAME, BSUP_FALSE, BSUP_FROZEN, BSUP_SELF and BSUP_KERNEL_ROW (comp_super_object_builtin). */
 static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *uname, BsuperArm barm, Buf *b) {
   Buf vb; memset(&vb, 0, sizeof vb);
@@ -21969,7 +21977,11 @@ static int emit_super_object_builtin(Compiler *c, int id, Scope *s, const char *
       if (barm == BSUP_HASH) {
         int tk = ++g_tmp;
         vt = TY_INT;
-        buf_printf(&vb, "sp_RbVal _h%d = %s; (sp_int)(_h%d.tag == SP_TAG_OBJ && _h%d.cls_id >= 0 && _h%d.v.p ? (sp_int)(uintptr_t)_h%d.v.p : sp_rbval_hash_key(_h%d)); })",
+        /* (Object's method that a guard class's hash was moved to: a Struct's or a Data's is its members') */
+        if (boxed_self && root_guard_marked(c, "hash") && struct_hash_used(c))
+          buf_printf(&vb, "sp_RbVal _h%d = %s; (sp_int)(_h%d.tag == SP_TAG_OBJ && _h%d.cls_id >= 0 && _h%d.v.p ? sp_gen_struct_hash(_h%d.cls_id, _h%d.v.p) : sp_rbval_hash_key(_h%d)); })",
+                     tk, sv.p, tk, tk, tk, tk, tk, tk);
+        else buf_printf(&vb, "sp_RbVal _h%d = %s; (sp_int)(_h%d.tag == SP_TAG_OBJ && _h%d.cls_id >= 0 && _h%d.v.p ? (sp_int)(uintptr_t)_h%d.v.p : sp_rbval_hash_key(_h%d)); })",
                    tk, sv.p, tk, tk, tk, tk, tk);
       }
       else { vt = TY_POLY; buf_printf(&vb, "sp_poly_dup(%s, 0); })", sv.p); }
@@ -24974,6 +24986,22 @@ static int class_is_value_eql(Compiler *c, int k) {
          cplan_op_hook(c, k, "eql?", 1).mi < 0;
 }
 
+static void emit_struct_hash_body(Compiler *c, ClassInfo *ci, Buf *b);
+/* sp_gen_struct_hash: Struct#hash or Data#hash of an object of the program, whatever hash its own class has, and
+   any other's address */
+static void emit_guarded_struct_hash(Compiler *c, Buf *b) {
+  if (!struct_hash_used(c)) return;
+  buf_puts(b, "static SP_UNUSED sp_int sp_gen_struct_hash(int cls_id, void *p) {\n  switch (cls_id) {\n");
+  for (int k = 0; k < c->nclasses; k++) {
+    ClassInfo *ci = &c->classes[k];
+    if (!ci->instantiated || (!ci->is_struct && !ci->is_data)) continue;
+    buf_printf(b, "    case %d: { ", k);
+    emit_struct_hash_body(c, ci, b);
+    buf_puts(b, " }\n");
+  }
+  buf_puts(b, "    default: break;\n  }\n  return (sp_int)(uintptr_t)p;\n}\n");
+}
+
 /* Whether emit_obj_hashkey_dispatch emits at least one hash or eql? arm for class k. */
 static int class_has_obj_hashkey_arm(Compiler *c, int k) {
   if (class_is_valuekey(c, k) || class_is_value_eql(c, k)) return 1;
@@ -25549,6 +25577,7 @@ static void emit_regex_section(Compiler *c, Buf *b) {
   if (cplan_builtin_inspect_hook(c, CORE_STRING) >= 0) buf_puts(b, "static const char *sp_str_user_inspect(sp_RbVal v);\n");
   if (cplan_builtin_inspect_hook(c, CORE_HASH) >= 0) buf_puts(b, "static const char *sp_hash_user_inspect(sp_RbVal v);\n");
   if (builtin_display_any(c)) buf_puts(b, "static sp_RbVal sp_builtin_display(sp_RbVal v, int inspect, int *found);\n");
+  if (struct_hash_used(c)) buf_puts(b, "static SP_UNUSED sp_int sp_gen_struct_hash(int cls_id, void *p);\n");
   /* (the run-time method table's installer, emit_dsend_table) */
   if (dsend_table_used(c)) buf_puts(b, "static void sp_dtab_install(void);\n");
   if (comp_any_computed_ivar_set(c)) buf_puts(b, "static int64_t sp_bivar_nstatic(const void *p, int cls_id);\n");
@@ -34036,6 +34065,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
   /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
   if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
+  emit_guarded_struct_hash(c, body);
 
   emit_toplevel_fns(c, body);
 }

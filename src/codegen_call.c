@@ -5020,6 +5020,17 @@ static int dsend_binding_arm(const NodeTable *nt, int arm) {
 #define DSEND_BINDING_RAISE \
   "sp_raise_cls(\"NotImplementedError\", \"spinel: a send of binding by a name the run gives is not supported\");"
 
+/* Bind the copies in arm subtree n of the send's receiver and arguments
+   (dsend_copy_of, a method_missing split's) as what they copy is bound: held
+   ahead of the switch, an operand is read, not run again, in either branch.
+   A literal block's body holds no operand of the send. */
+static void dsend_bind_copies(Compiler *c, int n) {
+  if (n < 0 || !g_argov.n || nt_is_block_kind(nt_kind(c->nt, n))) return;
+  int of = (int)nt_int(c->nt, n, "dsend_copy_of", 0) - 1;
+  if (of >= 0) view_bind_as(n, of);
+  int ch;
+  for (NtChildIter it = nt_children(c->nt, n); nt_child_next(c->nt, &it, &ch);) dsend_bind_copies(c, ch);
+}
 /* One arm of a run-time-name send (emit_dynamic_send): the case of the
    switch over the name's symbol for arm, a call of the arm's name, unless
    a case of its name came first (seen) or the arm does not resolve or
@@ -5095,6 +5106,7 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
      only when this arm is taken. */
   Buf pre = {0, 0, 0}, body = {0, 0, 0};
   int sv_arm_argov = g_argov.n;
+  if (nt_kind(nt, arm) != NK_CallNode) dsend_bind_copies(c, arm);
   ArmProbe ap; arm_probe_begin(c, &ap, &pre);
   volatile int ok;
   int mi = cplan_user(c, arm).mi;
@@ -5504,6 +5516,10 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
   int share_hold = narm > 1 && !g_incremental &&
                    (rt == TY_POLY || (ty_is_object(rt) && ty_object_class(rt) < c->nclasses &&
                                       !c->classes[ty_object_class(rt)].is_value_type));
+  /* (...and one whose variable the name or an argument may assign, where no arm reads them: the default runs them,
+     and names the receiver after; a String or a boxed value has its local, desugar_dynamic_send) */
+  for (int k = 0; k < argc && !share_hold && rt != TY_STRING && rt != TY_POLY && !comp_ty_value_obj(c, rt); k++)
+    share_hold = read_rebound_by(c, recv, argv[k]);
   if (!ty_is_unknown_or_void(rt) && (subtree_has_side_effect(c, recv) || share_hold) &&
       g_argov.n < MAX_ARG_OVERRIDE) {
     int tr = ++g_tmp;
@@ -5830,6 +5846,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     Buf gc = {0, 0, 0}, gpre = {0, 0, 0};
     volatile int g_ok = 0;
     if (mm_ok && !mm_cond.p) {
+      int sv_pred = g_argov.n;
+      dsend_bind_copies(c, mm_pred);
       ArmProbe gp; arm_probe_begin(c, &gp, &gpre);
       if (setjmp(g_unsup.recover) == 0) {
         /* (the receiver the test reads, held ahead of it as the arm held it) */
@@ -5844,6 +5862,7 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       }
       else arm_probe_dropped(&gp);
       arm_probe_end(c, &gp, g_ok);
+      view_unbind(sv_pred);
     }
     if (g_ok) {
       for (int k = 0; k < nmm_left; k++) buf_printf(b, "case %d: ", comp_sym_intern(c, nt_str(nt, mm_left[k], "dyn_name")));

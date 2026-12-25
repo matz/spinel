@@ -9337,10 +9337,11 @@ static int param_answered(Compiler *c, Scope *m, const char *name, int provided)
      call it is an argument of) */
   int call = provided >= 0 ? par[provided] : -1;
   while (call >= 0 && nt_kind(nt, call) != NK_CallNode && nt_kind(nt, call) != NK_SuperNode) call = par[call];
-  /* (a call in parentheses whose statement drops the value, `(same(a));`,
-     is not used: an_def_value_used counts any parenthesized call as used) */
-  VpUp up;
-  if (call >= 0 && vp_climb(nt, par, call, VPS_NONE | VP_PARENS_ONLY, &up) == VPU_DROPPED) return 0;
+  /* (a call whose statement drops the value is not used, in parentheses,
+     `(same(a));`, though an_def_value_used counts any parenthesized call as
+     used, or at the end of a branch, where a rewrite puts a call on a
+     receiver that may be nil) */
+  if (call >= 0 && vp_dropped(nt, par, call)) return 0;
   if (call >= 0 && !an_def_value_used(nt, par, call)) return 0;
   int lv[256];
   int n = method_value_leaves_or_nil(c, (int)(m - c->scopes), lv, 256);

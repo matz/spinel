@@ -1,0 +1,56 @@
+false
+true
+false
+false
+true
+true
+
+false
+true
+[]
+[]
+each_with_index: NoMethodError
+cycle: NoMethodError
+lazy: NoMethodError
+each_cons: NoMethodError
+minus: NoMethodError
+times: NoMethodError
+size: NoMethodError
+to_a: []
+false
+true
+true
+{}
+[]
+key?: NoMethodError
+map: NoMethodError
+false
+false
+true
+false
+true
+true
+false
+false
+if
+[]
+[1]
+[]
+[]
+each_with_index: []
+cycle: []
+lazy: []
+each_cons: []
+minus: []
+times: []
+size: 0
+to_a: []
+true
+false
+false
+{}
+[]
+key?: false
+map: []
+true
+true

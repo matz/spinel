@@ -3724,6 +3724,13 @@ int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, con
 /* ...with none of its program's class methods: the builtin ones
    (class_object_builtin_responds, of the class's kind) */
 int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm);
+/* The builtin class nearest above class ci of the program (`class S < String`, one above a parent of its own), whose
+   public class methods ci inherits; NULL for a module, a builtin class's own entry, and a class Data.define makes
+   (it undefines define) */
+const char *cplan_class_builtin_above(Compiler *c, int ci);
+/* The visibility name, a class method class ci has from a builtin, ends with on ci's class side; -1 where an
+   undef_method takes it away or may */
+int cplan_class_builtin_vis(Compiler *c, int ci, const char *name);
 /* ...or with a builtin method of any visibility of its class side: its builtin superclass's singleton methods,
    Class's (a module's Module's) instance methods and those of their ancestors, Object's, Kernel's and
    BasicObject's (`inspect`, `puts`, `private`), as CRuby's lookup on the class side finds them (cu_class_value_vis),
@@ -3939,6 +3946,8 @@ int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
+/* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */

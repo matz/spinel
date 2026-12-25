@@ -11401,8 +11401,34 @@ int cplan_presence_list(Compiler *c, int id, TyKind rt, CplanPresList *out) {
   return 1;
 }
 /* See call_plan.h. */
+const char *cplan_class_builtin_above(Compiler *c, int ci) {
+  if (ci < 0 || c->classes[ci].is_builtin_const || comp_class_is_module(c, &c->classes[ci]) ||
+      class_struct_kind(c, ci) == 2) return NULL;
+  int k = ci;
+  for (int g = 0; c->classes[k].parent >= 0 && g <= c->nclasses; g++) {
+    k = c->classes[k].parent;
+    if (c->classes[k].is_builtin_const) return c->classes[k].name;
+  }
+  return builtin_class_name_of_id(class_builtin_superclass(c, k));
+}
+/* See call_plan.h. */
+int cplan_class_builtin_vis(Compiler *c, int ci, const char *name) {
+  if (elab_cside_undef_at(c, -1, ci, name)) return -1;
+  return cplan_method_vis(c, -1, ci, name, CPV_CMETHOD, NULL);
+}
+/* See call_plan.h. */
 int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm) {
-  return class_object_builtin_responds(qm, comp_class_is_module(c, &c->classes[ci]), class_is_exc_subclass(c, ci), class_struct_kind(c, ci));
+  return (core_class_value_answers(cplan_class_builtin_above(c, ci), qm) && !elab_cside_undef_at(c, -1, ci, qm)) ||
+         class_object_builtin_responds(qm, comp_class_is_module(c, &c->classes[ci]), class_is_exc_subclass(c, ci), class_struct_kind(c, ci));
+}
+/* ...by the table of the builtin class above alone (String's try_convert), and not as any class, exception class or
+   record class does, nor by a method of the program's? */
+static int cplan_class_builtin_only(Compiler *c, int ci, const char *qm) {
+  CplanPresence pr;
+  if (!core_class_value_answers(cplan_class_builtin_above(c, ci), qm)) return 0;
+  cplan_table_presence(c, ci, CT_CMETHOD, qm, &pr);
+  return !pr.table &&
+         !class_object_builtin_responds(qm, comp_class_is_module(c, &c->classes[ci]), class_is_exc_subclass(c, ci), class_struct_kind(c, ci));
 }
 /* See call_plan.h. */
 int cplan_class_responds(Compiler *c, int ci, const char *qm, int id) {
@@ -11469,7 +11495,7 @@ static void class_value_class_arm(Compiler *c, int id, int k, const char *qm, in
   *any |= !uni;   /* (a class's no is an answer too: its method is closed to the reader there) */
   /* (and a class of the program that answers Class's surface, new or name,
      says so: the run time answers only a core one's) */
-  if (uni && out->n > nb && out->arm[out->n - 1].ans == PRA_YES && !(mask & ~1) &&
+  if ((uni || cplan_class_builtin_only(c, k, qm)) && out->n > nb && out->arm[out->n - 1].ans == PRA_YES && !(mask & ~1) &&
       cplan_method_vis(c, id, k, qm, CPV_CMETHOD, NULL) != SP_VIS_PUBLIC)
     out->arm[out->n - 1].ans = PRA_NO;   /* (private_class_method :new) */
   /* (nor a reopened core class's that its singleton undefines, Integer.new,
@@ -13149,6 +13175,11 @@ void cplan_respond_runtime_cside_each(Compiler *c, int id, CplanRespondFn fn, vo
 }
 int cplan_respond_runtime_cside_arm(Compiler *c, int id, int cls, const char *name, int all, CplanPresArm *out) {
   if (!respond_to_runtime_name(c, id)) return 0;
+  /* (an undef has taken it away wherever this runs, a builtin's too: Struct's members) */
+  if (elab_cside_undef_at(c, id, cls, name) == ELAB_UNDEF_RAN) {
+    *out = (CplanPresArm){ cls, PRA_NO, { 0 } };
+    return 1;
+  }
   if (cplan_class_value_arm(c, id, cls, name, all ? 7 : 1, out)) return 1;
   /* (none of the class's own where it runs: the builtin's answer, where no method of Object's answers the name
      either, which the shared table answers) */
@@ -13467,7 +13498,6 @@ static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCa
   }
 }
 /* See call_plan.h. */
-/* See call_plan.h. */
 int cplan_word_on_inherited(Compiler *c, int cls, const char *nm) {
   ClassInfo *k = &c->classes[cls];
   int word = 0;
@@ -13505,6 +13535,14 @@ int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWor
   mtab_leave(c);
   return n;
 }
+/* See call_plan.h. */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm) {
+  const ClassInfo *k = &c->classes[cls];
+  for (int a = 0; a < k->naliases; a++)
+    if (k->alias_sg && k->alias_sg[a] == 2 && sp_streq(k->alias_new[a], nm)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud) {
   mtab_enter(c);
   if (side & CT_CMETHOD) list_cmethod_candidates(c, cls, side, fn, ud);

@@ -332,6 +332,11 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count);
 /* The local variable writes named `name`, ascending, the same way. */
 int an_local_writes_named_first(Compiler *c, const char *name);
 int an_local_writes_named_next(int id);
+/* Every write and target of a local of the name, the plain writes first */
+int an_local_stores_first(Compiler *c, const char *name);
+int an_local_stores_next(Compiler *c, const char *name, int id);
+/* Is node n under root with no def, class or module between them? -1 where a node on the way has several parents */
+int an_place_under(Compiler *c, int n, int root);
 /* The calls that can name method m, ascending (the caller frees the list):
    its own name, `new` for an initialize, and the alias names whose chain
    leads to it. Each still has to be resolved; the list only narrows. */
@@ -748,6 +753,8 @@ int body_only_declares(const NodeTable *nt, int body, const ANameHash *defnames)
 int cbi_defined_ivar_node(const NodeTable *nt, int node);
 void cbi_ivar_presence_result(NodeTable *nt, int node, int predicate);
 void cbi_lower_op_writes(NodeTable *nt, int node);
+int cbi_rewritten_access(const NodeTable *nt, int id);
+void cbi_restore_access(NodeTable *nt, int id);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);
 void settle_mixin_aliases(Compiler *c);       /* an alias names the method in effect where it appears */

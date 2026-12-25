@@ -11408,8 +11408,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
+  /* (raise and fail never run a block they are given, a `break` in it included, and never return) */
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && nt_ref(c->nt, id, "block") < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 &&
+        (nt_ref(c->nt, id, "block") < 0 || (vr->flags & BOPF_DIVERGES)) && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */

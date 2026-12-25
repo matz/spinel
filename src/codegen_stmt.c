@@ -18705,6 +18705,18 @@ static int class_body_name_undefined(Compiler *c, const char *nm) {
   return !defined;
 }
 
+/* See codegen_internal.h. */
+int mixin_reads_maybe_absent(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  if (!nm || !(is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm))) return 0;
+  int an = nt_ref(nt, id, "arguments"), ac = 0;
+  const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
+  for (int q = 0; q < ac; q++)
+    if (nt_kind(nt, av[q]) == NK_ConstantReadNode && an_const_read_effect(c, av[q]).class_presence) return 1;
+  return 0;
+}
+
 /* Run class-body removal checks and edits in argument order. */
 static void emit_class_removes(Compiler *c, int ci, int call, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
@@ -18852,7 +18864,9 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
          CRuby's TypeError where the statement runs, not a declaration;
          one naming a constant the program defines only further down:
          NameError there */
-      if (nt_str(nt, stmts[k], "mixin_bad_arg") || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      /* (and one of a module whose header may not have run: NameError there where none did) */
+      if (nt_str(nt, stmts[k], "mixin_bad_arg") || nt_int(nt, stmts[k], "mixin_const_later", 0) ||
+          mixin_reads_maybe_absent(c, stmts[k])) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
       if (nt_str(nt, stmts[k], "alias_absent") || emit_dedit_alias_copy(c, stmts[k], NULL, 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* a const_set on self the load stage left as written (the lowering
@@ -20831,7 +20845,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       }
       /* (a module a header may not have made yet, `if c then module L .. end end; include L`: the mixin's read of it
          raises NameError where none has run) */
-      if (is_include_name(nm) || is_prepend_name(nm) || is_extend_name(nm)) {
+      if (mixin_reads_maybe_absent(c, id)) {
         int an = nt_ref(nt, id, "arguments"), ac = 0;
         const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
         for (int q = 0; q < ac; q++)

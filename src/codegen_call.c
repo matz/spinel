@@ -25765,7 +25765,7 @@ int call_is_field_read(Compiler *c, int id) {
   int cid = ty_object_class(rt);
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
   MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, nm, 0, &ml)) return 0;
+  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
   /* a read that dispatches on the runtime class is a call */
   if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
   return 1;

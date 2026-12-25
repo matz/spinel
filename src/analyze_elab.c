@@ -14339,6 +14339,25 @@ int elab_method_vis_varies(Compiler *c, const char *name) {
   return x->visvar == 2;
 }
 
+static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod);
+/* See analyze.h. */
+int elab_vis_word_on_chain(Compiler *c, int cls, int sg, const char *name) {
+  LoadRecord *r = c->lrec;
+  if (!r || !r->recorded) return 1;
+  const LrVers *x = lr_vers(r, name);
+  int owners[64], no = -2;
+  for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) {
+    const LrHist *h = &r->hist[i];
+    int word = 0;
+    for (int j = 0; j < h->n && !word; j++) word = h->v[j].kind == LR_VIS;
+    if (!word || (h->b && !sg)) continue;
+    if (no == -2) no = lr_ancestry_owners(c, cls, owners, 64, 0);
+    if (no < 0 || !h->b != !sg) return 1;   /* (a module's instance word, which a class it extends has on its own side) */
+    for (int k = 0; k < no; k++) if (owners[k] == h->a) return 1;
+  }
+  return 0;
+}
+
 /* See analyze.h. */
 int elab_method_vis_words_sure(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;

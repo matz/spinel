@@ -30,7 +30,7 @@ void unsupported_feature_collect(Compiler *c, int id, const char *msg);
 int defer_refusals(void); /* codegen_util.c: explicit opt-in to runtime refusals */
 int defer_refusals_at(const Compiler *c, int node); /* ...or the node's file's `# spinel: defer-refusals` */
 int ie_class_of(Compiler *c, int node);
-int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out);
+int attr_reader_ty(Compiler *c, int id, int cid, const char *name, TyKind *out);
 int ie_poly_classes_at(Compiler *c, int node, int *out, int max);
 /* an empty row a nested seed built at its kind (narrow_object_arrays) */
 int oa_seed_row_literal(int lit);

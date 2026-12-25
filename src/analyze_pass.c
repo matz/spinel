@@ -17436,7 +17436,7 @@ static int ivar_attr_call_slots(Compiler *c, int v, Scope *sc, const char *nm, u
     if (ty_is_object(rt)) cls = ty_object_class(rt);
   }
   MtabMark mt_was = mtab_push_in(c, v);
-  if (cls >= 0) n = call_attr_target(c, -1, cls, nm, fl, NULL) ? (sl->one = cls, 1) : 0;
+  if (cls >= 0) n = call_attr_target(c, v, cls, nm, fl, NULL) ? (sl->one = cls, 1) : 0;
   else if (r >= 0) n = recv_fact_attr_classes(c, r, nm, fl, sl);
   mtab_pop(c, mt_was);
   ClassInfo *ci = n > 0 ? &c->classes[sl->cls[0]] : NULL;
@@ -26251,7 +26251,9 @@ static int plan_top_def_target(Compiler *c, int id) {
    Array of the arguments and a `**` one a Hash, not val: each is left to
    the call's own binding (typed as val, its C took the value raw). */
 static int opw_bind_operator(Compiler *c, int id, int k, const char *op, int val) {
-  int mi = call_target(c, id, k, op, 0, NULL);
+  /* (asked of every class of the program for a boxed slot: most have no such operator, now or ahead of an undef) */
+  if (!cplan_may_answer(c, k, op)) return 0;
+  int mi = cplan_implied_target(c, id, id, k, op, 0, NULL);
   if (mi < 0) return 0;
   Scope *ms = &c->scopes[mi];
   if (ms->nparams < 1 || ms->rest_idx == 0 || ms->kwrest_idx == 0) return 0;

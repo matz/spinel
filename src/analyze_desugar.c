@@ -63889,17 +63889,33 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        Object or Kernel mixes in, hides a public one behind it, Kernel's, so the call stays missing: where such a
        module holds the name so, the hook keeps the call, as before. A module only another builtin mixes in,
        String's, stands on no class object's path) */
+    int maybe = -1;
     for (int m = 0; m < c->nclasses && !stop; m++) {
-      if (!comp_class_is_module(c, &c->classes[m]) || !module_on_class_object_path(c, m, ownd, first)) continue;
+      int on = comp_class_is_module(c, &c->classes[m]) ? module_on_class_object_path(c, m, ownd, first) : 0;
+      if (!on) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
-      if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
+      if (mv != SP_VIS_PRIVATE && mv != SP_VIS_PROTECTED) continue;
+      if (on == 1) stop = 1;
+      else if (maybe < 0) maybe = m;
     }
     /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
        rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
     if (!stop && oc >= 0 && oc < c->nclasses &&
         mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
-        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES)
+        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES) {
+      /* (a private module that only a mixin into Class under a condition places on the path, `class Class; include
+         Q if ...; end`, hides the public method on the runs where the include ran and not on the others: the rewrite
+         cannot follow both, so the call is refused) */
+      if (maybe >= 0) {
+        char msg[320];
+        snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where a private `%s` of "
+                 "module %s, mixed into Class under a condition, may hide the public method", nm, nm,
+                 c->classes[maybe].name ? c->classes[maybe].name : "?");
+        unsupported_feature_collect(c, id, msg);
+        return 1;
+      }
       return 0;
+    }
   }
   return 1;
 }

@@ -8127,21 +8127,28 @@ static int class_prepends_module(Compiler *c, int k, int mod) {
 /* See codegen_internal.h. */
 int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv) {
   if (mod < 0 || mod >= c->nclasses || !comp_class_is_module(c, &c->classes[mod])) return 0;
+  int maybe = 0;
   for (int k = 0; k < c->nclasses; k++) {
     const char *n = c->classes[k].name;
     /* (Class's reopening is a module of its own, CLASS_REOPEN_NAME) */
     int creo = k == comp_core_class(c, CORE_CLASS_REOPEN);
     if (!n || (!creo && builtin_class_id(n) == 0 && !class_is_builtin_class_reopen(c, k))) continue;
-    if (tmc_includes(c, k, mod) == 0) continue;
+    int inc = tmc_includes(c, k, mod);
+    if (inc == 0) continue;
     int slot = creo ? CORE_CLASS_REOPEN : c->classes[k].core_slot;
     /* (a builtin no class object descends from, String or Array, is off the path) */
-    if (slot == CORE_OBJECT) { if (!object_own || class_prepends_module(c, k, mod)) return 1; }
-    else if (slot == CORE_KERNEL || slot == CORE_BASIC_OBJECT) { if (!object_own) return 1; }
+    int on = 0;
+    if (slot == CORE_OBJECT) on = !object_own || class_prepends_module(c, k, mod);
+    else if (slot == CORE_KERNEL || slot == CORE_BASIC_OBJECT) on = !object_own;
     /* (a module is no instance of Class) */
     else if ((slot == CORE_CLASS || slot == CORE_CLASS_REOPEN) && module_recv) continue;
-    else if (slot < 0 || slot == CORE_CLASS || slot == CORE_MODULE || slot == CORE_CLASS_REOPEN) return 1;
+    else on = slot < 0 || slot == CORE_CLASS || slot == CORE_MODULE || slot == CORE_CLASS_REOPEN;
+    /* (a mixin into Class under a condition, `class Class; include Q if ...; end`, may not run: 2, unless another
+       one places it. Under a condition into Object, Kernel or Module it counts as run, as before) */
+    if (on && (inc > 0 || (slot != CORE_CLASS && slot != CORE_CLASS_REOPEN))) return 1;
+    if (on) maybe = 1;
   }
-  return 0;
+  return maybe ? 2 : 0;
 }
 /* Is program module `mod` mixed into some builtin class (or builtin
    module) by a reopening of it, directly or through another module? */

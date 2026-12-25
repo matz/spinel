@@ -30159,8 +30159,8 @@ static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm,
     if (!c->scopes[mi].is_extend_copy || c->scopes[mi].origin_module_ci <= 0) return 1;
     int mod = c->scopes[mi].origin_module_ci - 1, nmx = 0, settled = 0;
     const LrMixin *mx = elab_class_mixins(c, def_cls, &nmx);
-    /* (an extend of a module a superclass extends already changes nothing, CRuby's no-op re-include: the copy the
-       tables hold for it answers no call, and k runs what its superclass does) */
+    /* (settled takes an extend that adds the module, ELAB_NO: one of a module a superclass extends already changes
+       nothing in CRuby, the copy the tables hold for it answers no call, and k runs what its superclass does) */
     for (int j = 0; j < nmx && !settled; j++)
       if (mx[j].kind == LR_EXTEND && mx[j].mod == mod && !elab_mixin_may_not_run(&mx[j]) &&
           elab_class_mixin_repeats(c, def_cls, j) == ELAB_NO)

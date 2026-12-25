@@ -2737,7 +2737,7 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
   TyKind vt = vr.as_ty;
   if (is_bit_set_operator(op)) {
     const char *conv = (t == TY_POLY_ARRAY && vt != t) ? poly_array_rhs_conv(vt) : NULL;
-    if (vt != t && vt != TY_UNKNOWN && !conv && vr.kind == RK_BOXED) {
+    if (vt != t && vt != TY_UNKNOWN && !conv && (vt == TY_POLY_ARRAY || vr.kind == RK_BOXED)) {
       /* a typed slot and a boxed rhs (a nullable ivar: `files -= @exclude
          if @exclude`): the set operation on the boxed pair, as the binary
          `a - b` on poly values runs it, and the result converted back to
@@ -2786,9 +2786,10 @@ int emit_array_op_assign(Compiler *c, const char *lval, TyKind t,
     }
     const char *conv = (t == TY_POLY_ARRAY && vt != t && !rhs_empty) ? poly_array_rhs_conv(vt) : NULL;
     if (vt != t && !rhs_empty && !conv &&
-        (vt == TY_UNKNOWN || vr.kind == RK_BOXED)) {
+        (vt == TY_UNKNOWN || vt == TY_POLY_ARRAY || vr.kind == RK_BOXED)) {
       /* a typed slot and an rhs inference left untyped (a call no class
-         defines, which raises NoMethodError when it runs) or poly: concat
+         defines, which raises NoMethodError when it runs), poly, or an Array
+         of boxed values (`@ids += [id]` where a signature types @ids): concat
          boxed, as Array#+ on two poly values does, and convert the result
          back to the slot's kind, which checks each element */
       size_t pre_mark = g_pre ? g_pre->len : 0;

@@ -52382,9 +52382,10 @@ int desugar_core_initialize_calls(Compiler *c) {
       else continue;
     }
     else if (core == CORE_STRING) {
-      if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
-      else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
-      else continue;
+      const char *as = ac == 0 ? "itself" : ac == 1 && a0 == TY_STRING ? "replace" : NULL;
+      if (!as) continue;
+      nt_node_set_str(nt, id, "name", as);
+      nt_mark_builtin_call(nt, id);   /* (a program's own `replace` or `itself` is not asked) */
       /* (String's own initialize runs no block) */
       nt_node_set_ref(nt, id, "block", -1);
     }

@@ -10735,6 +10735,11 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
       if (imi >= 0) { *out = an_user_call(c, id, imi, UC_IE, iec); return 1; }
       TyKind at;
       if (argc == 0 && attr_reader_ty(c, iec, name, &at)) { *out = at; return 1; }
+      /* (Object's own is every object's, as the implicit-self arm above has it; a yielding one given a block
+         answers what its proc form does) */
+      int oc = comp_core_class(c, CORE_OBJECT);
+      int omi = oc >= 0 && oc != iec ? call_target(c, id, oc, name, 0, NULL) : -1;
+      if (omi >= 0) { *out = c->scopes[omi].yields && nt_ref(nt, id, "block") >= 0 ? TY_POLY : c->scopes[omi].ret; return 1; }
     }
     int pk[64], npk = ie_poly_classes_at(c, id, pk, 64);
     TyKind pr = TY_UNKNOWN;

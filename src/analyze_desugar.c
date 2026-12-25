@@ -5632,6 +5632,264 @@ void desugar_builtin_subclasses_include(Compiler *c) {
 }
 
 
+/* ---- `to_hash` that only method_missing answers ----------------------------
+   Hash#merge and the other implicit conversions find a program object's
+   #to_hash in the method table. A class whose respond_to_missing? says
+   `name == :to_hash` and whose method_missing is `name == :to_hash ? {...} :
+   super` converts in CRuby through method_missing(:to_hash): that def is
+   written for it, only where nothing in the program can make it wrong. */
+static int tm_says_to_hash(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, def, "parameters"), nr = 0, body = nt_ref(nt, def, "body"), n = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  if (!nr || body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const char *pn = nt_str(nt, req[0], "name");
+  const int *st = nt_arr(nt, body, "body", &n);
+  if (n != 1) return 0;
+  int e = st[0];
+  if (nt_kind(nt, e) == NK_OrNode) {
+    int rt = nt_ref(nt, e, "right");
+    NodeKind k = nt_kind(nt, rt);
+    if (k != NK_SuperNode && k != NK_ForwardingSuperNode) return 0;
+    e = nt_ref(nt, e, "left");
+  }
+  if (nt_kind(nt, e) != NK_CallNode || !sp_streq(nt_str(nt, e, "name"), "==")) return 0;
+  int l = nt_ref(nt, e, "receiver"), ac = 0;
+  const int *av = nt_call_args(nt, e, &ac);
+  return pn && l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, l, "name"), pn) &&
+         ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "to_hash");
+}
+/* Is def's body `name == :to_hash ? {...} : super` of its first parameter,
+   so what it gives for :to_hash is always a Hash? */
+static int tm_gives_hash(const NodeTable *nt, int def) {
+  int ps = nt_ref(nt, def, "parameters"), nr = 0, body = nt_ref(nt, def, "body"), n = 0;
+  const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
+  if (!nr || body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  const char *pn = nt_str(nt, req[0], "name");
+  const int *st = nt_arr(nt, body, "body", &n);
+  if (n != 1 || nt_kind(nt, st[0]) != NK_IfNode) return 0;
+  int e = nt_ref(nt, st[0], "predicate"), tn = 0, en = 0;
+  int th = nt_ref(nt, st[0], "statements"), el = nt_ref(nt, st[0], "subsequent");
+  if (el < 0 || nt_kind(nt, el) != NK_ElseNode) return 0;
+  el = nt_ref(nt, el, "statements");
+  const int *ts = th >= 0 ? nt_arr(nt, th, "body", &tn) : NULL, *es = el >= 0 ? nt_arr(nt, el, "body", &en) : NULL;
+  if (tn != 1 || en != 1 || nt_kind(nt, ts[0]) != NK_HashNode) return 0;
+  if (nt_kind(nt, es[0]) != NK_SuperNode && nt_kind(nt, es[0]) != NK_ForwardingSuperNode) return 0;
+  if (nt_kind(nt, e) != NK_CallNode || !sp_streq(nt_str(nt, e, "name"), "==")) return 0;
+  int l = nt_ref(nt, e, "receiver"), ac = 0;
+  const int *av = nt_call_args(nt, e, &ac);
+  return pn && l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, l, "name"), pn) &&
+         ac == 1 && nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "to_hash");
+}
+static int tm_is_one(const char *nm, const char *const *names) {
+  for (int i = 0; nm && names[i]; i++) if (sp_streq(nm, names[i])) return 1;
+  return 0;
+}
+static const char *const tm_protocol[] = { "method_missing", "respond_to_missing?", "to_hash", NULL };
+/* May call id give or take one of tm_protocol's methods, or a respond_to?,
+   somewhere the program's text does not show? */
+static int tm_call_may_define(const NodeTable *nt, int id, const char *nm) {
+  static const char *const named[] = { "define_method", "alias_method", "attr", "attr_reader", "attr_accessor",
+                                       "private", "protected", "public", NULL };
+  static const char *const bodies[] = { "eval", "class_eval", "class_exec", "module_eval", "module_exec",
+                                        "instance_eval", "instance_exec", "singleton_class", "define_singleton_method", NULL };
+  static const char *const sends[] = { "send", "__send__", "public_send", NULL };
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (tm_is_one(nm, bodies)) return 1;
+  if (tm_is_one(nm, sends)) {
+    const char *sm = ac > 0 ? yic_literal_name(nt, av[0]) : NULL;
+    return !sm || tm_is_one(sm, named) || tm_is_one(sm, bodies) || tm_is_one(sm, sends);
+  }
+  if (!tm_is_one(nm, named)) return 0;
+  if (sp_streq(nm, "define_method") && (nt_ref(nt, id, "receiver") >= 0 || ac < 1 || !yic_literal_name(nt, av[0]))) return 1;
+  for (int i = 0; i < ac; i++) {
+    const char *an = yic_literal_name(nt, av[i]);
+    if (!an) { if (sp_streq(nm, "alias_method")) return 1; continue; }
+    if (sp_streq(an, "to_hash") || sp_streq(an, "respond_to?")) return 1;
+    if (sp_streq(nm, "alias_method") && tm_is_one(an, tm_protocol)) return 1;
+  }
+  return 0;
+}
+/* The name a class header or a superclass writes last, or "" */
+static const char *tm_const_name(const NodeTable *nt, int id) {
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NONE;
+  const char *nm = k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, id, "name") : NULL;
+  return nm ? nm : "";
+}
+static int tm_builtin_node(const NodeTable *nt, int id) {
+  return nt_file_tier(nt, (int)nt_int(nt, id, "node_file", 0)) == SP_LIB_BUILTIN;
+}
+/* May the program reach a written to_hash by name, where CRuby's answer is
+   method_missing's: with arguments or a block, or for a Method's owner,
+   which is the receiver's class in CRuby? */
+static int tm_reaches_the_def(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (an_calls_named_first(c, "owner") >= 0) return 1;
+  for (int id = an_calls_named_first(c, "to_hash"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0; (void)nt_call_args(nt, id, &ac);
+    if (!tm_builtin_node(nt, id) && (ac > 0 || nt_ref(nt, id, "block") >= 0)) return 1;
+  }
+  static const char *const by_name[] = { "send", "__send__", "public_send" };
+  for (int i = 0; i < 3; i++)
+    for (int id = an_calls_named_first(c, by_name[i]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      const char *nm = ac > 0 ? yic_literal_name(nt, av[0]) : NULL;
+      if (!tm_builtin_node(nt, id) && nm && sp_streq(nm, "to_hash") &&
+          (ac > 1 || nt_ref(nt, id, "block") >= 0)) return 1;
+    }
+  return 0;
+}
+/* Is there anything in the program that leaves every class as written? */
+static int tm_program_bars(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const char *const asks[] = { "method_defined?", "public_method_defined?", "instance_methods",
+                                      "public_instance_methods", "instance_method", "public_instance_method",
+                                      "methods", "public_methods", "remove_method", "undef_method", NULL };
+  static const char *const calls[] = { "eval", "class_eval", "class_exec", "module_eval", "module_exec",
+                                       "instance_eval", "instance_exec", "singleton_class", "define_singleton_method",
+                                       "send", "__send__", "public_send", "define_method", "alias_method", "attr",
+                                       "attr_reader", "attr_accessor", "private", "protected", "public", NULL };
+  for (int i = 0; asks[i]; i++)
+    if (an_calls_named_first(c, asks[i]) >= 0) return 1;
+  for (int i = 0; calls[i]; i++)
+    for (int id = an_calls_named_first(c, calls[i]); id >= 0; id = an_calls_named_next(id))
+      if (!tm_builtin_node(nt, id) && tm_call_may_define(nt, id, calls[i])) return 1;
+  NT_FOREACH_KIND(nt, NK_UndefNode, u)
+    if (!tm_builtin_node(nt, u)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    const char *nn = yic_literal_name(nt, nt_ref(nt, al, "new_name"));
+    if (!tm_builtin_node(nt, al) && (!nn || tm_is_one(nn, tm_protocol) || sp_streq(nn, "respond_to?"))) return 1;
+  }
+  /* (every def of these names is a plain statement of a class body) */
+  int defs = 0, in_classes = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (tm_builtin_node(nt, d)) continue;
+    if (sp_streq(dn, "method_added") || sp_streq(dn, "respond_to?")) return 1;
+    int r = nt_ref(nt, d, "receiver");
+    if (tm_is_one(dn, tm_protocol) && (r < 0 || nt_kind(nt, r) != NK_SelfNode)) defs++;
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int body = nt_ref(nt, k, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    const char *kn = tm_const_name(nt, nt_ref(nt, k, "constant_path"));
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0 || tm_builtin_node(nt, st[i]) ||
+          !tm_is_one(nt_str(nt, st[i], "name"), tm_protocol)) continue;
+      if (sp_streq(kn, "Object") || sp_streq(kn, "BasicObject")) return 1;
+      in_classes++;
+    }
+  }
+  return defs != in_classes;
+}
+/* The classes by name that must stay as written: opened twice, used as a
+   value (a `.new` and a superclass aside), or with a subclass that defines
+   one of tm_protocol or is one of these. */
+static void tm_held_classes(const NodeTable *nt, ANameHash *held) {
+  ANameHash opened = { 0 };
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *nm = tm_const_name(nt, nt_ref(nt, k, "constant_path"));
+    if (anh_has(&opened, nm)) { if (!anh_has(held, nm)) anh_add(held, nm); }
+    else anh_add(&opened, nm);
+  }
+  unsigned char *plain = sp_xcalloc((size_t)nt->count + 1, 1);   /* the reads that use no class as a value */
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int sc = nt_ref(nt, k, "superclass"), cp = nt_ref(nt, k, "constant_path");
+    if (sc >= 0) plain[sc] = 1;
+    if (cp >= 0) plain[cp] = 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && sp_streq(nt_str(nt, id, "name"), "new")) plain[r] = 1;
+  }
+  static const NodeKind reads[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int q = 0; q < 2; q++)
+    NT_FOREACH_KIND(nt, reads[q], id) {
+      const char *nm = tm_const_name(nt, id);
+      if (!plain[id] && !anh_has(held, nm)) anh_add(held, nm);
+    }
+  free(plain);
+  /* up from each class that holds its parent as written: each link once */
+  int n = 0, cap = 0, *cls = NULL;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    if (nt_ref(nt, k, "superclass") < 0) continue;
+    SP_VEC_ENSURE(cls, cap, n + 1, 16);
+    cls[n++] = k;
+  }
+  for (int again = 1, round = 0; again && round < 8; round++) {
+    again = 0;
+    for (int i = n - 1; i >= 0; i--) {
+      int k = cls[i], body = nt_ref(nt, k, "body"), bn = 0;
+      const char *up = tm_const_name(nt, nt_ref(nt, k, "superclass"));
+      if (anh_has(held, up)) continue;
+      int holds = anh_has(held, tm_const_name(nt, nt_ref(nt, k, "constant_path")));
+      const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int j = 0; !holds && j < bn; j++)
+        holds = nt_kind(nt, st[j]) == NK_DefNode && nt_ref(nt, st[j], "receiver") < 0 &&
+                tm_is_one(nt_str(nt, st[j], "name"), tm_protocol);
+      if (holds) { anh_add(held, up); again = 1; }
+    }
+    /* (a chain longer than the rounds: its names are all held) */
+    if (again && round == 7)
+      for (int i = 0; i < n; i++) {
+        const char *up = tm_const_name(nt, nt_ref(nt, cls[i], "superclass"));
+        if (!anh_has(held, up)) anh_add(held, up);
+      }
+  }
+  free(cls);
+}
+void desugar_missing_to_hash(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, nc = 0, cap = 0, *cand = NULL;
+  NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+    if (nt_ref(nt, cl, "superclass") >= 0) continue;
+    int body = nt_ref(nt, cl, "body"), n = 0;
+    if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    const int *st = nt_arr(nt, body, "body", &n);
+    int says = 0, rtm = 0, gives = 0, mm = 0, own = 0;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) continue;
+      const char *dn = nt_str(nt, st[i], "name");
+      if (sp_streq(dn, "respond_to_missing?")) { rtm++; says = tm_says_to_hash(nt, st[i]); }
+      if (sp_streq(dn, "method_missing")) { mm++; gives = tm_gives_hash(nt, st[i]); }
+      if (sp_streq(dn, "to_hash")) own = 1;
+    }
+    if (rtm != 1 || mm != 1 || !says || !gives || own || cl >= n0) continue;
+    SP_VEC_ENSURE(cand, cap, nc + 1, 8);
+    cand[nc++] = cl;
+  }
+  if (!nc || tm_program_bars(c) || tm_reaches_the_def(c)) { free(cand); return; }
+  ANameHash held = { 0 };
+  tm_held_classes(nt, &held);
+  for (int q = 0; q < nc; q++) {
+    int cl = cand[q];
+    if (anh_has(&held, tm_const_name(nt, nt_ref(nt, cl, "constant_path")))) continue;
+    int body = nt_ref(nt, cl, "body"), n = 0;
+    const int *st = nt_arr(nt, body, "body", &n);
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    memcpy(nb + 1, st, sizeof(int) * (size_t)n);
+    int def = fwd_new_node_like(nt, cl, "DefNode"), db = fwd_new_node_like(nt, cl, "StatementsNode");
+    int call = fwd_new_node_like(nt, cl, "CallNode"), args = fwd_new_node_like(nt, cl, "ArgumentsNode");
+    int sym = fwd_new_node_like(nt, cl, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", "to_hash");
+    nt_node_set_arr(nt, args, "arguments", &sym, 1);
+    nt_node_set_str(nt, call, "name", "method_missing");
+    nt_node_set_ref(nt, call, "receiver", -1);
+    nt_node_set_ref(nt, call, "arguments", args);
+    nt_node_set_ref(nt, call, "block", -1);
+    nt_node_set_arr(nt, db, "body", &call, 1);
+    nt_node_set_str(nt, def, "name", "to_hash");
+    nt_node_set_str(nt, def, "locals", "");
+    nt_node_set_ref(nt, def, "receiver", -1);
+    nt_node_set_ref(nt, def, "parameters", -1);
+    nt_node_set_ref(nt, def, "body", db);
+    nb[0] = def;   /* (first: a `private` below does not reach it) */
+    nt_node_set_arr(nt, body, "body", nb, n + 1);
+    free(nb);
+  }
+  anh_free(&held);
+  free(cand);
+}
+
 /* ---- `Other::Path::C = remove_const(:C)` -----------------------------------
    activesupport's core_ext/enumerable.rb moves a class it defined out of
    Enumerable:

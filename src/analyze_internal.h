@@ -1282,6 +1282,7 @@ int desugar_alias_runtime_names(Compiler *c);
 int desugar_sclass_readers_through_class(Compiler *c);
 int desugar_constant_path_self_alias(Compiler *c);
 void desugar_builtin_subclasses_include(Compiler *c);
+void desugar_missing_to_hash(Compiler *c);
 int desugar_dynamic_const_get_arms(Compiler *c);
 int desugar_value_const_missing(Compiler *c);
 int desugar_reopen_implicit_self(Compiler *c);

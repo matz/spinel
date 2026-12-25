@@ -25317,7 +25317,14 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     char fld[600];
     snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", rcn, iv_c(rn));
     buf_printf(b, "    case %d: ", label);
-    if (c->classes[rd].ivar_types[ivx] == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
+    TyKind ivt = c->classes[rd].ivar_types[ivx];
+    if (ivt == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
+    else if (ivt != TY_INT) {   /* (converted as an index is, or its TypeError) */
+      buf_puts(b, "return sp_poly_arg_int_chk(");
+      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
+      emit_member_boxed_text(c, &c->classes[rd], ivx, objp, fld, b);
+      buf_puts(b, ");\n");
+    }
     else if (ivar_has_nilbit(c, rd, ivx)) {
       char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
       char bit[400]; ivar_nilbit_test(c, rd, ivx, objp, bit, sizeof bit);

@@ -1044,6 +1044,36 @@ static int fx_feature_listed(sp_StrArray *feats, const char *real) {
   }
   return 0;
 }
+/* Whether $LOADED_FEATURES has path, as it is or with the extension of a
+   feature when it has none: a program can add a file that is not there. In a
+   directory of $LOAD_PATH, another extension does not count (exact is 0). */
+static int fx_feature_given(const char *path, int exact) {
+#ifdef __APPLE__
+  static const char *const exts[] = { ".rb", ".so", ".o", ".bundle" };   /* (the last is DLEXT) */
+#else
+  static const char *const exts[] = { ".rb", ".so", ".o" };
+#endif
+  const size_t n = sizeof exts / sizeof exts[0];
+  sp_StrArray *feats = sp_get_loaded_features();
+  const int listed = fx_feature_listed(feats, path);
+  if (listed && exact) return 1;
+  const char *dot = strrchr(path, '.');
+  for (size_t i = 0; i < n; i++) if (dot && !strcmp(dot, exts[i])) return listed;
+  for (size_t i = 0; i < n; i++)
+    if (fx_feature_listed(feats, sp_sprintf("%s%s", path, exts[i]))) return 1;
+  return 0;
+}
+/* The same for the name of a library, also in a directory of $LOAD_PATH */
+static int fx_feature_given_lib(const char *name) {
+  if (fx_feature_given(name, 1)) return 1;
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *file = sp_StrArray_get(lp, i) ? sp_sprintf("%s/%s", sp_StrArray_get(lp, i), name) : NULL;
+    SP_GC_ROOT_STR(file);
+    if (file && fx_feature_given(file, 0)) return 1;
+  }
+  return 0;
+}
 /* The list as the last lookup read it: its length and its elements. CRuby
    rebuilds its index of the features at a lookup that finds the list
    changed, and on a frozen list the rebuild raises FrozenError. */
@@ -1211,6 +1241,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   size_t plen = strlen(path);
   file = plen > 3 && !strcmp(path + plen - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
   char *real = fx_real_path(file);
+  if (!real && fx_feature_given(path, 1)) return sp_box_bool(0);
   if (!real) {
     /* the message names the path that it tried, with no .rb: as given for
        require, and absolute for require_relative */
@@ -1678,6 +1709,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     }
     return sp_box_bool(0);
   }
+  if (fx_feature_given_lib(name)) return sp_box_bool(0);
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
     fx_strs_push(sp_get_load_path(), gem);

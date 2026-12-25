@@ -219,8 +219,18 @@ sp_Enumerator *sp_enum_derive(sp_Enumerator *e, unsigned char kind, sp_int arg) 
    sp_enum_der_items pairs or groups them */
 static sp_PolyArray *sp_enum_ary_layout(sp_PolyArray *snap, unsigned char kind, sp_int arg) {
   if (kind == SP_ENUM_ARY_EACH) return snap;
-  if (kind != SP_ENUM_ARY_REV) return sp_enum_der_items(snap, kind, arg);
+  if (kind != SP_ENUM_ARY_REV && kind != SP_ENUM_ARY_BSEARCH) return sp_enum_der_items(snap, kind, arg);
   SP_GC_ROOT(snap);
+  if (kind == SP_ENUM_ARY_BSEARCH) {
+    /* (the elements a search visits when every answer is nil: the middle of the upper half each time) */
+    sp_PolyArray *seen = sp_PolyArray_new(); SP_GC_ROOT(seen);
+    for (sp_int lo = 0; lo < snap->len; ) {
+      sp_int mid = lo + (snap->len - lo) / 2;
+      sp_PolyArray_push(seen, snap->data[mid]);
+      lo = mid + 1;
+    }
+    return seen;
+  }
   sp_int n = snap->len;
   sp_PolyArray *a = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
   for (sp_int i = 0; i < n; i++) a->data[i] = snap->data[n - 1 - i];
@@ -330,7 +340,12 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     return TRUE;
   }
   if (e->gen_finished) return FALSE;
-  if (e->cursor > 0 && e->has_feed) { e->has_feed = FALSE; e->feed = sp_box_nil(); }
+  if (e->cursor > 0 && e->has_feed) {
+    /* (an answer that turns the search is not followed) */
+    if (k == SP_ENUM_ARY_BSEARCH && e->feed.tag != SP_TAG_NIL && !(e->feed.tag == SP_TAG_BOOL && !e->feed.v.b))
+      sp_raise_cls("NotImplementedError", "feed to the Enumerator of a blockless bsearch_index");
+    e->has_feed = FALSE; e->feed = sp_box_nil();
+  }
   if (e->cursor == 0) {
     sp_PolyArray *r = sp_enum_ary_answers_source(e) ? NULL : sp_PolyArray_new(); SP_GC_ROOT(r);
     sp_PolyArray *w = k == SP_ENUM_ARY_CONS ? sp_PolyArray_new() : NULL;
@@ -368,6 +383,11 @@ sp_bool sp_enum_ary_pull(sp_Enumerator *e, sp_bool peek, sp_RbVal *out) {
     sp_int at = e->cursor == 0 ? len : e->cursor - 1;
     if (at > len) at = len;
     if (at > 0) { i = at - 1; e->cursor = at; }
+  }
+  else if (k == SP_ENUM_ARY_BSEARCH) {
+    /* (the search keeps the length it starts with) */
+    if (e->cursor == 0) t->ary_arg = len;
+    if (e->cursor < t->ary_arg) { i = e->cursor + (t->ary_arg - e->cursor) / 2; e->cursor = i + 1; }
   }
   else if (e->cursor < len) i = e->cursor++;
   if (i < 0) {

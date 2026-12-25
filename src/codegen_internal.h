@@ -1239,7 +1239,7 @@ typedef struct {
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
-  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor;
+  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor, has_cycle_size;
   int prim_eq_open;   /* the primitives and Range whose == the program reopens, SP_OPEN_EQ_* bits (lib/sp_open_eq.h): containers compare boxed */
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
@@ -1504,6 +1504,9 @@ int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_cond(Compiler *c, int id, Buf *b);
+/* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
+   `!`'s one list */
+int cond_ty_null_is_nil(TyKind t);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 int  needs_root(TyKind t);
 void emit_kw_flag(Compiler *c, int node, Buf *out);
@@ -1768,6 +1771,8 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
+int masgn_part_jumps(const NodeTable *nt, int id);
+int overridden_below(Compiler *c, int id, int mi, const char *nm);   /* (codegen_util.c) */
 void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
    sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
@@ -2122,6 +2127,9 @@ int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
+/* Does mixin call id read, as its argument, a module a header may not have
+   made yet (its read asks the class's presence flag)? (codegen_stmt.c) */
+int mixin_reads_maybe_absent(Compiler *c, int id);
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
    or "to_int" and `want` the slot's type, which the method's declared return
@@ -2953,6 +2961,7 @@ int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
@@ -3030,6 +3039,7 @@ void emit_rest_held(int boxed, const char *text, Buf *out);
 int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc);
 int rest_bind_argc(Compiler *c, Scope *m, int kwh, int pos_argc);
 int yield_value_diverges(Compiler *c, int mi);
+int yield_boxed_site(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc);
 int emit_kwh_spread_arg(Compiler *c, int kwh, Buf *b);
@@ -3051,6 +3061,8 @@ int program_has_arysub(Compiler *c);
 int class_puts_to_ary(Compiler *c, int site, int op, int cls);   /* codegen.c: an instance of cls or a class below it answers the to_ary puts node site asks of op */
 int program_has_basic_object(Compiler *c);
 int program_has_blank_slate(Compiler *c);
+/* a call of a === or == method of scope ws, tested as `if` tests its answer */
+void emit_eqq_answer_cond(Compiler *c, Scope *ws, const char *call, Buf *b);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
@@ -3170,6 +3182,7 @@ void emit_call(Compiler *c, int id, Buf *b);
 /* The class value of builtin class `name` (codegen_call_class.c): its
    reopening's index when the program reopens it, else its id and name */
 void emit_builtin_class_value(Compiler *c, const char *name, Buf *b);
+void emit_builtin_class_init(Compiler *c, const char *name, Buf *b);
 int  emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const char *nm, Buf *b);
 /* codegen_expr.c: the function, made once, that looks a builtin class's constant up by a name known at run time:
    int f(sp_Class k, const char *name, int inherit, int def, sp_RbVal *out) */

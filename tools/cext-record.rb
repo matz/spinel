@@ -93,7 +93,73 @@ module CextRecord
   end
 
   SCANNED = %w[rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
-               rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string].freeze
+               rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string
+               rb_path2class].freeze
+
+  # What the C of an extension can hand back to Ruby (the manifest's "host"):
+  # what it was handed, what it makes, what it looks up. The host is closed
+  # (a value from the C is one of those) only where every function of Ruby's
+  # C API the extension calls is on HOST_CLOSED_API: one that makes a builtin
+  # value or an instance of a class the extension defines or was handed,
+  # reads an argument or a container, defines, raises, or calls a method by
+  # a literal name. A function on HOST_OPEN_API, or on neither list (a new
+  # function of the API errs on the slow side), opens it: a value from the
+  # C may then be anything. tools/cext-host-api-check.rb lists the
+  # functions the headers declare that are on neither list.
+  #
+  # Two sources need no rule of their own. A function pointer the extension
+  # hands to the API (a method, an rb_block_call or rb_ensure callback) is
+  # its own C, whose calls of the API are among the symbols read here. A
+  # library linked without its source cannot call the API: the import probe
+  # links the extension's objects with the libraries alone, so a Ruby symbol
+  # such a library referenced would be undefined there; what it makes
+  # reaches Ruby only through the extension's own calls, which are on the
+  # lists.
+  HOST_CLOSED_API = %w[
+    rb_absint_size rb_apply rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
+    rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex
+    rb_ascii8bit_encoding rb_big2ll rb_big2ull rb_block_call rb_block_given_p rb_block_proc rb_bug rb_check_type
+    rb_check_typeddata rb_class2name rb_class_inherited_p rb_class_new_instance_kw rb_const_defined
+    rb_data_typed_object_wrap rb_data_typed_object_zalloc rb_default_internal_encoding rb_define_alias
+    rb_define_alloc_func rb_define_attr rb_define_class rb_define_class_under rb_define_const rb_define_method
+    rb_define_module rb_define_module_function rb_define_module_under rb_define_private_method
+    rb_define_singleton_method rb_enc_associate rb_enc_associate_index rb_enc_codepoint_len rb_enc_find_index
+    rb_enc_from_encoding rb_enc_from_index rb_enc_get rb_enc_get_index rb_enc_interned_str rb_enc_interned_str_cstr
+    rb_enc_mbmaxlen rb_enc_name rb_enc_str_coderange rb_enc_str_new rb_enc_to_index rb_ensure rb_error_arity
+    rb_exc_new rb_exc_new_cstr rb_exc_raise rb_extend_object rb_ext_ractor_safe rb_fatal rb_fd_init rb_fd_isset
+    rb_fd_set rb_fd_term rb_float_new rb_funcall rb_funcallv rb_gc_location rb_gc_mark rb_gc_mark_locations
+    rb_gc_mark_movable rb_gc_register_address rb_gc_register_mark_object rb_gc_start rb_gc_unregister_address
+    rb_global_variable rb_hash_aref rb_hash_aset rb_hash_clear rb_hash_dup rb_hash_foreach rb_hash_freeze
+    rb_hash_lookup rb_hash_lookup2 rb_hash_new rb_hash_new_capa rb_id2name rb_include_module rb_integer_pack
+    rb_intern rb_intern2 rb_isspace rb_iter_break rb_iter_break_value rb_ivar_defined rb_ivar_get rb_ivar_set
+    rb_iv_get rb_iv_set rb_jump_tag rb_ll2inum rb_num2chr rb_num2dbl rb_num2int rb_num2ll rb_num2long
+    rb_num2short rb_num2uint rb_num2ull rb_num2ulong rb_num2ushort rb_obj_alloc rb_obj_classname rb_obj_freeze
+    rb_obj_frozen_p rb_obj_is_kind_of rb_proc_arity rb_protect rb_raise rb_scan_args rb_set_errinfo rb_sprintf
+    rb_str_buf_new rb_str_cat rb_str_cat_cstr rb_str_dup rb_str_encode rb_str_export_to_enc rb_str_freeze
+    rb_str_intern rb_str_modify rb_str_modify_expand rb_str_new rb_str_new_cstr rb_str_new_frozen rb_str_plus
+    rb_str_replace rb_str_resize rb_str_set_len rb_str_substr rb_struct_define rb_struct_new rb_sym2str rb_sys_fail
+    rb_thread_call_without_gvl rb_thread_fd_select rb_type rb_ull2inum rb_undef_alloc_func rb_undef_method
+    rb_usascii_encindex rb_usascii_encoding rb_utf8_encindex rb_utf8_encoding rb_utf8_str_new rb_utf8_str_new_cstr
+    rb_warn rb_warning rb_yield rb_yield_values rb_yield_values2 ruby_strdup ruby_xcalloc ruby_xfree ruby_xmalloc
+    ruby_xmalloc2 ruby_xrealloc ruby_xrealloc2 sp_cext_allocv sp_cext_array_len sp_cext_check_convert
+    sp_cext_data_ptr sp_cext_data_type sp_cext_enc_coderange sp_cext_fix2long sp_cext_flonum_p sp_cext_hash_size
+    sp_cext_int2fix sp_cext_integer_sign sp_cext_no_layout sp_cext_obj_as_string sp_cext_obj_write
+    sp_cext_obj_written sp_cext_special_const_p sp_cext_string_cstr sp_cext_string_len sp_cext_string_ptr
+    sp_cext_struct_get sp_cext_to_str sp_st_murmur_finish sp_st_murmur_step
+  ].freeze
+  # Each hands back a value the closed host does not hold: a constant or a
+  # class by a name (rb_const_get and rb_path2class are closed for a literal
+  # one, which the manifest lists in "paths"), the code of a string, a value
+  # thrown or rescued wherever the program raised it, a new class, the class
+  # of a value where the extension also allocates, an ID the extension computed.
+  # rb_errinfo is closed by a rule of its own ("errinfo"): what it answers is
+  # an exception a callback raised, which the program's raises make.
+  HOST_OPEN_API = %w[
+    rb_const_get rb_const_get_at rb_path2class rb_eval_string rb_catch rb_throw rb_rescue rb_rescue2 rb_class_new
+    rb_obj_class sp_cext_scanned_sym2id rb_errinfo
+  ].freeze
+  # Types and function-pointer typedefs the headers declare with a parameter list
+  HOST_API_TYPES = %w[rb_block_call_func rb_unblock_function_t].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
   HIDDEN_IVAR = /\A-[A-Za-z_][A-Za-z_0-9]*\z/
@@ -105,6 +171,7 @@ module CextRecord
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
+    paths = []; host_open = []
     constructors = []
     tokens.each_with_index do |t, i|
       raise Refusal, "scanner: inline assembly is outside the recorder subset" if %w[asm __asm __asm__].include?(t)
@@ -162,6 +229,20 @@ module CextRecord
         evals << c_string(args[0], t)
       when "rb_const_get", "rb_const_get_at"
         constants = true
+        # (by a literal name, `rb_intern("Racc")`, the host looks up that constant alone)
+        id = args[1] || []
+        if id.length == 4 && %w[rb_intern rb_intern_const].include?(id[0]) && id[1] == "(" && id[3] == ")" && id[2].start_with?('"')
+          (paths << c_string([id[2]], t)) rescue host_open << "#{t} of a name outside the literal subset"
+        else
+          host_open << "#{t} of a computed name"
+        end
+      when "rb_path2class"
+        raise Refusal, "rb_path2class: invalid argument count" unless args.length == 1
+        if args[0].all? { |a| a.start_with?('"') }
+          (paths << c_string(args[0], t)) rescue host_open << "rb_path2class of a path outside the literal subset"
+        else
+          host_open << "rb_path2class of a computed path"
+        end
       end
     end
     # ID-based ivar operations use the literal intern pool as well. Conservatively
@@ -172,7 +253,8 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
-      "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?)}.compact]
+      "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?),
+      "paths" => paths.uniq.sort, "host_open" => host_open.uniq.sort}.compact]
   end
 
   def write_atomic(path, bytes)
@@ -343,6 +425,7 @@ module CextRecord
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
       objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
+      paths = []; host_open = []
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -367,6 +450,7 @@ module CextRecord
         computed_ids ||= bridge["computed_ids"]
         constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
+        paths.concat(bridge["paths"]); host_open.concat(bridge["host_open"])
         command(*compiler, *flags, "-c", source, "-o", obj)
         objects << obj
       end
@@ -376,7 +460,7 @@ module CextRecord
       # nm's portable format on Darwin and GNU binutils, stripping Darwin's
       # single ABI underscore only (not the C identifier's own underscore).
       darwin = RUBY_PLATFORM.include?("darwin")
-      defined = []; undefined = []
+      defined = []; undefined = []; own = []
       [rec, *objects].each do |obj|
         command("nm", "-g", "-P", obj).lines.each do |line|
           sym, type, = line.split
@@ -386,6 +470,7 @@ module CextRecord
             undefined << sym unless obj == rec
           else
             defined << sym
+            own << sym unless obj == rec
           end
         end
       end
@@ -455,6 +540,8 @@ module CextRecord
       manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
       manifest["spread_sends"] = true if spread_sends
+      # (the Ruby API the extension calls: what its own objects leave undefined, not what the recorder defines)
+      manifest["host"] = host_facts(undefined.uniq - own, paths, host_open, computed_ids, constructors)
       ruby = render(manifest)
       if object_archive
         extension_archive = File.join(dir, "extension.a")
@@ -465,6 +552,33 @@ module CextRecord
       write_atomic(output, JSON.pretty_generate(manifest) + "\n")
       manifest
     end
+  end
+
+  # The manifest's "host" (HOST_CLOSED_API): "closed" where a value the C hands
+  # back is one it was handed, made or looked up by a literal name, with the
+  # reasons it is open otherwise; the literal constant paths it reads; and
+  # "errinfo" where it hands on an exception a callback raised.
+  def host_facts(imports, paths, reasons, computed_ids, constructors)
+    api = imports.grep(RUBY_API)
+    # (a builtin class or module object, rb_cObject, rb_eArgError: data, not a call)
+    api = api.grep_v(/\Arb_[cem][A-Z]/)
+    open = reasons.dup
+    open << "a method ID the extension computed" if computed_ids
+    allocates = api.include?("rb_obj_alloc") || api.include?("rb_class_new_instance_kw") || !constructors.empty?
+    api.each do |sym|
+      next if HOST_CLOSED_API.include?(sym)
+      # (by a literal name, recorded in paths; a computed one is in reasons)
+      next if %w[rb_const_get rb_const_get_at rb_path2class].include?(sym)
+      next if sym == "rb_errinfo"
+      # (the class of a value it holds, which opens only where it may also make an instance of that class)
+      next if sym == "rb_obj_class" && !allocates
+      open << (sym == "rb_obj_class" ? "rb_obj_class beside an allocation" : sym)
+    end
+    host = {"closed" => open.empty?}
+    host["open"] = open.uniq.sort unless open.empty?
+    host["paths"] = paths.uniq.sort unless paths.empty?
+    host["errinfo"] = true if api.include?("rb_errinfo")
+    host
   end
 
   # These internal declarations are artifacts for step 5, not runnable Ruby.
@@ -488,8 +602,12 @@ module CextRecord
   end
 
   def render(manifest)
+    # (the host's facts, host_facts, ride the extension's own declaration: a line of their own would be a
+    # statement of the program)
+    host = manifest.fetch("host", {})
+    facts = host.empty? ? "" : ", #{!!host['closed']}, #{!!host['errinfo']}" + host.fetch("paths", []).map { ", #{_1.dump}" }.join
     lines = ["# Generated C extension declarations (compiler bridge required).",
-             "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
+             "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1#{facts})"]
     manifest["definitions"].each do |d|
       args = case d["kind"]
              when "class" then [d["path"], d["superclass"]]

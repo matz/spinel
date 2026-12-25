@@ -769,7 +769,9 @@ void comp_free(Compiler *c) {
   free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
-  for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
+  for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init);
+    for (int k = 0; k < c->cext_extensions[i].nhost_paths; k++) free(c->cext_extensions[i].host_paths[k]);
+    free(c->cext_extensions[i].host_paths); }
   free(c->cext_extensions);
   for (int i = 0; i < c->n_cext_stubs; i++) free(c->cext_stubs[i].key);
   free(c->cext_stubs);
@@ -842,6 +844,8 @@ void comp_free(Compiler *c) {
   new_sites_free(c);
   attr_facts_free(c);
   exc_writers_free(c);
+  exc_responds_free(c);
+  exc_order_free(c);
   free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next); free(c->ver_init_cls);
   c->ver_ix = c->ver_ix_next = c->ver_names = c->ver_names_next = NULL; c->ver_init_cls = NULL;
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
@@ -1927,6 +1931,14 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
   return vo_walk_run(c, &cfg, node, c);
 }
 
+/* (a builtin's Method wrapper, `def __bam_N(__bam_r, __bam_a) = __bam_r[__bam_a]`: its boxed argument is whatever a
+   `.call` of the Method passes, which no write in the program shows) */
+static int bam_boxed_arg(Compiler *c, int node) {
+  const char *vn = comp_ntype(c, node) == TY_POLY ? nt_str(c->nt, node, "name") : NULL;
+  if (!vn || strncmp(vn, "__bam_a", 7) != 0) return 0;
+  const Scope *s = comp_scope_of(c, node);
+  return s && s->def_node >= 0 && nt_str(c->nt, s->def_node, "bam_sym") != NULL;
+}
 /* Can node's value be a Range, by its form: a Range-typed value, a read of
    a slot one was written into, an arm of a conditional, or a call of a
    method whose value can be one (Scope.ret_range)? Read through VoWalk
@@ -1941,7 +1953,7 @@ int value_may_be_range(Compiler *c, int node) {
   case NK_RangeNode:
     return 1;
   case NK_LocalVariableReadNode:
-    return local_range_held(c, node);
+    return local_range_held(c, node) || bam_boxed_arg(c, node);
   case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
   case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_SelfNode:
@@ -4747,6 +4759,7 @@ void comp_freeze_top_level_names(Compiler *c) {
   (void)const_top_level_names(c->nt);
   g_top_names.settled = 1;
 }
+void comp_thaw_top_level_names(void) { g_top_names.settled = 0; }
 static const char *const wellknown[] = {
     "Object", "BasicObject", "Kernel", "Module", "Class", "Array", "Hash",
     "String", "Integer", "Float", "Symbol", "Regexp", "Range", "NilClass",
@@ -8495,6 +8508,11 @@ int comp_new_receivers(Compiler *c, int own) {
   return n;
 }
 
+/* Does the program redefine Proc#call? The paths that run a proc's body
+   without sending `call` (a spliced block parameter, a boxed proc's native
+   arm, `&:call`) must then send it. A `def` in a reopened Proc is Object's
+   guarded method by now (desugar_builtin_reopen_methods, mo_guard); a
+   prepended module's stands in class Proc itself. */
 /* Does super id, Class#new (comp_super_is_class_new), answer a boxed value?
    Where a class below it can receive the call (comp_new_receivers), it
    answers an instance of that class, which an object of the method's class

@@ -1,0 +1,58 @@
+1: 2021-12-25 00:00:00.123456789 +0900 32400 123456789/1000000000
+2: 2021-12-25 00:00:00.123 +0900 32400 123/1000
+3: 2021-12-25 00:00:00 30864197469/250000000000 +0900 32400 30864197469/250000000000
+4: 2021-12-25 00:00:00 30864197469/250000000000 +0900 32400 30864197469/250000000000
+5: TypeError: no implicit conversion of String into Integer
+6: ArgumentError: subsecond expected after dot: 00:00:00.1
+7: 2021-12-25 00:00:00.98 +0100 3600 49/50
+p
+i
+8: 2021-12-25 00:00:00.5 +0100 3600 1/2
+9: 2021-12-25 00:00:00.9876 UTC 0 2469/2500
+10: 2020-12-25 00:57:47 +090130 32490 0
+11: 2020-12-25 00:57:47 +0900 32400 0
+12: 2020-12-25 00:00:00 +0900 32400 0
+13: 2020-12-01 00:00:00 UTC 0 0
+14: 12020-01-02 03:04:05 +1000 36000 0
+15: -2020-01-02 03:04:05 UTC 0 0
+16: -0220-01-02 03:04:05 UTC 0 0
+17: 2020-01-01 00:00:00.123 UTC 0 123/1000
+19: 2020-01-01 00:00:00 UTC 0 0
+"2020-12-25": ArgumentError: no time information
+"2020-12-25 00:56 +09:00": ArgumentError: missing sec part: 00:56 
+"2020-12-25 00:56. +0900": ArgumentError: fraction min is not supported: 00:56.
+"2020-12-25 00. +0900": ArgumentError: fraction hour is not supported: 00.
+"2020-12-25 00:56:17. +0900": ArgumentError: subsecond expected after dot: 00:56:17. 
+"2020-2-25 00:56:17 +0900": ArgumentError: two digits mon is expected after '-': -2-25 00:56
+"2020-12-2 00:56:17 +0900": ArgumentError: two digits mday is expected after '-': -2 00:56:17
+"2020-12-25 0:56:17 +0900": ArgumentError: two digits hour is expected:  0:56:17 +0
+"2020-12-25 00:5:17 +0900": ArgumentError: two digits min is expected after ':': :5:17 +0900
+"2020-12-25 00:56:7 +0900": ArgumentError: two digits sec is expected after ':': :7 +0900
+"2020-12-25 00:56:17 +23:61": ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +23:61
+"2020-12-25 00:56:17 +0960": ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: +0960
+"2020-12-25 00:56:17 UTC x": ArgumentError: can't parse at: x
+" 2020-12-25 00:56:17 UTC": ArgumentError: can't parse: " 2020-12-25 00:56:17 UTC"
+"2020-12-25 00:56:17 UTC\n": ArgumentError: can't parse: "2020-12-25 00:56:17 UTC\n"
+"2020-17-25 00:56:17 UTC": ArgumentError: mon out of range
+"2020-12-32 00:56:17 UTC": ArgumentError: mday out of range
+"2020-12-25 00:56:17 UTC\u0000": ArgumentError: string contains null byte
+"202-12-25 00:56:17": ArgumentError: year must be 4 or more digits: 202
+"-20-12-25 00:56:17": ArgumentError: year must be 4 or more digits: -20
+"2020-12 00:56:17": ArgumentError: "+HH:MM", "-HH:MM", "UTC" or "A".."I","K".."Z" expected for utc_offset: 00:56:17
+"2020-12-25 24:01:00 UTC": ArgumentError: min out of range
+"2020-12-25 24:00:01 UTC": ArgumentError: sec out of range
+"x": ArgumentError: can't parse: "x"
+"": ArgumentError: can't parse: ""
+ArgumentError
+"unknown keyword: :bogus"
+ArgumentError
+"unknown keyword: :bogus"
+ArgumentError
+"unknown keyword: :bogus"
+2020-01-01 00:00:00.12 +0100
+2020-01-01 00:00:00.12 +0100
+4294969316
+4294969316
+292277000000
+right or refused
+550000000

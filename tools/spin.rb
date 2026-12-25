@@ -582,7 +582,8 @@ def native_dep_stamp(dir, prefix, excl)
       sub = native_dep_stamp(p2, rel, excl)
       entries.push(sub) if sub != ""
     elsif e.end_with?(".h") || e.end_with?(".inc") || e.end_with?(".def")
-      entries.push(rel + ":" + File.size(p2).to_s + ":" + File.mtime(p2).to_i.to_s)
+      m = File.mtime(p2)
+      entries.push(rel + ":" + File.size(p2).to_s + ":" + m.to_i.to_s + "." + m.nsec.to_s)
     end
   end
   entries.join(",")
@@ -1599,13 +1600,16 @@ end
 # Return the newest source/configuration mtime, excluding generated, vendored,
 # and hidden directories from the recursive project scan. `skip` names a
 # child of dir left out: the project's test/ for an executable, which no
-# bin/*.rb requires (a test edit rebuilt every executable).
+# bin/*.rb requires (a test edit rebuilt every executable). A directory's own
+# time counts too: a file deleted from it leaves no time of its own.
 def newest_mtime(dir, newest, skip = nil)
   Dir.children(dir).each do |e|
     next if e.start_with?(".")   # .git and friends
     p2 = File.join(dir, e)
     next if e == "build" || e == "vendor" || e == skip
     if File.directory?(p2)
+      m = File.mtime(p2).to_i
+      newest = m if m > newest
       newest = newest_mtime(p2, newest)
     elsif e.end_with?(".rb") || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
       m = File.mtime(p2).to_i
@@ -1641,7 +1645,11 @@ end
 # test binaries' take it.
 def inputs_mtime(prj, tests: true)
   newest = newest_mtime(prj.root, 0, tests ? nil : "test")
-  prj.dep_paths.each { |d| newest = newest_mtime(d, newest) }
+  prj.dep_paths.each do |d|
+    m = File.mtime(d).to_i
+    newest = m if m > newest
+    newest = newest_mtime(d, newest)
+  end
   # Runtime-only changes relink the archives without changing the compiler.
   # Use the same prerequisites we hand external builds through flags --deps.
   toolchain_deps.each do |path|

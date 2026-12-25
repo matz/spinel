@@ -481,7 +481,8 @@ static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands 
 
 /* The operands the nil arm runs ahead of its test, into node[]/ty[]: the
    receiver unless it is a local's or a global's read or one the loop
-   caches (or, for a boxed receiver, an ivar's or a class variable's: a
+   caches (an object it reads through a reader is held: tested once the
+   temp is rooted, the test costs a hot loop one branch) (or, for a boxed receiver, an ivar's or a class variable's: a
    mutator's arm writes back into the slot), then each argument that runs
    code, in Ruby's order (nil_target_operand), into o, which the caller
    initializes and frees. */
@@ -522,7 +523,8 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
   int ivar_slot = rk == NK_InstanceVariableReadNode &&
                   (a < 0 || !subtree_has_side_effect(c, a) ||
                    (repr_as_ty(c, r) == TY_STRING && an_str_mutator_name(nt_str(nt, id, "name"))));
-  if ((rk != NK_LocalVariableReadNode || rebound) && rk != NK_GlobalVariableReadNode && !hc_recv_cached(c, r) &&
+  if ((rk != NK_LocalVariableReadNode || rebound) && rk != NK_GlobalVariableReadNode &&
+      (!hc_recv_cached(c, r) || (rk == NK_CallNode && ty_is_object(repr_as_ty(c, r)))) &&
       !(boxed && (rk == NK_InstanceVariableReadNode || rk == NK_ClassVariableReadNode)) && !ivar_slot) {
     nil_operands_add(o, r, repr_as_ty(c, r));
   }
@@ -1197,6 +1199,16 @@ static int nil_method_result_fits(Scope *s, Repr want) {
   if (method_is_void(s) || s->ret == TY_NIL)
     return want.kind == RK_PTR || want.as_ty == TY_NIL;
   return repr_method_ret_ty(s) == want.as_ty;
+}
+
+/* See call_plan.h. */
+int cplan_nil_object_answer_fits(Compiler *c, int id, int mi) {
+  Scope *s = &c->scopes[mi];
+  Repr want = repr_of(c, id);
+  if (want.kind == RK_BOXED) return !s->yields;
+  /* (an Integer or a Float is held one way where it may be nil and another where not) */
+  return !s->yields && nil_method_result_fits(s, want) &&
+         (!oint_kind(want.as_ty) || !method_ret_is_oint(s) == !repr_opt_producer(c, id));
 }
 
 /* Has the answer of nil's method for call id (cplan_nil_lookup)

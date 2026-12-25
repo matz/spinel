@@ -3757,9 +3757,9 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
     }
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_INT_BITREF, -1, TY_UNKNOWN, PC_SAME);
     if (ret == TY_POLY)
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_box_int((_t%d.v.i >> %s) & 1); }\nelse ", tv, tr, tv, idxref);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_box_int(sp_int_bit(_t%d.v.i, %s)); }\nelse ", tv, tr, tv, idxref);
     else
-      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = (_t%d.v.i >> %s) & 1; }\nelse ", tv, tr, tv, idxref);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_INT) { _t%d = sp_int_bit(_t%d.v.i, %s); }\nelse ", tv, tr, tv, idxref);
     /* String#[int]: a poly value that is really a String (e.g. a method
        with multiple return paths widened to poly) answers `[]` with the
        single character at the index, or nil. The cls_id switch below only
@@ -3829,7 +3829,7 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       if (kwall >= 0) snprintf(kwpos, sizeof kwpos, "(_t%d->len > 0 ? 2 : 3)", kwall);
       else strcpy(kwpos, "2");
     }
-    called = emit_poly_callable_spread_prearm(c, name, splat_a, atmp, atmp_ty, T->atmp_h,
+    called = emit_poly_callable_spread_prearm(c, id, name, splat_a, atmp, atmp_ty, T->atmp_h,
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
   }
   else if (splat_a >= 0 && is_call_alias(name))
@@ -4892,14 +4892,14 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
   if (is_pred) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_PRED_N, -1, TY_UNKNOWN, PC_SAME);
     char tvref[24]; snprintf(tvref, sizeof tvref, "_t%d", tv);
-    Buf ab; memset(&ab, 0, sizeof ab);
-    if (atmp_ty[0] == TY_POLY) buf_printf(&ab, "_t%d", atmp[0]);
-    else { char at[24]; snprintf(at, sizeof at, "_t%d", atmp[0]); emit_poly_temp_boxed(c, T, 0, at, &ab); }
+    Buf ab = {0}, hb = {0};
+    int held = poly_case_arg_boxed(c, T, kw, 0, &ab, &hb);
     const char *argref = ab.p ? ab.p : "sp_box_nil()";
-    buf_printf(b, " default: _t%d = ", tr);
+    buf_printf(b, " default:%s _t%d = ", hb.p ? hb.p : "", tr);
     if (ret == TY_POLY) { buf_puts(b, "sp_box_bool("); emit_poly_pred_value(c, id, tvref, argref, b); buf_puts(b, ")"); }
     else emit_poly_pred_value(c, id, tvref, argref, b);
-    buf_puts(b, "; break;");
+    buf_puts(b, held ? "; } break;" : "; break;");
+    free(hb.p);
     free(ab.p);
   }
 }

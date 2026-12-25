@@ -463,13 +463,22 @@ static int seed_symkey_box_gives_way(TyKind seed, TyKind val) {
    box may hold an Integer past the machine word (`[2**70, "s"].first`),
    which is an Integer as the seed says but which the word slot cannot
    hold, and unboxing it raised RangeError where CRuby goes on with it. The
-   slot takes the box. (An ivar's pin keeps its checked store, and so does
-   a method a host calls through its C signature, an --ext-entry or an
+   slot takes the box. (An ivar's pin gives way in a program that makes a
+   Bignum, ivar_int_pin_box_gives_way, and else keeps its checked store, as
+   does a method a host calls through its C signature, an --ext-entry or an
    --ext-class method: the body boxes, and the value is converted at the
    boundary, raising as CRuby's conversion does.) */
 static int seed_int_box_gives_way(TyKind seed, TyKind val) {
   /* (the Bignum slot an Integer seed took, param_seed_takes_bigint, too: the box may hold no Integer) */
   return (seed == TY_INT || seed == TY_BIGINT) && val == TY_POLY;
+}
+
+/* The same for a box written into an ivar pinned Integer, in a program where
+   a box can hold a Bignum: the checked store has no word to put it in, and
+   raised "wrong argument type Integer (expected Integer)". Elsewhere the pin
+   keeps the word slot, which is what the annotation is for. */
+static int ivar_int_pin_box_gives_way(Compiler *c, TyKind seed, TyKind val) {
+  return seed_int_box_gives_way(seed, val) && !g_promote_mode && an_program_makes_bigint(c);
 }
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
@@ -486,7 +495,7 @@ int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt
   if (iv < 0) return 1;
   if (ci->ivar_types[iv] == TY_INT && vt == TY_BIGINT) return 0;
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
-  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt)) return 1;
+  if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt) && !ivar_int_pin_box_gives_way(c, ci->ivar_types[iv], vt)) return 1;
   if (!form && !c->an.seed_box_settled) { ci->ivar_box_held = 1; return 1; }
   class_unpin_ivar(ci, name);
   ivar_set_type(ci, iv, TY_UNKNOWN);
@@ -712,7 +721,7 @@ static int seed_ret_contradicts_class_body(Compiler *c, Scope *s, TyKind rt, int
   const NodeTable *nt = c->nt;
   int si = (int)(s - c->scopes);
   NT_FOREACH_KIND(nt, NK_ReturnNode, rid) {
-    if (c->nscope[rid] != si) continue;
+    if (c->nscope[rid] != si || return_in_lambda(c, rid)) continue;
     int n; const int *av = nt_call_args(nt, rid, &n);
     if (!av || n != 1 || !value_leaves_are_classes(c, av[0], names, sizeof names)) return 0;
   }
@@ -2504,7 +2513,7 @@ int replaced_ret_seed_gives_way(Compiler *c, int si) {
   seed_ret_branch_sites(nt, s->body, sites, reach, &n, 64);
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (n >= 64) break;
-    if (c->nscope[id] != si) continue;
+    if (c->nscope[id] != si || return_in_lambda(c, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (av && an == 1) seed_ret_branch_sites(nt, av[0], sites, reach, &n, 64);
   }
@@ -3280,7 +3289,7 @@ static void strict_rbs_check_returns(Compiler *c) {
     for (int k = 0; k < 64; k++) narrow[k] = -1;
     NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
+      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
       int rv = nt_ref(nt, id, "arguments");
       if (rv < 0) continue;
       int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
@@ -3747,7 +3756,7 @@ void check_seed_contradictions(Compiler *c) {
     for (int k = 0; k < 64; k++) narrow[k] = -1;
     NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
+      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
       int rv = nt_ref(nt, id, "arguments");
       if (rv < 0) continue;
       int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);

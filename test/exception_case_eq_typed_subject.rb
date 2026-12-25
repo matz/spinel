@@ -63,3 +63,16 @@ b = get(Busy)
   when [7, 8] then p :pair
   end
 end
+# A String Range is held by its two ends.
+class Ends < StandardError
+  def ===(o) = o.is_a?(Range) && o.begin == "a7" && o.end == "b7"
+end
+e = get(Ends)
+20.times do |i|
+  case ("a" + i.to_s)..("b" + i.to_s)
+  when b then p :hit
+  when e then p :ends
+  end
+  r = case ("a" + i.to_s)..("b" + i.to_s) when b then 1 when e then 2 else 3 end
+  p r if r != 3
+end

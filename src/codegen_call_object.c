@@ -1155,7 +1155,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (ie_direct || ie_tramp) {
     int blk = nt_ref(nt, id, "block");
     /* the block forwarded is the enclosing method's own, whose sites' blocks
-       answer different kinds, on a receiver not dispatched by class: the
+       answer different kinds or one of which has a boxed receiver, on a
+       receiver not dispatched by class: the
        call is boxed (infer_call's instance_exec arm), so is this site's value */
     int ie_fwd_boxed = 0;
     /* the block spliced is the one the enclosing splice was given, so its
@@ -1165,7 +1166,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.arm.ie_poly_node != id && (recv < 0 || repr_as_ty(c, recv) != TY_POLY)) {
       Scope *fsc = comp_scope_of(c, id);
       int fmi = fsc ? (int)(fsc - c->scopes) : -1;
-      ie_fwd_boxed = fmi >= 0 && yield_value_diverges(c, fmi) && !node_is_scope_tail(c, fmi, id);
+      ie_fwd_boxed = fmi >= 0 && !node_is_scope_tail(c, fmi, id) && (yield_value_diverges(c, fmi) || yield_boxed_site(c, fmi));
     }
     /* `instance_exec(args, &b)` forwarding the enclosing (now-inlined) method's
        block param: the real block is the literal active at the inline splice,
@@ -1805,7 +1806,7 @@ static int clone_calls_super(Compiler *c, int mi) {
 static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
   if (class_is_builtin_reopen(c, k)) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, "clone", 0, &ml);
+  int mi = cplan_method_target(c, id, k, "clone", 0, &ml);
   return mi >= 0 && !(lit && clone_calls_super(c, mi));
 }
 static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */
@@ -2639,7 +2640,14 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
-      if (rrt == TY_NIL) {
+      /* (a boxed local that only ever holds nil, where infer_call typed the call nil: the call never runs, and a
+         dispatch written for it had a result of no C type) */
+      int only_nil = 0;
+      if (rrr.kind == RK_BOXED && nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, id) == TY_NIL) {
+        LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
+        only_nil = lv && lv->nil_only;
+      }
+      if (rrt == TY_NIL || only_nil) {
         /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
            nil still calls f) */
         TyKind ret = repr_as_ty(c, id);
@@ -3586,7 +3594,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
 }
 
 /* printing a value: $stderr.puts / print, and to_s / inspect / nil? on an object no arm above answered */
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   enum {
     PRM_NONE = 0,
     PRM_PUTS,
@@ -3670,6 +3678,10 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
   switch (prm) {
   case PRM_INSPECT:
   case PRM_TO_S:
+    /* (an undef of the name that has run where the call runs: the call's NoMethodError, not the default text) */
+    if (ty_is_object(rt) && !cplan_builtin_call(c, id) &&
+        cplan_undef_proved(c, id, ty_object_class(rt), name))
+      return 0;
     if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
       if (prm == PRM_INSPECT) {
         /* default Object#inspect: the generated per-class ivar walk */

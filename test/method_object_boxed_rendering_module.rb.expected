@@ -1,0 +1,6 @@
+#<Method: Module#to_s()>
+"Tool"
+#<Method: #<Class:Box>(Module)#to_s()>
+"Box"
+#<Method: Module#to_s()>
+"Comparable"

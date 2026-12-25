@@ -1,0 +1,66 @@
+"own said"
+"own hey!"
+"other no"
+"list RuntimeError"
+"list EOFError"
+"other TypeError"
+"picked said"
+"other"
+"picky Pickier 7"
+"other"
+"caught ZeroDivisionError"
+"caught EOFError"
+"caught Errno::ENOENT"
+"caught KeyError"
+"passed RuntimeError"
+"caught TypeError"
+"class or module required for rescue clause"
+"RuntimeError b"
+"plain Tagged"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"class or module required for rescue clause"
+"RuntimeError b"
+"RuntimeError b"
+"RuntimeError b"
+"RuntimeError b"
+"RuntimeError b"
+"RuntimeError b"
+true
+true
+"class or module required for rescue clause"
+true
+false
+true
+false
+false
+true
+:listed
+TypeError
+"defined"
+[Stateful::Held, 40]
+true
+true
+true
+"expected"
+true
+false
+true
+false
+false
+false
+:other
+:late
+:own
+:other
+:own
+:other
+3
+:rt
+4
+:z
+:nomethod

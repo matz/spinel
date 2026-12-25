@@ -1,0 +1,48 @@
+# A class's own private or public runs the block of send(word, name) { }, on the class, its parent or a subclass. An unrelated class keeps the visibility edit.
+class K
+  def self.private(n) = yield(n)
+  def foo = 1
+  def self.go(i)
+    v = i == 0 ? :private : :public
+    send(v, :foo) { |n| [:ran, n] }
+  end
+end
+p K.go(0)
+p K.new.foo
+class P2
+  def self.public(n) = yield(n)
+end
+class K2 < P2
+  def foo = 1
+  def self.go(i)
+    v = i == 0 ? :private : :public
+    send(v, :foo) { |n| [:ran, n] }
+  end
+end
+p K2.go(1)
+p K2.new.foo
+class K3
+  def foo = 1
+  def self.go(i)
+    v = i == 0 ? :private : :public
+    send(v, :foo) { |n| [:ran, n] }
+  end
+end
+class S3 < K3
+  def self.private(n) = yield(n)
+end
+p S3.go(0)
+p K3.new.foo
+class L4
+  def foo = 2
+  def self.go(n)
+    v = n == 0 ? :private : :public
+    send(v, :foo) { |a, b| [a, b] }
+  end
+end
+L4.go(0)
+begin
+  L4.new.foo
+rescue NoMethodError => e
+  puts e.message
+end

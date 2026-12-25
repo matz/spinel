@@ -10869,7 +10869,15 @@ static void emit_method(Compiler *c, Scope *s, Buf *b, int loop_callee) {
        def runs, the call raises NoMethodError, as one to a new name does */
     int sg_as_obj = !sg_builtin || sg_parent_answers_as_object(c, sg_par, s->name);
     Buf db; memset(&db, 0, sizeof db);
-    if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
+    /* (respond_to_missing? an extend copies onto an object, which a respond_to? asks of the object whatever the
+       extend did: before the extend runs the object has Kernel's, false) */
+    TyKind rrt = repr_method_ret_ty(s);
+    if (pm < 0 && s->name && sp_streq(s->name, RESPOND_TO_MISSING_NAME) && s->origin_module_ci &&
+        (rrt == TY_BOOL || rrt == TY_POLY)) {
+      buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n", s->class_id,
+                 rrt == TY_BOOL ? "0" : "sp_box_bool(0)");
+    }
+    else if (pm < 0 && sg_builtin && sg_as_obj && sg_object_default(c, s, sg_par, &db)) {
       /* an override of one of Object's own: before its statement runs (and
          in a #dup) the object answers as Object does */
       buf_printf(b, "  if (!sp_class_le((sp_Class){self->cls_id}, (sp_Class){%d})) return %s;\n",

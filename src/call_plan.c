@@ -10314,11 +10314,19 @@ static struct VerActive *ver_reader_active_all(Compiler *c) {
 }
 /* (a class whose chain holds no version of the name has no cell of it to read, and one that removes it has none the
    cells answer from: presence_cells_of leaves it to the table, so the name is not asked of either) */
+static int md_reaches_object_def(Compiler *c, int ci, const char *rn, const char *qm);
 static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const ChainFilter *f = arg;
   if (k < 0) return;
   const struct VerChainSlot *s = ver_chain_slot(c, k, 0, nm);
   if (s->n > 0 && !s->removed) f->fn(c, id, nm, k, flags, f->arg);
+  /* (and a class whose chain does not reach a reopened Object's table, which a list asks of Object's own methods
+     there: Object's cells, refl_at_cls) */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc >= 0 && k != oc && md_reaches_object_def(c, k, NULL, nm)) {
+    const struct VerChainSlot *os = ver_chain_slot(c, oc, 0, nm);
+    if (os->n > 0 && !os->removed) f->fn(c, id, nm, oc, flags, f->arg);
+  }
 }
 /* The classes reader id, which names no one method (a chain's list, list_chain_shape, or a respond_to? of a name
    only the run knows), may ask name qm of, each handed to fn as a literal respond_to?'s are: a list of an
@@ -10460,6 +10468,12 @@ static int ver_history_reads_cells(const Compiler *c, const char *nm) {
    reading always agree on the exact same class set. */
 static void md_query_classes(Compiler *c, int id, int r, const char *rn, const char *qm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
+  /* (a constant's class with no method of the name, under a reopened Object that has its own: the query reads
+     Object's cells, cplan_method_defined) */
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
+    int ci = const_node_class_index(c, r);
+    if (md_reaches_object_def(c, ci, ci < 0 ? nt_str(nt, r, "name") : NULL, qm)) fn(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, arg);
+  }
   if (r >= 0 && class_receiver_instances(c, id, r, qm, fn, arg)) return;
   if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
     const Scope *cm = NULL;
@@ -18128,13 +18142,65 @@ static int builtin_ancestor_added_bits(Compiler *c, int id, const char *cls, con
   return 0;
 }
 
+/* cplan_method_defined's answer for program class ci: 1 with out->ans set where the presence cells or the class's
+   presence answer, else 0 with *bits the visibility bits (-1: no answer) */
+static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inherit, int mask, CplanPresArm *out, int *bits) {
+  unsigned side = inherit ? CT_REACH : CT_OWN;
+  if (cplan_guarded_presence(c, ci, qm, !inherit, &out->cells)) {
+    mask_presence_cells(&out->cells, mask);
+    out->ans = PRA_CELLS;
+    return 1;
+  }
+  CplanPresence pr;
+  PresenceKind pk = presence_at(c, id, ci, side, qm, &pr);
+  int found = pk != PR_ABSENT && pr.table;
+  if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) *bits = 0;
+  else if (is_initialize_hook_name(qm)) {
+    /* A class inherits private initialization hooks, but need not define its own. */
+    *bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
+                  : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
+    if (*bits < 0) *bits = 0;
+  } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) *bits = 1;
+  else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
+    *bits = refl_explicit_vis(&c->classes[ci], qm);
+    if (!*bits) *bits = 1;
+  } else {
+    out->ans = class_presence_answer(c, id, ci, qm, side, mask, pk, &pr, &out->cells);
+    if (out->ans >= 0) return 1;
+    int local = !inherit ? cplan_object_query_bits(c, id, ci, qm) : -1;
+    if (local >= 0) *bits = local;
+    else if (found) {
+      *bits = core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit));
+      if (*bits < 0) *bits = 0;
+    } else *bits = cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, !pr.table);
+  }
+  return 0;
+}
+/* Does an inherited method_defined? of qm on class ci (-1: builtin class rn) with no answer of its own reach a def of
+   a reopened Object's own (`class Object; def m; end`)? Every class under Object inherits it, but the class's own
+   chain does not reach Object's table: a module, BasicObject and a class under it alone (no Object above them), and
+   a class that undefines the name on its chain, do not. */
+static int md_reaches_object_def(Compiler *c, int ci, const char *rn, const char *qm) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (oc < 0 || ci == oc || !qm) return 0;
+  if (ci >= 0) {
+    ClassInfo *k = &c->classes[ci];
+    if (comp_class_is_module(c, k) || class_is_blank_slate(c, ci) || ci == comp_core_class(c, CORE_BASIC_OBJECT) ||
+        k->is_singleton_of || cplan_undefined(c, ci, 0, qm)) return 0;
+  } else if (!rn || is_builtin_module_name(rn) || sp_streq(rn, "Object") || builtin_core_class_slot(rn) == CORE_BASIC_OBJECT ||
+             core_method_undefined(rn, qm))
+    return 0;
+  mtab_enter(c);
+  int own = call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0;
+  mtab_leave(c);
+  return own;
+}
 /* See call_plan.h. */
 int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
   int ci = out->cls = const_node_class_index(c, recv);
-  unsigned side = inherit ? CT_REACH : CT_OWN;
+  const char *rn = ci < 0 ? nt_str(c->nt, recv, "name") : NULL;
   int bits;
   if (ci < 0) {
-    const char *rn = nt_str(c->nt, recv, "name");
     bits = cplan_builtin_method_vis(c, id, -1, rn, qm, inherit, 1);
     /* (counting the private ones, a top-level def Object holds, which the run may not have made yet where the query
        runs: main's cells, on Object or a builtin class under it that has no method by the name) */
@@ -18145,34 +18211,11 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
       return 1;
     }
     if (!bits && inherit) bits = builtin_ancestor_added_bits(c, id, nt_str(c->nt, recv, "name"), qm);
-  } else if (cplan_guarded_presence(c, ci, qm, !inherit, &out->cells)) {
-    mask_presence_cells(&out->cells, mask);
-    out->ans = PRA_CELLS;
-    return 1;
-  } else {
-    CplanPresence pr;
-    PresenceKind pk = presence_at(c, id, ci, side, qm, &pr);
-    int found = pk != PR_ABSENT && pr.table;
-    if (pr.undef || name_is_synth_method(c, qm) || comp_method_is_private_helper(c, ci, qm)) bits = 0;
-    else if (is_initialize_hook_name(qm)) {
-      /* A class inherits private initialization hooks, but need not define its own. */
-      bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
-                   : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
-      if (bits < 0) bits = 0;
-    } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) bits = 1;
-    else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
-      bits = refl_explicit_vis(&c->classes[ci], qm);
-      if (!bits) bits = 1;
-    } else {
-      out->ans = class_presence_answer(c, id, ci, qm, side, mask, pk, &pr, &out->cells);
-      if (out->ans >= 0) return 1;
-      int local = !inherit ? cplan_object_query_bits(c, id, ci, qm) : -1;
-      if (local >= 0) bits = local;
-      else if (found) {
-        bits = core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit));
-        if (bits < 0) bits = 0;
-      } else bits = cplan_builtin_method_vis(c, id, ci, NULL, qm, inherit, !pr.table);
-    }
+  } else if (md_class_answer(c, id, ci, qm, inherit, mask, out, &bits)) return 1;
+  /* (none of the class's own: Object's answer where the query runs, as Object.method_defined? answers it) */
+  if (inherit && bits == 0 && md_reaches_object_def(c, ci, rn, qm)) {
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (md_class_answer(c, id, oc, qm, 1, mask, out, &bits)) { out->cls = ci; return 1; }
   }
   if (bits < 0) return 0;
   out->ans = (bits & mask) != 0;

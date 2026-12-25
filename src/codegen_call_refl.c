@@ -123,6 +123,17 @@ static void refl_note_core_public(void *ud, const char *m, int vis) {
   else if (vis == 4 && x->priv) refl_note_row(x->r, m, 1);
 }
 
+/* Is class k on cid's superclass chain? */
+static int refl_chain_has(Compiler *c, int cid, int k) {
+  for (int p = cid, g = 0; p >= 0 && g <= c->nclasses; p = c->classes[p].parent, g++)
+    if (p == k) return 1;
+  return 0;
+}
+/* The class the plan asks of name i of list r where it runs: Object for a reopened Object's own (REFL_OBJ), else the
+   list's receiver class */
+static int refl_at_cls(Compiler *c, const ReflNames *r, int i) {
+  return (r->show[i] & REFL_OBJ) ? comp_core_class(c, CORE_OBJECT) : r->at_cls;
+}
 /* The names an instance of `cid` answers Object#methods (pub+prot) or
    #public_methods (pub) with: its class chain's own methods, then the core
    Struct/Data, Enumerable and Comparable surfaces it carries, then Object's.
@@ -157,16 +168,29 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
     mtab_build_leave(c);
     return;
   }
-  /* (the private and protected forms: then the program's Object, Kernel and BasicObject reopenings, the top-level
-     defs among them, which the chain does not reach) */
-  if (priv || !pub) {
-    if (bk < 0) refl_note_top_defs(c, pub, prot, priv, r);
+  /* (then the program's Object, Kernel and BasicObject reopenings, which the chain does not reach, and, for the
+     private and protected forms, the top-level defs among them) */
+  {
+    if (bk < 0 && (priv || !pub)) refl_note_top_defs(c, pub, prot, priv, r);
     static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT, -1 };
     for (int u = 0; roots[u] >= 0; u++) {
       /* (a blank slate's chain reaches no Object, and Kernel only where it includes it) */
       if (bk >= 0 && (roots[u] == CORE_OBJECT || (roots[u] == CORE_KERNEL && !bk))) continue;
       int k = comp_core_class(c, roots[u]);
-      if (k >= 0) refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
+      if (k < 0) continue;
+      /* (Object's own, where the chain does not reach Object's table, at Object's visibility and presence where
+         the list runs: the plan asks Object of each, REFL_OBJ) */
+      int obj = roots[u] == CORE_OBJECT && !refl_chain_has(c, cid, k), n0 = r->n, at_cls = r->at_cls;
+      if (obj) r->at_cls = k;
+      refl_own_instance_methods(c, k, pub, prot, priv, 1, r);
+      r->at_cls = at_cls;
+      for (int i = n0; obj && i < r->n; i++) {
+        r->show[i] |= REFL_OBJ;
+        /* (a word of a class of the chain on the name, `private :m` in a subclass, which gives the class a method
+           of its own that the chain's tables do not hold: not listed, as before Object's methods were) */
+        for (int p = cid, g = 0; p >= 0 && g <= c->nclasses; p = c->classes[p].parent, g++)
+          if (refl_explicit_vis(&c->classes[p], r->v[i])) { r->show[i] &= (unsigned char)~REFL_SHOWN; break; }
+      }
     }
   }
   int sk = class_struct_kind(c, cid);
@@ -178,11 +202,7 @@ static void refl_object_methods_vis(Compiler *c, int cid, int pub, int prot, int
   if (class_is_comparable(c, cid))
     core_own_methods_each("Comparable", 10, refl_note_core_public, &x);
   if (bk >= 0) {
-    /* (the program's reopening of BasicObject, where the chain does not reach it) */
-    int bo = comp_core_class(c, CORE_BASIC_OBJECT), in_chain = 0;
-    for (int k = cid, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++)
-      if (k == bo) in_chain = 1;
-    if (bo >= 0 && !in_chain && !(priv || !pub)) refl_own_instance_methods(c, bo, pub, prot, priv, 1, r);
+    /* (the program's reopening of BasicObject is noted above, with the roots) */
     core_own_methods_each("BasicObject", 11, refl_note_core_public, &x);
     if (bk) core_own_methods_each("Kernel", 6, refl_note_core_public, &x);
     mtab_build_leave(c);
@@ -300,10 +320,15 @@ void refl_class_private_methods(Compiler *c, int ci, ReflNames *r) {
    live (cplan_list_cells), as a respond_to? there answers, of the visibilities the list shows; the cells answer its
    visibility, so the table's, which the list shows the name by otherwise, is not asked */
 static int refl_name_cells(Compiler *c, const ReflNames *r, int i, CplanCells *cs, int *guarded) {
+  int ac = refl_at_cls(c, r, i);
   *guarded = r->at && r->vis_mask && !(r->at_side & CT_CMETHOD) && !(r->show[i] & REFL_OWN) &&
-             cplan_guarded_presence(c, r->at_cls, r->v[i], (r->at_side & CT_OWN) != 0, cs);
-  return r->at && !*guarded && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&
-         cplan_list_cells(c, r->at - 1, r->at_cls, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
+             cplan_guarded_presence(c, ac, r->v[i], (r->at_side & CT_OWN) != 0, cs);
+  if (!r->at || *guarded || (r->show[i] & (REFL_ROW | REFL_OWN))) return 0;
+  /* (Object's own name: the cells the list's class reads of it, where its chain's record holds them, else Object's) */
+  if ((r->show[i] & REFL_OBJ) && cplan_list_cells(c, r->at - 1, r->at_cls, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
+      cplan_cells_testable(c, cs))
+    return 1;
+  return cplan_list_cells(c, r->at - 1, ac, r->at_side, r->v[i], r->vis_mask ? r->vis_mask : 3, cs) &&
          cplan_cells_testable(c, cs);
 }
 /* Emit the listed names of `r` as a PolyArray of symbols. Interned at run
@@ -327,7 +352,7 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
       if (cplan_undefined(c, cid, 0, r->v[i])) continue;
       /* (a remove_method that has run where the list is made: the class's own def gone, for an own list; every
          method of the chain, for a chain's) */
-      if (r->at && !(r->at_side & CT_CMETHOD) && cplan_removed_at(c, r->at - 1, r->at_cls, r->at_side & CT_OWN, r->v[i])) continue;
+      if (r->at && !(r->at_side & CT_CMETHOD) && cplan_removed_at(c, r->at - 1, refl_at_cls(c, r, i), r->at_side & CT_OWN, r->v[i])) continue;
     }
     if (cells) {
       /* (where no version answers for the visibilities the list shows, the plan fixes that answer, its else that
@@ -347,7 +372,7 @@ void refl_emit_sym_array(Compiler *c, int cid, ReflNames *r, Buf *b) {
         continue;
       }
     }
-    if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, r->at_cls, r->at_side, r->v[i])) continue;
+    if (!guarded && r->at && !(r->show[i] & (REFL_ROW | REFL_OWN)) && cplan_list_omits(c, r->at - 1, refl_at_cls(c, r, i), r->at_side, r->v[i])) continue;
     /* (an own list where the record places every def of the name after it, which the table answers where the cells
        are off: a list of a class the run gives, refl_inst_value) */
     if (!guarded && !cells && r->at && (r->at_side & CT_OWN) && !(r->at_side & CT_CMETHOD) && !(r->show[i] & (REFL_ROW | REFL_OWN)) &&

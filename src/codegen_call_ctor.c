@@ -453,6 +453,14 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
      never converted, as CRuby has it */
   if (is_new && argc == 2 && repr_as_ty(c, argv[0]) == TY_STRING && nt_argv_kwh(nt, argv, argc) >= 0) {
     int inv = struct_kwarg_value(c, argv[1], "in");
+    /* `precision:`, or a keyword it does not take: the boxed form reads the keywords */
+    if (struct_kwarg_value(c, argv[1], "precision") >= 0 || !time_new_keywords(c, argv[1])) {
+      int ts = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tk); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; sp_time_new_kw(_t%d, _t%d); })", ts, tk);
+      return 1;
+    }
     if (inv >= 0) {
       int tsv = ++g_tmp, tu = ++g_tmp, tl = ++g_tmp, tz = ++g_tmp, tk = ++g_tmp, th = ++g_tmp;
       TyKind zt = repr_as_ty(c, inv);
@@ -460,14 +468,14 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
       if (zt == TY_STRING) { buf_printf(b, "; const char *_t%d = ", tk); emit_expr(c, inv, b); }
       else if (zt == TY_INT) { buf_printf(b, "; int64_t _t%d = ", tk); emit_int_expr(c, inv, b); }
       else { buf_printf(b, "; sp_RbVal _t%d = ", tk); emit_boxed(c, inv, b); }
-      buf_printf(b, "; int _t%d = sp_time_str_has_zone(_t%d); int _t%d = 0, _t%d = 0; int64_t _t%d = 0;",
+      buf_printf(b, "; int _t%d = sp_time_str_has_zone(_t%d, 9); int _t%d = 0, _t%d = 0; int64_t _t%d = 0;",
                  th, tsv, tu, tl, tz);
       buf_printf(b, " if (!_t%d) ", th);
       if (zt == TY_STRING) buf_printf(b, "_t%d = sp_time_zone_arg_off(_t%d, &_t%d);", tz, tk, tu);
       else if (zt == TY_INT) buf_printf(b, "_t%d = _t%d;", tz, tk);
       else buf_printf(b, "{ if (_t%d.tag == SP_TAG_NIL) _t%d = 1; else _t%d = sp_time_zone_val_off(_t%d, &_t%d); }",
                       tk, tl, tz, tk, tu);
-      buf_printf(b, " sp_time_parse_in(_t%d, _t%d ? 0 : _t%d ? 1 : 2, _t%d); })", tsv, tl, tu, tz);
+      buf_printf(b, " sp_time_parse_in(_t%d, _t%d ? 0 : _t%d ? 1 : 2, _t%d, 9); })", tsv, tl, tu, tz);
       return 1;
     }
   }

@@ -563,11 +563,11 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   } else if (is_new && argc == 1 && fx_is_string(argv[0])) {
     /* the zone of `in:` is for a String that has none */
     const char *str = sp_poly_arg_str_chk(argv[0]);
-    if (sp_time_str_has_zone(str)) zone = sp_box_nil();
+    if (sp_time_str_has_zone(str, 9)) zone = sp_box_nil();
     int utc = 0;
     int zobj = fx_is_zone_obj(zone, "local_to_utc");
     int64_t off = zone.tag == SP_TAG_NIL || zobj ? 0 : sp_time_zone_val_off(zone, &utc);
-    t = sp_time_parse_in(str, zobj || utc ? 1 : zone.tag == SP_TAG_NIL ? 0 : 2, off);
+    t = sp_time_parse_in(str, zobj || utc ? 1 : zone.tag == SP_TAG_NIL ? 0 : 2, off, 9);
     if (prec != 9) {
       SP_GC_ROOT(t);
       fx_time_str_precision(t, str, prec);

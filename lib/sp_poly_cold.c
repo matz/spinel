@@ -13828,42 +13828,56 @@ sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw) {
   SP_GC_ROOT(t);
   return sp_time_in_zone_v(t, zone, 0);
 }
+/* Time.new's `precision:` as the string's reader takes it: a negative number is no limit, as is nil or one past a word
+   (CRuby takes an unsigned word) */
+static int64_t sp_time_precision_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_BIGINT && sp_bigint_sign((sp_Bigint *)v.v.p) > 0 && sp_bigint_byte_len((sp_Bigint *)v.v.p) <= 8) return -1;
+  if (v.tag == SP_TAG_FLT && v.v.f >= -(double)INTPTR_MIN && v.v.f < 18446744073709551616.0) return -1;
+  return v.tag == SP_TAG_NIL ? -1 : sp_poly_to_int_arg(v);
+}
 /* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
    reads the fields, or re-reads the current time or a string that carries
-   none, as the static forms do (emit_time_civil_ctor); `precision:` is
-   checked and has no other use */
+   none, as the static forms do (emit_time_civil_ctor); `precision:` is how
+   many digits of a string's fraction count */
 static sp_Time *sp_time_new_list_in(sp_int argc, const sp_RbVal *av, sp_PolyPolyHash *kw) {
   SP_GC_ROOT(kw);
-  sp_RbVal zone = sp_box_nil();
+  sp_RbVal zone = sp_box_nil(), prec = sp_box_int(9);
   int has_in = 0;
   for (sp_int i = 0; i < SP_HLEN(kw); i++) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
     if (kn && !strcmp(kn, "in")) { zone = kw->vals[kw->order[i]]; has_in = 1; }
-    else if (!(kn && !strcmp(kn, "precision")))
-      sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+    else if (kn && !strcmp(kn, "precision")) prec = kw->vals[kw->order[i]];
+    else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
   }
   SP_GC_ROOT_RBVAL(zone);
-  if (!has_in) return sp_time_new_list(argc, av);
+  SP_GC_ROOT_RBVAL(prec);
+  if (!has_in && !(argc == 1 && sp_rbval_is_string(av[0]))) return sp_time_new_list(argc, av);
   if (argc == 7) sp_raise_cls("ArgumentError", "timezone argument given as positional and keyword arguments");
   if (argc == 0) {
     sp_Time *t = sp_time_now(); SP_GC_ROOT(t);
     return sp_time_in_zone_v(t, zone, 0);
   }
   if (argc == 1 && sp_rbval_is_string(av[0])) {
-    const char *str = sp_rbval_string_bytes(av[0]);
     int isu = 0, local = 0;
-    int64_t off = 0;
-    if (!sp_time_str_has_zone(str)) {
+    /* (the bytes are read past each conversion, which can run the program's
+       own method and replace the String's) */
+    int64_t off = 0, np = sp_time_precision_arg(prec);
+    if (!sp_time_str_has_zone(sp_rbval_string_bytes(av[0]), np)) {
       if (zone.tag == SP_TAG_NIL) local = 1;
       else off = sp_time_zone_val_off(zone, &isu);
     }
-    return sp_time_parse_in(str, local ? 0 : isu ? 1 : 2, off);
+    return sp_time_parse_in(sp_rbval_string_bytes(av[0]), local ? 0 : isu ? 1 : 2, off, np);
   }
   sp_RbVal f[7];
   for (int i = 0; i < 6; i++) f[i] = i < argc ? av[i] : (i == 1 || i == 2 ? sp_box_int(1) : sp_box_int(0));
   f[6] = zone;
   return sp_time_new_list(7, f);
+}
+/* Time.new(str, **kw) */
+sp_Time *sp_time_new_kw(sp_RbVal s, sp_RbVal kw) {
+  SP_GC_ROOT_RBVAL(s); SP_GC_ROOT_RBVAL(kw);
+  return sp_time_new_list_in(1, &s, sp_poly_as_poly_poly_hash(kw));
 }
 /* Is cn of an exception family whose initialize takes arguments past the
    message: KeyError's key:, NameError's name (and NoMethodError's args and

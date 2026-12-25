@@ -34368,6 +34368,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_unresolved_call)) return;
   /* a constant's class whose class side answers nothing: NoMethodError when it runs */
   if (emit_call_const_cmethod_unanswered(c, id, b)) return;
+  if (recv < 0 && nt_str(nt, id, "mixin_bad_arg")) {   /* (a mixin that raises, in value position: no value) */
+    buf_puts(b, "({ "); emit_stmt(c, id, b, 0); buf_printf(b, "%s; })", default_value(repr_as_ty(c, id)));
+    return;
+  }
   unsupported(c, id, "call");
 }
 

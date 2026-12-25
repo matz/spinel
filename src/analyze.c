@@ -3292,6 +3292,7 @@ static void reject_dynamic_mixin_args(Compiler *c) {
       if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) continue;
       const char *nm = nt_str(nt, st, "name");
       if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) continue;
+      if (nt_str(nt, st, "mixin_bad_arg")) continue;   /* (`include 3`: it raises where it runs) */
       int ac; const int *av = nt_call_args(nt, st, &ac);
       for (int a = 0; a < ac; a++) {
         NodeKind ak = nt_kind(nt, av[a]);
@@ -47993,6 +47994,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, its operands read in order) */
     /* A literal nil skips block conversion. Record this before ordering
        can turn &. into an explicit guard around an ordinary call. */
     if (!is_super && nt_safe_nav(nt, id) &&
@@ -49450,6 +49452,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     int ba = nt_ref(nt, id, "block");
     if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
     if (nt_int(nt, ba, "psb_done", 0)) continue;   /* its own value reads the Symbols again */
+    if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, a statement of the body) */
     /* `r&.m(&v)` evaluates v only when r is not nil, and the parentheses
        would read it first */
     if (nt_safe_nav(nt, id)) continue;
@@ -56772,6 +56775,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
+  lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   lower_run(c, &lc, LW_THREAD_START);               /* Thread.start / .fork -> Thread.new */
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */

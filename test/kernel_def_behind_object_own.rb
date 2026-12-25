@@ -1,0 +1,54 @@
+# A def in a reopened Kernel does not replace a method that Object
+# defines itself: a lookup reads Object's own methods before Kernel's.
+
+class Object; def greet_a; :obj; end; end
+module Kernel; def greet_a; :ker; end; end
+class KA; end
+p KA.greet_a
+p KA.new.greet_a
+p greet_a
+p 1.greet_a
+
+# a top-level def is an Object method too
+def greet_b; :top; end
+module Kernel; def greet_b; :ker; end; end
+p KA.new.send(:greet_b)
+p greet_b
+
+# an undef_method in Kernel removes only Kernel's method
+class Object; def greet_c; :obj; end; end
+module Kernel; def greet_c; :ker; end; undef_method :greet_c; end
+p KA.new.greet_c
+p KA.greet_c
+
+# a class-side method_missing does not answer: Object's method does
+class Object; def greet_d; :obj; end; end
+module Kernel; def greet_d; :ker; end; end
+class KD; def self.method_missing(n, *a); :mm; end; end
+p KD.greet_d
+p KD.new.greet_d
+
+# a private method of Object stays private
+class Object; private def greet_f; :obj; end; end
+module Kernel; def greet_f; :ker; end; end
+begin
+  p 1.greet_f
+rescue NoMethodError => e
+  p e.class
+end
+p greet_f
+
+# Kernel's method answers until Object defines its own
+module Kernel; def greet_g; :ker; end; end
+p 1.greet_g
+class Object; def greet_g; :obj; end; end
+p 1.greet_g
+module Kernel; def greet_g; :ker2; end; end
+p 1.greet_g
+
+# calls from method bodies that run after the Kernel def
+class Object; def greet_h(x = 1); [:obj, x]; end; end
+class KH; def call_it; greet_h; end; end
+module Kernel; def greet_h(x = 2); [:ker, x]; end; end
+def run_h; [KH.new.call_it, greet_h(5), nil.greet_h, "s".greet_h]; end
+p run_h

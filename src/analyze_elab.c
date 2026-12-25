@@ -15460,6 +15460,9 @@ static int lr_in_point_stmt(const LoadRecord *r, int node, LoadPoint p) {
   const LrStmt *s = &r->st[e];
   return s->top == p.seq && s->region == r->st[p.seq].region && !s->kept && s->rep < 0 && s->frame > p.seq;
 }
+/* (set while lr_own reads the entries of Object's own table alone: lr_kernel_entry) */
+static int lr_skip_kernel;
+static int lr_kernel_entry(const Compiler *c, const LrDef *v);
 static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
   int unsure = 0;
   LoadRecord *r = c->lrec;
@@ -15477,7 +15480,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
       for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
         const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
         const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
-        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
         int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
         int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
         int other = in && v->node != p.node;
@@ -15520,7 +15523,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
     const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
     if (take && v->unplaced) r->cand_bad = 1;
-    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
     int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
     int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
     /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again
@@ -15612,9 +15615,29 @@ enum { LR_ENTRY_VIS = 2 };
    on; a visibility change (`private :m`) counts only when vis asks for it.
    An entry after p that may run before it on the body's next run leaves
    the answer unknown. */
+/* Is v the entry of a def that a reopened Kernel's body makes, which desugar_kernel_reopen puts in main's table and
+   in Object's (kernel_def, on the def and on its copy)? */
+static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
+  return v && v->node >= 0 && nt_int(c->nt, v->node, "kernel_def", 0);
+}
 static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int vis, const LrDef **out) {
   const LrDef *v = NULL;
   int o = lr_last_before(c, h, t, p, late, !vis, &v);
+  /* A lookup reads Object's own table before Kernel's, so a Kernel def made after an own def of Object's (or of
+     main's, whose table is Object's) does not replace it: the answer is the last own entry ahead of p, where one
+     is there and is no removal. Where that entry may not have run, the answer is unknown. */
+  if (o == ELAB_YES && v && v->kind != LR_UNDEF && v->kind != LR_REMOVE && !lr_skip_kernel && lr_kernel_entry(c, v) &&
+      h && !h->b && (h->a == LR_MAIN || h->a == lr_core(c->lrec, CORE_OBJECT))) {
+    const LrDef *w = NULL;
+    /* (the two histories are one table here even where one of them holds only Kernel's defs, which lr_table_twin
+       leaves out) */
+    const LrHist *ot = t ? t : lr_hist(c->lrec, h->a == LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : LR_MAIN, 0, h->name, 0);
+    lr_skip_kernel = 1;
+    int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
+    lr_skip_kernel = 0;
+    if (ow == ELAB_UNKNOWN) return ELAB_UNKNOWN;
+    if (ow == ELAB_YES && w && w->kind != LR_REMOVE) { o = ow; v = w; }
+  }
   if (out && v) *out = v;
   if (!late && (lr_hist_runs_again(c, h, p, !vis) || lr_hist_runs_again(c, t, p, !vis))) return ELAB_UNKNOWN;
   if (vis == LR_ENTRY_VIS && o == ELAB_YES && v->inherited)

@@ -33463,7 +33463,10 @@ static int lr_chain_root(Compiler *c, int cls, int (*visit)(void *ud, int cls), 
       *ref = k->sup_ref;
       return LR_ROOT_NAMED;
     }
-    a = lr_super(c, a);
+    int up = lr_super(c, a);
+    /* (a header the record did not walk, a class in a lambda's body, that names a superclass the program has no class of) */
+    if (up == LR_MAIN && dn >= 0 && !(k && k->has_sup) && (*ref = class_def_super(c->nt, dn)) >= 0) return LR_ROOT_NAMED;
+    a = up;
   }
   return LR_ROOT_UNKNOWN;
 }
@@ -33534,7 +33537,11 @@ int elab_class_kernel(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
   LrKernelWalk x = { c, 0 };
   int ref, core = -1, root = r && r->recorded ? lr_chain_root(c, cls, lr_kw_class, &x, &ref) : LR_ROOT_UNKNOWN;
-  if (root == LR_ROOT_NAMED) (void)elab_class_ref_at(c, ref, &core);
+  /* (a superclass written in a body the record did not walk is no placed reference: its name says) */
+  if (root == LR_ROOT_NAMED && elab_class_ref_at(c, ref, &core) < 0 && core < 0 && nt_kind_is_constant(nt_kind(c->nt, ref))) {
+    const char *sn = lr_written_name(c->nt, ref);
+    core = sn ? builtin_core_class_slot(sn) : -1;
+  }
   return root == LR_ROOT_BASIC || core == CORE_BASIC_OBJECT ? KERN_LACKS : KERN_HAS;
 }
 /* See analyze.h. */

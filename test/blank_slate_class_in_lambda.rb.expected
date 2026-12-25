@@ -1,0 +1,6 @@
+[0, :none, :none, :none, :none]
+[1, :none, :none, :none, :none]
+[2, String, false, false, true]
+[3, String, false, false, true]
+[4, String, false, true, false]
+[:none, "3"]

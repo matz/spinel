@@ -63417,6 +63417,10 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
    classes lack but answer by a class-side method_missing of their own: the classes that miss into miss[], their
    number (up to cap). The call's other classes keep the call as it is. */
 static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int *miss, int cap, int **parentp) {
+  /* (a local typed as no class value, the Proc of a `&func`, holds none whatever its facts allow: its arm would
+     call method_missing on the Proc, which the emitter refuses) */
+  TyKind rt = infer_type(c, r);
+  if (rt != TY_CLASS && !ty_is_untyped(rt)) return 0;
   const ClsSet *rs = cls_fact_node(c, r);
   if (!rs || rs->all) return 0;
   int n = 0, ncls = c->cls_fact_ncls;

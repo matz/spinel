@@ -12852,6 +12852,13 @@ sp_Time *sp_time_with_usec_v(const sp_Time *t, sp_RbVal usec) {
   x.lfix = 0; x.tv_nsec = 0; x.rn = x.rd = 0;
   return sp_time_ref(sp_timev_add_sub_unit(x, usec, 1000000));
 }
+/* Time.at's seconds with a subsecond argument after them: a number, so no Time */
+static sp_Time sp_timev_at_num(sp_RbVal sec) {
+  if (sec.tag == SP_TAG_OBJ && sec.cls_id == SP_BUILTIN_TIME)
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sec)));
+  return sp_timev_at_sec(sec);
+}
+sp_Time *sp_time_at_num(sp_RbVal sec) { return sp_time_ref(sp_timev_at_num(sec)); }
 sp_Time sp_timev_at_args(sp_RbVal args) { args = sp_arr_res(args);
   sp_int n = 0;
   if (args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id)) n = sp_poly_length(args);
@@ -12859,20 +12866,11 @@ sp_Time sp_timev_at_args(sp_RbVal args) { args = sp_arr_res(args);
   if (n < 1 || n > 3)
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %lld, expected 1..3)", (long long)n));
   sp_RbVal sec = args.tag == SP_TAG_OBJ && sp_poly_is_array_kind(args.cls_id) ? sp_poly_arr_get(args, 0) : args;
-  sp_Time t = sp_timev_at_sec(sec);
-  if (n == 1) return t;
-  long mult = 1000;
-  if (n == 3) {
-    sp_RbVal u = sp_poly_arr_get(args, 2);
-    const char *un = u.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)u.v.i) : NULL;
-    if (un && !strcmp(un, "millisecond")) mult = 1000000;
-    else if (un && (!strcmp(un, "usec") || !strcmp(un, "microsecond"))) mult = 1000;
-    else if (un && (!strcmp(un, "nsec") || !strcmp(un, "nanosecond"))) mult = 1;
-    else sp_raise_cls("ArgumentError", sp_sprintf("unexpected unit: %s", un ? un : sp_poly_class_name(u)));
-  }
+  if (n == 1) return sp_timev_at_sec(sec);
+  long mult = n == 3 ? (long)sp_time_unit_nsec(sp_poly_arr_get(args, 2)) : 1000;
+  /* (the unit is checked first, as in CRuby) */
+  sp_Time t = sp_timev_at_num(sec);
   sp_RbVal sub = sp_poly_arr_get(args, 1);
-  if (sub.tag != SP_TAG_INT && sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub))
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
   if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * mult);
   /* a Rational or a Float count of the unit: exact, as CRuby keeps it */
   return sp_timev_add_sub_unit(t, sub, 1000000000 / mult);

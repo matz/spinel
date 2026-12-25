@@ -493,7 +493,7 @@ void emit_time_in_zone(Compiler *c, int ts, int zone, Buf *b);
 int time_num_object(Compiler *c, int node);
 int time_num_boxed(Compiler *c, int node);
 void emit_time_num_boxed(Compiler *c, int node, Buf *b);
-void emit_time_at_sec(Compiler *c, int node, Buf *b);
+void emit_time_at_sec(Compiler *c, int node, int subsec, Buf *b);
 void emit_utime_arg_ns(Compiler *c, int node, const char *sv, const char *nv, Buf *b);
 int emit_clock_id(Compiler *c, int node, int res, Buf *b);
 void emit_math_arg(Compiler *c, int node, Buf *out);

@@ -17565,10 +17565,23 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (!arm) {
     /* String/Symbol transforms registered in builtin_ops.c (stage 1): skip
        when a user class owns the name so a member/method wins via dispatch. */
-    if (!user_defines_or_reads(c, name) && emit_builtin_op_stage(c, id, recv, rt, name, 1, b)) {
+    if (user_defines_or_reads(c, name)) return 0;
+    /* A raw answer in a call typed boxed: a class method of the name (`Text.strip(a, b)` beside `url.strip`)
+       widened the call before the facts told that no Class value reaches the receiver, so no dispatch around
+       this arm boxes it (one that does re-enters under builtin_arm or cls_tag_skip) */
+    int ac;
+    const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, 1, &ac);
+    TyKind raw = op && !bop_returns_handle(op) ? bop_native_result(op, rt) : TY_POLY;
+    int box = raw != TY_POLY && raw != TY_UNKNOWN && !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id &&
+              repr_of(c, id).kind == RK_BOXED;
+    Buf eb = {0};
+    if (emit_builtin_op_stage(c, id, recv, rt, name, 1, box ? &eb : b)) {
+      if (box) emit_boxed_text(c, raw, eb.p, b);
+      free(eb.p);
       *out = 1;
       return 1;
     }
+    free(eb.p);
     return 0;
   }
   switch (arm->op) {

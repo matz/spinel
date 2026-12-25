@@ -10375,6 +10375,11 @@ int scope_param_synthesized(Compiler *c, const Scope *m, int i) {
       if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, ps[k]);
     }
   }
+  for (int l = 0; pn >= 0 && l < 2; l++) {
+    int r = nt_ref(c->nt, pn, l ? "keyword_rest" : "rest");
+    const char *nm = r >= 0 ? nt_str(c->nt, r, "name") : NULL;
+    if (nm && sp_streq(nm, m->pnames[i])) return !node_from_source(c, r);
+  }
   return 1;
 }
 

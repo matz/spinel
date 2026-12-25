@@ -49,6 +49,7 @@
  *                      opens a path itself, so no fd of these is the
  *                      parent's to close.
  *  [11] close_others - true marks unredirected descriptors past 2 close-on-exec.
+ *  [12] umask        - Integer the child's umask is set to; nil keeps the parent's.
  *
  * An IO value in opts[0..2] is resolved to its fd by the codegen (which
  * has access to sp_File_fileno); a String value reaches the runtime
@@ -66,6 +67,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
@@ -76,7 +78,6 @@
 
 #if defined(_WIN32)
 #include <spawn.h>
-#include <sys/stat.h>
 #else
 #include <dirent.h>
 #include <poll.h>
@@ -427,7 +428,7 @@ static int slot_to_fd(sp_RbVal v) {
 /* The options of a spawn or an exec, read from the array the generated
    program builds (the slots at the top of this file): the descriptors of
    the three standard streams, -1 for one left as it is; the process group;
-   the rlimits; the directory; the environment Hash and unsetenv_others. */
+   the rlimits; the umask; the directory; the environment Hash and unsetenv_others. */
 typedef struct {
   int in_fd, out_fd, err_fd;
   int pgroup;                /* 0 inherit, 1 new, >1 the pgid */
@@ -437,6 +438,7 @@ typedef struct {
   sp_RbVal env;              /* nil for none */
   int unsetenv_others;
   int close_limit;            /* exclusive upper bound for close_others, 0 when off */
+  int umask_val;              /* -1 for none */
   /* the descriptors past 2 (slot 10), in the order of the options */
   int nx;
   int xdst[SP_SPAWN_X_MAX];          /* the descriptor of the child */
@@ -546,6 +548,10 @@ static void spawn_opts_read(sp_RbVal opts_box, sp_spawn_opts *o, int *owned) {
     if (limit < 0) sp_process_spawn_fail(owned, "RuntimeError", "cannot determine open file limit");
     o->close_limit = limit > INT_MAX ? INT_MAX : (int)limit;
   }
+  sp_RbVal um = opts->len > 12 ? opts->data[12] : sp_box_nil();
+  if (um.tag != SP_TAG_NIL && um.tag != SP_TAG_INT)
+    sp_process_spawn_fail(owned, "TypeError", "umask must be Integer");
+  o->umask_val = um.tag == SP_TAG_INT ? (int)(um.v.i & 0777) : -1;
   if (o->env.tag != SP_TAG_NIL) sp_spawn_env_check(o->env, owned);
 
   /* Slot 10: the descriptors past 2, six values each. The paths stay the
@@ -714,7 +720,7 @@ static int spawn_close_others(int limit) {
 }
 
 /* Apply the options to this process: the directory, the rlimits, the
-   process group, then the redirections, in the order the forked child of a
+   umask, the process group, then the redirections, in the order the forked child of a
    spawn has always made them. The sources of the redirections are closed in
    a child (for_exec 0); an exec marks them close-on-exec instead, so a
    failed exec still has them. 0, or -1 with errno set and *which 1 for a
@@ -735,6 +741,7 @@ static int spawn_opts_apply(sp_spawn_opts *o, int for_exec, int *which) {
     setrlimit(RLIMIT_AS, &rl);
   }
 #endif
+  if (o->umask_val >= 0) umask((mode_t)o->umask_val);
   if (o->pgroup == 1) setpgid(0, 0);
   else if (o->pgroup > 1) setpgid(0, o->pgroup);
   if (apply_redirect(0, o->in_fd) != 0 || apply_redirect(1, o->out_fd) != 0 ||

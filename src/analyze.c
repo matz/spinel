@@ -12478,6 +12478,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
       num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
       if (native_ci < 0)
         owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
+      /* (an instance of a Data or a Struct class of the program's: the builtin's method tables name the owner,
+         Data#== ahead of BasicObject's, where the arity facts list the name under no class of the chain) */
+      if (native_ci < 0 && !bsm && sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
+        const char *so = builtin_super_owner(bcls, sym, 0);
+        if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) owner_name = so;
+      }
       /* the arity column names no IO family method (they are File's
          call-count rows): the method tables still name sym's owner and the
          accepted-count row its arity */

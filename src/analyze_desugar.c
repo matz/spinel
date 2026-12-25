@@ -8009,6 +8009,8 @@ int undo_env_enum(Compiler *c) {
     nt_node_set_int(nt, id, "env_snapshot", 0);
     nt_node_set_int(nt, id, "env_value_recv", 0);
     nt_node_set_ref(nt, id, "receiver", recv);
+    const char *own = nt_str(nt, id, "env_name");
+    if (own) nt_node_set_str(nt, id, "name", own);
     changed = 1;
   }
   return changed;
@@ -8163,7 +8165,9 @@ int desugar_env_enum(Compiler *c) {
       }
       else nt_node_set_ref(nt, id, "receiver", snap);
     }
-    /* aliases the hash surface spells differently */
+    /* aliases the hash surface spells differently (undo_env_enum gives the
+       call its own name back) */
+    if (sp_streq(nm, "to_hash") || sp_streq(nm, "value?")) nt_node_set_str(nt, id, "env_name", nm);
     if (sp_streq(nm, "to_hash")) nt_node_set_str(nt, id, "name", "to_h");
     else if (sp_streq(nm, "entries")) nt_node_set_str(nt, id, "name", "to_a");
     else if (sp_streq(nm, "value?")) nt_node_set_str(nt, id, "name", "has_value?");

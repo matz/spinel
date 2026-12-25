@@ -4,3 +4,7 @@ true
 ["ZZ_PROXY", "ZZ_PROXY", "one", "one"]
 [false, true, false, false]
 Predicate
+true
+nil
+own one
+"hash"

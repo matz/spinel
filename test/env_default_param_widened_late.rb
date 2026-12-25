@@ -33,6 +33,18 @@ class Site
   def names(env = ENV) = [env.key("one"), env.invert["one"], env.to_h["ZZ_PROXY"], env.to_hash["ZZ_PROXY"]]
   def tests(env = ENV) = [env.empty?, env.value?("one"), env.has_value?("two"), env.except("ZZ_PROXY").key?("ZZ_PROXY")]
 end
+# (a program's object answers with its own value? and to_hash, not the names ENV's snapshot takes for them)
+class Box
+  def value?(v) = "own #{v}"
+  def has_value?(v) = "other"
+  def to_hash = {"k" => "hash"}
+  def to_h = {"k" => "h"}
+end
+class Site
+  def told(env = ENV) = puts(env.value?("one"), env.to_hash["k"].inspect)
+end
 site = Site.new
 p site.proxies, site.values, site.pairs, site.names, site.tests
 p Wishes.new.proxies({"ZZ_A" => "1"}).class
+site.told
+Wishes.new.told(Box.new).matches?(site)

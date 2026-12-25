@@ -1533,6 +1533,8 @@ expect "package C includes direct and transitive dependency headers" "142" "$("$
 expect "warm run reuses cached dependent C object" "0" "$("$SPIN" flags 2>&1 >/dev/null | grep -c '^cc ' || true)"
 printf '#define HDR_BIAS 5\n' > ../dep_hdr/hdr_bias.h
 expect "editing a transitive dependency header recompiles dependent C" "145" "$("$SPIN" run 2>&1 | tail -1)"
+# (past the second the executable was made in: it is up to date by the files left)
+sleep 1.1
 rm -f ../dep_hdr/extra.h
 expect "deleting an older dependency header recompiles dependent C" "45" "$("$SPIN" run 2>&1 | tail -1)"
 "$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack dep_b"

@@ -11738,8 +11738,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
      base-typed exception or on a user subclass instance whose own chain
      lacks it (`class Exception; def as_json`) */
   if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
-                     call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0))) {
+                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;

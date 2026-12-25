@@ -215,5 +215,6 @@ void ct_env_free(CtEnv *e);
 
 /* is nm a method that reads its receiver and changes nothing of it */
 int ct_readonly_call(const char *nm);
+int ct_scalar_call(const char *nm);
 
 #endif

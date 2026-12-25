@@ -2352,7 +2352,13 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       buf_printf(b, ") && (_k%d == 0x7fffffff", kt);
       for (int k = 0; k < c->nclasses; k++) {
         if (!class_has_exc_name(c, k) && !class_is_exc_subclass(c, k)) continue;
-        if (call_answers(c, -1, k, pick_name, 0, NULL)) continue;
+        /* (a method it only inherits from a reopening may have no case here: the call's argument count) */
+        MethodLookup ml = { .def_class = -1 };
+        CplanPresence pr;
+        presence_at(c, -1, k, CT_REACH, pick_name, &pr);   /* (an undef below the reopening hides it) */
+        if (call_answers(c, -1, k, pick_name, 0, NULL) &&
+            !(!pr.undef && cplan_method_target(c, -1, k, pick_name, 0, &ml) >= 0 && ml.def_class >= 0 &&
+              is_builtin_reopen(c->classes[ml.def_class].name))) continue;
         buf_printf(b, " || _k%d == %d", kt, k);
       }
       buf_puts(b, ")) { ");
@@ -6799,6 +6805,8 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                 "const char *_%cm%d = (&(\"\\xff\")[1]); void *_%co%d = NULL; "
                 "SP_GC_ROOT_STR(_%cm%d); SP_GC_ROOT(_%co%d); ",
              ctype, pfx, t, rtext, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
+  /* no operand: a RuntimeError with an empty message, as CRuby's (not the class's name) */
+  if (argc == 0) buf_printf(b, "_%cm%d = sp_exc_msg_given(sp_str_empty); ", pfx, t);
   if (argc >= 1 && arg0_exc) {
     buf_printf(b, "sp_Exception *_%ce%d = (sp_Exception *)(", pfx, t); emit_expr(c, argv[0], b);
     int ctor = nt_kind(nt, nt_paren_single(c->nt, argv[0])) == NK_CallNode &&
@@ -6810,12 +6818,17 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
   }
   else if (argc >= 1 && !arg0_const && a0tr.kind == RK_BOXED) {
+    /* a String is a message where it is the only operand; any other value is no exception */
+    char lone_str[48] = "";
+    if (argc < 2) snprintf(lone_str, sizeof lone_str, " && !sp_rbval_is_string(_ca%d)", t);
     buf_printf(b, "sp_RbVal _ca%d = ", t); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_ca%d); int _cc%d = _ca%d.tag == SP_TAG_CLASS; ", t, t, t);
     buf_printf(b, "if (_ca%d.tag == SP_TAG_OBJ && _ca%d.v.p && (_ca%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_ca%d.cls_id))) { "
                   "sp_Exception *_%ce%d = (sp_Exception *)_ca%d.v.p; _%co%d = _%ce%d; _%cc%d = sp_exc_class_name(_%ce%d); _%cm%d = sp_exc_message(_%ce%d); } "
-                  "else { _%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
-               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, t, t, pfx, t, t);
+                  "else { if (!_cc%d%s) sp_raise_cls(\"TypeError\", \"exception class/object expected\"); "
+                  "_%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
+               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t,
+               t, lone_str, pfx, t, t, t, pfx, t, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_printf(b, " : sp_poly_to_s(_ca%d); } ", t);
   }
@@ -6840,6 +6853,12 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     buf_printf(b, "); _%cm%d = ", pfx, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_puts(b, "; ");
+  }
+  else if (argc >= 1 && (argc > 1 || a0t != TY_STRING)) {
+    /* a value that is no exception, nor a String alone: Kernel#raise's TypeError, once the operands ran */
+    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_boxed(c, argv[k], b); buf_puts(b, "); "); }
+    if (cause_node >= 0) { buf_puts(b, "(void)("); emit_boxed(c, cause_node, b); buf_puts(b, "); "); }
+    buf_puts(b, "sp_raise_cls(\"TypeError\", \"exception class/object expected\"); ");
   }
   else if (argc >= 1) {
     buf_printf(b, "_%cm%d = ", pfx, t);
@@ -14783,6 +14802,49 @@ static int eq_nil_slot_kind(Compiler *c, int node, TyKind t) {
   return 'o';
 }
 
+/* Does the boxed == run class cls's == with an Array as CRuby does: the ==
+   takes one, or the <=> Comparable#== asks has one parameter of any kind and
+   an answer the derived == reads (user_op_derive_eq_scope)? Not where the
+   record places either def or its removal after call id. */
+static int eq_boxed_takes_array(Compiler *c, int id, int op, int cls) {
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, cls, "==", 0, &ml), own = mi >= 0;
+  if (!own && ml.why != MLW_RECORD) mi = cplan_implied_target(c, id, op, cls, "<=>", 0, &ml);
+  if (mi < 0) return ml.why != MLW_RECORD;
+  Scope *m = &c->scopes[mi];
+  if (m->nparams < 1) return 0;
+  if (!own && (m->nparams != 1 || m->rest_idx >= 0 ||
+               (m->ret != TY_INT && m->ret != TY_FLOAT && m->ret != TY_BIGINT && m->ret != TY_POLY))) return 0;
+  int pi = arm_arg_param(c, m);
+  if (pi < 0 || pi == m->rest_idx) return 1;
+  LocalVar *p = scope_local(m, m->pnames[pi]);
+  return !p || p->type == TY_UNKNOWN || p->type == TY_POLY || (own && p->type == TY_POLY_ARRAY);
+}
+/* What Array#== makes of an operand of class cls, or of a class below it that
+   an object of the program has: 0 where none has a public to_ary, so the
+   answer is false; 1 where the boxed == answers for each; -1 where it does
+   not (a private to_ary, a reader, or an == it does not run with an Array). */
+static int eq_array_operand_asks(Compiler *c, int id, int op, int cls) {
+  int asks = 0, odd = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (k != cls && (!c->classes[k].instantiated || !is_descendant(c, k, cls))) continue;
+    int m = cplan_implied_target(c, id, op, k, "to_ary", 0, NULL) >= 0;
+    if (!m && !call_attr_target(c, id, k, "to_ary", 0, NULL)) continue;
+    if (cplan_method_vis(c, id, k, "to_ary", 0, NULL) != SP_VIS_PUBLIC) { odd = 1; continue; }
+    asks = 1;
+    if (!m || !eq_boxed_takes_array(c, id, op, k)) odd = 1;
+  }
+  return !asks ? 0 : odd ? -1 : 1;
+}
+/* The C test that == operand node of type t is nil at run time, into b; 0
+   where its slot holds none (a literal, a value object) or it is boxed. */
+static int eq_operand_nil_test(Compiler *c, int node, TyKind t, Buf *b) {
+  if (nt_kind(c->nt, node) == NK_ArrayNode || eq_empty_array_literal(c, node) || comp_ty_value_obj(c, t) ||
+      repr_of(c, node).kind == RK_BOXED) return 0;
+  buf_puts(b, "("); emit_expr(c, node, b); buf_puts(b, ") == NULL");
+  return 1;
+}
+
 /* A synthesized inequality negates Ruby truthiness. Re-enter the ordinary
    condition emitter under the protocol's name and return view, so its
    argument layout and callback handling remain those of the user call. */
@@ -14938,6 +15000,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         else { buf_puts(b, "("); emit_expr(c, recv, b); buf_puts(b, " == "); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
       }
       else { buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), 0)"); }
+      return 1;
+    }
+    /* no Array or Hash is === a number, a String, a Symbol or a boolean */
+    if (fr && fr != 5 && fr != 6 && fr != 7 && (ty_is_array(a0) || ty_is_obj_array(a0) || ty_is_hash(a0))) {
+      emit_voided_operands(c, recv, argv[0], 0, b);
       return 1;
     }
     /* A scalar-comparable receiver against a poly argument (e.g. a boolean or
@@ -15289,16 +15356,31 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
        Object#== and Struct#== answer false for an Array; a class that defines
        its own == (or a <=> that Comparable#== calls, or a native ==) is left
        to the arms below. Array#== answers false for an object that is no Array
-       unless it converts with to_ary, whatever its own ==. Both operands are
-       evaluated. */
+       unless it converts with a public to_ary, whatever its own ==; one that
+       does is asked `object == array`, which the boxed == runs. Both operands
+       are evaluated. */
     {
       int ra = ty_is_array(rt) || ty_is_obj_array(rt) || eq_empty_array_literal(c, recv);
       int aa = ty_is_array(a0) || ty_is_obj_array(a0) || eq_empty_array_literal(c, argv[0]);
-      if ((ra && ty_is_object(a0) &&
-           !call_answers(c, -1, ty_object_class(a0), "to_ary", 0, &ml)) ||
+      int oc = ra && ty_is_object(a0) ? ty_object_class(a0) : -1;
+      int conv = oc >= 0 ? eq_array_operand_asks(c, id, argv[0], oc) : 0;
+      if ((oc >= 0 && !conv) ||
           (aa && ty_is_object(rt) && !eq_class_has_own_eq(c, ty_object_class(rt)))) {
+        /* two slots that both hold nil are equal */
+        Buf na = {0}, nb = {0};
+        if (eq_operand_nil_test(c, recv, rt, &na) && eq_operand_nil_test(c, argv[0], a0, &nb)) {
+          int ta = ++g_tmp, tb = ++g_tmp;
+          buf_printf(b, "({ sp_bool _t%d = %s, _t%d = %s; %s(_t%d && _t%d); })", ta, na.p, tb, nb.p, eq ? "" : "!", ta, tb);
+          free(na.p); free(nb.p);
+          return 1;
+        }
+        free(na.p); free(nb.p);
         buf_puts(b, "(("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), (");
         emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", eq ? 0 : 1);
+        return 1;
+      }
+      if (conv > 0) {
+        emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
         return 1;
       }
     }

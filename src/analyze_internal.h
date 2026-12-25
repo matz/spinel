@@ -1090,6 +1090,8 @@ int desugar_boxed_lazy_ignored_block(Compiler *c);
 int desugar_scrub_bang_block(Compiler *c);
 int desugar_match_block(Compiler *c);
 void an_blockless_arm_name(NodeTable *nt, int arm, int id);   /* a renamed call's blockless arm takes the written name */
+int an_fiber_raise_scope(Compiler *c, int si);
+int an_fiber_raise_defined(Compiler *c);
 int an_call_blk_is_own_param(Compiler *c, int id);   /* recv.m(.., &block), block the method's own `&block` */
 int lower_transform_keys_mapping(Compiler *c, int id, int late);   /* transform_keys(mapping) -> a block */
 int an_time_kwsplat_split(Compiler *c, int call);   /* Time.new(*a, **h) -> h.key?(:in) ? Time.new(*a, in: ..) : Time.new(*a) */
@@ -1765,6 +1767,7 @@ int an_range_size_args(NodeTable *nt, int recv);
 int desugar_conv_keywords(Compiler *c);
 int desugar_reopened_op_write(Compiler *c);
 int desugar_array_empty_brackets(Compiler *c);
+int desugar_const_op_write_value(Compiler *c);
 int desugar_array_at(Compiler *c);
 void desugar_data_positional_new_at(Compiler *c, const int *ids, int n, int sent);
 int builtin_name_under_scope(Compiler *c, const char *nm);

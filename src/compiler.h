@@ -1626,6 +1626,9 @@ typedef struct {
      computed name (#8592): one byte per (scope, parameter) slot, 0 unknown,
      1 no, 2 yes; rebuilt when the node table grew */
   unsigned char *send_param_memo; int send_param_memo_n, send_param_memo_nodes;
+  unsigned send_name_waits;   /* the reads an_send_name_is_computed met whose receiver or index had no type yet */
+  unsigned send_name_waits_from;   /* ...their count where the walk under way began */
+  int send_slices_read;       /* ...asked with a String's slice taken as a read of a container's element (dedit_shape's undefs) */
   int *nscope;      /* [node_cap] node id -> owning scope index */
   int riv_nodes, riv_classes, riv_result;   /* range_may_write_ivar, kept */
   char *touch_name; int touch_nodes, touch_classes, touch_result;   /* an_prog_touches_method, kept */
@@ -1745,6 +1748,9 @@ typedef struct {
                       lists; built once (dsn_builtin_names) */
                    char **bi; int nbi, bi_built; ANameHash bi_seen;
                    const char *bi_held[16]; int nbi_held;
+                   /* the names asked which some class has a class method
+                      of, and those none has (dsend_cmethod_named) */
+                   ANameHash cm_yes, cm_no;
                    ANameHash lits; } dsn;
   /* The names a send by a run-time name may reach: the union of the
      candidate names of every send desugar_dynamic_send routes (the literal
@@ -2358,6 +2364,8 @@ typedef struct {
   struct NewInits *new_inits;   /* the initialize methods a `new` of a class may run, by class (call_plan.c, cplan_new_initializers) */
   struct AttrFacts *attr_facts;   /* whether a name's only attr_* call on a class chain comes first, by (class, name) (call_plan.c, ct_attr_point) */
   struct ExcWritersMemo *exc_writers;   /* the exception classes whose writer of an attribute a rescued value's write reaches, by name (call_plan.c) */
+  struct ExcOrder *exc_order;   /* the class bodies that touch a method name, and when they run, as written (call_plan.c) */
+  struct ExcRespondsMemo *exc_responds;   /* the classes a respond_to? on a rescued value asks, by name (call_plan.c) */
   struct NewSites *new_sites;   /* the initialize each `new` site runs, by (site, class, name) (call_plan.c, cplan_hook_target) */
   /* per method scope, made once (call_plan.c, cplan_scope_facts): whether
      it holds a super that reaches no method, and whether a method_missing
@@ -3028,6 +3036,11 @@ const char *const_reopen_builtin_name(Compiler *c, int recv);
 const char *const_recv_builtin_name(Compiler *c, int recv);
 int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
+/* Can an instance of program class cid be no module or class: cid is no
+   module, no reopened Object or BasicObject (whose methods every object,
+   a class too, has), and neither Module nor Class is on its chain, as a
+   class of it or as the superclass its root names? */
+int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).
@@ -3069,6 +3082,7 @@ void       comp_class_set_def(Compiler *c, int k, int node);   /* the one writer
 int        comp_any_computed_ivar_set(Compiler *c);
 int        comp_is_wellknown_const(const char *cn);
 void       comp_freeze_top_level_names(Compiler *c);
+void comp_thaw_top_level_names(void);
 const char *comp_wellknown_const_at(int i);
 int        const_name_resolves_top_level(Compiler *c, const char *cn);
 /* Does constant segment node seg (a ConstantReadNode or a path's segment)

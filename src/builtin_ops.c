@@ -820,9 +820,13 @@ static const BuiltinOp bop_rows[] = {
     "({ sp_MatchData *_md = ($r); _md ? sp_gc_is_frozen((void *)_md) : (sp_bool)1; })" },  /* the bit freeze sets (#3638); nil is frozen */
   { TY_MATCHDATA, "freeze",           0,   0, BF_ANY, TY_MATCHDATA,      BOPE_TEMPLATE, "((sp_MatchData *)sp_gc_freeze((void *)($r)))" },
   { TY_MATCHDATA, "==",              1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE, "sp_MatchData_eq($r, $e0)", BOP_K(TY_MATCHDATA) },
-  { TY_MATCHDATA, "==",              1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)", TY_UNKNOWN },
+  /* (any other argument boxed: equal where it holds an equal MatchData, a
+     nilable one included) */
+  { TY_MATCHDATA, "==",              1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE,
+    "({ sp_MatchData *_t$t = $r; sp_RbVal _t$u = $b0; _t$u.tag == SP_TAG_OBJ && _t$u.cls_id == SP_BUILTIN_MATCHDATA && _t$u.v.p && sp_MatchData_eq(_t$t, (sp_MatchData *)_t$u.v.p); })", TY_UNKNOWN },
   { TY_MATCHDATA, "eql?",            1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE, "sp_MatchData_eq($r, $e0)", BOP_K(TY_MATCHDATA) },
-  { TY_MATCHDATA, "eql?",            1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE, "((void)($r), (void)($b0), 0)", TY_UNKNOWN },
+  { TY_MATCHDATA, "eql?",            1,   1, BF_ANY, TY_BOOL,           BOPE_TEMPLATE,
+    "({ sp_MatchData *_t$t = $r; sp_RbVal _t$u = $b0; _t$u.tag == SP_TAG_OBJ && _t$u.cls_id == SP_BUILTIN_MATCHDATA && _t$u.v.p && sp_MatchData_eq(_t$t, (sp_MatchData *)_t$u.v.p); })", TY_UNKNOWN },
   { TY_MATCHDATA, "[]",              1,   2, BF_ANY, TY_UNKNOWN,        BOPE_NONE, NULL, 0, 0, BOPF_MAY_NIL },
   { TY_MATCHDATA, "match",           1,   1, BF_ANY, TY_STRING,         BOPE_TEMPLATE, "sp_MatchData_aref_name($r, sp_sym_to_s($e0))", BOP_K(TY_SYMBOL), 0, BOPF_MAY_NIL },
   { TY_MATCHDATA, "match",           1,   1, BF_ANY, TY_STRING,         BOPE_TEMPLATE, "sp_MatchData_aref_name($r, $e0)", BOP_K(TY_STRING), 0, BOPF_MAY_NIL },

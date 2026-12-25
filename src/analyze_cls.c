@@ -1225,6 +1225,17 @@ static int cf_open_self_cls(const Compiler *c, int k) {
          is_builtin_module_name(nm) || is_builtin_exception_name(nm);
 }
 static int cf_open_self(CF *f, int k) { return cf_open_self_cls(f->c, k); }
+/* a reopened builtin class (not a module) whose instances hold no value of the program's: an instance method
+   of it runs for its own instances only, where one of a mixin, of Object or of a container class may run for
+   any object */
+static int cf_scalar_builtin_class(const Compiler *c, int k) {
+  static const char *const names[] = {"String", "Symbol", "Integer", "Float", "NilClass", "TrueClass", "FalseClass",
+                                      "Regexp", "Rational", "Complex", NULL};
+  const ClassInfo *ci = &c->classes[k];
+  if (!ci->name || ci->enclosing_class >= 0 || comp_class_is_module(c, ci)) return 0;
+  for (int i = 0; names[i]; i++) if (sp_streq(ci->name, names[i])) return 1;
+  return 0;
+}
 /* a Kernel function or a class body's declaration: a receiverless call
    whose answer does not come from self */
 static int cf_selfless_fn(const char *nm) {
@@ -7941,7 +7952,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
     /* a class or module the compiler supplies, or one of the runtime's the
        program reopens, runs for any object */
     if (c->classes[k].def_node >= 0 && nt_int(nt, c->classes[k].def_node, "node_bi", 0) != 0) cf_all(&f, f.self_el[k]);
-    if (cf_open_self(&f, k)) cf_all(&f, f.self_el[k]);
+    /* (of String or Integer: a builtin value, or an instance of a subclass the program defines, desc) */
+    if (cf_open_self(&f, k) && cf_scalar_builtin_class(c, k)) cf_add_set(&f, f.self_el[k], cf_bv_set(&f));
+    else if (cf_open_self(&f, k)) cf_all(&f, f.self_el[k]);
   }
   free(walk); free(seen);
   {

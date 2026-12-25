@@ -15628,6 +15628,39 @@ static int body_extend_ancestor_unguarded(Compiler *c, int ci, int mod) {
   return 0;
 }
 
+/* Does module m, or a module it includes, define name (a def or an accessor)? */
+static int module_tree_defines(Compiler *c, int m, const char *name, int depth) {
+  if (m < 0 || m >= c->nclasses || depth > 32) return 0;
+  ClassInfo *k = &c->classes[m];
+  if (comp_method_in_class(c, m, name) >= 0 || comp_is_reader(k, name)) return 1;
+  size_t n = strlen(name);
+  if (n > 1 && name[n - 1] == '=') {
+    char *base = sp_xstrdup(name);
+    base[n - 1] = '\0';
+    int w = comp_is_writer(k, base);
+    free(base);
+    if (w) return 1;
+  }
+  for (int i = 0; i < k->nincluded_mods; i++)
+    if (module_tree_defines(c, k->included_mods[i], name, depth + 1)) return 1;
+  return 0;
+}
+/* Does module mod take away, with `undef_method` or `remove_method` in its own body, a name that a module it includes
+   defines? A method-body extend copies the module's methods, and its copies do not follow such a removal: CRuby's
+   lookup stops at the undef, or goes past the removed def to the included module's method. */
+static int body_extend_module_removes(Compiler *c, int mod) {
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  ClassInfo *k = &c->classes[mod];
+  for (int pass = 0; pass < 2; pass++) {
+    char **names = pass ? k->removes : k->undefs;
+    int nn = pass ? k->nremoves : k->nundefs;
+    for (int i = 0; i < nn; i++)
+      for (int j = 0; j < k->nincluded_mods; j++)
+        if (module_tree_defines(c, k->included_mods[j], names[i], 0)) return 1;
+  }
+  return 0;
+}
+
 /* Is constant reference `ref` (an argument of method-body `extend` call
    `call_id`, or a parent segment of one) either runtime-checked before
    activation or statically guaranteed present before the enclosing method
@@ -15922,7 +15955,7 @@ void register_extends(Compiler *c) {
           if (!has_stmt || mixin_body_late_stmt(c, ci, body) < 0 || !body_extend_args_ok(c, s))
             body_stmt_declined = 1;
           for (int q = j; q < n && mx[q].stmt == s && !body_stmt_declined; q++)
-            if (mx[q].mod >= 0 && body_extend_ancestor_unguarded(c, ci, mx[q].mod))
+            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) || body_extend_module_removes(c, mx[q].mod)))
               body_stmt_declined = 1;
           if (body_stmt_declined)
             nt_node_set_int((NodeTable *)c->nt, s, "body_extend_declined", 1);

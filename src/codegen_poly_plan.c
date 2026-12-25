@@ -4567,7 +4567,9 @@ static void emit_poly_cases_arr_index_intersect(Compiler *c, int id, int cop, co
     poly_obs_builtin(PB_INTERSECT);
     /* (as the temp holds it, not as the argument is typed: an arm of a method of the program's may box it) */
     Buf ab2 = {0};
-    poly_emit_boxed_temp_buf(c, T, 0, &ab2);
+    /* (an `[]` nothing gives an element type: the operand must be an Array) */
+    if (T->atmp_ty[0] != TY_POLY && repr_of(c, T->argv[0]).untyped) buf_puts(&ab2, "sp_box_poly_array(sp_PolyArray_new())");
+    else poly_emit_boxed_temp_buf(c, T, 0, &ab2);
     buf_puts(b, k_poly_arr6_cases);
     buf_printf(b, " _t%d = %ssp_poly_intersect_p_eql(_t%d, %s)%s; break;",
                T->tr, T->ret == TY_POLY ? "sp_box_bool(" : "", T->tv, ab2.p ? ab2.p : "sp_box_nil()", T->ret == TY_POLY ? ")" : "");

@@ -17598,6 +17598,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           const char *vm = nt_str(nt, vnode, "name");
           if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
         }
+        /* And a constant the program does not define, or a call on one
+           (`{ 0 => Missing.new }`): NameError where it runs. */
+        int root = vnode;
+        while (nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "receiver") >= 0) root = nt_ref(nt, root, "receiver");
+        if (nt_is_const_ref_kind(nt_kind(nt, root)) && comp_const_undefined(c, root)) vt_elem = TY_POLY;
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the

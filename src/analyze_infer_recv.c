@@ -2488,10 +2488,12 @@ int infer_poly_call(Compiler *c, int id, TyKind rt, TyKind *out) {
   if (recv >= 0 && rt == TY_POLY && argc == 0 && !has_blk &&
       (is_each_walk(name) ||
        /* `v&.select` keeps the boxed answer, which holds the nil a nil
-          receiver gives: an Enumerator slot reads it back as one */
+          receiver gives: an Enumerator slot reads it back as one. The
+          builtin-only ask (an_builtin_answer) still wants the non-nil
+          receiver's concrete Enumerator for the poly dispatch's default. */
        ((poly_blockless_enum_name(name) || poly_blockless_walk_enum_name(name) ||
          (an_blockless_bang_enum_name(name) && an_boxed_bang_enum(c, id))) &&
-        !nt_safe_nav(nt, id))) &&
+        (!nt_safe_nav(nt, id) || an_builtin_only_p()))) &&
       !UDR())
     { *out = TY_ENUMERATOR; return 1; }
   /* ...and a blockless find or detect, with its ifnone callable or not: the

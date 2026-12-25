@@ -18813,6 +18813,9 @@ int desugar_kind_query_nonclass(Compiler *c) {
       const int *av = call_args(nt, id, &ac);
       if (ac != 1 || !av || !kind_query_literal_nonclass(nt_kind(nt, av[0]))) continue;
       int recv = nt_ref(nt, id, "receiver");
+      /* (a module's ffi_func of the name is its singleton method) */
+      if (recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+          ffi_find_func_over_builtin(c, const_key_at(c, recv), names[q]) >= 0) continue;
       TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
       if (recv >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) {
         if (basic < 0) {

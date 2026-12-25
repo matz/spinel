@@ -8969,8 +8969,13 @@ sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok);
    String its #to_str answers (CRuby's get_pat_quoted), or the TypeError
    naming the Regexp it wanted; any other value is left for the caller to
    take as a Regexp or a String or to refuse. */
+/* ... and so is a Rational or a Complex whose class the program gives a #to_str */
+static SP_INLINE SP_UNUSED int sp_poly_pattern_converts(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || (sp_root_conv_fn && (v.cls_id == SP_BUILTIN_RATIONAL ||
+                                 v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)));
+}
 static SP_INLINE SP_UNUSED sp_RbVal sp_poly_pattern_conv(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_pattern_chk(v, 0);
+  if (sp_poly_pattern_converts(v)) return sp_poly_pattern_chk(v, 0);
   return v;
 }
 /* match? / match on a boxed operand, ahead of the poly match helpers,
@@ -9634,6 +9639,12 @@ sp_RbVal sp_poly_call_aref(sp_RbVal v, sp_RbVal arg);
    alone (a Range, a Time: a by-value struct): the box is held while the
    Proc runs */
 sp_RbVal sp_poly_call_aref_held(sp_RbVal v, sp_RbVal arg);
+/* Marshal.load(s, proc, freeze: b): what sp_marshal_load_each hands sp_marshal_each_value. uminus is the generated
+   unit's sp_str_uminus_val, whose table of frozen Strings sp_poly_cold.c has no copy of. */
+typedef struct { sp_RbVal proc; int freeze; const char *(*uminus)(const char *); } sp_marshal_each;
+sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
+const char *sp_marshal_src(sp_RbVal v);
+void sp_marshal_proc_arg(sp_RbVal v);
 /* `recv[k: v]` / `recv[**h]` with a boxed receiver: a Proc takes the Hash
    as its keywords; anything else indexes by it as `recv[h]` does. */
 sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx);

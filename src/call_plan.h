@@ -4357,4 +4357,9 @@ int cplan_builtin_reopened_defines(Compiler *c, const char *nm);
    method's value, not `v`. */
 int cplan_program_defines_builtin_aset(Compiler *c, int cn);
 
+/* Whether `recv` is a non-empty Array literal with no splat and at least one
+   non-static element (what CRuby's VM answers min/max of via opt_newarray_send
+   without building an array). */
+int cplan_array_lit_plain(Compiler *c, int recv);
+
 #endif

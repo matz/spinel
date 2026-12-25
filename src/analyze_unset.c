@@ -340,10 +340,14 @@ int du_read_maybe_unset(Compiler *c, int rd, const char *nm) {
           nt_ref(nt, pat, "predicate") == below) { res = 0; break; }
     }
     if (pk == NK_StatementsNode) {
-      int bn = 0; nt_arr(nt, p, "body", &bn);
+      int bn = 0;
+      const int *b = nt_arr(nt, p, "body", &bn);
+      int at = du_stmt_index(nt, par, dp, p, cur), near = 0;
+      /* (a copy's locals are written just ahead of their reads, in a list that may hold a thousand copies) */
+      for (int i = at - 1; i >= 0 && i >= at - 8 && !near; i--) near = du_writes(c, b[i], nm, 0);
+      if (near) { res = 0; break; }
       int first = du_first_write(c, p, nm, use_memo);
       /* the read inside or before that write's own statement is not covered */
-      int at = du_stmt_index(nt, par, dp, p, cur);
       if (at >= 0 && at <= first) first = -1;
       if (first >= 0 && first < bn) { res = 0; break; }   /* a write ahead of the read's statement */
     }

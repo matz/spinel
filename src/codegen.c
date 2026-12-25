@@ -1806,6 +1806,19 @@ int ty_no_string_arg(TyKind t) {
   return !ty_is_string(t) && conv_wrong_cls_name(t) != NULL;
 }
 
+/* conv_wrong_cls_name for a slot that takes a String, where a Rational and a Complex are wrong too (a numeric slot
+   converts them, so the name above leaves them out) */
+const char *conv_wrong_str_cls_name(TyKind t) {
+  return t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : conv_wrong_cls_name(t);
+}
+
+/* Does the program give Rational or Complex, whichever T is, a to_str: its own, or one of a class or module above it? */
+int num_has_to_str(TyKind t) {
+  if (t != TY_RATIONAL && t != TY_COMPLEX) return 0;
+  return conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str") || conv_hook_owner("Numeric", "to_str") ||
+         conv_hook_owner("Comparable", "to_str");
+}
+
 /* The Ruby class name a TypeError should name for any settled static kind:
    the scalar and container names above, "nil" for nil, and a user class by
    its own name. NULL only where the kind is not settled (poly, unknown). */
@@ -1846,9 +1859,15 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
   /* a builtin value with no conversion of its own (nil none to an Integer) converts through the program's at the
      roots, which the runtime calls (sp_root_conv) */
   int wrong = t == TY_BOOL || (t == TY_NIL ? want == TY_STRING && !nil_ok
-                                           : conv_wrong_cls_name(t) && !(want == TY_STRING && ty_is_string(t)) &&
+                                           : (want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t)) &&
+                                             !(want == TY_STRING && ty_is_string(t)) &&
                                              !(want == TY_INT && ty_is_numeric(t)));
-  if (wrong && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
+  /* (a to_str the program gives another builtin class stands at the roots too, and is none of these two's) */
+  int other = want == TY_STRING && (t == TY_RATIONAL || t == TY_COMPLEX) && !num_has_to_str(t);
+  if (wrong && want == TY_STRING && num_has_to_str(t) && !conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str"))
+    unsupported_feature(c, node, "an implicit conversion of a Rational or a Complex through the to_str of Numeric or Comparable; "
+                                 "call to_str explicitly here");
+  if (wrong && !other && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
     if (want == TY_INT) g_conv.emitted++;
     int tmp = 0;
     Buf *hb = want == TY_INT ? NULL : conv_hold_begin(b, &tmp), *ob = hb ? hb : b;
@@ -1866,7 +1885,8 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
        truncation arm above); stringish kinds belong in a String slot. */
     if (want == TY_STRING && (ty_is_string(t))) return 0;
     if (want == TY_INT && (ty_is_numeric(t))) return 0;
-    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node) : conv_wrong_cls_name(t);
+    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node)
+                   : want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t);
     if (!cn) return 0;
     buf_puts(b, "({ (void)(");
     emit_expr_for_effect(c, node, b);
@@ -3267,12 +3287,6 @@ static void emit_boxed_strbuf(Compiler *c, int node, TyKind t, const Repr *rp, B
   }
 }
 
-/* The function that builds the general Array out of a typed one of
-   Integers, Floats or Strings; NULL for another kind. */
-static const char *array_lift_fn(TyKind t) {
-  return t == TY_INT_ARRAY ? "sp_PolyArray_from_int_array" : t == TY_FLOAT_ARRAY ? "sp_PolyArray_from_float_array"
-       : t == TY_STR_ARRAY ? "sp_PolyArray_from_str_array" : NULL;
-}
 /* See codegen_internal.h. */
 void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
   int lt = ++g_tmp;
@@ -3295,12 +3309,12 @@ void emit_array_lifted(Compiler *c, int node, TyKind t, Buf *b) {
 }
 /* See codegen_internal.h. */
 void emit_array_lifted_text(TyKind t, const char *src, Buf *b) {
-  buf_printf(b, "%s ? %s(%s) : NULL", src, array_lift_fn(t), src);
+  buf_printf(b, "%s ? %s(%s) : NULL", src, repr_array_widen_fn(t), src);
 }
 /* See codegen_internal.h. */
 int box_lift_marked(Compiler *c, int node, TyKind t) {
   node = nt_paren_single(c->nt, node);
-  if (!array_lift_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
+  if (!repr_array_widen_fn(t) || !c->box_lift_arr || node < 0 || node >= c->node_cap) return 0;
   if (c->box_lift_arr[node]) return 1;
   /* a sequence (`(f; s.bytes)`) whose value the analysis marked */
   int v = -1;
@@ -19945,7 +19959,8 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   if (marshal_container_copies(t)) {
     buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_printf(b, "); return %s != NULL || val.tag == SP_TAG_NIL; }\n", expr);
+    /* (the copy of one Marshal.load froze is frozen) */
+    buf_printf(b, "); if (!m && sp_poly_frozen(val)) sp_poly_freeze(sp_mar_bx_%d(s, NULL)); return %s != NULL || val.tag == SP_TAG_NIL; }\n", k, expr);
   }
   else {
     const char *refuses = marshal_kind_refuses(t);
@@ -20086,7 +20101,11 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
   const char *oarr_box = any_oarr
     ? "  if (v->obj == 3) return *(void **)s ? sp_box_ptr_array_k(*(void **)s, SP_PTR_ELEM_OBJ, v->arg) : sp_box_nil();\n" : "";
   const char *oarr_load = any_oarr
-    ? "        if (v->obj == 3) *(sp_PtrArray **)(o + v->off) = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+    ? "        if (v->obj == 3) {\n"
+      "          sp_PtrArray *a = val.tag == SP_TAG_NIL ? NULL : sp_poly_as_ptr_array(val, SP_PTR_ELEM_OBJ, v->arg);\n"
+      "          if (a && sp_poly_frozen(val)) a->frozen = 1;\n"
+      "          *(sp_PtrArray **)(o + v->off) = a;\n"
+      "        }\n"
       "        else\n" : "";
   buf_printf(b,
     "static sp_RbVal sp_mar_iv_box(const sp_mar_iv *v, char *o) {\n"

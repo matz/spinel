@@ -117,7 +117,7 @@ void ct_env_new_call(CtEnv *e) {
 }
 
 static CtLocal *ct_ivar(CtEnv *e, const char *name) {
-  for (int i = 0; name && i < e->nivar; i++) if (strcmp(e->ivar[i].name, name) == 0) return &e->ivar[i];
+  for (int i = 0; name && i < e->nivar; i++) if (sp_streq(e->ivar[i].name, name)) return &e->ivar[i];
   return NULL;
 }
 
@@ -134,15 +134,22 @@ static void ct_ivar_lose(CtEnv *e, const CtLocal *l) {
   e->lost = ct_grow(e->lost, &e->clost, e->nlost + 1, sizeof *e->lost);
   e->lost[e->nlost++] = l->v;
 }
+static CtLocal *ct_ivar_new(CtEnv *e, const char *name) {
+  e->ivar = ct_grow(e->ivar, &e->civar, e->nivar + 1, sizeof *e->ivar);
+  CtLocal *l = &e->ivar[e->nivar++];
+  memset(l, 0, sizeof *l);
+  l->name = ct_strdup(name);
+  l->wr = -1;
+  return l;
+}
+void ct_env_ivar_seed(CtEnv *e, const char *name, CtVal v) {
+  CtLocal *l = ct_ivar_new(e, name);
+  l->v = v;
+  l->nw++;
+}
 void ct_env_ivar_set(CtEnv *e, const char *name, CtVal v) {
   CtLocal *l = ct_ivar(e, name);
-  if (!l) {
-    e->ivar = ct_grow(e->ivar, &e->civar, e->nivar + 1, sizeof *e->ivar);
-    l = &e->ivar[e->nivar++];
-    memset(l, 0, sizeof *l);
-    l->name = ct_strdup(name);
-    l->wr = -1;
-  }
+  if (!l) l = ct_ivar_new(e, name);
   ct_ivar_lose(e, l);
   l->v = v;
   l->nw++;

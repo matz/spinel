@@ -71237,6 +71237,10 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
       memcpy(nb + i + sn, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
       nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
       free(nb);
+      /* (the begin, out of the tree, holds its statements no more: a parent map built from the table finds the
+         body they stand in now, not the begin's list) */
+      if (s >= 0) nt_node_set_arr(nt, s, "body", NULL, 0);
+      nt_node_set_ref(nt, st, "statements", -1);
       bb = nt_arr(nt, body, "body", &bn);
       /* (the spliced statements are looked at again: a begin among them, `begin begin ... end end`, is unwrapped
          too; each splice takes one begin out, so this ends) */

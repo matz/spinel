@@ -1495,9 +1495,8 @@ int emit_op_kernel_output(Compiler *c, const BopCtx *x, Buf *b) {
       for (int k = 0; k < argc; k++) {
         if (gated) {
           int tv = ++g_tmp;
-          buf_printf(b, "{ sp_RbVal _t%d = ", tv);
-          emit_boxed(c, argv[k], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+          buf_puts(b, "{ ");
+          emit_root_boxed_node(c, argv[k], tv, " ", b);
           if (vh.r.as_ty == TY_POLY)
             buf_printf(b, "if (!sp_poly_nil_p(gv_VERBOSE)) _t%d = sp_str_concat(_t%d, sp_poly_warn_text(_t%d)); ", ta, ta, tv);
           else buf_printf(b, "(void)_t%d; ", tv);

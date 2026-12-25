@@ -1323,7 +1323,8 @@ static int sp_fiber_inject_next(sp_Fiber*f,struct sp_fiber_inj**out){
    first so a rescue/retry does not re-fire it. */
 /* (an exception raised into a wait ends it: sp_sched_wait_span's mark) */
 void sp_sched_wait_span(int on);
-static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));else sp_fiber_reraise_inject(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
+void sp_sched_kill_taken(sp_Fiber*f);
+static void sp_fiber_consume_inject(sp_Fiber*f){SP_GC_ROOT(f);sp_sched_wait_span(0);struct sp_fiber_inj*nx=NULL;int kind=sp_fiber_inject_lock(f);const char*cl=f->inj_cls;const char*ms=f->inj_msg;void*ob=f->inj_obj;sp_fiber_inject_unlock(f,sp_fiber_inject_next(f,&nx));free(nx);if(kind==2){sp_sched_kill_taken(f);sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff")[1]));}else sp_fiber_reraise_inject(cl,ms,ob);/* kind 1 (Fiber#raise) and 3 (Thread#raise) both re-raise */}
 
 /* Thread #kill / #raise support: the scheduler sets a pending inject on a target
    thread's fiber, then fires it (sp_fiber_fire_inject_if_pending) when that
@@ -1501,7 +1502,7 @@ static void sp_fiber_fire_inject_at(int blocking){sp_Fiber*f=sp_fiber_current;if
   if(f->thread_main||f==&sp_fiber_root)return;
   sp_Fiber*m=sp_thread_inject_home();if(!m||!SP_INJECT_PEEK(m)||sp_fiber_masked(f,m,blocking))return;
   SP_GC_ROOT(m);int kind=sp_fiber_inject_lock(m);const char*cl=m->inj_cls;const char*ms=m->inj_msg;void*ob=m->inj_obj;struct sp_fiber_inj*nx=NULL;sp_fiber_inject_unlock(m,sp_fiber_inject_next(m,&nx));free(nx);
-  if(kind==2)sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));else sp_fiber_reraise(cl,ms,ob);}
+  if(kind==2){sp_sched_kill_taken(m);sp_raise_cls(SP_FIBER_KILL_CLS,(&("\xff" SP_FIBER_KILL_MAIN)[1]));}else sp_fiber_reraise(cl,ms,ob);}
 /* at a blocking wait (sleep, a join, a lock, a Queue, I/O) */
 void sp_fiber_fire_inject_if_pending(void){sp_fiber_fire_inject_at(1);}
 /* anywhere else the thread looks (Thread.pass, a preemption, a

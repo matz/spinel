@@ -1700,12 +1700,11 @@ static int ctor_init_uses_block(Compiler *c, int initm) {
    one. */
 static int ctor_block_spliceable(Compiler *c, int id);
 int ctor_block_splices(Compiler *c, int id);
-/* May the class value `new` call id is on be a builtin class (cls_fact's
-   bc), whose arm takes the block as a proc? */
+/* May the class value `new` call id is on be a builtin class, one the
+   program reopens too, whose arm takes the block as a proc? */
 static int ctor_recv_may_be_builtin(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
-  const ClsSet *cs = recv >= 0 ? cls_fact_node(c, recv) : NULL;
-  return !cs || cs->all || cs->bc;
+  return recv < 0 || cls_fact_may_be_builtin_class(c, recv);
 }
 CgCtorBlock ctor_block_enter(Compiler *c, int id, Buf *b) {
   CgCtorBlock sv = g_cg.fn.ctor_block;
@@ -2068,6 +2067,23 @@ static int ctor_call_args_incompat(Compiler *c, int id, Scope *is) {
   arg_layout_free(&L);
   return bad;
 }
+/* The arm for class ci of a user `self.new` (ks) given `argc` positionals it does not take: 0 when it takes them. */
+static int user_new_arity_arm(Compiler *c, Scope *ks, int ci, int argc, Buf *b) {
+  int req = 0, tot = 0;
+  for (int a = 0; a < ks->nparams; a++) {
+    if (a == ks->rest_idx || a == ks->kwrest_idx) continue;
+    if (!ks->pnames || !ks->pnames[a] || callee_param_is_declared_kwarg(c, ks, ks->pnames[a])) continue;
+    tot++;
+    if (!ks->pdefault || ks->pdefault[a] < 0) req++;
+  }
+  if (argc >= req && (ks->rest_idx >= 0 || argc <= tot)) return 0;
+  char kw[256], am[512];
+  scope_arity_kw_suffix(c, ks, kw, sizeof kw);
+  arity_message(am, sizeof am, argc, req, ks->rest_idx >= 0 ? -1 : tot, kw);
+  buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, am);
+  return 1;
+}
+
 
 /* A class that defines its own `self.new` is built by it, whatever it
    answers: `k.new(...)` on a Class value calls that method, as a static
@@ -2109,22 +2125,7 @@ int emit_user_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp,
   }
   if (hoisted && ks->kwrest_idx >= 0 && kw_temp >= 0)
     unsupported(c, id, "`new` on a Class value reaching a user `self.new` with a keyword rest");
-  if (hoisted) {
-    int req = 0, tot = 0;
-    for (int a = 0; a < ks->nparams; a++) {
-      if (a == ks->rest_idx || a == ks->kwrest_idx) continue;
-      if (!ks->pnames || !ks->pnames[a] || callee_param_is_declared_kwarg(c, ks, ks->pnames[a])) continue;
-      tot++;
-      if (!ks->pdefault || ks->pdefault[a] < 0) req++;
-    }
-    if (pos_argc < req || (ks->rest_idx < 0 && pos_argc > tot)) {
-      char kw[256], am[512];
-      scope_arity_kw_suffix(c, ks, kw, sizeof kw);
-      arity_message(am, sizeof am, pos_argc, req, ks->rest_idx >= 0 ? -1 : tot, kw);
-      buf_printf(b, "case %d: sp_raise_cls(\"ArgumentError\", \"%s\"); break; ", ci, am);
-      return 1;
-    }
-  }
+  if (hoisted && user_new_arity_arm(c, ks, ci, pos_argc, b)) return 1;
   Buf cb = {0}, apre = {0};
   /* Every required keyword the call leaves out is named in one message, as
      CRuby names them, before any binds: with no keyword hash, all of them;
@@ -2233,6 +2234,54 @@ static const BuiltinNew bnew[] = {
   { CORE_STRING, 'S' }, { CORE_ARRAY, 'A' }, { CORE_HASH, 'H' }, { CORE_OBJECT, 'O' },
 };
 
+/* Is ci a builtin class the program reopens with a `new` of its own, which the call reaches? A module's, by
+   `extend`, stands behind the singleton `new` some builtins have. */
+static int reopened_own_new(Compiler *c, int id, int ci) {
+  static const char *const OWN[] = { "Array", "IO", "Proc", "String", "Struct", "Thread", NULL };
+  if (!is_builtin_reopen(c->classes[ci].name) || comp_class_is_module(c, &c->classes[ci])) return 0;
+  int t = cplan_user_new(c, id, ci);
+  return t >= 0 && !(c->scopes[t].is_extend_copy == 1 && str_in(c->classes[ci].name, OWN));
+}
+/* ...or one whose `new` the program made private, so the call may not reach it? */
+static int reopened_new_hidden(Compiler *c, int id, int ci) {
+  return is_builtin_reopen(c->classes[ci].name) && !comp_class_is_module(c, &c->classes[ci]) && !cplan_cmethod_visible(c, id, ci, "new");
+}
+/* The call's arguments run for their effects, in an arm that raises */
+static void emit_new_args_effects(Compiler *c, int id, Buf *b) {
+  /* Keep keyword temporaries and their bindings inside the failing arm. */
+  ViewMark args = view_mark();
+  CgPre pp = cg_pre_enter(b, 0);
+  int vac = 0;
+  const int *vav = call_args(c->nt, id, &vac);
+  for (int k = 0; k < vac; k++) {
+    Buf val = {0};
+    emit_expr_for_effect(c, vav[k], &val);
+    buf_printf(b, "(void)(%s); ", val.p);
+    free(val.p);
+  }
+  cg_pre_leave(pp);
+  view_unwind(args);
+}
+/* Their arm (emit_user_new_arm, or the NoMethodError of emit_new_vis_arm), ahead of the builtin's; one that cannot
+   take the call's arguments raises where it runs. 0 for any other class. */
+int emit_reopened_new_arm(Compiler *c, int id, int ci, int argc, const int *atmp, int hoisted, int eval_args, int rt2,
+                          const char *cls, Buf *b) {
+  if (reopened_new_hidden(c, id, ci)) return emit_new_vis_arm(c, id, ci, eval_args, b);
+  if (!reopened_own_new(c, id, ci)) return 0;
+  int n = 0; const int *av = call_args(c->nt, id, &n);
+  size_t at = b->len;
+  if (!hoisted || c->scopes[cplan_user_new(c, id, ci)].kwrest_idx < 0 || nt_argv_kwh(c->nt, av, n) < 0)
+    emit_user_new_arm(c, id, ci, argc, atmp, hoisted, rt2, cls, b);
+  if (b->len == at && !(nt_argv_kwh(c->nt, av, n) < 0 && !nt_argv_has(c->nt, av, n, NT_ARG_SPLAT | NT_ARG_FORWARDING) &&
+                        user_new_arity_arm(c, &c->scopes[cplan_user_new(c, id, ci)], ci, argc, b))) {
+    buf_printf(b, "case %d: { ", ci);
+    if (eval_args) emit_new_args_effects(c, id, b);
+    buf_printf(b, "sp_raise_cls(\"NotImplementedError\", \"spinel: %s.new of the program with these arguments is"
+                  " not supported\"); } break; ", c->classes[ci].name);
+  }
+  return 1;
+}
+
 /* The builtin arms and the default of a Class-value `new` switch on the
    class `_t<kt>` (an sp_Class, or a boxed value when `boxed`), writing the
    boxed result to `_t<rt2>`: String, Array, Hash and Object construct
@@ -2254,7 +2303,8 @@ static void emit_builtin_new_arms_text(Compiler *c, int id, const char *pre, con
        own class index, and the user-class arms skip it */
     int emi = -1;
     for (int ci = 0; ci < c->nclasses; ci++)
-      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, name)) {
+      if (is_builtin_reopen(c->classes[ci].name) && sp_streq(c->classes[ci].name, name) && !reopened_own_new(c, id, ci) &&
+          !reopened_new_hidden(c, id, ci)) {
         buf_printf(b, "case %d: ", ci);
         if (emi < 0) emi = cplan_builtin_init_empty(c, ci);
       }
@@ -3104,21 +3154,7 @@ int emit_new_vis_arm(Compiler *c, int id, int ci, int eval_args, Buf *b) {
   int vis = cplan_method_vis(c, id, ci, nm, CPV_CMETHOD, NULL);
   const char *cn = class_ruby_name(c, ci) ? class_ruby_name(c, ci) : c->classes[ci].name;
   buf_printf(b, "case %d: { ", ci);
-  if (eval_args) {
-    /* Keep keyword temporaries and their bindings inside the failing arm. */
-    ViewMark args = view_mark();
-    CgPre pp = cg_pre_enter(b, 0);
-    int vac = 0;
-    const int *vav = call_args(c->nt, id, &vac);
-    for (int k = 0; k < vac; k++) {
-      Buf val = {0};
-      emit_expr_for_effect(c, vav[k], &val);
-      buf_printf(b, "(void)(%s); ", val.p);
-      free(val.p);
-    }
-    cg_pre_leave(pp);
-    view_unwind(args);
-  }
+  if (eval_args) emit_new_args_effects(c, id, b);
   const char *why = missing ? "undefined" : vis == SP_VIS_PRIVATE ? "private" : "protected";
   buf_printf(b, "sp_raise_cls(\"NoMethodError\", (&(\"\\xff\" \"%s method '%s'%s for class %s\")[1])); } break; ",
              why, nm, missing ? "" : " called", cn ? cn : "?");
@@ -3306,6 +3342,7 @@ void emit_class_value_new_kw(Compiler *c, int id, int recv, int boxed, Buf *b) {
   const ClsSet *record_classes = forwarded_record_new_classes(c, recv, argv, argc, &fwd_rest);
   if (record_classes && !splat_operand_ok(c, fwd_rest)) record_classes = NULL;
   for (int ci = 0; ci < c->nclasses; ci++) {
+    if (!(only && !only[ci]) && emit_reopened_new_arm(c, id, ci, argc, NULL, 0, staged < 0, rt2, kv, b)) continue;
     if (is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_native_class) continue;
     if (only && !only[ci]) continue;
     if (emit_new_vis_arm(c, id, ci, staged < 0, b)) continue;

@@ -1,0 +1,42 @@
+NoMethodError undefined method 'find_index' for an instance of K
+NoMethodError undefined method 'cycle' for an instance of K
+NoMethodError undefined method 'flatten' for an instance of K
+NoMethodError undefined method 'take' for an instance of K
+NoMethodError undefined method 'drop' for an instance of K
+NoMethodError undefined method 'uniq' for an instance of K
+NoMethodError undefined method 'find_index' for an instance of Integer
+NoMethodError undefined method 'cycle' for an instance of Integer
+NoMethodError undefined method 'flatten' for an instance of Integer
+NoMethodError undefined method 'take' for an instance of Integer
+NoMethodError undefined method 'drop' for an instance of Integer
+NoMethodError undefined method 'uniq' for an instance of Integer
+NoMethodError undefined method 'find_index' for an instance of String
+NoMethodError undefined method 'cycle' for an instance of String
+NoMethodError undefined method 'flatten' for an instance of String
+NoMethodError undefined method 'take' for an instance of String
+NoMethodError undefined method 'drop' for an instance of String
+NoMethodError undefined method 'uniq' for an instance of String
+ArgumentError find_index
+ArgumentError cycle
+ArgumentError flatten
+ArgumentError take
+ArgumentError drop
+ArgumentError uniq
+NoMethodError undefined method 'find_index' for nil
+NoMethodError undefined method 'cycle' for nil
+NoMethodError undefined method 'flatten' for nil
+NoMethodError undefined method 'take' for nil
+NoMethodError undefined method 'drop' for nil
+NoMethodError undefined method 'uniq' for nil
+ArgumentError find_index
+ArgumentError cycle
+ArgumentError flatten
+ArgumentError take
+ArgumentError drop
+ArgumentError uniq
+ArgumentError find_index
+ArgumentError cycle
+NoMethodError undefined method 'flatten' for an instance of Range
+ArgumentError take
+ArgumentError drop
+ArgumentError uniq

@@ -1555,6 +1555,18 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   return 0;
 }
 
+/* The builtin names that answer true or false on a value of every builtin kind that has them, but for a Class's
+   orderings, which answer nil too. */
+static int yield_site_test_name(const char *op, int ac, TyKind rt) {
+  static const char *const none[] = { "!", NULL };
+  static const char *const one[] = { "==", "!=", "===", "<", "<=", ">", ">=", "is_a?", "kind_of?", "instance_of?", NULL };
+  const char *const *t = ac == 0 ? none : ac == 1 ? one : NULL;
+  if (ac == 2) return sp_streq(op, "between?");
+  if (rt == TY_CLASS && is_cmp_op(op) && !is_eq_op(op)) return 0;
+  for (int k = 0; t && t[k]; k++) if (sp_streq(op, t[k])) return 1;
+  return 0;
+}
+
 /* A builtin whose result follows its receiver's kind, called on a yield:
    yield.abs on an Integer block is an Integer, on a Float block a Float;
    yield.first on a String Array block is a String. The call is lowered from
@@ -1613,6 +1625,17 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
       !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
     *out = TY_STRING;
+    return 1;
+  }
+  /* a comparison or a test of a builtin value is a plain true or false, which the call emits at this site whatever
+     the analysis joined over the others: the poly node read as a box, and `out = !yield(x)` stored a C int into a
+     boxed slot (#18855) */
+  if (rt != TY_POLY && !ty_is_object(rt) && !ty_is_unknown_or_void(rt) && yield_site_test_name(op, ac, rt)) {
+    *out = TY_BOOL;
+    return 1;
+  }
+  if (ac == 1 && sp_streq(op, "<=>") && (ty_is_int_or_float(rt) || ty_is_string(rt))) {
+    *out = TY_INT;
     return 1;
   }
   return 0;
@@ -7866,12 +7889,24 @@ int proc_form_live(Compiler *c, int s) {
   if (pf->pf_unrun) return 0;   /* (no call runs it: pf_settle_blk_cell_clones) */
   if (!pf->is_proc_form || pf->reachable) return 1;
   int si = proc_form_source(c, s);
-  if (si < 0 || c->scopes[si].reachable) return 1;
+  /* A block capture or recursive yield can turn the source into a
+     callable function after cloning. Calls then use that function
+     directly (scope_proc_form_of), including a forwarded block. */
+  /* (but a prepend's or an include's copy, `__prep <n> m` or `__inc <n> m`: the super of the method in front of it
+     names the clone, emit_super_shadow) */
+  if (si < 0 || (c->scopes[si].reachable && (c->scopes[si].yields || c->scopes[si].shadow != SHADOW_NONE))) return 1;
   /* A version entry made for the arguments of some calls has no clone of its
      own and runs the one of the entry of its name (pf_by_name): a call it
      answers names that clone though nothing reaches the entry it was made
      from. */
   const Scope *src = &c->scopes[si];
+  /* (a method a prepend's or an include's copy of its name may stand in front of, a late include's among them, whose
+     copy is made after the call was planned: the copy's clone hands the block on by its super, emit_super_shadow) */
+  if (src->reachable && src->name)
+    for (int i = 0; i < c->nshadow_copies; i++) {
+      const Scope *x = &c->scopes[c->shadow_copies[i]];
+      if (x->reachable && x->shadow_user && sp_streq(x->shadow_user, src->name)) return 1;
+    }
   if (src->entry && src->name)
     for (int e = an_scopes_named_first(c, src->name); e >= 0; e = an_scopes_named_next(c, src->name, e))
       if (c->scopes[e].entry && c->scopes[e].reachable && c->scopes[e].pf_by_name && comp_scope_pf_clone(c, &c->scopes[e]) == s) return 1;

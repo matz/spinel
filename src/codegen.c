@@ -17068,7 +17068,7 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
   switch (t) {
     case TY_STRING: buf_puts(b, "(sp_rbval_is_string(val) ? (sp_String *)val.v.p : NULL)"); break;
     case TY_BOOL:   buf_puts(b, "(val.tag == SP_TAG_BOOL ? val.v.b : 0)"); break;
-    case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : 0)"); break;
+    case TY_SYMBOL: buf_puts(b, "(val.tag == SP_TAG_SYM ? (sp_sym)val.v.i : (sp_sym)-1)"); break;
     /* a Bignum whose value fits the inline representation arrives INT-tagged
        (sp_box_bigint normalizes, #4594): convert rather than answer NULL */
     case TY_BIGINT: buf_puts(b, "(val.tag == SP_TAG_NIL ? NULL : sp_poly_as_bigint(val))"); break;
@@ -19912,7 +19912,27 @@ static void emit_cext_marshal_check(Compiler *c, Buf *b) {
    by table rows, where an arm per class and a branch per ivar in each of
    the two functions grew it by code, and a load finds its class by binary
    search over the sorted names instead of comparing each in turn. */
-/* the conversion pair of kind t */
+/* The class an ivar of kind t takes, for the message that refuses another */
+static const char *marshal_kind_name(TyKind t) {
+  const char *n = t == TY_BOOL ? "true or false" : t == TY_RATIONAL ? "Rational" : t == TY_NIL ? "nil" : conv_wrong_cls_name(t);
+  return n ? n : "another class";
+}
+/* Has a field of kind t no nil of its own? (An Integer's or Float's is its nil byte, where it has one.) */
+static int marshal_kind_no_nil(TyKind t) { return t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_RATIONAL; }
+/* A stream may hold any value for an ivar, where the program's own code fixed its type: the test, ahead of the
+   store, that sends back a value the scalar kind t would change. "" for a kind whose store itself tells (NULL). */
+static const char *marshal_kind_refuses(TyKind t) {
+  switch (t) {
+    case TY_INT: case TY_BIGINT: return "if (val.tag != SP_TAG_INT && val.tag != SP_TAG_BIGINT && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_FLOAT:    return "if (val.tag != SP_TAG_FLT && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_BOOL:     return "if (val.tag != SP_TAG_BOOL) return 0; ";
+    case TY_SYMBOL:   return "if (val.tag != SP_TAG_SYM && val.tag != SP_TAG_NIL) return 0; ";
+    case TY_RATIONAL: return "if (val.tag != SP_TAG_OBJ || (val.cls_id != SP_BUILTIN_RATIONAL && val.cls_id != SP_BUILTIN_BIG_RATIONAL)) return 0; ";
+    case TY_NIL:      return "if (val.tag != SP_TAG_NIL) return 0; ";
+    default:          return "";
+  }
+}
+/* the conversion pair of kind t; the loading one answers whether the ivar takes the value */
 static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   char *ct = ivar_field_ctype(c, t);
   char expr[256]; snprintf(expr, sizeof expr, "(*(%s *)s)", ct);
@@ -19921,14 +19941,16 @@ static void emit_marshal_kind_fns(Compiler *c, TyKind t, int k, Buf *b) {
   /* a container the ivar's type takes a copy of: one copy per loaded
      container, so two ivars that shared it share the copy (sp_mar_memo_get) */
   if (marshal_container_copies(t)) {
-    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
+    buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { void *m = sp_mar_memo_get(val, %d); %s = m ? (%s)m : (%s)sp_mar_memo_put(val, %d, sp_mar_bx_%d, ", k, k, expr, ct, ct, k, k);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_puts(b, "); }\n");
+    buf_printf(b, "); return %s != NULL || val.tag == SP_TAG_NIL; }\n", expr);
   }
   else {
-    buf_printf(b, "; }\nstatic void sp_mar_ux_%d(void *s, sp_RbVal val) { %s = ", k, expr);
+    const char *refuses = marshal_kind_refuses(t);
+    buf_printf(b, "; }\nstatic int sp_mar_ux_%d(void *s, sp_RbVal val) { %s%s = ", k, refuses, expr);
     emit_marshal_unbox_ivar(c, t, b);
-    buf_puts(b, "; }\n");
+    if (*refuses || t == TY_POLY) buf_puts(b, "; return 1; }\n");
+    else buf_printf(b, "; return %s != NULL || val.tag == SP_TAG_NIL; }\n", expr);
   }
   free(ct);
 }
@@ -20171,6 +20193,19 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
                 : "  if (!nm) sp_raise_cls(\"TypeError\", sp_sprintf(\"can't dump anonymous class %s\", sp_class_to_s((sp_Class){cls_id})));\n") : "",
     program_has_timesub(c) ? "  if (d->flags & SP_MARC_ARY)\n"
                              "    sp_mar_w_bsub_end(b, d->dyn ? sp_box_nullable_obj_dyn(p, d->boxid) : sp_box_nullable_obj(p, d->boxid));\n" : "");
+  /* a value whose class is not the one the program's own code gives the ivar is refused: its field has no place for
+     it, and an object's would read it as an object of that class */
+  buf_puts(b,
+    "static int sp_mar_obj_fits(sp_RbVal val, int want) {\n"
+    "  if (val.tag != SP_TAG_OBJ) return 0;\n"
+    "  int k = val.cls_id >= 0 ? val.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(val) : -1;\n"
+    "  while (k >= 0 && k != want) k = sp_mar_par[k];\n"
+    "  return k >= 0;\n"
+    "}\n"
+    "static void sp_mar_iv_refuse(sp_RbVal val, const char *iv, const char *cls, const char *want) {\n"
+    "  sp_raise_cls(\"TypeError\", sp_sprintf(\"%s loaded into %s of %s, which this program types as %s\",\n"
+    "    val.tag == SP_TAG_NIL ? \"nil\" : sp_poly_class_name(val), iv, cls, want));\n"
+    "}\n");
   buf_printf(b,
     "static sp_RbVal sp_marshal_obj_load(const char *name, sp_RbVal into, sp_RbVal iv_boxed, int *ok) {\n"
     "  sp_PolyArray *iv = (sp_PolyArray *)iv_boxed.v.p;\n"
@@ -20218,8 +20253,13 @@ static void emit_marshal_generic(Compiler *c, int nn, int nanon, int any_anon, i
     /* (a member of an `S` record comes by its name, with no `@`; one of an `o` record an older dump wrote, with it) */
     "        if (strcmp(nm, sp_mar_pool + v->name) && !(j < d->nmem && !strcmp(nm, sp_mar_pool + v->name + 1))) continue;\n"
     "%s"
-    "        if (v->obj) *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
-    "        else sp_mar_ux[v->arg](o + v->off, val);\n"
+    "        if (v->obj) {\n"
+    "          if (val.tag != SP_TAG_NIL && !sp_mar_obj_fits(val, v->arg))\n"
+    "            sp_mar_iv_refuse(val, nm, name, sp_class_to_s((sp_Class){v->arg, NULL}));\n"
+    "          *(void **)(o + v->off) = val.tag == SP_TAG_OBJ ? val.v.p : NULL;\n"
+    "        }\n"
+    "        else if ((val.tag == SP_TAG_NIL && v->nb < 0 && sp_mar_kind[v->arg].no_nil) || !sp_mar_ux[v->arg](o + v->off, val))\n"
+    "          sp_mar_iv_refuse(val, nm, name, sp_mar_kind[v->arg].name);\n"
     "        if (v->wb) sp_gc_wb(p);\n"
     /* a loaded nil sets the ivar's nil byte; a value clears it */
     "        if (v->nb >= 0) *(uint8_t *)(o + v->nb) = val.tag == SP_TAG_NIL;\n"
@@ -20412,9 +20452,16 @@ static void emit_marshal_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "static sp_RbVal (*const sp_mar_bx[])(void *, const uint8_t *) = {");
   for (int k = 0; k < R.nk; k++) buf_printf(b, "%s sp_mar_bx_%d", k ? "," : "", k);
   buf_puts(b, R.nk ? " };\n" : " NULL };\n");
-  buf_puts(b, "static void (*const sp_mar_ux[])(void *, sp_RbVal) = {");
+  buf_puts(b, "static int (*const sp_mar_ux[])(void *, sp_RbVal) = {");
   for (int k = 0; k < R.nk; k++) buf_printf(b, "%s sp_mar_ux_%d", k ? "," : "", k);
   buf_puts(b, R.nk ? " };\n" : " NULL };\n");
+  buf_puts(b, "static const struct { const char *name; int no_nil; } sp_mar_kind[] = {");
+  for (int k = 0; k < R.nk; k++)
+    buf_printf(b, "%s { \"%s\", %d }", k ? "," : "", marshal_kind_name(R.kinds[k]), marshal_kind_no_nil(R.kinds[k]));
+  buf_puts(b, R.nk ? " };\n" : " { NULL, 0 } };\n");
+  buf_puts(b, "static const int sp_mar_par[] = {");
+  for (int k = 0; k < c->nclasses; k++) buf_printf(b, "%s %d", k ? "," : "", c->classes[k].parent);
+  buf_puts(b, c->nclasses > 0 ? " };\n" : " -1 };\n");
   buf_puts(b, "static const char sp_mar_pool[] =\n");
   buf_puts(b, R.pool.p ? R.pool.p : "\"\"\n");
   buf_puts(b, ";\n");

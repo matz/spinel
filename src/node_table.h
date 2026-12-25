@@ -179,6 +179,10 @@ typedef struct {
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
+  /* The part of lvw_ver that touched a node below lvw_mark, the count an
+     index of those nodes covers (lw_sync): appends leave it unchanged. */
+  unsigned lvw_low_ver;
+  int lvw_mark;
   /* Bumped only when a constant-write or class/module header node is created,
      cloned, retyped, renamed, modified, swapped, or truncated, or when an
      existing ConstantReadNode/ConstantPathNode is edited or retyped. Pure

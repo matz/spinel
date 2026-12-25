@@ -26512,6 +26512,15 @@ static int fwd_local_writes_nil(Compiler *c, int e, const char *name, int top, i
   const char *key = top && depth == 0 ? fwm_key(c, buf, sizeof buf, 'n', name, e, other) : NULL;
   int kept = key ? anh_find(&fwm.seen, key) : -1;
   if (kept >= 0) return fwm.val[kept];
+  /* (a local that is no parameter: from its writes and their parents, which outlast a rewrite as the index of
+     the paths does not) */
+  int w = top ? an_local_stores_first(c, name) : -1, under = top - 1;
+  for (; w >= 0; w = an_local_stores_next(c, name, w)) {
+    under = an_place_under(c, w, e);
+    if (under < 0) break;
+    if (under && fwd_write_may_nil(c, w, depth, other)) { fwm_put(key, 1); return 1; }
+  }
+  if (under >= 0) { fwm_put(key, 0); return 0; }
   fwi_fresh(nt);
   if (!top || fwi.reached[e] != 1) return fwd_local_writes_nil_walk(c, e, name, top, depth, other);
   int at = 0;
@@ -26560,13 +26569,36 @@ static int fwd_local_may_nil_d(Compiler *c, int cx, int depth, int other) {
   Scope *ms = comp_scope_of(c, cx);
   if (!cn || !ms) return 0;
   if (depth > 4) return 1;  /* a chain of copies too long to follow: may be nil */
-  if (fwd_local_writes_nil(c, ms->def_node >= 0 ? ms->def_node : nt->root_id, cn, 1, depth, other)) return 1;
   LocalVar *lv = scope_local(ms, cn);
   if (!lv || lv->is_param || lv->is_block_param) return 1;
+  if (fwd_local_writes_nil(c, ms->def_node >= 0 ? ms->def_node : nt->root_id, cn, 1, depth, other)) return 1;
   if (other) return 0;   /* (a read ahead of every write answers nil) */
   return du_read_maybe_unset(c, cx, cn);
 }
 static int fwd_local_may_nil(Compiler *c, int cx) { return fwd_local_may_nil_d(c, cx, 0, 0); }
+/* fwd_local_closure_written from the parents of each write of the local cn; -1 where they do not decide it: a node of
+   several parents, or a write under a root no path from the program's root meets */
+static int fwd_closure_written_near(Compiler *c, const char *cn, int root, int decl) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int w = an_local_stores_first(c, cn); w >= 0; w = an_local_stores_next(c, cn, w)) {
+    if (w == root || !(nt_is_write_kind(nt_kind(nt, w)) || nt_is_target_kind(nt_kind(nt, w)))) continue;
+    int blk = 0, declared = 0, under = 0, top = w;
+    for (int p = w; p >= 0; p = par[p]) {
+      if (nt->par_nref[p] > 1) return -1;
+      if (!under && p != w) {
+        if (p == decl) declared = 1;
+        else if (!declared && nt_is_block_kind(nt_kind(nt, p))) blk = 1;
+      }
+      if (p == root) under = 1;
+      top = p;
+    }
+    if (!under || !(blk || declared)) continue;
+    if (nt_kind(nt, top) != NK_ProgramNode) return -1;
+    if (blk) return 1;
+  }
+  return 0;
+}
 /* Does a block or a lambda of local read cx's scope write it: of its method,
    or at the top level of the program? A call can run such a closure. A block
    that declares the local (its decl: `xs.each { h = pr; ys.each(&h) }`) is
@@ -26583,6 +26615,8 @@ static int fwd_local_closure_written(Compiler *c, int cx) {
   const char *key = fwm_key(c, buf, sizeof buf, 'c', cn, root, decl);
   int kept = key ? anh_find(&fwm.seen, key) : -1;
   if (kept >= 0) return fwm.val[kept];
+  int near = fwd_closure_written_near(c, cn, root, decl);
+  if (near >= 0) { fwm_put(key, near); return near; }
   /* (from the index of the writes: one met on a path through root below a
      block or a lambda at or under root; a root no path meets is walked) */
   fwi_fresh(nt);
@@ -26761,6 +26795,10 @@ static int array_iter_all_arities(const IterRow *row) {
   return row && !row->argc_min && row->argc_max == BOP_ARGC_ANY;
 }
 
+static int fwd_call_has_splat(const NodeTable *nt, int id) {
+  int n; const int *av = nt_call_args(nt, id, &n);
+  return nt_argv_has_splat(nt, av, n);
+}
 static int fwd_array_row_yield(Compiler *c, int id, TyKind rt, const char *name, int anon, TyKind *pty) {
   int argc = 0;
   const int *av = call_args(c->nt, id, &argc);
@@ -27705,6 +27743,15 @@ int desugar_value_callable_forwards(Compiler *c) {
       arity = 2;
       pty[0] = ty_hash_key(rt);
       pty[1] = ty_hash_val(rt);
+    }
+    else if (((ty_is_string(rt) && is_scan_name(name)) || (rt == TY_POLY && iter_proc_arg_name(name))) &&
+             !fwd_call_has_splat(nt, id) && !recv_may_reach_program_method(c, id, rt, name)) {
+      /* String#scan, and upto, downto, times and step on a boxed receiver, with a callable that
+         desugar_reduce_proc_arg leaves: one in a box or in a Hash, which may be nil, or a Method. Their emitters
+         run a literal block's body, and dropped the `&b` form (the block never ran). A scan's value is a
+         String, or the Array of its groups: a String's scan types it from the pattern */
+      arity = 1;
+      pty[0] = rt == TY_POLY ? TY_POLY : TY_UNKNOWN;
     }
     else if ((rt == TY_STRING || ty_is_strsub(c, rt)) && sp_streq(name, "match") && !recv_may_reach_program_method(c, id, rt, name)) {
       /* String#match's block takes the MatchData (desugar_match_block) */
@@ -45300,7 +45347,7 @@ static int bs_enum_yield_count(Compiler *c, int recv, const char *nm, int argc, 
    match (the rows iter_shape_count leaves out, and a boxed receiver's), the key a fetch or a delete did not find,
    a boxed Hash's transform, a File's line, character or byte, or the line or File of a class method? Its kind in *elem: boxed for a scan, which
    yields its groups as one Array, and for what a later round may still widen. Asked for a block with an optional,
-   a rest or a post only; plain requireds keep the emitters' own binding. */
+   a rest, a post or a keyword only; plain requireds keep the emitters' own binding. */
 static int bs_one_value_call(Compiler *c, int id, int recv, TyKind rt, const char *nm, const int *av, int argc, TyKind *elem) {
   int boxed = rt == TY_POLY;
   if (boxed && an_user_defines_method(c, "method_missing")) return 0;
@@ -46176,7 +46223,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       m = 1;
       elem = TY_INT;
     }
-    if (m == 0 && (s.O || s.Q || s.rest >= 0)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
+    if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
     if (m == 0) {
       /* no Enumerator passes its block keywords, whatever it yields */
       if (has_kw && rt == TY_ENUMERATOR) {

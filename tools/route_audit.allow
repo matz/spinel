@@ -152,7 +152,9 @@ src/analyze.c dyn_site_may_reach a scope's own name
 src/analyze.c dyn_site_misses a scope's own name
 src/analyze.c inline_replacing_def a scope's own name
 src/analyze.c iter_disc_self_targets =cur->name a scope's own name
+src/analyze.c pf_calls_want a scope's own name
 src/analyze.c pf_in_class_dispatch a scope's own name
+src/analyze.c pf_read_call a scope's own name
 src/analyze.c pf_scope_named a scope's own name
 src/analyze.c pf_wanted a scope's own name
 src/analyze.c reinit_reaches a scope's own name

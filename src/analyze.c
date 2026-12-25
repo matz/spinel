@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <ctype.h>
 #include "analyze_internal.h"
+#include "sp_strtab.h"
 #include "implicit_calls.h"
 #include "builtin_ops.h"
 #include "repr.h"
@@ -34820,6 +34821,180 @@ static int pf_method_obj(Compiler *c, const char *name) {
   return 0;
 }
 
+/* What the calls of one name say to pf_wanted, read once per name: a walk of them per method grew as the
+   methods times the calls of their name. `any` is a call that wants the clone whatever method asks; the rest
+   are kept for the asking method: `exc` and `io`, a receiver typed EXCEPTION or IO; `boxable`, a builtin's
+   receiver an Object method shadowing by include answers; `miss`, the classes a receiver is typed whose own
+   chain lacks the name; `hit`, the scopes a receiver's class finds in a reopening it inherits; `obj_miss`, a
+   receiver's class with none. Calls made since (a clone's) are read at the next ask. */
+typedef struct {
+  const char *name;
+  int last, any, exc, io, boxable, obj_miss;
+  char *miss, *hit;
+  int nmiss, nhit;
+} PfName;
+typedef struct { SpStrIntMap ix; PfName *v; int n, cap; } PfNames;
+static PfNames *g_pf_names;
+static void pf_mark(char **set, int *n, int i) {
+  if (i >= *n) {
+    int m = 2 * i + 16;
+    *set = sp_xrealloc(*set, (size_t)m);
+    memset(*set + *n, 0, (size_t)(m - *n));
+    *n = m;
+  }
+  (*set)[i] = 1;
+}
+static void pf_names_free(PfNames *x) {
+  for (int i = 0; i < x->n; i++) { free((char *)x->v[i].name); free(x->v[i].miss); free(x->v[i].hit); }
+  free(x->v);
+  sp_strint_free_owned(&x->ix);
+}
+static int pf_local_write_boxed(Compiler *c, int recv);
+static void pf_read_call(Compiler *c, PfName *p, const char *name, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !sp_streq(nm, name)) return;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv >= 0 && infer_type(c, recv) == TY_POLY) { p->any = 1; return; }
+  if (recv >= 0 && pf_local_write_boxed(c, recv)) { p->any = 1; return; }
+  /* a program exception class's method on a receiver typed as a generic
+     exception (`rescue => e`) is reached through the boxed dispatch
+     exc_user_method_name re-enters, which calls the clone; an unused one
+     is a static function the C compiler drops */
+  if (recv >= 0 && infer_type(c, recv) == TY_EXCEPTION) p->exc = 1;
+  /* a parameter typed one class so far may turn out boxed (handed a
+     module method's self), and a dispatch with a block reaches an
+     inherited yielding method only through its clone (#9261) */
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
+      ty_is_object(infer_type(c, recv))) {
+    Scope *rs = comp_scope_of(c, recv);
+    LocalVar *lv = rs ? scope_local(rs, nt_str(nt, recv, "name")) : NULL;
+    if (lv && lv->is_param) { p->any = 1; return; }
+  }
+  /* a receiver typed a class above the asker's whose own chain lacks the
+     name (a method's answer declared as the base class) reaches the
+     asker's method only by the class switch on the boxed receiver, which
+     calls the clone: with none, its arm was dropped and the call raised
+     NoMethodError for an object that has the method. (Not a name the
+     chain's builtin answers, a Hash subclass's `each`: the builtin runs.) */
+  if (recv >= 0) {
+    TyKind rt = infer_type(c, recv);
+    int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    if (rci >= 0 && comp_method_in_chain(c, rci, name, NULL) < 0 && !comp_chain_builtin_answers(c, rci, name))
+      pf_mark(&p->miss, &p->nmiss, rci);
+  }
+  /* a Class value known only at run time dispatches the same way */
+  if (recv >= 0 && infer_type(c, recv) == TY_CLASS && class_recv_is_dynamic(c, recv)) { p->any = 1; return; }
+  /* ...and so does a call with a block whose receiver's subclass gives the
+     name another visibility (`private :m` in S < B): it dispatches boxed
+     (cplan_subclass_vis_differs), and B's arm calls the clone. (Asked
+     before the classes' instantiation is known: any subclass counts.) */
+  if (nt_ref(nt, id, "block") >= 0 && cplan_subclass_vis_may_differ(c, id)) { p->any = 1; return; }
+  /* an Array, Hash or Numeric reopening's method on a receiver of that
+     kind is called, not spliced: the reopen fallback reaches it through
+     the clone. String reopenings need the same callable form. So do
+     NilClass's, on nil. */
+  if (recv >= 0) {
+    TyKind rt = infer_type(c, recv);
+    const char *rcn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
+                    : rt == TY_NIL ? "NilClass"
+                    : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
+    int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
+    if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) { p->any = 1; return; }
+    /* ...and on an instance of the program's subclass of one, which
+       calls the reopening's method the same way (emit_arysub_call):
+       `class Inq < Array` with Array#extract! named a function that
+       was never emitted, with a block or without one */
+    int sro = ty_is_object(rt) ? comp_arysub_reopen(c, ty_object_class(rt)) : -1;
+    if (sro >= 0 && comp_method_in_class(c, sro, name) >= 0) { p->any = 1; return; }
+    /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
+       []`) may settle as one of them: the clone is made, a static
+       function the C compiler drops when nothing calls it (#10719) */
+    if (rt == TY_UNKNOWN) {
+      static const char *const reopens[] = { "Array", "Hash", "Numeric", "String", "NilClass" };
+      for (int q = 0; q < 5; q++) {
+        int qci = comp_builtin_class_named(c, reopens[q]);
+        if (qci >= 0 && comp_method_in_class(c, qci, name) >= 0) { p->any = 1; return; }
+      }
+    }
+    /* The runtime handle can select any matching IO-family method. */
+    if (rt == TY_IO) p->io = 1;
+    /* so is a String's, Integer's, Float's, Symbol's, Random's, Fiber's,
+       Thread's, Range's or Time's own reopening (the clone is how a call
+       reaches it: core_reopen_calls_proc_form) */
+    int own = core_of_type(rt);
+    int oci = own >= 0 && core_reopen_calls_proc_form(own) ? comp_core_class(c, own) : -1;
+    if (oci >= 0 && comp_method_in_class(c, oci, name) >= 0) { p->any = 1; return; }
+    /* and a TrueClass's or FalseClass's, on true or false */
+    if (rt == TY_BOOL) {
+      int tci = comp_core_class(c, CORE_TRUECLASS), fci = comp_core_class(c, CORE_FALSECLASS);
+      if ((tci >= 0 && comp_method_in_class(c, tci, name) >= 0) ||
+          (fci >= 0 && comp_method_in_class(c, fci, name) >= 0)) { p->any = 1; return; }
+    }
+    /* and an Object reopening's, on a builtin receiver, with a block or
+       without one: the Object fallback reaches it the same way */
+    int obj = comp_core_class(c, CORE_OBJECT);
+    if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && root_receiver_class(rt)) {
+      if (comp_method_in_class(c, obj, name) >= 0) { p->any = 1; return; }
+      p->boxable = 1;
+    }
+  }
+  /* a builtin class's reopening's method (Object's, Array's) on an object
+     of a program class that inherits it: a call the site does not splice
+     (no block, a send's arm) reaches it through the clone */
+  if (recv >= 0) {
+    TyKind rt = infer_type(c, recv);
+    int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
+    int rmi = rci >= 0 ? comp_method_in_chain(c, rci, name, NULL) : -1;
+    int dk = rmi >= 0 ? c->scopes[rmi].class_id : -1;
+    if (rmi >= 0 && dk >= 0 && dk != rci && c->classes[dk].name && is_builtin_reopen(c->classes[dk].name))
+      pf_mark(&p->hit, &p->nhit, rmi);
+    /* (Object's, where the class's chain stops below Object) */
+    if (rci >= 0 && rmi < 0) p->obj_miss = 1;
+  }
+  /* a method the program adds to Object, called with a block on an object
+     whose class chain stops short of Object (#5779): the call reaches it
+     through the clone, since it cannot be spliced in on that class */
+  if (recv >= 0 && nt_ref(nt, id, "block") >= 0) {
+    TyKind rt = infer_type(c, recv);
+    int obj = comp_core_class(c, CORE_OBJECT);
+    if (obj >= 0 && ty_is_object(rt) && ty_object_class(rt) != obj &&
+        comp_method_in_chain(c, ty_object_class(rt), name, NULL) < 0 &&
+        comp_method_in_class(c, obj, name) >= 0) p->any = 1;
+  }
+}
+/* Does a call of `name` want the clone of asker's method? */
+static int pf_calls_want(Compiler *c, const char *name, const Scope *asker) {
+  PfNames *x = g_pf_names;
+  int at = sp_strint_get(&x->ix, name, 0) - 1;
+  if (at < 0) {
+    if (x->n == x->cap) { x->cap = x->cap ? 2 * x->cap : 16; x->v = sp_xrealloc(x->v, sizeof *x->v * (size_t)x->cap); }
+    at = x->n++;
+    x->v[at] = (PfName){ .name = sp_xstrdup(name), .last = -1 };
+    sp_strint_put_copy(&x->ix, name, at + 1, 64);
+  }
+  PfName *p = &x->v[at];
+  int id = an_calls_named_first(c, name);
+  if (p->last >= 0) id = an_calls_named_next(p->last);
+  for (; id >= 0 && !p->any; id = an_calls_named_next(id)) {
+    pf_read_call(c, p, name, id);
+    p->last = id;
+  }
+  if (p->any) return 1;
+  int ac = asker->class_id;
+  if (p->exc && ac >= 0 && class_is_exc_subclass(c, ac)) return 1;
+  if (p->io && io_family_class(c, ac)) return 1;
+  if (ac >= 0 && !asker->is_cmethod && p->nmiss)
+    for (int a = c->classes[ac].parent; a >= 0; a = c->classes[a].parent)
+      if (a != ac && a < p->nmiss && p->miss[a] && is_descendant(c, ac, a)) return 1;
+  int obj = comp_core_class(c, CORE_OBJECT), mi = (int)(asker - c->scopes);
+  if (p->boxable && asker->shadow == SHADOW_INC && ac == obj) return 1;
+  if (mi < p->nhit && p->hit[mi]) return 1;
+  if (p->obj_miss && obj >= 0 && ac == obj && comp_method_in_class(c, obj, name) == mi) return 1;
+  return 0;
+}
+
 /* (asker: the scope asking, a copy a module's method made in Object under its hidden name, which Object holds
    as the name's method as a copy under the real name does) */
 /* A local read typed one class whose slot a write's value still widens to a box: the late re-join of local writes
@@ -34873,121 +35048,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       asker->class_id == comp_core_class(c, CORE_HASH) &&
       sp_streq(name, "==") && an_calls_named_first(c, "<=>") >= 0)
     return 1;
-  /* the calls of this name, not every node: asked per yielding method
-     (rubys in #5035) */
-  for (int id = an_calls_named_first(c, name); id >= 0; id = an_calls_named_next(id)) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    const char *nm = nt_str(nt, id, "name");
-    if (!nm || !sp_streq(nm, name)) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv >= 0 && infer_type(c, recv) == TY_POLY) return 1;
-    if (recv >= 0 && pf_local_write_boxed(c, recv)) return 1;
-    /* a program exception class's method on a receiver typed as a generic
-       exception (`rescue => e`) is reached through the boxed dispatch
-       exc_user_method_name re-enters, which calls the clone; an unused one
-       is a static function the C compiler drops */
-    if (recv >= 0 && asker->class_id >= 0 && class_is_exc_subclass(c, asker->class_id) &&
-        infer_type(c, recv) == TY_EXCEPTION) return 1;
-    /* a parameter typed one class so far may turn out boxed (handed a
-       module method's self), and a dispatch with a block reaches an
-       inherited yielding method only through its clone (#9261) */
-    if (recv >= 0 && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode &&
-        ty_is_object(infer_type(c, recv))) {
-      Scope *rs = comp_scope_of(c, recv);
-      LocalVar *lv = rs ? scope_local(rs, nt_str(nt, recv, "name")) : NULL;
-      if (lv && lv->is_param) return 1;
-    }
-    /* a receiver typed a class above the asker's whose own chain lacks the
-       name (a method's answer declared as the base class) reaches the
-       asker's method only by the class switch on the boxed receiver, which
-       calls the clone: with none, its arm was dropped and the call raised
-       NoMethodError for an object that has the method. (Not a name the
-       chain's builtin answers, a Hash subclass's `each`: the builtin runs.) */
-    if (recv >= 0 && asker && asker->class_id >= 0 && !asker->is_cmethod) {
-      TyKind rt = infer_type(c, recv);
-      int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-      if (rci >= 0 && rci != asker->class_id && is_descendant(c, asker->class_id, rci) &&
-          comp_method_in_chain(c, rci, name, NULL) < 0 && !comp_chain_builtin_answers(c, rci, name)) return 1;
-    }
-    /* a Class value known only at run time dispatches the same way */
-    if (recv >= 0 && infer_type(c, recv) == TY_CLASS && class_recv_is_dynamic(c, recv)) return 1;
-    /* ...and so does a call with a block whose receiver's subclass gives the
-       name another visibility (`private :m` in S < B): it dispatches boxed
-       (cplan_subclass_vis_differs), and B's arm calls the clone. (Asked
-       before the classes' instantiation is known: any subclass counts.) */
-    if (nt_ref(nt, id, "block") >= 0 && cplan_subclass_vis_may_differ(c, id)) return 1;
-    /* an Array, Hash or Numeric reopening's method on a receiver of that
-       kind is called, not spliced: the reopen fallback reaches it through
-       the clone. String reopenings need the same callable form. So do
-       NilClass's, on nil. */
-    if (recv >= 0) {
-      TyKind rt = infer_type(c, recv);
-      const char *rcn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
-                      : rt == TY_NIL ? "NilClass"
-                      : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
-      int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
-      if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) return 1;
-      /* ...and on an instance of the program's subclass of one, which
-         calls the reopening's method the same way (emit_arysub_call):
-         `class Inq < Array` with Array#extract! named a function that
-         was never emitted, with a block or without one */
-      int sro = ty_is_object(rt) ? comp_arysub_reopen(c, ty_object_class(rt)) : -1;
-      if (sro >= 0 && comp_method_in_class(c, sro, name) >= 0) return 1;
-      /* a receiver not typed yet (an ivar an empty literal seeds, `@arr =
-         []`) may settle as one of them: the clone is made, a static
-         function the C compiler drops when nothing calls it (#10719) */
-      if (rt == TY_UNKNOWN) {
-        static const char *const reopens[] = { "Array", "Hash", "Numeric", "String", "NilClass" };
-        for (int q = 0; q < 5; q++) {
-          int qci = comp_builtin_class_named(c, reopens[q]);
-          if (qci >= 0 && comp_method_in_class(c, qci, name) >= 0) return 1;
-        }
-      }
-      /* The runtime handle can select any matching IO-family method. */
-      if (rt == TY_IO && asker && io_family_class(c, asker->class_id)) return 1;
-      /* so is a String's, Integer's, Float's, Symbol's, Random's, Fiber's,
-         Thread's, Range's or Time's own reopening (the clone is how a call
-         reaches it: core_reopen_calls_proc_form) */
-      int own = core_of_type(rt);
-      int oci = own >= 0 && core_reopen_calls_proc_form(own) ? comp_core_class(c, own) : -1;
-      if (oci >= 0 && comp_method_in_class(c, oci, name) >= 0) return 1;
-      /* and a TrueClass's or FalseClass's, on true or false */
-      if (rt == TY_BOOL) {
-        int tci = comp_core_class(c, CORE_TRUECLASS), fci = comp_core_class(c, CORE_FALSECLASS);
-        if ((tci >= 0 && comp_method_in_class(c, tci, name) >= 0) ||
-            (fci >= 0 && comp_method_in_class(c, fci, name) >= 0)) return 1;
-      }
-      /* and an Object reopening's, on a builtin receiver, with a block or
-         without one: the Object fallback reaches it the same way */
-      int obj = comp_core_class(c, CORE_OBJECT);
-      if (obj >= 0 && rt != TY_UNKNOWN && !ty_is_object(rt) && root_receiver_class(rt) &&
-          (comp_method_in_class(c, obj, name) >= 0 || (asker->shadow == SHADOW_INC && asker->class_id == obj))) return 1;
-    }
-    /* a builtin class's reopening's method (Object's, Array's) on an object
-       of a program class that inherits it: a call the site does not splice
-       (no block, a send's arm) reaches it through the clone */
-    if (recv >= 0) {
-      TyKind rt = infer_type(c, recv);
-      int rci = ty_is_object(rt) ? ty_object_class(rt) : -1;
-      int rmi = rci >= 0 ? comp_method_in_chain(c, rci, name, NULL) : -1;
-      int dk = rmi >= 0 ? c->scopes[rmi].class_id : -1;
-      if (rmi == (int)(asker - c->scopes) && dk >= 0 && dk != rci && c->classes[dk].name && is_builtin_reopen(c->classes[dk].name)) return 1;
-      /* (Object's, where the class's chain stops below Object) */
-      int obj = comp_core_class(c, CORE_OBJECT);
-      if (rci >= 0 && rmi < 0 && obj >= 0 && asker->class_id == obj && comp_method_in_class(c, obj, name) == (int)(asker - c->scopes)) return 1;
-    }
-    /* a method the program adds to Object, called with a block on an object
-       whose class chain stops short of Object (#5779): the call reaches it
-       through the clone, since it cannot be spliced in on that class */
-    if (recv >= 0 && nt_ref(nt, id, "block") >= 0) {
-      TyKind rt = infer_type(c, recv);
-      int obj = comp_core_class(c, CORE_OBJECT);
-      if (obj >= 0 && ty_is_object(rt) && ty_object_class(rt) != obj &&
-          comp_method_in_chain(c, ty_object_class(rt), name, NULL) < 0 &&
-          comp_method_in_class(c, obj, name) >= 0) return 1;
-    }
-  }
-  return 0;
+  return pf_calls_want(c, name, asker);
 }
 
 /* The planned implied calls whose version the case and pattern lowering calls with no block
@@ -35697,6 +35758,8 @@ int make_yield_proc_forms(Compiler *c) {
   char *top_recv = pf_top_receiver_versions(c, n0);
   PfImpliedSites implied_sites = { 0 };
   char *entry_arms = pf_entry_arm_versions(c, n0);
+  PfNames names = { 0 };
+  g_pf_names = &names;
   for (int next = 1; next < c->nscopes; next++) {
     int s = next;
     Scope *src = &c->scopes[s];
@@ -35919,6 +35982,8 @@ int make_yield_proc_forms(Compiler *c) {
   free(top_recv);
   free(implied_sites.v);
   free(implied_sites.name);
+  pf_names_free(&names);
+  g_pf_names = NULL;
   mtab_leave(c);
   return made;
 }

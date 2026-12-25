@@ -35258,6 +35258,7 @@ static int ver_cells_put(Compiler *c) {
   return nm;
 }
 void ver_memo_drop(Compiler *c) {
+  c->ver_memo_gen++;
   /* (and the user calls' plans and poly arms, which bind those versions
      and entries; the arms handed out stay kept with the Compiler) */
   struct CplanMemo *m = c->cplan_memo;

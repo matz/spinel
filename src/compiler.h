@@ -2402,6 +2402,7 @@ typedef struct {
      are kept, and a call that reaches a later prepend's copy binds its
      guard entry */
   int ver_built;
+  unsigned ver_memo_gen;   /* ver_memo_drop counts here (yvt_sup_index) */
   /* --method-table-check: the reads of the method tables made outside
      call_target (method_table_check.h); NULL without the flag */
   struct MethodTableCheck *mtab;
@@ -3314,6 +3315,9 @@ unsigned   comp_scope_index_gen(void);
 void       comp_class_shape_changed(void);
 /* ... and how many times it has: a memo over the chain's answers stamps it. */
 unsigned   comp_class_shape_gen(void);
+/* What a method lookup's answer rests on, as the lookup memo checks it: 0 while no answer can be kept */
+#define COMP_LOOKUP_STAMP 11
+int        comp_lookup_stamp(const Compiler *c, unsigned out[COMP_LOOKUP_STAMP]);
 unsigned   comp_locals_gen(void);
 unsigned   comp_ivar_gen(void);
 int        comp_scope_moving(void);   /* a scope is moved for an instance_exec block right now */

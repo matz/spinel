@@ -7805,6 +7805,7 @@ static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
   }
   return FALSE;
 }
+void sp_enum_raise_size_ck(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!e) return sp_box_nil();
   /* the chunk family (chunk, chunk_while, slice_when, slice_before,
@@ -7820,6 +7821,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     extern void sp_aseq_size_nobeg_chk(sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     sp_aseq_size_nobeg_chk(e);
   }
+  sp_enum_raise_size_ck(e);
   if (e->is_chain && e->gen) {
     extern sp_RbVal sp_chain_size_of(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
     return sp_chain_size_of(e);
@@ -8020,9 +8022,10 @@ const char *sp_str_setbyte_cow(const char *s, sp_int i, sp_int v) {SP_GC_ROOT_ST
      every setbyte on a NUL-prefixed buffer (e.g. Array.new(n, 0).pack("C*"))
      raise IndexError. */
   sp_int n = (sp_int)sp_str_byte_len(s);
+  sp_int i0 = i;
   if (i < 0) i += n;
   if (i < 0 || i >= n) {
-    sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)i));
+    sp_raise_cls("IndexError", sp_sprintf("index %lld out of string", (long long)i0));
     return s;
   }
   {

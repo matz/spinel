@@ -24,6 +24,8 @@
 #ifdef __linux__
 #include <sys/prctl.h>  /* PR_SET_NAME (the sweeper threads' name) */
 #include <link.h>       /* dl_iterate_phdr (the static TLS size, for a thread's stack) */
+#include <sys/mman.h>   /* madvise (a new thread's unused tables) */
+#include "sp_exc_ctx.h" /* the handler stacks' depths */
 #endif
 #include <sys/wait.h>   /* waitpid (sp_sched_wait_child) */
 #include <signal.h>     /* preemption signal (SIGURG by default) */
@@ -154,6 +156,28 @@ static pthread_mutex_t g_reg_lock = PTHREAD_MUTEX_INITIALIZER;
 #define SP_WL_YIELD() ((void)thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0))
 #else
 #define SP_WL_YIELD() sched_yield()
+#endif
+/* Hand back the memory of this thread's big per-worker tables: the root stack
+   and the handler and catch stacks, 1.1 MB together, sized for the deepest
+   recursion and all but empty in a server. glibc writes zeros over a new
+   thread's whole static TLS, so every worker, sweeper and helper held all of
+   it resident. Called first thing in a thread, while the tables are still
+   zeros, which is what the pages read as when they come back. musl and macOS
+   leave them untouched until used. */
+#if defined(__linux__) && defined(__GLIBC__)
+extern SP_TLS jmp_buf sp_exc_stack[SP_EXC_STACK_MAX], sp_catch_stack[SP_CATCH_STACK_MAX];   /* lib/sp_exc.c */
+static void sp_thread_table_release(void *table, size_t len) {
+  uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+  uintptr_t lo = ((uintptr_t)table + page - 1) & ~(page - 1), hi = ((uintptr_t)table + len) & ~(page - 1);
+  if (hi > lo) madvise((void *)lo, hi - lo, MADV_DONTNEED);
+}
+static void sp_thread_tables_release(void) {
+  sp_thread_table_release(sp_gc_roots, sizeof sp_gc_roots);
+  sp_thread_table_release(sp_exc_stack, sizeof sp_exc_stack);
+  sp_thread_table_release(sp_catch_stack, sizeof sp_catch_stack);
+}
+#else
+static void sp_thread_tables_release(void) {}
 #endif
 static inline void wl_lock(sp_wlock *l) {
   int spins = 0;
@@ -2829,6 +2853,7 @@ static void sp_cs_help_run(void) {
   sp_cs_finish(ran);
 }
 static void *sp_cs_sweeper_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
@@ -3068,6 +3093,7 @@ static void sp_sched_par_sweep(void) {
    than the inline trim used to leave. Trimming promptly after the request,
    which follows the sweep, hands back what the sweep freed. */
 static void *sp_trim_thread_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
   pthread_sigmask(SIG_BLOCK, &blk, NULL);
@@ -4292,6 +4318,7 @@ static int sp_sysmon_missed_start(int busy) {
   return 0;
 }
 static void *sp_sysmon_main(void *arg) {
+  sp_thread_tables_release();
   (void)arg;
   /* The monitor must never field a preemption signal itself. */
   sigset_t blk; sigemptyset(&blk); sigaddset(&blk, g_preempt_sig);
@@ -5131,6 +5158,7 @@ static int sp_worker_unlocked(int wid) {
 }
 
 static void *sp_worker_main(void *arg) {
+  sp_thread_tables_release();
   int wid = (int)(intptr_t)arg;
   sp_worker_id = wid;          /* TLS: read only by this worker */
   cnt_claim(wid);              /* its run counts (cnt_add) */
@@ -6872,6 +6900,7 @@ static int *g_off_pipes, g_off_npipes, g_off_cpipes;   /* free pipes: read, writ
 enum { SP_OFFLOAD_MAX_THREADS = 64 };
 
 static void *sp_offload_main(void *u) {
+  sp_thread_tables_release();
   (void)u;
   sp_mutex_rt_lock(&g_off_mu);
   for (;;) {

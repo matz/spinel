@@ -12335,7 +12335,10 @@ int step_kw_unknown(Compiler *c, NodeTable *nt, int id, int args) {
     int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
     const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
     if (!kn) { free(st); return 0; }
-    if (!sp_streq(kn, "to") && !sp_streq(kn, "by")) { kw_key_inspect(kn, 1, iv, sizeof iv); kw_names_add(names, sizeof names, &nunk, iv); }
+    if (!sp_streq(kn, "to") && !sp_streq(kn, "by") && !kw_key_again(nt, els, i, en)) {
+      kw_key_inspect(kn, 1, iv, sizeof iv);
+      kw_names_add(names, sizeof names, &nunk, iv);
+    }
     if (subtree_has_side_effect(c, nt_ref(nt, els[i], "value"))) st[n++] = nt_ref(nt, els[i], "value");
   }
   if (!nunk) { free(st); return 0; }
@@ -18877,8 +18880,10 @@ static int dsend_drop_vis_block(Compiler *c) {
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
       int blk = nt_ref(nt, id, "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      /* (a send of the program's own may run it) */
-      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i])) continue;
+      /* (a send, or a method named as a word, of the program's own may run it) */
+      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i]) || send_any_class_owns(c, id, sends[i]) ||
+          send_any_class_owns(c, id, "private") || send_any_class_owns(c, id, "public") || send_any_class_owns(c, id, "protected"))
+        continue;
       nt_node_set_ref(nt, id, "block", -1);
       if (dedit_edit_call(c, id) == DEDIT_VIS) changed = 1;
       else nt_node_set_ref(nt, id, "block", blk);
@@ -49294,7 +49299,7 @@ static int enc_query(const Compiler *c, const NodeTable *nt, int id, const char 
   }
   if (!sp_streq(nm, "find") || ac != 1) return ENC_NONE;
   /* a literal name only: the constant it names */
-  const char *lit = sym_or_str_literal(nt, av[0]);
+  const char *lit = nt_kind(nt, av[0]) == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;   /* (a Symbol raises) */
   if (!lit) return ENC_NONE;
   if (!strcasecmp(lit, "utf-8") || !strcasecmp(lit, "utf8")) *cn = "UTF_8";
   else if (!strcasecmp(lit, "binary") || !strcasecmp(lit, "ascii-8bit")) *cn = "ASCII_8BIT";

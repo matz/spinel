@@ -13836,42 +13836,56 @@ sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw) {
   SP_GC_ROOT(t);
   return sp_time_in_zone_v(t, zone, 0);
 }
+/* Time.new's `precision:` as the string's reader takes it: a negative number is no limit, as is nil or one past a word
+   (CRuby takes an unsigned word) */
+static int64_t sp_time_precision_arg(sp_RbVal v) {
+  if (v.tag == SP_TAG_BIGINT && sp_bigint_sign((sp_Bigint *)v.v.p) > 0 && sp_bigint_byte_len((sp_Bigint *)v.v.p) <= 8) return -1;
+  if (v.tag == SP_TAG_FLT && v.v.f >= -(double)INTPTR_MIN && v.v.f < 18446744073709551616.0) return -1;
+  return v.tag == SP_TAG_NIL ? -1 : sp_poly_to_int_arg(v);
+}
 /* Time.new(..., in: zone, precision: n) with its arguments boxed: the zone
    reads the fields, or re-reads the current time or a string that carries
-   none, as the static forms do (emit_time_civil_ctor); `precision:` is
-   checked and has no other use */
+   none, as the static forms do (emit_time_civil_ctor); `precision:` is how
+   many digits of a string's fraction count */
 static sp_Time *sp_time_new_list_in(sp_int argc, const sp_RbVal *av, sp_PolyPolyHash *kw) {
   SP_GC_ROOT(kw);
-  sp_RbVal zone = sp_box_nil();
+  sp_RbVal zone = sp_box_nil(), prec = sp_box_int(9);
   int has_in = 0;
   for (sp_int i = 0; i < SP_HLEN(kw); i++) {
     sp_RbVal k = kw->keys[kw->order[i]];
     const char *kn = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
     if (kn && !strcmp(kn, "in")) { zone = kw->vals[kw->order[i]]; has_in = 1; }
-    else if (!(kn && !strcmp(kn, "precision")))
-      sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
+    else if (kn && !strcmp(kn, "precision")) prec = kw->vals[kw->order[i]];
+    else sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword: %s", sp_poly_inspect(k)));
   }
   SP_GC_ROOT_RBVAL(zone);
-  if (!has_in) return sp_time_new_list(argc, av);
+  SP_GC_ROOT_RBVAL(prec);
+  if (!has_in && !(argc == 1 && sp_rbval_is_string(av[0]))) return sp_time_new_list(argc, av);
   if (argc == 7) sp_raise_cls("ArgumentError", "timezone argument given as positional and keyword arguments");
   if (argc == 0) {
     sp_Time *t = sp_time_now(); SP_GC_ROOT(t);
     return sp_time_in_zone_v(t, zone, 0);
   }
   if (argc == 1 && sp_rbval_is_string(av[0])) {
-    const char *str = sp_rbval_string_bytes(av[0]);
     int isu = 0, local = 0;
-    int64_t off = 0;
-    if (!sp_time_str_has_zone(str)) {
+    /* (the bytes are read past each conversion, which can run the program's
+       own method and replace the String's) */
+    int64_t off = 0, np = sp_time_precision_arg(prec);
+    if (!sp_time_str_has_zone(sp_rbval_string_bytes(av[0]), np)) {
       if (zone.tag == SP_TAG_NIL) local = 1;
       else off = sp_time_zone_val_off(zone, &isu);
     }
-    return sp_time_parse_in(str, local ? 0 : isu ? 1 : 2, off);
+    return sp_time_parse_in(sp_rbval_string_bytes(av[0]), local ? 0 : isu ? 1 : 2, off, np);
   }
   sp_RbVal f[7];
   for (int i = 0; i < 6; i++) f[i] = i < argc ? av[i] : (i == 1 || i == 2 ? sp_box_int(1) : sp_box_int(0));
   f[6] = zone;
   return sp_time_new_list(7, f);
+}
+/* Time.new(str, **kw) */
+sp_Time *sp_time_new_kw(sp_RbVal s, sp_RbVal kw) {
+  SP_GC_ROOT_RBVAL(s); SP_GC_ROOT_RBVAL(kw);
+  return sp_time_new_list_in(1, &s, sp_poly_as_poly_poly_hash(kw));
 }
 /* Is cn of an exception family whose initialize takes arguments past the
    message: KeyError's key:, NameError's name (and NoMethodError's args and
@@ -14253,6 +14267,7 @@ void sp_Fiber_storage_replace(sp_Fiber *f, sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) { sp_Fiber_storage_clear(f); return; }
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)))
     sp_raise_cls("TypeError", "storage must be a hash");
+  if (sp_poly_frozen(v)) sp_raise_cls("FrozenError", "storage must not be frozen");
   sp_PolyArray *keys = sp_poly_keys(v);
   SP_GC_ROOT(keys);
   sp_PolyArray *vals = sp_poly_values(v);
@@ -21356,10 +21371,11 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
     return sp_enum_items_from(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE)
     sp_raise_cls("TypeError", "can't iterate from Float");
-  /* (the value kinds have no each: a Rational, a Complex, a Time) */
+  /* (a Rational, a Complex, a Time and a bare Object have no each) */
   if (v.tag == SP_TAG_OBJ && (!sp_rbval_is_string(v) || sp_poly_is_str_subclass(v)) &&
       v.cls_id != SP_BUILTIN_RATIONAL && v.cls_id != SP_BUILTIN_BIG_RATIONAL &&
-      v.cls_id != SP_BUILTIN_COMPLEX && v.cls_id != SP_BUILTIN_TIME) return sp_poly_arr_recv(v, "each");
+      v.cls_id != SP_BUILTIN_COMPLEX && v.cls_id != SP_BUILTIN_TIME && v.cls_id != SP_BUILTIN_OBJECT)
+    return sp_poly_arr_recv(v, "each");
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)",
                                        sp_poly_class_name(v)));
   return sp_PolyArray_new();
@@ -22860,7 +22876,7 @@ void sp_endless_range_gen(sp_Fiber *f) {
    (sp_enum_fresh_run), so #next on one does not move the other; its size is
    nil, as an enum_for given no size block answers; its each answers what the
    receiver's each answers, and it inspects as built on the receiver. */
-typedef struct { sp_Enumerator *src; } sp_reenum_cap;
+typedef struct { sp_Enumerator *src; sp_bool sized; /* its size is src's, which raises */ } sp_reenum_cap;
 static void sp_reenum_cap_scan(void *p) {
   sp_gc_mark(p);
   sp_reenum_cap *cap = (sp_reenum_cap *)p;
@@ -22896,14 +22912,40 @@ sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   w->yields_pair = e->yields_pair;
   return w;
 }
+/* The size of an upto, downto or step held to raise when it runs compares
+   its bounds too, and raises the same, as does that of a map or select
+   built on it. A count of arguments the method does not take and a missing
+   each are not asked. */
+static sp_bool sp_enum_size_raises(const sp_Enumerator *e) {
+  /* (find, find_index, ..., at any level: no size to compute) */
+  for (;; e = ((const sp_reenum_cap *)e->gen_cap)->src) {
+    if (e->size_nil || sp_enum_meth_sizeless(e)) return FALSE;
+    if (e->gen != sp_reenum_gen || !((const sp_reenum_cap *)e->gen_cap)->sized) break;
+  }
+  if (e->gen == sp_enum_cmp_raise_gen) return TRUE;
+  if (e->gen != sp_enum_raise_gen) return FALSE;
+  const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
+  return strcmp(cap->cls, "NoMethodError") != 0 && strncmp(cap->msg, "wrong number", 12) != 0;
+}
+void sp_enum_raise_size_ck(const sp_Enumerator *e) {
+  if (!sp_enum_size_raises(e)) return;
+  while (e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
+  if (e->gen == sp_enum_cmp_raise_gen) {
+    const sp_enum_cmp_raise_cap *cap = (const sp_enum_cmp_raise_cap *)e->gen_cap;
+    sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(cap->lim)));
+  }
+  const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
+  sp_raise_cls(cap->cls, cap->msg);
+}
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   SP_GC_ROOT(e);
   if (!e) return e;
-  sp_RbVal n = sp_Enumerator_size(e);
+  sp_bool raises = sp_enum_size_raises(e);
+  sp_RbVal n = raises ? sp_box_nil() : sp_Enumerator_size(e);
   SP_GC_ROOT_RBVAL(n);
   sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
   SP_GC_ROOT(cap);
-  cap->src = e;
+  cap->src = e; cap->sized = raises;
   sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, n);
   SP_GC_ROOT(w);
   w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
@@ -23251,6 +23293,13 @@ sp_Enumerator *sp_srange_enum_named(sp_RbVal box, const char *meth) {
   SP_GC_ROOT_RBVAL(box);
   sp_StrRange r = sp_srange_value(box.v.p);
   sp_Enumerator *e;
+  if (!r.last && !strcmp(meth, "reverse_each")) {   /* no end to start at */
+    e = sp_enum_raise_lazy("TypeError", "can't iterate from NilClass");
+    SP_GC_ROOT(e);
+    sp_gc_wb((void *)e);
+    e->source = box; e->has_src = TRUE; e->meth = SPL("reverse_each");
+    return e;
+  }
   /* (a named walk keeps the members as they are now, as its value at the
      walk's end, StopIteration#result, is worked out from them:
      sp_enum_value_walk_stop; reverse_each walks them from the end) */
@@ -23892,6 +23941,13 @@ const char *sp_warning_cat_name(sp_RbVal v) {
     v.tag == SP_TAG_NIL ? "nil" : v.tag == SP_TAG_BOOL ? (v.v.i ? "true" : "false") : sp_poly_class_name(v)));
   return NULL;
 }
+const char *sp_warn_opt_cat_name(sp_RbVal v) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_SYM) return sp_warning_sym_name((sp_sym)v.v.i);
+  if (sp_rbval_is_string(v)) return sp_warning_sym_name(sp_thread_local_key_bytes(sp_rbval_string_bytes(v)));
+  sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_convert_src_name(v)));
+  return NULL;
+}
 void sp_warning_str_cat(void) {
   sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
 }
@@ -23959,6 +24015,43 @@ sp_PolyArray *sp_Object_ivars(sp_Object *o){
   for(sp_int i = 0; o && o->ivars && i < SP_HLEN(o->ivars); i++)
     sp_PolyArray_push(a, sp_box_sym(o->ivars->order[i]));
   return a;
+}
+/* Marshal's records of a Regexp and a bare object (sp_marshal_vt's plain_dump, regexp_new, plain_new, plain_set) */
+void sp_marv_plain_dump(sp_mar_buf *b, sp_RbVal v) {
+  if (v.cls_id == SP_BUILTIN_REGEX) {
+    sp_mar_w_regexp(b, sp_re_source(v.v.p), (size_t)sp_re_source_len(v.v.p), (int)sp_re_options(v.v.p), sp_re_encoding_kind(v.v.p));
+    return;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  sp_Object *o = (sp_Object *)v.v.p;
+  if (o->singleton_to_a) sp_raise_cls("TypeError", "singleton can't be dumped");
+  sp_int n = o->ivars ? o->ivars->len : 0;
+  sp_mar_w_plain_head(b, v.cls_id == SP_BUILTIN_BASIC_OBJECT ? "BasicObject" : "Object", (long)n);
+  for (sp_int i = 0; i < n && i < SP_HLEN(o->ivars); i++) {
+    sp_sym k = o->ivars->order[i];
+    sp_mar_sym(b, sp_sym_name_fn(k));
+    sp_mar_w(b, sp_Object_ivar_get(o, k));
+  }
+}
+sp_RbVal sp_marv_regexp_new(const char *src, sp_int len, int opts, int encoded) {
+  const char *s = sp_str_from_bytes(src, (size_t)len);
+  SP_GC_ROOT_STR(s);
+  uint32_t f = sp_re_opts_to_flags(opts);
+  if (!encoded && (opts & 48) == 16) f |= SP_RE_F_ENC_BINARY;
+  return sp_box_obj(re_compile(s, (int64_t)len, f), SP_BUILTIN_REGEX);
+}
+sp_RbVal sp_marv_plain_new(const char *cls) {
+  if (!strcmp(cls, "Object")) return sp_box_obj(sp_Object_new(), SP_BUILTIN_OBJECT);
+  if (!strcmp(cls, "BasicObject")) return sp_box_obj(sp_Object_new(), SP_BUILTIN_BASIC_OBJECT);
+  return sp_box_nil();
+}
+void sp_marv_plain_set(sp_RbVal o, sp_RbVal iv) {
+  SP_GC_ROOT_RBVAL(o); SP_GC_ROOT_RBVAL(iv);
+  sp_PolyArray *a = (sp_PolyArray *)iv.v.p;
+  for (sp_int i = 0; i + 1 < a->len; i += 2) {
+    sp_RbVal k = sp_PolyArray_get(a, i);
+    if (k.tag == SP_TAG_SYM) sp_Object_ivar_set((sp_Object *)o.v.p, (sp_sym)k.v.i, sp_PolyArray_get(a, i + 1));
+  }
 }
 sp_SymPolyHash *sp_SymPolyHash_replace(sp_SymPolyHash *h, sp_SymPolyHash *o) {
   if (SP_UNLIKELY(!h)) sp_nil_recv("replace");

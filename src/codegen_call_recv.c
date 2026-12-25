@@ -20593,7 +20593,9 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          send: it raises NotImplementedError where it runs, the rest of the
          program going on. */
       if (nt_int(nt, id, "dyn_arm", 0)) {
-        buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); sp_box_nil(); })");
+        /* (the value after the raise is never read, but has the call's own type, which the arm boxes) */
+        buf_printf(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); %s; })",
+                   raise_tail_value(repr_as_ty(c, id)));
         return 1;
       }
       refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");

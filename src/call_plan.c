@@ -11511,6 +11511,24 @@ static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion
   return 0;
 }
 /* See call_plan.h. */
+int cplan_conv_responds(Compiler *c, int cls, const char *name) {
+  int own = call_answers(c, -1, cls, name, 0, NULL);
+  if (!own) {
+    /* (a reopened Object's, whatever its parameters; a top-level def is private) */
+    if (class_is_blank_slate(c, cls) || cplan_class_answers_ahead_of_object(c, -1, cls, name)) return 0;
+    int rm = cplan_root_method(c, -1, core_class_name(CORE_OBJECT), name, NULL);
+    if (rm < 0 || c->scopes[rm].class_id < 0 ||
+        cplan_method_vis(c, -1, c->scopes[rm].class_id, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  }
+  if (cplan_method_vis(c, -1, cls, name, own ? 0 : CPV_ROOT, NULL) != SP_VIS_PUBLIC) return 0;
+  if (!cplan_undefined(c, cls, 0, name) || call_answers(c, -1, cls, name, CT_OWN, NULL)) return 1;
+  ElabVersion vs[VER_MAX_ARMS];
+  int nv = elab_chain_versions(c, cls, 0, name, vs, VER_MAX_ARMS);
+  for (int j = 0; j < nv && j < VER_MAX_ARMS; j++)
+    if (vs[j].v->kind == LR_UNDEF && vs[j].v->early && !vs[j].v->may) return 0;
+  return 1;
+}
+/* See call_plan.h. */
 int cplan_conv_live_cells(Compiler *c, int ci, const char *name, CplanCells *out) {
   if (!c || ci < 0 || ci >= c->nclasses || !name || !out) return 0;
   ElabVersion vs[VER_MAX_ARMS];

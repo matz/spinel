@@ -18007,7 +18007,33 @@ static void emit_obj_to_ary_entry_dispatch(Compiler *c, Buf *protos, Buf *defs) 
   }
   buf_puts(defs, "    default: return sp_box_nil();\n  }\n}\n");
 }
+static void emit_conv_row_live(Compiler *c, int i, const char *name, const char *absent, Buf *b);
+/* sp_obj_has_to_ary, installed as sp_obj_has_to_ary_fn: has the class a public
+   to_ary, a def or a reader, whatever its parameters? Array#== asks no more of
+   an operand that is no Array (rb_respond_to), and calls nothing. */
+static int class_has_public_to_ary(Compiler *c, int i) {
+  ClassInfo *ci = &c->classes[i];
+  if (ci->is_native_class || !ci->instantiated || comp_class_is_module(c, ci)) return 0;
+  return cplan_conv_responds(c, i, "to_ary");
+}
+static int public_to_ary_any(Compiler *c) {
+  for (int i = 0; i < c->nclasses; i++) if (class_has_public_to_ary(c, i)) return 1;
+  return 0;
+}
+static void emit_obj_has_to_ary(Compiler *c, Buf *b) {
+  if (!public_to_ary_any(c)) return;
+  buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v) {\n");
+  emit_hook_cls_switch(c, b);
+  for (int i = 0; i < c->nclasses; i++) {
+    if (!class_has_public_to_ary(c, i)) continue;
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "to_ary", "return 0;", b);
+    buf_puts(b, "return 1;\n");
+  }
+  buf_puts(b, "    default: return 0;\n  }\n}\n");
+}
 static void emit_obj_to_ary_dispatch(Compiler *c, Buf *b) {
+  emit_obj_has_to_ary(c, b);
   if (!obj_to_ary_any(c)) return;
   buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v) {\n");
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
@@ -18988,12 +19014,11 @@ static void emit_kconv_bridge(Compiler *c, Buf *b) {
     for (int w = 5; w < 10; w++)
       if (kconv_row_wanted(c, w)) emit_kconv_row(c, i, w, &rows, b);
     /* row 10: whether the class has a public #to_hash, which Hash#== needs (rb_respond_to); calls nothing */
-    if (c->uses_to_hash_eq) {
-      int callee10 = cplan_conv_bridge_hook(c, i, "to_hash", TY_UNKNOWN, 1, NULL).def_class;
-      if (callee10 >= 0 && cplan_method_vis(c, -1, callee10, "to_hash", 0, NULL) == SP_VIS_PUBLIC) {
-        if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
-        buf_puts(b, "      case 10: return 1;\n");
-      }
+    if (c->uses_to_hash_eq && cplan_conv_responds(c, i, "to_hash")) {
+      if (rows++ == 0) buf_printf(b, "    case %d: switch (which) {\n", i);
+      buf_puts(b, "      case 10: ");
+      emit_conv_row_live(c, i, "to_hash", "return 0;", b);
+      buf_puts(b, "return 1;\n");
     }
     if (rows) buf_puts(b, "      default: return 0;\n    }\n");
   }
@@ -26017,6 +26042,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "static int sp_obj_yields_pair(sp_RbVal v);\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_to_ary(sp_RbVal v);\n");
+  if (public_to_ary_any(c))
+    buf_puts(b, "static int sp_obj_has_to_ary(sp_RbVal v);\n");
   if (obj_dig_any(c))
     buf_puts(b, "static sp_RbVal sp_obj_dig(sp_RbVal v, sp_int n, const sp_RbVal *keys, int *found);\n");
   if (obj_deconstruct_any(c)) {
@@ -26346,6 +26373,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_yields_pair_fn = sp_obj_yields_pair;\n");
   if (obj_to_ary_any(c))
     buf_puts(b, "  sp_obj_to_ary_fn = sp_obj_to_ary;\n");
+  if (public_to_ary_any(c))
+    buf_puts(b, "  sp_obj_has_to_ary_fn = sp_obj_has_to_ary;\n");
   if (obj_dig_any(c))
     buf_puts(b, "  sp_obj_dig_fn = sp_obj_dig;\n");
   /* the global of a $stdout or $stderr the program assigns, which a spawn

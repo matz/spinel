@@ -3550,6 +3550,9 @@ int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan);
    of the name (cplan_undefined), a mixin may answer it ahead of the undef (a prepend, or an include below the
    undeffing class), or the program gives cls a method_missing. */
 int cplan_conv_undef_cells(Compiler *c, int cls, const char *name, CplanEnumUndef *plan);
+/* Has class cls an instance method of name for a respond_to? the runtime asks (Array#== of to_ary, Hash#== of
+   to_hash), a def or a reader whatever its parameters, public, and no undef that ran before each instance was made? */
+int cplan_conv_responds(Compiler *c, int cls, const char *name);
 /* All undef versions in the deferred alias source's single cell.
    The caller frees values. This is a membership test, not a dispatch. */
 typedef struct { char cell[32]; int *values, n; } CplanAliasUndef;

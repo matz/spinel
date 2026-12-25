@@ -37577,7 +37577,7 @@ int cplan_hash_reader_ivar(Compiler *c, int k, int *rdcls) {
   int ivx = comp_ivar_index(&c->classes[d], ivn);
   if (ivx < 0) return -1;
   TyKind ivt = c->classes[d].ivar_types[ivx];
-  if (ivt != TY_INT && ivt != TY_POLY) return -1;
+  if (ivt == TY_UNKNOWN || ivt == TY_VOID) return -1;
   if (rdcls) *rdcls = d;
   return ivx;
 }

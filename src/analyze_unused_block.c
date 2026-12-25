@@ -309,6 +309,8 @@ static int ub_call_ignores(const UbProgram *u, int recv, const char *nm) {
 static int ub_own_data_define(const UbProgram *u, int id, const char *nm) {
   const NodeTable *nt = u->nt;
   int def = u->data_define - 1;
+  /* (a BEGIN runs ahead of the def, wherever it is written) */
+  for (int p = def >= 0 ? u->par[id] : -1; p >= 0; p = u->par[p]) if (nt_kind(nt, p) == NK_PreExecutionNode) return 0;
   return def >= 0 && sp_streq(nm, "define") && ub_is_const(nt, nt_ref(nt, id, "receiver"), "Data") && !sp_strset_has(&u->uses, nm) &&
     id > def && nt_int(nt, id, "node_file", 0) == nt_int(nt, def, "node_file", 0) &&
     nt_int(nt, id, "node_line", 0) > nt_int(nt, def, "node_line", 0);

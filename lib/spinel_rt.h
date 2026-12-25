@@ -7631,9 +7631,12 @@ static inline const char *sp_str_uplus(const char *s) {
 }
 /* +v on a boxed value: the same for a String, whether it is boxed as a
    plain value or as a shared handle; anything else is itself */
+sp_RbVal sp_poly_uplus_copy(sp_RbVal v);
 static SP_O0_INLINE sp_RbVal sp_poly_uplus(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p) {
     sp_String *h = (sp_String *)v.v.p;
+    /* (a frozen one's copy keeps a String subclass's class) */
+    if (SP_UNLIKELY(sp_String_is_frozen(h))) return sp_poly_uplus_copy(v);
     sp_String *n = sp_String_uplus(h);
     return n == h ? v : sp_box_obj((void *)n, SP_BUILTIN_STRBUF);
   }

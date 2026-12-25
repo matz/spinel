@@ -2646,6 +2646,18 @@ sp_queue *sp_Queue_copy_error(sp_queue *q) {
   return NULL;
 }
 
+/* +v on a frozen boxed String: an unfrozen copy, of the String subclass's
+   class where v is an instance of one (its dup), else a plain String */
+sp_RbVal sp_poly_uplus_copy(sp_RbVal v)
+{
+  if (sp_bsub_dup_hook) {
+    sp_bool handled = FALSE;
+    sp_RbVal r = sp_bsub_dup_hook(v, 0, &handled);
+    if (handled) return r;
+  }
+  return sp_box_obj((void *)sp_String_uplus((sp_String *)v.v.p), SP_BUILTIN_STRBUF);
+}
+
 sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
 {
   return sp_poly_copy(v, keep_frozen, keep_frozen != 0);

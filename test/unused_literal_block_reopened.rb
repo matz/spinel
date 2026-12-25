@@ -1,3 +1,4 @@
+# spinel: int64
 # A builtin's own method the program redefines, given a block it never runs,
 # answers what the redefinition does.
 class String

@@ -4043,10 +4043,10 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
     if (mi >= 0 && cplan_reopen_runs_builtin(c, id, mi)) return;
     if (mi >= 0) { cplan_set(p, mi, ci, UC_REOPEN, CP_DIRECT); return; }
   }
-  /* a nil receiver's NilClass reopen, an Integer or Float receiver's
-     Numeric reopen (the inference rule beside the scalar reopens) */
-  if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
-    cplan_root_reopen(c, id, name, rt == TY_NIL ? "NilClass" : rt == TY_FLOAT ? "Float" : "Integer",
+  /* a nil receiver's NilClass reopen, a number's Numeric reopen (the
+     inference rule beside the scalar reopens) */
+  if (rt == TY_NIL || cplan_numeric_reach(c, id, rt, name)) {
+    cplan_root_reopen(c, id, name, rt == TY_BIGINT ? "Integer" : core_class_name(core_of_type(rt)),
                       rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, p);
     if (p->mi >= 0) return;
   }
@@ -4068,6 +4068,24 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   if (bn && !(rt == TY_CLASS && cplan_class_value_answers(c, id, recv, name)) &&
       !cplan_nil_scalar_reach(c, id) && !cplan_matchdata_reopen_boxed_rt(c, id, rname, recv, rt))
     cplan_root_reopen(c, id, name, bn, CORE_OBJECT, p);
+}
+
+/* See call_plan.h. */
+int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name) {
+  if (rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) return 1;
+  if ((rt != TY_RATIONAL && rt != TY_COMPLEX) || !name) return 0;
+  const char *cls = core_class_name(core_of_type(rt));
+  int nc = comp_core_class(c, CORE_NUMERIC), oc = comp_core_class(c, CORE_OBJECT);
+  int own = comp_core_class(c, core_of_type(rt));
+  if (own >= 0 && call_target(c, id, own, name, CT_OWN, NULL) >= 0) return 0;
+  int om = oc >= 0 ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1, od = om >= 0 ? c->scopes[om].def_node : -1;
+  if (od >= 0 && nt_int(c->nt, od, rt == TY_RATIONAL ? "fold_rational" : "fold_complex", 0)) return 0;
+  if (nc < 0 || (oc >= 0 && root_guard_marked(c, name) && root_guard_admits(c, oc, name, cls))) return 0;
+  if (core_method_vis("Numeric", name, 1, NULL) > 0 && core_method_vis(cls, name, 1, NULL) == 0) return 0;
+  /* (Numeric's own builtin is ahead of a module Numeric includes) */
+  int nm = nc >= 0 ? call_target(c, -1, nc, name, CT_OWN, NULL) : -1;
+  if (nm >= 0 && c->scopes[nm].origin_module_ci && !c->scopes[nm].is_prepend_copy && core_method_vis("Numeric", name, 0, NULL) > 0) return 0;
+  return !cplan_call_enforces_vis(c, id) || cplan_method_vis(c, id, nc, name, 0, NULL) == SP_VIS_PUBLIC;
 }
 
 static void cplan_resolve(Compiler *c, int id, CallPlan *p, int flags) {

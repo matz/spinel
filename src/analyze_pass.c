@@ -27303,6 +27303,12 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= bind_call_params(c, id, bmi);
         continue;
       }
+      /* A number's reaches Numeric's ahead of Object's. */
+      if (cplan_numeric_reach(c, id, rt, name)) {
+        int nci = comp_core_class(c, CORE_NUMERIC);
+        int nmi = nci >= 0 ? call_target(c, id, nci, name, CT_OWN, NULL) : -1;
+        if (nmi >= 0) { changed |= bind_call_params(c, id, nmi); continue; }
+      }
       /* Without one, the call reaches Object's universal fallback. */
       int ocb = comp_core_class(c, CORE_OBJECT);
       int omb = ocb >= 0 ? call_target(c, id, ocb, name, 0, NULL) : -1;

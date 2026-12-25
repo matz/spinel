@@ -8898,7 +8898,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     /* NilClass methods on a receiver known to be nil, and Numeric's on an
        Integer / Float receiver whose own reopen (above) did not answer (the
        inference twin has typed it) */
-    if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
+    if (rt == TY_NIL || cplan_numeric_reach(c, id, rt, name)) {
       int rc_ci = comp_core_class(c, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC);
       int rc_mi = cplan_core_method(c, id, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, name);
       if (rc_mi >= 0) return emit_root_reopen_call(c, id, b, nt, recv, rc_ci, rc_mi);

@@ -34790,7 +34790,7 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
       TyKind rt = infer_type(c, recv);
       const char *rcn = ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                       : rt == TY_NIL ? "NilClass"
-                      : (ty_is_numeric(rt)) ? "Numeric" : NULL;
+                      : ty_is_numeric(rt) || rt == TY_RATIONAL || rt == TY_COMPLEX ? "Numeric" : NULL;
       int rci = rcn ? comp_builtin_class_named(c, rcn) : -1;
       if (rci >= 0 && comp_method_in_class(c, rci, name) >= 0) return 1;
       /* ...and on an instance of the program's subclass of one, which

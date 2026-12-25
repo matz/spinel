@@ -345,7 +345,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
   else if (rt == TY_NIL) cores[n++] = CORE_NILCLASS;
-  else if (ty_is_numeric(rt)) cores[n++] = CORE_NUMERIC;
+  else if (cplan_numeric_reach(c, id, rt, name)) cores[n++] = CORE_NUMERIC;
   else if (ty_is_array(rt)) cores[n++] = CORE_ARRAY;
   /* (Object's only for a name the builtin itself has no method of: the
      builtin arms take `[x].each { }` ahead of the fallback) */

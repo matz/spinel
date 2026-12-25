@@ -4882,15 +4882,16 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
-  int tails[32], any = 0;
-  int nsite = yield_block_tails(c, ymi, tails, 32);
-  for (int s = 0; s < nsite; s++) {
+  int few[32], *tails = few, any = 0, every = 1;
+  int nsite = yield_block_tails_all(c, ymi, &tails, 32);
+  for (int s = 0; s < nsite && every; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
     if (bt == TY_UNKNOWN) continue;
     any = 1;
-    if (!yield_recv_chain_kind(c, call, bt, &rr)) return 0;
+    every = yield_recv_chain_kind(c, call, bt, &rr);
   }
-  return any;
+  if (tails != few) free(tails);
+  return any && every;
 }
 /* The names a class of the program answers other than by a def, which the scopes' own index has: its accessors on either
    side (a writer by its base), its aliases, its prepended links and its native bindings. Built once and built again when

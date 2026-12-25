@@ -6391,6 +6391,18 @@ TyKind method_block_value(Compiler *c, int mi) {
   if (ty_is_int_or_float(t) && yield_value_diverges(c, mi)) return TY_POLY;
   return t;
 }
+/* Every tail yield_block_tails finds, past the caller's buffer *out of max too: a full one may have left some out, so
+   *out is then an array of its own, which the caller frees. Answers their count. */
+int yield_block_tails_all(Compiler *c, int mi, int **out, int max) {
+  int n = yield_block_tails(c, mi, *out, max), *v = NULL;
+  while (n >= max) {
+    max *= 4;
+    v = sp_xrealloc(v, (size_t)max * sizeof *v);
+    n = yield_block_tails(c, mi, v, max);
+  }
+  if (v) *out = v;
+  return n;
+}
 /* Whether a yield-inlined method's block value type DIVERGES across its call
    sites (one caller's block returns int, another's an object): the shared
    accumulator that receives yield results must then hold a poly element (an
@@ -6413,16 +6425,17 @@ int yield_value_diverges(Compiler *c, int mi) {
      Compare the sites themselves instead: two that answer different types
      diverge whether or not a union exists for them. */
   {
-    int tails[32];
-    int nsite = yield_block_tails(c, mi, tails, 32);
+    int few[32], *tails = few, nsite = yield_block_tails_all(c, mi, &tails, 32), differ = 0;
     TyKind seen = TY_UNKNOWN; int have = 0;
-    for (int i = 0; i < nsite; i++) {
+    for (int i = 0; i < nsite && !differ; i++) {
       TyKind bt = tails[i] >= 0 ? infer_type(c, tails[i]) : TY_NIL;
       if (bt == TY_VOID) bt = TY_NIL;
       if (bt == TY_UNKNOWN) continue;
       if (!have) { seen = bt; have = 1; continue; }
-      if (bt != seen) return 1;
+      differ = bt != seen;
     }
+    if (tails != few) free(tails);
+    if (differ) return 1;
   }
   /* The blocks a super chain hands down reach the yield too: a child's
      `def m = super` entered with `{ 1 }` at one call and `{ "s" }` at

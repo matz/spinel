@@ -30,10 +30,18 @@ the program uses raises `NoMethodError` at the dispatch, and a computed
 `instance_variable_set` on a String raises `NotImplementedError` (see the
 instance variable rows below). `define_method` with a non-literal name, in a class body or a
 method body, and `Class.new` with a non-constant superclass are refused at
-compile time. In a `method_added` or `singleton_method_added` hook a call
-written as a statement compiles and raises `NotImplementedError` where it
-runs, so a hook that returns before the call builds and runs. `Class.new`
-and `Module.new` blocks that capture outer locals
+compile time. In a `method_added` or `singleton_method_added` hook that a class
+defines, or a singleton method that the same class makes one with `alias`, the
+call compiles, runs its arguments and raises `NotImplementedError` where it
+runs, so a hook that returns before the call builds and runs. In a hook that
+comes from an extended module, or that a subclass aliases from its parent's
+method, this holds for a call whose value is not used and that is not in a
+`class_eval` block. Still refused at compile time are the call in a hook made
+with `alias_method`, through `singleton_class`, by an alias of an alias, or by
+an alias in a module that a class extends; the call in a `class_eval` block, or
+with `&` of a Proc, in a hook that is itself made with `define_method` or
+`define_singleton_method`; and the call with `&` of a Proc that is not a
+literal. `Class.new` and `Module.new` blocks that capture outer locals
 are refused at compile time unless `--defer-refusals` is supplied.
 A successful compile does not establish CRuby-compatible behavior.
 Separately, `--defer-refusals` explicitly turns eligible compile-time

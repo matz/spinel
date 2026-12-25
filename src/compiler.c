@@ -766,6 +766,7 @@ void comp_free(Compiler *c) {
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);
+  free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
   for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }

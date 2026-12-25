@@ -6060,7 +6060,11 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     st[n++] = nt_new_node(nt, "SelfNode");
     int ys = ast_stmts(nt, st, n);
     int nm = ast_sym(nt, name);
-    int en = ast_call(nt, -1, "to_enum", ast_args(nt, &nm, 1));
+    /* (sized by the member count, as Struct's own is: the size argument desugar_to_enum_size_blocks,
+       which has run, makes of a size block) */
+    int ea[2] = { nm, nt_new_int(nt, cls->nmembers) };
+    int en = ast_call(nt, -1, "to_enum", ast_args(nt, ea, 2));
+    nt_node_set_int(nt, en, "te_size", 1);
     int ns = ast_stmts(nt, &en, 1);
     int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
     nt_node_set_ref(nt, el, "statements", ns);
@@ -13503,6 +13507,19 @@ static int rms_program_defines(Compiler *c, const char *nm) {
   }
   return 0;
 }
+/* Does an Array, Hash or Range receiver of fold call id find a method nm of
+   the program's: its class reopened, or a module it takes in? */
+static int rms_builtin_reopened(Compiler *c, int id, const char *nm) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0) return 0;
+  TyKind rt = infer_type(c, recv);
+  int core = ty_is_array(rt) || ty_is_obj_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH
+           : rt == TY_RANGE || rt == TY_FLOAT_RANGE ? CORE_RANGE : -1;
+  int k = core >= 0 ? comp_core_class(c, core) : -1;
+  if (core < 0) return 0;
+  int mi = k >= 0 ? call_target(c, id, k, nm, CT_METHODS, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].name && strncmp(c->scopes[mi].name, "__enum_", 7) != 0;
+}
 /* Is the fold call id's receiver one whose reduce/inject is the builtin's:
    an Array, a Hash, a Range, or an object of a class that defines no
    method of the name itself (Enumerable's, builtins/enumerable.rb)? */
@@ -13653,6 +13670,13 @@ static int rrs_hold_operator(Compiler *c, int id) {
   for (int i = base; i < nt->count; i++) c->nscope[i] = c->nscope[id];
   return 1;
 }
+/* A comparison `reduce` folds by: no fold emitter has one, so its Symbol
+   becomes a block as a method's name does */
+static int rms_compare_op(const char *s) {
+  static const char *const ops[] = { "==", "!=", "===", "<", "<=", ">", ">=", "<=>", NULL };
+  for (int i = 0; ops[i]; i++) if (sp_streq(s, ops[i])) return 1;
+  return 0;
+}
 static int desugar_reduce_method_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -13670,19 +13694,29 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     if (!nm || (!is_reduce_alias(nm))) continue;
     if (nt_int(nt, id, "rrs_pending", 0)) { changed |= rrs_hold_operator(c, id); continue; }
     /* (a reopened Enumerable's method is passed the Symbol too) */
-    if (nt_ref(nt, id, "block") >= 0 || an_enum_reopen_ran(c, id)) continue;
+    if (an_enum_reopen_ran(c, id)) continue;
+    /* (a `&:==`, where the arguments hold the seed alone) */
+    int ba = nt_ref(nt, id, "block");
+    const char *bsym = NULL;
+    if (ba >= 0) {
+      int ex = nt_kind(nt, ba) == NK_BlockArgumentNode ? nt_ref(nt, ba, "expression") : -1;
+      bsym = ex >= 0 && nt_kind(nt, ex) == NK_SymbolNode ? sym_static_value(c, ex) : NULL;
+      if (!bsym || !rms_compare_op(bsym)) continue;
+    }
     int argn = nt_ref(nt, id, "arguments");
     int an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
-    if (!av || an < 1 || an > 2) continue;
-    const char *sym = sym_static_value(c, av[an - 1]);
+    if (bsym ? an > 1 : !av || an < 1 || an > 2) continue;
+    const char *sym = bsym ? bsym : sym_static_value(c, av[an - 1]);
     if (!sym || !*sym) continue;
-    /* only an identifier-named method: operators keep their fold emitters */
-    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_'))
+    /* only an identifier-named method, or a comparison: the other operators keep their fold emitters */
+    if (!((sym[0] >= 'a' && sym[0] <= 'z') || (sym[0] >= 'A' && sym[0] <= 'Z') || sym[0] == '_') && !rms_compare_op(sym))
       continue;
+    if (rms_builtin_reopened(c, id, nm)) continue;
     int *own = sp_streq(nm, "reduce") ? &own_reduce : &own_inject;
     if (*own < 0) *own = rms_program_defines(c, nm);
     if (*own && !rms_builtin_receiver(c, id, nm)) {
+      if (bsym) continue;
       /* a boxed receiver: the owners' values keep the call, every other
          value's takes the block form (reduce_sym_split_by_owner) */
       int fold = reduce_sym_split_by_owner(c, id, nm);
@@ -13723,9 +13757,11 @@ static int desugar_reduce_method_symbol(Compiler *c) {
        call -- and its plain `yield` has no fold emitter's fallback for a
        symbol naming no real method (`[1, 2].inject(:nope)` must answer
        CRuby's NoMethodError, not fail the C build). See
-       desugar_builtin_enum_calls's carve-out. */
-    nt_node_set_int(nt, id, "sym_fold", 1);
-    reduce_keep_init(nt, id, argn, av, an);
+       desugar_builtin_enum_calls's carve-out. (A comparison is an operator
+       call like any the program writes, and its answer is of another type
+       than the elements, which that definition folds.) */
+    if (!rms_compare_op(sym)) nt_node_set_int(nt, id, "sym_fold", 1);
+    if (!bsym) reduce_keep_init(nt, id, argn, av, an);
     comp_stamp_scope_from(c, base, id);
     changed = 1;
   }
@@ -15964,6 +16000,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (nt_argv_has_splat(nt, argv, argc)) continue;
     int ci = const_node_class_index(c, recv);
+    int alias = (int)nt_int(nt, id, "alias_recv", 0);
     if (sp_streq(rn, "Array") && sp_streq(mn, "[]")) {
       if (ci >= 0 && call_target(c, id, ci, "[]", CT_CMETHOD, NULL) >= 0) continue;
       int els[64];
@@ -15974,7 +16011,9 @@ static int desugar_class_literal_ctors(Compiler *c) {
     }
     else if (sp_streq(rn, "Range") && sp_streq(mn, "new") && argc != 2 && argc != 3) {
       /* any other count: the arguments, then CRuby's ArgumentError. A
-         keyword hash may come out empty, so its count is the run time's. */
+         keyword hash may come out empty, so its count is the run time's.
+         (Through a constant alias the call stays, and raises as it runs.) */
+      if (alias) continue;
       if (ci >= 0 && cplan_user_new(c, id, ci) >= 0) continue;
       if (argc > 15 || nt_argv_has(nt, argv, argc, NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) continue;
       int body[16];
@@ -16036,6 +16075,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
           nt_node_set_ref(nt, rx, "right", rx_ep[1]);
           nt_range_set_excl(nt, rx, 1);
           int ri = nt_new_node(nt, "RangeNode");
+          if (alias) { nt_node_set_int(nt, rx, "alias_recv", 1); nt_node_set_int(nt, ri, "alias_recv", 1); }
           nt_node_set_ref(nt, ri, "left", ri_ep[0]);
           nt_node_set_ref(nt, ri, "right", ri_ep[1]);
           int ts = ast_stmts(nt, kws ? &ri : &rx, 1);
@@ -16070,6 +16110,7 @@ static int desugar_class_literal_ctors(Compiler *c) {
       nt_node_set_ref(nt, id, "left", lo);
       nt_node_set_ref(nt, id, "right", hi);
       if (excl) nt_range_set_excl(nt, id, 1);
+      if (alias) nt_node_set_int(nt, id, "alias_recv", 1);
     }
     else continue;
     changed = 1;
@@ -19510,6 +19551,9 @@ static int desugar_enum_method_recv(Compiler *c) {
        enumerator. (each_entry was already renamed to each upstream.) */
     if (c->classes[cid].is_struct && nt_ref(nt, id, "block") < 0 &&
         (sp_streq(nm, "each") || (sp_streq(nm, "each_entry") && !an_enum_reopen_serves(c, id, rt, nm)))) {
+      /* (an #each the program writes runs, and answers what it does) */
+      int em = sp_streq(nm, "each") ? call_target(c, id, cid, "each", CT_METHODS, NULL) : -1;
+      if (em >= 0 && !scope_is_struct_synth(c, em)) continue;
       if (an_interpose_recv_call(c, id, "__enum_to_a", -1) < 0) continue;
       /* the array's blockless #each yields the Enumerator; each_entry keeps its
          own name (array #each_entry with no block also materializes one) */
@@ -40971,15 +41015,16 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
     if (ymi < 0) return 0;
-    int tails[64];
+    int few[64], *tails = few, null = 0;
     /* a block's `next v` is one of its values too */
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
-    int n = yield_block_tails(c, ymi, tails, (int)(sizeof tails / sizeof tails[0]));
+    int n = yield_block_tails_all(c, ymi, &tails, 64);
     yield_block_tails_next = sv_ybn;
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
-    for (int i = 0; i < n; i++) if (nullable_int_value(c, tails[i])) return 1;
-    return 0;
+    for (int i = 0; i < n && !null; i++) null = nullable_int_value(c, tails[i]);
+    if (tails != few) free(tails);
+    return null;
   }
   /* `super` answers the ancestor's method, and a yielding one answers its
      block's value: a block written at the super (`super { nil }`,
@@ -57212,6 +57257,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
   lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
+  AN_STEP_V("desugar_builtin_class_alias_reads", desugar_builtin_class_alias_reads(c));   /* K = Range; K.new(1, 3) -> Range.new(1, 3) */
   lower_run(c, &lc, LW_THREAD_START);               /* Thread.start / .fork -> Thread.new */
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
@@ -57352,6 +57398,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_json_parse_core", desugar_json_parse_core(c));   /* JSON.parse(s[, core opts]) -> JSON.__parse_core(...) */
   AN_STEP_V("desugar_builtin_qualified_const_reads", desugar_builtin_qualified_const_reads(c));  /* include JSON; rescue ParserError -> JSON::ParserError */
   AN_STEP_V("desugar_builtin_reopen_self_calls", desugar_builtin_reopen_self_calls(c));  /* module-host half: module M mixed into one builtin class */
+  AN_STEP_V("desugar_exc_reopen_bare_calls", desugar_exc_reopen_bare_calls(c));  /* class KeyError; def go = helper -> self.helper, where a subclass defines it */
   lower_run(c, &lc, LW_BUILTIN_REOPEN_SELF_CALLS);  /* class Hash; def m = each {..} -> self.each (and spliced defs) */
   lower_run(c, &lc, LW_RESCUE_NONLOCAL_REF);        /* rescue => @e -> rescue => __rescue; @e = __rescue (ahead of the builtin ivars, which read the write) */
   AN_STEP_V("desugar_builtin_ivars", desugar_builtin_ivars(c));              /* reflective check, attr_*, and module-host ivars */
@@ -66242,6 +66289,25 @@ static void an_refresh_pre_seal_nodes(Compiler *c) {
   }
 }
 
+/* Mark the name of each `send(:name)` while it is still written, the names of
+   `send(:send, :name)` too: the direct call made of it leaves the Symbol
+   behind (md_conversion_touched). */
+static void an_note_sent_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *n = nt_str(nt, id, "name");
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    if (!n || !is_send_family(n)) continue;
+    for (int i = 0; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      if (k != NK_SymbolNode && k != NK_StringNode) break;
+      nt_node_set_int(nt, av[i], "sent_name", 1);
+      const char *v = nt_str(nt, av[i], k == NK_SymbolNode ? "value" : "content");
+      if (!v || !is_send_family(v)) break;
+    }
+  }
+}
+
 /* The ivars of the compiler's own namespace renamed out of the program's reach (ivar_compiler_private) */
 static void an_private_ivar_names(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -66261,6 +66327,7 @@ void analyze_program(Compiler *c) {
   g_join_c = c;
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);
+  an_note_sent_names(c);
   an_private_ivar_names(c);
   g_ty_obj_lca = obj_class_join;
   c->parsed_nodes = c->nt->count;

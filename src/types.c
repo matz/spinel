@@ -1035,6 +1035,8 @@ TyKind fold_accumulator_type(TyKind seed, TyKind value) {
   if (value != TY_UNKNOWN && value != TY_NIL && value != seed &&
       (ty_is_numeric(seed) || seed == TY_STRING || seed == TY_SYMBOL || seed == TY_BOOL))
     return TY_POLY;
+  /* (nor an Array's or a Hash's a comparison's answer) */
+  if (value == TY_BOOL && (ty_is_array(seed) || ty_is_hash(seed))) return TY_POLY;
   return seed;
 }
 

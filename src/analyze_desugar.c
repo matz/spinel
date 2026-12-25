@@ -37199,6 +37199,140 @@ static int chk_destructure_first(Compiler *c, const int *tv, int tn) {
   if (tn < 2 || comp_ntype(c, tv[1]) != TY_NIL) return -1;
   return chk_class_of(comp_ntype(c, tv[0])) ? tv[0] : -1;
 }
+static int md_conversion_name(const char *n) {
+  return n && (sp_streq(n, "to_a") || sp_streq(n, "to_ary") || sp_streq(n, "method_missing"));
+}
+/* Is node `id` a statement of the body of a class that is not MatchData nor
+   one above it, so that what it does there cannot reach a MatchData? */
+static int md_in_other_class(Compiler *c, const int *par, int id) {
+  const NodeTable *nt = c->nt;
+  int p = par[id];
+  while (p >= 0 && nt_kind(nt, p) == NK_StatementsNode) p = par[p];
+  if (p < 0 || nt_kind(nt, p) != NK_ClassNode) return 0;
+  int cp = nt_ref(nt, p, "constant_path");
+  const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+  return cn && !sp_streq(cn, "MatchData") && !is_object_base_name(cn);
+}
+/* The constant names used other than as the argument of an include or a
+   prepend of another class, sorted: noted in one pass, so that each module
+   with a to_a or to_ary is one lookup. */
+typedef struct { const char **names; int n, built, const_get; } MdUsed;
+static int md_name_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+static void md_note_used(Compiler *c, const int *par, MdUsed *u) {
+  const NodeTable *nt = c->nt;
+  u->built = 1;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  for (int i = 0; i < cnt && !u->const_get; i++) {
+    const char *n = nt_str(nt, ids[i], "name");
+    u->const_get = n && sp_streq(n, "const_get");
+  }
+  static const NodeKind refs[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  int cap = 0;
+  for (int w = 0; w < 2; w++) {
+    ids = nt_nodes_of_kind(nt, refs[w], &cnt);
+    for (int i = 0; i < cnt; i++) {
+      const char *n = nt_str(nt, ids[i], "name");
+      if (!n) continue;
+      int a = par[ids[i]], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+      if (a >= 0 && nt_kind(nt, a) == NK_ModuleNode && nt_ref(nt, a, "constant_path") == ids[i]) continue;
+      const char *cn = call >= 0 ? nt_str(nt, call, "name") : NULL;
+      if (cn && nt_ref(nt, call, "receiver") < 0 && (sp_streq(cn, "include") || sp_streq(cn, "prepend")) &&
+          md_in_other_class(c, par, call)) continue;
+      if (u->n == cap) u->names = sp_xrealloc(u->names, sizeof *u->names * (size_t)(cap = cap ? 2 * cap : 16));
+      u->names[u->n++] = n;
+    }
+  }
+  if (u->n) qsort(u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+}
+/* Is module ci only ever named by an include or a prepend of another class? */
+static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
+  const char *mn = c->classes[ci].name;
+  /* (a nested module's class is named A__Hooks, a constant read of it Hooks) */
+  for (const char *p; mn && (p = strstr(mn, "__")) && p[2];) mn = p + 2;
+  if (!u->built) md_note_used(c, par, u);
+  if (u->const_get) return 0;
+  return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+}
+/* May a MatchData's to_ary or to_a be other than the builtin's? A def of one
+   of the names (or method_missing) in a module, a singleton, MatchData, or
+   (but to_a, which MatchData's own precedes) Object; or a literal of one,
+   as define_method, alias and undef name it, outside `&:to_a` and
+   respond_to?. */
+static int md_conversion_touched(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  MdUsed used = { NULL, 0, 0, 0 };
+  int hit = 0;
+  for (int s = 0; s < c->nscopes && !hit; s++) {
+    int def = c->scopes[s].def_node;
+    if (def < 0 || nt_kind(nt, def) != NK_DefNode || ext_def_in_builtins(nt, def)) continue;
+    const char *n = nt_str(nt, def, "name");
+    if (!md_conversion_name(n)) continue;
+    int r = nt_ref(nt, def, "receiver"), k = c->scopes[s].class_id;
+    if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) hit = 1;
+    if (r >= 0 || c->scopes[s].is_cmethod) continue;
+    const char *cn = k >= 0 ? c->classes[k].name : "Object";
+    if (is_object_base_name(cn) || sp_streq(cn, "Kernel")) {
+      if (!sp_streq(n, "to_a")) hit = 1;
+    }
+    else if (sp_streq(cn, "MatchData") ||
+             (comp_class_is_module(c, &c->classes[k]) && !md_module_elsewhere(c, par, k, &used))) hit = 1;
+  }
+  free(used.names);
+  if (hit) return 1;
+  int cnt = 0;
+  const int *ids = nt_nodes_of_kind(nt, NK_SingletonClassNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "expression");
+    if (e < 0 || nt_kind(nt, e) == NK_SelfNode) continue;
+    /* (a class or module's singleton is not a MatchData's, MatchData's own included: its methods are the class's) */
+    if (!nt_is_const_ref_kind(nt_kind(nt, e)) || const_node_class_index(c, e) < 0) return 1;
+  }
+  char *asked = sp_xcalloc((size_t)nt->count + 1, 1);
+  ids = nt_nodes_of_kind(nt, NK_BlockArgumentNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    int e = nt_ref(nt, ids[i], "expression");
+    if (e >= 0) asked[e] = 1;
+  }
+  ids = nt_nodes_of_kind(nt, NK_CallNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    const char *n = nt_str(nt, ids[i], "name");
+    int an = 0; const int *av = nt_call_args(nt, ids[i], &an);
+    /* (asked or called by name, unless the program's own method takes it) */
+    if (n && an > 0 && (sp_streq(n, "respond_to?") || (sp_streq(n, "method") && !an_user_defines_method(c, n)))) asked[av[0]] = 1;
+  }
+  if (!an_user_defines_method(c, "send") && !an_user_defines_method(c, "public_send") &&
+      !an_user_defines_method(c, "__send__")) {
+    static const NodeKind sent[] = { NK_SymbolNode, NK_StringNode };
+    for (int w = 0; w < 2; w++) {
+      ids = nt_nodes_of_kind(nt, sent[w], &cnt);
+      for (int i = 0; i < cnt; i++)
+        if (nt_int(nt, ids[i], "sent_name", 0)) asked[ids[i]] = 1;
+    }
+  }
+  /* (an alias in another class names its own methods) */
+  ids = nt_nodes_of_kind(nt, NK_AliasMethodNode, &cnt);
+  for (int i = 0; i < cnt; i++) {
+    if (!md_in_other_class(c, par, ids[i])) continue;
+    int nn = nt_ref(nt, ids[i], "new_name"), on = nt_ref(nt, ids[i], "old_name");
+    if (nn >= 0) asked[nn] = 1;
+    if (on >= 0) asked[on] = 1;
+  }
+  int touched = 0;
+  ids = nt_nodes_of_kind(nt, NK_SymbolNode, &cnt);
+  /* (a builtins/ file's are the compiler's own) */
+  for (int i = 0; i < cnt && !touched; i++)
+    touched = !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "value")) && !ext_def_in_builtins(nt, ids[i]);
+  ids = nt_nodes_of_kind(nt, NK_StringNode, &cnt);
+  for (int i = 0; i < cnt && !touched; i++)
+    touched = !asked[ids[i]] && md_conversion_name(nt_str(nt, ids[i], "content")) && !ext_def_in_builtins(nt, ids[i]);
+  free(asked);
+  return touched;
+}
+
 /* At an implicit-conversion site whose value is statically of a builtin
    class whose conversion hook the program redefines in a reopening, where
    the conversion would answer as if the hook were not there: a splat
@@ -37206,6 +37340,13 @@ static int chk_destructure_first(Compiler *c, const int *tv, int tn) {
    `&` (to_proc) or a `**` (to_hash). Refused at compile time. Defining the
    hook, calling it, respond_to? and the conversions that do call it stay. */
 void refuse_conv_hook_sites(Compiler *c) {
+  /* Kernel#Array of a MatchData does not call the program's to_ary or to_a:
+     it raises where it runs (an Object#to_a is behind MatchData's own).
+     Where the program may change either another way, the MatchData is
+     wrapped as any value without them. */
+  const char *own = conv_hook_owner("MatchData", "to_a");
+  c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
+                    : md_conversion_touched(c) ? 2 : 0;
   if (!chk_n) return;
   const NodeTable *nt = c->nt;
   int cnt = 0;

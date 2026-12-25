@@ -6242,6 +6242,33 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+/* Whether a run-time name is one of the top-level constants CRuby defines at
+   boot (String, Comparable, ARGV, Errno: the names the arms of
+   desugar_dynamic_const_get_arms take from comp_wellknown_const_at and
+   is_builtin_toplevel_const). A const_get's arms hold only those the program
+   writes, so one it does not is the miss's: there a NotImplementedError
+   names it, not the NameError of a constant CRuby does not have. */
+static void cgtl_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
+  (void)c; (void)ud;
+  buf_printf(proto, "static SP_UNUSED SP_NOINLINE int sp_pd_%s(const char *n);\n", fname);
+  buf_printf(def, "/* a top-level constant CRuby defines at boot, by a run-time name */\nstatic int sp_pd_%s(const char *n) {\n"
+                  "  static const char *const names[] = {", fname);
+  int nw = 0;
+  while (comp_wellknown_const_at(nw)) nw++;
+  for (int w = 0; w < nw; w++) { buf_puts(def, " \""); emit_c_escaped(def, comp_wellknown_const_at(w)); buf_puts(def, "\","); }
+  for (int w = 0; ; w++) {
+    const BuiltinClass *br = builtin_class_at(w);
+    if (!br) break;
+    if (!br->name || !is_builtin_toplevel_const(br->name)) continue;
+    int dup = 0;
+    for (int k = 0; k < nw && !dup; k++) dup = sp_streq(comp_wellknown_const_at(k), br->name);
+    if (!dup) { buf_puts(def, " \""); emit_c_escaped(def, br->name); buf_puts(def, "\","); }
+  }
+  buf_puts(def, " \"Errno\" };\n"
+                "  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(n, names[i])) return 1;\n"
+                "  return 0;\n}\n");
+}
+
 int g_cget_cls = -1;
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -6436,6 +6463,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   /* (a path, "Outer::NOPE", is named as it was written: its first segment
      is read from the top, as the arms read it) */
   buf_printf(b, "else if (strstr(_t%d, \"::\")) sp_raise_cls(\"NameError\", sp_sprintf(\"uninitialized constant %%s\", _t%d)); else", t, t);
+  /* (a builtin top-level name the program never writes, which a lookup reaching Object's finds in CRuby: cgtl_make) */
+  if (argc == 1 && !(rk >= 0 && class_below_object(c, rk)))
+    buf_printf(b, " if (sp_pd_%s(_t%d)) sp_raise_cls(\"NotImplementedError\", sp_sprintf(\"const_get of %%s, a builtin constant "
+                  "the program does not name, is not supported\", _t%d)); else", pd_helper(c, "cgtopname", cgtl_make, NULL), t, t);
   /* (inline, as the arms read the class) */
   if (cm > 0) { char kn[24]; snprintf(kn, sizeof kn, "_k%d", kv); emit_const_missing_arms(c, id, kn, tr, b); }
   if (ts >= 0)

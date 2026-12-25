@@ -20555,8 +20555,9 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
       for (int a = k; a >= 0 && a < c->nclasses && !found; a = c->classes[a].parent)
         for (int j = 0; j < seeded.n && !found; j++)
           found = seeded.cls[j] == a && sp_streq(seeded.nm[j], ci->ivars[iv]);
-      /* (written on some paths alone, `@v = 1..2 if on`, it is nil after the others) */
-      if (!found || !new_sets_ivar(c, k, ci->ivars[iv]) || allocated_without(c, k, ci->ivars[iv]))
+      /* (written on some paths alone, `@v = 1..2 if on`, it is nil after the others: a Symbol's slot, made nil, needs
+         no box for it) */
+      if (!found || (ci->ivar_types[iv] != TY_SYMBOL && !new_sets_ivar(c, k, ci->ivars[iv])) || allocated_without(c, k, ci->ivars[iv]))
         nil_write_note(w, k, ci->ivars[iv]);
     }
   }

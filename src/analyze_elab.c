@@ -9291,7 +9291,6 @@ static int lr_opaque_defines(LoadRecord *r, int k) {
   return 0;
 }
 static int lr_defs_of_name_define(Compiler *c, const char *name, int *def);
-static int lr_stmt_repeats(const LoadRecord *r, const NodeTable *nt, LoadPoint p);
 /* Does a call of `name` on class cls (its singleton when sg) at p run a
    method of the program's that may define or write something: any one
    it may find but a def whose body does neither (lr_body_defines)? 0 when
@@ -9316,6 +9315,15 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
   return o == ELAB_YES && d && (d->kind == LR_READER || d->kind == LR_WRITER) ? LR_OPAQUE_WRITES : LR_OPAQUE_DEFINES;
 }
 
+/* Does lookup surely find a method of the program for `name` on class cls (its singleton side, unless sg) or, for a
+   bare call, on main? */
+static int lr_finds_def(Compiler *c, int cls, int sg, int bare, const char *name, LoadPoint p) {
+  const LrDef *d = NULL;
+  int o = sg ? ELAB_NO : lr_search(c, cls, 1, name, -1, p, 0, 0, &d, 0);
+  if (o == ELAB_NO && bare) o = lr_search(c, LR_MAIN, 0, name, -1, p, 0, 0, &d, 0);
+  return o == ELAB_YES;
+}
+
 /* Does call `node` on class cls (in its singleton when sg) run code the
    record cannot follow: a send of a computed or a builtin's name, an eval of a String, or a method of the
    program that may define or write something (lr_runs_defining), called
@@ -9331,38 +9339,29 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   LoadPoint p = elab_point_of(c, node);
   int bare = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
   /* (a send of a name the tree spells is a call of it, where a def of the program's answers it; a send in between
-     that the receiver defines, `__send__(:send, :m)`, runs that def and not `m`; when receiver lookup is unsure,
-     account for both a program-defined send and forwarding to the next name) */
-  int sent = is_send_family(nm), ac = 0, pre = 0, pre_def = 0;
+     that the program defines, `__send__(:send, :m)`, runs that def and not `m`. Where the record cannot tell that the
+     class has that send, another class's of the name does not answer for it: the name it sends may run as well) */
+  int sent = is_send_family(nm), ac = 0, def = 0, o = 0;
   const int *av = sent ? call_args(nt, node, &ac) : NULL;
-  for (int a = 0; nm && is_send_family(nm); a++) {
-    if (lr_named(c, nm)) {
-      if (sg || elab_name_body_held(c, nm, cls)) return LR_OPAQUE_DEFINES;
-      if (!c->lrec->recorded &&
-          (p.region != 0 || p.seq < 0 || c->lrec->st[p.seq].kept || lr_stmt_repeats(c->lrec, nt, p)))
-        return LR_OPAQUE_DEFINES;
-      int r = lr_search(c, cls, 1, nm, -1, p, 0, 0, NULL, 0);
-      int t = r == ELAB_NO && bare ? lr_search(c, LR_MAIN, 0, nm, -1, p, 0, 0, NULL, 0) : ELAB_NO;
-      if (r != ELAB_UNKNOWN && t != ELAB_UNKNOWN) break;
-      int ion = lr_runs_defining(c, cls, 1, nm, p, &pre_def);
-      int itop = bare ? lr_runs_defining(c, LR_MAIN, 0, nm, p, &pre_def) : 0;
-      pre = lr_most(pre, ion > itop ? ion : itop);
-      if (pre == LR_OPAQUE_DEFINES) return LR_OPAQUE_DEFINES;
+  for (int a = 0;; a++) {
+    if (!nm || (is_eval_exec_family(nm) && (sent || nt_ref(nt, node, "block") < 0))) return LR_OPAQUE_DEFINES;
+    int sends = is_send_family(nm);
+    if (!sends || lr_named(c, nm)) {
+      o = lr_most(o, sg ? 0 : lr_runs_defining(c, cls, 1, nm, p, &def));
+      if (bare) o = lr_most(o, lr_runs_defining(c, LR_MAIN, 0, nm, p, &def));
+      if (!sends || lr_finds_def(c, cls, sg, bare, nm, p)) break;
     }
     nm = a < ac ? vis_arg_name(nt, av[a]) : NULL;
   }
-  if (!nm || (is_eval_exec_family(nm) && (sent || nt_ref(nt, node, "block") < 0))) return LR_OPAQUE_DEFINES;
-  int def = 0, on = sg ? 0 : lr_runs_defining(c, cls, 1, nm, p, &def), top = bare ? lr_runs_defining(c, LR_MAIN, 0, nm, p, &def) : 0;
   /* (the block of a call that runs a def of the program's, which may
      yield it or pass it on: what it may do, read where it is written, as a
      method body's call reads it among its parts. A Symbol's block is one
      by then, a call of the Symbol's name. Any other block passed, a value
      the record does not follow, may define) */
-  int o = on > top ? on : top, blk = nt_ref(nt, node, "block");
+  int blk = nt_ref(nt, node, "block");
   if (sent) lr_follow(c->lrec, cls);
   if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
-  o = lr_most(o, pre);
-  if (o != LR_OPAQUE_DEFINES && (def || pre_def) && blk >= 0)
+  if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
   return o;
 }

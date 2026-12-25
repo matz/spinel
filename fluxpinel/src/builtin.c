@@ -689,8 +689,8 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       if (!strcmp(name, "to_h")) { *out = sp_box_obj(sp_PolyPolyHash_new(), SP_BUILTIN_POLY_POLY_HASH); return 1; }
     }
     /* String#to_s answers the String itself, so a change to it shows */
-    if (!strcmp(name, "to_s")) { *out = fx_is_string(r) ? r : sp_poly_to_s_box(r); return 1; }
-    if (!strcmp(name, "inspect")) { *out = sp_box_str_new(sp_str_dup(sp_poly_inspect(r))); return 1; }
+    if (!strcmp(name, "to_s")) { *out = fx_is_string(r) ? r : fx_display_builtin(r, 't'); return 1; }
+    if (!strcmp(name, "inspect")) { *out = fx_display_builtin(r, 'i'); return 1; }
     /* the value that a Hash key hashes by; it differs from CRuby's numbers.
        A row of the table (Regexp, MatchData) comes first. */
     if (!strcmp(name, "hash")) {
@@ -2022,11 +2022,11 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
 /* p v to the object that $stdout holds: its write takes the inspect and a
    newline, or each of them when it is a write of the program, as CRuby
    calls a write of one argument. */
-static void fx_p_to(sp_RbVal so, sp_RbVal v) {
+static void fx_p_to(sp_RbVal so, sp_RbVal v, int pp) {
   sp_RbVal line[2] = { sp_box_nil(), sp_box_nil() };
   SP_GC_ROOT_RBVAL(line[0]);
   SP_GC_ROOT_RBVAL(line[1]);
-  line[0] = sp_box_str_new(sp_str_dup(sp_poly_inspect(v)));
+  line[0] = sp_box_str_new(sp_str_dup(pp ? sp_pp_inspect(v) : sp_poly_inspect(v)));
   line[1] = fx_new_string((const uint8_t *)"\n", 1);
   if (fx_is_fx_object(so)) {
     fx_send(so, "write", 1, &line[0]);
@@ -2406,15 +2406,16 @@ static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) 
   }
   /* pp prints as p does: Fluxpinel does not wrap a wide value */
   if (!strcmp(name, "p") || !strcmp(name, "pp")) {
+    const int pp = name[1] == 'p';
     if (fx_gvar_stdout(&so)) {
       SP_GC_ROOT_RBVAL(so);
-      for (int i = 0; i < argc; i++) fx_p_to(so, argv[i]);
+      for (int i = 0; i < argc; i++) fx_p_to(so, argv[i], pp);
     } else {
       /* the write of a line can wait (a full pipe), so it runs with no
          walker lock; the text is rooted, as a lock on its way back can
          collect */
       for (int i = 0; i < argc; i++) {
-        const char *s = sp_poly_inspect(argv[i]);
+        const char *s = pp ? sp_pp_inspect(argv[i]) : sp_poly_inspect(argv[i]);
         SP_GC_ROOT_STR(s);
         FX_UNLOCKED(sp_puts_str_line(s));
       }

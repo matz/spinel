@@ -679,6 +679,20 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
      the other end and lets the other green threads run meanwhile, so the
      walker lock is given up for its time (FX_UNLOCKED); the handle is the
      receiver, which the caller's frame roots. */
+  /* reopen(obj) where obj has to_io: the IO it gives, ahead of a path */
+  if (FX_IS("reopen") && argc == 1 && !fx_is_io(argv[0]) &&
+      sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_io")), sp_box_bool(0)))) {
+    sp_RbVal to = fx_send(argv[0], "to_io", 0, NULL);
+    SP_GC_ROOT_RBVAL(to);
+    /* a to_io that gives nil leaves the argument to the path branch */
+    if (to.tag != SP_TAG_NIL) {
+      if (!fx_is_io(to))
+        sp_raise_cls("TypeError", sp_sprintf("can't convert %s to IO (%s#to_io gives %s)", fx_class_of(argv[0])->name,
+                                             fx_class_of(argv[0])->name, fx_class_of(to)->name));
+      *out = fx_send(r, "reopen", 1, &to);
+      return 1;
+    }
+  }
   if (FX_IS("reopen") && (argc == 1 || argc == 2) && !fx_is_io(argv[0])) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);

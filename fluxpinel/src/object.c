@@ -760,6 +760,7 @@ static FxClass *fx_builtin(const char *name) {
      and Errno, whose classes (Errno::ENOENT) the runtime names: an id of
      its own below the table too */
   if (!id && (!strcmp(name, "Process") || !strcmp(name, "GC") || !strcmp(name, "Errno") || !strcmp(name, "Marshal") ||
+              !strcmp(name, "FileTest") ||
               !strcmp(name, "Fcntl") || !strcmp(name, "File::Constants"))) {
     FxClass *c = fx_class_alloc(FX_EXC_CLS_BASE - L.nbuiltins, fx_name_dup(name), 1, NULL, NULL);
     fx_push_class(&L.builtins, &L.nbuiltins, &L.builtins_cap, c);
@@ -826,7 +827,7 @@ static void fx_kernel_const_names(const FxClass *k, sp_PolyArray *a);
    (Thread::Mutex), the ones that fx_builtin makes by name, and the
    classes of the kernel. */
 static void fx_builtin_const_names(sp_PolyArray *a) {
-  static const char *const more[] = { "Process", "GC", "Errno", "Marshal", "Encoding", "Method", "UnboundMethod",
+  static const char *const more[] = { "Process", "GC", "Errno", "Marshal", "FileTest", "Encoding", "Method", "UnboundMethod",
                                       "Queue", "SizedQueue", "Mutex", "ConditionVariable", "LoadError",
                                       "NoMemoryError", "SystemStackError", NULL };
   for (int i = 0; i < FX_NBUILTIN_CLASSES; i++)

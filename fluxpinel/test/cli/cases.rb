@@ -90,15 +90,20 @@ CLI_CASES = [
   { args: ["--irb", "-f", "--nocolorize", "--noprompt"],
     stdin: "IRB::RelineInputMethod.new(IRB::RegexpCompletor.new).rdoc_ri_driver.nil?\n",
     env: { "HOME" => Dir.tmpdir }, out: /^true\n+\z/ },
-  # a syntax and a call that Fluxpinel does not have raise in a session,
-  # and stop a program
+  # a syntax and a call that Fluxpinel does not have raise, in a session and
+  # in a program, which can rescue the error
   { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "undef :\"a\#{1}\"\n[1].member?(1) { 2 }\n1 + 1\n",
     env: { "HOME" => Dir.tmpdir },
     out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Array#member\? \(NotImplementedError\).*^2\n+\z/m },
-  { args: ["-e", "[1].member?(1) { 2 }"], out: /\A\z/, status: 2 },
+  { args: ["-e", "[1].member?(1) { 2 }"], out: /\A\z/, status: 1,
+    stderr: /unsupported block for the builtin Array#member\? \(NotImplementedError\)/ },
+  { args: ["-e", "begin; [1].member?(1) { 2 }; rescue NotImplementedError => e; puts e.message; end; puts :after"],
+    out: /\Afluxpinel: unsupported block for the builtin Array#member\?\nafter\n\z/ },
+  { args: ["-e", "require 'monitor'; begin; [1].member?(1) { 2 }; rescue NotImplementedError; puts :gap; end; puts :after"],
+    out: /\Agap\nafter\n\z/ },
   # a method of the program in Object is ahead of the one of Kernel, and its block is not dropped
-  { args: ["-e", "class Object; def frozen? = yield; end; p 'a'.frozen? { 1 }"], out: /\A\z/, status: 2 },
-  { args: ["-e", "def itself = yield; p 1.itself { 1 }"], out: /\A\z/, status: 2 },
+  { args: ["-e", "class Object; def frozen? = yield; end; p 'a'.frozen? { 1 }"], out: /\A\z/, status: 1 },
+  { args: ["-e", "def itself = yield; p 1.itself { 1 }"], out: /\A\z/, status: 1 },
   { args: ["-e", "class Object; def upcase = yield; end; p 'a'.upcase { 1 }"], out: /\A"A"\n\z/ },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
@@ -254,6 +259,6 @@ CLI_CASES = [
   # a plain Time would be the wrong data
   *["def _dump(l) = ''", "def self._load(s) = now"].map do |hook|
     { args: ["-e", "class A < Time; #{hook}; end; Marshal.dump(A.at(0))"],
-      out: /\A\z/, status: 2, stderr: /unsupported Marshal of A, a Time subclass with/ }
+      out: /\A\z/, status: 1, stderr: /unsupported Marshal of A, a Time subclass with/ }
   end,
 ].freeze

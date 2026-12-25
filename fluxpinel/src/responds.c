@@ -347,15 +347,17 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
 }
 
 /* Whether CRuby can have the method mn on r: a public builtin method, a
-   private method of Kernel, or any method after a require of a feature
-   or of a value whose class has no row (the table cannot tell). A miss of
-   such a method is a gap of Fluxpinel, not NoMethodError. */
+   private method of Kernel, or any method of a value whose class has no
+   row (the table cannot tell). The rows list the methods that a feature
+   adds. A miss of such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  /* an object of a class of the program: a required feature gives it no
-     method that the lookup of the program does not find */
-  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
-  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
-  return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
+  if (fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  if (r.tag == SP_TAG_CLASS || fx_is_fx_object(r)) {
+    /* a native class with no row, or an object of one, comes from a feature */
+    const FxClass *k = r.tag == SP_TAG_CLASS ? fx_class_value(r) : fx_class_of(r);
+    return fx_feature_loaded && k && k->native && !k->native_sub && !fx_native_has_row(k);
+  }
+  return !fx_rs_row(sp_poly_class_name(r));
 }
 
 /* The names that CRuby has on a core class and the rows do not list: those

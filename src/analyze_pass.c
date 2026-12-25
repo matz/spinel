@@ -12675,6 +12675,8 @@ int *method_caps_boxed(Compiler *c, int *out_n) {
   return out;
 }
 
+static int kwh_brings_other_key(Compiler *c, int kwh);
+static int widen_kwrest_any_key(Compiler *c, Scope *m, int node);
 static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
   const NodeTable *nt = c->nt;
   Scope *m = &c->scopes[mi];
@@ -12688,6 +12690,10 @@ static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
     if (ty_is_nil_or_void(at)) at = TY_POLY;
     if (lv_widen(p, at)) changed = 1;
   }
+  /* (a keyword hash of a key that is no Symbol, `m.call("k" => 7)`, reaches the wrapper's `**` as a call's does) */
+  int kwh = argc > 0 ? nt_argv_kwh(nt, argv, argc) : -1;
+  if (kwh >= 0 && m->kwrest_idx >= 0 && kwh_brings_other_key(c, argv[argc - 1]))
+    changed |= widen_kwrest_any_key(c, m, argv[argc - 1]);
   return changed;
 }
 

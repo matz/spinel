@@ -18877,8 +18877,10 @@ static int dsend_drop_vis_block(Compiler *c) {
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
       int blk = nt_ref(nt, id, "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      /* (a send of the program's own may run it) */
-      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i])) continue;
+      /* (a send, or a method named as a word, of the program's own may run it) */
+      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i]) || send_any_class_owns(c, id, sends[i]) ||
+          send_any_class_owns(c, id, "private") || send_any_class_owns(c, id, "public") || send_any_class_owns(c, id, "protected"))
+        continue;
       nt_node_set_ref(nt, id, "block", -1);
       if (dedit_edit_call(c, id) == DEDIT_VIS) changed = 1;
       else nt_node_set_ref(nt, id, "block", blk);

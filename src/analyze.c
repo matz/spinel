@@ -46184,39 +46184,44 @@ int an_operand_must_run(Compiler *c, int a) {
 }
 static void desugar_diverging_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count;
+  int n0 = nt->count, again = 0;
   /* (each rewrite takes away a call and operands that never run: the facts
      the plan's answer to cplan_kernel_diverges reads stand for the pass,
      where gathering them again after each one walked the whole program) */
   cplan_hold_self_only_facts(c, 1);
-  for (int id = 0; id < n0; id++) {
-    if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
-    int an = nt_ref(nt, id, "arguments"), n = 0, k = -1;
-    const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
-    for (int i = 0; i < n && k < 0; i++) {
-      if (nt_kind(nt, av[i]) == NK_SplatNode) break;
-      if (cplan_kernel_diverges(c, av[i], -1, -1)) k = i;
+  /* (a call taken away may itself be the operand of one already passed, `1 + f(throw :t)`, which then never runs either) */
+  do {
+    again = 0;
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) continue;
+      int an = nt_ref(nt, id, "arguments"), n = 0, k = -1;
+      const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
+      for (int i = 0; i < n && k < 0; i++) {
+        if (nt_kind(nt, av[i]) == NK_SplatNode) break;
+        if (cplan_kernel_diverges(c, av[i], -1, -1)) k = i;
+      }
+      if (k < 0) continue;
+      int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
+      if (!st) continue;
+      if (recv >= 0 && an_operand_must_run(c, recv)) st[ns++] = recv;
+      /* (the operands run in order) */
+      for (int i = 0; i < k; i++) if (an_operand_must_run(c, av[i])) st[ns++] = av[i];
+      st[ns++] = av[k];
+      /* (one after it that holds a def, `def m`, `(def m; end)`, is never made, as a def written after a raise: kept as the dead
+         statement it is, so the method it would make stays one that no call finds defined) */
+      for (int i = k + 1; i < n; i++) if (nt_subtree_has_kind(nt, av[i], NK_DefNode)) st[ns++] = av[i];
+      int s = ast_stmts(nt, st, ns);
+      free(st);
+      nt_node_set_type(nt, id, "ParenthesesNode");
+      nt_node_set_ref(nt, id, "body", s);
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "block", -1);
+      comp_grow_node_arrays(c);
+      c->nscope[s] = c->nscope[id];
+      again = 1;
     }
-    if (k < 0) continue;
-    int *st = malloc(sizeof(int) * (size_t)(n + 2)), ns = 0, recv = nt_ref(nt, id, "receiver");
-    if (!st) continue;
-    if (recv >= 0 && an_operand_must_run(c, recv)) st[ns++] = recv;
-    /* (the operands run in order) */
-    for (int i = 0; i < k; i++) if (an_operand_must_run(c, av[i])) st[ns++] = av[i];
-    st[ns++] = av[k];
-    /* (one after it that holds a def, `def m`, `(def m; end)`, is never made, as a def written after a raise: kept as the dead
-       statement it is, so the method it would make stays one that no call finds defined) */
-    for (int i = k + 1; i < n; i++) if (nt_subtree_has_kind(nt, av[i], NK_DefNode)) st[ns++] = av[i];
-    int s = ast_stmts(nt, st, ns);
-    free(st);
-    nt_node_set_type(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", s);
-    nt_node_set_ref(nt, id, "receiver", -1);
-    nt_node_set_ref(nt, id, "arguments", -1);
-    nt_node_set_ref(nt, id, "block", -1);
-    comp_grow_node_arrays(c);
-    c->nscope[s] = c->nscope[id];
-  }
+  } while (again);
   cplan_hold_self_only_facts(c, 0);
 }
 

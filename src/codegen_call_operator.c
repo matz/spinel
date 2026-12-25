@@ -975,7 +975,14 @@ static int emit_nil_recv_arms(Compiler *c, const NodeTable *nt, const char *name
   if (name) {
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
       if (T[i].argc != argc || !sp_streq(T[i].m, name)) continue;
-      buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
+      /* an interpolated pattern is compiled ahead of the statement: the receiver runs ahead of it */
+      if (argc == 1 && g_pre && nt_kind(nt, argv[0]) == NK_InterpolatedRegularExpressionNode) {
+        Buf rv; memset(&rv, 0, sizeof rv); emit_expr_for_effect(c, recv, &rv);
+        emit_indent(g_pre, g_indent); buf_printf(g_pre, "(void)(%s);\n", rv.p ? rv.p : "0");
+        free(rv.p);
+        buf_puts(b, "((void)(0");
+      }
+      else { buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); }
       switch (T[i].op) {
         case NIL_CONST0:
           buf_printf(b, "), %s)", T[i].val);

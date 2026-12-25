@@ -58813,18 +58813,37 @@ static void od_operand(NodeTable *nt, int a, int *st, int *ns) {
   }
   st[(*ns)++] = a;
 }
+/* The raise of a call with no body for the method. With cnt, the local that counts the elements of the call's splats,
+   it is made where they are want: `raise(...) if cnt == want` */
+static int od_no_body(NodeTable *nt, int id, const char *cnt, int want) {
+  int ea[2] = { od_top_const(nt, "ArgumentError"), ast_str(nt, "tried to create Proc object without a block") };
+  int er = fwd_new_call(nt, -1, "raise", -1);
+  nt_node_set_ref(nt, er, "arguments", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, er, "kernel_recv", 1);
+  nt_mark_builtin_call(nt, er);
+  if (!cnt) return er;
+  int eq = fwd_new_call(nt, ast_lvar_read(nt, cnt), "==", ast_int(nt, want));
+  nt_mark_builtin_call(nt, eq);
+  return mm_if_call(nt, id, eq, er, nt_new_node(nt, "NilNode"), NULL);
+}
+/* The Array of a splat, evaluated, as the statement that counts its elements: `cnt = [*x].size`, `cnt = cnt + ...` */
+static int od_splat_count(NodeTable *nt, int ary, const char *cnt, int first) {
+  int n = fwd_new_call(nt, ary, "size", -1);
+  nt_mark_builtin_call(nt, n);
+  if (!first) {
+    n = fwd_new_call(nt, ast_lvar_read(nt, cnt), "+", n);
+    nt_mark_builtin_call(nt, n);
+  }
+  return ast_lvar_write(nt, cnt, n);
+}
 /* `&expr` as `proc(&expr)`, which converts it as the call does and raises for nil; where a method argument comes first,
-   nil is taken: `(t = expr; proc(&t) unless t.nil?)` */
-static void od_block_operand(NodeTable *nt, int id, int blk, int has_body, int *st, int *ns) {
+   nil is taken: `(t = expr; proc(&t) unless t.nil?)`, or, where a splat may hold that argument (cnt), raises as
+   od_no_body has it */
+static void od_block_operand(NodeTable *nt, int id, int blk, int has_body, const char *cnt, int want, int *st, int *ns) {
   int ex = nt_ref(nt, blk, "expression"), nil = ex >= 0 && nt_kind(nt, ex) == NK_NilNode;
-  if (ex < 0 || nt_kind(nt, ex) == NK_SymbolNode || nt_kind(nt, ex) == NK_LambdaNode || (nil && has_body)) return;
+  if (ex < 0 || nt_kind(nt, ex) == NK_SymbolNode || nt_kind(nt, ex) == NK_LambdaNode || (nil && has_body && !cnt)) return;
   if (nil) {
-    int ea[2] = { od_top_const(nt, "ArgumentError"), ast_str(nt, "tried to create Proc object without a block") };
-    int er = fwd_new_call(nt, -1, "raise", -1);
-    nt_node_set_ref(nt, er, "arguments", ast_args(nt, ea, 2));
-    nt_node_set_int(nt, er, "kernel_recv", 1);
-    nt_mark_builtin_call(nt, er);
-    st[(*ns)++] = er;
+    st[(*ns)++] = od_no_body(nt, id, cnt, want);
     return;
   }
   char tn[48];
@@ -58840,7 +58859,7 @@ static void od_block_operand(NodeTable *nt, int id, int blk, int has_body, int *
   if (has_body) {
     int isnil = fwd_new_call(nt, ast_lvar_read(nt, tn), "nil?", -1);
     nt_mark_builtin_call(nt, isnil);
-    pr = mm_if_call(nt, id, isnil, nt_new_node(nt, "NilNode"), pr, NULL);
+    pr = mm_if_call(nt, id, isnil, cnt ? od_no_body(nt, id, cnt, want) : nt_new_node(nt, "NilNode"), pr, NULL);
   }
   st[(*ns)++] = pr;
 }
@@ -58890,10 +58909,18 @@ int desugar_object_definers(Compiler *c) {
       }
       if (!od_self_is_object(&f, id) || own[q] == 1) continue;
       int *st = sp_xmalloc(sizeof(int) * (size_t)(an + 3)), ns = 0, base = nt->count, blk = nt_ref(nt, id, "block");
-      int has_body = an - at > 1;   /* (a splat may hold it) */
-      for (int k = at; k < an; k++) has_body |= nt_kind(nt, av[k]) == NK_SplatNode;
-      for (int k = at; k < an; k++) od_operand(nt, av[k], st, &ns);
-      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) od_block_operand(nt, id, blk, has_body, st, &ns);
+      int nsplat = 0, seen = 0;
+      for (int k = at; k < an; k++) nsplat += nt_kind(nt, av[k]) == NK_SplatNode;
+      int plain = an - at - nsplat, has_body = plain > 1 || nsplat > 0;   /* (a splat may hold it) */
+      char cn[48];
+      snprintf(cn, sizeof cn, "__od_cnt_%d", id);
+      const char *cnt = nsplat > 0 && plain < 2 ? cn : NULL;
+      for (int k = at; k < an; k++) {
+        od_operand(nt, av[k], st, &ns);
+        if (cnt && nt_kind(nt, av[k]) == NK_SplatNode) st[ns - 1] = od_splat_count(nt, st[ns - 1], cnt, !seen++);
+      }
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) od_block_operand(nt, id, blk, has_body, cnt, 1 - plain, st, &ns);
+      else if (blk < 0 && (cnt || plain == 1)) st[ns++] = od_no_body(nt, id, cnt, 1 - plain);
       int self = nt_new_node(nt, "SelfNode"), kl = fwd_new_call(nt, self, "class", -1);
       int msg = ast_str(nt, "can't modify frozen ");
       msg = fwd_new_call(nt, msg, "+", fwd_new_call(nt, kl, "to_s", -1));

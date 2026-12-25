@@ -361,6 +361,8 @@ struct LoadRecord {
   long opened;               /* LrHist.open is of this many entries (lr_open_make), -1 for none made */
   long lated;                /* LrVers.late is of this many entries (lr_late_make), -1 for none made */
   long parted;               /* LrHist.parted is of this many entries (lr_part_make), -1 for none made */
+  char *prepended;   /* per class: is it a module a class or a module prepends, or one such a module brings (lr_mod_prepended)? */
+  int nprepended, prepended_at;
   int *late_refl, nlate_refl, clate_refl;   /* (history, node) pairs: a method list or a presence reader that may meet the history before its first version runs (lr_late_make), which a late accessor asks of (lr_hist_late_accessor) */
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
@@ -31552,6 +31554,31 @@ static int lr_super_capture_name(Compiler *c, const LrHist *h) {
          lr_refl_has(r->refl_capt, r->nrefl_capt, h->name) || an_aliases_name(c, h->name, NULL);
 }
 
+static void lr_mark_prepended(Compiler *c, int m, int depth) {
+  LoadRecord *r = c->lrec;
+  if (m < 0 || m >= r->nprepended || r->prepended[m] || depth > lr_chain_bound(c)) return;
+  r->prepended[m] = 1;
+  const LrClass *k = m + 1 < r->ncls ? &r->cls[m + 1] : NULL;
+  for (int i = 0; k && i < k->nmix; i++)
+    if (k->mix[i].kind == LR_INCLUDE || k->mix[i].kind == LR_PREPEND) lr_mark_prepended(c, elab_mixin_module(c, &k->mix[i]), depth + 1);
+}
+/* Does some class or module prepend module m, itself or with one that brings it? Its accessors stand in front of the
+   class's own methods, where the class's accessor tables answer behind them: they are methods of their own, which the
+   prepend copies as it does its defs. */
+static int lr_mod_prepended(Compiler *c, int m) {
+  LoadRecord *r = c->lrec;
+  if (r->nprepended != c->nclasses || r->prepended_at != r->nentries) {
+    r->prepended = sp_xrealloc(r->prepended, (size_t)(c->nclasses > 0 ? c->nclasses : 1));
+    memset(r->prepended, 0, (size_t)c->nclasses);
+    r->nprepended = c->nclasses;
+    r->prepended_at = r->nentries;
+    for (int x = 0; x < r->ncls; x++)
+      for (int i = 0; i < r->cls[x].nmix; i++)
+        if (r->cls[x].mix[i].kind == LR_PREPEND) lr_mark_prepended(c, elab_mixin_module(c, &r->cls[x].mix[i]), 0);
+  }
+  return m >= 0 && m < r->nprepended && r->prepended[m];
+}
+
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
   LoadRecord *r = c->lrec;
@@ -31579,10 +31606,11 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
        whose entry raises there as a def's does) */
     int late = lr_hist_late_accessor(c, h);
     int conv = lr_hist_conv_reader(h);
+    int front = !h->b && lr_mod_prepended(c, h->a);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
-      int only = !(mixed || word || cond || late || conv || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
+      int only = !(mixed || word || cond || late || conv || front || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
       if (only && (h->b || comp_class_is_module(c, &c->classes[h->a]))) continue;
       if (only && !sp_strset_has(&captured, h->name) && !(parents && lr_super_capture_name(c, h))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
@@ -32008,6 +32036,7 @@ int elab_inst_attr_late(Compiler *c, int cls, const char *name) {
   if (r && r->recorded && cls >= 0 && sp_streq(name, "to_ary")) return 1;
   const LrHist *h = r && r->recorded && cls >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
   if (!h) return 0;
+  if (lr_mod_prepended(c, cls)) return 1;
   lr_late_make(c);
   return lr_hist_late_accessor(c, h);
 }
@@ -33097,7 +33126,7 @@ void elab_free(Compiler *c) {
   for (int i = 0; i < r->cn_name.n; i++) free((char *)r->cn_name.key[i]);
   anh_free(&r->cn_name); anh_free(&r->cn_leaf); free(r->cn_cls);
   for (int i = 0; i < r->cfirst.n; i++) free(r->cfirst_cs[i].st);
-  anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl);
+  anh_free(&r->cfirst); free(r->cfirst_cs); free(r->late_refl); free(r->prepended);
   free(r->plan.st); free(r->plan.at); free(r->plan.bits); free(r->plan_par); for (int i = 0; i < r->npar_gone; i++) free(r->par_gone[i]); free(r->par_gone); free(r->up); free(r->kd); free(r->kd_root_ids);
   free(r->plan.rend); free(r->plan.rinst); free(r->plan.ext); free(r->plan.extix); free(r->plan.rentry); free(r->plan.rmade);
   for (int i = 0; i < r->nnames; i++) free(r->names[i]);

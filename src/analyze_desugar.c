@@ -19059,7 +19059,9 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   for (const char *p = anc; p && *p;) {
     size_t l; const char *next = core_ancestor_step(p, &l);
     if (l == 6 && !strncmp(p, "Object", 6)) break;
-    core_own_methods_each(p, l, dsend_add_core_public, &cx);
+    /* (a class value's are not: undef_method and its like, refused as a call, would refuse the send) */
+    if (!(l == 5 && !strncmp(p, "Class", 5)) && !(l == 6 && !strncmp(p, "Module", 6)))
+      core_own_methods_each(p, l, dsend_add_core_public, &cx);
     p = next;
   }
   const char *pcls[] = { bcls, "Object", is_num ? "Numeric" : NULL, is_enum ? "Enumerable" : NULL };

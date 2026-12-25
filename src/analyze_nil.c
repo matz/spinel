@@ -642,7 +642,8 @@ static int nf_derefs(Compiler *c, int n, const char *nm, int depth) {
   switch (nt_kind(nt, n)) {
   case NK_CallNode: {
     int r = nt_ref(nt, n, "receiver");
-    const char *cn = nt_str(nt, n, "name");
+    /* (as written: nil answers to_a, not the walk put ahead of it) */
+    const char *cn = cplan_call_name(nt, n);
     if (r >= 0 && cn && !nt_safe_nav(nt, n) && nf_is_read_of(nt, r, nm) &&
         nt_kind(nt, nt_paren_single(nt, r)) == NK_LocalVariableReadNode &&
         comp_ntype(c, r) != TY_SYMBOL && !is_nil_method(cn) &&

@@ -18714,6 +18714,7 @@ static int enum_stream_rename(Compiler *c, int id, int cid) {
     if (ready <= 0) return ready < 0;
   }
   nt_node_set_str(nt, id, "enum_stream_from", nt_str(nt, id, "name"));
+  an_keep_written_name(nt, id, id);
   nt_node_set_str(nt, id, "name", hname);
   nt_set_ignore_visibility(nt, id, 1);
   return 1;
@@ -19467,6 +19468,7 @@ static int desugar_io_enum_via_each(Compiler *c) {
       nt_node_set_str(nt, each, "io_enum_of", nm);
       /* (`f&.map { }` asks a nil handle for no each: nil is what the outer `&.` tests) */
       if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, each, 1);
+      an_keep_written_name(nt, each, id);
       nt_node_set_ref(nt, id, "receiver", each);
       nt_node_set_int(nt, id, "io_enum_each", 1);
       comp_grow_node_arrays(c);

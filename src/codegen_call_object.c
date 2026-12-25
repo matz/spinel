@@ -1002,6 +1002,24 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
       }
       int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+      /* a `next` in the body ends the block with its value: the body runs in
+         the do {} while (0) its `continue` leaves, its value into a box */
+      if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
+        int tr = ++g_tmp;
+        char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
+        emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tr, "sp_box_nil()", "\n");
+        emit_block_value_into(c, nblk, trb, 1, BV_DEST_DEFAULT, g_indent);
+        view_pop(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
+        cg_self_unbind(sv_sb);
+        g_cg.self.ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
+        if (call_result.kind == RK_BOXED || ty_is_untyped(call_result.as_ty)) buf_puts(b, trb);
+        else if (call_result.opt_producer) emit_unbox_nilable_repr(c, call_result, trb, b);
+        else emit_unbox_repr(c, call_result, trb, b);
+        return 1;
+      }
       emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
         view_pop(c, nsnap);
@@ -1863,7 +1881,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
   }
   if (recv >= 0 && (repr_as_ty(c, recv) == TY_RANGE || repr_as_ty(c, recv) == TY_FLOAT_RANGE ||
-                   repr_as_ty(c, recv) == TY_STR_RANGE) &&
+                   repr_as_ty(c, recv) == TY_STR_RANGE || repr_as_ty(c, recv) == TY_REGEX) &&
       emit_builtin_op_stage(c, id, recv, repr_as_ty(c, recv), name, 1, b)) return 1;
   /* freeze / frozen? on an array set/read the struct's frozen flag: builtin-op
      rows of the same stage (builtin_ops.c) */
@@ -3374,6 +3392,19 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
   /* A documented limit is reported before anything else looks at the call:
      otherwise an earlier arm reports it as a generic gap (or, for a bare
      `binding`, as a NameError) and the specific message never runs. */
+  /* (the arm a value's `v.new` takes for Class or Module, desugar_class_value_record_builders: the value may be neither) */
+  if (nt_int(nt, id, "cvr_arm", 0)) {
+    const CallPlan lim = cplan_refuse(c, id);
+    int cnew = cplan_class_new(c, id, NULL);
+    if ((lim.dispatch == CP_REFUSE && lim.rfrom == CRF_LIMIT) || cnew == CNEW_MIXED || cnew == CNEW_REFUSED) {
+      TyKind lt = repr_as_ty(c, id);
+      buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"spinel: "); emit_c_escaped(b, lim.dispatch == CP_REFUSE && lim.rfrom == CRF_LIMIT ? lim.msg
+                                          : "Class.new or Module.new on a held class is not supported here (see docs/limitations.md)");
+      buf_printf(b, "\"); %s; })", repr_of(c, id).kind == RK_BOXED || lt == TY_POLY || ty_is_unknown_or_void(lt) ? "sp_box_nil()"
+                                                                                       : default_value_from_compiler(c, lt));
+      return 1;
+    }
+  }
   if (diagnose_unsupported_call(c, id)) return 1;
   /* A blank-slate instance (class X < BasicObject) answers only BasicObject's
      own methods and the user's: everything else is CRuby's NoMethodError, and

@@ -2274,11 +2274,9 @@ int an_regex_local_lit(Compiler *c, int read) {
   if (!lv || lv->is_param || lv->is_block_param) return -1;
   const int *par = nt_parents((NodeTable *)nt);
   int found = -1, first = -1;
-  for (int k = 0; k < nt->count; k++) {
+  for (int k = an_local_stores_first(c, nm); k >= 0; k = an_local_stores_next(c, nm, k)) {
     NodeKind kk = nt_kind(nt, k);
-    if (!nt_is_lvar_write_kind(kk)) continue;
-    const char *kn = nt_str(nt, k, "name");
-    if (!kn || !sp_streq(kn, nm) || comp_scope_of(c, k) != sc) continue;
+    if (comp_scope_of(c, k) != sc) continue;
     int v = kk == NK_LocalVariableWriteNode ? nt_ref(nt, k, "value") : -1;
     if (v < 0 || nt_kind(nt, v) != NK_RegularExpressionNode) return -1;
     int up = par[k], owner = up >= 0 ? par[up] : -1;
@@ -2400,7 +2398,7 @@ static void cn_insert_sorted(int id, int k) {
   int cur;
   if (id - first <= last - id) {
     cur = first;
-    while (cur >= 0 && cur < id) cur = g_cn_next[cur];
+    while (cur >= 0 && cur < id) { NT_WORK(); cur = g_cn_next[cur]; }
     /* insert before cur */
     int p = g_cn_prev[cur];
     g_cn_prev[id] = p; g_cn_next[id] = cur;
@@ -2409,7 +2407,7 @@ static void cn_insert_sorted(int id, int k) {
   }
   else {
     cur = last;
-    while (cur >= 0 && cur > id) cur = g_cn_prev[cur];
+    while (cur >= 0 && cur > id) { NT_WORK(); cur = g_cn_prev[cur]; }
     /* insert after cur */
     int nx = g_cn_next[cur];
     g_cn_prev[id] = cur; g_cn_next[id] = nx;
@@ -2445,12 +2443,13 @@ int an_calls_named_first(Compiler *c, const char *name) {
   }
   if (watched && g_cn_built_clean && nt->count >= g_cn_cnt &&
       (edited == NT_LOW_UNCHANGED || (edited >= 0 && g_cn_napplied == 0 && nt->nstr_swaps == 0))) {
-    if (edited >= 0) {
-      const char *nm = nt_kind(nt, edited) == NK_CallNode ? nt_str(nt, edited, "name") : NULL;
+    for (int i = 0; edited >= 0 && i < nt->nlow_ids; i++) {
+      int e = nt->low_ids[i];
+      const char *nm = nt_kind(nt, e) == NK_CallNode ? nt_str(nt, e, "name") : NULL;
       int k = nm ? cn_bucket_get(nm) : -1;
-      if (k != g_cn_bucket[edited]) {
-        cn_unlink(edited);
-        cn_insert_sorted(edited, k);
+      if (k != g_cn_bucket[e]) {
+        cn_unlink(e);
+        cn_insert_sorted(e, k);
       }
     }
     if (g_cn_napplied > 0 && (g_cn_swap_ver != nt->str_swap_ver || nt->count > g_cn_cnt))
@@ -2496,7 +2495,9 @@ int an_calls_named_first(Compiler *c, const char *name) {
     g_cn_prev = sp_xmalloc(sizeof(int) * (size_t)nn);
     g_cn_bucket = sp_xmalloc(sizeof(int) * (size_t)nn);
     for (int id = 0; id < nn; id++) g_cn_next[id] = g_cn_prev[id] = g_cn_bucket[id] = -1;
-    for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) cn_add(nt, id);
+    int ncall = 0;
+    const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &ncall);
+    for (int i = 0; i < ncall; i++) cn_add(nt, calls[i]);
     g_cn_nt = nt; g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
     g_cn_cnt = nt->count; g_cn_built_clean = nt->nstr_swaps == 0; g_cn_napplied = 0;
     nt_low_watch((NodeTable *)nt);
@@ -2667,49 +2668,80 @@ int an_calls_named_if(Compiler *c, int (*pred)(const char *), int n0, int **out)
   return cn_collect(c, NULL, pred, n0, out);
 }
 
-/* The LocalVariableWriteNodes of each name, ascending, rebuilt whenever the
-   node table changes, as the calls above are. Resolving a Method-typed local
-   walked every write of the program per read (method_recv_node), once per
-   call site a bound builtin wrapper counts (bam_call_argc). */
-static ANameHash g_lw_names;
-static int *g_lw_first, *g_lw_next, g_lw_cap;
-static const NodeTable *g_lw_nt;
-static unsigned g_lw_ver;
-static int g_lw_cnt = -1;
-int an_local_writes_named_first(Compiler *c, const char *name) {
-  const NodeTable *nt = c->nt;
-  if (!name) return -1;
-  if (g_lw_nt != nt || g_lw_ver != nt->version || g_lw_cnt != nt->count) {
-    anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);
-    free(g_lw_first); free(g_lw_next);
-    g_lw_cap = 64;
-    g_lw_first = sp_xmalloc(sizeof(int) * (size_t)g_lw_cap);
-    g_lw_next = sp_xmalloc(sizeof(int) * (size_t)(nt->count > 0 ? nt->count : 1));
-    int *last = sp_xmalloc(sizeof(int) * (size_t)g_lw_cap);
-    for (int id = comp_kind_first(c, NK_LocalVariableWriteNode); id >= 0; id = comp_kind_next(c, id)) {
-      const char *nm = nt_str(nt, id, "name");
-      if (!nm) continue;
-      g_lw_next[id] = -1;
-      int k = anh_find(&g_lw_names, nm);
-      if (k < 0) {
-        anh_add(&g_lw_names, nm); k = g_lw_names.n - 1;
-        if (k >= g_lw_cap) {
-          g_lw_cap *= 2;
-          g_lw_first = sp_xrealloc(g_lw_first, sizeof(int) * (size_t)g_lw_cap);
-          last = sp_xrealloc(last, sizeof(int) * (size_t)g_lw_cap);
-        }
-        g_lw_first[k] = id;
-      }
-      else g_lw_next[last[k]] = id;
-      last[k] = id;
-    }
-    free(last);
-    g_lw_nt = nt; g_lw_ver = nt->version; g_lw_cnt = nt->count;
-  }
-  int k = anh_find(&g_lw_names, name);
-  return k >= 0 ? g_lw_first[k] : -1;
+/* The LocalVariableWriteNodes of each name, ascending ([0]), and the other
+   writes and targets of a local ([1]). Rebuilt when one it holds is renamed or
+   retyped (lvw_low_ver); one made since is added. Resolving a Method-typed
+   local walked every write of the program per read (method_recv_node), once
+   per call site a bound builtin wrapper counts (bam_call_argc). */
+static struct {
+  ANameHash names;
+  int *first[2], *last[2], cap;   /* by name */
+  int *next, ncap, cnt;           /* by node */
+  const NodeTable *nt;
+  unsigned ver;
+} g_lw;
+static void lw_free(void) {
+  anh_free(&g_lw.names);
+  for (int q = 0; q < 2; q++) { free(g_lw.first[q]); free(g_lw.last[q]); }
+  free(g_lw.next);
+  memset(&g_lw, 0, sizeof g_lw);
 }
-int an_local_writes_named_next(int id) { return (id >= 0 && id < g_lw_cnt) ? g_lw_next[id] : -1; }
+static void lw_sync(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (g_lw.nt != nt || g_lw.ver != nt->lvw_low_ver || nt->lvw_mark != g_lw.cnt || g_lw.cnt > nt->count) lw_free();
+  if (g_lw.nt && g_lw.cnt == nt->count) return;
+  SP_VEC_ENSURE(g_lw.next, g_lw.ncap, nt->count, 256);
+  for (int id = g_lw.cnt; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *nm = nt_is_lvar_write_kind(k) ? nt_str(nt, id, "name") : NULL;
+    g_lw.next[id] = -1;
+    if (!nm) continue;
+    int q = k != NK_LocalVariableWriteNode, h = anh_find(&g_lw.names, nm);
+    if (h < 0) {
+      anh_add(&g_lw.names, nm); h = g_lw.names.n - 1;
+      if (h >= g_lw.cap) {
+        g_lw.cap = g_lw.cap ? g_lw.cap * 2 : 64;
+        for (int s = 0; s < 2; s++) {
+          g_lw.first[s] = sp_xrealloc(g_lw.first[s], sizeof(int) * (size_t)g_lw.cap);
+          g_lw.last[s] = sp_xrealloc(g_lw.last[s], sizeof(int) * (size_t)g_lw.cap);
+        }
+      }
+      for (int s = 0; s < 2; s++) g_lw.first[s][h] = g_lw.last[s][h] = -1;
+    }
+    if (g_lw.last[q][h] >= 0) g_lw.next[g_lw.last[q][h]] = id;
+    else g_lw.first[q][h] = id;
+    g_lw.last[q][h] = id;
+  }
+  g_lw.nt = nt; g_lw.ver = nt->lvw_low_ver; g_lw.cnt = nt->lvw_mark = nt->count;
+}
+static int lw_first(Compiler *c, int other, const char *name) {
+  if (!name) return -1;
+  lw_sync(c);
+  int k = anh_find(&g_lw.names, name);
+  return k >= 0 ? g_lw.first[other][k] : -1;
+}
+int an_local_writes_named_first(Compiler *c, const char *name) { return lw_first(c, 0, name); }
+int an_local_writes_named_next(int id) { return (id >= 0 && id < g_lw.cnt) ? g_lw.next[id] : -1; }
+/* See analyze_internal.h. */
+int an_local_stores_first(Compiler *c, const char *name) {
+  int w = lw_first(c, 0, name), o = lw_first(c, 1, name);
+  return w >= 0 ? w : o;
+}
+int an_local_stores_next(Compiler *c, const char *name, int id) {
+  if (nt_kind(c->nt, id) != NK_LocalVariableWriteNode) return g_lw.next[id];
+  int w = g_lw.next[id];
+  return w >= 0 ? w : lw_first(c, 1, name);
+}
+int an_place_under(Compiler *c, int n, int root) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = n; p >= 0; p = par[p]) {
+    if (nt->par_nref[p] > 1) return -1;
+    if (p == root) return 1;
+    if (p != n && nt_is_scope_owner_kind(nt_kind(nt, p))) return 0;
+  }
+  return 0;
+}
 
 int str_in(const char *s, const char *const *set) {
   if (!s) return 0;
@@ -8295,6 +8327,60 @@ int is_method_obj_call(Compiler *c, int node) {
    chain it took (-1 for main's or none) and its side (1: the class
    methods), as an alias's owner is asked (method_obj_alias_owner) and a
    Method of a copy renders the class (method_obj_from_class). */
+/* The object a method node's chain was bound to: the argument of the nearest `bind` (or bind_call) on it, a
+   local written once followed to its value; -1 where there is none */
+static int method_bound_object(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  for (int n = node, hops = 0; n >= 0 && hops < 32; hops++) {
+    if (nt_kind(nt, n) == NK_LocalVariableReadNode) {
+      const char *vn = nt_str(nt, n, "name");
+      const Scope *sc = comp_scope_of(c, n);
+      int val = -1, writes = 0;
+      for (int w = an_local_writes_named_first(c, vn); w >= 0; w = an_local_writes_named_next(w)) {
+        const char *wn = nt_str(nt, w, "name");
+        if (comp_scope_of(c, w) != sc || !wn || !vn || !sp_streq(wn, vn)) continue;
+        val = nt_ref(nt, w, "value");
+        writes++;
+      }
+      n = writes == 1 ? val : -1;
+      continue;
+    }
+    if (nt_kind(nt, n) != NK_CallNode) break;
+    const char *nm = nt_str(nt, n, "name");
+    int argc = 0;
+    const int *av = call_args(nt, n, &argc);
+    if (nm && argc >= 1 && (sp_streq(nm, "bind") || sp_streq(nm, "bind_call"))) return av[0];
+    if (!nm || (!sp_streq(nm, "call") && !sp_streq(nm, "[]") && !sp_streq(nm, "super_method") &&
+                !sp_streq(nm, "unbind") && !nt_name_is(nt, n, SYM_DUP) && !nt_name_is(nt, n, SYM_CLONE)))
+      break;
+    n = nt_ref(nt, n, "receiver");
+  }
+  return -1;
+}
+/* A module's method that calls super runs, bound to an object of a class the module is mixed into, as that
+   class's copy: the module's own body has no superclass to reach */
+int method_bound_copy(Compiler *c, int node, int mi) {
+  const NodeTable *nt = c->nt;
+  if (mi < 0) return mi;
+  const Scope *m = &c->scopes[mi];
+  if (m->is_cmethod || m->class_id < 0 || m->def_node < 0 || !comp_class_is_module(c, &c->classes[m->class_id])) return mi;
+  int obj = method_bound_object(c, node);
+  if (obj < 0) return mi;
+  TyKind t = infer_type(c, obj);
+  if (!ty_is_object(t) || !(nt_subtree_has_kind(nt, m->def_node, NK_SuperNode) ||
+                            nt_subtree_has_kind(nt, m->def_node, NK_ForwardingSuperNode))) return mi;
+  /* (a module that defines the name again leaves the capture's version with no copy to tell it by) */
+  for (int i = 0; i < c->nscopes; i++)
+    if (i != mi && c->scopes[i].class_id == m->class_id && !c->scopes[i].is_cmethod && sp_streq(c->scopes[i].name, m->name)) return mi;
+  for (int k = ty_object_class(t); k >= 0; k = c->classes[k].parent)
+    for (int i = 0; i < c->nscopes; i++) {
+      const Scope *s = &c->scopes[i];
+      if (s->class_id == k && s->def_node == m->def_node && !s->is_cmethod && s->origin_module_ci == m->class_id + 1 &&
+          sp_streq(s->name, m->name))   /* (a copy a later include keeps as a shadow is not emitted for a bound call) */
+        return i;
+    }
+  return mi;
+}
 static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   const NodeTable *nt = c->nt;
   int k = -1, side = 0;
@@ -8305,6 +8391,7 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   if (node >= 0 && nt_kind(nt, node) == NK_CallNode && nt_name_is(nt, node, SYM_SUPER_METHOD)) {
     int imn = method_recv_node(c, nt_ref(nt, node, "receiver"));
     int mi = imn >= 0 ? method_obj_lookup(c, imn, NULL, NULL) : -1;
+    mi = method_bound_copy(c, nt_ref(nt, node, "receiver"), mi);
     return mi >= 0 ? cplan_super_method_target(c, mi) : -1;
   }
   const char *sym = method_sym_arg(c, node);
@@ -8390,7 +8477,11 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     if (ss && ss->is_cmethod && ss->class_id >= 0) { k = ss->class_id, side = 1; goto found; }
   }
   TyKind rt = infer_type(c, recv);
-  if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
+  if (ty_is_object(rt)) {
+    k = ty_object_class(rt);
+    if (cplan_missing_method(c, node, k)) return -1;
+    goto found;
+  }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     /* `Outer::Mod.method(:m)` names the class by its last segment, as every
@@ -10699,7 +10790,7 @@ int respond_to_literal_shape(const NodeTable *nt, int id) {
   const int *av = nt_kind(nt, id) == NK_CallNode && is_respond_to_name(nt_str(nt, id, "name")) &&
                   (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) ? call_args(nt, id, &ac) : NULL;
   NodeKind ak = ac == 2 ? nt_kind(nt, av[1]) : NK_FalseNode;
-  return av && (ac == 1 || ac == 2) && nt_kind(nt, av[0]) == NK_SymbolNode && (ak == NK_TrueNode || ak == NK_FalseNode);
+  return av && (ac == 1 || ac == 2) && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) && (ak == NK_TrueNode || ak == NK_FalseNode);
 }
 /* See analyze_internal.h. */
 int respond_to_cells_shape(const NodeTable *nt, int id) {
@@ -11475,12 +11566,7 @@ void analyze_util_caches_free(const Compiler *c) {
     free(g_ba_ids); g_ba_ids = NULL;
     g_ba_n = 0; g_ba_cnt = -1; g_ba_ver = 0; g_ba_edits = 0; g_ba_nt = NULL;
   }
-  if (g_lw_nt == c->nt) {
-    anh_free(&g_lw_names); memset(&g_lw_names, 0, sizeof g_lw_names);
-    free(g_lw_first); free(g_lw_next);
-    g_lw_first = g_lw_next = NULL;
-    g_lw_cap = 0; g_lw_nt = NULL; g_lw_ver = 0; g_lw_cnt = -1;
-  }
+  if (g_lw.nt == c->nt) lw_free();
   if (g_lzw_nt == c->nt) {
     anh_free(&g_lzw_names); memset(&g_lzw_names, 0, sizeof g_lzw_names);
     g_lzw_nt = NULL; g_lzw_ver = 0; g_lzw_cnt = -1;
@@ -13596,6 +13682,13 @@ static int dedit_vis_values(Compiler *c, int v) {
 /* See analyze.h. */
 int dedit_vis_any(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id) == DEDIT_VIS) return 1;
+  return 0;
+}
+int dedit_undef_any(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    int kind = dedit_edit_call(c, id);
+    if (kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) return 1;
+  }
   return 0;
 }
 int dedit_edit_used(Compiler *c) {

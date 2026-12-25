@@ -272,6 +272,7 @@ typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int 
 void sp_bm_cap_scan(void *p);
 void sp_method_proc_scan(void *p);
 sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args);
+sp_int sp_method_proc_entry(void *cap, sp_int argc, sp_int *args);
 sp_Proc *sp_method_to_proc(sp_BoundMethod *m);
 void sp_BoundMethod_scan(void *p);
 
@@ -535,6 +536,14 @@ static inline const char *sp_bm_unbind_ident(const sp_BoundMethod *m) {
   s[n] = 0;
   return s;
 }
+/* Is the receiver whose whole box cell keeps the one u holds in the self slot itself? One receiver is kept either way,
+   by the type it was bound with: an object is its pointer, whose class the slot may not know, and another value its
+   tag and payload. */
+static inline sp_bool sp_bm_cell_same(const sp_BoundMethod *cell, const sp_BoundMethod *u) {
+  sp_RbVal x = sp_bm_self_boxed(cell);
+  if (x.tag == SP_TAG_OBJ) return u->self_kind == SP_BM_SELF_OBJ && x.v.p == u->self;
+  return sp_bm_recv_same(x, sp_bm_self_boxed(u));
+}
 /* Method#== / #eql? / #equal? and the Hash-key compare: the same bound receiver
    and the same target -- one fn, or one builtin method (ident). A class
    method has no fn (0), so its name tells it apart; an alias of a def shares
@@ -549,21 +558,27 @@ static inline sp_bool sp_bm_same(const sp_BoundMethod *x, const sp_BoundMethod *
     return !x->definition && !y->definition && !x->ident && !y->ident &&
            sp_bm_target_fn(x) == sp_bm_target_fn(y) && sp_bm_target_self(x) == sp_bm_target_self(y);
   if (x->held != y->held) return x->held ? sp_bm_cross_same(x, y) : sp_bm_cross_same(y, x);
+  int cells = x->held ? 0 : (x->self_kind == SP_BM_SELF_RBVAL) + (y->self_kind == SP_BM_SELF_RBVAL);
+  if (cells == 1) {
+    if (!(x->self_kind == SP_BM_SELF_RBVAL ? sp_bm_cell_same(x, y) : sp_bm_cell_same(y, x))) return 0;
+  }
+  /* (nil is held as an object's NULL: nil and the Integer 0 are two receivers) */
+  if (!x->held && !cells && !x->self && !y->self && (x->self_kind == SP_BM_SELF_INT) != (y->self_kind == SP_BM_SELF_INT)) return 0;
   /* (a Boolean receiver is held as 1 or 0 with no reference: false and the
      Integer 0 under one method, object_id, are two receivers) */
-  if (!x->held && (x->self_kind == SP_BM_SELF_BOOL) != (y->self_kind == SP_BM_SELF_BOOL)) return 0;
+  if (!x->held && !cells && (x->self_kind == SP_BM_SELF_BOOL) != (y->self_kind == SP_BM_SELF_BOOL)) return 0;
   /* (a Symbol receiver is held as its id: :a, id 0, and the Integer 0 under
      object_id are two receivers) */
-  if (!x->held && (x->self_kind == SP_BM_SELF_SYM) != (y->self_kind == SP_BM_SELF_SYM)) return 0;
+  if (!x->held && !cells && (x->self_kind == SP_BM_SELF_SYM) != (y->self_kind == SP_BM_SELF_SYM)) return 0;
   /* An id-boxed class has a NULL self word, just like nil or integer zero,
      but its identity is kept in self_cls. */
-  if (!x->held && (x->self_kind == SP_BM_SELF_CLASS) != (y->self_kind == SP_BM_SELF_CLASS)) return 0;
+  if (!x->held && !cells && (x->self_kind == SP_BM_SELF_CLASS) != (y->self_kind == SP_BM_SELF_CLASS)) return 0;
   if (x->held) {
     /* the receivers are the elements of two holders, equal as CRuby's
        Method#== reads them: one value (an immediate's bits, or one object) */
     if (!sp_bm_held_recv_same(x->self, y->self)) return 0;
   }
-  else if (x->self_kind == SP_BM_SELF_RBVAL && y->self_kind == SP_BM_SELF_RBVAL) {
+  else if (cells == 2) {
     /* two cells of one receiver value are different addresses: the boxes
        inside them carry the receiver (a Float's bits) to compare */
     if (!sp_bm_recv_same(sp_bm_self_boxed(x), sp_bm_self_boxed(y))) return 0;
@@ -573,7 +588,7 @@ static inline sp_bool sp_bm_same(const sp_BoundMethod *x, const sp_BoundMethod *
        what tells one class's Method from another's */
     if (x->self != y->self || x->self_cls != y->self_cls) return 0;
   }
-  else if (x->self != y->self) return 0;
+  else if (!cells && x->self != y->self) return 0;
   if (x->definition || y->definition)
     return x->definition && y->definition && x->definition->id == y->definition->id;
   if (x->ident || y->ident) return x->ident && y->ident && strcmp(x->ident, y->ident) == 0;
@@ -600,7 +615,8 @@ static inline sp_int sp_bm_hash(const sp_BoundMethod *m) {
      one its function, and an alias shares the function): the receiver and
      the class id alone, so every == pair hashes alike */
   if (!m->definition && !m->ident && !m->held_target &&
-      (m->held ? sp_bm_held_recv(m->self).tag == SP_TAG_CLASS : m->self_kind == SP_BM_SELF_CLASS)) {
+      (m->held ? sp_bm_held_recv(m->self).tag == SP_TAG_CLASS : m->self_kind == SP_BM_SELF_CLASS ||
+       (m->self_kind == SP_BM_SELF_RBVAL && sp_bm_self_boxed(m).tag == SP_TAG_CLASS))) {
     sp_RbVal r = m->held ? sp_bm_held_recv(m->self) : sp_bm_self_boxed(m);
     return (sp_int)(h + (uintptr_t)(r.cls_id + 1) * 1000003u);
   }

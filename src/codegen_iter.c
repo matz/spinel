@@ -5798,6 +5798,9 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
       char src[32]; snprintf(src, sizeof src, "_t%d", telem);
       emit_block_param_from_boxed(c, rename_local(pnj), pt, src, plv, b);
     }
+    /* (a slot typed from another arm of the call's dispatch may hold no nil) */
+    else if (plv && oint_kind(pt) && repr_of_slot(c, plv).kind != RK_OPT)
+      emit_block_param_from_boxed(c, rename_local(pnj), pt, "sp_box_nil()", plv, b);
     else {
       buf_printf(b, "lv_%s = ", rename_local(pnj));
       emit_block_param_nil(c, pt, b);
@@ -6272,9 +6275,41 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     iter_hold_built_str_recv(c, recv, sp_argv, sp_argc, &rb, b, indent);
+    /* (a block that reads or sets `$~` meets the match of each field's search) */
+    int rx = sp_argc > 0 && (re_lit_index(c, sp_argv[0]) >= 0 || repr_as_ty(c, sp_argv[0]) == TY_REGEX);
+    int turns = rx && g_cgp.reads_match_regs && (subtree_reads_match_globals(c, body) || block_may_set_match(c, block));
+    int ts = 0, tp = 0, tk = 0, tl = 0;
+    if (turns) {
+      /* (a limit that changes the String in a local runs ahead of the copy of it) */
+      const char *rv = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+      if (rv && sp_argc == 2 && nt_kind(nt, sp_argv[1]) != NK_IntegerNode && !subtree_writes_var(c, sp_argv[1], rv, VW_LOCAL) &&
+          re_lit_index(c, sp_argv[0]) >= 0) {
+        tl = ++g_tmp;
+        Buf lb = {0, 0, 0};
+        emit_int_expr(c, sp_argv[1], &lb);
+        emit_indent(b, indent);
+        buf_printf(b, "sp_int _t%d = %s;\n", tl, lb.p ? lb.p : "0");
+        free(lb.p);
+      }
+      ts = ++g_tmp; tp = ++g_tmp; tk = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_cstrf(b, ts, "\n", "sp_str_frozen_snapshot(%s)", rb.p ? rb.p : "");   /* (one copy for the MatchData of each field) */
+      emit_indent(b, indent);
+      int reli = re_lit_index(c, sp_argv[0]);
+      buf_printf(b, "mrb_regexp_pattern *_t%d = ", tp);
+      if (reli >= 0) buf_puts(b, re_pat_name(reli)); else emit_expr(c, sp_argv[0], b);
+      buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);\n", tk, tk);
+    }
     emit_indent(b, indent);
     buf_printf(b, "sp_StrArray *_t%d = ", tm);
-    if (sp_argc == 0) buf_printf(b, "sp_str_split_ws(%s);\n", rb.p ? rb.p : "");
+    if (turns) {
+      buf_printf(b, "sp_re_split_marked(_t%d, _t%d, ", tp, ts);
+      if (tl) buf_printf(b, "_t%d", tl);
+      else if (sp_argc == 2) emit_int_expr(c, sp_argv[1], b);
+      else buf_puts(b, "0");
+      buf_printf(b, ", _t%d);\n", tk);
+    }
+    else if (sp_argc == 0) buf_printf(b, "sp_str_split_ws(%s);\n", rb.p ? rb.p : "");
     else if (sp_argc == 1) {
       NodeKind ak = nt_kind(nt, sp_argv[0]);
       int ws = (ak == NK_NilNode) ||
@@ -6313,8 +6348,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     free(rb.p);
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", tm);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {\n", ti, ti, tm, ti);
+    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)", ti, ti, tm);
+    if (turns) buf_printf(b, " || sp_re_split_end(_t%d, _t%d, _t%d)", tp, ts, tk);
+    buf_printf(b, "; _t%d++) {\n", ti);
     int spIndent = indent + 1;
+    if (turns) { emit_indent(b, spIndent); buf_printf(b, "sp_re_split_turn(_t%d, _t%d, _t%d, _t%d);\n", tp, ts, tk, ti); }
     if (use_shadow_sp) {
       /* (the element is the handle the Array keeps, so a change through the
          parameter shows in the Array, and so is the parameter that holds
@@ -6685,7 +6723,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        not compile against it (#4665). A typed limit stays as it is: a Float
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
-    if (repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]))) {
+    int own_lim = repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]));
+    if (own_lim && big_recv) emit_boxed(c, argv[0], &hi);   /* (bounded by sp_bigint_walk_from) */
+    else if (own_lim) {
       /* a boxed limit, or an object, which its own comparison bounds: a Float or a Rational stops at its floor (upto) or
          ceiling (downto), and one that is no number is the comparison's
          ArgumentError (sp_poly_walk_limit) */
@@ -6699,7 +6739,20 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        by sp_bigint_cmp, a Float one as a Float, and an Integer one lies
        behind a receiver past the word on that receiver's side. */
     int tbr = 0;
-    if (big_recv) {
+    if (big_recv && own_lim) {
+      int tr = ++g_tmp, tv = ++g_tmp, tl = ++g_tmp, tc = ++g_tmp;
+      tbr = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_ptr(b, "sp_Bigint", tr, lo.p, "\n");
+      emit_indent(b, indent);
+      emit_root_rbval(b, tv, hi.p, "\n");
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d; sp_int _t%d; sp_int _t%d = sp_bigint_walk_from(_t%d, _t%d, %d, &_t%d, &_t%d);\n",
+                 tbr, tl, tc, tr, tv, up, tl, tbr);
+      free(lo.p); memset(&lo, 0, sizeof lo); buf_printf(&lo, "_t%d", tc);
+      free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", tl);
+    }
+    else if (big_recv) {
       TyKind ht = repr_as_ty(c, argv[0]);
       int big_hi = repr_of(c, argv[0]).kind != RK_BOXED && ht == TY_BIGINT;
       int tr = ++g_tmp, tl = ++g_tmp, tc = ++g_tmp;
@@ -8874,6 +8927,8 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
     emit_indent(b, indent);
     buf_printf(b, "lv_%s = ", rename_local(qs[k]));
     if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
+    /* (a parameter the block may set to nil, `i = nil if c`, is held as the oint) */
+    else if (slot_is_oint(lvq)) emit_unbox_nilable_repr(c, repr_of_slot(c, lvq), vx, b);
     else { Repr rq = repr_of_slot(c, lvq); emit_unbox_repr(c, rq, vx, b); }
     buf_puts(b, ";\n");
   }

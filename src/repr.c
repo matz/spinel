@@ -631,6 +631,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (sp_streq(nm, "getbyte") && r >= 0 && !oint_kind(rt)) return 1;
     if (sp_streq(nm, "exitstatus") || sp_streq(nm, "termsig") || sp_streq(nm, "stopsig") ||
         sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) return 1;
+    /* (a boxed receiver's pid: an IO's, nil where no child runs on it) */
+    if (sp_streq(nm, "pid") && an2 == 0 && r >= 0 && rt == TY_POLY) return 1;
     if (r >= 0 && ty_is_array(rt) &&
         (sp_streq(nm, "index") || sp_streq(nm, "rindex") || sp_streq(nm, "find_index") || sp_streq(nm, "delete_at") || sp_streq(nm, "delete") ||
          ((sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an2 == 0))) return 1;

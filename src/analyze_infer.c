@@ -8016,6 +8016,7 @@ static int infer_builtin_cmethod_call(Compiler *c, int id, const NodeTable *nt, 
         CM0(CORE_TIME, "new", TY_TIME), { CORE_TIME, "_load", 1, 1, ACM_NO_SPLAT, TY_TIME },
         /* GC */
         CM0(CORE_GC, "start", TY_NIL), CM0(CORE_GC, "compact", TY_NIL),
+        { CORE_GC, "enable", 0, 0, 0, TY_BOOL }, { CORE_GC, "disable", 0, 0, 0, TY_BOOL },
         { CORE_GC, "total_time", 0, 0, 0, TY_INT }, { CORE_GC, "count", 0, 0, 0, TY_INT },
         /* Encoding */
         { CORE_ENCODING, "find", 1, 1, 0, TY_POLY },
@@ -8868,7 +8869,7 @@ static int infer_string_recv_call(Compiler *c, int id, const NodeTable *nt, cons
     if ((sp_streq(name, "gsub") || sp_streq(name, "gsub!")) && argc == 1 && nt_ref(nt, id, "block") < 0 &&
         ((nt_kind(nt, argv[0]) == NK_RegularExpressionNode) ||
          infer_type(c, argv[0]) == TY_REGEX || infer_type(c, argv[0]) == TY_STRING ||
-         infer_type(c, argv[0]) == TY_POLY))
+         infer_type(c, argv[0]) == TY_POLY || ty_no_string_arg(infer_type(c, argv[0]))))
       { *out = TY_ENUMERATOR; return 1; }
     if (sp_streq(name, "gsub")) { *out = TY_STRING; return 1; }
   }
@@ -10006,6 +10007,7 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     NodeKind rk = nt_kind(nt, recv);
     if (nt_is_const_ref_kind(rk)) {
       int ci = const_node_class_index(c, recv);
+      if (class_is_exc_reopen(c, ci) && !cplan_own_allocate(c, id, ci)) { *out = TY_EXCEPTION; return 1; }
       /* (a reopened builtin's constant is the builtin: Hash.allocate in a
          program that reopens Hash is the builtin's empty Hash) */
       if (ci >= 0 && is_builtin_reopen(c->classes[ci].name)) ci = -1;
@@ -10742,8 +10744,8 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
       oc_cn = core_of_type(rt); break;
     case TY_CURRY:
       oc_cn = CORE_PROC; break;
-    case TY_STR_RANGE: case TY_FLOAT_RANGE:
-      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
       break;
     default: break;
     }
@@ -10756,7 +10758,7 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
            the lookup climbs to stands behind Proc's own `call` or `arity`,
            unless it is class Proc's `def`, folded there under a guard) */
         if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci &&
-            !comp_proc_method_redefined(c, name)) oc_mi = -1;
+            (!comp_proc_method_redefined(c, name) || comp_proc_call_runs_itself(c, id, name))) oc_mi = -1;
         if (oc_mi >= 0 && !cplan_reopen_runs_builtin(c, id, oc_mi)) { *out = an_user_call(c, id, oc_mi, UC_REOPEN, oc_ci); return 1; }
       }
     }
@@ -12180,8 +12182,8 @@ static int infer_last_resort_call(Compiler *c, int id, const NodeTable *nt, cons
       int oc_mi = cplan_core_method(c, id, CORE_HASH, name);
       if (oc_mi >= 0) { *out = c->scopes[oc_mi].ret; return 1; }
     }
-    /* Numeric reopening: integers and floats */
-    if (ty_is_numeric(rt)) {
+    /* Numeric reopening: numbers */
+    if (cplan_numeric_reach(c, id, rt, name)) {
       int oc_mi = cplan_core_method(c, id, CORE_NUMERIC, name);
       if (oc_mi >= 0) { *out = c->scopes[oc_mi].ret; return 1; }
     }
@@ -13021,7 +13023,13 @@ int an_push_widens_fresh(Compiler *c, int id) {
     if (cnt < 1 || !stmts) break;
     recv = stmts[cnt - 1];
   }
-  if (nt_kind(nt, recv) != NK_CallNode) return 0;
+  /* (a literal holding a splat, `[*x]`, is as fresh as a call's answer, and no node of it can be widened) */
+  int splat_lit = 0;
+  if (nt_kind(nt, recv) == NK_ArrayNode) {
+    int en = 0; const int *ev = nt_arr(nt, recv, "elements", &en);
+    for (int k = 0; k < en; k++) splat_lit |= nt_kind(nt, ev[k]) == NK_SplatNode;
+  }
+  if (nt_kind(nt, recv) != NK_CallNode && !splat_lit) return 0;
   if (!ty_is_prim_array(rt)) return 0;
   /* a program's own Array#push (or <<) answers what it answers */
   if (!cplan_builtin_call(c, id) && array_hash_reopen_owner(c, id, rt, nm) >= 0) return 0;
@@ -13034,7 +13042,7 @@ int an_push_widens_fresh(Compiler *c, int id) {
       nt_ref(nt, fr, "receiver") >= 0 && fa < 0 && nt_ref(nt, fr, "block") < 0 &&
       !nt_safe_nav(nt, fr) && cplan_user_fresh(c, fr).mi < 0)
     recv = nt_ref(nt, fr, "receiver");
-  if (!is_fresh_array(c, recv)) return 0;
+  if (!splat_lit && !is_fresh_array(c, recv)) return 0;
   TyKind elem = ty_array_elem(rt);
   int a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
@@ -13694,8 +13702,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     return TY_INT;
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
-  /* a Range of Times answers from its rows, ahead of the Range rules below */
-  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE)) {
+  /* a Range of Times answers from its rows, ahead of the Range rules below, but include? and === the program's
+     Range defines are typed by that method */
+  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE) &&
+      !(g_range_self_boxed && ty_range_boxed_kind(infer_type(c, recv)) && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+        cplan_range_boxed_runs(c, id, name, infer_type(c, recv)))) {
     const BuiltinOp *op = an_bop_find_arg(c, id, infer_type(c, recv), name, argc, argv, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN)
       return !c->an.infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
@@ -14195,6 +14206,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
+  if (recv < 0 && argc == 3 && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
   /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
      Enumerator's walk's result, boxed as the receiver is */
   if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
@@ -15145,13 +15157,12 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
-  /* (`c ? nil : []`: an empty literal in an else is still UNKNOWN, and the unify took the nil beside it for the
-     whole answer. It is the container, as in `c ? [] : nil`.) */
-  if (tt == TY_NIL && et == TY_UNKNOWN && ek && !tk) return ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;
   if (et == TY_UNKNOWN && ek && tk == 0 && an_empty_container_disagrees(ek, tt)) return TY_POLY;
+  /* (an_branch_ty opens no ElseNode: `f ? nil : []` boxes, as a NULL container would be read as an empty one) */
+  if (et == TY_UNKNOWN && ek && tt == TY_NIL) return TY_POLY;
   /* ...and against an arm that settles on no type at all (a call nothing
      answers raises), once the rounds are no longer optimistic, the empty
      literal is the value: `if q then Parser.new.parse(q) else [] end`
@@ -15924,8 +15935,12 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
 }
 
 int g_range_self_boxed;
+int g_range_walk_owned;
+int ty_range_boxed_kind(TyKind t) {
+  return t == TY_STR_RANGE || t == TY_FLOAT_RANGE || (!g_range_walk_owned && (t == TY_TIME_RANGE || t == TY_OBJ_RANGE));
+}
 int ty_range_reopened(TyKind t) {
-  return t == TY_RANGE || (g_range_self_boxed && (t == TY_STR_RANGE || t == TY_FLOAT_RANGE));
+  return t == TY_RANGE || (g_range_self_boxed && ty_range_boxed_kind(t));
 }
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;
@@ -17821,6 +17836,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        that cannot hold a nil, a Range or a bool, is boxed). A Range or
        boolean rescue arm took that nil as its own `0..0`/false. */
     if (et == TY_NIL && !ty_is_unknown_or_void(rt) && rescue_try_answers_nil(c, e)) return ty_unify(et, rt);
+    /* (an empty `[]` / `{}` there boxes, as a conditional's arm beside nil) */
+    if (ty_is_nil_or_void(et) && rt == TY_UNKNOWN && an_empty_container_kind(c, r)) return TY_POLY;
     if (ty_is_nil_or_void(et)) return rt;
     /* a KNOWN diverging form never produces a try value however the fixpoint
        settles, nor does a call the owner raises for, whose placeholder is

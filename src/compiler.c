@@ -725,6 +725,8 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
   free_str_vec(ci->undefs, ci->nundefs);
+  free_str_vec(ci->mod_undefs, ci->nmod_undefs);
+  free(ci->inherited_mods);
   free_str_vec(ci->removes, ci->nremoves);
   free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds); free(ci->vis_ix);
   free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
@@ -2230,6 +2232,7 @@ static char *sp_class_c_name(const Compiler *c, const char *name) {
     if (!m) return sp_xstrdup(name);
     m[0] = 'u'; m[1] = '_'; memcpy(m + 2, name, n + 1);
   }
+  for (char *p = m; p && *p; p++) if (*p == ':') *p = '_';   /* (`Errno::ENOENT`) */
   if (!m || strlen(m) <= SP_CLASS_C_NAME_MAX) return m;
   char *s = malloc(SP_CLASS_C_NAME_MAX + 1);
   if (!s) return m;
@@ -2370,6 +2373,7 @@ int comp_class_in_namespace(const Compiler *c, int k) {
   return e >= 0 && e != comp_core_class(c, CORE_OBJECT);
 }
 
+const char *comp_class_sym(const ClassInfo *ci) { return ci->name && ci->c_name && strchr(ci->name, ':') ? ci->c_name : ci->name; }
 ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   SP_VEC_ENSURE(c->classes, c->cclasses, c->nclasses + 1, 8);
   ClassInfo *ci = &c->classes[c->nclasses++];
@@ -2383,7 +2387,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   ci->name = name ? sp_xstrdup(name) : NULL;
   class_hash_add(c, ci->idx);
   ci->c_name = sp_class_c_name(c, name);
-  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
+  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name) || is_builtin_exception_name(name);
   /* Creation is where a builtin's name becomes a class id. The fill moves
      to the class entity later (#9898); the first class of this name answers
      until then. */
@@ -4353,7 +4357,9 @@ int comp_arysub_kernel_array(Compiler *c, int id) {
 int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name) {
   int cn = t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
            ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR
-           ? core_of_type(t) : -1;
+           ? core_of_type(t)
+           /* (a Range where the reopening's methods take self boxed) */
+           : g_range_self_boxed && ty_range_reopened(t) ? CORE_RANGE : -1;
   if (cn < 0 || !name) return -1;
   int ci = comp_core_class(c, cn);
   if (ci < 0) return -1;
@@ -4693,11 +4699,11 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
    inside `module Underscore::Rails` must not resolve through the nested
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
-static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, int depth) {
+static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out) {
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
-  if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode)) {
+  if (is_mod || ty_k == NK_ConstantWriteNode) {
     const char *nm = NULL;
     if (is_mod) {
       int cp = nt_ref(nt, node, "constant_path");
@@ -4709,10 +4715,10 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
     else nm = nt_str(nt, node, "name");
     if (nm && !anh_has(out, nm)) anh_add(out, nm);
   }
-  int ndepth = depth + (is_mod ? 1 : 0);
+  if (is_mod) return;   /* (what is under it is not at the top level) */
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    const_top_level_walk(nt, ch, out, ndepth);
+    const_top_level_walk(nt, ch, out);
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -4729,7 +4735,7 @@ static const ANameHash *const_top_level_names(const NodeTable *nt) {
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names, 0);
+      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
     g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;
@@ -5122,6 +5128,20 @@ void comp_add_remove(Compiler *c, ClassInfo *ci, const char *name) {
   c->has_removes = 1;
   name_add(&ci->removes, &ci->nremoves, &ci->cremoves, name);
   comp_class_shape_changed();   /* (every chain answer of the name may move past the class) */
+}
+void comp_add_module_undef(ClassInfo *ci, const char *name) {
+  comp_add_undef(ci, name);
+  name_add(&ci->mod_undefs, &ci->nmod_undefs, &ci->cmod_undefs, name);
+  comp_method_vis_set(ci, name, SP_VIS_PUBLIC);   /* (no private method of the name is left to refuse a call) */
+}
+/* Does an included module's undef of name stand between cls and the scope mi a lookup found? The record passes a
+   mixin's undef by, as the module's copy holds none */
+int comp_module_undef_hides(Compiler *c, int cls, const char *name, int mi) {
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
+    if (name_list_has(c->classes[k].mod_undefs, c->classes[k].nmod_undefs, name)) return 1;
+    if (k == c->scopes[mi].class_id) break;
+  }
+  return 0;
 }
 int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   if (g_method_table_check) mtab_read(c, MT_IS_UNDEFFED_IN_CHAIN, class_id, MTS_INST, name);
@@ -5719,7 +5739,7 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
     int mi = j != -2 ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
-    if (mi >= 0) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
+    if (mi >= 0 && !comp_module_undef_hides(c, k, name, mi)) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
     if (j != -2 && accessor_chain_at(c, k, name, NULL, 0, j)) { ans = 1; continue; }
     if (wr && wj != -2 && accessor_chain_at(c, k, wbase, NULL, 1, wj) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC)
       ans = 1;

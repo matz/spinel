@@ -405,6 +405,7 @@ static void fx_global_init(void) {
      files of its builtins directory for RbConfig and Gem, which CRuby has
      before the program (sp_splice_named_builtin) */
   fx_autoload_builtin(L.object, sp_sym_intern("Set"), "set");
+  if (fx_gems && fx_did_you_mean) fx_autoload_builtin(L.object, sp_sym_intern("DidYouMean"), "did_you_mean");
   /* --disable-gems: neither is defined before the program, as in CRuby
      with no RubyGems (a require of rbconfig or rubygems defines them) */
   if (fx_gems) {
@@ -678,6 +679,20 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
      the other end and lets the other green threads run meanwhile, so the
      walker lock is given up for its time (FX_UNLOCKED); the handle is the
      receiver, which the caller's frame roots. */
+  /* reopen(obj) where obj has to_io: the IO it gives, ahead of a path */
+  if (FX_IS("reopen") && argc == 1 && !fx_is_io(argv[0]) &&
+      sp_poly_truthy(fx_respond_to(argv[0], sp_box_sym(sp_sym_intern("to_io")), sp_box_bool(0)))) {
+    sp_RbVal to = fx_send(argv[0], "to_io", 0, NULL);
+    SP_GC_ROOT_RBVAL(to);
+    /* a to_io that gives nil leaves the argument to the path branch */
+    if (to.tag != SP_TAG_NIL) {
+      if (!fx_is_io(to))
+        sp_raise_cls("TypeError", sp_sprintf("can't convert %s to IO (%s#to_io gives %s)", fx_class_of(argv[0])->name,
+                                             fx_class_of(argv[0])->name, fx_class_of(to)->name));
+      *out = fx_send(r, "reopen", 1, &to);
+      return 1;
+    }
+  }
   if (FX_IS("reopen") && (argc == 1 || argc == 2) && !fx_is_io(argv[0])) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
@@ -901,13 +916,39 @@ static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp
     return 1;
   }
   /* pread(len, offset), pwrite(str, offset), readpartial(n), sysread(n)
-     and syswrite(str), with the checks of the runtime; the forms with an
-     output buffer are not here */
-  if (!kw && argc == 2 && FX_IS("pread")) {
+     and syswrite(str), with the checks of the runtime */
+  if (!kw && FX_IS("pread") && (argc < 2 || argc > 3)) fx_arity_error(argc, 2, 1, 0);
+  if (!kw && argc == 3 && FX_IS("pread") && argv[2].tag != SP_TAG_NIL) {
+    /* pread(len, offset, buf): the bytes go into buf, which is the answer. At the end of the file buf is
+       emptied, and a length of 0 leaves it. */
+    sp_int len = sp_poly_arg_int_chk(argv[0]), off = sp_poly_arg_int_chk(argv[1]);
+    sp_RbVal buf = fx_is_string(argv[2]) ? argv[2] : fx_try_convert_by(argv[2], "to_str", "String", fx_is_string);
+    if (buf.tag == SP_TAG_NIL) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(argv[2])));
+    SP_GC_ROOT_RBVAL(buf);
+    sp_str_check_mutable(sp_poly_arg_str_chk(buf));
+    const char *s;
+    if (len <= 0) {
+      FX_UNLOCKED_ROOT(s = sp_File_pread_checked(io, len, off), SP_GC_ROOT_STR(s));
+      *out = buf;
+      return 1;
+    }
+    FX_UNLOCKED_ROOT(s = sp_File_pread_or_nil(io, len, off), SP_GC_ROOT_STR(s));
+    *out = sp_poly_str_become(buf, s ? s : sp_str_empty);
+    if (!s) sp_raise_cls("EOFError", "end of file reached");
+    return 1;
+  }
+  if (!kw && (argc == 2 || argc == 3) && FX_IS("pread")) {
     sp_int len = sp_poly_arg_int_chk(argv[0]), off = sp_poly_arg_int_chk(argv[1]);
     const char *s;
     FX_UNLOCKED_ROOT(s = sp_File_pread_checked(io, len, off), SP_GC_ROOT_STR(s));
     *out = sp_box_str_new(s);
+    return 1;
+  }
+  if (!kw && FX_IS("pos=")) {
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    const sp_int at = sp_poly_arg_int_chk(argv[0]);
+    FX_UNLOCKED(sp_File_seek(io, at, 0));
+    *out = argv[0];
     return 1;
   }
   if (!kw && argc == 2 && FX_IS("pwrite")) {

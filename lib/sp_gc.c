@@ -114,6 +114,7 @@ int (*sp_class_le_id_fn)(int sub, int super) = NULL;
 sp_RbVal (*sp_class_cmp_fn)(sp_RbVal a, sp_RbVal b) = NULL;
 int (*sp_class_kind_of_name_fn)(int cls, const char *name) = NULL;
 int (*sp_class_is_module_fn)(sp_Class c) = NULL;
+int (*sp_class_eq_fn)(sp_RbVal a, sp_RbVal b, sp_bool *eq) = NULL;
 SP_TLS int sp_poly_bsub_ran = 0;
 sp_marshal_vt sp_marshal_v = {0};   /* filled by the generated TU (sp_tu_init) */
 
@@ -1354,7 +1355,9 @@ void sp_fin_set_runner(void (*f)(int64_t)) {
    (an immediate or a borrowed byte view) is matched by its bits and
    keeps its finalizer until exit, which is when its storage goes too. */
 static void sp_fin_ident(sp_RbVal obj, void **p, int *tag, uint64_t *bits) {
-  *p = (obj.tag == SP_TAG_OBJ) ? obj.v.p : NULL;
+  int header = obj.tag == SP_TAG_OBJ && obj.cls_id != SP_BUILTIN_FOREIGN_PTR && obj.cls_id != SP_BUILTIN_REGEX &&
+               obj.cls_id != SP_BUILTIN_ARGF && obj.cls_id != SP_BUILTIN_ENV;   /* (as sp_mark_rbval has it) */
+  *p = header ? obj.v.p : NULL;
   *tag = (int)obj.tag;
   *bits = 0;
   memcpy(bits, &obj.v, sizeof obj.v < sizeof *bits ? sizeof obj.v : sizeof *bits);
@@ -1399,15 +1402,12 @@ sp_int sp_fin_unregister_one(sp_RbVal obj) {
 
 /* After the mark, before any sweep: which watched objects does this cycle
    free? A full cycle frees anything unmarked; a minor one only the young. */
+static int sp_ivt_key_live(const void *obj, int full);   /* below */
 static void sp_fin_after_mark(int full) {
   int keep = 0;
   for (int i = 0; i < sp_fin_n; i++) {
     void *p = sp_fin_tab[i].obj;
-    int live = 1;
-    if (p) {
-      sp_gc_hdr *h = (sp_gc_hdr *)p - 1;
-      live = full ? (h->marked == sp_gc_mark_gen) : (h->old || h->marked == sp_gc_mark_gen);
-    }
+    int live = !p || sp_ivt_key_live(p, full);   /* (the main thread and its first Fiber are static) */
     if (live) sp_fin_tab[keep++] = sp_fin_tab[i];
     else sp_fin_push_pending(sp_fin_tab[i].idx);
   }

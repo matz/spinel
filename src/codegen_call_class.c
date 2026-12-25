@@ -232,6 +232,9 @@ static void emit_object_reopen_responds(Compiler *c, int k, const char *bcls, Bu
 typedef struct { Compiler *c; int k; Buf *pb, *vb; } RtrNames;
 static void rtr_name(void *ud, const char *name) {
   const RtrNames *r = ud;
+  /* (a def only a method body no call reaches makes, `def setup = String.class_eval { def shout ... }`: no object
+     has it, as a literal respond_to? answers) */
+  if (cplan_method_never_defined(r->c, name)) return;
   emit_responds_name(r->c, r->k, name, r->pb, r->vb);
 }
 static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
@@ -1630,9 +1633,11 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
       CplanRespondTo rto = cplan_respond_to_static(c, id, recv, rt, qm, argc, argv, -1);
       int ans = rto.ans;
       int nil_prog, nil_too = cplan_nil_responds_static(c, id, qm, argc, argv, &nil_prog);
-      /* (a String slot that may hold nil holds it as NULL, as an object's) */
-      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 && nil_prog &&
-                    (ty_is_string(rt)) && repr_of(c, recv).may_nil;
+      /* (a String slot that may hold nil holds it as NULL, as an object's,
+         and so does a MatchData slot) */
+      int nil_str = ans >= 0 && !rto.nil_obj && recv >= 0 &&
+                    ((nil_prog && ty_is_string(rt) && repr_of(c, recv).may_nil) ||
+                     cplan_matchdata_may_be_nil(c, recv, rt));
       if (ans >= 0 && (rto.nil_obj || nil_str)) {
         /* (nil's answer is the include_all, read after the receiver) */
         if (nil_too == 2) {
@@ -4814,6 +4819,7 @@ int emit_call_new_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const c
       nt_type(nt, recv) &&
       (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     int acid = const_node_class_index(c, recv);
+    if (class_is_exc_reopen(c, acid) && !cplan_own_allocate(c, id, acid)) { emit_obj_alloc_expr(c, acid, "0", b); return 1; }
     /* (a reopened builtin's constant is the builtin, as the inference
        reads it) */
     if (acid >= 0 && is_builtin_reopen(c->classes[acid].name)) acid = -1;
@@ -5143,11 +5149,11 @@ static int emit_class_instance_methods_all(Compiler *c, int id, Buf *b, const No
    the civ_ static a class-level @ivar backs it with, or its own sg_ slot. */
 static void sg_slot_boxed(Compiler *c, int k, const char *base, Buf *b) {
   ClassInfo *cls = &c->classes[k];
-  if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", cls->name, base); return; }
+  if (!comp_is_sg_civ(cls, base)) { buf_printf(b, "sg_%s_%s", comp_class_sym(cls), base); return; }
   const char *ivn = NULL;
   char ref[600];
   ivn = ivar_name_of(base);
-  snprintf(ref, sizeof ref, "civ_%s_%s", cls->name, iv_c(base));
+  snprintf(ref, sizeof ref, "civ_%s_%s", comp_class_sym(cls), iv_c(base));
   HolderRef h;
   int ivi = holder_ivar_named(c, k, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
   TyKind t = ivi >= 0 ? h.r.as_ty : TY_POLY;
@@ -5407,7 +5413,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
     TyKind at = atmp_ty ? atmp_ty[0] : TY_POLY;
     int ah = atmp_h ? atmp_h[0] : 0;
     if (!comp_is_sg_civ(cls, base)) {
-      buf_printf(b, "sg_%s_%s = ", cls->name, base);
+      buf_printf(b, "sg_%s_%s = ", comp_class_sym(cls), base);
       if (at == TY_POLY) buf_puts(b, src);
       else emit_boxed_repr(c, repr_rendered(c, at, ah), src, b);
       buf_puts(b, "; ");
@@ -5418,7 +5424,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       TyKind ivt = ivi >= 0 ? h.r.as_ty : TY_POLY;
       int ivt_h = h.r.handle;
       int so = ivi >= 0 && oint_kind(ivt) && civ_is_oint(c, k, ivi);
-      buf_printf(b, "civ_%s_%s = ", cls->name, iv_c(base));
+      buf_printf(b, "civ_%s_%s = ", comp_class_sym(cls), iv_c(base));
       if (so) {
         if (at == TY_POLY) buf_printf(b, "%s(%s)", oint_unbox(ivt), src);
         else if (at == ivt) buf_printf(b, "%s(%s)", oint_of(ivt), src);
@@ -5454,7 +5460,7 @@ void emit_poly_cls_sg_case_arm(Compiler *c, int id, int k, const char *name, int
       }
       buf_puts(b, "; ");
       if (civ_defined_probed(c, ivn))
-        buf_printf(b, "civ_%s_%s__set = 1; ", cls->name, iv_c(base));
+        buf_printf(b, "civ_%s_%s__set = 1; ", comp_class_sym(cls), iv_c(base));
     }
   }
   if (tr >= 0) {
@@ -5550,6 +5556,8 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     emit_str_literal(b, shown[k]);
     buf_puts(b, ")));");
   }
+  if (class_is_exc_reopen(c, ci) && !strncmp(c->classes[ci].name, "Errno::", 7))   /* (its number, no write of the program's) */
+    buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(\"Errno\")));", ta);
   /* (a module a body of the chain mixes in where the run decides, `include
      P if c`, `1.times { prepend P }`: its constants are listed once the
      class's ancestors hold it) */
@@ -5660,7 +5668,7 @@ static int emit_cvar_list_push(Compiler *c, int cid, int ta, Buf *b) {
     HolderRef ch;
     if (!holder_cvar(c, owner, names[i], &ch)) owner = owners[i];
     if (holder_cvar(c, owner, names[i], &ch) && cvar_defined_probed(c, names[i]))
-      buf_printf(b, " if (cvar_%s_%s__set)", c->classes[owner].name, names[i] + 2);
+      buf_printf(b, " if (cvar_%s_%s__set)", comp_class_sym(&c->classes[owner]), names[i] + 2);
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, names[i]);
     buf_puts(b, ")));");
@@ -5758,7 +5766,7 @@ static int emit_cvar_computed(Compiler *c, int id, Buf *b, int recv, int get, in
     int owner = comp_cvar_owner(c, cid, names[i]);
     HolderRef ch;
     if (!holder_cvar(c, owner, names[i], &ch)) { owner = owners[i]; if (!holder_cvar(c, owner, names[i], &ch)) continue; }
-    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[owner].name, names[i] + 2);
+    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", comp_class_sym(&c->classes[owner]), names[i] + 2);
     buf_printf(b, "(%s__set && strcmp(_t%d, ", ref, tn);
     emit_str_literal(b, names[i]);
     buf_puts(b, ") == 0) ? ");
@@ -5846,7 +5854,7 @@ static int emit_cvar_reflection(Compiler *c, int id, Buf *b, const NodeTable *nt
        its methods, comp_cvar_owner's, but is none of the class's ancestors:
        asked of the class, the variable is not there) */
     if (cvi >= 0 && ccid != rcid && !is_cvar_set_name(name) && !cvar_owner_is_ancestor(c, rcid, ccid)) cvi = -1;
-    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", c->classes[ccid].name, cvn + 2);
+    char ref[300]; snprintf(ref, sizeof ref, "cvar_%s_%s", comp_class_sym(&c->classes[ccid]), cvn + 2);
     if (is_cvar_defined_name(name)) {
       if (cvi >= 0) buf_printf(b, "(%s__set != 0)", ref);
       else buf_puts(b, "0");
@@ -6971,6 +6979,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       /* a reopened builtin class: the builtin's own superclass */
       int rbid = reopened_builtin_chain_id(c, ci);
       if (rbid) { emit_cv_canon(c, b, "sp_builtin_superclass(((sp_Class){%d}))", rbid); return 1; }
+      if (class_is_exc_reopen(c, ci)) { buf_printf(b, "sp_class_superclass(((sp_Class){-1,\"%s\"}))", c->classes[ci].name); return 1; }
       /* the builtin above it: the row the generated sp_class_superclass
          table carries, by name for an id-less exception (LoadError) */
       const char *bpn = class_builtin_superclass_name(c, ci);
@@ -7132,6 +7141,31 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
         class_recv_user_cmethod(c, id, recv, name) < 0) {
       emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
       return 1;
+    }
+    /* `k.const_defined?(:NAME, false)` on a class held in a value: the classes whose own constant it is */
+    if (sp_streq(name, "const_defined?") && argc == 2 && nt_kind(nt, argv[1]) == NK_FalseNode &&
+        nt_kind(nt, argv[0]) == NK_SymbolNode && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        nt_kind(nt, recv) != NK_SelfNode && view_class_is(c, recv, ELAB_GAIN_CONSTS) < 0 &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      const char *own0 = nt_str(nt, argv[0], "value");
+      if (own0 && !const_name_is_wrong(own0) && !strstr(own0, "::")) {
+        int tc = ++g_tmp, obj = comp_core_class(c, CORE_OBJECT);
+        char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
+        class_value_key(c, -1, tcn, key, sizeof key);
+        buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
+        buf_puts(b, "; (0");
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == obj || !const_defined_own(c, k, own0)) continue;
+          ConstDefinedPresence cdp = const_defined_presence(c, k, own0, 1);
+          if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+          else buf_printf(b, " || %s == %d", key, k);
+          const_defined_presence_free(&cdp);
+        }
+        if (const_defined_own(c, CG_OBJECT, own0))
+          buf_printf(b, " || %s == %d", key, builtin_class_id("Object"));
+        buf_puts(b, "); })");
+        return 1;
+      }
     }
     /* const_defined?(:NAME) with a literal name answers at compile time from
        the (flat) constant and class tables -- constants carry no class
@@ -7648,6 +7682,16 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int *arm_k9 = NULL, *arm_mi9 = NULL;
       unsigned low9 = 0;
       int narm9 = ncand9 > 0 || nwrong9 > 0 ? cplan_cls_value_arms(c, id, name, argc, &arm_k9, &arm_mi9, &low9) : 0;
+      /* (an entry no reached call takes is not compiled: no value here is of its class, and an arm would name a
+         function that is not there) */
+      int kept9 = 0;
+      for (int i = 0; i < narm9; i++) {
+        if (c->scopes[arm_mi9[i]].entry != ENTRY_NONE && !comp_scope_may_run(c, arm_mi9[i]) &&
+            cplan_cls_arm_takes(c, id, arm_mi9[i], argc, splat9)) continue;
+        arm_k9[kept9] = arm_k9[i];
+        arm_mi9[kept9++] = arm_mi9[i];
+      }
+      narm9 = kept9;
       if (ncand9 > 0 || nwrong9 > 0) {
         /* Every candidate must accept exactly this call's positional args (no
            block/yield). Different candidates may declare different param
@@ -7741,6 +7785,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int k = arm_k9[ai9], kmi = arm_mi9[ai9];
             /* (a module no value in the program holds: its method is pruned) */
             if (!c->scopes[kmi].reachable) continue;
+            /* (nor an include's copy no call reaches) */
+            if (comp_name_is_shadow_copy(c, c->scopes[kmi].name, SHADOW_INC) && !comp_scope_may_run(c, kmi)) continue;
             int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
             if (!rarm9) buf_printf(b, " case %d: ", k);
             rdef9 |= rarm9 == 1;
@@ -8830,8 +8876,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_CURRY:
       oc_cn = CORE_PROC; break;
     /* (a Range of Strings or Floats, where the reopening's methods take self boxed) */
-    case TY_STR_RANGE: case TY_FLOAT_RANGE:
-      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
       break;
     default: break;
     }
@@ -8842,7 +8888,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
         /* (a def of Object is not class Proc's: the fallback below weighs it
            against Proc's own, as the inference does) */
         if (oc_mi >= 0 && oc_cn == CORE_PROC && c->scopes[oc_mi].class_id != oc_ci &&
-            !comp_proc_method_redefined(c, name)) oc_mi = -1;
+            (!comp_proc_method_redefined(c, name) || comp_proc_call_runs_itself(c, id, name))) oc_mi = -1;
         if (oc_mi >= 0 && rt == TY_IO) { emit_io_reopen_call(c, id, recv, name, b); return 1; }
         if (oc_mi >= 0) {
           if (core_reopen_calls_proc_form(oc_cn) && emit_reopen_block_call(c, id, recv, oc_mi, NULL, b)) return 1;
@@ -8883,7 +8929,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     /* NilClass methods on a receiver known to be nil, and Numeric's on an
        Integer / Float receiver whose own reopen (above) did not answer (the
        inference twin has typed it) */
-    if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
+    if (rt == TY_NIL || cplan_numeric_reach(c, id, rt, name)) {
       int rc_ci = comp_core_class(c, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC);
       int rc_mi = cplan_core_method(c, id, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, name);
       if (rc_mi >= 0) return emit_root_reopen_call(c, id, b, nt, recv, rc_ci, rc_mi);
@@ -8927,7 +8973,8 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
            plan's cplan_root_reopen reads the lookup) */
         const char *bcn = rt == TY_PROC || rt == TY_CURRY ? "Proc" : builtin_class_of_type(rt);
         int builtin_first = !planned && bcn && builtin_answers_ahead_of(bcn, name, core_class_name(CORE_OBJECT)) &&
-                            !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name));
+                            !((rt == TY_PROC || rt == TY_CURRY) && comp_proc_method_redefined(c, name) &&
+                              !comp_proc_call_runs_itself(c, id, name));
         int oc_mi3 = planned ? pl.mi : builtin_first ? -1 : cplan_core_method(c, id, CORE_OBJECT, name);
         if (g_plan_check && planned) cplan_served("object-fallback");
         if (oc_mi3 >= 0) return emit_root_reopen_call(c, id, b, nt, recv, oc_ci3, oc_mi3);
@@ -11262,6 +11309,11 @@ int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b) {
   Buf mb; memset(&mb, 0, sizeof mb);
   int nm = 0;
   if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) {
+    /* (on a held Class or Module, a second evaluation raises: the value would be the first one's class) */
+    if (nt_int(c->nt, x->id, "cvr_arm", 0)) {
+      buf_printf(b, "(sp_class_site_once(%d), (sp_Class){%d})", -1 - site, site);
+      return 1;
+    }
     nm = emit_anc_dyn_mark_cls_expr(site, &mb);
     if (nm) buf_printf(b, "(%s((sp_Class){%d}))", mb.p, site);
     else buf_printf(b, "((sp_Class){%d})", site);

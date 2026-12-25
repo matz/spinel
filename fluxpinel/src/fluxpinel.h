@@ -253,12 +253,16 @@ typedef struct {
                                      block literal now (FxBlock.call); 0 for none */
 } FxTrace;
 
+/* a Time <=> b that asked b <=> Time, innermost first (fx_time_invcmp) */
+typedef struct FxInvCmp { const void *a, *b; struct FxInvCmp *prev; } FxInvCmp;
+
 typedef struct FxFrameStack {
   const void *fiber;              /* the sp_Fiber that runs these frames */
   uint64_t *serial;
   FxTrace *tr;                    /* by depth, with serial */
   int depth, cap;
   int bop_depth, bop_answered;    /* the shadow trace of fx_builtin_call */
+  FxInvCmp *invcmp;
   const void *plain[2];           /* the receiver and the argument that a super operator reads as plain values */
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
@@ -315,6 +319,7 @@ typedef struct {
   const FxClass *bowner;  /* a builtin method: the owner that the lookup found when the value was made, or NULL */
   int sing;               /* a class method of klass (def self.name): only klass and its subclasses take it */
   unsigned char waiter_pid; /* unbound Method#unbind of a Process.detach waiter's #pid */
+  int own_init;       /* an initialize that CRuby has below the owner found here (fx_init_below) */
   FxProc *proc;           /* the Proc of to_proc and of `&m`, made at the first */
 } FxMethodValue;
 
@@ -357,6 +362,8 @@ typedef struct FxFrame {
   int depth;                  /* the index of this frame in its frame stack */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
   int heap;                   /* the frame of a FxEnv */
+  uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
+  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -737,6 +744,7 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_re_graphemes(const char *s);
 static sp_RbVal fx_re_last(void);
 static void fx_re_set_last(sp_RbVal v);
+static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
@@ -751,6 +759,7 @@ static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
 
 /* struct.c */
 static const FxClass *fx_record_of(const FxClass *k);
+static void fx_check_super(const FxClass *super);
 static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv);
 static const char *fx_record_inspect(sp_RbVal self);
 static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv,
@@ -770,6 +779,7 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            sp_RbVal *out);
 static int fx_fiber_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static sp_RbVal fx_to_enum(sp_RbVal recv, int argc, sp_RbVal *argv);
+static void fx_recv_size_attach(sp_Enumerator *e);
 static sp_RbVal fx_to_enum_memo(sp_RbVal recv, sp_RbVal memo, int sized);
 static int fx_toenum_chain(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_blockless_name(const char *name);
@@ -957,13 +967,12 @@ static int fx_builtin_responds(sp_RbVal r, const char *name);
 static int fx_is_plain_time(sp_RbVal v);   /* a Time of no subclass of the program */
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
+static int fx_enum_helpers_builtin(void);
+static int fx_prelude_enum_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                                sp_RbVal *out);
 static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out, int bound);
 static void fx_comparable_eq(sp_RbVal r, sp_RbVal arg, sp_RbVal *out);
-/* Not 0 in a process with a session of a user (--irb, --irb-port, a
-   Fluxpinel::Session): fx_unsupported and fx_gap raise NotImplementedError
-   there, so a line of the session does not end the program. */
-static int fx_gap_raises;
 /* The real path of this binary (fx_exe_path of main.c): RbConfig.ruby. */
 static const char *fx_exe_real;
 static void fx_autoload_ran(const char *path);
@@ -976,6 +985,7 @@ static int fx_autoload_provided(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+static int fx_did_you_mean = 1;   /* --disable=did_you_mean */
 /* The categories of warnings that -w, -W and -W:category set, in the order
    of the names: -1 for one that they leave as it is, 0 off, 1 on
    (fx_options of main.c). Warning takes them when it loads. */
@@ -988,6 +998,8 @@ static int fx_frozen_literals = 1;
 static int fx_other_encodings;   /* a source is in another encoding than UTF-8 */
 static __attribute__((noreturn)) void fx_unsupported(const pm_node_t *n, const char *what);
 static __attribute__((noreturn)) void fx_gap(const char *what);
+static int fx_native_has_row(const FxClass *k);
+static FxClass *fx_extend_target(sp_RbVal obj);
 static sp_sym fx_sym(pm_constant_id_t id);
 static sp_RbVal fx_new_string(const uint8_t *p, size_t len);
 static void fx_lit_mark(void);

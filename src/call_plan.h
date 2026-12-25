@@ -56,6 +56,10 @@ extern int g_range_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);
+/* Does the program give Range an each or a to_a of its own? The runtime's walks of a Range of Times or objects
+   would not run it, so those two kinds are then not reopened. */
+extern int g_range_walk_owned;
+int ty_range_boxed_kind(TyKind t);   /* a Range, not of Integers, the reopening's methods may run */
 /* Does the reopening's method of `name`, which call id finds on Range, run a Range of kind rk (Strings or Floats)
    with self boxed: a name CRuby's Range has no method of, or, for a Range of Strings, `sum` defined in Range itself
    (not through a module), whose super is the Array's over to_a (BSP_ELEMENTS)? Another name CRuby's Range answers
@@ -1415,6 +1419,9 @@ int cplan_raise_initialize(Compiler *c, int id);
    an exception class at run time (not a constant naming one)? Its arm for
    each exception class runs cplan_new_arm_initialize's initialize. */
 int cplan_raise_class_value(Compiler *c, int id);
+/* Does the constant at node hold its class as a value the analysis does not name (`E = pick(classes)`)? A raise of
+   it then reads the value, as for a local: the constant's name is no class. */
+int cplan_raise_const_value(Compiler *c, int node);
 /* Is call id an explicit call of initialize (`o.initialize`, the
    `o.send(:initialize)` desugared to it, a bare `initialize` in an
    instance method) that binds — or on a boxed receiver, may reach — an
@@ -1813,6 +1820,19 @@ CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
 typedef struct CplanExcArm { int cls, mi; } CplanExcArm;
 typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
+/* Does call `id` on a receiver typed rt, an exception or an instance of a program's exception class, run a
+   reopened builtin exception's method of the name (or raise NoMethodError)? */
+int cplan_exc_recv_reopened(Compiler *c, int id, TyKind rt, const char *name);
+/* The method such a call runs on an instance of class k, where it is the program's exception class's own, else -1 */
+int cplan_exc_override(Compiler *c, int id, TyKind rt, const char *name, int k);
+/* ... and may that method take the call's block? *pf is the scope whose yields the block sees, a yielding method's
+   proc form, or -1 where several methods may run, an override (cplan_exc_override) among them. */
+int cplan_exc_block_arms(Compiler *c, int id, TyKind rt, const char *name, int *pf);
+/* The methods whose yields the block of such a call, or of a self-call in a reopened exception, may see (the caller
+   frees); NULL where the call is neither, or is a self-call that no class of the program overrides */
+int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
+/* May the super of s, a method of an exception class, reach a reopened builtin exception's method that takes a block? */
+int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
@@ -2676,6 +2696,9 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis);
    (attr_*, a Struct member), a visibility the chain declares below Object
    (`public :top`), or a method_missing? 0 for Object itself. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name);
+/* May call id of name on a value of type rt run a program's method of Numeric: on an Integer or a Float, and on a
+   Rational or a Complex whose class neither defines nor undefines the name, where the method is open to the call? */
+int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name);
 /* The method an explicit-receiver call id reaches, when it is the
    program's method at the roots (cplan_root_method, from the receiver's
    builtin class) and it, or a builtin's own method found ahead of it, is
@@ -3319,6 +3342,9 @@ int cplan_missing_instance_class(Compiler *c, int id);
 /* Is capture id a `method` / `public_method` of a name no object has
    (an_name_never_made): CRuby's NameError whatever the receiver is? */
 int cplan_capture_never_made(Compiler *c, int id);
+/* Is the method that `obj.method(:m)` id names gone where it runs, obj an object of class cls that nothing
+   inherits from (an undef or a removal ahead of it leaves the chain none)? */
+int cplan_missing_method(Compiler *c, int id, int cls);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */
@@ -3520,6 +3546,10 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* ...of class cls's class method name, where a mixin that may not have run brings it: the cells a reader with no site
+   tests (the switch a respond_to? of a run-time name takes, emit_class_value_responds_helper), for the visibilities
+   mask counts; 0 where none are to be read, and the table answers */
+int cplan_class_guarded_cells(Compiler *c, int cls, const char *name, int mask, CplanCells *out);
 /* A send by a computed name, a Method capture, or its fused call.
    Only an ordinary send can fall back to the runtime dispatch table
    or to the synthesized method_missing arm. */
@@ -3694,6 +3724,13 @@ int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, con
 /* ...with none of its program's class methods: the builtin ones
    (class_object_builtin_responds, of the class's kind) */
 int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm);
+/* The builtin class nearest above class ci of the program (`class S < String`, one above a parent of its own), whose
+   public class methods ci inherits; NULL for a module, a builtin class's own entry, and a class Data.define makes
+   (it undefines define) */
+const char *cplan_class_builtin_above(Compiler *c, int ci);
+/* The visibility name, a class method class ci has from a builtin, ends with on ci's class side; -1 where an
+   undef_method takes it away or may */
+int cplan_class_builtin_vis(Compiler *c, int ci, const char *name);
 /* ...or with a builtin method of any visibility of its class side: its builtin superclass's singleton methods,
    Class's (a module's Module's) instance methods and those of their ancestors, Object's, Kernel's and
    BasicObject's (`inspect`, `puts`, `private`), as CRuby's lookup on the class side finds them (cu_class_value_vis),
@@ -3909,10 +3946,15 @@ int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
+/* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
 int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm);
+/* ...and an instance method nm: every def of it is in the body of a method no call reaches, and nothing else (an
+   alias, a define_method, an accessor, a method_missing) makes it */
+int cplan_method_never_defined(Compiler *c, const char *nm);
 /* Is module m's instance-method list (`Mod.instance_methods`, `Mod.instance_methods(false)`, their public, private and
    protected forms) listable ahead of time: the module and the modules it includes are defined by `module` bodies
    and mix in nothing but each other through statements of the body itself, no two of them that are not one
@@ -4120,6 +4162,7 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
                                        int argc, const int *argv, int force_ia);
 int cplan_nil_responds_static(Compiler *c, int id, const char *qm, int argc, const int *argv, int *prog);
 int cplan_static_respond_to_cond(Compiler *c, int pred);
+int cplan_matchdata_may_be_nil(Compiler *c, int recv, TyKind rt);
 
 /* Settled runtime protocol/hook dispatch target for a program class:
    `mi` is the callable method scope (-1 for none), `def_class` the defining

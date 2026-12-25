@@ -2361,7 +2361,7 @@ void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpe
     }
   }
   /* a boxed Proc/Curry/Method in a slot a user `call`/`[]` shadows (#4395) */
-  if (emit_poly_callable_prearm(c, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
+  if (emit_poly_callable_prearm(c, id, name, 0, NULL, NULL, NULL, NULL, tv, tr, ret, 0,
                                 blk_tmp0, b) && g_plan_check)
     pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_CALLABLE, -1, TY_UNKNOWN, PC_SAME);
   /* a class-valued receiver dispatches class-side, ahead of the instance
@@ -3373,8 +3373,12 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   int is_strsetop_n = ps->strsetop_n, is_pstore = ps->pstore, is_strencode = ps->strencode;
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
   int is_strsplit = ps->strsplit, is_index = ps->index;
-  /* a boxed Range of Times answers its methods through sp_trange_send */
-  if (trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
+  /* a boxed Range of Times answers its methods through sp_trange_send, but include? and === the program's
+     Range defines are the switch's own arm (not for the super inside it) */
+  int rci = comp_core_class(c, CORE_RANGE);
+  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+                 !cplan_builtin_call(c, T->id) && call_answers(c, -1, rci, name, 0, NULL);
+  if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
       (ret == TY_POLY || is_scalar_ret(ret))) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);
@@ -3800,11 +3804,11 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
       for (int e = 0; e < 2; e++) {
         char kg[48];
         snprintf(kg, sizeof kg, "_t%d->len %s 0 && ", kwall, e ? ">" : "==");
-        called |= emit_poly_callable_prearm(c, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
+        called |= emit_poly_callable_prearm(c, id, name, pos_argc + e, atmp, atmp_ty, T->atmp_h, kg, tv, tr, ret,
                                             e ? 2 : 3, blk_tmp2, b);
       }
     }
-    else called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
+    else called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret,
                                             argc == 0 ? 0 : nt_argv_kwh(nt, argv, argc) >= 0 ? 2 : 1,
                                             blk_tmp2, b);
   }
@@ -3817,19 +3821,15 @@ void emit_poly_prearms_n_blk(Compiler *c, int id, const char *name, const PolySp
     if (kht <= 0) kht = emit_poly_callable_kwh_decl(c, name, ps, T, kw, b);
     atmp[pos_argc] = kht;
     atmp_ty[pos_argc] = TY_SYM_POLY_HASH;
-    called = emit_poly_callable_prearm(c, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
+    called = emit_poly_callable_prearm(c, id, name, argc, atmp, atmp_ty, T->atmp_h, NULL, tv, tr, ret, 2, blk_tmp2, b);
   }
   else if (splat_last) {
-    /* (the dispatch after the callable arm has no splat arm for the
-       program's `call`: it raised NoMethodError on the proc) */
-    if (sp_streq(name, "call") && comp_proc_call_redefined(c))
-      unsupported(c, id, "a splat into `call` on a value of more than one type, where the program redefines Proc#call");
     char kwpos[40] = "1";
     if (stk >= 0) {
       if (kwall >= 0) snprintf(kwpos, sizeof kwpos, "(_t%d->len > 0 ? 2 : 3)", kwall);
       else strcpy(kwpos, "2");
     }
-    called = emit_poly_callable_spread_prearm(c, name, splat_a, atmp, atmp_ty, T->atmp_h,
+    called = emit_poly_callable_spread_prearm(c, id, name, splat_a, atmp, atmp_ty, T->atmp_h,
                                               stk >= 0 ? stk : atmp[splat_a], kwpos, blk_tmp2, tv, tr, ret, b);
   }
   else if (splat_a >= 0 && is_call_alias(name))

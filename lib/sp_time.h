@@ -183,6 +183,7 @@ sp_Time *sp_time_s_rfc2822(const char *s);
 sp_Time *sp_time_s_xmlschema(const char *s);
 sp_Time *sp_time_s_parse(const char *s);
 sp_Time *sp_time_new(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
+sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int isdst);
 sp_Time *sp_time_new_utc(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
 sp_Time *sp_time_new_off(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int64_t off);
 sp_Time *sp_time_with_usec(const sp_Time *t, int64_t usec);

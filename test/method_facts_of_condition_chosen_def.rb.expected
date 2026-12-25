@@ -1,0 +1,64 @@
+1
+[[:req, :x]]
+12
+-2
+[[:req, :x], [:opt, :y]]
+17
+1
+[[:keyreq, :a], [:key, :b]]
+1
+[[:keyreq, :a], [:key, :b]]
+:kw
+-2
+[[:req, :z], [:rest, :r]]
+-2
+[[:keyreq, :a], [:key, :b]]
+2
+[[:req, :u], [:req, :v]]
+2
+3
+[[:req, :u], [:req, :v], [:req, :w]]
+2
+2
+[[:req, :a], [:req, :b]]
+1
+[[:keyreq, :a], [:key, :b]]
+1
+Kid
+:kw
+[1, [[:req, :x]], 12, :plain, "#<Method: Kid#plain(x) F:12>"]
+[-2, [[:req, :x], [:opt, :y]], 17, :cp, "#<Method: Kid.cp(x, y=...) F:17>"]
+[1, [[:keyreq, :a], [:key, :b]], 22, :kw, "#<Method: Kid#kw(a:, b: ...) F:22>"]
+[2, [[:req, :u], [:req, :v]], 32, :mix, "#<Method: Inc(M)#mix(u, v) F:32>"]
+[3, [[:req, :u], [:req, :v], [:req, :w]], 37, :fn, "#<Method: M.fn(u, v, w) F:37>"]
+[2, [[:req, :a], [:req, :b]], 46, :one, "#<Method: Re#one(a, b) F:46>"]
+1
+[[:keyreq, :a], [:key, :b]]
+22
+1
+1
+3
+[[:req, :q], [:req, :r], [:req, :s]]
+65
+3
+3
+1
+[[:req, :z]]
+3
+[[:req, :u], [:req, :v], [:req, :w]]
+1
+[[:req, :u], [:req, :v]]
+-2
+[[:req, :a], [:opt, :b]]
+1
+3
+5
+1
+[[:req, :a]]
+[[:req, :a]]
+1
+[5]
+-1
+[[:rest, :r]]
+:inst
+-1

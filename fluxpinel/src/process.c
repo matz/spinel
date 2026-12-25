@@ -1109,6 +1109,17 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   return 0;
 }
 
+static int fx_filetest_has(const char *name) {
+  static const char *const names[] = {
+    "exist?", "file?", "directory?", "symlink?", "readable?", "writable?", "executable?", "readable_real?",
+    "writable_real?", "executable_real?", "world_readable?", "world_writable?", "size", "size?", "zero?", "empty?",
+    "identical?", "pipe?", "socket?", "chardev?", "blockdev?", "setuid?", "setgid?", "sticky?", "owned?",
+    "grpowned?", NULL };
+  for (int i = 0; names[i]; i++)
+    if (FX_IS(names[i])) return 1;
+  return 0;
+}
+
 /* respond_to? on Process or GC: the functions above. */
 static int fx_process_responds(sp_RbVal r, const char *name) {
   static const char *const process[] = { "pid", "ppid", "uid", "gid", "euid", "egid", "getpgrp", "times", "groups",
@@ -1121,6 +1132,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0 || !k->is_module) return 0;
   if (!strcmp(k->name, "Marshal")) return fx_marshal_responds(name);
+  if (!strcmp(k->name, "FileTest")) return fx_filetest_has(name);
   const char *const *names = !strcmp(k->name, "Process") ? process : !strcmp(k->name, "GC") ? gc : NULL;
   for (int i = 0; names && names[i]; i++)
     if (FX_IS(names[i])) return 1;
@@ -1203,6 +1215,11 @@ static int fx_process_class(const FxClass *k, const char *name, int argc, sp_RbV
   if (!strcmp(k->name, "GC")) return fx_gc_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Math")) return fx_math_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Marshal")) return fx_marshal_fn(name, argc, argv, out);
+  /* FileTest's functions are File's of the same name */
+  if (!strcmp(k->name, "FileTest") && fx_filetest_has(name)) {
+    *out = fx_send(fx_class_box(fx_builtin("File")), name, argc, argv);
+    return 1;
+  }
   /* Signal.trap(sig, handler): the block form is in fx_class_core */
   if (!strcmp(k->name, "Signal") && FX_IS("trap")) {
     *out = fx_trap(argc, argv, NULL);

@@ -1183,6 +1183,30 @@ static FxClass *fx_lookup_class(sp_RbVal v) {
   return fx_class_of(v);
 }
 
+static int fx_hook_bsub_cls(sp_RbVal v);
+
+/* Where fx_class_of keeps the class of v, for a value whose tag or class id
+   alone tells it, else NULL. The class stays right: L.builtins only grows,
+   and fx_builtin answers its first class of a name. An instance of a
+   subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
+static FxClass **fx_class_kept(sp_RbVal v) {
+  static FxClass *kept[7];
+  switch (v.tag) {
+  case SP_TAG_INT: return &kept[0];
+  case SP_TAG_FLT: return &kept[1];
+  case SP_TAG_SYM: return &kept[2];
+  case SP_TAG_NIL: return &kept[3];
+  case SP_TAG_OBJ:
+    if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
+    switch (v.cls_id) {
+    case SP_BUILTIN_POLY_ARRAY: return &kept[4];
+    case SP_BUILTIN_POLY_POLY_HASH: return &kept[5];
+    case SP_BUILTIN_STRBUF: return &kept[6];
+    }
+  }
+  return NULL;
+}
+
 /* The class of any value. An exception names its class, which can be a
    class of the program. */
 static FxClass *fx_class_of(sp_RbVal v) {
@@ -1193,8 +1217,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
+  FxClass **kept = fx_class_kept(v);
+  if (kept && *kept) return *kept;
   const char *name = sp_poly_class_name(v);
   FxClass *c = fx_builtin(name);
+  if (kept) *kept = c;
   /* Fluxpinel has no class of an arithmetic sequence: it is an Enumerator */
   if (!c && !strcmp(name, "Enumerator::ArithmeticSequence")) c = fx_builtin("Enumerator");
   if (!c && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION) {

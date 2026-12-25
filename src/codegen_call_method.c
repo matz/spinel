@@ -842,7 +842,7 @@ static void emit_class_recv_arms(Compiler *c, int site, const char *sym, int tbr
   class_value_key(c, -1, tn, key, sizeof key);
   for (int i = 0; i < n; i++) {
     MethodLookup ml = { .def_class = -1 };
-    int k = cs[i].cls, m = comp_class_is_module(c, &c->classes[k]), mi = call_target(c, site, k, sym, CT_CMETHOD | CT_CAPTURE, &ml);
+    int k = cs[i].cls, m = comp_class_is_module(c, &c->classes[k]), mi = cplan_method_target(c, site, k, sym, CT_CMETHOD | CT_CAPTURE, &ml);
     if (mi < 0) continue;
     CplanClassArm a = { .kind = ml.kind == ML_ENTRY ? CP_CARM_ENTRY : CP_CARM_METHOD, .mi = mi, .cls = k };
     void *none = ar[m] < -1 ? fb : params ? (void *)(ps[m].p ? ps[m].p : "") : (void *)(intptr_t)ar[m];

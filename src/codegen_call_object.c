@@ -1805,7 +1805,7 @@ static int clone_calls_super(Compiler *c, int mi) {
 static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
   if (class_is_builtin_reopen(c, k)) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, "clone", 0, &ml);
+  int mi = cplan_method_target(c, id, k, "clone", 0, &ml);
   return mi >= 0 && !(lit && clone_calls_super(c, mi));
 }
 static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */

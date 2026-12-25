@@ -9501,6 +9501,15 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
     SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
     sp_raise_nomethod(sp_nomethod_msg_args("count", v, 1, &x));
   }
+  /* a user object counts its Enumerable's items or is count's NoMethodError, as sp_poly_count */
+  if (v.cls_id >= 0) {
+    SP_GC_ROOT_RBVAL(v); SP_GC_ROOT_RBVAL(x);
+    sp_PolyArray *items = sp_poly_to_a_arr_as(v, "count", 0);
+    SP_GC_ROOT(items);
+    sp_int cnt = 0;
+    for (sp_int i = 0; i < items->len; i++) if (sp_poly_rb_equal(items->data[i], x)) cnt++;
+    return cnt;
+  }
   if (!sp_poly_is_array_kind(v.cls_id)) return 0;
   sp_int n = sp_poly_length(v), cnt = 0;
   const int user = x.tag == SP_TAG_OBJ || x.tag == SP_TAG_CLASS;   /* (a number asks it) */

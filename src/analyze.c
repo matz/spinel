@@ -19354,12 +19354,15 @@ static int io_enum_consumed(NodeTable *nt, int id, const char *nm) {
   static const char *const lazy_steps[] = { "map", "collect", "select", "filter", "reject", "filter_map", "flat_map",
                                             "take_while", "drop_while", "take", "drop", "compact", "uniq", "zip",
                                             "with_index", "each_with_index", NULL };
+  static const char *const index_steps[] = { "with_index", "each_with_index", "with_object", NULL };
   const int *par = nt_parents(nt);
   for (int cur = id;;) {
     int p = par[cur];
     if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != cur) return 0;
     const char *pn = nt_str(nt, p, "name");
     if (pn && str_in(pn, walks)) return 1;
+    /* (`f.map.with_index(1)`: the index step answers what its block makes, or another Enumerator the chain reads on) */
+    if (pn && str_in(pn, index_steps)) { if (nt_ref(nt, p, "block") >= 0) return 1; cur = p; continue; }
     if (!sp_streq(nm, "lazy")) return nt_ref(nt, p, "block") >= 0;
     if (!pn || !str_in(pn, lazy_steps)) return 0;
     cur = p;

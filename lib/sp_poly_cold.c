@@ -17740,6 +17740,8 @@ static sp_Enumerator *sp_poly_cycle_obj(sp_RbVal v, sp_RbVal n) {
 }
 sp_Enumerator *sp_poly_cycle(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
+  /* (a File or an IO cycles the lines its each reads) */
+  v = sp_poly_io_as_lines(v);
   sp_poly_cycle_recv_chk(v);
   if (sp_poly_is_user_obj(sp_arr_res(v))) return sp_poly_cycle_obj(v, sp_box_nil());
   /* a generator or endless Enumerator is cycled as it is pulled: draining
@@ -21640,6 +21642,7 @@ sp_Enumerator *sp_lazy_zip_src(sp_RbVal v) { v = sp_arr_res(v);
   return sp_poly_lazy_src(v);
 }
 sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
+  v = sp_poly_io_as_lines(v);   /* (a File or an IO: its lines, read as they are asked) */
   if (v.tag != SP_TAG_OBJ || !v.v.p) sp_raise_nomethod(sp_nomethod_msg("lazy", v));
   if (v.cls_id == SP_BUILTIN_ENUMERATOR) return (sp_Enumerator *)v.v.p;
   int ok = sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||

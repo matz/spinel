@@ -21149,6 +21149,15 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
     buf_puts(b, boxed ? "), SP_BUILTIN_ENUMERATOR)" : ")");
     return 1;
   }
+  /* zip with no argument: each element alone, on every owner and on a File or an IO, whose lines
+     sp_poly_arr_recv reads (no face arm takes one) */
+  if (kinds && argc == 0 && !has_blk && sp_streq(name, "zip")) {
+    int boxed = repr_of(c, id).kind == RK_BOXED;
+    buf_puts(b, boxed ? "sp_box_poly_array(sp_poly_zip_n(" : "sp_poly_zip_n(");
+    emit_boxed(c, recv, b);
+    buf_puts(b, boxed ? ", sp_PolyArray_new()))" : ", sp_PolyArray_new())");
+    return 1;
+  }
   int one = kinds && !(kinds & (kinds - 1)), misfit = one && face_args_misfit(c, id, kinds);
   if (one && !misfit && emit_face_reentry(c, id, kinds, own, b)) return 1;
   /* a blockless step(n) on a boxed ENDLESS Range walks as an Enumerator

@@ -23457,9 +23457,32 @@ static int lr_mix_in_sole_header(Compiler *c, const LrMixin *m, int cls) {
   for (int i = lr_srcw_next(r, c->nt, nm, -1, 0); i >= 0 && n < 2; i = lr_srcw_next(r, c->nt, nm, i, 0)) n++;
   return n == 1;
 }
+/* The class a module's walk was entered from through one of its mixins, and
+   where that mixin ran (lr_const_in_m): a module the entered one brings is
+   not inserted again where that class has it already, as CRuby's include
+   skips it. Set only for the walk's own descent into a mixin. */
+static int g_lr_into_cls = LR_UNKNOWN_CLASS;
+static LoadPoint g_lr_into_p;
+/* Did an include or prepend of mc by cls or a superclass of it surely run before p? (lr_search answers unknown
+   there when a module cls includes may bring mc) */
+static int lr_mixes_direct_before(Compiler *c, int cls, int mc, LoadPoint p) {
+  for (int n = 0; cls >= LR_MAIN && n < 64; n++, cls = lr_super(c, cls)) {
+    LrClass *k = lr_class(c->lrec, cls);
+    for (int i = 0; k && i < k->nmix; i++) {
+      LrMixin *m = &k->mix[i];
+      if ((m->kind == LR_INCLUDE || m->kind == LR_PREPEND) && lr_mixin_class(c, m) == mc &&
+          lr_mixed_before(c, m, p, 0, elab_mixin_may(c, m)) == ELAB_YES) return 1;
+    }
+    if (cls == LR_MAIN) break;
+  }
+  return 0;
+}
 static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int *ov_out, int depth, int key, LrModMemo *memo) {
   LoadRecord *r = c->lrec;
   NT_WORK();
+  int into = g_lr_into_cls;
+  LoadPoint into_p = g_lr_into_p;
+  g_lr_into_cls = LR_UNKNOWN_CLASS;
   cls = lr_object_as_main(c, cls);   /* (a read in the reopened Object starts at main's list, as CRuby's one Object) */
   /* the superclass steps are a loop, as lr_search's; an unsure mixin on
      the way makes the answer unknown */
@@ -23477,7 +23500,8 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
       o = bn && is_constless_builtin_name(bn) ? ELAB_NO : ELAB_UNKNOWN;
       break;
     }
-    const LrChain *ch = lr_chain_at(c, cls, 0, p, late);
+    /* (a module entered from a class: the walk, which skips what the class has) */
+    const LrChain *ch = into >= LR_MAIN ? NULL : lr_chain_at(c, cls, 0, p, late);
     if (ch) {
       int hit = 0, fallback = 0, u0 = unsure, ov0 = ov, ncand0 = r->ncand;
       const LrDef *out0 = out ? *out : NULL;
@@ -23563,7 +23587,15 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
           int dup = lr_mixin_dup(c, fk ? cls : oc, 0, lk, ix);
           if (dup == ELAB_YES) continue;
           dupu = dup == ELAB_UNKNOWN;
+          if (into >= LR_MAIN) {
+            int had = lr_mixes_direct_before(c, into, mc, into_p) ? ELAB_YES : lr_search(c, into, 0, NULL, mc, into_p, 0, 0, NULL, 0);
+            if (had == ELAB_YES) continue;
+            dupu |= had == ELAB_UNKNOWN;
+          }
         }
+        /* (the module's own mixins, entered from cls where m ran, or from the class this walk was entered from) */
+        int nx_cls = into >= LR_MAIN ? into : cls;
+        LoadPoint nx_p = into >= LR_MAIN ? into_p : elab_point_of(c, m->node);
         int mo, mov = 0;
         const LrDef *md = NULL;
         if (mc < LR_MAIN) {
@@ -23578,7 +23610,9 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
           }
           else {
             si = lr_memo_put(memo, mk);
+            if (m->kind == LR_INCLUDE && cls >= LR_MAIN) { g_lr_into_cls = nx_cls; g_lr_into_p = nx_p; }
             mo = lr_const_in_m(c, mc, name, p, late, top, &md, &mov, depth + 1, key, memo);
+            g_lr_into_cls = LR_UNKNOWN_CLASS;
             memo->slots[si].state = LR_MEMO_DONE;
             memo->slots[si].ans = (signed char)mo;
             memo->slots[si].unsure = (signed char)mov;
@@ -23627,6 +23661,7 @@ static int lr_const_in_m(Compiler *c, int cls, const char *name, LoadPoint p, in
     ov |= pov;
   }
   if (ov_out) *ov_out = ov;
+  g_lr_into_cls = into, g_lr_into_p = into_p;
   return unsure ? ELAB_UNKNOWN : o;
 }
 static int lr_const_in(Compiler *c, int cls, const char *name, LoadPoint p, int late, int top, const LrDef **out, int depth, int key) {

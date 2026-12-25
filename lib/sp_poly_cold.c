@@ -12574,6 +12574,12 @@ sp_RbVal sp_srange_endless_walker(sp_RbVal box) {
   return sp_enum_walker_boxed(sp_box_obj(sp_srange_endless_enum(box, 1), SP_BUILTIN_ENUMERATOR));
 }
 
+/* A beginless Range of objects has no minimum, before any walk of it (range_min). */
+static void sp_orange_beginless_min_chk(sp_RbVal v, const char *m) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && ((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL &&
+      (strcmp(m, "min") == 0 || strcmp(m, "minmax") == 0))
+    sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+}
 sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   /* a blockless each, each_entry or reverse_each passes the IO itself to
      its lazy Enumerator (sp_Enumerator_new_from) */
@@ -12605,7 +12611,10 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
      on as the Array they are, so that walk is not run again by the caller */
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_box_poly_array(sp_poly_to_a_arr_as(v, m, 0));
   /* first(n) walks only n members (sp_poly_arr_take), so an endless one answers */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "first") != 0 && strcmp(m, "take") != 0) return sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)v.v.p));
+  sp_orange_beginless_min_chk(v, m);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p && strcmp(m, "first") != 0 && strcmp(m, "take") != 0 &&
+      /* (min(n) of an endless one reads its start: sp_poly_arr_min_max_n) */
+      !(strcmp(m, "min") == 0 && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)) return sp_box_poly_array(SP_ORANGE_WALK((sp_ObjRange *)v.v.p));
   return v;
 }
 
@@ -15994,6 +16003,7 @@ sp_RbVal sp_poly_last(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_poly_last((*(sp_FloatRange *)v.v.p));
   /* a Range of Times answers its end, as sp_poly_first its begin */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_TIME_RANGE && v.v.p) return sp_trange_last_v((sp_TimeRange *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return sp_orange_last((sp_ObjRange *)v.v.p);
   sp_poly_ary_chk(v, "last", 1);
   /* Range#last is the end, exclusivity untouched: (1...5).last is 5. A
      stepped range's last is the last element it enumerates. Before the
@@ -16384,6 +16394,7 @@ sp_bool sp_orange_include(const sp_ObjRange *r, sp_RbVal v) {
 
 sp_PolyArray *sp_poly_enum_recv_arr(sp_RbVal v, const char *nm) { v = sp_arr_res(v);
   SP_GC_ROOT_RBVAL(v);
+  sp_orange_beginless_min_chk(v, nm);
   if (v.tag != SP_TAG_OBJ) sp_raise_nomethod(sp_nomethod_msg(nm, v));
   if (!(sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) ||
         v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE || v.cls_id == SP_BUILTIN_OBJ_RANGE ||
@@ -20053,6 +20064,10 @@ sp_RbVal sp_poly_size_v(sp_RbVal v) {
 }
 sp_RbVal sp_poly_count_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return sp_range_count_v(*(sp_Range *)v.v.p, 0);
+  /* (a Range of objects with no begin or end counts Infinity, as CRuby's range_count) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p &&
+      (((sp_ObjRange *)v.v.p)->first.tag == SP_TAG_NIL || ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL))
+    return sp_box_float(HUGE_VAL);
   return sp_box_int(sp_poly_count(v));
 }
 sp_int sp_poly_count(sp_RbVal v) {
@@ -20701,6 +20716,10 @@ sp_RbVal sp_poly_pat_keyed(sp_RbVal v) {
 
 sp_RbVal sp_poly_arr_min_max_n(sp_RbVal v, sp_int n, int want_max) {
   if (n < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative size (%lld)", (long long)n));
+  /* (an endless Range of objects has its least n at its start, as CRuby's range_min) */
+  if (!want_max && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p &&
+      ((sp_ObjRange *)v.v.p)->first.tag != SP_TAG_NIL && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
+    return sp_box_poly_array(sp_orange_first_n((sp_ObjRange *)v.v.p, n));
   v = sp_poly_span_subject(v);
   SP_GC_ROOT_RBVAL(v);
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)))
@@ -20740,6 +20759,9 @@ sp_Enumerator *sp_poly_lazy_src(sp_RbVal v) { v = sp_arr_res(v);
   if (!ok && v.cls_id >= 0) { sp_RbVal g = sp_poly_user_gen(v); if (g.tag == SP_TAG_OBJ) return (sp_Enumerator *)g.v.p; }
   if (!ok && v.cls_id >= 0) ok = sp_obj_walk_a(v).tag == SP_TAG_OBJ;
   if (!ok) sp_raise_nomethod(sp_nomethod_msg("lazy", v));
+  /* (an endless Range of objects is walked as it is asked) */
+  if (v.cls_id == SP_BUILTIN_OBJ_RANGE && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
+    return sp_orange_each_enum(v, SPL("each"));
   return sp_Enumerator_new_from(v);
 }
 
@@ -21063,6 +21085,7 @@ sp_RbVal sp_poly_arr_live_recv(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   return v;
 }
 sp_PolyArray *sp_poly_enum_recv(sp_RbVal v, const char *m) {
+  sp_orange_beginless_min_chk(v, m);
   if (!sp_poly_face_enum_ok(v)) sp_raise_nomethod(sp_nomethod_msg(m, v));
   return sp_enum_items_from(v);
 }

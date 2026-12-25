@@ -23664,7 +23664,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           int an = 0;
           const int *av = sn ? call_args(nt, st, &an) : NULL;
           if (sn && an == 0 && sp_streq(sn, "public")) continue;
-          if (nt_kind(nt, st) == NK_NilNode) continue;
+          if (nt_kind(nt, st) == NK_NilNode || nt_int(nt, st, "sg_included", 0)) continue;
           if (sn && an == 1 && (sp_streq(sn, "private") || sp_streq(sn, "protected"))) st = av[0];
           if (nt_kind(nt, st) != NK_DefNode || nt_ref(nt, st, "receiver") >= 0) {
             unsupported_feature(c, stmts[k], "`class << obj` with a statement other than `def`, `private def` "

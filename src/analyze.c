@@ -58637,10 +58637,43 @@ static void renarrow_snap_free(RenarrowSnap *sn) {
    call through a slot on the round the slot takes its type. Once seen it holds for the rest of the analysis (a
    latch): self in the reopening is retyped, and the fixpoint must not swing back. A program that does not reopen
    Range pays one class lookup a round. */
+/* Is module or class k one a Range's own each or to_a may come from: Range, Enumerable, Object, Kernel, or a
+   module one of them mixes in? */
+static int an_range_ancestor(Compiler *c, int k) {
+  static const int cores[] = { CORE_RANGE, CORE_OBJECT };
+  if (k < 0 || k >= c->nclasses) return 0;
+  const char *kn = c->classes[k].name;
+  if (kn && (sp_streq(kn, "Range") || sp_streq(kn, "Enumerable") || sp_streq(kn, "Object") || sp_streq(kn, "Kernel")))
+    return 1;
+  int n = 0, roots[4], nr = 0;
+  for (int i = 0; i < 2; i++) roots[nr++] = comp_core_class(c, cores[i]);
+  roots[nr++] = comp_builtin_class_named(c, "Enumerable");
+  roots[nr++] = comp_builtin_class_named(c, "Kernel");
+  for (int i = 0; i < nr; i++) {
+    if (roots[i] < 0) continue;
+    const LrMixin *mx = elab_class_mixins(c, roots[i], &n);
+    for (int j = 0; j < n; j++) if (mx[j].mod == k) return 1;
+  }
+  return 0;
+}
+static int an_range_walk_owned(Compiler *c) {
+  for (int s = 0; s < c->nscopes; s++) {
+    Scope *m = &c->scopes[s];
+    if (!m->name || m->is_cmethod || (!sp_streq(m->name, "each") && !sp_streq(m->name, "to_a"))) continue;
+    if (an_range_ancestor(c, m->class_id)) return 1;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    for (int i = 0; i < ci->naliases; i++)
+      if ((sp_streq(ci->alias_new[i], "each") || sp_streq(ci->alias_new[i], "to_a")) && an_range_ancestor(c, k)) return 1;
+  }
+  return 0;
+}
 static int an_latch_range_self_boxed(Compiler *c) {
   if (g_range_self_boxed) return 0;
   int rci = comp_core_class(c, CORE_RANGE);
   if (rci < 0) return 0;
+  g_range_walk_owned = an_range_walk_owned(c);
   const NodeTable *nt = c->nt;
   int typed = 0, boxed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -58652,13 +58685,14 @@ static int an_latch_range_self_boxed(Compiler *c) {
     /* (whatever its scope: a method only a send runs is not marked reachable until after the fixpoint) */
     TyKind rk = infer_type(c, rv);
     /* (a name CRuby's Range answers itself or through an ancestor stays with the typed Range's own emitters) */
-    if ((rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) { typed = 1; break; }
+    if (ty_range_boxed_kind(rk) && cplan_range_boxed_runs(c, id, name, rk)) { typed = 1; break; }
     if (rk == TY_POLY && !cplan_builtin_call(c, id)) boxed = 1;
   }
   if (!typed && boxed)
     for (int n = 0; n < nt->count && !typed; n++) {
       TyKind t = comp_ntype(c, n);
-      typed = t == TY_STR_RANGE || t == TY_FLOAT_RANGE;
+      /* (a boxed Range literal may hold Dates or other objects) */
+      typed = ty_range_boxed_kind(t) || (!g_range_walk_owned && t == TY_POLY && nt_kind(nt, n) == NK_RangeNode);
     }
   /* (an instance of a subclass of Range, whose Range is of the kind its ends make) */
   for (int k = 0; k < c->nclasses && !typed; k++) typed = comp_ary_is_range(c, k);

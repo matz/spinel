@@ -10740,8 +10740,8 @@ static int infer_user_method_call(Compiler *c, int id, const NodeTable *nt, cons
     case TY_THREAD: case TY_FIBER: case TY_ENUMERATOR:
     case TY_RANDOM: case TY_IO: case TY_CLASS: case TY_MATCHDATA:
       oc_cn = core_of_type(rt); break;
-    case TY_STR_RANGE: case TY_FLOAT_RANGE:
-      if (g_range_self_boxed) oc_cn = CORE_RANGE;
+    case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
+      if (g_range_self_boxed && ty_range_boxed_kind(rt)) oc_cn = CORE_RANGE;
       break;
     default: break;
     }
@@ -13675,8 +13675,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     return TY_INT;
   /* a boxed value's enum_for no generator serves (desugar_to_enum) */
   if (sp_streq(name, "__poly_enum_for")) return TY_ENUMERATOR;
-  /* a Range of Times answers from its rows, ahead of the Range rules below */
-  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE)) {
+  /* a Range of Times answers from its rows, ahead of the Range rules below, but include? and === the program's
+     Range defines are typed by that method */
+  if (recv >= 0 && (infer_type(c, recv) == TY_TIME_RANGE || infer_type(c, recv) == TY_OBJ_RANGE) &&
+      !(g_range_self_boxed && ty_range_boxed_kind(infer_type(c, recv)) && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+        cplan_range_boxed_runs(c, id, name, infer_type(c, recv)))) {
     const BuiltinOp *op = an_bop_find_arg(c, id, infer_type(c, recv), name, argc, argv, nt_ref(nt, id, "block") >= 0);
     if (op && op->result != TY_UNKNOWN)
       return !c->an.infer_ignore_brk && call_breaks(c, id) ? an_planned_call_ret(c, id, TY_POLY) : bop_result(op, op->recv);
@@ -15902,8 +15905,12 @@ static TyKind infer_conditional_attr_write(Compiler *c, int id) {
 }
 
 int g_range_self_boxed;
+int g_range_walk_owned;
+int ty_range_boxed_kind(TyKind t) {
+  return t == TY_STR_RANGE || t == TY_FLOAT_RANGE || (!g_range_walk_owned && (t == TY_TIME_RANGE || t == TY_OBJ_RANGE));
+}
 int ty_range_reopened(TyKind t) {
-  return t == TY_RANGE || (g_range_self_boxed && (t == TY_STR_RANGE || t == TY_FLOAT_RANGE));
+  return t == TY_RANGE || (g_range_self_boxed && ty_range_boxed_kind(t));
 }
 TyKind infer_builtin_self(Compiler *c, int self_cls) {
   const char *cn = c->classes[self_cls].name;

@@ -4353,7 +4353,9 @@ int comp_arysub_kernel_array(Compiler *c, int id) {
 int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name) {
   int cn = t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
            ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR
-           ? core_of_type(t) : -1;
+           ? core_of_type(t)
+           /* (a Range where the reopening's methods take self boxed) */
+           : g_range_self_boxed && ty_range_reopened(t) ? CORE_RANGE : -1;
   if (cn < 0 || !name) return -1;
   int ci = comp_core_class(c, cn);
   if (ci < 0) return -1;

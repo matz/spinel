@@ -177,7 +177,8 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n) {
     if (p) return fx_re_box(p);
   }
   mrb_regexp_pattern *p;
-  if (PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE)) {
+  /* (the node of a literal in a condition has the same fields) */
+  if (PM_NODE_TYPE_P(n, PM_REGULAR_EXPRESSION_NODE) || PM_NODE_TYPE_P(n, PM_MATCH_LAST_LINE_NODE)) {
     const pm_string_t *s = &((const pm_regular_expression_node_t *)n)->unescaped;
     p = fx_re_compile((const char *)pm_string_source(s), (int64_t)pm_string_length(s), fx_re_flags(n));
     fx_re_cache(n, p);
@@ -277,6 +278,8 @@ static bool fx_re_visit(const pm_node_t *n, void *data) {
   switch (PM_NODE_TYPE(n)) {
   case PM_REGULAR_EXPRESSION_NODE:
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+  case PM_MATCH_LAST_LINE_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
   case PM_MATCH_WRITE_NODE:
   case PM_NUMBERED_REFERENCE_READ_NODE:
   case PM_BACK_REFERENCE_READ_NODE:

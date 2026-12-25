@@ -29240,10 +29240,12 @@ static void reject_range_reopen_nonint(Compiler *c) {
     /* (the builtin's own method stays in front of an included module's) */
     if (!c->scopes[mi].is_prepend_copy && ml.def_class != rci && builtin_method_known("Range", name)) continue;
     if (c->scopes[mi].is_include_copy && !c->scopes[mi].is_prepend_copy && builtin_method_known("Range", name)) continue;
-    /* (a Range of Strings or Floats runs it with self boxed; one of Times or objects has no boxed route yet, nor
+    /* (a Range of Strings, Floats or objects runs it with self boxed, and one of Times its include? and === alone:
+       self.count and to_a in another method of it would not raise CRuby's TypeError. Nor
        has a name CRuby's Range answers itself or through an ancestor, which the typed Range's own emitters still
        take. One the inference typed only after its fixpoint, too late for the latch, is refused as before) */
-    if (g_range_self_boxed && (rk == TY_STR_RANGE || rk == TY_FLOAT_RANGE) && cplan_range_boxed_runs(c, id, name, rk)) continue;
+    if (g_range_self_boxed && ty_range_boxed_kind(rk) && cplan_range_boxed_runs(c, id, name, rk) &&
+        (rk != TY_TIME_RANGE || sp_streq(name, "include?") || sp_streq(name, "==="))) continue;
     unsupported_feature(c, id, rk == TY_STR_RANGE
       ? "a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it"
       : rk == TY_TIME_RANGE

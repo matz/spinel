@@ -498,10 +498,11 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   int *no = data;
   switch (PM_NODE_TYPE(n)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
-  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE: case PM_MATCH_LAST_LINE_NODE:
     *no = 1;
     break;
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
     if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
     break;
   /* Proc#ruby2_keywords flags the block of one run (fx_r2k_note) */
@@ -700,6 +701,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
   fx_frame_context(&top, ctx);
   top.parent = under;
+  top.eval_top = 1;
   /* a backtrace names the frame of an eval after its method, as CRuby does */
   fx_frame_tag(&top, top.method ? FX_TR_METHOD : FX_TR_TOP, top.method, NULL, NULL, top.self.tag == SP_TAG_CLASS, 0);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
@@ -1227,6 +1229,37 @@ static char *fx_load_path_find_as(const char *name, char **feature) {
   return NULL;
 }
 
+/* Whether load can read the file: a directory of the name is passed over. */
+static int fx_load_readable(const char *path) {
+  struct stat st;
+  return !stat(path, &st) && S_ISREG(st.st_mode) && !access(path, R_OK);
+}
+
+/* The file of load(path): a path with no / or ./ at its start is one of a
+   directory of $LOAD_PATH, else of the working directory. The extension is
+   written in it. */
+static const char *fx_load_path_file(const char *path) {
+  if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  size_t len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    char *real = dir ? fx_real_path(sp_sprintf("%s/%.*s", dir, (int)len, path)) : NULL;
+    if (!real) continue;
+    if (!fx_load_readable(real)) {
+      free(real);
+      continue;
+    }
+    const char *found = sp_str_dup_external(real);
+    free(real);
+    return found;
+  }
+  return path;
+}
+
 /* The version at the end of the name of a gem directory
    ("terminal-table-4.0.0", "ffi-1.17.0-arm64-darwin-23"): what follows
    the first "-" before a digit. A platform after it can have a number. */
@@ -1547,6 +1580,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
+    /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
+    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/did_you_mean.rb"), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1729,7 +1764,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1748,7 +1783,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);

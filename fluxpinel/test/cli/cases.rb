@@ -155,6 +155,8 @@ CLI_CASES = [
   # none of them. A feature ruby does not know gets its two warnings.
   { args: ["--disable-gems", "-e", "p defined?(Gem); p require('rubygems'); p defined?(Gem), require('rubygems')"] },
   { args: ["--disable=gems,did_you_mean", "-e", "p defined?(Gem), defined?(RbConfig)"] },
+  { args: ["--disable-did_you_mean", "-e", "p defined?(DidYouMean), defined?(Gem); p require('did_you_mean'), defined?(DidYouMean)"] },
+  { args: ["--disable=all", "--enable=gems", "-e", "p defined?(DidYouMean), defined?(Gem)"] },
   # a gem of RubyGems: the directories of GEM_HOME and GEM_PATH (gems has
   # no gemspec, so ruby does not find the gem there). The newer version
   # answers, the gem that it requires is found the same way, and the lib

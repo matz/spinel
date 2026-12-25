@@ -773,6 +773,8 @@ int infer_ivar_types(Compiler *c);
 /* 1 if `name` (incl '@') is an ivar pinned by an --rbs seed in class `ci`;
    the ivar inference write sites consult this to avoid widening a pinned slot. */
 int class_ivar_pinned(ClassInfo *ci, const char *name);
+/* The --rbs declared type of the ivar a read node names (analyze_rbs.c); TY_UNKNOWN when none. */
+TyKind rbs_ivar_read_declared(Compiler *c, int id);
 void class_pin_ivar(ClassInfo *ci, const char *name);
 void class_unpin_ivar(ClassInfo *ci, const char *name);
 /* 1 if a seed still pins the slot against a value of type `vt`; a Hash

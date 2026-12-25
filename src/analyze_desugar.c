@@ -10989,6 +10989,18 @@ static int cvb_redo_raises(Compiler *c) {
    name; the call on its constant answers by the builtin's maker. Not a
    class with a class method of its own of the name, which the dispatch
    finds. */
+/* Do the facts rs say the value may be any class at all: every program
+   class's Class object and a builtin's (a value Marshal.load answers)? No
+   class value of one family is seen to reach it then. */
+static int cvb_set_any_class(const Compiler *c, const ClsSet *rs) {
+  if (!rs || !rs->bc) return 0;
+  for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || ki->is_singleton_of || comp_class_is_module(c, ki)) continue;
+    if (!cls_set_has(rs, k + c->cls_fact_ncls)) return 0;
+  }
+  return 1;
+}
 static int cvb_builtin_sub_takes(Compiler *c, int id, const ClsSet *rs, int k, const char *nm) {
   static const char *const roots[] = { "String", "Array", "Hash", "Range", "Time", NULL };
   const ClassInfo *ki = &c->classes[k];
@@ -11105,6 +11117,21 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      module object is one of the others) */
   if (nt_ref(nt, id, "dsend_kernel_guard") >= 0) return 0;
   if (!cvb_recv_kind(nt_kind(nt, recv))) return 0;
+  /* nor an ivar an --rbs seed declares a type that is no Class (`@env: Hash[String, untyped]`, read `@env[k]`): the
+     seed says it holds no class, even where the pin gave way to a boxed write or the slot is boxed for a Hash
+     subclass's value, and an arm's value (a builtin subclass's `Page[k]`) joined the method's return against
+     its declaration; nor a parameter one declares so */
+  {
+    TyKind dty = TY_UNKNOWN;
+    if (nt_kind(nt, recv) == NK_InstanceVariableReadNode) dty = rbs_ivar_read_declared(c, recv);
+    else if (nt_kind(nt, recv) == NK_LocalVariableReadNode) {
+      Scope *sc = comp_scope_of(c, recv);
+      const char *ln = nt_str(nt, recv, "name");
+      LocalVar *lv = (sc && ln) ? scope_local(sc, ln) : NULL;
+      if (lv && lv->is_param) dty = lv->rbs_parsed_type;
+    }
+    if (!ty_is_untyped(dty) && dty != TY_CLASS) return 0;
+  }
   TyKind rty = infer_type(c, recv);
   /* a Class-typed one only for a constant's name written out, a reflection
      its dispatch lacks, or where the dispatch answers no class value: no
@@ -11175,6 +11202,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   }
   /* (and a program class below a builtin, cvb_builtin_sub_takes, by its constant) */
   int nsub = 0;
+  /* (not for `[]` on a value that may be any class, as Marshal's: nearly every `x[k]` is an index, and an arm on
+     each subclass at each one only grew the C and joined the maker's value to what the index answers) */
+  if (rs0 && sp_streq(nm, "[]") && cvb_set_any_class(c, rs0)) rs0 = NULL;
   for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
   if (na == 0 && !reflect && !nsub && !tryc) { free(arms); free(armk); return 0; }
   int nbarm = na;

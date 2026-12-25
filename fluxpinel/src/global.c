@@ -136,11 +136,14 @@ static sp_RbVal fx_global_names(void) {
   return sp_box_poly_array(a);
 }
 
-/* Whether v has a write method, as CRuby asks of $stdout and $stderr. */
+/* Whether v responds to write, as CRuby asks of $stdout and $stderr: a public
+   method, or what respond_to? or respond_to_missing? says. */
 static int fx_gvar_writable(sp_RbVal v) {
   if (fx_is_io(v)) return 1;
-  if (fx_is_fx_object(v)) return fx_find_method(fx_lookup_class(v), sp_sym_intern("write")) != NULL;
-  return fx_builtin_responds(v, "write");
+  sp_RbVal write = sp_box_sym(sp_sym_intern("write"));
+  if (fx_output_method(v, "respond_to?"))
+    return sp_poly_truthy(fx_send(v, "respond_to?", 1, &write));
+  return sp_poly_truthy(fx_respond_to(v, write, sp_box_bool(0)));
 }
 
 static void fx_gvar_set(const char *name, sp_RbVal v) {
@@ -277,7 +280,7 @@ static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
     if (argc == 2) { *out = argv[1]; return 1; }
     sp_exc_stage_recv(r);
     sp_exc_stage_key(argv[0]);
-    sp_raise_cls("KeyError", sp_sprintf("key not found: %s", sp_poly_inspect(argv[0])));
+    sp_raise_cls("KeyError", sp_sprintf("key not found: \"%s\"", sp_poly_to_s(argv[0])));
   }
   if (argc == 2 && (FX_IS("[]=") || FX_IS("store"))) {
     sp_env_aset(argv[0], argv[1], 1);

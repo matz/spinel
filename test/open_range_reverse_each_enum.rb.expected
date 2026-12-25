@@ -1,0 +1,21 @@
+#<Enumerator: ..3:reverse_each>
+[3, 2]
+[3, 2, 1]
+Infinity
+3
+2
+[4, 2]
+#<Enumerator: ..3:reverse_each>
+[3, 2]
+#<Enumerator: 1..:reverse_each>
+can't iterate from NilClass
+can't iterate from NilClass
+can't iterate from NilClass
+can't iterate from NilClass
+#<Enumerator: 1..:reverse_each>
+can't iterate from NilClass
+#<Enumerator: "a"..:reverse_each>
+can't iterate from NilClass
+#<Enumerator: 1..3:reverse_each>
+[3, 2, 1]
+can't do binary search for String

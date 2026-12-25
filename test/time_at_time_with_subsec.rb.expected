@@ -1,0 +1,74 @@
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+TypeError: can't convert Time into an exact number
+(600001/200000)
+sub
+TypeError: can't convert Time into an exact number
+sub
+TypeError: can't convert Time into an exact number
+sub
+TypeError: can't convert Time into an exact number
+zone
+TypeError: can't convert Time into an exact number
+unit
+TypeError: can't convert Time into an exact number
+sec
+sub
+zone
+TypeError: can't convert Time into an exact number
+block
+TypeError: can't convert Time into an exact number
+sub
+unit
+ArgumentError: unexpected unit: week
+ArgumentError: unexpected unit: week
+ArgumentError: unexpected unit: week
+sub
+TypeError: can't convert Time into an exact number
+ArgumentError: unexpected unit: week
+(200003/600000)
+sub
+TypeError: can't convert Time into an exact number
+sub
+TypeError: can't convert NilClass into an exact number
+sub
+TypeError: can't convert String into an exact number
+sub
+(5000001/1000000)
+sub
+(500001/1000000)
+sub
+(1000003/3000000)
+sub
+TypeError: can't convert Time into an exact number
+sub
+(5001/1000)
+sub
+zone
+TypeError: can't convert Time into an exact number
+sub
+zone
+1970-01-01 00:00:05.0000015 UTC
+sub
+ArgumentError: unexpected unit: week
+sub
+ArgumentError: unexpected unit: week
+ArgumentError: unexpected unit: week
+ArgumentError: unexpected unit: 1
+ArgumentError: unexpected unit: 
+ArgumentError: unexpected unit: usec
+ArgumentError: unexpected unit: 1
+(21/4)
+(21/4)
+(21/4)
+(21/4)
+(11/2)

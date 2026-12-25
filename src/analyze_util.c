@@ -3198,6 +3198,18 @@ int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* See the header. */
+int class_relatives_own(Compiler *c, int call, int node, const char *name) {
+  static const char *const names[] = { "superclass", "ancestors", "subclasses", "included_modules" };
+  int asked = 0, n = 0;
+  for (int i = 0; i < 4 && !asked; i++) asked = sp_streq(name, names[i]);
+  if (!asked || cplan_builtin_call(c, call)) return 0;
+  if (class_recv_static_ci(c, node) >= 0) return class_recv_user_cmethod(c, call, node, name) >= 0;
+  if (!class_recv_is_dynamic(c, node)) return 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
+
 /* A static method name is consumed as a C string. Leave symbols with
    embedded NULs to runtime dispatch, which has the full byte length. */
 static const char *static_symbol_name(const NodeTable *nt, int id) {
@@ -5099,6 +5111,8 @@ int is_blk_param_call(Compiler *c, int node, int mi) {
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm || !is_call_alias(nm)) return 0;
+  /* (a redefined Proc#call, `[]` or `===` answers in its own type, not the block's) */
+  if (comp_proc_method_redefined(c, nm)) return 0;
   int recv = nt_ref(nt, node, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
@@ -6144,6 +6158,23 @@ TyKind yield_value_type(Compiler *c, int mi) {
   if (poly_site && c->an.yvt_poly_join && c->an.yvt_unify_all) result = TY_POLY;
   c->an.yvt_depth--;
   return result;
+}
+
+/* Does a call on a boxed receiver reach mi with its block: a site that runs mi as a function, where a typed
+   receiver's is spliced? */
+int yield_boxed_site(Compiler *c, int mi) {
+  /* (a site's receiver can be the very call that asks, `instance_exec(&b).f { }` in f: cut as yield_value_type is) */
+  int busy = c->an.yvt_depth >= MAX_YVT_DEPTH;
+  for (int i = 0; i < c->an.yvt_depth && !busy; i++) busy = c->an.yvt_mi[i] == mi;
+  if (busy) { infer_memo_recursion_cut(); return 0; }
+  c->an.yvt_mi[c->an.yvt_depth++] = mi;
+  int boxed = 0;
+  YvtIndex *y = yvt_get(c);
+  YvtIt yit; yvt_it_init(c, &yit, mi);
+  for (int ii; !boxed && (ii = yvt_it_next(&yit)) >= 0; )
+    boxed = yvt_may_reach(c, ii, mi) && yvt_poly_recv_may_reach(c, y->ids[ii], mi);
+  c->an.yvt_depth--;
+  return boxed;
 }
 
 /* The tail expression of every literal block that can reach `mi`'s yield.
@@ -7983,7 +8014,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
     return ty_unify(tail_ty, ir);
   return tail_ty;
 }
+static TyKind proc_ret_read(Compiler *c, int node);
+/* (a Bignum a proc answers may be nil, which a Bignum slot reads back as a number: the call is boxed) */
 TyKind proc_ret_of(Compiler *c, int node) {
+  TyKind t = proc_ret_read(c, node);
+  return t == TY_BIGINT ? TY_POLY : t;
+}
+static TyKind proc_ret_read(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NONE) return TY_UNKNOWN;
@@ -8177,6 +8214,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__mm a` / `__rtm a`: a method_missing Method's target and its
      respond_to_missing? test (desugar_missing_method_obj), spaced too */
   if (strncmp(m, "__mm ", 5) == 0 || strncmp(m, "__rtm ", 6) == 0) return 1;
+  /* `__mmc to_int`: a conversion method_missing answers (desugar_conv_method_missing), spaced too */
+  if (strncmp(m, "__mmc ", 6) == 0) return 1;
   /* `__kern test a` and its kin: a Kernel guard's test and else arm, made
      once per holder and name (ver_kernel_guards), spaced too */
   if (strncmp(m, "__kern ", 7) == 0) return 1;
@@ -8281,6 +8320,15 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   if (ty_is_object(srt)) {
     int k = ty_object_class(srt);
     if (call_answers(c, call, k, name, 0, &ml)) return 1;
+    /* (a descendant's own method of the name answers an instance of it, `class Ints < Base; def flags`: the call
+       dispatches on the receiver's class, the top-level def its default, where the plan makes that switch:
+       cplan_recv_root_override, which takes no private override, a singleton class's. Not a Kernel function's
+       name, whose send keeps its own split, a nil receiver's arm among them) */
+    if (!kernel_private_method(name) && !is_kernel_module_function(name)) {
+      int tmi = call_target(c, call, -1, name, CT_TOP, NULL);
+      if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
+          cplan_recv_root_override(c, call, k, tmi)) return 1;
+    }
     /* a package's native class answers by its bindings (StringIO#gets),
        ahead of Kernel's private function of the name */
     int nb = comp_native_binding_class(c, k, name);

@@ -11,10 +11,12 @@
 "59b271ae1bbcb1d31d41929817f4b16fb439eb4f31520b5ad1d5ce98920a7138"
 ["OpenSSL::Digest::DigestError", "OpenSSL::OpenSSLError", "StandardError"]
 ["OpenSSL::SSL::SSLError", "OpenSSL::OpenSSLError", "StandardError"]
-OpenSSL::Digest::DigestError: unsupported digest algorithm: MD5
+ed7e724d3a91554aaa2043041d9c5305
+OpenSSL::Digest::DigestError: true
 32
 20
 true
 true
 "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-OpenSSL::Digest::DigestError: unsupported digest algorithm: MD5
+16
+OpenSSL::Digest::DigestError: true

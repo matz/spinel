@@ -1,0 +1,7 @@
+[:row, :saved, [1], nil]
+[:row, :saved, [2], nil]
+[:row, :saved, [3], nil]
+[:row, :saved, [4], :b]
+[:row, :saved, [1], nil]
+[:row, :saved, [4], :b]
+[:s, :kept, [5]]

@@ -23,15 +23,15 @@ static const PolyFace ty_poly_face_tbl[] = {
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
   /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
-  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG, 0, 0, 0},
-  {"gsub!", PF_STRING | PF_STR_BANG, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, 0, 0},
+  {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1},
   {"upcase!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"downcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"capitalize!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"swapcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"rstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"chomp!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"chop!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"squeeze!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr_s!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr_s!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"delete_suffix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"succ!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   {"next!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
@@ -185,6 +185,7 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
   {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"bsearch_index", PF_ARRAY, 0, 0, 0},
   {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
@@ -234,7 +235,7 @@ unsigned ty_str_typed_bang_flags(const char *name) {
      reverse! as well, so a boxed receiver's is either, and answers poly */
   for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
     if ((r->flags & (PF_STR_BANG | PF_STR_TYPED)) && sp_streq(name, r->name))
-      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK));
+      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK | PF_ENC));
   return 0;
 }
 void str_bang_plain(const char *bang, char *out, int n) {
@@ -563,16 +564,9 @@ static int yield_site_listed(const char *name, TyKind recv) {
      own bop_rows row was also a TY_UNKNOWN placeholder, fixed alongside
      this), unlike -@ which already was. */
   if (!strcmp(name, "-@") || !strcmp(name, "+@")) return num || recv == TY_STRING;
-  /* itself alone also takes a Hash site (K-033) -- dup/clone already have
-     a concrete Hash row too, but widening them here is untested outside a
-     direct call and out of this fix's verified scope; freeze's Hash row is
-     a mutation (sp_gc_freeze), not a pure answer, and was never part of
-     K-033's finding either, so neither joins ty_is_hash(recv) here. */
-  if (!strcmp(name, "itself"))
-    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv) ||
-           ty_is_hash(recv);
-  if (!strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "freeze"))
-    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_recv_is_plain_array(recv);
+  /* (each answers a Hash as well as an Array: the copy, or the receiver) */
+  if (!strcmp(name, "itself") || !strcmp(name, "dup") || !strcmp(name, "clone") || !strcmp(name, "freeze"))
+    return num || recv == TY_STRING || recv == TY_SYMBOL || ty_is_array(recv) || ty_is_hash(recv);
   /* capitalize/downcase/upcase/swapcase: String and Symbol both have a
      concrete own-kind row (K-033). Before this entry, neither site was
      ever answered here, so the whole yield stayed unwidened and the
@@ -1234,7 +1228,8 @@ const TyTraits ty_traits_promote_rational = {
 int ty_builtin_ivar_less(TyKind t) {
   return t == TY_STRING || t == TY_INT || t == TY_FLOAT || t == TY_BOOL || t == TY_NIL ||
          t == TY_SYMBOL || t == TY_BIGINT || t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE ||
-         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_RANDOM || ty_is_array(t) || ty_is_hash(t);
+         t == TY_TIME_RANGE || t == TY_OBJ_RANGE || t == TY_RANDOM || t == TY_PROC || t == TY_CURRY ||
+         ty_is_array(t) || ty_is_hash(t);
 }
 
 /* Of those, the values whose identity Spinel keeps, so the runtime's map can
@@ -1244,7 +1239,7 @@ int ty_builtin_ivar_less(TyKind t) {
    it dispatches by the runtime class (emit_exc_ivar_call), and only a copy
    of it reads this predicate. */
 int ty_bivar_keyed(TyKind t) {
-  return t == TY_RANDOM || t == TY_EXCEPTION || t == TY_STRING || ty_is_array(t) || ty_is_hash(t);
+  return t == TY_RANDOM || t == TY_EXCEPTION || t == TY_STRING || t == TY_PROC || t == TY_CURRY || ty_is_array(t) || ty_is_hash(t);
 }
 
 int is_scalar_ret(TyKind t) {

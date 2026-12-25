@@ -1,0 +1,19 @@
+[ArgumentError, "dump format error for symbol(0x69)"]
+[ArgumentError, "dump format error for symbol(0x69)"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+/a/
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+[ArgumentError, "marshal data too short"]
+"a"
+[1, 300, -300, 70000, -70000, "é", :é, {a: 1.5}]
+bad symbol
+bad symbol
+bad symbol
+bad symbol
+bad symbol
+bad symbol
+[:a, :a, :a]

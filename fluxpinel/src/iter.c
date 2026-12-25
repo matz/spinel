@@ -389,17 +389,38 @@ static int fx_blockless_name(const char *name) {
   return FX_IS("partition") || FX_IS("group_by") || FX_IS("transform_keys") || FX_IS("transform_values");
 }
 
+/* The other calls with no block that enum_for stands for: those that change
+   an Array or a Hash, and those that can stop early (*sized is 0, as their
+   Enumerator has no size). */
+static int fx_blockless_other(sp_RbVal r, const char *name, int *sized) {
+  int any = fx_is_array(r) || fx_is_hash(r) || fx_is_range(r);
+  *sized = 1;
+  if (FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by")) return any;
+  if (FX_IS("select!") || FX_IS("filter!") || FX_IS("reject!") || FX_IS("keep_if") || FX_IS("delete_if"))
+    return fx_is_array(r) || fx_is_hash(r);
+  if (FX_IS("sort_by!") || FX_IS("map!") || FX_IS("collect!")) return fx_is_array(r);
+  if (FX_IS("transform_values!") || FX_IS("transform_keys!")) return fx_is_hash(r);
+  *sized = 0;
+  if (FX_IS("find_index") || FX_IS("take_while") || FX_IS("drop_while")) return any;
+  return FX_IS("rindex") && fx_is_array(r);
+}
+
 static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
   int own = FX_IS("transform_keys") || FX_IS("transform_values");
-  if (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r)))
+  int sized = 1, other = fx_blockless_other(r, name, &sized);
+  if (!other) sized = 1;
+  if (!other &&
+      (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))))
     return 0;
   if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) return 0;
   /* (an Enumerator of enum_for passes by an each of the program, and Enumerable's size calls size) */
-  if (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size"))) return 0;
+  /* (the methods of Array and Hash themselves read no each) */
+  int direct = other && !strstr(name, "min") && !strstr(name, "max") && (fx_is_array(r) || sized);
+  if (!direct && (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size")))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
   *out = fx_to_enum(r, 1, &sym);
-  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -1603,6 +1624,18 @@ static int fx_enum_blockless_enumerator(const char *name, int argc) {
   for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
   return 0;
 }
+/* min_by and the like with no block: an Enumerator over r, which runs no each
+   before a block is there. min_by and its kin have the size of r. */
+static int fx_enum_over(sp_RbVal r, const char *name, sp_RbVal *out) {
+  const int by = FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by");
+  if (!by && !FX_IS("find_index") && !FX_IS("take_while") && !FX_IS("drop_while")) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal call = sp_box_sym(sp_sym_intern(name));
+  *out = fx_to_enum(r, 1, &call);
+  if (by && sp_poly_truthy(fx_respond_to(r, sp_box_sym(sp_sym_intern("size")), sp_box_bool(1))))
+    fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
   return fx_enum_core_of(r, name, argc, argv, blk, out, 0);
@@ -1666,6 +1699,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       }
     }
   }
+  if (!blk && !bound && argc == 0 && fx_enum_over(r, name, out)) return 1;
   if (fx_enum_streams(name, argc, blk) && fx_enum_helpers_builtin() &&
       fx_prelude_enum_call(r, name, argc, argv, blk, out))
     return 1;
@@ -2620,7 +2654,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     if (m && fx_builtin_shadows(r, m, mn)) m = NULL;
   }
   if (m && public_only && m->vis != FX_VIS_PUBLIC) return 0;
-  if (!m && !sp_poly_truthy(fx_respond_to(r, name, sp_box_bool(!public_only)))) return 0;
+  if (!m && !sp_poly_truthy(fx_respond_to_as(r, name, sp_box_bool(!public_only), 0))) return 0;
   *out = fx_method_value_make(r, m, s, NULL, 0);
   if (m) {
     /* the entry that has m now: a prepend after this does not move the
@@ -2807,8 +2841,16 @@ static int fx_object_root(const FxClass *k) {
          (!k->is_module && k->cls_id >= FX_CLS_BASE);
 }
 
-/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method. */
+/* Whether the value v answers the conversion name (to_ary, to_hash) as a public method, by the respond_to? of the
+   program where it has one, which gets the name alone (rb_respond_to). */
 static int fx_responds_to_conv(sp_RbVal v, const char *name) {
+  FxMethod *rt = fx_find_hook(v, "respond_to?");
+  if (rt) {
+    SP_GC_SAVE();
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal arg = sp_box_sym(sp_sym_intern(name));
+    return sp_poly_truthy(fx_invoke(rt, v, 1, &arg)) && L.ctl == FX_CTL_NONE;
+  }
   return sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern(name)), sp_box_bool(0)));
 }
 
@@ -3923,11 +3965,16 @@ static int fx_range_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     return fx_frange_core(argv[0], name, 1, &r, out);
   if (argc == 1 && (FX_IS("include?") || FX_IS("member?") || FX_IS("cover?") || FX_IS("==="))) {
     sp_RbVal a = argv[0];
-    /* nil..nil covers any value */
-    if (g->nobeg && g->noend && (FX_IS("cover?") || FX_IS("==="))) { *out = sp_box_bool(1); return 1; }
-    /* a Rational compares exactly with the ends, and a Bignum lies past
-       every finite end */
-    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a)) {
+    /* nil..nil covers any value, and includes a number or a Time */
+    if (g->nobeg && g->noend) {
+      if (!FX_IS("cover?") && !FX_IS("===") && !fx_is_a(a, fx_builtin("Numeric")) && !fx_is_a(a, fx_builtin("Time")))
+        sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+      *out = sp_box_bool(1);
+      return 1;
+    }
+    /* a Rational compares exactly with the ends, a Bignum lies past every
+       finite end, and an object (a BigDecimal) compares by <=> */
+    if (a.tag == SP_TAG_BIGINT || sp_poly_is_rat_kind(a) || sp_poly_is_user_obj(a)) {
       *out = sp_box_bool(sp_range_cover_poly((sp_Range *)g, a));
       return 1;
     }

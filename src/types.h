@@ -86,7 +86,7 @@ enum {
   PF_ARGS_OWN = 1 << 16, /* the arguments must be of the owner's own kind (concat) */
   PF_VAL_SELF = 1 << 17, /* a mutator whose value is the receiver: the box itself, or for a String the box its variable holds after the write */
   PF_SAME_OK  = 1 << 19, /* ... and contents that are the receiver's own mean no write, so no frozen check (scrub!) */
-  PF_ENC      = 1 << 20, /* ... and the new contents carry the result's encoding, which a shared handle takes, binary or text (bytesplice) */
+  PF_ENC      = 1 << 20, /* ... and the new contents carry the result's encoding, which a shared handle takes, binary or text (bytesplice, tr!, tr_s!, sub!, gsub!) */
   PF_STR_TYPED = 1 << 21, /* a String bang for a receiver known to be a String (ty_str_typed_bang_flags), whose row is the mutator kind's for a boxed receiver (reverse!, scrub!); PF_STR_SELF on it says it answers self, PF_SAME_OK that an unchanged String is no write */
   PF_SPREAD   = 1 << 22, /* the owner's typed emitter takes a splat's operand list too (concat, prepend, merge): a call that spreads one re-enters it */
   PF_SPREAD_ONLY = 1 << 23, /* ... a row for that call alone: a plain one keeps the boxed arm it has (merge) */
@@ -119,7 +119,7 @@ int ty_poly_hash_face_name(const char *nm);
 unsigned ty_str_bang_flags(const char *name);
 /* ty_str_bang_flags for a receiver known to be a String, which the
    PF_STR_TYPED rows (reverse!, scrub!) join: PF_STR_BANG, with their
-   PF_STR_SELF and PF_SAME_OK */
+   PF_STR_SELF, PF_SAME_OK and PF_ENC */
 unsigned ty_str_typed_bang_flags(const char *name);
 void str_bang_plain(const char *bang, char *out, int n);
 

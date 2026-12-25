@@ -300,26 +300,12 @@ void emit_time_num_boxed(Compiler *c, int node, Buf *b) {
   emit_boxed(c, node, b);
   if (c->uses_time_conv) buf_puts(b, ")");
 }
-/* Time.at's seconds beside another argument, as a Time. allow_time: the
-   first argument may be a Time (only when no positional subsecond follows:
-   CRuby raises TypeError for `Time.at(time, 500000)`). */
-void emit_time_at_sec(Compiler *c, int node, Buf *b, int allow_time) {
+/* Time.at's seconds beside another argument, as a Time; with a subsecond one (subsec) they are no Time themselves */
+void emit_time_at_sec(Compiler *c, int node, int subsec, Buf *b) {
   TyKind st = repr_as_ty(c, node);
-  if (st == TY_TIME) {
-    if (!allow_time) {
-      buf_puts(b, "({ (void)(");
-      emit_expr(c, node, b);
-      buf_puts(b, "); sp_raise_cls(\"TypeError\", \"can't convert Time into an exact number\"); (sp_Time *)NULL; })");
-      return;
-    }
-    emit_expr(c, node, b);
-    return;
-  }
+  if (st == TY_TIME && !subsec) { emit_expr(c, node, b); return; }
   if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, node, b); }
-  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) {
-    buf_puts(b, allow_time ? "sp_time_at_poly(" : "sp_time_at_poly_sub(");
-    emit_time_num_boxed(c, node, b);
-  }
+  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN || st == TY_TIME) { buf_puts(b, subsec ? "sp_time_at_num(" : "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
   else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, node, b); }
   buf_puts(b, ")");
 }
@@ -435,6 +421,21 @@ int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b) {
     else buf_printf(b, " _t%d; })", ts);
     return 1;
   }
+  /* a nil year raises, once every argument has run, in the order they are written. (Time.new(nil) alone, or
+     with a zone, is the current time.) */
+  int nfld = kh >= 0 ? argc - 1 : argc;
+  if (nfld >= (is_new && prec < 0 ? 2 : 1) && repr_as_ty(c, argv[0]) == TY_NIL) {
+    int tn = ++g_tmp, en = 0;
+    const int *els = kh >= 0 ? nt_arr(nt, kh, "elements", &en) : NULL;
+    buf_puts(b, "({ ");
+    for (int i = 0; i < nfld + en; i++) {
+      buf_puts(b, "(void)(");
+      emit_expr_for_effect(c, i < nfld ? argv[i] : nt_ref(nt, els[i - nfld], "value"), b);
+      buf_puts(b, "); ");
+    }
+    buf_printf(b, "(void)sp_poly_time_field(sp_box_nil(), 0); SP_TIME_TMP(_t%d) = sp_time_now(); _t%d; })", tn, tn);
+    return 1;
+  }
   /* `precision:` reads only the string form's fraction: the civil form
      evaluates it and makes the time of the fields, as CRuby does. (A lone
      field that is, or may be, a String keeps the keyword.) */
@@ -467,6 +468,14 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
      never converted, as CRuby has it */
   if (is_new && argc == 2 && repr_as_ty(c, argv[0]) == TY_STRING && nt_argv_kwh(nt, argv, argc) >= 0) {
     int inv = struct_kwarg_value(c, argv[1], "in");
+    /* `precision:`, or a keyword it does not take: the boxed form reads the keywords */
+    if (struct_kwarg_value(c, argv[1], "precision") >= 0 || !time_new_keywords(c, argv[1])) {
+      int ts = ++g_tmp, tk = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", ts); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tk); emit_boxed(c, argv[1], b);
+      buf_printf(b, "; sp_time_new_kw(_t%d, _t%d); })", ts, tk);
+      return 1;
+    }
     if (inv >= 0) {
       int tsv = ++g_tmp, tu = ++g_tmp, tl = ++g_tmp, tz = ++g_tmp, tk = ++g_tmp, th = ++g_tmp;
       TyKind zt = repr_as_ty(c, inv);
@@ -474,14 +483,14 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
       if (zt == TY_STRING) { buf_printf(b, "; const char *_t%d = ", tk); emit_expr(c, inv, b); }
       else if (zt == TY_INT) { buf_printf(b, "; int64_t _t%d = ", tk); emit_int_expr(c, inv, b); }
       else { buf_printf(b, "; sp_RbVal _t%d = ", tk); emit_boxed(c, inv, b); }
-      buf_printf(b, "; int _t%d = sp_time_str_has_zone(_t%d); int _t%d = 0, _t%d = 0; int64_t _t%d = 0;",
+      buf_printf(b, "; int _t%d = sp_time_str_has_zone(_t%d, 9); int _t%d = 0, _t%d = 0; int64_t _t%d = 0;",
                  th, tsv, tu, tl, tz);
       buf_printf(b, " if (!_t%d) ", th);
       if (zt == TY_STRING) buf_printf(b, "_t%d = sp_time_zone_arg_off(_t%d, &_t%d);", tz, tk, tu);
       else if (zt == TY_INT) buf_printf(b, "_t%d = _t%d;", tz, tk);
       else buf_printf(b, "{ if (_t%d.tag == SP_TAG_NIL) _t%d = 1; else _t%d = sp_time_zone_val_off(_t%d, &_t%d); }",
                       tk, tl, tz, tk, tu);
-      buf_printf(b, " sp_time_parse_in(_t%d, _t%d ? 0 : _t%d ? 1 : 2, _t%d); })", tsv, tl, tu, tz);
+      buf_printf(b, " sp_time_parse_in(_t%d, _t%d ? 0 : _t%d ? 1 : 2, _t%d, 9); })", tsv, tl, tu, tz);
       return 1;
     }
   }
@@ -616,6 +625,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
       else if (fit == TY_STRING && i == 1) { buf_puts(b, "sp_time_month_arg("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
       else if (fit == TY_STRING) { buf_puts(b, "sp_time_str_field("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
       else if (fr.kind == RK_BOXED || fit == TY_UNKNOWN) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_printf(b, ", %d)", i); }
+      else if (fit == TY_NIL && i == 0) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_puts(b, ", 0)"); }  /* a nil year raises */
       else if (fit == TY_NIL) buf_puts(b, (i == 1 || i == 2) ? "1" : "0");  /* a nil field is its default */
       else emit_int_expr(c, argv[i], b);
     }
@@ -871,7 +881,7 @@ int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *arg
   return ctor_arm_incompat_as(c, is, L, argv, 0);
 }
 /* The layout from the call's nodes can upcast. For hoisted boxes the
-   checked pointer unbox also accepts descendants (sp_poly_unbox_cls_slow).
+   checked pointer unbox also accepts descendants (sp_class_tab_unbox).
    A value object instead needs its own layout. */
 static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {
@@ -5496,7 +5506,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   Buf pb; memset(&pb, 0, sizeof pb);
   if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
   int tp = ++g_tmp;
-  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d) : sp_PolyPolyHash_new(); })",
+  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)sp_default_proc_chk(_t%d)) : sp_PolyPolyHash_new(); })",
              tp, pb.p, tp, tp, tp);
   free(pb.p);
   return 1;
@@ -6283,8 +6293,8 @@ static void emit_message_exception_new(Compiler *c, const char *cn, int argc, co
   /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
   int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
   if (bm) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], bm, " ", b);
   }
   if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
   Buf mh; memset(&mh, 0, sizeof mh);

@@ -1002,6 +1002,24 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
       }
       int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+      /* a `next` in the body ends the block with its value: the body runs in
+         the do {} while (0) its `continue` leaves, its value into a box */
+      if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
+        int tr = ++g_tmp;
+        char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
+        emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tr, "sp_box_nil()", "\n");
+        emit_block_value_into(c, nblk, trb, 1, BV_DEST_DEFAULT, g_indent);
+        view_pop(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
+        cg_self_unbind(sv_sb);
+        g_cg.self.ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
+        if (call_result.kind == RK_BOXED || ty_is_untyped(call_result.as_ty)) buf_puts(b, trb);
+        else if (call_result.opt_producer) emit_unbox_nilable_repr(c, call_result, trb, b);
+        else emit_unbox_repr(c, call_result, trb, b);
+        return 1;
+      }
       emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
         view_pop(c, nsnap);

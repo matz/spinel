@@ -79,10 +79,12 @@ try("closed") { server.recvfrom_nonblock(5) }
 # a Socket answers an Addrinfo
 sock = Socket.new(:INET, :DGRAM)
 sock.bind(Socket.sockaddr_in(0, "127.0.0.1"))
-client.send("addr", 0, "127.0.0.1", sock.local_address.ip_port)
+other = UDPSocket.new   # (macOS refuses a destination on a connected socket)
+other.bind("127.0.0.1", 0)
+other.send("addr", 0, "127.0.0.1", sock.local_address.ip_port)
 IO.select([sock], nil, nil, 5)
 data, from = sock.recvfrom_nonblock(10)
-p data, from.is_a?(Addrinfo), data.is_a?(Addrinfo), from.class, from.ip_address, from.ip_port == port, from.socktype == Socket::SOCK_DGRAM, from.protocol
+p data, from.is_a?(Addrinfo), data.is_a?(Addrinfo), from.class, from.ip_address, from.ip_port == other.addr[1], from.socktype == Socket::SOCK_DGRAM, from.protocol
 
 # a stream: no sender, and nil at its end
 a, b = Socket.pair(:UNIX, :STREAM)

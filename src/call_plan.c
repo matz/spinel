@@ -6736,7 +6736,13 @@ int cplan_builtin_reopen_def(Compiler *c, int site, const char *cls, const char 
    have is a gap of the compiler's and stays a refusal. */
 static int missing_on_handle(Compiler *c, int id, TyKind rt, const char *name) {
   const char *cls = NULL, *full = NULL, *twin = NULL, *twin_full = NULL;
+  /* (BasicObject's method_missing is private and only raises: a kind no reopening gives one of its own misses it.
+     The split of a call on a value of no type yet (desugar_missing_method_calls) leaves such a call in an arm for
+     the program's class, which never runs once the value is a File) */
+  int hook = is_method_missing_method(name);
   switch (rt) {
+    /* (any other name of an Enumerator's is asked by emit_unresolved_call) */
+    case TY_ENUMERATOR: if (!hook) return 0; cls = "Enumerator"; break;
     case TY_FIBER: cls = "Fiber"; break;
     case TY_THREAD: cls = "Thread"; break;
     case TY_QUEUE: cls = "Queue"; full = "Thread::Queue";
@@ -6752,18 +6758,18 @@ static int missing_on_handle(Compiler *c, int id, TyKind rt, const char *name) {
     case TY_TIME_RANGE: case TY_OBJ_RANGE: cls = "Range"; break;
     default: return 0;
   }
-  if (rt == TY_IO && builtin_method_known_any(name)) return 0;
+  if (rt == TY_IO && !hook && builtin_method_known_any(name)) return 0;
   if (cplan_root_method(c, id, "Object", name, NULL) >= 0 ||
       cplan_root_method(c, id, "Object", METHOD_MISSING_NAME, NULL) >= 0) return 0;
   const char *classes[][2] = { { cls, full ? full : cls }, { twin, twin_full ? twin_full : twin } };
   for (int i = 0; i < 2 && classes[i][0]; i++) {
-    if (!builtin_method_table_has(classes[i][1]) || builtin_method_answers(classes[i][1], name, 0) ||
-        builtin_method_known(classes[i][0], name)) return 0;
+    if (!builtin_method_table_has(classes[i][1]) ||
+        (!hook && (builtin_method_answers(classes[i][1], name, 0) || builtin_method_known(classes[i][0], name)))) return 0;
     for (int j = 0; j < 2; j++)
       if (cplan_builtin_overridden(c, classes[i][j], name) ||
           cplan_builtin_overridden(c, classes[i][j], METHOD_MISSING_NAME)) return 0;
   }
-  return !builtin_object_method_known(name);
+  return hook || !builtin_object_method_known(name);
 }
 /* TY_METHOD carries both Method and UnboundMethod. Only a name
    missing from both surfaces can raise unconditionally. A reopening
@@ -6777,7 +6783,7 @@ int cplan_missing_value_method(Compiler *c, int id, TyKind rt, const char *name)
     const char *classes[] = { "Method", "UnboundMethod" };
     for (int i = 0; i < 2; i++) {
       const char *cls = classes[i];
-      if (core_method_vis(cls, name, 1, NULL) != 0 ||
+      if ((!is_method_missing_method(name) && core_method_vis(cls, name, 1, NULL) != 0) ||
           cplan_builtin_reopen_def(c, id, cls, name, NULL) != -1 ||
           cplan_builtin_reopen_def(c, id, cls, METHOD_MISSING_NAME, NULL) != -1) return 0;
     }

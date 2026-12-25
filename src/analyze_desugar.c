@@ -18157,6 +18157,48 @@ static int dsend_arm_block_for(Compiler *c, NodeTable *nt, int id, int blk, cons
   return cp;
 }
 
+static int dsend_recv_mm_classes(Compiler *c, int id, int recv, int *out, int cap, int *guard);
+/* Does a block in the subtree at n take a parameter of name `nm`, which hides the method's own from its body? */
+static int dsend_param_hidden(const NodeTable *nt, int n, const char *nm) {
+  if (n < 0) return 0;
+  if (nt_is_param_kind(nt_kind(nt, n))) {
+    const char *pn = nt_str(nt, n, "name");
+    if (pn && sp_streq(pn, nm)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch);) if (dsend_param_hidden(nt, ch, nm)) return 1;
+  return 0;
+}
+/* Is blk a block no call refuses: a literal one, `&nil`, or the method's own block parameter, never assigned? Another
+   `&x` may hold what is no Proc, which the call that carries it raises TypeError for. */
+static int dsend_block_is_sound(Compiler *c, int id, int blk) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, blk) == NK_BlockNode) return 1;
+  int x = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  if (x < 0) return 0;
+  if (nt_kind(nt, x) == NK_NilNode) return 1;
+  const Scope *sc = comp_scope_of(c, id);
+  return nt_kind(nt, x) == NK_LocalVariableReadNode && sc && sc->def_node >= 0 && sc->blk_param && *sc->blk_param &&
+         sp_streq(nt_str(nt, x, "name"), sc->blk_param) &&
+         !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), sc->blk_param, VW_LOCAL) &&
+         !dsend_param_hidden(nt, nt_ref(nt, sc->def_node, "body"), sc->blk_param);
+}
+/* Is `name` a writer's (`size=`) no def of the program's spells, so that it takes no block: an attribute's, a Struct
+   member's or a builtin's? Its arm is the plain write, which no lowering makes of a call that carries one. */
+static int dsend_writer_drops_block(Compiler *c, int id, int recv, int blk, const char *name) {
+  size_t n = strlen(name);
+  if (n < 2 || name[n - 1] != '=' || !(name[0] == '_' || isalpha((unsigned char)name[0]) || (name[0] & 0x80))) return 0;
+  if (!dsend_block_is_sound(c, id, blk)) return 0;
+  for (int i = 0; i < c->nscopes; i++)
+    if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 0;
+  /* (a method_missing the receiver may have, a class's own among them, is given the block of the call it misses) */
+  int mm, guard;
+  if (!ty_is_object(infer_type(c, recv)))
+    for (int k = 0; k < c->nclasses; k++)
+      if (call_target(c, id, k, METHOD_MISSING_NAME, CT_CMETHOD, NULL) >= 0 && !cls_fact_excludes_class_value(c, recv, k)) return 0;
+  return dsend_recv_mm_classes(c, id, recv, &mm, 1, &guard) == 0;
+}
+
 /* Stage 5 of the run-time method table (codegen_dsend.c): a send by a
    run-time name on a value of a builtin class, `store.send(meth, *args,
    &block)` with store a Hash, is a switch over the names it may select,
@@ -19054,7 +19096,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       /* (a builtin receiver's arms each take a copy of a literal block of their own: dsend_arm_block) */
       if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) nt_node_set_int(nt, call, "dsend_no_block", 1);
-      else if (sblk >= 0) nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
+      else if (sblk >= 0 && !dsend_writer_drops_block(c, id, recv, sblk, use[k]))
+        nt_node_set_ref(nt, call, "block", bi_blk ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
       if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||

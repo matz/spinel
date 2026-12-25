@@ -18649,7 +18649,11 @@ static int array_src_walk_body(Compiler *c, int v, int pinned, int apply, SrcWal
       lv_set_type(lv, TY_POLY_ARRAY); lv->push_widened = 1;
       return 1;
     }
-    if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; ch = 1; }
+    /* the pin is re-asserted each round, where the local re-derives from its
+       writes: only a new pin is a change (as in widen_arg_array), or a push
+       that walks here every round (`c = g ? t : h; c << x`) never settles */
+    if (!lv->poly_array_pin) ch = 1;
+    if (!lv->poly_array_pin || lv->type != TY_POLY_ARRAY) { lv_set_type(lv, TY_POLY_ARRAY); lv->poly_array_pin = 1; }
     return ch;
   }
   /* `m::NM` with m a class value: each constant it can read (one slot is

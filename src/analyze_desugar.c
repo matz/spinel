@@ -38588,6 +38588,23 @@ static int cdef_reader_asks(const NodeTable *nt, CdefReaders *rd, const char *ba
   return 0;
 }
 static int cdef_parent_answers(NodeTable *nt, int cls, const char *name);
+/* The names a receiverless visibility word of the program names (`private :m`, `protected "m"`): the word edits
+   the version live where it runs, which the dispatcher, one method of one visibility, cannot tell apart */
+static void cdef_word_names(const NodeTable *nt, SpStrSet *out) {
+  /* (module_function's copy calls the dispatcher's arms on the module's side, which it handles itself) */
+  static const char *const words[] = { "private", "protected", "public", NULL };
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *wn = nt_ref(nt, id, "receiver") < 0 ? nt_str(nt, id, "name") : NULL;
+    int is_word = 0;
+    for (int w = 0; wn && words[w] && !is_word; w++) is_word = sp_streq(wn, words[w]);
+    int ac = 0; const int *av = is_word ? nt_call_args(nt, id, &ac) : NULL;
+    for (int a = 0; a < ac; a++) {
+      NodeKind ak = nt_kind(nt, av[a]);
+      const char *q = ak == NK_SymbolNode ? nt_str(nt, av[a], "value") : ak == NK_StringNode ? nt_str(nt, av[a], "content") : NULL;
+      if (q) sp_strset_add_ref(out, q, 16);
+    }
+  }
+}
 static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   struct CondGroups *cg = sp_xmalloc(sizeof *cg);
   *cg = (struct CondGroups){ v, n, NULL, NULL, NULL, 0 };
@@ -38595,6 +38612,8 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
   cg->gi = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
   int used = 0;
   CdefReaders rd = { -1, 0, NULL };
+  SpStrSet words = { 0 };
+  cdef_word_names(nt, &words);
   for (int i = 0; i < n; i++) {
     if (v[i].def < 0 || !v[i].cond) continue;
     cg->grp = sp_xrealloc(cg->grp, sizeof(CdefGroup) * (size_t)(cg->ngrp + 1));
@@ -38603,6 +38622,13 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
     r->off = used;
     used += r->ng;
     const CondDef *g0 = &cg->g[r->off];
+    /* (a name a visibility word names, of a group with a def that is no conditional one: left to the record,
+       whose versions keep the visibility each has) */
+    if (!g0->cm && sp_strset_has(&words, r->base)) {
+      int plain = 0;
+      for (int k = 0; k < r->ng && !plain; k++) plain = !cg->g[r->off + k].cond;
+      r->bad |= plain;
+    }
     r->left = g0->cls == -2 || (r->ng == 1 && !g0->here);
     /* (a lone def of a conversion's name, its class's statement under the condition: the object may have no such method,
        which the conversion's entry answers with none made, VF_IMPLIED, where the dispatcher's else arm would raise
@@ -38617,6 +38643,7 @@ static void cdef_form_groups(Compiler *c, NodeTable *nt, CondDef *v, int n) {
     if (r->ng == 1 && g0->here && (g0->cls == -2 || r->left == 2)) nt_node_set_int(nt, r->d0, "cond_lone", 1);
   }
   free(rd.names);
+  sp_strset_free_refs(&words);
   c->cond_groups = cg;
 }
 static void cdef_free_groups(struct CondGroups *cg) {

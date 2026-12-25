@@ -3445,6 +3445,8 @@ int attr_decl_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* (the program's own class method runs there: nothing is declared) */
+  if (nt_int(nt, id, "attr_own_call", 0)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "attr_reader") && !sp_streq(nm, "attr_writer") &&
               !sp_streq(nm, "attr_accessor") && !sp_streq(nm, "attr")))

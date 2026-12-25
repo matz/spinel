@@ -6177,6 +6177,62 @@ sp_Enumerator *sp_Enumerator_cycle_gen_n(sp_Enumerator *e, sp_int n) {
   r->yields_pair = e->yields_pair;
   return r;
 }
+/* A blockless cycle(n) over an Array: the Array is read as it is walked, each round as long as it is by then */
+typedef struct {
+  sp_EnumDirect direct;
+  sp_RbVal ary;
+  sp_int rounds, left, i;
+} sp_AryCycleRun;
+sp_int sp_enum_ary_len(sp_RbVal a);
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
+static void sp_ary_cycle_scan(void *p) {
+  sp_AryCycleRun *run = (sp_AryCycleRun *)p;
+  sp_mark_rbval(run->direct.last); sp_mark_rbval(run->ary);
+}
+static sp_AryCycleRun *sp_ary_cycle_run(sp_RbVal ary, sp_int n);
+static sp_EnumDirect *sp_ary_cycle_fresh(sp_EnumDirect *direct) {
+  sp_AryCycleRun *source = (sp_AryCycleRun *)direct;
+  return &sp_ary_cycle_run(source->ary, source->rounds)->direct;
+}
+static sp_EnumRunStep sp_ary_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
+  (void)feed;
+  sp_AryCycleRun *run = (sp_AryCycleRun *)direct;
+  sp_int len = sp_enum_ary_len(run->ary);
+  if (run->i > 0 && run->i >= len) {   /* the round is over */
+    run->i = 0;
+    run->left--;
+  }
+  if (len <= 0 || run->left <= 0) { run->left = 0; *out = sp_box_nil(); return SP_ENUM_RUN_RETURN; }
+  *out = sp_enum_ary_at(run->ary, run->i++);
+  return SP_ENUM_RUN_YIELD;
+}
+static sp_AryCycleRun *sp_ary_cycle_run(sp_RbVal ary, sp_int n) {
+  SP_GC_ROOT_RBVAL(ary);
+  sp_AryCycleRun *run = (sp_AryCycleRun *)sp_gc_alloc(sizeof *run, NULL, sp_ary_cycle_scan);
+  run->direct.fresh = sp_ary_cycle_fresh;
+  run->direct.pull = sp_ary_cycle_pull;
+  run->direct.last = sp_box_nil();
+  run->ary = ary; run->rounds = run->left = n;
+  return run;
+}
+sp_Enumerator *sp_enum_ary_cycle(sp_RbVal ary, sp_int n) {
+  SP_GC_ROOT_RBVAL(ary);
+  sp_AryCycleRun *run = sp_ary_cycle_run(ary, n);
+  SP_GC_ROOT(run);
+  sp_Enumerator *e = sp_Enumerator_new_direct(&run->direct, sp_box_nil());
+  SP_GC_ROOT(e);
+  return sp_enum_with_src(e, ary, sp_sprintf("cycle(%lld)", (long long)n));
+}
+/* its size, from the Array's length now */
+static sp_RbVal sp_ary_cycle_size(sp_Enumerator *e) {
+  const sp_AryCycleRun *run = (const sp_AryCycleRun *)e->gen_cap;
+  sp_int len = sp_enum_ary_len(run->ary), n = run->rounds, z;
+  if (len <= 0 || n <= 0) return sp_box_int(0);
+  if (!__builtin_mul_overflow(len, n, &z)) return sp_box_int(z);
+  sp_Bigint *b = sp_bigint_new_int(len); SP_GC_ROOT(b);
+  sp_Bigint *m = sp_bigint_new_int(n);
+  return sp_box_bigint(sp_bigint_mul(b, m));
+}
 
 /* each_entry's step: the item the source yields, several values a step
    packed into one Array, as CRuby's each_entry yields them */
@@ -7775,6 +7831,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (!sp_enum_meth_sizeless(e) && sp_enum_over_nobeg(e))
     sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cmb_pull) return sp_ary_cmb_size(e);
+  if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
@@ -10538,11 +10595,17 @@ sp_int sp_io_sysopen(const char *path, sp_int flags, sp_int perm) {SP_GC_ROOT_ST
    double so `sleep(0.5)` actually waits 500ms; the legacy `sleep((unsigned)0.5)`
    cast truncated to 0 and returned immediately. POSIX uses
    nanosleep(); Windows uses Sleep() (milliseconds). Negative or NaN
-   inputs no-op. */
+   inputs no-op. A zero one gives the other threads a turn, as CRuby's does:
+   it returned at once, and threads that meet by `sleep 0` ran one after
+   another on one worker. */
 void sp_sleep(sp_float s) {
   if (!(s > 0.0)) {
 #ifdef SP_THREADS
-    if (s == 0.0) sp_fiber_fire_inject_if_pending();
+    if (s == 0.0) {
+      extern void sp_Thread_pass(void);   /* lib/sp_sched.c */
+      sp_Thread_pass();
+      sp_fiber_fire_inject_if_pending();
+    }
 #endif
     return;
   }

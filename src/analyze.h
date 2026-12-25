@@ -1492,6 +1492,7 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /*
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
+int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), one a guarded undef may skip, or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
@@ -1921,6 +1922,8 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+int an_send_computes_name(Compiler *c, int id, int arg);
+int class_is_string_sub(Compiler *c, int k);   /* is class k below String (`class Name < String`)? */
 /* Runtime method edits on self. dedit_shape classifies a call with its
    written name. dedit_edit_call also checks possible argument values. */
 enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };

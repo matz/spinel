@@ -1824,6 +1824,12 @@ int module_reopen_class(Compiler *c) {
   int k = comp_core_class(c, CORE_MODULE);
   return k >= 0 && sp_streq(c->classes[k].name, "Module") && c->classes[k].enclosing_class < 0 ? k : -1;
 }
+/* Does the program's reopening of Class or of Module define instance method name, which every class value answers by? */
+int class_value_reopened(Compiler *c, const char *name) {
+  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  for (int i = 0; i < 2; i++) if (r[i] >= 0 && call_target(c, -1, r[i], name, 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* ...the class-side copy reopening k (the Class one or the Module one) holds of
    an instance method of Class, or of Module, which register_extends makes on it
    as on every class and module: name's, or -1. Not a `def self.x` of the
@@ -2516,11 +2522,8 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self) {
   int kinds = an_user_method_kinds(c, name);
   return (kinds & UDM_ANY_SELF) || (kinds & (class_self ? UDM_CLASS_SELF : UDM_INSTANCE_SELF));
 }
-/* Can an instance of program class cid be no module or class: cid is no
-   module, no reopened Object or BasicObject (whose methods every object,
-   a class too, has), and neither Module nor Class is on its chain, as a
-   class of it or as the superclass its root names? */
-static int an_instances_plain(Compiler *c, int cid) {
+/* See compiler.h. */
+int an_instances_plain(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
       (c->classes[cid].name && is_object_base_name(c->classes[cid].name)))
     return 0;

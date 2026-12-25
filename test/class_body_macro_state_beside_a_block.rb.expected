@@ -1,0 +1,15 @@
+2
+[:body_b, :title_a]
+1
+[:title_a]
+"a"
+suffix a
+[:title_a]
+[:body_b, :title_a]
+1
+[:title_1]
+"c"
+[:title_a, :write]
+id
+name
+[:title_2]

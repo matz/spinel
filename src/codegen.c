@@ -21108,7 +21108,10 @@ void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *s
   cg_pre_leave(saved);
 
   if (pre.len) buf_printf(b, "({ %s", pre.p);
-  if (m->is_proc_form && !(super_from && box) && !read_bytes) emit_reopen_pf_result(c, id, mi, call.p, b);
+  /* (a method no call passes a count it takes has no function: the arity raise in pre is the arm; a proc form is never marked reachable) */
+  if (pre.len && !m->reachable && !m->is_proc_form)
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_nil()" : default_value_from_compiler(c, repr_as_ty(c, id)));
+  else if (m->is_proc_form && !(super_from && box) && !read_bytes) emit_reopen_pf_result(c, id, mi, call.p, b);
   else if (box) emit_boxed_ret_call(c, m, call.p, b);
   else if (read_bytes) buf_printf(b, "sp_strbuf_read(%s)", call.p);
   else buf_puts(b, call.p);
@@ -25257,6 +25260,16 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "  *handled = TRUE;\n  return _rv;\n}\n");
 }
 
+/* Can a hash table's call run this #hash: it answers a kind the table reads,
+   or it needs an argument (a parameter or a keyword with no default), where
+   the call raises whatever it answers? */
+static int hash_method_emits(const Scope *s) {
+  if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
+  for (int i = 0; i < s->nparams; i++)
+    if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
+  return 0;
+}
+
 /* 1 if instantiated class k defines both #hash and #eql? with emittable shapes --
    the Ruby idiom for a custom Hash key. Validates BOTH signatures here so the two
    hooks are generated all-or-nothing: a class that passes gets both a hash arm and
@@ -25267,18 +25280,23 @@ static int class_is_hashkey(Compiler *c, int k) {
   if (!c->classes[k].instantiated) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   int e_mi = cplan_op_hook(c, k, "eql?", 1).mi;
-  if (e_mi < 0 || (h_mi < 0 && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
+  /* (a Struct or Data class with no #hash of its own hashes by its members) */
+  ClassInfo *ci = &c->classes[k];
+  if (e_mi < 0 || (h_mi < 0 && !ci->is_struct && !ci->is_data && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
 
   Scope *h_m = h_mi >= 0 ? &c->scopes[h_mi] : NULL;
   /* (a #hash whose parameters all have defaults, and an #eql? that takes
      more than the other key, are called as CRuby calls them, the defaults
-     filled by emit_arm_args_text) */
-  if (h_m && (!conv_takes_no_args(c, h_mi) || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
+     filled by emit_arm_args_text; one that cannot take the call raises there,
+     whatever it answers) */
+  if (h_m && !hash_method_emits(h_m)) return 0;
 
   Scope *e_m = &c->scopes[e_mi];
   /* (an eql? answering another kind of value is judged by its truth, as CRuby's rb_eql is: `[value]` is
      true, so the key is the same) */
-  if (e_m->nparams < 1 || e_m->rest_idx == 0 || e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->nparams < 1) return 1;
+  if (e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->rest_idx == 0) return 1;   /* (the other key goes into the rest Array) */
   LocalVar *pp = scope_local(e_m, e_m->pnames[0]);
   TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
   if (ty_is_object(pt)) { if (ty_object_class(pt) != k) return 0; }
@@ -25298,7 +25316,7 @@ static int class_is_hashonly_key(Compiler *c, int k) {
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];
-  return conv_takes_no_args(c, h_mi) && (h_m->ret == TY_INT || h_m->ret == TY_POLY);
+  return hash_method_emits(h_m);
 }
 
 /* 1 if instantiated class k is a pure Struct/Data (no user ==/eql?/hash), so
@@ -25434,6 +25452,12 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     /* hash is a reader: its ivar is the hash, an Integer as it is, and
        anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
     int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
+    if (ivx < 0) {   /* a Struct's or Data's member-wise hash */
+      buf_printf(b, "    case %d: { ", label);
+      emit_struct_hash_body(c, &c->classes[k], b);
+      buf_puts(b, " }\n");
+      return;
+    }
     const char *rcn = c->classes[rd].c_name;
     const char *rn = comp_resolve_alias(c, k, "hash");
     char fld[600];
@@ -25460,7 +25484,7 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
   /* (the defaults of a #hash whose parameters all have them) */
   Buf hpre = {0}, hargs = {0};
   char hraise[640] = {0};
-  emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
+  int hbound = emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
   const char *ha = hargs.p ? hargs.p : "";
   CplanCells h_live;
   int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
@@ -25471,7 +25495,9 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_puts(b, ") { ");   /* (the defaults run where the method does) */
   }
   buf_drain_to(&hpre, b);
-  if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
+  if (!hbound)   /* a #hash that needs an argument: CRuby's ArgumentError */
+    buf_printf(b, "{ %s return 0; }", hraise);
+  else if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
     buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
   else if (m->ret == TY_INT)
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
@@ -25554,7 +25580,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
-    LocalVar *pp = scope_local(m, m->pnames[0]);
+    LocalVar *pp = m->nparams > 0 ? scope_local(m, m->pnames[0]) : NULL;
     TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
     char argbuf[160];
     if (ty_is_object(pt)) {
@@ -25674,6 +25700,17 @@ static int prog_cmp_asks_eq(Compiler *c) {
   return asks;
 }
 
+static void emit_time_user_eq(Compiler *c, int mi, Buf *b) {
+  Scope *s = &c->scopes[mi];
+  int boxed = repr_of_slot(c, scope_local(s, s->pnames[0])).kind == RK_BOXED;
+  Buf call; memset(&call, 0, sizeof call);
+  buf_printf(&call, "%s((sp_Time *)a, %s(sp_Time *)b%s)", mc_method(c, s), boxed ? "sp_box_time(" : "", boxed ? ")" : "");
+  buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b) {\n  SP_GC_SAVE();\n"
+              "  SP_GC_ROOT(a); SP_GC_ROOT(b);\n  return ");
+  emit_eqq_answer_cond(c, s, call.p, b);
+  buf_puts(b, ";\n}\n");
+  free(call.p);
+}
 /* Generate sp_obj_eq_dispatch: a cls_id switch that compares two same-class
    Struct/Data instances field by field (each field via sp_poly_eq), so they
    compare by VALUE inside Array/Hash equality, include?/index/uniq, and as
@@ -25803,6 +25840,21 @@ static int ffi_source_may_define(const char *src) {
   return 0;
 }
 
+/* The program's `Time#==` in the shape a container's compare can call (one
+   Time or boxed parameter), or -1. */
+static int program_time_eq(Compiler *c) {
+  int ci = comp_core_class(c, CORE_TIME);
+  mtab_enter(c);   /* (a survey of the program's reopenings, no call's own read) */
+  int mi = ci >= 0 ? comp_method_in_class(c, ci, "==") : -1;
+  mtab_leave(c);
+  if (mi < 0) return -1;
+  Scope *s = &c->scopes[mi];
+  if (!s->reachable || s->yields || s->nparams != 1 || s->ret == TY_UNKNOWN) return -1;
+  LocalVar *p = scope_local(s, s->pnames[0]);
+  if (!p) return -1;
+  Repr r = repr_of_slot(c, p);
+  return r.kind == RK_BOXED || r.as_ty == TY_TIME ? mi : -1;
+}
 /* #set_backtrace given Locations (packages/backtrace_locations) reads each
    frame's line from the object itself, so no #to_s is compiled for it or run */
 static int emit_bt_loc_frame(Compiler *c, Buf *b) {
@@ -25936,6 +25988,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
                 "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "static sp_bool sp_obj_eq_dispatch(sp_RbVal a, sp_RbVal b);\n");
+  if (program_time_eq(c) >= 0)
+    buf_puts(b, "static sp_bool sp_time_user_eq(void *a, void *b);\n");
   /* the class a Struct's or Data's hash is salted with, from the object's
      runtime class id: the class Ruby sees, so a synthesized singleton
      subclass hashes as its parent (singleton_visible_ci). The typed inline
@@ -26099,6 +26153,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_hash_hook, sp_gen_obj_hash);\n  SP_INSTALL_HOOK(sp_obj_eql_hook, sp_gen_obj_eql);\n");
   if (g_cgp.gen_obj_valeq)
     buf_puts(b, "  SP_INSTALL_HOOK(sp_obj_eq_hook, sp_obj_eq_dispatch);\n");
+  if (program_time_eq(c) >= 0)
+    buf_puts(b, "  sp_time_user_eq_fn = sp_time_user_eq;\n");
   if (program_has_own_cmethod_eqq(c))
     buf_puts(b, "  sp_cmeth_eqq_hook = sp_cmeth_eqq_dispatch;\n");
   if (exc_has_user_msg_override(c))
@@ -34495,6 +34551,7 @@ static void emit_program_dispatch(Compiler *c, Buf *body) {
   if (program_has_own_cmethod_eqq(c)) emit_cmeth_eqq_dispatch(c, body);
   /* Struct/Data value-== hook (after the class struct definitions). */
   if (g_cgp.gen_obj_valeq) emit_obj_valeq_dispatch(c, body);
+  if (program_time_eq(c) >= 0) emit_time_user_eq(c, program_time_eq(c), body);
   /* Hash-key hooks (after the user #hash/#eql? definitions they call). */
   if (g_cgp.gen_obj_hashkey) emit_obj_hashkey_dispatch(c, body);
   emit_guarded_struct_hash(c, body);

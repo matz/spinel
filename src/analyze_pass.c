@@ -26592,6 +26592,26 @@ static int widen_comparison_operand(Compiler *c, int mi, TyKind type) {
   return p && !p->rbs_seeded && lv_widen(p, type);
 }
 
+/* Array#== hands an operand with #to_ary, and Hash#== one with #to_hash, to
+   the operand's own ==, or the <=> Comparable#== asks, with the collection:
+   the parameter of that method, and of a subclass override's, takes it. */
+static int bind_collection_eq_operand(Compiler *c, int id, TyKind rt, const char *name) {
+  const char *conv = ty_is_array(rt) || ty_is_obj_array(rt) ? "to_ary" : ty_is_hash(rt) ? "to_hash" : NULL;
+  if (!conv || !name || !(is_eq_op(name) || sp_streq(name, "==="))) return 0;
+  int n = 0, changed = 0;
+  const int *av = nt_call_args(c->nt, id, &n);
+  TyKind at = n == 1 ? infer_type(c, av[0]) : TY_VOID;
+  if (!ty_is_object(at)) return 0;
+  int cls = ty_object_class(at);
+  for (int k = 0; k < c->nclasses; k++) {
+    if ((k != cls && !is_descendant(c, k, cls)) || call_target(c, id, k, conv, 0, NULL) < 0) continue;
+    int mi = call_target(c, id, k, "==", 0, NULL);
+    if (mi < 0) mi = call_target(c, id, k, "<=>", 0, NULL);
+    if (mi >= 0) changed |= widen_comparison_operand(c, mi, TY_POLY);
+  }
+  return changed;
+}
+
 /* The runtime handles builtin operands before a user operator. Binding
    every x + 1 to Set#+ would poison its parameter. Boxed or user operands
    still need ordinary dispatch. */
@@ -27477,6 +27497,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
                 ? -1 : call_target(c, id, nci, "==", 0, NULL);
       if (mi6 >= 0) changed |= widen_comparison_operand(c, mi6, TY_POLY);
     }
+    changed |= bind_collection_eq_operand(c, id, rt, name);
     if (ty_is_object(rt)) bind_object_receiver(c, id, ty_object_class(rt), name, &changed);
     else if (rt == TY_POLY) bind_boxed_receiver(c, id, recv, name, &targets, &changed);
     /* A builtin receiver's own reopening takes this call's arguments too,
@@ -35459,7 +35480,7 @@ LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
   if (!ty_is_object(wt)) return NULL;
   /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
      subject in that form or steps aside) */
-  int mi = cplan_implied_target(c, wn, cond, ty_object_class(wt), "===", 0, NULL);
+  int mi = cplan_eqq_method(c, wn, cond, ty_object_class(wt), NULL);
   if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
   if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
   return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
@@ -35473,7 +35494,7 @@ static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
   if (ty_is_unknown_or_void(st)) return 0;
   int changed = 0;
   for (int k = cls_set_next(cs, -1); k >= 0 && k < c->nclasses; k = cls_set_next(cs, k)) {
-    int mi = cplan_implied_target(c, wn, cond, k, "===", 0, NULL);
+    int mi = cplan_eqq_method(c, wn, cond, k, NULL);
     /* (a version entry's arms are bound where the entry is) */
     if (mi < 0 || c->scopes[mi].entry || !eqq_takes_one(c, mi)) continue;
     if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);

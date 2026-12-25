@@ -3496,6 +3496,12 @@ static SP_INLINE const char *sp_poly_match_subject(sp_RbVal v) {
   sp_raise_nomethod(sp_nomethod_msg("match", v));
   return NULL;
 }
+/* ...its miss with the call's arguments staged on the NoMethodError (#args): any value but a String or a Symbol */
+SP_COLD const char *sp_nomethod_msg_args(const char *m, sp_RbVal v, sp_int n, sp_RbVal *args);
+static SP_INLINE const char *sp_poly_match_miss_args(sp_RbVal v, sp_int n, sp_RbVal *args) {
+  sp_raise_nomethod(sp_nomethod_msg_args("match", v, n, args));
+  return NULL;
+}
 /* The value `$0 = v` stores: a frozen String of its own, as CRuby's $0 is,
    copied from an unfrozen one (a later change to that String shows in the
    copy no more). nil or another class raises TypeError before the store,
@@ -14850,6 +14856,7 @@ sp_Enumerator *sp_Enumerator_new_cycle_endless(sp_RbVal arr);
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n);
 sp_Enumerator *sp_enum_ary_combinator(sp_RbVal ary, sp_int k, int kind, sp_bool full);   /* permutation 0, combination 1, repeated_permutation 2, repeated_combination 3 */
 sp_Enumerator *sp_poly_ary_combinator(sp_RbVal v, sp_RbVal k, int kind, sp_bool full);
+sp_Enumerator *sp_enum_ary_cycle(sp_RbVal ary, sp_int n);   /* sp_cold.c: over an Array, read as it is walked */
 /* blockless cycle(n) on a boxed receiver: an Array's, a Hash's, an Integer
    or String Range's or an Enumerator's items repeated n times, the
    Enumerator the typed arms build; anything else raises NoMethodError

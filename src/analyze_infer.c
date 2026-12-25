@@ -11740,8 +11740,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
      base-typed exception or on a user subclass instance whose own chain
      lacks it (`class Exception; def as_json`) */
   if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
-                     call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0))) {
+                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;
@@ -12866,9 +12865,11 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
   const NodeTable *nt = c->nt;
   /* A retargeted `x.send(:m)` depends on the program's method ancestry and
      yielding scopes, not just the builtin receiver and argument kinds. */
-  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && nt_ref(nt, id, "block") < 0) {
+  /* (a literal block, `true.send(:m) { }`, the def leaves unread: it neither yields nor names a block parameter) */
+  int blk = nt_ref(nt, id, "block");
+  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
-    if (smi >= 0 && !(smi < c->nscopes && c->scopes[smi].yields)) {
+    if (smi >= 0 && !(smi < c->nscopes && (c->scopes[smi].yields || (blk >= 0 && c->scopes[smi].blk_param)))) {
       TyKind srt = infer_type(c, recv);
       if (!send_blind_recv_owns(c, id, recv, srt, name)) { *out = an_user_call(c, id, smi, UC_SEND_BLIND, -1); return 1; }
       /* a boxed receiver answers by its class, the dispatch or the
@@ -13856,11 +13857,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* Runtime edits on self. A dynamic send has its own result below. */
+  /* Runtime edits on self. A send that is no edit has its own result below. */
   switch (dedit_shape(c, id, name)) {
     case DEDIT_SDEF: return TY_SYMBOL;
     case DEDIT_UNDEF: case DEDIT_REMOVE: return TY_CLASS;
-    case DEDIT_VIS: if (!is_send_family(name)) return TY_POLY; break;
+    case DEDIT_VIS: if (!is_send_family(name) || dedit_edit_call(c, id)) return TY_POLY; break;
   }
   /* An Enumerator reached through a marked to_a hop answers the
      generator's body value or the original collection. */

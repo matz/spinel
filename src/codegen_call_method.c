@@ -475,6 +475,16 @@ static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
 }
 typedef struct { int mn, from; const char *sym; int unbound; } DescFact;
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud);
+/* The line of kernel.rb a public Kernel method CRuby 4.0.10 writes in Ruby is at, which its Method's rendering ends
+   with (`<internal:kernel>:18`), or 0 */
+static int kernel_rb_line(const char *name) {
+  static const struct { const char *name; int line; } KRB[] = {
+    { "class", 18 }, { "clone", 47 }, { "frozen?", 67 }, { "tap", 89 }, { "then", 121 }, { "yield_self", 121 },
+    { "loop", 161 }, { "Float", 194 }, { "Integer", 287 } };
+  for (size_t i = 0; i < sizeof KRB / sizeof KRB[0]; i++)
+    if (sp_streq(name, KRB[i].name)) return KRB[i].line;
+  return 0;
+}
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
   DescFact x = { mn, from, sym, unbound };
   emit_def_fact(c, mi, method_desc_fact, &x, b);
@@ -495,7 +505,14 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
   int ctor = bam_ctor_class(c, mi);
   if (ctor >= 0) {
     Buf d; memset(&d, 0, sizeof d);
-    if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
+    /* (a Struct's or a Data class's new and [] are its own singleton methods, which the class's making defines:
+       `S.[](*)`) */
+    const char *cs = nt_str(c->nt, m->def_node, "bam_sym");
+    if ((c->classes[ctor].is_struct || c->classes[ctor].is_data) && cs) {
+      if (unbound) buf_printf(&d, "#<UnboundMethod: #<Class:%s>#%s(*)>", method_desc_class_name(c, ctor), cs);
+      else buf_printf(&d, "#<Method: %s.%s(*)>", method_desc_class_name(c, ctor), cs);
+    }
+    else if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
     else buf_printf(&d, "#<Method: #<Class:%s>(Class)#new(*)>", method_desc_class_name(c, ctor));
     emit_str_literal(b, d.p);
     free(d.p);
@@ -534,12 +551,8 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     if (pv && pv->loc && sp_streq(pv->owner, bown)) buf_printf(&d, " %s", pv->loc);
     /* (and a public Kernel method CRuby 4.0.10 writes in Ruby, kernel.rb: its location too) */
     else if (sp_streq(bown, "Kernel")) {
-      static const struct { const char *name; int line; } KRB[] = {
-        { "class", 18 }, { "clone", 47 }, { "frozen?", 67 }, { "tap", 89 }, { "then", 121 }, { "yield_self", 121 },
-        { "loop", 161 }, { "Float", 194 }, { "Integer", 287 } };
-      const char *kn = sym ? sym : bsym;
-      for (size_t i = 0; i < sizeof KRB / sizeof KRB[0]; i++)
-        if (sp_streq(kn, KRB[i].name)) { buf_printf(&d, " <internal:kernel>:%d", KRB[i].line); break; }
+      int line = kernel_rb_line(sym ? sym : bsym);
+      if (line) buf_printf(&d, " <internal:kernel>:%d", line);
     }
     buf_puts(&d, ">");
     emit_str_literal(b, d.p);
@@ -862,6 +875,42 @@ static void emit_class_recv_arms(Compiler *c, int site, const char *sym, int tbr
   }
   free(ps[0].p); free(ps[1].p);
 }
+static const char *poly_owner_of(const char *cls, const char *sym);
+/* Does wrapper mi take an Integer that may be nil (bam_int_nil), and is its method on nil the builtin's? Then nil's
+   facts of it: the owner, the arity and the parameter list. Every other fact of the wrapper is Integer's. */
+static int int_nil_wrapper(Compiler *c, int mi) {
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return dn >= 0 && nt_int(c->nt, dn, "bam_int_nil", 0);
+}
+static int int_nil_facts(Compiler *c, int mi, const char *sym, const char **own, int *ar, Buf *ps) {
+  if (!sym || !int_nil_wrapper(c, mi)) return 0;
+  int site = (int)nt_int(c->nt, c->scopes[mi].def_node, "bam_site", 0) - 1;
+  if (site < 0 || cplan_builtin_reopen_def(c, site, "NilClass", sym, NULL) != -1) return 0;
+  *own = poly_owner_of("NilClass", sym);
+  if (!*own && is_object_method_name(sym)) *own = "Kernel";   /* (<=>, which no owner row lists) */
+  if (!*own) return 0;
+  int mn = -1, mx = -1;
+  const char *le = NULL, *he = NULL;
+  builtin_class_arity_spec(sp_streq(*own, "NilClass") ? "NilClass" : "Object", sym, &mn, &mx, &le, &he);
+  if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
+  *ar = mn >= 0 && mn == mx ? mn : -1;
+  const char *kp = builtin_method_params(*own, sym, NULL);   /* (clone's `key:freeze`) */
+  if (kp && *ar == 0 && !strncmp(kp, "key:", 4)) *ar = -1;
+  if (!ps) return 1;
+  if (kp) { buf_puts(ps, kp); return 1; }
+  if (*ar < 0) buf_puts(ps, "rest");
+  for (int i = 0; i < *ar; i++) buf_puts(ps, i ? " req" : "req");
+  return 1;
+}
+/* The bind's test of such a receiver _t<tv>: nil has no method of a name only Integer answers, CRuby's NameError where
+   the Method is made. */
+static void emit_int_nil_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
+  if (!sym || !int_nil_wrapper(c, mi) || poly_owner_of("NilClass", sym) || is_object_method_name(sym) ||
+      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) != -1 || call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) >= 0) return;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(", tv);
+  emit_str_literal(b, sym);
+  buf_printf(b, ", _t%d)); ", tv);
+}
 /* Method#parameters of a boxed receiver's wrapper mi (bam_poly_wrapper) for method
    sym, by the class the receiver _t<tbr> has at run time, as its arity is
    read: a program class's def of sym, its accessor's list (a reader's
@@ -873,6 +922,15 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
   const char *fb = fallback ? fallback : "";
   int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
   buf_puts(b, "(");
+  const char *nown;
+  int nar;
+  Buf nps = {0};
+  if (int_nil_facts(c, mi, sym, &nown, &nar, &nps)) {
+    buf_printf(b, "_t%d.tag == SP_TAG_NIL ? ", tbr);
+    emit_str_literal(b, nps.p ? nps.p : "");
+    buf_puts(b, " : ");
+  }
+  free(nps.p);
   for (int q = 0; BAM_RECV_CLS[q]; q++) {
     /* (a program's reopening the class reaches answers for it, as the plan
        tells where the Method is made: its list is the wrapper's, fb) */
@@ -1188,6 +1246,17 @@ static char *builtin_method_desc(const char *cls, const char *own, const char *s
   buf_puts(&d, ")>");
   return d.p;
 }
+/* ...of a public method, with the location of one of Kernel's CRuby writes in Ruby */
+static char *builtin_method_desc_at(const char *cls, const char *own, const char *sym, const char *params, int unbound) {
+  char *d = builtin_method_desc(cls, own, sym, params, unbound);
+  int line = own && sp_streq(own, "Kernel") ? kernel_rb_line(sym) : 0;
+  if (!line) return d;
+  size_t n = strlen(d);
+  char *o = sp_xmalloc(n + 40);
+  snprintf(o, n + 40, "%.*s <internal:kernel>:%d>", (int)(n - 1), d, line);
+  free(d);
+  return o;
+}
 /* A Range of any element kind: its builtin class is Range */
 static int bm_range_ty(TyKind t) { return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE; }
 /* A builtin held by value, which no Method's self slot holds as a pointer */
@@ -1309,6 +1378,26 @@ static int emit_priv_recv_arms(Compiler *c, int site, const char *sym, int what,
   }
   return 1;
 }
+/* The class or module that defines builtin method sym of a class value, `A.method(:===)`'s owner: Class's superclass,
+   Module's own, or the one every object takes it from. NULL where no fact names one. */
+static const char *class_value_method_owner(const char *sym) {
+  static const char *const of_class[] = { "superclass", "allocate", "new", "subclasses", "attached_object", NULL };
+  static const char *const of_module[] = { "===", "==", "to_s", "inspect", "name", "ancestors", NULL };
+  if (!sym) return NULL;
+  for (int i = 0; of_class[i]; i++) if (sp_streq(sym, of_class[i])) return "Class";
+  for (int i = 0; of_module[i]; i++) if (sp_streq(sym, of_module[i])) return "Module";
+  return builtin_method_owner("Class", sym);
+}
+/* ...and is a class value's method of wrapper mi that builtin, whatever class the value is: no class method of the name,
+   nor a def of it a reopening of Class or Module gives? */
+static const char *class_value_builtin_owner(Compiler *c, int mi, const char *sym) {
+  /* (a receiver of a known builtin class is no class value) */
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+  const char *own = dn >= 0 && !nt_str(c->nt, dn, "bam_classes") ? class_value_method_owner(sym) : NULL;
+  int recv = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
+  int named = recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv));   /* (a class with one of its own took no wrapper) */
+  return own && (named || !cplan_any_cmethod_at(c, -1, sym)) && !class_value_reopened(c, sym) && cplan_root_method(c, site, "Object", sym, NULL) < 0 ? own : NULL;
+}
 /* The rendering (#inspect) of a boxed receiver's wrapper mi (bam_poly_wrapper)
    for method sym, by the class the receiver _t<tbr> has at run time, as its
    parameters are (emit_method_params_by_recv): a program class's def of
@@ -1322,12 +1411,23 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   char *fallback = method_params_str(c, mi);
   const char *fb = fallback ? fallback : "";
   buf_puts(b, "(");
+  const char *nown;
+  int nar;
+  Buf nps = {0};
+  if (int_nil_facts(c, mi, sym, &nown, &nar, &nps)) {
+    buf_printf(b, "_t%d.tag == SP_TAG_NIL ? ", tbr);
+    char *nd = builtin_method_desc_at("NilClass", nown, sym, nps.p, 0);
+    emit_str_literal(b, nd);
+    free(nd);
+    buf_puts(b, " : ");
+  }
+  free(nps.p);
   for (int q = 0; BAM_RECV_CLS[q]; q++) {
     const char *own = builtin_method_owner(BAM_RECV_CLS[q], sym);
     if (cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
     const char *bp = builtin_method_params(own ? own : BAM_RECV_CLS[q], sym, NULL);
     if (!bp || sp_streq(bp, fb)) continue;
-    char *ds = builtin_method_desc(BAM_RECV_CLS[q], own, sym, bp, unbound);
+    char *ds = builtin_method_desc_at(BAM_RECV_CLS[q], own, sym, bp, unbound);
     buf_puts(b, "("); emit_bam_recv_tst(c, q, tbr, sym, b); buf_puts(b, ") ? ");
     emit_str_literal(b, ds);
     buf_puts(b, " : ");
@@ -1335,6 +1435,29 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   }
   free(fallback);
   if (!unbound) emit_priv_recv_arms(c, site, sym, PRA_DESC, tbr, b);
+  const char *cown = unbound ? NULL : class_value_builtin_owner(c, mi, sym);
+  if (cown) {
+    Buf ps = {0};
+    if (class_own_builtin_arity(0, sym, &ps) < -1) {
+      const char *kp = builtin_method_params(cown, sym, NULL);
+      buf_puts(&ps, kp ? kp : "");
+    }
+    char *ds = builtin_method_desc_at("#<Class:%s>", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
+    /* (a module has no class of its own to name: `Module#===(_)`) */
+    char *dm = builtin_method_desc_at("Module", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
+    /* (the generated test answers the program's own modules; with none, the runtime's of the builtin ones) */
+    for (int k = 0; k < c->nclasses && !g_cgp.needs_class_machinery; k++)
+      if (!c->classes[k].is_builtin_const && comp_class_is_module(c, &c->classes[k])) g_cgp.needs_class_machinery = 1;
+    buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? (%s(sp_unbox_class(_t%d)) ? ", tbr,
+               g_cgp.needs_class_machinery ? "sp_class_is_module_val" : "sp_builtin_class_is_module", tbr);
+    emit_str_literal(b, dm);
+    buf_puts(b, " : sp_sprintf(");
+    emit_str_literal(b, ds);
+    buf_printf(b, ", sp_class_val_name(_t%d))) : ", tbr);
+    free(ds);
+    free(dm);
+    free(ps.p);
+  }
   int na;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
   /* (an arm no def tells, an entry's arm of none, renders as the wrapper does: fbb, a C literal already) */
@@ -1368,11 +1491,11 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   buf_puts(b, ")");
 }
 
-/* A private builtin can format the receiver's class name at run time.
+/* A private builtin, or a class value's, can format the receiver's class name at run time.
    Keep the result across the remaining arguments and the allocation of
    the Method. The Method's scanner takes over from there. */
 static int hold_method_desc(Compiler *c, int id, int mi, const char *sym, int tbr, Buf *b) {
-  if (!sym || !builtin_private_method("Object", sym)) return 0;
+  if (!sym || !(builtin_private_method("Object", sym) || class_value_builtin_owner(c, mi, sym))) return 0;
   int desc = ++g_tmp;
   buf_printf(b, "const char *_t%d = ", desc);
   emit_method_desc_by_recv(c, id, mi, sym, 0, tbr, b);
@@ -1395,10 +1518,16 @@ static const char *poly_owner_of(const char *cls, const char *sym) {
   if (own && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject")) return own;
   return builtin_instance_method_known(cls, sym) ? cls : own;
 }
-static void emit_poly_owner_by_recv(Compiler *c, int site, const char *sym, int tbr, Buf *b) {
+static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *sym, int tbr, Buf *b) {
   /* (an Object's owner is the last arm's, and an arm of the same owner is left to it) */
   const char *fb = poly_owner_of("Object", sym);
   buf_puts(b, "(");
+  const char *cown = class_value_builtin_owner(c, mi, sym);
+  if (cown && !(fb && sp_streq(cown, fb))) {
+    buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr);
+    emit_builtin_class_value(c, cown, b);
+    buf_puts(b, " : ");
+  }
   for (int q = 0; BAM_RECV_CLS[q]; q++) {
     const char *own = poly_owner_of(BAM_RECV_CLS[q], sym);
     if (!own || (fb && sp_streq(own, fb)) || cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
@@ -1481,8 +1610,18 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
     buf_puts(b, ")");
   }
   else if (tbr > 0 && !unbound && sym && bam_poly_wrapper(c, mi) && method_owner_unstamped(c, mn, mi, unbound))
-    emit_poly_owner_by_recv(c, site, sym, tbr, b);
-  else emit_method_owner_class(c, mn, mi, unbound, b);
+    emit_poly_owner_by_recv(c, mi, site, sym, tbr, b);
+  else {
+    const char *nown;
+    int nar, nil_arm = tbr > 0 && !unbound && int_nil_facts(c, mi, sym, &nown, &nar, NULL);
+    if (nil_arm) {
+      buf_printf(b, "(_t%d.tag == SP_TAG_NIL ? ", tbr);
+      emit_builtin_class_value(c, nown, b);
+      buf_puts(b, " : ");
+    }
+    emit_method_owner_class(c, mn, mi, unbound, b);
+    if (nil_arm) buf_puts(b, ")");
+  }
   int line = 0;
   const char *file = NULL;
   if (source > 0) {
@@ -2787,9 +2926,9 @@ static int emit_method_owner_runtime_recv(Compiler *c, int mn, int target, int r
     buf_puts(b, "; break;");
   }
   /* (one of Object's methods every class answers, the program's none: its builtin owner, BasicObject's equal?) */
-  else if (builtin_method_owner("Class", sym)) {
+  else if (class_value_method_owner(sym)) {
     buf_printf(b, " default: _o%d = ", to);
-    emit_builtin_class_value(c, builtin_method_owner("Class", sym), b);
+    emit_builtin_class_value(c, class_value_method_owner(sym), b);
     buf_puts(b, "; break;");
   }
   else {
@@ -2868,6 +3007,13 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     } }
   int is_bam = bam_is_wrapper(c, target);
   int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
+  /* (of an Integer that may be nil, the bind's: int_nil_facts) */
+  if (int_nil_wrapper(c, target)) {
+    int tr = ++g_tmp;
+    emit_held_method_open(c, recv, tr, "owner", b);
+    buf_printf(b, "sp_bm_owner(_t%d); })", tr);
+    return 1;
+  }
   const char *bown = NULL;
   /* main's own singleton method's owner is main's singleton class, which
      is not modeled: the compile warns, and the call raises
@@ -4941,6 +5087,39 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       wpt = pl ? repr_of_slot(c, pl).as_ty : TY_UNKNOWN;
       wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
       if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
+      if (pl && repr_of_slot(c, pl).kind == RK_BOXED) wpt = TY_UNKNOWN;
+    }
+    /* (a builtin's wrapper, its self a reference-backed builtin's value (an Enumerator the program's to_enum
+       answers, held beside the block's value): that value binds through it, unboxed, as an instance's does) */
+    const char *bid = wk < 0 && !ty_is_object(wpt) && wpt != TY_UNKNOWN && ty_null_is_nil(wpt) ? ty_nullable_builtin_id(wpt) : NULL;
+    if (bid && !strncmp(bid, "SP_BUILTIN_", 11)) {
+      int t = ++g_tmp, n0 = g_argov.n;
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", t);
+      Buf ub = {0};
+      emit_unbox_text(c, wpt, tn, &ub);
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %s) ? ", t, t, t, bid);
+      view_bind(recv, "%s", ub.p ? ub.p : tn);
+      int vw = view_push(c, recv, wpt);
+      int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
+      view_pop(c, vw);
+      view_unbind(n0);
+      free(ub.p);
+      if (!ok) buf_puts(b, "(sp_BoundMethod *)0");
+      buf_printf(b, " : ({ sp_raise_cls(\"NameError\", sp_nomethod_class_msg("); 
+      emit_str_literal(b, usym);
+      buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
+      return 1;
+    }
+    /* (and a class's method_missing wrapper, which a capture on a boxed value takes behind its instance_of? test,
+       desugar_missing_method_obj: an instance of the class binds through it, unboxed) */
+    if (wk < 0 && recv >= 0 && !captured_name && mi >= 0 && cplan_capture_missing(c, id) >= 0 &&
+        c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__mm ", 5) &&
+        repr_of(c, recv).kind == RK_BOXED && !c->scopes[mi].is_cmethod) {
+      int mk = c->scopes[mi].class_id;
+      if (mk >= 0 && mk < c->nclasses && !c->classes[mk].is_value_type) { wk = mk; wpt = ty_object(mk); }
     }
     if (wk >= 0) {
       int t = ++g_tmp, n0 = g_argov.n;
@@ -5051,6 +5230,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          defines answered a Method) */
       if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
         emit_capture_guard(c, id, mi, bsym, tbr, b);
+      emit_int_nil_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
@@ -5449,6 +5629,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         int fallback = method_scope_arity(c, mi, &ar) ? ar : -1;
         int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1;
         buf_puts(b, ", (sp_int)(");
+        const char *nown;
+        int nar;
+        if (int_nil_facts(c, mi, disp, &nown, &nar, NULL)) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %d : ", tbr, nar);
         for (int q = 0; BAM_RECV_CLS[q]; q++) {
           int ba;
           if (!builtin_method_arity(BAM_RECV_CLS[q], disp, &ba)) continue;

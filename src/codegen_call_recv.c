@@ -7532,8 +7532,15 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
 /* Hash#compare_by_identity on a typed hash (#9171): the plan refuses
    unrepresentable shapes (CRF_CALL_SHAPE); here we emit the identity variant. */
 static int emit_hash_compare_by_identity(Compiler *c, int id, int recv, TyKind rt, int argc, Buf *b) {
-  (void)argc;
   const NodeTable *nt = c->nt;
+  /* (an arm of a run-time name's dispatch, which the plan does not refuse: it raises where it runs) */
+  if (nt_int(nt, id, "dyn_arm", 0) && cplan_cbi_why(c, id, recv, rt, argc)) {
+    int th = ++g_tmp;
+    buf_printf(b, "({ sp_%sHash *_t%d = ", ty_hash_cname(rt), th);
+    emit_expr(c, recv, b);
+    buf_printf(b, "; sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); _t%d; })", th);
+    return 1;
+  }
   refuse_from_plan(c, id, CRF_CALL_SHAPE, "refuse-call-shape");
   int fresh = 0;
   TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
@@ -20586,10 +20593,9 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
          the name alone, a user class's own compare_by_identity was rejected. */
       /* An arm of a run-time name's dispatch (dyn_arm) runs only when the name
          is this one, which the program spelling it anywhere gives every such
-         send. A probe drops the arm (its send then raises NoMethodError); one
-         emitted outside a probe, a builtin Method wrapper's, raises here. */
+         send: it raises NotImplementedError where it runs, the rest of the
+         program going on. */
       if (nt_int(nt, id, "dyn_arm", 0)) {
-        if (g_unsup.probe) longjmp(g_unsup.recover, 1);
         buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", \"Hash#compare_by_identity (identity-keyed hashing) is not supported\"); sp_box_nil(); })");
         return 1;
       }

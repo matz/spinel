@@ -14009,6 +14009,7 @@ static int desugar_symbol_string_methods(Compiler *c) {
     }
     /* symbol-to-symbol comparisons need BOTH sides as text */
     if (an_interpose_recv_call(c, id, "to_s", -1) < 0) continue;
+    if (sp_streq(nm, "[]") && nt_is_lvar_or_ivar_read_kind(rk)) nt_node_set_int(nt, id, "sym_slice", 1);   /* (node_is_container_read) */
     /* symbol ARGUMENTS to the comparisons also read as their names; to the
        others but =~ (start_with?(:a), match(:a), [:a]) a Symbol is the String
        method's TypeError, as it is CRuby's */
@@ -44698,7 +44699,7 @@ static int splat_recv_is_to_str_of_self(const NodeTable *nt, int r) {
   return nm && (sp_streq(nm, "to_str") || sp_streq(nm, "to_s")) && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode);
 }
 /* Is class k a program class under String (a subclass, not String's own reopening)? */
-static int splat_class_is_string_sub(Compiler *c, int k) {
+int class_is_string_sub(Compiler *c, int k) {
   const NodeTable *nt = c->nt;
   for (int n = 0; k >= 0 && k < c->nclasses && n < 64; n++) {
     int dn = c->classes[k].def_node, sup = dn >= 0 ? nt_ref(nt, dn, "superclass") : -1;
@@ -46310,7 +46311,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
       if (!s->name || !sp_streq(s->name, cnm)) continue;
       /* (a String receiver, not a boxed value, is a plain String: the method of a subclass of String is not the one
          it reaches, `to_str.gsub(*, **)` in a subclass's own gsub) */
-      if (recv >= 0 && !s->is_cmethod && splat_class_is_string_sub(c, s->class_id) &&
+      if (recv >= 0 && !s->is_cmethod && class_is_string_sub(c, s->class_id) &&
           (infer_type(c, recv) == TY_STRING || splat_recv_is_to_str_of_self(nt, recv) ||
            (nt_int(nt, recv, "held_recv", 0) > 0 &&
             (infer_type(c, (int)nt_int(nt, recv, "held_recv", 0) - 1) == TY_STRING ||

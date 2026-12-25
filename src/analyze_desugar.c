@@ -17193,6 +17193,10 @@ static void dsn_memo_free(Compiler *c) {
   dsn_inames_free(c->dsn.all_any_keys, c->dsn.nall_any);
   anh_free(&c->dsn.all_seen); memset(&c->dsn.all_seen, 0, sizeof c->dsn.all_seen);
   anh_free(&c->dsn.all_any); memset(&c->dsn.all_any, 0, sizeof c->dsn.all_any);
+  for (int i = 0; i < c->dsn.cm_yes.n; i++) free((char *)c->dsn.cm_yes.key[i]);
+  for (int i = 0; i < c->dsn.cm_no.n; i++) free((char *)c->dsn.cm_no.key[i]);
+  anh_free(&c->dsn.cm_yes); memset(&c->dsn.cm_yes, 0, sizeof c->dsn.cm_yes);
+  anh_free(&c->dsn.cm_no); memset(&c->dsn.cm_no, 0, sizeof c->dsn.cm_no);
   dsn_inames_free(c->dsn.bi, c->dsn.nbi);
   anh_free(&c->dsn.bi_seen); memset(&c->dsn.bi_seen, 0, sizeof c->dsn.bi_seen);
   c->dsn.bi = NULL; c->dsn.nbi = 0; c->dsn.bi_built = 0; c->dsn.nbi_held = 0;
@@ -19415,6 +19419,76 @@ static int dsend_may_hold_class(Compiler *c, int recv) {
     if (!c->classes[k].is_native_class && !cls_fact_excludes_class_value(c, recv, k)) return 1;
   return 0;
 }
+
+/* A send by a slice (`n[2..]`, `$1`) to a receiver a computed name has no
+   arms for, a class or a Proc in a parameter: from here on its name is read
+   as an element of a table, whose arms are the program's literals. Not while
+   the receiver's type may still change. */
+static int dsend_slice_as_element(Compiler *c, int id, int name) {
+  if (g_infer_optimistic || nt_int(c->nt, id, "dsend_slice_element", 0)) return 0;
+  nt_node_set_int((NodeTable *)c->nt, id, "dsend_slice_element", 1);
+  if (!an_send_computes_name(c, id, name)) return 1;
+  nt_node_set_int((NodeTable *)c->nt, id, "dsend_slice_element", 0);
+  return 0;
+}
+/* Is send id's computed name a slice, which may be read as an element? */
+static int dsend_name_is_slice(Compiler *c, int name) {
+  int held = c->send_slices_read;
+  c->send_slices_read = 1;
+  int slice = !an_send_name_is_computed(c, name);
+  c->send_slices_read = held;
+  return slice;
+}
+/* Does send id spread a list whose elements have one type, which a parameter
+   of some arm may not take, or, on an object of class cls (-1 for another
+   receiver), any list where an attribute is among own, n names, whose arm
+   takes no splat? */
+static int dsend_splat_unfit(Compiler *c, int id, int cls, char **own, int n) {
+  int an, splat = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  for (int k = 1; k < an; k++) {
+    if (nt_kind(c->nt, av[k]) != NK_SplatNode) continue;
+    int list = nt_ref(c->nt, av[k], "expression");
+    TyKind lt = list >= 0 ? infer_type(c, list) : TY_POLY_ARRAY;
+    if (lt != TY_POLY_ARRAY && lt != TY_POLY) return 1;
+    splat = 1;
+  }
+  for (int k = 0; k < n && splat && cls >= 0; k++) {
+    size_t l = strlen(own[k]);
+    if (call_attr_target(c, id, cls, own[k], CT_ATTR, NULL)) return 1;
+    if (l < 2 || own[k][l - 1] != '=') continue;
+    own[k][l - 1] = 0;
+    int w = call_attr_target(c, id, cls, own[k], CT_ATTR | CT_WRITER, NULL);
+    own[k][l - 1] = '=';
+    if (w) return 1;
+  }
+  return 0;
+}
+/* Has some class a class method nm of its own? Asked of the classes once
+   for a name while the pass runs. */
+static int dsend_cmethod_named(Compiler *c, int id, const char *nm) {
+  dsn_memo_sync(c);
+  if (anh_has(&c->dsn.cm_yes, nm)) return 1;
+  if (anh_has(&c->dsn.cm_no, nm)) return 0;
+  int has = 0;
+  for (int j = 0; j < c->nclasses && !has; j++) has = call_target(c, id, j, nm, CT_OWN | CT_CMETHOD, NULL) >= 0;
+  anh_add(has ? &c->dsn.cm_yes : &c->dsn.cm_no, sp_xstrdup(nm));
+  return has;
+}
+/* Does a class method of the program's not take a send's nrest arguments,
+   where a builtin's method of its name does? The builtin's arm raises
+   NoMethodError for the class, where the literals' arms raise its
+   ArgumentError. own: the program's names, n of them. */
+static int dsend_cmethod_arity_hidden(Compiler *c, int id, char **own, int n, int nrest) {
+  for (int k = 0; k < n; k++) {
+    int lo = 0, hi = -1;
+    if (!builtin_recv_arity_span(own[k], &lo, &hi) || nrest < lo || (hi >= 0 && nrest > hi) ||
+        !dsend_defined_arity_excludes(c, own[k], nrest)) continue;
+    if (dsend_cmethod_named(c, id, own[k])) return 1;
+  }
+  return 0;
+}
+
 static int desugar_dynamic_send_inner(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -19532,7 +19606,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     if (nrest > 64) continue;
     char **use = cand; int nuse = ncand;
     char **own = NULL; int nown = 0;
-    int computed = an_send_name_is_computed(c, argv[0]) || nt_int(nt, id, "dtb_any", 0);
+    unsigned waits = c->send_name_waits;
+    int computed = an_send_computes_name(c, id, argv[0]) || nt_int(nt, id, "dtb_any", 0);
+    /* (`send(n[2..])`, n not typed yet: a slice of a String or an element) */
+    int late = !computed && waits != c->send_name_waits;
+    /* (the receiver's type at a slice's first visit, 1 + the kind: the literals it takes are chosen by it, below) */
+    if (!nt_int(nt, id, "dsend_first_type", 0) && (late || (computed && dsend_name_is_slice(c, argv[0]))))
+      nt_node_set_int(nt, id, "dsend_first_type", 1 + (int)infer_type(c, recv));
+    if (late) continue;
     /* a method_missing's send of the name it was handed: its arms reach a
        method only under a name that arrives there (compute_reachable) */
     int fwd_name = !computed && splat_src < 0 && an_missing_name_param(c, argv[0]);
@@ -19590,7 +19671,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       /* Past the cap, the literals the receiver answers go first and are all
          kept, so a program's other literals can't crowd its own names out. */
       int npick = 0;
-      TyKind rt = infer_type(c, recv);
+      /* (a send that waited for its name's type takes the names one lowered at its first visit does) */
+      int first = (int)nt_int(nt, id, "dsend_first_type", 0);
+      TyKind rt = first ? (TyKind)(first - 1) : infer_type(c, recv);
       ANameHash answers; memset(&answers, 0, sizeof answers);
       dsend_param_literals(c, splat_src >= 0 ? splat_src : dsend_name_local(c, argv[0]), splat_src >= 0, &answers);
       /* (only for a send with no block, or a literal block that takes no parameter: an arm of Kernel's `then` or
@@ -19782,7 +19865,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
         class_recv = dsend_class_recv(c, id, recv);
         nown = dsend_class_names(c, class_recv, &own);
         /* (a class with none still has Class's own, below: `C.send(n)` of `name`) */
-        if (nown == 0 && !dsend_bare_class_sends(c, dsend_name_source(c, argv[0]))) continue;
+        if (nown == 0 && !dsend_bare_class_sends(c, dsend_name_source(c, argv[0]))) {
+          id -= dsend_slice_as_element(c, id, argv[0]);
+          continue;
+        }
       }
       else if (rt != TY_CLASS && builtin_class_of_type(rt)) {
         /* a receiver known to be a builtin answers its class's own methods
@@ -19810,9 +19896,9 @@ static int desugar_dynamic_send_inner(Compiler *c) {
           }
         }
         anh_free(&seen);
-        if (nown == 0) continue;
+        if (nown == 0) { id -= dsend_slice_as_element(c, id, argv[0]); continue; }
       }
-      else continue;
+      else { id -= dsend_slice_as_element(c, id, argv[0]); continue; }
       /* a send or __send__ reaches Kernel's private functions on any object (`send(names[0], "hello")` with :puts held
          in a table the program builds), so those the program spells as literals are arms too, as a literal name's are:
          on an object of the program's (not a blank slate, unless it includes Kernel), a receiver of no settled type
@@ -19923,7 +20009,14 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          program with thousands of method names (an app's classes and its
          tests built as one, a class past 4096 methods) is no reason to
          refuse its send. Each arm costs C code at the send. */
-      if (nown == 0) { free(own); continue; }
+      if (nown == 0) { free(own); id -= dsend_slice_as_element(c, id, argv[0]); continue; }
+      if (dsend_name_is_slice(c, argv[0]) &&
+          (dsend_cmethod_arity_hidden(c, id, own, nprog, nrest) || dsend_splat_unfit(c, id, obj_recv, own, nown))) {
+        for (int k = 0; k < nown; k++) free(own[k]);
+        free(own);
+        id -= dsend_slice_as_element(c, id, argv[0]);
+        continue;
+      }
       use = own; nuse = nown;
     }
     { int h = dtb_helper_of(c, id);

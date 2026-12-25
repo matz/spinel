@@ -12410,7 +12410,9 @@ static int ct_below_answers(Compiler *c, int k, const char *name) {
    places before the call (cplan_undef_before). The same stop where a module main extends or Object includes or prepends
    holds the undef (the main-chain fact's EMC_STOP), in a top-level def's call too. */
 static int ct_main_stopped(Compiler *c, int id, const char *name) {
-  if (!elab_name_has_undef(c, name)) return 0;
+  /* (`Kernel.format` lowered to a bare call, or a call pinned to the builtin: Kernel's function, which no undef on
+     main's or Object's table takes away) */
+  if (!elab_name_has_undef(c, name) || cplan_builtin_call(c, id) || nt_int(c->nt, id, "kernel_recv", 0)) return 0;
   const LrDef *d = NULL;
   int stop = 0;
   if (ct_runs_on_main(c, id)) {

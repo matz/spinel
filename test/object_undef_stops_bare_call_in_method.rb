@@ -29,3 +29,16 @@ class A2; def call = hi; end
 class B2 < A2; attr_reader :hi; end
 p((B2.new.call rescue :gone))
 p((A2.new.call rescue :gone))
+
+# An operand call names self too, and Kernel.format is Kernel's own function.
+class Object; undef_method :format; end
+p Kernel.format("%03d", 7)
+class Opnd
+  def call = 1 + hi
+end
+begin
+  Opnd.new.call
+rescue NameError => e
+  puts e.message
+  p e.receiver.class
+end

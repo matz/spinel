@@ -18083,9 +18083,38 @@ static int dsend_literal_names(Compiler *c, int v, char ***names, int *n, int *c
    answers 0, and the send keeps the program's literals as its arms. A
    String literal is frozen here (the parser's frozen-string-literal
    default), so the name a write gives cannot change in place. */
+/* Is arg `[...][i]`, an element read of an Array literal of names alone (dsend_local_names)? */
+static int dsend_lit_elem_read(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  int recv = arg >= 0 && nt_kind(nt, arg) == NK_CallNode ? nt_ref(nt, arg, "receiver") : -1, an = 0, en = 0;
+  if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode || nt_ref(nt, arg, "block") >= 0 || !nt_str(nt, arg, "name") ||
+      !sp_streq(nt_str(nt, arg, "name"), "[]"))
+    return 0;
+  nt_call_args(nt, arg, &an);
+  const int *el = nt_arr(nt, recv, "elements", &en);
+  int arr_cls = comp_core_class(c, CORE_ARRAY);
+  if (an != 1 || en < 1 || !el || (arr_cls >= 0 && call_target(c, arg, arr_cls, "[]", CT_METHODS, NULL) >= 0)) return 0;
+  for (int i = 0; i < en; i++)
+    if (!nt_is_str_or_sym_kind(nt_kind(nt, el[i]))) return 0;
+  return 1;
+}
 static int dsend_local_names(Compiler *c, int arg, char ***names, int *n) {
   const NodeTable *nt = c->nt;
   *names = NULL; *n = 0;
+  /* (a read of an element of an Array of literal names, `[:max_by, :itself][i]`, holds one of them or nil: that
+     Array is made where it is read, and nothing else holds it to change it) */
+  if (dsend_lit_elem_read(c, arg)) {
+    int en = 0, cap = 0, ok = 1;
+    const int *el = nt_arr(nt, nt_ref(nt, arg, "receiver"), "elements", &en);
+    ANameHash seen; memset(&seen, 0, sizeof seen);
+    for (int i = 0; i < en && ok; i++)
+      ok = nt_kind(nt, el[i]) != NK_SplatNode && dsend_literal_names(c, el[i], names, n, &cap, &seen);
+    anh_free(&seen);
+    if (ok && *n > 0) return 1;
+    for (int k = 0; k < *n; k++) free((*names)[k]);
+    free(*names); *names = NULL; *n = 0;
+    return 0;
+  }
   if (nt_kind(nt, arg) != NK_LocalVariableReadNode) return 0;
   const char *vn = nt_str(nt, arg, "name");
   int scope = arg < nt->count ? c->nscope[arg] : -1, nw = 0, nparam = 0, pnode = -1, ok = 1, cap = 0;
@@ -20465,6 +20494,25 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          program with thousands of method names (an app's classes and its
          tests built as one, a class past 4096 methods) is no reason to
          refuse its send. Each arm costs C code at the send. */
+      /* (`[:max_by, :itself][i]` holds one of the Array's names or nil: the arms of those it answers alone) */
+      if (nown > 0 && dsend_lit_elem_read(c, argv[0])) {
+        char **ln = NULL; int nln = 0;
+        if (dsend_local_names(c, argv[0], &ln, &nln)) {
+          ANameHash keep; memset(&keep, 0, sizeof keep);
+          for (int k = 0; k < nln; k++) anh_add(&keep, ln[k]);
+          int w = 0, wprog = 0, kept = 0;
+          for (int k = 0; k < nown; k++) kept += anh_has(&keep, own[k]);
+          for (int k = 0; kept && k < nown; k++) {
+            if (!anh_has(&keep, own[k])) { free(own[k]); continue; }
+            if (k < nprog) wprog++;
+            own[w++] = own[k];
+          }
+          if (kept) { nown = w; if (nprog >= 0) nprog = wprog; }
+          anh_free(&keep);
+          for (int k = 0; k < nln; k++) free(ln[k]);
+          free(ln);
+        }
+      }
       if (nown == 0) { free(own); id -= dsend_slice_as_element(c, id, argv[0]); continue; }
       if (dsend_name_is_slice(c, argv[0]) &&
           (dsend_cmethod_arity_hidden(c, id, own, nprog, nrest) || dsend_splat_unfit(c, id, obj_recv, own, nown))) {

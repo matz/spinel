@@ -9214,7 +9214,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     if (sp_streq(name, "clamp")) {
       if (argc == 2) {
         TyKind b0 = infer_type(c, argv[0]), b1 = infer_type(c, argv[1]);
-        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY) { *out = TY_POLY; return 1; }
+        /* (a Bignum or Rational bound too: the boxed clamp answers it, emit_op_int_clamp) */
+        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY || b0 == TY_BIGINT || b1 == TY_BIGINT ||
+            b0 == TY_RATIONAL || b1 == TY_RATIONAL) { *out = TY_POLY; return 1; }
       }
       { *out = TY_INT; return 1; }
     }

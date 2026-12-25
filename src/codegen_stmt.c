@@ -1600,8 +1600,8 @@ else {
     int up_held = 0;
     if (up0 && !bad_cat[0]) {
       const char *fp = nt_str(c->nt, id, "warn_path");
-      char lit[1200];
-      snprintf(lit, sizeof lit, "%s:%lld: warning: ", fp ? fp : "-",
+      char lit[SP_OUT_PATH_MAX + 64], mapped[SP_OUT_PATH_MAX];
+      snprintf(lit, sizeof lit, "%s:%lld: warning: ", fp ? codegen_out_path(fp, mapped, sizeof mapped) : "-",
                (long long)nt_int(c->nt, id, "warn_line", 0));
       long long wu = nt_int(c->nt, id, "warn_upl", 0);
       if (upn == 0) emit_str_literal(&up_pre, lit);

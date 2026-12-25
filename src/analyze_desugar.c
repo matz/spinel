@@ -6788,7 +6788,7 @@ int desugar_reopen_implicit_self(Compiler *c) {
     const char *nm = nt_str(nt, id, "name");
     /* (a call the compiler made, a reason row of the method_missing split's among them, reaches no method of self's:
        its row answers it) */
-    if (!nm || reopen_kernel_name(nm) || cplan_builtin_call(c, id)) continue;
+    if (!nm || reopen_kernel_name(nm) || is_codegen_intrinsic_name(nm) || cplan_builtin_call(c, id)) continue;
     if (id >= c->node_cap) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->name || sc->is_cmethod || sc->class_id < 0 || sc->class_id >= c->nclasses) continue;
@@ -45439,6 +45439,8 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
       if (w < 0 || own < 0 || ownr < 0 || genr < 0 || gen < 0 || ifn < 0 || ts < 0 || es < 0 || eln < 0 || body < 0) goto done;
       nt_node_set_str(nt, w, "name", rn); nt_node_set_int(nt, w, "depth", 0);
       nt_node_set_ref(nt, w, "value", recv);
+      /* a call on self, held in the local now, reaches a private method as before */
+      if (an_call_vis_exempt(nt, id, recv)) nt_set_ignore_visibility(nt, own, 1);
       nt_node_set_str(nt, ownr, "name", rn); nt_node_set_int(nt, ownr, "depth", 0);
       nt_node_set_str(nt, genr, "name", rn); nt_node_set_int(nt, genr, "depth", 0);
       /* the class test, one is_a? per defining class, or-ed; a safe

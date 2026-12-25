@@ -1,0 +1,53 @@
+"d!"
+String
+:a
+[Integer, 5, 3, :sub]
+3
+4
+6
+"d"
+false
+true
+[Integer, 1, 3]
+nil
+Delegation::Base
+[:limit, :pair, :tag, :v]
+"d"
+nil
+Delegation::Base
+Delegation::Base
+Delegation::Base
+["d", 3]
+Hash
+[2, "d"]
+8
+true
+true
+2
+A
+Delegation::Base
+true
+true
+A
+true
+[[nil, "Hooked"], ["HA", nil], [nil, "Hooked"], ["HB", nil]]
+1
+"ddd"
+7
+:r
+:t
+"d"
+:t
+"dd"
+1
+nil
+:top
+[:top, :top, "top", :base]
+:top
+:scoped
+:base
+nil
+true
+nil
+5
+true

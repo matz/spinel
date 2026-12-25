@@ -1,0 +1,19 @@
+3
+#<struct a=1, b=2>
+wrong number of arguments (given 2, expected 0)
+9
+{a: 1}
+[:reads, {a: 1}]
+2
+{a: 1}
+{1 => 2}
+{3 => 4}
+{b: 2}
+{c: 3}
+{}
+odd number of arguments for Hash
+{1 => 2}
+{a: 1}
+3
+1
+:made

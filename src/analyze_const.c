@@ -784,12 +784,36 @@ void an_const_presence(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
     const char *sn = cn ? call_sent_name(nt, id, NULL) : NULL;
-    if (!is_const_defined_name(sn)) continue;
+    /* (and a const_get of a name only the run gives, whose arms, emit_dynamic_const_get, ask the flag of a class
+       that may not be opened yet where the call runs: its NameError, as CRuby's) */
+    int dyn_get = cn && sp_streq(cn, "const_get") && sn == cn;
+    if (!is_const_defined_name(sn) && !dyn_get) continue;
     int argc = 0;
     const int *av = call_args(nt, id, &argc);
-    int arg_idx = is_const_defined_name(cn) ? 0 : 1;
+    int arg_idx = is_const_defined_name(cn) || dyn_get ? 0 : 1;
     if (argc <= arg_idx || !av) continue;
     NodeKind ak = nt_kind(nt, av[arg_idx]);
+    if (dyn_get && (ak == NK_SymbolNode || ak == NK_StringNode)) continue;
+    if (dyn_get) {
+      /* (the classes it may name by a leaf, whose header the call may run ahead of: a top-level class of Object's, a
+         class directly under the receiver's; one made for sure before the call's window is found by every run of
+         it, elab_def_before_call) */
+      int recv = nt_ref(nt, id, "receiver");
+      NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+      const char *rn = rk == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+      int owner = rn && sp_streq(rn, "Object") ? -1 : nt_is_const_ref_kind(rk) ? const_node_class_index(c, recv) : -2;
+      ElabWindow win;
+      if (elab_call_window(c, id, &win) == ELAB_YES && win.never) continue;   /* (a body no run reaches) */
+      for (int kc = 0; kc < c->nclasses && owner != -2; kc++) {
+        const ClassInfo *ki = &c->classes[kc];
+        if (ki->presence_read || ki->def_node < 0 || ki->is_singleton_of || ki->enclosing_class != owner) continue;
+        int needs = an_class_needs_presence(c, kc), plain = needs ? 0 : class_first_header(c, kc);
+        if ((needs || plain) && class_presence_at(c, id, kc, plain, 1) &&
+            !elab_def_before_call(c, id, plain ? plain - 1 : ki->def_node))
+          c->classes[kc].presence_read = 1;
+      }
+      continue;
+    }
     const char *qm = NULL;
     if (ak == NK_SymbolNode) qm = nt_str(nt, av[arg_idx], "value");
     else if (ak == NK_StringNode) {
@@ -824,6 +848,17 @@ void an_const_presence(Compiler *c) {
     int r = nt_ref(nt, id, "receiver");
     const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
     mark_subclass_presence_read(c, rn);
+  }
+  /* Module#constants lists a class or module once its header (or the write that makes it) has run: a program
+     that lists constants asks the flag of each class another one holds as its constant */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !sp_streq(nm, "constants")) continue;
+    for (int k = 0; k < c->nclasses; k++) {
+      ClassInfo *ci = &c->classes[k];
+      if (ci->def_node >= 0 && ci->enclosing_class >= 0 && !ci->is_singleton_of && !is_builtin_reopen(ci->name)) ci->presence_read = 1;
+    }
+    break;
   }
   /* ...and a `super` in a class method named subclasses reaches Class#subclasses
      of the receiving class, any class under the definer's: every subclass */

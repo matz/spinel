@@ -14,7 +14,6 @@
 13 Dir
 14 1
 16 Errno::ENOTEMPTY: Directory not empty @ dir_s_rmdir - dir
-17 Errno::EISDIR: Is a directory @ apply2files - dir
 18 File::Stat
 19 File::Stat
 20 Class

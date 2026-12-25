@@ -3924,7 +3924,8 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
        directly to the initializers this construction may reach. */
     if (hit) {
       forwarded = nt_int(nt, c->scopes[cn].def_node, "fwd_new_super", 0);
-      if (!forwarded) return;
+      /* (a def made after a run of the call: its initialize takes them there) */
+      if (!forwarded && (v < 0 || c->scopes[cn].def_node < 0 || elab_def_before_call(c, v, c->scopes[cn].def_node))) return;
     }
   }
   if (sp_streq(nm, "allocate")) return;
@@ -4632,6 +4633,13 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
          later (ver_late_make) returns ML_TABLE here; before that version is
          installed, Object's builtin answers the call too. */
       if (!CF_UT(mi) || (ml.kind == ML_TABLE && !class_is_blank_slate(c, k) && object_public_method_name(nm))) builtin = 1;
+      /* a singleton's override runs its parent's method through its own C
+         function until its def has run, and in a #dup of the object
+         (emit_method's early-call arm): the call's value is that one's too */
+      if (ci->is_singleton_of && !ci->is_value_type && !is_w && mi < c->nscopes) {
+        const Scope *ps = sg_override_parent(c, &c->scopes[mi]);
+        if (ps) (void)CF_UT((int)(ps - c->scopes));
+      }
       continue;
     }
     if (ml.kind == ML_ATTR) {
@@ -5787,8 +5795,11 @@ static int cf_call(CF *f, int v) {
       if (f->pool[dsi].all) { cf_call_any(f, v, nm, argv, argc, blk); return in_exec || args_dyn; }
       /* `new` or `allocate` in a class method: an instance of the class
          the method runs for, which a subclass's call makes its own */
-      if (s->is_cmethod && (is_new_name(nm) || is_allocate_name(nm)) &&
-          call_target(c, v, s->class_id, nm, CT_CMETHOD, NULL) < 0) {
+      int own_new = s->is_cmethod && (is_new_name(nm) || is_allocate_name(nm)) ? call_target(c, v, s->class_id, nm, CT_CMETHOD, NULL) : 0;
+      /* (the program's `new`, made after a run of this call: the constructor's instance too, past that `new`) */
+      if (own_new > 0 && is_new_name(nm) && c->scopes[own_new].def_node >= 0 && !elab_def_before_call(c, v, c->scopes[own_new].def_node))
+        cf_self_new(f, v, s->class_id, argv, argc, blk, "[]", -1);
+      if (own_new < 0) {
         cf_add_set(f, v, f->desc[s->class_id]);
         /* each class as `X.new` builds it: its initialize, or a Struct's
            or Data's members, which have none */

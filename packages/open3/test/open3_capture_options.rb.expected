@@ -1,0 +1,15 @@
+"A=1\n"
+true
+"A=2\n"
+["A=3\n", ""]
+true
+"/\nin\n"
+["a\n", "b\n"]
+"A=4\n"
+ArgumentError: wrong exec option symbol: stdin_dat
+ArgumentError: wrong exec option symbol: unsetenv_other
+ArgumentError: wrong exec option symbol: bogus
+ArgumentError: wrong exec option symbol: bogus
+ArgumentError: wrong exec option symbol: bogus
+ArgumentError: wrong exec option symbol: stdin_data
+taken

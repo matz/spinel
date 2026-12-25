@@ -77,9 +77,9 @@ static int pure_walk_node(Compiler *c, int id, const OrderWalk *w) {
   switch (nk) {
     /* a class variable reads its slot, as an ivar does; one no write
        declares raises NameError there, as an unset constant does below
-       (cvar_read_raises) */
+       (cvar_read_raises); one that may be unset likewise (cvar_read_may_raise) */
     case NK_ClassVariableReadNode:
-      return !cvar_read_raises(c, id);
+      return !cvar_read_may_raise(c, id);
     /* a constant the program defines reads its static (`cst_NAME`, see
        emit_constant_expr), as an ivar or class variable read does; one read
        during its own Class.new init can raise, and any other spelling (a
@@ -307,7 +307,7 @@ typedef struct OrderFacts {
   int nslot, capslot;
   int n;                  /* the node count the columns cover */
   int *row_of;            /* [n] the owner's row; -1 visited, nothing bound; -2 not visited */
-  int *slot_at;           /* [n] the operand's slot, -1 */
+  int *slot_at;           /* [n] the operand's slot, -1; in the last list of those that share it */
   unsigned char *code;    /* [n] the walk's memo: 1 runs no code, 2 runs code */
   unsigned char *drop;    /* [n] order_may_drop_state's answer: the OS_REASSIGN and OS_IMPL bits of order_sum, kept past the phase */
   /* --dump-order=all: the lists with no row, and why (1 every operand a
@@ -898,7 +898,11 @@ const OpSlot *op_slot_of(const Compiler *c, int owner, int node) {
   const OrderFacts *f = c->order;
   if (!r || node < 0 || node >= f->n) return NULL;
   int s = f->slot_at[node];
-  return s >= r->first && s < r->first + r->n ? &f->slot[s] : NULL;
+  if (s < 0) return NULL;
+  if (s >= r->first && s < r->first + r->n) return &f->slot[s];
+  /* (an operand several lists share, a send's by a run-time name and its arms': slot_at has the last one's) */
+  for (int i = 0; i < r->n; i++) if (f->slot[r->first + i].node == node) return &f->slot[r->first + i];
+  return NULL;
 }
 
 /* ---- --dump-order ---- */

@@ -429,6 +429,34 @@ echo "$OUT" | grep -q "^cc fast/fast_ext.c$" || fail "touched .c not recompiled"
 OUT=$(CC="env ${CC:-cc}" "$SPIN" run 2>&1)
 expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
 
+# --- one version, two commits: each project keeps its own pin ------------------------
+# The caches were named by version alone, so a second project's fetch replaced the first
+# one's sources, and its carried C could link the object of the other commit.
+(
+  cd "$WORK"
+  git_c() { git -c commit.gpgsign=false -c tag.gpgsign=false -c user.email=spin@e2e -c user.name=spin-e2e "$@"; }
+  mkdir twin && cd twin && git init -q
+  printf '[package]\nname = "twin"\nversion = "1.0.0"\nsources = ["*.c"]\n' > spin.toml
+  printf 'module Twin\n  ffi_func :twin_n, [:int], :int\n  def self.rev = "a"\nend\n' > twin.rb
+  printf '#include <stdint.h>\nintptr_t twin_n(intptr_t x) { return x + 1; }\n' > twin_ext.c
+  git add . && git_c commit -qm a
+  cd "$WORK"
+  for app in twin_a twin_b; do
+    mkdir -p "$app/bin"
+    printf '[package]\nname = "%s"\n\n[dependencies]\ntwin = { git = "file://%s/twin" }\n' "$app" "$WORK" > "$app/spin.toml"
+    printf 'require "twin"\nputs "#{Twin.rev} #{Twin.twin_n(10)}"\n' > "$app/bin/$app.rb"
+  done
+  (cd twin_a && "$SPIN" lock >/dev/null)
+  sed 's/"a"/"b"/' twin/twin.rb > twin.tmp && mv twin.tmp twin/twin.rb
+  sed 's/x + 1/x + 2/' twin/twin_ext.c > twin.tmp && mv twin.tmp twin/twin_ext.c
+  (cd twin && git_c commit -qam b)
+  (cd twin_b && "$SPIN" lock >/dev/null)
+  expect "the first commit" "a 11" "$(cd twin_a && "$SPIN" run 2>&1 | tail -1)"
+  expect "the second commit" "b 12" "$(cd twin_b && "$SPIN" run 2>&1 | tail -1)"
+  (cd twin_a && "$SPIN" clean >/dev/null)
+  expect "the first commit again, offline" "a 11" "$(cd twin_a && SPIN_OFFLINE=1 "$SPIN" run 2>&1 | tail -1)"
+)
+
 # --- a `spinel --emit-rbs` dump in the tree seeds no build -----------------------
 # Run at the project root it writes <name>.rbs there, and spin, which seeds the
 # build with every .rbs in the tree, built from the compiler's own guess: an

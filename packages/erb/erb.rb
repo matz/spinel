@@ -45,9 +45,10 @@ class ERB
   end
 
   def result(_binding = nil)
-    raise NotImplementedError, "ERB#result needs eval; render with result_with_hash" if @input.include?("<%")
     # a String of the caller's own, never the template
-    @input.dup
+    return @input.dup unless @input.include?("<%")
+    # comments, empty tags and `<%%` need no eval; a tag with code does
+    render(nil)
   end
 
   def run(b = nil)
@@ -80,7 +81,21 @@ class ERB
   end
 
   def result_with_hash(vars)
-    locals = template_locals(vars)
+    render(vars)
+  end
+
+  # Where the tag whose content starts at `from` ends: the first `%>` that is
+  # no `%%>`, which stands for a literal `%>` in a tag.
+  private def tag_close(scan, from)
+    close = scan.byteindex("%>", from)
+    while close && close > from && scan.getbyte(close - 1) == 37 # "%"
+      close = scan.byteindex("%>", close + 1)
+    end
+    close
+  end
+
+  private def render(vars)
+    locals = vars.nil? ? {} : template_locals(vars)
     s = @input
     out = (+"").force_encoding(s.encoding)
     # Every delimiter the scan looks for (`<%`, `%>`, `-`, the newline
@@ -127,8 +142,16 @@ class ERB
       end
       text.force_encoding(s.encoding) if restore_enc
       out << text
-      close = scan.byteindex("%>", inner_start)
-      raise SyntaxError, "#{@filename || "(erb)"}: unterminated ERB tag" if close.nil?
+      close = tag_close(scan, inner_start)
+      if close.nil?
+        # a tag that is not closed is text, without its `<%`, `<%=` or `<%#`
+        first = scan.getbyte(inner_start)
+        inner_start += 1 if !strip_left && (first == 61 || first == 35) # "=", "#"
+        rest = scan.byteslice(inner_start, n - inner_start).gsub("%%>", "%>")
+        rest.force_encoding(s.encoding) if restore_enc
+        out << rest
+        break
+      end
       body = scan.byteslice(inner_start, close - inner_start)
       i = close + 2
       # `-%>`: the newline after the tag goes
@@ -142,6 +165,8 @@ class ERB
       end
       if body.strip.empty?
         next
+      elsif vars.nil? && !body.start_with?("#")
+        raise NotImplementedError, "ERB#result needs eval; render with result_with_hash"
       elsif strip_left && body.start_with?("=")
         raise SyntaxError, "ERB tag <%-#{body}%>: `<%-=` is not a tag"
       elsif strip_left && body.start_with?("#")

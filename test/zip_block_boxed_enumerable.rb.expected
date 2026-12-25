@@ -1,0 +1,7 @@
+coll nil
+coll rest nil
+break [:brk, 1]
+hash nil
+range nil
+bare NoMethodError: undefined method 'zip' for an instance of Bare
+[[3, 0], [1, 0], [2, 0], [3, [7]], [1, [nil]], [[:a, 1], 5], [1, 5], [2, 6]]

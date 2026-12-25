@@ -1,2 +1,13 @@
-TypeError: no implicit conversion of nil into String
+nil
+nil
+0
+0
+true
+nil
+no String
+NoMethodError: undefined method 'size' for nil
+"now"
+nil
+"x"
+nil
 ok

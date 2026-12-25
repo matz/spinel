@@ -1475,6 +1475,18 @@ static struct pollfd *g_pfds = NULL;     /* monitor's poll set, rebuilt from g_i
 static sp_thread    **g_pths = NULL;     /* parallel to g_pfds: the thread waiting on each fd */
 static int            g_pcap = 0;        /* capacity of g_pfds / g_pths */
 
+#ifdef SP_THREADS
+/* Is the descriptor one of the scheduler's own? (sp_io_for_fd)
+   Outside the backend's own code: a platform without one (Windows) asks too. */
+int sp_sched_owns_fd(int fd) {
+  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
+  for (int w = 0; w < SP_MAX_WORKERS; w++) {
+    int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
+    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
+  }
+  return 0;
+}
+#endif
 /* ---- persistent I/O registration (#4306 / #4317) -----------------------
    poll(2) is stateless: the monitor had to hand the WHOLE parked population to
    the kernel on every turn, so a wake cost O(parked) -- 109 us per turn at
@@ -1558,15 +1570,6 @@ static int sp_ev_worker_up(int wid) {   /* PRE: sched lock held */
   SP_ATOMIC_STORE(&g_wslot[wid].evfd, fd, __ATOMIC_SEQ_CST);
   g_ev_fd = fd;   /* any set being up is what tells the monitor the backend is live */
   return 1;
-}
-/* Is the descriptor one of the scheduler's own? (sp_io_for_fd) */
-int sp_sched_owns_fd(int fd) {
-  if (fd == g_sysmon_pipe[0] || fd == g_sysmon_pipe[1]) return 1;
-  for (int w = 0; w < SP_MAX_WORKERS; w++) {
-    int ev = SP_ATOMIC_LOAD(&g_wslot[w].evfd, __ATOMIC_ACQUIRE);
-    if (ev > 0 && (fd == ev || fd == g_wslot[w].kick[0] || fd == g_wslot[w].kick[1])) return 1;
-  }
-  return 0;
 }
 /* Re-arm the kick pipe. One-shot like everything else in the set. */
 static void sp_ev_arm_kick(int wid) {   /* by worker wid itself: kick_armed is read and written by it alone */

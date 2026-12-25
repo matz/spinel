@@ -1846,6 +1846,8 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
      nowhere: emit_unresolved_coerced writes the call's raise for the temp's
      type) */
   int vunk = vt == TY_UNKNOWN;
+  /* (a literal nil: the writer takes nil and the node answers it, not the 0 of the slot standing in) */
+  int vnil = nt_kind(nt, nt_paren_single(nt, v)) == NK_NilNode;
   /* TY_NIL joins them: emit_ctype spells it `void`, so a literal nil on the
      right declared a void temp. nil is a value here (`u.g ||= nil` is nil in
      CRuby), and the slot that has to hold it is the poly one. */
@@ -2009,6 +2011,7 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       /* a writer whose parameter can be nil takes the oint: the plain value
          lifted (`self.count ||= 0` on an Integer? writer) */
       if (vo) buf_puts(b, sw);
+      else if (vnil && pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "((void)%s, %s)", sw, oint_nil(vt));
       else if (pv && slot_is_oint(pv) && pt == vt && oint_kind(vt)) buf_printf(b, "%s(%s)", oint_of(vt), sw);
       else emit_text_conversion(c, v, repr_rendered(c, vt, vt_h), repr_rendered(c, pt, pvr.handle), CO_HOLD, sw, "a conditional attribute writer's argument", b);
     }
@@ -2045,6 +2048,10 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
       else if (want == TY_POLY) buf_printf(b, "%s(%s)", oint_box(vt), sw);
       else buf_printf(b, "%s(%s)", oint_arg(vt), sw);
       buf_puts(b, "; }); })");
+      return 1;
+    }
+    if (vnil && (wo || want == TY_POLY)) {
+      buf_printf(b, "((void)%s, %s); }); })", sw, wo ? oint_nil(want) : "sp_box_nil()");
       return 1;
     }
     if (wo) buf_printf(b, "%s(", oint_of(want));
@@ -2190,7 +2197,7 @@ static int ivar_class_body_slot(Compiler *c, int id, Scope *s, char *out, size_t
   const char *nm = nt_str(c->nt, id, "name");
   int k;
   if (!nm || g_cg.self.class_body_id < 0 || holder_ivar_side(c, id, &k) != IVS_CLASS || k != g_cg.self.class_body_id) return 0;
-  snprintf(out, cap, "civ_%s_%s", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
+  snprintf(out, cap, "civ_%s_%s", comp_class_sym(&c->classes[g_cg.self.class_body_id]), iv_c(nm + 1));
   return 1;
 }
 
@@ -2914,7 +2921,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     int cls_slot = 0;
     if (cws && cws->is_cmethod && cid2 >= 0) {
       cls_slot = 1;
-      snprintf(ref2e, sizeof ref2e, "civ_%s_%s", c->classes[cid2].name, iv_c(nm + 1));
+      snprintf(ref2e, sizeof ref2e, "civ_%s_%s", comp_class_sym(&c->classes[cid2]), iv_c(nm + 1));
     }
     else if (cid2 < 0 && g_cg.self.ie_class_id >= 0) {
       snprintf(ref2e, sizeof ref2e, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
@@ -3145,7 +3152,10 @@ static int emit_math_const(const char *s, Buf *b) {
 static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, NodeKind ty_k) {
   if (ty_k == NK_InstanceVariableReadNode) {
     const char *nm = nt_str(nt, id, "name");  /* "@x" */
-    if (ie_nil_ivar_read(c, id)) {
+    /* (a reopened builtin with no struct and no ivar map, as Time's, holds none: the read is nil) */
+    const Scope *rs = comp_scope_of(c, id);
+    int storeless = rs && rs->class_id >= 0 && !rs->is_cmethod && class_is_builtin_reopen(c, rs->class_id);
+    if (storeless || ie_nil_ivar_read(c, id)) {
       TyKind it = repr_as_ty(c, id);
       /* the read's form: its oint where the dispatcher takes one */
       int want_ni = g_oint_read; g_oint_read = 0;
@@ -3251,10 +3261,10 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       Buf sref; memset(&sref, 0, sizeof sref);
       /* A failed conditional write or a removal can leave it unset. */
       const char *rnm = nt_str(nt, id, "name");
-      int chk = h.cid >= 0 && cvar_may_be_unset(c, rnm);
+      int chk = h.cid >= 0 && cvar_read_checked(c, id, rnm);
       if (holder_static_handle_buf(c, id, &sref)) {
         if (chk) {
-          buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+          buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", comp_class_sym(&c->classes[h.cid]), rnm + 2);
           emit_cvar_name_error(c, holder_cvar_class(c, id, g_cg.self.class_body_id), rnm, b);
           buf_puts(b, "), ");
         }
@@ -3265,7 +3275,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       }
       holder_slot_buf(c, &h, &sref);
       if (chk) {
-        buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+        buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", comp_class_sym(&c->classes[h.cid]), rnm + 2);
         emit_cvar_name_error(c, holder_cvar_class(c, id, g_cg.self.class_body_id), rnm, b);
         buf_puts(b, "), ");
       }
@@ -3694,6 +3704,14 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
          stream: IO's, and File's through it, a frozen String as CRuby's is.
          Windows is not a target, so it is /dev/null (#4284). */
       {"NULL",          "/dev/null",                  SC_FROZEN_STR},
+    };
+    if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
+  }
+  /* the wire format's version, the one Marshal.dump writes (lib/sp_marshal.c) */
+  if (par_nm && sp_streq(par_nm, "Marshal")) {
+    static const BuiltinScopedConstRow rows[] = {
+      {"MAJOR_VERSION", "((sp_int)4)", SC_RAW},
+      {"MINOR_VERSION", "((sp_int)8)", SC_RAW},
     };
     if (EMIT_SCOPED_CONST(rows, nm, b)) return 1;
   }
@@ -4845,7 +4863,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       int gcid;
       if (holder_ivar_side(c, v, &gcid) != IVS_CLASS) gcid = -1;
       if (gcid >= 0 && inm && holder_ivar_slot(c, gcid, inm, IVS_CLASS, NULL) && civ_defined_probed(c, inm)) {
-        buf_printf(b, "(civ_%s_%s__set ? ", c->classes[gcid].name, iv_c(inm + 1));
+        buf_printf(b, "(civ_%s_%s__set ? ", comp_class_sym(&c->classes[gcid]), iv_c(inm + 1));
         emit_defined_label(b, "instance-variable"); buf_puts(b, " : NULL)");
         return 1;
       }
@@ -5590,10 +5608,10 @@ static int emit_array_hash_literal_expr(Compiler *c, int id, Buf *b, const NodeT
           else if (ir.kind == RK_BOXED)
             /* `*poly`: whether it holds an array is only known at runtime, so
                splice one level if it is an array, drop nil, else push as-is
-               (CRuby splat semantics). A Hash, a Range and an Enumerator go
+               (CRuby splat semantics). A Hash, a Range (a Float one raises, as its to_a does) and an Enumerator go
                through sp_splat_to_array for their pairs, members or items, and
                so does a program object when a class defines #to_a. */
-            buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
+            buf_printf(g_pre, "{ sp_RbVal _sv = %s; if (_sv.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_sv.cls_id) || _sv.cls_id == SP_BUILTIN_RANGE || _sv.cls_id == SP_BUILTIN_STR_RANGE || _sv.cls_id == SP_BUILTIN_FLOAT_RANGE || _sv.cls_id == SP_BUILTIN_OBJ_RANGE || _sv.cls_id == SP_BUILTIN_ENUMERATOR || _sv.cls_id == SP_BUILTIN_MATCHDATA || _sv.cls_id == SP_BUILTIN_TIME%s || ((_sv.cls_id == SP_BUILTIN_OBJECT || _sv.cls_id == SP_BUILTIN_BASIC_OBJECT) && _sv.v.p && ((sp_Object *)_sv.v.p)->singleton_to_a))) _sv = sp_splat_to_array(_sv); if (!sp_poly_nil_p(_sv)) sp_PolyArray_flatten_into_n(_t%d, _sv, 1); }\n",
                        ep, obj_to_a_any(c, els[j], inner) ? " || _sv.cls_id >= 0" : "", t);
           /* (not pushed whole: `*md` is md.to_a, its match and its groups) */
           else if (it == TY_MATCHDATA) {

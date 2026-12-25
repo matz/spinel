@@ -161,7 +161,7 @@ module FileUtils
 
   def mkdir(list, mode: nil, verbose: nil, noop: nil)
     fu_output_message("mkdir #{mode ? sprintf('-m %03o ', mode) : ''}#{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
       Dir.mkdir(path)
       File.chmod(mode, path) if mode
@@ -171,16 +171,33 @@ module FileUtils
 
   def rmdir(list, parents: nil, verbose: nil, noop: nil)
     fu_output_message("rmdir #{parents ? '-p ' : ''}#{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
-    fu_list(list).each { |path| Dir.rmdir(path) }
+    return nil if noop
+    fu_list(list).each do |path|
+      dir = path == "/" ? path : path.chomp("/")
+      Dir.rmdir(dir)
+      fu_rmdir_parents(dir) if parents
+    end
     fu_list(list)
+  end
+
+  # `parents:` goes on up while the directories it leaves are empty.
+  def fu_rmdir_parents(dir)
+    parent = File.dirname(dir)
+    until parent == "." || parent == dir
+      dir = parent
+      Dir.rmdir(dir)
+      parent = File.dirname(dir)
+    end
+    nil
+  rescue Errno::ENOTEMPTY, Errno::EEXIST, Errno::ENOENT
+    nil
   end
 
   # rm removes files, never directories: a directory here is an error, as it
   # is in CRuby. rm_f swallows every error, which is what `force: true` means.
   def rm(list, force: nil, verbose: nil, noop: nil)
     fu_output_message("rm#{force ? ' -f' : ''} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
       begin
         File.delete(path)
@@ -213,7 +230,7 @@ module FileUtils
   # named, which is the accident this check exists to prevent.
   def rm_r(list, force: nil, verbose: nil, noop: nil, secure: nil)
     fu_output_message("rm -r#{force ? 'f' : ''} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each { |path| fu_rm_tree(path, force ? true : false) }
     fu_list(list)
   end
@@ -477,19 +494,22 @@ module FileUtils
     end
   end
 
-  # touch creates what is missing and updates the times of what is not.
+  # touch updates the times and creates what is missing, which then takes
+  # mtime: too. `nocreate:` leaves a missing file the ENOENT it is, as CRuby's
+  # does (touch(1) -c is silent).
   def touch(list, mtime: nil, nocreate: nil, verbose: nil, noop: nil)
     t = mtime || Time.now
     if verbose
       fu_output_message("touch #{nocreate ? '-c ' : ''}#{mtime ? mtime.strftime('-t %Y%m%d%H%M.%S ') : ''}#{fu_list(list).join(' ')}")
     end
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each do |path|
-      if File.exist?(path)
+      begin
         File.utime(t, t, path)
-      else
-        next if nocreate
-        File.open(path, "w") { |f| }
+      rescue Errno::ENOENT
+        raise if nocreate
+        File.open(path, "a") { |f| }
+        File.utime(t, t, path) if mtime
       end
     end
     fu_list(list)
@@ -575,24 +595,29 @@ module FileUtils
 
   def chmod(mode, list, verbose: nil, noop: nil)
     fu_output_message("chmod #{fu_mode_to_s(mode)} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
+    return nil if noop
     fu_list(list).each { |path| File.chmod(fu_mode(mode, path), path) }
     fu_list(list)
   end
 
   def chmod_R(mode, list, verbose: nil, noop: nil, force: nil)
     fu_output_message("chmod -R#{force ? 'f' : ''} #{fu_mode_to_s(mode)} #{fu_list(list).join(' ')}") if verbose
-    return fu_list(list) if noop
-    fu_list(list).each { |path| fu_chmod_tree(mode, path) }
+    return nil if noop
+    fu_list(list).each { |path| fu_chmod_tree(mode, path, force ? true : false) }
     fu_list(list)
   end
 
-  def fu_chmod_tree(mode, path)
-    File.chmod(fu_mode(mode, path), path)
+  def fu_chmod_tree(mode, path, force)
+    begin
+      # a link has no mode of its own, and chmod(2) would change its target
+      File.chmod(fu_mode(mode, path), path) unless File.symlink?(path)
+    rescue StandardError
+      raise unless force
+    end
     return nil unless File.directory?(path) && !File.symlink?(path)
     Dir.entries(path).each do |e|
       next if e == "." || e == ".."
-      fu_chmod_tree(mode, "#{path}/#{e}")
+      fu_chmod_tree(mode, "#{path}/#{e}", force)
     end
     nil
   end

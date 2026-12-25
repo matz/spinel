@@ -244,6 +244,15 @@ static int a_hash_lifts_conflict(Compiler *c, int id) {
   return argc == 1 && hash_update_layout(rt, infer_type(c, argv[0])) == HASH_UPDATE_RUNTIME;
 }
 
+/* Does call id run on an object of a program class other than Object? */
+static int a_call_on_object(Compiler *c, int id) {
+  int recv = nt_ref(c->nt, id, "receiver"), oc = comp_core_class(c, CORE_OBJECT);
+  if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) {
+    Scope *ss = comp_scope_of(c, id);
+    return ss && ss->class_id >= 0 && ss->class_id != oc && !ss->is_cmethod;
+  }
+  return ty_is_object(infer_type(c, recv));
+}
 /* Does scope `mi` hand its block param on to a method that takes a REAL &block
    -- one lowered out of yield-inlining because it recurses (or yields from
    inside a lifted body)? Such a target cannot have the block spliced into it,
@@ -286,6 +295,8 @@ static int a_scope_forwards_block_to_lowered(Compiler *c, int mi) {
         tmi = a_block_call_target(c, nid, 0, &cls, NULL, &have_rt, &rt);
         if (have_rt && rt == TY_POLY && an_user_defines_method(c, tn)) { lifted = 1; break; }
       }
+      /* (a method of Object's runs in its proc form, a_call_lifts_block) */
+      if (tmi < 0 && a_call_on_object(c, nid) && an_object_method_reached(c, nid, tn) >= 0) { lifted = 1; break; }
       if (tmi < 0 || tmi == mi) continue;
       if (c->scopes[tmi].is_lowered_yield) { lifted = 1; break; }
       if (!c->scopes[tmi].blk_param) continue;
@@ -493,6 +504,15 @@ static int a_any_cmethod_takes_block(Compiler *c, int id, const char *name) {
   return 0;
 }
 
+/* The method of Object's (a reopening's, a top-level def's that reads self,
+   or a module's it includes) that call id reaches where the class of its
+   receiver has none, or -1. */
+int an_object_method_reached(Compiler *c, int id, const char *name) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  int mi = oc >= 0 ? call_target(c, id, oc, name, 0, NULL) : -1;
+  return mi >= 0 && c->scopes[mi].class_id == oc ? mi : -1;
+}
+
 int a_call_lifts_block(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -617,9 +637,7 @@ int a_call_lifts_block(Compiler *c, int id) {
       /* (a Range of Strings, Floats, Times or objects runs the reopening's yielding method with self boxed, through the
          same proc form as an Integer Range's: a `return` in the block leaves for the method around the call) */
       else if (!ty_is_untyped(rt) && !ty_is_object(rt) &&
-               (builtin_class_of_type(rt) || rt == TY_BOOL || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
-                rt == TY_TIME_RANGE || rt == TY_OBJ_RANGE) &&
-               a_reopen_yielder_takes_block(c, id, rt, name))
+               root_receiver_class(rt) && a_reopen_yielder_takes_block(c, id, rt, name))
         return 1;
       /* A program Array#concat owns its block too. The reopening's proc
          form receives it, so captured writes need cells. */
@@ -647,6 +665,14 @@ int a_call_lifts_block(Compiler *c, int id) {
         if (a_any_cmethod_takes_block(c, id, name)) return 1;
         int bargs = nt_ref(nt, id, "arguments"), bn2 = 0;
         if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
+        /* the builtin arm of a dispatch over the program's methods of the name hands a Hash's fetch, and
+           an Enumerable's sum, the block as a proc (emit_poly_default_blk_arm), whether or not a program
+           method takes one */
+        if (nt_ref(nt, id, "block") >= 0 && bn2 == 1 && (sp_streq(name, "fetch") || is_sum_name(name))) {
+          int npc = 0;
+          comp_poly_candidates(c, name, &npc);
+          if (npc > 0) return 1;
+        }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
@@ -693,19 +719,19 @@ int a_call_lifts_block(Compiler *c, int id) {
       }
     }
   }
-  /* A yielding method of Object's (a reopening's, or a module's it
-     includes) that an object of a program class runs is not spliced: the
-     call goes to its proc-form clone with the block as a real proc
-     (emit_root_reopen_call, emit_reopen_block_call), so the block's
-     captures need cells. A spurious cell is a missed optimization. */
+  /* A method of Object's that yields, or takes a named `&b`, is not spliced
+     where an object of a program class runs it: the call goes to its
+     proc-form clone with the block as a real proc (emit_root_reopen_call,
+     emit_reopen_block_call), so the block's captures need cells. A spurious
+     cell is a missed optimization. */
   {
     int oc = comp_core_class(c, CORE_OBJECT);
     Scope *ss = comp_scope_of(c, id);
     int on_obj = recv < 0 || nt_kind(nt, recv) == NK_SelfNode
                      ? ss && ss->class_id >= 0 && ss->class_id != oc
                      : !class_recv && ty_is_object(have_rt ? cached_rt : infer_type(c, recv));
-    int om = oc >= 0 && on_obj ? call_target(c, id, oc, name, 0, NULL) : -1;
-    if (om >= 0 && c->scopes[om].yields && c->scopes[om].class_id == oc && (mi < 0 || mi == om)) return 1;
+    int om = on_obj ? an_object_method_reached(c, id, name) : -1;
+    if (om >= 0 && a_scope_takes_block(&c->scopes[om]) && (mi < 0 || mi == om)) return 1;
   }
   if (mi < 0) return 0;
   Scope *m = &c->scopes[mi];

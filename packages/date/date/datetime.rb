@@ -87,7 +87,7 @@ class DateTime < Date
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).min # => 5
   attr_reader :min
-  alias minute min
+  def minute = @min
 
   # call-seq:
   #   sec -> integer
@@ -96,7 +96,7 @@ class DateTime < Date
   #
   #   DateTime.new(2001, 2, 3, 4, 5, 6).sec # => 6
   attr_reader :sec
-  alias second sec
+  def second = @sec
 
   # call-seq:
   #   sec_fraction -> rational
@@ -143,15 +143,7 @@ class DateTime < Date
       Rational(@sec_fraction.numerator, @sec_fraction.denominator * 86400)
   end
 
-  # call-seq:
-  #    d.ajd  ->  rational
-  #
-  # Returns the astronomical Julian day number.  This is a fractional
-  # number, which is not adjusted by the offset.
-  #
-  #    DateTime.new(2001,2,3,4,5,6,'+7').ajd	#=> (11769328217/4800)
-  #    DateTime.new(2001,2,2,14,5,6,'-7').ajd	#=> (11769328217/4800)
-  def ajd
+  private def exact_ajd
     Rational(@jd) + day_fraction - offset - 0.5r
   end
 

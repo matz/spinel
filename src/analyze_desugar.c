@@ -11358,6 +11358,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      if (nt_int(nt, id, "dyn_arm", 0)) nt_node_set_int(nt, arm, "cvb_send_arm", 1);
       if (spl_arms) spl_arms[nspl++] = arm;
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
@@ -11428,7 +11429,18 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
   /* (a splat's arm, `Math.sqrt(*a)`, is spread by its count as the constant's call written out is: the pass that
      does it ran before the arm stood) */
-  for (int i = 0; i < nspl; i++) expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
+  for (int i = 0; i < nspl; i++) {
+    int from = nt->count, kc = nt_ref(nt, spl_arms[i], "receiver"), send = nt_int(nt, spl_arms[i], "cvb_send_arm", 0);
+    const char *kn = send ? nt_str(nt, kc, "name") : NULL;
+    expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
+    /* (the call each count makes is the arm's own, one the emitter may refuse where another count's is written) */
+    for (int j = from; kn && j < nt->count; j++) {
+      int jr = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
+      if (jr < 0 || nt_kind(nt, jr) != NK_ConstantReadNode || !sp_streq(nt_str(nt, jr, "name"), kn) || !sp_streq(nt_str(nt, j, "name"), nm)) continue;
+      nt_node_set_int(nt, j, "cvb_split", 1);
+      nt_node_set_int(nt, j, "cvb_send_arm", 1);
+    }
+  }
   free(spl_arms);
   if (produce_arm >= 0) lower_row_visit_at(c, LW_ENUMERATOR_PRODUCE, produce_arm);
   free(arms); free(armk);

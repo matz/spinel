@@ -1116,6 +1116,8 @@ static int ver_scope_answers_none(const Compiler *c, int s) {
    reach): for a name no ancestor of cls ahead of root owns, as CRuby's
    lookup reaches the reopening first. */
 static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
+  /* (a call made of a yield or a `&x` runs the Proc, whatever `call` the program gives Proc) */
+  if (call >= 0 && cls && sp_streq(cls, "Proc") && is_call_or_yield(name) && !nt_int(c->nt, call, "wr_call", 0)) return;
   /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
   int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_marked(c, name) &&
                   root_guard_admits(c, comp_core_class(c, root), name, cls);

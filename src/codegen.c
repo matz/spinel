@@ -22796,8 +22796,15 @@ static void emit_super_object_text(Compiler *c, int id, Scope *s, Buf *b) {
   if (is_builtin_reopen(c->classes[cid].name)) {
     /* (a reopened Array, Hash or String: the builtin's value, named by its class. Object's reopening runs
        for an object of a program class too, whose inspect lists its instance variables) */
-    if (g_cgp.emit_obj_dispatch && is_inspect_name(comp_scope_def_name(c, s)) &&
-        builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT) {
+    int insp = is_inspect_name(comp_scope_def_name(c, s)), root = builtin_core_class_slot(c->classes[cid].name) == CORE_OBJECT;
+    /* (a guard class's reopening is Object's method: a Proc that is nil, an absent `&b`, comes here) */
+    int nilv = root && root_guard_marked(c, comp_scope_def_name(c, s)) ? ++g_tmp : 0;
+    if (nilv) {
+      buf_printf(b, "({ sp_RbVal _t%d = ", nilv);
+      emit_reopen_self_boxed(c, s, b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_NIL ? %s : ", nilv, insp ? "SPL(\"nil\")" : "sp_str_empty");
+    }
+    if (g_cgp.emit_obj_dispatch && insp && root) {
       int tv = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tv);
       emit_reopen_self_boxed(c, s, b);
@@ -22809,6 +22816,7 @@ static void emit_super_object_text(Compiler *c, int id, Scope *s, Buf *b) {
       emit_reopen_self_boxed(c, s, b);
       buf_puts(b, ")");
     }
+    if (nilv) buf_puts(b, "; })");
     if (eb.p) buf_puts(b, "; })");
     free(eb.p);
     return;
@@ -32684,6 +32692,7 @@ static const struct { const char *cls; const char *test; const char *self; int t
   { "Regexp", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX", "v", 0, 1 },
   { "Rational", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL)", "v", 0, 1 },
   { "Complex", "v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_COMPLEX", "v", 0, 1 },
+  { "Proc", "v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_PROC || v.cls_id == SP_BUILTIN_CURRY)", "v", 0, 1 },
   { NULL, NULL, NULL, 0, 0 },
 };
 static int builtin_display_mi(Compiler *c, int row, int inspect) {

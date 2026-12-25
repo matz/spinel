@@ -1525,6 +1525,12 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (!blk && fx_to_c(recv, name, argc, out)) return 1;
   if (!blk && fx_encoding_core(recv, name, argc, argv, out)) return 1;
   if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
+  /* a value with no singleton class of its own: nil, true and false take
+     the method in their class, and any other raises TypeError */
+  if (!strcmp(name, "define_singleton_method") && (blk ? argc == 1 : argc == 2)) {
+    *out = fx_define_proc_method(fx_extend_target(recv), 0, FX_VIS_PUBLIC, argc, argv, blk);
+    return 1;
+  }
   if (blk) {
     if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
     /* a method that does not read its block, by the table of CRuby's */

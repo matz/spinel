@@ -41544,8 +41544,9 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
   return tail;
 }
 /* `s.scrub!(repl) { |bytes| .. }`: the replacement the block answers, in
-   place, as `(t = s; t.replace(t.scrub(repl) { .. }))`, whose emitters run
-   the block (scrub!'s own ran no block). */
+   place, as `(t = s; t.valid_encoding? ? t : t.replace(t.scrub { .. }))`,
+   whose emitters run the block (scrub!'s own ran no block); given repl,
+   with no test. */
 int desugar_scrub_bang_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -41584,6 +41585,12 @@ int desugar_scrub_bang_block(Compiler *c) {
     }
     int scrub = spl_call(nt, hwi_lread(nt, tn), "scrub", &arg, argc, blk);
     int repl = spl_call(nt, hwi_lread(nt, tn), "replace", &scrub, 1, -1);
+    /* (a valid String is answered as it is, frozen or not: CRuby writes only where it replaced) */
+    if (!argc) {
+      int valid = spl_call(nt, hwi_lread(nt, tn), "valid_encoding?", NULL, 0, -1);
+      nt_mark_builtin_call(nt, valid);
+      repl = disp_choose(nt, valid, hwi_lread(nt, tn), repl);
+    }
     if (poly) {
       int arg2 = argc ? hwi_lread(nt, an) : -1;
       int as_written = spl_call(nt, hwi_lread(nt, tn), "scrub!", &arg2, argc, -1);

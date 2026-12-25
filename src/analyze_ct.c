@@ -1327,6 +1327,10 @@ struct CtMacroFacts {
   /* the state before the last call followed (ct_class_state): class,
      statement list, the call's index there */
   int c_cls, c_list, c_j; unsigned char c_ok; CtIvs c_st;
+  /* and the state before the statement of a class body that held the last
+     call followed there: the body's place among the class's (b_open), the
+     statement's in it (b_at) and the statement (-1: none) */
+  int b_cls, b_open, b_at, b_stmt; CtIvs b_st;
   /* the class whose state is followed, and the point it is followed to:
      a call on another receiver reaches its instance variables through a
      method of its singleton the record holds there */
@@ -1473,7 +1477,7 @@ void ct_macro_facts_free(struct CtMacroFacts *f) {
   if (!f) return;
   for (int i = 0; i < f->nscall; i++) ct_ivs_free(&f->sw[i]);
   free(f->scall); free(f->sw);
-  ct_ivs_free(&f->c_st);
+  ct_ivs_free(&f->c_st); ct_ivs_free(&f->b_st);
   for (int i = 0; i < f->n; i++) { free((char *)f->ran[i].cls); free((char *)f->ran[i].meth); }
   ct_const_idx_free(f->cidx); ct_tab_free(f->tab);
   sp_strset_free_owned(&f->fars); sp_strset_free_owned(&f->spelled); for (int i = 0; i < f->nboth; i++) free((char *)f->both[i]);
@@ -1498,6 +1502,7 @@ static struct CtMacroFacts *ct_macro_facts(Compiler *c, HostStep *h) {
     f = h->ct = sp_xcalloc(1, sizeof *f);
     if (!f || !(f->parent = an_parent_map(c->nt))) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
     f->count = c->nt->count;
+    f->b_stmt = -1;
   }
   return f;
 }
@@ -4404,6 +4409,47 @@ static int ct_ivs_list(Compiler *c, struct CtMacroFacts *f, int list, int stop, 
   }
   return 0;
 }
+/* follow class cls's bodies up to call, from statement `at` of its opening
+   `open` on (0, 0: from the start, with st empty): 1 when call was reached,
+   0 when the bodies end first, st open. The state before the statement that
+   holds call is kept (b_*): K calls each under an `if` of their own, which
+   share no list, are followed once, not K times */
+static int ct_ivs_bodies(Compiler *c, struct CtMacroFacts *f, int cls, int call, int open, int at, CtIvs *st) {
+  const NodeTable *nt = c->nt;
+  for (int i = open, prev = -1;; i++, at = 0) {
+    int hdr = -1, body = elab_class_opening_body(c, cls, i, &hdr);
+    if (body == -2) { ct_ivs_open(st, 0); return 0; }
+    /* between two bodies, code that may reach the class (a call of a
+       name the program defines, a nested reopening) leaves the state
+       open; two headers in different lists are not followed between */
+    if (prev >= 0) {
+      int lp = elab_stmt_list(c, prev, NULL), lc = elab_stmt_list(c, hdr, NULL), sn = 0, ip = -1, ic = -1;
+      const int *ss = lp >= 0 && lp == lc ? nt_arr(nt, lp, "body", &sn) : NULL;
+      for (int k = 0; k < sn; k++) { if (ss[k] == prev) ip = k; if (ss[k] == hdr) ic = k; }
+      if (ip < 0 || ic < ip) ct_ivs_open(st, 0);
+      for (int k = ip + 1; ip >= 0 && k < ic; k++) ct_ivs_after(c, f, ss[k], 1, 0, st);
+    }
+    prev = hdr;
+    int n = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int k = at; k < n; k++) {
+      if (b[k] != call && !nt_subtree_contains(nt, b[k], call)) { ct_ivs_stmt(c, f, b[k], st); continue; }
+      ct_ivs_free(&f->b_st);
+      ct_ivs_copy(&f->b_st, st);
+      f->b_cls = cls; f->b_open = i; f->b_at = k; f->b_stmt = b[k];
+      if (b[k] == call) return 1;
+      if (nt_is_cond_kind(nt_kind(nt, b[k]))) return ct_ivs_branch(c, f, b[k], call, st);
+      ct_ivs_open(st, 0);
+      return 1;
+    }
+  }
+}
+/* does the statement b_st stands before still stand where it did */
+static int ct_ivs_body_kept(Compiler *c, const struct CtMacroFacts *f, int cls) {
+  int body = f->b_stmt >= 0 && f->b_cls == cls ? elab_class_opening_body(c, cls, f->b_open, NULL) : -1, n = 0;
+  const int *b = body >= 0 && nt_kind(c->nt, body) == NK_StatementsNode ? nt_arr(c->nt, body, "body", &n) : NULL;
+  return f->b_at < n && b[f->b_at] == f->b_stmt;
+}
 /* class cls's state where call stands: its bodies in the order the walk
    reached them, up to the call */
 static void ct_class_state(Compiler *c, struct CtMacroFacts *f, int cls, int call, int list, int j, CtIvs *st) {
@@ -4418,23 +4464,15 @@ static void ct_class_state(Compiler *c, struct CtMacroFacts *f, int cls, int cal
     ct_ivs_copy(st, &f->c_st);
     for (int i = f->c_j; i < j; i++) ct_ivs_stmt(c, f, b[i], st);
   }
-  else
-    for (int i = 0, prev = -1;; i++) {
-      int hdr = -1, body = elab_class_opening_body(c, cls, i, &hdr);
-      if (body == -2) { ct_ivs_open(st, 0); break; }
-      /* between two bodies, code that may reach the class (a call of a
-         name the program defines, a nested reopening) leaves the state
-         open; two headers in different lists are not followed between */
-      if (prev >= 0) {
-        int lp = elab_stmt_list(c, prev, NULL), lc = elab_stmt_list(c, hdr, NULL), sn = 0, ip = -1, ic = -1;
-        const int *ss = lp >= 0 && lp == lc ? nt_arr(nt, lp, "body", &sn) : NULL;
-        for (int k = 0; k < sn; k++) { if (ss[k] == prev) ip = k; if (ss[k] == hdr) ic = k; }
-        if (ip < 0 || ic < ip) ct_ivs_open(st, 0);
-        for (int k = ip + 1; ip >= 0 && k < ic; k++) ct_ivs_after(c, f, ss[k], 1, 0, st);
-      }
-      prev = hdr;
-      if (ct_ivs_list(c, f, body, call, st)) break;
+  else {
+    int done = 0;
+    if (ct_ivs_body_kept(c, f, cls)) {
+      ct_ivs_copy(st, &f->b_st);
+      done = ct_ivs_bodies(c, f, cls, call, f->b_open, f->b_at, st);
+      if (!done) { ct_ivs_free(st); memset(st, 0, sizeof *st); }   /* (a call ahead of it) */
     }
+    if (!done) ct_ivs_bodies(c, f, cls, call, 0, 0, st);
+  }
   ct_ivs_free(&f->c_st);
   ct_ivs_copy(&f->c_st, st);
   f->c_cls = cls; f->c_list = list; f->c_j = j; f->c_ok = j < n && b[j] == call;

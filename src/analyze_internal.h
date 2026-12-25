@@ -945,6 +945,9 @@ int is_fresh_array(Compiler *c, int v);                          /* analyze_pass
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
+/* Does class k's initialize write ivar ivn on every path, through both arms of an `if` or a `case`, `super` and self's
+   own methods (analyze_nil.c)? Asked while the types are inferred, so it finds the methods by name alone. */
+int new_sets_ivar(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */

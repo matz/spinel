@@ -16912,11 +16912,20 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
     }
     /* `+`, `-`, `*` or `/` on a value whose class has none (an Exception, a
        Range, a Regexp, a Proc): CRuby's NoMethodError where the call runs,
-       whatever the operand */
-    if (argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
+       whatever the operand. The Float operand of an operator on a Hash, a
+       Symbol, nil, true or false, and of one a String has none of, too: the
+       Float arms below read any receiver as a number, `h * 1.0` in the arm
+       an `h.is_a?(Float)` does not take among them */
+    int no_op = argc == 1 && (is_add_sub_mul(name) || sp_streq(name, "/")) &&
         (rt == TY_EXCEPTION || rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ||
          rt == TY_REGEX || rt == TY_PROC) &&
-        !user_defines_or_reads(c, name)) {
+        !user_defines_or_reads(c, name);
+    if (argc == 1 && a0 == TY_FLOAT && is_arith_op(name) &&
+        (ty_is_hash(rt) || rt == TY_SYMBOL || rt == TY_NIL || rt == TY_BOOL || rt == TY_EXCEPTION || rt == TY_RANGE ||
+         rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || rt == TY_REGEX || rt == TY_PROC ||
+         (rt == TY_STRING && (sp_streq(name, "-") || sp_streq(name, "/") || sp_streq(name, "**")))) &&
+        comp_builtin_kind_reopen_mi(c, id, rt, name) < 0) no_op = 1;
+    if (no_op) {
       int tr = ++g_tmp, ta = ++g_tmp;
       buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
       emit_root_boxed_node(c, argv[0], ta, " ", b);

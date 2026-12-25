@@ -9108,6 +9108,12 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
      value printed nil (#4763) */
   if (recv >= 0 && rt == TY_FLOAT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_FLOAT; return 1; }
   if (recv >= 0 && rt == TY_BIGINT && sp_streq(name, "step") && nt_ref(nt, id, "block") >= 0) { *out = TY_BIGINT; return 1; }   /* #4779 */
+  if (bigint_call_boxed_only(c, id, rt, rt == TY_BIGINT && argc > 0 ? infer_type(c, argv[0]) : TY_UNKNOWN)) {
+    /* (the types the boxed dispatch answers these with) */
+    *out = sp_streq(name, "finite?") || sp_streq(name, "real?") ? TY_BOOL
+         : sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular") ? TY_POLY_ARRAY : TY_POLY;
+    return 1;
+  }
   if (recv >= 0 && ty_is_numeric(rt) && sp_streq(name, "step") && nt_ref(nt, id, "block") < 0) {
     /* read as itself, it is an Enumerator::ArithmeticSequence (desugar_arith_seq_step) */
     if (!face_active() && an_step_answers_aseq(c, id)) { *out = TY_ENUMERATOR; return 1; }
@@ -13840,7 +13846,7 @@ static int infer_const_ffi_call(Compiler *c, int id, TyKind *out) {
 static TyKind infer_binary_result(Compiler *c, int id, const char *name,
                                   int recv, TyKind rt, int arg, TyKind at) {
   const NodeTable *nt = c->nt;
-  if (rt == TY_BIGINT && (is_pow_op(name) || is_pow_name(name))) {
+  if (rt == TY_BIGINT && (is_pow_op(name) || is_pow_name(name)) && !bigint_call_boxed_only(c, id, rt, at)) {
     /* Both spellings take the same boxed path for reciprocal powers. */
     if (at == TY_INT) {
       long long e;

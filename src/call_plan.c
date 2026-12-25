@@ -27379,6 +27379,34 @@ static int nil_scalar_may_nil(Compiler *c, int v) {
 int cplan_nil_scalar_value(Compiler *c, int v, TyKind t) {
   return ty_is_string(t) ? repr_of(c, v).may_nil : nil_scalar_may_nil(c, v);
 }
+/* The typed emission has no arm for these on a Bignum, and refused the
+   program: Numeric's Complex readers, a rationalize with an epsilon, and
+   arithmetic with a Rational. */
+int bigint_call_boxed_only(Compiler *c, int id, TyKind rt, TyKind at) {
+  const NodeTable *nt = c->nt;
+  static const char *const bare[] = { "to_c", "finite?", "infinite?", "real?", "real", "imag", "imaginary", "i", "conj", "conjugate",
+                                      "arg", "angle", "phase", "polar", "rect", "rectangular", NULL };
+  if (rt != TY_BIGINT || nt_ref(nt, id, "block") >= 0) return 0;
+  const char *nm = nt_str(nt, id, "name");
+  int args = nt_ref(nt, id, "arguments");
+  if (!nm) return 0;
+  int k = comp_core_class(c, CORE_INTEGER);
+  if (k >= 0 && call_target(c, id, k, nm, 0, NULL) >= 0) return 0;   /* the program's own */
+  if (args < 0) return str_in(nm, bare);
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc != 1 || nt_kind(nt, argv[0]) == NK_SplatNode) return 0;
+  if (sp_streq(nm, "rationalize") || sp_streq(nm, "equal?")) return 1;
+  return (is_arith_op(nm) || is_pow_name(nm) || is_remainder_family(nm) || sp_streq(nm, "divmod")) && at == TY_RATIONAL;
+}
+/* Not infer_type: the emission holds views of a node's type that inferring it again would drop. */
+int cplan_bigint_boxed_only(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (id < 0 || nt_kind(nt, id) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  if (recv < 0 || comp_ntype(c, recv) != TY_BIGINT) return 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  return bigint_call_boxed_only(c, id, TY_BIGINT, argc > 0 ? comp_ntype(c, argv[0]) : TY_UNKNOWN);
+}
 int cplan_nil_scalar_reach(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_safe_nav(nt, id)) return 0;
@@ -27522,7 +27550,8 @@ PolyPlan cplan_poly_sub(Compiler *c, int id) {
   const char *name = nt_str(c->nt, id, "name");
   int recv = nt_ref(c->nt, id, "receiver");
   if (!name || recv < 0) return cpoly_keep(c, sp);
-  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id)) {
+  if (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
+      cplan_bigint_boxed_only(c, id)) {
     cpoly_family(&sp, &cap, PB_SUBDISPATCH);
     return cpoly_keep(c, sp);
   }

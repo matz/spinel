@@ -29134,7 +29134,8 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   int nrv = nt_ref(c->nt, id, "receiver");
   if (nrv >= 0 && g_argov.n < MAX_ARG_OVERRIDE && g_subdispatch_id != id &&
       !(id != g_cg.loop.brk_skip_id && call_breaks(c, id)) &&
-      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id))) {
+      (cplan_nil_scalar_reach(c, id) || cplan_matchdata_reopen_boxed(c, id) || cplan_subclass_vis_differs(c, id) ||
+       cplan_bigint_boxed_only(c, id))) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }

@@ -7009,8 +7009,22 @@ static int cmethod_eqq_has_other(Compiler *c, int mi) {
   int n = 0, r = 0, *xs = comp_scopes_user_named(c, "===", &n), owner = c->scopes[mi].class_id;
   for (int i = 0; i < n && !r; i++) {
     const Scope *s = &c->scopes[xs[i]];
-    if (xs[i] == mi || !s->is_cmethod || s->def_node < 0 || s->class_id < 0) continue;
+    /* (a copy the compiler made of mi for a subclass, or a clone, is the same def) */
+    if (xs[i] == mi || !s->is_cmethod || s->def_node < 0 || s->class_id < 0 || s->is_cmethod_copy ||
+        s->is_proc_form || s->def_node == c->scopes[mi].def_node) continue;
     r = s->class_id == owner ? s->replaced : is_descendant(c, owner, s->class_id);
+  }
+  free(xs);
+  return r;
+}
+/* Does class k, or a class above it, define a self.=== of the program that calls super? class_any_cmethod_eqq
+   answers none for it, and is_a? must not answer in its place. */
+static int cmethod_eqq_super_on_chain(Compiler *c, int k) {
+  int n = 0, r = 0, *xs = comp_scopes_user_named(c, "===", &n);
+  for (int i = 0; i < n && !r; i++) {
+    const Scope *s = &c->scopes[xs[i]];
+    if (!s->is_cmethod || s->def_node < 0 || s->class_id < 0 || nt_int(c->nt, s->def_node, "node_bi", 0)) continue;
+    r = (s->class_id == k || is_descendant(c, k, s->class_id)) && scope_calls_super(c, xs[i]);
   }
   free(xs);
   return r;
@@ -7021,7 +7035,10 @@ int class_value_eqq_uncalled(Compiler *c, int row, int call) {
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_value_holds(c, row, k)) continue;
     int mi = class_any_cmethod_eqq(c, host, row, k);
-    if (mi < 0) continue;
+    if (mi < 0) {
+      if (cmethod_eqq_super_on_chain(c, k)) return 1;
+      continue;
+    }
     if (class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
     /* (the dispatcher calls mi, the last self.===: the call must meet mi for sure where it runs, not an earlier
        one, nor none yet) */

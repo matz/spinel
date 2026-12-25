@@ -7014,7 +7014,9 @@ int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name) {
   if (id < 0 || cls < 0 || !name) return -1;
   int framed = elab_plan_enter(c, id);
   const LrDef *d = ct_met_version(c, id, cls, name, 1, &none);
-  int r = d && d->kind == LR_DEF ? d->node : none ? -2 : -1;
+  /* (an alias, a reader or a copy answers with the def it runs, as ct_def_version maps it) */
+  int dc = -1, v = d ? ct_def_version(c, cls, name, 1, d, &dc) : -1;
+  int r = v >= 0 ? c->scopes[v].def_node : none ? -2 : -1;
   if (framed) elab_plan_leave(c);
   return r;
 }

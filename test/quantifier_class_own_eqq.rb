@@ -23,3 +23,10 @@ KC = ARGV.empty? ? CP : Integer
 p a.any?(KC), a.one?(KC)
 def quant_in_method(xs) = xs.any?(CP)
 p quant_in_method([2]), quant_in_method([1])
+class KA; def self.match(x) = x == 2; class << self; alias === match; end; end
+p [2].any?(KA), [1].any?(KA)
+class QB; def self.===(x) = helper(x); def self.helper(x) = x == 1; end
+class QC < QB; def self.helper(x) = x == 2; end
+p QC === 2, [2].any?(QC), [1].any?(QB)
+class SP; def self.===(x) = super || x == 2; end
+p [2].any?(SP), [1].any?(SP), [SP.new].any?(SP)

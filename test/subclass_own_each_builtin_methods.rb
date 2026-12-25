@@ -48,3 +48,21 @@ h[:b] = 2
 p h.any? { |k, v| v == 2 }
 p h.map { |k, v| v }
 p h.select { |k, v| v > 1 }
+
+# a prepended Enumerable answers ahead of Array's and Hash's own methods
+module EnumAgain; include Enumerable; end
+class PreTen < Array
+  prepend Enumerable
+  def each; yield 10; end
+end
+class PreTenSub < PreTen; end
+class PreMod < Array
+  prepend EnumAgain
+  def each; super { |x| yield x * 10 }; end
+end
+class PreHash < Hash
+  prepend Enumerable
+  def each; yield [:k, 1]; end
+end
+p PreTen[1, 2, 3].count, PreTenSub[1, 2, 3].count, PreMod[1, 2, 3].count { |x| x > 5 }
+p PreHash[a: 1, b: 2].count, PreHash[a: 1].any? { |k, v| k == :k }

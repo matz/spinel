@@ -6103,6 +6103,21 @@ int comp_enum_reaches(Compiler *c, int cid) {
   }
   return 0;
 }
+/* Does class cid or a superclass prepend Enumerable, itself or through a prepended module that includes it? Its
+   methods then answer ahead of the class and of the builtin it stands on (Array#count). */
+int comp_enum_prepended(Compiler *c, int cid) {
+  int n = 0;
+  for (int k = cid; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->enum_prepended) return 1;
+    for (int j = 0; j < ci->nprepended_mods; j++) {
+      int m = ci->prepended_mods[j];
+      if (m >= 0 && m < c->nclasses && mixin_reaches(c, m, 0, NULL)) return 1;
+    }
+    if (k == ci->parent) break;
+  }
+  return 0;
+}
 /* Does a builtin module that class cid or a superclass includes (Comparable, Enumerable, one named by path such as
    Math), at any depth, answer the name ahead of Object (whose place a top-level def takes in the ancestors)? Those
    modules' methods are then what a super past the program's defs reaches. */

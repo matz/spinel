@@ -6643,7 +6643,8 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
    walks the elements, not the subclass's #each? A name the builtin's tables do not hold (a helper of a builtin
    body) is no such name. */
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
-  if (!an_builtin_sub_each(c, ci)) return 0;
+  /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
+  if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
   const char *root = comp_super_builtin_root(c, ci, NULL);
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && !sp_streq(owner, "Enumerable");

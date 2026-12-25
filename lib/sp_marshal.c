@@ -580,6 +580,17 @@ void sp_mar_w_bsub(sp_mar_buf *b, const char *nm, sp_RbVal v, long niv) {
   if (niv + kw) sp_mar_long(b, niv + kw);
   if (kw) sp_mar_w_kwflag(b);
 }
+/* `/`, the source and the options byte, in an `I` with the encoding as a String's: none for a BINARY one */
+void sp_mar_w_regexp(sp_mar_buf *b, const char *src, size_t len, int opts, int enc) {
+  if (enc > 2) mar_raise("NotImplementedError", "Marshal.dump of an EUC-JP or Windows-31J Regexp is not supported");
+  if (enc != 2) sp_mar_b(b, 'I');
+  sp_mar_b(b, '/'); sp_mar_bytes(b, src, len);
+  sp_mar_b(b, (unsigned char)opts);
+  if (enc != 2) { sp_mar_long(b, 1); sp_mar_sym_e(b); sp_mar_b(b, enc == 1 ? 'T' : 'F'); }
+}
+void sp_mar_w_plain_head(sp_mar_buf *b, const char *cls, long nivar) {
+  sp_mar_b(b, 'o'); sp_mar_sym(b, cls); sp_mar_long(b, nivar);
+}
 void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
   /* an Array or Hash subclass instance, boxed as its builtin (#7449): its
      class's own record, `C` with the class, the builtin's body and the ivars
@@ -675,6 +686,11 @@ void sp_mar_w(sp_mar_buf *b, sp_RbVal v) {
           if (sp_mar_seen_obj(b, v)) break;
           if (!sp_marshal_v.obj_dump || !sp_marshal_v.obj_dump(b, v.cls_id, v.v.p))
             mar_raise("TypeError", "no marshal_dump is defined for this object");
+        }
+        else if (sp_marshal_v.plain_dump && v.v.p &&
+                 (v.cls_id == SP_BUILTIN_REGEX || v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
+          if (sp_mar_seen(b, v.v.p)) break;
+          sp_marshal_v.plain_dump(b, v);
         }
         /* (a builtin the format has no record for: CRuby's words, naming its class) */
         else mar_raise("TypeError", sp_sprintf("no _dump_data is defined for class %s", sp_poly_class_name(v)));
@@ -827,13 +843,18 @@ void sp_marshal_mark_active(void) {
     for (size_t i = 0; i < b->nk; i++) sp_mark_rbval(b->kept[i]);
 }
 static unsigned char sp_mar_rb(sp_mar_rd *r) { return r->pos < r->len ? (unsigned char)r->s[r->pos++] : 0; }
+/* a byte of a count, which must be there */
+static unsigned char sp_mar_rb_ck(sp_mar_rd *r) {
+  if (r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
+  return (unsigned char)r->s[r->pos++];
+}
 static long sp_mar_rlong(sp_mar_rd *r) {
-  int c = (signed char)sp_mar_rb(r);
+  int c = (signed char)sp_mar_rb_ck(r);
   if (c == 0) return 0;
   if (c > 0) {
     if (4 < c && c < 128) return (long)c - 5;
     long x = 0;
-    for (int i = 0; i < c && i < (int)sizeof(long); i++) x |= (long)sp_mar_rb(r) << (8 * i);
+    for (int i = 0; i < c && i < (int)sizeof(long); i++) x |= (long)sp_mar_rb_ck(r) << (8 * i);
     return x;
   }
   if (-129 < c && c < -4) return (long)c + 5;
@@ -841,7 +862,7 @@ static long sp_mar_rlong(sp_mar_rd *r) {
   long x = -1;
   for (int i = 0; i < c && i < (int)sizeof(long); i++) {
     x &= ~((long)0xff << (8 * i));
-    x |= (long)sp_mar_rb(r) << (8 * i);
+    x |= (long)sp_mar_rb_ck(r) << (8 * i);
   }
   return x;
 }
@@ -885,8 +906,8 @@ static int sp_mar_reg(sp_mar_rd *r) {
 static sp_sym mar_intern(const char *name) { return sp_marshal_v.sym_intern ? sp_marshal_v.sym_intern(name) : 0; }
 static sp_RbVal sp_mar_r(sp_mar_rd *r);
 static sp_RbVal sp_mar_r0(sp_mar_rd *r);
-/* A user object whose ivars the load set from the pairs iv: kept while the
-   load runs, for sp_mar_memo_fix */
+/* An object whose ivars the load set from the pairs iv: kept while the load
+   runs, for sp_mar_memo_fix (cn NULL: a bare Object or BasicObject) */
 static void sp_mar_ob_note(sp_mar_rd *r, sp_RbVal v, sp_RbVal iv, const char *cn) {
   if (v.tag != SP_TAG_OBJ || iv.tag != SP_TAG_OBJ) return;
   if (r->nob == r->cob) {
@@ -1138,6 +1159,59 @@ static sp_RbVal sp_mar_r(sp_mar_rd *r) {
   if (r->nobj > id) r->objs[id] = obj;
   return v;
 }
+/* The name of an instance variable or a member, which must be a Symbol */
+static sp_RbVal sp_mar_r_key(sp_mar_rd *r) {
+  if (r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
+  int t = (unsigned char)r->s[r->pos];
+  if (t == 'I') {   /* a Symbol with its encoding, never a link to one */
+    if (r->pos + 1 >= r->len) mar_raise("ArgumentError", "marshal data too short");
+    t = (unsigned char)r->s[r->pos + 1];
+    if (t == ';') mar_raise("ArgumentError", "dump format error (symlink with encoding)");
+  }
+  if (t != ':' && t != ';') mar_raise("ArgumentError", sp_sprintf("dump format error for symbol(0x%x)", t));
+  return sp_mar_r0(r);
+}
+/* Is the record's first instance variable, its count at r->pos, `encoding` (one other than US-ASCII and UTF-8)? */
+static int sp_mar_names_encoding(sp_mar_rd *r) {
+  size_t at = r->pos;
+  int yes = 0;
+  if (sp_mar_rlong(r) > 0 && r->pos < r->len) {
+    if (r->s[r->pos] == ':') yes = r->len - r->pos >= 10 && !memcmp(r->s + r->pos + 1, "\x0d" "encoding", 9);
+    else if (r->s[r->pos] == ';') {
+      sp_RbVal k = sp_mar_r0(r);
+      yes = k.tag == SP_TAG_SYM && sp_sym_name_fn && !strcmp(sp_sym_name_fn((sp_sym)k.v.i), "encoding");
+    }
+  }
+  r->pos = at;
+  return yes;
+}
+/* A Regexp's record, `/` read; ivars: it is in an `I`, whose instance variables follow */
+static sp_RbVal sp_mar_r_regexp(sp_mar_rd *r, int ivars) {
+  long n = sp_mar_rlong(r);
+  if (n < 0 || r->pos >= r->len || (size_t)n >= r->len - r->pos) mar_raise("ArgumentError", "marshal data too short");
+  int id = sp_mar_reg(r);
+  const char *src = r->s + r->pos;
+  int opts = (unsigned char)r->s[r->pos + (size_t)n];
+  r->pos += (size_t)n + 1;
+  /* (told before the source is compiled, which need not be valid in UTF-8) */
+  if (ivars && sp_mar_names_encoding(r))
+    mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+  sp_RbVal v = sp_marshal_v.regexp_new ? sp_marshal_v.regexp_new(src, (sp_int)n, opts, ivars) : mk_nil();
+  if (v.tag != SP_TAG_OBJ) mar_raise("ArgumentError", "unsupported type in Marshal.load");
+  SP_GC_ROOT_RBVAL(v);
+  r->objs[id] = v;
+  if (ivars && r->pos >= r->len) mar_raise("ArgumentError", "marshal data too short");
+  long m = ivars ? sp_mar_rlong(r) : 0;
+  for (long i = 0; i < m; i++) {
+    sp_RbVal k = sp_mar_r_key(r), e = sp_mar_r(r);
+    const char *kn = k.tag == SP_TAG_SYM && sp_sym_name_fn ? sp_sym_name_fn((sp_sym)k.v.i) : "";
+    /* (E false is US-ASCII: the encoding of any Regexp of ASCII alone, unless its options fix one) */
+    if (!strcmp(kn, "encoding") || (!strcmp(kn, "E") && e.tag == SP_TAG_BOOL && !e.v.b && (opts & 48) == 16))
+      mar_raise("NotImplementedError", "Marshal.load of a Regexp of another encoding is not supported");
+    if (strcmp(kn, "E")) mar_raise("NotImplementedError", "Marshal.load of a Regexp with instance variables is not supported");
+  }
+  return v;
+}
 static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
   unsigned char t = sp_mar_rb(r);
   switch (t) {
@@ -1194,8 +1268,8 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
     }
     case ';': {
       long idx = sp_mar_rlong(r);
-      if (idx >= 0 && idx < r->nsym) return mk_sym(r->syms[idx]);
-      return mk_sym(mar_intern(""));
+      if (idx < 0 || idx >= r->nsym) mar_raise("ArgumentError", "bad symbol");
+      return mk_sym(r->syms[idx]);
     }
     case '"': {
       /* a bare String record is ASCII-8BIT: CRuby writes every other
@@ -1215,7 +1289,9 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       r->pos += (size_t)n;
       return r->objs[id] = mk_strbuf(s);
     }
+    case '/': return sp_mar_r_regexp(r, 0);
     case 'I': {
+      if (r->pos < r->len && r->s[r->pos] == '/') { r->pos++; return sp_mar_r_regexp(r, 1); }
       if (r->pos < r->len && r->s[r->pos] == 'C') { r->pos++; return sp_mar_r_bsub(r, 1); }
       if (r->pos < r->len && r->s[r->pos] == 'u') { r->pos++; return sp_mar_r_user(r, 1); }
       int rec = r->pos < r->len && r->s[r->pos] == 'S';
@@ -1356,15 +1432,20 @@ static sp_RbVal sp_mar_r0(sp_mar_rd *r) {
       if (!strcmp(cn, "Range")) { sp_RbVal rv = sp_mar_r_range(r); r->objs[id] = rv; return rv; }
       sp_RbVal iv = sp_marshal_v.arr_new(); SP_GC_ROOT_RBVAL(iv);
       int ok = 0;
-      sp_RbVal v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
+      /* (ahead of the program's classes: the one an object's singleton methods make is named Object as well) */
+      sp_RbVal v = sp_marshal_v.plain_new ? sp_marshal_v.plain_new(cn) : mk_nil();
+      int plain = v.tag == SP_TAG_OBJ;
+      if (plain) ok = 1;
+      else v = sp_marshal_v.obj_load(cn, mk_nil(), iv, &ok);
       if (!ok) mar_raise("ArgumentError", sp_sprintf("undefined class/module %s", cn));
       SP_GC_ROOT_RBVAL(v);
       r->objs[id] = v;
       long n = sp_mar_rlong(r);
       for (long i = 0; i < n; i++) {
-        sp_marshal_v.arr_push(iv, sp_mar_r0(r));   /* ivar symbol */
+        sp_marshal_v.arr_push(iv, sp_mar_r_key(r));   /* ivar symbol */
         sp_marshal_v.arr_push(iv, sp_mar_r(r));   /* ivar value  */
       }
+      if (plain) { if (n) { sp_marshal_v.plain_set(v, iv); sp_mar_ob_note(r, v, iv, NULL); } return v; }
       if (n) { sp_marshal_v.obj_load(cn, v, iv, &ok); sp_mar_ob_note(r, v, iv, cn); }
       /* an instance of a subclass of Range: the record's ends (excl, begin,
          end, read by name among the instance variables) are its Range's.
@@ -1542,7 +1623,8 @@ static void sp_mar_memo_fix(sp_mar_rd *r, sp_RbVal *top, int *fixed) {
     }
     if (again.tag == SP_TAG_NIL) continue;
     int ok = 0;
-    sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
+    if (!r->ob_cn[i]) sp_marshal_v.plain_set(r->ob_v[i], again);
+    else sp_marshal_v.obj_load(r->ob_cn[i], r->ob_v[i], again, &ok);
   }
   r->fixing = 0;
 }

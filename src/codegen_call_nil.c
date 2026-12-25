@@ -481,7 +481,8 @@ static int nil_target_operand(Compiler *c, int v, int a, int boxed, NilOperands 
 
 /* The operands the nil arm runs ahead of its test, into node[]/ty[]: the
    receiver unless it is a local's or a global's read or one the loop
-   caches (or, for a boxed receiver, an ivar's or a class variable's: a
+   caches (an object it reads through a reader is held: tested once the
+   temp is rooted, the test costs a hot loop one branch) (or, for a boxed receiver, an ivar's or a class variable's: a
    mutator's arm writes back into the slot), then each argument that runs
    code, in Ruby's order (nil_target_operand), into o, which the caller
    initializes and frees. */
@@ -522,7 +523,8 @@ static void nil_target_operands(Compiler *c, int id, int boxed, NilOperands *o) 
   int ivar_slot = rk == NK_InstanceVariableReadNode &&
                   (a < 0 || !subtree_has_side_effect(c, a) ||
                    (repr_as_ty(c, r) == TY_STRING && an_str_mutator_name(nt_str(nt, id, "name"))));
-  if ((rk != NK_LocalVariableReadNode || rebound) && rk != NK_GlobalVariableReadNode && !hc_recv_cached(c, r) &&
+  if ((rk != NK_LocalVariableReadNode || rebound) && rk != NK_GlobalVariableReadNode &&
+      (!hc_recv_cached(c, r) || (rk == NK_CallNode && ty_is_object(repr_as_ty(c, r)))) &&
       !(boxed && (rk == NK_InstanceVariableReadNode || rk == NK_ClassVariableReadNode)) && !ivar_slot) {
     nil_operands_add(o, r, repr_as_ty(c, r));
   }
@@ -1199,6 +1201,16 @@ static int nil_method_result_fits(Scope *s, Repr want) {
   return repr_method_ret_ty(s) == want.as_ty;
 }
 
+/* See call_plan.h. */
+int cplan_nil_object_answer_fits(Compiler *c, int id, int mi) {
+  Scope *s = &c->scopes[mi];
+  Repr want = repr_of(c, id);
+  if (want.kind == RK_BOXED) return !s->yields;
+  /* (an Integer or a Float is held one way where it may be nil and another where not) */
+  return !s->yields && nil_method_result_fits(s, want) &&
+         (!oint_kind(want.as_ty) || !method_ret_is_oint(s) == !repr_opt_producer(c, id));
+}
+
 /* Has the answer of nil's method for call id (cplan_nil_lookup)
    the call's type: its own, or a boxed slot's, or nil where the call's
    slot holds a nil (a pointer, or a nil)? An Object method's arm converts
@@ -1276,8 +1288,17 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
   ucall_arm_push();
   emit_call_held(c, id, &cb);
-  /* (nil's: as on a receiver that is nil) */
-  if (!nil_private) emit_call_reopen_arms(c, id, &nb, nt, nt_str(nt, id, "name"), r, TY_NIL);
+  /* (nil's: as on a receiver that is nil. What it runs ahead of itself stays in nil's arm: the ArgumentError of a count nil's method does not take, raised
+     ahead of the choice, was every receiver's) */
+  if (!nil_private) {
+    Buf np = {0}, nx = {0};
+    CgPre sv_pre = cg_pre_enter(&np, 0);
+    emit_call_reopen_arms(c, id, &nx, nt, nt_str(nt, id, "name"), r, TY_NIL);
+    cg_pre_leave(sv_pre);
+    if (np.p && *np.p) buf_printf(&nb, "({ %s%s; })", np.p, nx.p ? nx.p : "0");
+    else buf_puts(&nb, nx.p ? nx.p : "0");
+    free(np.p); free(nx.p);
+  }
   ucall_arm_pop();
   view_pop(c, vt);
   nil_target_release(c, mark, held);

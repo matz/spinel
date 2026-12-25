@@ -582,7 +582,8 @@ def native_dep_stamp(dir, prefix, excl)
       sub = native_dep_stamp(p2, rel, excl)
       entries.push(sub) if sub != ""
     elsif e.end_with?(".h") || e.end_with?(".inc") || e.end_with?(".def")
-      entries.push(rel + ":" + File.size(p2).to_s + ":" + File.mtime(p2).to_i.to_s)
+      m = File.mtime(p2)
+      entries.push(rel + ":" + File.size(p2).to_s + ":" + m.to_i.to_s + "." + m.nsec.to_s)
     end
   end
   entries.join(",")
@@ -1551,7 +1552,8 @@ class Project
     # Reading these compiles any carried C and runs any declared native build
     # that is not already cached, which is what makes the --link paths real.
     f += cext_flags
-    native_objs.each { |o| f += " --link #{o}" }
+    @linked_objs = native_objs
+    @linked_objs.each { |o| f += " --link #{o}" }
     native_build_libs.split("\n").each { |l| f += " --link #{l}" if l != "" }
     # The allocator the manifest asked for, as an ordinary link input. Declared
     # and missing is a hard link error, deliberately: the manifest states what
@@ -1567,6 +1569,25 @@ class Project
     allocator_library_dirs(self).each { |d| f += " --link " + sh_word("-L" + d) }
     @compile_flags = f
     f
+  end
+
+  # The .rbs files that seed the build, wherever in the project they lie
+  # (compile_flags).
+  def seed_sigs = Dir.glob(File.join(@root, "**", "*.rbs")).sort.reject { |p| spinel_emitted_rbs?(p) }
+
+  # The carried C's objects compile_flags links, a line each with the time of
+  # both variants: a change of flags compiles them again at the same path.
+  def linked_obj_times
+    flags = compile_flags
+    list = String.new
+    return list if flags == ""
+    @linked_objs.each do |o|
+      [o, o[0..-3] + "_mt.o"].each do |path|
+        m = File.mtime(path)
+        list << "object " << path << " " << m.to_i.to_s << "." << m.nsec.to_s << "\n"
+      end
+    end
+    list
   end
 
   def dep_records
@@ -1596,18 +1617,43 @@ end
 
 # --- staleness (newest input mtime vs output mtime) --------------------------
 
+# Is a file of this name, not a .rb one, a source of an executable?
+def other_source?(e)
+  e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
+end
+
+# The paths of those files under dir, a line each, in the scan newest_mtime
+# makes: one deleted has no time left, and is missing here.
+def other_sources(dir, skip = nil)
+  list = String.new
+  Dir.children(dir).sort.each do |e|
+    next if e.start_with?(".") || e == "build" || e == "vendor" || e == skip
+    path = File.join(dir, e)
+    if File.directory?(path)
+      list << other_sources(path)
+    elsif other_source?(e)
+      list << "source " << path << "\n"
+    end
+  end
+  list
+end
+
 # Return the newest source/configuration mtime, excluding generated, vendored,
 # and hidden directories from the recursive project scan. `skip` names a
 # child of dir left out: the project's test/ for an executable, which no
-# bin/*.rb requires (a test edit rebuilt every executable).
-def newest_mtime(dir, newest, skip = nil)
+# bin/*.rb requires (a test edit rebuilt every executable). A directory's own
+# time counts too: a file deleted from it leaves no time of its own. rb: false
+# leaves the .rb files out, and the directories' times, which a new .rb moves.
+def newest_mtime(dir, newest, skip = nil, rb: true)
   Dir.children(dir).each do |e|
     next if e.start_with?(".")   # .git and friends
     p2 = File.join(dir, e)
     next if e == "build" || e == "vendor" || e == skip
     if File.directory?(p2)
-      newest = newest_mtime(p2, newest)
-    elsif e.end_with?(".rb") || e.end_with?(".rbs") || e.end_with?(".c") || e.end_with?(".h") || e == "spin.toml"
+      m = rb ? File.mtime(p2).to_i : 0
+      newest = m if m > newest
+      newest = newest_mtime(p2, newest, rb: rb)
+    elsif (rb && e.end_with?(".rb")) || other_source?(e)
       m = File.mtime(p2).to_i
       newest = m if m > newest
     end
@@ -1639,13 +1685,55 @@ end
 # so build and test caches invalidate after runtime-only toolchain updates.
 # The executables' inputs leave the project's test/ out (tests: false); the
 # test binaries' take it.
-def inputs_mtime(prj, tests: true)
-  newest = newest_mtime(prj.root, 0, tests ? nil : "test")
-  prj.dep_paths.each { |d| newest = newest_mtime(d, newest) }
+# rb: false is for an executable whose own .rb files the compiler names, and
+# whose other sources are listed (build_inputs).
+def inputs_mtime(prj, tests: true, rb: true)
+  newest = newest_mtime(prj.root, 0, tests ? nil : "test", rb: rb)
+  prj.dep_paths.each do |d|
+    m = rb ? File.mtime(d).to_i : 0
+    newest = m if m > newest
+    newest = newest_mtime(d, newest, rb: rb)
+  end
   # Runtime-only changes relink the archives without changing the compiler.
   # Use the same prerequisites we hand external builds through flags --deps.
   toolchain_deps.each do |path|
     newest = File.mtime(path).to_i if File.file?(path) && File.mtime(path).to_i > newest
+  end
+  newest
+end
+
+# What executable `entry` is built from: the command that compiles it, whose
+# paths name the C extensions' configurations by content, and the compiler's
+# load graph (it parses the program and stops), which names each .rb file the
+# program loads and what each of its requires resolves to, the objects of
+# carried C, and the names of the other sources. "" when the graph does not
+# name every file: a require whose path is computed, or a program that does
+# not parse.
+def build_inputs(prj, entry, out, extra)
+  tmp = ENV["TMPDIR"].to_s
+  tmp = "/tmp" if tmp == ""
+  dump = File.join(tmp, "spin-load-graph-#{Process.pid}.out")
+  ok = system("#{compile_cmd(prj, entry, "/dev/null", "--dump-load-graph")} > #{sh_word(dump)} 2>/dev/null")
+  graph = File.exist?(dump) ? File.read(dump) : ""
+  File.unlink(dump) if File.exist?(dump)
+  return "" unless ok
+  graph.split("\n").each { |l| return "" if l.start_with?("site ") && l.end_with?(" -> set") }
+  others = other_sources(prj.root, "test")
+  prj.dep_paths.each { |d| others += other_sources(d) }
+  prj.seed_sigs.each { |p| others += "file rbs " + p + "\n" }
+  compile_cmd(prj, entry, out, extra) + "\n" + prj.linked_obj_times + others + graph
+end
+
+# The newest mtime of the .rb and .rbs files build_inputs names, -1 when one is
+# missing.
+def loaded_mtime(inputs)
+  newest = -1
+  inputs.split("\n").each do |l|
+    next unless l.start_with?("file ")
+    path = l.split(" ", 3)[2]
+    return -1 unless File.file?(path)
+    m = File.mtime(path).to_i
+    newest = m if m > newest
   end
   newest
 end
@@ -2135,18 +2223,51 @@ def cmd_pack(prj, targets, outdir)
   puts "  cd #{outdir} && make -j"
 end
 
+# Are the .rb and .rbs files `stamp` recorded for `out` all there, and older?
+# The scan of the project leaves directories out (test/, build/, vendor/) that
+# a program may load a file from. True where it recorded none.
+def loaded_older?(stamp, out)
+  inputs = File.exist?(stamp) ? File.read(stamp) : ""
+  return true if inputs == ""
+  loaded = loaded_mtime(inputs)
+  loaded >= 0 && File.mtime(out).to_i > loaded
+end
+
+# Is `out` built from `inputs`, as `stamp` recorded them, and newer than all of
+# them, though some .rb file of the project or of a dependency is newer still?
+# The dates alone do not tell: a require resolves to another file, an old one,
+# once the file it named is deleted.
+def built_from?(prj, out, stamp, inputs, native)
+  return false if inputs == "" || !File.exist?(stamp) || File.read(stamp) != inputs
+  built = File.mtime(out).to_i
+  return false unless built > native && built > inputs_mtime(prj, tests: false, rb: false)
+  loaded = loaded_mtime(inputs)
+  loaded >= 0 && built > loaded
+end
+
 def cmd_build(prj, targets, extra)
   bins = prj.bins
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
   targets = bins if targets.empty?
   need = inputs_mtime(prj, tests: false)
+  # A file deleted from the project's own directory moves only its time. Other
+  # things do too (a file a program writes there): built_from? tells them apart.
+  root = File.mtime(prj.root).to_i
+  need = root if root > need
+  # The .rbs files seed the build from the directories the scan leaves out too.
+  prj.seed_sigs.each do |p|
+    m = File.mtime(p).to_i
+    need = m if m > need
+  end
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
+  native = 0
   prj.native_build_libs.split("\n").each do |l|
     next if l == ""
     m = File.mtime(l).to_i
-    need = m if m > need
+    native = m if m > native
   end
+  need = native if native > need
   Dir.mkdir(File.join(prj.root, "build")) unless Dir.exist?(File.join(prj.root, "build"))
   bindir = File.join(prj.root, "build/bin")
   Dir.mkdir(bindir) unless Dir.exist?(bindir)
@@ -2162,13 +2283,25 @@ def cmd_build(prj, targets, extra)
     mode = ENV["SPIN_DEBUG"].to_s != "" ? "debug" : "release"
     stamp = File.join(bindir, ".#{t}.mode")
     had = File.exist?(stamp) ? File.read(stamp).strip : "release"
-    if File.exist?(out) && File.mtime(out).to_i > need && extra == "" && had == mode
+    entry = File.join(prj.root, "bin/#{t}.rb")
+    inputs_stamp = File.join(bindir, ".#{t}.inputs")
+    current = File.exist?(out) && extra == "" && had == mode
+    if current && File.mtime(out).to_i > need && loaded_older?(inputs_stamp, out)
+      puts "build #{t} (up to date)"
+      next
+    end
+    # (read before the compile, so it names no file the compile did not see)
+    inputs = build_inputs(prj, entry, out, extra)
+    if current && built_from?(prj, out, inputs_stamp, inputs, native)
       puts "build #{t} (up to date)"
       next
     end
     puts "build #{t}"
-    compile(prj, File.join(prj.root, "bin/#{t}.rb"), out, extra)
-    File.write(stamp, mode)
+    compile(prj, entry, out, extra)
+    File.write(inputs_stamp, inputs)
+    # (flags of one build make another kind of binary, which a plain build does
+    # not reuse: --exceptions=abort links another runtime)
+    File.write(stamp, extra == "" ? mode : mode + " " + extra)
   end
 end
 

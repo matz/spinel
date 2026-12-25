@@ -766,9 +766,12 @@ void comp_free(Compiler *c) {
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);
+  free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
-  for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
+  for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init);
+    for (int k = 0; k < c->cext_extensions[i].nhost_paths; k++) free(c->cext_extensions[i].host_paths[k]);
+    free(c->cext_extensions[i].host_paths); }
   free(c->cext_extensions);
   for (int i = 0; i < c->n_cext_stubs; i++) free(c->cext_stubs[i].key);
   free(c->cext_stubs);
@@ -841,6 +844,8 @@ void comp_free(Compiler *c) {
   new_sites_free(c);
   attr_facts_free(c);
   exc_writers_free(c);
+  exc_responds_free(c);
+  exc_order_free(c);
   free(c->ver_ix); free(c->ver_ix_next); free(c->ver_names); free(c->ver_names_next); free(c->ver_init_cls);
   c->ver_ix = c->ver_ix_next = c->ver_names = c->ver_names_next = NULL; c->ver_init_cls = NULL;
   c->ver_ix_nb = 0; c->ver_ix_n = c->ver_init_ncls = 0;
@@ -1537,6 +1542,157 @@ static int *ivar_write_ids(const NodeTable *nt, const char *iv, int *n_out) {
   return ids;
 }
 
+/* Is class k anc or below it, one no reached code names too (is_descendant leaves those out)? */
+static int class_at_or_below(Compiler *c, int k, int anc) {
+  while (k >= 0 && k != anc) k = c->classes[k].parent;
+  return k >= 0;
+}
+/* The owner (ivar_owner) of the instance variables of class or module k's instances or, cside, of k itself; -1 where its
+   ancestors or the objects its methods run on are not known */
+static int ivar_class_owner(Compiler *c, int k, int cside) {
+  const NodeTable *nt = c->nt;
+  if (k < 0 || k >= c->nclasses || c->classes[k].is_singleton_of || is_builtin_reopen(c->classes[k].name) ||
+      (!cside && comp_class_is_module(c, &c->classes[k]))) return -1;
+  int top = k;
+  while (c->classes[top].parent >= 0) top = c->classes[top].parent;
+  int sup = class_def_super(nt, c->classes[top].def_node);
+  if (sup >= 0) {
+    const char *sn = nt_is_const_ref_kind(nt_kind(nt, sup)) ? nt_key_name(nt, sup) : NULL;
+    if (!sn || !is_builtin_class_name(sn) || sp_streq(sn, "Module") || sp_streq(sn, "Class")) return -1;
+  }
+  return 2 * k + (cside != 0);
+}
+/* ...of those a method's scope names, by that scope alone */
+static int ivar_scope_owner(Compiler *c, const Scope *s) {
+  return s->is_module_function ? -1 : ivar_class_owner(c, s->class_id, s->is_cmethod);
+}
+/* ...of the def at node d: the scopes that share it, a class's and its subclasses' copies, have the topmost class's.
+   -1 where they have none in common, -2 for a def no scope has. */
+static int ivar_def_owner(Compiler *c, int d) {
+  static struct {
+    const Compiler *c; const NodeTable *nt; unsigned sgen; unsigned long sedit; int count, nscopes, nclasses;
+    int *own, cap;
+  } k;
+  const NodeTable *nt = c->nt;
+  if (k.c != c || k.nt != nt || k.sgen != comp_scope_index_gen() || k.sedit != c->scope_edit_gen ||
+      k.count != nt->count || k.nscopes != c->nscopes || k.nclasses != c->nclasses) {
+    if (nt->count > k.cap) { k.cap = nt->count + nt->count / 2; k.own = sp_xrealloc(k.own, sizeof *k.own * (size_t)k.cap); }
+    for (int i = 0; i < nt->count; i++) k.own[i] = -2;
+    for (int i = 0; i < c->nscopes; i++) {
+      int sd = c->scopes[i].def_node;
+      if (sd < 0 || sd >= nt->count) continue;
+      NT_WORK();
+      int was = k.own[sd], o = was == -1 ? -1 : ivar_scope_owner(c, &c->scopes[i]);
+      if (was < 0 || o < 0) k.own[sd] = o;
+      else if (was != o) k.own[sd] = (was & 1) != (o & 1) ? -1 : class_at_or_below(c, o / 2, was / 2) ? was : class_at_or_below(c, was / 2, o / 2) ? o : -1;
+    }
+    k.c = c; k.nt = nt; k.sgen = comp_scope_index_gen(); k.sedit = c->scope_edit_gen;
+    k.count = nt->count; k.nscopes = c->nscopes; k.nclasses = c->nclasses;
+  }
+#ifdef SP_IVC_CHECK
+  { int own = -2;
+    for (int i = 0; i < c->nscopes; i++) {
+      if (c->scopes[i].def_node != d) continue;
+      int o = own == -1 ? -1 : ivar_scope_owner(c, &c->scopes[i]);
+      if (own < 0 || o < 0) own = o;
+      else if (own != o) own = (own & 1) != (o & 1) ? -1 : class_at_or_below(c, o / 2, own / 2) ? own : class_at_or_below(c, own / 2, o / 2) ? o : -1;
+    }
+    if (own != k.own[d]) { fprintf(stderr, "spinel: ivar def owner: def %d: %d for %d\n", d, k.own[d], own); abort(); } }
+#endif
+  return k.own[d];
+}
+/* Whose instance variable an `@x` at node is: 2k for one of class k's instances, 2k + 1 for class or module k itself,
+   -1 where the object may be of another class: in a module's method, a block (which may run on another self), a
+   singleton class, a reopened builtin (its methods run on the program's objects, and Module's on classes) or a class
+   whose superclass is not known. (*fixed: it is -1 for where the node stands, whatever scope it gets) */
+static int ivar_owner(Compiler *c, int node, int *fixed) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int top = node;
+  for (int q = par ? par[node] : -1; q >= 0; top = q, q = par[q]) {
+    NodeKind k = nt_kind(nt, q);
+    if (k == NK_DefNode) { int own = ivar_def_owner(c, q); return own < 0 ? -1 : own; }
+    if (nt_is_block_kind(k) || k == NK_LambdaNode || k == NK_SingletonClassNode) { if (fixed) *fixed = 1; return -1; }
+    if (k == NK_ClassNode || k == NK_ModuleNode)
+      return c->node_cbody && node < c->node_cap ? ivar_class_owner(c, c->node_cbody[node], 1) : -1;
+  }
+  /* (the body of a copy, a module's method in what extends it, hangs on no def: its scope holds it) */
+  const Scope *s = par ? comp_scope_of(c, node) : NULL;
+  return s && s->def_node >= 0 && s->body == top && top != node ? ivar_scope_owner(c, s) : -1;
+}
+/* May owners a and b (ivar_owner) name one object: a class's methods run on its subclasses' objects too, so one class
+   is above the other */
+static int ivar_owners_meet(Compiler *c, int a, int b) {
+  if (a < 0 || b < 0 || a == b) return 1;
+  return (a & 1) == (b & 1) && (class_at_or_below(c, a / 2, b / 2) || class_at_or_below(c, b / 2, a / 2));
+}
+/* The writes of iv that an `@x` of owner own may read (ivar_owners_meet), their ids to free: kept by name and owner, so
+   that N classes that each write one name and read it look at N writes and not N x N. */
+typedef struct { const char *name; int own, id, fixed; } IvoEntry;
+static int ivo_entry_cmp(const void *a, const void *b) {
+  const IvoEntry *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : x->own != y->own ? (x->own > y->own) - (x->own < y->own) : (x->id > y->id) - (x->id < y->id);
+}
+static int *ivar_owner_write_ids(Compiler *c, const char *iv, int own, int *n_out) {
+  static struct {
+    const NodeTable *nt; unsigned ver, kver, sgen; unsigned long sedit, edits;
+    int count, nscopes, nclasses; IvoEntry *e; int n, cap;
+  } ix;
+  const NodeTable *nt = c->nt;
+  if (own < 0) return ivar_write_ids(nt, iv, n_out);
+  if (ix.nt != nt || ix.ver != nt->version || ix.kver != nt->kind_retype_ver || ix.sgen != comp_scope_index_gen() ||
+      ix.sedit != c->scope_edit_gen || ix.edits != nt->edits - nt->int_edits || ix.count != nt->count ||
+      ix.nscopes != c->nscopes || ix.nclasses != c->nclasses) {
+    int nw = 0;
+    const int *ws = nt_nodes_of_kind(nt, NK_InstanceVariableWriteNode, &nw);
+    ix.n = 0;
+    for (int i = 0; i < nw; i++) {
+      const char *wn = nt_str(nt, ws[i], "name");
+      if (!wn) continue;
+      SP_VEC_ENSURE(ix.e, ix.cap, ix.n + 1, 64);
+      int fixed = 0, o = ivar_owner(c, ws[i], &fixed);
+      ix.e[ix.n++] = (IvoEntry){ wn, o, ws[i], fixed };
+    }
+    if (ix.n > 1) qsort(ix.e, (size_t)ix.n, sizeof *ix.e, ivo_entry_cmp);
+    ix.nt = nt; ix.ver = nt->version; ix.kver = nt->kind_retype_ver; ix.sgen = comp_scope_index_gen();
+    ix.sedit = c->scope_edit_gen; ix.edits = nt->edits - nt->int_edits; ix.count = nt->count;
+    ix.nscopes = c->nscopes; ix.nclasses = c->nclasses;
+  }
+  int *ids = NULL, n = 0, cap = 0, nd = 0;
+  const int *ds = comp_descendants(c, own / 2, &nd);
+  int up = own / 2, q = -1;   /* (the unknown owner, then the class and those above it, then those below) */
+  while (q < 0 || up >= 0 || q < nd) {
+    int o;
+    if (q < 0) { o = -1; q = 0; }
+    else if (up >= 0) { o = 2 * up + (own & 1); up = c->classes[up].parent; }
+    else o = 2 * ds[q++] + (own & 1);
+    IvoEntry key = { iv, o, -1, 0 };
+    int lo = 0, hi = ix.n;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (ivo_entry_cmp(&ix.e[mid], &key) < 0) lo = mid + 1; else hi = mid; }
+    for (; lo < ix.n && ix.e[lo].own == o && sp_streq(ix.e[lo].name, iv); lo++) {
+      NT_WORK();
+      /* (a write a rewrite had made and not yet linked when the index was built has no owner there) */
+      if (o < 0 && !ix.e[lo].fixed && !ivar_owners_meet(c, own, ivar_owner(c, ix.e[lo].id, NULL))) continue;
+      SP_VEC_ENSURE(ids, cap, n + 1, 8);
+      ids[n++] = ix.e[lo].id;
+    }
+  }
+#ifdef SP_IVC_CHECK
+  { int nw = 0, m = 0; int *ws = ivar_write_ids(nt, iv, &nw);
+    for (int i = 0; i < nw; i++) {
+      int want = ivar_owners_meet(c, own, ivar_owner(c, ws[i], NULL)), in = 0;
+      for (int j = 0; j < n; j++) in += ids[j] == ws[i];
+      if (in != want) { fprintf(stderr, "spinel: ivar write index: %s of %d, write %d: %d for %d\n", iv, own, ws[i], in, want); abort(); }
+      m += want;
+    }
+    if (m != n) { fprintf(stderr, "spinel: ivar write index: %d writes for %d\n", n, m); abort(); }
+    free(ws); }
+#endif
+  *n_out = n;
+  return ids;
+}
+
 /* Where an instance variable's Array (or Hash) comes from, for array_src_holds_range: the literals, calls and
    rest parameters its writes lead to through locals, positional parameters (the arguments their calls pass)
    and other instance variables. The way there reads the program's shape alone, never a type or a mark, so a
@@ -1586,10 +1742,11 @@ static void range_srcs_walk(Compiler *c, int node, int rel, VoMemo *seen, RangeS
   else if (k == NK_CallNode) src = nt_ref(nt, node, "arguments") < 0 && nt_ref(nt, node, "block") < 0;
   else if (k == NK_InstanceVariableReadNode) {
     const char *iv = nt_str(nt, node, "name");
-    if (!iv || vo_seen_2d(seen, vo_key_slot(VOK_IVAR, 0, iv), 0, 0)) return;
-    int nw = 0;
-    const IvwEntry *ws = ivar_writes_named(nt, iv, &nw);
-    for (int i = 0; i < nw; i++) range_srcs_walk(c, nt_ref(nt, ws[i].id, "value"), rel + 1, seen, out);
+    int own = iv ? ivar_owner(c, node, NULL) : -1;
+    if (!iv || vo_seen_2d(seen, vo_key_slot(VOK_IVAR, own + 1, iv), 0, 0)) return;
+    int nw = 0, *ws = ivar_owner_write_ids(c, iv, own, &nw);
+    for (int i = 0; i < nw; i++) range_srcs_walk(c, nt_ref(nt, ws[i], "value"), rel + 1, seen, out);
+    free(ws);
     return;
   }
   else if (k == NK_LocalVariableReadNode) {
@@ -1627,9 +1784,9 @@ static void range_srcs_walk(Compiler *c, int node, int rel, VoMemo *seen, RangeS
   SP_VEC_ENSURE(out->node, out->cap, out->n + 1, 4);
   out->node[out->n++] = node;
 }
-/* ...instance variable iv's, kept while the node table, the scopes and their locals hold. Read before the next
-   ask: an ask may build the lists again. */
-static const RangeSrcs *ivar_range_srcs(Compiler *c, const char *iv) {
+/* ...instance variable iv's, read by owner own (ivar_owner), kept while the node table, the scopes and their locals
+   hold. Read before the next ask: an ask may build the lists again. */
+static const RangeSrcs *ivar_range_srcs(Compiler *c, const char *iv, int own) {
   static struct {
     const Compiler *c; const NodeTable *nt; unsigned long edits;
     unsigned ver, kver, sgen, sedit, rehomed, lgen; int count, nscopes;
@@ -1639,24 +1796,31 @@ static const RangeSrcs *ivar_range_srcs(Compiler *c, const char *iv) {
   if (k.c != c || k.nt != nt || k.edits != nt->edits || k.ver != nt->version || k.kver != nt->kind_retype_ver ||
       k.sgen != comp_scope_index_gen() || k.sedit != c->scope_edit_gen || k.rehomed != c->nscope_rewrites ||
       k.lgen != comp_locals_gen() || k.count != nt->count || k.nscopes != c->nscopes) {
-    for (int i = 0; i < k.names.n; i++) free(k.of[i].node);
+    for (int i = 0; i < k.names.n; i++) { free(k.of[i].node); free((char *)k.names.key[i]); }
     anh_free(&k.names);
     memset(&k.names, 0, sizeof k.names);
     k.c = c; k.nt = nt; k.edits = nt->edits; k.ver = nt->version; k.kver = nt->kind_retype_ver;
     k.sgen = comp_scope_index_gen(); k.sedit = c->scope_edit_gen; k.rehomed = c->nscope_rewrites;
     k.lgen = comp_locals_gen(); k.count = nt->count; k.nscopes = c->nscopes;
   }
-  int at = anh_find(&k.names, iv);
-  if (at >= 0) return &k.of[at];
+  char key[320], *long_key = NULL;
+  if (snprintf(key, sizeof key, "%d %s", own, iv) >= (int)sizeof key) {
+    long_key = sp_xmalloc(strlen(iv) + 16);
+    sprintf(long_key, "%d %s", own, iv);
+  }
+  const char *nm = long_key ? long_key : key;
+  int at = anh_find(&k.names, nm);
+  if (at >= 0) { free(long_key); return &k.of[at]; }
   RangeSrcs got = { 0 };
   VoMemo seen = { 0 };
-  vo_seen_2d(&seen, vo_key_slot(VOK_IVAR, 0, iv), 0, 0);
-  int nw = 0;
-  const IvwEntry *ws = ivar_writes_named(nt, iv, &nw);
-  for (int i = 0; i < nw; i++) range_srcs_walk(c, nt_ref(nt, ws[i].id, "value"), 1, &seen, &got);
+  vo_seen_2d(&seen, vo_key_slot(VOK_IVAR, own + 1, iv), 0, 0);
+  int nw = 0, *ws = ivar_owner_write_ids(c, iv, own, &nw);
+  for (int i = 0; i < nw; i++) range_srcs_walk(c, nt_ref(nt, ws[i], "value"), 1, &seen, &got);
+  free(ws);
   vo_memo_free(&seen);
   at = k.names.n;
-  anh_add(&k.names, iv);
+  anh_add(&k.names, sp_xstrdup(nm));
+  free(long_key);
   SP_VEC_ENSURE(k.of, k.cap, at + 1, 16);
   k.of[at] = got;
   return &k.of[at];
@@ -1707,10 +1871,11 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     const char *iv = nt_str(nt, recv, "name");
     if (!iv) return 0;
     VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
+    int own = ivar_owner(c, recv, NULL);
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, own + 1, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return (int)pr;
     int r = 0;
-    const RangeSrcs *rs = ivar_range_srcs(c, iv);
+    const RangeSrcs *rs = ivar_range_srcs(c, iv, own);
     if (depth + rs->deep <= vo_walk_memo(w)->max_depth) {
       int n = rs->n;
       int *src = n ? sp_xmalloc(sizeof *src * (size_t)n) : NULL;   /* (an ask below may build the lists again) */
@@ -1720,7 +1885,7 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
     }
     else {   /* (the way down may meet the depth cap, which answers yes) */
       int nw = 0;
-      int *ws = ivar_write_ids(nt, iv, &nw);
+      int *ws = ivar_owner_write_ids(c, iv, own, &nw);
       for (int i = 0; i < nw && !r; i++) r = array_src_holds_range(w, c, nt_ref(nt, ws[i], "value"), depth + 1);
       free(ws);
     }
@@ -1864,10 +2029,11 @@ static VoAction range_value_node(VoWalk *w, int node, int depth, void *ud) {
     const char *iv = nt_str(nt, node, "name");
     if (!iv) return VO_STOP_0;
     VoFrame fr;
-    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, 0, iv), depth, &fr);
+    int own = ivar_owner(c, node, NULL);
+    VoProbe pr = vo_pred_enter(vo_walk_memo(w), vo_key_slot(VOK_IVAR, own + 1, iv), depth, &fr);
     if (pr != VOR_EXPLORE) return pr ? VO_STOP_1 : VO_STOP_0;
     int nw = 0, res = 0;
-    int *ws = ivar_write_ids(nt, iv, &nw);
+    int *ws = ivar_owner_write_ids(c, iv, own, &nw);
     for (int i = 0; i < nw && !res; i++)
       if (vo_walk_node(w, nt_ref(nt, ws[i], "value"), depth + 1)) res = 1;
     free(ws);
@@ -1926,6 +2092,14 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
   return vo_walk_run(c, &cfg, node, c);
 }
 
+/* (a builtin's Method wrapper, `def __bam_N(__bam_r, __bam_a) = __bam_r[__bam_a]`: its boxed argument is whatever a
+   `.call` of the Method passes, which no write in the program shows) */
+static int bam_boxed_arg(Compiler *c, int node) {
+  const char *vn = comp_ntype(c, node) == TY_POLY ? nt_str(c->nt, node, "name") : NULL;
+  if (!vn || strncmp(vn, "__bam_a", 7) != 0) return 0;
+  const Scope *s = comp_scope_of(c, node);
+  return s && s->def_node >= 0 && nt_str(c->nt, s->def_node, "bam_sym") != NULL;
+}
 /* Can node's value be a Range, by its form: a Range-typed value, a read of
    a slot one was written into, an arm of a conditional, or a call of a
    method whose value can be one (Scope.ret_range)? Read through VoWalk
@@ -1940,7 +2114,7 @@ int value_may_be_range(Compiler *c, int node) {
   case NK_RangeNode:
     return 1;
   case NK_LocalVariableReadNode:
-    return local_range_held(c, node);
+    return local_range_held(c, node) || bam_boxed_arg(c, node);
   case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_InterpolatedStringNode:
   case NK_SymbolNode: case NK_InterpolatedSymbolNode: case NK_NilNode: case NK_TrueNode:
   case NK_FalseNode: case NK_ArrayNode: case NK_HashNode: case NK_SelfNode:
@@ -4746,6 +4920,7 @@ void comp_freeze_top_level_names(Compiler *c) {
   (void)const_top_level_names(c->nt);
   g_top_names.settled = 1;
 }
+void comp_thaw_top_level_names(void) { g_top_names.settled = 0; }
 static const char *const wellknown[] = {
     "Object", "BasicObject", "Kernel", "Module", "Class", "Array", "Hash",
     "String", "Integer", "Float", "Symbol", "Regexp", "Range", "NilClass",
@@ -5320,7 +5495,7 @@ static const char *resolve_alias_side(Compiler *c, int class_id, const char *nam
       /* on the class side, a module the class extends brings its instance
          aliases as the class's own -- behind the class methods the class
          defines itself, which its singleton class answers first */
-      if (sg == 1 && !next && call_target(c, -1, cid, name, CT_OWN | CT_CMETHOD, NULL) >= 0) break;
+      if (sg == 1 && !next && cplan_table_method(c, cid, name, CT_OWN | CT_CMETHOD) >= 0) break;
       for (int e = 0; sg == 1 && !next && e < ci->nextended_mods; e++) {
         int m = ci->extended_mods[e];
         if (m < 0 || m >= c->nclasses) continue;
@@ -8494,6 +8669,11 @@ int comp_new_receivers(Compiler *c, int own) {
   return n;
 }
 
+/* Does the program redefine Proc#call? The paths that run a proc's body
+   without sending `call` (a spliced block parameter, a boxed proc's native
+   arm, `&:call`) must then send it. A `def` in a reopened Proc is Object's
+   guarded method by now (desugar_builtin_reopen_methods, mo_guard); a
+   prepended module's stands in class Proc itself. */
 /* Does super id, Class#new (comp_super_is_class_new), answer a boxed value?
    Where a class below it can receive the call (comp_new_receivers), it
    answers an instance of that class, which an object of the method's class
@@ -8601,7 +8781,19 @@ int comp_scope_may_run(Compiler *c, int s) {
    define_method of a parameter's name was refused. */
 int comp_scope_only_miscalled(const Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  return sc->reachable && sc->reach_miscalled && !sc->reach_called;
+  return sc->reachable && sc->reach_miscalled && !sc->reach_called && !sc->reach_sent;
+}
+
+/* Is scope s reached only by guesses: the arms of a send, or of a Method,
+   whose name is known only at run time, and for a class method the calls on
+   a receiver nothing is known of (cr_recv_unknown)? Each names every method
+   it could be, so it is no sign that the program calls this one: a String's
+   `v.send(n)` in a program that spells :method has an arm for each method of
+   the program, a class's `def self.column(name)` macro among them, and
+   `t.column :data` in a stored block lists that macro beside a table's. */
+int comp_scope_only_sent(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return sc->reachable && sc->reach_sent && !sc->reach_called;
 }
 
 /* Is `name` the name of a hidden copy of the given kind? A SHADOW_PREP name is

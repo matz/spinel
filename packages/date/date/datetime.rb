@@ -36,6 +36,7 @@ class DateTime < Date
     # A fractional day/hour/minute is only allowed as the last argument given;
     # if a smaller unit was also supplied, the C extension rejects the fraction.
     # These checks run before the date-validity check, as in the C extension.
+    day_v    = day
     day_r    = day.to_r
     day_frac = day_r - day_r.floor
     hour_r0  = hour.to_r
@@ -51,21 +52,11 @@ class DateTime < Date
     jd = self.class.__send__(:internal_valid_civil?, year, month, day, start)
     raise Date::Error, "invalid date" unless jd
 
-    # Propagate fractions to smaller units
-    hour_r    = hour_r0 + day_frac * 24
-    hour_i    = hour_r.floor
-    hour_frac = hour_r - hour_i
-
-    minute_r    = minute_r0 + hour_frac * 60
-    minute_i    = minute_r.floor
-    minute_frac = minute_r - minute_i
-
-    second_r  = second.to_r + minute_frac * 60
-    sec_i     = second_r.floor
-    sec_f     = second_r - sec_i
-    jd, hour, minute, sec_i = self.class.__send__(:_normalize_hms, jd, hour_i, minute_i, sec_i)
+    float = day_v.is_a?(Float) || hour.is_a?(Float) || minute.is_a?(Float) || second.is_a?(Float)
+    jd, hour, minute, sec_i, sec_f = self.class.__send__(:_fold_time, jd, day_v, hour, minute, second)
 
     _init_datetime(jd, hour, minute, sec_i, sec_f, of_sec, start)
+    _from_float(float)
   end
 
   # ---------------------------------------------------------------------------
@@ -145,6 +136,9 @@ class DateTime < Date
 
   private def exact_ajd
     Rational(@jd) + day_fraction - offset - 0.5r
+  rescue RangeError
+    raise unless @from_float
+    self.class.__send__(:near_rational, utc_parts[0], _utc_time - 0.5)
   end
 
   private def utc_parts
@@ -160,16 +154,33 @@ class DateTime < Date
   # CRuby has it): the construction they come down to is here, from the day
   # number and the time of day.
   private def _plus_days(n)
-    self.class.__send__(:_new_dt_from_jd_time, @jd + n, @hour, @min, @sec, @sec_fraction, @of, @start)
+    date = self.class.__send__(:_new_dt_from_jd_time, @jd + n, @hour, @min, @sec, @sec_fraction, @of, @start)
+    date.__send__(:_from_float, true) if @from_float
+    date
+  end
+
+  private def utc_nanos
+    _, seconds, fraction = utc_parts
+    return if 1_000_000_000 % fraction.denominator != 0
+    seconds * 1_000_000_000 + fraction.numerator * (1_000_000_000 / fraction.denominator)
   end
 
   private def _plus_fraction(r)
     whole, partial = (r * 86400).divmod(1)
-    carry, fraction = (@sec_fraction + partial).divmod(1)
+    remaining = 1 - @sec_fraction
+    if partial >= remaining
+      carry = 1
+      fraction = partial - remaining
+    else
+      carry = 0
+      fraction = @sec_fraction + partial
+    end
     day_carry, seconds = (@hour * 3600 + @min * 60 + @sec + whole + carry).divmod(86400)
     h, seconds = seconds.divmod(3600)
     m, s = seconds.divmod(60)
-    self.class.__send__(:_new_dt_from_jd_time, @jd + day_carry, h, m, s, fraction, @of, @start)
+    date = self.class.__send__(:_new_dt_from_jd_time, @jd + day_carry, h, m, s, fraction, @of, @start)
+    date.__send__(:_from_float, true) if @from_float
+    date
   end
 
   # call-seq:
@@ -185,7 +196,9 @@ class DateTime < Date
   # See argument {start}[rdoc-ref:language/calendars.rdoc@Argument+start].
   def new_start(start = Date::ITALY)
     start = self.class.__send__(:validated_start, start)
-    self.class.__send__(:_new_dt_from_jd_time, @jd, @hour, @min, @sec, @sec_fraction, @of, start)
+    date = self.class.__send__(:_new_dt_from_jd_time, @jd, @hour, @min, @sec, @sec_fraction, @of, start)
+    date.__send__(:_from_float, true) if @from_float
+    date
   end
 
   # call-seq:
@@ -204,7 +217,9 @@ class DateTime < Date
     days, rem = total.divmod(86400)
     h, rem = rem.divmod(3600)
     m, s = rem.divmod(60)
-    self.class.__send__(:_new_dt_from_jd_time, @jd + days, h, m, s, @sec_fraction, of_sec, @start)
+    date = self.class.__send__(:_new_dt_from_jd_time, @jd + days, h, m, s, @sec_fraction, of_sec, @start)
+    date.__send__(:_from_float, true) if @from_float
+    date
   end
 
   # ---------------------------------------------------------------------------
@@ -411,8 +426,7 @@ class DateTime < Date
     # df hold the UTC instant (local time minus the offset), and sf is the
     # sub-second part scaled to nanoseconds, kept as an Integer when whole.
     jd_carry, df = (@hour * 3600 + @min * 60 + @sec - @of).divmod(86400)
-    sf = @sec_fraction * 1_000_000_000
-    sf = sf.numerator if sf.denominator == 1
+    sf = _dumped_nanos(@sec_fraction * 1_000_000_000)
     nth, jd = (@jd + jd_carry).divmod(CM_PERIOD)
     [nth, jd, df, sf, @of, @start]
   end
@@ -453,6 +467,7 @@ class DateTime < Date
       s  = local_df % 60
       sf_r = sf.is_a?(Rational) ? (sf / 1_000_000_000) : Rational(sf.to_i, 1_000_000_000)
       _init_datetime(jd, h, m, s, sf_r, of, sg)
+      _loaded_nanos(sf)
     else
       raise TypeError, "invalid marshal data"
     end
@@ -575,7 +590,7 @@ class DateTime < Date
       jd_i = jd_r.floor
       _check_time_fractions(jd_r - jd_i, hour, minute, second,
                             hour_given, minute_given, second_given)
-      _build_dt_folded(jd_i, jd_r - jd_i, hour, minute, second, of_sec, validated_start(start))
+      _build_dt_folded(jd_i, jd, hour, minute, second, of_sec, validated_start(start))
     end
 
     # call-seq:
@@ -606,7 +621,7 @@ class DateTime < Date
       start = validated_start(start)
       jd_v = internal_valid_ordinal?(Integer(year), yday_i, start)
       raise Date::Error, "invalid date" unless jd_v
-      _build_dt_folded(jd_v, yday_r - yday_i, hour, minute, second, of_sec, start)
+      _build_dt_folded(jd_v, yday, hour, minute, second, of_sec, start)
     end
 
     # call-seq:
@@ -638,7 +653,7 @@ class DateTime < Date
       start = validated_start(start)
       jd_v = internal_valid_commercial?(Integer(cwyear), Integer(cweek), cwday_i, start)
       raise Date::Error, "invalid date" unless jd_v
-      _build_dt_folded(jd_v, cwday_r - cwday_i, hour, minute, second, of_sec, start)
+      _build_dt_folded(jd_v, cwday, hour, minute, second, of_sec, start)
     end
 
     # call-seq:
@@ -667,11 +682,14 @@ class DateTime < Date
     # After normalization, validate ranges and raise Date::Error if out of range.
     # 24:00:00 is valid (normalizes to next day 00:00:00).
     def _normalize_hms(jd, h, m, s)
+      _check_int(s)
+      _check_int(m)
+      _check_int(h)
       s += 60 if s < 0
       m += 60 if m < 0
       h += 24 if h < 0
-      raise Date::Error, "invalid date" if s >= 60
-      raise Date::Error, "invalid date" if m >= 60
+      raise Date::Error, "invalid date" if s >= 60 || s < 0
+      raise Date::Error, "invalid date" if m >= 60 || m < 0
       raise Date::Error, "invalid date" if h >  24 || h < 0
       raise Date::Error, "invalid date" if h == 24 && (m != 0 || s != 0)
       if h == 24
@@ -679,6 +697,11 @@ class DateTime < Date
         h = 0
       end
       [jd, h, m, s]
+    end
+
+    def _check_int(n)
+      return if n >= -2147483648 && n <= 2147483647
+      raise RangeError, "integer #{n} too #{n < 0 ? "small" : "big"} to convert to 'int'"
     end
 
     # Type-check the time-of-day arguments shared by jd/ordinal/commercial, in
@@ -700,21 +723,40 @@ class DateTime < Date
       raise Date::Error, "invalid fraction" if (mr - mr.floor) != 0 && second_given
     end
 
-    # Fold the fractional date part and the hour/minute/second into normalized
-    # time fields (a fraction cascades into the next smaller unit) and build.
-    def _build_dt_folded(jd_i, date_frac, hour, minute, second, of_sec, start)
-      hour_r   = hour.to_r + date_frac * 24
-      h_i      = hour_r.floor
-      minute_r = minute.to_r + (hour_r - h_i) * 60
-      m_i      = minute_r.floor
-      second_r = second.to_r + (minute_r - m_i) * 60
-      sec_i    = second_r.floor
-      sec_f    = second_r - sec_i
-      _new_dt_from_jd_time(jd_i, h_i, m_i, sec_i, sec_f, of_sec, start)
+    # The day number and time fields of a day (whose whole part is in jd
+    # already), an hour, a minute and a second. The fractions go down unit by
+    # unit, each into the next smaller one, and that of a Float is rounded to
+    # the nanosecond.
+    def _fold_time(jd, day, hour, minute, second)
+      if day.is_a?(Integer) && hour.is_a?(Integer) && minute.is_a?(Integer) && second.is_a?(Integer)
+        jd, h, m, s = _normalize_hms(jd, hour, minute, second)
+        return [jd, h, m, s, 0r]
+      end
+      hours = _unit_fraction(hour, 24) + _unit_fraction(day, 1) * 24
+      minutes = _unit_fraction(minute, 1440) + (hours - hours.floor) * 60
+      seconds = _unit_fraction(second, 86400) + (minutes - minutes.floor) * 60
+      jd, h, m, s = _normalize_hms(jd, hour.to_r.floor, minute.to_r.floor, second.to_r.floor)
+      days, secs = ((h + hours.floor) * 3600 + (m + minutes.floor) * 60 + s + seconds.floor).divmod(86400)
+      [jd + days, secs / 3600, secs % 3600 / 60, secs % 60, seconds - seconds.floor]
     end
 
-    private :_new_dt_from_jd_time, :_normalize_hms, :_check_hms_types,
-            :_check_time_fractions, :_build_dt_folded
+    # The fraction of v, a count of units of which a day has per_day.
+    def _unit_fraction(v, per_day)
+      return Rational(float_fraction_nanos((v - v.floor) / per_day), 86_400_000_000_000 / per_day) if v.is_a?(Float)
+      r = v.to_r
+      r - r.floor
+    end
+
+    def _build_dt_folded(jd_i, day, hour, minute, second, of_sec, start)
+      jd, h, m, s, sec_f = _fold_time(jd_i, day, hour, minute, second)
+      float = day.is_a?(Float) || hour.is_a?(Float) || minute.is_a?(Float) || second.is_a?(Float)
+      date = _new_dt_from_jd_time(jd, h, m, s, sec_f, of_sec, start)
+      date.__send__(:_from_float, float)
+      date
+    end
+
+    private :_new_dt_from_jd_time, :_normalize_hms, :_check_int, :_check_hms_types,
+            :_check_time_fractions, :_unit_fraction, :_fold_time, :_build_dt_folded
 
     # call-seq:
     #    DateTime.parse(string='-4712-01-01T00:00:00+00:00'[, comp=true[, start=Date::ITALY]], limit: 128)  ->  datetime

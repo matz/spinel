@@ -1520,6 +1520,8 @@ sp_Bigint *sp_bigint_div(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_add(sp_Bigint *a, sp_Bigint *b);
 sp_Bigint *sp_bigint_mul(sp_Bigint *a, sp_Bigint *b);
 int sp_bigint_cmp(sp_Bigint *a, sp_Bigint *b);
+/* Bignum <=> where a NULL is nil: 2 for nil against a number, 0 for nil against nil */
+static inline int sp_bigint_cmp_nilable(sp_Bigint *a, sp_Bigint *b) { if (!a || !b) return a == b ? 0 : 2; int c = sp_bigint_cmp(a, b); return (c > 0) - (c < 0); }
 char *sp_str_alloc_ext(size_t len);   /* non-inline sp_str_alloc; see sp_alloc.c */
 const char *sp_bigint_to_s(sp_Bigint *b);
 double sp_bigint_to_double(sp_Bigint *b);

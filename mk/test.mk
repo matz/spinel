@@ -1536,6 +1536,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	printf 'require "optparse"\np require "rbconfig"\np require "rubygems"\nputs RbConfig::CONFIG["host_os"].empty?\n' > "$$tmp/rbc.rb"; \
 	$(SPINEL) --strict-require "$$tmp/rbc.rb" -o "$$tmp/rbc" >"$$tmp/rbc.out" 2>&1 && [ "$$("$$tmp/rbc" | tr '\n' ' ')" = "false false false " ] || \
 	  { echo "cli-opts-test: FAIL (--strict-require refused rbconfig or rubygems, which the parser splices; optparse requires rbconfig, #9441)"; sed -n 1,3p "$$tmp/rbc.out"; ok=0; }; \
+	printf 'require "fileutils"\nputs FileUtils.chown(ARGV[0], ARGV[1], []).inspect\n' > "$$tmp/fuc.rb"; \
+	$(SPINEL) --strict-require "$$tmp/fuc.rb" -o "$$tmp/fuc" >"$$tmp/fuc.out" 2>&1 && [ "$$("$$tmp/fuc")" = "[]" ] || \
+	  { echo "cli-opts-test: FAIL (--strict-require refused FileUtils.chown, whose lookup of a name is etc's C)"; sed -n 1,3p "$$tmp/fuc.out"; ok=0; }; \
 	incs=""; i=0; while [ $$i -lt 70 ]; do mkdir -p "$$tmp/roots/r$$i"; incs="$$incs -I $$tmp/roots/r$$i"; i=$$((i + 1)); done; \
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \
@@ -1680,6 +1683,11 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/ffi_struct_header_type.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsh" >"$$tmp/r.out" 2>&1 || ! grep -q 'ffi_struct div_t.rem type mismatch' "$$tmp/r.out"; then \
 	  echo "reject-test: FAIL (ffi_struct field mismatch)"; head -5 "$$tmp/r.out"; ok=0; fi; \
+	t=test/reject/nilable_integer_aset_in_masgn.rb; \
+	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/r.c" >"$$tmp/r.out" 2>&1; then \
+	  echo "reject-test: FAIL (nilable_integer_aset_in_masgn compiled)"; ok=0; \
+	else grep -q "unsupported multiple assignment index target non-array/hash" "$$tmp/r.out" || \
+	  { echo "reject-test: FAIL (nilable_integer_aset_in_masgn rejected without saying why)"; head -5 "$$tmp/r.out"; ok=0; }; fi; \
 	t=test/reject/ffi_source_undeclared_call.rb; \
 	if $(SPINEL) "$$t" -o "$$tmp/fsu" >"$$tmp/r.out" 2>&1; then \
 	  echo "reject-test: FAIL (an ffi_source call to an undeclared function built)"; ok=0; \

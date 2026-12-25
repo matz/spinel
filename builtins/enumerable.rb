@@ -519,11 +519,11 @@ module Enumerable
 
   def each_with_index
     if block_given?
-      i = 0
+      # (counted ahead of the yield, whose answer is each's: kept in a local, it would be a value of every block)
+      i = -1
       each do |x|
-        r = yield x, i
         i += 1
-        r
+        yield x, i
       end
       # (an Enumerator's answers what its each answers, Enumerator#each_with_index)
       __enum_each_answer

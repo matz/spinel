@@ -1,0 +1,7 @@
+[[:key, :freeze]]
+-1
+#<Method: NilClass(Kernel)#clone(freeze: ...) <internal:kernel>:47>
+#<Method: NilClass(Kernel)#class() <internal:kernel>:18>
+#<Method: NilClass(Kernel)#frozen?() <internal:kernel>:67>
+["#<Method: Integer(Kernel)#class() <internal:kernel>:18>", "#<Method: String(Kernel)#class() <internal:kernel>:18>", "#<Method: Symbol(Kernel)#class() <internal:kernel>:18>"]
+#<Method: #<Class:String>(Kernel)#class() <internal:kernel>:18>

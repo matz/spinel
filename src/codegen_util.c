@@ -47,15 +47,17 @@ int defer_refusals(void) {
    runs it builds. g_deferred_diags counts the refusals a deferral took
    (one per deferred statement, method or check); the rest stop the build
    (codegen_program). */
-/* A define_method by a computed name in a method_added or singleton_method_added hook: the hook runs on each
-   def, and one that returns before the call defines nothing, so the refusal is the run's */
+/* A define_method by a computed name in a method_added or singleton_method_added hook: marked by the scope walk, or in
+   a copy of a module's method, which is a hook in the class that extends it */
 static int hook_define_method(const Compiler *c, int node) {
   if (!c || !c->nt || node < 0 || node >= c->node_cap || nt_int(c->nt, node, "define_method_name", 0) != 1) return 0;
+  if (nt_int(c->nt, node, "dm_hook", 0)) return 1;
   int sc = c->nscope[node];
   const char *nm = sc > 0 ? c->scopes[sc].name : NULL;
   return nm && c->scopes[sc].is_cmethod && (sp_streq(nm, "method_added") || sp_streq(nm, "singleton_method_added"));
 }
 int defer_refusals_at(const Compiler *c, int node) {
+  /* (an argument the compiler refuses defers the statement whole, as the call by itself does) */
   if (defer_refusals() || hook_define_method(c, node)) return 1;
   return c && c->nt && node >= 0 && nt_file_defers(c->nt, (int)nt_int(c->nt, node, "node_file", -1));
 }
@@ -1106,7 +1108,7 @@ static int builtin_call_keeps_objects(Compiler *c, int id) {
         !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
   }
   else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
-  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 0;
+  if (cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm)) return 0;
   int ac;
   const int *av = nt_call_args(nt, id, &ac);
   for (int i = 0; i < ac; i++)
@@ -1589,7 +1591,7 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   int recv = nt_ref(nt, id, "receiver");
   if (!op || recv < 0) return 0;
   if (nt_kind(nt, recv) != NK_YieldNode && nt_kind(nt, recv) != NK_CallNode) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (!yield_chain_block_unused((Compiler *)c, id)) return 0;
   if (comp_ntype_settled(c, id) != TY_POLY) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
@@ -2768,8 +2770,7 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
       NT_FOREACH_KIND(nt, wk, id) {
         HolderRef h;
         if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
-        int j = comp_cvar_index(&c->classes[h.cid], nt_str(nt, id, "name"));
-        if (j >= 0) set[h.cid][j] = 1;
+        if (h.idx >= 0) set[h.cid][h.idx] = 1;
       }
     }
     int cap = 0;
@@ -6092,7 +6093,7 @@ static int body_is_call_on_raise(Compiler *c, int mi) {
 }
 
 /* Does a class below mi's own define `nm`, which a self call in mi's class may dispatch to? */
-static int overridden_below(Compiler *c, int id, int mi, const char *nm) {
+int overridden_below(Compiler *c, int id, int mi, const char *nm) {
   int owner = c->scopes[mi].class_id;
   if (owner < 0) return 0;
   for (int ci = 0; ci < c->nclasses; ci++) {
@@ -8116,35 +8117,6 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
-/* Does module `em` reach `mod` through any chain of included or prepended
-   modules (cycle-safe, no fixed depth cap)? */
-static int mod_closure_reaches(Compiler *c, int em, int mod) {
-  if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
-  if (em == mod) return 1;
-  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-  int top = 0, hit = 0;
-  seen[em] = 1;
-  stk[top++] = em;
-  while (top > 0) {
-    int cur = stk[--top];
-    const ClassInfo *km = &c->classes[cur];
-    for (int i = 0; i < km->nincluded_mods; i++) {
-      int sub = km->included_mods[i];
-      if (sub == mod) { hit = 1; goto done; }
-      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
-    }
-    for (int i = 0; i < km->nprepended_mods; i++) {
-      int sub = km->prepended_mods[i];
-      if (sub == mod) { hit = 1; goto done; }
-      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
-    }
-  }
-done:
-  free(seen);
-  free(stk);
-  return hit;
-}
 /* Is program module `mod` brought into any class by a guarded (conditional or
    method-body) include or prepend (with a mixin_anc_cell)? */
 int module_has_guarded_mixin(Compiler *c, int mod) {
@@ -8157,7 +8129,7 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
       if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
       int em = elab_mixin_module(c, &mx[i]);
-      if (em >= 0 && mod_closure_reaches(c, em, mod)) return 1;
+      if (em >= 0 && cplan_mod_reaches(c, em, mod)) return 1;
     }
   }
   return 0;
@@ -8827,6 +8799,15 @@ int scope_refuses_keywords(Compiler *c, const Scope *m) {
    time spells the same through sp_raise_kw_error. */
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
   snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
+}
+/* Is the Symbol key of element `at` of the n keyword elements ELS given again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n) {
+  const char *kn = nt_str(nt, nt_ref(nt, els[at], "key"), "value");
+  for (int i = at + 1; kn && i < n; i++) {
+    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), kn)) return 1;
+  }
+  return 0;
 }
 /* Appends one name, already inspected, to such a list. */
 void kw_names_add(char *list, size_t n, int *count, const char *inspected) {

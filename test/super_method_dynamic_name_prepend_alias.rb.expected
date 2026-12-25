@@ -1,0 +1,8 @@
+[:hi, L, nil]
+[:greet, M, L]
+"L1"
+[:only_k, K, nil]
+:to_s
+[:fresh, Kernel]
+[:to_s, Kernel]
+[:a, nil]

@@ -226,15 +226,28 @@ module Psych
     # What libyaml's reader refuses anywhere in a document.
     CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/
 
+    # libyaml's reader validates the input one 16384-byte read at a time:
+    # bytes past that window are checked when the parser reaches them.
+    READ_AHEAD = 16384
+
     def initialize(src, file, resolver, aliases, symbolize_names)
       @kept = nil
       @file = file
-      src = normalize_breaks(src)
+      @raw = src
+      @raw_n = src.bytesize
+      @bom = src.bytesize >= 3 && src.getbyte(0) == 0xEF && src.getbyte(1) == 0xBB && src.getbyte(2) == 0xBF ? 3 : 0
+      @chunk_norm_ends = nil
+      @raw_chunk_end = @raw_n < READ_AHEAD ? @raw_n : READ_AHEAD
+      @raw_checked = check_utf8_from(0, @raw_chunk_end)
+      base = @bom > 0 ? src.byteslice(@bom, @raw_n - @bom) : src.dup
+      base = base.force_encoding(Encoding::UTF_8)
+      src = normalize_breaks(base)
+      @n = src.bytesize
+      @norm_valid_limit = @raw_n <= READ_AHEAD ? @n : norm_offset_at_raw(@raw_chunk_end)
       if src.valid_encoding? && src.match?(CONTROL_RE)
         raise SyntaxError.new(@file, 1, 1, 0, "control characters are not allowed", nil)
       end
       @s = src
-      @n = src.bytesize
       @i = 0
       @ls = 0
       @line = 0
@@ -248,6 +261,89 @@ module Psych
       @doc_count = 0
     end
 
+    # libyaml's reader accepts only UTF-8 input (a binary string included),
+    # before the scanner runs: the first malformed sequence is a SyntaxError
+    # at the reader's mark (line 1, column 1) carrying the byte's offset.
+    # Validate from `start` through `target`; a sequence beginning before
+    # `target` is checked whole even if it ends past the window.
+    def check_utf8_from(start, target)
+      n = @raw_n
+      i = start
+      while i < target
+        b = @raw.getbyte(i)
+        if b < 0x80
+          i += 1
+          next
+        end
+        if b < 0xC0
+          utf8_error(i, "invalid leading UTF-8 octet")
+        elsif b < 0xE0
+          width = 2
+          min = 0x80
+          value = b & 0x1F
+        elsif b < 0xF0
+          width = 3
+          min = 0x800
+          value = b & 0x0F
+        elsif b < 0xF8
+          width = 4
+          min = 0x10000
+          value = b & 0x07
+        else
+          utf8_error(i, "invalid leading UTF-8 octet")
+        end
+        j = i + 1
+        k = 1
+        while k < width
+          if j >= n
+            utf8_error(i, "incomplete UTF-8 octet sequence")
+          end
+          c = @raw.getbyte(j)
+          if c < 0x80 || c > 0xBF
+            utf8_error(j, "invalid trailing UTF-8 octet")
+          end
+          value = (value << 6) | (c & 0x3F)
+          j += 1
+          k += 1
+        end
+        if value < min
+          utf8_error(i, "invalid length of a UTF-8 sequence")
+        end
+        if (value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF
+          utf8_error(i, "invalid Unicode character")
+        end
+        i = j
+      end
+      i
+    end
+
+    def utf8_error(offset, problem)
+      raise SyntaxError.new(@file, 1, 1, offset, problem, nil)
+    end
+
+    # The normalized offset of the raw byte boundary `r`, or @n at the end.
+    # With no unusual line breaks the source maps byte for byte (past BOM).
+    def norm_offset_at_raw(r)
+      return @n if r >= @raw_n
+      if @chunk_norm_ends.nil?
+        v = r - @bom
+        return v < 0 ? 0 : (v > @n ? @n : v)
+      end
+      v = @chunk_norm_ends[r / READ_AHEAD]
+      v.nil? ? @n : v
+    end
+
+    # Extend reader validation to the next window once the parser reaches
+    # the end of what the reader has already consumed.
+    def ensure_valid(pos)
+      while pos >= @norm_valid_limit && @raw_checked < @raw_n
+        @raw_chunk_end += READ_AHEAD
+        target = @raw_chunk_end < @raw_n ? @raw_chunk_end : @raw_n
+        @raw_checked = check_utf8_from(@raw_checked, target)
+        @norm_valid_limit = target >= @raw_n ? @n : norm_offset_at_raw(target)
+      end
+    end
+
     # The line breaks, as libyaml's YAML 1.1 reading has them: CR LF, CR,
     # LF and U+0085 are one newline each, and U+2028 and U+2029 are breaks
     # too, kept as themselves where a newline would be folded or copied.
@@ -258,19 +354,65 @@ module Psych
       unless src.include?("\r") || src.include?("\u0085") || src.include?("\u2028") || src.include?("\u2029")
         return src
       end
-      s = src.gsub("\r\n", "\n").gsub("\r", "\n").gsub("\u0085", "\n")
-      return s unless s.include?("\u2028") || s.include?("\u2029")
+      n = src.bytesize
       out = +""
-      kept = {}
-      s.each_char do |ch|
-        if ch == "\u2028" || ch == "\u2029"
-          kept[out.bytesize] = ch
-          out << "\r"
+      kept = nil
+      ends = []
+      i = 0
+      next_b = READ_AHEAD
+      while i < n
+        b = src.getbyte(i)
+        tok_len = 0
+        tok_out = nil
+        tok_kept = nil
+        if b == 13
+          tok_len = i + 1 < n && src.getbyte(i + 1) == 10 ? 2 : 1
+          tok_out = "\n"
+        elsif b == 10
+          tok_len = 1
+          tok_out = "\n"
+        elsif b == 0xC2 && i + 1 < n && src.getbyte(i + 1) == 0x85
+          tok_len = 2
+          tok_out = "\n"
+        elsif b == 0xE2 && i + 2 < n && src.getbyte(i + 1) == 0x80 && (src.getbyte(i + 2) == 0xA8 || src.getbyte(i + 2) == 0xA9)
+          tok_len = 3
+          tok_out = "\r"
+          tok_kept = src.byteslice(i, 3)
+        end
+        if tok_len == 0
+          start = i
+          i += 1
+          while i < n
+            c = src.getbyte(i)
+            break if c == 13 || c == 10 ||
+                     (c == 0xC2 && i + 1 < n && src.getbyte(i + 1) == 0x85) ||
+                     (c == 0xE2 && i + 2 < n && src.getbyte(i + 1) == 0x80 && (src.getbyte(i + 2) == 0xA8 || src.getbyte(i + 2) == 0xA9))
+            i += 1
+          end
+          seg_start = @bom + start
+          seg_end = @bom + i
+          while next_b < @raw_n && next_b <= seg_end
+            ends[next_b / READ_AHEAD] = out.bytesize + (next_b - seg_start) if next_b >= seg_start
+            next_b += READ_AHEAD
+          end
+          out << src.byteslice(start, i - start)
         else
-          out << ch
+          raw_start = @bom + i
+          raw_end = raw_start + tok_len
+          if tok_kept
+            kept = {} if kept.nil?
+            kept[out.bytesize] = tok_kept
+          end
+          out << tok_out
+          while next_b < @raw_n && next_b <= raw_end
+            ends[next_b / READ_AHEAD] = out.bytesize if next_b > raw_start
+            next_b += READ_AHEAD
+          end
+          i += tok_len
         end
       end
       @kept = kept
+      @chunk_norm_ends = ends
       out
     end
 
@@ -294,8 +436,21 @@ module Psych
     # ---- the cursor ----
 
     def byte(o = 0)
-      j = @i + o
-      j < @n ? @s.getbyte(j) : 0
+      peek(@i + o)
+    end
+
+    def peek(j)
+      return 0 if j < 0 || j >= @n
+      ensure_valid(j) if j >= @norm_valid_limit
+      @s.getbyte(j)
+    end
+
+    def slice_at(off, len)
+      return @s.byteslice(off, len) if len <= 0
+      last = off + len - 1
+      last = @n - 1 if last >= @n
+      ensure_valid(last) if last >= 0 && last >= @norm_valid_limit
+      @s.byteslice(off, len)
     end
 
     def col
@@ -313,7 +468,7 @@ module Psych
 
     def eol?
       b = byte
-      b == 10 || b == 13 || b == 0 || (b == 35 && (@i == 0 || ws_byte?(@s.getbyte(@i - 1))))
+      b == 10 || b == 13 || b == 0 || (b == 35 && (@i == 0 || ws_byte?(peek(@i - 1))))
     end
 
     def ws_byte?(b)
@@ -391,12 +546,12 @@ module Psych
       if @i == start + 1 || !(blank_at?(0) || b == 58 || b == 63 || b == 44 || b == 93 || b == 125 || b == 37 || b == 64 || b == 96)
         error("did not find expected alphabetic or numeric character", "while scanning #{what}", @line, start_col)
       end
-      @s.byteslice(start + 1, @i - start - 1)
+      slice_at(start + 1, @i - start - 1)
     end
 
     def doc_marker?
       return false unless col == 0
-      three = @s.byteslice(@i, 3)
+      three = slice_at(@i, 3)
       (three == "---" || three == "...") && blank_at?(3)
     end
 
@@ -412,11 +567,11 @@ module Psych
       while byte == 37 && col == 0  # %YAML / %TAG directives
         start = @i
         @i += 1 until eof? || byte == 10 || byte == 13
-        check_directive(@s.byteslice(start, @i - start))
+        check_directive(slice_at(start, @i - start))
         directives = true
         skip_to_content
       end
-      if col == 0 && @s.byteslice(@i, 3) == "---" && blank_at?(3)
+      if col == 0 && slice_at(@i, 3) == "---" && blank_at?(3)
         @i += 3
         skip_space
         if eol?
@@ -546,7 +701,7 @@ module Psych
       while byte == 38 || byte == 33
         start = @i
         skip_property(true)
-        word = @s.byteslice(start, @i - start)
+        word = slice_at(start, @i - start)
         if word.start_with?("&")
           @i = start
           anchor = anchor_name("an anchor")
@@ -648,7 +803,7 @@ module Psych
       when 33
         if byte(1) == 60
           skip_property(true)
-          error("did not find the expected '>'", "while scanning a tag") unless @s.getbyte(@i - 1) == 62
+          error("did not find the expected '>'", "while scanning a tag") unless peek(@i - 1) == 62
         end
       when 124, 62
         error("did not find expected comment or line break", "while scanning a block scalar") unless block_header_here?
@@ -658,7 +813,10 @@ module Psych
 
     # Whether the `|` or `>` here has only its indicators and a comment after it.
     def block_header_here?
-      @s.byteslice(@i + 1, @n - @i - 1).match?(/\A(?:[-+][1-9]?|[1-9][-+]?)?(?:[ \t]*(?:#[^\r\n]*)?)(?:[\r\n]|\z)/)
+      j = @i + 1
+      j += 1 while j < @n && peek(j) != 10 && peek(j) != 13
+      len = j < @n ? j - @i : @n - @i - 1
+      slice_at(@i + 1, len).match?(/\A(?:[-+][1-9]?|[1-9][-+]?)?(?:[ \t]*(?:#[^\r\n]*)?)(?:[\r\n]|\z)/)
     end
 
     # Whether the flow collection here ends on its line with a `:` after it.
@@ -668,7 +826,7 @@ module Psych
       depth = 0
       start = true   # (a quote is one only where a token starts)
       while j < @n
-        b = @s.getbyte(j)
+        b = peek(j)
         return false if b == 10 || b == 13
         if start && (b == 34 || b == 39)
           j = quoted_end(j)
@@ -681,11 +839,11 @@ module Psych
           depth -= 1
           if depth == 0
             j += 1
-            j += 1 while j < @n && (@s.getbyte(j) == 32 || @s.getbyte(j) == 9)
-            return j < @n && @s.getbyte(j) == 58 && blank_byte_at?(j + 1)
+            j += 1 while j < @n && (peek(j) == 32 || peek(j) == 9)
+            return j < @n && peek(j) == 58 && blank_byte_at?(j + 1)
           end
           start = false
-        elsif b == 35 && ws_byte?(@s.getbyte(j - 1))
+        elsif b == 35 && ws_byte?(peek(j - 1))
           return false
         else
           start = b == 32 || b == 9 || b == 44 || b == 58
@@ -909,14 +1067,14 @@ module Psych
         j = quoted_end(j)
         return false if j < 0
         j += 1
-        j += 1 while j < @n && (@s.getbyte(j) == 32 || @s.getbyte(j) == 9)
-        return j < @n && @s.getbyte(j) == 58 && blank_byte_at?(j + 1)
+        j += 1 while j < @n && (peek(j) == 32 || peek(j) == 9)
+        return j < @n && peek(j) == 58 && blank_byte_at?(j + 1)
       end
       return false if b == 91 || b == 123 || b == 124 || b == 62 || b == 35
       while j < @n
-        bj = @s.getbyte(j)
+        bj = peek(j)
         return false if bj == 10 || bj == 13
-        return false if bj == 35 && j > @i && ws_byte?(@s.getbyte(j - 1))
+        return false if bj == 35 && j > @i && ws_byte?(peek(j - 1))
         return true if bj == 58 && blank_byte_at?(j + 1)
         j += 1
       end
@@ -925,19 +1083,19 @@ module Psych
 
     def blank_byte_at?(j)
       return true if j >= @n
-      b = @s.getbyte(j)
+      b = peek(j)
       b == 32 || b == 9 || b == 10 || b == 13
     end
 
     # The offset of a quoted scalar's closing quote on its own line, or -1.
     def quoted_end(j)
-      q = @s.getbyte(j)
+      q = peek(j)
       j += 1
       while j < @n
-        b = @s.getbyte(j)
+        b = peek(j)
         return -1 if b == 10 || b == 13
         if q == 39 && b == 39
-          return j unless j + 1 < @n && @s.getbyte(j + 1) == 39
+          return j unless j + 1 < @n && peek(j + 1) == 39
           j += 2
           next
         end
@@ -983,7 +1141,7 @@ module Psych
           while byte == 33 || byte == 38
             start = @i
             skip_property(false)
-            word = @s.byteslice(start, @i - start)
+            word = slice_at(start, @i - start)
             if word.start_with?("&")
               @i = start
               key_anchor = anchor_name("an anchor")
@@ -1138,7 +1296,7 @@ module Psych
         break if b == 58 && blank_at?(1)
         @i += 1
       end
-      @s.byteslice(start, @i - start).rstrip
+      slice_at(start, @i - start).rstrip
     end
 
     # A plain scalar in block context, folded over its continuation lines:
@@ -1203,14 +1361,14 @@ module Psych
       loop do
         b = byte
         break if b == 10 || b == 13 || b == 0
-        break if b == 35 && @i > start && ws_byte?(@s.getbyte(@i - 1))
+        break if b == 35 && @i > start && ws_byte?(peek(@i - 1))
         if b == 58 && blank_at?(1)
           error("mapping values are not allowed in this context") if inline
           break
         end
         @i += 1
       end
-      @s.byteslice(start, @i - start).rstrip
+      slice_at(start, @i - start).rstrip
     end
 
     def resolve_plain(text)
@@ -1268,7 +1426,7 @@ module Psych
       ws_start = @i
       @i += 1 while byte == 32 || byte == 9
       unless byte == 10 || byte == 13
-        out << @s.byteslice(ws_start, @i - ws_start)
+        out << slice_at(ws_start, @i - ws_start)
         return
       end
       lead = break_text
@@ -1286,7 +1444,7 @@ module Psych
     def read_char
       b = byte
       len = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4
-      c = @s.byteslice(@i, len)
+      c = slice_at(@i, len)
       @i += len
       c
     end
@@ -1298,12 +1456,12 @@ module Psych
 
     def escape(start_line, start_col)
       @i += 1
-      c = @s.byteslice(@i, 1)
+      c = slice_at(@i, 1)
       @i += 1
       return ESCAPES[c] if ESCAPES.key?(c)
       width = c == "x" ? 2 : c == "u" ? 4 : c == "U" ? 8 : 0
       error("found unknown escape character", "while parsing a quoted scalar", start_line, start_col) if width == 0
-      hex = @s.byteslice(@i, width)
+      hex = slice_at(@i, width)
       error("did not find expected hexdecimal number", "while parsing a quoted scalar", start_line, start_col) unless hex.match?(/\A\h+\z/) && hex.bytesize == width
       @i += width
       [hex.to_i(16)].pack("U")
@@ -1378,7 +1536,7 @@ module Psych
         leading_blank = byte == 32 || byte == 9
         start = @i
         @i += 1 until eof? || byte == 10 || byte == 13
-        out << @s.byteslice(start, @i - start)
+        out << slice_at(start, @i - start)
         break if eof?
         leading_break = +break_text
         newline
@@ -1420,7 +1578,7 @@ module Psych
     # stream on the line after the last one when the text has no final break.
     def node_content_error
       line = @line
-      line += 1 if @n > 0 && @s.getbyte(@n - 1) != 10
+      line += 1 if @n > 0 && peek(@n - 1) != 10
       error("did not find expected node content", "while parsing a flow node", line, 0)
     end
 
@@ -1441,7 +1599,7 @@ module Psych
         while byte == 38 || byte == 33
           start = @i
           skip_property(true)
-          word = @s.byteslice(start, @i - start)
+          word = slice_at(start, @i - start)
           if word.start_with?("&")
             @i = start
             anchor = anchor_name("an anchor")
@@ -1504,10 +1662,10 @@ module Psych
             error("found unexpected ':'", "while scanning a plain scalar", @line, start_col)
           end
         end
-        break if b == 35 && @i > start && ws_byte?(@s.getbyte(@i - 1))
+        break if b == 35 && @i > start && ws_byte?(peek(@i - 1))
         @i += 1
       end
-      @s.byteslice(start, @i - start).strip
+      slice_at(start, @i - start).strip
     end
 
     # A `,`, a closing bracket, a `- ` or a `:` stands where a node has to be
@@ -1632,7 +1790,7 @@ module Psych
       raise TypeError, "no implicit conversion of #{yaml.nil? ? 'nil' : yaml.class} into String" unless yaml.respond_to?(:read)
       yaml = yaml.read
     end
-    yaml.start_with?("\uFEFF") ? yaml.byteslice(3, yaml.bytesize - 3) : yaml
+    yaml
   end
 
   def self.sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)

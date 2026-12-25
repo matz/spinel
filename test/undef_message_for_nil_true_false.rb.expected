@@ -1,0 +1,4 @@
+undefined method 'index' for nil
+undefined method 'index' for true
+undefined method 'index' for false
+1

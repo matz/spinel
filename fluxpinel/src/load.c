@@ -1928,19 +1928,24 @@ static void fx_require_exact(const char *path) {
 
 #undef FX_IS
 
-/* Whether the class or module k is one of a package of spinel or of lib/
-   of Fluxpinel: a native class, or one with a method from those files. */
+/* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
+static int fx_library_code(const pm_node_t *n) {
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  const char *path = fx_source_of(n)->real;
+  for (int d = 0; path && d < 3; d++)
+    if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+  return 0;
+}
+
+/* Whether the class or module k is one of those files: a native class, or
+   one with a method from there. */
 static int fx_library_class(const FxClass *k) {
   if (k->native) return 1;
   const FxMethodTable *tables[] = { &k->methods, &k->smethods };
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
   for (int t = 0; t < 2; t++)
     for (int i = 0; i < tables[t]->n; i++) {
       const FxMethod *m = tables[t]->items[i];
-      if (m->kind != FX_M_DEF || !m->def) continue;
-      const char *path = fx_source_of(&m->def->base)->real;
-      for (int d = 0; path && d < 3; d++)
-        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+      if (m->kind == FX_M_DEF && m->def && fx_library_code(&m->def->base)) return 1;
     }
   return 0;
 }

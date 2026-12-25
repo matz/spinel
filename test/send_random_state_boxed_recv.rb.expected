@@ -1,0 +1,6 @@
+true
+Integer
+true
+private method 'state' called for an instance of Random
+undefined method 'state' for an instance of Integer
+private method 'state' called for an instance of Random

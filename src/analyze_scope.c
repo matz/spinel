@@ -22,11 +22,7 @@
 static int forwarding_call_arity(Compiler *c, const char *mname) {
   const NodeTable *nt = c->nt;
   int maxarg = 0;
-  for (int id = 0; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k != NK_CallNode) continue;
-    const char *cn = nt_str(nt, id, "name");
-    if (!cn || !sp_streq(cn, mname)) continue;
+  for (int id = an_calls_named_first(c, mname); id >= 0; id = an_calls_named_next(id)) {
     int a = nt_ref(nt, id, "arguments");
     int an = 0; const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
     if (an == 0) continue;
@@ -184,10 +180,7 @@ void collect_def_params(Compiler *c, int def_id, Scope *s) {
          param named after each forwarded key lets the positional forward carry
          it (#1288). Collect the union of keys across the call sites. */
       const NodeTable *nt = c->nt;
-      for (int id = 0; id < nt->count; id++) {
-        NodeKind k = nt_kind(nt, id);
-        if (k != NK_CallNode || !nt_str(nt, id, "name") ||
-            !sp_streq(nt_str(nt, id, "name"), s->name)) continue;
+      for (int id = an_calls_named_first(c, s->name); id >= 0; id = an_calls_named_next(id)) {
         int an; const int *av = nt_call_args(nt, id, &an);
         if (nt_argv_kwh(nt, av, an) < 0) continue;
         add_kwhash_key_params(nt, s, av[an - 1]);
@@ -424,6 +417,8 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
   case NK_DefNode:
     return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
+    return 0;
+  case NK_ProgramNode:   /* (the program's last value, which nothing reads) */
     return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
     int pn = 0;
@@ -1824,6 +1819,12 @@ int module_reopen_class(Compiler *c) {
   int k = comp_core_class(c, CORE_MODULE);
   return k >= 0 && sp_streq(c->classes[k].name, "Module") && c->classes[k].enclosing_class < 0 ? k : -1;
 }
+/* Does the program's reopening of Class or of Module define instance method name, which every class value answers by? */
+int class_value_reopened(Compiler *c, const char *name) {
+  int r[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  for (int i = 0; i < 2; i++) if (r[i] >= 0 && call_target(c, -1, r[i], name, 0, NULL) >= 0) return 1;
+  return 0;
+}
 /* ...the class-side copy reopening k (the Class one or the Module one) holds of
    an instance method of Class, or of Module, which register_extends makes on it
    as on every class and module: name's, or -1. Not a `def self.x` of the
@@ -2516,11 +2517,8 @@ int an_user_method_reaches(Compiler *c, const char *name, int class_self) {
   int kinds = an_user_method_kinds(c, name);
   return (kinds & UDM_ANY_SELF) || (kinds & (class_self ? UDM_CLASS_SELF : UDM_INSTANCE_SELF));
 }
-/* Can an instance of program class cid be no module or class: cid is no
-   module, no reopened Object or BasicObject (whose methods every object,
-   a class too, has), and neither Module nor Class is on its chain, as a
-   class of it or as the superclass its root names? */
-static int an_instances_plain(Compiler *c, int cid) {
+/* See compiler.h. */
+int an_instances_plain(Compiler *c, int cid) {
   if (cid < 0 || cid >= c->nclasses || comp_class_is_module(c, &c->classes[cid]) ||
       (c->classes[cid].name && is_object_base_name(c->classes[cid].name)))
     return 0;
@@ -3471,6 +3469,80 @@ static void dm_keywords_to_def(Compiler *c, int id, const WalkCtx *w) {
   free(mname);
 }
 
+static int is_method_hook_name(const char *n) {
+  return n && (sp_streq(n, "method_added") || sp_streq(n, "singleton_method_added"));
+}
+/* "<class> <name>" where node n, a def or an alias, gives the class's singleton method `name`, from the class and
+   module headers around it; 0 where it gives none, or one of an object no header names */
+static int singleton_method_key(Compiler *c, const NodeTable *nt, const int *par, int n, const char *name, char *out, size_t cap) {
+  int on = nt_kind(nt, n) == NK_DefNode ? nt_ref(nt, n, "receiver") : -1, h = par[n], parts = 0;
+  const char *part[32];
+  while (h >= 0 && !nt_is_module_body_kind(nt_kind(nt, h))) {
+    if (nt_kind(nt, h) == NK_DefNode || nt_is_block_kind(nt_kind(nt, h))) return 0;
+    h = par[h];
+  }
+  if (h >= 0 && nt_kind(nt, h) == NK_SingletonClassNode) {
+    if (on >= 0) return 0;
+    on = nt_ref(nt, h, "expression");
+    h = par[h];
+  }
+  if (on < 0) return 0;
+  const char *k = nt_is_const_ref_kind(nt_kind(nt, on)) ? const_key_at(c, on) : NULL;
+  if (!k && nt_kind(nt, on) != NK_SelfNode) return 0;
+  for (; h >= 0; h = par[h]) {
+    NodeKind hk = nt_kind(nt, h);
+    if (hk == NK_DefNode || hk == NK_SingletonClassNode || nt_is_block_kind(hk)) return 0;
+    if (hk != NK_ClassNode && hk != NK_ModuleNode) continue;
+    const char *hn = const_key_at(c, nt_ref(nt, h, "constant_path"));
+    if (!hn || parts >= 31) return 0;
+    if (!parts && k && !sp_streq(k, hn)) part[parts++] = k;
+    part[parts++] = hn;
+  }
+  if (!parts && k) part[parts++] = k;
+  size_t at = 0;
+  for (int i = parts - 1; i >= 0; i--) {
+    int w = snprintf(out + at, cap - at, "%s%s", part[i], i ? "::" : " ");
+    if (w < 0 || (size_t)w >= cap - at) return 0;
+    at += (size_t)w;
+  }
+  return parts && (size_t)snprintf(out + at, cap - at, "%s", name) < cap - at;
+}
+/* The defs a class aliases as its method_added or singleton_method_added hook, by node (Compiler.hook_defs), filed
+   once, ahead of the clones the walk makes: a clone's calls were read in its original */
+static void hook_defs_build(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  c->hook_ndefs = nt->count;
+  SpStrIntMap hooks = { 0 };
+  const int *par = NULL;
+  char key[512];
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int to = nt_ref(nt, a, "new_name"), from = nt_ref(nt, a, "old_name");
+    const char *o = to >= 0 && from >= 0 && is_method_hook_name(nt_str(nt, to, "value")) ? nt_str(nt, from, "value") : NULL;
+    if (!o) continue;
+    if (!par) par = comp_parent_map(c);
+    if (singleton_method_key(c, nt, par, a, o, key, sizeof key)) sp_strint_put_copy(&hooks, key, 1, 64);
+  }
+  if (par) {
+    c->hook_defs = sp_xcalloc((size_t)nt->count + 1, 1);
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (dn && singleton_method_key(c, nt, par, d, dn, key, sizeof key) && sp_strint_get(&hooks, key, 0)) c->hook_defs[d] = 1;
+    }
+  }
+  sp_strint_free_owned(&hooks);
+}
+
+/* Is scope sc a method_added or singleton_method_added hook, by its name or by an alias in its class? The hook runs
+   on each def, and one that returns ahead of a define_method it cannot lower defines nothing */
+static int in_method_hook(Compiler *c, int sc) {
+  if (sc <= 0) return 0;
+  int d = c->scopes[sc].def_node, def = d >= 0 && nt_kind(c->nt, d) == NK_DefNode;
+  if ((c->scopes[sc].is_cmethod || (def && nt_ref(c->nt, d, "receiver") >= 0)) &&
+      is_method_hook_name(def ? nt_str(c->nt, d, "name") : c->scopes[sc].name)) return 1;
+  if (!def) return 0;
+  if (!c->hook_ndefs) hook_defs_build(c);
+  return c->hook_defs && d < c->hook_ndefs && c->hook_defs[d];
+}
 /* A define_method block that takes keywords and stays a block (one that reads a local of the code around it,
    which a def would not see, dm_keywords_to_def): its method scope takes positional parameters only, and the call
    sites bind keywords from a def's parameters, which it has not. Its keywords become a **rest of its own, and the
@@ -3890,10 +3962,15 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
       if (ac > 0 && (proc_ref || (nt_kind(c->nt, av[0]) != NK_SymbolNode && nt_kind(c->nt, av[0]) != NK_StringNode)) &&
           !an_user_method_reaches(c, dm_cn, scope_idx == 0 || c->scopes[scope_idx].is_cmethod)) {
         NodeTable *nt = (NodeTable *)c->nt;
-        int umk_kept = umk_edit_begin(c, id);
+        int hook = !proc_ref && in_method_hook(c, scope_idx), umk_kept = umk_edit_begin(c, id);
         int ds = detached_scope(c);
         file_detached(c, nt_ref(nt, id, "block"), ds, 0);
-        file_detached(c, an, ds, 0);
+        /* (in a method hook the call raises where it runs, after its arguments: they stay the method's) */
+        if (hook) {
+          nt_node_set_int(nt, id, "dm_hook", 1);
+          nt_node_set_ref(nt, id, "dm_held", an);
+        }
+        else file_detached(c, an, ds, 0);
         nt_node_set_int(nt, id, "define_method_name", proc_ref ? 2 : 1);
         /* what the call was, for a class-body macro whose body it is
            (ct_macro_form): its name, arguments and block */
@@ -7440,7 +7517,7 @@ static int alias_capture_earlier_def(Compiler *c, ClassInfo *cls,
    builtin, where it otherwise resolved to the reopen's own `first`. */
 static int alias_prim_class(const char *cn) {
   return cn && (sp_streq(cn, "String") || sp_streq(cn, "Integer") || sp_streq(cn, "Float") ||
-                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") ||
+                sp_streq(cn, "Symbol") || sp_streq(cn, "Time") || sp_streq(cn, "Proc") ||
                 sp_streq(cn, "Array") || sp_streq(cn, "Hash") || sp_streq(cn, "Range"));
 }
 /* Did the program define `od` in class cid -- a def, or an alias of that
@@ -11319,7 +11396,7 @@ static void check_builtin_subclasses(Compiler *c) {
    no class object stands for the anonymous class, so `superclass` and
    `ancestors` would name the wrong class (Base, Struct, Object) where CRuby
    answers the anonymous one. */
-static int anon_super_class(Compiler *c, int k) {
+int anon_super_class(Compiler *c, int k) {
   for (int x = k, g = 0; x >= 0 && x < c->nclasses && g < 256; x = c->classes[x].parent, g++) {
     int dn = c->classes[x].def_node;
     if (!class_def_is_class(c->nt, dn)) continue;
@@ -12639,7 +12716,13 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        "abc".size is 3): the module's copy is shadowed, unless an alias the
        module or the class makes of it names it */
     if (own < 0 && is_builtin_reopen_name(c->classes[ci].name) &&
-        builtin_method_known(c->classes[ci].name, src->name) &&
+        /* (Proc's `call`, `[]`, `===` and `yield` take any count, so they
+           are in no fixed-arity row) */
+        (builtin_method_known(c->classes[ci].name, src->name) ||
+         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object")) ||
+         /* (Regexp's and MatchData's are in the self facts alone) */
+         ((ci == comp_core_class(c, CORE_REGEXP) || ci == comp_core_class(c, CORE_MATCHDATA)) &&
+          builtin_instance_method_known(c->classes[ci].name, src->name))) &&
         !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;
@@ -17579,7 +17662,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
         const char *ivname = NULL;
         ivname = ivar_name_of(c->classes[mod_id].readers[r]);
         comp_ivar_intern(&c->classes[ci], ivname, IVS_INST);
-        comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
+        /* (one that is a method of its own is copied with the defs below) */
+        if (!elab_inst_attr_late(c, mod_id, c->classes[mod_id].readers[r])) comp_add_own_reader(&c->classes[ci], c->classes[mod_id].readers[r]);
       }
       /* (its aliases too, as methods of the module: an entry of the class's
          alias table would answer behind the class's own method) */
@@ -20476,7 +20560,10 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
       for (int a = k; a >= 0 && a < c->nclasses && !found; a = c->classes[a].parent)
         for (int j = 0; j < seeded.n && !found; j++)
           found = seeded.cls[j] == a && sp_streq(seeded.nm[j], ci->ivars[iv]);
-      if (!found || allocated_without(c, k, ci->ivars[iv])) nil_write_note(w, k, ci->ivars[iv]);
+      /* (written on some paths alone, `@v = 1..2 if on`, it is nil after the others: a Symbol's slot, made nil, needs
+         no box for it) */
+      if (!found || (ci->ivar_types[iv] != TY_SYMBOL && !new_sets_ivar(c, k, ci->ivars[iv])) || allocated_without(c, k, ci->ivars[iv]))
+        nil_write_note(w, k, ci->ivars[iv]);
     }
   }
   free(seeded.cls); free(seeded.nm);

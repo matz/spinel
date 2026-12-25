@@ -1,0 +1,21 @@
+"hi Regexp a a"
+[true, 1, true, true]
+/c/
+"c"
+[1, [], 2]
+[2, [3], 4]
+"e!"
+["f", 1]
+["hi Regexp g g", "hi Regexp h h"]
+"hi Regexp i i"
+true
+true
+true
+true
+"hi Regexp j j"
+"hi Regexp k k"
+"(?-mix:l)"
+true
+"(?-mix:i)"
+"M"
+"I"

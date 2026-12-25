@@ -1,0 +1,6 @@
+#<data B x="s", y=2>
+2
+#<data B x=3, y=:z>
+[4]
+#<struct S a=2.5, b="t">
+"t"

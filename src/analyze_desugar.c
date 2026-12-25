@@ -59116,11 +59116,17 @@ int desugar_super_method_missing(Compiler *c) {
   free(parent);
   return changed;
 }
-static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args) {
+/* (a block argument, `[1].each(&make_block)`: CRuby runs it and its to_proc after the arguments, before it finds
+   no method. The error's argument list carries it, `[args].itself(&expr)`, which runs it there and gives the list) */
+static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, const char *name, int args, int blk) {
   NodeTable *nt = (NodeTable *)c->nt;
   int list = fwd_new_node_like(nt, id, "ArrayNode"), n = 0;
   const int *items = args >= 0 ? nt_arr(nt, args, "arguments", &n) : NULL;
   nt_node_set_arr(nt, list, "elements", items, n);
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
+    list = fwd_new_call(nt, list, "itself", -1);
+    nt_node_set_ref(nt, list, "block", blk);
+  }
   int msg = fwd_new_node_like(nt, id, "StringNode");
   char text[256];
   snprintf(text, sizeof text, "undefined method '%s' for an instance of %s", name, cls);
@@ -61584,7 +61590,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (dispatch < 0 || hook_guard >= 0) {
         int er = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
         clones[ncl++] = er;
-        int missing = mm_builtin_raise(c, id, er, c->classes[str_class].name, nm, mm_copy(nt, a));
+        int missing = mm_builtin_raise(c, id, er, c->classes[str_class].name, nm, mm_copy(nt, a), mm_copy(nt, blk));
         dispatch = dispatch < 0 ? missing : mm_if_call(nt, id, hook_guard, dispatch, missing, NULL);
       }
       replacement = mm_if_call(nt, id, str_pred, dispatch, replacement, es < 0 ? &es : NULL);

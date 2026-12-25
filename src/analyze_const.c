@@ -1258,3 +1258,347 @@ int an_const_read_is_value(Compiler *c, int id) {
   if (!leaf || !c->classes[ci].name || !sp_streq(c->classes[ci].name, leaf)) return 1;
   return 0;
 }
+
+/* ---- a builtin class by a constant alias -------------------------------
+
+   `K = Range; K.new(1, 3)`: the passes and the emitters know a builtin's class methods by the class's written name,
+   so a call on K, and is_a? of K, are made the call on Range. Only where K is Range at the read whatever ran:
+
+     - the write is a plain statement of the top level or of a module or class body there, and the one thing in the
+       program that binds the name (a second write, `||=`, or `class K` leaves every read as written);
+     - the value is a builtin class, or an alias found the same way, and no body defines a constant of the class's name;
+     - the read comes after the write in the program's text, and names the constant from inside the body that
+       holds it, or by its path (`M::K`), or anywhere for one of the top level. */
+typedef struct { const char *holder; const char *cls; } BcaAlias;   /* the path of the body that holds it, "" the top level */
+typedef struct {
+  Compiler *c;
+  ANameIndex bound;    /* each binding of a constant, by its last name */
+  ANameIndex inner;    /* ...those that are no statement of a top level */
+  ANameIndex cand;     /* each write that may make an alias, by name: its index in alias */
+  BcaAlias *alias;     /* cls NULL until the walk reaches the write */
+  int changed, no_paths;
+  int stmt;            /* the last statement the walk entered that is no value of a def */
+  int def_body;        /* the body of the last def it entered */
+  char **path; int npath, path_cap;   /* the paths of the bodies the walk is inside, NULL one it cannot name */
+  char **kept; int nkept, kept_cap;   /* every path made, freed at the end: an alias names one as its holder */
+} Bca;
+
+/* the name a node binds as a constant, or NULL */
+static const char *bca_binds(const NodeTable *nt, int id) {
+  switch (nt_kind(nt, id)) {
+  case NK_ClassNode: case NK_ModuleNode: {
+    int p = nt_ref(nt, id, "constant_path");
+    return p >= 0 ? nt_str(nt, p, "name") : NULL;
+  }
+  case NK_ConstantWriteNode: case NK_ConstantOrWriteNode: case NK_ConstantAndWriteNode:
+  case NK_ConstantOperatorWriteNode: case NK_ConstantTargetNode: case NK_ConstantPathTargetNode:
+    return nt_str(nt, id, "name");
+  case NK_ConstantPathWriteNode: case NK_ConstantPathOrWriteNode: case NK_ConstantPathAndWriteNode:
+  case NK_ConstantPathOperatorWriteNode: {
+    int t = nt_ref(nt, id, "target");
+    return t >= 0 ? nt_str(nt, t, "name") : NULL;
+  }
+  default: return NULL;
+  }
+}
+
+/* Is nm a constant some builtin holds (File::SEPARATOR), which a class under that builtin reads ahead of the top
+   level's? */
+static int bca_scoped_name(const char *nm) {
+  const char *s;
+  for (int i = 0; (s = builtin_scoped_const_name_at(i)); i++) if (sp_streq(s, nm)) return 1;
+  return 0;
+}
+
+/* the method the call names, that of a literal `send` included, or NULL */
+static const char *bca_called(const NodeTable *nt, int id) {
+  const char *n = nt_str(nt, id, "name");
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (n && an > 0 && (sp_streq(n, "send") || sp_streq(n, "__send__") || sp_streq(n, "public_send"))) return an_literal_name(nt, av[0]);
+  return n;
+}
+
+/* Can the call bind or remove a constant the text does not show? */
+static int bca_hides_binding(const NodeTable *nt, int id) {
+  static const char *const names[] = { "const_set", "remove_const", "autoload", NULL };
+  static const char *const texts[] = { "eval", "class_eval", "module_eval", "instance_eval", NULL };
+  const char *n = bca_called(nt, id);
+  int an = 0;
+  nt_call_args(nt, id, &an);
+  if (!n) return 0;
+  for (int i = 0; names[i]; i++) if (sp_streq(n, names[i])) return 1;
+  for (int i = 0; an > 0 && texts[i]; i++) if (sp_streq(n, texts[i])) return 1;
+  return 0;
+}
+
+/* The path the reference spells (`A::B`), into buf; 0 for one that is no plain path. A leading `::` or `Object::` is
+   dropped. */
+static int bca_path(const NodeTable *nt, int id, char *buf, size_t n) {
+  const char *nm = id >= 0 ? nt_str(nt, id, "name") : NULL;
+  if (!nm) return 0;
+  int k = 0;
+  if (nt_kind(nt, id) == NK_ConstantPathNode) {
+    int p = nt_ref(nt, id, "parent");
+    const char *pn = p >= 0 && nt_kind(nt, p) == NK_ConstantReadNode ? nt_str(nt, p, "name") : NULL;
+    if (p >= 0 && !(pn && sp_streq(pn, "Object"))) {
+      if (!bca_path(nt, p, buf, n)) return 0;
+      k = (int)strlen(buf);
+      if ((size_t)k + 3 > n) return 0;
+      memcpy(buf + k, "::", 3);
+      k += 2;
+    }
+  }
+  else if (nt_kind(nt, id) != NK_ConstantReadNode) return 0;
+  return snprintf(buf + k, n - (size_t)k, "%s", nm) < (int)(n - (size_t)k);
+}
+
+static int bca_has(const ANameIndex *x, const char *nm) {
+  int i = ani_first(x, nm);
+  return i < x->n && sp_streq(x->e[i].name, nm);
+}
+
+/* The builtin class the reference names through an alias the walk has passed, or NULL. */
+static const char *bca_alias_of(Bca *b, int id) {
+  const NodeTable *nt = b->c->nt;
+  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NONE;
+  const char *nm = nt_is_const_ref_kind(k) ? nt_str(nt, id, "name") : NULL;
+  if (!nm) return NULL;
+  int i = ani_first(&b->cand, nm);
+  if (i >= b->cand.n || !sp_streq(b->cand.e[i].name, nm)) return NULL;
+  const BcaAlias *a = &b->alias[b->cand.e[i].v];
+  if (!a->cls) return NULL;
+  if (k == NK_ConstantReadNode) {
+    if (!*a->holder) return a->cls;
+    for (int p = 0; p < b->npath; p++) if (b->path[p] && sp_streq(b->path[p], a->holder)) return a->cls;
+    return NULL;
+  }
+  char buf[512];
+  if (b->no_paths || !bca_path(nt, id, buf, sizeof buf)) return NULL;
+  size_t h = strlen(a->holder);
+  if (!h) return sp_streq(buf, nm) ? a->cls : NULL;
+  if (strncmp(buf, a->holder, h) != 0 || strncmp(buf + h, "::", 2) != 0 || !sp_streq(buf + h + 2, nm)) return NULL;
+  char *sep = strstr(buf, "::");
+  *sep = 0;   /* the path's first name, read from anywhere, is the top level's */
+  return bca_has(&b->bound, buf) && !bca_has(&b->inner, buf) ? a->cls : NULL;
+}
+
+/* The builtin class a write's value names: by its own name, or through an alias */
+static const char *bca_value_class(Bca *b, int v) {
+  const NodeTable *nt = b->c->nt;
+  const char *al = bca_alias_of(b, v);
+  char buf[512];
+  if (al || !nt_is_const_ref_kind(v >= 0 ? nt_kind(nt, v) : NK_NONE) || !bca_path(nt, v, buf, sizeof buf)) return al;
+  return is_builtin_class_name(buf) && !strstr(buf, "::") && !bca_has(&b->inner, buf) ? nt_str(nt, v, "name") : NULL;
+}
+
+/* A statement of a class body every such body compiles with: a def, or a call of a word below on names written out. */
+static int bca_plain_body_stmt(const NodeTable *nt, int s) {
+  static const char *const words[] = { "attr_reader", "attr_writer", "attr_accessor", "private", "public", "protected", NULL };
+  if (nt_kind(nt, s) == NK_DefNode) return nt_ref(nt, s, "receiver") < 0;
+  if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0) return 0;
+  const char *n = nt_str(nt, s, "name");
+  int an = 0, known = 0;
+  const int *av = nt_call_args(nt, s, &an);
+  for (int i = 0; n && words[i] && !known; i++) known = sp_streq(n, words[i]);
+  for (int i = 0; i < an; i++) if (nt_kind(nt, av[i]) != NK_SymbolNode && nt_kind(nt, av[i]) != NK_DefNode) return 0;
+  return known;
+}
+
+/* The last argument of a Struct.new: `keyword_init: true` or false */
+static int bca_keyword_init(const NodeTable *nt, int a) {
+  int n = 0; const int *el = nt_kind(nt, a) == NK_KeywordHashNode ? nt_arr(nt, a, "elements", &n) : NULL;
+  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return 0;
+  const char *k = an_literal_name(nt, nt_ref(nt, el[0], "key"));
+  int v = nt_ref(nt, el[0], "value");
+  NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  return k && sp_streq(k, "keyword_init") && (vk == NK_TrueNode || vk == NK_FalseNode);
+}
+
+/* Is constant sup a class that Class.new takes as written: Object, an exception, or one the program makes? */
+static int bca_superclass(Bca *b, int sup) {
+  const NodeTable *nt = b->c->nt;
+  const char *n = nt_str(nt, sup, "name");
+  if (!n) return 0;
+  int i = ani_first(&b->bound, n);
+  if (i >= b->bound.n || !sp_streq(b->bound.e[i].name, n))
+    return sp_streq(n, "Object") || sp_streq(n, "BasicObject") || is_builtin_exception_name(n);
+  int w = b->bound.e[i].v;
+  if (nt_kind(nt, w) == NK_ClassNode) return !is_builtin_class_name(n);
+  int v = nt_kind(nt, w) == NK_ConstantWriteNode ? nt_ref(nt, w, "value") : -1;
+  const char *m = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
+  int r = m ? nt_ref(nt, v, "receiver") : -1;
+  return r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && (sp_streq(m, "new") || sp_streq(m, "define"));
+}
+
+/* Does call id compile as a call on cls written out? A call that makes a class is read before the program runs: one
+   with a member, a superclass or a body known only then is refused, where on the alias it raises as it runs, so it is
+   left there. (Any other call that is refused is refused as it is emitted, and raises: emit_call_builtin_split_arm.) */
+static int bca_takes(Bca *b, int id, const char *cls, int stmt) {
+  const NodeTable *nt = b->c->nt;
+  int rec = sp_streq(cls, "Struct") || sp_streq(cls, "Data"), mod = sp_streq(cls, "Module");
+  if (sp_streq(cls, "Complex")) {   /* (rect and polar read their parts one by one) */
+    int cn = 0; const int *cv = nt_call_args(nt, id, &cn);
+    return cn > 0 && !nt_argv_has_splat(nt, cv, cn);
+  }
+  if (sp_streq(cls, "Range")) {     /* (nor does a Range hold a Hash written out) */
+    int rn = 0; const int *rv = nt_call_args(nt, id, &rn);
+    for (int i = 0; i < rn && i < 2; i++) if (nt_kind(nt, rv[i]) == NK_HashNode) return 0;
+    return 1;
+  }
+  if (!rec && !mod && !sp_streq(cls, "Class")) return 1;
+  const char *own = nt_str(nt, id, "name"), *n = bca_called(nt, id);
+  if (n && !sp_streq(n, sp_streq(cls, "Data") ? "define" : "new")) return 1;
+  if (n != own) return 0;   /* (through send, or by a name only the run knows) */
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an > 0 && sp_streq(cls, "Struct") && bca_keyword_init(nt, av[an - 1])) an--;
+  if (!rec && (mod ? an > 0 : an > 1)) return 0;
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(nt, av[i]);
+    if (rec ? k != NK_SymbolNode : !nt_is_const_ref_kind(k) || !bca_superclass(b, av[i])) return 0;
+  }
+  int blk = nt_ref(nt, id, "block");
+  if (blk < 0) return 1;
+  if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) return 0;
+  int body = nt_ref(nt, blk, "body"), sn = 0;
+  if (body < 0) return 1;
+  if (stmt || nt_kind(nt, body) != NK_StatementsNode) return 0;   /* (as a statement, its defs compile, called or not) */
+  const int *st = nt_arr(nt, body, "body", &sn);
+  for (int i = 0; i < sn; i++) if (!bca_plain_body_stmt(nt, st[i])) return 0;
+  return 1;
+}
+
+static void bca_retarget(Bca *b, int id) {
+  const char *cls = bca_alias_of(b, id);
+  NodeTable *nt = (NodeTable *)b->c->nt;
+  if (!cls) return;
+  if (nt_kind(nt, id) == NK_ConstantPathNode) {
+    nt_node_set_ref(nt, id, "parent", -1);
+    nt_node_set_type(nt, id, "ConstantReadNode");
+  }
+  nt_node_set_str(nt, id, "name", cls);
+  b->changed = 1;
+}
+
+/* The walk, in the program's order. plain: the node is a statement of the top level or of a class or module body
+   there, which runs once and whatever the run does. */
+static void bca_walk(Bca *b, int id, int plain) {
+  NodeTable *nt = (NodeTable *)b->c->nt;
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  int stmt = b->stmt == id;
+  if (k == NK_PreExecutionNode) return;   /* (BEGIN runs ahead of the write) */
+  int f = prog_ordered_load(b->c, id);
+  if (f >= 0) {   /* a required file's top level runs here, inside no body */
+    char **in = b->path;
+    int nin = b->npath, cap = b->path_cap;
+    b->path = NULL; b->npath = b->path_cap = 0;
+    bca_walk(b, nt_root(nt, f), plain);
+    free(b->path);
+    b->path = in; b->npath = nin; b->path_cap = cap;
+    return;
+  }
+  if (k == NK_ClassNode || k == NK_ModuleNode) {
+    int cp = nt_ref(nt, id, "constant_path");
+    const char *nm = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+    const char *up = b->npath ? b->path[b->npath - 1] : "";
+    bca_walk(b, nt_ref(nt, id, "superclass"), 0);
+    if (b->npath == b->path_cap) {
+      b->path_cap = b->path_cap ? b->path_cap * 2 : 8;
+      b->path = sp_xrealloc(b->path, (size_t)b->path_cap * sizeof *b->path);
+    }
+    char *path = NULL;
+    if (nm && up) {
+      size_t n = strlen(up) + strlen(nm) + 3;
+      path = sp_xmalloc(n);
+      snprintf(path, n, "%s%s%s", up, *up ? "::" : "", nm);
+      if (b->nkept == b->kept_cap) {
+        b->kept_cap = b->kept_cap ? b->kept_cap * 2 : 8;
+        b->kept = sp_xrealloc(b->kept, (size_t)b->kept_cap * sizeof *b->kept);
+      }
+      b->kept[b->nkept++] = path;
+    }
+    b->path[b->npath++] = path;
+    bca_walk(b, nt_ref(nt, id, "body"), plain && path);
+    b->npath--;
+  }
+  else {
+    int inner = plain && (k == NK_ProgramNode || k == NK_StatementsNode), last = -1;
+    if (k == NK_DefNode) b->def_body = nt_ref(nt, id, "body");
+    else if (k == NK_StatementsNode && id == b->def_body) {
+      int sn = 0; const int *st = nt_arr(nt, id, "body", &sn);
+      if (sn) last = st[sn - 1];
+    }
+    NtChildIter it = nt_children(nt, id);
+    for (int ch; nt_child_next(nt, &it, &ch); ) {
+      if (k == NK_StatementsNode && ch != last) b->stmt = ch;
+      bca_walk(b, ch, inner);
+    }
+  }
+  if (k == NK_ConstantWriteNode && plain) {
+    int i = ani_first(&b->cand, nt_str(nt, id, "name"));
+    if (i < b->cand.n && sp_streq(b->cand.e[i].name, nt_str(nt, id, "name"))) {
+      BcaAlias *a = &b->alias[b->cand.e[i].v];
+      a->cls = bca_value_class(b, nt_ref(nt, id, "value"));
+      a->holder = b->npath ? b->path[b->npath - 1] : "";
+    }
+  }
+  if (k != NK_CallNode) return;
+  /* (K.method(:m) is a run-time lookup on a class value, and refused at compile time on the class written; a module
+     mixed into the class stays refused, since a question the program asks ahead of it would be given its result after) */
+  static const char *const as_written[] = { "method", "public_method", "singleton_method", "include", "prepend", "extend", NULL };
+  const char *cn = nt_str(nt, id, "name"), *called = bca_called(nt, id);
+  const char *rc = bca_alias_of(b, nt_ref(nt, id, "receiver"));
+  if (cn && rc && !str_in(cn, as_written) && !(called && str_in(called, as_written)) && bca_takes(b, id, rc, stmt)) {
+    bca_retarget(b, nt_ref(nt, id, "receiver"));
+    if (nt_ref(nt, id, "block") < 0) nt_node_set_int(nt, id, "alias_recv", 1);
+  }
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  if (an == 1 && is_kind_query(cn)) bca_retarget(b, av[0]);
+}
+
+int desugar_builtin_class_alias_reads(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (v >= 0 && nt_is_const_ref_kind(nt_kind(nt, v))) n++;
+  }
+  if (!n) return 0;
+  Bca b = { .c = c, .stmt = -1, .def_body = -1 };
+  b.alias = sp_xcalloc((size_t)n, sizeof *b.alias);
+  int hidden = 0;
+  char *at_top = sp_xcalloc((size_t)nt->count, 1);
+  for (int r = 0; r < nt_nroots(nt); r++) {
+    int st = prog_root_stmts(c, r), tn = 0;
+    const int *tops = st >= 0 ? nt_arr(nt, st, "body", &tn) : NULL;
+    for (int i = 0; i < tn; i++) at_top[tops[i]] = 1;
+  }
+  for (int id = 0; id < nt->count && !hidden; id++) {
+    const char *nm = bca_binds(nt, id);
+    if (nm) ani_add(&b.bound, nm, id);
+    if (nm && !at_top[id]) ani_add(&b.inner, nm, id);
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    hidden = bca_hides_binding(nt, id);
+    const char *cn = bca_called(nt, id);
+    if (cn && sp_streq(cn, "private_constant")) b.no_paths = 1;
+  }
+  free(at_top);
+  ani_sort(&b.bound);
+  ani_sort(&b.inner);
+  n = 0;
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    const char *nm = nt_str(nt, w, "name");
+    if (!nm || v < 0 || !nt_is_const_ref_kind(nt_kind(nt, v))) continue;
+    int i = ani_first(&b.bound, nm);
+    if (i + 1 < b.bound.n && sp_streq(b.bound.e[i + 1].name, nm)) continue;
+    if (is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm) || bca_scoped_name(nm)) continue;
+    ani_add(&b.cand, nm, n++);
+  }
+  ani_sort(&b.cand);
+  if (!hidden && n) bca_walk(&b, nt->root_id, 1);
+  for (int i = 0; i < b.nkept; i++) free(b.kept[i]);
+  free(b.kept); free(b.path); free(b.alias);
+  ani_free(&b.bound); ani_free(&b.inner); ani_free(&b.cand);
+  return b.changed;
+}

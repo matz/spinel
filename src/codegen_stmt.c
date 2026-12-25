@@ -11270,10 +11270,14 @@ static int hc_node_ok(Compiler *c, int id, int stmt, HcRegion *r) {
       }
       int bb = nt_ref(nt, blk, "body"), bn = 0;
       const int *bs = bb >= 0 && nt_kind(nt, bb) == NK_StatementsNode ? nt_arr(nt, bb, "body", &bn) : NULL;
+      /* (a yield whose value is stored into a local only read where the
+         block's value is dropped hands a dropped value too: the store its
+         block ends with is in statement position) */
+      int ystmt = stmt || an_node_dropped(c, id);
       in_yield = 1;
       int ok = 1;
-      if (bs) for (int j = 0; j < bn && ok; j++) ok = hc_node_ok(c, bs[j], stmt || j < bn - 1, r);
-      else ok = hc_node_ok(c, bb, stmt, r);
+      if (bs) for (int j = 0; j < bn && ok; j++) ok = hc_node_ok(c, bs[j], ystmt || j < bn - 1, r);
+      else ok = hc_node_ok(c, bb, ystmt, r);
       in_yield = 0;
       if (!ok) return 0;
       break;
@@ -11830,13 +11834,36 @@ static int hc_counter_steps(Compiler *c, int prev, int body, const char *in, int
   int bn = 0;
   const int *bs = nt_arr(nt, body, "body", &bn);
   if (bn < 1) return 0;
-  int inc = bs[bn - 1];
-  if (nt_kind(nt, inc) != NK_LocalVariableOperatorWriteNode || !nt_str(nt, inc, "name") ||
-      !sp_streq(nt_str(nt, inc, "name"), in) || !nt_str(nt, inc, "binary_operator") ||
-      !sp_streq(nt_str(nt, inc, "binary_operator"), "+")) return 0;
+  /* (the step may be followed by a tail the loop's value carries, a plain
+     local read as each_with_index's `r` is after `i += 1`: no write, no
+     call, no read of the counter, so the proof of its range still holds) */
+  int inc = -1;
+  for (int k = bn - 1; k >= 0; k--) {
+    int st = bs[k];
+    if (nt_kind(nt, st) == NK_LocalVariableOperatorWriteNode && nt_str(nt, st, "name") &&
+        sp_streq(nt_str(nt, st, "name"), in)) { inc = st; break; }
+  }
+  if (inc < 0) return 0;
+  if (!nt_str(nt, inc, "binary_operator") || !sp_streq(nt_str(nt, inc, "binary_operator"), "+")) return 0;
   int one = nt_ref(nt, inc, "value");
   if (one < 0 || nt_kind(nt, one) != NK_IntegerNode || nt_int(nt, one, "value", 0) != 1) return 0;
-  for (int k = 0; k < bn - 1; k++) if (subtree_changes_local(c, bs[k], in)) return 0;
+  for (int k = 0; k < bn; k++) if (bs[k] != inc && subtree_changes_local(c, bs[k], in)) return 0;
+  for (int k = bn - 1; k >= 0 && bs[k] != inc; k--) {
+    int st = bs[k];
+    NodeKind sk = nt_kind(nt, st);
+    if (sk == NK_LocalVariableReadNode) {
+      const char *mn = nt_str(nt, st, "name");
+      if (!mn || sp_streq(mn, in)) return 0;
+    }
+    else if (sk == NK_ParenthesesNode) {
+      int pb = nt_ref(nt, st, "body"), pn = 0;
+      const int *pbs = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+      if (!pbs || pn != 1 || nt_kind(nt, pbs[0]) != NK_LocalVariableReadNode) return 0;
+      const char *mn = nt_str(nt, pbs[0], "name");
+      if (!mn || sp_streq(mn, in)) return 0;
+    }
+    else return 0;
+  }
   if ((g_cgp.uses_threads || g_cgp.uses_finalizers || g_cgp.uses_traps) && hc_subtree_loops(nt, body)) return 0;
   return 1;
 }

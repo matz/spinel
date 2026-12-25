@@ -26095,6 +26095,26 @@ static int oa_ignores_block_value(Compiler *c, int call) {
    builtin walk does: a program's own `each` may read what its block
    answers (`x = yield; x << "s"`), which an_value_dropped, knowing the
    walk by its name alone, takes as thrown away */
+/* A local a `r = yield ...` writes whose reads all throw their value away:
+   the yield's answer is dropped too (the same shape an_value_dropped reads,
+   with oa_ignores_block_value deciding the inner walk). */
+static int oa_yield_write_value_dropped(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const char *wn = nt_str(nt, w, "name");
+  int si = w >= 0 && w < c->node_cap && c->nscope ? c->nscope[w] : -1;
+  if (!wn || si < 0 || si >= c->nscopes) return 0;
+  int seen = 0;
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, wn, si); e >= 0; e = comp_vsite_next(c, e)) {
+    int r = comp_vsite_var(c, e);
+    if (r < 0 || r >= c->node_cap || nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
+    if (!c->nscope || c->nscope[r] != si) continue;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || !sp_streq(rn, wn)) continue;
+    seen = 1;
+    if (!oa_value_dropped(c, r)) return 0;
+  }
+  return seen > 0;
+}
 static int oa_value_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -26106,6 +26126,9 @@ static int oa_value_dropped(Compiler *c, int id) {
      reads a file's value */
   if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_ProgramNode) return 1;
   if (vp_up_effect_clause(nt, &up)) return 1;
+  if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_LocalVariableWriteNode &&
+      nt_ref(nt, up.parent, "value") == up.node && nt_kind(nt, up.node) == NK_YieldNode &&
+      oa_yield_write_value_dropped(c, up.parent)) return 1;
   int call = vp_up_block_call(nt, par, &up);
   return call >= 0 && oa_ignores_block_value(c, call);
 }

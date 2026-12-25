@@ -39188,7 +39188,8 @@ static int cr_miscalls(Compiler *c, int mi, int argc) {
    runs, or what its dispatch arms name, and a call that passes the wrong
    count raises ArgumentError there at run time. A target that cannot take
    the count the call shows is marked "\x09<scope>": the call names it but
-   never runs its body (comp_scope_only_miscalled). A replaced version or an
+   never runs its body (comp_scope_only_miscalled), and a class method a
+   receiver nothing is known of lists "\x0b<scope>" (comp_scope_only_sent). A replaced version or an
    entry is reached by the calls bound to it (cr_collect_versions), but a
    super's entry (sup) by the super: the entry over a layer of versions the
    call plan binds it to (super_layer_entry). A named entry (ENTRY_NAMED:
@@ -39205,7 +39206,8 @@ static int cr_add_targets(Compiler *c, int id, int sup, char ***out, int *n, int
     int en = c->scopes[tg[i]].entry;
     if (c->scopes[tg[i]].replaced ||
         (en != ENTRY_NONE && en != ENTRY_NAMED && !(sup && en == ENTRY_DISPATCH))) continue;
-    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : '\x01', tg[i]);
+    int guess = !sup && c->scopes[tg[i]].is_cmethod && cr_recv_unknown(c, id);
+    snprintf(m, sizeof m, "%c%d", cr_miscalls(c, tg[i], argc) ? '\x09' : guess ? '\x0b' : '\x01', tg[i]);
     cr_add_name(out, n, cap, m);
   }
   return ntg;
@@ -39222,6 +39224,14 @@ static const char *cr_count_name(Compiler *c, const NodeTable *nt, int id, const
   return sp_namef(buf, "\x04%d %s", argc, mark);
 }
 
+/* See compiler.h. */
+int cr_recv_unknown(Compiler *c, int id) {
+  int r = nt_ref(c->nt, id, "receiver");
+  if (r < 0 || nt_kind(c->nt, r) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(c->nt, r))) return 0;
+  if (ty_is_object(comp_ntype(c, r))) return 1;
+  for (int src, d = 0; d < 8 && cls_fact_idx(c, r) < 0 && (src = nt_clone_source(c->nt, r)) >= 0; d++) r = src;
+  return cls_fact_idx(c, r) >= 0 && cls_fact_unbounded(c, r);
+}
 /* See compiler.h. */
 int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm) {
   const NodeTable *nt = c->nt;
@@ -39346,7 +39356,9 @@ static int cr_collect_node_marks(Compiler *c, const NodeTable *nt, int id,
         const char *msym = NULL;
         if (ak == NK_SymbolNode) msym = nt_str(nt, mav[0], "value");
         else if (ak == NK_StringNode) { msym = nt_str(nt, mav[0], "content"); if (!msym) msym = nt_str(nt, mav[0], "unescaped"); }
-        if (msym) cr_add_name(out, n, cap, msym);
+        /* (an arm of a capture by a computed name names what it could be: a send's arm, comp_scope_only_sent) */
+        SP_NAME(arm);
+        if (msym) cr_add_name(out, n, cap, nt_int(nt, id, "dyn_of", -1) >= 0 ? sp_namef(&arm, "\x02%s", msym) : msym);
         cr_add_missing(c, id, out, n, cap, 1);
         cr_add_capture_arms(c, id, out, n, cap);
         /* and an accessor's helper for a bind_call of it (desugar_bind_attr_helpers) */

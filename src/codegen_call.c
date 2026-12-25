@@ -8838,12 +8838,14 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
          sp_streq(name, "cutime") || sp_streq(name, "cstime")) &&
         (repr_as_ty(c, id) == TY_FLOAT || g_arm.builtin_arm) &&
         !reopened_owns(c, id, "Object", name) && !reopened_owns(c, id, "Kernel", name)) {
-      int tv = ++g_tmp;
+      int tv = ++g_tmp, fo = repr_opt_producer(c, id);
+      if (fo) buf_puts(b, "sp_ofloat_of(");
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TMS"
                     " ? ((sp_Tms *)_t%d.v.p)->%s"
                     " : (sp_float)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0.0); })",
                  tv, tv, tv, name, name, tv);
+      if (fo) buf_puts(b, ")");
       return 1;
     }
   }
@@ -8866,12 +8868,14 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
     /* the epoch second read off the boxed Time, the same value #to_i answers;
        there was no arm at all, so a Time read out of a container raised
        NoMethodError (#3866) */
-    int tv = ++g_tmp;
+    int tv = ++g_tmp, io = repr_opt_producer(c, id);
+    if (io) buf_puts(b, "sp_oint_of(");
     buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
     buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME"
                   " ? (sp_int)((sp_Time *)_t%d.v.p)->tv_sec"
                   " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"tv_sec\", _t%d)), 0); })",
                tv, tv, tv, tv);
+    if (io) buf_puts(b, ")");
     return 1;
   }
   /* Time#_dump off a boxed Time (its limit argument, as the typed arm's, is
@@ -28616,15 +28620,17 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* A mixin call a documented limit would refuse, in a method only a send of
-   a computed name can call (cplan_late_mixin_why): the NotImplementedError
+/* A mixin or define_method call a documented limit would refuse, in a method only a send of
+   a computed name can call, or for a define_method a guess (comp_scope_only_sent) (cplan_late_mixin_why): the NotImplementedError
    of the limit's text, raised where the call runs, into b in a slot of the
    call's type, with the compile-time warning. 1 when written. */
 int emit_late_mixin_limit(Compiler *c, int id, Buf *b) {
-  char why_buf[512], what[96];
+  char why_buf[512], what[160];
   const char *why = cplan_late_mixin_why(c, id, why_buf, sizeof why_buf);
   if (!why) return 0;
-  snprintf(what, sizeof what, "%s in a method only a send of a computed name calls,", nt_str(c->nt, id, "name"));
+  const char *dm = nt_int(c->nt, id, "define_method_name", 0) ? nt_str(c->nt, id, "dm_name") : NULL;
+  snprintf(what, sizeof what, dm ? "%s in a method only a computed send or a call on an unknown receiver may reach,"
+                                 : "%s in a method only a send of a computed name calls,", dm ? dm : nt_str(c->nt, id, "name"));
   warn_unrouted_call(c, id, what);
   TyKind ret = repr_of(c, id).as_ty;
   int boxed = ret == TY_POLY || ret == TY_UNKNOWN || repr_of(c, id).kind == RK_BOXED;
@@ -28800,7 +28806,6 @@ static int call_recv_path_root_call(Compiler *c, int id) {
   return p;
 }
 
-static void emit_call_in_frame(Compiler *c, int id, Buf *b);
 /* Is call ID the one a block made for `&m` makes to Method m, in a method? What a builtin matches there stays its own
    (scope_match_is_callers), as in CRuby, where the same line at the top level of a file leaves the match. */
 static int fwd_method_match_is_own(Compiler *c, int id) {
@@ -28812,7 +28817,11 @@ void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();
   int own = fwd_method_match_is_own(c, id);
   if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
-  emit_call_in_frame(c, id, b);
+  /* (the #to_ary that converts an Array operator's operand must answer an Array) */
+  if (nt_str(c->nt, id, "ary_conv") && !nt_int(c->nt, id, "ary_conv_nil", 0) && ty_is_array(repr_as_ty(c, id)) &&
+      repr_of(c, id).may_nil && ty_is_object(repr_as_ty(c, nt_ref(c->nt, id, "receiver"))))
+    emit_ary_conv_checked(c, nt_ref(c->nt, id, "receiver"), repr_as_ty(c, id), id, -1, 0, b);
+  else emit_call_in_frame(c, id, b);
   if (own) buf_puts(b, "; })");
   class_arg_leave(saved);
 }
@@ -29090,7 +29099,7 @@ static int emit_try_convert_test(Compiler *c, int id, Buf *b) {
   buf_printf(b, "; sp_pd_%s(%s); })%s", fn, class_value_key(c, recv, val, key, sizeof key), boxed ? ")" : "");
   return 1;
 }
-static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
+void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_call_chain_held(c, id, b)) return;
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;

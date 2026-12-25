@@ -8620,7 +8620,19 @@ int comp_scope_may_run(Compiler *c, int s) {
    define_method of a parameter's name was refused. */
 int comp_scope_only_miscalled(const Compiler *c, int s) {
   const Scope *sc = &c->scopes[s];
-  return sc->reachable && sc->reach_miscalled && !sc->reach_called;
+  return sc->reachable && sc->reach_miscalled && !sc->reach_called && !sc->reach_sent;
+}
+
+/* Is scope s reached only by guesses: the arms of a send, or of a Method,
+   whose name is known only at run time, and for a class method the calls on
+   a receiver nothing is known of (cr_recv_unknown)? Each names every method
+   it could be, so it is no sign that the program calls this one: a String's
+   `v.send(n)` in a program that spells :method has an arm for each method of
+   the program, a class's `def self.column(name)` macro among them, and
+   `t.column :data` in a stored block lists that macro beside a table's. */
+int comp_scope_only_sent(const Compiler *c, int s) {
+  const Scope *sc = &c->scopes[s];
+  return sc->reachable && sc->reach_sent && !sc->reach_called;
 }
 
 /* Is `name` the name of a hidden copy of the given kind? A SHADOW_PREP name is

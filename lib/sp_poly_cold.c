@@ -10638,6 +10638,7 @@ sp_Enumerator *sp_enum_ary_each(sp_RbVal arr, sp_bool rev) {
     return sp_enum_ary_new(arr, rev ? SP_ENUM_ARY_REV : SP_ENUM_ARY_EACH, 0, rev ? SPL("reverse_each") : SPL("each"));
   return rev ? sp_Enumerator_new_from_rev(arr) : sp_Enumerator_new_from(arr);
 }
+static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box);
 /* A blockless each, each_entry or reverse_each on a boxed receiver: the
    Enumerator over the members sp_poly_enum_chk reads, which hands a Range
    of the program's objects on as its member Array, so its missing size is
@@ -10657,6 +10658,8 @@ sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
       (((sp_Range *)v.v.p)->nobeg || ((sp_Range *)v.v.p)->noend))
     return sp_Enumerator_new_from_rev(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p && strcmp(m, "reverse_each") == 0 &&
+      !sp_srange_value(v.v.p).last) return sp_range_rev_noend_enum(v);
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) return sp_frange_enum_named(v, m);
   /* an Enumerator's own each answers it, not a list of its members: a generator may have no end */
@@ -12442,8 +12445,13 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
   SP_GC_ROOT(cols);
   sp_int n = sp_poly_arr_len(a);
-  for (sp_int j = 0; j < ops->len; j++)
-    sp_PolyArray_push(cols, sp_box_poly_array(sp_zip_arg_n(ops->data[j], n)));
+  for (sp_int j = 0; j < ops->len; j++) {
+    sp_PolyArray *col = sp_zip_arg_n(ops->data[j], n);
+    /* (a later conversion must not change this column, and one that lengthened the receiver adds rows of nil:
+       CRuby copies each as far as the receiver reached at the start) */
+    if (col && (j + 1 < ops->len || col->len > n)) col = sp_PolyArray_slice(col, 0, n);
+    sp_PolyArray_push(cols, sp_box_poly_array(col));
+  }
   n = sp_poly_arr_len(a);
   sp_PolyArray *r = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
   SP_GC_ROOT(r);
@@ -17614,6 +17622,15 @@ sp_RbVal sp_trange_step_send(sp_TimeRange *r, sp_RbVal step) {
   return sp_box_obj(sp_trange_step_enum(r, step), SP_BUILTIN_ENUMERATOR);
 }
 
+/* A blockless reverse_each on a Range with no end to start from: the Enumerator is made, and raises when it is
+   walked */
+static sp_Enumerator *sp_range_rev_noend_enum(sp_RbVal box) {
+  SP_GC_ROOT_RBVAL(box);
+  sp_Enumerator *e = sp_enum_raise_lazy("TypeError", "can't iterate from NilClass");
+  e->source = box; e->has_src = TRUE; e->meth = SPL("reverse_each");
+  sp_gc_wb((void *)e);
+  return e;
+}
 sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (sp_poly_io_lines_p(arr)) return sp_io_each_enumerator((sp_File *)arr.v.p, SPL("reverse_each"));
@@ -17622,13 +17639,13 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
      end, as it is pulled */
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_RANGE && arr.v.p) {
     sp_Range *r = (sp_Range *)arr.v.p;
-    if (r->noend && !r->fe) sp_range_nil_begin_raise();
+    if (r->noend && !r->fe) return sp_range_rev_noend_enum(arr);
     if (r->nobeg && !r->fe && (r->step == 0 || r->step == 1) && !(r->excl && r->last == INTPTR_MIN)) {
       sp_endless_range_cap *cap = (sp_endless_range_cap *)sp_gc_alloc(sizeof *cap, NULL, NULL);
       SP_GC_ROOT(cap);
       cap->first = r->excl ? r->last - 1 : r->last; cap->step = -1;
       sp_Enumerator *e = sp_Enumerator_new_gen(sp_endless_range_gen, cap, sp_box_float(INFINITY));
-      e->source = arr; e->meth = SPL("reverse_each");
+      e->source = arr; e->has_src = TRUE; e->meth = SPL("reverse_each");
       return e;
     }
   }
@@ -21710,7 +21727,7 @@ void sp_enum_product_rec(sp_PolyArray *out, const sp_RbVal *fs, sp_int n,
   }
 }
 
-sp_PolyArray *sp_zip_arg(sp_RbVal v) {
+static sp_PolyArray *sp_zip_arg_each(sp_RbVal v) {
   /* every OBJ tag that carries an each: the array kinds, a Range, the hashes
      (which enumerate as their [key, value] pairs), an Enumerator, and a user
      object with #to_a -- exactly what sp_poly_arr_recv already walks. */
@@ -21721,6 +21738,12 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
     return sp_enum_items_from(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE)
     sp_raise_cls("TypeError", "can't iterate from Float");
+  if (sp_poly_is_user_obj(v) && v.v.p) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal a = sp_obj_walk_a(v);
+    if (a.tag == SP_TAG_OBJ) return sp_poly_to_poly_array(a);
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
+  }
   /* (a Rational, a Complex, a Time and a bare Object have no each) */
   if (v.tag == SP_TAG_OBJ && (!sp_rbval_is_string(v) || sp_poly_is_str_subclass(v)) &&
       v.cls_id != SP_BUILTIN_RATIONAL && v.cls_id != SP_BUILTIN_BIG_RATIONAL &&
@@ -21729,6 +21752,12 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)",
                                        sp_poly_class_name(v)));
   return sp_PolyArray_new();
+}
+sp_PolyArray *sp_zip_arg(sp_RbVal v) {
+  /* (an object's #to_ary comes first; nil from it leaves the object, whose #each is walked) */
+  if (!sp_poly_is_user_obj(v) || !v.v.p) return sp_zip_arg_each(v);
+  SP_GC_ROOT_RBVAL(v);
+  return sp_zip_arg_each(sp_poly_ary_operand(v));
 }
 sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR)
@@ -21816,6 +21845,11 @@ sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return sp_poly_to_poly_array(v);
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
   return NULL;
+}
+SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip) {
+  const char *cn = sp_poly_class_name(v);
+  sp_raise_cls("TypeError", zip ? sp_sprintf("wrong argument type %s (must respond to :each)", cn)
+                                : sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
 }
 sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v) {
   if (!(sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn)) return v;

@@ -28497,7 +28497,8 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
   if (cls >= 0) comp_descendants(c, cls, &nd);
   if (cls < 0) snprintf(msg, sizeof msg, "%s '%s'%s for main", what, name, verb);
   else if (!sg && (cls == comp_core_class(c, CORE_OBJECT) || cls == comp_core_class(c, CORE_BASIC_OBJECT) ||
-                   cls == comp_core_class(c, CORE_KERNEL))) {
+                   cls == comp_core_class(c, CORE_KERNEL) || cls == comp_core_class(c, CORE_NILCLASS) ||
+                   sp_streq(class_ruby_name(c, cls), "TrueClass") || sp_streq(class_ruby_name(c, cls), "FalseClass"))) {
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
     return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
   }

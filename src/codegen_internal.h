@@ -1234,12 +1234,14 @@ typedef struct {
   int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
+  int match_method;       /* 1 + does the program hold a Method of a builtin that matches (program_has_match_method) */
   int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
   int needs_proc_poly_argslot, needs_at_exit, needs_class_machinery;
   int has_user_global_marks, has_user_cmp, has_user_binop, has_user_aset;
-  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor;
+  int has_user_coerce, has_user_to_io, has_user_write, has_user_init_copy, has_user_succ, has_user_infinite, has_user_floor, has_cycle_size;
+  int prim_eq_open;   /* the primitives and Range whose == the program reopens, SP_OPEN_EQ_* bits (lib/sp_open_eq.h): containers compare boxed */
   int has_dyn_syms, obj_range_used, iter_collect_emitted, iter_collect_max_emitted, obj_deconstruct_pm_proto;
   int gen_obj_hash, gen_obj_to_json, gen_obj_to_h, gen_obj_struct_values;
   int gen_cls_answers, gen_obj_with, gen_obj_hashkey, gen_obj_valeq;
@@ -1503,6 +1505,9 @@ int  subtree_reads_local(const NodeTable *nt, int id, const char *name);
 int  emit_inline_call(Compiler *c, int id, Buf *b, int indent);
 int  emit_inline_expr(Compiler *c, int id, Buf *b);
 void emit_cond(Compiler *c, int id, Buf *b);
+/* Is a value of type t (no by-value object's) a pointer whose NULL is nil, so its truth is `!= 0`: a condition's and
+   `!`'s one list */
+int cond_ty_null_is_nil(TyKind t);
 void emit_fiber_new(Compiler *c, int id, Buf *b, int as_gen, int size_node);
 int  needs_root(TyKind t);
 void emit_kw_flag(Compiler *c, int node, Buf *out);
@@ -1531,6 +1536,7 @@ void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
    cplan_boxed_writer_attr_wins. ret is the call's result type, val_ty the
    value's: the result is the value, boxed or of the value's scalar kind. */
 TyKind poly_arg_temp_ty(Compiler *c, const char *name, int pos_argc, int v);
+int poly_writer_block_to_dispatch(Compiler *c, int id, const char *nm);
 int poly_writer_attr_arms(Compiler *c, int id, const char *name, int argc, int pos_argc, int kwh,
                           int splat_a, TyKind ret, TyKind val_ty, int is_setter_val, const char **wbase);
 /* empty_lit >= 0 names an empty `[]` / `{}` or bare Array.new / Hash.new
@@ -1766,6 +1772,8 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
 int emit_str_split_boxed(Compiler *c, int id, int recv, int argc, const int *argv, const char *r, Buf *b);
 void emit_boxed_text(Compiler *c, TyKind t, const char *expr, Buf *b);
+int masgn_part_jumps(const NodeTable *nt, int id);
+int overridden_below(Compiler *c, int id, int mi, const char *nm);   /* (codegen_util.c) */
 void emit_boxed_repr(Compiler *c, Repr source, const char *expr, Buf *b);
 /* The test that boxed value _t<tv> has a freeze of its own ahead of a reopened Object#freeze: the runtime's
    sp_poly_freeze_own_p, or an object of a program class under Module (codegen_poly_plan.c) */
@@ -1908,6 +1916,7 @@ int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
+int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);
@@ -2119,6 +2128,9 @@ int time_parse_refusal(Compiler *c, int id, char *msg, size_t cap);
    that method as its body (codegen.c), or NULL */
 const char *define_method_param_body_refusal(Compiler *c, int id);
 int emit_stmt_or_defer(Compiler *c, int st, Buf *b, int indent);
+/* Does mixin call id read, as its argument, a module a header may not have
+   made yet (its read asks the class's presence flag)? (codegen_stmt.c) */
+int mixin_reads_maybe_absent(Compiler *c, int id);
 /* The compiled conversion method a statically-typed user object reaches at a
    typed slot (CRuby's implicit conversion protocol), or -1: `conv` is "to_str"
    or "to_int" and `want` the slot's type, which the method's declared return
@@ -2170,6 +2182,7 @@ void refuse_from_plan(Compiler *c, int id, int from, const char *site);
 /* --defer-refusals: the plan refusals the passes ahead of emission make
    otherwise, raised where call `id` is emitted */
 void refuse_prepass_at_emit(Compiler *c, int id);
+void emit_hook_define_method(Compiler *c, int id, Buf *b);   /* (codegen.c) */
 /* a `def recv.m` on a receiver that is not one traced object (analyze_scope
    marks it): refused where the def or its body is emitted */
 const char *sg_refused_msg(Compiler *c, int def);
@@ -2949,6 +2962,7 @@ int is_cmp_op(const char *op);
 int local_all_writes_empty_array(Compiler *c, Scope *sc, const char *name);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
@@ -3026,6 +3040,7 @@ void emit_rest_held(int boxed, const char *text, Buf *out);
 int rest_kwh_tail(Compiler *c, Scope *m, int kwh, int pos_argc);
 int rest_bind_argc(Compiler *c, Scope *m, int kwh, int pos_argc);
 int yield_value_diverges(Compiler *c, int mi);
+int yield_boxed_site(Compiler *c, int mi);
 int node_is_scope_tail(Compiler *c, int mi, int id);
 int kwh_gathers(Compiler *c, Scope *m, int kwh, const int *argv, int pos_argc);
 int emit_kwh_spread_arg(Compiler *c, int kwh, Buf *b);
@@ -3047,6 +3062,8 @@ int program_has_arysub(Compiler *c);
 int class_puts_to_ary(Compiler *c, int site, int op, int cls);   /* codegen.c: an instance of cls or a class below it answers the to_ary puts node site asks of op */
 int program_has_basic_object(Compiler *c);
 int program_has_blank_slate(Compiler *c);
+/* a call of a === or == method of scope ws, tested as `if` tests its answer */
+void emit_eqq_answer_cond(Compiler *c, Scope *ws, const char *call, Buf *b);
 int program_has_timesub(Compiler *c);   /* codegen.c: some class is a Time subclass (sp_timesub_copy) */
 int program_has_strsub(Compiler *c);   /* a class of the program that subclasses String */
 void emit_obj_switch_key(Compiler *c, int tv, Buf *b);   /* codegen.c: a class switch's key, Array subclasses included */
@@ -3059,6 +3076,7 @@ void emit_str_kind_test(Compiler *c, const char *name, StrOwnVis vis, Buf *b, co
 int emit_arysub_call(Compiler *c, int id, Buf *b);
 int emit_arysub_call_stmt(Compiler *c, int id, Buf *b, int indent);
 const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
+extern int g_cget_cls;   /* the class temp a shared const_get arm names in its message, or -1 (emit_dynamic_const_get) */
 int class_builtin_ancestor_public(Compiler *c, int k, const char *qm);   /* codegen_call.c */
 int class_builtin_parent(Compiler *c, int cid);      /* codegen.c */
 int class_chain_root(Compiler *c, int cid);   /* codegen.c: the topmost program class above cid */
@@ -3658,6 +3676,7 @@ void nil_recv_check(const char *name, int t, Buf *b);
 void nil_recv_close(const char *name, int t, int has_value, Buf *b);
 int emit_op_array_assoc(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_combination(Compiler *c, const BopCtx *x, Buf *b);
+int combinator_kind(const char *name);
 int emit_op_array_product(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_values_at(Compiler *c, const BopCtx *x, Buf *b);
 int emit_op_array_fetch_values(Compiler *c, const BopCtx *x, Buf *b);
@@ -4082,6 +4101,7 @@ void emit_int_index_late(Compiler *c, int node, int tk, char *redo, size_t n, Bu
    wrapped (no further than 2^20 from 0, not 0), in *lit; else 0. */
 int index_sum_lit(Compiler *c, int node, long long *lit);
 void emit_str_expr(Compiler *c, int node, Buf *b);
+void emit_abort_call(Compiler *c, int msg, Buf *b);
 void emit_path_expr(Compiler *c, int node, Buf *b);
 void emit_io_readlines_args(Compiler *c, const char *r, int path, const int *pos, int np, const char *chomp, Buf *b);
 void emit_to_s_expr(Compiler *c, int node, Buf *b);
@@ -4363,6 +4383,7 @@ int emit_protected_self_closed_ahead(Compiler *c, int id, Buf *out, int indent);
 extern int g_prot_guard_id;   /* the call whose open form is being written (codegen_call.c) */
 void emit_call_self_boxed(Compiler *c, int id, Buf *b);   /* codegen_call_class.c: the self call id runs on, boxed */
 extern int g_case_opts_node;   /* codegen_call.c: the case mapping whose options have run */
+int runs_before_each_def(Compiler *c, int id, int ci, const char *name);
 int ie_arm_self_is_object(Compiler *c);   /* codegen_call_class.c */
 /* node as a plain scalar through its oint form: `sp_oint_val(<oint>, op)`
    when the node may be nil (cmp_operand_may_be_nil), else emit_expr */

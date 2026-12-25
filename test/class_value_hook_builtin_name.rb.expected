@@ -1,0 +1,3 @@
+[:compile, ["a"], {timeout: 1}]
+[:new_seed, [], {}]
+undefined method 'compile' for class Plain

@@ -186,6 +186,8 @@ static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
+int an_time_self_call(Compiler *c, int id);
+int an_time_sub_has_own(Compiler *c, int cid, const char *name); /* a Time subclass `cid` or one below defines it */
 int an_class_presence_write(Compiler *c, int id);
 ConstReadEffect an_const_read_effect(Compiler *c, int id);
 /* Do the segments of constant / constant path node v all resolve at compile
@@ -278,6 +280,9 @@ void rf_drop_unactivated(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
+/* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
+   "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
+const char *elab_literal_class(const NodeTable *nt, int v, int own_freeze);
 LoadPoint elab_point_done(Compiler *c, int node);
 int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);
@@ -715,6 +720,10 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls);
    unless a removal follows them: they are not asked. A Method's NameError
    names the class `#<Class:M>` once it is made, `Module` before. */
 int elab_singleton_made(Compiler *c, int cls, int at, const char *own);
+/* Does the program remove or undefine a method of cls (its class side for sg)? */
+int elab_class_removes(Compiler *c, int cls, int sg);
+/* Does an extend in a begin of module cls's body bring method own? */
+int elab_begin_extend_brings(Compiler *c, int cls, const char *own);
 /* May module cls be on a singleton class's chain, so that a Method of
    that class side finds its instance methods: an extend of it (or of a
    module the record cannot name), a prepend to a singleton, an include
@@ -923,6 +932,9 @@ int elab_runs_with(Compiler *c, int node, int def);
    it and the body it runs in (a def's, or a file's root) runs at once
    where its call runs, with no lambda or END body between? */
 int elab_blocks_run_at_once(Compiler *c, int node);
+/* ...or by the type of its call's receiver, once it is typed: a builtin
+   iterator's block on a value of a builtin class, as on a literal of it */
+int elab_blocks_run_at_once_typed(Compiler *c, int node);
 /* May the statement `node` stands in run more than once, as the record has it (LrStmt.rep: a loop's body, an iterator's
    block, a begin body a rescue may retry, a clause of such a begin; a loop's own condition)? 1 too where the record
    places no point for it: it cannot tell. */
@@ -1196,6 +1208,11 @@ int elab_span_may_lack(Compiler *c, int cls, const char *name, int sg, const Ela
 int elab_cmethod_before_call(Compiler *c, int id, int cls, const char *name);
 /* Does class cls open only after call id has run for the last time? */
 int elab_class_after_call(Compiler *c, int id, int cls);
+/* What an undef does to `name` on class cls's class side, its own or one it inherits, where call id runs: none takes it
+   away; one certainly has, wherever the call may run; or one may have, or may yet (under a condition, in a loop, after the
+   call too, or where a method body undefines, hides or defines the name). id -1: a question with no call, NONE or MAY */
+enum { ELAB_UNDEF_NONE, ELAB_UNDEF_RAN, ELAB_UNDEF_MAY };
+int elab_cside_undef_at(Compiler *c, int id, int cls, const char *name);
 /* ...over the whole load and after it, for an instance of cls: the
    versions of its instance method `name` an object with cls among its
    ancestors may meet from the first statement one may exist (lr_rta) on;
@@ -1478,6 +1495,7 @@ int elab_foreign_mixin_open(Compiler *c, int cls, int body, int only_stmt);   /*
    `include A`, A nearest; *n their number */
 const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n);
 int elab_class_mixin_stmt_first(Compiler *c, int cls, int stmt);   /* first index in elab_class_mixins(c, cls) with node == stmt, or -1 */
+int elab_class_mixin_repeats(Compiler *c, int cls, int i);   /* does mixin i of elab_class_mixins(c, cls) change nothing, its module among the ancestors already: ELAB_YES / NO / UNKNOWN */
 int elab_class_mixin_stmt_next(Compiler *c, int cls, int idx);     /* next index after idx with the same statement node, or -1 */
 int elab_method_cond_accessor(Compiler *c, const char *name);   /* does a history of name hold one (elab_hist_cond_accessor)? */
 int elab_hist_cond_accessor(Compiler *c, int hist);   /* does history hist hold an accessor's version under a run-time condition of a class body (lr_applied 2), one a guarded undef may skip, or one a call may meet before its first version runs (lr_late_make)? Its accessor versions are methods of their own (elab_replaced_attrs), whose entry answers by the cells */
@@ -1907,6 +1925,8 @@ int an_value_top(Compiler *c, int n);
    nested arrays for capturing patterns, which the str_array path can't model. */
 int an_re_has_captures(const char *src);
 int an_send_name_is_computed(Compiler *c, int arg);
+int an_send_computes_name(Compiler *c, int id, int arg);
+int class_is_string_sub(Compiler *c, int k);   /* is class k below String (`class Name < String`)? */
 /* Runtime method edits on self. dedit_shape classifies a call with its
    written name. dedit_edit_call also checks possible argument values. */
 enum { DEDIT_UNDEF = 1, DEDIT_REMOVE, DEDIT_VIS, DEDIT_ALIAS, DEDIT_SDEF };

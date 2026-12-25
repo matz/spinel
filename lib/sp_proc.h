@@ -272,6 +272,7 @@ typedef struct sp_BoundMethod { void *self; sp_int fn; const char *name; sp_int 
 void sp_bm_cap_scan(void *p);
 void sp_method_proc_scan(void *p);
 sp_int sp_method_proc_tramp(void *cap, sp_int argc, sp_int *args);
+sp_int sp_method_proc_entry(void *cap, sp_int argc, sp_int *args);
 sp_Proc *sp_method_to_proc(sp_BoundMethod *m);
 void sp_BoundMethod_scan(void *p);
 

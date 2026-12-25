@@ -643,7 +643,7 @@ typedef struct SceConsts {
   char **names;
   int n, cap;
   NameIdx ix;
-  int *reads, *paths, *ro, *to_a;
+  int *reads, *paths, *ro, *to_a, *escapes;
   int upto;   /* the nodes below it are counted */
 } SceConsts;
 static int sce_consts_slot(SceConsts *x, const char *name) {
@@ -652,12 +652,12 @@ static int sce_consts_slot(SceConsts *x, const char *name) {
   if (x->n == x->cap) {
     x->cap = x->cap ? x->cap * 2 : 32;
     x->names = sp_xrealloc(x->names, sizeof(char *) * (size_t)x->cap);
-    int **cols[] = { &x->reads, &x->paths, &x->ro, &x->to_a };
-    for (int c = 0; c < 4; c++) *cols[c] = sp_xrealloc(*cols[c], sizeof(int) * (size_t)x->cap);
-    if (!x->names || !x->reads || !x->paths || !x->ro || !x->to_a) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+    int **cols[] = { &x->reads, &x->paths, &x->ro, &x->to_a, &x->escapes };
+    for (int c = 0; c < 5; c++) *cols[c] = sp_xrealloc(*cols[c], sizeof(int) * (size_t)x->cap);
+    if (!x->names || !x->reads || !x->paths || !x->ro || !x->to_a || !x->escapes) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
   }
   x->names[x->n] = sp_xstrdup(name);
-  x->reads[x->n] = x->paths[x->n] = x->ro[x->n] = x->to_a[x->n] = 0;
+  x->reads[x->n] = x->paths[x->n] = x->ro[x->n] = x->to_a[x->n] = x->escapes[x->n] = 0;
   return x->n++;
 }
 /* Is `v` a `map` call with a block of one required parameter whose single
@@ -720,6 +720,15 @@ static const char *sce_getter_of(const char *name) {
   if (!strncmp(name, "__spinel_cg_", 12)) return name + 12;
   return !strncmp(name, "__spinel_cgp_", 13) ? name + 13 : NULL;
 }
+/* Does read `id` of a constant hand the list itself on: `NAMES.to_a`, or an `each` / `each_with_index` whose
+   value something reads (`NAMES.each { }.clear`, `(if t; NAMES.each { }; end).clear`)? A change may then come
+   through the other value. */
+static int sce_read_escapes(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != id) return 0;
+  const char *pm = nt_str(nt, p, "name");
+  return pm && (is_to_a_name(pm) || (is_each_or_index(pm) && !ct_value_discarded(nt, par, p)));
+}
 static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
   for (int id = x->upto; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -727,7 +736,11 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
       const char *cn = nt_str(nt, id, "name");
       if (!cn) continue;
       int i = sce_consts_slot(x, cn);   /* first: it may move the columns */
-      if (k == NK_ConstantReadNode) x->reads[i]++;
+      if (k == NK_ConstantReadNode) {
+        x->reads[i]++;
+        /* (without the running pass's parent map, assume it does) */
+        x->escapes[i] += !g_sce_c || g_sce_c->nt != nt || sce_read_escapes(nt, comp_parent_map(g_sce_c), id);
+      }
       else x->paths[i]++;
       continue;
     }
@@ -784,7 +797,7 @@ static void sce_consts_catch_up(const NodeTable *nt, SceConsts *x) {
 }
 static void sce_consts_free(SceConsts *x) {
   for (int i = 0; i < x->n; i++) free(x->names[i]);
-  free(x->names); free(x->reads); free(x->paths); free(x->ro); free(x->to_a);
+  free(x->names); free(x->reads); free(x->paths); free(x->ro); free(x->to_a); free(x->escapes);
   free(x->ix.slot);
   memset(x, 0, sizeof *x);
 }
@@ -801,23 +814,12 @@ static int sce_const_unmutated(const NodeTable *nt, SceConsts *x, const char *na
   if (x->paths[i]) return 0;
   return x->reads[i] - excused == x->ro[i] - (no_alias ? x->to_a[i] : 0);
 }
-/* Does a read of constant `name` hand the list itself on: `NAMES.to_a`, or an `each` / `each_with_index` whose
-   value something reads (`NAMES.each { }.clear`, `(if t; NAMES.each { }; end).clear`)? A change may then come
-   through the other value. Without the running pass's parent map, assume it does. */
-static int sce_const_list_escapes(const NodeTable *nt, const char *name) {
-  if (!g_sce_c || g_sce_c->nt != nt) return 1;
-  const int *par = comp_parent_map(g_sce_c);
-  NT_FOREACH_KIND(nt, NK_ConstantReadNode, i) {
-    const char *nm = nt_str(nt, i, "name");
-    if (!nm || !sp_streq(nm, name)) continue;
-    int p = par[i];
-    if (p < 0 || nt_kind(nt, p) != NK_CallNode || nt_ref(nt, p, "receiver") != i) continue;
-    const char *pm = nt_str(nt, p, "name");
-    if (!pm) continue;
-    if (is_to_a_name(pm)) return 1;
-    if (is_each_or_index(pm) && !ct_value_discarded(nt, par, p)) return 1;
-  }
-  return 0;
+/* Does a read of constant `name` hand the list itself on (sce_read_escapes)? Counted with the reads: a walk
+   of the reads per ask grew as the loops times them. */
+static int sce_const_list_escapes(const NodeTable *nt, SceConsts *x, const char *name) {
+  sce_consts_catch_up(nt, x);
+  int i = name_idx_find(&x->ix, x->names, x->n, name);
+  return i >= 0 && x->escapes[i] > 0;
 }
 /* the element texts of an Array literal of Strings and Symbols (`%w(a b)`,
    `%i[a b]`, `["a", :b]`), or -1 */
@@ -867,7 +869,7 @@ const NodeTable *nt, SceConsts *x, int body, int before, const char *name, int e
     }
   /* the attr splat (the only caller with excused reads) takes no alias */
   if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, excused, excused > 0) ||
-      sce_const_list_escapes(nt, name)) return -1;
+      sce_const_list_escapes(nt, x, name)) return -1;
   /* (a list written `[..].freeze` is the literal only under the builtin's freeze) */
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
@@ -883,7 +885,7 @@ static int sce_const_array(const NodeTable *nt, SceConsts *x, int body, int befo
       if (w >= 0 || i >= before) return -1;
       w = bb[i];
     }
-  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, 0, 0) || sce_const_list_escapes(nt, name))
+  if (w < 0 || sce_write_aliased(nt, w) || !sce_const_unmutated(nt, x, name, 0, 0) || sce_const_list_escapes(nt, x, name))
     return -1;
   int wv = nt_ref(nt, w, "value");
   if (wv >= 0 && nt_kind(nt, wv) == NK_CallNode && nt_name_is(nt, wv, SYM_FREEZE) && core_method_redefined(nt, "Array", "freeze")) return -1;
@@ -1345,44 +1347,82 @@ static const char *dmu_owner_name(const NodeTable *nt, int id) {
   int cp = nt_ref(nt, id, "constant_path");
   return cp >= 0 && (nt_kind(nt, cp) == NK_ConstantReadNode || nt_kind(nt, cp) == NK_ConstantPathNode) ? nt_str(nt, cp, "name") : NULL;
 }
+/* What the refs of one constant name hold against an ask of it
+   (dmu_const_settled): refs that are neither a read nor a plain write, plain
+   writes no other owner's body excuses, plain writes by the owner that does,
+   and reads which are not a reader's receiver. */
+typedef struct { int other, loose, bad, excused; } DmuName;
+/* The nodes below n0 that write or read a constant, filed by the hash of the name as a round of
+   dmu_unroll_loops finds them (made at the round's first ask): a loop the round unrolls only blanks
+   nodes below n0, so a node that refers to the name when asked is among those filed, and the ask reads
+   each again. A walk of every node per loop over a constant grew as the loops times the program.
+   With them, made once for the round: the class or module a statement or a body is in, the names
+   given to another class or module, and each constant name's DmuName. */
+typedef struct {
+  int nb; int *head, *next; unsigned *hv;
+  int n, alias_made, any_alias, nnames, cnames;
+  int *frame_of, *stmt_of;   /* body -> its class or module; statement -> the body it stands in (else -1) */
+  SpStrIntMap aliased, names, owned, reader;
+  DmuName *name;
+} DmuConsts;
+static const char *dmu_const_ref_name(const NodeTable *nt, int id);
+static void dmu_frames_build(const NodeTable *nt, DmuConsts *x) {
+  int n = x->n = nt->count;
+  x->frame_of = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  x->stmt_of = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int i = 0; i < n; i++) x->frame_of[i] = x->stmt_of[i] = -1;
+  for (int id = 0; id < n; id++) {
+    if (!class_def_opens_frame(nt, id)) continue;
+    int b = class_def_body(nt, id);
+    if (b < 0) continue;
+    if (x->frame_of[b] < 0) x->frame_of[b] = id;
+    if (nt_kind(nt, b) != NK_StatementsNode) continue;
+    int bn = 0; const int *bb = nt_arr(nt, b, "body", &bn);
+    for (int i = 0; i < bn; i++) if (bb[i] >= 0 && x->stmt_of[bb[i]] < 0) x->stmt_of[bb[i]] = b;
+  }
+}
+/* The owner of a body (a reopening of it, `class ::C`, writes the same constant, so a body of another owner's name only;
+   a file's top level is Object's, and an owner told no other way, a `Class.new` block, which opens no constant scope,
+   excuses nothing) */
+static const char *dmu_body_owner(const NodeTable *nt, DmuConsts *x, int body) {
+  const char *own = body >= 0 && body < x->n && x->frame_of[body] >= 0 ? dmu_owner_name(nt, x->frame_of[body]) : NULL;
+  for (int i = 0; !own && i < nt_nroots(nt); i++)
+    if (nt_ref(nt, nt_root(nt, i), "statements") == body) own = "Object";
+  return own;
+}
 /* Does the program give name nm to another class or module, or another
    name to it (`D = C`: a `class D` body is C's then)? */
-static const char *dmu_const_ref_name(const NodeTable *nt, int id);
-static int dmu_owner_aliased(const NodeTable *nt, const char *nm) {
-  /* (a plain write, `D = C`, or a path's, `Holder::D = C`) */
-  static const NodeKind K[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };
-  for (int q = 0; q < 2; q++)
-    NT_FOREACH_KIND(nt, K[q], id) {
-      int v = nt_ref(nt, id, "value");
-      if (v < 0 || (nt_kind(nt, v) != NK_ConstantReadNode && nt_kind(nt, v) != NK_ConstantPathNode)) continue;
-      const char *wn = dmu_const_ref_name(nt, id), *vn = nt_str(nt, v, "name");
-      if (!wn || !vn || sp_streq(wn, nm) || sp_streq(vn, nm)) return 1;
-    }
-  return 0;
+static int dmu_owner_taken(const NodeTable *nt, DmuConsts *x, const char *nm) {
+  if (!x->alias_made) {
+    x->alias_made = 1;
+    /* (a plain write, `D = C`, or a path's, `Holder::D = C`) */
+    static const NodeKind K[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode };
+    for (int q = 0; q < 2; q++)
+      NT_FOREACH_KIND(nt, K[q], id) {
+        int v = nt_ref(nt, id, "value");
+        if (v < 0 || (nt_kind(nt, v) != NK_ConstantReadNode && nt_kind(nt, v) != NK_ConstantPathNode)) continue;
+        const char *wn = dmu_const_ref_name(nt, id), *vn = nt_str(nt, v, "name");
+        if (!wn || !vn) x->any_alias = 1;
+        else {
+          sp_strint_put_copy(&x->aliased, wn, 1, 64);
+          sp_strint_put_copy(&x->aliased, vn, 1, 64);
+        }
+      }
+  }
+  return x->any_alias || sp_strint_get(&x->aliased, nm, 0);
 }
-static int dmu_other_body_stmt(const NodeTable *nt, int st, int body) {
+static int dmu_other_body_stmt(const NodeTable *nt, DmuConsts *x, int st, int body) {
   /* (the owner of body: a reopening of it, `class ::C`, writes the same
      constant, so a body of another owner's name only; a file's top level
      is Object's, and an owner told no other way, a `Class.new` block,
      which opens no constant scope, excuses nothing) */
-  const char *own = NULL;
-  for (int id = 0; id < nt->count && !own; id++)
-    if (class_def_opens_frame(nt, id) && class_def_body(nt, id) == body) own = dmu_owner_name(nt, id);
-  for (int i = 0; !own && i < nt_nroots(nt); i++)
-    if (nt_ref(nt, nt_root(nt, i), "statements") == body) own = "Object";
-  if (!own || dmu_owner_aliased(nt, own)) return 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (!class_def_opens_frame(nt, id)) continue;
-    int b = class_def_body(nt, id);
-    if (b < 0 || b == body || nt_kind(nt, b) != NK_StatementsNode) continue;
-    int bn = 0; const int *bb = nt_arr(nt, b, "body", &bn);
-    for (int i = 0; i < bn; i++)
-      if (bb[i] == st) {
-        const char *on = dmu_owner_name(nt, id);
-        return on && !sp_streq(on, own) && !dmu_owner_aliased(nt, on);
-      }
-  }
-  return 0;
+  if (!x->frame_of) dmu_frames_build(nt, x);
+  const char *own = dmu_body_owner(nt, x, body);
+  if (!own || dmu_owner_taken(nt, x, own)) return 0;
+  int b = st >= 0 && st < x->n ? x->stmt_of[st] : -1;
+  if (b < 0 || b == body) return 0;
+  const char *on = dmu_owner_name(nt, x->frame_of[b]);
+  return on && !sp_streq(on, own) && !dmu_owner_taken(nt, x, on);
 }
 /* The name a node writes or reads a constant by (a path write's by its target), else NULL */
 static const char *dmu_const_ref_name(const NodeTable *nt, int id) {
@@ -1397,7 +1437,6 @@ static const char *dmu_const_ref_name(const NodeTable *nt, int id) {
    dmu_unroll_loops finds them (made at the round's first ask): a loop the round unrolls only blanks
    nodes below n0, so a node that refers to the name when asked is among those filed, and the ask reads
    each again. A walk of every node per loop over a constant grew as the loops times the program. */
-typedef struct { int nb; int *head, *next; unsigned *hv; } DmuConsts;
 static void dmu_consts_build(const NodeTable *nt, int n0, DmuConsts *x) {
   int nb = 64;
   while (nb < n0 / 4) nb <<= 1;
@@ -1414,7 +1453,14 @@ static void dmu_consts_build(const NodeTable *nt, int n0, DmuConsts *x) {
     x->next[id] = x->head[b]; x->head[b] = id;
   }
 }
-static void dmu_consts_free(DmuConsts *x) { free(x->head); free(x->next); free(x->hv); memset(x, 0, sizeof *x); }
+static void dmu_consts_free(DmuConsts *x) {
+  free(x->head); free(x->next); free(x->hv); free(x->frame_of); free(x->stmt_of); free(x->name);
+  sp_strint_free_owned(&x->aliased);
+  sp_strint_free_owned(&x->names);
+  sp_strint_free_owned(&x->reader);
+  sp_strint_free_owned(&x->owned);
+  memset(x, 0, sizeof *x);
+}
 /* Does the program reach constant cn by reflection, where a read of it by
    name does not show (`C.const_get(:TABLE).clear`, a const_set or a
    remove_const of the name, or of a path ending in it, or of a name
@@ -1905,10 +1951,73 @@ static int dmu_const_reflected(const NodeTable *nt, const char *cn, const int *p
   }
   return 0;
 }
+/* Is the read id of an unfrozen table anything but the receiver of a reader the program leaves the builtin's (a reopened
+   Array's `map` that clears its receiver changes the table)? */
+static int dmu_bad_read(const NodeTable *nt, DmuConsts *x, const int *recv_of, int id) {
+  int par = recv_of[id];
+  const char *rn = par >= 0 ? nt_str(nt, par, "name") : NULL;
+  if (!dmu_reader_name(rn)) return 1;
+  int v = sp_strint_get(&x->reader, rn, 0);
+  if (!v) {
+    v = core_method_redefined(nt, "Array", rn) || core_method_redefined(nt, "Hash", rn) ? 2 : 1;
+    sp_strint_put_copy(&x->reader, rn, v, 64);
+  }
+  return v == 2;
+}
+/* What the filed ref id of constant cn adds to the name's counts, `by` 1 or -1 (-1 takes it out of an ask) */
+static void dmu_name_add(const NodeTable *nt, DmuConsts *x, const int *recv_of, int at, const char *cn, int id, int by) {
+  DmuName *a = &x->name[at];
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_ConstantReadNode) { if (dmu_bad_read(nt, x, recv_of, id)) a->bad += by; return; }
+  if (k != NK_ConstantWriteNode) { a->other += by; return; }
+  if (!x->frame_of) dmu_frames_build(nt, x);
+  int b = id < x->n ? x->stmt_of[id] : -1;
+  const char *on = b >= 0 ? dmu_owner_name(nt, x->frame_of[b]) : NULL;
+  if (!on || dmu_owner_taken(nt, x, on)) { a->loose += by; return; }
+  a->excused += by;
+  char key[512];
+  snprintf(key, sizeof key, "%s\x01%s", cn, on);
+  sp_strint_put_copy(&x->owned, key, sp_strint_get(&x->owned, key, 0) + by, 64);
+}
+/* 1 where the name's counts leave nothing against an ask (w and skip aside); else the refs are gone through */
+static int dmu_name_clear(const NodeTable *nt, DmuConsts *x, const int *recv_of, int body, const char *cn, int w, int skip, int frozen) {
+  unsigned h = sp_strhash(cn);
+  int at = sp_strint_get(&x->names, cn, 0) - 1;
+  if (at < 0) {
+    if (x->nnames == x->cnames) { x->cnames = x->cnames ? 2 * x->cnames : 16; x->name = sp_xrealloc(x->name, sizeof *x->name * (size_t)x->cnames); }
+    at = x->nnames++;
+    memset(&x->name[at], 0, sizeof x->name[at]);
+    sp_strint_put_copy(&x->names, cn, at + 1, 64);
+    for (int id = x->head[h & (unsigned)(x->nb - 1)]; id >= 0; id = x->next[id]) {
+      const char *nm = x->hv[id] == h ? dmu_const_ref_name(nt, id) : NULL;
+      if (nm && sp_streq(nm, cn)) dmu_name_add(nt, x, recv_of, at, cn, id, 1);
+    }
+  }
+  int out[2] = { w, skip == w ? -1 : skip };
+  for (int i = 0; i < 2; i++) {
+    const char *nm = out[i] >= 0 ? dmu_const_ref_name(nt, out[i]) : NULL;
+    if (nm && sp_streq(nm, cn)) dmu_name_add(nt, x, recv_of, at, cn, out[i], -1);
+  }
+  if (!x->frame_of) dmu_frames_build(nt, x);
+  const char *own = dmu_body_owner(nt, x, body);
+  int mine = x->name[at].excused;
+  if (own && !dmu_owner_taken(nt, x, own)) {
+    char key[512];
+    snprintf(key, sizeof key, "%s\x01%s", cn, own);
+    mine = sp_strint_get(&x->owned, key, 0);
+  }
+  int clear = !x->name[at].other && !x->name[at].loose && !mine && (frozen || !x->name[at].bad);
+  for (int i = 0; i < 2; i++) {
+    const char *nm = out[i] >= 0 ? dmu_const_ref_name(nt, out[i]) : NULL;
+    if (nm && sp_streq(nm, cn)) dmu_name_add(nt, x, recv_of, at, cn, out[i], 1);
+  }
+  return clear;
+}
 static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_of, int n0, int body, const char *cn, int w,
                              int skip, int frozen, const int *par, int blk, const char *own) {
   if (!x->head) dmu_consts_build(nt, n0, x);
   if (dmu_const_reflected(nt, cn, par, blk, own, frozen)) return 0;
+  if (dmu_name_clear(nt, x, recv_of, body, cn, w, skip, frozen)) return 1;
   unsigned h = sp_strhash(cn);
   for (int id = x->head[h & (unsigned)(x->nb - 1)]; id >= 0; id = x->next[id]) {
     if (x->hv[id] != h) continue;
@@ -1917,15 +2026,11 @@ static int dmu_const_settled(const NodeTable *nt, DmuConsts *x, const int *recv_
     if (!nm || !sp_streq(nm, cn) || id == w || id == skip) continue;
     /* another class's or module's own constant of the name, written as a
        statement of its body: not this one */
-    if (k == NK_ConstantWriteNode && dmu_other_body_stmt(nt, id, body)) continue;
+    if (k == NK_ConstantWriteNode && dmu_other_body_stmt(nt, x, id, body)) continue;
     if (k != NK_ConstantReadNode) return 0;
     if (frozen) continue;
-    /* a read of the unfrozen table only as the receiver of a reader, one
-       the program leaves the builtin's (a reopened Array's `map` that
-       clears its receiver changes the table) */
-    int par = recv_of[id];
-    const char *rn = par >= 0 ? nt_str(nt, par, "name") : NULL;
-    if (!dmu_reader_name(rn) || core_method_redefined(nt, "Array", rn) || core_method_redefined(nt, "Hash", rn)) return 0;
+    /* a read of the unfrozen table only as the receiver of a reader */
+    if (dmu_bad_read(nt, x, recv_of, id)) return 0;
   }
   return 1;
 }
@@ -3058,7 +3163,7 @@ static int dmu_tuple_const_ok(Compiler *c, DmuConsts *dc, DmuWide *wx, const int
       const char *nm = nt_str(nt, id, "name");
       if (!nm || !sp_streq(nm, cn) || id == w || id == skip || par[id] == w || !dmu_rooted(nt, par, id)) continue;
       NodeKind k = nt_kind(nt, id);
-      if (k == NK_ConstantWriteNode && dmu_other_body_stmt(nt, id, wbody)) continue;
+      if (k == NK_ConstantWriteNode && dmu_other_body_stmt(nt, dc, id, wbody)) continue;
       if ((k != NK_ConstantReadNode && k != NK_ConstantPathNode) || !dmu_tuple_read_ok(c, dc, wx, recv_of, n0, id, n, box, nstr, depth))
         return 0;
     }
@@ -3981,9 +4086,32 @@ static int core_class_prepended(const NodeTable *nt, const char *cls) {
   }
   return 0;
 }
+/* The class nodes named for a builtin class core_method_redefined is asked of, listed again only after a
+   class header or a kind changes (a walk of every class per loop over a table grew as the loops times the
+   classes) */
+static const int *sce_core_reopenings(const NodeTable *nt, int *n) {
+  static const char *const CORE[] = { "Array", "Hash", "String", "Symbol", NULL };
+  static struct { const NodeTable *nt; unsigned cver, kver; int n, cap; int *ids; } ix;
+  if (ix.nt != nt || ix.cver != nt->const_ver || ix.kver != nt->kind_retype_ver) {
+    ix.n = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      int cp = nt_ref(nt, k, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (!cn || !str_in(cn, CORE)) continue;
+      SP_VEC_ENSURE(ix.ids, ix.cap, ix.n + 1, 8);
+      ix.ids[ix.n++] = k;
+    }
+    ix.nt = nt; ix.cver = nt->const_ver; ix.kver = nt->kind_retype_ver;
+  }
+  *n = ix.n;
+  return ix.ids;
+}
 static int core_method_redefined(const NodeTable *nt, const char *cls, const char *name) {
   if (!sce_opens_class(nt, cls)) return core_class_prepended(nt, cls);
-  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+  int nr = 0;
+  const int *rc = sce_core_reopenings(nt, &nr);
+  for (int i = 0; i < nr; i++) {
+    int k = rc[i];
     int cp = nt_ref(nt, k, "constant_path");
     const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
     if (!cn || !sp_streq(cn, cls) || (nt_kind(nt, cp) == NK_ConstantPathNode && nt_ref(nt, cp, "parent") >= 0)) continue;
@@ -5952,7 +6080,7 @@ static int sce_body(Compiler *c, HostStep *h, int owner, int body, int at, int n
         int tv = w >= 0 && !sce_write_aliased(nt, w) ? dmu_table_literal(nt, nt_ref(nt, w, "value"), &frozen) : -1;
         if (tv >= 0 && nt_kind(nt, tv) == NK_ArrayNode &&
             (frozen ? !ct_table_each_changed_now(nt, "Array", "freeze")
-                    : sce_const_unmutated(nt, &f->consts, cname, 0, 1) && !sce_const_list_escapes(nt, cname)))
+                    : sce_const_unmutated(nt, &f->consts, cname, 0, 1) && !sce_const_list_escapes(nt, &f->consts, cname)))
           ne = sce_array_elems(nt, tv, &elems);
       }
       /* (a Symbol list asks Symbol's methods, not String's) */
@@ -6370,6 +6498,166 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
 int desugar_included_bare_builtin(Compiler *c, int body, const char *cn) {
   if (!cn || !bsc_builtin_one_class(cn)) return 0;
   int changed = bib_walk(c, body, cn);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* The instance method names the program's exception classes and modules give, gathered once for the pass and
+   asked by name: `named` the classes' defs and Symbols (attr_reader, alias, define_method) and the modules'; `hidden` the names one of them passes to `private` or `protected`, `probed` those the program
+   calls under a `defined?`. */
+typedef struct { SpStrIntMap named, hidden, probed; int built; } ExcNames;
+static void exc_gather_hidden(const NodeTable *nt, int n, ExcNames *x) {
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_ArrayNode) {
+    int en = 0; const int *el = nt_arr(nt, n, "elements", &en);
+    for (int i = 0; i < en; i++) exc_gather_hidden(nt, el[i], x);
+  }
+  else if (nt_is_str_or_sym_kind(k)) {
+    const char *v = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+    if (v) sp_strint_put_copy(&x->hidden, v, 1, 64);
+  }
+}
+static void exc_gather_probed(const NodeTable *nt, int n, ExcNames *x) {
+  if (n < 0) return;
+  const char *nm = nt_kind(nt, n) == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  if (nm) sp_strint_put_copy(&x->probed, nm, 1, 64);
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); ) exc_gather_probed(nt, ch, x);
+}
+/* the names under node n, short of a nested class or module */
+static void exc_gather_names(const NodeTable *nt, int n, ExcNames *x) {
+  if (n < 0) return;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_module_body_kind(k)) return;
+  if (k == NK_DefNode) {
+    const char *dn = nt_str(nt, n, "name");
+    if (nt_ref(nt, n, "receiver") < 0 && dn) {
+      sp_strint_put_copy(&x->named, dn, 1, 64);
+    }
+    return;
+  }
+  if (k == NK_SymbolNode) {
+    const char *v = nt_str(nt, n, "value");
+    if (v) sp_strint_put_copy(&x->named, v, 1, 64);
+  }
+  const char *m = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (m && (sp_streq(m, "private") || sp_streq(m, "protected"))) {
+    int an = 0; const int *av = nt_call_args(nt, n, &an);
+    for (int i = 0; i < an; i++) exc_gather_hidden(nt, av[i], x);
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    exc_gather_names(nt, nt_ref_at(nt, n, j), x);
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *ids = nt_arr_at(nt, n, j, &an);
+    for (int q = 0; q < an; q++) exc_gather_names(nt, ids[q], x);
+  }
+}
+/* The exception classes are those whose written superclass is a builtin exception, and then, name by name,
+   those written under one of them. */
+static void exc_names_build(const NodeTable *nt, ExcNames *x) {
+  x->built = 1;
+  int n = nt->count, nq = 0;
+  int *queue = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), *next = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  SpStrIntMap under = { 0 };   /* superclass name -> the first class node written under it, plus one */
+  for (int m = 0; m < n; m++) {
+    if (nt_kind(nt, m) == NK_DefinedNode) exc_gather_probed(nt, m, x);
+    if (class_def_is_module(nt, m)) { exc_gather_names(nt, class_def_body(nt, m), x); continue; }
+    int sup = class_def_is_class(nt, m) ? class_def_super(nt, m) : -1;
+    const char *sn = sup >= 0 ? nt_str(nt, sup, "name") : NULL;
+    if (!sn) continue;
+    if (is_exc_name(sn)) queue[nq++] = m;
+    else {
+      next[m] = sp_strint_get(&under, sn, 0);
+      sp_strint_put_copy(&under, sn, m + 1, 64);
+    }
+  }
+  SpStrIntMap seen = { 0 };
+  for (int q = 0; q < nq; q++) {
+    int m = queue[q];
+    exc_gather_names(nt, class_def_body(nt, m), x);
+    const char *cn = class_def_name(nt, m);
+    if (!cn || sp_strint_get(&seen, cn, 0)) continue;
+    sp_strint_put_copy(&seen, cn, 1, 64);
+    for (int u = sp_strint_get(&under, cn, 0); u; u = next[u - 1]) queue[nq++] = u - 1;
+  }
+  sp_strint_free_owned(&under);
+  sp_strint_free_owned(&seen);
+  free(queue);
+  free(next);
+}
+/* Does an exception class of the program's, or a module, define instance method nm, so that `self.nm` calls it
+   as the bare call does? Not where `self.` may differ: a name whose visibility one of them changes or that stands
+   under a `defined?`, a name Object or Kernel defines, and an argument to a method of Exception's own. */
+static int exc_reopen_overridable(Compiler *c, ExcNames *x, const char *nm, int has_args) {
+  static const char *const own[] = { "==", "backtrace", "backtrace_locations", "cause", "detailed_message",
+    "exception", "full_message", "inspect", "message", "respond_to?", "set_backtrace", "to_s", NULL };
+  for (int i = 0; has_args && own[i]; i++)
+    if (sp_streq(nm, own[i])) return 0;
+  /* (a name Object or Kernel defines is not asked about on self) */
+  if (is_object_method_name(nm)) return 0;
+  if (!x->built) exc_names_build(c->nt, x);
+  if (sp_strint_get(&x->hidden, nm, 0) || sp_strint_get(&x->probed, nm, 0)) return 0;
+  return sp_strint_get(&x->named, nm, 0);
+}
+static int exc_bare_walk(Compiler *c, ExcNames *x, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  /* (a name under `defined?` stays bare: on self it asks the visibility too) */
+  if (nt_is_module_body_kind(k) || k == NK_DefNode || k == NK_DefinedNode) return 0;
+  int changed = 0, skip_blk = -1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, n, "name");
+    int r = nt_ref(nt, n, "receiver");
+    int blk = nt_ref(nt, n, "block");
+    const char *rn = r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode ? nt_str(nt, r, "name") : NULL;
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && is_block_self_call(rn, nm)) skip_blk = blk;
+    if (r < 0 && nm && exc_reopen_overridable(c, x, nm, nt_ref(nt, n, "arguments") >= 0)) {
+      int self = nt_new_node(nt, "SelfNode");
+      nt_node_set_int(nt, self, "node_line", nt_int(nt, n, "node_line", 0));
+      nt_node_set_int(nt, self, "node_file", nt_int(nt, n, "node_file", 0));
+      nt_node_set_int(nt, self, "node_col", nt_int(nt, n, "node_col", 0));
+      nt_set_self_receiver(nt, n, self);
+      changed = 1;
+    }
+  }
+  for (int j = 0, nr = nt_num_refs(nt, n); j < nr; j++)
+    if (nt_ref_at(nt, n, j) != skip_blk) changed |= exc_bare_walk(c, x, nt_ref_at(nt, n, j));
+  for (int j = 0, na = nt_num_arrs(nt, n); j < na; j++) {
+    int an = 0; const int *src = nt_arr_at(nt, n, j, &an);
+    if (an <= 0) continue;
+    int *ids = sp_xmalloc(sizeof(int) * (size_t)an);
+    memcpy(ids, src, sizeof(int) * (size_t)an);
+    for (int q = 0; q < an; q++) changed |= exc_bare_walk(c, x, ids[q]);
+    free(ids);
+  }
+  return changed;
+}
+/* A bare call in a method of a reopened builtin exception class runs on self, whose class may be a subclass that
+   defines the name: it is spelled on self, as `self.name` dispatches. */
+int desugar_exc_reopen_bare_calls(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count;
+  char *top = sp_xcalloc((size_t)(n0 > 0 ? n0 : 1), 1);
+  for (int r = 0; r < nt_nroots(nt); r++) bsc_mark_toplevel(nt, nt_root(nt, r), top);
+  ExcNames names = { 0 };
+  for (int n = 0; n < n0; n++) {
+    if (nt_kind(nt, n) != NK_ClassNode || !top[n]) continue;
+    int cp = nt_ref(nt, n, "constant_path"), body = nt_ref(nt, n, "body");
+    if (cp < 0 || body < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+    const char *cn = key_name(c, cp);
+    if (!cn || !is_exc_name(cn)) continue;
+    int bn = 0; const int *sts = nt_arr(nt, body, "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      int d = (sts = nt_arr(nt, body, "body", &bn))[i];
+      if (nt_kind(nt, d) != NK_DefNode || nt_ref(nt, d, "receiver") >= 0) continue;
+      changed |= exc_bare_walk(c, &names, nt_ref(nt, d, "body"));
+    }
+  }
+  free(top);
+  sp_strint_free_owned(&names.named);
+  sp_strint_free_owned(&names.hidden);
+  sp_strint_free_owned(&names.probed);
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }

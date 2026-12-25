@@ -244,7 +244,7 @@ typedef struct sp_re_record {
    source and flags are two of these with one record, so `equal?` and
    `object_id` are each object's own while the compiled program is made
    once. The record stays while a Regexp points at it. */
-typedef struct { sp_re_record *rec; int nregs; } sp_re_obj;   /* sp_re_head in sp_re.h */
+typedef struct { sp_re_record *rec; int nregs; uint32_t unfrozen; } sp_re_obj;   /* sp_re_head in sp_re.h */
 _Static_assert(offsetof(sp_re_obj, nregs) == sizeof(void *), "sp_re_head");
 static inline sp_re_record *re_rec(const void *vpat) {
   return vpat ? ((const sp_re_obj *)vpat)->rec : NULL;
@@ -341,6 +341,7 @@ static mrb_regexp_pattern *re_obj_new(sp_re_record *r) {
   sp_re_obj *o = (sp_re_obj *)mrb_malloc(NULL, sizeof *o);
   o->rec = r;
   o->nregs = r->pat.num_captures > RE_FIXED_CAPTURES ? r->pat.num_captures * 2 : RE_FIXED_CAPTURES * 2;
+  o->unfrozen = 0;
   return (mrb_regexp_pattern *)o;
 }
 
@@ -678,3 +679,8 @@ int sp_re_char_const_initial(uint32_t cp) {
   return 0;
 #endif
 }
+
+/* Regexp#frozen? (lib/sp_re.h): zero is a literal's frozen state */
+mrb_regexp_pattern *sp_re_unfrozen(mrb_regexp_pattern *pat) { if (pat) ((sp_re_obj *)pat)->unfrozen = 1; return pat; }
+mrb_regexp_pattern *sp_re_freeze(mrb_regexp_pattern *pat) { if (pat) ((sp_re_obj *)pat)->unfrozen = 0; return pat; }
+int sp_re_frozen(const mrb_regexp_pattern *pat) { return !pat || !((const sp_re_obj *)pat)->unfrozen; }

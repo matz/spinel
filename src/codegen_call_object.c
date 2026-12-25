@@ -1002,6 +1002,24 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.yield.block_owner_param_name = g_cg.yield.fallback_param_name;
       }
       int nsnap = view_push_ie_body(c, nbody, -2 - id, -1, 0);
+      /* a `next` in the body ends the block with its value: the body runs in
+         the do {} while (0) its `continue` leaves, its value into a box */
+      if (nbn > 0 && vp_first_jump(nt, nbody, VJ_NEXT) >= 0) {
+        int tr = ++g_tmp;
+        char trb[24]; snprintf(trb, sizeof trb, "_t%d", tr);
+        emit_indent(g_pre, g_indent); emit_root_rbval(g_pre, tr, "sp_box_nil()", "\n");
+        emit_block_value_into(c, nblk, trb, 1, BV_DEST_DEFAULT, g_indent);
+        view_pop(c, nsnap);
+        g_cg.yield = sv_nyield;
+        if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
+        cg_self_unbind(sv_sb);
+        g_cg.self.ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
+        if (call_result.kind == RK_BOXED || ty_is_untyped(call_result.as_ty)) buf_puts(b, trb);
+        else if (call_result.opt_producer) emit_unbox_nilable_repr(c, call_result, trb, b);
+        else emit_unbox_repr(c, call_result, trb, b);
+        return 1;
+      }
       emit_block_lead(c, nbody, nbn - 1, g_pre, g_indent);
       if (nbn == 0) {
         view_pop(c, nsnap);
@@ -1137,7 +1155,8 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
   if (ie_direct || ie_tramp) {
     int blk = nt_ref(nt, id, "block");
     /* the block forwarded is the enclosing method's own, whose sites' blocks
-       answer different kinds, on a receiver not dispatched by class: the
+       answer different kinds or one of which has a boxed receiver, on a
+       receiver not dispatched by class: the
        call is boxed (infer_call's instance_exec arm), so is this site's value */
     int ie_fwd_boxed = 0;
     /* the block spliced is the one the enclosing splice was given, so its
@@ -1147,7 +1166,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         g_cg.arm.ie_poly_node != id && (recv < 0 || repr_as_ty(c, recv) != TY_POLY)) {
       Scope *fsc = comp_scope_of(c, id);
       int fmi = fsc ? (int)(fsc - c->scopes) : -1;
-      ie_fwd_boxed = fmi >= 0 && yield_value_diverges(c, fmi) && !node_is_scope_tail(c, fmi, id);
+      ie_fwd_boxed = fmi >= 0 && !node_is_scope_tail(c, fmi, id) && (yield_value_diverges(c, fmi) || yield_boxed_site(c, fmi));
     }
     /* `instance_exec(args, &b)` forwarding the enclosing (now-inlined) method's
        block param: the real block is the literal active at the inline splice,
@@ -1787,7 +1806,7 @@ static int clone_calls_super(Compiler *c, int mi) {
 static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
   if (class_is_builtin_reopen(c, k)) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, "clone", 0, &ml);
+  int mi = cplan_method_target(c, id, k, "clone", 0, &ml);
   return mi >= 0 && !(lit && clone_calls_super(c, mi));
 }
 static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */
@@ -1863,7 +1882,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     }
   }
   if (recv >= 0 && (repr_as_ty(c, recv) == TY_RANGE || repr_as_ty(c, recv) == TY_FLOAT_RANGE ||
-                   repr_as_ty(c, recv) == TY_STR_RANGE) &&
+                   repr_as_ty(c, recv) == TY_STR_RANGE || repr_as_ty(c, recv) == TY_REGEX) &&
       emit_builtin_op_stage(c, id, recv, repr_as_ty(c, recv), name, 1, b)) return 1;
   /* freeze / frozen? on an array set/read the struct's frozen flag: builtin-op
      rows of the same stage (builtin_ops.c) */
@@ -3568,7 +3587,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
 }
 
 /* printing a value: $stderr.puts / print, and to_s / inspect / nil? on an object no arm above answered */
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   enum {
     PRM_NONE = 0,
     PRM_PUTS,
@@ -3652,6 +3671,10 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
   switch (prm) {
   case PRM_INSPECT:
   case PRM_TO_S:
+    /* (an undef of the name that has run where the call runs: the call's NoMethodError, not the default text) */
+    if (ty_is_object(rt) && !cplan_builtin_call(c, id) &&
+        cplan_undef_proved(c, id, ty_object_class(rt), name))
+      return 0;
     if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
       if (prm == PRM_INSPECT) {
         /* default Object#inspect: the generated per-class ivar walk */

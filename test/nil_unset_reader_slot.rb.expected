@@ -1,0 +1,33 @@
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'x' for nil
+NoMethodError: undefined method 'add' for nil
+NoMethodError: undefined method 'each_twice' for nil
+NoMethodError: undefined method 'x=' for nil
+nil
+:none
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'num' for nil
+NoMethodError: undefined method 'add' for nil
+true
+true
+3
+4
+3
+3
+9
+3
+3
+3
+3
+3
+false
+false
+2
+NoMethodError: undefined method 'num' for nil
+3
+NoMethodError: undefined method 'pt' for an instance of NoReader
+NoMethodError: undefined method 'x' for nil
+5
+6
+NoMethodError: undefined method 'num' for nil
+7

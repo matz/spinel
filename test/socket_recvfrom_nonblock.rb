@@ -139,6 +139,8 @@ if RUBY_PLATFORM.include?("linux")
     p taker.recvfrom_nonblock(5)[1].unix_path == name
     p taker.recvfrom(5)[1].unix_path == name
   end
+else   # (no abstract names there)
+  puts true, true
 end
 
 # `&.` on nil answers nil

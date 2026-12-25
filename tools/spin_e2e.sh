@@ -1439,6 +1439,108 @@ grep -q "SP_PTHREAD" build/pack/plainpack/Makefile && fail "pack: an unthreaded 
   fail "pack: an unthreaded pack did not build on a target without pthread"
 expect "an unthreaded pack runs on a target without pthread" "plain 6" "$( cd build/pack/plainpack && ./plainpack 2>&1 )"
 
+# Packing two executables of a package with carried C skips build/ and
+# vendor/packages/ while keeping the package's own vendor/ headers.
+cd "$WORK"
+mkdir -p twinpack/native twinpack/vendor/lib twinpack/vendor/packages/foreign-0.1.0 twinpack/bin
+printf '[package]\nname = "twinpack"\nversion = "0.1.0"\nsources = ["native/*.c"]\n' > twinpack/spin.toml
+printf '#define VLIB_MUL 4\n' > twinpack/vendor/lib/vlib.h
+printf '#error "vendored spin package header leaked into native tree"\n' > twinpack/vendor/packages/foreign-0.1.0/foreign.h
+printf '#include <stdint.h>\nintptr_t twin_quad(intptr_t x);\n' > twinpack/native/quad.h
+printf '#include "quad.h"\n#include "vendor/lib/vlib.h"\nintptr_t twin_quad(intptr_t x) { return x * VLIB_MUL; }\n' > twinpack/native/quad.c
+printf 'module TwinQuad\n  ffi_func :twin_quad, [:int], :int\nend\nputs TwinQuad.twin_quad(5)\n' > twinpack/bin/one.rb
+cp twinpack/bin/one.rb twinpack/bin/two.rb
+cd twinpack
+"$SPIN" build >/dev/null 2>&1 || fail "pack: twinpack build"
+"$SPIN" pack one >/dev/null 2>&1 || fail "pack: twinpack pack one (1)"
+"$SPIN" pack two >/dev/null 2>&1 || fail "pack: twinpack pack two"
+"$SPIN" pack one >/dev/null 2>&1 || fail "pack: twinpack pack one (2)"
+expect "twinpack does not nest earlier packs" "1" "$(find build/pack/one -name quad.h | wc -l | tr -d ' ')"
+[ -f build/pack/one/native/twinpack/vendor/lib/vlib.h ] || fail "pack: twinpack lost vendor/lib header"
+[ ! -e build/pack/one/native/twinpack/vendor/packages ] || fail "pack: twinpack copied vendor/packages"
+( cd build/pack/one && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in twinpack/one"
+expect "twinpack packed binary runs" "20" "$( cd build/pack/one && ./one 2>&1 )"
+
+# A package's own root comes ahead of the runtime's -Ilib/regexp/shim in
+# `spin pack`'s Makefile, the order `spin build` uses, so a package header
+# named mruby.h is not shadowed by lib/regexp/shim/mruby.h.
+cd "$WORK"
+mkdir -p mhpack/src mhpack/bin
+printf '[package]\nname = "mhpack"\nversion = "0.1.0"\nsources = ["src/*.c"]\n' > mhpack/spin.toml
+printf '#define MH_OWN 1\nint mh_answer(void);\n' > mhpack/mruby.h
+cat > mhpack/src/core.c <<'MHEOF'
+#include <mruby.h>
+#ifndef MH_OWN
+#error "found runtime shim mruby.h instead of package's own"
+#endif
+int mh_answer(void) { return 42; }
+MHEOF
+printf 'module MH\n  ffi_func :mh_answer, [], :int\nend\nputs MH.mh_answer\n' > mhpack/bin/mhpack.rb
+cd mhpack
+expect "mhpack runs under spin run" "42" "$("$SPIN" run 2>&1 | tail -1)"
+"$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack mhpack"
+( cd build/pack/mhpack && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in mhpack (package -I shadowed by runtime shim)"
+expect "mhpack builds from pack with its own mruby.h" "42" "$( cd build/pack/mhpack && ./mhpack 2>&1 )"
+
+# A package's C can include headers from its direct and transitive
+# dependencies (including a header-only transitive dependency: b -> a -> hdr),
+# under `spin build` and inside `spin pack`; editing or deleting a dependency
+# header recompiles the dependent object while a warm second run reuses the cache.
+cd "$WORK"
+mkdir -p dep_hdr dep_a/src dep_b/src dep_b/bin
+printf '[package]\nname = "hdr"\nversion = "0.1.0"\n' > dep_hdr/spin.toml
+printf '#define HDR_EXTRA 100\n' > dep_hdr/extra.h
+sleep 1.1
+printf '#define HDR_BIAS 2\n' > dep_hdr/hdr_bias.h
+printf 'module Hdr\nend\n' > dep_hdr/hdr.rb
+cat > dep_a/spin.toml <<'DEPAEOF'
+[package]
+name = "a"
+version = "0.1.0"
+sources = ["src/*.c"]
+
+[dependencies]
+hdr = { path = "../dep_hdr" }
+DEPAEOF
+printf 'int a_twice(int x);\n' > dep_a/a_core.h
+printf '#include "a_core.h"\nint a_twice(int x) { return 2 * x; }\n' > dep_a/src/a_core.c
+printf 'module A\n  ffi_func :a_twice, [:int], :int\nend\n' > dep_a/a.rb
+cat > dep_b/spin.toml <<'DEPBEOF'
+[package]
+name = "b"
+version = "0.1.0"
+sources = ["src/*.c"]
+
+[dependencies]
+a = { path = "../dep_a" }
+DEPBEOF
+cat > dep_b/src/b_core.c <<'DEPBCEOF'
+#include <a_core.h>
+#include <hdr_bias.h>
+#if defined(__has_include)
+# if __has_include(<extra.h>)
+#  include <extra.h>
+# endif
+#endif
+#ifndef HDR_EXTRA
+# define HDR_EXTRA 0
+#endif
+int b_calc(int x) { return a_twice(a_twice(x)) + HDR_BIAS + HDR_EXTRA; }
+DEPBCEOF
+printf 'require "a"\nmodule B\n  ffi_func :b_calc, [:int], :int\nend\nputs B.b_calc(10)\n' > dep_b/bin/b.rb
+cd dep_b
+expect "package C includes direct and transitive dependency headers" "142" "$("$SPIN" run 2>&1 | tail -1)"
+expect "warm run reuses cached dependent C object" "0" "$("$SPIN" flags 2>&1 >/dev/null | grep -c '^cc ' || true)"
+printf '#define HDR_BIAS 5\n' > ../dep_hdr/hdr_bias.h
+expect "editing a transitive dependency header recompiles dependent C" "145" "$("$SPIN" run 2>&1 | tail -1)"
+# (past the second the executable was made in: it is up to date by the files left)
+sleep 1.1
+rm -f ../dep_hdr/extra.h
+expect "deleting an older dependency header recompiles dependent C" "45" "$("$SPIN" run 2>&1 | tail -1)"
+"$SPIN" pack >/dev/null 2>&1 || fail "pack: spin pack dep_b"
+( cd build/pack/b && $GMAKE -j4 >/dev/null 2>&1 ) || fail "pack: make in dep_b with transitive dependency headers"
+expect "packed binary with transitive dependency headers runs" "45" "$( cd build/pack/b && ./b 2>&1 )"
+
 # --- `spin build` (which always passes --strict-require) does not refuse a
 # `Kernel.require` written in the RUBY_ENGINE branch spinel never takes. The
 # textual require resolver has treated `Kernel.require`/`::Kernel.require` as

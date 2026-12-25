@@ -1927,6 +1927,16 @@ static int ie_rself_use(Compiler *c, int n, int nested) {
     int ur = ie_rself_use(c, nt_ref(nt, n, "value"), nested);
     return ur & IE_ITER_IVAR ? ur | 2 : ur;
   }
+  /* (a class body's block: its `@x` is the class's accessor already, and is
+     written back as the ivar where the literal takes a self of its own) */
+  int acc = cbi_rewritten_access(nt, n);
+  if (acc >= 0) {
+    int read = acc != 1;
+    if (nested == IE_IN_LAMBDA) return read ? IE_SELF_NESTED : 2;
+    int own = nested == IE_IN_BLOCK ? 2 : nested == IE_DIRECT ? 1 : IE_ITER_IVAR;
+    if (acc == 2) return own & IE_ITER_IVAR ? own | 2 : own;
+    return read ? own : own | ie_rself_use(c, nt_ref(nt, n, "arguments"), nested);
+  }
   if (k == NK_InstanceVariableReadNode || k == NK_InstanceVariableWriteNode || ie_rself_op_write(k)) {
     if (nested == IE_IN_LAMBDA) return k == NK_InstanceVariableReadNode ? IE_SELF_NESTED : 2;
     int own = nested == IE_IN_BLOCK ? 2 : nested == IE_DIRECT ? 1 : IE_ITER_IVAR;
@@ -2081,6 +2091,26 @@ static void ie_rself_ivar_call(Compiler *c, int n, int presence) {
   free(name);
 }
 
+/* The accessors a class body's `@x` was made of, back as the ivar, in what
+   ie_rself_use read of a literal: a lambda inside is a literal of its own.
+   1 when there was one. */
+static int ie_rself_restore_ivars(Compiler *c, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_LambdaNode || nt_is_class_mod_def_kind(k)) return 0;
+  int had = cbi_rewritten_access(nt, n) >= 0;
+  int skip = k == NK_CallNode && nt_int(nt, n, "ie_rself_skipblk", 0) ? nt_ref(nt, n, "block") : -1;
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++)
+    if (nt_ref_at(nt, n, i) != skip) had |= ie_rself_restore_ivars(c, nt_ref_at(nt, n, i));
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { had |= ie_rself_restore_ivars(c, ids[j]); ids = nt_arr_at(nt, n, i, &m); }
+  }
+  cbi_restore_access(nt, n);
+  return had;
+}
+
 static void ie_rself_ivars(Compiler *c, int n) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (n < 0) return;
@@ -2232,6 +2262,7 @@ static void ie_rself_literal(Compiler *c, int lit) {
   /* (an op-write as its read and write: the nodes it adds are the body's
      scope's) */
   int n0 = nt->count;
+  if (ie_rself_restore_ivars(c, params) | ie_rself_restore_ivars(c, body)) nt_node_set_int(nt, body, "ie_body_ivars", 1);
   cbi_lower_op_writes(nt, params); cbi_lower_op_writes(nt, body);
   if (nt->count != n0) {
     comp_grow_node_arrays(c);
@@ -3026,6 +3057,9 @@ void build_ie_map(Compiler *c) {
       for (int t = 0; t < tn; t++) {
         int tb = traced[t];
         if (tb < 0) continue;
+        /* (a class body's block that names an ivar: the class's own where
+           the block is called, so it reads its self at run time) */
+        if (nt_int(nt, id, "ie_usite", 0) && nt_int(nt, tb, "ie_body_ivars", 0)) continue;
         pend[tb] = pend[tb] == -1 || pend[tb] == cls ? cls : -2 - id;
         mark_ie_own(c, tb, pend[tb]);
         if (cls_ie >= -1) {
@@ -3411,6 +3445,8 @@ int attr_decl_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") >= 0) return 0;
   if (nt_ref(nt, id, "block") >= 0) return 0;
+  /* (the program's own class method runs there: nothing is declared) */
+  if (nt_int(nt, id, "attr_own_call", 0)) return 0;
   const char *nm = nt_str(nt, id, "name");
   if (!nm || (!sp_streq(nm, "attr_reader") && !sp_streq(nm, "attr_writer") &&
               !sp_streq(nm, "attr_accessor") && !sp_streq(nm, "attr")))

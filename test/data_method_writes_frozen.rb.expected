@@ -1,0 +1,51 @@
+w: FrozenError: can't modify frozen A: #<data A q=1>
+o: FrozenError: can't modify frozen A: #<data A q=1>
+a: NoMethodError: undefined method '+' for nil
+m: FrozenError: can't modify frozen A: #<data A q=1>
+s: FrozenError: can't modify frozen A: #<data A q=1>
+q!: FrozenError: can't modify frozen A: #<data A q=1>
+#<data A q=1>
+1
+FrozenError
+"can't modify frozen B: #<data B q=1>"
+4
+1
+2
+1
+1
+1
+1
+1
+FrozenError
+1
+1
+1
+1
+FrozenError
+1
+1
+1
+FrozenError
+FrozenError
+FrozenError
+FrozenError
+[false, true]
+[true, 1]
+FrozenError
+FrozenError
+[true, 2]
+FrozenError
+[true, 1]
+FrozenError
+FrozenError
+[true, 1]
+FrozenError
+FrozenError
+FrozenError
+[false, 2, 3]
+5
+false
+5
+5
+5
+FrozenError

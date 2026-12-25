@@ -2440,7 +2440,8 @@ FILE *sp_io_closed_sentinel(void) {
 
 /* The Ruby class a handle presents as, for the NoMethodError texts and #inspect.
    The kind label a socket carries in ->mode is what tells the socket classes
-   apart; a path-backed handle is a File and everything else is an IO. */
+   apart; a path-backed handle, and one that File.new made of a descriptor, is
+   a File and everything else is an IO. */
 const char *sp_io_kind_name(sp_File *f) {
   /* a NULL handle IS nil (the readiness family answers nil on timeout), so it
      names NilClass -- both for #class and for the NoMethodError texts */
@@ -2453,7 +2454,7 @@ const char *sp_io_kind_name(sp_File *f) {
     if (strcmp(f->mode, "unixserver") == 0) return SPL("UNIXServer");
     if (strcmp(f->mode, "socket") == 0) return SPL("Socket");
   }
-  if (f->path && f->path[0] && f->path[0] != '<') return SPL("File");
+  if (f->is_file || (f->path && f->path[0] && f->path[0] != '<')) return SPL("File");
   return SPL("IO");
 }
 
@@ -6943,17 +6944,18 @@ const char *sp_File_inspect(sp_File *f) {SP_GC_ROOT(f);
   const char *stat = sp_stat_inspect(f);
   if (stat) return stat;
   const char *p = f->path ? f->path : "";
-  const char *cls = (p[0] && p[0] != '<') ? "File" : "IO";
-  if (!f->fp || f->closed) return p[0] ? sp_sprintf("#<%s:%s (closed)>", cls, p)
-                          : sp_sprintf("#<IO:(closed)>");
+  const char *cls = f->is_file || (p[0] && p[0] != '<') ? "File" : "IO";
+  const int named = p[0] || f->is_file == 2;
+  if (!f->fp || f->closed) return named ? sp_sprintf("#<%s:%s (closed)>", cls, p)
+                          : sp_sprintf("#<%s:(closed)>", cls);
   /* a pipe end or a wrapped descriptor has no path: CRuby names the fd,
      read with a use held, as a close in another thread releases the FILE */
-  if (!p[0]) {
+  if (!named) {
     FILE *fp = sp_io_try_use(f);
-    if (!fp) return sp_sprintf("#<IO:(closed)>");
+    if (!fp) return sp_sprintf("#<%s:(closed)>", cls);
     int fd = fileno(fp);
     sp_io_unuse(f);
-    return sp_sprintf("#<IO:fd %d>", fd);
+    return sp_sprintf("#<%s:fd %d>", cls, fd);
   }
   return sp_sprintf("#<%s:%s>", cls, p);
 }

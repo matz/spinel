@@ -549,31 +549,22 @@ static int builtin_write_ignores_block(const char *nm) {
   for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
   return 0;
 }
-/* The Array / Hash / String reads that leave a block they are given unused,
-   so the call answers as it would without one, and the named divisions of
-   the numeric classes, none of which takes a block (a builtin's Method
-   hands its block on to them: desugar_builtin_method_obj), and the mutators
-   above. String's and Symbol's start_with? and end_with? leave it unused as
-   well, and so do the copies that run none: compact, rotate, flatten,
-   transpose, rehash, and Enumerable's lazy and chain, and assoc, rassoc,
-   sample, deconstruct and to_ary. */
+/* The builtin methods that leave a block they are given unused, so the call answers as it would without one:
+   the names some builtin class's instance method of ignores it and none runs or keeps it, as CRuby was seen to
+   (builtin_name_ignores_block, the generated BAB rows: first, include?, fdiv, to_s, lazy, start_with?), and the
+   mutators above. */
 int builtin_read_ignores_block(const char *nm) {
-  static const char *const names[] = { "take", "slice", "first", "last", "drop", "values_at",
-    "pack", "at", "dig", "include?", "join", "delete!", "squeeze", "squeeze!", "bytesplice", "match?",
-    "start_with?", "end_with?", "strip", "lstrip", "rstrip",
-    "compact", "rotate", "flatten", "transpose", "rehash", "lazy", "chain",
-    "assoc", "rassoc", "sample", "deconstruct", "to_ary",
-    "fdiv", "quo", "div", "divmod", "modulo", "remainder",
-    "to_s", "inspect", "digits", "to_r", "dump", "ord", "hex", "oct", "bytesize", "to_sym", "intern", "to_str",
-    "encoding", "valid_encoding?", "ascii_only?", "to_c", NULL };
-  for (int k = 0; nm && names[k]; k++) if (sp_streq(nm, names[k])) return 1;
-  return builtin_write_ignores_block(nm);
+  /* (and the few the probe leaves unproved: transpose and bytesplice, whose fresh receiver given the pool's
+     arguments raises, and Enumerable's lazy and chain, whose Enumerator the probe does not see into) */
+  static const char *const unproved[] = { "transpose", "bytesplice", "lazy", "chain", NULL };
+  for (int k = 0; nm && unproved[k]; k++) if (sp_streq(nm, unproved[k])) return 1;
+  return builtin_name_ignores_block(nm) || builtin_write_ignores_block(nm);
 }
 
-/* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
+/* Does call id's `&x` hand a Proc, a Method or nil: a Symbol, nil, a lambda, a local
    of those types, or the method's own block parameter, written nowhere in
    the method, that each call of the method hands no block, a literal block,
-   or a Proc or nil (an_block_param_callers_callable)? Another value calls
+   or one of these (an_block_param_callers_callable)? Another value calls
    its to_proc, or raises TypeError, before the method runs. A literal
    block, or none, is 1. */
 int call_block_arg_callable(Compiler *c, int id) {
@@ -591,7 +582,7 @@ int call_block_arg_callable(Compiler *c, int id) {
   if (bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn))
     return !an_block_param_written(c, bs, bn) && an_block_param_callers_callable(c, bs);
   TyKind bt = infer_type(c, bx);
-  return bt == TY_PROC || bt == TY_NIL;
+  return bt == TY_PROC || bt == TY_NIL || bt == TY_METHOD;
 }
 /* builtin_read_ignores_block at call id: a mutator (insert, pop, ...:
    builtin_write_ignores_block) drops a `&x` only where x is a Proc or nil
@@ -654,10 +645,11 @@ int call_ignored_block_drops(Compiler *c, int id) {
     const Scope *bs = comp_scope_of(c, bx);
     const char *bn = nt_str(nt, bx, "name");
     int own = bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn) && !an_block_param_written(c, bs, bn);
-    if (bt != TY_PROC && bt != TY_NIL && !own) return 0;
+    if (bt != TY_PROC && bt != TY_NIL && bt != TY_METHOD && !own) return 0;
   }
   if (builtin_write_ignores_block(name) && !call_block_arg_callable(c, id)) return 0;
-  if (comp_name_answered(c, name, 0)) return 0;
+  /* (a class method of the name too: the boxed value may be the class, `[C, [1]].each { |o| o.length { 3 } }`) */
+  if (comp_name_answered_any_side(c, name)) return 0;
   return call_block_reaches_no_method_missing(c, id);
 }
 /* Does the block of call id, a builtin's name no class of the program answers, reach no method_missing of the
@@ -1047,13 +1039,15 @@ int an_yield_site_builtin_answer(Compiler *c, int id, TyKind kind, TyKind *out) 
      too (see that function). Other names over non-numeric kinds still take
      the old path: the emitter does not yet box every per-site answer into a
      poly slot, so widening them fails to compile. */
+  /* An arm of a send of a computed name (dyn_name) is answered per site for
+     every name and kind: the send boxes what each arm emits. */
   /* A boxed site (a block answering a String or an Array, or nil) is
      answered per site too: its call is the boxed receiver's own, whose
      answer the slot holds. Declined, the yield kept the other site's kind
      and `yield.succ` stored the boxed site's value into an Integer. */
   if (nt_kind(nt, id) != NK_CallNode || cplan_builtin_call(c, id) ||
       !(comp_yield_chain_reopened(c, id) || ty_is_numeric(kind) || kind == TY_POLY ||
-        yield_site_per_kind_name(nt_str(nt, id, "name")))) return 0;
+        yield_site_per_kind_name(nt_str(nt, id, "name")) || nt_str(nt, id, "dyn_name"))) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0) return 0;
   busy = 1;
@@ -1169,8 +1163,22 @@ static void udc_build(Compiler *c) {
   }
 }
 
+/* Is constant read id a value of the Thread class, one a variable may hold,
+   and not the receiver of a call (but one that gives it back) or the name in
+   a path or a class line? With takes_class (the program calls `class` on a
+   value), the receiver of `current` or `main` too: `Thread.current.class`. */
+static int an_thread_const_held(Compiler *c, int id, int takes_class) {
+  static const char *const gives_self[] = { "itself", "tap", "then", "yield_self", "freeze", "dup", "clone", NULL };
+  const NodeTable *nt = c->nt;
+  if (const_node_core_class(c, id) != CORE_THREAD) return 0;
+  static const char *const gives_thread[] = { "current", "main", NULL };
+  int p = nt_parents((NodeTable *)nt)[id];
+  return p < 0 || !((nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && !str_in(nt_str(nt, p, "name"), gives_self) &&
+                     !(takes_class && str_in(nt_str(nt, p, "name"), gives_thread))) ||
+                    nt_kind(nt, p) == NK_ConstantPathNode || nt_is_class_or_mod_kind(nt_kind(nt, p)));
+}
 /* Does the program spawn a Thread anywhere (`Thread.new` / `.start` /
-   `.fork`)? Then a boxed receiver's `join` may be a Thread's, whose answer is
+   `.fork`, or a `new { }` on a variable where some value is Thread)? Then a boxed receiver's `join` may be a Thread's, whose answer is
    the thread itself, not the arrays' joined String (#4466 gave the dispatch
    the arm; the call's type still said String, so the thread came back as
    "" and `t.join.value` had nothing to ask). Cached per node table. */
@@ -1180,13 +1188,20 @@ static int an_program_spawns_threads(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cached_nt == nt && cached_count == nt->count) return cached;
   cached_nt = nt; cached_count = nt->count; cached = 0;
+  int held_new = 0, takes_class = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "class") && nt_ref(nt, id, "receiver") >= 0) takes_class = 1;
     if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "start") && !sp_streq(nm, "fork"))) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    if (recv < 0) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) { held_new |= is_new_name(nm) && nt_ref(nt, id, "block") >= 0; continue; }
     if (const_node_core_class(c, recv) == CORE_THREAD) { cached = 1; break; }
   }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
   return cached;
 }
 
@@ -1925,8 +1940,8 @@ int an_int_step_range_chain(Compiler *c, int id) {
    It keeps the Array of tuples it lays out only where it is the receiver
    of a call whose answer is the same over that Array as over the
    Enumerator, as an_int_step_range_chain keeps a Range: a walk with a
-   block that does not answer its receiver, a reader (`size` and `take(n)`
-   too, which an Array answers alike), and `each { }` or
+   block that does not answer its receiver, a reader (not `size`,
+   `first` or `take`, which need no tuples or not all), and `each { }` or
    `each_with_index { }` whose value is dropped. A blockless map or select
    (which the Enumerator has no blockless form of) and `each(&blk)` keep the
    Array as before. */
@@ -1953,8 +1968,9 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
   }
   /* a block argument (`each(&blk)`): only the Array's walk takes one */
   if (pblk >= 0) return each || ewi;
+  /* (the Enumerator counts its tuples without making them, and makes the first alone) */
+  if (sp_streq(pn, "size") || sp_streq(pn, "first") || sp_streq(pn, "take")) return 0;
   if (pac == 0) {
-    if (sp_streq(pn, "size")) return 1;
     for (int i = 0; KEPT_READ0[i]; i++) if (sp_streq(pn, KEPT_READ0[i])) return 1;
     /* a blockless map or select, which the Enumerator has no blockless
        form of: `combination(2).map.with_index { }` */
@@ -1962,8 +1978,7 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
            sp_streq(pn, "filter") || sp_streq(pn, "reject") || sp_streq(pn, "flat_map") ||
            sp_streq(pn, "collect_concat") || sp_streq(pn, "filter_map");
   }
-  return pac == 1 && (sp_streq(pn, "first") || sp_streq(pn, "take") || sp_streq(pn, "drop") ||
-                      is_reduce_alias(pn) ||
+  return pac == 1 && (sp_streq(pn, "drop") || is_reduce_alias(pn) ||
                       sp_streq(pn, "any?") || sp_streq(pn, "all?") ||
                       sp_streq(pn, "none?") || sp_streq(pn, "one?"));
 }
@@ -4745,19 +4760,30 @@ static int arith_right_operand(const NodeTable *nt, int n) {
    each site's call is typed from that table at codegen
    (yield_builtin_method_site_type). A proc-form or lowered method runs one
    body for every site, with no per-site typing to lean on. */
+/* Is call `id` on such a chain given no block, or one that nothing runs
+   (`yield.clamp(0..5) { }`), so that it answers as the call without it? A
+   method of the program by that name may take the block. Codegen's
+   yield_builtin_method_site_type asks it too, so the two agree. */
+int yield_chain_block_unused(Compiler *c, int id) {
+  if (nt_ref(c->nt, id, "block") < 0) return 1;
+  const char *nm = nt_str(c->nt, id, "name");
+  return call_unused_block(c, id) >= 0 && builtin_ignores_block_at(c, id, nm) && !an_user_defines_or_reads(c, nm);
+}
 /* The yield at the root of a chain of such builtins (`yield.reverse.first`),
-   or -1. Each link must be a block-less call. The chain goes on through an
+   or -1. Each link must be a call with no block, or with one its builtin
+   leaves unused (yield_chain_block_unused). The chain goes on through an
    arithmetic operator's right operand where its receiver leads to no yield
    (`(10 - yield).floor`). */
-static int yield_recv_chain_root_in(const NodeTable *nt, int n, int depth) {
+static int yield_recv_chain_root_in(Compiler *c, int n, int depth) {
+  const NodeTable *nt = c->nt;
   if (n < 0 || depth >= 16) return -1;
   if (nt_kind(nt, n) == NK_YieldNode) return n;
-  if (nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0) return -1;
-  int y = yield_recv_chain_root_in(nt, nt_ref(nt, n, "receiver"), depth + 1);
-  return y >= 0 ? y : yield_recv_chain_root_in(nt, arith_right_operand(nt, n), depth + 1);
+  if (nt_kind(nt, n) != NK_CallNode || !yield_chain_block_unused(c, n)) return -1;
+  int y = yield_recv_chain_root_in(c, nt_ref(nt, n, "receiver"), depth + 1);
+  return y >= 0 ? y : yield_recv_chain_root_in(c, arith_right_operand(nt, n), depth + 1);
 }
-static int yield_recv_chain_root(const NodeTable *nt, int call) {
-  return yield_recv_chain_root_in(nt, call, 0);
+static int yield_recv_chain_root(Compiler *c, int call) {
+  return yield_recv_chain_root_in(c, call, 0);
 }
 /* arg1's kind and whether a one-argument Range literal's own bound is
    Float-typed -- see the declaration in analyze_internal.h. Only reads
@@ -4794,8 +4820,8 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
   if (nt_kind(nt, node) == NK_YieldNode) { *out = bt; return 1; }
   TyKind rk;
   int recv = nt_ref(nt, node, "receiver"), rhs = arith_right_operand(nt, node);
-  int on_recv = yield_recv_chain_root(nt, recv) >= 0;
-  int on_rhs = recv >= 0 && yield_recv_chain_root(nt, rhs) >= 0;
+  int on_recv = yield_recv_chain_root(c, recv) >= 0;
+  int on_rhs = recv >= 0 && yield_recv_chain_root(c, rhs) >= 0;
   if (on_recv) { if (!yield_recv_chain_kind(c, recv, bt, &rk)) return 0; }
   else if (!on_rhs) return 0;
   else {
@@ -4864,20 +4890,21 @@ static int yield_recv_chain_kind(Compiler *c, int node, TyKind bt, TyKind *out) 
 static int yield_recv_builtin_every_site(Compiler *c, int call) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, call) != NK_CallNode) return 0;
-  int y = yield_recv_chain_root(nt, call);
+  int y = yield_recv_chain_root(c, call);
   if (y < 0 || y == call) return 0;
   Scope *ys = comp_scope_of(c, y);
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
-  int tails[32], any = 0;
-  int nsite = yield_block_tails(c, ymi, tails, 32);
-  for (int s = 0; s < nsite; s++) {
+  int few[32], *tails = few, any = 0, every = 1;
+  int nsite = yield_block_tails_all(c, ymi, &tails, 32);
+  for (int s = 0; s < nsite && every; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
     if (bt == TY_UNKNOWN) continue;
     any = 1;
-    if (!yield_recv_chain_kind(c, call, bt, &rr)) return 0;
+    every = yield_recv_chain_kind(c, call, bt, &rr);
   }
-  return any;
+  if (tails != few) free(tails);
+  return any && every;
 }
 /* The names a class of the program answers other than by a def, which the scopes' own index has: its accessors on either
    side (a writer by its base), its aliases, its prepended links and its native bindings. Built once and built again when
@@ -4945,9 +4972,161 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   an_face_pop();
   return !ty_is_unknown_or_void(kt);
 }
+/* What the whole program says of the methods of a reopened Time, read once: the name of each def in a
+   `class Time` (+1) and of each undef or removal (marked). A removal whose name the text does not tell
+   takes them all. */
+/* Could node n, an end of a Range or an argument of clamp or Time.at, be a Time? Not a number or String literal. */
+static int time_may_be(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return k != NK_IntegerNode && k != NK_FloatNode && k != NK_StringNode;
+}
+/* Is node n the program's own? A package's files, those it require_relatives beside and below it included, are not. */
+static int time_program_node(const NodeTable *nt, int n) {
+  if (nt_int(nt, n, "node_bi", 0)) return 0;
+  int fid = (int)nt_int(nt, n, "node_file", -1);
+  if (nt_file_tier(nt, fid) != SP_LIB_NONE) return 0;
+  const char *path = nt_file_path(nt, fid), *cut = path ? strstr(path, "packages/") : NULL;
+  if (!cut) return 1;
+  const char *end = strchr(cut + 9, '/');
+  if (!end) return 1;
+  /* (the package file is named from the root, what it require_relatives may not be) */
+  for (int p = 0; nt_file_path(nt, p); p++) {
+    const char *in = strstr(nt_file_path(nt, p), "packages/");
+    if (in && nt_file_tier(nt, p) == SP_LIB_PACKAGE && strncmp(in, cut, (size_t)(end - cut + 1)) == 0) return 0;
+  }
+  return 1;
+}
+/* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
+   local, a parameter or an alias the compiler does not follow may hold either. */
+static int time_or_range_recv(Compiler *c, int recv) {
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 1;
+  int ref = const_node_class_ref(c, recv);
+  if (CLASS_REF_IS_CORE(ref)) return CLASS_REF_TO_CORE(ref) == CORE_TIME || CLASS_REF_TO_CORE(ref) == CORE_RANGE;
+  if (!CLASS_REF_IS_PROG(ref)) return 1;
+  const ClassInfo *ci = &c->classes[ref];
+  return ci->core_slot >= 0 || comp_ary_is_time(c, ref) || comp_ty_is_rangesub(c, ty_object(ref));
+}
+/* Does the program build a Range, clamp or call Time.at with values none of which is such a literal? Those take
+   a Time and no subclass's object. */
+static int time_taken_as_value(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_RangeNode, rg)
+    if (time_program_node(nt, rg) && time_may_be(nt, nt_ref(nt, rg, "left")) && time_may_be(nt, nt_ref(nt, rg, "right")))
+      return 1;
+  static const char *const names[] = { "clamp", "at", "new" };
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, lit = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) lit |= !time_may_be(nt, av[i]);
+      if (an && !lit && time_program_node(nt, id) && (!k || time_or_range_recv(c, nt_ref(nt, id, "receiver"))))
+        return 1;
+    }
+  return 0;
+}
+typedef struct { const char *name; int gone; } TimeName;
+static int time_name_cmp(const void *a, const void *b) {
+  return strcmp(((const TimeName *)a)->name, ((const TimeName *)b)->name);
+}
+static int time_name_has_one_def(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *seen;
+  static TimeName *v;
+  static int n, cap, untold;
+  if (seen != c) {
+    seen = c; n = 0; untold = time_taken_as_value(c);
+#define TIME_NAME(node, took) do { \
+      if (nt_kind(nt, node) != NK_SymbolNode) untold = 1; \
+      else { SP_VEC_ENSURE(v, cap, n + 1, 16); v[n].name = nt_str(nt, node, "value"); v[n++].gone = (took); } \
+    } while (0)
+    static const char *const removers[] = { "remove_method", "undef_method" };
+    for (int r = 0; r < 2; r++)
+      for (int rm = an_calls_named_first(c, removers[r]); rm >= 0; rm = an_calls_named_next(rm)) {
+        int rn = 0; const int *rv = nt_call_args(nt, rm, &rn);
+        for (int i = 0; i < rn; i++) TIME_NAME(rv[i], 1);
+      }
+    static const char *const vis[] = { "private", "protected", "public", "private_class_method" };
+    for (int r = 0; r < 4; r++)
+      for (int vc = an_calls_named_first(c, vis[r]); vc >= 0; vc = an_calls_named_next(vc)) {
+        int vn = 0; const int *vv = nt_call_args(nt, vc, &vn);
+        for (int i = 0; i < vn; i++)
+          if (nt_kind(nt, vv[i]) != NK_DefNode) TIME_NAME(vv[i], 1);
+      }
+    NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+      int un = 0; const int *uv = nt_arr(nt, u, "names", &un);
+      for (int i = 0; i < un; i++) TIME_NAME(uv[i], 1);
+    }
+#undef TIME_NAME
+    NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+      int cp = nt_ref(nt, cl, "constant_path"), cb = nt_ref(nt, cl, "body"), m = 0;
+      if (nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), "Time")) continue;
+      const int *in = cb >= 0 && nt_kind(nt, cb) == NK_StatementsNode ? nt_arr(nt, cb, "body", &m) : NULL;
+      for (int i = 0; i < m; i++)
+        if (nt_kind(nt, in[i]) == NK_DefNode) {
+          SP_VEC_ENSURE(v, cap, n + 1, 16);
+          v[n].name = nt_str(nt, in[i], "name"); v[n++].gone = 0;
+        }
+    }
+    if (n) qsort(v, (size_t)n, sizeof *v, time_name_cmp);
+  }
+  TimeName key = { .name = name };
+  TimeName *hit = untold || !n ? NULL : bsearch(&key, v, (size_t)n, sizeof *v, time_name_cmp);
+  if (!hit || hit->gone) return 0;
+  return (hit == v || !sp_streq(hit[-1].name, name)) && (hit == v + n - 1 || !sp_streq(hit[1].name, name));
+}
+/* Does the Time subclass `cid`, or one below it, define `name` itself? Read once: each def marks its class and
+   the classes above it. */
+typedef struct { const char *name; int cid; } TimeOwn;
+static int time_own_cmp(const void *a, const void *b) {
+  const TimeOwn *x = a, *y = b;
+  return x->cid != y->cid ? (x->cid < y->cid ? -1 : 1) : strcmp(x->name, y->name);
+}
+int an_time_sub_has_own(Compiler *c, int cid, const char *name) {
+  static const Compiler *seen;
+  static TimeOwn *v;
+  static int n, cap;
+  if (seen != c) {
+    seen = c; n = 0;
+    for (int i = 0; i < c->nscopes; i++) {
+      const Scope *m = &c->scopes[i];
+      if (!m->name || m->class_id < 0 || m->is_cmethod) continue;
+      for (int k = m->class_id; k >= 0 && comp_ary_is_time(c, k) && !sp_streq(c->classes[k].name, "Time"); k = c->classes[k].parent) {
+        SP_VEC_ENSURE(v, cap, n + 1, 16);
+        v[n].name = m->name; v[n++].cid = k;
+      }
+    }
+    if (n) qsort(v, (size_t)n, sizeof *v, time_own_cmp);
+  }
+  TimeOwn key = { name, cid };
+  return n && bsearch(&key, v, (size_t)n, sizeof *v, time_own_cmp) != NULL;
+}
+/* `t.to_time` of a Time subclass's object, where Time's method is just
+   `self` (date's): the object itself, so the call is its receiver. Only
+   where one def of the name is all the program has to say of it. */
+int an_time_self_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  nt_call_args(nt, id, &ac);
+  if (ac) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || !comp_ary_is_time(c, ty_object_class(rt))) return 0;
+  const char *name = nt_str(nt, id, "name");
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, ty_object_class(rt), name, 0, &ml), def = ml.def_class;
+  if (mi < 0 || def < 0 || !c->classes[def].name || !sp_streq(c->classes[def].name, "Time")) return 0;
+  int dn = c->scopes[mi].def_node;
+  int body = dn >= 0 && nt_kind(nt, dn) == NK_DefNode ? nt_ref(nt, dn, "body") : -1, n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n != 1 || nt_kind(nt, st[0]) != NK_SelfNode || c->scopes[mi].nparams) return 0;
+  if (cplan_method_vis(c, -1, def, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  return time_name_has_one_def(c, name) && !an_time_sub_has_own(c, ty_object_class(rt), name);
+}
+
 TyKind infer_call(Compiler *c, int id) {
   { int rm = (int)nt_int(c->nt, id, "const_removes", 0);
     if (rm) return c->consts[rm - 1].type; }
+  if (an_time_self_call(c, id)) return comp_ntype(c, nt_ref(c->nt, id, "receiver"));
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
      (desugar_builtin_scalar_calls' bx_big_call) */
@@ -5035,6 +5214,15 @@ TyKind infer_call(Compiler *c, int id) {
     }
   }
   TyKind t = infer_call_inner(c, id);
+  /* a method of NilClass's on an object whose class has none of the name:
+     nil's answer where the object is nil, which goes boxed beside the raise
+     for the rest (cplan_nil_program_served) */
+  if (t == TY_UNKNOWN && !an_builtin_only && comp_core_class(c, CORE_NILCLASS) >= 0) {
+    int nr = nt_ref(c->nt, id, "receiver");
+    const char *nn = nr >= 0 ? cplan_call_name(c->nt, id) : NULL;
+    TyKind nrt = nn && cplan_core_method(c, id, CORE_NILCLASS, nn) >= 0 ? infer_type(c, nr) : TY_UNKNOWN;
+    if (ty_is_object(nrt) && !cplan_class_answers_name(c, id, ty_object_class(nrt), nn)) return TY_POLY;
+  }
   /* a call on a boxed receiver that holds a class whose method never answers
      (it only raises, or ends in a throw or an exit), where another class's
      method or reader of the name does: that one is no arm, as the receiver
@@ -5517,12 +5705,44 @@ const BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt) {
   return op && op->result != TY_UNKNOWN ? op : NULL;  /* as an_bop_find records */
 }
 
+/* Can a search of an Integer or Float Array (rt) for the value arg ask a
+   reopened ==, of the classes in `open` (SP_OPEN_EQ_* bits)? Not where neither
+   the elements, nil among them, nor the value can be of such a class (a
+   number's own == asks another value's). */
+int an_open_eq_reaches(Compiler *c, int open, TyKind rt, int arg) {
+  if (!open) return 0;
+  if (open & ((rt == TY_INT_ARRAY ? 1 : 2) | 8)) return 1;
+  switch (infer_type(c, arg)) {
+  case TY_INT: return open & 1;
+  case TY_FLOAT: return open & 2;
+  case TY_SYMBOL: return open & 4;
+  case TY_BOOL: return open & 16;
+  case TY_STRING: return 0;
+  default: return 1;
+  }
+}
+/* Does `delete` call id on such an Array ask one, by the call plan? Its result is boxed then where arg is of another class
+   than the elements: Array#delete gives its argument after an == that shortened the Array. */
+int an_delete_asks_open_eq(Compiler *c, int id, TyKind rt, int arg) {
+  static const struct { const char *name; int bit; } names[] = { {"Integer", 1}, {"Float", 2}, {"Symbol", 4}, {"NilClass", 8},
+                                                                 {"TrueClass", 16}, {"FalseClass", 16}, {"Range", 32} };
+  int open = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    for (size_t i = 0; c->classes[k].name && i < sizeof names / sizeof *names; i++)
+      if (sp_streq(c->classes[k].name, names[i].name) && cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0) open |= names[i].bit;
+  return an_open_eq_reaches(c, open, rt, arg);
+}
+
 /* bop_result_args with the call's arguments' kinds from infer_type, for the
    rows whose result turns on them (BOPR_ARRAY_PLUS, BOPR_ARRAY_SETOP,
    BOPR_ARG0, BOPR_ARG1, BOPR_ARG_LAST, BOPR_HASH_REPLACE, BOPR_HASH_STORE); any other row
    answers as bop_result does. Seeded sums also read the seed's literal kind
    and the integer overflow mode. */
 TyKind an_bop_result(Compiler *c, const BuiltinOp *op, TyKind rt, int id, int argc, const int *argv) {
+  if (op->result == BOPR_ELEM && argc == 1 && ty_is_num_array(rt) && sp_streq(nt_str(c->nt, id, "name"), "delete")) {
+    TyKind at = infer_type(c, argv[0]);
+    if (at != TY_UNKNOWN && at != TY_NIL && at != (rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT) && an_delete_asks_open_eq(c, id, rt, argv[0])) return TY_POLY;
+  }
   AnBopArgs a = { c, argv };
   BopArgKind arg_of = op->result == BOPR_ARRAY_SUM_SEED ? an_bop_seed_type : an_bop_arg_type;
   return bop_result_args(op, rt, argc, arg_of, &a, an_bop_facts(c, op, id));
@@ -8567,6 +8787,10 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
         sp_streq(name, "first") || sp_streq(name, "last") ||
         sp_streq(name, "size") || sp_streq(name, "count") ||
         sp_streq(name, "begin") || sp_streq(name, "end"))  { *out = TY_INT; return 1; }
+    if (sp_streq(name, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0) {
+      const BuiltinOp *op = an_bop_find(c, id, rt, name, 0, 0);
+      if (op) { *out = bop_result(op, rt); return 1; }
+    }
     if (sp_streq(name, "bsearch")) {
       /* a float-bounded range yields a float member (or nil); an int range an
          int member. The bound types are on the receiver's RangeNode. */
@@ -9615,7 +9839,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int eci = nt_is_const_ref_kind(nt_kind(nt, recv))
                 ? const_node_class_index(c, recv) : -2;
       int emi = eci >= 0 ? class_any_cmethod_eqq(c, id, -1, eci) : -1;
-      if (emi >= 0 && c->scopes[emi].ret != TY_UNKNOWN) { *out = c->scopes[emi].ret; return 1; }
+      /* (once the rounds settle, one that never gives a value answers none: typed a boolean, its void call was
+         boxed as one and the C did not build) */
+      if (emi >= 0 && (c->scopes[emi].ret != TY_UNKNOWN || !g_infer_optimistic)) { *out = c->scopes[emi].ret; return 1; }
       if (eci == -2 && class_eqq_answers_value(c)) { *out = TY_POLY; return 1; }
     }
     if (argc == 1 && (sp_streq(name, "==") || sp_streq(name, "eql?") || sp_streq(name, "!=") ||
@@ -11199,8 +11425,10 @@ static int infer_universal_call(Compiler *c, int id, const NodeTable *nt, const 
   if (sp_streq(name, "to_f")) { *out = TY_FLOAT; return 1; }
   if (sp_streq(name, "to_sym")) { *out = TY_SYMBOL; return 1; }
 
+  /* (raise and fail never run a block they are given, a `break` in it included, and never return) */
   { const BuiltinOp *vr = bop_kernel_fn_named(name);
-    if (vr && vr->result == TY_VOID && recv < 0 && nt_ref(c->nt, id, "block") < 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
+    if (vr && vr->result == TY_VOID && recv < 0 &&
+        (nt_ref(c->nt, id, "block") < 0 || (vr->flags & BOPF_DIVERGES)) && !cplan_kernel_owned_in_tree(c, id)) { *out = TY_VOID; return 1; } }
 
   /* $stdout/$stderr.puts/print/write return nil (so a value-position use --
      an if/else arm or assignment -- unifies and boxes as nil). */
@@ -11540,8 +11768,7 @@ static int infer_exception_call(Compiler *c, int id, const NodeTable *nt, const 
      base-typed exception or on a user subclass instance whose own chain
      lacks it (`class Exception; def as_json`) */
   if (recv >= 0 && (rt == TY_EXCEPTION ||
-                    (ty_is_object(rt) && class_is_exc_subclass(c, ty_object_class(rt)) &&
-                     call_target(c, id, ty_object_class(rt), name, 0, NULL) < 0))) {
+                    (ty_is_object(rt) && cplan_exc_object_reopened(c, id, ty_object_class(rt), name)))) {
     /* the runtime class picks among several definers, so the call answers
        what they all do, or a boxed value when they disagree */
     int n;
@@ -11901,7 +12128,7 @@ static int infer_nil_chain_call(Compiler *c, int id, const NodeTable *nt, const 
     int hop = pr >= 0 && nt_kind(nt, pr) == NK_CallNode && nt_str(nt, pr, "enum_hop") &&
               nt_name_is(nt, pr, SYM_TO_A) &&
               nt_ref(nt, pr, "receiver") >= 0 && infer_type(c, nt_ref(nt, pr, "receiver")) == TY_ENUMERATOR;
-    if (cac == 0 && pr >= 0 && !hop && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
+    if (cac == 0 && pr >= 0 && !hop && comp_cycle_object(c, pr) < 0 && comp_builtin_kind_reopen_mi(c, id, TY_ENUMERATOR, name) < 0) {
       TyKind rt2 = infer_type(c, pr); if (ty_is_array(rt2)) { *out = rt2; return 1; }
     }
   }
@@ -12095,8 +12322,10 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
              all, so the value is boxed, as a yield's is (infer_yield_node);
              the first site's type held the others' values in its slot. As
              the method's own tail it keeps the first site's type, as a bare
-             yield tail does: each inlined site returns its own value */
-          if (yield_value_diverges(c, emi) && !node_is_scope_tail(c, emi, id)) { *out = TY_POLY; return 1; }
+             yield tail does: each inlined site returns its own value (a
+             boxed receiver's site calls the method, whose one body answers
+             every such site's block) */
+          if (yield_boxed_site(c, emi) || (yield_value_diverges(c, emi) && !node_is_scope_tail(c, emi, id))) { *out = TY_POLY; return 1; }
           TyKind ft = yield_value_type(c, emi);
           if (!ty_is_unknown_or_void(ft)) { *out = ft; return 1; }
         }
@@ -12666,9 +12895,11 @@ static int infer_send_blind(Compiler *c, int id, int recv, const char *name, TyK
   const NodeTable *nt = c->nt;
   /* A retargeted `x.send(:m)` depends on the program's method ancestry and
      yielding scopes, not just the builtin receiver and argument kinds. */
-  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && nt_ref(nt, id, "block") < 0) {
+  /* (a literal block, `true.send(:m) { }`, the def leaves unread: it neither yields nor names a block parameter) */
+  int blk = nt_ref(nt, id, "block");
+  if ((nt->nodes[id].cflags & NT_CF_SEND_BLIND) && recv >= 0 && (blk < 0 || nt_kind(nt, blk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
-    if (smi >= 0 && !(smi < c->nscopes && c->scopes[smi].yields)) {
+    if (smi >= 0 && !(smi < c->nscopes && (c->scopes[smi].yields || (blk >= 0 && c->scopes[smi].blk_param)))) {
       TyKind srt = infer_type(c, recv);
       if (!send_blind_recv_owns(c, id, recv, srt, name)) { *out = an_user_call(c, id, smi, UC_SEND_BLIND, -1); return 1; }
       /* a boxed receiver answers by its class, the dispatch or the
@@ -13630,6 +13861,13 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
   }
   return TY_UNKNOWN;
 }
+/* Does the program give Complex a class method `name` of its own, which call `id` reaches (not a module's by
+   `extend`, which Complex's own stands ahead of)? */
+static int complex_maker_reopened(Compiler *c, int id, const char *name) {
+  int k = comp_builtin_class_named(c, "Complex");
+  int t = k >= 0 ? call_target(c, id, k, name, CT_CMETHOD, NULL) : -1;
+  return t >= 0 && c->scopes[t].is_extend_copy != 1;
+}
 
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
@@ -13649,11 +13887,11 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
-  /* Runtime edits on self. A dynamic send has its own result below. */
+  /* Runtime edits on self. A send that is no edit has its own result below. */
   switch (dedit_shape(c, id, name)) {
     case DEDIT_SDEF: return TY_SYMBOL;
     case DEDIT_UNDEF: case DEDIT_REMOVE: return TY_CLASS;
-    case DEDIT_VIS: if (!is_send_family(name)) return TY_POLY; break;
+    case DEDIT_VIS: if (!is_send_family(name) || dedit_edit_call(c, id)) return TY_POLY; break;
   }
   /* An Enumerator reached through a marked to_a hop answers the
      generator's body value or the original collection. */
@@ -13943,6 +14181,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (is_exception_full_message(name)) return TY_STRING;
   }
 
+  /* Object's own answer to these is the exception, or an Integer or nil: a
+     method of its class answers anything, and so does a reopened class's of
+     any of the names, beside Object's for an exception not under it */
+  if (recv >= 0 && name && exc_own_object_call(c, id, name) &&
+      (is_object_copy(name) || is_freeze_name(name) || is_itself_name(name) || sp_streq(name, "<=>") || cplan_exc_reopened(c, name, -1)) &&
+      infer_type(c, recv) == TY_EXCEPTION)
+    return TY_POLY;
   /* A copy of a value whose type is only known at run time is itself only known
      at run time: answering UNKNOWN left the slot open to the usage rules, and an
      int-keyed `copy[i] = v` then typed the copy of an Array as a HASH -- the
@@ -14184,6 +14429,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   /* __enum_named(each): its each's value, labeled when it is an
      Enumerator (codegen_call.c) */
   if (recv < 0 && argc == 1 && (sp_streq(name, "__enum_named") || sp_streq(name, "__enum_sizeless"))) return infer_type(c, argv[0]);
+  if (recv < 0 && argc == 3 && sp_streq(name, "__enum_as_call")) return infer_type(c, argv[0]);
   /* __enum_each_answer: what the copy's receiver's each with a block answered, the receiver (__self), or a boxed
      Enumerator's walk's result, boxed as the receiver is */
   if (recv < 0 && argc == 0 && sp_streq(name, "__enum_each_answer")) {
@@ -14210,7 +14456,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     NodeKind rrk = nt_kind(nt, recv);
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") &&
-        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")))
+        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")) &&
+        !complex_maker_reopened(c, id, name))
       return TY_COMPLEX;
   }
   /* Numeric receivers: the Complex and Rational faces, the mixed Integer/Float x Complex operators, and the curried-Proc accumulator (analyze_infer_recv.c).
@@ -15134,13 +15381,12 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
-  /* (`c ? nil : []`: an empty literal in an else is still UNKNOWN, and the unify took the nil beside it for the
-     whole answer. It is the container, as in `c ? [] : nil`.) */
-  if (tt == TY_NIL && et == TY_UNKNOWN && ek && !tk) return ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;
   if (et == TY_UNKNOWN && ek && tk == 0 && an_empty_container_disagrees(ek, tt)) return TY_POLY;
+  /* (an_branch_ty opens no ElseNode: `f ? nil : []` boxes, as a NULL container would be read as an empty one) */
+  if (et == TY_UNKNOWN && ek && tt == TY_NIL) return TY_POLY;
   /* ...and against an arm that settles on no type at all (a call nothing
      answers raises), once the rounds are no longer optimistic, the empty
      literal is the value: `if q then Parser.new.parse(q) else [] end`
@@ -15229,7 +15475,7 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    Errno): their names into owners and the constant's type into tys, at
    most max; the count. *rt: their one type, or TY_POLY where they differ. */
 static const char *const BUILTIN_CONST_OWNERS[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File",
-                                                     "IO", "Process", NULL };
+                                                     "IO", "Process", "Marshal", NULL };
 /* See compiler.h. */
 const char *builtin_const_owner_at(int i) {
   return i >= 0 && i < (int)(sizeof BUILTIN_CONST_OWNERS / sizeof *BUILTIN_CONST_OWNERS) ? BUILTIN_CONST_OWNERS[i] : NULL;
@@ -15295,7 +15541,7 @@ int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const ch
   if (!nm || strstr(nm, "::")) return 0;
   return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
 }
-enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
+enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX, SC_MARSHAL };
 static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPED_CONSTS[] = {
   { SC_FLOAT, "MAX", TY_FLOAT }, { SC_FLOAT, "MIN", TY_FLOAT }, { SC_FLOAT, "EPSILON", TY_FLOAT },
   { SC_FLOAT, "INFINITY", TY_FLOAT }, { SC_FLOAT, "NAN", TY_FLOAT },
@@ -15304,6 +15550,7 @@ static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPE
   { SC_FLOAT, "MAX_10_EXP", TY_INT }, { SC_FLOAT, "MIN_10_EXP", TY_INT },
   { SC_MATH, "PI", TY_FLOAT }, { SC_MATH, "E", TY_FLOAT },
   { SC_COMPLEX, "I", TY_COMPLEX },
+  { SC_MARSHAL, "MAJOR_VERSION", TY_INT }, { SC_MARSHAL, "MINOR_VERSION", TY_INT },
   { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
   { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
   { SC_REGEXP, "NOENCODING", TY_INT },
@@ -15366,6 +15613,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
   else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;
+  else if (par_nm && sp_streq(par_nm, "Marshal")) grp = SC_MARSHAL;
   else if (par_nm && sp_streq(par_nm, "Encoding")) {
     if (sp_streq(nm, "UNICODE_VERSION")) return TY_STRING;
     if (encoding_const_name(nm) || sp_streq(nm, "UTF8")) return TY_POLY;
@@ -15811,7 +16059,7 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
           const char *tn = nt_str(nt, w, "name");
           if (tn && (is_tap_name(tn) || is_then_alias(tn)) && nt_kind(nt, nt_ref(nt, w, "block")) == NK_BlockNode &&
               yvd_once(c, ymi, &dv)) { poly = 1; break; }
-          break;
+          if (!yield_chain_block_unused(c, w)) break;
         }
         const char *op = nt_str(nt, w, "name");
         int an = nt_ref(nt, w, "arguments"), ac = 0;
@@ -16830,6 +17078,150 @@ static int lr_sole_prior_write(Compiler *c, int id, Scope *s, const char *nm) {
   }
   return -1;
 }
+/* A Range literal: the representation its two ends allow. */
+static TyKind infer_range_literal(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  /* infer the bounds so codegen can tell an int range from a string range */
+  int lo = nt_ref(nt, id, "left"), hi = nt_ref(nt, id, "right");
+  TyKind lt = lo >= 0 ? infer_type(c, lo) : TY_UNKNOWN;
+  TyKind ht = hi >= 0 ? infer_type(c, hi) : TY_UNKNOWN;
+  /* (t1..t2), (t..), (..t): a Range of Times, its ends the Times themselves */
+  int clamp_arg = nt_int(nt, id, "clamp_arg", 0);
+  /* a clamp of the program's own receives the Range itself, not its bounds */
+  if (clamp_arg) {
+    TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
+    if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
+    /* ...and so does one on a receiver only known at run time, whose
+       clamp is the boxed one (no bounds are folded there) */
+    if (ct == TY_POLY) clamp_arg = 0;
+    /* a Time's takes the Range too, and no other fold reads a Time as a bound */
+    if (ct == TY_TIME || lt == TY_TIME || ht == TY_TIME) clamp_arg = 0;
+  }
+  if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
+      (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))
+    return TY_TIME_RANGE;
+  /* a Time beside a boxed end (a parameter with a nil default, boxed):
+     sp_range_new_box makes the Range of Times, or raises CRuby's
+     ArgumentError for an end of another class */
+  if (!clamp_arg && ((lt == TY_TIME && ht == TY_POLY) || (lt == TY_POLY && ht == TY_TIME)))
+    return TY_POLY;
+  /* (d1..d2): ends of one class of the program's that defines <=> (a Date)
+     make a Range of objects, its ends boxed; open ranges ((d..), (..d))
+     never compare their endpoints, so they need no <=> */
+  {
+    TyKind ot = ty_is_object(lt) ? lt : ty_is_object(ht) ? ht : TY_UNKNOWN;
+    if (!clamp_arg && ot != TY_UNKNOWN && (lo < 0 || lt == ot || lt == TY_NIL) && (hi < 0 || ht == ot || ht == TY_NIL) &&
+        (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
+         cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
+      return TY_OBJ_RANGE;
+    /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
+       another class: sp_range_new_box compares the two at run time */
+    if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
+        (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
+      return TY_POLY;
+  }
+  /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
+     distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)
+     stays on the ordinary int TY_RANGE path, which serves it well (its
+     #to_a, #sum and #cover? are all right there and its iteration is the
+     integer one CRuby performs).
+     An infinite begin needs the Float representation. An infinite
+     end fits the Integer walk with its Float endpoint retained. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
+    return TY_FLOAT_RANGE;
+  /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
+     cannot be iterated from a Float in CRuby either, and the integer
+     representation truncated the begin, which every reader then answered
+     (#3896). The mirror case (1..5.5) keeps the integer representation --
+     CRuby does iterate it -- and its end readers answer the literal. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_INT)
+    return TY_FLOAT_RANGE;
+  /* A Float begin before an end only known at run time (a boxed value,
+     which may be nil): (f..x). The integer representation truncated the
+     begin and read a nil end as 0. Such a range is never iterated in
+     CRuby, whatever the end turns out to be, so the Float representation
+     loses nothing; its end decides at run time whether the range is
+     endless. A boxed begin before a Float end may hold an Integer that
+     CRuby does iterate from, and keeps the integer representation. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_POLY)
+    return TY_FLOAT_RANGE;
+  /* A Float bound beside an absent or nil one -- (1.5..), (..2.5),
+     (1.5..nil), (nil..2.5) -- is a half-open Float range. The integer
+     representation truncated the Float bound: (1.5..) inspected as
+     "1..9223372036854775807" and (..2.5).include?(2.2) answered false. */
+  {
+    int lo_open = lo < 0 || lt == TY_NIL;
+    int hi_open = hi < 0 || ht == TY_NIL;
+    if ((lt == TY_FLOAT && hi_open) || (ht == TY_FLOAT && lo_open))
+      return TY_FLOAT_RANGE;
+  }
+  /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
+     canonical lazy source and its integer enumeration is what the fused
+     pipeline walks, so that shape keeps the int representation. */
+  if (lo >= 0 && hi >= 0 &&
+      (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
+      infer_endpoint_is_infinite(c, lo))
+    return TY_FLOAT_RANGE;
+  /* A range that only matches (mark_match_ranges) compares a Float bound
+     as written, which only the Float representation holds. */
+  if (nt_int(nt, id, "match_only", 0) && (lt == TY_FLOAT || ht == TY_FLOAT) &&
+      (lo < 0 || ty_is_int_or_float(lt)) && (hi < 0 || ty_is_int_or_float(ht)))
+    return TY_FLOAT_RANGE;
+  /* ("a".."e"): both endpoints strings -> the distinct sp_StrRange, so a
+     range held in a variable stays a Range rather than materializing into
+     its element array (#3064). An endless ("a"..) or beginless (.."e") one
+     is a String range too, its missing bound a nil (NULL) endpoint. */
+  if ((lo >= 0 || hi >= 0) && (lo < 0 || lt == TY_STRING) && (hi < 0 || ht == TY_STRING))
+    return TY_STR_RANGE;
+  /* ... and so is a String beside a nil end, written (nil.."e") or a value
+     typed nil (an ivar nothing sets, a method answering nil): that end is
+     the open bound, where an Integer range read the String as a number */
+  if ((lt == TY_STRING && hi >= 0 && ht == TY_NIL) || (ht == TY_STRING && lo >= 0 && lt == TY_NIL))
+    return TY_STR_RANGE;
+  /* A String beside a boxed end is a String range too: the boxed end can
+     only be a String or nil in CRuby, anything else being its ArgumentError
+     (sp_srange_new_box checks it at run time). */
+  if ((lt == TY_STRING && ht == TY_POLY) || (lt == TY_POLY && ht == TY_STRING))
+    return TY_STR_RANGE;
+  /* Ends that are both boxed, or one boxed beside an absent or nil one
+     (`a[0]..a[1]` over a mixed Array): only the values at run time tell an
+     Integer, Float or String range apart. The integer representation read
+     a String as a number ("a" as 0), so the Range is boxed and
+     sp_range_new_box picks its kind. A boxed end beside an Integer or
+     Float one keeps the Integer representation: every end CRuby accepts
+     there is a number or nil, and a String is its ArgumentError
+     (sp_range_num_end). So do one that indexes an Array or a String
+     (index_of, mark_match_ranges), whose ends must be Integers, an
+     endless one asked its size (size_recv), Infinity, and every one under
+     --int-overflow=promote, where every Integer slot is boxed and the
+     Integer representation is what keeps a Range of them fast. An end
+     that reads an element of a container of boxed values can be a
+     String in promote mode too (range_end_reads_poly_elem), so such a
+     Range stays boxed. */
+  {
+    int lo_open = lo < 0 || lt == TY_NIL;
+    int hi_open = hi < 0 || ht == TY_NIL;
+    /* (:a..:e), (:a..), (x..:e): a Range of Symbols, which
+       sp_range_new_box builds as a String Range of their names (sym); a
+       Symbol beside anything but a Symbol or nil is its ArgumentError. */
+    if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
+    /* (false..), (..true), (x..y) of booleans: a Range of objects
+       (sp_range_new_box), where the Integer representation read them
+       as 0 and 1; true beside false is its ArgumentError. */
+    if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
+    /* ({a: 1}..h), ([1]..[2]): a Range of Hashes or Arrays, a Range of
+       objects too (sp_range_new_box), whose ends must compare */
+    if (ty_is_hash(lt) || ty_is_hash(ht) || ty_is_array(lt) || ty_is_array(ht)) return TY_POLY;
+    if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
+        (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
+         range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
+        !range_indexes_seq(c, id) &&
+        !(hi < 0 && nt_int(nt, id, "size_recv", 0)))
+      return TY_POLY;
+  }
+  return TY_RANGE;
+}
+
 TyKind infer_uncached(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, id);
@@ -16878,145 +17270,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (loop_answers_nil(c, id))
     return TY_NIL;
   if (nt_is_loop_kind(nk)) return TY_POLY;
-  if (nk == NK_RangeNode) {
-    /* infer the bounds so codegen can tell an int range from a string range */
-    int lo = nt_ref(nt, id, "left"), hi = nt_ref(nt, id, "right");
-    TyKind lt = lo >= 0 ? infer_type(c, lo) : TY_UNKNOWN;
-    TyKind ht = hi >= 0 ? infer_type(c, hi) : TY_UNKNOWN;
-    /* (t1..t2), (t..), (..t): a Range of Times, its ends the Times themselves */
-    int clamp_arg = nt_int(nt, id, "clamp_arg", 0);
-    /* a clamp of the program's own receives the Range itself, not its bounds */
-    if (clamp_arg) {
-      TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
-      if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
-      /* ...and so does one on a receiver only known at run time, whose
-         clamp is the boxed one (no bounds are folded there) */
-      if (ct == TY_POLY) clamp_arg = 0;
-    }
-    if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
-        (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))
-      return TY_TIME_RANGE;
-    /* a Time beside a boxed end (a parameter with a nil default, boxed):
-       sp_range_new_box makes the Range of Times, or raises CRuby's
-       ArgumentError for an end of another class */
-    if (!clamp_arg && ((lt == TY_TIME && ht == TY_POLY) || (lt == TY_POLY && ht == TY_TIME)))
-      return TY_POLY;
-    /* (d1..d2): ends of one class of the program's that defines <=> (a Date)
-       make a Range of objects, its ends boxed; open ranges ((d..), (..d))
-       never compare their endpoints, so they need no <=> */
-    {
-      TyKind ot = ty_is_object(lt) ? lt : ty_is_object(ht) ? ht : TY_UNKNOWN;
-      if (!clamp_arg && ot != TY_UNKNOWN && (lo < 0 || lt == ot || lt == TY_NIL) && (hi < 0 || ht == ot || ht == TY_NIL) &&
-          (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
-           cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
-        return TY_OBJ_RANGE;
-      /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
-         another class: sp_range_new_box compares the two at run time */
-      if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
-          (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
-        return TY_POLY;
-    }
-    /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
-       distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)
-       stays on the ordinary int TY_RANGE path, which serves it well (its
-       #to_a, #sum and #cover? are all right there and its iteration is the
-       integer one CRuby performs).
-       An infinite begin needs the Float representation. An infinite
-       end fits the Integer walk with its Float endpoint retained. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
-      return TY_FLOAT_RANGE;
-    /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
-       cannot be iterated from a Float in CRuby either, and the integer
-       representation truncated the begin, which every reader then answered
-       (#3896). The mirror case (1..5.5) keeps the integer representation --
-       CRuby does iterate it -- and its end readers answer the literal. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_INT)
-      return TY_FLOAT_RANGE;
-    /* A Float begin before an end only known at run time (a boxed value,
-       which may be nil): (f..x). The integer representation truncated the
-       begin and read a nil end as 0. Such a range is never iterated in
-       CRuby, whatever the end turns out to be, so the Float representation
-       loses nothing; its end decides at run time whether the range is
-       endless. A boxed begin before a Float end may hold an Integer that
-       CRuby does iterate from, and keeps the integer representation. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_POLY)
-      return TY_FLOAT_RANGE;
-    /* A Float bound beside an absent or nil one -- (1.5..), (..2.5),
-       (1.5..nil), (nil..2.5) -- is a half-open Float range. The integer
-       representation truncated the Float bound: (1.5..) inspected as
-       "1..9223372036854775807" and (..2.5).include?(2.2) answered false. */
-    {
-      int lo_open = lo < 0 || lt == TY_NIL;
-      int hi_open = hi < 0 || ht == TY_NIL;
-      if ((lt == TY_FLOAT && hi_open) || (ht == TY_FLOAT && lo_open))
-        return TY_FLOAT_RANGE;
-    }
-    /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
-       canonical lazy source and its integer enumeration is what the fused
-       pipeline walks, so that shape keeps the int representation. */
-    if (lo >= 0 && hi >= 0 &&
-        (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
-        infer_endpoint_is_infinite(c, lo))
-      return TY_FLOAT_RANGE;
-    /* A range that only matches (mark_match_ranges) compares a Float bound
-       as written, which only the Float representation holds. */
-    if (nt_int(nt, id, "match_only", 0) && (lt == TY_FLOAT || ht == TY_FLOAT) &&
-        (lo < 0 || ty_is_int_or_float(lt)) && (hi < 0 || ty_is_int_or_float(ht)))
-      return TY_FLOAT_RANGE;
-    /* ("a".."e"): both endpoints strings -> the distinct sp_StrRange, so a
-       range held in a variable stays a Range rather than materializing into
-       its element array (#3064). An endless ("a"..) or beginless (.."e") one
-       is a String range too, its missing bound a nil (NULL) endpoint. */
-    if ((lo >= 0 || hi >= 0) && (lo < 0 || lt == TY_STRING) && (hi < 0 || ht == TY_STRING))
-      return TY_STR_RANGE;
-    /* ... and so is a String beside a nil end, written (nil.."e") or a value
-       typed nil (an ivar nothing sets, a method answering nil): that end is
-       the open bound, where an Integer range read the String as a number */
-    if ((lt == TY_STRING && hi >= 0 && ht == TY_NIL) || (ht == TY_STRING && lo >= 0 && lt == TY_NIL))
-      return TY_STR_RANGE;
-    /* A String beside a boxed end is a String range too: the boxed end can
-       only be a String or nil in CRuby, anything else being its ArgumentError
-       (sp_srange_new_box checks it at run time). */
-    if ((lt == TY_STRING && ht == TY_POLY) || (lt == TY_POLY && ht == TY_STRING))
-      return TY_STR_RANGE;
-    /* Ends that are both boxed, or one boxed beside an absent or nil one
-       (`a[0]..a[1]` over a mixed Array): only the values at run time tell an
-       Integer, Float or String range apart. The integer representation read
-       a String as a number ("a" as 0), so the Range is boxed and
-       sp_range_new_box picks its kind. A boxed end beside an Integer or
-       Float one keeps the Integer representation: every end CRuby accepts
-       there is a number or nil, and a String is its ArgumentError
-       (sp_range_num_end). So do one that indexes an Array or a String
-       (index_of, mark_match_ranges), whose ends must be Integers, an
-       endless one asked its size (size_recv), Infinity, and every one under
-       --int-overflow=promote, where every Integer slot is boxed and the
-       Integer representation is what keeps a Range of them fast. An end
-       that reads an element of a container of boxed values can be a
-       String in promote mode too (range_end_reads_poly_elem), so such a
-       Range stays boxed. */
-    {
-      int lo_open = lo < 0 || lt == TY_NIL;
-      int hi_open = hi < 0 || ht == TY_NIL;
-      /* (:a..:e), (:a..), (x..:e): a Range of Symbols, which
-         sp_range_new_box builds as a String Range of their names (sym); a
-         Symbol beside anything but a Symbol or nil is its ArgumentError. */
-      if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
-      /* (false..), (..true), (x..y) of booleans: a Range of objects
-         (sp_range_new_box), where the Integer representation read them
-         as 0 and 1; true beside false is its ArgumentError. */
-      if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
-      /* ({a: 1}..h), ([1]..[2]): a Range of Hashes or Arrays, a Range of
-         objects too (sp_range_new_box), whose ends must compare */
-      if (ty_is_hash(lt) || ty_is_hash(ht) || ty_is_array(lt) || ty_is_array(ht)) return TY_POLY;
-      if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
-          (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
-           range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
-          !range_indexes_seq(c, id) &&
-          !(hi < 0 && nt_int(nt, id, "size_recv", 0)))
-        return TY_POLY;
-    }
-    return TY_RANGE;
-  }
+  if (nk == NK_RangeNode) return infer_range_literal(c, id);
   /* A splat inside an array literal (`[*0..10]`, `[*arr]`) contributes the
      element type of the splatted collection, so the literal stays a typed
      array instead of widening to poly_array. The value returned here is the
@@ -17598,6 +17852,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           const char *vm = nt_str(nt, vnode, "name");
           if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
         }
+        /* And a constant the program does not define, or a call on one
+           (`{ 0 => Missing.new }`): NameError where it runs. */
+        int root = vnode;
+        while (nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "receiver") >= 0) root = nt_ref(nt, root, "receiver");
+        if (nt_is_const_ref_kind(nt_kind(nt, root)) && comp_const_undefined(c, root)) vt_elem = TY_POLY;
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the
@@ -17813,6 +18072,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        that cannot hold a nil, a Range or a bool, is boxed). A Range or
        boolean rescue arm took that nil as its own `0..0`/false. */
     if (et == TY_NIL && !ty_is_unknown_or_void(rt) && rescue_try_answers_nil(c, e)) return ty_unify(et, rt);
+    /* (an empty `[]` / `{}` there boxes, as a conditional's arm beside nil) */
+    if (ty_is_nil_or_void(et) && rt == TY_UNKNOWN && an_empty_container_kind(c, r)) return TY_POLY;
     if (ty_is_nil_or_void(et)) return rt;
     /* a KNOWN diverging form never produces a try value however the fixpoint
        settles, nor does a call the owner raises for, whose placeholder is

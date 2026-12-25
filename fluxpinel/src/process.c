@@ -1104,8 +1104,26 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
     *out = sp_box_int(sp_gc_stat_key(argv[0]));
     return 1;
   }
+  /* enable and disable answer whether the collector was off. As in a compiled program, it still runs. */
+  if ((FX_IS("enable") || FX_IS("disable")) && argc == 0) {
+    static int off;
+    *out = sp_box_bool(off);
+    off = name[0] == 'd';
+    return 1;
+  }
   /* the time of every collection so far, in nanoseconds as CRuby answers */
   if (FX_IS("total_time") && argc == 0) { *out = sp_box_int((sp_int)(sp_gc_stat_seconds * 1e9)); return 1; }
+  return 0;
+}
+
+static int fx_filetest_has(const char *name) {
+  static const char *const names[] = {
+    "exist?", "file?", "directory?", "symlink?", "readable?", "writable?", "executable?", "readable_real?",
+    "writable_real?", "executable_real?", "world_readable?", "world_writable?", "size", "size?", "zero?", "empty?",
+    "identical?", "pipe?", "socket?", "chardev?", "blockdev?", "setuid?", "setgid?", "sticky?", "owned?",
+    "grpowned?", NULL };
+  for (int i = 0; names[i]; i++)
+    if (FX_IS(names[i])) return 1;
   return 0;
 }
 
@@ -1116,11 +1134,12 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
                                          "getsid", "setsid", "getpgid", "setpgid", "clock_gettime", "clock_getres", "getpriority", "kill", "spawn",
                                          "exec", "fork", "_fork", "wait", "waitpid", "wait2", "waitpid2", "detach", "last_status",
                                          "setproctitle", "argv0", NULL };
-  static const char *const gc[] = { "start", "compact", "stat", "total_time", NULL };
+  static const char *const gc[] = { "start", "compact", "stat", "total_time", "enable", "disable", NULL };
   if (FX_IS("pid") && fx_is_waiter_thread(r)) return 1;
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0 || !k->is_module) return 0;
   if (!strcmp(k->name, "Marshal")) return fx_marshal_responds(name);
+  if (!strcmp(k->name, "FileTest")) return fx_filetest_has(name);
   const char *const *names = !strcmp(k->name, "Process") ? process : !strcmp(k->name, "GC") ? gc : NULL;
   for (int i = 0; names && names[i]; i++)
     if (FX_IS(names[i])) return 1;
@@ -1203,6 +1222,11 @@ static int fx_process_class(const FxClass *k, const char *name, int argc, sp_RbV
   if (!strcmp(k->name, "GC")) return fx_gc_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Math")) return fx_math_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Marshal")) return fx_marshal_fn(name, argc, argv, out);
+  /* FileTest's functions are File's of the same name */
+  if (!strcmp(k->name, "FileTest") && fx_filetest_has(name)) {
+    *out = fx_send(fx_class_box(fx_builtin("File")), name, argc, argv);
+    return 1;
+  }
   /* Signal.trap(sig, handler): the block form is in fx_class_core */
   if (!strcmp(k->name, "Signal") && FX_IS("trap")) {
     *out = fx_trap(argc, argv, NULL);

@@ -415,6 +415,16 @@ static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf) {
   return 1;
 }
 
+/* Whether the code that runs now is in a method with no registers of its
+   own (fx_re_frame_enter): it reads no $~, and a match it made would be its
+   caller's. A block is in the method it was written in. */
+static int fx_re_in_callers(void) {
+  const FxFrameStack *s = fx_fs();
+  int d = s->depth - 1;
+  while (d >= 0 && s->tr[d].kind == FX_TR_BUILTIN) d--;
+  return d >= 0 && s->tr[d].method && s->tr[d].method->matches != 2;
+}
+
 /* ---- Regexp ---- */
 
 static int fx_is_kwhash(sp_RbVal v) {
@@ -430,6 +440,7 @@ static int fx_re_class(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
   FxClass *k = fx_class_value(r);
   if (!k || strcmp(k->name, "Regexp")) return 0;
   if (FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_regexp", "Regexp", fx_is_regexp, out);
+  if ((FX_IS("new") || FX_IS("compile")) && argc == 0) fx_arity_error(0, 1, 1, 0);
   if ((FX_IS("new") || FX_IS("compile")) && argc >= 1) {
     if (fx_is_kwhash(argv[argc - 1])) argc--;   /* timeout: has no effect */
     if (argc < 1 || argc > 2) return 0;
@@ -823,7 +834,8 @@ static int fx_re_string(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, 
     return 1;
   }
   if (FX_IS("split") && (argc == 1 || (argc == 2 && argv[1].tag == SP_TAG_INT))) {
-    sp_StrArray *a = sp_re_split_limit(pat, s, argc == 2 ? argv[1].v.i : 0);
+    const sp_int limit = argc == 2 ? argv[1].v.i : 0;
+    sp_StrArray *a = fx_re_in_callers() ? sp_re_split_untracked(pat, s, limit) : sp_re_split_limit(pat, s, limit);
     *out = fx_box_poly_arr(sp_box_nullable_obj((void *)a, SP_BUILTIN_STR_ARRAY));
     return 1;
   }

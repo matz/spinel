@@ -59125,6 +59125,7 @@ static int mm_builtin_raise(Compiler *c, int id, int recv, const char *cls, cons
   nt_node_set_arr(nt, list, "elements", items, n);
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode && nt_ref(nt, blk, "expression") >= 0) {
     list = fwd_new_call(nt, list, "itself", -1);
+    nt_mark_builtin_call(nt, list);   /* (Array#itself the builtin, not a def of the program's) */
     nt_node_set_ref(nt, list, "block", blk);
   }
   int msg = fwd_new_node_like(nt, id, "StringNode");

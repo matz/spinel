@@ -40,3 +40,16 @@ begin
 rescue NoMethodError => e
   puts e.message
 end
+
+# The program's own itself does not run in the error path.
+class Array
+  def itself
+    puts "own itself"
+    self
+  end
+end
+begin
+  [2].each(&make_block)
+rescue NoMethodError => e
+  puts e.message
+end

@@ -1229,7 +1229,7 @@ static int cf_open_self(CF *f, int k) { return cf_open_self_cls(f->c, k); }
 /* a reopened builtin class (not a module) whose instances hold no value of the program's: an instance method
    of it runs for its own instances only, where one of a mixin, of Object or of a container class may run for
    any object */
-static int cf_scalar_builtin_class(const Compiler *c, int k) {
+static int cf_scalar_builtin_class(Compiler *c, int k) {
   static const char *const names[] = {"String", "Symbol", "Integer", "Float", "NilClass", "TrueClass", "FalseClass",
                                       "Regexp", "Rational", "Complex", NULL};
   const ClassInfo *ci = &c->classes[k];

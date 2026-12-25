@@ -2899,6 +2899,9 @@ int cplan_level_answers(Compiler *c, int id, int k, const char *name);
 typedef enum { CU_NONE, CU_RAISES, CU_RAISES_NAME, CU_GAP } CplanUnrouted;
 CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *nil_answers);
 int refl_explicit_vis(const ClassInfo *k, const char *m);
+/* Does program class ci inherit qm from a reopened Object's own def, which its chain's tables do not reach (a class
+   that names no superclass)? 0 where an undef, a remove or a visibility word on the name makes it depend on the run. */
+int cplan_object_def_reaches(Compiler *c, int ci, const char *qm);
 int refl_builtin_vis(Compiler *c, int ci, const char *m, int inherit, int own, const char **owner);
 /* The builtin class at the root of program class ci's chain, whose rows answer the methods the program defines none of
    (refl_builtin_vis): Object unless the root names another, Struct or Data for theirs; NULL for a builtin or a module at

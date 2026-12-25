@@ -10314,7 +10314,7 @@ static struct VerActive *ver_reader_active_all(Compiler *c) {
 }
 /* (a class whose chain holds no version of the name has no cell of it to read, and one that removes it has none the
    cells answer from: presence_cells_of leaves it to the table, so the name is not asked of either) */
-static int md_reaches_object_def(Compiler *c, int ci, const char *rn, const char *qm);
+static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *qm);
 static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsigned flags, void *arg) {
   const ChainFilter *f = arg;
   if (k < 0) return;
@@ -10323,7 +10323,7 @@ static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsig
   /* (and a class whose chain does not reach a reopened Object's table, which a list asks of Object's own methods
      there: Object's cells, refl_at_cls) */
   int oc = comp_core_class(c, CORE_OBJECT);
-  if (oc >= 0 && k != oc && md_reaches_object_def(c, k, NULL, nm)) {
+  if (oc >= 0 && k != oc && object_def_reaches(c, k, NULL, nm)) {
     const struct VerChainSlot *os = ver_chain_slot(c, oc, 0, nm);
     if (os->n > 0 && !os->removed) f->fn(c, id, nm, oc, flags, f->arg);
   }
@@ -10472,7 +10472,7 @@ static void md_query_classes(Compiler *c, int id, int r, const char *rn, const c
      Object's cells, cplan_method_defined) */
   if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) {
     int ci = const_node_class_index(c, r);
-    if (md_reaches_object_def(c, ci, ci < 0 ? nt_str(nt, r, "name") : NULL, qm)) fn(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, arg);
+    if (object_def_reaches(c, ci, ci < 0 ? nt_str(nt, r, "name") : NULL, qm)) fn(c, id, qm, comp_core_class(c, CORE_OBJECT), 0, arg);
   }
   if (r >= 0 && class_receiver_instances(c, id, r, qm, fn, arg)) return;
   if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
@@ -18176,24 +18176,36 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
   }
   return 0;
 }
-/* Does an inherited method_defined? of qm on class ci (-1: builtin class rn) with no answer of its own reach a def of
-   a reopened Object's own (`class Object; def m; end`)? Every class under Object inherits it, but the class's own
-   chain does not reach Object's table: a module, BasicObject and a class under it alone (no Object above them), and
-   a class that undefines the name on its chain, do not. */
-static int md_reaches_object_def(Compiler *c, int ci, const char *rn, const char *qm) {
+/* Does class ci (-1: builtin class rn), whose own chain does not reach Object's table, inherit qm from a def of a
+   reopened Object's own (`class Object; def m; end`)? Every class under Object does. A module, BasicObject and a
+   class under it alone do not (no Object above them). Where the name has an undef or a remove in Object, or an undef
+   or a visibility word on the class's chain, the answer depends on where the run is, so none is given. */
+static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *qm) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || ci == oc || !qm) return 0;
   if (ci >= 0) {
     ClassInfo *k = &c->classes[ci];
     if (comp_class_is_module(c, k) || class_is_blank_slate(c, ci) || ci == comp_core_class(c, CORE_BASIC_OBJECT) ||
         k->is_singleton_of || cplan_undefined(c, ci, 0, qm)) return 0;
+    for (int p = ci, g = 0; p >= 0 && g <= c->nclasses; p = c->classes[p].parent, g++)
+      if (p == oc || refl_explicit_vis(&c->classes[p], qm)) return 0;
   } else if (!rn || is_builtin_module_name(rn) || sp_streq(rn, "Object") || builtin_core_class_slot(rn) == CORE_BASIC_OBJECT ||
              core_method_undefined(rn, qm))
+    return 0;
+  /* (an undef of the name anywhere, Kernel's too, whose defs Object holds, a remove_method of Object's, or more than
+     one version of Object's) */
+  ElabVersion vs[2];
+  if (elab_name_has_undef(c, qm) || cplan_undefined(c, oc, 0, qm) || ver_chain_slot(c, oc, 0, qm)->removed ||
+      name_list_has(c->classes[oc].removes, c->classes[oc].nremoves, qm) || elab_history_versions(c, oc, 0, qm, vs, 2) > 1)
     return 0;
   mtab_enter(c);
   int own = call_target(c, -1, oc, qm, CT_OWN, NULL) >= 0;
   mtab_leave(c);
   return own;
+}
+/* See call_plan.h. */
+int cplan_object_def_reaches(Compiler *c, int ci, const char *qm) {
+  return ci >= 0 && object_def_reaches(c, ci, NULL, qm);
 }
 /* See call_plan.h. */
 int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inherit, int mask, CplanPresArm *out) {
@@ -18213,7 +18225,7 @@ int cplan_method_defined(Compiler *c, int id, int recv, const char *qm, int inhe
     if (!bits && inherit) bits = builtin_ancestor_added_bits(c, id, nt_str(c->nt, recv, "name"), qm);
   } else if (md_class_answer(c, id, ci, qm, inherit, mask, out, &bits)) return 1;
   /* (none of the class's own: Object's answer where the query runs, as Object.method_defined? answers it) */
-  if (inherit && bits == 0 && md_reaches_object_def(c, ci, rn, qm)) {
+  if (inherit && bits == 0 && object_def_reaches(c, ci, rn, qm)) {
     int oc = comp_core_class(c, CORE_OBJECT);
     if (md_class_answer(c, id, oc, qm, 1, mask, out, &bits)) { out->cls = ci; return 1; }
   }

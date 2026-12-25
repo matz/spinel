@@ -77622,6 +77622,227 @@ int desugar_sclass_plain_begin(Compiler *c) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* A mixin a class or module body guards by the module's presence, where the module is surely there:
+     include M if defined?(M)                -> include M
+     begin; include M; rescue NameError; end -> include M
+   The walk takes the program's statements in the order they run (prog_top_seq), those of a class or module body in
+   their place, and keeps the constants they define: what a statement under a condition, in a block or in a method
+   defines is not kept, so a constant found is there, and defined?(M) is true and reading M raises nothing, whichever
+   of the name the lookup takes. The passes read the bare mixin as the body's own; under the guard an extend, or a
+   mixin of a module, reached some of its readers only. A program that removes a constant is left as written. */
+typedef struct { const char *name; int scope, in, file; } GmConst;   /* scope: the one it is defined in; in: the one its body opens; file: the file it is known in, 0 for all */
+typedef struct { GmConst *v; int n, cap, *slot, nslot, nscope, file, priv; ANameHash names, nonmod, loose, inner; } GmWalk;
+/* (names: what the program defines or spells as a Symbol or String; nonmod: the constants some definition of which is
+   no module; loose: ...stands under a condition, in a block or in a method;
+   inner: ...is not a statement of the top level; priv: private_constant is called) */
+typedef struct GmCref { int scope; const char *name; const struct GmCref *up; } GmCref;
+static void gm_name(ANameHash *h, const char *nm) { if (nm && !anh_has(h, nm)) anh_add(h, nm); }
+static unsigned gm_hash(int scope, const char *nm) {
+  unsigned h = 2166136261u ^ (unsigned)scope * 2654435761u;
+  for (; *nm; nm++) h = (h ^ (unsigned char)*nm) * 16777619u;
+  return h;
+}
+/* Constant nm of scope, or NULL; add: made where there is none */
+static GmConst *gm_const(GmWalk *g, int scope, const char *nm, int add) {
+  if (add && g->n * 2 >= g->nslot) {
+    g->nslot = g->nslot ? g->nslot * 2 : 64;
+    g->slot = sp_xrealloc(g->slot, sizeof(int) * (size_t)g->nslot);
+    for (int i = 0; i < g->nslot; i++) g->slot[i] = -1;
+    for (int i = 0; i < g->n; i++) {
+      unsigned q = gm_hash(g->v[i].scope, g->v[i].name) & (unsigned)(g->nslot - 1);
+      while (g->slot[q] >= 0) q = (q + 1) & (unsigned)(g->nslot - 1);
+      g->slot[q] = i;
+    }
+  }
+  if (!g->nslot) return NULL;
+  unsigned q = gm_hash(scope, nm) & (unsigned)(g->nslot - 1);
+  for (; g->slot[q] >= 0; q = (q + 1) & (unsigned)(g->nslot - 1)) {
+    GmConst *k = &g->v[g->slot[q]];
+    if (k->scope == scope && sp_streq(k->name, nm)) return k;
+  }
+  if (!add) return NULL;
+  SP_VEC_ENSURE(g->v, g->cap, g->n + 1, 64);
+  g->slot[q] = g->n;
+  g->v[g->n] = (GmConst){ nm, scope, g->nscope++, g->file };
+  return &g->v[g->n++];
+}
+/* Is the value v of a constant write a `Module.new`? */
+static int gm_module_new(const NodeTable *nt, int v) {
+  int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_module_new(nt_str(nt, r, "name"), nt_str(nt, v, "name"));
+}
+/* The names the walk is asked of; 0 where the program may remove a constant */
+static int gm_names(const NodeTable *nt, const int *par, GmWalk *g) {
+  static const NodeKind wk[] = { NK_ModuleNode, NK_ClassNode, NK_ConstantWriteNode, NK_ConstantTargetNode, NK_ConstantOrWriteNode,
+                                 NK_ConstantAndWriteNode, NK_ConstantOperatorWriteNode, NK_ConstantPathWriteNode, NK_ConstantPathTargetNode,
+                                 NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  NT_FOREACH_KIND(nt, NK_DefNode, d) gm_name(&g->names, nt_str(nt, d, "name"));
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) gm_name(&g->names, nt_str(nt, s, "value"));
+  NT_FOREACH_KIND(nt, NK_StringNode, s) gm_name(&g->names, nt_str(nt, s, "content"));
+  if (anh_has(&g->names, "remove_const")) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, s) {
+    const char *nm = nt_str(nt, s, "name");
+    if (nm && sp_streq(nm, "remove_const")) return 0;
+    if (nm && sp_streq(nm, "private_constant")) g->priv = 1;
+  }
+  for (size_t q = 0; q < sizeof wk / sizeof *wk; q++)
+    NT_FOREACH_KIND(nt, wk[q], w) {
+      int t = nt_ref(nt, w, nt_is_class_or_mod_kind(wk[q]) ? "constant_path" : "target");
+      const char *nm = t >= 0 ? nt_str(nt, t, "name") : nt_str(nt, w, "name");
+      if (wk[q] != NK_ModuleNode && !(wk[q] == NK_ConstantWriteNode && gm_module_new(nt, nt_ref(nt, w, "value")))) gm_name(&g->nonmod, nm);
+      int l = par[w], b = l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? par[l] : -1;
+      if (b < 0 || !(nt_is_class_or_mod_kind(nt_kind(nt, b)) || nt_kind(nt, b) == NK_ProgramNode) ||
+          (t >= 0 && nt_kind(nt, t) == NK_ConstantPathNode)) gm_name(&g->loose, nm);
+      if (b < 0 || nt_kind(nt, b) != NK_ProgramNode) gm_name(&g->inner, nm);
+    }
+  return 1;
+}
+/* The constant the reference ref names in the bodies cref, surely defined by now, or NULL */
+static const GmConst *gm_lookup(const NodeTable *nt, GmWalk *g, int ref, const GmCref *cref) {
+  const char *nm = ref >= 0 && nt_is_const_ref_kind(nt_kind(nt, ref)) ? nt_str(nt, ref, "name") : NULL;
+  if (!nm) return NULL;
+  const GmConst *k = NULL;
+  if (nt_kind(nt, ref) == NK_ConstantPathNode) {
+    int p = nt_ref(nt, ref, "parent"), scope = 0;
+    if (g->priv) return NULL;   /* (a private constant is not read by a path) */
+    if (p >= 0) {
+      const GmConst *o = gm_lookup(nt, g, p, cref);
+      if (!o || anh_has(&g->loose, o->name)) return NULL;   /* (one the walk did not keep may be the nearer) */
+      /* (a superclass or a module mixed in is asked ahead of the top level) */
+      if (nt_kind(nt, p) == NK_ConstantReadNode && o->scope == 0 && cref->scope != 0 && anh_has(&g->inner, o->name)) return NULL;
+      scope = o->in;
+    }
+    k = gm_const(g, scope, nm, 0);
+  }
+  else for (; cref && !k; cref = cref->up) k = gm_const(g, cref->scope, nm, 0);
+  return k && (!k->file || k->file == g->file) && (k->file || !g->file) ? k : NULL;
+}
+/* Is predicate e sure to hold in cref: defined?(M) of such a constant, or an `&&` of them? */
+static int gm_pred_holds(const NodeTable *nt, GmWalk *g, int e, const GmCref *cref) {
+  e = nt_paren_single(nt, e);
+  if (e < 0) return 0;
+  if (nt_kind(nt, e) == NK_AndNode) return gm_pred_holds(nt, g, nt_ref(nt, e, "left"), cref) && gm_pred_holds(nt, g, nt_ref(nt, e, "right"), cref);
+  return nt_kind(nt, e) == NK_DefinedNode && gm_lookup(nt, g, nt_paren_single(nt, nt_ref(nt, e, "value")), cref) != NULL;
+}
+/* Is statement s an include, extend or prepend on the body's own class? */
+static int gm_mixin_stmt(const NodeTable *nt, int s) {
+  const char *nm = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "block") < 0 ? nt_str(nt, s, "name") : NULL;
+  int r = nm ? nt_ref(nt, s, "receiver") : -1;
+  return nm && (is_include_name(nm) || is_extend_name(nm) || is_prepend_name(nm)) && (r < 0 || nt_kind(nt, r) == NK_SelfNode);
+}
+/* ...one that raises nothing: every argument a module there by now, none of them named as a body around it is (a
+   cyclic include), and no method of the program's run by it */
+static int gm_mixin_quiet(const NodeTable *nt, GmWalk *g, int s, const GmCref *cref) {
+  static const char *const runs[3][3] = { { "include", "included", "append_features" }, { "extend", "extended", "extend_object" },
+                                          { "prepend", "prepended", "prepend_features" } };
+  if (!gm_mixin_stmt(nt, s)) return 0;
+  const char *nm = nt_str(nt, s, "name");
+  const char *const *h = runs[is_include_name(nm) ? 0 : is_extend_name(nm) ? 1 : 2];
+  for (int i = 0; i < 3; i++) if (anh_has(&g->names, h[i])) return 0;
+  int n = 0; const int *av = nt_call_args(nt, s, &n);
+  for (int i = 0; i < n; i++) {
+    const GmConst *k = gm_lookup(nt, g, av[i], cref);
+    if (!k || anh_has(&g->nonmod, k->name)) return 0;
+    for (const GmCref *b = cref; b; b = b->up) if (b->name && sp_streq(b->name, k->name)) return 0;
+  }
+  return n > 0;
+}
+/* Put the first k statements of list `from` in statement i's place in body, with i itself kept after them (keep) */
+static void gm_splice(NodeTable *nt, int body, int i, int from, int k, int keep) {
+  int n = 0, m = 0, w = 0;
+  const int *st = nt_arr(nt, body, "body", &n), *fs = nt_arr(nt, from, "body", &m);
+  int *out = sp_xmalloc(sizeof(int) * (size_t)(n + k)), *rest = sp_xmalloc(sizeof(int) * (size_t)(m + 1));
+  for (int j = 0; j < i; j++) out[w++] = st[j];
+  for (int j = 0; j < k; j++) out[w++] = fs[j];
+  for (int j = i + !keep; j < n; j++) out[w++] = st[j];
+  for (int j = k; j < m; j++) rest[j - k] = fs[j];
+  nt_node_set_arr(nt, from, "body", rest, m - k);
+  nt_node_set_arr(nt, body, "body", out, w);
+  free(out); free(rest);
+}
+static int gm_body(NodeTable *nt, GmWalk *g, int body, const GmCref *cref);
+/* A statement of the top level or of a body that defines a constant: kept, and the body it opens walked */
+static int gm_define(NodeTable *nt, GmWalk *g, int s, const GmCref *cref) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_ConstantWriteNode || k == NK_ConstantAndWriteNode || k == NK_ConstantOperatorWriteNode) {   /* (what the constant held is not in it any more) */
+    if (nt_str(nt, s, "name")) gm_const(g, cref->scope, nt_str(nt, s, "name"), 1)->in = g->nscope++;
+    return 0;
+  }
+  if (!nt_is_module_body_kind(k)) return 0;
+  GmCref in = { -1, NULL, cref };
+  if (k == NK_SingletonClassNode) in.scope = g->nscope++;
+  else {
+    int cp = nt_ref(nt, s, "constant_path"), p = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -1;
+    in.name = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    int scope = cref->scope;
+    if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) {
+      const GmConst *o = p >= 0 ? gm_lookup(nt, g, p, cref) : NULL;
+      scope = p < 0 ? 0 : o && !anh_has(&g->loose, o->name) ? o->in : -1;
+    }
+    in.scope = in.name && scope >= 0 ? gm_const(g, scope, in.name, 1)->in : g->nscope++;
+  }
+  return gm_body(nt, g, nt_ref(nt, s, "body"), &in);
+}
+static int gm_body(NodeTable *nt, GmWalk *g, int body, const GmCref *cref) {
+  int changed = 0, n = 0;
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) return 0;
+  for (int i = 0; nt_arr(nt, body, "body", &n) && i < n; i++) {
+    int s = nt_arr(nt, body, "body", &n)[i], m = 0, k = 0;
+    changed |= gm_define(nt, g, s, cref);
+    int in = nt_kind(nt, s) == NK_IfNode || nt_kind(nt, s) == NK_BeginNode ? nt_ref(nt, s, "statements") : -1;
+    const int *is = in >= 0 && nt_kind(nt, in) == NK_StatementsNode ? nt_arr(nt, in, "body", &m) : NULL;
+    if (!is || !m) continue;
+    if (nt_kind(nt, s) == NK_IfNode) {
+      while (k < m && !gm_mixin_stmt(nt, is[k])) k++;
+      if (k == m || !gm_pred_holds(nt, g, nt_ref(nt, s, "predicate"), cref)) continue;
+      gm_splice(nt, body, i--, in, m, 0);   /* (what stood in it is asked in its turn) */
+      changed = 1;
+    }
+    else if (nt_ref(nt, s, "rescue_clause") >= 0) {
+      while (k < m && gm_mixin_quiet(nt, g, is[k], cref)) k++;
+      if (!k) continue;
+      int keep = k < m || nt_ref(nt, s, "else_clause") >= 0 || nt_ref(nt, s, "ensure_clause") >= 0;
+      gm_splice(nt, body, i, in, k, keep);
+      i += k - !keep;
+      changed = 1;
+    }
+  }
+  return changed;
+}
+/* Is there a mixin in an if, or in a begin with a rescue, that is a statement of a class or module body? */
+static int gm_any(const NodeTable *nt, const int *par) {
+  NT_FOREACH_KIND(nt, NK_CallNode, s) {
+    if (!gm_mixin_stmt(nt, s)) continue;
+    int l = par[s], g = l >= 0 && nt_kind(nt, l) == NK_StatementsNode ? par[l] : -1, b = g >= 0 ? par[g] : -1;
+    if (b >= 0 && nt_kind(nt, b) == NK_StatementsNode && par[b] >= 0 && nt_is_module_body_kind(nt_kind(nt, par[b])) &&
+        (nt_kind(nt, g) == NK_IfNode || nt_kind(nt, g) == NK_BeginNode)) return 1;
+  }
+  return 0;
+}
+int desugar_guarded_mixins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = nt_parents(nt);
+  if (!gm_any(nt, par)) return 0;
+  GmWalk g = { .nscope = 1 };
+  int changed = 0;
+  if (gm_names(nt, par, &g)) {
+    int n = 0, *file = NULL, *top = prog_top_seq(c, &n, &file), nr = nt_nroots(nt);
+    /* (a file that a condition, a rescue or a body loads, or that a top-level return may leave early, knows its own
+       constants only, and no other file knows them) */
+    unsigned char *own = sp_xcalloc((size_t)(nr > 0 ? nr : 1), 1);
+    for (int f = 1; f < nr; f++) own[f] = nt_root(nt, f) < 0 || prog_load_deferred(c, f) || nt_int(nt, nt_root(nt, f), "load_stmt", -1) >= 0;
+    GmCref main = { 0, NULL, NULL };
+    for (int i = 0; i < n; i++) {
+      int f = file[i];
+      if (f > 0 && f < nr && !own[f] && nt_kind(nt, top[i]) != NK_DefNode && !nt_is_module_body_kind(nt_kind(nt, top[i])) && nt_subtree_has_kind(nt, top[i], NK_ReturnNode)) own[f] = 1;
+      g.file = f > 0 && f < nr && own[f] ? f : 0;
+      changed |= gm_define(nt, &g, top[i], &main);
+    }
+    free(own); free(top); free(file);
+  }
+  free(g.v); free(g.slot); anh_free(&g.names); anh_free(&g.nonmod); anh_free(&g.loose); anh_free(&g.inner);
+  return changed;
+}
 /* A predicate that reads the same in the singleton class body as in the class body around it: no self, no call
    without a receiver, no local or instance variable */
 static int sclass_pred_portable(const NodeTable *nt, int n) {

@@ -12373,6 +12373,13 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
    any class or module of the program but Object (a singleton def on one object too)? */
 static int ct_below_answers(Compiler *c, int k, const char *name) {
   int oc = comp_core_class(c, CORE_OBJECT);
+  /* (a builtin mixin's method, Comparable#between?, answers ahead of Object's undef too: such a name is left
+     to the tables, as an object's own builtin is below) */
+  if (k == oc || builtin_object_method_known(name) || core_method_vis("Comparable", name, 1, NULL) > 0 ||
+      core_method_vis("Enumerable", name, 1, NULL) > 0 || core_method_vis("Kernel", name, 1, NULL) > 0)
+    return 1;
+  /* (a method_missing anywhere, a singleton's or an extended module's among them, may answer the call) */
+  if (an_scopes_named_first(c, METHOD_MISSING_NAME) >= 0) return 1;
   for (int si = an_scopes_named_first(c, name); si >= 0; si = an_scopes_named_next(c, name, si)) {
     const Scope *t = &c->scopes[si];
     if (t->is_cmethod || (t->class_id >= 0 && t->class_id != oc && t->class_id != c->toplevel_class)) return 1;
@@ -12381,6 +12388,9 @@ static int ct_below_answers(Compiler *c, int k, const char *name) {
   int found = 0;
   for (int a = 0; a < c->nclasses && !found; a++) {
     if (a != k && !is_descendant(c, a, k)) continue;
+    /* (a class below a builtin, Stack < Array, or a reopened builtin, answers by the builtin's own methods) */
+    const char *root = comp_super_builtin_root(c, a, NULL);
+    if (!root || !sp_streq(root, "Object") || c->classes[a].is_builtin_const) { found = 1; break; }
     MethodLookup ml = { .def_class = -1 };
     found = call_target(c, -1, a, name, 0, &ml) >= 0 || ml.kind == ML_ATTR;
   }

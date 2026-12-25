@@ -10717,6 +10717,23 @@ void sd_reset_keeping_arm(NodeTable *nt, int id, const char *kind, int keep_loc)
    on a value that may be another class is not given the Thread arm here
    and goes to the class-value dispatch as it is. */
 static int cvb_may_hold_builtin_object(Compiler *c, const ClsSet *rs, const char *bn);
+/* Has builtin bn a class method m: one the arity rows give, or one of CRuby's every builtin class or module answers
+   as a value (core_singleton_methods.inc: File.delete, Enumerator.produce, which the rows lack).
+   A class of the program below a builtin whose class method of the name it inherits (`class Plain < StandardError`,
+   `k.exception`) keeps the rows' answer alone: the dispatch of a class value finds that one. */
+static int cvb_program_inherits_cmethod(Compiler *c, const char *m) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!ki->name || ki->is_builtin_const) continue;
+    int self = 0;
+    const char *root = comp_super_builtin_root(c, k, &self);
+    if (root && !self && core_class_value_answers(root, m)) return 1;
+  }
+  return 0;
+}
+static int cvb_class_value_cmethod(Compiler *c, const char *bn, const char *m) {
+  return builtin_cmethod_known(bn, m) || (core_class_value_answers(bn, m) && !cvb_program_inherits_cmethod(c, m));
+}
 static int cvb_builtin_takes(const char *bn, const char *m) {
   return builtin_cmethod_known(bn, m) && (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m));
 }
@@ -10733,6 +10750,9 @@ static int cvb_builtin_class_side_reopened(Compiler *c, const char *bn) {
    value, the instance's call is the else */
 static int cvb_builtin_takes_for(Compiler *c, const ClsSet *rs, const char *bn, const char *m, int argc) {
   if (cvb_builtin_takes(bn, m)) return 1;
+  /* (one the rows lack, CRuby's table has) */
+  if (!builtin_cmethod_known(bn, m) && cvb_class_value_cmethod(c, bn, m) &&
+      (is_builtin_module_name(bn) || !builtin_instance_method_known(bn, m))) return 1;
   /* (not `new` nor an operator's `[]`: the dispatch of a Class value has its own arms for them) */
   if (!builtin_cmethod_known(bn, m) || !builtin_cmethod_takes_argc(bn, m, argc) || is_new_name(m) || !isalpha((unsigned char)m[0]))
     return 0;
@@ -10913,6 +10933,11 @@ static int cvb_block_kept(const NodeTable *nt, int id) {
   /* (a bound Method wrapper's `&__bam_b`: a read, which each arm's copy of the call reads again) */
   int ex = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode && sp_streq(nt_str(nt, ex, "name"), "__bam_b")) return 0;
+  /* (nor a local's Proc, `k.pipe(&pr)`, which each arm reads again, nor a literal block that defines nothing, each
+     arm's copy of it, but a maker's, as above: one with parameters only where one arm takes it, cvb_split) */
+  if (ex >= 0 && nt_kind(nt, ex) == NK_LocalVariableReadNode) return 0;
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !nt_name_is(nt, id, SYM_NEW) && !cvb_subtree_has_def(nt, nt_ref(nt, blk, "body")))
+    return 0;
   return blk >= 0 && !cvb_mask_call(nt, id) && !cvb_new_block_call(nt, id);
 }
 /* Is recv a bound Method wrapper's receiver (`__bam_r[0]`), and nm a class method the program gives builtin bn?
@@ -11133,7 +11158,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
                reflect || carg || cvb_bam_redefined(c, recv, bn, nm) ||
                /* (a value typed a Class is no instance: a class method its instances share the name of, as
                   Complex.polar with Complex#polar, is the arm; not `new` nor `[]`, which have their own) */
-               (cls_typed && builtin_cmethod_known(bn, nm) && !is_new_name(nm) && isalpha((unsigned char)nm[0])) ||
+               (cls_typed && cvb_class_value_cmethod(c, bn, nm) && !is_new_name(nm) && isalpha((unsigned char)nm[0])) ||
                (cvb_builtin_takes_for(c, rs0, bn, nm, argc) &&
                 (nt_kind(nt, recv) == NK_LocalVariableReadNode || builtin_cmethod_takes_argc(bn, nm, argc) ||
                  cvb_may_hold_builtin_object(c, rs0, bn))))) {
@@ -11171,6 +11196,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (!held && !reflect && !nsub && !tryc) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
+  /* (a literal block with parameters goes to one arm: every copy's parameters are the locals of the scope around,
+     which each builtin would hand its own values; cvb_block_kept) */
+  { int blk = nt_ref(nt, id, "block");
+    if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && nt_ref(nt, blk, "parameters") >= 0 && !cvb_mask_call(nt, id) &&
+        (na > 1 || reflect || nsub)) { free(arms); free(armk); return 0; } }
   int was_cls_split = nt_int(nt, id, "cvb_split", 0) == 2;
   /* a reflection's arm per program class whose Class object the value can
      be, a reopened builtin's aside (its arm is the builtin's) */
@@ -11306,7 +11336,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      the arms does not answer: `nil.singleton_methods`) */
   if (sp_streq(nm, "singleton_methods") && !carg && !const_own)
     keep = disp_choose(nt, fwd_new_call(nt, nt_clone_subtree(nt, recv), "nil?", -1), nt_new_node(nt, "ArrayNode"), keep);
-  int tail = keep, nest[4], nnest = 0;
+  int tail = keep, nest[4], nnest = 0, produce_arm = -1;
   int *spl_arms = splat ? sp_xmalloc(sizeof(int) * (size_t)(na > 0 ? na : 1)) : NULL, nspl = 0;
   for (int i = na - 1; i >= 0; i--) {
     int kc = ast_const_read(nt, arms[i]);
@@ -11332,8 +11362,16 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
+    /* (and the other names the lowering stage spelled as their builtin's own where they were written so:
+       Marshal.restore as Marshal.load, Thread.start and fork as Thread.new, Socket.open as Socket.new) */
+    if (armk[i] < 0 && sp_streq(arms[i], "Marshal") && sp_streq(nm, "restore")) lower_row_visit_at(c, LW_MARSHAL_RESTORE, arm);
+    if (armk[i] < 0 && sp_streq(arms[i], "Thread") && (sp_streq(nm, "start") || sp_streq(nm, "fork")))
+      lower_row_visit_at(c, LW_THREAD_START, arm);
+    if (armk[i] < 0 && sp_streq(arms[i], "Socket") && sp_streq(nm, "open")) lower_row_visit_at(c, LW_SOCKET_OPEN, arm);
     /* (and the one that makes `Module.nesting` the lexical list, once the arm stands where the call did) */
     if (armk[i] < 0 && sp_streq(arms[i], "Module") && sp_streq(nm, "nesting") && nnest < 4) nest[nnest++] = arm;
+    /* (and Enumerator.produce's, which the lowering stage made a generator of where it was written so) */
+    if (armk[i] < 0 && sp_streq(arms[i], "Enumerator") && sp_streq(nm, "produce")) produce_arm = arm;
     int test = armk[i] == -2 ? cvb_try_convert_test(c, recv, kc, arms[i], cls_typed) : fwd_new_call(nt, nt_clone_subtree(nt, recv), "equal?", kc);
     if (armk[i] != -2) nt_mark_builtin_call(nt, test);   /* the compiler's identity test: a program's own `equal?` on the value's class does not answer it */
     int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
@@ -11392,6 +11430,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      does it ran before the arm stood) */
   for (int i = 0; i < nspl; i++) expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
   free(spl_arms);
+  if (produce_arm >= 0) lower_row_visit_at(c, LW_ENUMERATOR_PRODUCE, produce_arm);
   free(arms); free(armk);
   return 1;
 }
@@ -11566,9 +11605,9 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
       }
       if (may < 0) {
         may = cvb_reflect_or_const(nm);
-        if (!may && nb > 0 && (cvb_name_may_split(nm) || builtin_cmethod_name_any(nm))) {
+        if (!may && nb > 0 && (cvb_name_may_split(nm) || builtin_cmethod_name_any(nm) || core_class_value_name_any(nm))) {
           for (int bi = 0; !may && bi < nb; bi++)
-            may = bnames[bi] && (cvb_builtin_takes(bnames[bi], nm) || builtin_cmethod_known(bnames[bi], nm));
+            may = bnames[bi] && (cvb_builtin_takes(bnames[bi], nm) || cvb_class_value_cmethod(c, bnames[bi], nm));
         }
         if (!may) may = sp_streq(nm, "try_convert");
         if (empty_slot >= 0) {

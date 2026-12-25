@@ -18199,6 +18199,14 @@ static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *q
        before Object's; or one the plan cannot name) */
     const char *br = refl_builtin_root(c, ci);
     if (br && !sp_streq(br, "Object") && (!*br || core_method_nearer_than_object(br, qm))) return 0;
+    /* (a reopened builtin, `class Complex`, whose own row of the name, an undef of an ancestor's (Complex#i) or a
+       method of its own, comes before Object's) */
+    if (!br) {
+      int root = ci;
+      for (int k = ci, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) root = k;
+      const char *rnm = c->classes[root].is_builtin_const ? c->classes[root].name : NULL;
+      if (!rnm || core_method_undefined(rnm, qm) || core_method_nearer_than_object(rnm, qm)) return 0;
+    }
   } else if (!rn || is_builtin_module_name(rn) || sp_streq(rn, "Object") || builtin_core_class_slot(rn) == CORE_BASIC_OBJECT ||
              core_method_undefined(rn, qm) || core_method_nearer_than_object(rn, qm))
     return 0;

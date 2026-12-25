@@ -60,3 +60,9 @@ end
 SC = Struct.new(:a)
 p SC.public_instance_methods.include?(:initialize_copy)
 p SC.instance_methods.include?(:initialize_copy)
+
+# A reopened builtin keeps its own row of the name: Complex undefines Object's i.
+class Object; def i; end; def zz; end; end
+class Complex; def self.probe; end; end
+p Complex.method_defined?(:i), Complex.method_defined?(:zz)
+p Complex.instance_methods.include?(:i), Complex.instance_methods.include?(:zz)

@@ -1,0 +1,12 @@
+hook :y false
+["own", :none]
+nil
+true
+5
+false
+hook :zz true
+["own", true]
+false
+["y", true]
+hook :own false
+[["own", :none], false, 5, false]

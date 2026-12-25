@@ -1,0 +1,36 @@
+ewi: 5
+entry: 5
+map: 5
+sel: 5
+gb: 5
+ewo: 5
+rev: 5
+toenum: nil
+find: nil
+tw: nil
+cyc: Infinity
+cyc2: 10
+n_cons: nil
+n_slice: nil
+n_map: nil
+n_ewi: nil
+n_entry: nil
+n_cyc: nil
+n_gb: nil
+n_ewo: nil
+n_rev: nil
+n_sel: nil
+n_sortby: nil
+n_cyc2: nil
+walk: [[1, 2, 3], [1, 2, 3], [3, 2, 1], [1, 2, 3, 1], [[1, 0], [2, 0], [3, 0]]]
+[2, 2, 2]
+[2, 2, 2, 2, Infinity, 2, 2, 2]
+[1, 1, 1]
+[2, 1]
+1
+[nil, nil]
+1
+nil
+nil
+3
+3

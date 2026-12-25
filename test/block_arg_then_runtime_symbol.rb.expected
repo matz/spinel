@@ -1,0 +1,5 @@
+"no implicit conversion of String into Proc"
+["1", "2"]
+["1", "2"]
+["A", "B"]
+6.0

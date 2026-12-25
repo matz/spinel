@@ -1,0 +1,187 @@
+-- dir
+1 Errno::EISDIR: Is a directory @ rb_sysopen - dir
+2 Errno::EISDIR: Is a directory @ rb_sysopen - dir
+3 Errno::EISDIR: Is a directory @ rb_sysopen - dir
+4 Errno::EISDIR: Is a directory @ rb_sysopen - dir
+5 Errno::EISDIR: Is a directory @ io_fread - dir
+6 Errno::EISDIR: Is a directory @ io_fread - dir
+7 nil
+8 Array
+9 Array
+10 nil
+11 nil
+12 Dir
+13 Dir
+14 1
+16 Errno::ENOTEMPTY: Directory not empty @ dir_s_rmdir - dir
+18 File::Stat
+19 File::Stat
+20 Class
+21 Time
+22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (dir, nodir/z)
+23 Errno::EISDIR: Is a directory @ rb_file_s_truncate - dir
+24 1
+25 1
+26 Errno::EINVAL: Invalid argument @ rb_readlink - dir
+27 String
+28 String
+29 Errno::EEXIST: File exists @ dir_s_mkdir - dir
+30 Errno::EEXIST: File exists @ syserr_fail2_in - dir
+31 Errno::EEXIST: File exists @ syserr_fail2_in - dir
+32 false
+33 Errno::EISDIR: Is a directory @ io_fillbuf - fd:N dir
+34 Errno::EISDIR: Is a directory @ io_fillbuf - fd:N dir
+36 Errno::EEXIST: File exists @ rb_file_s_mkfifo - dir
+37 true
+38 Time
+39 Errno::EISDIR: Is a directory @ rb_sysopen - dir
+40 Errno::EISDIR: Is a directory - read
+-- file.txt
+4 nil
+5 String
+6 String
+7 nil
+8 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+9 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+10 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+11 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+12 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+13 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt
+14 Errno::ENOTDIR: Not a directory @ dir_chdir0 - file.txt
+15 Errno::ENOTDIR: Not a directory @ dir_s_rmdir - file.txt
+16 Errno::ENOTDIR: Not a directory @ dir_s_rmdir - file.txt
+18 File::Stat
+19 File::Stat
+20 Class
+21 Time
+22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (file.txt, nodir/z)
+23 0
+24 1
+25 1
+26 Errno::EINVAL: Invalid argument @ rb_readlink - file.txt
+27 String
+28 String
+29 Errno::EEXIST: File exists @ dir_s_mkdir - file.txt
+30 Errno::EEXIST: File exists @ syserr_fail2_in - file.txt
+31 Errno::EEXIST: File exists @ syserr_fail2_in - file.txt
+32 false
+33 Array
+34 nil
+36 Errno::EEXIST: File exists @ rb_file_s_mkfifo - file.txt
+37 false
+38 Time
+40 0
+-- file.txt/x
+1 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+2 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+3 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+4 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+5 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+6 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+7 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+8 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+9 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+10 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+11 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+12 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+13 Errno::ENOTDIR: Not a directory @ dir_initialize - file.txt/x
+14 Errno::ENOTDIR: Not a directory @ dir_chdir0 - file.txt/x
+15 Errno::ENOTDIR: Not a directory @ dir_s_rmdir - file.txt/x
+16 Errno::ENOTDIR: Not a directory @ dir_s_rmdir - file.txt/x
+17 Errno::ENOTDIR: Not a directory @ apply2files - file.txt/x
+18 Errno::ENOTDIR: Not a directory @ rb_file_s_stat - file.txt/x
+19 Errno::ENOTDIR: Not a directory @ rb_file_s_lstat - file.txt/x
+20 Errno::ENOTDIR: Not a directory @ rb_file_s_size - file.txt/x
+21 Errno::ENOTDIR: Not a directory @ rb_file_s_mtime - file.txt/x
+22 Errno::ENOTDIR: Not a directory @ rb_file_s_rename - (file.txt/x, nodir/z)
+23 Errno::ENOTDIR: Not a directory @ rb_file_s_truncate - file.txt/x
+24 Errno::ENOTDIR: Not a directory @ apply2files - file.txt/x
+25 Errno::ENOTDIR: Not a directory @ apply2files - file.txt/x
+26 Errno::ENOTDIR: Not a directory @ rb_readlink - file.txt/x
+28 Errno::ENOTDIR: Not a directory @ rb_file_s_ftype - file.txt/x
+29 Errno::ENOTDIR: Not a directory @ dir_s_mkdir - file.txt/x
+30 Errno::ENOTDIR: Not a directory @ rb_file_s_symlink - (q, file.txt/x)
+31 Errno::ENOTDIR: Not a directory @ rb_file_s_link - (file.txt, file.txt/x)
+32 false
+33 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+34 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+35 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+36 Errno::ENOTDIR: Not a directory @ rb_file_s_mkfifo - file.txt/x
+37 false
+38 Errno::ENOTDIR: Not a directory @ rb_file_s_atime - file.txt/x
+39 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+40 Errno::ENOTDIR: Not a directory @ rb_sysopen - file.txt/x
+-- nope
+4 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+5 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+6 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+7 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+8 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+9 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+10 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+11 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+12 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+13 Errno::ENOENT: No such file or directory @ dir_initialize - nope
+14 Errno::ENOENT: No such file or directory @ dir_chdir0 - nope
+15 Errno::ENOENT: No such file or directory @ dir_s_rmdir - nope
+16 Errno::ENOENT: No such file or directory @ dir_s_rmdir - nope
+17 Errno::ENOENT: No such file or directory @ apply2files - nope
+18 Errno::ENOENT: No such file or directory @ rb_file_s_stat - nope
+19 Errno::ENOENT: No such file or directory @ rb_file_s_lstat - nope
+20 Errno::ENOENT: No such file or directory @ rb_file_s_size - nope
+21 Errno::ENOENT: No such file or directory @ rb_file_s_mtime - nope
+22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (nope, nodir/z)
+23 Errno::ENOENT: No such file or directory @ rb_file_s_truncate - nope
+24 Errno::ENOENT: No such file or directory @ apply2files - nope
+25 Errno::ENOENT: No such file or directory @ apply2files - nope
+26 Errno::ENOENT: No such file or directory @ rb_readlink - nope
+27 Errno::ENOENT: No such file or directory @ rb_check_realpath_internal - nope
+28 Errno::ENOENT: No such file or directory @ rb_file_s_ftype - nope
+32 Errno::ENOENT: No such file or directory @ rb_dir_s_empty_p - nope
+33 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+34 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+35 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+37 false
+38 Errno::ENOENT: No such file or directory @ rb_file_s_atime - nope
+40 Errno::ENOENT: No such file or directory @ rb_sysopen - nope
+-- nope/x
+1 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+2 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+3 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+4 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+5 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+6 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+7 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+8 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+9 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+10 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+11 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+12 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+13 Errno::ENOENT: No such file or directory @ dir_initialize - nope/x
+14 Errno::ENOENT: No such file or directory @ dir_chdir0 - nope/x
+15 Errno::ENOENT: No such file or directory @ dir_s_rmdir - nope/x
+16 Errno::ENOENT: No such file or directory @ dir_s_rmdir - nope/x
+17 Errno::ENOENT: No such file or directory @ apply2files - nope/x
+18 Errno::ENOENT: No such file or directory @ rb_file_s_stat - nope/x
+19 Errno::ENOENT: No such file or directory @ rb_file_s_lstat - nope/x
+20 Errno::ENOENT: No such file or directory @ rb_file_s_size - nope/x
+21 Errno::ENOENT: No such file or directory @ rb_file_s_mtime - nope/x
+22 Errno::ENOENT: No such file or directory @ rb_file_s_rename - (nope/x, nodir/z)
+23 Errno::ENOENT: No such file or directory @ rb_file_s_truncate - nope/x
+24 Errno::ENOENT: No such file or directory @ apply2files - nope/x
+25 Errno::ENOENT: No such file or directory @ apply2files - nope/x
+26 Errno::ENOENT: No such file or directory @ rb_readlink - nope/x
+27 Errno::ENOENT: No such file or directory @ rb_check_realpath_internal - nope/x
+28 Errno::ENOENT: No such file or directory @ rb_file_s_ftype - nope/x
+29 Errno::ENOENT: No such file or directory @ dir_s_mkdir - nope/x
+30 Errno::ENOENT: No such file or directory @ rb_file_s_symlink - (q, nope/x)
+31 Errno::ENOENT: No such file or directory @ rb_file_s_link - (file.txt, nope/x)
+32 Errno::ENOENT: No such file or directory @ rb_dir_s_empty_p - nope/x
+33 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+34 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+35 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+36 Errno::ENOENT: No such file or directory @ rb_file_s_mkfifo - nope/x
+37 false
+38 Errno::ENOENT: No such file or directory @ rb_file_s_atime - nope/x
+39 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x
+40 Errno::ENOENT: No such file or directory @ rb_sysopen - nope/x

@@ -1,0 +1,9 @@
+# Each class's COMPONENT and FTP's TYPECODE, which a program reads by name.
+require "uri"
+p URI::Generic::COMPONENT, URI::HTTP::COMPONENT, URI::HTTPS::COMPONENT
+p URI::FTP::COMPONENT, URI::File::COMPONENT, URI::MailTo::COMPONENT
+p URI::WS::COMPONENT, URI::LDAP::COMPONENT
+p URI::HTTP.component.equal?(URI::HTTP::COMPONENT), URI::HTTP::COMPONENT.frozen?
+p URI("https://h/").component
+p URI::FTP::TYPECODE, URI::FTP::TYPECODE_PREFIX
+p URI::File::DEFAULT_PORT, URI::MailTo::DEFAULT_PORT

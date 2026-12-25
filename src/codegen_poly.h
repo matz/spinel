@@ -71,6 +71,7 @@ int  poly_kw_splat_ok(Compiler *c, int el);
 int  poly_kw_any_key(Compiler *c, int kwh);
 int  obj_class_unrelated(Compiler *c, int a, int b);
 int  native_pattern_pair(Compiler *c, int nm, const NativeMethod **re, const NativeMethod **str);
+int  native_pattern_boxes(Compiler *c, int node, TyKind t);
 int  poly_native_arm_fits(Compiler *c, int k, const char *name, int n, const int *argv,
                           const TyKind *atmp_ty, const unsigned char *atmp_h, TyKind *mret, int *mret_h);
 /* The temp a String dispatch whose answer a pickup takes keeps a user arm's
@@ -92,6 +93,7 @@ typedef struct {
 void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s);
 /* Does a poly dispatch of `name` at call id answer a class value with
    Class's or Module's own method (the class-reflection arm)? */
+void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b);
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only);
 /* what a poly dispatch with arguments answers beside its user arms, and its
    keyword split and user candidates (poly_specials_n) */

@@ -208,6 +208,12 @@ typedef struct {
      the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
+  /* The count the index of the names the program may define (md_pred_defined_in_ast) covers (mdx_mark, set by
+     nt_mdx_watch), and whether an edit since touched a node below it that the index reads: a CallNode, DefNode,
+     AliasMethodNode, UndefNode, ArgumentsNode, ArrayNode, SymbolNode or StringNode, or the table was cut below
+     it (mdx_touched) */
+  int mdx_mark;
+  unsigned char mdx_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -246,6 +252,10 @@ typedef struct {
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;
+  /* The nodes edited since nt_watch_start, each as edited counts it, for one
+     reader that keeps a table over the program (nt_watch_start empties it);
+     watch_over where an edit named no node. Off (watching 0) but there. */
+  int *watched, nwatched, cwatched; unsigned char watching, watch_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -303,6 +313,7 @@ typedef struct {
   const unsigned *sym_hash;
   const BnTraits *sym_traits;
   int sym_count;
+  uint64_t sym_table_id; /* unique monotonic id of syms (0 when syms == NULL) */
   /* transient per-file Prism constant-id -> SpSymId cache during parse */
   SpSymId *pm_sym_map;
   size_t pm_sym_cap;
@@ -705,6 +716,9 @@ const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
+/* 1 iff `s` is an arena-owned or pre-seeded symbol pointer of `nt` (immutable
+   for the lifetime of `nt->syms`), given precomputed `hash = sp_strhash(s)`. */
+int nt_sym_is_ptr(const NodeTable *nt, const char *s, unsigned hash);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }
@@ -834,6 +848,9 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
+/* see NodeTable.watched */
+static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatched = 0; nt->watch_over = 0; }
+void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);
@@ -877,6 +894,8 @@ enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);
+/* ...and for the index of the names the program may define (mdx_mark). */
+void nt_mdx_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */

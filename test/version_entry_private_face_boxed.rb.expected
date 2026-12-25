@@ -1,0 +1,44 @@
+m1
+NoMethodError: private method 'm' called for an instance of A
+m2
+q1
+NoMethodError: private method 'q' called for an instance of C2
+s1
+NoMethodError: private method 's' called for class K
+private method 'm' called for an instance of A
+NoMethodError: private method 'baz' called for an instance of D
+NoMethodError: private method 'baz' called for an instance of D
+NoMethodError: private method 'baz' called for an instance of D
+NoMethodError: private method 'baz' called for an instance of D
+NoMethodError: private method 'baz' called for an instance of E
+NoMethodError: private method 'baz' called for an instance of E
+NoMethodError: private method 'baz' called for an instance of E
+NoMethodError: private method 'baz' called for an instance of E
+NoMethodError: undefined method 'baz' for an instance of F
+NoMethodError: undefined method 'baz' for an instance of F
+NoMethodError: undefined method 'baz' for an instance of F
+NoMethodError: undefined method 'baz' for an instance of F
+NoMethodError: private method 'foo' called for an instance of H
+NoMethodError: private method 'foo' called for an instance of H
+NoMethodError: private method 'foo' called for an instance of H
+NoMethodError: private method 'foo' called for an instance of H
+ArgumentError: wrong number of arguments (given 0, expected 1)
+1
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method 'foo' for an instance of I
+NoMethodError: undefined method 'foo' for an instance of I
+NoMethodError: undefined method 'foo' for an instance of I
+NoMethodError: undefined method 'foo' for an instance of I
+NoMethodError: private method 'low' called for an instance of N
+NoMethodError: private method 'low' called for an instance of N
+NoMethodError: private method 'low' called for an instance of N
+NoMethodError: private method 'low' called for an instance of N
+NoMethodError: private method 'low' called for an instance of J
+NoMethodError: private method 'low' called for an instance of J
+NoMethodError: private method 'low' called for an instance of J
+NoMethodError: private method 'low' called for an instance of J
+NoMethodError: undefined method 'low' for an instance of Integer
+NoMethodError: undefined method 'low' for an instance of Integer
+NoMethodError: undefined method 'low' for an instance of Integer
+NoMethodError: undefined method 'low' for an instance of Integer

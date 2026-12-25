@@ -498,10 +498,11 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   int *no = data;
   switch (PM_NODE_TYPE(n)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
-  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE: case PM_MATCH_LAST_LINE_NODE:
     *no = 1;
     break;
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
     if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
     break;
   /* Proc#ruby2_keywords flags the block of one run (fx_r2k_note) */
@@ -642,6 +643,21 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
   return false;
 }
 
+/* The SyntaxError of code from path, which SyntaxError#path answers */
+static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  SP_GC_ROOT_STR(path);
+  sp_exc_stage_key(sp_box_str_new(sp_str_dup(path)));
+  sp_raise_cls("SyntaxError", err);
+}
+
+/* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
+static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  fx_raise_syntax(err, path);
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
@@ -672,7 +688,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     free(scopes);
     if (err) {
       free(key);
-      sp_raise_cls("SyntaxError", err);
+      fx_raise_syntax(err, path);
     }
     if (strstr(src, "yield")) {
       FxYieldScan y = { 0, NULL };
@@ -700,6 +716,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
   fx_frame_context(&top, ctx);
   top.parent = under;
+  top.eval_top = 1;
   /* a backtrace names the frame of an eval after its method, as CRuby does */
   fx_frame_tag(&top, top.method ? FX_TR_METHOD : FX_TR_TOP, top.method, NULL, NULL, top.self.tag == SP_TAG_CLASS, 0);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
@@ -1082,7 +1099,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   }
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
-  if (err) sp_raise_cls("SyntaxError", err);
+  if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
   const int depth = fx_fs()->depth;
@@ -1225,6 +1242,37 @@ static char *fx_load_path_find_as(const char *name, char **feature) {
     }
   }
   return NULL;
+}
+
+/* Whether load can read the file: a directory of the name is passed over. */
+static int fx_load_readable(const char *path) {
+  struct stat st;
+  return !stat(path, &st) && S_ISREG(st.st_mode) && !access(path, R_OK);
+}
+
+/* The file of load(path): a path with no / or ./ at its start is one of a
+   directory of $LOAD_PATH, else of the working directory. The extension is
+   written in it. */
+static const char *fx_load_path_file(const char *path) {
+  if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  size_t len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    char *real = dir ? fx_real_path(sp_sprintf("%s/%.*s", dir, (int)len, path)) : NULL;
+    if (!real) continue;
+    if (!fx_load_readable(real)) {
+      free(real);
+      continue;
+    }
+    const char *found = sp_str_dup_external(real);
+    free(real);
+    return found;
+  }
+  return path;
 }
 
 /* The version at the end of the name of a gem directory
@@ -1547,6 +1595,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
+    /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
+    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/did_you_mean.rb"), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1720,6 +1770,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* the first letter turns away most calls, before a strcmp */
   if (name[0] != '_' && name[0] != 'r' && name[0] != 'l') return 0;
   if (!FX_IS("__dir__") && !FX_IS("require_relative") && !FX_IS("require") && !FX_IS("load")) return 0;
+  const FxClass *k = on_kernel ? NULL : fx_class_value(self);   /* (a class has its own methods first) */
+  if (k && fx_find_smethod(k, sp_sym_intern(name))) return 0;
   if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
@@ -1727,7 +1779,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1735,7 +1787,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     char *real = fx_real_path(path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* the wrap is the module given, else a module of its own; self is a copy
        of main that the wrap extends, so a def of the file is callable there */
@@ -1746,7 +1798,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    const char *path = sp_poly_arg_path(argv[0]);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1755,7 +1807,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* a load inside a wrapped load keeps the wrap and its self */
     FxClass *inner = fx_wrap_of(self);

@@ -1,0 +1,11 @@
+"page 1"
+"card"
+true
+false
+undefined method 'scale' for an instance of Card
+8
+undefined method 'title' for an instance of Page
+[:scale, [5]]
+[:title, []]
+3
+"ABC"

@@ -1,0 +1,32 @@
+"é1\n日本語\nü"
+"é1\n"
+["é1\n日本語\nü"]
+["é1\n", "日本語\n", "ü"]
+"é1\n"
+#<Encoding:UTF-8>
+"日本語\n"
+#<Encoding:UTF-8>
+"ü"
+#<Encoding:UTF-8>
+["é", "1", "\n", "日", "本", "語", "\n", "ü"]
+"é"
+2
+"1"
+"\n\xE6\x97"
+#<Encoding:BINARY (ASCII-8BIT)>
+"\xC3\xA91"
+"é1\n日本"
+"é"
+"日本"
+"日é\nü"
+"é"
+#<Encoding:UTF-8>
+#<Encoding:UTF-8>
+#<Encoding:BINARY (ASCII-8BIT)>
+"\xC3"
+"\xA91\n"
+"é1\n"
+["a", "\xFF", "b"]
+true
+1
+unknown encoding name - nope

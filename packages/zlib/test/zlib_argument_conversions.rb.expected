@@ -1,0 +1,23 @@
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum too big to convert into 'unsigned long'
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of String into Integer
+"abc"
+"abc"
+TypeError: can't convert Blank to String (Blank#to_str gives BasicObject)
+"abc"
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of String into Integer
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error
+Zlib::GzipWriter
+"a"
+Zlib::GzipWriter
+"a"
+TypeError: no implicit conversion of String into Integer
+Zlib::StreamError: stream error
+Zlib::StreamError: stream error

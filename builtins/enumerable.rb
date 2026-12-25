@@ -445,7 +445,7 @@ module Enumerable
     end
   end
 
-  def rfind
+  def rfind(ifnone = nil)
     if block_given?
       # Only an Array reaches this walk, and it reads the array live at each
       # step, as the typed path's loop does: an element the block writes
@@ -453,16 +453,20 @@ module Enumerable
       # array the block shrinks is walked from its new end (CRuby's
       # rb_ary_rfind clamps the index the same way)
       found = nil
+      hit = false
       i = size
       while i > 0
         i -= 1
         x = self[i]
         if yield(x)
           found = x
+          hit = true
           break
         end
         i = size if i > size
       end
+      # (the ifnone callable answers when nothing matched, as find's does)
+      found = ifnone.call if !hit && !nil.equal?(ifnone)
       found
     else
       to_a.reverse.each

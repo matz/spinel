@@ -1,0 +1,40 @@
+[["a", "b"], ["c", "d"]]
+[["a", "b|\"c"], ["d"]]
+[["a", "b"], ["c", "d\r\n"], []]
+[["a", "b"], ["c", nil]]
+CSV::MalformedCSVError: Unquoted fields do not allow new line <"\r\n"> in line 1.
+CSV::MalformedCSVError: Unquoted fields do not allow new line <"\n"> in line 1.
+CSV::MalformedCSVError: Any value after quoted field isn't allowed in line 2.
+CSV::MalformedCSVError: Illegal quoting in line 2.
+CSV::MalformedCSVError: Unclosed quoted field in line 2.
+[["a", "b"], []]
+[["a", "b"], [" c#"]]
+[{"h" => ["1", 2]}]
+[["a", "x\n#y"]]
+ArgumentError: :skip_lines has to respond to #match: 1
+[["a", "b", " c ", nil]]
+[["a", nil, "xbx"]]
+[[], [nil, nil]]
+ArgumentError: :strip must not be an empty String
+ArgumentError: :strip doesn't support 2 or more characters yet
+ArgumentError: The provided strip (true) and col_sep (\t) options are incompatible.
+ArgumentError: The provided strip (\|) and col_sep (\|) options are incompatible.
+[["aa", "bb"]]
+CSV::MalformedCSVError: Field size exceeded: 4 > 2 in line 2.
+CSV::MalformedCSVError: Field size exceeded: 3 > 2 in line 1.
+[["a", "N", ""]]
+[["a", nil, "E"]]
+[0, 1]
+[["é", "ü"]]
+[["a", "b"]]
+ArgumentError: unknown keyword: :no_such
+[["\"a\"b", "c"]]
+[]
+[["a", "b"]]
+"|"
+["a"]
+[["b"]]
+[["a", "b"], ["c", "d"]]
+[["a", "b"], ["c", "d"]]
+[["a", "b"], ["c", "d"]]
+[[:a, :b], ["c", "d"]]

@@ -1,0 +1,6 @@
+true
+FrozenError
+FrozenError
+:a
+"can't modify frozen Class: Note"
+true

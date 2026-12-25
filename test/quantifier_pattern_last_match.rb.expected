@@ -1,0 +1,56 @@
+true
+true
+true
+true
+true
+true
+"q"
+[true, "1", "1"]
+"q"
+true
+#<MatchData "1" 1:"1">
+false
+nil
+false
+#<MatchData "2" 1:"2">
+true
+nil
+true
+#<MatchData "1" 1:"1">
+true
+#<MatchData "2" 1:"2">
+false
+nil
+false
+nil
+true
+#<MatchData "1" 1:"1">
+true
+#<MatchData "2" 1:"2">
+false
+#<MatchData "q">
+true
+#<MatchData "1" 1:"1">
+false
+nil
+false
+#<MatchData "2" 1:"2">
+true
+nil
+true
+#<MatchData "1" 1:"1">
+true
+#<MatchData "2" 1:"2">
+false
+nil
+false
+nil
+true
+#<MatchData "1" 1:"1">
+true
+#<MatchData "2" 1:"2">
+false
+#<MatchData "q">
+true
+true
+#<MatchData "q">

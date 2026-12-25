@@ -1,0 +1,15 @@
+Lib::Portable
+Lib::Portable
+Lib::Native
+1
+Lib::Portable
+2
+Lib::Portable
+Lib::Portable
+Lib::Native
+"portable"
+"b of portable"
+"native"
+[Lib::B, Lib::Portable]
+true
+Lib::Portable

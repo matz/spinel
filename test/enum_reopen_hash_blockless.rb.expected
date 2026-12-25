@@ -1,0 +1,22 @@
+:pminmax
+[:pcount, []]
+[:pcount, [1]]
+:pall
+:pnone
+:pone
+:pcycle
+:pfind_index
+:pewi
+[:pinject, []]
+[:pinject, [:+]]
+[:preduce, []]
+[:preduce, [0]]
+[1, 2]
+2
+true
+1
+[:pinject, []]
+[1, 3]
+3
+:pall
+[:pinject, []]

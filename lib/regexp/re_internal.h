@@ -179,7 +179,7 @@ enum re_opcode {
    measured no slower than with the 16-bit field the 4-byte instruction had. */
 typedef struct {
   uint8_t op;
-  uint8_t a;       /* small operand */
+  uint16_t a;      /* small operand: a byte, a flag or a group number */
   uint32_t offset;  /* jump target or extended operand */
 } re_inst;
 
@@ -476,8 +476,16 @@ typedef struct mrb_regexp_pattern {
 #define RE_OVER_STEP_LIMIT (-2)
 #define RE_NOMEM (-3)
 
-/* Maximum captures */
-#define RE_MAX_CAPTURES 32
+/* Maximum captures, group 0 among them. CRuby takes 32767 groups, where a
+   match here would need gigabytes. */
+#define RE_MAX_CAPTURES 10001
+/* the groups, group 0 among them, that a search holds in fixed arrays */
+#define RE_FIXED_CAPTURES 32
+/* the largest group a \NN refers to: CRuby's ONIG_MAX_BACKREF_NUM */
+#define RE_MAX_ESCAPE_BACKREF 1000
+/* A group a \g call runs, or one of several a name is given to for \k, is a
+   bit of a 32-bit set, so those are bounded lower */
+#define RE_MAX_CALL_GROUPS 32
 
 /* Thread struct for Pike VM (also used for cache sizing). `sp` is the
    input position the thread is waiting for; the outer loop only dispatches

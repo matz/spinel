@@ -1,0 +1,132 @@
+true
+"1"
+true
+"3"
+false
+nil
+true
+"6"
+false
+"7"
+false
+"9"
+true
+"2"
+1
+"4"
+false
+"4"
+true
+"1"
+true
+"2"
+[true, "6"]
+"2"
+"8"
+true
+"9"
+[:a, 1]
+[:b, 2]
+true
+1
+2
+true
+1
+true
+[:a, 1]
+true
+["x", :y]
+false
+[:a, 1]
+[:b, 2]
+true
+[[:any?, true, 1], [:all?, false, 2], [:none?, false, 1], [:one?, false, 3]]
+[[:any?, true, 1], [:all?, false, 2], [:none?, false, 1], [:one?, true, 3]]
+true
+1
+false
+3
+false
+4
+true
+7
+true
+true
+false
+1
+0
+0
+false
+true
+true
+false
+false
+true
+true
+false
+true
+false
+true
+true
+true
+false
+true
+false
+false
+false
+false
+true
+true
+[[:a, 1], [:b, 2]]
+[[:b, 2]]
+true
+true
+1
+[RuntimeError, "can't add a new key into hash during iteration"]
+[RuntimeError, "can't add a new key into hash during iteration"]
+[RuntimeError, "can't add a new key into hash during iteration"]
+[RuntimeError, "can't add a new key into hash during iteration"]
+false
+1
+true
+1
+true
+1
+{a: 1}
+false
+[[:a, 1], [:b, 2], [:c, 3]]
+{b: 2, c: 3}
+true
+{a: 9, b: 2, c: 3}
+[RuntimeError, "boom"]
+5
+false
+false
+false
+[RuntimeError, "can't add a new key into hash during iteration"]
+{a: 1, b: 2}
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+{a: 1, b: 2}
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+{a: 1, b: 2}
+3
+[RuntimeError, "can't add a new key into hash during iteration"]
+{a: 1, b: 2}
+3
+[RuntimeError, "boom"]
+3
+false
+{}
+true
+{5 => 6}
+true
+[[:a, 1], [:b, 2], [:c, 3]]
+{}
+true
+{}
+true
+{a: 1, c: 3}
+true
+true

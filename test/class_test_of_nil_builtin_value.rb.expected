@@ -1,0 +1,25 @@
+[:other, false, true]
+[:array, true, false]
+[:other, 0, false, false, :other]
+[:hash, 1, true, true, :proc]
+"no Array: nil"
+"1 element"
+[false, true, true, 0]
+[true, false, true, 1]
+:none
+"a-b"
+[false, false, true, false, :else, :else, true]
+[true, true, false, true, :when, :in, false]
+[1, true, false, :nil, false]
+[0, false, true, :class, true]
+[false, false, true, :else, false]
+[true, true, false, :time, true]
+[false, false, true, :else]
+[true, true, false, :integer]
+[false, false, true, false]
+[true, true, false, true]
+[0, false, true, true, true]
+[1, true, true, true, false]
+[false, :else, 0]
+[true, :match, 1]
+6

@@ -67,7 +67,8 @@ static int ic_class_rows(IcSink *s, const char *name, const char *classes, int o
 /* Is class k a plain one (comp_plain_class)? Asked once per class. */
 static int ic_plain_class(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses || !c->ic->plain) return 0;
-  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) ? 2 : 1;
+  /* (a reopened builtin answers its builtin's methods, so it is not one) */
+  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) && !is_builtin_reopen(c->classes[k].name) ? 2 : 1;
   return c->ic->plain[k] == 2;
 }
 
@@ -413,6 +414,15 @@ int ic_call_converts_to_str(Compiler *c, int id) {
     }
   }
   if (!has_obj) return 0;
+  /* a package's native_func, which the module's constant calls in C: its :string arguments convert the same way */
+  int recv = nt_ref(nt, id, "receiver");
+  int nvi = c->n_native_funcs > 0 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))
+              ? comp_native_find(c, const_key_at(c, recv), name) : -1;
+  if (nvi >= 0) {
+    const NativeFunc *nf = &c->native_funcs[nvi];
+    for (int a = 0; a < an && a < nf->nargs; a++)
+      if (sp_streq(nf->args[a], "string") && ty_is_object(comp_ntype(c, av[a]))) return 1;
+  }
   /* (the method the call plan binds, and the parameters the call's layout gives each argument) */
   int mi = cplan_user_fresh(c, id).mi;
   if (mi < 0) return 0;

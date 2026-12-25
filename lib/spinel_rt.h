@@ -1343,7 +1343,7 @@ static inline sp_StrArray *sp_File_readlines(sp_File *f) {
    descriptor, as CRuby answers. */
 static inline const char *sp_IO_path(sp_File *f) {
   if (!f) return NULL;
-  if (f->path && f->path[0]) return f->path;
+  if (f->path && (f->path[0] || f->is_file == 2)) return f->path;
   if (f->is_sock && strncmp(sp_io_kind_name(f), "UNIX", 4) == 0) return sp_File_path(f);
   return NULL;
 }

@@ -1,7 +1,7 @@
-# spinel: reject-subclass: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported
-# Integer#to_str redefined in a reopening is not what the builtin's
-# conversion of the argument to a String calls (CRuby calls it): refused
-# at the argument.
+# spinel: reject-subclass: comparing a String with a value of class Integer, for which the program defines to_str, is not supported
+# String#== asks an operand that responds to to_str for its own ==, and
+# Integer#== asks the String back (CRuby does not end the compare):
+# refused at the compare.
 class Integer
   def to_str = "I5"
 end

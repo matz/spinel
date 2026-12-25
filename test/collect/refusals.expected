@@ -1531,11 +1531,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_a_require_of_a_symbol_on_kernel.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:21: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
+spinel: test/reject/class_macro_after_a_search_that_runs_a_literals_method.rb:21: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/class_macro_after_a_sent_const_get_hands_out_a_constant.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_sent_const_get_hands_out_a_constant.rb:11: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -4316,6 +4314,26 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/nilable_integer_aset_in_masgn.rb:4: unsupported multiple assignment index target non-array/hash: node N (MultiWriteNode)
 spinel: 1 refusal, nothing written
 == test/reject/nilable_integer_aset_in_masgn.rb [promote] rc=0
+== test/reject/num_array_count_matchdata_eq.rb [default] rc=1
+spinel: test/reject/num_array_count_matchdata_eq.rb:7: comparing a number with a value of class MatchData, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_array_count_matchdata_eq.rb [promote] rc=1
+spinel: test/reject/num_array_count_matchdata_eq.rb:7: comparing a number with a value of class MatchData, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_exception.rb [default] rc=1
+spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_exception.rb [promote] rc=1
+spinel: test/reject/num_eq_operand_exception.rb:9: comparing a number with a value of class Exception, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_method.rb [default] rc=1
+spinel: test/reject/num_eq_operand_method.rb:8: comparing a number with a value of class Method, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_method.rb [promote] rc=1
+spinel: test/reject/num_eq_operand_method.rb:8: comparing a number with a value of class Method, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_regexp.rb [default] rc=1
+spinel: test/reject/num_eq_operand_regexp.rb:7: comparing a number with a value of class Regexp, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_regexp.rb [promote] rc=1
+spinel: test/reject/num_eq_operand_regexp.rb:7: comparing a number with a value of class Regexp, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_reopened_in_block.rb [default] rc=1
+spinel: test/reject/num_eq_operand_reopened_in_block.rb:4: comparing a number with a value of class Regexp, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/num_eq_operand_reopened_in_block.rb [promote] rc=1
+spinel: test/reject/num_eq_operand_reopened_in_block.rb:4: comparing a number with a value of class Regexp, for which the program defines ==, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/object_builtin_alias_late_include.rb [default] rc=1
 spinel: test/reject/object_builtin_alias_late_include.rb:9: K#old_to_s: alias of the builtin to_s that the class later overrides is not supported; see docs/limitations.md
 == test/reject/object_builtin_alias_late_include.rb [promote] rc=1
@@ -5094,6 +5112,26 @@ spinel: 1 refusal, nothing written
 == test/reject/stdout_reassigned_pp.rb [promote] rc=1
 spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty18
 spinel: 1 refusal, nothing written
+== test/reject/string_array_count_false_to_str.rb [default] rc=1
+spinel: test/reject/string_array_count_false_to_str.rb:7: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_count_false_to_str.rb [promote] rc=1
+spinel: test/reject/string_array_count_false_to_str.rb:7: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_count_operand_to_str.rb [default] rc=1
+spinel: test/reject/string_array_count_operand_to_str.rb:8: comparing a String with a value of class Time, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_count_operand_to_str.rb [promote] rc=1
+spinel: test/reject/string_array_count_operand_to_str.rb:8: comparing a String with a value of class Time, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_false_only_to_str.rb [default] rc=1
+spinel: test/reject/string_array_include_false_only_to_str.rb:11: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_false_only_to_str.rb [promote] rc=1
+spinel: test/reject/string_array_include_false_only_to_str.rb:11: comparing a String with a value of class FalseClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_later_private.rb [default] rc=1
+spinel: test/reject/string_array_include_symbol_later_private.rb:7: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_later_private.rb [promote] rc=1
+spinel: test/reject/string_array_include_symbol_later_private.rb:7: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_public_again.rb [default] rc=1
+spinel: test/reject/string_array_include_symbol_public_again.rb:8: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_array_include_symbol_public_again.rb [promote] rc=1
+spinel: test/reject/string_array_include_symbol_public_again.rb:8: comparing a String with a value of class Symbol, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_encode_option_hash.rb [default] rc=1
 spinel: test/reject/string_encode_option_hash.rb:6: String#encode with an option hash known only at run time
 spinel: 1 refusal, nothing written
@@ -5106,6 +5144,18 @@ spinel: 1 refusal, nothing written
 == test/reject/string_encode_xml_option.rb [promote] rc=1
 spinel: test/reject/string_encode_xml_option.rb:5: String#encode with the xml: option
 spinel: 1 refusal, nothing written
+== test/reject/string_eq_boxed_builtin_own_eq.rb [default] rc=1
+spinel: test/reject/string_eq_boxed_builtin_own_eq.rb:7: comparing a String with a value of class TrueClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_boxed_builtin_own_eq.rb [promote] rc=1
+spinel: test/reject/string_eq_boxed_builtin_own_eq.rb:7: comparing a String with a value of class TrueClass, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_integer_to_str.rb [default] rc=1
+spinel: test/reject/string_eq_integer_to_str.rb:5: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_integer_to_str.rb [promote] rc=1
+spinel: test/reject/string_eq_integer_to_str.rb:5: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_operand_exception_to_str.rb [default] rc=1
+spinel: test/reject/string_eq_operand_exception_to_str.rb:13: comparing a String with a value of class Exception, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_eq_operand_exception_to_str.rb [promote] rc=1
+spinel: test/reject/string_eq_operand_exception_to_str.rb:13: comparing a String with a value of class Exception, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_minus_block.rb [default] rc=1
 spinel: test/reject/string_minus_block.rb:7: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
@@ -5116,6 +5166,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/string_minus_local_block.rb:9: undefined method '-' for an instance of String (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/string_minus_local_block.rb [promote] rc=0
+== test/reject/string_not_eq_operand_proc_to_str.rb [default] rc=1
+spinel: test/reject/string_not_eq_operand_proc_to_str.rb:8: comparing a String with a value of class Proc, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
+== test/reject/string_not_eq_operand_proc_to_str.rb [promote] rc=1
+spinel: test/reject/string_not_eq_operand_proc_to_str.rb:8: comparing a String with a value of class Proc, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_split_local_each_rescue_modifier_retry.rb [default] rc=1
 spinel: test/reject/string_split_local_each_rescue_modifier_retry.rb:8: unsupported retry (outside rescue): node N (RetryNode)
 spinel: 1 refusal, nothing written
@@ -5727,9 +5781,9 @@ spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value
 == test/reject/to_str_hook_end_with.rb [promote] rc=1
 spinel: test/reject/to_str_hook_end_with.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 == test/reject/to_str_hook_eq.rb [default] rc=1
-spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+spinel: test/reject/to_str_hook_eq.rb:9: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/to_str_hook_eq.rb [promote] rc=1
-spinel: test/reject/to_str_hook_eq.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
+spinel: test/reject/to_str_hook_eq.rb:9: comparing a String with a value of class Integer, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/to_str_hook_gsub.rb [default] rc=1
 spinel: test/reject/to_str_hook_gsub.rb:9: an implicit conversion of a value of class Integer through Integer#to_str, which the program redefines, is not supported: the conversion would not call it; call to_str explicitly here (see docs/limitations.md)
 == test/reject/to_str_hook_gsub.rb [promote] rc=1

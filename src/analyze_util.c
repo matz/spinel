@@ -8214,6 +8214,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__mm a` / `__rtm a`: a method_missing Method's target and its
      respond_to_missing? test (desugar_missing_method_obj), spaced too */
   if (strncmp(m, "__mm ", 5) == 0 || strncmp(m, "__rtm ", 6) == 0) return 1;
+  /* `__mmc to_int`: a conversion method_missing answers (desugar_conv_method_missing), spaced too */
+  if (strncmp(m, "__mmc ", 6) == 0) return 1;
   /* `__kern test a` and its kin: a Kernel guard's test and else arm, made
      once per holder and name (ver_kernel_guards), spaced too */
   if (strncmp(m, "__kern ", 7) == 0) return 1;
@@ -8318,6 +8320,15 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   if (ty_is_object(srt)) {
     int k = ty_object_class(srt);
     if (call_answers(c, call, k, name, 0, &ml)) return 1;
+    /* (a descendant's own method of the name answers an instance of it, `class Ints < Base; def flags`: the call
+       dispatches on the receiver's class, the top-level def its default, where the plan makes that switch:
+       cplan_recv_root_override, which takes no private override, a singleton class's. Not a Kernel function's
+       name, whose send keeps its own split, a nil receiver's arm among them) */
+    if (!kernel_private_method(name) && !is_kernel_module_function(name)) {
+      int tmi = call_target(c, call, -1, name, CT_TOP, NULL);
+      if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
+          cplan_recv_root_override(c, call, k, tmi)) return 1;
+    }
     /* a package's native class answers by its bindings (StringIO#gets),
        ahead of Kernel's private function of the name */
     int nb = comp_native_binding_class(c, k, name);

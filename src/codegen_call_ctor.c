@@ -300,12 +300,12 @@ void emit_time_num_boxed(Compiler *c, int node, Buf *b) {
   emit_boxed(c, node, b);
   if (c->uses_time_conv) buf_puts(b, ")");
 }
-/* Time.at's seconds beside another argument, as a Time */
-void emit_time_at_sec(Compiler *c, int node, Buf *b) {
+/* Time.at's seconds beside another argument, as a Time; with a subsecond one (subsec) they are no Time themselves */
+void emit_time_at_sec(Compiler *c, int node, int subsec, Buf *b) {
   TyKind st = repr_as_ty(c, node);
-  if (st == TY_TIME) { emit_expr(c, node, b); return; }
+  if (st == TY_TIME && !subsec) { emit_expr(c, node, b); return; }
   if (st == TY_FLOAT) { buf_puts(b, "sp_time_at_float("); emit_expr(c, node, b); }
-  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN) { buf_puts(b, "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
+  else if (time_num_boxed(c, node) || st == TY_RATIONAL || st == TY_UNKNOWN || st == TY_TIME) { buf_puts(b, subsec ? "sp_time_at_num(" : "sp_time_at_poly("); emit_time_num_boxed(c, node, b); }
   else { buf_puts(b, "sp_time_at_int("); emit_int_expr(c, node, b); }
   buf_puts(b, ")");
 }
@@ -5506,7 +5506,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   Buf pb; memset(&pb, 0, sizeof pb);
   if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
   int tp = ++g_tmp;
-  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d) : sp_PolyPolyHash_new(); })",
+  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)sp_default_proc_chk(_t%d)) : sp_PolyPolyHash_new(); })",
              tp, pb.p, tp, tp, tp);
   free(pb.p);
   return 1;

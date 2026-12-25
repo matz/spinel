@@ -23,15 +23,15 @@ static const PolyFace ty_poly_face_tbl[] = {
   /* String value-form mutators: the non-bang transform runs against the
      unboxed contents and the result is written back through the box. */
   /* (gsub!(pattern) with no block is no edit: an Enumerator, as gsub's) */
-  {"gsub!", PF_STRING | PF_STR_BANG, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG, 0, 0, 0},
-  {"gsub!", PF_STRING | PF_STR_BANG, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, 1}, {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, 0, 0},
+  {"gsub!", PF_STRING | PF_STR_BANG | PF_ENC, 2, -1, 0}, {"sub!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1},
   {"upcase!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"downcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"capitalize!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"swapcase!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"rstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"chomp!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"chop!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"squeeze!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr_s!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr_s!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"delete_suffix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"succ!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   {"next!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
@@ -235,7 +235,7 @@ unsigned ty_str_typed_bang_flags(const char *name) {
      reverse! as well, so a boxed receiver's is either, and answers poly */
   for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
     if ((r->flags & (PF_STR_BANG | PF_STR_TYPED)) && sp_streq(name, r->name))
-      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK));
+      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK | PF_ENC));
   return 0;
 }
 void str_bang_plain(const char *bang, char *out, int n) {

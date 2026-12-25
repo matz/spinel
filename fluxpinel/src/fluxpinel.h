@@ -268,6 +268,7 @@ typedef struct FxFrameStack {
   int in_bt_raise;                /* a raise runs the backtrace or set_backtrace of the program (fx_bt_raise) */
   int sig_held;                   /* and holds signals for it (fx_sig_hold) */
   int deferred;                   /* and holds a Thread#raise or a kill (fx_defer_hold) */
+  int mm_why;                     /* the current fiber's last miss (FX_MISS_*) */
 } FxFrameStack;
 
 /* A block that a call passes: a block literal, a lambda, `&:sym` or the
@@ -449,6 +450,7 @@ typedef struct {
     FxCallCache call;   /* a call node */
     uint8_t mw;         /* a node of a multiple assignment or of a nested target
                            (fx_mw_split) */
+    uint8_t re_touch;   /* a block or a lambda (fx_re_block_touches): 0 not known yet, 1 no, 2 yes */
   };
 } FxSide;
 
@@ -513,8 +515,6 @@ typedef struct {
                             that a later definition replaced, as a call of it
                             can still run; marked by the mark hook */
   int nprocs, procs_cap;
-  int mm_why;            /* why the call of the running method_missing hook
-                            missed (FX_MISS_*), for a super from the hook */
   int nusing;            /* the refinements active in all files: zero means no
                             call looks for one */
   int nundefs;           /* the undef entries of all tables: zero means no call
@@ -559,13 +559,11 @@ static void fx_park_save(FxPark *p) {
   p->flagged_kw = fx_flagged_kw;
   p->kwhash = L.kwhash;
   p->vcall = L.vcall;
-  p->mm_why = L.mm_why;
 }
 static void fx_park_restore(const FxPark *p) {
   fx_flagged_kw = p->flagged_kw;
   L.kwhash = p->kwhash;
   L.vcall = p->vcall;
-  L.mm_why = p->mm_why;
 }
 
 static __attribute__((noreturn)) void fx_side_broken(uint32_t id);
@@ -848,6 +846,11 @@ static sp_PolyPolyHash *fx_hash_mut(sp_RbVal r, const char *name);
 /* random.c */
 static int fx_random_class(const FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_random_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
+static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all);
+static int fx_responds_to_conv(sp_RbVal v, const char *name);
+static const char *fx_default_to_s(int cls_id, void *p);
+static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal));
+static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private);
 static int fx_random_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 
 /* ostruct.c */
@@ -1019,6 +1022,8 @@ static FxClass *fx_class_value(sp_RbVal v);
 static sp_RbVal fx_class_box(const FxClass *c);
 static sp_RbVal fx_loop_enum(sp_RbVal recv);   /* walk.c */
 static FxMethod *fx_find_method(const FxClass *c, sp_sym name);
+static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
+static FxMethod *fx_output_method(sp_RbVal so, const char *name);
 static FxMethod *fx_find_smethod(const FxClass *c, sp_sym name);
 static int fx_super_has_builtin(const FxClass *c, const FxMethod *m, const FxEntry *at, unsigned gen,
                                   const char *name);

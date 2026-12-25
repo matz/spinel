@@ -587,8 +587,10 @@ typedef struct {
   int reachable;    /* method name is referenced somewhere (else dead code) */
   /* how compute_reachable reached it: by a call that passes a count of
      arguments it cannot take (miscalled, the "\x09<scope>" mark), or by
-     anything else (called); see comp_scope_only_miscalled */
-  unsigned char reach_miscalled, reach_called;
+     anything else (called); see comp_scope_only_miscalled. Sent: by an arm
+     of a computed send, or a class method by a call on a receiver nothing is
+     known of, which name every method it could be; see comp_scope_only_sent */
+  unsigned char reach_miscalled, reach_called, reach_sent;
   /* a method's versions (#9898), from the load record once it is made:
      versioned, the record holds more than one version of the name (in any
      class), so call_target binds a call of it to the version it runs;
@@ -1788,6 +1790,8 @@ typedef struct {
   int writes_hook_name;
   char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
   int hook_ndefs;          /* the nodes it was filed over, 0 before */
+  /* the program's text names default_proc: it may read a Hash's default Proc back */
+  int reads_default_proc;
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
@@ -2042,6 +2046,7 @@ typedef struct {
   int uses_blk_conv;
   int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
   int md_array_own;
+  int io_array_own;      /* sp_io_array_own */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */
@@ -2054,6 +2059,8 @@ typedef struct {
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
   int uses_c_conv;
+  /* desugar_conv_method_missing made a method for a conversion: without one no class is asked for it */
+  int has_conv_mm;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;
@@ -3607,6 +3614,14 @@ int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
    answers class method `nm` (comp_cmethod_candidates_at is empty)? Its call
    then reaches an instance's method of the name, never a class's. */
 int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm);
+/* (analyze_pass.c) Is call `id` no sign that its receiver holds a class? One
+   typed as an instance of a class of the program's (`c.column` where
+   `c.is_a?(Order)`) holds none. Of one the class facts saw and learned
+   nothing of (cls_fact_unbounded: the parameter of a block the program
+   stores and calls later) the call lists every method of its name, a
+   class's too, which says nothing. A receiver a pass copied after the facts
+   is asked of as the one it is a copy of. */
+int cr_recv_unknown(Compiler *c, int id);
 /* May node's value be an OpenStruct (an OpenStruct.new reaches it, or the
    walk has no answer for it), in a program that requires "ostruct"? */
 int cls_fact_may_ostruct(Compiler *c, int node);
@@ -3825,6 +3840,7 @@ int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);
 int comp_scope_only_miscalled(const Compiler *c, int s);
+int comp_scope_only_sent(const Compiler *c, int s);
 int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_def_ruby_name(const Compiler *c, int def_node);

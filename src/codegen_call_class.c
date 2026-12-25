@@ -7098,7 +7098,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 
   /* Module#set_temporary_name on a class value, where the program neither writes nor hides a method of the name: the receiver and
      the argument, then the permanent-name check, then the name */
-  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && comp_ntype(c, recv) == TY_CLASS &&
+  if (recv >= 0 && argc == 1 && sp_streq(name, "set_temporary_name") && repr_class_value(c, recv) &&
       nt_ref(nt, id, "block") < 0 && !an_prog_touches_method(c, name)) {
     int t = ++g_tmp, v = ++g_tmp;
     buf_printf(b, "({ sp_Class _t%d = ", t);
@@ -8904,6 +8904,10 @@ static int emit_root_reopen_call_plain(Compiler *c, int id, Buf *b, const NodeTa
   TyKind want3 = want_repr.as_ty;
   int want3_h = want3 == TY_STRING && (native_handle_wanted(c, id) || call_lifted_reads_bytes(c, id));
   int void3 = method_is_void(&c->scopes[mi]) && !ty_is_nil_void_or_unknown(want3);
+  /* (nor has one whose answer no one gets, and the slot, typed from the receiver's own class, may not hold it: a
+     statement's, `room.start(now) if starts` beside Object's own start, or one whose count is an ArgumentError) */
+  if (!void3 && want_repr.kind == RK_PTR && ty_is_object(want3) && repr_method_ret_ty(&c->scopes[mi]) != want3 &&
+      (vp_dropped(nt, comp_parent_map(c), id) || !method_takes_call_args(c, &c->scopes[mi], id))) void3 = 1;
   if (void3) buf_puts(b, "(");
   Buf call = {0};
   if (top) {
@@ -8964,7 +8968,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     case TY_STRING: case TY_INT:
     case TY_FLOAT: case TY_SYMBOL: case TY_RANGE:
     case TY_TIME: case TY_THREAD: case TY_FIBER:
-    case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC:
+    case TY_ENUMERATOR: case TY_IO: case TY_CLASS: case TY_MATCHDATA: case TY_PROC: case TY_REGEX:
       oc_cn = core_of_type(rt); break;
     case TY_CURRY:
       oc_cn = CORE_PROC; break;
@@ -9241,6 +9245,13 @@ static int md_site_vis_arms(Compiler *c, int id, int recv, int inherit, int mask
 static void md_name_note(void *ud, const char *name) {
   refl_note(ud, name, 0);
 }
+/* (a conversion's method_missing helper, desugar_conv_method_missing, has no row: each class would be asked for it.
+   A define_method of the program's own by such a name keeps its row) */
+typedef struct { Compiler *c; ReflNames *rn; } MdTableNames;
+static void md_table_name_note(void *ud, const char *name) {
+  MdTableNames *t = ud;
+  if (name && !(strncmp(name, "__mmc ", 6) == 0 && name_is_synth_method(t->c, name))) refl_note(t->rn, name, 0);
+}
 /* The names the table's callers may ask: every call of the family the table
    answers (refl_md_dynamic_used's) names its method by a literal, its
    receiver perhaps the run time's alone (`v.class.private_method_defined?(:to_ary)`,
@@ -9271,9 +9282,10 @@ static int refl_names_has(const ReflNames *r, const char *m) {
    where every caller names its method by a literal (the return is 1), which the caller frees */
 static int refl_md_table_names(Compiler *c, ReflNames *rn, ReflNames *asked) {
   int only = refl_md_asked_names(c, asked);
+  MdTableNames tn = { c, rn };
   for (int s = 0; s < c->nscopes; s++)
-    if (c->scopes[s].name && c->scopes[s].class_id >= 0) refl_note(rn, c->scopes[s].name, 0);
-  for (int k = 0; k < c->nclasses; k++) cplan_chain_names(c, k, md_name_note, rn);
+    if (c->scopes[s].name && c->scopes[s].class_id >= 0) md_table_name_note(&tn, c->scopes[s].name);
+  for (int k = 0; k < c->nclasses; k++) cplan_chain_names(c, k, md_table_name_note, &tn);
   for (int i = 0; i < c->n_native_methods; i++)
     if (c->native_methods[i].kind == 0) refl_note(rn, c->native_methods[i].name, 0);
   if (only) {

@@ -1,0 +1,7 @@
+Method
+:feature
+NoMethodError
+:feature
+[7, {answer: 2}]
+true
+NameError

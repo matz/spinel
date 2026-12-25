@@ -1,0 +1,8 @@
+"b.rb"
+"b"
+[:basename, ["/a/b.rb"]]
+false
+[:exist, []]
+[:open, [1, 2]]
+File
+wrong number of arguments (given 0, expected 1..2)

@@ -2641,9 +2641,10 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
       /* (a boxed local that only ever holds nil, where infer_call typed the call nil: the call never runs, and a
-         dispatch written for it had a result of no C type) */
+         dispatch written for it had a result of no C type. With a block alone: an assignment's value, `x&.a = s`,
+         is read as the box the dispatch makes of it) */
       int only_nil = 0;
-      if (rrr.kind == RK_BOXED && nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, id) == TY_NIL) {
+      if (rrr.kind == RK_BOXED && nt_ref(nt, id, "block") >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, id) == TY_NIL) {
         LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
         only_nil = lv && lv->nil_only;
       }
@@ -2779,6 +2780,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              the arm below installs -- ask with the same pin, or the answer
              comes back poly while the value arm renders that face's C type. */
           if (ret2 == TY_POLY && natg == TY_POLY &&
+              !user_defines_or_reads(c, nt_str(nt, id, "name")) &&
               ty_poly_hash_face_name(nt_str(nt, id, "name"))) {
             int fv = view_push_face(recv, TY_POLY_POLY_HASH);
             TyKind fac = cg_natural_type(c, id);

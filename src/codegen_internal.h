@@ -1141,6 +1141,10 @@ void emit_retry_jump(Compiler *c, int id, Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
+/* a walk's own ensure region, which closes its generator on every way out (codegen_iter.c) */
+void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent);
+EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent);
+void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
 /* Unwind to the target's independent exception and handled depths.
@@ -1766,6 +1770,8 @@ const char *conv_cls_name_of_node(Compiler *c, int node);
 int refuse_root_container_conv(Compiler *c, int op, int cid, const char *conv);
 TyKind obj_container_conv(Compiler *c, int op, TyKind t, const char *conv, int *def);   /* the call plan answers it at the call op is passed to */
 void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, Buf *b);   /* the compiled #to_ary / #to_hash of the defining class on the operand */
+void emit_ary_conv_checked(Compiler *c, int op, TyKind ak, int call, int def, int zip, Buf *b);
+void emit_call_in_frame(Compiler *c, int id, Buf *b);
 void emit_conv_call(Compiler *c, int mi, const char *self, int root, Buf *b);
 void emit_str_pattern_expr(Compiler *c, int node, Buf *b);
 void emit_str_split_limit(Compiler *c, const char *r, int sep, int lim, Buf *b);
@@ -2145,6 +2151,7 @@ void init_copy_star_arg(const char *boxed, char *out, size_t n);
 int emit_exc_copy_with_hooks(Compiler *c, int id, int recv, int clone, Buf *b);
 int obj_conv_method(Compiler *c, int op, TyKind t, const char *conv, TyKind want, int *def_out);
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t);
+int pattern_is_str_obj(Compiler *c, int node);
 /* A String comparison's operand: the shape test both the type rules and the
    arms ask, the conversion emitted on a spilled temp, and the prologue the
    arms share. See codegen.c. */
@@ -3815,6 +3822,7 @@ int emit_poly_call(Compiler *c, int id, Buf *b);
 int str_pattern_always_wrong(Compiler *c, int node);
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b);
 int diagnose_eval_call(Compiler *c, int id);
+int emit_text_eval_hole(Compiler *c, int id, Buf *b);
 int diagnose_unsupported_call(Compiler *c, int id);
 int cls_value_owns_name(Compiler *c, int id, const char *name);
 int diag_user_defines(Compiler *c, int id, const char *name);

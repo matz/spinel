@@ -1633,9 +1633,85 @@ sleep 1.1
 sleep 1.1; touch test/testedit_test.rb
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a test edit rebuilt the executable: $OUT" ;; esac
-sleep 1.1; touch bin/testedit.rb
+sleep 1.1; touch bin/testedit.rb; sleep 1.1
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) fail "testedit: a bin edit did not rebuild" ;; esac
+# (a source the program does not load, as one the executable itself writes, is
+# no input of it; one it does load is, new or old)
+mkdir -p gen && printf 'puts "generated"\n' > gen/out.rb
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a file nothing loads rebuilt the executable: $OUT" ;; esac
+printf 'puts "part"\n' > gen/part.rb
+printf 'require_relative "../gen/part"\n' > bin/testedit.rb
+sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a part"
+sleep 1.1; touch gen/part.rb
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a loaded file failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a loaded file did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: an edit of a loaded file: $OUT" ;; esac
+sleep 1.1; touch spin.toml
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after a manifest edit failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: a manifest edit did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: a manifest edit: $OUT" ;; esac
+# (a require that names another file now, though an older one, is a new input;
+# so is one that names none)
+mkdir -p part
+printf 'puts "old"\n' > part/part.rb; touch -t 200001010000 part/part.rb
+printf 'puts "new"\n' > part.rb
+printf 'require "part"\n' > bin/testedit.rb
+sleep 1.1; [ "$("$TE_BIN/spin" run 2>/dev/null | tail -1)" = new ] || fail "testedit: part.rb was not loaded"
+sleep 1.1; mv part.rb part.moved
+OUT=$("$TE_BIN/spin" run 2>/dev/null | tail -1)
+[ "$OUT" = old ] || fail "testedit: the code of a file no longer there still ran: $OUT"
+sleep 1.1; mv part/part.rb part.old
+OUT=$("$TE_BIN/spin" build 2>&1) && fail "testedit: a build whose required file is gone passed: $OUT"
+# (a loaded file in a directory the scan leaves out is an input all the same)
+printf 'puts "helper"\n' > test/helper.rb
+printf 'require_relative "../test/helper"\n' > bin/testedit.rb
+sleep 1.1; [ "$("$TE_BIN/spin" run 2>/dev/null | tail -1)" = helper ] || fail "testedit: test/helper.rb was not loaded"
+printf 'puts "edited"\n' > test/helper.rb
+sleep 1.1; OUT=$("$TE_BIN/spin" run 2>/dev/null | tail -1)
+[ "$OUT" = edited ] || fail "testedit: an edit of a loaded file under test/ did not rebuild: $OUT"
+mv test/helper.rb test/helper.old
+OUT=$("$TE_BIN/spin" build 2>&1) && fail "testedit: a build whose required file under test/ is gone passed: $OUT"
+# (so is a .rbs there, which seeds the build with the rest)
+printf 'puts "sigs"\n' > bin/testedit.rb
+printf 'class Sig\n  def a: (Integer) -> Integer\nend\n' > test/sig.rbs
+sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a .rbs under test/"
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a .rbs under test/ left alone rebuilt the executable: $OUT" ;; esac
+sleep 1.1; touch test/sig.rbs
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a .rbs under test/ failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a .rbs under test/ did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: the build after an edit of a .rbs under test/: $OUT" ;; esac
+mv test/sig.rbs test/sig.old
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after the removal of a .rbs under test/ failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: a .rbs gone from test/ did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: the build after the removal of a .rbs under test/: $OUT" ;; esac
+# (a binary built with flags of its own is not the plain build's)
+printf 'puts "plain"\n' > bin/testedit.rb
+sleep 1.1; "$TE_BIN/spin" build -- --no-line-map >/dev/null 2>&1 || fail "testedit: build with a flag"
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after one with a flag failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: a plain build reused a binary built with a flag" ;; "build testedit"*) ;; *) fail "testedit: the build after one with a flag: $OUT" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: the plain build after it was not reused: $OUT" ;; esac
+# (carried C compiled again for other flags is linked again, though its object
+# keeps its path and no source changed)
+cat > "$WORK/te-pkg-config" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--cflags tefactor" ] && { cat "$WORK/te-factor"; exit 0; }
+exit 1
+EOF
+mkdir -p "$WORK/te-path" src && mv "$WORK/te-pkg-config" "$WORK/te-path/pkg-config"
+chmod +x "$WORK/te-path/pkg-config"
+printf 'int te_factor(void) { return FACTOR; }\n' > src/te.c
+printf '[package]\nname = "testedit"\nversion = "0.1.0"\nsources = ["src/*.c"]\n\n[native]\npkg_config = ["tefactor"]\n' > spin.toml
+printf 'module TE\n  ffi_func :te_factor, [], :int\nend\nputs TE.te_factor\n' > bin/testedit.rb
+echo "-DFACTOR=4" > "$WORK/te-factor"
+sleep 1.1; OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" run 2>&1 | tail -1)
+[ "$OUT" = 4 ] || fail "testedit: carried C with flags of pkg-config: $OUT"
+echo "-DFACTOR=5" > "$WORK/te-factor"
+sleep 1.1; touch gen/out.rb
+OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" run 2>&1 | tail -1)
+[ "$OUT" = 5 ] || fail "testedit: carried C compiled again was not linked again: $OUT"
+sleep 1.1; touch gen/out.rb
+OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: carried C left alone rebuilt the executable: $OUT" ;; esac
 
 # --- a locked commit is fetched alone, whichever object format it has ----------
 # `git fetch --depth 1` of a pinned commit needs a repository in the commit's

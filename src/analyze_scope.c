@@ -418,6 +418,8 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
     return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
+  case NK_ProgramNode:   /* (the program's last value, which nothing reads) */
+    return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
     int pn = 0;
     const int *pr = nt_arr(nt, p, "rt_probes", &pn);
@@ -11394,7 +11396,7 @@ static void check_builtin_subclasses(Compiler *c) {
    no class object stands for the anonymous class, so `superclass` and
    `ancestors` would name the wrong class (Base, Struct, Object) where CRuby
    answers the anonymous one. */
-static int anon_super_class(Compiler *c, int k) {
+int anon_super_class(Compiler *c, int k) {
   for (int x = k, g = 0; x >= 0 && x < c->nclasses && g < 256; x = c->classes[x].parent, g++) {
     int dn = c->classes[x].def_node;
     if (!class_def_is_class(c->nt, dn)) continue;
@@ -12717,7 +12719,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
         /* (Proc's `call`, `[]`, `===` and `yield` take any count, so they
            are in no fixed-arity row) */
         (builtin_method_known(c->classes[ci].name, src->name) ||
-         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object"))) &&
+         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object")) ||
+         /* (Regexp's and MatchData's are in the self facts alone) */
+         ((ci == comp_core_class(c, CORE_REGEXP) || ci == comp_core_class(c, CORE_MATCHDATA)) &&
+          builtin_instance_method_known(c->classes[ci].name, src->name))) &&
         !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;
@@ -20555,8 +20560,9 @@ static void implicit_nil_writes_note(Compiler *c, NilWrites *w) {
       for (int a = k; a >= 0 && a < c->nclasses && !found; a = c->classes[a].parent)
         for (int j = 0; j < seeded.n && !found; j++)
           found = seeded.cls[j] == a && sp_streq(seeded.nm[j], ci->ivars[iv]);
-      /* (written on some paths alone, `@v = 1..2 if on`, it is nil after the others) */
-      if (!found || !new_sets_ivar(c, k, ci->ivars[iv]) || allocated_without(c, k, ci->ivars[iv]))
+      /* (written on some paths alone, `@v = 1..2 if on`, it is nil after the others: a Symbol's slot, made nil, needs
+         no box for it) */
+      if (!found || (ci->ivar_types[iv] != TY_SYMBOL && !new_sets_ivar(c, k, ci->ivars[iv])) || allocated_without(c, k, ci->ivars[iv]))
         nil_write_note(w, k, ci->ivars[iv]);
     }
   }

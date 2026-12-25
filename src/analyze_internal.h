@@ -30,7 +30,7 @@ void unsupported_feature_collect(Compiler *c, int id, const char *msg);
 int defer_refusals(void); /* codegen_util.c: explicit opt-in to runtime refusals */
 int defer_refusals_at(const Compiler *c, int node); /* ...or the node's file's `# spinel: defer-refusals` */
 int ie_class_of(Compiler *c, int node);
-int attr_reader_ty(Compiler *c, int cid, const char *name, TyKind *out);
+int attr_reader_ty(Compiler *c, int id, int cid, const char *name, TyKind *out);
 int ie_poly_classes_at(Compiler *c, int node, int *out, int max);
 /* an empty row a nested seed built at its kind (narrow_object_arrays) */
 int oa_seed_row_literal(int lit);
@@ -280,6 +280,9 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t);
 TyKind an_subclass_dispatch_ret(Compiler *c, int id, const char *name);
 void an_record_poly_builtin_ty(Compiler *c, int id, TyKind t);
 int an_ty_holds_nil(TyKind t);
+/* Is lv a parameter that keeps its type where a pattern binds it: a block's or lambda's that a nested block reads too,
+   a `**x` left whole, or one an RBS signature pins? */
+int pm_param_kept(const Scope *ms, const LocalVar *lv);
 int gvar_seeded_before_read(Compiler *c, const char *gname);
 int an_empty_container_kind(Compiler *c, int b);
 int an_empty_operand_kind(Compiler *c, int b);
@@ -1757,6 +1760,7 @@ int desugar_binding_lvget(Compiler *c);
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_mixin_args_split(Compiler *c);
 int desugar_mixin_ternary_arg(Compiler *c);
+int anon_super_class(Compiler *c, int k);   /* k, or a class above it, has an anonymous superclass */
 int desugar_set_subclass_compat(Compiler *c, HostStep *h);
 int desugar_binding_eval_backref(Compiler *c);
 int desugar_step_kwargs(Compiler *c);
@@ -1903,6 +1907,7 @@ int desugar_struct_block_anonymous(Compiler *c);
 int desugar_eval_method_block(Compiler *c);
 int desugar_singleton_body_self(Compiler *c);
 int desugar_visibility_names(Compiler *c);
+int desugar_kernel_yield_override(Compiler *c);
 int desugar_self_const_get(Compiler *c);
 int desugar_holder_block_self_const(Compiler *c);
 int holder_subclass_defines(const NodeTable *nt, const char *holder, const char *name);
@@ -2055,6 +2060,7 @@ void refuse_cond_core_mixins(Compiler *c);   /* analyze_desugar.c: a builtin mod
 void refuse_conv_hook_at(Compiler *c, int site, int val, const char *hook);   /* analyze_desugar.c: one site of it */
 void refuse_conv_hook_sites(Compiler *c);   /* analyze_desugar.c: an implicit conversion a reopening's hook would not answer */
 void refuse_reopened_to_s_writers(Compiler *c);   /* analyze_desugar.c: a puts, print or join argument a reopened builtin to_s would not convert */
+void refuse_regexp_prepend_overrides(Compiler *c);   /* analyze_desugar.c: a prepended inspect or === that p and case/when would pass over */
 /* Defined in codegen.c; the analyzer uses it to specialize/type a
    `rescue <UserExc> => e` binding (#1415). */
 int class_is_exc_subclass(Compiler *c, int ci);

@@ -228,14 +228,19 @@ static inline void sp_String_set_read_bytes(sp_String*s,const char*t){
   s->binary=1;sp_fd_publish(s);
   if(a7)sp_fd_mark_ascii7(s);
 }
+static inline int sp_str_ascii_name(const char *s);
 /* sp_String_set_bin taking t's encoding as well: a splice whose result
    the compatibility rule made binary (or text) leaves the handle so */
 static inline void sp_String_set_bin_enc(sp_String*s,const char*t){
   if(!s||!t)return;
+  int tbin=sp_str_is_binary(t);
+  int tasc=sp_str_ascii_name(t);
   sp_String_set_bin(s,t);
   int a7=(s->len==0)||sp_fd_is_ascii7(s);
-  if(sp_str_is_binary(t)){s->binary=1;sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
-  else if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  if(tbin){s->binary=1;s->ascii_name=0;sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(tasc){s->ascii_name=1;if(s->binary){s->binary=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}}
+  else if(s->binary){s->binary=0;s->ascii_name=0;sp_str_as_text(s->data);sp_fd_publish(s);if(a7)sp_fd_mark_ascii7(s);}
+  else if(s->ascii_name&&!a7&&!sp_str_ascii_only(s->data)){s->ascii_name=0;}
 }
 /* The encoding `s << t` leaves s in, read before t's tl bytes go in, as
    CRuby's compatibility rule picks it (sp_str_cat_binary): an ASCII-only

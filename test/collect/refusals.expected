@@ -248,11 +248,23 @@ spinel: 1 refusal, nothing written
 == test/reject/allocate_native_struct_class.rb [promote] rc=1
 spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_above_extender.rb [default] rc=1
+spinel: test/reject/anon_superclass_above_extender.rb:3: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_above_extender.rb [promote] rc=1
+spinel: test/reject/anon_superclass_above_extender.rb:3: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [promote] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_below_extender.rb [default] rc=1
+spinel: test/reject/anon_superclass_below_extender.rb:4: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
+spinel: 1 refusal, nothing written
+== test/reject/anon_superclass_below_extender.rb [promote] rc=1
+spinel: test/reject/anon_superclass_below_extender.rb:4: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_beside_class_method.rb:15: unsupported `superclass` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
@@ -1976,29 +1988,11 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [default] rc=1
-spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [promote] rc=1
-spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [default] rc=1
-spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [promote] rc=1
-spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [default] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_reached_by_a_computed_send.rb [default] rc=1
-spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_reached_by_a_computed_send.rb [promote] rc=1
-spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
@@ -2897,15 +2891,15 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/const_set_ambiguous_receiver.rb:11: const_set(:X, ...) on a receiver whose class or module is known only at run time is not supported when more than one module holds a constant X: constants are compile-time globals, and which module's X this sets is not known at compile time. Write `Mod.const_set(:X, v)` or `Mod::X = v` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [default] rc=1
-spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: warning: define_method in a method only a computed send or a call on an unknown receiver may reach, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 3 refusals, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [promote] rc=1
-spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: warning: define_method in a method only a computed send or a call on an unknown receiver may reach, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 3 refusals, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_set_left_in_body.rb [default] rc=1
 spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
@@ -4398,6 +4392,12 @@ spinel: test/reject/path_header_held_value_toplevel_leaf.rb:13: `class Holder::L
 spinel: test/reject/path_header_namespace_held_value.rb:13: `module Holder::HMAC`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and line 19 reads HMAC through another namespace; write the namespace's own name
 == test/reject/path_header_namespace_held_value.rb [promote] rc=1
 spinel: test/reject/path_header_namespace_held_value.rb:13: `module Holder::HMAC`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and line 19 reads HMAC through another namespace; write the namespace's own name
+== test/reject/pattern_binds_kwrest_bare_super.rb [default] rc=1
+spinel: test/reject/pattern_binds_kwrest_bare_super.rb:10: a pattern that binds a parameter to a value of another type, where a nested block or a bare super reads the parameter too; bind a local of another name
+spinel: 1 refusal, nothing written
+== test/reject/pattern_binds_kwrest_bare_super.rb [promote] rc=1
+spinel: test/reject/pattern_binds_kwrest_bare_super.rb:10: a pattern that binds a parameter to a value of another type, where a nested block or a bare super reads the parameter too; bind a local of another name
+spinel: 1 refusal, nothing written
 == test/reject/pattern_value_const_range.rb [default] rc=1
 spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
 spinel: 1 refusal, nothing written
@@ -4622,6 +4622,10 @@ spinel: test/reject/refine_on_a_frozen_module.rb:5: Refinements are not supporte
 spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
 == test/reject/refine_value_read.rb [promote] rc=1
 spinel: test/reject/refine_value_read.rb:4: Refinements are not supported by AOT compilation: scope-keyed dispatch is incompatible with direct C calls. Reopen the class instead (see docs/limitations.md)
+== test/reject/regexp_prepended_override.rb [default] rc=1
+spinel: test/reject/regexp_prepended_override.rb:4: a module prepended into Regexp that overrides Regexp#inspect is not supported (define the method in the class body instead)
+== test/reject/regexp_prepended_override.rb [promote] rc=1
+spinel: test/reject/regexp_prepended_override.rb:4: a module prepended into Regexp that overrides Regexp#inspect is not supported (define the method in the class body instead)
 == test/reject/reinit_base_typed_argument.rb [default] rc=1
 spinel: test/reject/reinit_base_typed_argument.rb:9: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_base_typed_argument.rb [promote] rc=1
@@ -5100,6 +5104,10 @@ spinel: 16 refusals, nothing written
 spinel: test/reject/slice_after_endless_step.rb:2: a run grouping with a block (slice_after, slice_before, slice_when, chunk_while) over an endless step ((1..).step(n)) lists the whole sequence first, which never ends; write a finite range or take the elements first
 == test/reject/slice_after_endless_step.rb [promote] rc=1
 spinel: test/reject/slice_after_endless_step.rb:2: a run grouping with a block (slice_after, slice_before, slice_when, chunk_while) over an endless step ((1..).step(n)) lists the whole sequence first, which never ends; write a finite range or take the elements first
+== test/reject/splat_file_own_to_a_nil.rb [default] rc=1
+spinel: test/reject/splat_file_own_to_a_nil.rb:6: an implicit conversion of a value of class File through File#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
+== test/reject/splat_file_own_to_a_nil.rb [promote] rc=1
+spinel: test/reject/splat_file_own_to_a_nil.rb:6: an implicit conversion of a value of class File through File#to_a, which the program redefines, is not supported: the conversion would not call it; call to_a explicitly here (see docs/limitations.md)
 == test/reject/stdout_reassigned_pp.rb [default] rc=1
 spinel: test/reject/stdout_reassigned_pp.rb:6: unsupported pp while the program reassigns $stdout (puts, print, printf and p without a splat or block argument write through it): node N (CallNode `pp`) recv=-/ty-1 argc=1 arg0ty18
 spinel: 1 refusal, nothing written

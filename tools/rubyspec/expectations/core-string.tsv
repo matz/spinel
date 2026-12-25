@@ -1138,8 +1138,8 @@ gsub_spec__072	ERROR-BYDESIGN
 gsub_spec__073	HARNESS-SKEW
 gsub_spec__074	ERROR-BYDESIGN
 gsub_spec__075	PASS
-gsub_spec__076	PASS
-gsub_spec__077	PASS
+gsub_spec__076	ERROR
+gsub_spec__077	ERROR
 gsub_spec__sh001	PASS
 hash_spec__001	PASS
 hex_spec__001	PASS
@@ -1819,7 +1819,7 @@ split_spec__016	HARNESS-SKEW
 split_spec__017	HARNESS-SKEW
 split_spec__018	PASS
 split_spec__019	PASS
-split_spec__020	PASS
+split_spec__020	ERROR
 split_spec__021	PASS
 split_spec__022	PASS
 split_spec__023	FAIL

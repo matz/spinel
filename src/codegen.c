@@ -12826,6 +12826,15 @@ static int proc_body_uses_self(Compiler *c, int id, int class_id) {
   if (nt_is_super_kind(ty_k)) return 1;
   /* (a call of a name whose visibility a run-time edit may change reads self as the caller's class) */
   if (ty_k == NK_CallNode && dedit_site_reads_self(c, id)) return 1;
+  /* (a block lifted to a fiber of its own captures self from here wherever fiber_body_uses_self says so, which
+     counts every call with no receiver) */
+  if (ty_k == NK_CallNode) {
+    int fr = nt_ref(c->nt, id, "receiver"), fb = nt_ref(c->nt, id, "block");
+    if (fr >= 0 && fb >= 0 && nt_kind(c->nt, fr) == NK_ConstantReadNode && nt_kind(c->nt, fb) == NK_BlockNode &&
+        (is_async_code_entry(nt_str(c->nt, fr, "name"), nt_str(c->nt, id, "name")) ||
+         (sp_streq(nt_str(c->nt, fr, "name"), "Enumerator") && is_new_name(nt_str(c->nt, id, "name")))) &&
+        fiber_body_uses_self(c, nt_ref(c->nt, fb, "body"))) return 1;
+  }
   if (ty_k == NK_CallNode && nt_ref(c->nt, id, "receiver") < 0) {
     const char *nm = nt_str(c->nt, id, "name");
     if (nm && call_target(c, id, class_id, nm, 0, NULL) >= 0) return 1;

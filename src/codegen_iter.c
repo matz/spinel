@@ -2088,9 +2088,12 @@ static void emit_bound_rest(Compiler *c, int blk, Scope *sc, int temp, const cha
                             Buf *b, int indent, int as_expr) {
   if (temp < 0) return;
   if (!as_expr) emit_indent(b, indent);
-  int boxed = block_rest_boxed(c, sc, block_rest_name(c, blk));
-  buf_printf(b, boxed ? "lv_%s = sp_box_poly_array(_t%d);%s" : "lv_%s = _t%d;%s",
-             local, temp, as_expr ? " " : "\n");
+  const char *rn = block_rest_name(c, blk);
+  int boxed = block_rest_boxed(c, sc, rn);
+  /* (its cell where a proc made of the same block has it in one: under its own name, not a splice's) */
+  if (rn && sp_streq(local, rn) && sp_streq(rename_local(rn), rn)) emit_scope_local_ref(c, sc, rn, b);
+  else buf_printf(b, "lv_%s", local);
+  buf_printf(b, boxed ? " = sp_box_poly_array(_t%d);%s" : " = _t%d;%s", temp, as_expr ? " " : "\n");
 }
 
 static void emit_block_binds_close(Compiler *c, int blk, int ykw, Scope *bsc, int rest_tmp, const char *rest_lv,
@@ -4333,21 +4336,24 @@ void emit_iter_param_assign(Compiler *c, int block, const char *p0_orig,
 
 /* A splat-only block takes the whole yielded value. With a leading
    parameter, a single scalar leaves a fresh empty Array on every pass. */
-static void emit_iter_rest_array(Compiler *c, const char *rn, TyKind elem_t, const char *elem_src, Buf *b, int indent) {
-  const char *rren = rename_local(rn);
+static void emit_iter_rest_array(Compiler *c, int block, const char *rn, TyKind elem_t, const char *elem_src, Buf *b, int indent) {
   emit_indent(b, indent);
   /* Assign the prologue-declared slot (type_block_rest_params registers the
      rest param as a TY_POLY_ARRAY method local, so `lv_<rest>` is declared and
      GC-rooted once in the prologue). SP_GC_ROOT roots the slot address `&lv_x`,
      so this per-iteration reassignment is covered without re-rooting -- no
-     shadow declaration, no per-iteration root accumulation. */
-  buf_printf(b, "lv_%s = sp_PolyArray_new();\n", rren);
+     shadow declaration, no per-iteration root accumulation. (Its cell where a proc made of the same block has it
+     in one.) */
+  emit_local_ref(c, block, rn, b);
+  buf_puts(b, " = sp_PolyArray_new();\n");
   if (elem_src) {
     emit_indent(b, indent);
     Buf bx; memset(&bx, 0, sizeof bx);
     if (elem_t == TY_POLY) buf_printf(&bx, "%s", elem_src);
     else emit_boxed_elem_read(c, elem_t, elem_src, &bx);
-    buf_printf(b, "sp_PolyArray_push(lv_%s, %s);\n", rren, bx.p ? bx.p : elem_src);
+    buf_puts(b, "sp_PolyArray_push(");
+    emit_local_ref(c, block, rn, b);
+    buf_printf(b, ", %s);\n", bx.p ? bx.p : elem_src);
     free(bx.p);
   }
 }
@@ -4359,7 +4365,7 @@ int emit_iter_bind_rest(Compiler *c, int block, int np, TyKind elem_t,
   const char *rn = block_rest_name(c, block);
   if (!rn || !*rn) return 0;
   if (np >= 1 && elem_t == TY_POLY) return -1;
-  emit_iter_rest_array(c, rn, elem_t, np ? NULL : elem_src, b, indent);
+  emit_iter_rest_array(c, block, rn, elem_t, np ? NULL : elem_src, b, indent);
   return 1;
 }
 
@@ -4379,7 +4385,7 @@ static void emit_scalar_member(Compiler *c, int block, const char *orig, const c
     return;
   }
   if (param) emit_iter_param_assign(c, block, orig, param, type, value, b, indent);
-  if (rn && *rn) emit_iter_rest_array(c, rn, type, param ? NULL : value, b, indent);
+  if (rn && *rn) emit_iter_rest_array(c, block, rn, type, param ? NULL : value, b, indent);
 }
 
 static void emit_scalar_temp(Compiler *c, int block, const char *orig, const char *param,
@@ -7745,18 +7751,20 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
     }
     /* splat-only block packs BOTH yielded values: [element, index] */
     if (!p0 && !p1 && block_rest_name(c, block) && *block_rest_name(c, block)) {
-      const char *rr = rename_local(block_rest_name(c, block));
+      Buf rr = {0};
+      emit_local_ref(c, block, block_rest_name(c, block), &rr);
       emit_indent(b, indent + 1);
       /* assign the prologue-declared, slot-rooted rest local (see
          emit_iter_bind_rest) rather than shadow-declaring a fresh one */
-      buf_printf(b, "lv_%s = sp_PolyArray_new();\n", rr);
+      buf_printf(b, "%s = sp_PolyArray_new();\n", rr.p);
       char rsrc[512]; typed_elem_getf(rsrc, sizeof rsrc, rt, k, "%s, _t%d", rb.p ? rb.p : "NULL", t);
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_PolyArray_push(lv_%s, ", rr);
+      buf_printf(b, "sp_PolyArray_push(%s, ", rr.p);
       emit_boxed_elem_read(c, ewi_et, rsrc, b);
       buf_puts(b, ");\n");
       emit_indent(b, indent + 1);
-      buf_printf(b, "sp_PolyArray_push(lv_%s, sp_box_int(_t%d));\n", rr, t);
+      buf_printf(b, "sp_PolyArray_push(%s, sp_box_int(_t%d));\n", rr.p, t);
+      free(rr.p);
     }
     emit_loop_body(c, body, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
@@ -8188,8 +8196,8 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
          several values per step gives them all */
       if (tpair) {
         emit_indent(b, indent + 1);
-        buf_printf(b, "lv_%s = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem));\n",
-                   rename_local(block_rest_name(c, block)), tpair, ta, ti, tpair);
+        emit_local_ref(c, block, block_rest_name(c, block), b);
+        buf_printf(b, " = sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_each_elem));\n", tpair, ta, ti, tpair);
       }
       else {
         char rsrc[64]; snprintf(rsrc, sizeof rsrc, "sp_poly_each_elem(_t%d, _t%d)", ta, ti);

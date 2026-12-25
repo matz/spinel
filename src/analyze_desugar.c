@@ -19170,6 +19170,17 @@ int desugar_kind_query_nonclass(Compiler *c) {
   }
   return changed;
 }
+/* Has class ci, a class above it or one below, a method of its own that send(word, name) { } in ci's class method may
+   run: a send, or one named as a visibility word? The call's self may be a class below. */
+static int dsend_vis_block_reader(Compiler *c, int id, int ci, const char *send) {
+  const char *const names[] = { send, "private", "public", "protected" };
+  int n;
+  const int *below = comp_descendants(c, ci, &n);
+  for (int i = -1; i < n; i++)
+    for (int j = 0; j < 4; j++)
+      if (send_own_in_chain(c, id, i < 0 ? ci : below[i], names[j], 1)) return 1;
+  return 0;
+}
 /* `send(v, name) { }` where v holds one of the visibility words: they run no block, and the send without it is the
    edit of the run's log (dedit_edit_call) the arms would not make. */
 static int dsend_drop_vis_block(Compiler *c) {
@@ -19180,10 +19191,10 @@ static int dsend_drop_vis_block(Compiler *c) {
     for (int id = an_calls_named_first(c, sends[i]); id >= 0; id = an_calls_named_next(id)) {
       int blk = nt_ref(nt, id, "block");
       if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
-      /* (a send of the program's own may run it) */
-      if (send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i])) continue;
       nt_node_set_ref(nt, id, "block", -1);
-      if (dedit_edit_call(c, id) == DEDIT_VIS) changed = 1;
+      if (dedit_edit_call(c, id) == DEDIT_VIS && !send_family_user_answers(c, id, nt_ref(nt, id, "receiver"), sends[i]) &&
+          !dsend_vis_block_reader(c, id, comp_scope_of(c, id)->class_id, sends[i]))
+        changed = 1;
       else nt_node_set_ref(nt, id, "block", blk);
     }
   return changed;
@@ -40517,7 +40528,7 @@ static void own_enum_mixin_defs(const NodeTable *nt, const char *ns, const char 
    `lambda { size }`. Rewritten in place, before any scope is built. */
 /* A return or a break among the nodes under id: in a size block it leaves
    the method (or the call) it is written in, which a lambda would not */
-static int own_enum_block_exits(const NodeTable *nt, int id) {
+int own_enum_block_exits(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   if (nt_kind(nt, id) == NK_ReturnNode || nt_kind(nt, id) == NK_BreakNode) return 1;
   int ch;
@@ -48602,7 +48613,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
                                         sp_streq(nm, "repeated_combination") || sp_streq(nm, "repeated_permutation")) &&
         arysub_walk_is_arrays(c, id, ty_object_class(rt), nm))
       rt = comp_ary_kind(c, ty_object_class(rt));
-    if (nt_argv_has_splat(nt, av, argc)) {
+    /* (an arm of a send by a run-time name whose arguments are not its walk's, `bsearch(2)` for a name each_slice, or
+       are not counted, `each_slice(*a)`: a lone rest takes the values the walk yields, whatever they are) */
+    int arm_rest = s.rest >= 0 && s.P + s.O + s.Q == 0 && !has_kw && nt_int(nt, id, "dyn_arm", 0) &&
+                   block_rest_unbound_name(nm) &&
+                   (ty_is_array(rt) || ty_is_hash(rt) || rt == TY_RANGE || rt == TY_INT || rt == TY_STRING);
+    if (!arm_rest && nt_argv_has_splat(nt, av, argc)) {
       const IterRow *r = iter_row(BOP_ANY_ARRAY, nm, argc, IRF_GAP_SHAPE);
       if (!array_iter_all_arities(r)) continue;
       if (!ty_is_array(rt) && !(rt == TY_POLY && (r->flags & IRF_SHAPE_BOXED))) continue;
@@ -48661,6 +48677,10 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       elem = TY_INT;
     }
     if (m == 0 && (s.O || s.Q || s.rest >= 0 || has_kw)) m = bs_one_value_call(c, id, recv, rt, nm, av, argc, &elem);
+    if (m == 0 && arm_rest) {
+      m = sp_streq(nm, "each_with_object") || sp_streq(nm, "chunk_while") || sp_streq(nm, "slice_when") ? 2 : 1;
+      elem = TY_POLY;
+    }
     if (m == 0) {
       /* no Enumerator passes its block keywords, whatever it yields */
       if (has_kw && rt == TY_ENUMERATOR) {
@@ -48715,7 +48735,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       /* an anonymous `*` binds nothing: beside requireds it only drops the
          values past them, which every emitter does */
       int rest_bound = !(rn && *rn) || bs_binds_rest(rt, nm, argc);
-      if (s.O == 0 && s.Q == 0 && !splat && m != 1 && !ty_is_hash(rt) && !via_enum && rest_bound && !extras) continue;
+      if (!arm_rest && s.O == 0 && s.Q == 0 && !splat && m != 1 && !ty_is_hash(rt) && !via_enum && rest_bound && !extras) continue;
       if (s.O == 0 && s.Q == 0 && splat && !hash_pair && !dyn && rest_bound && !extras && !conv) continue; }
     if (plain && !dyn && !extras && !conv) continue;
     int dyn_conv = dyn == 2 && !via_enum && cplan_any_to_ary(c);

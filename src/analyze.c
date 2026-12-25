@@ -5290,6 +5290,94 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
   return n;
 }
 
+/* `r.to_enum(NAME, *args)` whose name the run decides (a value read, a String, a splat that may hold it) names no
+   generator helper: it becomes, before any scope is built,
+     lambda { |__ter, __ten = :each, *__tea|
+       Enumerator.new { |__tey| __ter.__send__(__ten, *__tea) { |*__tev| __tey.yield(*__tev) } }
+     }.call(r, NAME, *args)
+   which calls the method the name has at each walk, as CRuby's Enumerator does. A size block that takes no
+   parameter goes on as Enumerator.new's. A program with a to_enum or enum_for of its own keeps the call. */
+static int te_name_at_run_time(const NodeTable *nt, int id) {
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac < 1 || nt_safe_nav(nt, id) || nt_int(nt, id, "te_size", 0)) return 0;
+  if (nt_kind(nt, av[0]) == NK_SymbolNode || te_method_name_read(nt, av[0])) return 0;
+  for (int j = 0; j < ac; j++)
+    if (nt_kind(nt, av[j]) != NK_SplatNode && nt_is_nonpos_arg_kind(nt_kind(nt, av[j]))) return 0;
+  return 1;
+}
+/* |*name| as the parameters of a block */
+static int te_rest_params(NodeTable *nt, const char *name) {
+  int r = nt_new_node(nt, "RestParameterNode"); nt_node_set_str(nt, r, "name", name);
+  int p = nt_new_node(nt, "ParametersNode"); nt_node_set_ref(nt, p, "rest", r);
+  int bp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, bp, "parameters", p);
+  return bp;
+}
+static int te_splat_read(NodeTable *nt, const char *name) {
+  int s = nt_new_node(nt, "SplatNode"); nt_node_set_ref(nt, s, "expression", te_lvread(nt, name));
+  return s;
+}
+static int te_req_param(NodeTable *nt, const char *name) {
+  int q = nt_new_node(nt, "RequiredParameterNode"); nt_node_set_str(nt, q, "name", name);
+  return q;
+}
+static int desugar_to_enum_run_time_names(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, n0 = nt->count, own = -1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (id >= n0) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || (!sp_streq(nm, "to_enum") && !sp_streq(nm, "enum_for")) || !te_name_at_run_time(nt, id)) continue;
+    if (own < 0) own = program_makes_method(nt, n0, "to_enum") || program_makes_method(nt, n0, "enum_for");
+    if (own) return changed;
+    int blk = nt_ref(nt, id, "block"), size = -1, line = nt_int(nt, id, "node_line", 0), base = nt->count;
+    if (blk >= 0) {
+      if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0 ||
+          own_enum_block_exits(nt, nt_ref(nt, blk, "body"))) continue;
+      size = ast_builtin_lambda(nt, blk);
+    }
+    /* (names of its own: sites of one scope share its locals) */
+    char ter[32], ten[32], tea[32], tey[32], tev[32];
+    snprintf(ter, sizeof ter, "__ter_%d", id); snprintf(ten, sizeof ten, "__ten_%d", id);
+    snprintf(tea, sizeof tea, "__tea_%d", id); snprintf(tey, sizeof tey, "__tey_%d", id);
+    snprintf(tev, sizeof tev, "__tev_%d", id);
+    int ac = 0; const int *av0 = nt_call_args(nt, id, &ac);
+    int *av = sp_xmalloc(sizeof(int) * (size_t)(ac + 1)), recv = nt_ref(nt, id, "receiver");
+    for (int j = 0; j < ac; j++) av[j + 1] = av0[j];
+    av[0] = recv >= 0 ? recv : nt_new_node(nt, "SelfNode");
+    int evs = te_splat_read(nt, tev);
+    int step = te_call(nt, te_lvread(nt, tey), "yield", te_args1(nt, evs), -1);
+    int iblk = nt_new_node(nt, "BlockNode"), ibp = te_rest_params(nt, tev);
+    nt_node_set_ref(nt, iblk, "parameters", ibp);
+    int ib = te_stmts1(nt, step); nt_node_set_ref(nt, iblk, "body", ib);
+    int sa[2]; sa[0] = te_lvread(nt, ten); sa[1] = te_splat_read(nt, tea);
+    int send = te_call(nt, te_lvread(nt, ter), "__send__", ast_args(nt, sa, 2), iblk);
+    int eq = te_req_param(nt, tey), ep = nt_new_node(nt, "ParametersNode");
+    nt_node_set_arr(nt, ep, "requireds", &eq, 1);
+    int ebp = nt_new_node(nt, "BlockParametersNode"); nt_node_set_ref(nt, ebp, "parameters", ep);
+    int eblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, eblk, "parameters", ebp);
+    int eb = te_stmts1(nt, send); nt_node_set_ref(nt, eblk, "body", eb);
+    int en = te_call(nt, te_const(nt, "Enumerator"), "new", size >= 0 ? te_args1(nt, size) : -1, eblk);
+    int lp = te_rest_params(nt, tea), lpp = nt_ref(nt, lp, "parameters"), lq = te_req_param(nt, ter);
+    nt_node_set_arr(nt, lpp, "requireds", &lq, 1);
+    int dv = nt_new_node(nt, "SymbolNode"); nt_node_set_str(nt, dv, "value", "each");
+    int oq = nt_new_node(nt, "OptionalParameterNode");
+    nt_node_set_str(nt, oq, "name", ten); nt_node_set_ref(nt, oq, "value", dv);
+    nt_node_set_arr(nt, lpp, "optionals", &oq, 1);
+    int lblk = nt_new_node(nt, "BlockNode"); nt_node_set_ref(nt, lblk, "parameters", lp);
+    int lb = te_stmts1(nt, en); nt_node_set_ref(nt, lblk, "body", lb);
+    int lam = ast_builtin_lambda(nt, lblk);
+    for (int j = base; j < nt->count; j++) if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    int args = ast_args(nt, av, ac + 1);
+    free(av);
+    nt_node_set_str(nt, id, "name", "call");
+    nt_node_set_ref(nt, id, "receiver", lam);
+    nt_node_set_ref(nt, id, "arguments", args);
+    nt_node_set_ref(nt, id, "block", -1);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* `Enumerator.produce(init) { |prev| nxt }` -> a fiber-backed generator that
    yields init, then repeatedly applies the block. Rewritten (before the inference
    fixpoint, so the generator's block body is typed) to:
@@ -57619,6 +57707,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (getenv("SPINEL_LOWER_ROWS_CHECK")) lower_rows_check(c->nt);   /* both shapes of a split call (the table mode sees the parse only) */
   AN_STEP_V("desugar_builtins", desugar_builtins(c));
   AN_STEP_V("desugar_reduce_runtime_symbol", desugar_reduce_runtime_symbol(c));   /* a.inject(i, s) -> a.inject(i) { |x, y| x.public_send(s, y) } */
+  AN_STEP_V("desugar_to_enum_run_time_names", desugar_to_enum_run_time_names(c));   /* r.to_enum(n) -> Enumerator.new { r.__send__(n) } */
   AN_STEP_V("desugar_to_enum_size_blocks", desugar_to_enum_size_blocks(c));   /* to_enum(:m) { size } -> to_enum(:m, lambda { size }) */
   /* `:m.to_proc.call(r, a)` -> `r.m(a)`, before the to_proc rewrite turns
      the receiver into the lambda (#3097); both ahead of the builtins/

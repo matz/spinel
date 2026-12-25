@@ -54669,11 +54669,34 @@ static int stmt_is_inert(const NodeTable *nt, int n) {
   NodeKind k = nt_kind(nt, n);
   return nt_is_simple_literal_kind(k) || k == NK_SelfNode || k == NK_LocalVariableReadNode;
 }
+/* Does a defined? ask whether node id is defined: as its operand, or as an argument or an element of one, past
+   parentheses around one statement? There `(f; x).m` is a call on a value, and `(f; x.m)` an expression, defined
+   whatever it holds, so a sequence in it stays where it is written. The receiver of a call is evaluated, and answers
+   the same moved or not. */
+static int defined_asks_of(const NodeTable *nt, const int *par, int npar, int id) {
+  int in_args = 0;
+  for (int at = id, up = id < npar ? par[id] : -1; up >= 0; at = up, up = up < npar ? par[up] : -1) {
+    int n = 0;
+    switch (nt_kind(nt, up)) {
+    case NK_DefinedNode: return 1;
+    case NK_StatementsNode: (void)nt_arr(nt, up, "body", &n); if (n > 1) return 0; break;
+    case NK_ParenthesesNode: break;
+    case NK_ArgumentsNode: case NK_ArrayNode: case NK_HashNode: case NK_KeywordHashNode: case NK_AssocNode:
+    case NK_SplatNode: case NK_AssocSplatNode: case NK_BlockArgumentNode: in_args = 1; break;
+    case NK_CallNode: if (nt_ref(nt, up, "receiver") == at && !in_args) return 0; break;
+    default: return 0;
+    }
+  }
+  return 0;
+}
 int desugar_paren_operands_left(Compiler *c, LowerCtx *lc, int id) {
   const char *field = paren_operand_field(nt_kind(c->nt, id));
   int rc = field ? nt_ref(c->nt, id, field) : -1;
   if (rc < 0) return 0;
-  if (nt_kind(c->nt, id) == NK_CallNode && const_seq_recv_stmts(c->nt, rc) >= 0) return 1;
+  if (nt_kind(c->nt, id) == NK_CallNode && const_seq_recv_stmts(c->nt, rc) >= 0) {
+    const int *par = lower_parents(c, lc);
+    if (!defined_asks_of(c->nt, par, lc->parent_n, id)) return 1;
+  }
   int un = nt_paren_single(c->nt, rc);
   return un >= 0 && un != rc;
 }
@@ -54801,8 +54824,7 @@ static int seq_operand_owner(Compiler *c, LowerCtx *lc, int id) {
   /* what these read is the owner's own shape, not its value */
   int up = par[o];
   while (up >= 0 && (nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_ParenthesesNode)) up = par[up];
-  NodeKind pk = nt_kind(nt, up);
-  return pk == NK_DefinedNode || pk == NK_MatchWriteNode ? -1 : o;
+  return nt_kind(nt, up) == NK_MatchWriteNode || defined_asks_of(nt, par, lc->parent_n, o) ? -1 : o;
 }
 int desugar_seq_operand_left(Compiler *c, LowerCtx *lc, int id) {
   return seq_operand_owner(c, lc, id) >= 0;

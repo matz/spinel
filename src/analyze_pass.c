@@ -31781,10 +31781,12 @@ TyKind ewo_memo_elem_type(Compiler *c, int callid) {
    rest), unknown (untraceable, keywords), or already fixed (the runtime
    validates a non-negative target arity by itself). */
 /* Is body the wrapper a builtin's Method calls through (`__bam_N(receiver, ...)`)? Its parameters count the
-   receiver too, so a curry of it reads the count off the Method's Proc at run time. */
+   receiver too, so a curry of it reads the count off the Method's Proc at run time. So is it for a dispatcher of
+   defs a run-time condition chooses, whose own parameters are the compiler's. */
 static int curry_base_is_wrapper(Compiler *c, int body) {
   Scope *s = body >= 0 ? comp_scope_of(c, body) : NULL;
-  return s && s->name && strncmp(s->name, "__bam_", 6) == 0;
+  return s && s->name && (strncmp(s->name, "__bam_", 6) == 0 ||
+                          (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0)));
 }
 int curry_count_max(Compiler *c, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;

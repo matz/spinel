@@ -13761,7 +13761,13 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
       /* get the outer element as a poly value for inner destructuring */
       if (k) { /* typed array: box the element to poly */
         char el[96]; typed_elem_getf(el, sizeof el, ct, k, "_t%d, _t%d", ta, ti);
-        buf_printf(b, "sp_RbVal _t%d = sp_box_%s(%s);\n", tv, sp_streq(k,"Int")?"int":sp_streq(k,"Float")?"float":"str", el);
+        if (ct == TY_FLOAT_ARRAY)   /* (the slot is in range: only its nil mark is tested) */
+          buf_printf(b, "sp_RbVal _t%d = sp_FloatArray_elem_nil(_t%d, _t%d) ? sp_box_nil() : sp_box_float(_t%d->data[_t%d]);\n", tv, ta, ti, ta, ti);
+        else if (ty_is_num_array(ct))
+          buf_printf(b, "sp_RbVal _t%d = sp_%sArray_box_elem(_t%d, _t%d);\n", tv, k, ta, ti);
+        else {
+          buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed_text(c, ty_array_elem(ct), el, b); buf_puts(b, ";\n");
+        }
       }
       else
         buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_get(_t%d, _t%d);\n", tv, ta, ti);

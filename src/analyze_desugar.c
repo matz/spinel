@@ -8452,6 +8452,38 @@ int env_answers_name(const char *n) {
 static int env_enum_call_name(const char *nm) {
   return env_enum_method(nm) || sp_streq(nm, "fetch");
 }
+/* Give a call moved onto ENV's snapshot its variable back where the variable widened after: a parameter defaulting to
+   ENV (`def find_proxy(env = ENV)`) that a send of a run-time name binds only once a backstop typed the send's own
+   receiver. The boxed read asks at the call whether the value is ENV (emit_call_env_box_read). Only a call the rewrite
+   left as it was, with no block, and of a name the boxed read answers as the snapshot does: any other is refused
+   (an_env_value_recv_check). */
+int undo_env_enum(Compiler *c) {
+  static const char *const M[] = { "keys", "values", "to_h", "to_hash", "to_a", "empty?", "key", "assoc", "rassoc",
+                                   "slice", "except", "value?", "has_value?", "invert", NULL };
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int recv = nt_int(nt, id, "env_value_recv", 0) - 1, snap = nt_ref(nt, id, "receiver");
+    const char *nm = nt_str(nt, id, "name");
+    if (recv < 0 || !nm || !str_in(nm, M) || nt_ref(nt, id, "block") >= 0 || infer_type(c, recv) == TY_ENV) continue;
+    if (snap < 0 || nt_kind(nt, snap) != NK_CallNode || !sp_streq(nt_str(nt, snap, "name"), "__env_to_h")) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int k = 0; k < an; k++) {
+      nt_node_set_int(nt, av[k], "env_key", 0);
+      int sx = nt_kind(nt, av[k]) == NK_SplatNode ? nt_ref(nt, av[k], "expression") : -1, sn = 0;
+      const int *sv = sx >= 0 && nt_kind(nt, sx) == NK_ArrayNode ? nt_arr(nt, sx, "elements", &sn) : NULL;
+      for (int e = 0; e < sn; e++) nt_node_set_int(nt, sv[e], "env_key", 0);
+    }
+    nt_node_set_int(nt, id, "env_snapshot", 0);
+    nt_node_set_int(nt, id, "env_value_recv", 0);
+    nt_node_set_ref(nt, id, "receiver", recv);
+    const char *own = nt_str(nt, id, "env_name");
+    if (own) nt_node_set_str(nt, id, "name", own);
+    changed = 1;
+  }
+  return changed;
+}
 int desugar_env_enum(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -8526,6 +8558,7 @@ int desugar_env_enum(Compiler *c) {
         int ea[2] = { ecn, emn };
         int eargs = ast_args(nt, ea, 2);
         nt_node_set_int(nt, id, "env_snapshot", 1);
+        if (!lit) nt_node_set_int(nt, id, "env_value_recv", recv + 1);
         nt_node_set_ref(nt, id, "env_arguments", qargs);
         nt_node_set_str(nt, id, "name", "raise");
         nt_node_set_ref(nt, id, "receiver", -1);
@@ -8601,7 +8634,9 @@ int desugar_env_enum(Compiler *c) {
       }
       else nt_node_set_ref(nt, id, "receiver", snap);
     }
-    /* aliases the hash surface spells differently */
+    /* aliases the hash surface spells differently (undo_env_enum gives the
+       call its own name back) */
+    if (sp_streq(nm, "to_hash") || sp_streq(nm, "value?")) nt_node_set_str(nt, id, "env_name", nm);
     if (sp_streq(nm, "to_hash")) nt_node_set_str(nt, id, "name", "to_h");
     else if (sp_streq(nm, "entries")) nt_node_set_str(nt, id, "name", "to_a");
     else if (sp_streq(nm, "value?")) nt_node_set_str(nt, id, "name", "has_value?");

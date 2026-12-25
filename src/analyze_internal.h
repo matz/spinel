@@ -1602,6 +1602,7 @@ int exc_ctor_class(Compiler *c, int id, int ci);
 /* The class self is at call id, in a class method or a class body; else -1 */
 int exc_ctor_self_class(Compiler *c, int id);
 int desugar_env_enum(Compiler *c);
+int undo_env_enum(Compiler *c);   /* a call on ENV's snapshot back onto its variable, which widened after */
 /* Scan ENV constant reads once: sets *has_lit if any literal ENV read exists,
    *has_val if any expression other than a direct ENV receiver can hold TY_ENV,
    and (when lit_calls != NULL) collects direct parent CallNodes of literal ENV

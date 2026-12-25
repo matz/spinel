@@ -17125,6 +17125,13 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
             if (ewi_obj) nt_node_set_int(nt, id, "enum_stream_walk", 1);
             nt_node_set_str(nt, id, "name", ern);
             nt_node_set_ref(nt, id, "receiver", source);
+            /* (an each a pass wrote, a send's `e.send(:each) { }`, had no site copy of its own: it takes the
+               Enumerator's call's, which the fold leaves behind, or the name's shared one) */
+            if (nt_int(nt, id, "enum_copy", -1) < 0) {
+              int ec = nt_int(nt, er, "enum_copy", -1);
+              if (ec >= 0) nt_node_set_int(nt, id, "enum_copy", ec);
+              else enum_send_copy_take(nt, id);
+            }
             int ira = nt_ref(nt, er, "arguments");
             if (ira >= 0) nt_node_set_ref(nt, id, "arguments", ira);
             *changed = 1;

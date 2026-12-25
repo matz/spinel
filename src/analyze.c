@@ -51243,6 +51243,12 @@ static void rewrite_inherited_cm_alias_call(Compiler *c, int id, int ci, const c
   nt_mark_builtin_call(nt, id);
 }
 
+/* A record's saved `[]` hands its block to initialize, and the record's own runs none. 0 where the call on class ci
+   has a block its constructor may run. */
+static int cm_alias_record_leaves_block(Compiler *c, int id, int ci) {
+  int blk = nt_ref(c->nt, id, "block");
+  return blk < 0 || (nt_kind(c->nt, blk) == NK_BlockNode && call_target(c, -1, ci, "initialize", CT_METHODS, NULL) < 0);
+}
 static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   if (!c->has_cm_builtin_alias) return;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -51258,7 +51264,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   int bi = 0;
   const char *rn = index ? "[]" : comp_resolve_cm_alias_ex(c, ci, nm, &bi);
   if ((!index && bi != 2) || !rn || sp_streq(rn, nm)) return;
-  if (index && nt_ref(nt, id, "block") >= 0) return;
+  if (index && !cm_alias_record_leaves_block(c, id, ci)) return;
   /* A bare constructor alias uses the specialized caller. A subclass
      can also supply a real method with the same name. */
   int on_self = self_recv && (index || cm_alias_has_subclass(c, ci));
@@ -51315,6 +51321,7 @@ static void rewrite_builtin_cm_alias_call_in(Compiler *c, int id, int batch) {
   char *target = sp_xstrdup(rn);
   if (!on_self) cm_alias_set_receiver(c, id, ci);
   else cm_alias_self_receiver(c, id);
+  if (index) nt_node_set_ref(nt, id, "block", -1);
   if (nt_int(nt, id, "index_ctor", 0)) nt_node_set_int(nt, id, "index_ctor", 0);
   nt_node_set_str(nt, id, "name", target);
   free(target);
@@ -51355,6 +51362,7 @@ int an_lower_record_index_alias(Compiler *c, int id, int ci, int an) {
   if (id < 0) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) cm_alias_set_receiver(c, id, ci);
+  nt_node_set_ref(nt, id, "block", -1);   /* (one the constructor leaves unused: cm_alias_record_leaves_block) */
   mark_record_index_ctor(nt, id, ci);
   nt_mark_builtin_call(nt, id);
   /* The ordinary constructor pass ran before we knew this receiver. */
@@ -51439,6 +51447,10 @@ static int cm_alias_value_call(Compiler *c, int id, int record) {
       if (!c->classes[g_cm_alias_flagged[i].ci].is_struct && sp_streq(g_cm_alias_flagged[i].nm, nm)) owners++;
     if (owners != 1) return 0;
   }
+  for (int i = 0; record && nt_ref(nt, id, "block") >= 0 && i < g_ncm_alias_flagged; i++) {
+    int ci = g_cm_alias_flagged[i].ci;
+    if (c->classes[ci].is_struct && sp_streq(g_cm_alias_flagged[i].nm, nm) && !cm_alias_record_leaves_block(c, id, ci)) return 0;
+  }
   CplanRecordHooks hooks;
   int nh = record ? cplan_record_hook_classes(c, id, recv, &hooks) : 0;
   int base = nt->count, body = -1, *pre = NULL, np = 0;
@@ -51478,6 +51490,7 @@ int an_record_send_alias(Compiler *c, int id, int recv, const char *nm, int *own
   if (self && (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2)) return -1;
   int an = self ? cplan_inherited_record_alias(c, id, ci, nm) : cplan_record_index_alias_node(c, ci, nm);
   if (an < 0) return -1;
+  if (!cm_alias_record_leaves_block(c, id, ci)) return -1;
   *owner = ci;
   return an;
 }
@@ -51524,7 +51537,6 @@ static int desugar_record_value_aliases(Compiler *c) {
   int changed = 0;
   for (int i = 0; i < count; i++) {
     int id = calls[i], recv = nt_ref(nt, id, "receiver");
-    if (nt_ref(nt, id, "block") >= 0) continue;
     if (recv < 0 || nt_is_const_ref_kind(nt_kind(nt, recv)) || nt_kind(nt, recv) == NK_SelfNode) {
       if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_str(nt, id, "send_blind") || nt_str(nt, id, "vis_enforce"))
         changed |= cm_alias_record_send(c, id, recv);

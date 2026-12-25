@@ -1,0 +1,60 @@
+4
+["a", "b", "me", "z"]
+4
+true
+true
+5
+["a", "b", "one", "two", "last"]
+[1, 2]
+true
+true
+true
+5
+["a", "b", "in", "end"]
+["deep", "after"]
+true
+2
+["a", "b", "in", "end"]
+true
+4
+"none"
+"none"
+4
+["a", "b", "owner", "tail"]
+["a", "b", "owner", "tail"]
+true
+true
+4
+Bag
+["a", "me", "z"]
+["a", "me", "z"]
+true
+["a", "b", "owner", "tail", "again"]
+["a", "b", "owner", "tail", "again"]
+true
+"me"
+3
+[1, 2]
+true
+"you"
+true
+true
+[1, 2]
+"s"
+{"k" => "v", "i" => 1}
+3
+3
+true
+["a", "b", "rich", "span", "moment", "tail"]
+["a", "b", "rich", "span", "moment", "tail"]
+true
+"s"
+6
+true
+[1, 2, 3]
+6
+true
+5
+"changed"
+["a", "b", "owner", "hook"]
+true

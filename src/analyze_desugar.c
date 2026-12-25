@@ -52277,8 +52277,9 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
 }
 
 /* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
-   assigns, no default of the list reads (the default runs before the split's write), and no nested block or
-   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
+   assigns and no default of the list reads (the default runs before the split's write)? One a nested block or
+   lambda captures too: the local it becomes has a cell per iteration, as any local of the block. A parameter
+   written with a leading underscore says it is unused: it keeps its slot. */
 static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
@@ -52287,9 +52288,7 @@ static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   for (int i = 0; i < on; i++) if (rbp_reads(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
   int kn = 0; const int *kws = nt_arr(nt, ps, "keywords", &kn);
   for (int i = 0; i < kn; i++) if (rbp_reads(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
-  /* a parameter a nested block or lambda captures keeps its one cell per
-     iteration, which only a block parameter has */
-  return !rbp_captured(nt, body, pn, 0);
+  return 1;
 }
 
 int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {

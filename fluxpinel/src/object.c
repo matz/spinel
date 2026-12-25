@@ -1094,11 +1094,40 @@ static const char *fx_class_key(const FxClass *c) {
    no heap pointer (an Integer, a Symbol, nil) has none, as in CRuby. */
 static sp_PolyArray *fx_singletons;   /* [object, class value, ...]; marked by the hook */
 
+/* The place of the class in fx_singletons by the address of its object, 0
+   for none: open addressing, at most half full. An entry stays for good and
+   keeps its object, so no address comes to stand for another one. */
+static sp_int *fx_singleton_tab;
+static size_t fx_singleton_cap;
+
+static sp_int *fx_singleton_slot(const void *p) {
+  size_t h = (size_t)(((uint64_t)(uintptr_t)p >> 4) * 0x9E3779B97F4A7C15ull >> 20) & (fx_singleton_cap - 1);
+  while (fx_singleton_tab[h] && fx_singletons->data[fx_singleton_tab[h] - 1].v.p != p) h = (h + 1) & (fx_singleton_cap - 1);
+  return &fx_singleton_tab[h];
+}
+
+/* The last entry of fx_singletons goes into the table, or all of them into a larger one. */
+static void fx_singleton_index(void) {
+  const size_t n = (size_t)fx_singletons->len;   /* twice the entries */
+  sp_int from = fx_singletons->len - 2;
+  if (n > fx_singleton_cap) {
+    const size_t cap = fx_singleton_cap ? fx_singleton_cap * 2 : 64;
+    sp_int *tab = calloc(cap, sizeof *tab);
+    if (!tab) sp_oom_die();
+    free(fx_singleton_tab);
+    fx_singleton_tab = tab;
+    fx_singleton_cap = cap;
+    from = 0;
+  }
+  for (sp_int i = from; i + 1 < fx_singletons->len; i += 2) *fx_singleton_slot(fx_singletons->data[i].v.p) = i + 1;
+}
+
 static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
-  if (fx_singletons)
-    for (sp_int i = 0; i + 1 < fx_singletons->len; i += 2)
-      if (fx_singletons->data[i].v.p == v.v.p) return fx_class_value(fx_singletons->data[i + 1]);
+  if (fx_singleton_cap) {
+    const sp_int i = *fx_singleton_slot(v.v.p);
+    if (i) return fx_class_value(fx_singletons->data[i]);
+  }
   if (!create) return NULL;
   /* the String of a literal, or of `-s`, is the object of each literal of
      its text */
@@ -1113,6 +1142,7 @@ static FxClass *fx_singleton_of(sp_RbVal v, int create) {
   if (!fx_singletons) fx_singletons = sp_PolyArray_new();
   sp_PolyArray_push(fx_singletons, v);
   sp_PolyArray_push(fx_singletons, fx_class_box(k));
+  fx_singleton_index();
   return k;
 }
 

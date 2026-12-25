@@ -959,10 +959,10 @@ static int fx_is_fx_object(sp_RbVal v) {
    is holds it, else the answer of v's meth (to_hash, to_ary, to_regexp or
    to_io), private ones included. A converter that the class lacks is asked
    of a method_missing as CRuby's rb_check_funcall asks it: a
-   respond_to_missing? that answers false leaves it absent, and a
-   NoMethodError from the method_missing is absent too. nil for an absent
-   converter, and nil stays nil. Another answer is TypeError, which names
-   the class and the answer's class. */
+   respond_to_missing? that answers false leaves it absent. A NoMethodError
+   from method_missing propagates when a hook advertised the converter.
+   An absent converter answers nil, and nil stays nil. An answer of the
+   wrong class raises TypeError. */
 static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
 /* the IO that IO.try_convert takes: a File::Stat is an IO handle too */
 static int fx_is_io_conv(sp_RbVal v) {
@@ -984,18 +984,17 @@ static int fx_respond_to_two_args(const FxMethod *m) {
   return fx_params_arity(m->def->parameters, 1) != 1;
 }
 
-static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  int explicit = 0;
+static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, int advertised, sp_RbVal *out) {
   FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
   if (rtm) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
     if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args)) || L.ctl != FX_CTL_NONE) return 0;
-    explicit = 1;
+    advertised = 1;
   }
   if (!fx_find_hook(v, "method_missing")) return 0;   /* (asked after respond_to_missing?, as in CRuby) */
   SP_GC_ROOT_RBVAL(v);
-  if (explicit) {
+  if (advertised) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
@@ -1040,7 +1039,7 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
-  return fx_check_missing(v, meth, argc, argv, out);
+  return fx_check_missing(v, meth, argc, argv, rt != NULL, out);
 }
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
   if (is(v)) return v;

@@ -166,7 +166,7 @@ static sp_PolyPolyHash *fx_hash_arg(sp_RbVal v) {
   if (m) {
     c = fx_invoke(m, v, 0, NULL);
     if (L.ctl != FX_CTL_NONE) return NULL;
-  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, &c)) {
+  } else if (!conv || !fx_check_missing(v, "to_hash", 0, NULL, rt != NULL, &c)) {
     return x;
   } else if (L.ctl != FX_CTL_NONE) {
     return NULL;

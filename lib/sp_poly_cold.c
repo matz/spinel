@@ -12104,8 +12104,13 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
   sp_PolyArray *cols = ops->len > 0 ? sp_PolyArray_new_cap(ops->len) : sp_PolyArray_new();
   SP_GC_ROOT(cols);
   sp_int n = sp_poly_arr_len(a);
-  for (sp_int j = 0; j < ops->len; j++)
-    sp_PolyArray_push(cols, sp_box_poly_array(sp_zip_arg_n(ops->data[j], n)));
+  for (sp_int j = 0; j < ops->len; j++) {
+    sp_PolyArray *col = sp_zip_arg_n(ops->data[j], n);
+    /* (a later conversion must not change this column, and one that lengthened the receiver adds rows of nil:
+       CRuby copies each as far as the receiver reached at the start) */
+    if (col && (j + 1 < ops->len || col->len > n)) col = sp_PolyArray_slice(col, 0, n);
+    sp_PolyArray_push(cols, sp_box_poly_array(col));
+  }
   n = sp_poly_arr_len(a);
   sp_PolyArray *r = n > 0 ? sp_PolyArray_new_cap(n) : sp_PolyArray_new();
   SP_GC_ROOT(r);
@@ -21358,7 +21363,7 @@ void sp_enum_product_rec(sp_PolyArray *out, const sp_RbVal *fs, sp_int n,
   }
 }
 
-sp_PolyArray *sp_zip_arg(sp_RbVal v) {
+static sp_PolyArray *sp_zip_arg_each(sp_RbVal v) {
   /* every OBJ tag that carries an each: the array kinds, a Range, the hashes
      (which enumerate as their [key, value] pairs), an Enumerator, and a user
      object with #to_a -- exactly what sp_poly_arr_recv already walks. */
@@ -21369,6 +21374,12 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
     return sp_enum_items_from(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE)
     sp_raise_cls("TypeError", "can't iterate from Float");
+  if (sp_poly_is_user_obj(v) && v.v.p) {
+    SP_GC_ROOT_RBVAL(v);
+    sp_RbVal a = sp_obj_walk_a(v);
+    if (a.tag == SP_TAG_OBJ) return sp_poly_to_poly_array(a);
+    sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)", sp_poly_class_name(v)));
+  }
   /* (a Rational, a Complex, a Time and a bare Object have no each) */
   if (v.tag == SP_TAG_OBJ && (!sp_rbval_is_string(v) || sp_poly_is_str_subclass(v)) &&
       v.cls_id != SP_BUILTIN_RATIONAL && v.cls_id != SP_BUILTIN_BIG_RATIONAL &&
@@ -21377,6 +21388,12 @@ sp_PolyArray *sp_zip_arg(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (must respond to :each)",
                                        sp_poly_class_name(v)));
   return sp_PolyArray_new();
+}
+sp_PolyArray *sp_zip_arg(sp_RbVal v) {
+  /* (an object's #to_ary comes first; nil from it leaves the object, whose #each is walked) */
+  if (!sp_poly_is_user_obj(v) || !v.v.p) return sp_zip_arg_each(v);
+  SP_GC_ROOT_RBVAL(v);
+  return sp_zip_arg_each(sp_poly_ary_operand(v));
 }
 sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR)

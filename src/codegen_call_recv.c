@@ -909,13 +909,54 @@ static int empty_array_poly_view(Compiler *c, int arg) {
   return view_push(c, arg, TY_POLY_ARRAY);
 }
 
+/* May converting a zip argument of type t run the program's code: an object's #to_ary or #each, an Enumerator's
+   block, or whatever a boxed value holds? */
+static int zip_arg_runs_code(TyKind t) {
+  return ty_is_object(t) || t == TY_POLY || t == TY_ENUMERATOR;
+}
+/* The column in temp t, of array type ty, cut to n elements as a copy */
+static void emit_zip_cut(TyKind ty, int t, int n, Buf *b) {
+  const char *k = ty != TY_POLY_ARRAY ? array_kind(ty) : NULL;
+  buf_printf(b, "_t%d = sp_%sArray_slice(_t%d, 0, _t%d);", t, k ? k : "Poly", t, n);
+}
+/* Every argument is evaluated before the first is converted: with several, one of them converting through the
+   program's code, each container or Range among them is held in a rooted temp first. */
+static void zip_hold_args(Compiler *c, const int *argv, int nargs, const TyKind *at, Buf *b) {
+  int runs = 0;
+  for (int j = 0; j + 1 < nargs; j++) runs |= zip_arg_runs_code(at[j]);
+  for (int j = 0; runs && j < nargs; j++) {
+    if (!(zip_arg_runs_code(at[j]) || ty_is_hash(at[j]) || ty_is_array(at[j]) || at[j] == TY_RANGE || at[j] == TY_STR_RANGE) ||
+        repr_of(c, argv[j]).untyped) continue;
+    /* (an empty literal takes the element type of the arm that reads it, and runs nothing) */
+    int en = 0;
+    if (nt_kind(c->nt, argv[j]) == NK_ArrayNode && (nt_arr(c->nt, argv[j], "elements", &en), en == 0)) continue;
+    int t = ++g_tmp;
+    buf_puts(b, " "); emit_ctype(c, at[j], b); buf_printf(b, " _t%d = ", t); emit_expr(c, argv[j], b); buf_puts(b, "; ");
+    emit_gc_root_tmp_refs(c, at[j], t, b);
+    view_bind_temp(argv[j], t);
+  }
+}
+
 /* Materialize each zip argument into a rooted array temp _t<tb[j]>, and
    rewrite at[j] to the array type the slot ended up holding. */
 /* `rlen`: the receiver's length, as C; a Range argument materializes only
    that many elements */
 static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const int *tb, TyKind *at,
                           const char *rlen, Buf *b) {
+  int sv = g_argov.n, copied = 0, tn = 0;
+  char len0[24];
+  zip_hold_args(c, argv, nargs, at, b);
+  for (int j = 0; j < nargs && !tn; j++)
+    if (zip_arg_runs_code(at[j])) { tn = ++g_tmp; buf_printf(b, " sp_int _t%d = %s;", tn, rlen); }
+  /* (each operand is read as far as that length, whatever a conversion does to the receiver) */
+  if (tn) { snprintf(len0, sizeof len0, "_t%d", tn); rlen = len0; }
   for (int j = 0; j < nargs; j++) {
+    /* (a conversion must not change the columns taken before it: CRuby copies each, as far as the receiver
+       reached at the start) */
+    for (; zip_arg_runs_code(at[j]) && copied < j; copied++) {
+      buf_printf(b, " if (_t%d) ", tb[copied]);
+      emit_zip_cut(at[copied], tb[copied], tn, b);
+    }
     /* an empty `{}` literal has no node type of its own: it is a Hash
        (`[1, 2].zip({})`), which the Hash arm below materializes; read as
        an Array, its pointer stopped the C build (not where the program
@@ -952,7 +993,8 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
          #each enumerates; any other is the scalar's TypeError */
       int zdef = -1;
       TyKind zk = obj_container_conv(c, argv[j], at[j], "to_ary", &zdef);
-      if (zk != TY_UNKNOWN) {
+      /* (nil from it leaves the object, so one with an #each converts at run time, which walks that next) */
+      if (zk != TY_UNKNOWN && cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0) {
         const char *kz = zk == TY_POLY_ARRAY ? "Poly" : array_kind(zk);
         buf_printf(b, " sp_%sArray *_t%d = ", kz ? kz : "Poly", tb[j]);
         emit_obj_container_conv(c, argv[j], zdef, "to_ary", b);
@@ -963,7 +1005,19 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
         continue;
       }
       int zcid = ty_object_class(at[j]);
-      if (zcid >= 0 && cplan_implied_target(c, id, argv[j], zcid, "each", 0, NULL) < 0) {
+      int no_each = zcid >= 0 && cplan_implied_target(c, id, argv[j], zcid, "each", 0, NULL) < 0;
+      /* a #to_ary with no settled type is asked at run time; nil from it leaves an object with no :each, whose
+         #to_a does not stand in for one */
+      if (no_each && cplan_implied_target(c, id, argv[j], zcid, "to_ary", 0, NULL) >= 0) {
+        int tv = ++g_tmp;
+        buf_printf(b, " sp_PolyArray *_t%d = ({ sp_RbVal _t%d = sp_poly_ary_operand(", tb[j], tv);
+        emit_boxed(c, argv[j], b);
+        buf_printf(b, "); if (sp_poly_is_user_obj(_t%d)) sp_raise_cls(\"TypeError\", \"wrong argument type %s (must respond to :each)\"); "
+                      "sp_zip_arg_n(_t%d, %s); }); SP_GC_ROOT(_t%d);", tv, class_ruby_name(c, zcid), tv, rlen, tb[j]);
+        at[j] = TY_POLY_ARRAY;
+        continue;
+      }
+      if (no_each) {
         /* sp_zip_arg would send :each and answer NoMethodError; the
            class is settled, so name CRuby's TypeError here */
         buf_printf(b, " sp_PolyArray *_t%d = ({ (void)(", tb[j]); emit_expr_for_effect(c, argv[j], b);
@@ -1022,6 +1076,12 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
     if (pv >= 0) view_pop(c, pv);
     buf_printf(b, " SP_GC_ROOT(_t%d);", tb[j]);
   }
+  /* (a conversion may have lengthened the receiver: a row past the start's length reads nil) */
+  for (; tn && copied < nargs; copied++) {
+    buf_printf(b, " if (_t%d && _t%d->len > _t%d) ", tb[copied], tb[copied], tn);
+    emit_zip_cut(at[copied], tb[copied], tn, b);
+  }
+  view_unbind(sv);
 }
 
 /* Snapshot each splat where it occurs. A later key or a fallback block

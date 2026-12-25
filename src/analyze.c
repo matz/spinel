@@ -19516,6 +19516,9 @@ static int desugar_enum_method_recv(Compiler *c) {
         int zcid = ty_object_class(zat);
         if (zcid < 0 || !demr_class_may_have_e2a(&ctx, zcid) ||
             call_target(c, id, zcid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
+        /* (zip takes an operand's #to_ary, public or not, ahead of its #each) */
+        if (sp_streq(nm, "zip") && (comp_implicit_to_ary_mi(c, id, za, zcid) >= 0 ||
+                                    call_attr_target(c, id, zcid, "to_ary", 0, NULL))) continue;
         int zwrap = nt_new_node(nt, "CallNode");
         if (zwrap < 0) continue;
         nt_node_set_str(nt, zwrap, "name", "__enum_to_a");

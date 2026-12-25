@@ -4310,6 +4310,7 @@ RangeEachPlan cplan_range_each(Compiler *c, int id);
    and frees arms after synthesizing the helpers. */
 typedef struct {
   int n, cell;
+  int lacks;   /* 1 + the class whose object a call may meet before the first version is made, 0 for none */
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);

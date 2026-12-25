@@ -19411,9 +19411,12 @@ static void lr_rta_version(LrRta *t, const LrHist *h, const LrDef *v) {
 }
 /* The statement of region 0 that makes version v, -1 for one a method body
    makes, one of another region, and one in a body that runs again (a call
-   ahead of it there meets it on the next run) */
+   ahead of it there meets it on the next run). The def that picks among
+   the arms of a conditional one stands behind them, and a call between them
+   runs an arm: it counts as made with the first. */
 static int lr_rta_made_at(const LrRta *t, const LrDef *v) {
-  LoadPoint q = v->body ? (LoadPoint){ -1, -1 } : elab_point_of(t->c, v->node);
+  int arm = nt_int(t->c->nt, v->node, "cond_first_arm", -1);
+  LoadPoint q = v->body ? (LoadPoint){ -1, -1 } : elab_point_of(t->c, arm >= 0 ? arm : v->node);
   return q.region == 0 && q.seq < t->r->nst && t->r->st[q.seq].rep < 0 ? q.seq : -1;
 }
 /* A version made at a later statement is reached there (lr_rta_late): no

@@ -38329,6 +38329,7 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   if (!n) goto done;
   out->cell = vs[0].cell;
   out->n = n;
+  out->lacks = !range && !from && !vs[0].v->early && call_target(c, -1, ci, "method_missing", 0, NULL) < 0 ? ci + 1 : 0;
   ver_need_history_guard(c, ci, 0, "each");
 done:
   free(vs);
@@ -38343,8 +38344,9 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   ver_cell_name(plan->cell, cell);
   int result = call;
   ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
-  for (int i = plan->n - 2; i >= 0; i--) {
-    int arm = nt_clone_subtree(nt, call);
+  if (plan->lacks) result = ver_no_method_raise(c, plan->lacks - 1, 0, "each", 0, 0);
+  for (int i = plan->n - (plan->lacks ? 1 : 2); i >= 0; i--) {
+    int arm = i == plan->n - 1 ? call : nt_clone_subtree(nt, call);
     ver_pin(c, arm, plan->arms[i].scope, 0);
     DispArm test = { cell, plan->arms[i].value, "each", plan->cell + 1, 0 };
     result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);

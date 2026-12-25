@@ -11586,16 +11586,24 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
 
 enum { BAM_NREADERS = 9 };
 
-/* `K.method(:equal?)`: a Method of one of Object's methods taken on a class value, a name no class or module of
-   the program defines (an instance's or a class's own), nor its own reflection of the class (bam_class_value_reflects) */
+/* `K.method(:equal?)`: a Method of one of Object's methods, or of Module#===, taken on a class value, a name no class or module of
+   the program defines (an instance's or a class's own; a class a constant names: that class), nor its own reflection of the class (bam_class_value_reflects) */
 static int bam_class_value_object_method(Compiler *c, int id) {
-  static const char *const names[] = { "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?",
+  static const char *const names[] = { "===", "equal?", "eql?", "==", "!=", "!", "instance_of?", "is_a?", "kind_of?",
                                        "nil?", "itself", "frozen?", "respond_to?", "instance_variable_get",
                                        "instance_variable_defined?", "instance_variables", "singleton_methods", NULL };
   const char *sym = method_sym_arg(c, id);
   int hit = 0;
   for (int i = 0; sym && names[i] && !hit; i++) hit = sp_streq(sym, names[i]);
-  return hit && !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
+  if (!hit) return 0;
+  /* (a constant names the class: another class's method of the name is no answer of it) */
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv))) {
+    int k = class_recv_static_ci(c, recv);
+    return (k < 0 || call_target(c, -1, k, sym, CT_CMETHOD, NULL) < 0) && !class_value_reopened(c, sym) &&
+           cplan_root_method(c, id, "Object", sym, NULL) < 0;
+  }
+  return !cplan_any_cmethod_at(c, -1, sym) && !an_user_defines_method(c, sym);
 }
 
 /* `C.method(:name)`: a Method of one of a class value's own readers, where the program gives the class no
@@ -11688,6 +11696,7 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
   return 0;
 }
 
+static int ts_arg_may_nil(Compiler *c, int a);
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
@@ -11853,7 +11862,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
       /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
       else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
-               !an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) {
+               ((!an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) ||
+                (!imcap && nt_is_const_ref_kind(nt_kind(nt, recv)) && infer_type(c, recv) == TY_CLASS))) {
         if (sp_streq(sym, "!")) unop = 1; else binop = 1;
       }
       if (!binop && !unop && !own_def) continue;
@@ -12031,7 +12041,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
        read the pointer as the struct and crashed, a Float Range's did not
        compile. So does a Complex or a Rational. */
     /* (nil is no pointer the self slot carries either: its box rides in the array) */
-    int poly_self = rt == TY_POLY || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
+    /* (an Integer that may be nil at run time, `v = "a".rindex("/")`: the Integer a self slot holds has no nil, so the
+       bind raised a TypeError for a method nil answers. Its wrapper takes it boxed, and the bind stamps nil's own facts
+       where it is nil; a name only nil answers, to_a, is a boxed receiver's) */
+    int int_nil = rt == TY_INT && !imcap && nt_kind(nt, recv) != NK_SelfNode && ts_arg_may_nil(c, recv);
+    if (int_nil && !builtin_method_known("Integer", sym) && builtin_instance_method_known("NilClass", sym) &&
+        !builtin_object_method_known(sym)) rt = TY_POLY;
+    int poly_self = rt == TY_POLY || int_nil || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
                     rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
                     (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
     /* A boxed local that may hold an instance of a class whose sym has
@@ -12526,6 +12542,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     /* its Method#arity is Comparable's, which a boxed self reads off the
        Method at run time (method_scope_arity) */
     if (cmp_only) nt_node_set_int(nt, def, "bam_cmp", 1);
+    if (int_nil && rt == TY_INT) nt_node_set_int(nt, def, "bam_int_nil", 1);   /* (int_nil_facts) */
     if (num_only) nt_node_set_int(nt, def, "bam_num", 1);
     /* passed as a block, it is a lambda of the count it takes: a yield of
        another count raises (fwd_bam_lambda_count) */

@@ -9326,6 +9326,15 @@ static int lr_runs_defining(Compiler *c, int cls, int sg, const char *name, Load
   return o == ELAB_YES && d && (d->kind == LR_READER || d->kind == LR_WRITER) ? LR_OPAQUE_WRITES : LR_OPAQUE_DEFINES;
 }
 
+/* Does lookup surely find a method of the program for `name` on class cls (its singleton side, unless sg) or, for a
+   bare call, on main? */
+static int lr_finds_def(Compiler *c, int cls, int sg, int bare, const char *name, LoadPoint p) {
+  const LrDef *d = NULL;
+  int o = sg ? ELAB_NO : lr_search(c, cls, 1, name, -1, p, 0, 0, &d, 0);
+  if (o == ELAB_NO && bare) o = lr_search(c, LR_MAIN, 0, name, -1, p, 0, 0, &d, 0);
+  return o == ELAB_YES;
+}
+
 /* Does call `node` on class cls (in its singleton when sg) run code the
    record cannot follow: a send of a computed or a builtin's name, an eval of a String, or a method of the
    program that may define or write something (lr_runs_defining), called
@@ -9340,17 +9349,27 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   int recv = nt_ref(nt, node, "receiver");
   LoadPoint p = elab_point_of(c, node);
   int bare = recv < 0 || nt_kind(nt, recv) == NK_SelfNode;
-  /* (a send of a name the tree spells is a call of it, where a def of the program's answers it) */
-  int sent = is_send_family(nm);
-  if (sent && !lr_named(c, nm)) nm = call_sent_name(nt, node, NULL);
-  if (!nm || is_send_family(nm) || (is_eval_exec_family(nm) && (sent || nt_ref(nt, node, "block") < 0))) return LR_OPAQUE_DEFINES;
-  int def = 0, on = sg ? 0 : lr_runs_defining(c, cls, 1, nm, p, &def), top = bare ? lr_runs_defining(c, LR_MAIN, 0, nm, p, &def) : 0;
+  /* (a send of a name the tree spells is a call of it, where a def of the program's answers it; a send in between
+     that the program defines, `__send__(:send, :m)`, runs that def and not `m`. Where the record cannot tell that the
+     class has that send, another class's of the name does not answer for it: the name it sends may run as well) */
+  int sent = is_send_family(nm), ac = 0, def = 0, o = 0;
+  const int *av = sent ? call_args(nt, node, &ac) : NULL;
+  for (int a = 0;; a++) {
+    if (!nm || (is_eval_exec_family(nm) && (sent || nt_ref(nt, node, "block") < 0))) return LR_OPAQUE_DEFINES;
+    int sends = is_send_family(nm);
+    if (!sends || lr_named(c, nm)) {
+      o = lr_most(o, sg ? 0 : lr_runs_defining(c, cls, 1, nm, p, &def));
+      if (bare) o = lr_most(o, lr_runs_defining(c, LR_MAIN, 0, nm, p, &def));
+      if (!sends || lr_finds_def(c, cls, sg, bare, nm, p)) break;
+    }
+    nm = a < ac ? vis_arg_name(nt, av[a]) : NULL;
+  }
   /* (the block of a call that runs a def of the program's, which may
      yield it or pass it on: what it may do, read where it is written, as a
      method body's call reads it among its parts. A Symbol's block is one
      by then, a call of the Symbol's name. Any other block passed, a value
      the record does not follow, may define) */
-  int o = on > top ? on : top, blk = nt_ref(nt, node, "block");
+  int blk = nt_ref(nt, node, "block");
   if (sent) lr_follow(c->lrec, cls);
   if (sent && !def && !o) return LR_OPAQUE_DEFINES;   /* (a builtin's; an accessor's writes, as its call does) */
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
@@ -18775,24 +18794,30 @@ static void lr_load_regions(LrLoads *t, int id) {
       lr_load_file(t, k < 0 ? (int)nt_int(nt, id, "target_file", -1) : prog_load_cand(nt, id, k));
 }
 
+/* Does the program define one of the names a send's first `used` arguments give: the method it calls, or a send in
+   between (`__send__(:send, :m)`)? */
+static int lr_defines_sent(const LoadRecord *r, const NodeTable *nt, const int *av, int used) {
+  for (int i = 0; i < used; i++) if (lr_defines(r, vis_arg_name(nt, av[i]))) return 1;
+  return 0;
+}
 static int lr_node_runs(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const LoadRecord *r = c->lrec;
   const int *par = comp_parent_map(c);
   const char *nm = NULL, *sent = NULL, *hook[2];
-  int recv, an, ac = 0, hooks = r->defs_computed ? LR_DISPATCH : 0;
+  int recv, an, ac = 0, used = 0, hooks = r->defs_computed ? LR_DISPATCH : 0;
   const int *av;
   switch (nt_kind(nt, id)) {
     case NK_CallNode:
       nm = nt_str(nt, id, "name");
-      sent = call_sent_name(nt, id, NULL);
+      sent = call_sent_name(nt, id, &used);
       recv = nt_ref(nt, id, "receiver");
       an = nt_ref(nt, id, "arguments");
       av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
       if (!nm || is_new_name(nm) || is_allocate_name(nm) || is_raise_alias(nm) || lr_defines(r, nm) || is_method_object_maker(nm) ||
           (is_mixin_call(nm) && recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && nt_kind(nt, recv) != NK_ConstantReadNode) ||
           (ac && (is_code_eval_name(nm) || (is_method_naming_call(nm) && !vis_arg_name(nt, av[0])) ||
-                  (is_send_family(nm) && (!sent || lr_defines(r, sent)))))) return LR_RUN;
+                  (is_send_family(nm) && (!sent || lr_defines_sent(r, nt, av, used)))))) return LR_RUN;
       for (int sg = 0; sg < 2; sg++)
         for (int i = definition_form_hooks(nm, sg, hook) - 1; i >= 0; i--)
           if (lr_defines(r, hook[i])) return LR_RUN;
@@ -19514,6 +19539,7 @@ static void lr_rta_node(LrRta *t, int id) {
   if (ac && is_method_naming_call(nm) && !vis_arg_name(nt, av[0])) lr_rta_all(t, 0);   /* a method of a name not known: any name's, though it makes no object */
   if (!lr_call_on_literals(t->c, id)) lr_rta_all(t, 1);
   if (by != nm) lr_rta_call(t, nm, RQ_INST | RQ_CLASS);   /* send itself, which the program may define */
+  for (int i = 0; i + 1 < used; i++) lr_rta_call(t, vis_arg_name(nt, av[i]), RQ_INST | RQ_CLASS);   /* (and a send it sends) */
   if (rk == NK_SymbolNode && is_proc_conversion_name(nm)) lr_rta_call(t, nt_str(nt, recv, "value"), RQ_INST | RQ_CLASS);
   /* inject(:op) and inject(init, :op) call the method the Symbol names on the elements, as `&:op` does */
   if (is_reduce_alias(nm) && ac >= 1 && ac <= 2 && nt_kind(nt, av[ac - 1]) == NK_SymbolNode && nt_str(nt, av[ac - 1], "value"))

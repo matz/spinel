@@ -7667,6 +7667,39 @@ static int alias_rebind_supported(Compiler *c, const ClassInfo *cls, const char 
   return no + nk + np == 0;
 }
 
+static int raise_in_place(Compiler *c, int node, const char *msg);
+/* Is call id an extend, or an include or a prepend that may reach a class's
+   singleton class (one with a receiver, or inside `class << x`)? */
+static int alias_mixin_may_bind(const NodeTable *nt, const int *par, int id) {
+  const char *m = nt_str(nt, id, "name");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int sent = 0;
+  if (m && is_send_family(m) && ac > 0) {
+    NodeKind wk = nt_kind(nt, av[0]);
+    const char *word = wk == NK_SymbolNode ? nt_str(nt, av[0], "value") : wk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (word) { m = word; sent = 1; }
+  }
+  if (!m) return 0;
+  if (sp_streq(m, "extend")) return 1;
+  if (!sp_streq(m, "include") && !sp_streq(m, "prepend")) return 0;
+  if (sent || nt_ref(nt, id, "receiver") >= 0) return 1;
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_SingletonClassNode) return 1;
+  return 0;
+}
+/* Is statement s other than the one event that may bind the class method nw?
+   A def, an alias or a definer of the name (or of a name the scan can't
+   read) anywhere, an undef, or a mixin that may bring the name. */
+static int alias_other_binding(Compiler *c, int s, const char *nw) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int id = 0; id < nt->count; id++) {
+    if (id == s || ext_def_in_builtins(nt, id)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_UndefNode || ct_node_binds(nt, id, nw) || (k == NK_CallNode && alias_mixin_may_bind(nt, par, id))) return 1;
+  }
+  return 0;
+}
 static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const char *od, int s, int singleton) {
   alias_refuse_early_call(c, cls, nw, s, singleton);
   int cid = cls->name ? (int)(cls - c->classes) : -1;
@@ -7685,6 +7718,12 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
       if (cls->alias_builtin[i] == 2 && sp_streq(cls->alias_old[i], nw) &&
           !alias_rebind_supported(c, cls, nw, cls->alias_new[i], comp_cmethod_in_class(c, cid, od))) {
         char msg[512];
+        snprintf(msg, sizeof msg, "spinel: %s.%s: rebinding a builtin singleton method captured by an alias is not supported", cls->name, nw);
+        /* the statement raises where it runs, and binds nothing. Refused
+           instead: a wrapped `new`, as a class held as a value would run past
+           it, and a name the program binds or removes anywhere else, whose events
+           the analysis would order around this statement */
+        if (!sp_streq(nw, "new") && s >= 0 && !alias_other_binding(c, s, nw) && raise_in_place(c, s, msg)) return;
         snprintf(msg, sizeof msg, "%s.%s: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md", cls->name, nw);
         unsupported_feature(c, s, msg);
       }
@@ -15620,29 +15659,37 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
   }
   return 0;
 }
+/* Put `raise NotImplementedError, msg` where the statement node stands in its
+   list: 0 where it stands in none */
+static int raise_in_place(Compiler *c, int node, const char *msg) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int list = par ? par[node] : -1, bn = 0;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, list, "body", &bn);
+  int at = -1;
+  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
+  if (at < 0) return 0;
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
+  nt_node_set_arr(nt, list, "body", nb, bn);
+  free(nb);
+  return 1;
+}
+
 /* An include or a prepend of a `class << K` body that may not run (sg_mixin_may_not_run, lr_foreign_mixin), which no
    copy of the module's guarded by whether it ran stands for: the statement raises NotImplementedError where it runs,
    naming the module and the class, in place of mixing nothing in */
 static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = comp_parent_map(c);
-  int list = par ? par[node] : -1, bn = 0;
-  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
-  const int *b = nt_arr(nt, list, "body", &bn);
-  int at = -1;
-  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
-  if (at < 0) return;
   const char *nm = nt_str(nt, node, "name"), *mn = class_ruby_name(c, mod), *cn = class_ruby_name(c, cls);
   char msg[384];
   snprintf(msg, sizeof msg, "spinel: %s %s in the singleton class of %s, under a condition or in a body that may not run, "
            "is not supported", nm ? nm : "include", mn ? mn : "the module", cn ? cn : "the class");
-  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-  int rz = ast_call_args(nt, -1, "raise", ea, 2);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
-  nt_node_set_arr(nt, list, "body", nb, bn);
-  free(nb);
-  nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+  if (raise_in_place(c, node, msg)) nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
 }
 /* Is extend stmt of ci in a begin with a rescue, an else or an ensure, where the program removes a method of its
    module mod or of ci's class side? (The record then follows no removal past the begin: the extend is left out, as

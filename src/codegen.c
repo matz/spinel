@@ -24412,7 +24412,6 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
   mi = scope_unspliced_fn(c, mi);
   if (mi < 0) return -1;
   m = &c->scopes[mi];
-  if (!str_reopen && !(bcase && sp_streq(c->classes[k].name, "MatchData")) && m->nparams < 1) return -1;
   int api = arm_arg_param(c, m);
   if (api >= 0) {
     char argbuf[160], gb[96];
@@ -24446,8 +24445,10 @@ static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, Cpla
   return cmp_mi;
 }
 /* 1 if a class the eql? table dispatches has an emitted eql? arm */
+static int class_has_exc_reopen_ops(Compiler *c, int k, int eql);
 static int program_has_user_eql(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
+    if (class_has_exc_reopen_ops(c, k, 1)) return 1;
     int bcase = 0;
     if (is_builtin_reopen(c->classes[k].name)) {
       if (!is_range_or_time_class(c->classes[k].name) && !sp_streq(c->classes[k].name, "MatchData")) continue;
@@ -24589,32 +24590,33 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
   }
 }
 /* The operators a reopened builtin exception class answers from the table */
-static const char *const *exc_reopen_ops(void) {
+static const char *const *exc_reopen_ops(int eql) {
   static const char *const ops[] = { "==", "!=", "===", NULL };
-  return ops;
+  static const char *const eops[] = { "eql?", NULL };
+  return eql ? eops : ops;
 }
 static int class_has_exc_reopen_op(Compiler *c, int k, const char *op) {
   return class_is_exc_reopen(c, k) && user_op_arm_scope(c, k, op, 1, 0, NULL) >= 0;
 }
-static int class_has_exc_reopen_ops(Compiler *c, int k) {
-  for (const char *const *op = exc_reopen_ops(); *op; op++) if (class_has_exc_reopen_op(c, k, *op)) return 1;
+static int class_has_exc_reopen_ops(Compiler *c, int k, int eql) {
+  for (const char *const *op = exc_reopen_ops(eql); *op; op++) if (class_has_exc_reopen_op(c, k, *op)) return 1;
   return 0;
 }
 /* Is there an exception the operator table answers for: a class of the
    program's, or a builtin one reopened with one of those? */
-static int exc_op_table_any(Compiler *c) {
+static int exc_op_table_any(Compiler *c, int eql) {
   for (int k = 0; k < c->nclasses; k++)
-    if ((c->classes[k].instantiated && class_is_exc_subclass(c, k)) || class_has_exc_reopen_ops(c, k)) return 1;
+    if ((c->classes[k].instantiated && class_is_exc_subclass(c, k)) || class_has_exc_reopen_ops(c, k, eql)) return 1;
   return 0;
 }
 /* An exception whose class has no such operator of its own below the
    builtins, by its runtime class: the one of the reopening nearest up its
    ancestry, looked for among those that define it. */
-static void emit_exc_reopen_op_arms(Compiler *c, Buf *b) {
+static void emit_exc_reopen_op_arms(Compiler *c, Buf *b, int eql) {
   int n;
   const int *ks = comp_exc_reopenings(c, &n);
   int *xs = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
-  for (const char *const *op = exc_reopen_ops(); *op; op++) {
+  for (const char *const *op = exc_reopen_ops(eql); *op; op++) {
     int xn = 0;
     for (int i = 0; i < n; i++) if (class_has_exc_reopen_op(c, ks[i], *op)) xs[xn++] = ks[i];
     if (!xn) continue;
@@ -24634,7 +24636,8 @@ static void emit_exc_reopen_op_arms(Compiler *c, Buf *b) {
 /* The operator table behind both: a cls_id switch, then each operator in
    `uops` the class defines; `derive_eq` adds Comparable's `==` from `<=>`. */
 static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const char *const *uops, int derive_eq) {
-  if (derive_eq && exc_op_table_any(c)) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
+  const int xops = exc_op_table_any(c, !derive_eq);
+  if (xops) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
   buf_printf(b, "static sp_RbVal %s(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
   buf_puts(b, "  *handled = FALSE;\n");
@@ -24648,7 +24651,6 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
   if (karms.p) buf_printf(b, "  if (a.tag != SP_TAG_OBJ && !a.cls_id && sp_poly_kernel_op_recv(a, op)) {\n%s    return a;\n  }\n", karms.p);
   /* (a rescued exception is boxed under the builtin's id: the class it was
      raised as names its arm) */
-  const int xops = derive_eq && exc_op_table_any(c);
   if (xops)
     buf_puts(b, "  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_EXCEPTION) {\n"
                 "    int xk = sp_exc_user_cls_id(a);\n"
@@ -24787,7 +24789,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
-  if (xops) emit_exc_reopen_op_arms(c, b);
+  if (xops) emit_exc_reopen_op_arms(c, b, !derive_eq);
   if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
   free(karms.p);
   buf_puts(b, "  return sp_box_nil();\n}\n");
@@ -25281,68 +25283,112 @@ static void emit_struct_valeq_body(Compiler *c, ClassInfo *ci, Buf *b) {
    unusable shape omits its arm and falls through to pointer identity (the
    Object#hash / equal? default). The eql hook is only reached for two keys of
    the same cls_id (the runtime pre-filters), so both pointers are that class. */
+/* `case label:` of sp_gen_obj_hash: class k's own #hash on `p` */
+static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
+  CplanClassHook hh = cplan_op_hook(c, k, "hash", 0);
+  int mi = hh.mi, defcls = hh.def_class;
+  if (mi < 0) {
+    /* hash is a reader: its ivar is the hash, an Integer as it is, and
+       anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
+    int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
+    const char *rcn = c->classes[rd].c_name;
+    const char *rn = comp_resolve_alias(c, k, "hash");
+    char fld[600];
+    snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", rcn, iv_c(rn));
+    buf_printf(b, "    case %d: ", label);
+    if (c->classes[rd].ivar_types[ivx] == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
+    else if (ivar_has_nilbit(c, rd, ivx)) {
+      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
+      char bit[400]; ivar_nilbit_test(c, rd, ivx, objp, bit, sizeof bit);
+      buf_printf(b, "return sp_oint_arg(%s ? sp_oint_nil() : sp_oint_of(%s));\n", bit, fld);
+    }
+    else buf_printf(b, "return %s;\n", fld);
+    return;
+  }
+  if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) return;   /* no hash table op reaches it: the key hashes by identity */
+  /* (the function the call runs, with no block: a yielding one's clone) */
+  mi = scope_unspliced_fn(c, mi);
+  if (mi < 0) return;
+  Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
+  char self[160];
+  if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(p, cls_id)");
+  else snprintf(self, sizeof self, "%s(sp_%s *)p", c->classes[defcls].is_value_type ? "*" : "",
+                class_is_exc_reopen(c, defcls) ? "Exception" : c->classes[defcls].c_name);   /* (a reopening takes the runtime's struct) */
+  /* (the defaults of a #hash whose parameters all have them) */
+  Buf hpre = {0}, hargs = {0};
+  char hraise[640] = {0};
+  emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
+  const char *ha = hargs.p ? hargs.p : "";
+  CplanCells h_live;
+  int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
+  buf_printf(b, "    case %d: { ", label);
+  if (h_guarded) {
+    buf_puts(b, "if (");
+    emit_cells_answer(c, &h_live, b);
+    buf_puts(b, ") { ");   /* (the defaults run where the method does) */
+  }
+  buf_drain_to(&hpre, b);
+  if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
+    buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
+  else if (m->ret == TY_INT)
+    buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
+  else
+    buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
+  free(hargs.p);
+  if (h_guarded) {
+    buf_puts(b, " }");
+    ClassInfo *ci = &c->classes[k];
+    if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_hash_body(c, ci, b); }
+    else buf_puts(b, " break;");
+  }
+  buf_puts(b, " }\n");
+}
+/* Does exception class k's reopening define a #hash the hash table calls? */
+static int class_has_exc_reopen_hash(Compiler *c, int k) {
+  if (!class_is_exc_reopen(c, k)) return 0;
+  CplanClassHook h = cplan_op_hook(c, k, "hash", 0);
+  if (h.mi < 0 || h.def_class != k || !conv_takes_no_args(c, h.mi)) return 0;
+  const Scope *m = &c->scopes[h.mi];
+  return (m->ret == TY_INT || m->ret == TY_POLY) && m->reachable && !scope_is_shadowed(c, h.mi) &&
+         !m->is_transplanted_source && scope_unspliced_fn(c, h.mi) >= 0;
+}
+static int exc_hash_any(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_has_exc_reopen_hash(c, k) ||
+        (class_is_exc_subclass(c, k) && (class_is_hashkey(c, k) || class_is_hashonly_key(c, k)))) return 1;
+  return 0;
+}
+/* An exception no arm of its class's own has answered for: the #hash of the
+   reopening nearest up its ancestry, among those that define one. */
+static void emit_exc_reopen_hash_arms(Compiler *c, Buf *b) {
+  int n, xn = 0;
+  const int *ks = comp_exc_reopenings(c, &n);
+  int *xs = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (int i = 0; i < n; i++) if (class_has_exc_reopen_hash(c, ks[i])) xs[xn++] = ks[i];
+  if (xn) {
+    buf_puts(b, "  if ((cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(cls_id)) && p) {\n    ");
+    int t = emit_exc_pick(c, NULL, xs, xn, "((sp_Exception *)p)->cls_name", b);
+    buf_printf(b, "\n    switch (_xi%d) {\n", t);
+    for (int q = 0; q < xn; q++) emit_obj_hash_arm(c, xs[q], q, b);
+    buf_puts(b, "    default: break;\n    }\n  }\n");
+  }
+  free(xs);
+}
 static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
   /* Emission names each method by mc_method: `alias eql? ==` resolves to the
      target method's scope, whose C symbol carries the target's name. */
-  buf_puts(b, "static sp_int sp_gen_obj_hash(int cls_id, void *p) {\n  switch (cls_id) {\n");
+  const int xhash = exc_hash_any(c);
+  if (xhash) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
+  buf_puts(b, "static sp_int sp_gen_obj_hash(int cls_id, void *p) {\n");
+  /* (a rescued exception is boxed under the builtin's id) */
+  if (xhash)
+    buf_puts(b, "  if (cls_id == SP_BUILTIN_EXCEPTION) {\n"
+                "    int xk = sp_exc_user_cls_id(sp_box_obj(p, cls_id));\n"
+                "    if (sp_is_exc_subclass_cls(xk)) cls_id = xk;\n  }\n");
+  buf_puts(b, "  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     if (!class_is_hashkey(c, k) && !class_is_hashonly_key(c, k)) continue;
-    CplanClassHook hh = cplan_op_hook(c, k, "hash", 0);
-    int mi = hh.mi, defcls = hh.def_class;
-    if (mi < 0) {
-      /* hash is a reader: its ivar is the hash, an Integer as it is, and
-         anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
-      int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
-      const char *rcn = c->classes[rd].c_name;
-      const char *rn = comp_resolve_alias(c, k, "hash");
-      char fld[600];
-      snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", rcn, iv_c(rn));
-      buf_printf(b, "    case %d: ", k);
-      if (c->classes[rd].ivar_types[ivx] == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
-      else if (ivar_has_nilbit(c, rd, ivx)) {
-        char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
-        char bit[400]; ivar_nilbit_test(c, rd, ivx, objp, bit, sizeof bit);
-        buf_printf(b, "return sp_oint_arg(%s ? sp_oint_nil() : sp_oint_of(%s));\n", bit, fld);
-      }
-      else buf_printf(b, "return %s;\n", fld);
-      continue;
-    }
-    if (!c->scopes[mi].reachable || scope_is_shadowed(c, mi) || c->scopes[mi].is_transplanted_source) continue;   /* no hash table op reaches it: the key hashes by identity */
-    /* (the function the call runs, with no block: a yielding one's clone) */
-    mi = scope_unspliced_fn(c, mi);
-    if (mi < 0) continue;
-    Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
-    char self[160];
-    if (repr_self_boxed(c, mi)) snprintf(self, sizeof self, "sp_box_obj(p, cls_id)");
-    else snprintf(self, sizeof self, "%s(sp_%s *)p", c->classes[defcls].is_value_type ? "*" : "", c->classes[defcls].c_name);
-    /* (the defaults of a #hash whose parameters all have them) */
-    Buf hpre = {0}, hargs = {0};
-    char hraise[640] = {0};
-    emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
-    const char *ha = hargs.p ? hargs.p : "";
-    CplanCells h_live;
-    int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
-    buf_printf(b, "    case %d: { ", k);
-    if (h_guarded) {
-      buf_puts(b, "if (");
-      emit_cells_answer(c, &h_live, b);
-      buf_puts(b, ") { ");   /* (the defaults run where the method does) */
-    }
-    buf_drain_to(&hpre, b);
-    if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
-      buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
-    else if (m->ret == TY_INT)
-      buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
-    else
-      buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
-    free(hargs.p);
-    if (h_guarded) {
-      buf_puts(b, " }");
-      ClassInfo *ci = &c->classes[k];
-      if (ci->is_struct || ci->is_data) { buf_puts(b, " "); emit_struct_hash_body(c, ci, b); }
-      else buf_puts(b, " break;");
-    }
-    buf_puts(b, " }\n");
+    emit_obj_hash_arm(c, k, k, b);
   }
   /* Struct/Data value keys: hash is the running combination of member hashes. */
   for (int k = 0; k < c->nclasses; k++) {
@@ -25351,7 +25397,9 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     emit_struct_hash_body(c, &c->classes[k], b);
     buf_puts(b, " }\n");
   }
-  buf_puts(b, "    default: break;\n  }\n  return (sp_int)(uintptr_t)p;\n}\n");
+  buf_puts(b, "    default: break;\n  }\n");
+  if (xhash) emit_exc_reopen_hash_arms(c, b);
+  buf_puts(b, "  return (sp_int)(uintptr_t)p;\n}\n");
 
   buf_puts(b, "static sp_bool sp_gen_obj_eql(int cls_id, void *a, void *b_) {\n  switch (cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
@@ -33885,7 +33933,7 @@ static int class_has_user_binop(Compiler *c, int k) {
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
   if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
-  if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_ops(c, k);
+  if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_ops(c, k, 0);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;
@@ -34168,7 +34216,7 @@ static void prepare_program_hooks(Compiler *c) {
     if (fmi >= 0 && c->scopes[fmi].reachable && c->classes[k].instantiated) { g_cgp.has_user_floor = 1; break; }
   }
   for (int k = 0; k < c->nclasses; k++)
-    if (class_has_obj_hashkey_arm(c, k)) { g_cgp.gen_obj_hashkey = 1; break; }
+    if (class_has_obj_hashkey_arm(c, k) || class_has_exc_reopen_hash(c, k)) { g_cgp.gen_obj_hashkey = 1; break; }
   for (int k = 0; k < c->nclasses && !g_cgp.gen_obj_valeq; k++) g_cgp.gen_obj_valeq = class_gen_valeq(c, k);
 
   /* sp_tu_init is worth emitting only if it would set at least one hook. */

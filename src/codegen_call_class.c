@@ -6151,12 +6151,51 @@ static int emit_cls_value_struct_record_cases(Compiler *c, int id, const char *n
   return emitted;
 }
 
+/* Class's own answer to superclass, ancestors, included_modules or subclasses for the class in the C variable `cv`, and
+   its kind; TY_UNKNOWN, and nothing written, for another name.
+   sp_class_superclass only knows the user chain; a builtin class needs
+   sp_builtin_superclass (Integer -> Numeric), as sp_class_is_ancestor
+   already dispatches, its answer named as the compiler names a class
+   (emit_cv_canon). BasicObject (the root) yields the nil-class
+   sentinel there (#2654). A Module has no #superclass -> NoMethodError. */
+static TyKind class_relatives_text(Compiler *c, const char *name, const char *cv, Buf *b) {
+  if (sp_streq(name, "superclass")) {
+    buf_printf(b, "sp_class_is_module_val(%s) ? "
+                  "(sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method 'superclass' for module %%s\", %s(%s))), (sp_Class){0}) : ",
+               cv, comp_class_display_fn(c), cv);
+    emit_cv_canon(c, b, "(%s.cls_id>=0?sp_class_superclass(%s):sp_builtin_superclass(%s))", cv, cv, cv);
+    return TY_CLASS;
+  }
+  if (sp_streq(name, "ancestors")) buf_printf(b, "sp_class_ancestors(%s)", cv);
+  else if (sp_streq(name, "included_modules")) buf_printf(b, "sp_class_included_modules(%s)", cv);
+  else if (sp_streq(name, "subclasses")) buf_printf(b, "sp_cls_subclasses(sp_box_class(%s))", cv);
+  else return TY_UNKNOWN;
+  return TY_POLY_ARRAY;
+}
+
 /* The default arm of a class-value dispatch over a method of Class's own
    (Module#include?), which some class of the program defines (`def
    self.include?`): a class without its own answers by the Class row, as
    CRuby's lookup reaches Module's. 0 where no row answers the call. */
 static int cls_value_row_default(Compiler *c, int id, int recv, const char *name, int argc, const int *argv,
                                  const TyKind *argt, int tk, int tr, TyKind slot, Buf *b) {
+  if (argc == 0) {
+    char cv[24];
+    snprintf(cv, sizeof cv, "_t%d", tk);
+    Buf rel; memset(&rel, 0, sizeof rel);
+    TyKind rk = class_relatives_text(c, name, cv, &rel);
+    if (rk != TY_UNKNOWN) {
+      int ok = slot == TY_POLY || slot == rk;
+      if (ok) {
+        buf_printf(b, " default: _t%d = ", tr);
+        if (slot == TY_POLY) emit_boxed_text(c, rk, rel.p, b);
+        else buf_puts(b, rel.p);
+        buf_puts(b, "; break;");
+      }
+      free(rel.p);
+      return ok;
+    }
+  }
   /* the rows of a name answer one kind: the one an argument kind picks is
      the template's, which the arm text below finds */
   const BuiltinOp *op = bop_find(TY_CLASS, name, argc, nt_ref(c->nt, id, "block") >= 0);
@@ -7333,30 +7372,17 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_builtin_class_value(c, "Class", b); buf_puts(b, "; })");
       return 1;
     }
-    if (sp_streq(name, "superclass") && argc == 0) {
-      /* sp_class_superclass only knows the user chain; a builtin class needs
-         sp_builtin_superclass (Integer -> Numeric), as sp_class_is_ancestor
-         already dispatches, its answer named as the compiler names a class
-         (emit_cv_canon). BasicObject (the root) yields the nil-class
-         sentinel there (#2654). A Module has no #superclass -> NoMethodError. */
-      buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_is_module_val(_cl%d) ? "
-                    "(sp_raise_cls(\"NoMethodError\", sp_sprintf(\"undefined method 'superclass' for module %%s\", %s(_cl%d))), (sp_Class){0}) : "
-                    , _clt, comp_class_display_fn(c), _clt);
-      emit_cv_canon(c, b, "(_cl%d.cls_id>=0?sp_class_superclass(_cl%d):sp_builtin_superclass(_cl%d))", _clt, _clt, _clt);
-      buf_puts(b, "; })");
-      return 1;
-    }
-    if (sp_streq(name, "ancestors") && argc == 0) {
-      buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_ancestors(_cl%d); })", _clt);
-      return 1;
-    }
-    /* Module#included_modules: the module ancestors (#2674) */
-    if (sp_streq(name, "included_modules") && argc == 0) {
-      buf_printf(b, "({ sp_Class _cl%d = ", _clt); emit_expr(c, recv, b);
-      buf_printf(b, "; sp_class_included_modules(_cl%d); })", _clt);
-      return 1;
+    int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+    if (argc == 0 && !own_rel && !sp_streq(name, "subclasses")) {
+      char cv[24];
+      snprintf(cv, sizeof cv, "_cl%d", _clt);
+      Buf rel; memset(&rel, 0, sizeof rel);
+      if (class_relatives_text(c, name, cv, &rel) != TY_UNKNOWN) {
+        buf_printf(b, "({ sp_Class %s = ", cv); emit_expr(c, recv, b);
+        buf_printf(b, "; %s; })", rel.p);
+        free(rel.p);
+        return 1;
+      }
     }
     /* Module#constants: the constant registry is a flat namespace with no class
        qualifier, so recover the ownership from the AST -- a class/module's own
@@ -7471,7 +7497,7 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
     }
     /* Class#subclasses: the direct, instantiated subclasses, known from the
        compile-time class graph. Constant class receiver only. (#2656) */
-    if (sp_streq(name, "subclasses") && argc == 0) {
+    if (sp_streq(name, "subclasses") && argc == 0 && !own_rel) {
       NodeKind sck = nt_kind(nt, recv);
       int scid = (sck == NK_ConstantReadNode) ? const_node_class_index(c, recv) : -1;
       if (scid >= 0) {

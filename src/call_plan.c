@@ -1475,9 +1475,10 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   const int *argv = call_args(nt, id, &argc);
   *nahead = 0;
   if (!name || nt_ref(nt, id, "receiver") < 0 || cplan_builtin_call(c, id)) return -1;
-  /* (a splatted argument or a block: the root method's binder takes them in forms the default's temps do not
-     hold, and the block is typed for the dispatch's builtin arms) */
-  if (nt_ref(nt, id, "block") >= 0) return -1;
+  /* (a splatted argument or a block handed on: the root method's binder takes them in forms the default's temps
+     do not hold) */
+  int blk = nt_ref(nt, id, "block");
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
   /* (but a splat that ends the list is one temp holding the flattened
      operand, which the root method's binder spreads again) */
   for (int a = 0; a < argc - 1; a++) if (nt_kind(nt, argv[a]) == NK_SplatNode) return -1;
@@ -1486,6 +1487,8 @@ int cplan_root_default(Compiler *c, int id, const char **ahead, int *ahead_ci, i
   cplan_root_reopen(c, id, name, obj, CORE_OBJECT, &p);
   /* (a top-level def is in no class's method table: allow it as root default when open and cell-free) */
   if (p.mi < 0 || p.vis_cell || !cplan_root_reopen_call(c, id, &p)) return -1;
+  /* (a literal block is typed for the dispatch's builtin arms: a root method that may run it is not entered here) */
+  if (blk >= 0 && (c->scopes[p.mi].yields || c->scopes[p.mi].blk_param)) return -1;
   const struct RootAhead *e = cplan_root_ahead(c, id, name);
   /* (a blank slate's instance reaches no Object method: its raise is the dispatch's) */
   if (e->blank) return -1;

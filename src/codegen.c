@@ -5998,7 +5998,8 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
          what it yielded; without this the lowering walked the object AS A
          CONTAINER and found nothing, so the loop body never ran (#4088). */
       int pf = iter_each_proc_form(c, site, k);
-      if (pf < 0) continue;
+      /* (an exception's struct is its own, and its box has no program class) */
+      if (pf < 0 || (c->scopes[pf].class_id >= 0 && class_is_exc_reopen(c, c->scopes[pf].class_id))) continue;
       if (g_iter_norm_max) emit_iter_collect_max_proc();
       else emit_iter_collect_proc();
       buf_printf(&arms, " case %d: { sp_PolyArray *_ia%d = sp_PolyArray_new(); SP_GC_ROOT(_ia%d);"
@@ -20989,7 +20990,8 @@ void emit_exc_reopen_arm(Compiler *c, int id, int mi, const char *self, Scope *s
   cg_pre_leave(saved);
 
   if (pre.len) buf_printf(b, "({ %s", pre.p);
-  if (box) emit_boxed_ret_call(c, m, call.p, b);
+  if (m->is_proc_form && !(super_from && box) && !read_bytes) emit_reopen_pf_result(c, id, mi, call.p, b);
+  else if (box) emit_boxed_ret_call(c, m, call.p, b);
   else if (read_bytes) buf_printf(b, "sp_strbuf_read(%s)", call.p);
   else buf_puts(b, call.p);
   if (pre.len) buf_puts(b, "; })");
@@ -22419,7 +22421,8 @@ static void emit_super_exception(Compiler *c, int id, Scope *s, const char *unam
                pk, uname, scn);
   }
   for (int q = 0; q < xn; q++) {
-    int xm = xr[q].mi;
+    int xm = xr[q].mi, pf = scope_proc_form_of(c, xm);
+    if (pf >= 0) xm = pf;
     if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
     emit_exc_reopen_arm(c, id, xm, g_cg.self.self, s, text, call_reads_ret_bytes(c, id, xm), b);
     if (q != xn - 1) buf_puts(b, " : ");
@@ -22762,6 +22765,15 @@ static void emit_super_class_object_target(Compiler *c, int id, Scope *s, int mi
 
 static void emit_super_instance_target(Compiler *c, int id, Scope *s, int mi, Buf *b) {
   int defcls = c->scopes[mi].class_id;
+  int pf = defcls >= 0 && class_is_exc_reopen(c, defcls) ? scope_proc_form_of(c, mi) : -1;
+  if (pf >= 0) {
+    Buf call = {0};
+    buf_printf(&call, "%s((sp_Exception *)%s", mc_method(c, &c->scopes[pf]), g_cg.self.self);
+    emit_super_call_tail(c, id, s, pf, 1, &call);
+    emit_reopen_pf_result(c, id, pf, call.p, b);
+    free(call.p);
+    return;
+  }
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   /* A top-level def takes no self. */
   if (defcls < 0) {

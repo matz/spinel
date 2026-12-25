@@ -35622,6 +35622,9 @@ int make_yield_proc_forms(Compiler *c) {
                (sp_streq(src->name, "to_a") || sp_streq(src->name, "to_ary"));
     /* Class-valued Hash operands are converted without the merge block. */
     if (src->is_cmethod && sp_streq(src->name, "to_hash")) conv = 1;
+    /* a reopened builtin exception's method runs by a dispatch on the exception's class, never spliced */
+    int exc_reopen = src->class_id >= 0 && !src->is_cmethod && class_is_exc_reopen(c, src->class_id) &&
+                     !is_tap_alias(comp_scope_user_name(src));
     /* Exception text also runs through a runtime hook with no block. */
     int exc_text = src->class_id >= 0 && !src->is_cmethod && is_exception_message(src->name) &&
                    (class_is_exc_subclass(c, src->class_id) || class_is_exc_reopen(c, src->class_id));
@@ -35650,7 +35653,7 @@ int make_yield_proc_forms(Compiler *c) {
     int entry_arm = (src->replaced && named >= 0 && named != s && c->scopes[named].entry && !c->scopes[named].yields) ||
                     (s < n0 && entry_arms[s]);
     /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
-    int other_caller = src->class_id < 0 || shadow_clone || exc_init || display || conv || exc_text || hook ||
+    int other_caller = src->class_id < 0 || shadow_clone || exc_init || exc_reopen || display || conv || exc_text || hook ||
                        case_eqq || init_version || entry_arm ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
@@ -57435,7 +57438,7 @@ static void an_phase_class_structure(Compiler *c) {
               const Scope *pm = to[k] < ns ? &c->scopes[to[k]] : NULL;
               keeps |= pm && ((pm->blk_param && pm->blk_param[0] && !pm->yields) || (closed && pm->yields));
             }
-            if (!(n ? keeps : super_new_init_any(c, s, 1))) continue;
+            if (!(n ? keeps : super_new_init_any(c, s, 1) || cplan_exc_super_takes_block(c, s))) continue;
             s->blk_param = sp_xstrdup("__sblk__");
             LocalVar *sblk = scope_local_intern(s, s->blk_param);
             if (sblk) { lv_set_type(sblk, TY_PROC); sblk->is_param = 1; }

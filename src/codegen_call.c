@@ -1968,7 +1968,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
 }
 /* The block's answer can be boxed in the proc form and narrower at
    the call site. Apply the same conversion to each runtime arm. */
-static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
+void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
   Repr wr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;

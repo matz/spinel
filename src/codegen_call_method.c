@@ -862,6 +862,39 @@ static void emit_class_recv_arms(Compiler *c, int site, const char *sym, int tbr
   }
   free(ps[0].p); free(ps[1].p);
 }
+static const char *poly_owner_of(const char *cls, const char *sym);
+/* Does wrapper mi take an Integer that may be nil (bam_int_nil), and is its method on nil the builtin's? Then nil's
+   facts of it: the owner, the arity and the parameter list. Every other fact of the wrapper is Integer's. */
+static int int_nil_wrapper(Compiler *c, int mi) {
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return dn >= 0 && nt_int(c->nt, dn, "bam_int_nil", 0);
+}
+static int int_nil_facts(Compiler *c, int mi, const char *sym, const char **own, int *ar, Buf *ps) {
+  if (!sym || !int_nil_wrapper(c, mi)) return 0;
+  int site = (int)nt_int(c->nt, c->scopes[mi].def_node, "bam_site", 0) - 1;
+  if (site < 0 || cplan_builtin_reopen_def(c, site, "NilClass", sym, NULL) != -1) return 0;
+  *own = poly_owner_of("NilClass", sym);
+  if (!*own && is_object_method_name(sym)) *own = "Kernel";   /* (<=>, which no owner row lists) */
+  if (!*own) return 0;
+  int mn = -1, mx = -1;
+  const char *le = NULL, *he = NULL;
+  builtin_class_arity_spec(sp_streq(*own, "NilClass") ? "NilClass" : "Object", sym, &mn, &mx, &le, &he);
+  if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
+  *ar = mn >= 0 && mn == mx ? mn : -1;
+  if (!ps) return 1;
+  if (*ar < 0) buf_puts(ps, "rest");
+  for (int i = 0; i < *ar; i++) buf_puts(ps, i ? " req" : "req");
+  return 1;
+}
+/* The bind's test of such a receiver _t<tv>: nil has no method of a name only Integer answers, CRuby's NameError where
+   the Method is made. */
+static void emit_int_nil_capture_guard(Compiler *c, int id, int mi, const char *sym, int tv, Buf *b) {
+  if (!sym || !int_nil_wrapper(c, mi) || poly_owner_of("NilClass", sym) || is_object_method_name(sym) ||
+      cplan_builtin_reopen_def(c, id, "NilClass", sym, NULL) != -1 || call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) >= 0) return;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_NIL) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(", tv);
+  emit_str_literal(b, sym);
+  buf_printf(b, ", _t%d)); ", tv);
+}
 /* Method#parameters of a boxed receiver's wrapper mi (bam_poly_wrapper) for method
    sym, by the class the receiver _t<tbr> has at run time, as its arity is
    read: a program class's def of sym, its accessor's list (a reader's
@@ -873,6 +906,15 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
   const char *fb = fallback ? fallback : "";
   int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
   buf_puts(b, "(");
+  const char *nown;
+  int nar;
+  Buf nps = {0};
+  if (int_nil_facts(c, mi, sym, &nown, &nar, &nps)) {
+    buf_printf(b, "_t%d.tag == SP_TAG_NIL ? ", tbr);
+    emit_str_literal(b, nps.p ? nps.p : "");
+    buf_puts(b, " : ");
+  }
+  free(nps.p);
   for (int q = 0; BAM_RECV_CLS[q]; q++) {
     /* (a program's reopening the class reaches answers for it, as the plan
        tells where the Method is made: its list is the wrapper's, fb) */
@@ -1340,6 +1382,17 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   char *fallback = method_params_str(c, mi);
   const char *fb = fallback ? fallback : "";
   buf_puts(b, "(");
+  const char *nown;
+  int nar;
+  Buf nps = {0};
+  if (int_nil_facts(c, mi, sym, &nown, &nar, &nps)) {
+    buf_printf(b, "_t%d.tag == SP_TAG_NIL ? ", tbr);
+    char *nd = builtin_method_desc("NilClass", nown, sym, nps.p, 0);
+    emit_str_literal(b, nd);
+    free(nd);
+    buf_puts(b, " : ");
+  }
+  free(nps.p);
   for (int q = 0; BAM_RECV_CLS[q]; q++) {
     const char *own = builtin_method_owner(BAM_RECV_CLS[q], sym);
     if (cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
@@ -1526,7 +1579,17 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
   }
   else if (tbr > 0 && !unbound && sym && bam_poly_wrapper(c, mi) && method_owner_unstamped(c, mn, mi, unbound))
     emit_poly_owner_by_recv(c, site, sym, tbr, b);
-  else emit_method_owner_class(c, mn, mi, unbound, b);
+  else {
+    const char *nown;
+    int nar, nil_arm = tbr > 0 && !unbound && int_nil_facts(c, mi, sym, &nown, &nar, NULL);
+    if (nil_arm) {
+      buf_printf(b, "(_t%d.tag == SP_TAG_NIL ? ", tbr);
+      emit_builtin_class_value(c, nown, b);
+      buf_puts(b, " : ");
+    }
+    emit_method_owner_class(c, mn, mi, unbound, b);
+    if (nil_arm) buf_puts(b, ")");
+  }
   int line = 0;
   const char *file = NULL;
   if (source > 0) {
@@ -2912,6 +2975,13 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     } }
   int is_bam = bam_is_wrapper(c, target);
   int mrecv = mn >= 0 ? nt_ref(nt, mn, "receiver") : -1;
+  /* (of an Integer that may be nil, the bind's: int_nil_facts) */
+  if (int_nil_wrapper(c, target)) {
+    int tr = ++g_tmp;
+    emit_held_method_open(c, recv, tr, "owner", b);
+    buf_printf(b, "sp_bm_owner(_t%d); })", tr);
+    return 1;
+  }
   const char *bown = NULL;
   /* main's own singleton method's owner is main's singleton class, which
      is not modeled: the compile warns, and the call raises
@@ -5095,6 +5165,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
          defines answered a Method) */
       if (bsym && (repr_of(c, recv).kind == RK_BOXED || repr_as_ty(c, recv) == TY_EXCEPTION || ty_is_object(repr_as_ty(c, recv))))
         emit_capture_guard(c, id, mi, bsym, tbr, b);
+      emit_int_nil_capture_guard(c, id, mi, bsym, tbr, b);
       desc = hold_method_desc(c, id, mi, bsym, tbr, b);
       buf_printf(b, "void *_t%d = (void *)sp_PolyArray_new(); SP_GC_ROOT(_t%d);"
                     " sp_PolyArray_push((sp_PolyArray *)_t%d, _t%d); ", self_tmp, self_tmp, self_tmp, tbr);
@@ -5493,6 +5564,9 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
         int fallback = method_scope_arity(c, mi, &ar) ? ar : -1;
         int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(nt, dn, "bam_site", 0) - 1 : -1;
         buf_puts(b, ", (sp_int)(");
+        const char *nown;
+        int nar;
+        if (int_nil_facts(c, mi, disp, &nown, &nar, NULL)) buf_printf(b, "_t%d.tag == SP_TAG_NIL ? %d : ", tbr, nar);
         for (int q = 0; BAM_RECV_CLS[q]; q++) {
           int ba;
           if (!builtin_method_arity(BAM_RECV_CLS[q], disp, &ba)) continue;

@@ -1,3 +1,4 @@
+# spinel: not-cruby -- the reference Ruby may have no sqlite3 gem
 require "sqlite3"
 
 # A bare call in a block handed to a gem's method is a call on self: a private

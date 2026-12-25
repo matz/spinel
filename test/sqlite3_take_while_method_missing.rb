@@ -1,3 +1,4 @@
+# spinel: not-cruby -- the reference Ruby may have no sqlite3 gem
 require "sqlite3"
 
 # take_while with two block parameters, in a block that instance_exec runs later

@@ -54846,9 +54846,11 @@ static int cvr_builders_of(const NodeTable *nt, int id) {
   int r = nt_ref(nt, id, "receiver");
   NodeKind rk = nt_kind(nt, r);
   /* (a parenthesized sequence, `(w = Struct; w = nil if c; w).new(:a)`, too: the split reads the receiver once, into
-     its local) */
+     its local; and a condition that picks the builtin, `(c ? nil : Data).define(:a)`, or a write of one,
+     `(k = c ? nil : Data).define(:a)`) */
   if (r < 0 || !(rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode ||
-                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode)) return 0;
+                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode || rk == NK_IfNode ||
+                 rk == NK_UnlessNode || rk == NK_LocalVariableWriteNode)) return 0;
   int m = 0;
   for (int b = 0; b < CVR_N; b++) if (cvr_reads[b] && cvr_shape(nt, id, b)) m |= 1 << b;
   if (m & (1 << CVR_HASH)) {

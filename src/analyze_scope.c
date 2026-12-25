@@ -3652,6 +3652,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     /* Unsupported receiver: fall through to the generic walk below. */
   }
 
+  if (ty_k == NK_ClassNode) superclass_maker_check(c, id);
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
     walk_scope_in(c, id, w);   /* the raise the header became */
     return 0;

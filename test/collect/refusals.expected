@@ -2354,10 +2354,6 @@ spinel: test/reject/class_subclasses_monitor.rb:5: class A::Monitor < Monitor: s
 spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: subclassing TCPSocket is not supported yet (a subclass would answer differently from CRuby); wrap a TCPSocket in an instance variable instead
 == test/reject/class_subclasses_tcpsocket.rb [promote] rc=1
 spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: subclassing TCPSocket is not supported yet (a subclass would answer differently from CRuby); wrap a TCPSocket in an instance variable instead
-== test/reject/class_superclass_method_call.rb [default] rc=1
-spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
-== test/reject/class_superclass_method_call.rb [promote] rc=1
-spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/class_value_against_overridden_literal.rb [default] rc=0
 == test/reject/class_value_against_overridden_literal.rb [promote] rc=0
 == test/reject/class_value_ends_in_ivar_write.rb [default] rc=1
@@ -5146,6 +5142,78 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/superclass_class_new_block_later.rb [default] rc=1
+spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later.rb [promote] rc=1
+spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later_module.rb [default] rc=1
+spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
+spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_arg_later.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_arg_later.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_before_def.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_before_def.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_before_def.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_before_def.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_class.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_block_class.rb:2: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_class.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_block_class.rb:2: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_later.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_block_later.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_later.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_block_later.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_branch.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_branch.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_branch.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_branch.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_class_private.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_class_private.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_class_private.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_class_private.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_defined.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_defined.rb:7: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_defined.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_defined.rb:7: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_early_read.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_early_read.rb:8: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_early_read.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_early_read.rb:8: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_mixin_const.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_mixin_const.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_mixin_const.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_mixin_const.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_include.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nested_include.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_include.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nested_include.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_word.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nested_word.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_word.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nested_word.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nesting.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nesting.rb:4: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nesting.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nesting.rb:4: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_own_class.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_own_class.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_own_class.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_own_class.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_private.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_private.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_private.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_private.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_redefined.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_redefined.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_redefined.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_redefined.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_reopened.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_reopened.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_lexical_cond_header.rb [default] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1

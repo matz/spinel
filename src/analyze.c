@@ -56385,7 +56385,7 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
    then "Faraday"), and the header nodes in encl when it is not NULL. The
    superclass expression of a class is outside that class. Returns the
    count, at most cap, or -1 for a header it cannot read. */
-static int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
+int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
   int n = 0, prev = at;
   for (int a = par[at]; a >= 0 && n < cap; prev = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -56409,7 +56409,7 @@ static int lexical_prefixes(const NodeTable *nt, const int *par, int at, char ou
 }
 
 /* The qualified path class definition id writes, in q; 0 if unreadable */
-static int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
+int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
   int cp = class_def_path(nt, id);
   char hdr[256] = "", ep[16][256];
   if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
@@ -56546,6 +56546,17 @@ int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_int(ntc, id, "struct_parent_node", rv);
   return 1;
 }
+/* Refuses the superclass expression of class header id, of the kind `what` */
+void refuse_superclass_expr(Compiler *c, int id, const char *what) {
+  const NodeTable *nt = c->nt;
+  int ln = (int)nt_int(nt, id, "node_line", 0);
+  const char *file = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+  if (!file || !*file) file = nt->source_file;
+  if (!file || !*file) file = "source.rb";
+  fprintf(stderr, "spinel: %s:%d: unsupported superclass expression (%s): "
+                  "write the superclass as a constant\n", file, ln, what);
+  exit(1);
+}
 /* A superclass is a constant or a call (`Struct.new(:a)`); the parser peels
    parentheses around one expression. Anything else -- `(A rescue B)`,
    `(x; Base)`, a local variable -- was read as no superclass and the class
@@ -56594,15 +56605,10 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
         return 1;
       }
     }
-    what = "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)";
+    what = SUPERCLASS_CALL_WHAT;
   }
-  int ln = (int)nt_int(ntc, id, "node_line", 0);
-  const char *file = nt_file_path(ntc, (int)nt_int(ntc, id, "node_file", 0));
-  if (!file || !*file) file = ntc->source_file;
-  if (!file || !*file) file = "source.rb";
-  fprintf(stderr, "spinel: %s:%d: unsupported superclass expression (%s): "
-                  "write the superclass as a constant\n", file, ln, what);
-  exit(1);
+  refuse_superclass_expr(c, id, what);
+  return 0;
 }
 /* A block written with its own rescue clause (`do ... rescue ... end`) has a
    BeginNode where every other block has a StatementsNode, so the body read as
@@ -56781,6 +56787,10 @@ static void an_phase_desugar_register(Compiler *c) {
   /* class X < DelegateClass(C) -> class DelegateClass_C < ::Delegator (C's delegating methods); class X < it */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_delegate_class_superclass", desugar_delegate_class_superclass(c, &hs));
+  host_end(c, &hs);
+  /* class X < M.make(C), where make returns Class.new(B) { .. } -> that class, anonymous, ahead of X; class X < it */
+  host_begin(&hs, &lc);
+  AN_STEP_V("desugar_superclass_maker", desugar_superclass_maker(c, &hs));
   host_end(c, &hs);
   lower_run(c, &lc, LW_SELF_SUPERCLASS);
   lower_run(c, &lc, LW_STRUCT_SUBCLASS_NEW_WRITE);

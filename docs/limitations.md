@@ -352,8 +352,30 @@ where no class from Options up to Struct defines its own `new`): the class is
 a Struct with those members below Options, and Options' methods answer with
 its members. As with `class S < Struct.new(:a)`, its `superclass` and
 `ancestors` are refused, since no class object stands for the anonymous
-Struct between. Any other call, such as a class method that builds the class
-at run time (`class Logger < Filter[debug: 0, info: 1]`), is refused.
+Struct between. `class S < Class.new(Base) { ... }` works too, with
+the limits given below for a block.
+
+A superclass may also be the call of a method that builds it (`class S <
+D.make(String)`), where the compiler can write the class out: the method takes
+required parameters alone, its body is `Class.new(C)` with or without a block,
+a constant or a parameter, or it puts `Class.new(C)` in a local, calls
+`define_method`, `class_eval`, `module_eval`, `include`, `extend`, `prepend`,
+`attr_*`, `alias_method`, `undef_method` or `remove_method` on it, and returns
+the local; the arguments are constants, Symbols, Integers, `true`, `false` or
+`nil`; and the header stands in class and module bodies or at the top level.
+Each call of a method that builds the class with `Class.new` makes a class of
+its own, as in CRuby; a method that returns a constant or a parameter gives
+that class itself. The call is refused where the program may have redefined or
+removed the method ahead of it, where the method is private to it, where a
+constant that the call or its block reads is not defined yet, where the
+method's module may find a constant of the block through its superclass or a
+mixin, where the block calls `Module.nesting` or `const_get`, changes the
+visibility or mixes in a module by a word that is not a statement of its own
+(`private if flag`, `include M if flag`), calls `using`, asks `defined?` of a
+parameter or the local, or reads the local in a nested block other than a
+`define_method` one, and where the program has its own constant named `Class`.
+Any other call, such as one that picks the class at
+run time (`class Logger < Filter[debug: 0, info: 1]`), is refused.
 For example, the first assignment works, but the second is unsupported:
 
 ```ruby

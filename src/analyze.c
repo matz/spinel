@@ -11671,6 +11671,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     int imcap = nm && sp_streq(nm, "instance_method");
     if (!nm || !(sp_streq(nm, "method") || imcap)) continue;
     if (nt_int(nt, id, "bam_typed_arm", 0)) continue;   /* (a split's arm: a capture on its narrowed receiver) */
+    if (nt_int(nt, id, "mm_target", 0)) continue;   /* (a class's method_missing wrapper's, desugar_missing_method_obj) */
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 && !imcap) {
       /* receiverless method(:Integer) etc.: a Kernel builtin has no C target
@@ -12669,6 +12670,109 @@ static int missing_cmethod_obj(Compiler *c, int id) {
   comp_grow_node_arrays(c);
   return 1;
 }
+/* The wrapper a capture of sym on an instance of class k takes where method_missing answers it (`__mm sym`, with its
+   respond_to_missing? test `__rtm sym`): the one an earlier round made, or a new one. Its scope. */
+static int mm_capture_wrapper(Compiler *c, int id, int k, const char *sym, int sc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char wname[256], qname[256];
+  snprintf(wname, sizeof wname, "__mm %s", sym);
+  snprintf(qname, sizeof qname, "__rtm %s", sym);
+  /* (they may run where the capture may: as the reach of the capture
+     marks them, cr_add_missing, for the passes before it runs again) */
+  int run = sc >= 0 && comp_scope_may_run(c, sc);
+  mtab_enter(c);   /* (construction: the wrapper this pass made for the name in an earlier round) */
+  int had = comp_method_in_class(c, k, wname);
+  mtab_leave(c);
+  if (had >= 0) {
+    if (run) mm_helper_reach(c, had), mm_helper_reach(c, cplan_missing_guard(c, had));
+    return had;
+  }
+  /* the capture's test, include_private passed in */
+  int ask = nt_new_node(nt, "CallNode"), qargs = nt_new_node(nt, "ArgumentsNode");
+  int qav[2] = { nt_new_node(nt, "SymbolNode"), nt_new_node(nt, "LocalVariableReadNode") };
+  nt_node_set_str(nt, qav[0], "value", sym);
+  nt_node_set_str(nt, qav[1], "name", "__rtm_p");
+  nt_node_set_arr(nt, qargs, "arguments", qav, 2);
+  nt_node_set_str(nt, ask, "name", RESPOND_TO_MISSING_NAME);
+  nt_node_set_ref(nt, ask, "arguments", qargs);
+  int iff = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
+  int yes = nt_new_node(nt, "StatementsNode"), no = nt_new_node(nt, "StatementsNode");
+  int tv = nt_new_node(nt, "TrueNode"), fv = nt_new_node(nt, "FalseNode");
+  nt_node_set_arr(nt, yes, "body", &tv, 1);
+  nt_node_set_arr(nt, no, "body", &fv, 1);
+  nt_node_set_ref(nt, iff, "predicate", ask);
+  nt_node_set_ref(nt, iff, "statements", yes);
+  nt_node_set_ref(nt, el, "statements", no);
+  nt_node_set_ref(nt, iff, "subsequent", el);
+  int qdef = disp_def_build(nt, -1, qname, 0, 0, 0, NULL, 0, iff), qp = nt_new_node(nt, "ParametersNode");
+  int preq = nt_new_node(nt, "RequiredParameterNode");
+  nt_node_set_str(nt, preq, "name", "__rtm_p");
+  nt_node_set_arr(nt, qp, "requireds", &preq, 1);
+  nt_node_set_ref(nt, qdef, "parameters", qp);
+  nt_node_set_int(nt, qdef, "runs_from", id + 1);   /* (its body runs at the capture) */
+  int qs = synth_def_scope(c, k, qname, qdef, run);
+  LocalVar *plv = scope_local(&c->scopes[qs], "__rtm_p");
+  if (plv) { lv_set_type(plv, TY_BOOL); plv->rbs_seeded = 1; }   /* (no call of the program passes it) */
+  /* the Method's target */
+  int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE));
+  nt_node_set_int(nt, wdef, "runs_from", id + 1);   /* (its body runs where the Method is called: past the capture) */
+  nt_node_set_str(nt, wdef, "bam_sym", sym);   /* its #name and #original_name */
+  nt_node_set_int(nt, wdef, "mm_test", qs + 1);
+  nt_node_set_int(nt, wdef, "bam_owner_ci", k + 1);   /* its #owner */
+  int ws = synth_def_scope(c, k, wname, wdef, run), mmi = call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL);
+  /* (a forwarder of its block, inlined where what it hands the block to
+     is, as the yield marking before this pass decided for the others) */
+  { c->scopes[ws].yields = c->scopes[mmi].yields; comp_touch_scope(c->scopes[ws].idx); }
+  return ws;
+}
+
+/* A capture on a value known only at run time of a name a class of the program answers through method_missing (a
+   delegator beside the object it hands calls to): an instance of the class takes the class's wrapper, anything else
+   the capture as written, `recv.instance_of?(K) ? recv.method(:m) [the wrapper] : recv.method(:m)`. The receiver is
+   read again, so one without a side effect only. 1 where id was rewritten. */
+static int missing_poly_method_obj(Compiler *c, int id, int recv, const char *sym, int sc) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (recv < 0 || nt_int(nt, id, "mm_poly", 0) || nt_ref(nt, id, "block") >= 0 || subtree_has_side_effect(c, recv))
+    return 0;
+  int k = -1;
+  for (int i = 0; i < c->nclasses && k < 0; i++) {
+    const ClassInfo *ci = &c->classes[i];
+    if (!ci->name || ci->is_native_class || ci->core_slot >= 0 || ci->is_singleton_of || comp_class_is_module(c, ci) ||
+        is_builtin_reopen(ci->name) || cls_fact_excludes(c, recv, i))
+      continue;
+    if (cplan_capture_misses(c, id, i, sym)) k = i;
+  }
+
+  if (k < 0) return 0;
+  int ws = mm_capture_wrapper(c, id, k, sym, sc);
+  int base = nt->count;
+  int cap = nt_clone_subtree(nt, id), orig = nt_clone_subtree(nt, id);
+  nt_node_set_int(nt, cap, "mm_target", ws + 1);
+  nt_node_set_int(nt, cap, "mm_poly", 1);
+  /* (the capture of the name as written, not of the builtin's wrapper a pass before put in its place) */
+  { int ca = nt_new_node(nt, "ArgumentsNode"), cs = nt_new_node(nt, "SymbolNode");
+    nt_node_set_str(nt, cs, "value", sym);
+    comp_sym_intern(c, sym);
+    nt_node_set_arr(nt, ca, "arguments", &cs, 1);
+    nt_node_set_ref(nt, cap, "arguments", ca); }
+  nt_node_set_int(nt, orig, "mm_poly", 1);
+  int qa = nt_new_node(nt, "ArgumentsNode");
+  int qv = te_const(nt, c->classes[k].name);
+  nt_node_set_arr(nt, qa, "arguments", &qv, 1);
+  int ask = te_call(nt, nt_clone_subtree(nt, recv), "instance_of?", qa, -1);
+  int el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, orig));
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", ask);
+  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, cap));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, ifn));
+  comp_stamp_scope_from(c, base, id);
+  comp_grow_node_arrays(c);
+  return 1;
+}
+
 static int desugar_missing_method_obj(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -12687,6 +12791,8 @@ static int desugar_missing_method_obj(Compiler *c) {
     int an = 0;
     const int *av = call_args(nt, id, &an);
     const char *captured = an == 1 ? nt_str(nt, av[0], "bam_sym") : NULL;   /* (a Method wrapper's symbol names the builtin) */
+    /* (a boxed receiver's: the builtin's wrapper, or the class's of the program that answers through method_missing) */
+    if (rt == TY_POLY && missing_poly_method_obj(c, id, recv, captured ? captured : sym, sc)) { changed = 1; continue; }
     if (captured) {
       sym = captured;
       if (!is_string_boxed_reader(sym)) continue;
@@ -12696,58 +12802,8 @@ static int desugar_missing_method_obj(Compiler *c) {
       if (cls >= 0 && !is_builtin_reopen(c->classes[cls].name)) k = cls;
     }
     if (k < 0 || !cplan_capture_misses(c, id, k, sym)) continue;
-    char wname[256], qname[256];
-    snprintf(wname, sizeof wname, "__mm %s", sym);
-    snprintf(qname, sizeof qname, "__rtm %s", sym);
     changed = 1;
-    /* (they may run where the capture may: as the reach of the capture
-       marks them, cr_add_missing, for the passes before it runs again) */
-    int run = sc >= 0 && comp_scope_may_run(c, sc);
-    mtab_enter(c);   /* (construction: the wrapper this pass made for the name in an earlier round) */
-    int had = comp_method_in_class(c, k, wname);
-    mtab_leave(c);
-    if (had >= 0) {
-      nt_node_set_int(nt, id, "mm_target", had + 1);
-      if (run) mm_helper_reach(c, had), mm_helper_reach(c, cplan_missing_guard(c, had));
-      continue;
-    }
-    /* the capture's test, include_private passed in */
-    int ask = nt_new_node(nt, "CallNode"), qargs = nt_new_node(nt, "ArgumentsNode");
-    int qav[2] = { nt_new_node(nt, "SymbolNode"), nt_new_node(nt, "LocalVariableReadNode") };
-    nt_node_set_str(nt, qav[0], "value", sym);
-    nt_node_set_str(nt, qav[1], "name", "__rtm_p");
-    nt_node_set_arr(nt, qargs, "arguments", qav, 2);
-    nt_node_set_str(nt, ask, "name", RESPOND_TO_MISSING_NAME);
-    nt_node_set_ref(nt, ask, "arguments", qargs);
-    int iff = nt_new_node(nt, "IfNode"), el = nt_new_node(nt, "ElseNode");
-    int yes = nt_new_node(nt, "StatementsNode"), no = nt_new_node(nt, "StatementsNode");
-    int tv = nt_new_node(nt, "TrueNode"), fv = nt_new_node(nt, "FalseNode");
-    nt_node_set_arr(nt, yes, "body", &tv, 1);
-    nt_node_set_arr(nt, no, "body", &fv, 1);
-    nt_node_set_ref(nt, iff, "predicate", ask);
-    nt_node_set_ref(nt, iff, "statements", yes);
-    nt_node_set_ref(nt, el, "statements", no);
-    nt_node_set_ref(nt, iff, "subsequent", el);
-    int qdef = disp_def_build(nt, -1, qname, 0, 0, 0, NULL, 0, iff), qp = nt_new_node(nt, "ParametersNode");
-    int preq = nt_new_node(nt, "RequiredParameterNode");
-    nt_node_set_str(nt, preq, "name", "__rtm_p");
-    nt_node_set_arr(nt, qp, "requireds", &preq, 1);
-    nt_node_set_ref(nt, qdef, "parameters", qp);
-    nt_node_set_int(nt, qdef, "runs_from", id + 1);   /* (its body runs at the capture) */
-    int qs = synth_def_scope(c, k, qname, qdef, run);
-    LocalVar *plv = scope_local(&c->scopes[qs], "__rtm_p");
-    if (plv) { lv_set_type(plv, TY_BOOL); plv->rbs_seeded = 1; }   /* (no call of the program passes it) */
-    /* the Method's target */
-    int wdef = disp_def_build(nt, -1, wname, 0, -1, 1, NULL, 0, disp_method_missing_call(nt, sym, -1, 1, MM_WHY_NONE));
-    nt_node_set_int(nt, wdef, "runs_from", id + 1);   /* (its body runs where the Method is called: past the capture) */
-    nt_node_set_str(nt, wdef, "bam_sym", sym);   /* its #name and #original_name */
-    nt_node_set_int(nt, wdef, "mm_test", qs + 1);
-    nt_node_set_int(nt, wdef, "bam_owner_ci", k + 1);   /* its #owner */
-    int ws = synth_def_scope(c, k, wname, wdef, run), mmi = call_target(c, id, k, METHOD_MISSING_NAME, CT_METHODS, NULL);
-    nt_node_set_int(nt, id, "mm_target", ws + 1);
-    /* (a forwarder of its block, inlined where what it hands the block to
-       is, as the yield marking before this pass decided for the others) */
-    { c->scopes[ws].yields = c->scopes[mmi].yields; comp_touch_scope(c->scopes[ws].idx); }
+    nt_node_set_int(nt, id, "mm_target", mm_capture_wrapper(c, id, k, sym, sc) + 1);
   }
   free(calls);
   return changed;

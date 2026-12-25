@@ -8444,6 +8444,14 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
   }
   TyKind rt = infer_type(c, recv);
   if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
+  /* (a boxed value's capture behind its instance_of? test: the class's method_missing wrapper,
+     desugar_missing_method_obj) */
+  if (rt == TY_POLY && nt_int(nt, node, "mm_target", 0) > 0) {
+    int mw = cplan_capture_missing(c, node);
+    if (mw >= 0 && cls) *cls = c->scopes[mw].class_id;
+    if (mw >= 0 && sg) *sg = 0;
+    return mw;
+  }
   /* Klass.method(:cmeth) / Module.method(:mf): the class-side method */
   if (rt == TY_CLASS && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
     /* `Outer::Mod.method(:m)` names the class by its last segment, as every

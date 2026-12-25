@@ -4809,6 +4809,14 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
       return 1;
     }
+    /* (and a class's method_missing wrapper, which a capture on a boxed value takes behind its instance_of? test,
+       desugar_missing_method_obj: an instance of the class binds through it, unboxed) */
+    if (wk < 0 && recv >= 0 && !captured_name && mi >= 0 && cplan_capture_missing(c, id) >= 0 &&
+        c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__mm ", 5) &&
+        repr_of(c, recv).kind == RK_BOXED && !c->scopes[mi].is_cmethod) {
+      int mk = c->scopes[mi].class_id;
+      if (mk >= 0 && mk < c->nclasses && !c->classes[mk].is_value_type) { wk = mk; wpt = ty_object(mk); }
+    }
     if (wk >= 0) {
       int t = ++g_tmp, n0 = g_argov.n;
       buf_printf(b, "({ sp_RbVal _t%d = ", t);

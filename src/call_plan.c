@@ -1736,7 +1736,7 @@ CplanIOArms cplan_io_arms(Compiler *c, int id, const char *name, CplanIOUse use)
   if (!count) return a;
   /* A call binds as it calls. A question about another name (respond_to?)
      asks what is reachable where it runs. */
-  const char *own[2];
+  const char *own[CALL_NAMES_MAX];
   int calls = 0, no = id >= 0 ? call_node_names(c, id, own) : 0;
   for (int q = 0; q < no; q++) calls |= own[q] && sp_streq(own[q], name);
   unsigned flags = id >= 0 && !calls ? CT_REACH : 0;
@@ -5257,7 +5257,7 @@ const char *call_node_own_name(const NodeTable *nt, int id) {
   }
   return nt_str(nt, id, "name");
 }
-int call_node_names(Compiler *c, int id, const char *out[2]) {
+int call_node_names(Compiler *c, int id, const char *out[CALL_NAMES_MAX]) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, id);
   int n = 0;
@@ -5273,6 +5273,8 @@ int call_node_names(Compiler *c, int id, const char *out[2]) {
     if (s && s->name && !comp_super_shadow(c, s))
       out[n++] = comp_super_name(c, comp_super_parent(c, s->class_id, s->is_cmethod), s);
   }
+  /* (`x op= v` calls op on the value x holds) */
+  if (nt_is_op_write_kind(k)) out[n++] = nt_str(nt, id, "binary_operator");
   if (k == NK_CallNode && out[0] && is_method_object_maker(out[0])) {
     const char *sym = method_sym_arg(c, id);
     if (sym) out[n++] = sym;
@@ -5398,7 +5400,7 @@ static int ct_calls(Compiler *c, int id, const char *name) {
     const char *sent = is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
     return sent && sp_streq(sent, name);
   }
-  const char *nm[2];
+  const char *nm[CALL_NAMES_MAX];
   int n = call_node_names(c, id, nm);
   for (int i = 0; i < n; i++) if (nm[i] && sp_streq(nm[i], name)) return 1;
   return 0;
@@ -34575,7 +34577,7 @@ static void ver_named_facts(Compiler *c, VerNamedAsks *q, int demand) {
   ANameHash vc = { 0 }, rn = { 0 };
   for (int id = 0, n0 = nt->count; id < n0; id++) {   /* (the names bare calls name, and those VerNamedAsks.rn holds) */
     NodeKind k = nt_kind(nt, id);
-    const char *cn[2];
+    const char *cn[CALL_NAMES_MAX];
     int nn = call_node_names(c, id, cn), ac = 0, sym = k == NK_AliasMethodNode ? nt_ref(nt, id, "old_name") : k == NK_BlockArgumentNode ? nt_ref(nt, id, "expression") : -1;
     for (int i = 0; i < nn; i++) ver_anh_add(&rn, cn[i]);
     IcCall ib[16];
@@ -35454,7 +35456,7 @@ static void ver_need_capture_chain(Compiler *c, VerNeeds *o, int cls, int sg, co
 }
 void ver_entries_build(Compiler *c) {
   const NodeTable *nt = c->nt;
-  const char *names[2];
+  const char *names[CALL_NAMES_MAX];
   VerNeeds o = { NULL, 0, NULL, 0, NULL, 0, 0, NULL, 0, 0 };
   int *gc = NULL, ngc = 0, *ni = NULL, nni = 0;   /* (ni: a construction and the class it may build, by pairs, for new_init_none_note) */
   for (int s = 0; s < c->nscopes; s++) {   /* the later prepends' copies */

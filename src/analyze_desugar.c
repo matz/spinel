@@ -26445,10 +26445,12 @@ static void opw_spell_out(Compiler *c, NodeTable *nt, int id, int k) {
   nt_copy_loc(nt, rd, id);
   int bin = ast_call(nt, rd, op, ast_args(nt, &val, 1));
   nt_copy_loc(nt, bin, id);
+  nt_node_set_int(nt, bin, "op_write", 1);   /* (its answer goes back in v: dispatch_ret_over) */
   nt_node_set_type(nt, id, opw_vars[k].write);
   nt_node_set_ref(nt, id, "value", bin);
   comp_grow_node_arrays(c);
   comp_stamp_nodes_from(c, at, id);
+  cls_fact_same(c, rd, id);
   free(name);
 }
 /* `w **= 2` on a variable that holds an object of a class with no such operator is `w = w ** 2`, whose call the
@@ -26687,6 +26689,58 @@ int desugar_index_op_write_user(Compiler *c) {
     scope_local_intern(sc, vname);
     changed = 1;
   }
+  mtab_pop(c, mt_pass);
+  return changed;
+}
+
+/* Is `x op= v` made a call where x holds a t? An object's is, where x stays an object with what op answers: one of its
+   own class, or any (or nil) once types are settled. With another answer x is a box, whose op-write finds op by the
+   value's class at run time, so only an op with versions needs the call, which runs the one live there. An object of a
+   known class with neither op nor a method_missing raises where the call runs. A box holds no object of a class the
+   facts leave out of op-write id's, which hold what its slot held too. */
+static int vow_user_op(Compiler *c, int id, TyKind t, const char *op) {
+  if (ty_is_object(t)) {
+    int mi = call_target(c, -1, ty_object_class(t), op, CT_METHODS, NULL);
+    if (mi < 0) return call_target(c, -1, ty_object_class(t), METHOD_MISSING_NAME, CT_METHODS, NULL) < 0;
+    TyKind r = c->scopes[mi].ret;
+    if (r == t || (ty_is_object(r) && is_descendant(c, ty_object_class(r), ty_object_class(t)))) return 1;
+    return !g_infer_optimistic && (ty_is_object(r) || ty_is_nil_void_or_unknown(r) || c->scopes[mi].entry);
+  }
+  if (g_infer_optimistic) return 0;
+  for (int k = 0; t == TY_POLY && k < c->nclasses; k++) {
+    if (!c->classes[k].ctor_reachable || is_builtin_reopen(c->classes[k].name) || cls_fact_excludes(c, id, k)) continue;
+    int mi = call_target(c, -1, k, op, CT_METHODS, NULL);
+    if (mi >= 0 && c->scopes[mi].entry) return 1;
+  }
+  return 0;
+}
+/* ...the value the slot of op-write node id holds: for an instance variable under a boxed instance_eval receiver, in
+   any class it can be */
+static int vow_slot_user_op(Compiler *c, int id, const char *op) {
+  HolderRef h;
+  int cl[64], side, poly = 0;
+  int n = nt_kind(c->nt, id) == NK_InstanceVariableOperatorWriteNode ? ivar_node_classes(c, id, cl, 64, &side, &poly) : 0;
+  if (!poly) return holder_of_node(c, id, &h) && vow_user_op(c, id, h.r.as_ty, op);
+  for (int i = 0; i < n; i++)
+    if (holder_ivar_named(c, cl[i], nt_str(c->nt, id, "name"), side, &h) && vow_user_op(c, id, h.r.as_ty, op)) return 1;
+  return 0;
+}
+/* `x op= v` on a local, an instance or class variable or a global -> `x = x op v`, where x may hold an object of a class
+   of the program's (vow_user_op): the call then goes the way every call does, to the version live where it runs, with
+   its arguments, visibility and answer as any other's. A number, a String or an Array keeps its op-write. */
+int desugar_var_op_write_user(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0;
+  MtabMark mt_pass = mtab_mark(c);
+  for (int v = 0; v < OPW_NVARS; v++)
+    NT_FOREACH_KIND(nt, opw_vars[v].k, id) {
+      const char *op = nt_str(nt, id, "binary_operator");
+      if (!op || !nt_str(nt, id, "name") || nt_ref(nt, id, "value") < 0) continue;
+      mtab_push_in(c, id);
+      if (!vow_slot_user_op(c, id, op)) continue;
+      opw_spell_out(c, nt, id, v);
+      changed = 1;
+    }
   mtab_pop(c, mt_pass);
   return changed;
 }

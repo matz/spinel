@@ -1204,6 +1204,7 @@ int desugar_quant_callable_pattern(Compiler *c);
 int desugar_index_op_write_user(Compiler *c);
 int desugar_var_op_write_missing(Compiler *c);
 void spell_out_op_writes_for_missing(Compiler *c);
+int desugar_var_op_write_user(Compiler *c);
 int desugar_main_self_call(Compiler *c);
 int desugar_cmethod_cvar_reflection(Compiler *c);
 int desugar_builtin_enum_calls(Compiler *c);

@@ -26370,6 +26370,24 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
           if (mi >= 0) p = cmethod_eqq_value_local(c, mi);
           if (mi >= 0 && !p) rmi = mi;
         }
+        if (!p && rmi < 0 && !nt_is_const_ref_kind(ck)) {
+          /* (a pattern that may hold one of several classes or objects: a class value in a local or a call, a
+             union of objects; any program's === whose rest takes the subject may run) */
+          int pv = conds[j];
+          if (ck == NK_PinnedVariableNode || ck == NK_PinnedExpressionNode) pv = nt_ref(nt, pv, "expression");
+          TyKind wt = pv >= 0 ? infer_type(c, pv) : TY_UNKNOWN;
+          if (wt == TY_CLASS || wt == TY_POLY) {
+            int n = 0, *xs = comp_scopes_user_named(c, "===", &n);
+            for (int i = 0; i < n; i++) {
+              if (c->scopes[xs[i]].rest_idx != 0) continue;
+              *changed |= ch; ch = 0;
+              wbas_share_step(changed, any);
+              ch |= widen_eqq_rest_subject(c, xs[i], pred);
+            }
+            free(xs);
+          }
+          continue;
+        }
         if (!p) {
           if (rmi >= 0) {
             *changed |= ch; ch = 0;

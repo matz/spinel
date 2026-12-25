@@ -2074,6 +2074,27 @@ static int slot_note_range_float_end(Compiler *c, LocalVar *lv, TyKind t, int no
   comp_touch_scope(lv->owner);
   return 1;
 }
+static int widen_proc_required(Compiler *c, int body, int pn);
+/* Is lambda lam a pattern, or a part of one, that is called with the boxed
+   subject: any but an arm's own that codegen inlines? */
+static int pm_lambda_called(Compiler *c, int lam) {
+  const NodeTable *nt = c->nt;
+  const int *pm = comp_parent_map(c);
+  int at = lam, p = pm ? pm[lam] : -1;
+  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || nt_kind(nt, p) == NK_StatementsNode)) { at = p; p = pm[p]; }
+  if (p < 0) return 0;
+  switch (nt_kind(nt, p)) {
+  case NK_InNode: return nt_ref(nt, p, "pattern") == at && case_in_lambda_param(c, lam) < 0;
+  case NK_IfNode: case NK_UnlessNode:   /* (the pattern of a guarded arm) */
+    return nt_ref(nt, p, "statements") == at && pm[p] >= 0 && nt_kind(nt, pm[p]) == NK_InNode &&
+           nt_ref(nt, pm[p], "pattern") == p && case_in_lambda_param(c, lam) < 0;
+  case NK_MatchPredicateNode: case NK_MatchRequiredNode: return nt_ref(nt, p, "pattern") == at;
+  case NK_CapturePatternNode: return nt_ref(nt, p, "value") == at;
+  case NK_AssocNode: return pm[p] >= 0 && nt_kind(nt, pm[p]) == NK_HashPatternNode;
+  case NK_AlternationPatternNode: case NK_ArrayPatternNode: case NK_FindPatternNode: return 1;
+  default: return 0;
+  }
+}
 
 /* Both callers run this INSIDE infer_write_types, after its per-round reset of
    every non-param local to UNKNOWN -- so the sites here that type such a local
@@ -2085,6 +2106,8 @@ static int infer_case_pattern_locals(Compiler *c) {
   /* CaseMatchNode: `case X; in PATTERN; ...` -- infer locals bound by pattern.
      Handles: bare LV (`in x`), guard (`in x if cond`), capture (`in P => x`),
      and array patterns (`in [first, *rest]` / `in Array(head, *tail)`). */
+  NT_FOREACH_KIND(nt, NK_LambdaNode, lam)
+    if (pm_lambda_called(c, lam)) changed |= widen_proc_required(c, a_proc_body(c, lam), a_proc_params_node(c, lam));
   NT_FOREACH_KIND(nt, NK_CaseMatchNode, id) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0) continue;

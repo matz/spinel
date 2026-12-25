@@ -6047,6 +6047,7 @@ static void emit_pm_pin_check(Compiler *c, PmCx *px, int ex, int t, TyKind pt, B
   }
   emit_pm_eq(c, t, pt, ex, b);
 }
+static void emit_when_boxed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b);
 static int emit_pm_cond_subj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, int subj, Buf *b);
 static int emit_pm_cond(Compiler *c, PmCx *px, int pat, int t, TyKind pt, Buf *b) {
   return emit_pm_cond_subj(c, px, pat, t, pt, -1, b);
@@ -6063,6 +6064,8 @@ static int emit_pm_cond_subj(Compiler *c, PmCx *px, int pat, int t, TyKind pt, i
     if (body < 0) break;
     pat = body;
   }
+  /* a lambda is called with the subject (an arm's own may be inlined ahead of here) */
+  if (pat >= 0 && nt_kind(c->nt, pat) == NK_LambdaNode) { emit_when_boxed_test(c, pat, t, pt, b); return 1; }
   return emit_class_condition(c, px, pat, NULL, t, pt, subj, b);
 }
 static int when_builtin_value_const(Compiler *c, int cond);
@@ -6490,8 +6493,8 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
               !((et2 == TY_STRING || ty_is_int_or_float(et2)) && sp_streq(cn2, "NilClass") &&
                 ty_matches_class(c, TY_NIL, cn2, ck2, 0) == 1))
             class_mismatch = 1;
-        } else if (subtree_has_side_effect(c, pn2)) {
-          prior_effect = 1;
+        } else if (subtree_has_side_effect(c, pn2) || nt_subtree_has_kind(nt, pn2, NK_LambdaNode)) {
+          prior_effect = 1;   /* (a lambda is called, and may raise for its arity alone) */
         }
       }
       if (class_mismatch) { buf_puts(b, "0"); return 1; }
@@ -9391,8 +9394,14 @@ static void emit_when_method_test(Compiler *c, int cond, int t, TyKind pt, Buf *
   buf_puts(b, inl ? "); })" : ")");
 }
 
+/* The subject `_t<t>` as a boxed value: nil where its flag says so (case_subject_oint) */
+static void emit_when_subject_boxed(Compiler *c, int t, TyKind pt, Buf *b) {
+  char s[32];
+  if (case_subject_oint(t, pt, s, sizeof s)) { buf_printf(b, "%s(%s)", oint_box(pt), s); return; }
+  snprintf(s, sizeof s, "_t%d", t);
+  if (pt == TY_POLY) buf_puts(b, s); else emit_boxed_text(c, pt, s, b);
+}
 static void emit_when_boxed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
-  char subjp[32]; snprintf(subjp, sizeof subjp, "_t%d", t);
   int tpw = ++g_tmp;
   /* The pattern is rooted on every path: it can be the only reference to
      a fresh value (`when Holder.new.pattern`), and the arm then allocates
@@ -9403,13 +9412,13 @@ static void emit_when_boxed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b
   if (when_boxed_has_user_arm(c, cond)) emit_when_boxed_user_arms(c, cond, t, pt, tpw, b);
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC", tpw, tpw);
   buf_printf(b, " ? sp_poly_truthy(sp_penum_call1((sp_Proc *)_t%d.v.p, ", tpw);
-  if (pt == TY_POLY) buf_puts(b, subjp); else emit_boxed_text(c, pt, subjp, b);
+  emit_when_subject_boxed(c, t, pt, b);
   /* Method#=== calls the method with the subject */
   buf_printf(b, ")) : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p"
                 " ? sp_poly_truthy((_sp_proc_poly_args[0] = ", tpw, tpw, tpw);
-  if (pt == TY_POLY) buf_puts(b, subjp); else emit_boxed_text(c, pt, subjp, b);
+  emit_when_subject_boxed(c, t, pt, b);
   buf_printf(b, ", sp_bm_call_boxed(_t%d.v.p, 1))) : sp_poly_case_eq_match(_t%d, ", tpw, tpw);
-  if (pt == TY_POLY) buf_puts(b, subjp); else emit_boxed_text(c, pt, subjp, b);
+  emit_when_subject_boxed(c, t, pt, b);
   buf_puts(b, "); })");
 }
 

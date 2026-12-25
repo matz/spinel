@@ -31,3 +31,24 @@ e = UeE.new
 p e.first(0)
 p e.take(0)
 p e.each_slice(2).class
+
+# A subclass that prepends Enumerable gets the builtin method back.
+class UeP
+  include Enumerable
+  def each; yield 1; yield 2; end
+  undef reduce
+  def run = reduce(0, :+)
+end
+class UePSub < UeP; prepend Enumerable; end
+p UePSub.new.run
+
+# The receiver and the arguments run before the call raises.
+class UeF
+  include Enumerable
+  def each; yield 1; yield 2; end
+  undef_method :first
+end
+def ue_make; puts "receiver"; UeF.new; end
+uf = UeF.new
+begin; uf.first(puts("argument") || 1); rescue NoMethodError => e; p e.name; end
+begin; ue_make.first; rescue NoMethodError => e; p e.name; end

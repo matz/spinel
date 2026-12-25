@@ -18450,13 +18450,19 @@ static int *demr_candidates(Compiler *c, NodeTable *nt, ANameHash **eun_out, int
   return cache.ids;
 }
 
-/* Does a subclass of class ci define a method of the name itself? A bare call in ci's methods may then run on
-   that subclass, where the name answers: the undef raise of the bare call does not take such a self. */
+/* Can a subclass of class ci answer the name? A bare call in ci's methods may run on that subclass: when the
+   subclass defines the name, or mixes in a module (`prepend Enumerable` gives the builtin back), the undef
+   raise of the bare call does not take such a self. */
 static int enum_sub_defines(Compiler *c, int ci, const char *name) {
   int nd = 0;
   const int *ds = comp_descendants(c, ci, &nd);
-  for (int i = 0; i < nd; i++)
-    if (!c->classes[ds[i]].unreferenced && call_target(c, -1, ds[i], name, CT_OWN, NULL) >= 0) return 1;
+  for (int i = 0; i < nd; i++) {
+    if (c->classes[ds[i]].unreferenced) continue;
+    if (call_target(c, -1, ds[i], name, CT_OWN, NULL) >= 0) return 1;
+    int nm = 0; const LrMixin *mx = elab_class_mixins(c, ds[i], &nm);
+    for (int j = 0; j < nm; j++)
+      if (mx[j].kind == LR_INCLUDE || mx[j].kind == LR_PREPEND) return 1;
+  }
   return 0;
 }
 

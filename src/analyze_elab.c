@@ -32964,7 +32964,7 @@ static void lr_check_name(Compiler *c, ClassInfo *k, int cls, int sg, const char
     now[LR_SF_VIS] = v ? v : (!sg && mf) || lr_kin_name(name, sg) ? SP_VIS_PRIVATE : SP_VIS_PUBLIC;
   }
   const char *old = NULL;
-  for (int i = 0; i < k->naliases; i++) if (k->alias_sg[i] == sg && sp_streq(k->alias_new[i], name)) old = k->alias_old[i];
+  for (int i = 0; i < k->naliases; i++) if (!!k->alias_sg[i] == sg && sp_streq(k->alias_new[i], name)) old = k->alias_old[i];
   now[LR_SF_ALIAS] = old != NULL;
   if (s && cls >= 0) {
     rec[LR_SF_READER] = s->reader; rec[LR_SF_WRITER] = s->writer; rec[LR_SF_UNDEF] = s->undef && !sg;
@@ -33007,7 +33007,7 @@ void elab_check_surface(Compiler *c) {
       for (int f = cls >= 0 ? 0 : LR_SF_ALIAS; f < LR_SF_N; f++)
         for (int i = 0; i < ln[f]; i++) {
           const Scope *sc = f == LR_SF_COPY ? &c->scopes[i] : NULL;
-          if ((f == LR_SF_ALIAS && k->alias_sg[i] != sg) || (sc && !(sc->is_module_function && sc->class_id == cls))) continue;
+          if ((f == LR_SF_ALIAS && !!k->alias_sg[i] != sg) || (sc && !(sc->is_module_function && sc->class_id == cls))) continue;
           char nm[256];
           snprintf(nm, sizeof nm, "%s%s", f == LR_SF_COPY ? sc->name : ls[f][i], f == LR_SF_WRITER ? "=" : "");
           const LrHist *h = lr_hist(r, cls, sg, nm, 0);

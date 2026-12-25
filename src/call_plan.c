@@ -13498,7 +13498,6 @@ static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCa
   }
 }
 /* See call_plan.h. */
-/* See call_plan.h. */
 int cplan_word_on_inherited(Compiler *c, int cls, const char *nm) {
   ClassInfo *k = &c->classes[cls];
   int word = 0;
@@ -13536,6 +13535,14 @@ int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWor
   mtab_leave(c);
   return n;
 }
+/* See call_plan.h. */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm) {
+  const ClassInfo *k = &c->classes[cls];
+  for (int a = 0; a < k->naliases; a++)
+    if (k->alias_sg && k->alias_sg[a] == 2 && sp_streq(k->alias_new[a], nm)) return 1;
+  return 0;
+}
+/* See call_plan.h. */
 void cplan_list_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud) {
   mtab_enter(c);
   if (side & CT_CMETHOD) list_cmethod_candidates(c, cls, side, fn, ud);

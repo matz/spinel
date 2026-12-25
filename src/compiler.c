@@ -3599,6 +3599,8 @@ static void cmc_def_populate(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) {
     int p = c->classes[k].parent;
     if (p >= 0 && p < c->nclasses && p != k) cmc_acc_mask[p] |= 4u;
+    /* (a reopened builtin answers too for the classes under a builtin it is above, chain_lookup_core_above) */
+    if (c->classes[k].core_slot >= 0) cmc_acc_mask[k] |= 4u;
   }
 }
 /* (is_cm is 0 the instance side, 1 the class side, 2 a capture's, 3 and 4
@@ -3707,6 +3709,20 @@ static int chain_lookup_alias_pf(Compiler *c, int class_id, const char *name, in
   if (m < 0 || !c->scopes[m].pf_clone || !c->scopes[m].name || sp_streq(c->scopes[m].name, base)) return -1;
   return c->scopes[m].pf_clone - 1;
 }
+int class_builtin_parent(Compiler *c, int cid);   /* codegen.c */
+/* The method `name` that a program reopening of a builtin ancestor of root's builtin superclass holds, in CRuby's
+   lookup order, its class into *dc; -1 for none. A reopening that is a class of root's own chain was asked already. */
+static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
+  if (comp_class_is_module(c, &c->classes[root]) || c->classes[root].core_slot >= 0) return -1;
+  const char *bn = builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
+  for (int i = 0; bn && (a = builtin_ancestor_at(bn, i)); i++) {
+    int k = comp_core_class(c, builtin_core_class_slot(a));
+    if (k < 0 || k == root) continue;
+    int m = sm_lookup(c, k, name, 0);
+    if (m >= 0) { IMEMO_DEP_SCOPE(m); *dc = k; return m; }
+  }
+  return -1;
+}
 static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def_class, int is_cm, int j) {
   int sid = -1;
   if (class_id >= 0 && class_id < c->nclasses) {
@@ -3742,10 +3758,15 @@ static int chain_lookup_at(Compiler *c, int class_id, const char *name, int *def
   /* an alias that captured a builtin's method names no method of the
      program's, whatever the class defines of that name later */
   if (bi && !sp_streq(rn, name)) start = -1;
+  int root = -1;
   for (int cid = start; cid >= 0; cid = c->classes[cid].parent) {
     int m = sm_lookup(c, cid, rn, is_cm);
     if (m >= 0) { IMEMO_DEP_SCOPE(m); mi = m; dc = cid; break; }
+    root = cid;
   }
+  /* (past the chain's root, the builtin classes and modules its builtin superclass descends from: the program's
+     reopening of one, `class Exception; def m` above `class E < RuntimeError`, holds the instance methods it adds) */
+  if (mi < 0 && root >= 0 && is_cm == 0 && !bi) mi = chain_lookup_core_above(c, root, rn, &dc);
   /* A class-side alias of an inherited method resumes at the ancestor that
      owned it, but the receiver's own copy of that body (one made for a class
      below, which runs it with that class as self) is the same method */

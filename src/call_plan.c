@@ -13795,6 +13795,29 @@ int cplan_list_omits(Compiler *c, int id, int cls, unsigned side, const char *na
    an alias resumes at an ancestor, and the walk is up the parents), so only those scopes are asked, in the order every
    scope was. The names are noted after the walk, outside the question's bracket: the reader's own reads stay its own. */
 static int scope_id_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int scope_ids_uniq(int *v, int n) {
+  int w = 0;
+  for (int i = 0; i < n; i++) if (!w || v[w - 1] != v[i]) v[w++] = v[i];
+  return w;
+}
+/* The program classes that reopen a builtin class or module of the builtin ancestry cls's chain goes on in (its
+   root's builtin superclass, from the core table), into a new array of *n entries, which the caller frees. */
+static int *chain_core_reopenings(Compiler *c, int cls, int *n) {
+  int *out = sp_xmalloc(sizeof(int) * 64), cnt = 0;
+  const char *bn = cls >= 0 && cls < c->nclasses && !comp_class_is_module(c, &c->classes[cls])
+                   ? builtin_class_name_of_id(class_builtin_parent(c, cls)) : NULL;
+  const char *a;
+  for (int i = 0; bn && cnt < 64 && (a = builtin_ancestor_at(bn, i)); i++) {
+    int k = comp_core_class(c, builtin_core_class_slot(a));
+    if (k < 0 || k == cls) continue;
+    int dup = 0;
+    for (int j = 0; j < cnt; j++) dup |= out[j] == k;
+    for (int p = cls; p >= 0 && !dup; p = c->classes[p].parent) dup |= p == k;
+    if (!dup) out[cnt++] = k;
+  }
+  *n = cnt;
+  return out;
+}
 void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
   int ncand = 0, nown = 0, *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1)), *own = cand;
   /* (the scopes of the top level and of the class and its ancestors, in scope order) */
@@ -13804,7 +13827,19 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
     ncand += nk;
     free(ks);
   }
+  /* (and the program's reopenings of the builtin classes and modules the chain goes on in: `class Exception; def m`
+     or `module Enumerable; prepend H; end` above `class E < RuntimeError`, which no parent link names) */
+  int ncore = 0, *core = chain_core_reopenings(c, cls, &ncore);
+  for (int i = 0; i < ncore; i++) {
+    int nk = 0, *ks = comp_class_scopes(c, core[i], &nk);
+    cand = sp_xrealloc(cand, sizeof(int) * (size_t)(ncand + nk + 1));
+    memcpy(cand + ncand, ks, sizeof(int) * (size_t)nk);
+    ncand += nk;
+    free(ks);
+  }
+  own = cand;
   qsort(cand, (size_t)ncand, sizeof *cand, scope_id_cmp);
+  ncand = scope_ids_uniq(cand, ncand);
   mtab_enter(c);
   for (int q = 0; q < ncand; q++) {
     int s = cand[q];

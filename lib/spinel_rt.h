@@ -3651,7 +3651,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -10367,8 +10367,8 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
-       mark, and frozen already, as the typed Regexp#frozen? answers) */
-    if (v.cls_id == SP_BUILTIN_REGEX) return v;
+       mark: its own field says so) */
+    if (v.cls_id == SP_BUILTIN_REGEX) { sp_re_freeze((mrb_regexp_pattern *)v.v.p); return v; }
     /* (a foreign pointer is C's own memory, with no header either) */
     if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
     if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
@@ -10401,8 +10401,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
-  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): its own field, as the typed Regexp#frozen? */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return sp_re_frozen((const mrb_regexp_pattern *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;

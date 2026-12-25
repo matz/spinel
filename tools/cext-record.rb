@@ -106,6 +106,15 @@ module CextRecord
   # function of the API errs on the slow side), opens it: a value from the
   # C may then be anything. tools/cext-host-api-check.rb lists the
   # functions the headers declare that are on neither list.
+  #
+  # Two sources need no rule of their own. A function pointer the extension
+  # hands to the API (a method, an rb_block_call or rb_ensure callback) is
+  # its own C, whose calls of the API are among the symbols read here. A
+  # library linked without its source cannot call the API: the import probe
+  # links the extension's objects with the libraries alone, so a Ruby symbol
+  # such a library referenced would be undefined there; what it makes
+  # reaches Ruby only through the extension's own calls, which are on the
+  # lists.
   HOST_CLOSED_API = %w[
     rb_absint_size rb_apply rb_ary_delete rb_ary_entry rb_ary_new rb_ary_new_capa rb_ary_new_from_args
     rb_ary_new_from_values rb_ary_pop rb_ary_push rb_ary_store rb_ary_subseq rb_ascii8bit_encindex

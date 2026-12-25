@@ -492,6 +492,12 @@ void desugar_cext_decls(Compiler *c) {
   }
   if (c->n_cext_extensions) comp_grow_node_arrays(c);
 }
+int cext_host_closed(const Compiler *c) {
+  if (!c->n_cext_extensions) return 0;
+  for (int e = 0; e < c->n_cext_extensions; e++)
+    if (!c->cext_extensions[e].host_known || !c->cext_extensions[e].host_closed) return 0;
+  return 1;
+}
 int cext_scope(const Compiler *c, int mi) {
   return c->n_cext_extensions && mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
     nt_int(c->nt, c->scopes[mi].def_node, "cext_extension", 0) != 0;

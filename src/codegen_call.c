@@ -15067,6 +15067,11 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
       emit_voided_operands(c, recv, argv[0], 0, b);
       return 1;
     }
+    /* a number or a Symbol === a value of any other kind is its == */
+    if ((ty_is_int_or_float(rt) || rt == TY_BIGINT || rt == TY_SYMBOL) && (!fa || fa == 5 || fa == 6 || fa == 7) && !ty_is_unknown_or_void(a0)) {
+      emit_poly_cmp_ordered(c, "sp_poly_eq", recv, argv[0], b);
+      return 1;
+    }
   }
 
   CplanValueEq op = argc == 1 ? cplan_value_equality(c, id, rt, name) : CVE_NONE;
@@ -15988,6 +15993,16 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     if (recv >= 0 && ((rt == TY_CLASS && value_never_a_class(c, argv[0])) ||
                       (a0 == TY_CLASS && value_never_a_class(c, recv))) && !class_compare_overridden(c, id)) {
       emit_voided_operands(c, recv, argv[0], eq ? 0 : 1, b);
+      return 1;
+    }
+    /* a number, a String, a Symbol or a Proc against any other kind of value (a
+       Time, a Regexp, a Proc, an exception): compared boxed, where a number
+       hands the question to an operand whose class defines == */
+    if (recv >= 0 && (ty_is_int_or_float(rt) || rt == TY_BIGINT || rt == TY_STRING || rt == TY_SYMBOL || rt == TY_PROC) &&
+        !ty_is_unknown_or_void(a0)) {
+      buf_printf(b, "((sp_bool)%s", eq ? "" : "!");
+      emit_poly_cmp_ordered(c, "sp_poly_eq", recv, argv[0], b);
+      buf_puts(b, ")");
       return 1;
     }
     unsupported(c, id, "equality");

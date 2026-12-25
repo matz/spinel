@@ -1,7 +1,7 @@
-# spinel: reject-define-method-name
+# spinel: reject-unsupported
 # The class's state is searched for a literal whose class the program gives a
 # to_str and an == that changes the String it is compared with: Ruby defines
-# title_b.
+# title_b. The search is refused, ahead of the name define_method cannot read.
 class Integer
   def to_str = "z"
 

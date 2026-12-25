@@ -44596,7 +44596,13 @@ static void mark_nullable_int_locals(Compiler *c) {
     /* `for x in a` takes an element as `a.each { |x| }` does: a nil one of an Integer or Float Array is x's */
     NT_FOREACH_KIND(nt, NK_ForNode, id) {
       int idx = nt_ref(nt, id, "index"), coll = nt_ref(nt, id, "collection");
-      if (idx < 0 || coll < 0 || nt_kind(nt, idx) == NK_MultiTargetNode) continue;
+      if (idx < 0 || coll < 0) continue;
+      /* (the first variable of `for x, y in a` takes the element) */
+      if (nt_kind(nt, idx) == NK_MultiTargetNode) {
+        int ln = 0; const int *lefts = nt_arr(nt, idx, "lefts", &ln);
+        if (ln < 1) continue;
+        idx = lefts[0];
+      }
       const char *nm = nt_str(nt, idx, "name");
       Scope *fsc = nm ? comp_scope_of(c, idx) : NULL;
       LocalVar *lv = fsc ? scope_local(fsc, nm) : NULL;

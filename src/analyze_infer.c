@@ -664,12 +664,12 @@ int call_block_reaches_no_method_missing(Compiler *c, int id) {
   if (nt_int(nt, id, "mm_split", 0)) return 1;
   /* (a method_missing of a class the receiver may be, or of a builtin's reopening, may take the block: where
      the receiver's classes are not known, any class's. Not a block that is nil at each call: none goes to a
-     method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on) */
-  if (an_fwd_block_always_nil(c, id)) return 1;
+     method_missing either, as `def s(o, m, *a, &b) = o.__send__(m, *a, &b)` called without one hands on; asked
+     last, for it reads every call and super that enters the method) */
   const ClsSet *set = cls_fact_node(c, nt_int(nt, recv, "fact_like", 0) ? (int)nt_int(nt, recv, "fact_like", 0) - 1 : recv);
   for (int k = 0; k < c->nclasses; k++) {
     if (set && !set->all && !cls_set_has(set, k) && c->classes[k].core_slot < 0) continue;
-    if (cplan_has_method_missing(c, id, k, 0)) return 0;
+    if (cplan_has_method_missing(c, id, k, 0)) return an_fwd_block_always_nil(c, id);
   }
   return 1;
 }
@@ -9214,7 +9214,9 @@ static int infer_int_float_recv_call(Compiler *c, int id, const NodeTable *nt, c
     if (sp_streq(name, "clamp")) {
       if (argc == 2) {
         TyKind b0 = infer_type(c, argv[0]), b1 = infer_type(c, argv[1]);
-        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY) { *out = TY_POLY; return 1; }
+        /* (a Bignum or Rational bound too: the boxed clamp answers it, emit_op_int_clamp) */
+        if (b0 == TY_FLOAT || b1 == TY_FLOAT || b0 == TY_POLY || b1 == TY_POLY || b0 == TY_BIGINT || b1 == TY_BIGINT ||
+            b0 == TY_RATIONAL || b1 == TY_RATIONAL) { *out = TY_POLY; return 1; }
       }
       { *out = TY_INT; return 1; }
     }

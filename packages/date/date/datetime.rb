@@ -165,7 +165,14 @@ class DateTime < Date
 
   private def _plus_fraction(r)
     whole, partial = (r * 86400).divmod(1)
-    carry, fraction = (@sec_fraction + partial).divmod(1)
+    remaining = 1 - @sec_fraction
+    if partial >= remaining
+      carry = 1
+      fraction = partial - remaining
+    else
+      carry = 0
+      fraction = @sec_fraction + partial
+    end
     day_carry, seconds = (@hour * 3600 + @min * 60 + @sec + whole + carry).divmod(86400)
     h, seconds = seconds.divmod(3600)
     m, s = seconds.divmod(60)

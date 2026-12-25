@@ -14701,7 +14701,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    if (hop_rest) {
+    int open = is_toproc || hop_rest ? 0 : sym_block_open(c, id);
+    if (open >= 2 && sym_block_arms(c, id, NULL, sym, 1, open)) npar = 0;
+    else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
       int rp = nt_new_node(nt, "RestParameterNode");
@@ -14781,6 +14783,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       LocalVar *lv = scope_local_intern(sc2, pn[k]);
       if (lv) lv->is_block_param = 1;
     }
+    if (!is_toproc) nt_node_set_int(nt, nt_ref(nt, id, "block"), "stp_arity", 1);
     if (sc2 && is_toproc) {
       char rn[64];
       snprintf(rn, sizeof rn, "__svp_r_%s", comp_node_tag(c, id));
@@ -16712,6 +16715,8 @@ static int demr_gets_default_proc(Compiler *c, DemrPass *ctx, const LocalVar *lv
   }
   return lv->gets_default_proc;
 }
+static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, const char *nm,
+                                        DemrRecvTy *rty, DemrPass *ctx, int *changed);
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -17175,7 +17180,14 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     }
   }
 
-  /* 3. Post-`self.` rewrites dispatched by first character of the method name. */
+  /* 3. The rewrites that run after it. */
+  return desugar_enum_named_call_rest(c, id, nt, nm, rty, ctx, changed);
+}
+
+/* desugar_enum_named_call's rewrites past the `self.` receiver drop,
+   dispatched by the first character of the method name. */
+static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, const char *nm,
+                                        DemrRecvTy *rty, DemrPass *ctx, int *changed) {
   switch (nm[0]) {
   case '[':
     /* Hash[k: v, ...] with a keyword-hash argument IS the hash literal */
@@ -19168,6 +19180,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* The no-each rewrite retains the original call only for its
        result type. Its receiver already performs the missing dispatch. */
     if (nt_int(nt, id, "ene_kept", 0)) continue;
+    /* (left whole for its own lowering, which a `to_a` put before the walk would hide it from) */
+    if (sbwi_waits(c, id, n0)) continue;
     mtab_pop(c, mt_pass);
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
@@ -59704,6 +59718,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_sym_to_proc_call", lower_row_once(c, LW_SYM_TO_PROC_CALL));         /* :m.to_proc.call(r, a) -> r.m(a) */
     ch |= AN_PASS("desugar_reduce_method_symbol", desugar_reduce_method_symbol(c));     /* reduce(:gcd) -> reduce { |a,x| a.gcd(x) } */
     ch |= AN_PASS("desugar_unused_block_arg", desugar_unused_block_arg(c));         /* a.size(&b) -> a.size */
+    ch |= AN_PASS("desugar_open_sym_block", desugar_open_sym_block(c));                 /* m(&:+) -> m { |*r| r[0] + r[1] } */
     ch |= AN_PASS("desugar_symbol_var_block_arg", desugar_symbol_var_block_arg(c));     /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
     ch |= AN_PASS("desugar_poly_symbol_block_arg", desugar_poly_symbol_block_arg(c));    /* m(&poly) -> each literal Symbol its own proc */
     ch |= AN_PASS("desugar_poly_symbol_to_proc", desugar_poly_symbol_to_proc(c));    /* poly.to_proc -> a Symbol's lambda or its own to_proc */

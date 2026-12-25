@@ -9783,13 +9783,10 @@ static int bam_self_is_oint(Scope *m) {
   LocalVar *rv = m->pnames && m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
   return rv && rv->type == TY_INT && slot_is_oint(rv);
 }
-int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, size_t sigcap,
-                                 int *out_fixed, int *out_rest, int *out_ret) {
-  if (sigcap) out_sig[0] = 0;
-  *out_fixed = 0;
-  *out_rest = 0;
-  if (out_ret) *out_ret = 0;   /* SP_BM_RET_INT */
-  if (mi < 0) return 0;
+/* What both cast ABIs ask of a target first: the return is a boxable kind
+   (stamped in *out_ret) and every C parameter past the receiver's is a fixed
+   positional. Answers how many there are, the first at *out_start, or -1. */
+static int method_abi_fixed_params(Compiler *c, int mi, int recv_bound, int *out_start, int *out_ret) {
   Scope *m = &c->scopes[mi];
   /* A synthesized __bam_ wrapper declares its bound receiver as its first
      parameter; the poly path passes that receiver in the leading self slot,
@@ -9804,22 +9801,22 @@ int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, si
   int pstart = (is_bam && recv_bound && m->nparams > 0) ? 1 : 0;
   /* both casts pass that receiver as `void *`; an Integer one holding its nil
      is an sp_oint, two registers, and only the thunk passes it as one */
-  if (pstart && bam_self_is_oint(m)) return 0;
+  if (pstart && bam_self_is_oint(m)) return -1;
   /* (a reopening of Object takes self boxed, which the raw self slot is not) */
-  if (recv_bound && repr_self_boxed(c, mi)) return 0;
-  if (!method_bm_ret_kind(c, m, out_ret)) return 0;
+  if (recv_bound && repr_self_boxed(c, mi)) return -1;
+  if (!method_bm_ret_kind(c, m, out_ret)) return -1;
   /* An explicit `&blk` adds a trailing sp_Proc* C parameter the legacy cast
      does not supply, so the callee would read garbage for it. */
-  if (m->blk_param && m->blk_param[0] && !m->yields) return 0;
+  if (m->blk_param && m->blk_param[0] && !m->yields) return -1;
   /* A class method whose C signature leads with `sp_Class _sp_cls` because a
      descendant exists and the body reads self/name (cmethod_takes_self_cls)
      would take the first real argument as that class -- every argument shifts
      by one. The poly Method path passes no such leading argument (#4395). */
-  if (cmethod_takes_self_cls(c, m)) return 0;
+  if (cmethod_takes_self_cls(c, m)) return -1;
   /* A keyword-rest or post-rest parameter changes the arity the C signature
      reads: a call passing fewer args than the signature has leaves the callee
      reading an undefined register instead of raising. */
-  if (m->kwrest_idx >= 0 || m->npost_rest > 0) return 0;
+  if (m->kwrest_idx >= 0 || m->npost_rest > 0) return -1;
   /* A rest parameter's C slot is ONE sp_PolyArray*, not one sp_int per
      call-site argument: the callee signature has an extra trailing pointer
      the legacy cast cannot supply. Even when the body never reads the rest
@@ -9830,11 +9827,24 @@ int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, si
      would require dispatching on the target's fixed arity at run time, which
      the static cast cannot do, so decline every rest parameter (named or
      anonymous). */
-  if (m->rest_idx >= 0) return 0;
+  if (m->rest_idx >= 0) return -1;
   /* Any keyword parameter (optional or required) is matched by name in
      CRuby; the positional legacy ABI would feed it a positional argument
      or nothing. */
-  if (method_def_has_keywords(c, m)) return 0;
+  if (method_def_has_keywords(c, m)) return -1;
+  *out_start = pstart;
+  return m->nparams - pstart;
+}
+int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, size_t sigcap,
+                                 int *out_fixed, int *out_rest, int *out_ret) {
+  if (sigcap) out_sig[0] = 0;
+  *out_fixed = 0;
+  *out_rest = 0;
+  if (out_ret) *out_ret = 0;   /* SP_BM_RET_INT */
+  if (mi < 0) return 0;
+  int pstart, nfixed = method_abi_fixed_params(c, mi, recv_bound, &pstart, out_ret);
+  if (nfixed < 0) return 0;
+  Scope *m = &c->scopes[mi];
   /* Classify every fixed parameter against the sp_int register the legacy
      cast writes. All-scalar (int/bool/symbol/nil/untyped) and all-pointer
      (heap object / Proc) targets are each safe for a matching argument list;
@@ -9847,7 +9857,6 @@ int method_legacy_int_abi(Compiler *c, int mi, int recv_bound, char *out_sig, si
   /* The fixed positional C slots: every parameter. A rest parameter always
      declined above, so none reaches here and the trailing rest pointer the
      cast cannot supply is never a factor. */
-  int nfixed = m->nparams - pstart;
   if (nfixed > 62) return 0;   /* no room in the signature */
   int off = 0;
   /* eight chars per token; see abi_sig_token */
@@ -9886,24 +9895,13 @@ int method_poly_abi(Compiler *c, int mi, int recv_bound, int *out_fixed, int *ou
   *out_fixed = 0;
   if (out_ret) *out_ret = 0;
   if (mi < 0) return 0;
-  Scope *m = &c->scopes[mi];
-  int is_bam = bam_is_wrapper(c, mi);
-  int pstart = (is_bam && recv_bound && m->nparams > 0) ? 1 : 0;
-  /* both casts pass that receiver as `void *`; an Integer one holding its nil
-     is an sp_oint, two registers, and only the thunk passes it as one */
-  if (pstart && bam_self_is_oint(m)) return 0;
-  if (recv_bound && repr_self_boxed(c, mi)) return 0;   /* (as method_legacy_int_abi) */
   /* the return may be any boxable kind, not only sp_RbVal: promote leaves a
      bool/Symbol/typed-array/user-object return un-widened over boxed
      parameters (optcarrot's poke_* family), and each such kind has its cast
      and box arm in the callers, exactly as on the legacy side */
-  if (!method_bm_ret_kind(c, m, out_ret)) return 0;
-  if (m->blk_param && m->blk_param[0] && !m->yields) return 0;
-  if (cmethod_takes_self_cls(c, m)) return 0;
-  if (m->kwrest_idx >= 0 || m->npost_rest > 0) return 0;
-  if (m->rest_idx >= 0) return 0;
-  if (method_def_has_keywords(c, m)) return 0;
-  int nfixed = m->nparams - pstart;
+  int pstart, nfixed = method_abi_fixed_params(c, mi, recv_bound, &pstart, out_ret);
+  if (nfixed < 0) return 0;
+  Scope *m = &c->scopes[mi];
   if (nfixed > SP_PROC_ARG_SLOTS) return 0;   /* the boxed slots the side channel carries */
   for (int k = pstart; k < pstart + nfixed; k++) {
     if (!m->pnames || !m->pnames[k]) return 0;
@@ -23701,8 +23699,8 @@ static int emit_range_initialize(Compiler *c, int id, int recv, TyKind rt, int a
                                              !an_user_defines_method(c, "initialize")))) return 0;
   if (nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK)) return 0;
   int t = ++g_tmp, x[3];
-  buf_printf(b, "({ sp_RbVal _t%d = ", t); emit_boxed(c, recv, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, recv, t, " ", b);
   for (int i = 0; i < 3; i++) {
     x[i] = ++g_tmp;
     buf_printf(b, "sp_RbVal _t%d = ", x[i]);
@@ -25125,9 +25123,7 @@ static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, c
      the token there): the test runs where its message is made. */
   int tv = ++g_tmp;
   Buf head; memset(&head, 0, sizeof head);
-  buf_printf(&head, "sp_RbVal _t%d = ", tv);
-  emit_boxed(c, recv, &head);
-  buf_printf(&head, "; SP_GC_ROOT_RBVAL(_t%d); ", tv);
+  emit_root_boxed_node(c, recv, tv, " ", &head);
   if (program_has_arysub(c)) buf_printf(&head, "if (sp_bsub_cls_of(_t%d) < 0) ", tv);
   /* (a count CRuby's method of the class does not take is its ArgumentError, written `Class=expected`: where the
      operands run nothing, as a literal's or a local's, so that raising ahead of them leaves nothing unrun) */

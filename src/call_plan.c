@@ -30637,9 +30637,8 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
   return out;
 }
 
-/* Does module `em` reach `mod` through any chain of included or prepended
-   modules (cycle-safe, no fixed depth truncation)? */
-static int cplan_mod_reaches(Compiler *c, int em, int mod) {
+/* See call_plan.h. */
+int cplan_mod_reaches(Compiler *c, int em, int mod) {
   if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
   if (em == mod) return 1;
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);

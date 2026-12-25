@@ -1108,7 +1108,7 @@ static int builtin_call_keeps_objects(Compiler *c, int id) {
         !(is_aref_name(nm) ? !prog_has_hash_default_block(c) : str_in(nm, LOOKUP))) return 0;
   }
   else if (!ty_runs_no_code(rt) || (ty_is_array(rt) && !bop_name_has_reader(nm, BOP_READ_ARRAY_INTACT))) return 0;
-  if (call_target(c, id, -1, nm, CT_TOP, NULL) >= 0 || any_class_defines(c, nm)) return 0;
+  if (cplan_has_method(c, id, -1, nm, CT_TOP) || any_class_defines(c, nm)) return 0;
   int ac;
   const int *av = nt_call_args(nt, id, &ac);
   for (int i = 0; i < ac; i++)
@@ -8118,35 +8118,6 @@ int builtin_reopen_includes_module(Compiler *c, int mod) {
   }
   return 0;
 }
-/* Does module `em` reach `mod` through any chain of included or prepended
-   modules (cycle-safe, no fixed depth cap)? */
-static int mod_closure_reaches(Compiler *c, int em, int mod) {
-  if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
-  if (em == mod) return 1;
-  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
-  int *stk = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
-  int top = 0, hit = 0;
-  seen[em] = 1;
-  stk[top++] = em;
-  while (top > 0) {
-    int cur = stk[--top];
-    const ClassInfo *km = &c->classes[cur];
-    for (int i = 0; i < km->nincluded_mods; i++) {
-      int sub = km->included_mods[i];
-      if (sub == mod) { hit = 1; goto done; }
-      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
-    }
-    for (int i = 0; i < km->nprepended_mods; i++) {
-      int sub = km->prepended_mods[i];
-      if (sub == mod) { hit = 1; goto done; }
-      if (sub >= 0 && sub < c->nclasses && !seen[sub]) { seen[sub] = 1; stk[top++] = sub; }
-    }
-  }
-done:
-  free(seen);
-  free(stk);
-  return hit;
-}
 /* Is program module `mod` brought into any class by a guarded (conditional or
    method-body) include or prepend (with a mixin_anc_cell)? */
 int module_has_guarded_mixin(Compiler *c, int mod) {
@@ -8159,7 +8130,7 @@ int module_has_guarded_mixin(Compiler *c, int mod) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
       if (mx[i].node < 0 || !nt_int(c->nt, mx[i].node, "mixin_anc_cell", 0)) continue;
       int em = elab_mixin_module(c, &mx[i]);
-      if (em >= 0 && mod_closure_reaches(c, em, mod)) return 1;
+      if (em >= 0 && cplan_mod_reaches(c, em, mod)) return 1;
     }
   }
   return 0;

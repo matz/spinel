@@ -9372,8 +9372,8 @@ static void emit_when_boxed_test(Compiler *c, int cond, int t, TyKind pt, Buf *b
      a fresh value (`when Holder.new.pattern`), and the arm then allocates
      while it holds it -- a Proc pattern runs its own body, which reads its
      captures after it allocates. */
-  buf_printf(b, "({ sp_RbVal _t%d = ", tpw); emit_boxed(c, cond, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tpw);
+  buf_puts(b, "({ ");
+  emit_root_boxed_node(c, cond, tpw, " ", b);
   if (when_boxed_has_user_arm(c, cond)) emit_when_boxed_user_arms(c, cond, t, pt, tpw, b);
   buf_printf(b, "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC", tpw, tpw);
   buf_printf(b, " ? sp_poly_truthy(sp_penum_call1((sp_Proc *)_t%d.v.p, ", tpw);
@@ -9827,6 +9827,56 @@ static void emit_case_as(Compiler *c, int id, Buf *b, int indent, int tail) {
 static void emit_case(Compiler *c, int id, Buf *b, int indent) {
   emit_case_as(c, id, b, indent, 0);
 }
+/* `when Klass`, the class named `klass`: Module#=== on the subject `_t<t>` of
+   type `pt`, as is_a? answers it. `pred` is the subject's node. */
+static void emit_when_class_label(Compiler *c, int cond, const char *klass, int pred, TyKind pt, int t, Buf *b) {
+  if (pt == TY_POLY) {
+    char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
+    if (!emit_poly_class_when(c, cond, tmp, b)) buf_puts(b, "0");
+  }
+  else if (ty_is_object(pt)) {
+    if (!emit_obj_class_when(c, pt, klass, cond, t, b)) buf_puts(b, "0");
+  }
+  else if (pt == TY_CLASS) {
+    /* a Class VALUE is an instance only of Class/Module and the roots, never
+       of the named class itself */
+    emit_class_val_when(c, klass, cond, t, b);
+  }
+  else if (pt == TY_EXCEPTION) {
+    /* an exception scrutinee matches by name up its class chain (#2759) */
+    char full[192];
+    buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, exc_when_cls_name(c, cond, full, sizeof full));
+  }
+  else if (pt == TY_BOOL && is_boolean_class_name(klass)) {
+    /* a boolean's class (TrueClass vs FalseClass) is a runtime value, not
+       decidable from the static TY_BOOL type (#2966) */
+    buf_printf(b, "(_t%d %s)", t, sp_streq(klass, "TrueClass") ? "!= 0" : "== 0");
+  }
+  else if (!emit_when_scalar_class(c, pred, pt, klass, const_node_class_index(c, cond), t, b)) {
+    int yes = ty_matches_class(c, pt, klass, const_node_class_index(c, cond), 0);
+    if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, cond, b);
+    else buf_printf(b, "%d", yes > 0 ? 1 : 0);
+  }
+}
+/* `when <value>` on a String subject. An arm of another type can never be
+   `===` a String: `when ["foo", "foo"]` is Array#=== , which is ==, and a
+   String is not an Array. Passing the array pointer to sp_str_eq did not even
+   typecheck; evaluate the arm for its effects and answer false, save an
+   object whose class has its own ===. */
+static void emit_when_string_subject(Compiler *c, int cond, int t, Buf *b) {
+  TyKind wat = repr_of(c, cond).as_ty;
+  if (when_is_container_lit(c, cond) || (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN)) {
+    if (!emit_when_user_eq(c, cond, t, TY_STRING, TY_UNKNOWN, b)) {
+      buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, cond, b); buf_puts(b, "), 0)");
+    }
+  }
+  else if (!emit_str_eq_lit_tmp(c, t, cond, b)) {
+    buf_printf(b, "sp_str_eq(_t%d, ", t);
+    emit_poly_unboxed(c, cond, wat, "sp_poly_to_s(", b);
+    buf_puts(b, ")");
+  }
+}
+
 static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
   const NodeTable *nt = c->nt;
   int pred = nt_ref(nt, id, "predicate");
@@ -10076,59 +10126,14 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
         if (cn2 && emit_when_class_cmethod_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
         else {
         int effect = cn2 && pt != TY_POLY ? emit_const_read_prefix(c, conds[j], b) : 0;
-        if (cn2 && pt == TY_POLY) {
-            char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
-            if (!emit_poly_class_when(c, conds[j], tmp, b))
-              buf_puts(b, "0");
-          }
-          else if (cn2 && ty_is_object(pt)) {
-            if (!emit_obj_class_when(c, pt, cn2, conds[j], t, b)) buf_puts(b, "0");
-          }
-          else if (cn2 && pt == TY_CLASS) {
-            /* `when <ClassName>` is ===: a Class VALUE is an instance only
-               of Class/Module and the roots, never of the named class itself. */
-            emit_class_val_when(c, cn2, conds[j], t, b);
-          }
-          else if (cn2 && pt == TY_EXCEPTION) {
-            /* an exception scrutinee matches by name up its class chain (#2759) */
-            buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, exc_when_cls_name(c, conds[j], cq2, sizeof cq2));
-          }
-          else if (cn2 && pt == TY_BOOL &&
-                   (is_boolean_class_name(cn2))) {
-            /* a boolean's class (TrueClass vs FalseClass) is a runtime value,
-               not decidable from the static TY_BOOL type (#2966) */
-            buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
-          }
-          else if (cn2 && emit_when_scalar_class(c, pred, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
-          else if (cn2) {
-            int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
-            if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);
-            else buf_printf(b, "%d", yes > 0 ? 1 : 0);
-          }
+        if (cn2) emit_when_class_label(c, conds[j], cn2, pred, pt, t, b);
           else {
           if (pt == TY_CLASS && value_never_a_class(c, conds[j]) && !class_compare_overridden(c, id)) {
             buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
           }
           else if (emit_when_class_value_arm(c, conds[j], typed_t, typed_pt, b)) { }
           else if (emit_case_typed_test(c, conds[j], t, pt, b)) { }
-          else if (pt == TY_STRING) {
-            /* An arm of another type can never be `===` a String: `when
-               ["foo", "foo"]` is Array#=== , which is ==, and a String is not
-               an Array. Passing the array pointer to sp_str_eq did not even
-               typecheck; evaluate the arm for its effects and answer false. */
-            TyKind wat = repr_of(c, conds[j]).as_ty;
-            if (when_is_container_lit(c, conds[j]) || (wat != TY_STRING && wat != TY_POLY && wat != TY_UNKNOWN)) {
-              /* ...save an object whose class has its own ===, which may */
-              if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
-                buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
-              }
-            }
-            else if (!emit_str_eq_lit_tmp(c, t, conds[j], b)) {
-              buf_printf(b, "sp_str_eq(_t%d, ", t);
-              emit_poly_unboxed(c, conds[j], wat, "sp_poly_to_s(", b);
-              buf_puts(b, ")");
-            }
-          }
+          else if (pt == TY_STRING) emit_when_string_subject(c, conds[j], t, b);
           /* an Array or Hash subject compares by value (Array#=== and
              Hash#=== are Object#===, which is ==) */
           else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
@@ -10462,33 +10467,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
         if (cn2 && emit_when_class_cmethod_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
         else {
         int effect = cn2 && pt != TY_POLY ? emit_const_read_prefix(c, conds[j], b) : 0;
-        if (cn2 && pt == TY_POLY) {
-          char tmp[32]; snprintf(tmp, sizeof tmp, "_t%d", t);
-          if (!emit_poly_class_when(c, conds[j], tmp, b)) buf_puts(b, "0");
-        }
-        else if (cn2 && ty_is_object(pt)) {
-          if (!emit_obj_class_when(c, pt, cn2, conds[j], t, b)) buf_puts(b, "0");
-        }
-        else if (cn2 && pt == TY_CLASS) {
-          /* a Class VALUE is an instance only of Class/Module and the roots
-             (see the statement chain's arm) */
-          emit_class_val_when(c, cn2, conds[j], t, b);
-        }
-        else if (cn2 && pt == TY_EXCEPTION) {
-          /* an exception scrutinee matches by name up its class chain (#2759) */
-          buf_printf(b, "sp_exc_is_a((sp_Exception *)_t%d, \"%s\")", t, exc_when_cls_name(c, conds[j], cq2, sizeof cq2));
-        }
-        else if (cn2 && pt == TY_BOOL &&
-                 (is_boolean_class_name(cn2))) {
-          /* a boolean's class is a runtime value, not the static TY_BOOL (#2966) */
-          buf_printf(b, "(_t%d %s)", t, sp_streq(cn2, "TrueClass") ? "!= 0" : "== 0");
-        }
-        else if (cn2 && emit_when_scalar_class(c, pred, pt, cn2, const_node_class_index(c, conds[j]), t, b)) { }
-        else if (cn2) {
-          int yes = ty_matches_class(c, pt, cn2, const_node_class_index(c, conds[j]), 0);
-          if (yes < 0) emit_runtime_class_match_tmp(c, pt, t, conds[j], b);
-          else buf_printf(b, "%d", yes > 0 ? 1 : 0);
-        }
+        if (cn2) emit_when_class_label(c, conds[j], cn2, pred, pt, t, b);
         else {
         if (pt == TY_CLASS && value_never_a_class(c, conds[j]) && !class_compare_overridden(c, id)) {
           buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
@@ -10508,21 +10487,7 @@ static void emit_case_expr_in(Compiler *c, int id, Buf *b) {
              the force_poly proc-call path. */
           emit_when_proc_test(c, conds[j], t, pt, b);
         }
-        else if (pt == TY_STRING) {
-          /* an arm of another type can never be `===` a String (see the sibling
-             arm above): evaluate it and answer false */
-          TyKind wat2 = repr_of(c, conds[j]).as_ty;
-          if (when_is_container_lit(c, conds[j]) || (wat2 != TY_STRING && wat2 != TY_POLY && wat2 != TY_UNKNOWN)) {
-            if (!emit_when_user_eq(c, conds[j], t, pt, TY_UNKNOWN, b)) {
-              buf_printf(b, "((void)_t%d, (void)(", t); emit_expr_for_effect(c, conds[j], b); buf_puts(b, "), 0)");
-            }
-          }
-          else if (!emit_str_eq_lit_tmp(c, t, conds[j], b)) {
-            buf_printf(b, "sp_str_eq(_t%d, ", t);
-            emit_poly_unboxed(c, conds[j], wat2, "sp_poly_to_s(", b);
-            buf_puts(b, ")");
-          }
-        }
+        else if (pt == TY_STRING) emit_when_string_subject(c, conds[j], t, b);
         else if (emit_case_container_eq(c, conds[j], t, pt, b)) { }
         else if (emit_when_user_eq(c, conds[j], typed_t, typed_pt, TY_UNKNOWN, b)) { }
         else if (pt == TY_POLY) { buf_puts(b, "sp_poly_eq("); emit_boxed(c, conds[j], b); buf_printf(b, ", _t%d)", t); }
@@ -15828,6 +15793,51 @@ void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int inden
   }
 }
 
+/* The jumps an ensure deferred, taken once its body has run: `_nxtf<eid>` and
+   `_brkf<eid>` say which one the protected body made. */
+static void emit_ensure_deferred_jumps(Buf *b, int eid, int indent) {
+  /* a deferred `next`: chain to the enclosing ensure when that region is
+     still inside the loop, else run the C continue here */
+  if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
+    EnsureCtx *outer2 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
+    emit_indent(b, indent);
+    /* down to the enclosing ensure's frames, as the deferred break below
+       does: one pop fell short when a begin stood between the two, and a
+       loop of such nexts overflowed the frame stack (#8207) */
+    int fp2 = g_cg.fn.exc_frame_depth - outer2->exc_base;
+    buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, outer2->lid);
+    if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
+    emit_rescue_pops_to(b, outer2->rescue_base);
+    buf_printf(b, "goto _ensure%d; }\n", outer2->lid);
+  }
+  else if (g_cg.loop.c_depth > 0) {
+    emit_indent(b, indent);
+    buf_printf(b, "if (_nxtf%d) { ", eid);
+    emit_loop_unwind(b);
+    emit_loop_latch_poll(b, " ");
+    buf_puts(b, "continue; }\n");
+  }
+  /* a deferred `break`, the same way, popping the frames it leaves: down
+     to the enclosing ensure's, or down to the loop's for the C break, which
+     also pops the rescue handlers the flag carries (1 + their count). Only
+     a region opened inside a C loop has the flag. */
+  if (g_cg.loop.c_depth > 0 && g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
+    EnsureCtx *outer3 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
+    int fp3 = g_cg.fn.exc_frame_depth - outer3->exc_base;
+    emit_indent(b, indent);
+    buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, outer3->lid, eid);
+    if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
+    buf_printf(b, "goto _ensure%d; }\n", outer3->lid);
+  }
+  else if (g_cg.loop.c_depth > 0) {
+    int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
+    emit_indent(b, indent);
+    buf_printf(b, "if (_brkf%d) { ", eid);
+    if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
+    buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
+  }
+}
+
 /* Emit a BeginNode whose body (and else, when ensure is present) provably
    cannot raise or non-locally unwind (an_begin_elides_setjmp). Skips setjmp,
    sp_exc_stack framing, and dead rescue clauses while preserving exact CRuby
@@ -15883,37 +15893,7 @@ static void emit_begin_elided(Compiler *c, int id, int body, int else_c,
     emit_ensure_body(c, ensure_stmts, eid, b, indent);
     emit_indent(b, indent); buf_puts(b, "}\n");
     emit_restart_region_close(b, &self_ctx, indent);
-    if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *outer2 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      emit_indent(b, indent);
-      int fp2 = g_cg.fn.exc_frame_depth - outer2->exc_base;
-      buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, outer2->lid);
-      if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
-      emit_rescue_pops_to(b, outer2->rescue_base);
-      buf_printf(b, "goto _ensure%d; }\n", outer2->lid);
-    }
-    else if (g_cg.loop.c_depth > 0) {
-      emit_indent(b, indent);
-      buf_printf(b, "if (_nxtf%d) { ", eid);
-      emit_loop_unwind(b);
-      emit_loop_latch_poll(b, " ");
-      buf_puts(b, "continue; }\n");
-    }
-    if (g_cg.loop.c_depth > 0 && g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *outer3 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      int fp3 = g_cg.fn.exc_frame_depth - outer3->exc_base;
-      emit_indent(b, indent);
-      buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, outer3->lid, eid);
-      if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
-      buf_printf(b, "goto _ensure%d; }\n", outer3->lid);
-    }
-    else if (g_cg.loop.c_depth > 0) {
-      int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
-      emit_indent(b, indent);
-      buf_printf(b, "if (_brkf%d) { ", eid);
-      if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
-      buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
-    }
+    emit_ensure_deferred_jumps(b, eid, indent);
     emit_indent(b, indent);
     emit_ensure_return(c, &self_ctx, b, indent);
     return;
@@ -16167,46 +16147,7 @@ void emit_begin(Compiler *c, int id, Buf *b, int indent, const char *resultvar) 
     buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
     emit_restart_region_close(b, &self_ctx, indent);
 
-    /* a deferred `next`: chain to the enclosing ensure when that region is
-       still inside the loop, else run the C continue here */
-    if (g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *outer2 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      emit_indent(b, indent);
-      /* down to the enclosing ensure's frames, as the deferred break below
-         does: one pop fell short when a begin stood between the two, and a
-         loop of such nexts overflowed the frame stack (#8207) */
-      int fp2 = g_cg.fn.exc_frame_depth - outer2->exc_base;
-      buf_printf(b, "if (_nxtf%d) { _nxtf%d = 1; ", eid, outer2->lid);
-      if (fp2 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp2);
-      emit_rescue_pops_to(b, outer2->rescue_base);
-      buf_printf(b, "goto _ensure%d; }\n", outer2->lid);
-    }
-    else if (g_cg.loop.c_depth > 0) {
-      emit_indent(b, indent);
-      buf_printf(b, "if (_nxtf%d) { ", eid);
-      emit_loop_unwind(b);
-      emit_loop_latch_poll(b, " ");
-      buf_puts(b, "continue; }\n");
-    }
-    /* a deferred `break`, the same way, popping the frames it leaves: down
-       to the enclosing ensure's, or down to the loop's for the C break, which
-       also pops the rescue handlers the flag carries (1 + their count). Only
-       a region opened inside a C loop has the flag. */
-    if (g_cg.loop.c_depth > 0 && g_cg.fn.ensure_depth > g_cg.loop.ensure_base) {
-      EnsureCtx *outer3 = &g_eh.ensure[g_cg.fn.ensure_depth - 1];
-      int fp3 = g_cg.fn.exc_frame_depth - outer3->exc_base;
-      emit_indent(b, indent);
-      buf_printf(b, "if (_brkf%d) { _brkf%d = _brkf%d; ", eid, outer3->lid, eid);
-      if (fp3 > 0) buf_printf(b, "SP_EXC_POP(%d); ", fp3);
-      buf_printf(b, "goto _ensure%d; }\n", outer3->lid);
-    }
-    else if (g_cg.loop.c_depth > 0) {
-      int fpl = g_cg.fn.exc_frame_depth - g_cg.loop.exc_base;
-      emit_indent(b, indent);
-      buf_printf(b, "if (_brkf%d) { ", eid);
-      if (fpl > 0) buf_printf(b, "SP_EXC_POP(%d); ", fpl);
-      buf_printf(b, "sp_rescue_sp -= _brkf%d - 1; break; }\n", eid);
-    }
+    emit_ensure_deferred_jumps(b, eid, indent);
     emit_ensure_exit(c, &self_ctx, b, indent);
     return;
   }
@@ -21745,7 +21686,7 @@ void hold_write_operand(Compiler *c, int v, TyKind slot, Buf *b) {
   Buf *saved = cg_pre_capture(&pre);
   if (ty_is_ptr_array(slot) && emit_ptr_array_build(c, v, slot, &rows)) {
     int t = ++g_tmp;
-    buf_printf(&pre, "sp_PtrArray *_t%d = %s; SP_GC_ROOT(_t%d); ", t, rows.p, t);
+    emit_root_ptr(&pre, "sp_PtrArray", t, rows.p, " ");
     view_bind_temp(v, t);
     free(rows.p);
   }
@@ -22105,7 +22046,7 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
                        : sp_streq(op, "-") ? "sp_bigint_sub" : "sp_bigint_mul";
         Buf rhs = {0};
         emit_bigint_operand_ext(c, v, &rhs);
-        buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, rhs.p, t);
+        emit_root_ptr(b, "sp_Bigint", t, rhs.p, " ");
         free(rhs.p);
         buf_printf(b, "if (!%s) sp_nil_recv(\"%s\"); ", ref, op);
         buf_printf(b, "if (!_t%d) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", t);
@@ -27109,6 +27050,33 @@ static int str_mutate_sn_var_guard(Compiler *c, int id, int recv, Buf *b, int in
   return r ? 1 : -1;
 }
 
+/* `recv[i] = v` on an Array where `i` is not one element's index. A Range is
+   a splice over its (start, length). A splat has runtime arity, which selects
+   between an element store and a splice; that is not lowered and is refused,
+   as the splat's value would be the built Array's pointer taken for an index.
+   Answers 0, with nothing written, for any other index. */
+static int emit_aset_spread_stmt(Compiler *c, int id, int recv, TyKind rt, const int *argv, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, argv[0]) == NK_SplatNode) {
+    unsupported(c, id, "splatted index in []= (later slice)");
+    return 1;
+  }
+  if (aset_range_held(c, rt, argv)) {
+    emit_indent(b, indent);
+    emit_aset_range_held(c, id, recv, rt, argv, b);
+    buf_puts(b, ";\n");
+    return 1;
+  }
+  /* arr[range] = rhs : a splice over the range's (start, length). */
+  if (repr_of(c, argv[0]).as_ty == TY_RANGE) {
+    emit_indent(b, indent);
+    emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
+    buf_puts(b, ";\n");
+    return 1;
+  }
+  return 0;
+}
+
 static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -27281,27 +27249,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   ArrayPushKind pushing = cplan_array_push(c, id, rt);
   if (rt == TY_POLY_ARRAY && !pushing) {
     if (sp_streq(name, "[]=") && argc == 2) {
-      /* a splatted index (`recv[*args] = v`) has runtime arity -- it selects
-         between element-set and slice-splice per call. Not lowered yet; the
-         splat value-position support would otherwise feed the built ARRAY
-         pointer in as the element index (a resize loop on a garbage index). */
-      if (nt_kind(nt, argv[0]) == NK_SplatNode) {
-        unsupported(c, id, "splatted index in []= (later slice)");
-        return 1;
-      }
-      if (aset_range_held(c, rt, argv)) {
-        emit_indent(b, indent);
-        emit_aset_range_held(c, id, recv, rt, argv, b);
-        buf_puts(b, ";\n");
-        return 1;
-      }
-      /* arr[range] = rhs : a splice over the range's (start, length). */
-      if (repr_of(c, argv[0]).as_ty == TY_RANGE) {
-        emit_indent(b, indent);
-        emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
-        buf_puts(b, ";\n");
-        return 1;
-      }
+      if (emit_aset_spread_stmt(c, id, recv, rt, argv, b, indent)) return 1;
       emit_indent(b, indent);
       if (emit_poly_array_ordered_set(c, recv, argv, 1, b)) {
         buf_puts(b, ";\n");
@@ -27447,25 +27395,7 @@ static int emit_array_mutate_stmt_body(Compiler *c, int id, Buf *b, int indent) 
   if (array_index_bad_class(c, id)) return 0;
 
   if (sp_streq(name, "[]=") && argc == 2) {
-    /* a splatted index (`recv[*args] = v`) has runtime arity; see the guard
-       on the other []= arm. */
-    if (nt_kind(nt, argv[0]) == NK_SplatNode) {
-      unsupported(c, id, "splatted index in []= (later slice)");
-      return 1;
-    }
-    if (aset_range_held(c, rt, argv)) {
-      emit_indent(b, indent);
-      emit_aset_range_held(c, id, recv, rt, argv, b);
-      buf_puts(b, ";\n");
-      return 1;
-    }
-    /* arr[range] = rhs : a splice over the range's (start, length). */
-    if (repr_of(c, argv[0]).as_ty == TY_RANGE) {
-      emit_indent(b, indent);
-      emit_array_splice(c, id, recv, rt, -1, -1, argv[0], argv[1], b);
-      buf_puts(b, ";\n");
-      return 1;
-    }
+    if (emit_aset_spread_stmt(c, id, recv, rt, argv, b, indent)) return 1;
     emit_indent(b, indent);
     TyKind et = ty_array_elem(rt);
     Repr vr = repr_of(c, argv[1]);

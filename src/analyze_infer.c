@@ -8787,6 +8787,10 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
         sp_streq(name, "first") || sp_streq(name, "last") ||
         sp_streq(name, "size") || sp_streq(name, "count") ||
         sp_streq(name, "begin") || sp_streq(name, "end"))  { *out = TY_INT; return 1; }
+    if (sp_streq(name, "to_h") && argc == 0 && nt_ref(nt, id, "block") < 0) {
+      const BuiltinOp *op = an_bop_find(c, id, rt, name, 0, 0);
+      if (op) { *out = bop_result(op, rt); return 1; }
+    }
     if (sp_streq(name, "bsearch")) {
       /* a float-bounded range yields a float member (or nil); an int range an
          int member. The bound types are on the receiver's RangeNode. */
@@ -17074,6 +17078,150 @@ static int lr_sole_prior_write(Compiler *c, int id, Scope *s, const char *nm) {
   }
   return -1;
 }
+/* A Range literal: the representation its two ends allow. */
+static TyKind infer_range_literal(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  /* infer the bounds so codegen can tell an int range from a string range */
+  int lo = nt_ref(nt, id, "left"), hi = nt_ref(nt, id, "right");
+  TyKind lt = lo >= 0 ? infer_type(c, lo) : TY_UNKNOWN;
+  TyKind ht = hi >= 0 ? infer_type(c, hi) : TY_UNKNOWN;
+  /* (t1..t2), (t..), (..t): a Range of Times, its ends the Times themselves */
+  int clamp_arg = nt_int(nt, id, "clamp_arg", 0);
+  /* a clamp of the program's own receives the Range itself, not its bounds */
+  if (clamp_arg) {
+    TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
+    if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
+    /* ...and so does one on a receiver only known at run time, whose
+       clamp is the boxed one (no bounds are folded there) */
+    if (ct == TY_POLY) clamp_arg = 0;
+    /* a Time's takes the Range too, and no other fold reads a Time as a bound */
+    if (ct == TY_TIME || lt == TY_TIME || ht == TY_TIME) clamp_arg = 0;
+  }
+  if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
+      (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))
+    return TY_TIME_RANGE;
+  /* a Time beside a boxed end (a parameter with a nil default, boxed):
+     sp_range_new_box makes the Range of Times, or raises CRuby's
+     ArgumentError for an end of another class */
+  if (!clamp_arg && ((lt == TY_TIME && ht == TY_POLY) || (lt == TY_POLY && ht == TY_TIME)))
+    return TY_POLY;
+  /* (d1..d2): ends of one class of the program's that defines <=> (a Date)
+     make a Range of objects, its ends boxed; open ranges ((d..), (..d))
+     never compare their endpoints, so they need no <=> */
+  {
+    TyKind ot = ty_is_object(lt) ? lt : ty_is_object(ht) ? ht : TY_UNKNOWN;
+    if (!clamp_arg && ot != TY_UNKNOWN && (lo < 0 || lt == ot || lt == TY_NIL) && (hi < 0 || ht == ot || ht == TY_NIL) &&
+        (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
+         cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
+      return TY_OBJ_RANGE;
+    /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
+       another class: sp_range_new_box compares the two at run time */
+    if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
+        (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
+      return TY_POLY;
+  }
+  /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
+     distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)
+     stays on the ordinary int TY_RANGE path, which serves it well (its
+     #to_a, #sum and #cover? are all right there and its iteration is the
+     integer one CRuby performs).
+     An infinite begin needs the Float representation. An infinite
+     end fits the Integer walk with its Float endpoint retained. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
+    return TY_FLOAT_RANGE;
+  /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
+     cannot be iterated from a Float in CRuby either, and the integer
+     representation truncated the begin, which every reader then answered
+     (#3896). The mirror case (1..5.5) keeps the integer representation --
+     CRuby does iterate it -- and its end readers answer the literal. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_INT)
+    return TY_FLOAT_RANGE;
+  /* A Float begin before an end only known at run time (a boxed value,
+     which may be nil): (f..x). The integer representation truncated the
+     begin and read a nil end as 0. Such a range is never iterated in
+     CRuby, whatever the end turns out to be, so the Float representation
+     loses nothing; its end decides at run time whether the range is
+     endless. A boxed begin before a Float end may hold an Integer that
+     CRuby does iterate from, and keeps the integer representation. */
+  if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_POLY)
+    return TY_FLOAT_RANGE;
+  /* A Float bound beside an absent or nil one -- (1.5..), (..2.5),
+     (1.5..nil), (nil..2.5) -- is a half-open Float range. The integer
+     representation truncated the Float bound: (1.5..) inspected as
+     "1..9223372036854775807" and (..2.5).include?(2.2) answered false. */
+  {
+    int lo_open = lo < 0 || lt == TY_NIL;
+    int hi_open = hi < 0 || ht == TY_NIL;
+    if ((lt == TY_FLOAT && hi_open) || (ht == TY_FLOAT && lo_open))
+      return TY_FLOAT_RANGE;
+  }
+  /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
+     canonical lazy source and its integer enumeration is what the fused
+     pipeline walks, so that shape keeps the int representation. */
+  if (lo >= 0 && hi >= 0 &&
+      (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
+      infer_endpoint_is_infinite(c, lo))
+    return TY_FLOAT_RANGE;
+  /* A range that only matches (mark_match_ranges) compares a Float bound
+     as written, which only the Float representation holds. */
+  if (nt_int(nt, id, "match_only", 0) && (lt == TY_FLOAT || ht == TY_FLOAT) &&
+      (lo < 0 || ty_is_int_or_float(lt)) && (hi < 0 || ty_is_int_or_float(ht)))
+    return TY_FLOAT_RANGE;
+  /* ("a".."e"): both endpoints strings -> the distinct sp_StrRange, so a
+     range held in a variable stays a Range rather than materializing into
+     its element array (#3064). An endless ("a"..) or beginless (.."e") one
+     is a String range too, its missing bound a nil (NULL) endpoint. */
+  if ((lo >= 0 || hi >= 0) && (lo < 0 || lt == TY_STRING) && (hi < 0 || ht == TY_STRING))
+    return TY_STR_RANGE;
+  /* ... and so is a String beside a nil end, written (nil.."e") or a value
+     typed nil (an ivar nothing sets, a method answering nil): that end is
+     the open bound, where an Integer range read the String as a number */
+  if ((lt == TY_STRING && hi >= 0 && ht == TY_NIL) || (ht == TY_STRING && lo >= 0 && lt == TY_NIL))
+    return TY_STR_RANGE;
+  /* A String beside a boxed end is a String range too: the boxed end can
+     only be a String or nil in CRuby, anything else being its ArgumentError
+     (sp_srange_new_box checks it at run time). */
+  if ((lt == TY_STRING && ht == TY_POLY) || (lt == TY_POLY && ht == TY_STRING))
+    return TY_STR_RANGE;
+  /* Ends that are both boxed, or one boxed beside an absent or nil one
+     (`a[0]..a[1]` over a mixed Array): only the values at run time tell an
+     Integer, Float or String range apart. The integer representation read
+     a String as a number ("a" as 0), so the Range is boxed and
+     sp_range_new_box picks its kind. A boxed end beside an Integer or
+     Float one keeps the Integer representation: every end CRuby accepts
+     there is a number or nil, and a String is its ArgumentError
+     (sp_range_num_end). So do one that indexes an Array or a String
+     (index_of, mark_match_ranges), whose ends must be Integers, an
+     endless one asked its size (size_recv), Infinity, and every one under
+     --int-overflow=promote, where every Integer slot is boxed and the
+     Integer representation is what keeps a Range of them fast. An end
+     that reads an element of a container of boxed values can be a
+     String in promote mode too (range_end_reads_poly_elem), so such a
+     Range stays boxed. */
+  {
+    int lo_open = lo < 0 || lt == TY_NIL;
+    int hi_open = hi < 0 || ht == TY_NIL;
+    /* (:a..:e), (:a..), (x..:e): a Range of Symbols, which
+       sp_range_new_box builds as a String Range of their names (sym); a
+       Symbol beside anything but a Symbol or nil is its ArgumentError. */
+    if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
+    /* (false..), (..true), (x..y) of booleans: a Range of objects
+       (sp_range_new_box), where the Integer representation read them
+       as 0 and 1; true beside false is its ArgumentError. */
+    if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
+    /* ({a: 1}..h), ([1]..[2]): a Range of Hashes or Arrays, a Range of
+       objects too (sp_range_new_box), whose ends must compare */
+    if (ty_is_hash(lt) || ty_is_hash(ht) || ty_is_array(lt) || ty_is_array(ht)) return TY_POLY;
+    if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
+        (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
+         range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
+        !range_indexes_seq(c, id) &&
+        !(hi < 0 && nt_int(nt, id, "size_recv", 0)))
+      return TY_POLY;
+  }
+  return TY_RANGE;
+}
+
 TyKind infer_uncached(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const char *ty = nt_type(nt, id);
@@ -17122,147 +17270,7 @@ TyKind infer_uncached(Compiler *c, int id) {
   if (loop_answers_nil(c, id))
     return TY_NIL;
   if (nt_is_loop_kind(nk)) return TY_POLY;
-  if (nk == NK_RangeNode) {
-    /* infer the bounds so codegen can tell an int range from a string range */
-    int lo = nt_ref(nt, id, "left"), hi = nt_ref(nt, id, "right");
-    TyKind lt = lo >= 0 ? infer_type(c, lo) : TY_UNKNOWN;
-    TyKind ht = hi >= 0 ? infer_type(c, hi) : TY_UNKNOWN;
-    /* (t1..t2), (t..), (..t): a Range of Times, its ends the Times themselves */
-    int clamp_arg = nt_int(nt, id, "clamp_arg", 0);
-    /* a clamp of the program's own receives the Range itself, not its bounds */
-    if (clamp_arg) {
-      TyKind ct = infer_type(c, nt_ref(nt, clamp_arg - 1, "receiver"));
-      if (ty_is_object(ct) && call_target(c, clamp_arg - 1, ty_object_class(ct), "clamp", 0, NULL) >= 0) clamp_arg = 0;
-      /* ...and so does one on a receiver only known at run time, whose
-         clamp is the boxed one (no bounds are folded there) */
-      if (ct == TY_POLY) clamp_arg = 0;
-      /* a Time's takes the Range too, and no other fold reads a Time as a bound */
-      if (ct == TY_TIME || lt == TY_TIME || ht == TY_TIME) clamp_arg = 0;
-    }
-    if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
-        (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))
-      return TY_TIME_RANGE;
-    /* a Time beside a boxed end (a parameter with a nil default, boxed):
-       sp_range_new_box makes the Range of Times, or raises CRuby's
-       ArgumentError for an end of another class */
-    if (!clamp_arg && ((lt == TY_TIME && ht == TY_POLY) || (lt == TY_POLY && ht == TY_TIME)))
-      return TY_POLY;
-    /* (d1..d2): ends of one class of the program's that defines <=> (a Date)
-       make a Range of objects, its ends boxed; open ranges ((d..), (..d))
-       never compare their endpoints, so they need no <=> */
-    {
-      TyKind ot = ty_is_object(lt) ? lt : ty_is_object(ht) ? ht : TY_UNKNOWN;
-      if (!clamp_arg && ot != TY_UNKNOWN && (lo < 0 || lt == ot || lt == TY_NIL) && (hi < 0 || ht == ot || ht == TY_NIL) &&
-          (lo < 0 || hi < 0 || lt == TY_NIL || ht == TY_NIL ||
-           cplan_implied_target(c, id, ty_is_object(lt) ? lo : hi, ty_object_class(ot), "<=>", 0, NULL) >= 0))
-        return TY_OBJ_RANGE;
-      /* ... beside a boxed end (`d + 2`, which may be of a subclass) or one of
-         another class: sp_range_new_box compares the two at run time */
-      if (!clamp_arg && ot != TY_UNKNOWN && lo >= 0 && hi >= 0 &&
-          (lt == TY_POLY || ht == TY_POLY || (ty_is_object(lt) && ty_is_object(ht) && lt != ht)))
-        return TY_POLY;
-    }
-    /* (1.0..3.0): a BOUNDED range with both endpoints float lowers to the
-       distinct sp_FloatRange type. A finite mixed int/float range (1..3.0)
-       stays on the ordinary int TY_RANGE path, which serves it well (its
-       #to_a, #sum and #cover? are all right there and its iteration is the
-       integer one CRuby performs).
-       An infinite begin needs the Float representation. An infinite
-       end fits the Integer walk with its Float endpoint retained. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_FLOAT)
-      return TY_FLOAT_RANGE;
-    /* A FLOAT begin with an Integer end (1.5..5) is a Float range too: it
-       cannot be iterated from a Float in CRuby either, and the integer
-       representation truncated the begin, which every reader then answered
-       (#3896). The mirror case (1..5.5) keeps the integer representation --
-       CRuby does iterate it -- and its end readers answer the literal. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_INT)
-      return TY_FLOAT_RANGE;
-    /* A Float begin before an end only known at run time (a boxed value,
-       which may be nil): (f..x). The integer representation truncated the
-       begin and read a nil end as 0. Such a range is never iterated in
-       CRuby, whatever the end turns out to be, so the Float representation
-       loses nothing; its end decides at run time whether the range is
-       endless. A boxed begin before a Float end may hold an Integer that
-       CRuby does iterate from, and keeps the integer representation. */
-    if (lo >= 0 && hi >= 0 && lt == TY_FLOAT && ht == TY_POLY)
-      return TY_FLOAT_RANGE;
-    /* A Float bound beside an absent or nil one -- (1.5..), (..2.5),
-       (1.5..nil), (nil..2.5) -- is a half-open Float range. The integer
-       representation truncated the Float bound: (1.5..) inspected as
-       "1..9223372036854775807" and (..2.5).include?(2.2) answered false. */
-    {
-      int lo_open = lo < 0 || lt == TY_NIL;
-      int hi_open = hi < 0 || ht == TY_NIL;
-      if ((lt == TY_FLOAT && hi_open) || (ht == TY_FLOAT && lo_open))
-        return TY_FLOAT_RANGE;
-    }
-    /* Only when the BEGIN is the infinite one: `(2..Float::INFINITY)` is the
-       canonical lazy source and its integer enumeration is what the fused
-       pipeline walks, so that shape keeps the int representation. */
-    if (lo >= 0 && hi >= 0 &&
-        (ty_is_int_or_float(lt)) && (ty_is_int_or_float(ht)) &&
-        infer_endpoint_is_infinite(c, lo))
-      return TY_FLOAT_RANGE;
-    /* A range that only matches (mark_match_ranges) compares a Float bound
-       as written, which only the Float representation holds. */
-    if (nt_int(nt, id, "match_only", 0) && (lt == TY_FLOAT || ht == TY_FLOAT) &&
-        (lo < 0 || ty_is_int_or_float(lt)) && (hi < 0 || ty_is_int_or_float(ht)))
-      return TY_FLOAT_RANGE;
-    /* ("a".."e"): both endpoints strings -> the distinct sp_StrRange, so a
-       range held in a variable stays a Range rather than materializing into
-       its element array (#3064). An endless ("a"..) or beginless (.."e") one
-       is a String range too, its missing bound a nil (NULL) endpoint. */
-    if ((lo >= 0 || hi >= 0) && (lo < 0 || lt == TY_STRING) && (hi < 0 || ht == TY_STRING))
-      return TY_STR_RANGE;
-    /* ... and so is a String beside a nil end, written (nil.."e") or a value
-       typed nil (an ivar nothing sets, a method answering nil): that end is
-       the open bound, where an Integer range read the String as a number */
-    if ((lt == TY_STRING && hi >= 0 && ht == TY_NIL) || (ht == TY_STRING && lo >= 0 && lt == TY_NIL))
-      return TY_STR_RANGE;
-    /* A String beside a boxed end is a String range too: the boxed end can
-       only be a String or nil in CRuby, anything else being its ArgumentError
-       (sp_srange_new_box checks it at run time). */
-    if ((lt == TY_STRING && ht == TY_POLY) || (lt == TY_POLY && ht == TY_STRING))
-      return TY_STR_RANGE;
-    /* Ends that are both boxed, or one boxed beside an absent or nil one
-       (`a[0]..a[1]` over a mixed Array): only the values at run time tell an
-       Integer, Float or String range apart. The integer representation read
-       a String as a number ("a" as 0), so the Range is boxed and
-       sp_range_new_box picks its kind. A boxed end beside an Integer or
-       Float one keeps the Integer representation: every end CRuby accepts
-       there is a number or nil, and a String is its ArgumentError
-       (sp_range_num_end). So do one that indexes an Array or a String
-       (index_of, mark_match_ranges), whose ends must be Integers, an
-       endless one asked its size (size_recv), Infinity, and every one under
-       --int-overflow=promote, where every Integer slot is boxed and the
-       Integer representation is what keeps a Range of them fast. An end
-       that reads an element of a container of boxed values can be a
-       String in promote mode too (range_end_reads_poly_elem), so such a
-       Range stays boxed. */
-    {
-      int lo_open = lo < 0 || lt == TY_NIL;
-      int hi_open = hi < 0 || ht == TY_NIL;
-      /* (:a..:e), (:a..), (x..:e): a Range of Symbols, which
-         sp_range_new_box builds as a String Range of their names (sym); a
-         Symbol beside anything but a Symbol or nil is its ArgumentError. */
-      if (lt == TY_SYMBOL || ht == TY_SYMBOL) return TY_POLY;
-      /* (false..), (..true), (x..y) of booleans: a Range of objects
-         (sp_range_new_box), where the Integer representation read them
-         as 0 and 1; true beside false is its ArgumentError. */
-      if (lt == TY_BOOL || ht == TY_BOOL) return TY_POLY;
-      /* ({a: 1}..h), ([1]..[2]): a Range of Hashes or Arrays, a Range of
-         objects too (sp_range_new_box), whose ends must compare */
-      if (ty_is_hash(lt) || ty_is_hash(ht) || ty_is_array(lt) || ty_is_array(ht)) return TY_POLY;
-      if (((lt == TY_POLY && (hi_open || ht == TY_POLY)) || (ht == TY_POLY && lo_open)) &&
-          (!g_promote_mode || range_end_reads_poly_elem(c, lo) || range_end_reads_poly_elem(c, hi) ||
-           range_end_no_number(c, lo) || range_end_no_number(c, hi)) &&
-          !range_indexes_seq(c, id) &&
-          !(hi < 0 && nt_int(nt, id, "size_recv", 0)))
-        return TY_POLY;
-    }
-    return TY_RANGE;
-  }
+  if (nk == NK_RangeNode) return infer_range_literal(c, id);
   /* A splat inside an array literal (`[*0..10]`, `[*arr]`) contributes the
      element type of the splatted collection, so the literal stays a typed
      array instead of widening to poly_array. The value returned here is the

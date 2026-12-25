@@ -947,6 +947,9 @@ int is_fresh_array(Compiler *c, int v);                          /* analyze_pass
 int an_is_fresh_hash_value(Compiler *c, int node);               /* analyze_pass.c */
 int an_is_fresh_array_value(Compiler *c, int node);              /* analyze_pass.c */
 int ivar_assigned_in_initialize(Compiler *c, int k, const char *ivn);
+/* Does class k's initialize write ivar ivn on every path, through both arms of an `if` or a `case`, `super` and self's
+   own methods (analyze_nil.c)? Asked while the types are inferred, so it finds the methods by name alone. */
+int new_sets_ivar(Compiler *c, int k, const char *ivn);
 /* May an `allocate` make an object of class k with ivn unset (analyze.c)? */
 int allocated_without(Compiler *c, int k, const char *ivn);  /* analyze.c */
 int kwh_lookup(const NodeTable *nt, int kwh, const char *kname); /* codegen_fold.c */
@@ -1547,6 +1550,7 @@ LowerFn name_anon_block_kwrest_at, name_anon_block_kwrest_left;             /* a
 LowerFn desugar_rightward_pattern_at, desugar_rightward_pattern_left;       /* analyze_desugar.c */
 LowerFn desugar_match_predicate_at, desugar_match_predicate_left;
 LowerFn desugar_sort_by_with_index_at, desugar_sort_by_with_index_left;
+int sbwi_waits(Compiler *c, int id, int n0);   /* analyze_desugar.c: a sort_by.each_with_index { } left for desugar_hash_iter_with_index */
 LowerFn desugar_anon_block_param_at, desugar_anon_block_param_left;
 LowerFn desugar_multi_value_jump_at, desugar_multi_value_jump_left;
 int an_block_param_targets(NodeTable *nt, int pn, int mw);
@@ -1808,6 +1812,9 @@ int program_name_makers(Compiler *c, int **out);
    frees *out); their number. */
 int name_mention_nodes(Compiler *c, const char *nm, int **out);
 int pum_name_is_callback(const char *nm);   /* a name builtin code may call unspelled */
+int sym_block_open(Compiler *c, int id);
+int sym_block_arms(Compiler *c, int id, const char *name, int by, int lo, int hi);
+int desugar_open_sym_block(Compiler *c);
 int sym_block_values(Compiler *c, int id);
 void enum_hop_yield_view(Compiler *c, int id, int hop);
 int enum_hop_view_undo(Compiler *c, int id, int hop);   /* the block back as it was before the shaping, once the hop is unwrapped */

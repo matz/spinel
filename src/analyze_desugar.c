@@ -48507,9 +48507,27 @@ static int bs_extras_read(Compiler *c, int blk, const char *const *names, int np
    program's method, whose yield is its own. (Not where no such method runs
    its block, nor on `x.map` with no block, an Enumerator, whose call
    desugar_enum_walk_calls renames.) */
+/* Is there a def of nm that may run a block (def_exists_by_name, and not
+   bs_defs_drop_block)? Both walk every def, and the second every local read
+   beside a def's `&` parameter: asked of each block call in every round,
+   that grew with the program's square. The answers by name, kept while the
+   table is the same (its count, version and edits). */
+static struct { const NodeTable *nt; int count; unsigned version; unsigned long edits; ANameHash yes, no; } g_bs_def_runs;
+static int bs_def_may_run_block(const NodeTable *nt, const char *nm) {
+  if (g_bs_def_runs.nt != nt || g_bs_def_runs.count != nt->count || g_bs_def_runs.version != nt->version ||
+      g_bs_def_runs.edits != nt->edits) {
+    anh_free(&g_bs_def_runs.yes); memset(&g_bs_def_runs.yes, 0, sizeof g_bs_def_runs.yes);
+    anh_free(&g_bs_def_runs.no); memset(&g_bs_def_runs.no, 0, sizeof g_bs_def_runs.no);
+    g_bs_def_runs.nt = nt; g_bs_def_runs.count = nt->count; g_bs_def_runs.version = nt->version; g_bs_def_runs.edits = nt->edits;
+  }
+  if (anh_has(&g_bs_def_runs.yes, nm)) return 1;
+  if (anh_has(&g_bs_def_runs.no, nm)) return 0;
+  int r = def_exists_by_name(nt, nm) && !bs_defs_drop_block(nt, nm);
+  anh_add(r ? &g_bs_def_runs.yes : &g_bs_def_runs.no, nm);
+  return r;
+}
 static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
-  if ((g_infer_optimistic || ty_is_untyped(rt)) && !enum_call_blockless_enumerator(c->nt, recv) && def_exists_by_name(c->nt, nm) &&
-      !bs_defs_drop_block(c->nt, nm)) return 1;
+  if ((g_infer_optimistic || ty_is_untyped(rt)) && !enum_call_blockless_enumerator(c->nt, recv) && bs_def_may_run_block(c->nt, nm)) return 1;
   static const char *const two[] = {
     "select", "filter", "reject", "delete_if", "keep_if", "select!", "filter!", "reject!", NULL };
   if (!g_infer_optimistic || (!ty_is_hash(rt) && rt != TY_NIL)) return 0;

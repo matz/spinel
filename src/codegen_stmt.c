@@ -14191,7 +14191,8 @@ static int splice_leaves_method(Compiler *c, int node) {
   if (nt_kind(nt, node) != NK_CallNode) return 0;
   const char *name = nt_str(nt, node, "name");
   if (name && sp_streq(name, "itself") && nt_ref(nt, node, "receiver") >= 0) return splice_leaves_method(c, nt_ref(nt, node, "receiver"));
-  int blk = is_instance_eval_family(name) ? nt_ref(nt, node, "block") : -1;
+  /* (a method of the program's of that name may answer without running the block) */
+  int blk = elab_ie_runs_block_now(c, name) ? nt_ref(nt, node, "block") : -1;
   if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && stmts_end_in_return(nt, nt_ref(nt, blk, "body"))) return 1;
   int argc;
   const int *argv = nt_call_args(nt, node, &argc);

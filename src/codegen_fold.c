@@ -7757,7 +7757,8 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
            tw, tw, ts, tg, te, ta, tres);
   Repr kr = repr_of(c, id);
   TyKind kt = kr.as_ty;
-  if (kr.kind == RK_BOXED || kt == TY_POLY || kt == TY_UNKNOWN || kt == TY_NIL || kt == TY_VOID) buf_puts(b, kept);
+  if (nt_int(nt, id, "enum_self_result", -1) >= 0 ||
+      kr.kind == RK_BOXED || kt == TY_POLY || kt == TY_UNKNOWN || kt == TY_NIL || kt == TY_VOID) buf_puts(b, kept);
   else emit_unbox_text(c, kt, kept, b);
   (void)body;
   return 1;

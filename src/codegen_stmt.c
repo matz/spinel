@@ -25531,7 +25531,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                         /* `a.map.with_index { }` answers its collection,
                            `a.each.with_index { }` a, which only the value
                            form gives (with_index_answer_known) */
-                        (sp_streq(tv_name, "with_index") && with_index_answer_known(c, id)));
+                        (sp_streq(tv_name, "with_index") && with_index_answer_known(c, id)) ||
+                        nt_int(nt, id, "enum_self_result", -1) >= 0);
   /* An iterator whose value is its receiver, called on something that is NOT
      a plain read (`s.keys.each { }`, `s.dup.each { }`): the statement form
      below produces the tail value by RE-READING the receiver, which it cannot

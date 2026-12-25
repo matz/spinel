@@ -1513,8 +1513,9 @@ int nt_clone_subtree(NodeTable *nt, int root) {
     if (src->ni) { dst->i = sp_xmalloc(sizeof(SpIntField) * (size_t)src->ni);
       for (int j = 0; j < src->ni; j++) {
         dst->i[j].key = src->i[j].key; dst->i[j].disc = src->i[j].disc;
-        /* a local's decl names a scope: the copy of it when the scope is in the clone, else the same one */
-        dst->i[j].val = !strcmp(src->i[j].key, "decl") ? nt_clone_map(nt, base, (int)src->i[j].val) : src->i[j].val;
+        /* a local's decl or enum_self_result names a node: map to its copy when in the clone, else keep */
+        dst->i[j].val = (!strcmp(src->i[j].key, "decl") || !strcmp(src->i[j].key, "enum_self_result"))
+                        ? nt_clone_map(nt, base, (int)src->i[j].val) : src->i[j].val;
       } }
     dst->rmask = src->rmask;
     if (src->rmask) {

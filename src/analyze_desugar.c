@@ -28936,6 +28936,8 @@ static int fwd_drop_nil_block_arg(Compiler *c, NodeTable *nt, int id, int ex) {
   if (!(nt_ref(nt, id, "receiver") >= 0 || sp_streq(nt_str(nt, id, "name"), "loop") || fwd_enum_copy_call(nt, id)))
     return 0;
   nt_node_set_ref(nt, id, "block", -1);
+  if (nt_int(nt, id, "enum_self_result", -1) >= 0)
+    nt_node_set_int(nt, id, "enum_self_result", -1);
   int hop = nt_ref(nt, id, "receiver");
   if (fwd_is_enum_to_a_hop(c, nt, hop))
     nt_node_set_ref(nt, id, "receiver", nt_ref(nt, hop, "receiver"));
@@ -43082,6 +43084,8 @@ void an_blockless_arm_name(NodeTable *nt, int arm, int id) {
   const EnumNameAlias *a = nt_int(nt, id, "enum_name_alias", 0) ? ena_find(w) : NULL;   /* (written as an alias's) */
   if (a) w = a->od;
   if (w && arm >= 0) nt_node_set_str(nt, arm, "name", w);
+  if (arm >= 0 && nt_int(nt, arm, "enum_self_result", -1) >= 0)
+    nt_node_set_int(nt, arm, "enum_self_result", -1);
 }
 /* Is call id's block `&block`, the enclosing method's own block parameter
    (nil where the method's caller gave none)? */

@@ -3725,26 +3725,13 @@ static int core_above_classes(Compiler *c, int root, int *out, int cap) {
   }
   return n;
 }
-/* The method `name` that module or class k holds with the modules it mixes in: its prepends (latest first), its own
-   scopes, then its includes (latest first), each module's own mixins likewise; its owner into *dc, -1 for none. */
-static int sm_lookup_mixed(Compiler *c, int k, const char *name, int *dc, int depth) {
-  if (k < 0 || k >= c->nclasses || depth > 16) return -1;
-  const ClassInfo *ci = &c->classes[k];
-  for (int i = ci->nprepended_mods - 1; i >= 0; i--) {
-    int m = sm_lookup_mixed(c, ci->prepended_mods[i], name, dc, depth + 1);
-    if (m >= 0) return m;
-  }
-  int m = sm_lookup(c, k, name, 0);
-  if (m >= 0) { *dc = k; return m; }
-  for (int i = ci->nincluded_mods - 1; i >= 0; i--)
-    if ((m = sm_lookup_mixed(c, ci->included_mods[i], name, dc, depth + 1)) >= 0) return m;
-  return -1;
-}
-/* The method `name` that a reopening above root (core_above_classes) holds, with its mixins, its class into *dc;
-   -1 for none. */
+/* The method `name` that a class reopening above root (core_above_classes) holds, its class into *dc; -1 for none.
+   A reopened builtin module (Enumerable, Comparable) answers only through the copies its hosts already get, where self
+   keeps the receiver's own type, so it is left to them. */
 static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
   int ks[32], n = core_above_classes(c, root, ks, 32);
   for (int i = 0; i < n; i++) {
+    if (comp_class_is_module(c, &c->classes[ks[i]])) continue;
     int m = sm_lookup(c, ks[i], name, 0);
     if (m >= 0) { *dc = ks[i]; IMEMO_DEP_SCOPE(m); return m; }
   }

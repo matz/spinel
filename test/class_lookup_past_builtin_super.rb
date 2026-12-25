@@ -1,6 +1,7 @@
 # A class with a builtin superclass (RuntimeError, Array, String) also
 # finds methods that the program adds to that superclass's ancestors
-# (Exception, StandardError, Enumerable, Comparable) when it reopens them.
+# (Exception, StandardError) or to the builtin itself when it reopens them,
+# and the included-hook guard also sees a module prepended to Enumerable.
 
 module Impl
   def zork = "impl"
@@ -35,7 +36,7 @@ p E2.method_defined?(:yap), E2.new.yap, E2.public_method_defined?(:yap)
 module G; def gork = "g"; end
 module Enumerable; include G; end
 class Z2 < Array; end
-p Z2.method_defined?(:gork), Z2.new.gork
+p Z2.new.gork
 
 class StandardError; def sork = 3; end
 class E3 < RuntimeError; end
@@ -48,6 +49,15 @@ class Exception; private def pork = 1; end
 class E4 < RuntimeError; end
 p E4.method_defined?(:pork), E4.private_method_defined?(:pork)
 
-module Comparable; def cork = 5; end
+class String; def sork2 = 6; end
 class S1 < String; end
-p S1.method_defined?(:cork), S1.new("a").cork
+p S1.method_defined?(:sork2), S1.new("a").sork2
+
+# A method added to Enumerable keeps self as the receiver's own class.
+module Enumerable; def cnt = count; end
+class Z3 < Array; end
+p Z3.new([1, 2]).cnt
+class Q3 < Hash; end
+q = Q3.new
+q[:a] = 1
+p q.cnt

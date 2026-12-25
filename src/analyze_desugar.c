@@ -72239,6 +72239,26 @@ static int cpv_target_of(Compiler *c, int v) {
   }
   return t;
 }
+/* ...or, for a call that takes a method's name or a Method (`define_method(:m, [im, 1][0])`,
+   `K.instance_method({ a: :x }[:a])`), the part picked for its *at-th argument or a later one: the passes that find
+   the method read the argument as written */
+static int cpv_arg(Compiler *c, int id, int *at) {
+  static const char *const by[] = { "define_method", "define_singleton_method", "instance_method", "public_instance_method",
+    "method", "public_method", NULL };
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int named = 0, an = 0;
+  for (int i = 0; nm && by[i] && !named; i++) named = sp_streq(nm, by[i]);
+  const int *av = named ? nt_call_args(nt, id, &an) : NULL;
+  for (int t; *at < an; ++*at) if ((t = cpv_target_of(c, av[*at])) >= 0) return t;
+  return -1;
+}
+/* The literal a part was picked out of, no longer in the program: its Symbols and Strings spell no name of a method
+   to a pass that reads every node */
+static void cpv_drop(NodeTable *nt, int n) {
+  { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) cpv_drop(nt, ch); }
+  nt_node_reset(nt, n, "NilNode");
+}
 static int cpv_target(Compiler *c, int id, int *holder, const char **field) {
   const NodeTable *nt = c->nt;
   int v = nt_ref(nt, id, "value"), t = cpv_target_of(c, v);
@@ -72251,12 +72271,22 @@ static int cpv_target(Compiler *c, int id, int *holder, const char **field) {
 }
 int desugar_const_picked_value_left(Compiler *c, LowerCtx *lc, int id) {
   (void)lc;
-  int h; const char *f;
-  return cpv_target(c, id, &h, &f) >= 0;
+  int h, at = 0; const char *f;
+  return (nt_kind(c->nt, id) == NK_CallNode ? cpv_arg(c, id, &at) : cpv_target(c, id, &h, &f)) >= 0;
 }
 int desugar_const_picked_value_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int h; const char *f;
+  int h, at = 0; const char *f;
+  if (nt_kind(nt, id) == NK_CallNode) {
+    int t, any = 0;
+    for (; (t = cpv_arg(c, id, &at)) >= 0; any = 1) {
+      int an, old = nt_call_args(nt, id, &an)[at], part = nt_clone_subtree(nt, t);
+      nt_replace_child(nt, nt_ref(nt, id, "arguments"), old, part);
+      cpv_drop(nt, old);
+    }
+    if (any) comp_grow_node_arrays(c);
+    return any;
+  }
   int t = cpv_target(c, id, &h, &f);
   if (t < 0) return 0;
   /* (the part leaves its old place, which holds a nil now: one parent) */

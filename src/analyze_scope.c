@@ -15645,19 +15645,26 @@ static int module_tree_defines(Compiler *c, int m, const char *name, int depth) 
     if (module_tree_defines(c, k->included_mods[i], name, depth + 1)) return 1;
   return 0;
 }
-/* Does module mod take away, with `undef_method` or `remove_method` in its own body, a name that a module it includes
-   defines? A method-body extend copies the module's methods, and its copies do not follow such a removal: CRuby's
-   lookup stops at the undef, or goes past the removed def to the included module's method. */
-static int body_extend_module_removes(Compiler *c, int mod) {
-  if (mod < 0 || mod >= c->nclasses) return 0;
+/* Does module mod, or a module it includes, take away a name with `undef_method`, `undef` or `remove_method` in
+   its own body? A method-body extend copies the modules' methods into class ci, and its copies do not follow such a
+   removal: CRuby's lookup stops at the undef, or goes past the removed def. A name that ci answers with a singleton
+   method or accessor of its own is not asked, because that method answers before any module ci extends. */
+static int body_extend_module_removes(Compiler *c, int ci, int mod, int depth) {
+  if (mod < 0 || mod >= c->nclasses || depth > 32) return 0;
   ClassInfo *k = &c->classes[mod];
   for (int pass = 0; pass < 2; pass++) {
     char **names = pass ? k->removes : k->undefs;
     int nn = pass ? k->nremoves : k->nundefs;
-    for (int i = 0; i < nn; i++)
-      for (int j = 0; j < k->nincluded_mods; j++)
-        if (module_tree_defines(c, k->included_mods[j], names[i], 0)) return 1;
+    for (int i = 0; i < nn; i++) {
+      if (!module_tree_defines(c, mod, names[i], 0)) continue;
+      int own = comp_cmethod_in_class(c, ci, names[i]);
+      if (own >= 0 && !c->scopes[own].is_extend_copy) continue;
+      if (comp_sg_accessor_own(c, ci, names[i])) continue;
+      return 1;
+    }
   }
+  for (int j = 0; j < k->nincluded_mods; j++)
+    if (body_extend_module_removes(c, ci, k->included_mods[j], depth + 1)) return 1;
   return 0;
 }
 
@@ -15955,7 +15962,7 @@ void register_extends(Compiler *c) {
           if (!has_stmt || mixin_body_late_stmt(c, ci, body) < 0 || !body_extend_args_ok(c, s))
             body_stmt_declined = 1;
           for (int q = j; q < n && mx[q].stmt == s && !body_stmt_declined; q++)
-            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) || body_extend_module_removes(c, mx[q].mod)))
+            if (mx[q].mod >= 0 && (body_extend_ancestor_unguarded(c, ci, mx[q].mod) || body_extend_module_removes(c, ci, mx[q].mod, 0)))
               body_stmt_declined = 1;
           if (body_stmt_declined)
             nt_node_set_int((NodeTable *)c->nt, s, "body_extend_declined", 1);

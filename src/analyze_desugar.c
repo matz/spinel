@@ -3631,6 +3631,9 @@ static int kernel_reopen_top(const Compiler *c, NodeTable *nt, int top, const ch
         }
       }
       if (!marker) kr_object_arms(nt, d, names, priv, nn), rest[nrest++] = d;
+      /* (its copy in Object's reopening is the word now: left a word in no body, this one would be a change to the
+         visibility of every name that the record cannot place, elab_method_vis_unplaced) */
+      else nt_node_set_type(nt, d, "NilNode");
     }
     for (int o = 0; o < nobj; o++) {
       int od = nt_kind(nt, objd[o]) == NK_DefNode ? objd[o] : kr_worded_def(nt, objd[o]);
@@ -48498,8 +48501,33 @@ static int bs_extras_read(Compiler *c, int blk, const char *const *names, int np
    reads as a store into a Hash, and `x = pair_or_nil` reads nil. Where a
    Hash and an Array yield a different count (the filters: the key and the
    value, or the element), or the yield is the receiver itself (tap, then),
-   the rewrite, which is for good, waits until those rounds are over. */
+   the rewrite, which is for good, waits until those rounds are over. It
+   waits too where the program defines the name: `[v, 1].first` reads
+   Integer while v has no type, and the value may yet be one that runs the
+   program's method, whose yield is its own. (Not where no such method runs
+   its block, nor on `x.map` with no block, an Enumerator, whose call
+   desugar_enum_walk_calls renames.) */
+/* Is there a def of nm that may run a block (def_exists_by_name, and not
+   bs_defs_drop_block)? Both walk every def, and the second every local read
+   beside a def's `&` parameter: asked of each block call in every round,
+   that grew with the program's square. The answers by name, kept while the
+   table is the same (its count, version and edits). */
+static struct { const NodeTable *nt; int count; unsigned version; unsigned long edits; ANameHash yes, no; } g_bs_def_runs;
+static int bs_def_may_run_block(const NodeTable *nt, const char *nm) {
+  if (g_bs_def_runs.nt != nt || g_bs_def_runs.count != nt->count || g_bs_def_runs.version != nt->version ||
+      g_bs_def_runs.edits != nt->edits) {
+    anh_free(&g_bs_def_runs.yes); memset(&g_bs_def_runs.yes, 0, sizeof g_bs_def_runs.yes);
+    anh_free(&g_bs_def_runs.no); memset(&g_bs_def_runs.no, 0, sizeof g_bs_def_runs.no);
+    g_bs_def_runs.nt = nt; g_bs_def_runs.count = nt->count; g_bs_def_runs.version = nt->version; g_bs_def_runs.edits = nt->edits;
+  }
+  if (anh_has(&g_bs_def_runs.yes, nm)) return 1;
+  if (anh_has(&g_bs_def_runs.no, nm)) return 0;
+  int r = def_exists_by_name(nt, nm) && !bs_defs_drop_block(nt, nm);
+  anh_add(r ? &g_bs_def_runs.yes : &g_bs_def_runs.no, nm);
+  return r;
+}
 static int bs_type_guess(Compiler *c, int recv, TyKind rt, const char *nm) {
+  if ((g_infer_optimistic || ty_is_untyped(rt)) && !enum_call_blockless_enumerator(c->nt, recv) && bs_def_may_run_block(c->nt, nm)) return 1;
   static const char *const two[] = {
     "select", "filter", "reject", "delete_if", "keep_if", "select!", "filter!", "reject!", NULL };
   if (!g_infer_optimistic || (!ty_is_hash(rt) && rt != TY_NIL)) return 0;

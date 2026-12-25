@@ -10048,8 +10048,9 @@ static void emit_builtin_proc_test(Compiler *c, int id, const char *name, int tv
     for (const char *e = ran; *e; e += strcspn(e, ",") + 1) {
       char mark[48];
       snprintf(mark, sizeof mark, "%.*s", (int)strcspn(e, ",") - 1, e + 1);   /* (without its `$`) */
-      LocalVar *g = comp_gvar(c, mark);
-      buf_printf(b, g && repr_slot_kind(c, g) == RK_BOXED ? " || sp_poly_truthy(gv_%s)" : " || gv_%s", mark);
+      HolderRef gh;
+      int g_boxed = holder_gvar(c, mark, &gh) && gh.r.kind == RK_BOXED;
+      buf_printf(b, g_boxed ? " || sp_poly_truthy(gv_%s)" : " || gv_%s", mark);
     }
     buf_puts(b, ") && (");
   }
@@ -11080,9 +11081,10 @@ static int bi_default_probe(Compiler *c, int id, int recv, const char *name, int
   BuiltinDefaultProbe pr = { .name = name, .argc = argc, .ret = ret, .bt = bt, .slot_o = slot_o, .root_mi = root_mi,
                              .result = repr_rendered(c, bt, 0) };
   /* a forwarded `&b` the builtin leaves unused is left out of its arm, whose
-     emitters take the call without one (the plan records the same form) */
+     emitters take the call without one (the plan records the same form); the
+     program's root method takes it */
   int dblk = nt_ref(nt, id, "block");
-  int drop_blk = omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
+  int drop_blk = root_mi >= 0 ? 0 : omit_block || (dblk >= 0 && nt_kind(nt, dblk) == NK_BlockArgumentNode && builtin_ignores_block_at(c, id, name));
   if (drop_blk) nt_node_set_ref((NodeTable *)nt, id, "block", -1);
   /* Array#at, kept by name where a program class owns it */
   int as_at = at_index_view(c, id, name, argc, argv);
@@ -13359,6 +13361,8 @@ static int emit_poly_root_split0(Compiler *c, int id, int recv, const char *name
                                  int tv, int tr, Buf *b) {
   if (!cplan_root_split0(c, id, ret)) return 0;
   Buf root = {0}, rest = {0};
+  /* (a call with a block: the root method alone was its default, behind the same guard) */
+  if (nt_ref(c->nt, id, "block") >= 0) { buf_puts(&root, " "); emit_poly_obj_default_class_guard(c, id, name, tv, &root); }
   int ok = emit_poly_root_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, &root) == 1;
   if (ok) {
     size_t body = g_root_body;
@@ -25761,7 +25765,7 @@ int call_is_field_read(Compiler *c, int id) {
   int cid = ty_object_class(rt);
   if (cid < 0 || cid >= c->nclasses || c->classes[cid].is_native_class) return 0;
   MethodLookup ml = { .def_class = -1 };
-  if (!call_attr_target(c, -1, cid, nm, 0, &ml)) return 0;
+  if (!call_attr_target(c, id, cid, nm, 0, &ml)) return 0;
   /* a read that dispatches on the runtime class is a call */
   if (!comp_ty_value_obj(c, rt) && reader_override_ty(c, id, cid, nm) != TY_UNKNOWN) return 0;
   return 1;
@@ -28586,7 +28590,7 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   int procs = sp_streq(name, "binding") && recv >= 0 && argc == 0 && comp_class_at_ruby_path(c, "Proc") < 0;
   int boxed_recv = procs && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED;
   if (boxed_recv && id == g_proc_binding_skip) return 0;
-  if (!boxed_recv && !(procs && comp_ntype(c, recv) == TY_PROC)) {
+  if (!boxed_recv && !(procs && repr_proc_value(c, recv))) {
     const CallPlan p = cplan_refuse(c, id);
     if (p.dispatch != CP_REFUSE || (p.rfrom != CRF_BINDING && p.rfrom != CRF_EVAL)) return 0;
     if (!sp_streq(name, "binding")) why = p.msg;
@@ -28618,6 +28622,30 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   buf_puts(b, "\"spinel: ");
   emit_c_escaped(b, why);
   buf_puts(b, "\"; }))");
+  if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
+  return 1;
+}
+
+/* An instance_eval, class_eval or module_eval of a String only the run knows
+   has no compiled form: the call raises NotImplementedError where it runs,
+   after its operands. Under --defer-refusals the statement's own refusal
+   stands. */
+int emit_text_eval_hole(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (g_unsup.probe || defer_refusals_at(c, id) || !cplan_runtime_text_eval(c, id)) return 0;
+  const char *name = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), argc;
+  const int *argv = call_args(nt, id, &argc);
+  warn_unrouted_call(c, id, name);
+  TyKind ret = repr_of(c, id).as_ty;
+  int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
+  buf_puts(b, boxed ? "sp_raise_unrouted(" : "(sp_raise_unrouted(");
+  buf_puts(b, "\"NotImplementedError\", ({ ");
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode && !order_operand_inert(c, id, recv, 1))
+    emit_missing_operand(c, recv, 0, b);
+  for (int k = 0; k < argc; k++)
+    if (!order_operand_inert(c, id, argv[k], 0)) emit_missing_operand(c, argv[k], 0, b);
+  buf_printf(b, "\"spinel: %s of a String known only at run time is not supported\"; }))", name);
   if (!boxed) buf_printf(b, ", %s)", default_value_from_compiler(c, ret));
   return 1;
 }
@@ -29117,6 +29145,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;
   if (emit_reflection_hole(c, id, b)) return;
+  if (emit_text_eval_hole(c, id, b)) return;
   if (emit_root_word_refusal(c, id, b)) return;
   { int bsm = nt_int(c->nt, id, "bsm_mixin", 0);
     if (bsm > 0) {
@@ -29429,7 +29458,7 @@ static int eval_name_written(Compiler *c, const char *name) {
 }
 /* Is each value receiver recv can hold known to have Kernel's methods: not an instance below BasicObject? */
 static int recv_has_kernel(Compiler *c, int recv) {
-  TyKind t = infer_type(c, recv);
+  TyKind t = repr_of(c, recv).ty;
   if (ty_is_object(t)) return cplan_class_kernel(c, ty_object_class(t)) == KERN_HAS;
   return (t != TY_POLY && !ty_is_untyped(t)) || !program_has_blank_slate(c);
 }
@@ -29449,7 +29478,7 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
       nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
   if (eval_name_written(c, name)) return 0;
   if (kernel ? nt_str(nt, id, "vis_enforce") || (nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) || !recv_has_kernel(c, recv)
-             : !nt_is_const_ref_kind(nt_kind(nt, recv)) || infer_type(c, recv) != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
+             : !nt_is_const_ref_kind(nt_kind(nt, recv)) || repr_of(c, recv).ty != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
     return 0;
   /* (each runs in turn, what it hoists with it: the receiver, then the arguments) */
   buf_puts(b, "({ ");

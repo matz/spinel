@@ -622,6 +622,14 @@ typedef enum { MLW_UNPLACED = 1, MLW_MOVES, MLW_MANY, MLW_UNMAPPED, MLW_DISAGREE
 typedef struct { MlKind kind; unsigned char why, copies, survey, unsure; short n; int def_class, from; const char *bowner; } MethodLookup;
 /* ml (NULL for a caller that wants the scope only) */
 int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, MethodLookup *ml);
+/* The method the tables give cls for `name`, for a question about the program
+   and not about a call of it (may the method run at all, does a word name
+   one): there is no point of the program to ask the record at. */
+int cplan_table_method(Compiler *c, int cls, const char *name, unsigned flags);
+/* May an instance of cls answer `name` with a method of the program's, or meet
+   an undef of it? 0 lets a pass that asks every class of the program skip the
+   lookup at the call (cplan_implied_target). */
+int cplan_may_answer(Compiler *c, int cls, const char *name);
 /* the method `recv.instance_method(:sym)` on a boxed receiver captures for the Class object of k (analyze_util.c) */
 int boxed_class_instance_method_target(Compiler *c, int id, int k, const char *sym, MethodLookup *ml);
 /* Does an attribute (attr_reader, attr_writer, a Struct member) answer this
@@ -1887,6 +1895,7 @@ CallPlan cplan_refuse(Compiler *c, int id);
 /* Does emit_call_object_arms resolve this extend / define_singleton_method
    call onto a compile-time singleton subclass (sg_activates / sg_resolved)? */
 int cplan_singleton_edit_resolved(Compiler *c, int id);
+int cplan_runtime_text_eval(Compiler *c, int id);
 
 /* Shared classifiers and reopen predicates used by both cplan_call_shape_why
    (CP_REFUSE) and the matching emitters so plan and emission cannot drift. */

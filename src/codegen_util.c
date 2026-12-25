@@ -2770,8 +2770,7 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
       NT_FOREACH_KIND(nt, wk, id) {
         HolderRef h;
         if (!cvar_write_in_body(c, par, id) || !holder_of_node(c, id, &h) || h.cid < 0) continue;
-        int j = comp_cvar_index(&c->classes[h.cid], nt_str(nt, id, "name"));
-        if (j >= 0) set[h.cid][j] = 1;
+        if (h.idx >= 0) set[h.cid][h.idx] = 1;
       }
     }
     int cap = 0;

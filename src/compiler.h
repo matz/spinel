@@ -3036,6 +3036,11 @@ const char *const_reopen_builtin_name(Compiler *c, int recv);
 const char *const_recv_builtin_name(Compiler *c, int recv);
 int is_socket_option_const(const NodeTable *nt, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
+/* Can an instance of program class cid be no module or class: cid is no
+   module, no reopened Object or BasicObject (whose methods every object,
+   a class too, has), and neither Module nor Class is on its chain, as a
+   class of it or as the superclass its root names? */
+int an_instances_plain(Compiler *c, int cid);
 int class_is_builtin_or_standin(Compiler *c, int ci);   /* a reopened builtin, or a stand-in class named as one (analyze_util.c) */
 int const_node_class_index(Compiler *c, int id);
 /* Does scope s call `super` in its body or its parameter defaults (analyze.c).

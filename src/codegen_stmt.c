@@ -21358,6 +21358,38 @@ static int freeze_recv_may_be_class(Compiler *c, int r) {
   int m = cls_set_next(rs, c->cls_fact_ncls - 1);
   return m >= 0;
 }
+/* Is self at call `id` surely an instance that is no class: in an instance
+   method's own body, of a class of the program that is no Object, no Module
+   and no module, whose methods a class may have too? */
+static int self_is_no_class(Compiler *c, int id) {
+  const int *par = codegen_node_parents(c, id);
+  int p = par ? par[id] : -1, s = c->nscope[id];
+  while (p >= 0 && nt_kind(c->nt, p) != NK_DefNode) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_BlockNode || k == NK_LambdaNode || nt_is_module_body_kind(k)) return 0;
+    p = par[p];
+  }
+  if (p < 0 || nt_ref(c->nt, p, "receiver") >= 0 || s < 1 || s >= c->nscopes || c->scopes[s].is_cmethod) return 0;
+  int k = c->scopes[s].class_id;
+  return !class_is_builtin_or_standin(c, k) && an_instances_plain(c, k);
+}
+/* Is node r an `Object.new` no method of the program's answers? */
+static int is_plain_object_new(Compiler *c, int r) {
+  const char *nm = nt_kind(c->nt, r) == NK_CallNode ? nt_str(c->nt, r, "name") : NULL;
+  int o = nm && sp_streq(nm, "new") ? nt_ref(c->nt, r, "receiver") : -1;
+  return o >= 0 && const_recv_core_class(c, o) == CORE_OBJECT && !cplan_builtin_new_closed(c, r, o) && cplan_const_user(c, r, o, 0).mi < 0;
+}
+/* Is node i a `freeze` that may freeze a class or a module? */
+static int node_freezes_class(Compiler *c, int i) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "arguments") >= 0) return 0;
+  const char *nm = nt_str(nt, i, "name");
+  if (!nm || !sp_streq(nm, "freeze")) return 0;
+  int r = nt_ref(nt, i, "receiver");
+  if (r < 0 || nt_kind(nt, r) == NK_SelfNode ? self_is_no_class(c, i) : is_plain_object_new(c, r)) return 0;
+  TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_CLASS;
+  return rt == TY_CLASS || ((rt == TY_POLY || rt == TY_UNKNOWN) && freeze_recv_may_be_class(c, r));
+}
 /* Does the program freeze a class or a module (a `freeze` with no argument on
    a receiver typed a class, or none, or a boxed one that may hold a class:
    `[Post, 1][0].freeze`)? Its writes of class-level variables then check the
@@ -21366,16 +21398,59 @@ int program_freezes_class(Compiler *c) {
   static Compiler *seen; static int val;
   if (seen == c && val >= 0) return val;
   seen = c; val = 0;
-  const NodeTable *nt = c->nt;
-  for (int i = 0; i < nt->count && !val; i++) {
-    if (nt_kind(nt, i) != NK_CallNode || nt_ref(nt, i, "arguments") >= 0) continue;
-    const char *nm = nt_str(nt, i, "name");
-    if (!nm || !sp_streq(nm, "freeze")) continue;
-    int r = nt_ref(nt, i, "receiver");
-    TyKind rt = r >= 0 ? repr_as_ty(c, r) : TY_CLASS;
-    if (rt == TY_CLASS || ((rt == TY_POLY || rt == TY_UNKNOWN) && freeze_recv_may_be_class(c, r))) val = 1;
-  }
+  for (int i = 0; i < c->nt->count && !val; i++) val = node_freezes_class(c, i);
   return val;
+}
+/* Is call `id` a freeze of what may be a class, or of a method named in
+   `freezers`, the program's methods that may come to one? */
+static int call_may_freeze_class(Compiler *c, int id, const ANameHash *freezers) {
+  if (nt_kind(c->nt, id) != NK_CallNode) return 0;
+  const char *nm = nt_str(c->nt, id, "name");
+  return node_freezes_class(c, id) || (nm && !sp_streq(nm, "freeze") && anh_has(freezers, sp_streq(nm, "new") ? "initialize" : nm));
+}
+static void collect_class_freezers(Compiler *c, ANameHash *freezers) {
+  for (int more = 1; more; ) {
+    more = 0;
+    NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+      int s = c->nscope[id];
+      const char *in = s >= 1 && s < c->nscopes ? c->scopes[s].name : NULL;
+      if (in && !anh_has(freezers, in) && call_may_freeze_class(c, id, freezers)) { anh_add(freezers, sp_xstrdup(in)); more = 1; }
+    }
+  }
+}
+/* Marks the nodes below `id`, in the order they run, up to the first call that
+   may freeze a class (a freeze, or a name in `freezers`); 0 once that is
+   reached. A body that may run again is marked only where it holds none. */
+static int mark_ahead_of_freeze(Compiler *c, int id, const ANameHash *freezers, char *mark) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return 1;
+  int ch, again = k == NK_BlockNode || k == NK_LambdaNode || k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BeginNode;
+  if (again && mark && !mark_ahead_of_freeze(c, id, freezers, NULL)) return 0;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch); )
+    if (!mark_ahead_of_freeze(c, ch, freezers, mark)) return 0;
+  if (call_may_freeze_class(c, id, freezers)) return 0;
+  if (mark) mark[id] = 1;
+  return 1;
+}
+/* Does constant write `id` run ahead of anything that may freeze its class: in
+   the program, or in the first opening of the class? It needs no check then. */
+static int const_write_ahead_of_freeze(Compiler *c, int id) {
+  static Compiler *seen; static char *mark; static int n;
+  if (seen != c || n != c->nt->count) {
+    free(mark); seen = c; n = c->nt->count; mark = sp_xcalloc(n ? n : 1, 1);
+    ANameHash freezers = {0};
+    collect_class_freezers(c, &freezers);
+    mark_ahead_of_freeze(c, c->nt->root_id, &freezers, mark);
+    for (int k = 0; k < c->nclasses; k++) {
+      int hdr = -1, body = elab_class_opening_body(c, k, 0, &hdr);
+      NodeKind hk = nt_kind(c->nt, hdr);
+      if (body >= 0 && (hk == NK_ClassNode || hk == NK_ModuleNode) && !class_is_builtin_or_standin(c, k) && cplan_runs_once(c, hdr))
+        mark_ahead_of_freeze(c, body, &freezers, mark);
+    }
+    anh_free(&freezers);
+  }
+  return id < n && mark[id];
 }
 void emit_frozen_class_guard(Compiler *c, int cid, Buf *b) {
   const char *fn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
@@ -21387,6 +21462,22 @@ int emit_class_write_guard(Compiler *c, int cid, Buf *b) {
   if (cid < 0 || cid >= c->nclasses || !program_freezes_class(c)) return 0;
   emit_frozen_class_guard(c, cid, b);
   return 1;
+}
+/* An operator write of constant `key` (`X += v`, `X ||= v`) in a class that may
+   be frozen: keep its value ahead of the write, and in `undo` what follows the
+   store, which puts the value back and raises. CRuby raises there too, once the
+   operand and the operator have run. */
+static void emit_const_write_undo(Compiler *c, int id, const char *key, Buf *undo, Buf *b, int indent) {
+  Buf guard = {0};
+  int tgt = nt_ref(c->nt, id, "target"), own = elab_const_write_owner(c, id);   /* a path's owner is its target's */
+  if (own < 0 && tgt >= 0) own = elab_const_write_owner(c, tgt);
+  if (!const_write_ahead_of_freeze(c, id) && emit_class_write_guard(c, own, &guard)) {
+    int t = ++g_tmp;
+    emit_indent(b, indent);
+    buf_printf(b, "__auto_type _t%d = cst_%s;\n", t, key);
+    buf_printf(undo, "if (sp_class_frozen_id(%d)) cst_%s = _t%d; %s", own, key, t, guard.p);
+  }
+  free(guard.p);
 }
 
 /* `Hash.new`, `Hash.new(<literal>)` or a bare `Array.new` on a public
@@ -21730,9 +21821,16 @@ static int emit_ivar_cvar_write_stmt(Compiler *c, int id, Buf *b, int indent, co
   }
   if (ty_k == NK_ClassVariableOperatorWriteNode || ty_k == NK_GlobalVariableOperatorWriteNode ||
       ty_k == NK_ConstantOperatorWriteNode || ty_k == NK_ConstantPathOperatorWriteNode) {
+    Buf undo = {0};
+    HolderRef ch;
+    if ((ty_k == NK_ConstantOperatorWriteNode || ty_k == NK_ConstantPathOperatorWriteNode) &&
+        holder_of_node_in(c, id, g_cg.self.class_body_id, &ch))
+      emit_const_write_undo(c, id, ch.lv->name, &undo, b, indent);
     emit_indent(b, indent);
     emit_named_op_write(c, id, 0, b);
     if (b->len && b->p[b->len - 1] != '\n') buf_puts(b, "\n");
+    if (undo.len) { emit_indent(b, indent); buf_printf(b, "%s\n", undo.p); }
+    free(undo.p);
     return 1;
   }
   if (ty_k == NK_ClassVariableOrWriteNode || ty_k == NK_ClassVariableAndWriteNode) {
@@ -22972,11 +23070,20 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     }
     emit_indent(b, indent);
     buf_printf(b, "%s_%s = ", pfx, key);
+    /* (a frozen class takes no constant: CRuby raises once the value has run) */
+    Buf frozen = {0};
+    int fz = !isg && !const_write_ahead_of_freeze(c, id) && emit_class_write_guard(c, elab_const_write_owner(c, id), &frozen) ? ++g_tmp : 0;
+    if (fz) {
+      buf_printf(b, "({ __auto_type _t%d = ", fz);
+      buf_printf(&frozen, "_t%d; })", fz);
+    }
     /* a global or a constant holding the shared handle
        takes an alias's handle, or a fresh one (#6765) */
     if (h.r.handle) {
-      if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, "NULL");
+      if (nt_kind(nt, v) == NK_NilNode) buf_puts(b, fz ? "(sp_String *)NULL" : "NULL");
       else emit_strbuf_value(c, v, b);
+      if (fz) buf_printf(b, "; %s", frozen.p);
+      free(frozen.p);
       buf_puts(b, ";\n");
       if (!isg && lv->init_guarded) {
         emit_indent(b, indent); buf_printf(b, "sp_init_in_progress_%s = 0;\n", key);
@@ -23016,6 +23123,8 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
     else if (!emit_named_slot_container(c, v, lv, b)) {
       emit_coerce_into(c, v, h.r, CO_HOLD, isg ? "a global variable write" : "a constant write", b);
     }
+    if (fz) buf_printf(b, "; %s", frozen.p);
+    free(frozen.p);
     buf_puts(b, ";\n");
     if (!isg && lv->init_guarded) {
       emit_indent(b, indent); buf_printf(b, "sp_init_in_progress_%s = 0;\n", key);
@@ -23144,22 +23253,26 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       emit_indent(b, indent);
       emit_const_read_open(c, tgt, cv, b); buf_puts(b, "0"); emit_const_read_close(c, tgt, cv, b); buf_puts(b, ";\n");
     }
+    Buf undo = {0};
+    emit_const_write_undo(c, id, nm, &undo, b, indent);
+    const char *open = undo.len ? "{ " : "", *close = undo.len ? "}" : "", *after = undo.len ? undo.p : "";
     if (cv->type == TY_POLY) {
       emit_indent(b, indent);
-      buf_printf(b, "if (%ssp_poly_truthy(cst_%s)) cst_%s = ", is_or ? "!" : "", nm, nm);
-      emit_boxed(c, v, b); buf_puts(b, ";\n");
+      buf_printf(b, "if (%ssp_poly_truthy(cst_%s)) %scst_%s = ", is_or ? "!" : "", nm, open, nm);
+      emit_boxed(c, v, b); buf_printf(b, ";%s%s\n", after, close);
     }
     else if (cv->type == TY_BOOL) {
       emit_indent(b, indent);
-      buf_printf(b, "if (%scst_%s) cst_%s = ", is_or ? "!" : "", nm, nm); emit_expr(c, v, b); buf_puts(b, ";\n");
+      buf_printf(b, "if (%scst_%s) %scst_%s = ", is_or ? "!" : "", nm, open, nm); emit_expr(c, v, b); buf_printf(b, ";%s%s\n", after, close);
     }
     else if (!is_or || const_has_flag(cv)) {  /* &&= on an always-truthy constant: always assign */
       emit_indent(b, indent);
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
-      buf_printf(b, "cst_%s = ", nm);
-      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      buf_printf(b, "%scst_%s = ", open, nm);
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_printf(b, ";%s%s\n", after, close);
     }
+    free(undo.p);
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
     return 1;
@@ -23176,23 +23289,28 @@ static int emit_attr_global_const_write_stmt(Compiler *c, int id, Buf *b, int in
       emit_indent(b, indent);
       emit_const_read_open(c, id, cv, b); buf_puts(b, "0"); emit_const_read_close(c, id, cv, b); buf_puts(b, ";\n");
     }
+    Buf undo = {0};
+    emit_const_write_undo(c, id, nm, &undo, b, indent);
+    const char *open = undo.len ? "{ " : "", *close = undo.len ? "}" : "", *after = undo.len ? undo.p : "";
     if (cv->type == TY_POLY) {
       emit_indent(b, indent);
       buf_printf(b, "if (%ssp_poly_truthy(cst_%s)) { cst_%s = ", is_or ? "!" : "", nm, nm);
-      emit_boxed(c, v, b); buf_puts(b, "; }\n");
+      emit_boxed(c, v, b); buf_printf(b, "; %s}\n", after);
     }
     else if (cv->type == TY_BOOL) {
       emit_indent(b, indent);
       buf_printf(b, "if (%scst_%s) { cst_%s = ", is_or ? "!" : "", nm, nm);
-      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, "; }\n");
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_printf(b, "; %s}\n", after);
     }
     else if (!is_or || const_has_flag(cv)) {  /* &&= on an always-truthy constant: always assign */
       emit_indent(b, indent);
       /* ||= on one that is not assigned yet assigns */
       if (is_or) buf_printf(b, "if (!cst_%s__set) ", nm);
-      buf_printf(b, "cst_%s = ", nm);
-      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b); buf_puts(b, ";\n");
+      buf_printf(b, "%scst_%s = ", open, nm);
+      emit_coerce_into(c, v, ch.r, CO_HOLD, "a constant's `||=` or `&&=`", b);
+      buf_printf(b, ";%s%s\n", after, close);
     }
+    free(undo.p);
     /* ||= on an always-truthy constant: no-op */
     emit_const_flag_set(cv, nm, b, indent);
     return 1;

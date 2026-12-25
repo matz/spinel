@@ -1,0 +1,52 @@
+value
+can't modify frozen Class: Named
+1
+can't modify frozen Class: Named
+false
+can't modify frozen Module: Inside
+FrozenError
+FrozenError
+[1]
+"a"
+2
+run
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+can't modify frozen Class: Each
+TypeError
+1
+1.5
+"a"
+[1, 3]
+false
+nil
+"q"
+[1, "x"]
+false
+false
+can't modify frozen Module: Whole
+2
+can't modify frozen Module: Whole
+can't modify frozen Module: Whole
+2
+false
+can't modify frozen Class: First
+can't modify frozen Class: Via
+can't modify frozen Class: Via
+can't modify frozen Class: Val
+can't modify frozen Class: Arg
+can't modify frozen Class: Late
+FrozenError
+1
+6
+1
+1

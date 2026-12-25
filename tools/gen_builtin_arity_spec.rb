@@ -657,6 +657,12 @@ INSTANCE_RECEIVERS.each do |cls, thunk|
     inst << [cls, m, *s] if s
     # (every name the class has is probed for its block, a count row or not: start_with? takes any count;
     # 0 up to two more where the block side's counts are not proved)
+    # (not a library's method written in Ruby, csv's to_csv, nor one json's generator mixes into the core
+    # classes, to_json: the program's copy of the library answers for its block, and a super into it is that
+    # copy's)
+    meth = recv.method(m)
+    loc = meth.source_location
+    next if (loc && !loc[0].start_with?("<internal:")) || meth.owner.name.to_s.start_with?("JSON::")
     inst_blk_names << [cls, m, s && s[4] >= 0 ? s[4] : 0, s && s[4] >= 0 ? s[5] : -1] unless cls == "SizedQueue"
   end
   PRIVATE_INSTANCE.fetch(cls, []).each do |m|

@@ -51696,7 +51696,15 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      Hash#dig), which keeps the method a function that a dig walk calls on
      a nested instance; nor does a super from a module prepended into a
      builtin hand the method's block on, which would make a yielding method of the builtin's reopening) */
-  if (kfn || own_block_only || builtin_read_ignores_block(mname)) {
+  /* (a method a subclass's own supers into keeps its shape, SafeBuffer#concat under Loud#concat: the
+     subclass's super and its super_method reach it as a method that takes a block) */
+  int sup_sub = 0;
+  for (int d = 0; s->class_id >= 0 && d < c->nclasses && !sup_sub; d++)
+    if (d != s->class_id && is_descendant(c, d, s->class_id)) {
+      int dm = comp_method_in_chain(c, d, mname, NULL);
+      sup_sub = dm >= 0 && c->scopes[dm].class_id == d;
+    }
+  if (kfn || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     arysub_super_into(c, id, id, mname, init, args, -1, kfn);
     return;
   }

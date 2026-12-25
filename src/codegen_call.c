@@ -4874,17 +4874,25 @@ static int emit_str_encoding_eq(Compiler *c, int recv, int arg, int eq, Buf *b) 
              t, test, t);
   return 1;
 }
+/* Is == call id a version entry's own? It runs the builtin's where the program's def has not run: the operator table
+   would ask the entry again. */
+static int eq_in_version_entry(Compiler *c, int id) { return c->scopes[c->nscope[id]].entry == ENTRY_DISPATCH; }
 static void emit_poly_eq_ordered(Compiler *c, int id, int recv, int arg, int eq, Buf *b) {
   /* (an eql? compares by eql?: a Struct's members by theirs, `P.new(1, 2).eql?(P.new(1.0, 2))` false) */
   if (id >= 0 && nt_str(c->nt, id, "name") && sp_streq(nt_str(c->nt, id, "name"), "eql?")) { emit_poly_cmp_ordered(c, "sp_poly_eql", recv, arg, b); return; }
   if (emit_str_encoding_eq(c, recv, arg, eq, b)) return;
   /* (not a call that binds the builtin's own ==, a dispatch's test of its version cell among them: the program's
      == of a primitive may be the method that dispatch runs, cplan_builtin_call) */
-  int user = prim_reopened_eq(c, TY_POLY, -1) && !cplan_builtin_call(c, id);
+  int user = prim_reopened_eq(c, TY_POLY, -1) && !cplan_builtin_call(c, id) && !eq_in_version_entry(c, id);
   /* (a != of a boxed receiver whose class the program gives a primitive == asks it: sp_poly_ne_value) */
   if (!eq && user) { emit_poly_cmp_ordered(c, "sp_poly_ne_value", recv, arg, b); return; }
   /* (a == of a boxed receiver, where the program gives a primitive a == of its own, asks it too: sp_poly_eq_op) */
   if (eq && user) { emit_poly_cmp_ordered(c, "sp_poly_eq_op", recv, arg, b); return; }
+  /* (super of a subclass's == is Array's or Hash's own: the boxed compare would ask the subclass's again) */
+  if (eq && g_cgp.prim_eq_open && cplan_builtin_call(c, id) && (ty_is_array(repr_as_ty(c, recv)) || ty_is_hash(repr_as_ty(c, recv)))) {
+    emit_poly_cmp_ordered(c, "sp_open_own_eq", recv, arg, b);
+    return;
+  }
   buf_puts(b, eq ? "" : "(!");
   emit_poly_cmp_ordered(c, "sp_poly_eq", recv, arg, b);
   buf_puts(b, eq ? "" : ")");
@@ -14634,6 +14642,11 @@ static void emit_timesub_ne(Compiler *c, int recv, int arg, Buf *b) {
   buf_printf(b, "sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
   buf_printf(b, "; sp_poly_truthy(sp_poly_eq_value(_t%d, _t%d, 1)); })", tr, ta);
 }
+/* The SP_OPEN_EQ_* bits (lib/sp_open_eq.h) of the classes a member of an Array or a value of a Hash of type t may be of */
+static int elem_eq_bits(TyKind t) {
+  TyKind e = ty_is_hash(t) ? ty_hash_val(t) : t == TY_INT_ARRAY ? TY_INT : t == TY_FLOAT_ARRAY ? TY_FLOAT : TY_POLY;
+  return e == TY_INT ? 1 | 8 : e == TY_FLOAT ? 2 | 8 : e == TY_SYMBOL ? 4 | 8 : ty_is_string(e) ? 8 : ~0;
+}
 static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = view_call_name(c, id);
@@ -14922,20 +14935,36 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
     int scid = cplan_struct_equality(c, id, rt, a0, op);
     if (scid >= 0) {
       ClassInfo *sci = &c->classes[scid];
-      const char *peq = op == CVE_STRICT ? "sp_poly_eql" : "sp_poly_eq";
+      const int open_eq = g_cgp.prim_eq_open && op != CVE_STRICT;   /* (a member's == may be the program's) */
+      const char *peq = op == CVE_STRICT ? "sp_poly_eql" : open_eq ? "sp_poly_rb_equal" : "sp_poly_eq";
       int ta = ++g_tmp, tb2 = ++g_tmp;
       /* (the call of the two classes is read boxed: its answer is boxed) */
       int boxed = rt != a0 && repr_of(c, id).kind == RK_BOXED;
       if (boxed) buf_puts(b, "sp_box_bool(");
       buf_puts(b, eq ? "(" : "(!(");
       buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", sci->c_name, ta, sci->c_name); emit_expr(c, recv, b);
-      buf_printf(b, "); sp_%s *_t%d = (sp_%s *)(", sci->c_name, tb2, sci->c_name); emit_expr(c, argv[0], b);
+      buf_puts(b, "); ");
+      if (open_eq) buf_printf(b, "SP_GC_ROOT(_t%d); ", ta);
+      buf_printf(b, "sp_%s *_t%d = (sp_%s *)(", sci->c_name, tb2, sci->c_name); emit_expr(c, argv[0], b);
       buf_puts(b, ")");
+      if (open_eq) buf_printf(b, "; SP_GC_ROOT(_t%d)", tb2);
       buf_printf(b, "; _t%d == _t%d || (_t%d && _t%d", ta, tb2, ta, tb2);
       for (int j = 0; j < sci->nmembers; j++) {
         const char *ivn = iv_c(sci->ivars[j] + 1);   /* skip @, mangle to a C field */
         TyKind ivt = sci->ivar_types[j];
         int ivt_h = repr_storage_is_handle(ivt);
+        if (open_eq) {
+          char pa[32], pb[32], fa[160], fb[160];
+          snprintf(pa, sizeof pa, "_t%d->", ta); snprintf(pb, sizeof pb, "_t%d->", tb2);
+          snprintf(fa, sizeof fa, "%siv_%s", pa, ivn); snprintf(fb, sizeof fb, "%siv_%s", pb, ivn);
+          Buf ba = {0}, bb = {0};
+          emit_member_boxed_text(c, sci, j, pa, fa, &ba);
+          emit_member_boxed_text(c, sci, j, pb, fb, &bb);
+          buf_puts(b, " && ");
+          emit_member_cmp_text(c, sci, j, peq, ba.p ? ba.p : fa, bb.p ? bb.p : fb, b);
+          free(ba.p); free(bb.p);
+          continue;
+        }
         switch (ivt) {
         /* an Integer or Float member with a nil bit: equal when both are
            nil, or neither is and the values are */
@@ -15006,6 +15035,19 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         buf_printf(b, "; _t%d && sp_%sArray_length(_t%d) == 0; }))", tn, kk ? kk : "Poly", tn);
         return 1;
       }
+    }
+    /* (super of a subclass's ==, whose own is not asked again: sp_open_own_eq) */
+    if (eq && op != CVE_STRICT && (g_cgp.prim_eq_open & (elem_eq_bits(rt) | elem_eq_bits(a0))) && cplan_builtin_call(c, id) &&
+        ((ty_is_array(rt) && ty_is_array(a0)) || (ty_is_hash(rt) && ty_is_hash(a0)))) {
+      emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+      return 1;
+    }
+    /* a typed Array or Hash whose elements' == the program may have reopened compares them boxed */
+    if ((g_cgp.prim_eq_open & (elem_eq_bits(rt) | elem_eq_bits(a0))) && op != CVE_STRICT && !cplan_builtin_call(c, id) &&
+        ((ty_is_array(rt) && ty_is_array(a0) && (rt != TY_POLY_ARRAY || a0 != TY_POLY_ARRAY)) ||
+         (ty_is_hash(rt) && rt == a0 && ty_hash_val(rt) != TY_POLY))) {
+      emit_poly_eq_ordered(c, id, recv, argv[0], eq, b);
+      return 1;
     }
     if (rt == TY_POLY_ARRAY && a0 == TY_POLY_ARRAY) {
       buf_puts(b, eq ? "sp_PolyArray_eq(" : "(!sp_PolyArray_eq(");
@@ -15202,6 +15244,10 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
         return 1;
       }
       /* typed boxed, the call answers the program's == value itself */
+      if (repr_of(c, id).kind == RK_BOXED && eq_in_version_entry(c, id)) {
+        buf_puts(b, "sp_box_bool("); emit_poly_eq_ordered(c, id, recv, argv[0], eq, b); buf_puts(b, ")");
+        return 1;
+      }
       if (repr_of(c, id).kind == RK_BOXED) {
         int ta = ++g_tmp, tb = ++g_tmp;
         buf_puts(b, "({ "); ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", b);
@@ -23409,6 +23455,20 @@ static int emit_boxed_hash_face(Compiler *c, int id, int recv, const char *name,
     return 1;
   }
   if (!ty_poly_hash_face_name(name) || g_argov.n >= MAX_ARG_OVERRIDE || cls_value_owns_name(c, id, name)) return 0;
+  /* (the program's == may change the Hash: the walk is over the Hash itself, no general copy) */
+  int key = sp_streq(name, "key"), boxed = repr_of(c, id).kind == RK_BOXED;
+  if (g_cgp.prim_eq_open && argc == 1 && (key ? boxed : sp_streq(name, "value?") || sp_streq(name, "has_value?")) && nt_kind(c->nt, argv[0]) != NK_SplatNode &&
+      nt_ref(c->nt, id, "block") < 0) {
+    Buf w = {0};
+    buf_puts(&w, "({ ");
+    int th = hold_operand(c, recv, TY_POLY, 1, ++g_tmp, 1, " ", &w), ta = hold_operand(c, argv[0], TY_POLY, 1, ++g_tmp, 1, " ", &w);
+    buf_printf(&w, "if (SP_UNLIKELY(!sp_poly_face_hash_ok(_t%d))) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", th, name, th);
+    buf_printf(&w, "%s(_t%d, _t%d); })", key ? "sp_open_hash_key" : "sp_open_hash_has_value", th, ta);
+    if (boxed && !key) emit_boxed_text(c, TY_BOOL, w.p, b);
+    else buf_puts(b, w.p);
+    free(w.p);
+    return 1;
+  }
   emit_hash_face(c, id, recv, name, b);
   return 1;
 }

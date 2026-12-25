@@ -4783,7 +4783,8 @@ static void emit_pm_eq(Compiler *c, int t, TyKind pt, int valnode, Buf *b) {
     else emit_expr(c, valnode, b);
     /* (a Range subclass instance covers, as a Range does) */
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, ", tp,
-               comp_ty_is_rangesub(c, repr_of(c, valnode).as_ty) ? "sp_poly_case_eq" : "sp_poly_rb_equal", tp);
+               comp_ty_is_rangesub(c, repr_of(c, valnode).as_ty) ? "sp_poly_case_eq" :
+               g_cgp.prim_eq_open ? "sp_poly_rb_equal_nan_apart" : "sp_poly_rb_equal", tp);
     emit_boxed_text(c, pt, sn, b);
     buf_puts(b, "); })");
   }

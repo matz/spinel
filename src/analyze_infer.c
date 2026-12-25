@@ -5538,12 +5538,44 @@ const BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt) {
   return op && op->result != TY_UNKNOWN ? op : NULL;  /* as an_bop_find records */
 }
 
+/* Can a search of an Integer or Float Array (rt) for the value arg ask a
+   reopened ==, of the classes in `open` (SP_OPEN_EQ_* bits)? Not where neither
+   the elements, nil among them, nor the value can be of such a class (a
+   number's own == asks another value's). */
+int an_open_eq_reaches(Compiler *c, int open, TyKind rt, int arg) {
+  if (!open) return 0;
+  if (open & ((rt == TY_INT_ARRAY ? 1 : 2) | 8)) return 1;
+  switch (infer_type(c, arg)) {
+  case TY_INT: return open & 1;
+  case TY_FLOAT: return open & 2;
+  case TY_SYMBOL: return open & 4;
+  case TY_BOOL: return open & 16;
+  case TY_STRING: return 0;
+  default: return 1;
+  }
+}
+/* Does `delete` call id on such an Array ask one, by the call plan? Its result is boxed then where arg is of another class
+   than the elements: Array#delete gives its argument after an == that shortened the Array. */
+int an_delete_asks_open_eq(Compiler *c, int id, TyKind rt, int arg) {
+  static const struct { const char *name; int bit; } names[] = { {"Integer", 1}, {"Float", 2}, {"Symbol", 4}, {"NilClass", 8},
+                                                                 {"TrueClass", 16}, {"FalseClass", 16}, {"Range", 32} };
+  int open = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    for (size_t i = 0; c->classes[k].name && i < sizeof names / sizeof *names; i++)
+      if (sp_streq(c->classes[k].name, names[i].name) && cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0) open |= names[i].bit;
+  return an_open_eq_reaches(c, open, rt, arg);
+}
+
 /* bop_result_args with the call's arguments' kinds from infer_type, for the
    rows whose result turns on them (BOPR_ARRAY_PLUS, BOPR_ARRAY_SETOP,
    BOPR_ARG0, BOPR_ARG1, BOPR_ARG_LAST, BOPR_HASH_REPLACE, BOPR_HASH_STORE); any other row
    answers as bop_result does. Seeded sums also read the seed's literal kind
    and the integer overflow mode. */
 TyKind an_bop_result(Compiler *c, const BuiltinOp *op, TyKind rt, int id, int argc, const int *argv) {
+  if (op->result == BOPR_ELEM && argc == 1 && ty_is_num_array(rt) && sp_streq(nt_str(c->nt, id, "name"), "delete")) {
+    TyKind at = infer_type(c, argv[0]);
+    if (at != TY_UNKNOWN && at != TY_NIL && at != (rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT) && an_delete_asks_open_eq(c, id, rt, argv[0])) return TY_POLY;
+  }
   AnBopArgs a = { c, argv };
   BopArgKind arg_of = op->result == BOPR_ARRAY_SUM_SEED ? an_bop_seed_type : an_bop_arg_type;
   return bop_result_args(op, rt, argc, arg_of, &a, an_bop_facts(c, op, id));

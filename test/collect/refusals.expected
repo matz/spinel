@@ -1984,29 +1984,11 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_called_at_run_time.rb [promote] rc=1
 spinel: test/reject/class_macro_called_at_run_time.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [default] rc=1
-spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb [promote] rc=1
-spinel: test/reject/class_macro_called_with_its_count_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [default] rc=1
-spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb [promote] rc=1
-spinel: test/reject/class_macro_miscalled_and_called_on_an_unknown_receiver.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [default] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_of_an_anonymous_rest_miscalled.rb [promote] rc=1
 spinel: test/reject/class_macro_of_an_anonymous_rest_miscalled.rb:7: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_reached_by_a_computed_send.rb [default] rc=1
-spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_reached_by_a_computed_send.rb [promote] rc=1
-spinel: test/reject/class_macro_reached_by_a_computed_send.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_replacing_itself_miscalled_first.rb [default] rc=1
 spinel: test/reject/class_macro_replacing_itself_miscalled_first.rb:8: attr_reader with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
@@ -2905,15 +2887,15 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/const_set_ambiguous_receiver.rb:11: const_set(:X, ...) on a receiver whose class or module is known only at run time is not supported when more than one module holds a constant X: constants are compile-time globals, and which module's X this sets is not known at compile time. Write `Mod.const_set(:X, v)` or `Mod::X = v` (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [default] rc=1
-spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: warning: define_method in a method only a computed send or a call on an unknown receiver may reach, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 3 refusals, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_set_left_by_send_method_ref.rb [promote] rc=1
-spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: test/reject/const_set_left_by_send_method_ref.rb:7: warning: define_method in a method only a computed send or a call on an unknown receiver may reach, is not supported (raises NotImplementedError when reached)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_by_send_method_ref.rb:12: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
-spinel: 3 refusals, nothing written
+spinel: 2 refusals, nothing written
 == test/reject/const_set_left_in_body.rb [default] rc=1
 spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6

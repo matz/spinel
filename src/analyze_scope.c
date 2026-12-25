@@ -21676,6 +21676,7 @@ static int bc_merge(int a, int r) {
 }
 
 static BcMod *bc_mod(Bc *b, const char *name, int create);
+static int bc_inc_names_nothing(Bc *b, const char *mn);
 static int bc_own_table(Bc *b, const char *k, const char *n, char **hit) {
   char *fn = bc_join(k, n);
   if (bc_has(&b->defs, fn)) { if (hit && !*hit) *hit = fn; else free(fn); return BC_FOUND; }
@@ -21846,7 +21847,7 @@ static int bc_lookup(Bc *b, const char *n, char **hit) {
   if (b->global_unknown || bc_has(&b->unknown_set, n)) return BC_UNSURE;
   /* a module the program includes somewhere it cannot name may bring it */
   for (int i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.slots[i]) continue;
+    if (!b->unknown_inc.slots[i] || bc_inc_names_nothing(b, b->unknown_inc.slots[i])) continue;
     BcSet s2 = {0}; char *h2 = NULL;
     int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);
@@ -21897,6 +21898,18 @@ static char *bc_resolve_name(Bc *b, int id) {
   return NULL;
 }
 
+/* Does the module an include on a receiver the model cannot name spells, mn, name no constant at all: a bare name
+   the program writes nowhere (no header, value or const_set of it, no const_missing to answer it) and no builtin's?
+   Where such an include runs it raises NameError before it mixes anything in, so it brings no constant. */
+static int bc_inc_names_nothing(Bc *b, const char *mn) {
+  if (!mn || !*mn || strchr(mn, ':') || mn[0] == '#' || b->has_const_missing || b->cm_unattributed) return 0;
+  if (is_toplevel_const_name(mn) || is_builtin_class_name(mn) || is_builtin_module_const_name(mn) || is_builtin_exception_name(mn)) return 0;
+  if (bc_has(&b->defs, mn) || bc_has(&b->nested, mn) || bc_has(&b->sg_held, mn) || bc_has(&b->builtin_held, mn) ||
+      bc_has(&b->written, mn) || bc_has(&b->written_leaf, mn) || bc_has(&b->unknown_set, mn) || bc_mod(b, mn, 0))
+    return 0;
+  for (int i = 0; i < b->nal; i++) if (b->al[i].from && sp_streq(b->al[i].from, mn)) return 0;
+  return 1;
+}
 static void bc_define(Bc *b, const char *full) {
   if (!full) return;
   bc_add(&b->defs, full);
@@ -22413,7 +22426,7 @@ static int bc_scoped_lookup(Bc *b, const char *p, const char *n) {
   bc_set_free(&seen); free(hit);
   if (r != 0) return r;
   for (int i = 0; i < b->unknown_inc.cap; i++) {
-    if (!b->unknown_inc.slots[i]) continue;
+    if (!b->unknown_inc.slots[i] || bc_inc_names_nothing(b, b->unknown_inc.slots[i])) continue;
     BcSet s2 = {0}; char *h2 = NULL;
     int r2 = bc_anc(b, b->unknown_inc.slots[i], n, &s2, &h2, 1);
     bc_set_free(&s2); free(h2);

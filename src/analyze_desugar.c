@@ -7501,6 +7501,7 @@ int desugar_int_enum_with_index(Compiler *c) {
    A block that breaks leaves the walk with its value. One that redoes keeps
    its shape (its counter would move twice), and so does an offset that is
    not a plain Integer (nil and to_int need a conversion the counter lacks). */
+static void hwi_write_params(Compiler *c, int blk);
 static int hwi_new_int(NodeTable *nt, long long v) {
   int n = nt_new_node(nt, "IntegerNode");
   if (n >= 0) nt_node_set_int(nt, n, "value", v);
@@ -7655,6 +7656,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
       continue;
     }
     /* |p, i| exactly, p a name or (for a pair) a (k, v) pattern */
+    if (!pair) hwi_write_params(c, blk);
     int bpn = nt_ref(nt, blk, "parameters");
     int pn = bpn >= 0 ? nt_ref(nt, bpn, "parameters") : -1;
     int nreq = 0; const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
@@ -13280,7 +13282,7 @@ static void engine_blank(NodeTable *nt, int id) {
   nt_node_reset(nt, id, "NilNode");
 }
 
-static int engine_const(NodeTable *nt, int id, const char *name) {
+static int engine_const(const NodeTable *nt, int id, const char *name) {
   const char *nm = nt_kind(nt, id) == NK_ConstantReadNode ? nt_str(nt, id, "name") : NULL;
   return nm && sp_streq(nm, name);
 }
@@ -24722,11 +24724,12 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
   return call;
 }
 /* A splat uses the same lookup window for a concrete operand and for
-   each class reaching an inlined yield. Struct supplies its own to_a. */
+   each class reaching an inlined yield. Struct supplies its own to_a, and
+   Enumerable one to a class that includes it. */
 static int splat_has_to_a(Compiler *c, int id, int val, int cid) {
   for (int k = cid; k >= 0; k = c->classes[k].parent)
     if (c->classes[k].is_struct) return 1;
-  return class_answers_own(c, id, val, cid, "to_a");
+  return class_answers_own(c, id, val, cid, "to_a") || an_enum_reaches(c, cid) == 1;
 }
 
 static int splat_sequence(NodeTable *nt, int bind, int result) {
@@ -29382,6 +29385,203 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   }
 }
 
+/* each constant write's name, sorted: a path write's is its last name */
+static void rsc_list_const_writes(const NodeTable *nt, ANameIndex *x) {
+  static const NodeKind plain[] = { NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode, NK_ConstantTargetNode };
+  static const NodeKind path[] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                   NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+  for (int k = 0; k < 5; k++)
+    NT_FOREACH_KIND(nt, plain[k], w)
+      if (nt_str(nt, w, "name")) ani_add(x, nt_str(nt, w, "name"), w);
+  for (int k = 0; k < 4; k++)
+    NT_FOREACH_KIND(nt, path[k], w) {
+      int t = nt_ref(nt, w, "target");
+      if (t >= 0 && nt_str(nt, t, "name")) ani_add(x, nt_str(nt, t, "name"), w);
+    }
+  /* (`::X, y =`, `for ::X in` and `rescue => ::X` write X too) */
+  NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, w)
+    if (nt_str(nt, w, "name")) ani_add(x, nt_str(nt, w, "name"), w);
+  ani_sort(x);
+}
+
+/* The uses of constants that decide whether `::X = v` or `X ||= v` may be made the plain `X = v`, read from the
+   program once for all of the writes. */
+typedef struct {
+  ANameIndex own;     /* the methods defined on an object */
+  ANameIndex tops;    /* the constants the top level's own statements bind */
+  ANameIndex reads;   /* each constant read, at the top-level statement holding it */
+  ANameIndex calls;   /* each call on a constant, and each `X::N`, by X */
+  int star;           /* the first statement that reads a constant named at run time, `const_get("X")` */
+} CwUses;
+
+/* a call any class written as a constant compiles with */
+static int cw_any_class_call(const char *m) {
+  static const char *const names[] = {
+    "new", "allocate", "name", "to_s", "inspect", "class", "superclass", "ancestors", "instance_methods",
+    "method_defined?", "singleton_methods", "method", "const_get", "call", "then", "hash", "freeze", "frozen?",
+    "is_a?", "kind_of?", "instance_of?", "respond_to?", "===", "==", "!=", "equal?", "eql?", "!",
+    "<", "<=", ">", ">=", "<=>", NULL };
+  for (int i = 0; names[i]; i++)
+    if (sp_streq(m, names[i])) return 1;
+  return 0;
+}
+
+static int cw_const_ref(const NodeTable *nt, int n) {
+  return n >= 0 && (nt_kind(nt, n) == NK_ConstantReadNode || nt_kind(nt, n) == NK_ConstantPathNode) &&
+         nt_str(nt, n, "name");
+}
+
+/* what the subtree of the top-level statement reads and calls; `own` is the target of a path write, which is
+   no read of its name */
+static void cw_note_reads(const NodeTable *nt, int id, int stmt, int own, CwUses *u) {
+  if (id < 0) return;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_PreExecutionNode) stmt = 0;   /* (BEGIN runs first) */
+  if (id != own && (k == NK_ConstantReadNode || k == NK_ConstantPathNode) && nt_str(nt, id, "name"))
+    ani_add(&u->reads, nt_str(nt, id, "name"), stmt);
+  const char *cm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+  int rv = k == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
+  if (cw_const_ref(nt, rv)) ani_add(&u->calls, nt_str(nt, rv, "name"), id);
+  int pv = k == NK_ConstantPathNode && id != own ? nt_ref(nt, id, "parent") : -1;
+  if (cw_const_ref(nt, pv)) ani_add(&u->calls, nt_str(nt, pv, "name"), id);
+  if (cm && stmt < u->star && (sp_streq(cm, "const_get") || sp_streq(cm, "const_defined?") ||
+                               sp_streq(cm, "constants") || sp_streq(cm, "const_source_location")))
+    u->star = stmt;
+  int inner = k == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); ) cw_note_reads(nt, ch, stmt, inner, u);
+}
+
+static int cw_loads(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) == NK_LoadNode) return 1;
+  NtChildIter it = nt_children(nt, id);
+  for (int ch; nt_child_next(nt, &it, &ch); )
+    if (ch >= 0 && cw_loads(nt, ch)) return 1;
+  return 0;
+}
+static void cw_uses_build(const NodeTable *nt, const int *top, int tn, CwUses *u) {
+  u->star = tn;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_ref(nt, d, "receiver") >= 0 && nt_str(nt, d, "name")) ani_add(&u->own, nt_str(nt, d, "name"), d);
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, k) {
+    int body = nt_ref(nt, k, "body"), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    for (int i = 0; i < bn; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_str(nt, bs[i], "name")) ani_add(&u->own, nt_str(nt, bs[i], "name"), bs[i]);
+  }
+  for (int i = 0; i < tn; i++) {
+    NodeKind k = nt_kind(nt, top[i]);
+    int p = nt_ref(nt, top[i], k == NK_ConstantPathWriteNode ? "target" : "constant_path");
+    const char *wn = nt_str(nt, p >= 0 ? p : top[i], "name");
+    if (wn && (k == NK_ClassNode || k == NK_ModuleNode || k == NK_ConstantWriteNode || k == NK_ConstantPathWriteNode ||
+               k == NK_ConstantOrWriteNode))
+      ani_add(&u->tops, wn, i);
+    cw_note_reads(nt, top[i], i, -1, u);
+  }
+  /* another file's uses count as made where the top level first loads one */
+  if (nt_nroots(nt) > 1) {
+    int at = 0;
+    while (at < tn && !cw_loads(nt, top[at])) at++;
+    /* (BEGIN runs first, wherever it stands) */
+    for (int i = 0; i < tn; i++)
+      if (nt_kind(nt, top[i]) == NK_PreExecutionNode && cw_loads(nt, top[i])) at = 0;
+    for (int r = 1; r < nt_nroots(nt); r++) cw_note_reads(nt, nt_root(nt, r), at < tn ? at : 0, -1, u);
+  }
+  ani_sort(&u->own);
+  ani_sort(&u->tops);
+  ani_sort(&u->reads);
+  ani_sort(&u->calls);
+}
+
+static void cw_uses_free(CwUses *u) {
+  ani_free(&u->own); ani_free(&u->tops); ani_free(&u->reads); ani_free(&u->calls);
+}
+
+/* does a read of nm stand at or ahead of the statement? */
+static int cw_read_by(const CwUses *u, const char *nm, int stmt) {
+  if (u->star <= stmt) return 1;
+  for (int r = ani_first(&u->reads, nm); r < u->reads.n && sp_streq(u->reads.e[r].name, nm); r++)
+    if (u->reads.e[r].v <= stmt) return 1;
+  return 0;
+}
+
+/* Is each use of nm read alike once it is the class written plainly? A call no class method takes (`X.members`
+   of a plain class) is refused there, and `X::N` finds the top level's N, where the alias raises at run time. */
+static int cw_uses_compile(NodeTable *nt, const CwUses *u, const char *nm, int is_struct) {
+  int ok = 1;
+  for (int q = ani_first(&u->calls, nm); q < u->calls.n && sp_streq(u->calls.e[q].name, nm) && ok; q++) {
+    int id = u->calls.e[q].v, ac = 0;
+    if (nt_kind(nt, id) == NK_ConstantPathNode) {
+      const char *pn = nt_str(nt, id, "name");
+      int t = pn ? ani_first(&u->tops, pn) : u->tops.n;
+      ok = !(t < u->tops.n && sp_streq(u->tops.e[t].name, pn));
+      continue;
+    }
+    const int *av = nt_call_args(nt, id, &ac);
+    const char *m = nt_str(nt, id, "name");
+    if (m && (sp_streq(m, "send") || sp_streq(m, "__send__") || sp_streq(m, "public_send")))
+      m = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+    if (m && (cw_any_class_call(m) || (is_struct && (sp_streq(m, "members") || sp_streq(m, "[]"))))) continue;
+    /* (on a class only a Struct's `members` and `[]` compile, another object's singleton method of the name aside) */
+    if (m && !is_struct && (sp_streq(m, "members") || sp_streq(m, "[]"))) { ok = 0; break; }
+    int o = m ? ani_first(&u->own, m) : u->own.n;
+    ok = o < u->own.n && sp_streq(u->own.e[o].name, m);
+  }
+  return ok;
+}
+
+/* Is v a named class of the program, Struct.new or Data.define? */
+static int rsc_class_value(const NodeTable *nt, int v, const ANameIndex *classes) {
+  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  const char *nm = v >= 0 ? nt_str(nt, v, "name") : NULL;
+  if (k == NK_ConstantReadNode) {
+    int i = nm && !is_builtin_class_name(nm) ? ani_first(classes, nm) : -1;
+    return i >= 0 && i < classes->n && sp_streq(classes->e[i].name, nm);
+  }
+  int recv = k == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  return nm && recv >= 0 && ((sp_streq(nm, "new") && engine_const(nt, recv, "Struct")) ||
+                             (sp_streq(nm, "define") && engine_const(nt, recv, "Data")));
+}
+
+/* A top-level `::X = v` or `Object::X = v` writes what `X = v` does. Where v is a class (rsc_class_value), the
+   name is written once and no read of it stands ahead of the write, it is made that write, so case, is_a? and a
+   superclass follow X. Any other stays: the plain write is read otherwise by a rescue, defined? or `X[0]` that
+   may run ahead of it. 1 when one was made. */
+static int rsc_plain_root_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int top = nt_ref(nt, nt->root_id, "statements"), n = 0, made = 0, any = 0;
+  const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+  for (int i = 0; i < n && !any; i++) any = nt_kind(nt, st[i]) == NK_ConstantPathWriteNode;
+  if (!any) return 0;
+  ANameIndex writes = {0}, classes = {0};
+  CwUses u = {0};
+  rsc_list_const_writes(nt, &writes);
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int p = nt_ref(nt, k, "constant_path");
+    if (p >= 0 && nt_str(nt, p, "name")) ani_add(&classes, nt_str(nt, p, "name"), k);
+  }
+  ani_sort(&classes);
+  cw_uses_build(nt, st, n, &u);
+  for (int i = 0; i < n; i++) {
+    int w = st[i];
+    if (nt_kind(nt, w) != NK_ConstantPathWriteNode) continue;
+    int t = nt_ref(nt, w, "target"), on = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+    const char *nm = t >= 0 ? nt_str(nt, t, "name") : NULL;
+    if (!nm || (on >= 0 && !engine_const(nt, on, "Object")) ||
+        !rsc_class_value(nt, nt_ref(nt, w, "value"), &classes)) continue;
+    int first = ani_first(&writes, nm);
+    if (first + 1 < writes.n && sp_streq(writes.e[first + 1].name, nm)) continue;
+    if (cw_read_by(&u, nm, i) || !cw_uses_compile(nt, &u, nm, nt_kind(nt, nt_ref(nt, w, "value")) == NK_CallNode)) continue;
+    nt_node_set_str(nt, w, "name", nm);
+    nt_node_set_type(nt, w, "ConstantWriteNode");
+    nt_node_set_ref(nt, w, "target", -1);
+    made = 1;
+  }
+  ani_free(&writes); ani_free(&classes); cw_uses_free(&u);
+  return made;
+}
+
 int desugar_root_scoped_constants(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -29415,7 +29615,7 @@ int desugar_root_scoped_constants(Compiler *c) {
   for (int k = 0; k < nn; k++)
     c->rsc_names[k] = sp_xstrdup(names[k]);
   c->n_rsc_names = nn;
-  int changed = 0;
+  int changed = rsc_plain_root_writes(c);
   for (int id = n0 - 1; id >= 0; id--) {
     if (skip[id] || nt_kind(nt, id) != NK_ConstantPathNode) continue;
     int par = nt_ref(nt, id, "parent");
@@ -33102,6 +33302,36 @@ static int numbered_block_params(Compiler *c, int np, int blk, int n, int it) {
   nt_node_set_arr(nt, params, "requireds", reqs, n);
   nt_node_set_ref(nt, bp, "parameters", params);
   return bp;
+}
+
+/* The parameters of a with_index block that names none (`_1` and `_2`, `it`, or no parameter at all) written out as
+   |x, i|; one the block does not read gets a name of its own */
+static void hwi_write_params(Compiler *c, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bpn = nt_ref(nt, blk, "parameters"), body = nt_ref(nt, blk, "body"), n = 0, base = nt->count;
+  int bscope = body >= 0 ? c->nscope[body] : -1;
+  if (bscope < 0) return;
+  if (bpn >= 0) {
+    if (nt_kind(nt, bpn) != NK_NumberedParametersNode) return;
+    n = (int)nt_int(nt, bpn, "maximum", 0);
+    if (n < 1 || n > 2) return;
+  }
+  int out = n ? numbered_block_params(c, bpn, blk, n, (int)nt_int(nt, bpn, "implicit_it", 0)) : nt_new_node(nt, "BlockParametersNode");
+  int pn = n ? nt_ref(nt, out, "parameters") : nt_new_node(nt, "ParametersNode");
+  int had = 0, req[2];
+  const int *old = nt_arr(nt, pn, "requireds", &had);
+  for (int k = 0; k < had; k++) req[k] = old[k];
+  for (int k = had; k < 2; k++) {
+    char name[64]; snprintf(name, sizeof name, "_spwu%d%s", k, comp_node_tag(c, blk));
+    req[k] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, req[k], "name", name);
+    scope_local_intern(&c->scopes[bscope], name)->is_block_param = 1;
+  }
+  nt_node_set_arr(nt, pn, "requireds", req, 2);
+  nt_node_set_ref(nt, out, "parameters", pn);
+  nt_node_set_ref(nt, blk, "parameters", out);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = bscope;
 }
 
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or
@@ -67056,6 +67286,65 @@ static int biv_mix_cmp(const void *a, const void *b) {
   int r = strcmp(x->name, y->name);
   return r ? r : (x->call > y->call) - (x->call < y->call);
 }
+
+/* A top-level `Impl ||= Base` whose name nothing else writes, opens or removes assigns it once, so it is
+   `Impl = Base`: the passes that follow a constant alias (is_a?, instance_of?) read one plain write. Only where
+   Base is a class of the program and no read of Impl stands ahead of the write: a rescue, defined? or `Impl[0]`
+   reads the plain write otherwise. */
+static const char *const_bound_name(NodeTable *nt, int id) {
+  const char *ty = nt_type(nt, id);
+  if (!ty) return NULL;
+  if (sp_streq(ty, "ClassNode") || sp_streq(ty, "ModuleNode")) {
+    int p = nt_ref(nt, id, "constant_path");
+    return p >= 0 ? nt_str(nt, p, "name") : NULL;
+  }
+  if (strncmp(ty, "Constant", 8) != 0 || (!strstr(ty, "Write") && !strstr(ty, "Target"))) return NULL;
+  int t = nt_ref(nt, id, "target");
+  return nt_str(nt, t >= 0 ? t : id, "name");
+}
+int desugar_once_or_const_writes(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int top = nt_ref(nt, nt->root_id, "statements"), n = 0, m = 0, changed = 0;
+  const int *st = top >= 0 ? nt_arr(nt, top, "body", &n) : NULL;
+  for (int i = 0; i < n && !m; i++) m = nt_kind(nt, st[i]) == NK_ConstantOrWriteNode;
+  if (!m) return 0;
+  /* the names the program binds and the classes it declares */
+  ANameIndex bound = {0}, classes = {0};
+  CwUses u = {0};
+  int dyn = 0;
+  for (int id = 0; id < nt->count; id++) {
+    const char *bn = const_bound_name(nt, id);
+    if (bn) {
+      ani_add(&bound, bn, id);
+      if (nt_kind(nt, id) == NK_ClassNode) ani_add(&classes, bn, id);
+    }
+    else if (nt_kind(nt, id) == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (sp_streq(cn, "const_set") || sp_streq(cn, "remove_const") || sp_streq(cn, "autoload"))) dyn = 1;
+    }
+  }
+  ani_sort(&bound);
+  ani_sort(&classes);
+  cw_uses_build(nt, st, n, &u);
+  for (int i = 0; i < n && !dyn; i++) {
+    if (nt_kind(nt, st[i]) != NK_ConstantOrWriteNode) continue;
+    int v = nt_ref(nt, st[i], "value");
+    const char *nm = nt_str(nt, st[i], "name");
+    const char *vn = v >= 0 && nt_kind(nt, v) == NK_ConstantReadNode ? nt_str(nt, v, "name") : NULL;
+    if (!nm || !vn || is_builtin_class_name(nm) || is_builtin_module_name(nm) || is_builtin_exception_name(nm) ||
+        is_runtime_const_name(nm) || is_builtin_toplevel_const(nm) ||   /* (bound with no write of the program) */
+        is_builtin_class_name(vn)) continue;
+    int vc = ani_first(&classes, vn), f = ani_first(&bound, nm);
+    if (vc >= classes.n || !sp_streq(classes.e[vc].name, vn)) continue;
+    if (f >= bound.n || (f + 1 < bound.n && sp_streq(bound.e[f + 1].name, nm))) continue;
+    if (cw_read_by(&u, nm, i) || !cw_uses_compile(nt, &u, nm, 0)) continue;
+    nt_node_set_type(nt, st[i], "ConstantWriteNode");
+    changed = 1;
+  }
+  ani_free(&bound); ani_free(&classes); cw_uses_free(&u);
+  return changed;
+}
+
 static void *biv_grow(void *p, int n, int *cap, size_t sz) {
   if (n < *cap) return p;
   *cap = *cap ? *cap * 2 : 16;

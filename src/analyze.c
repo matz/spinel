@@ -9793,6 +9793,29 @@ static int bam_blk_fwd(NodeTable *nt) {
   return ba;
 }
 
+/* A wrapper's two lanes, `__bam_b ? bcall(&__bam_b) : call`: bcall is a copy of its one call */
+static int bam_block_lanes(Compiler *c, const char *sym, int bcall, int call) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
+  /* (a call written after desugar_builtins: the block form of an
+     Enumerable name builtins/enumerable.rb serves, `a.method(:min_by)
+     .call { }`, takes the name's shared copy, as a send's arm does; the
+     blockless lane keeps the builtin's Enumerator) */
+  enum_send_copy_take(nt, bcall);
+  enum_send_copy_take_own(nt, call);
+  /* (a wrapper written after the transform lowerings: its block form of
+     transform_values! lowers once its receiver is typed,
+     desugar_transform_wait) */
+  if (sp_streq(sym, "transform_values!")) nt_node_set_int(nt, bcall, "tf_wait", 1);
+  int ts = ast_stmts(nt, &bcall, 1), es = ast_stmts(nt, &call, 1);
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", es);
+  nt_node_set_ref(nt, ifn, "predicate", ast_lvar_read(nt, "__bam_b"));
+  nt_node_set_ref(nt, ifn, "statements", ts);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+
 /* The class of a true-or-false value whose every value position is a
    `true` literal (TrueClass) or every one a `false` literal (FalseClass),
    leaving out a position that is never the value (the left of `x || y`
@@ -10918,6 +10941,9 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
           : rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
     if (!cname || builtin_method_known(cname, sym) || cplan_builtin_reopen_def(c, id, cname, sym, NULL) >= 0) return 0;
   }
+  /* (an early type may be of a part alone: `[o, 1][i]` is an Integer until o, a parameter, is typed. Rewritten on
+     that, the Method stayed Kernel's where o's class has its own: the capture waits for the settled types) */
+  if (rt != TY_POLY && g_infer_optimistic && an_user_defines_method(c, sym)) return -1;
   int pub = (int)nt_int(nt, id, "public_capture", 0);
   /* (a capture that keeps its receiver's effect is a Method its readers cannot see through: only where it is only
      ever called, bam_value_only_called) */
@@ -11799,7 +11825,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
     if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
-    if (!bsm && !imcap && bam_recv_kernel_fn(c, id, recv, sym)) { changed = 1; continue; }
+    int kfn = !bsm && !imcap ? bam_recv_kernel_fn(c, id, recv, sym) : 0;
+    if (kfn) { changed |= kfn > 0; continue; }
     /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
        a unary one (5.method(:-@)) the 1-param wrapper of a method that takes
        no argument; other non-letter syms have no wrapper shape */
@@ -12427,7 +12454,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
           nt_node_set_ref(nt, el, "statements", te_stmts1(nt, kfn_else));
           int ifn = nt_new_node(nt, "IfNode");
           nt_node_set_ref(nt, ifn, "predicate", guard);
-          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, call));
+          /* (a program's method of the name takes the call's block, as a wrapper with no such name hands it on
+             below; the builtins' of these names read none) */
+          int own = an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
+          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
           nt_node_set_ref(nt, ifn, "subsequent", el);
           body = ast_stmts(nt, &ifn, 1);
         }
@@ -12448,25 +12478,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
     int bcall = body < 0 && !reader_of[q] && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
     if (bcall >= 0) {
-      nt_node_set_ref(nt, bcall, "block", bam_blk_fwd(nt));
-      /* (a call written after desugar_builtins: the block form of an
-         Enumerable name builtins/enumerable.rb serves, `a.method(:min_by)
-         .call { }`, takes the name's shared copy, as a send's arm does; the
-         blockless lane keeps the builtin's Enumerator) */
-      enum_send_copy_take(nt, bcall);
-      enum_send_copy_take_own(nt, call);
-      /* (a wrapper written after the transform lowerings: its block form of
-         transform_values! lowers once its receiver is typed,
-         desugar_transform_wait) */
-      if (sp_streq(sym, "transform_values!")) nt_node_set_int(nt, bcall, "tf_wait", 1);
-      int pred = ast_lvar_read(nt, "__bam_b");
-      int ts = ast_stmts(nt, &bcall, 1), es = ast_stmts(nt, &call, 1);
-      int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-      nt_node_set_ref(nt, el, "statements", es);
-      nt_node_set_ref(nt, ifn, "predicate", pred);
-      nt_node_set_ref(nt, ifn, "statements", ts);
-      nt_node_set_ref(nt, ifn, "subsequent", el);
-      body = ast_stmts(nt, &ifn, 1);
+      int lanes = bam_block_lanes(c, sym, bcall, call);
+      body = ast_stmts(nt, &lanes, 1);
     }
     if (body < 0) body = ast_stmts(nt, &call, 1);
     int def = nt_new_node(nt, "DefNode");
@@ -36264,7 +36277,13 @@ static void pf_settle_blk_cell_clones(Compiler *c) {
    sp_file_world_* answer an sp_oint. */
 int file_stat_nil_call(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
-  if (v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "block") >= 0) return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode) return 0;
+  /* (a block the builtin leaves unused is none: `v.size { }` and `v.size(&b)` are the blockless call, as their
+     emission reads them) */
+  if (nt_ref(nt, v, "block") >= 0) {
+    const char *bn = nt_str(nt, v, "name");
+    if (!bn || !builtin_ignores_block_at(c, v, bn)) return 0;
+  }
   const char *nm = nt_str(nt, v, "name");
   int rc = nt_ref(nt, v, "receiver");
   if (!nm || rc < 0) return 0;
@@ -52106,7 +52125,21 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      Hash#dig), which keeps the method a function that a dig walk calls on
      a nested instance; nor does a super from a module prepended into a
      builtin hand the method's block on, which would make a yielding method of the builtin's reopening) */
-  if (kfn || own_block_only || builtin_read_ignores_block(mname)) {
+  /* (a method a subclass's own supers into keeps its shape, SafeBuffer#concat under Loud#concat: the
+     subclass's super and its super_method reach it as a method that takes a block; a survey of the class's
+     descendants, which no call stands behind) */
+  int sup_sub = 0;
+  if (s->class_id >= 0 && builtin_read_ignores_block(mname)) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, s->class_id, &nd);
+    mtab_enter(c);
+    for (int i = 0; i < nd && !sup_sub; i++) {
+      int dm = comp_method_in_chain(c, ds[i], mname, NULL);
+      sup_sub = dm >= 0 && c->scopes[dm].class_id == ds[i];
+    }
+    mtab_leave(c);
+  }
+  if (kfn || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     arysub_super_into(c, id, id, mname, init, args, -1, kfn);
     return;
   }
@@ -57223,6 +57256,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_BUILDER_BLOCK_PARAM);        /* X = Class.new do |k| -> k = self, ahead of the body's locals */
   lower_run(c, &lc, LW_BODY_LOCAL_SCOPES);          /* a class body local -> a name of its own */
   if (desugar_root_scoped_constants(c)) comp_node_class_invalidate(c);      /* ::Name -> Name (#4801) */
+  if (desugar_once_or_const_writes(c)) comp_node_class_invalidate(c);       /* Impl ||= Base -> Impl = Base */
   lower_run(c, &lc, LW_ERRNO_ALIASES);             /* Errno::EWOULDBLOCK -> Errno::EAGAIN where they share a number */
   desugar_builtin_reopen_named_superclass(c); /* class Rational < Numeric -> class Rational */
   desugar_builtin_reopen_self_class(c);  /* self.class in a reopened Hash -> Hash */
@@ -58771,6 +58805,13 @@ static int an_retract_stale_reverse_widening(Compiler *c) {
   return any;
 }
 
+static int infer_param_types_opt(Compiler *c) {
+  int opt = cmr_opt_begin(c);
+  int ch = infer_param_types(c);
+  if (!cmr_opt_exit(c, &opt)) ch |= infer_param_types(c);
+  return ch;
+}
+
 /* A container seed held against a box while the types settled (a
    parameter's, a return's, an ivar's pin: param_seed_holds, ret_seed_holds,
    class_ivar_pin_holds): derive their bindings, returns and ivar writes once
@@ -58790,7 +58831,7 @@ static int an_settle_seed_boxes(Compiler *c) {
   for (int k = 0; k < c->nclasses; k++) pins[k] = c->classes[k].n_rbs_pin_ivars;
   int nclasses = c->nclasses;
   c->an.seed_box_settled = 1;
-  infer_param_types(c);
+  infer_param_types_opt(c);
   infer_default_param_types(c);
   infer_ivar_types(c);
   infer_return_types(c);
@@ -59910,14 +59951,14 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       /* the type states the last iterations ended in, newest first, for the
          periodic exit below; cyc_left counts the iterations still to run once
          a period is found */
-      /* Start optimistic memo reuse on iter 1 after iter 0 re-derives the
-         bulk-reset ivars/locals/returns, avoiding stale iter-0 entries that
-         would force a cmr_opt_exit retry on every renarrow round. */
-      int rn_opt = 0;
+      /* Start optimistic memo reuse on iter 0 too, then drop iter-0 typed
+         entries at iter 1 after iter 0 re-derives the bulk-reset
+         ivars/locals/returns (while preserving untyped entries). */
+      int rn_opt = cmr_opt_begin(c);
       enum { CYC_KEEP = 8 };
       uint64_t cyc_st[CYC_KEEP]; int cyc_wid[CYC_KEEP], cyc_nodes[CYC_KEEP], cyc_n = 0, cyc_p = 0, cyc_left = -1;
       for (int iter = 0; iter < rc.cap; iter++) {
-        if (iter == 1) rn_opt = cmr_opt_begin(c);
+        if (iter == 1 && rn_opt) cmr_opt_drop_typed(c);
         cmr_opt_iter(rn_opt);
         /* Parameters bind from the SETTLED state of the previous iteration,
            before this one's re-clear. Bound after it, a parameter sampled
@@ -60103,7 +60144,7 @@ static void an_phase_infer_fixpoint(Compiler *c) {
       cmr_opt_end(c, &rn_opt);
       free(rc.seen); free(rc.seen_at);
       /* the bind lags one iteration; take the settled state once more */
-      AN_PASS_V("infer_param_types", infer_param_types(c));
+      AN_PASS_V("infer_param_types", infer_param_types_opt(c));
       free(prev); free(lprev); free(prevd); free(lprevd); free(ivoff); free(ivrec); free(ivsnap); free(rsrec); free(rssnap); free(rprevd);
     }
     free(recCi); free(recIv); free(recLs); free(recLi); free(recRs); free(nsoff); free(nsbad); free(retfed);

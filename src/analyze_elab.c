@@ -31500,6 +31500,11 @@ static int lr_hist_late_accessor(Compiler *c, const LrHist *h) {
     if (r->late_refl[i] == hi && elab_accessor_site_met(c, node, cls, r->late_refl[i + 1])) return 1;
   return 0;
 }
+/* (or a to_ary: the conversion a multiple assignment, a block's parameters, Array() and the Array methods ask for is
+   a call of a method, so its reader is one, as a Struct member's is, synth_struct_each) */
+static int lr_hist_conv_reader(const LrHist *h) {
+  return h->a >= 0 && !h->b && sp_streq(h->name, "to_ary");
+}
 /* See analyze.h. */
 int elab_method_cond_accessor(Compiler *c, const char *name) {
   LoadRecord *r = c->lrec;
@@ -31573,10 +31578,11 @@ ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {
     /* (or one a call or a presence reader may meet before its first version runs, lr_late_make: a method of its own,
        whose entry raises there as a def's does) */
     int late = lr_hist_late_accessor(c, h);
+    int conv = lr_hist_conv_reader(h);
     for (int j = 0; j < h->n; j++) {
       const LrDef *d = &h->v[j];
       if ((d->kind != LR_READER && d->kind != LR_WRITER) || !lr_is_version(d)) continue;
-      int only = !(mixed || word || cond || late || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
+      int only = !(mixed || word || cond || late || conv || d->body || lr_attr_placed_may(c, d) || lr_attr_partial(c, d));
       if (only && (h->b || comp_class_is_module(c, &c->classes[h->a]))) continue;
       if (only && !sp_strset_has(&captured, h->name) && !(parents && lr_super_capture_name(c, h))) continue;
       if (d->multi > 1 && lr_def_from(r, d->body) == LR_NEVER && lr_hist_shadows_runs(c, r, h)) continue;
@@ -31998,6 +32004,8 @@ int elab_attr_replaced(Compiler *c, int cls, int sg, const char *name) {
 /* See analyze.h. */
 int elab_inst_attr_late(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
+  /* (a to_ary's reader is a method, the class's own or a module's it includes: lr_hist_conv_reader) */
+  if (r && r->recorded && cls >= 0 && sp_streq(name, "to_ary")) return 1;
   const LrHist *h = r && r->recorded && cls >= 0 ? lr_hist(r, cls, 0, name, 0) : NULL;
   if (!h) return 0;
   lr_late_make(c);

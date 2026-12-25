@@ -65801,6 +65801,61 @@ int desugar_ostruct_delete_field_block(Compiler *c) {
   }
   return changed;
 }
+/* The value of the one write of a compiler's temporary (`__` in front of its name) that local read r reads, in r's
+   scope, or -1 */
+static int mm_temp_value(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || r >= c->node_cap || nt_kind(nt, r) != NK_LocalVariableReadNode) return -1;
+  const char *nm = nt_str(nt, r, "name");
+  int sc = c->nscope[r];
+  if (!nm || strncmp(nm, "__", 2) != 0 || sc < 0) return -1;
+  int wn = -1;
+  for (int w = comp_lvw_first_sc(c, sc, nm); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    const char *n2 = nt_str(nt, w, "name");
+    if (!n2 || !sp_streq(n2, nm)) continue;
+    if (wn >= 0 || nt_kind(nt, w) != NK_LocalVariableWriteNode) return -1;
+    wn = w;
+  }
+  return wn >= 0 ? nt_ref(nt, wn, "value") : -1;
+}
+/* (a bare call `m(a)` or `self.m(a)` in a class method of a class, `send(:m, a)` there made one: self is the class or a subclass of
+   it, none of which answers m as a class method, nor Class, Module, Object or Kernel, while one has a class-side
+   method_missing: as `v.m(a)` below) */
+static int mm_cmethod_bare_hit(Compiler *c, int id, const char *nm) {
+  const NodeTable *nt = c->nt;
+  const Scope *ss = comp_scope_of(c, id);
+  if (!ss || !ss->is_cmethod || ss->class_id < 0 || ie_block_self_class_of(c, id) != -1) return 0;
+  int k0 = ss->class_id;
+  if (comp_class_is_module(c, &c->classes[k0]) || c->classes[k0].is_native_class || c->classes[k0].core_slot >= 0) return 0;
+  /* (a call the program wrote: a lowering's own, a guard's or a dispatcher's, keeps its route) */
+  if (id >= c->parsed_nodes || nt_ref(nt, id, "arguments") < 0 || nt_vcall(nt, id)) return 0;
+  if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
+      nt_int(nt, id, "attr_write", 0)) return 0;
+  if (is_method_missing_method(nm) || builtin_object_method_known(nm) || builtin_method_answers("Module", nm, 0) ||
+      builtin_method_answers("Class", nm, 0) || builtin_cmethod_name_any(nm) ||
+      builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm) ||
+      call_target(c, id, -1, nm, CT_TOP, NULL) >= 0) return 0;
+  int nd = 0;
+  const int *ds = comp_descendants(c, k0, &nd);
+  int argc = 0; nt_call_args(nt, id, &argc);
+  /* (one hook for them all: the call written so is bound to one method, which a subclass's own would not be) */
+  int hook = -2;
+  for (int j = -1; j < nd; j++) {
+    int k = j < 0 ? k0 : ds[j];
+    if (k < 0 || k >= c->nclasses || c->classes[k].is_native_class || c->classes[k].core_slot >= 0) return 0;
+    MethodLookup ml; memset(&ml, 0, sizeof ml);
+    if (call_target(c, id, k, nm, CT_CMETHOD, &ml) >= 0 || ml.unsure || cplan_cls_own_sg_answers(c, id, k, nm, argc)) return 0;
+    MethodLookup mh; memset(&mh, 0, sizeof mh);
+    int h = call_target(c, id, k, "method_missing", CT_CMETHOD, &mh);
+    if (h < 0 || mh.unsure || (hook != -2 && h != hook)) return 0;
+    hook = h;
+  }
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) return 0;
+  }
+  return hook >= 0;
+}
 int desugar_missing_cvalue_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   if (!c->cls_fact) return 0;
@@ -65812,18 +65867,26 @@ int desugar_missing_cvalue_calls(Compiler *c) {
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
-    if (r < 0 || !nm || r >= c->cls_fact_n || nt_kind(nt, r) == NK_SelfNode) continue;
+    if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nm && mm_cmethod_bare_hit(c, id, nm)) {
+      hit = sp_xrealloc(hit, sizeof *hit * (size_t)(nhit + 1));
+      hit[nhit++] = id;
+      continue;
+    }
+    if (r < 0 || !nm || nt_kind(nt, r) == NK_SelfNode) continue;
+    /* (a temporary a lowering made after the facts, `__sus = v; __sus.m(a)`: its one write's value's fact) */
+    int fr = r >= c->cls_fact_n ? mm_temp_value(c, r) : r;
+    if (fr < 0 || fr >= c->cls_fact_n) continue;
     /* (only Class objects of the program's classes, and nil or builtin values none of whose classes answers the
        name or has a hook of the program's: those raise NoMethodError naming it, as BasicObject's method_missing
        does. A builtin's Class object, an instance of the program's, a builtin that answers the name, or every
        class keeps the call's own dispatch. Asked first: it reads the receiver's fact alone, while the name's
        asks below walk every scope (cplan_object_method_named), which per call grew with the program squared.
        An instance of a class among them keeps the dispatch too, the members below nc coming first) */
-    const ClsSet *rs = cls_fact_node(c, r);
+    const ClsSet *rs = cls_fact_node(c, fr);
     if (!rs || rs->all || rs->os || rs->pr || rs->bc || rs->n == 0 || cls_set_next(rs, -1) < nc) continue;
-    if (nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0) continue;
+    if (nt_is_const_ref_kind(nt_kind(nt, fr)) && const_node_class_index(c, fr) >= 0) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
-        nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id) || nt_str(nt, id, "send_blind")) continue;
+        nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id)) continue;
     if (is_method_missing_method(nm) || builtin_object_method_known(nm) ||
         builtin_method_answers("Module", nm, 0) ||
         builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) || cplan_object_method_named(c, nm)) continue;
@@ -70553,6 +70616,26 @@ int desugar_builtin_ivars(Compiler *c) {
     int *nb = NULL, nnb = 0, attrs = 0;
     for (int k = 0; k < bn; k++) {
       if (nt_kind(nt, bs[k]) == NK_CallNode && biv_attr_defs(nt, bs[k], &nb, &nnb)) { attrs = 1; continue; }
+      /* (`private attr_writer :a`: the defs, then the visibility call given their names, `private :a=`) */
+      const char *vn = nt_kind(nt, bs[k]) == NK_CallNode && nt_ref(nt, bs[k], "receiver") < 0 ? nt_str(nt, bs[k], "name") : NULL;
+      int vac = 0; const int *vav = vn && visibility_of_name(vn) ? nt_call_args(nt, bs[k], &vac) : NULL;
+      if (vac == 1 && nt_kind(nt, vav[0]) == NK_CallNode) {
+        int from = nnb;
+        if (biv_attr_defs(nt, vav[0], &nb, &nnb)) {
+          int syms[64], ns = 0;
+          for (int q = from; q < nnb && ns < 64; q++) {
+            syms[ns] = fwd_new_node_like(nt, bs[k], "SymbolNode");
+            nt_node_set_str(nt, syms[ns++], "value", nt_str(nt, nb[q], "name"));
+          }
+          int vis = fwd_new_node_like(nt, bs[k], "CallNode"), va = nt_new_node(nt, "ArgumentsNode");
+          nt_node_set_arr(nt, va, "arguments", syms, ns);
+          nt_node_set_str(nt, vis, "name", vn);
+          nt_node_set_ref(nt, vis, "arguments", va);
+          xc_push(&nb, &nnb, vis);
+          attrs = 1;
+          continue;
+        }
+      }
       xc_push(&nb, &nnb, bs[k]);
     }
     if (attrs) { nt_node_set_arr(nt, body, "body", nb, nnb); changed = 1; }

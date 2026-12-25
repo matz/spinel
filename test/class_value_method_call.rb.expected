@@ -1,4 +1,4 @@
-class_value_call: NoMethodError
-class_value_toproc: NoMethodError
-class_value_poly: NoMethodError
-class_value_polyproc: NoMethodError
+class_value_call: no raise
+class_value_toproc: no raise
+class_value_poly: no raise
+class_value_polyproc: no raise

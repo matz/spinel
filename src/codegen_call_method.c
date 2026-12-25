@@ -475,6 +475,16 @@ static char *method_desc_run_marks(Compiler *c, const char *text, int sgci) {
 }
 typedef struct { int mn, from; const char *sym; int unbound; } DescFact;
 static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud);
+/* The line of kernel.rb a public Kernel method CRuby 4.0.10 writes in Ruby is at, which its Method's rendering ends
+   with (`<internal:kernel>:18`), or 0 */
+static int kernel_rb_line(const char *name) {
+  static const struct { const char *name; int line; } KRB[] = {
+    { "class", 18 }, { "clone", 47 }, { "frozen?", 67 }, { "tap", 89 }, { "then", 121 }, { "yield_self", 121 },
+    { "loop", 161 }, { "Float", 194 }, { "Integer", 287 } };
+  for (size_t i = 0; i < sizeof KRB / sizeof KRB[0]; i++)
+    if (sp_streq(name, KRB[i].name)) return KRB[i].line;
+  return 0;
+}
 static void emit_method_desc_literal(Compiler *c, int mn, int mi, int from, const char *sym, int unbound, Buf *b) {
   DescFact x = { mn, from, sym, unbound };
   emit_def_fact(c, mi, method_desc_fact, &x, b);
@@ -534,12 +544,8 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
     if (pv && pv->loc && sp_streq(pv->owner, bown)) buf_printf(&d, " %s", pv->loc);
     /* (and a public Kernel method CRuby 4.0.10 writes in Ruby, kernel.rb: its location too) */
     else if (sp_streq(bown, "Kernel")) {
-      static const struct { const char *name; int line; } KRB[] = {
-        { "class", 18 }, { "clone", 47 }, { "frozen?", 67 }, { "tap", 89 }, { "then", 121 }, { "yield_self", 121 },
-        { "loop", 161 }, { "Float", 194 }, { "Integer", 287 } };
-      const char *kn = sym ? sym : bsym;
-      for (size_t i = 0; i < sizeof KRB / sizeof KRB[0]; i++)
-        if (sp_streq(kn, KRB[i].name)) { buf_printf(&d, " <internal:kernel>:%d", KRB[i].line); break; }
+      int line = kernel_rb_line(sym ? sym : bsym);
+      if (line) buf_printf(&d, " <internal:kernel>:%d", line);
     }
     buf_puts(&d, ">");
     emit_str_literal(b, d.p);
@@ -881,7 +887,10 @@ static int int_nil_facts(Compiler *c, int mi, const char *sym, const char **own,
   builtin_class_arity_spec(sp_streq(*own, "NilClass") ? "NilClass" : "Object", sym, &mn, &mx, &le, &he);
   if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
   *ar = mn >= 0 && mn == mx ? mn : -1;
+  const char *kp = builtin_method_params(*own, sym, NULL);   /* (clone's `key:freeze`) */
+  if (kp && *ar == 0 && !strncmp(kp, "key:", 4)) *ar = -1;
   if (!ps) return 1;
+  if (kp) { buf_puts(ps, kp); return 1; }
   if (*ar < 0) buf_puts(ps, "rest");
   for (int i = 0; i < *ar; i++) buf_puts(ps, i ? " req" : "req");
   return 1;
@@ -1230,6 +1239,17 @@ static char *builtin_method_desc(const char *cls, const char *own, const char *s
   buf_puts(&d, ")>");
   return d.p;
 }
+/* ...of a public method, with the location of one of Kernel's CRuby writes in Ruby */
+static char *builtin_method_desc_at(const char *cls, const char *own, const char *sym, const char *params, int unbound) {
+  char *d = builtin_method_desc(cls, own, sym, params, unbound);
+  int line = own && sp_streq(own, "Kernel") ? kernel_rb_line(sym) : 0;
+  if (!line) return d;
+  size_t n = strlen(d);
+  char *o = sp_xmalloc(n + 40);
+  snprintf(o, n + 40, "%.*s <internal:kernel>:%d>", (int)(n - 1), d, line);
+  free(d);
+  return o;
+}
 /* A Range of any element kind: its builtin class is Range */
 static int bm_range_ty(TyKind t) { return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE; }
 /* A builtin held by value, which no Method's self slot holds as a pointer */
@@ -1389,7 +1409,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   Buf nps = {0};
   if (int_nil_facts(c, mi, sym, &nown, &nar, &nps)) {
     buf_printf(b, "_t%d.tag == SP_TAG_NIL ? ", tbr);
-    char *nd = builtin_method_desc("NilClass", nown, sym, nps.p, 0);
+    char *nd = builtin_method_desc_at("NilClass", nown, sym, nps.p, 0);
     emit_str_literal(b, nd);
     free(nd);
     buf_puts(b, " : ");
@@ -1400,7 +1420,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
     if (cplan_builtin_reopen_def(c, site, BAM_RECV_CLS[q], sym, own) != -1) continue;
     const char *bp = builtin_method_params(own ? own : BAM_RECV_CLS[q], sym, NULL);
     if (!bp || sp_streq(bp, fb)) continue;
-    char *ds = builtin_method_desc(BAM_RECV_CLS[q], own, sym, bp, unbound);
+    char *ds = builtin_method_desc_at(BAM_RECV_CLS[q], own, sym, bp, unbound);
     buf_puts(b, "("); emit_bam_recv_tst(c, q, tbr, sym, b); buf_puts(b, ") ? ");
     emit_str_literal(b, ds);
     buf_puts(b, " : ");
@@ -1415,9 +1435,9 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
       const char *kp = builtin_method_params(cown, sym, NULL);
       buf_puts(&ps, kp ? kp : "");
     }
-    char *ds = builtin_method_desc("#<Class:%s>", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
+    char *ds = builtin_method_desc_at("#<Class:%s>", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
     /* (a module has no class of its own to name: `Module#===(_)`) */
-    char *dm = builtin_method_desc("Module", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
+    char *dm = builtin_method_desc_at("Module", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
     /* (the generated test answers the program's own modules; with none, the runtime's of the builtin ones) */
     for (int k = 0; k < c->nclasses && !g_cgp.needs_class_machinery; k++)
       if (!c->classes[k].is_builtin_const && comp_class_is_module(c, &c->classes[k])) g_cgp.needs_class_machinery = 1;

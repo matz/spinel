@@ -23,3 +23,5 @@ mm:behind
 mm:sleep
 mm:mod_gone
 mm:hidden
+object
+mm:mod_bar

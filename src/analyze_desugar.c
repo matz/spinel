@@ -56851,16 +56851,18 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        object, a class too) */
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     int stop = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
-    /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object) */
-    for (int s = 0; s < 2 && !stop; s++) {
+    /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object; a module is no
+       instance of Class, so only Module's stands on its path) */
+    for (int s = comp_class_is_module(c, &c->classes[k]) ? 1 : 0; s < 2 && !stop; s++) {
       int mc = comp_core_class(c, s ? CORE_MODULE : CORE_CLASS);
       if (mc >= 0 && mc < c->nclasses && cplan_undef_before(c, id, mc, nm)) stop = 1;
     }
     /* (a private or protected method of a module, one included in Object, hides a public one behind it, Kernel's,
-       so the call stays missing: where any module holds the name so, the hook keeps the call, as before) */
+       so the call stays missing: where a module that a builtin reopening mixes in holds the name so, the hook
+       keeps the call, as before) */
     LoadPoint cp = elab_point_of(c, id);
     for (int m = 0; m < c->nclasses && !stop; m++) {
-      if (!comp_class_is_module(c, &c->classes[m])) continue;
+      if (!comp_class_is_module(c, &c->classes[m]) || !builtin_reopen_includes_module(c, m)) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
       if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
     }

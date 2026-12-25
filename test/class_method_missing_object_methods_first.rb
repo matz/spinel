@@ -94,3 +94,12 @@ module Kernel; def hidden = "kernel"; end
 module HideIt; private def hidden = "hide"; end
 class Object; include HideIt; end
 puts PrivSelf.hidden
+# A private method of a module that no builtin mixes in stands on no lookup
+# path, and a Module undef stops a module's lookup too.
+class Object; def off_path = "object"; end
+module OffPathHolder; private def off_path = "holder"; end
+puts PrivSelf.off_path
+class Object; def mod_bar = "object"; end
+class Module; undef_method :mod_bar; end
+module ModRecv; def self.method_missing(n, *a) = "mm:#{n}"; end
+puts ModRecv.mod_bar

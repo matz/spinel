@@ -3937,6 +3937,22 @@ static int poly_case_own_value_list(Compiler *c, const PolyTemps *T, const PolyK
   return to;
 }
 
+/* The program's root method as the dispatch's default (emit_poly_root_default),
+   which reads each keyword's value from the temp the dispatch evaluated it
+   into: the keyword hash has no temp of its own, and the call would run its
+   values again. */
+static int emit_poly_root_default_kw(Compiler *c, int id, int recv, const char *name, const PolyTemps *T,
+                                     const PolyKw *kw, int tr, Buf *b) {
+  int mark = g_argov.n;
+  for (int e = 0; kw->kwtmp && e < kw->kwn; e++) {
+    int v = nt_ref(c->nt, kw->kwels[e], "value");
+    if (v >= 0) bind_poly_arg_temp(c, v, kw->kwty[e], kw->kwtmp[e]);
+  }
+  int whole = emit_poly_root_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h, T->ret, T->tv, tr, b);
+  view_unbind(mark);
+  return whole;
+}
+
 /* The builtin `case` arms a poly dispatch with arguments writes after its
    class arms: an Array's index, push, unshift, pack, join, include?,
    index and intersect?, an IO's write, read and the rest, a Time's
@@ -4423,7 +4439,7 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
        builtin with a push, and sp_poly_shl owns it. */
     else {
       buf_puts(b, " default:");
-      push_whole = emit_poly_root_default(c, id, nt_ref(nt, id, "receiver"), name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, tr, b) == 2;
+      push_whole = emit_poly_root_default_kw(c, id, nt_ref(nt, id, "receiver"), name, T, kw, tr, b) == 2;
       if (!push_whole)
         buf_printf(b, " if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE))"
                       " sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d));", tv, tv, name, tv);
@@ -4911,10 +4927,10 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
    `gen`, after the program's root method (an Object#[]) for every value no
    builtin answers the name for ahead of Object (emit_poly_root_default). */
 static void emit_poly_aref_default(Compiler *c, int id, int recv, const char *name, const PolyTemps *T,
-                                   const char *gen, Buf *b) {
+                                   const PolyKw *kw, const char *gen, Buf *b) {
   TyKind ret = T->ret;
   buf_puts(b, " default:");
-  if (emit_poly_root_default(c, id, recv, name, T->argc, T->argv, T->atmp, T->atmp_ty, T->atmp_h, ret, T->tv, T->tr, b) == 2)
+  if (emit_poly_root_default_kw(c, id, recv, name, T, kw, T->tr, b) == 2)
     return;
   buf_printf(b, " _t%d = ", T->tr);
   if (ret == TY_POLY) buf_puts(b, gen);
@@ -5084,7 +5100,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     size_t dl_pos = b->len;   /* the builtin fallback below reads it */
     /* (the program's root method for the values no class answers ahead, the whole default where none does:
        cplan_root_default) */
-    int root_whole = emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, is_setter_val ? -1 : tr, b) == 2;
+    int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, is_setter_val ? -1 : tr, b) == 2;
     /* `replace` reaches this dispatch only because a user class owns the
        name; a String, Array or Hash receiver still has to be replaced
        rather than told it has no such method. Same shape as the to_i /
@@ -5403,7 +5419,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     free(cx.p);
     if (ret == TY_POLY) {
       buf_puts(b, " default:");
-      if (emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, tr, b) != 2)
+      if (emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) != 2)
         buf_printf(b, "%s _t%d = %s;%s break;", kwb.p ? kwb.p : "", tr, gen, kw_block ? " }" : "");
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_FIRSTN, -1, TY_UNKNOWN, PC_SAME);
     }
@@ -5465,7 +5481,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
        Array into a `const char *` slot is worse than the raise. */
     if (ret == TY_POLY) {
       buf_puts(b, " default:");
-      if (emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, tr, b) != 2)
+      if (emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) != 2)
         buf_printf(b, " _t%d = %s; break;", tr, gen);
       if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_ND_KEYS, -1, TY_UNKNOWN, PC_SAME);
     }
@@ -5484,7 +5500,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
       emit_kwh_pos_hash(c, kw, 1, &mb);
     }
     buf_puts(b, " default:");
-    int root_whole = emit_poly_root_default(c, id, recv, name, argc, argv, atmp, atmp_ty, T->atmp_h, ret, tv, tr, b) == 2;
+    int root_whole = emit_poly_root_default_kw(c, id, recv, name, T, kw, tr, b) == 2;
     if (!root_whole && ret == TY_POLY)
       buf_printf(b, " _t%d = sp_box_obj(sp_poly_hash_merge(_t%d, %s), SP_BUILTIN_POLY_POLY_HASH); break;",
                  tr, tv, mb.p ? mb.p : "sp_box_nil()");
@@ -5508,7 +5524,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
     }
     char gen[400];
     snprintf(gen, sizeof gen, "sp_poly_slice_or_call(_t%d, %s)", tv, ab2.p ? ab2.p : "sp_box_nil(), sp_box_nil()");
-    emit_poly_aref_default(c, id, recv, name, T, gen, b);
+    emit_poly_aref_default(c, id, recv, name, T, kw, gen, b);
     free(ab2.p);
   }
   /* cover?: no builtin but a Range has the method; a receiver of another
@@ -5542,7 +5558,7 @@ void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const
                db.p ? db.p : "sp_box_nil()");
     else
       snprintf(gen, sizeof gen, "sp_poly_index_poly(_t%d, %s)", tv, kb.p ? kb.p : "sp_box_nil()");
-    emit_poly_aref_default(c, id, recv, name, T, gen, b);
+    emit_poly_aref_default(c, id, recv, name, T, kw, gen, b);
     free(kb.p); free(db.p);
   }
   view_unbind(kwmark);

@@ -7983,7 +7983,13 @@ TyKind proc_node_ret(Compiler *c, int create) {
     return ty_unify(tail_ty, ir);
   return tail_ty;
 }
+static TyKind proc_ret_read(Compiler *c, int node);
+/* (a Bignum a proc answers may be nil, which a Bignum slot reads back as a number: the call is boxed) */
 TyKind proc_ret_of(Compiler *c, int node) {
+  TyKind t = proc_ret_read(c, node);
+  return t == TY_BIGINT ? TY_POLY : t;
+}
+static TyKind proc_ret_read(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_NONE) return TY_UNKNOWN;

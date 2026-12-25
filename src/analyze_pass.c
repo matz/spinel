@@ -27001,12 +27001,17 @@ static int bind_copy_hook(Compiler *c, int id, int recv) {
 }
 
 /* Type or widen a Struct/Data class's members for a dynamic splat `new`
-   (a sole `*splat`, or a forwarded `(pos, *rest, **kw)` call whose class
-   facts positively identify named record classes). */
-static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, int nargs, const ClsSet *fwd_rec) {
+   (a sole `*splat`, `(*splat, k: v, **kw)`, or a forwarded
+   `(pos, *rest, **kw)` call whose class facts positively identify named
+   record classes). */
+static int type_dynamic_splat_new_struct(Compiler *c, int id, int k, const int *av, int nargs, const ClsSet *fwd_rec) {
   ClassInfo *sk = &c->classes[k];
   if (!sk->is_struct) return 0;
-  if (nargs == 1) {
+  /* (an element or a keyword reaches any member; codegen lays the keyword
+     form's arm out only for a class the call may reach) */
+  int splat_kw = nargs == 2 && nt_kind(c->nt, av[0]) == NK_SplatNode && nt_kind(c->nt, av[1]) == NK_KeywordHashNode &&
+                 dynamic_new_may_reach(c, id, k);
+  if (nargs == 1 || splat_kw) {
     int changed = 0;
     for (int a = 0; a < sk->nmembers; a++) {
       if (class_ivar_pinned(sk, sk->ivars[a])) continue;
@@ -27047,8 +27052,8 @@ static int bind_splat_constructor(Compiler *c, int id, int recv, int aref, int *
       }
       continue;
     }
-    /* a Struct's members, which a sole splat or forwarded call sets */
-    *changed |= type_dynamic_splat_new_struct(c, id, k, nargs, fwd_rec);
+    /* a Struct's members, which a splat, alone or with keywords, or a forwarded call sets */
+    *changed |= type_dynamic_splat_new_struct(c, id, k, av, nargs, fwd_rec);
   }
   return 1;
 }

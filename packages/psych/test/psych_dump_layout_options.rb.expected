@@ -1,0 +1,266 @@
+# 2
+---
+a:
+  b:
+  - 1
+  - - 2
+    - 3
+  - c: x
+d:
+- |
+  l1
+  l2
+- |2-
+   lead
+  x
+# 3
+---
+a:
+   b:
+   - 1
+   -  - 2
+      - 3
+   -  c: x
+d:
+- |
+   l1
+   l2
+- |3-
+    lead
+   x
+# 4
+---
+a:
+    b:
+    - 1
+    -   - 2
+        - 3
+    -   c: x
+d:
+- |
+    l1
+    l2
+- |4-
+     lead
+    x
+# 9
+---
+a:
+         b:
+         - 1
+         -        - 2
+                  - 3
+         -        c: x
+d:
+- |
+         l1
+         l2
+- |9-
+          lead
+         x
+# 1
+---
+a:
+  b:
+  - 1
+  - - 2
+    - 3
+  - c: x
+d:
+- |
+  l1
+  l2
+- |2-
+   lead
+  x
+# 0
+---
+a:
+  b:
+  - 1
+  - - 2
+    - 3
+  - c: x
+d:
+- |
+  l1
+  l2
+- |2-
+   lead
+  x
+# 10
+---
+a:
+  b:
+  - 1
+  - - 2
+    - 3
+  - c: x
+d:
+- |
+  l1
+  l2
+- |2-
+   lead
+  x
+---
+a:
+    b:
+    - 1
+    -   - 2
+        - 3
+    -   c: x
+d:
+- |
+    l1
+    l2
+- |4-
+     lead
+    x
+# 0
+---
+"w": >-
+  one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+"q": >-
+  it's: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+"s":
+- >-
+  short
+- "one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen "
+# 3
+---
+w: >-
+  one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+q: >-
+  it's: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+s:
+- >-
+  short
+- "one two  three four five six seven eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen "
+# 10
+---
+w: >-
+  one two  three
+  four five
+  six seven
+  eight nine
+  ten eleven
+  twelve thirteen
+  fourteen fifteen
+  sixteen
+q: >-
+  it's: one
+  two  three
+  four five
+  six seven
+  eight nine
+  ten eleven
+  twelve thirteen
+  fourteen fifteen
+  sixteen
+s:
+- short
+- "one two  three
+  four five
+  six seven
+  eight nine
+  ten eleven
+  twelve thirteen
+  fourteen fifteen
+  sixteen "
+# 20
+---
+w: >-
+  one two  three four
+  five six seven eight
+  nine ten eleven twelve
+  thirteen fourteen fifteen
+  sixteen
+q: >-
+  it's: one two  three
+  four five six seven
+  eight nine ten eleven
+  twelve thirteen fourteen
+  fifteen sixteen
+s:
+- short
+- "one two  three four
+  five six seven eight
+  nine ten eleven twelve
+  thirteen fourteen fifteen
+  sixteen "
+# 40
+---
+w: >-
+  one two  three four five six seven eight
+  nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+q: >-
+  it's: one two  three four five six seven
+  eight nine ten eleven twelve thirteen fourteen
+  fifteen sixteen
+s:
+- short
+- "one two  three four five six seven eight
+  nine ten eleven twelve thirteen fourteen
+  fifteen sixteen "
+# 200
+---
+w: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
+q: 'it''s: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen'
+s:
+- short
+- 'one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
+# -1
+---
+w: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen
+q: 'it''s: one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen'
+s:
+- short
+- 'one two  three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
+---
+- |-
+  p1 is a long line
+  p2
+
+  p3 x
+- 'a paragraph
+
+  '
+- "tail\n\n"
+---
+"a long mapping key": "y"
+12345: 1234567890
+Invalid line_width -2, must be non-negative or -1 for unlimited.
+no implicit conversion from nil to integer
+%YAML 1.1
+---
+a: 1
+%YAML 1.2
+---
+- 1
+%YAML 1.1
+---
+- 1
+---
+a: 1
+b: :c
+d:
+  e:
+  - f: 2
+---
+a: 1
+b: :c
+d:
+   e:
+   -  f: 2
+---
+a:
+  b: c
+Tried to dump unspecified class: Symbol(:c)

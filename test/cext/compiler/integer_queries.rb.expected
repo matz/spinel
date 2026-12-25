@@ -1,0 +1,39 @@
+[8, 1, true]
+4611686018427387904
+4611686018427387904
+[8, 1, false]
+-4611686018427387905
+13835058055282163711
+[8, 1, true]
+9223372036854775807
+9223372036854775807
+[8, 0, false]
+-9223372036854775808
+9223372036854775808
+[8, 0, true]
+"bignum too big to convert into 'long long'"
+9223372036854775808
+[8, 0, true]
+"bignum too big to convert into 'long long'"
+18446744073709551615
+[9, 7, true]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"
+[8, 0, false]
+"bignum too big to convert into 'long long'"
+"bignum out of range of unsigned long long"
+[9, 7, false]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"
+[9, 0, true]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"
+[13, 4, true]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"
+[13, 4, false]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"
+[9, 6, false]
+"bignum too big to convert into 'long long'"
+"bignum too big to convert into 'unsigned long long'"

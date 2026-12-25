@@ -137,6 +137,31 @@ void sp_exc_ctx_mark(void *p);   /* GC: a suspended fiber's carried exc objects 
 /* The stacks the two helpers below read, declared (and documented) with the
    rest in spinel_rt.h and defined in lib/sp_exc.c */
 extern SP_TLS volatile int sp_exc_top;
+/* A nil faults by a signal, which gcc does not know of, so it moves plain stores across the faulting access and
+   across the volatile pop of a rescue frame, and the fault lands in the wrong rescue or after a later store.
+   SP_EXC_POP leaves n frames at the end of a protected body, by falling off it or by a return, next or break,
+   between two fences. In a protected body SP_NIL_PROBE reads through the base of `p->iv_x`, so a nil faults
+   there, after the stores before it and ahead of the stores after it; SP_NIL_STORE takes a value that is more than
+   a name or number first, so that it runs before the probe; and SP_FENCED holds the caller's stores on
+   their side of a call of the program's own, inlined or not; a store that faults inside the callee is ordered
+   only against the call. Plain in wrap mode, where the fences let gcc move a faulting store above the store to a
+   local that the rescue arm reads, and under clang, which keeps the order without them. */
+#if defined(__GNUC__) && !defined(__clang__) && !defined(SP_INT_OVERFLOW_MODE_WRAP)
+#define SP_ORDER_FENCE() __atomic_signal_fence(__ATOMIC_SEQ_CST)
+#define SP_EXC_POP(n) (SP_ORDER_FENCE(), sp_exc_top -= (n), SP_ORDER_FENCE())
+#define SP_NIL_PROBE(p) \
+  ({ __typeof__(p) sp_probe_ = (p); SP_ORDER_FENCE(); (void)*(const volatile char *)sp_probe_; SP_ORDER_FENCE(); sp_probe_; })
+#define SP_NIL_STORE(p, f, ...) \
+  ({ __typeof__((p)->f) sp_value_ = (__VA_ARGS__); SP_NIL_PROBE(p)->f = sp_value_; })
+#define SP_FENCED(...) ({ SP_ORDER_FENCE(); __auto_type sp_call_ = (__VA_ARGS__); SP_ORDER_FENCE(); sp_call_; })
+#define SP_FENCED_VOID(...) ({ SP_ORDER_FENCE(); (__VA_ARGS__); SP_ORDER_FENCE(); })
+#else
+#define SP_EXC_POP(n) (sp_exc_top -= (n))
+#define SP_NIL_PROBE(p) (p)
+#define SP_NIL_STORE(p, f, ...) ((p)->f = (__VA_ARGS__))
+#define SP_FENCED(...) (__VA_ARGS__)
+#define SP_FENCED_VOID(...) (__VA_ARGS__)
+#endif
 extern SP_TLS int sp_poly_recur_mark[SP_EXC_STACK_MAX];
 extern SP_TLS void *sp_exc_handling[SP_EXC_STACK_MAX];
 extern SP_TLS int sp_rescue_sp;

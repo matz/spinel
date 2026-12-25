@@ -1,0 +1,15 @@
+:random
+:lit
+4
+:go
+:with
+:const
+"Base"
+undefined method 'class_eval' for an instance of E
+undefined method 'class_eval' for an instance of Integer
+"E"
+1
+2
+"Base"
+"E"
+undefined method 'class_eval' for an instance of Integer

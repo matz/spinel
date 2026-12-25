@@ -3,7 +3,9 @@
 # pattern's `$~.regexp` is the String escaped into a Regexp. Inside a block,
 # `$~` is that turn's match. A method doing one, or another String search
 # whose pattern may be a Regexp, keeps its caller's `$~`, and
-# slice!, index and the other String-pattern searches leave `$~` alone.
+# slice!, index and the other String-pattern searches leave `$~` alone. A match
+# the block makes does not change what gsub and scan leave, but a sub or a
+# break leaves the block's.
 # spinel: gc-minor
 def md(m) = m.nil? ? nil : [m[0], m.regexp, m.pre_match, m.post_match, m.begin(0)]
 
@@ -78,3 +80,46 @@ p at_index("a1b2", "b"), at_byteindex_lit("a1b2"), at_byterindex_lit("a1b2"), at
 u = +"he[[o"; u.slice!("[")
 "he[[o".index("["); "he[[o".partition("["); "he[[o".split("[")
 p u, md($~)
+
+def other = "zz" =~ /(z)/   # keeps its own `$~`
+boxed = [1, "he[[o"][1]
+[/\[/, "[", /(\[)(o)?/, ""].each do |q|
+  "xx" =~ /x/; s.gsub(q) { "zz" =~ /(z)/; "]" }; p [md($~), $1, $2]
+  "xx" =~ /x/; t = +"he[[o"; t.gsub!(q) { "zz" =~ /(z)/; "]" }; p [md($~), $1, t]
+  "xx" =~ /x/; s.scan(q) { "zz" =~ /(z)/ }; p [md($~), $1, $2]
+  "xx" =~ /x/; s.scan(q) { x = $~[0]; "zz" =~ /(z)/; x }; p [md($~), $1, $2]
+  "xx" =~ /x/; boxed.gsub(q) { "zz" =~ /(z)/; "]" }; p [md($~), $1, $2]
+  "xx" =~ /x/; boxed.scan(q) { "zz" =~ /(z)/ }; p [md($~), $1, $2]
+end
+s.scan("[") { "zz" =~ /z/ }; p md($~)
+s.scan("[") { x = $~[0]; "zz" =~ /z/; x }; p md($~)
+s.scan(/\[/) { "zz" =~ /z/ }; p md($~)
+s.scan(/(\[)/) { "zz" =~ /z/ }; p md($~), $1
+boxed.scan("[") { "zz" =~ /z/ }; p md($~)
+boxed.scan("[") { x = $~[0]; "zz" =~ /z/; x }; p md($~)
+boxed.scan(/\[/) { "zz" =~ /z/ }; p md($~)
+s.gsub(/e\K\[/) { "zz" =~ /z/; "]" }; p md($~)
+s.scan(/e\K\[/) { "zz" =~ /z/ }; p md($~)
+s.gsub("[") { "zz" =~ /z/; "]" }; p md($~)
+re = Regexp.new("(\\[)")
+s.scan(re) { x = $1; "zz" =~ /z/; x }; p md($~), $1
+s.gsub(/\[/) { $~ = nil; "]" }; p md($~)
+s.gsub(/\[/) { other; "]" }; p md($~)
+p s.gsub(/[a-z]+/) { |w| w.gsub(/[eo]/) { |c| c =~ /e/; c.upcase } }, md($~)
+pr = proc { |x| "zz" =~ /z/; "k" }
+p s.gsub(/\[/, &pr), md($~)
+s.scan("[", &pr); p md($~)
+s.sub(/\[/) { "zz" =~ /z/; "]" }; p md($~)
+s.scan(/\[/) { "zz" =~ /z/; break }; p md($~)
+s.scan("[") { "zz" =~ /z/; break }; p md($~)
+begin
+  s.gsub(/\[/) { "zz" =~ /z/; raise "out" }
+rescue RuntimeError
+  p md($~)
+end
+
+# A block that changes the scanned String in place: the last match is searched
+# for in the String as it is then.
+w = +"abcb"; w.scan(/b/) { w.upcase! }; p md($~)
+w = +"abcb"; w.scan(/(b)/) { w.upcase! }; p md($~), $1
+w = +"abcb"; w.scan(/b/) { w.setbyte(0, 122) }; p md($~), $~.pre_match

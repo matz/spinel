@@ -1,0 +1,44 @@
+"none"
+"none"
+:no
+:no
+[:n, 1]
+[:n, 4]
+"none"
+"none"
+:no
+[:n, 6]
+"block"
+"none"
+:own
+"block"
+"block"
+"blk"
+1
+2
+"blk"
+[2]
+1
+"plain"
+"plain"
+"plain"
+"plain"
+"plain"
+"plain"
+"none"
+"none"
+false
+"plain"
+"none"
+[[2], {}, false]
+[[1], {}, false]
+[[1, 2], {}, false]
+[[1], {k: 3}, false]
+[[1], {k: 4}, false]
+[[1], {}, false]
+[[1, "s"], {}, false]
+[[1, 6], {}, false]
+[[10, 1], {}, false]
+[[2, 1, [], 2], {}, false, 2]
+[[2, 2, [3], 4], {}, false, 2]
+2

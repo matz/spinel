@@ -223,6 +223,15 @@ module OpenSSL
     native_func :x509_name_hash,    [:string, :int], :int, "sp_x509_name_hash"
     # X509::Store#add_cert: the store, and the certificate's DER.
     native_func :x509_store_add, [:any, :string], :int, "sp_x509_store_add"
+    # X509::Store#verify: the store, the certificate's DER and the chain's as
+    # x509_load lays them out; and what the last one left on the store.
+    native_func :x509_store_verify, [:any, :string, :string], :int, "sp_x509_store_verify"
+    native_func :x509_store_error,  [:any], :int, "sp_x509_store_error"
+    native_func :x509_store_error_string, [:any], :string, "sp_x509_store_error_string"
+    native_func :x509_store_chain,  [:any], :cbinstr, "sp_x509_store_chain"
+    # ExtensionFactory: the subject's DER and fields, the issuer's, which of
+    # them there are, and the extension's name and value.
+    native_func :x509_ext_new, [:string, :string, :string, :string, :int, :string, :string], :cbinstr, "sp_x509_ext_new"
 
     ffi_lib "ssl"
     ffi_lib "crypto"
@@ -1600,5 +1609,31 @@ class OpenSSL::X509::Store
       raise OpenSSL::X509::StoreError, OpenSSL::Native.last_error
     end
     self
+  end
+
+  # Whether the store vouches for the certificate, by a chain built from the
+  # store's certificates and those of `chain`. #error, #error_string and
+  # #chain then tell of this verification; each is nil before the first.
+  # CRuby's block, called for each certificate, is not here.
+  def verify(cert, chain = nil)
+    raise NotImplementedError, "OpenSSL::X509::Store#verify with a block is not supported" if block_given?
+    leaf = cert.nil? ? "" : OpenSSL::X509::Certificate.__check(cert).to_der
+    rc = OpenSSL::Native.x509_store_verify(self, leaf, OpenSSL::X509::Certificate.__pack(chain))
+    raise OpenSSL::X509::StoreError, OpenSSL::Native.last_error if rc < 0
+    rc == 1
+  end
+
+  def error
+    code = OpenSSL::Native.x509_store_error(self)
+    code < 0 ? nil : code
+  end
+
+  def error_string
+    OpenSSL::Native.x509_store_error(self) < 0 ? nil : OpenSSL::Native.x509_store_error_string(self)
+  end
+
+  def chain
+    return nil if OpenSSL::Native.x509_store_error(self) < 0
+    OpenSSL::X509::Certificate.__unpack(OpenSSL::Native.x509_store_chain(self))
   end
 end

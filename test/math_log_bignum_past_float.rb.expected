@@ -1,0 +1,75 @@
+10001.0
+101.0
+3465.7359028
+400.0
+400.0
+10001.0
+6932.16495278
+3010.600986635
+10001.0
+1023.0
+1024.0
+709.782712893
+21.072099696
+[Math::DomainError, "Numerical argument is out of domain - log"]
+Math::DomainError
+Math::DomainError
+Infinity
+1.0e+20
+3000.0
+3.0
+-1.0
+3001
+[TypeError, "can't convert nil into Float"]
+TypeError
+TypeError
+TypeError
+TypeError
+[TypeError, "can't convert String into Float"]
+TypeError
+TypeError
+TypeError
+TypeError
+1.098612289
+1.584962501
+0.477121255
+1.0
+2.0
+0.916290732
+1.321928095
+0.397940009
+0.834043767
+2.397955693
+1.098612289
+1.584962501
+0.477121255
+1.0
+2.0
+138.629436112
+200.0
+60.205999133
+126.185950714
+0.015849625
+-Infinity
+-Infinity
+-Infinity
+-Infinity
+-0.0
+[Math::DomainError, "Numerical argument is out of domain - log"]
+Math::DomainError
+Math::DomainError
+Math::DomainError
+Math::DomainError
+3.0
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+[RangeError, "can't convert 0+1i into Float"]
+3.0
+(0.7071067811865476+0.7071067811865476i)

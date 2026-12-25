@@ -8,6 +8,14 @@
 # PP#pp_value calls the pretty_print of each value, one that a subclass of
 # a core class defines included.
 class PP
+  # the text of obj on one line
+  def self.singleline_pp(obj, out = $stdout)
+    q = new(String.new, 1 << 30)
+    q.pp(obj)
+    q.flush
+    out << q.output
+  end
+
   alias __pp_core pp_value
   alias __pp_core_cycle pp_cycle
 

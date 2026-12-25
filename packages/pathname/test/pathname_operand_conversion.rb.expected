@@ -1,0 +1,23 @@
+TypeError: Pathname.new requires a String, #to_path or #to_str
+TypeError: Pathname.new requires a String, #to_path or #to_str
+TypeError: Pathname.new requires a String, #to_path or #to_str
+TypeError: Pathname.new requires a String, #to_path or #to_str
+TypeError: Pathname.new requires a String, #to_path or #to_str
+#<Pathname:/usr/lib/ruby.tar.gz/from/to_path>
+#<Pathname:/usr/lib/ruby.tar.gz/x/y>
+TypeError: no implicit conversion of nil into String
+#<Pathname:ruby.tar>
+ArgumentError: wrong number of arguments (given 3, expected 1..2)
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+#<Pathname:/usr/lib/ruby.tar.zip>
+#<Pathname:a.x>
+TypeError: no implicit conversion of nil into String
+true
+TypeError: Pathname.new requires a String, #to_path or #to_str
+ArgumentError: different prefix: "/" and "lib"
+ArgumentError: different prefix: "" and "/c"
+TypeError: no implicit conversion of nil into String
+true
+0
+false

@@ -1,0 +1,11 @@
+#<struct StructValues::Pair type=1, payload="bytes">
+StructValues::Pair
+1
+"bytes"
+"1"
+[:type, :payload]
+true
+[1, "bytes"]
+[1, "bytes"]
+[:a, [2]]
+[1, "other"]

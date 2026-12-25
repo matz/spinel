@@ -1,0 +1,2 @@
+can't convert BadA to Array (BadA#to_ary gives Integer)
+[:w1, :w2, :w1, :w2]

@@ -1,0 +1,5 @@
+[65, 120, 121, 122]
+[227, 129, 130, 120, 121]
+[244, 143, 191, 191, 120]
+[RangeError, "1114112 out of char range"]
+[RangeError, "2147483647 out of char range"]

@@ -1,0 +1,26 @@
+3
+"again k"
+5
+"made 2"
+3
+"again key not found: :b"
+:b
+1
+ArgumentError
+30
+"again m"
+KeyError
+IndexError
+Exception
+true
+ScriptError
+"hint x"
+true
+ScriptError
+true
+Exception
+0
+[true, false]
+:box
+false
+StandardError

@@ -246,13 +246,27 @@ void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, Re
   mtab_build_leave(c);
 }
 
+/* Is class method `nm` of `cls` the copy of a `class Module` or `class Class`
+   reopening's instance method? Every class object answers it, and none has it
+   as a singleton method. */
+static int refl_metaclass_copy(Compiler *c, int cls, const char *nm) {
+  const int reopen[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
+  int mi = reopen[0] >= 0 || reopen[1] >= 0 ? call_target(c, -1, cls, nm, CT_CMETHOD, NULL) : -1;
+  for (int i = 0; mi >= 0 && i < 2; i++) {
+    int src = reopen[i] >= 0 ? call_target(c, -1, reopen[i], nm, 0, NULL) : -1;
+    if (src >= 0 && c->scopes[src].def_node == c->scopes[mi].def_node) return 1;
+  }
+  return 0;
+}
 /* A class-side candidate: listed with the visibility it has where the list
    runs (cplan_cmethod_list_vis), where that is one the form asks. */
 static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   const ReflCand *n = ud;
   /* (a name only defs that never run define, `def make = (def K.v = 1)` with make never called: no cell of it
      says it is live, and the list shows it nowhere) */
-  if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm)) return;
+  if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm) || refl_metaclass_copy(n->c, n->cls, nm)) return;
+  /* (a module's alias bound to the class's copy is no method of its own) */
+  if (n->own && cplan_module_alias_bound(n->c, n->cls, nm)) return;
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }

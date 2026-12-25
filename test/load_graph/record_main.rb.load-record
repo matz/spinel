@@ -1,4 +1,4 @@
-load record: 25 points, 1 regions
+load record: 29 points, 1 regions
 r0 #0 f0 ProgramNode line 6
 r0 #1 f0 PreExecutionNode line 7
   r0 #2 f0 CallNode puts line 7
@@ -10,44 +10,51 @@ r0 #6 f1 ClassNode Shape line 1
 r0 #8 f1 CallNode puts line 7
 r0 #9 f0 ClassNode Shape line 9
   r0 #10 f0 CallNode attr_reader line 10
-  r0 #11 f0 CallNode each line 11
-    r0 #12 f0 CallNode define_method line 11
-  r0 #13 f0 IfNode line 12
-    r0 #14 may f0 DefNode odd#__cond1 line 13
-    r0 #15 may f0 GlobalVariableWriteNode $__cond_def1 line 13
-    r0 #16 may f0 SymbolNode line 13
-  r0 #17 f0 DefNode odd line 13
-  r0 #18 f0 ConstantWriteNode KEEP line 15
-  r0 #19 f0 DefNode area line 16
-r0 #20 f0 DefNode helper line 18
-r0 #21 f0 CallNode helper line 21
-  r0 #22 may f0 CallNode puts line 21
-r0 #23 f0 CallNode puts line 22
-r0 #24 f0 CallNode puts line 23
-block each line 11: now
-block define_method line 11: later
+  r0 #11 f0 CallNode define_method line 11
+  r0 #12 f0 CallNode define_method line 11
+  r0 #13 f0 ArrayNode line 11
+  r0 #14 f0 IfNode line 12
+    r0 #15 may f0 DefNode odd#__cond1 line 13
+    r0 #16 may f0 GlobalVariableWriteNode $__cond_def1 line 13
+    r0 #17 may f0 SymbolNode line 13
+  r0 #18 f0 DefNode odd line 13
+  r0 #19 f0 ConstantWriteNode KEEP line 15
+  r0 #20 f0 DefNode area line 16
+  r0 #21 f0 ConstantWriteNode SIZES line 17
+  r0 #22 f0 CallNode times line 18
+    r0 #23 f0 CallNode << line 18
+r0 #24 f0 DefNode helper line 20
+r0 #25 f0 CallNode helper line 23
+  r0 #26 may f0 CallNode puts line 23
+r0 #27 f0 CallNode puts line 24
+r0 #28 f0 CallNode puts line 25
 block proc line 15: later
+block times line 18: now
+block define_method line 11: later
+block define_method line 11: later
 class Shape: body#6 body#9
 entity Shape: owner main leaf Shape
 const Shape: write#6
 Shape#initialize: def#7 private end=yes
 Shape#w: reader#10 end=yes
 Shape#h: reader#10 end=yes
-opaque Shape: opaque#12
-Shape#odd#__cond1: def#14 may end=unknown open
-$__cond_def1: write#15 may
-Shape#odd: def#17 end=yes
-const Shape::KEEP: write#18
-Shape#area: def#19 end=yes
-main#helper: def#20 private end=yes
-post: after #24
-extent block each line 11: from=#11 sure=#11 count=many kept=no
-extent block define_method line 11: from=#12 sure=never count=many kept=yes
-extent def odd#__cond1 line 13: from=#23 sure=never count=many kept=no
-extent block proc line 15: from=#18 sure=never count=many kept=yes
-extent def area line 16: from=#23 sure=never count=many kept=no
-extent def helper line 18: from=#12 sure=never count=many kept=no
-extent block helper line 21: from=#21 sure=never count=many kept=yes
-extent def initialize line 2: from=#23 sure=never count=many kept=no
-extent def odd line 13: from=#23 sure=never count=many kept=no
-extent block line 11: from=any sure=never count=many kept=yes
+Shape#wide: define_method#11 end=yes
+Shape#tall: define_method#12 end=yes
+Shape#odd#__cond1: def#15 may end=unknown open
+$__cond_def1: write#16 may
+Shape#odd: def#18 end=yes
+const Shape::KEEP: write#19
+Shape#area: def#20 end=yes
+const Shape::SIZES: write#21
+main#helper: def#24 private end=yes
+post: after #28
+extent def odd#__cond1 line 13: from=never sure=never count=zero kept=no
+extent block proc line 15: from=never sure=never count=zero kept=yes
+extent def area line 16: from=#27 sure=never count=many kept=no
+extent block times line 18: from=#22 sure=#22 count=many kept=no
+extent def helper line 20: from=#25 sure=#25 count=once kept=no
+extent block helper line 23: from=#25 sure=never count=many kept=yes
+extent def initialize line 2: from=#27 sure=never count=many kept=no
+extent def odd line 13: from=never sure=never count=zero kept=no
+extent block define_method line 11: from=never sure=never count=zero kept=yes
+extent block define_method line 11: from=#28 sure=never count=many kept=yes

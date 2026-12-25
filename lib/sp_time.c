@@ -386,12 +386,27 @@ sp_Time sp_timev_at_float(double epoch) {
 /* CRuby validates each civil component against a fixed range before
    normalizing overflow into neighbouring fields (e.g. Feb 30 -> Mar 1 is
    allowed, but mon 13 / mday 32 / hour 25 raise ArgumentError) (#3099). */
-static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
+static void sp_time_check_fields(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
   if (mo < 1 || mo > 12) sp_raise_cls("ArgumentError", "mon out of range");
   if (d  < 1 || d  > 31) sp_raise_cls("ArgumentError", "mday out of range");
   if (h  < 0 || h  > 24) sp_raise_cls("ArgumentError", "hour out of range");
   if (mi < 0 || mi > 59) sp_raise_cls("ArgumentError", "min out of range");
   if (s  < 0 || s  > 60) sp_raise_cls("ArgumentError", "sec out of range");
+  /* 24:00:00 alone is the next midnight */
+  if (h == 24 && mi) sp_raise_cls("ArgumentError", "min out of range");
+  if (h == 24 && s) sp_raise_cls("ArgumentError", "sec out of range");
+}
+/* A number given for a field is first refused by the width CRuby keeps the field in, which its message does not name,
+   each in turn; a field of a String (Time.new("2000-01-32 ...")) has no such check */
+static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
+  const int64_t v[] = { mo, d, h, mi, s };
+  static const int most[] = { 15, 31, 31, 63, 63 };
+  for (int i = 0; i < 5; i++) {
+    if (v[i] < INT32_MIN || v[i] > INT32_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)v[i], v[i] < 0 ? "small" : "big"));
+    if (v[i] < 0 || v[i] > most[i]) sp_raise_cls("ArgumentError", "argument out of range");
+  }
+  sp_time_check_fields(mo, d, h, mi, s);
 }
 
 static int64_t sp_time_civil_epoch(int64_t y, int64_t mo, int64_t d,
@@ -490,6 +505,16 @@ const sp_Time *sp_time_fix(const sp_Time *t) {
   return t;
 }
 
+/* A local time that a clock set back shows two times: CRuby answers the
+   later one, where mktime picks by the C library. e is one of the two, and
+   the other is as far from it as the clock moved. */
+static int64_t sp_time_later_twin(int64_t e) {
+  int64_t off = sp_time_local_offset((time_t)e), next = sp_time_local_offset((time_t)(e + 10800));
+  int64_t back = off - next;
+  if (back <= 0 || back > 10800) return e;
+  return sp_time_local_offset((time_t)(e + back)) == next ? e + back : e;
+}
+
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
                     int64_t h, int64_t mi, int64_t s) {
   sp_time_check_args(mo, d, h, mi, s);
@@ -511,7 +536,7 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
     epoch = guess - sp_time_local_offset((time_t)epoch);
     return (sp_Time){ epoch, 0, 0 };
   }
-  return (sp_Time){ (int64_t)e, 0, 0 };
+  return (sp_Time){ sp_time_later_twin((int64_t)e), 0, 0 };
 }
 
 /* Civil (y, mo, d, h, mi, s) -> UTC epoch seconds. Avoid timegm
@@ -730,14 +755,18 @@ static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROO
     while (digits < 9) { frac *= 10; digits++; }
     nsec = (int32_t)frac;
   }
+  /* (CRuby refuses a day past 31 before it reads the zone, a day 0 and the other fields after) */
+  if (d > 31) sp_raise_cls("ArgumentError", "mday out of range");
   while (*p == ' ') p++;
   if (*p == 0) {
     /* no zone: the default one, host-local unless `in:` names another */
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_civil_dz(y, mo, d, h, mi, sec, dz, doff);
     t.tv_nsec = nsec;
     return t;
   }
   if (strcmp(p, "UTC") == 0 || strcmp(p, "Z") == 0) {
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_new_utc(y, mo, d, h, mi, sec);
     t.tv_nsec = nsec;
     return t;
@@ -748,6 +777,7 @@ static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROO
       n > 0 && p[1 + n] == 0) {
     int64_t off = (int64_t)oh * 3600 + (int64_t)om * 60;
     if (*p == '-') off = -off;
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_new_off(y, mo, d, h, mi, sec, off);
     t.tv_nsec = nsec;
     return t;
@@ -1099,22 +1129,29 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       else if (*p == '_') { padsp = 1; padc = ' '; }
       else if (*p == '-') { nopad = 1; padc = 0; } else break;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
-    /* CRuby takes one to three colons only right before `z`; any other
-       token with them is copied as written */
-    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
-    if (colon_bad && p >= fend) p = fend - 1;
+    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (!colon_bad && p < fend && *p >= '0' && *p <= '9') {
+    if (p < fend && *p >= '0' && *p <= '9') {
       width = 0;
       while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
         p++;
       }
     }
+    while (p < fend && *p == ':') { colon++; p++; }
+    /* CRuby takes one to three colons only right before `z`; any other
+       token with them is copied as written */
+    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
+    if (colon_bad && p >= fend) p = fend - 1;
     /* the E / O locale modifiers select an alternative representation the C
-       locale does not have, so the unmodified directive is what they mean (#3705) */
-    while (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
+       locale does not have, so the unmodified directive is what they mean
+       (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
+       I m M S u U V w W y) the token is copied as written, as CRuby does */
+    if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
+      const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+      p++;
+      if (!strchr(ok, *p)) colon_bad = 1;
+    }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
     if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
     char d = colon_bad ? 0 : *p;
@@ -1345,6 +1382,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       } else {
         vl = strftime(val, sizeof val, "%Z", &tmv);
       }
+      /* (no zone name is no field at all: a width pads nothing, as CRuby) */
+      if (!vl) width = -1;
       break;
     case 'C': {
       int64_t yr = tm_year64;
@@ -2203,11 +2242,29 @@ sp_Time *sp_time_ref(sp_Time v) {
   *p = v;
   return p;
 }
-sp_Time *sp_time_dup(const sp_Time *t) { return sp_time_ref(*t); }
-sp_Time *sp_time_utc_bang(sp_Time *t) { SP_GC_ROOT(t); sp_Time v = sp_timev_utc(*t); *t = v; return t; }
-sp_Time *sp_time_localtime_bang(sp_Time *t) { SP_GC_ROOT(t); sp_Time v = sp_timev_localtime(*t); *t = v; return t; }
-sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off) { SP_GC_ROOT(t); sp_Time v = sp_timev_getlocal_off(*t, off); *t = v; return t; }
-sp_Time *sp_time_in_zone_s_bang(sp_Time *t, const char *z) { SP_GC_ROOT(t); SP_GC_ROOT_STR(z); sp_Time v = sp_timev_in_zone_s(*t, z); *t = v; return t; }
+sp_Time *sp_time_dup(const sp_Time *t) { return t ? sp_time_ref(*t) : NULL; }   /* nil's is nil */
+/* a change of the zone in place, which a frozen Time refuses */
+void sp_time_modify(const sp_Time *t) {
+  if (sp_gc_is_frozen((void *)t)) sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Time: %s", sp_time_inspect_v(t)));
+}
+/* clone, unlike dup, keeps the receiver frozen */
+sp_Time *sp_time_clone(const sp_Time *t) {
+  SP_GC_ROOT(t);   /* (a temporary receiver: its header is read after the copy is allocated) */
+  sp_Time *p = sp_time_dup(t);
+  if (p && sp_gc_is_frozen((void *)t)) ((sp_gc_hdr *)((char *)p - sizeof(sp_gc_hdr)))->frozen = 1;
+  return p;
+}
+sp_Time *sp_time_utc_bang(sp_Time *t) { SP_GC_ROOT(t); if (t->is_utc != 1) sp_time_modify(t); sp_Time v = sp_timev_utc(*t); *t = v; return t; }
+sp_Time *sp_time_localtime_bang(sp_Time *t) { SP_GC_ROOT(t); if (t->is_utc != 0) sp_time_modify(t); sp_Time v = sp_timev_localtime(*t); *t = v; return t; }
+/* The argument is read first, as CRuby raises for a bad one ahead of FrozenError */
+sp_Time *sp_time_getlocal_off_bang(sp_Time *t, int64_t off) { SP_GC_ROOT(t); sp_Time v = sp_timev_getlocal_off(*t, off); sp_time_modify(t); *t = v; return t; }
+sp_Time *sp_time_in_zone_s_bang(sp_Time *t, const char *z) {
+  SP_GC_ROOT(t); SP_GC_ROOT_STR(z);
+  sp_Time v = sp_timev_in_zone_s(*t, z);
+  /* a UTC Time asked for UTC changes nothing, frozen or not */
+  if (v.is_utc == 1 && t->is_utc == 1) return t;
+  sp_time_modify(t); *t = v; return t;
+}
 sp_Time *sp_time_now(void) { return sp_time_ref(sp_timev_now()); }
 sp_Time *sp_time_at_int(int64_t sec) { return sp_time_ref(sp_timev_at_int(sec)); }
 sp_Time *sp_time_norm(const sp_Time *t) { return sp_time_ref(sp_timev_norm(*t)); }
@@ -2249,6 +2306,18 @@ const char *sp_time_mdump(const sp_Time *t) {
   sp_str_mark_binary(b);
   return b;
 }
+
+/* Time.local with its ten arguments: of the two times that a clock set back
+   shows, isdst asks for the earlier one, whatever the zone calls summer time.
+   It says nothing of a time that comes once. */
+sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int isdst) {
+  sp_Time *t = sp_time_new(y, mo, d, h, mi, s);
+  if (!isdst) return t;
+  int64_t off = sp_time_local_offset((time_t)t->tv_sec), prev = sp_time_local_offset((time_t)(t->tv_sec - 10800));
+  int64_t back = prev - off;
+  if (back > 0 && back <= 10800 && sp_time_local_offset((time_t)(t->tv_sec - back)) == prev) t->tv_sec -= back;
+  return t;
+}
 /* Time._load: CRuby's time_mload over the 8 bytes. With the top bit clear
    the words are the seconds and microseconds of the epoch (the old form),
    a local Time; with it set, the broken-down UTC time time_mdump wrote,
@@ -2287,7 +2356,10 @@ sp_Time *sp_time_add_f(const sp_Time *t, double secs) { return sp_time_ref(sp_ti
 sp_Time *sp_time_add_rat(const sp_Time *t, int64_t num, int64_t den, int neg) { return sp_time_ref(sp_timev_add_rat(*t, num, den, neg)); }
 sp_Time *sp_time_add_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_add_i(*t, secs)); }
 sp_Time *sp_time_sub_i(const sp_Time *t, int64_t secs) { return sp_time_ref(sp_timev_sub_i(*t, secs)); }
-double sp_time_sub_t(const sp_Time *a, const sp_Time *b) { return sp_timev_sub_t(*a, *b); }
+double sp_time_sub_t(const sp_Time *a, const sp_Time *b) {
+  if (!b) sp_raise_cls("TypeError", "can't convert NilClass into an exact number");
+  return sp_timev_sub_t(*a, *b);
+}
 const char *sp_time_strftime(const sp_Time *t, const char *fmt) { return sp_timev_strftime(*sp_time_fix(t), fmt); }
 const char *sp_time_iso8601(const sp_Time *t) { return sp_timev_iso8601(*sp_time_fix(t)); }
 const char *sp_time_httpdate(const sp_Time *t) { return sp_timev_httpdate(*sp_time_fix(t)); }

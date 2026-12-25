@@ -1,0 +1,25 @@
+"TypeError: 1 is not a symbol nor a string"
+"TypeError: nil is not a symbol nor a string"
+"TypeError: 1.5 is not a symbol nor a string"
+"TypeError: [:@a] is not a symbol nor a string"
+"NameError: '@' is not allowed as an instance variable name"
+"NameError: '@1' is not allowed as an instance variable name"
+"NameError: '@@a' is not allowed as an instance variable name"
+"NameError: 'a' is not allowed as an instance variable name"
+"NameError: '' is not allowed as an instance variable name"
+"NameError: '@' is not allowed as an instance variable name"
+"NameError: '@a b' is not allowed as an instance variable name"
+"NameError: instance variable @zz not defined"
+1
+"FrozenError: can't modify frozen C: #<C:0x @a=1>"
+"FrozenError: can't modify frozen C: #<C:0x @a=1>"
+"TypeError: 1 is not a symbol nor a string"
+"NameError: '@1' is not allowed as an instance variable name"
+'@1' is not allowed as an instance variable name
+[1, true]
+[nil, false]
+'a' is not allowed as an instance variable name
+[1, true]
+[nil, false]
+'a' is not allowed as an instance variable name
+[1, true]

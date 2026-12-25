@@ -1,0 +1,7 @@
+5
+[:default, :capacity]
+5
+{}
+[:default, :capacity, :again]
+TypeError
+:bad

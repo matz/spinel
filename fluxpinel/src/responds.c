@@ -102,7 +102,15 @@ static int fx_rs_correctable(const char *cls) {
 
 /* Whether an instance of the builtin class cls has the public method mn:
    of cls, or of an ancestor. */
+/* Whether Complex undefines the method, one of Numeric or Comparable. */
+static int fx_complex_lacks(const char *mn) {
+  static const char *const no_complex[] = { "%", "<", "<=", ">", ">=", "between?", "ceil", "clamp", "div", "divmod",
+    "floor", "i", "modulo", "negative?", "positive?", "remainder", "round", "step", "truncate", NULL };
+  return fx_rs_in(no_complex, mn);
+}
+
 static int fx_rs_instance(const char *cls, const char *mn) {
+  if (cls[0] == 'C' && !strcmp(cls, "Complex") && fx_complex_lacks(mn)) return 0;
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
   if (!strcmp(mn, "original_message") && fx_rs_correctable(cls)) return 1;
@@ -266,6 +274,13 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
         if (!e->bare && fx_builtin_module_has(e->mod, sp_sym_intern(mn))) return 1;
     if (k->is_module && k->cls_id >= FX_CLS_BASE) return fx_rs_instance("Module", mn);
     const FxClass *b = fx_rs_builtin_of(k);
+    /* the builtin classes with no new, and with no allocate, as CRuby 4.0 has them (a class of Data.define has new) */
+    static const char *const no_new[] = { "Binding", "Complex", "Data", "Encoding", "Enumerator::ArithmeticSequence",
+      "FalseClass", "Float", "Integer", "MatchData", "Method", "NilClass", "Process::Status", "Process::Waiter",
+      "Rational", "Symbol", "Thread::Backtrace", "Thread::Backtrace::Location", "TrueClass", "UnboundMethod", NULL };
+    static const char *const no_alloc[] = { "Complex", "MatchData", "Module", "Rational", "Refinement", NULL };
+    const char *const *none = !b ? NULL : !strcmp(mn, "new") ? no_new : !strcmp(mn, "allocate") ? no_alloc : NULL;
+    if (none && fx_rs_in(none, b->name) && (k == b || strcmp(b->name, "Data"))) return 0;
     return b ? fx_rs_singleton(b->name, mn) : fx_rs_instance("Class", mn);
   }
   const char *name = sp_poly_class_name(r);
@@ -277,6 +292,31 @@ static int fx_rs_responds(sp_RbVal r, const char *mn) {
     if (e->mod->cls_id < FX_CLS_BASE && e->mod->is_module && fx_rs_instance(e->mod->name, mn)) return 1;
   const FxClass *b = fx_rs_builtin_of(fx_class_of(r));
   return b && fx_rs_instance(b->name, mn);
+}
+
+/* Whether the methods of the class of the exception r are known: a class of
+   the program, or a builtin one with a row (or one of Errno or Encoding: fx_rs_exc_responds).
+   Another builtin one, as Socket::ResolutionError, can have more of its own. */
+static int fx_rs_exc_listed(sp_RbVal r) {
+  const FxClass *k = fx_class_of(r);
+  while (k && k->cls_id >= 0) k = k->super;
+  return !k || fx_rs_has_row(k->name) || !strncmp(k->name, "Errno::", 7) || !strncmp(k->name, "Encoding::", 10);
+}
+
+/* Whether the exception r has the public method mn from a builtin class: the
+   nearest one with a row (SystemCallError for Errno::ENOENT). */
+static int fx_rs_exc_responds(sp_RbVal r, const char *mn) {
+  /* the two of Encoding with fields have no row */
+  static const char *const both[] = { "destination_encoding", "destination_encoding_name", "source_encoding",
+                                      "source_encoding_name", NULL };
+  static const char *const invalid[] = { "error_bytes", "incomplete_input?", "readagain_bytes", NULL };
+  const int undef = fx_exc_is(r, "Encoding::UndefinedConversionError");
+  if (undef || fx_exc_is(r, "Encoding::InvalidByteSequenceError")) {
+    if (fx_rs_in(both, mn) || (undef ? !strcmp(mn, "error_char") : fx_rs_in(invalid, mn))) return 1;
+  }
+  for (const FxClass *k = fx_class_of(r); k; k = k->super)
+    if (k->cls_id < 0 && fx_rs_has_row(k->name)) return fx_rs_instance(k->name, mn);
+  return 0;
 }
 
 /* Whether CRuby has the class Errno::name, on any system. */
@@ -307,15 +347,17 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
 }
 
 /* Whether CRuby can have the method mn on r: a public builtin method, a
-   private method of Kernel, or any method after a require of a feature
-   or of a value whose class has no row (the table cannot tell). A miss of
-   such a method is a gap of Fluxpinel, not NoMethodError. */
+   private method of Kernel, or any method of a value whose class has no
+   row (the table cannot tell). The rows list the methods that a feature
+   adds. A miss of such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  /* an object of a class of the program: a required feature gives it no
-     method that the lookup of the program does not find */
-  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
-  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
-  return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
+  if (fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  if (r.tag == SP_TAG_CLASS || fx_is_fx_object(r)) {
+    /* a native class with no row, or an object of one, comes from a feature */
+    const FxClass *k = r.tag == SP_TAG_CLASS ? fx_class_value(r) : fx_class_of(r);
+    return fx_feature_loaded && k && k->native && !k->native_sub && !fx_native_has_row(k);
+  }
+  return !fx_rs_row(sp_poly_class_name(r));
 }
 
 /* The names that CRuby has on a core class and the rows do not list: those
@@ -360,15 +402,73 @@ static int fx_row_method(const char *cls, const char *name) {
   return 0;
 }
 
-/* The same for a method of the class itself: of cls or a superclass, or of
-   Class or Module. */
+#include "no_block.h"
+
+static int fx_no_block_has(const char *cls, int side, const char *name) {
+  const char *word = sp_sprintf(" %s ", name);
+  for (size_t i = 0; i < sizeof fx_no_block / sizeof *fx_no_block; i++)
+    if (fx_no_block[i].side == side && !strcmp(fx_no_block[i].cls, cls)) return strstr(fx_no_block[i].names, word) != NULL;
+  return 0;
+}
+
+/* Whether a method that the program defines comes ahead of the builtin one of owner: one in Object, in a module, or at
+   the top level is ahead of a method of a module such as Kernel, and behind one of the class of recv. */
+static int fx_program_ahead(sp_RbVal recv, const char *owner, const char *name) {
+  const FxRespondRow *row = fx_rs_row(owner);
+  if (row && !row->is_module && strcmp(owner, "Object") && strcmp(owner, "BasicObject")) return 0;
+  return fx_find_method(fx_lookup_class(recv), sp_sym_intern(name)) != NULL;
+}
+
+/* Whether CRuby's builtin method name of recv is known not to read the block of a call: by the class or module
+   that has it. */
+static int fx_block_ignored(sp_RbVal recv, const char *name) {
+  const FxClass *k = recv.tag == SP_TAG_CLASS ? fx_class_value(recv) : fx_class_of(recv);
+  while (k && (k->singleton || !fx_rs_row(k->name))) k = k->super;
+  if (!k) return 0;
+  const FxRespondRow *row = fx_rs_row(k->name);
+  const char *side_of = row->is_module ? "Module" : "Class";
+  if (recv.tag == SP_TAG_CLASS) {
+    for (const FxRespondRow *r = row; r; r = r->super ? fx_rs_row(r->super) : NULL)
+      if (fx_rs_in(r->sing, name) || fx_rs_in(r->feat_sing, name)) return fx_no_block_has(r->name, 1, name);
+    row = fx_rs_row(side_of);
+  }
+  if (fx_rs_row_has(row, name)) return !fx_program_ahead(recv, row->name, name) && fx_no_block_has(row->name, 0, name);
+  for (int i = 0; row && row->anc[i]; i++)
+    if (fx_rs_row_has(fx_rs_row(row->anc[i]), name))
+      return !fx_program_ahead(recv, row->anc[i], name) && fx_no_block_has(row->anc[i], 0, name);
+  return 0;
+}
+
+/* The same for a method of the class itself: of cls or a superclass. */
+static int fx_row_own_singleton(const char *cls, const char *name) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
+  return 0;
+}
+
+/* Such a method, or one of Class or Module. */
 static int fx_row_singleton(const char *cls, const char *name) {
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
-  int module = row->is_module;
-  for (; row; row = row->super ? fx_rs_row(row->super) : NULL)
-    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
-  return fx_row_method(module ? "Module" : "Class", name);
+  return fx_row_own_singleton(cls, name) || fx_row_method(row->is_module ? "Module" : "Class", name);
+}
+
+/* Whether CRuby has the method above the builtin class cls: in a superclass or a module of one. */
+static int fx_builtin_above(const char *cls, const char *name) {
+  static const char *const numeric[] = { "%", "<", "<=", ">", ">=", "coerce", "div", "divmod", "fdiv", "modulo", "quo",
+                                         "remainder", NULL };
+  const FxRespondRow *row = fx_rs_row(cls);
+  if (!row || fx_kernel_private(name) || !strcmp(name, "id2name")) return 1;   /* (or a class that the table does not have) */
+  for (const FxRespondRow *r = row; r; r = r->super ? fx_rs_row(r->super) : NULL) {
+    if (r != row && fx_row_method(r->name, name)) return 1;
+    for (int i = 0; r->anc[i]; i++)
+      if (strcmp(r->anc[i], cls) && fx_row_method(r->anc[i], name)) return 1;
+    if (!strcmp(r->name, "Array") || !strcmp(r->name, "Hash") || !strcmp(r->name, "Range"))
+      if (!strcmp(name, "include?") || !strcmp(name, "member?")) return 1;   /* of Enumerable */
+  }
+  if (!strcmp(cls, "Integer") || !strcmp(cls, "Float") || !strcmp(cls, "Rational") || !strcmp(cls, "Complex"))
+    for (int i = 0; numeric[i]; i++) if (!strcmp(name, numeric[i])) return 1;
+  return 0;
 }
 
 /* Whether CRuby has a builtin method of name among the entries that a

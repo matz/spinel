@@ -1,0 +1,115 @@
+[:a, "a"]
+[true, false, false]
+[true, false]
+[true, false, false, true]
+[true, true, false]
+[true, 1, 1, 1, false]
+[:a, [9, 8]]
+[[:a, 5], [5, :a]]
+[true, :k, nil, [:k, "a"]]
+[[:a, "a"], [:a, 9], [], [:a, 9, "a"]]
+[1, "1"]
+[true, false, false]
+[true, false]
+[true, false, false, true]
+[true, true, false]
+[true, 1, 1, 1, false]
+[1, [9, 8]]
+[[1, 5], [5, 1]]
+[true, :k, nil, [:k, "1"]]
+[[1, "1"], [1, 9], [], [1, 9, "1"]]
+[true, :yes]
+[true, false, false]
+[true, false]
+[true, false, false, true]
+[true, true, false]
+[true, 1, 1, 1, false]
+[true, [9, 8]]
+[[true, 5], [5, true]]
+[true, :k, nil, [:k, :yes]]
+[[true, :yes], [true, 9], [], [true, 9, :yes]]
+[1..2, "1..2"]
+[true, false, false]
+[true, false]
+[true, false, false, true]
+[true, true, false]
+[true, 1, 1, 1, false]
+[1..2, [9, 8]]
+[[1..2, 5], [5, 1..2]]
+[true, :k, nil, [:k, "1..2"]]
+[[1..2, "1..2"], [1..2, 9], [], [1..2, 9, "1..2"]]
+[:a, :b]
+[false, false, true]
+[false, false]
+[false, false, true, false]
+[false, false, false]
+[false, nil, nil, 0, false]
+[nil, [9, :a, 8]]
+[nil, nil]
+[false, nil, nil, nil]
+[[:a, :b], [:a, 9], [], [:a, 9, :b]]
+[1, 2]
+[false, false, true]
+[false, false]
+[false, false, true, false]
+[false, false, false]
+[false, nil, nil, 0, false]
+[nil, [9, 1, 8]]
+[nil, nil]
+[false, nil, nil, nil]
+[[1, 2], [1, 9], [], [1, 9, 2]]
+[1, 1.0]
+[false, true, true]
+[false, true]
+[false, true, true, false]
+[false, false, true]
+[false, nil, nil, 0, true]
+[nil, [9, 1, 8]]
+[nil, nil]
+[false, nil, [:k, 1], nil]
+[[1, 1.0], [1, 9], [], [1, 9, 1.0]]
+true
+false
+false
+true
+1
+nil
+2
+2
+1
+[2]
+nil
+true
+false
+true
+"a"
+true
+false
+true
+true
+1
+[[1, [1, "1"]], [2, [2]], [:_alone, [:_alone]], ["2", ["2"]], [:b, [:b, "b"]]]
+[1, [1, "1"]]
+[2, [2]]
+[:_alone, [:_alone]]
+[[1, [1, "1"]], [2, [2]], [:_alone, [:_alone]], ["2", ["2"]], [:b, [:b, "b"]]]
+[[[1, 2], [[1, 2]]], [[3], [[3]]]]
+false
+false
+true
+nil
+false
+false
+false
+1
+nil
+false
+false
+false
+false
+true
+1
+0
+2
+true
+1

@@ -1,0 +1,44 @@
+0
+ln -sf d/x al
+0
+"d/x"
+0
+"d/x"
+ArgumentError: extra target ["a", "al"]
+ln -s ../../../a d/e/f/a
+0
+ln -s ../../d/x g/h/x1
+0
+ln -s x d/x2
+0
+ln -s a top
+0
+ln -s ../a g/a
+ln -s ../d/x g/x
+["a", "d/x"]
+0
+ln -sf ../a g/rel
+0
+"aaa"
+"xx"
+"../a"
+nil
+true
+["hard/e", "hard/e/f", "hard/e/f/a", "hard/x", "hard/x2"]
+ArgumentError: same file: d/x and hard/x
+nil
+"aaa"
+nil
+true
+nil
+"d/x"
+nil
+false
+"xx"
+nil
+["a", "e", "h", "rel", "x", "x2"]
+"stream"
+Errno::ENOTDIR: Not a directory - a
+["a", "missing"]
+false
+false

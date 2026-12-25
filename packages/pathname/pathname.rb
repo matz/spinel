@@ -10,14 +10,17 @@
 # touches the disk, so it answers for paths that do not exist. The rest
 # delegates to File and Dir with the receiver as the path argument.
 #
-# Not modelled: #sysopen and Pathname.mktmpdir. Kernel#Pathname() is the
+# Not modelled: Pathname.mktmpdir. Kernel#Pathname() is the
 # toplevel method at the end of this file, spelled the way BigDecimal() and
 # URI() are.
 
+require "find"
+
 class Pathname
-  include Comparable
+  VERSION = +"0.4.0" # not frozen, as in CRuby
 
   SEPARATOR = "/"
+  SEPARATOR_PAT = /\//
 
   def initialize(path)
     # File.path checks #to_path, then #to_str.
@@ -37,31 +40,45 @@ class Pathname
     new(Dir.pwd)
   end
 
-  # Every path matching the glob pattern, as Pathnames. A Float flags value
-  # is truncated, as CRuby truncates it; a flags value that is neither an
-  # Integer nor a Float raises TypeError (a Rational or an object with
-  # #to_int is not accepted). Dir.glob owns the flags' matching semantics.
-  def self.glob(pattern, flags = 0)
+  # Every path matching the glob pattern (or any of a list of them), as
+  # Pathnames, under `base:` when it is given; with a block, yields them and
+  # answers nil. A Float flags value is truncated, as CRuby truncates it; a
+  # flags value that is neither an Integer nor a Float raises TypeError (a
+  # Rational or an object with #to_int is not accepted). Dir.glob owns the
+  # flags' matching semantics.
+  def self.glob(pattern, flags = 0, base: nil, sort: true)
+    paths = glob_strings(pattern, flags, base, sort).map { |x| new(x) }
+    return paths unless block_given?
+    paths.each { |x| yield x }
+    nil
+  end
+
+  def self.glob_strings(pattern, flags, base, sort)
     flags = flags.to_i if flags.is_a?(Float)
     unless flags.is_a?(Integer)
       raise TypeError, "no implicit conversion from nil to integer" if flags.nil?
       what = flags == true || flags == false ? flags.to_s : flags.class.to_s
       raise TypeError, "no implicit conversion of #{what} into Integer"
     end
-    paths = Dir.glob("#{pattern}", flags)
-    paths.map { |x| new(x) }
+    dir = base ? File.path(base) : ""
+    out = []
+    [pattern].flatten.each do |pat|
+      Dir.glob(File.path(pat), flags, base: dir, sort: sort).each { |x| out.push(x) }
+    end
+    out
   end
 
   # ---- conversion and identity ----
 
+  # A copy, so that changing the answer cannot change the path.
   def to_s
-    @path
+    @path.dup
   end
 
   # The name File and Dir want. Defining it is what lets a Pathname be handed
   # to an API expecting a path without an explicit #to_s at every call.
   def to_path
-    @path
+    @path.dup
   end
 
   def inspect
@@ -94,10 +111,13 @@ class Pathname
     @path.hash
   end
 
-  # String order over the paths. CRuby answers nil for a non-Pathname; a
-  # single Integer return is what lets Comparable and #sort work here.
+  # String order over the paths, with the separator before every other
+  # character, so a directory's entries come right after it (a, a/b, a.b).
+  # nil for anything that is not a Pathname. CRuby's Pathname is not
+  # Comparable: there is no `<`.
   def <=>(other)
-    @path <=> "#{other}"
+    return nil unless other.is_a?(Pathname)
+    @path.tr(SEPARATOR, "\0") <=> "#{other}".tr(SEPARATOR, "\0")
   end
 
   def freeze
@@ -116,7 +136,7 @@ class Pathname
     # Every branch answers a Pathname. A method that returns its argument on
     # one path and a fresh object on another has no single type here, and the
     # boxed result made the NEXT `/` in a chain compile as numeric division.
-    Pathname.new(Pathname.plus_str(@path, "#{other}"))
+    Pathname.new(Pathname.plus_str(@path, Pathname.path_str(other)))
   end
 
   def /(other)
@@ -135,8 +155,12 @@ class Pathname
     Pathname.new(File.dirname(@path))
   end
 
-  def basename(suffix = nil)
-    Pathname.new(suffix ? File.basename(@path, suffix) : File.basename(@path))
+  def basename(*suffix)
+    return Pathname.new(File.basename(@path)) if suffix.empty?
+    if suffix.size > 1
+      raise ArgumentError, "wrong number of arguments (given #{suffix.size + 1}, expected 1..2)"
+    end
+    Pathname.new(File.basename(@path, "" + suffix[0]))
   end
 
   def extname
@@ -146,7 +170,8 @@ class Pathname
   # Replace the extension (or append one when there is none).
   def sub_ext(ext)
     old = File.extname(@path)
-    Pathname.new(old == "" ? "#{@path}#{ext}" : "#{@path[0, @path.length - old.length]}#{ext}")
+    stem = old == "" ? @path : @path[0, @path.rindex(old)]
+    Pathname.new(stem + ext)
   end
 
   def absolute?
@@ -168,8 +193,10 @@ class Pathname
   # Remove `.` components, resolve `..` against the preceding component, and
   # collapse repeated separators. Purely lexical: a `..` after a symlink is
   # NOT what the filesystem would resolve, which is what #realpath is for.
-  def cleanpath
-    Pathname.new(Pathname.clean_str(@path))
+  # With `consider_symlink` true, a `..` after a name and a trailing `/` or
+  # `/.` stay, as a symlink could give them a meaning.
+  def cleanpath(consider_symlink = false)
+    Pathname.new(consider_symlink ? Pathname.clean_str_keeping_dotdot(@path) : Pathname.clean_str(@path))
   end
 
   def expand_path(base = nil)
@@ -186,7 +213,13 @@ class Pathname
   # over them. So do #descend and #ascend.
   def each_filename
     return to_enum(:each_filename) unless block_given?
-    Pathname.split_str(@path).each { |x| yield x }
+    names = []
+    rest = @path
+    while (r = Pathname.chop_basename(rest))
+      rest = r[0]
+      names.unshift(r[1])
+    end
+    names.each { |x| yield x }
     nil
   end
 
@@ -204,15 +237,16 @@ class Pathname
     nil
   end
 
-  # The Pathnames #descend walks, root first.
+  # The Pathnames #descend walks, root first: the path as written, then with
+  # its last name taken off, down to its first name or the root.
   def descend_paths
-    out = []
-    parts = Pathname.split_str(@path)
-    acc = absolute? ? SEPARATOR : ""
-    out.push(Pathname.new(SEPARATOR)) if absolute?
-    parts.each do |part|
-      acc = acc == "" ? part : (acc == SEPARATOR ? "#{SEPARATOR}#{part}" : "#{acc}#{SEPARATOR}#{part}")
-      out.push(Pathname.new(acc))
+    out = [Pathname.new(@path)]
+    rest = @path
+    while (r = Pathname.chop_basename(rest))
+      rest = r[0]
+      break if rest == ""
+      last = Pathname.chop_basename(rest)
+      out.unshift(Pathname.new(last ? last[0] + last[1] : SEPARATOR))
     end
     out
   end
@@ -222,8 +256,10 @@ class Pathname
   # answer for paths that do not exist; raises when the two share no anchor
   # (one absolute, one relative).
   def relative_path_from(base)
-    b = "#{base}"
-    raise ArgumentError, "different prefix" if absolute? != b.start_with?(SEPARATOR)
+    b = Pathname.path_str(base)
+    if absolute? != b.start_with?(SEPARATOR)
+      raise ArgumentError, "different prefix: #{(absolute? ? SEPARATOR : '').inspect} and #{Pathname.clean_str(b).inspect}"
+    end
 
     mine = Pathname.split_str(Pathname.clean_str(@path))
     cleaned_base = Pathname.clean_str(b)
@@ -307,13 +343,19 @@ class Pathname
     File.lstat(@path)
   end
 
-  def realpath
-    Pathname.new(File.realpath(@path))
+  # A relative receiver is taken from `base` when it is given.
+  def realpath(base = nil)
+    Pathname.new(File.realpath(__spinel_from(base)))
   end
 
-  def realdirpath
-    Pathname.new(File.realdirpath(@path))
+  def realdirpath(base = nil)
+    Pathname.new(File.realdirpath(__spinel_from(base)))
   end
+
+  def __spinel_from(base)
+    base.nil? || absolute? ? @path : File.join(File.path(base), @path)
+  end
+  private :__spinel_from
 
   # the rest of FileTest, as File answers it for the path
   def blockdev?
@@ -412,12 +454,13 @@ class Pathname
     File.lchown(owner.nil? ? -1 : owner, group.nil? ? -1 : group, @path)
   end
 
+  # nil is the current time
   def utime(atime, mtime)
-    File.utime(atime, mtime, @path)
+    File.utime(atime || Time.now, mtime || Time.now, @path)
   end
 
   def lutime(atime, mtime)
-    File.lutime(atime, mtime, @path)
+    File.lutime(atime || Time.now, mtime || Time.now, @path)
   end
 
   def truncate(length)
@@ -434,7 +477,7 @@ class Pathname
   end
 
   def fnmatch(pattern, flags = 0)
-    File.fnmatch(pattern, @path, flags)
+    File.fnmatch("" + pattern, @path, flags)
   end
   alias fnmatch? fnmatch
 
@@ -479,15 +522,49 @@ class Pathname
   end
 
   # With a block, answers nil (CRuby's Pathname#each_line is IO.foreach's);
-  # without one, an Enumerator over the lines.
-  def each_line
-    return to_enum(:each_line) unless block_given?
-    File.foreach(@path) { |line| yield line }
+  # without one, an Enumerator over the lines. A separator, a limit and chomp:
+  # as IO.foreach takes them.
+  def each_line(*args, chomp: false)
+    return to_enum(:each_line, *args, chomp: chomp) unless block_given?
+    if args.empty?
+      File.foreach(@path, chomp: chomp) { |line| yield line }
+    else
+      readlines(*args, chomp: chomp).each { |line| yield line }
+    end
     nil
   end
 
-  def open(mode = "r")
-    File.open(@path, mode) { |io| yield io }
+  # The open File, or with a block the block's value, the File closed after it.
+  # Takes the mode and the permissions as arguments or as mode: and perm:.
+  def open(omode = nil, operm = nil, **opts)
+    raise ArgumentError, "mode specified twice" if !omode.nil? && opts[:mode]
+    raise ArgumentError, "perm specified twice" if !operm.nil? && opts[:perm]
+    m = omode || opts[:mode] || "r"
+    pm = operm || opts[:perm] || 0o666
+    enc = opts[:encoding] || opts[:external_encoding]
+    io = enc ? File.open(@path, m, pm, encoding: enc) : File.open(@path, m, pm)
+    io.binmode if opts[:binmode]
+    return io unless block_given?
+    begin
+      yield io
+    ensure
+      io.close unless io.closed?
+    end
+  end
+
+  # The number of a new file descriptor, which the caller closes.
+  def sysopen(mode = "r", perm = 0o666)
+    flags = mode
+    if mode.is_a?(String)
+      plus = mode.include?("+")
+      flags = case mode[0]
+              when "r" then plus ? File::RDWR : File::RDONLY
+              when "w" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::TRUNC
+              when "a" then (plus ? File::RDWR : File::WRONLY) | File::CREAT | File::APPEND
+              else raise ArgumentError, "invalid access mode #{mode}"
+              end
+    end
+    IO.sysopen(@path, flags, perm)
   end
 
   private
@@ -612,52 +689,28 @@ class Pathname
     directory? ? Dir.empty?(@path) : File.zero?(@path)
   end
 
-  # Glob rooted at this directory.
-  # CRuby globs relative to the receiver and joins each match back on with
-  # `+`, whose one collapse that matters here is a receiver of "." vanishing:
-  # `Pathname.new(".").glob("a/*.rs")` answers "a/top.rs", not "./a/top.rs".
-  # A trailing separator or "/." on the receiver folds the same way ("a/" and
-  # "a/." both answer "a/top.rs"), and anything else -- "./a" included -- is
-  # kept as written, since `+` keeps it too. Joining the pattern onto the
-  # folded receiver gives exactly those strings without going through `+`.
-  # A match naming the receiver's own "." entry (File::FNM_DOTMATCH, or a
-  # "." pattern) is `self + "."`, which `+` folds to the receiver.
-  def glob(pattern, flags = 0)
-    base = @path
-    base = base[0, base.length - 2] while base.length > 2 && base.end_with?("#{SEPARATOR}.")
-    base = base[0, base.length - 1] while base.length > 1 && base.end_with?(SEPARATOR)
-    prefix = base.end_with?(SEPARATOR) ? base : "#{base}#{SEPARATOR}"
-    # CRuby globs in the receiver's directory and answers `self + match` for
-    # each match, so its "." entries fold the way #+ folds them
-    # (`"./."` is the receiver, `"./.hidden"` is `<base>/.hidden`)
-    here = base == "." || base == "" || pattern.start_with?(SEPARATOR)
-    full = here ? pattern : "#{prefix}#{pattern}"
-    Pathname.glob(full, flags).map { |x| self + (here ? x.to_s : x.to_s[prefix.length..]) }
+  # Glob rooted at this directory: each match under it, joined on with `+`,
+  # whose folding matters here for a receiver of "." (which vanishes) and a
+  # match of "." (which is the receiver).
+  def glob(pattern, flags = 0, sort: true)
+    paths = Pathname.glob_strings(pattern, flags, @path, sort).map { |x| self + x }
+    return paths unless block_given?
+    paths.each { |x| yield x }
+    nil
   end
 
-  # Every path under this one, receiver first, depth first. A symlinked
-  # directory is yielded but not descended into, so a link back up the tree
-  # cannot loop.
-  #
-  # Written against an explicit stack rather than recursing. The recursive
-  # spelling -- `child.find { |x| yield x }` -- is a method that both yields
-  # and calls itself through a block forwarding that yield, which Spinel
-  # cannot inline and silently emitted as a walk that never descended.
-  def find
-    stack = [self]
-    until stack.empty?
-      cur = stack.pop
-      yield cur
-      next unless cur.directory? && !cur.symlink?
-
-      kids = cur.children
-      i = kids.length - 1
-      while i >= 0            # reversed, so the stack pops them in order
-        stack.push(kids[i])
-        i -= 1
-      end
+  # Every path under this one, receiver first, depth first, by Find.find: a
+  # missing receiver is ENOENT, Find.prune skips a directory, and a symlinked
+  # directory is yielded but not descended into. Under "." the paths come
+  # without the "./".
+  def find(ignore_error: true)
+    return to_enum(:find, ignore_error: ignore_error) unless block_given?
+    if @path == "."
+      Find.find(@path, ignore_error: ignore_error) { |f| yield Pathname.new(f.delete_prefix("./")) }
+    else
+      Find.find(@path, ignore_error: ignore_error) { |f| yield Pathname.new(f) }
     end
-    self
+    nil
   end
 
   # ---- mutation ----
@@ -672,11 +725,14 @@ class Pathname
 
   # mkdir -p: every missing ancestor, then self. A path that already exists as
   # a directory is not an error.
-  def mkpath
+  # `mode:` is the mode of each directory made.
+  def mkpath(mode: nil)
     # an empty path names no directory: Dir.mkdir raises what CRuby raises
     Dir.mkdir(@path) if @path.empty?
     descend.each do |dir|
-      Dir.mkdir(dir.to_s) unless dir.directory?
+      next if dir.directory?
+      Dir.mkdir(dir.to_s)
+      File.chmod(mode, dir.to_s) if mode
     end
     self
   end
@@ -688,7 +744,10 @@ class Pathname
   # deep tree costs one rescue frame at a time, not one per level; the
   # entries are listed parent-first and removed in reverse, which puts every
   # child before its directory.
-  def rmtree
+  # `noop:` and `verbose:` are rm_rf's: verbose: prints the command first.
+  def rmtree(noop: nil, verbose: nil, secure: nil)
+    puts "rm -rf #{@path}" if verbose
+    return self if noop
     stack = [self]
     order = []
     until stack.empty?
@@ -737,7 +796,7 @@ class Pathname
   end
 
   def rename(to)
-    File.rename(@path, "#{to}")
+    File.rename(@path, File.path(to))
   end
 
   # ---- string helpers, shared by the pure-path methods ----
@@ -793,11 +852,35 @@ class Pathname
     end
   end
 
+  # The path an operand names, by Pathname.new's rules: a String, a Pathname,
+  # or an object with #to_path or #to_str. nil and 1 name none (TypeError).
+  def self.path_str(other)
+    new(other).to_s
+  end
+
   # [the path before its last name, the last name], or nil for "" and the root
   def self.chop_basename(path)
     base = File.basename(path)
     return nil if base == "" || base == SEPARATOR
     [path[0, path.rindex(base)], base]
+  end
+
+  # cleanpath(true) on a raw string: only repeated separators, "." names, and
+  # ".." at the root go.
+  def self.clean_str_keeping_dotdot(path)
+    abs = path.start_with?(SEPARATOR)
+    names = split_str(path)
+    names.shift while abs && names.first == ".."
+    return abs ? SEPARATOR : "." if names.empty?
+
+    if names.last != ".."
+      if File.basename(path) == "."
+        names.push(".")
+      elsif path.end_with?(SEPARATOR)
+        names.push("")
+      end
+    end
+    "#{abs ? SEPARATOR : ''}#{names.join(SEPARATOR)}"
   end
 
   def self.split_str(path)

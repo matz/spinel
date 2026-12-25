@@ -26,9 +26,13 @@ files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.
 
 # which classes answer a name, over every class: a poly receiver's arms
 src/analyze_capture.c a_dispatch_arm_takes_block which classes answer the name
+src/analyze_scope.c sg_chain_defines whether a singleton chain has the name already
 src/analyze.c compute_reachable comp_method_in_chain a send's name, in every class
 src/analyze_ie.c ie_class_value_target which classes answer the name
+src/analyze_ie.c ie_answered_below which classes below the caller's answer the name
 src/analyze_ie.c ie_two_selves which classes answer the name, and whether one runs the block as written
+src/analyze_desugar.c ena_boxed_differs whether a class has a method of an alias's old or new name
+src/analyze_desugar.c enum_name_alias_check whether the receiver's class has a method of an alias's old or new name
 src/analyze_desugar.c send_any_class_owns which classes answer a send-family name
 src/analyze_ie.c ie_poly_self_classes which classes answer the name
 src/analyze.c mixin_call_guarded which classes answer the name
@@ -48,10 +52,12 @@ src/analyze_pass.c infer_block_params_call_arms comp_name_responders which class
 src/analyze_scope.c cm_call_names which classes answer the name
 src/analyze_scope.c poly_recv_defines which classes answer the name
 src/analyze_util.c send_blind_recv_owns comp_name_responders which classes answer the name
+src/codegen_call.c super_respond_declared comp_method_in_class whether the class has its own def of a declared name; no call is dispatched
 src/codegen_call.c case_name_left_builtin comp_method_in_chain whether String, Symbol or Object define the name at all, not which method a call runs
 src/codegen_call.c emit_poly_dispatch_key_pick which exception classes answer the name
 src/codegen_stmt.c masgn_writer_overridden which subclasses override the writer
 src/compiler.c cc_build which classes answer the name
+src/compiler.c cc_subtree which classes answer the name
 src/compiler.c comp_strsub_own_classes which String subclasses answer the name
 src/compiler.c comp_method_overridden which subclasses override the name
 src/compiler.c comp_name_answered which classes answer the name
@@ -112,10 +118,12 @@ src/analyze_desugar.c class_answers_own to_ary / to_a
 src/analyze_infer.c kconv_integer_kind to_int / to_i
 src/call_plan.c cplan_conversion the conversion protocol's names
 src/call_plan.c cplan_level_answers one level of a mixin walk's lookup, its own table, where the record cannot tell
-src/call_plan.c cplan_mm_method =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c cplan_mm_chain =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
+src/call_plan.c mm_program_has_any =METHOD_MISSING_NAME method_missing presence check across the program, not one call's name
+src/call_plan.c mm_table_hook =METHOD_MISSING_NAME method_missing top-level presence check before CT_TOP lookup, not one call's name
 src/call_plan.c cplan_dispatch_miss =METHOD_MISSING_NAME method_missing, which a call of a name no method answers runs, not one call's name
 src/call_plan.c cplan_hook_target_ctor comp_method_in_chain the initialize a builtin construction or the initialize_copy a builtin copy runs, a hook's name, not the call's
+src/call_plan.c cplan_nil_prepends comp_method_in_class a name's presence among NilClass's prepended copies: no call target is asked
 src/call_plan.c ct_capture_hooked a capture's Symbol argument's method, and the method_missing and respond_to_missing? that answer for it, not one call's name
 src/call_plan.c capture_hook_reach =RESPOND_TO_MISSING_NAME the respond_to_missing? a capture asks where it finds no method, on a class and the classes under it, not one call's name
 src/codegen.c emit_exc_text_dispatch_at message / to_s
@@ -144,7 +152,9 @@ src/analyze.c dyn_site_may_reach a scope's own name
 src/analyze.c dyn_site_misses a scope's own name
 src/analyze.c inline_replacing_def a scope's own name
 src/analyze.c iter_disc_self_targets =cur->name a scope's own name
+src/analyze.c pf_calls_want a scope's own name
 src/analyze.c pf_in_class_dispatch a scope's own name
+src/analyze.c pf_read_call a scope's own name
 src/analyze.c pf_scope_named a scope's own name
 src/analyze.c pf_wanted a scope's own name
 src/analyze.c reinit_reaches a scope's own name
@@ -210,6 +220,7 @@ src/codegen_call_class.c emit_refl_im_params a reflected method's name
 src/codegen_call_class.c obj_defines_own whether the receiver's class defines the reflection method itself
 src/codegen_call_class.c emit_refl_method_defined a reflected method's name
 src/codegen_call_method.c emit_method_obj_target =disp arity metadata for a boxed receiver's method, not an invocation target
+src/codegen_call_method.c bam_required_count the parameters of the program's method a __bam_ wrapper names, for a count check; no call node asks it
 src/codegen_call_method.c bam_recv_reopen_answers whether a reopening defines a name on a boxed receiver's builtin class chain, not an invocation target
 src/codegen_call_method.c emit_method_params_by_recv parameters metadata for a boxed receiver's method, as its arity, not an invocation target
 src/codegen_call_method.c emit_op_method_arity a Symbol argument's method
@@ -229,6 +240,9 @@ src/analyze.c dyn_reach_value a String argument's method
 src/analyze_desugar.c desugar_builtin_alias_calls =od an alias's original name
 src/analyze_scope.c alias_def_in_effect an alias's original name
 src/analyze_scope.c alias_register an alias's original name
+src/analyze_scope.c extend_alias_binds a module method's and an alias's own names
+src/analyze_scope.c extend_alias_over_own_above a module method's own name
+src/analyze_scope.c extend_alias_needs_own_name a name among the mixed-in modules
 src/analyze_scope.c extend_alias_refuse_own an alias's name
 src/analyze_scope.c ensure_module_attr_defs an extended module's accessor's own name
 src/analyze_scope.c mf_copy_entries a module_function accessor copy checks for an existing instance def of the name
@@ -296,3 +310,5 @@ src/codegen_call.c bool_side_responds whether true's or false's class defines a 
 src/compiler.c comp_super_site =nm a proc-form clone supers as its owner's proc-form clone, by its name
 src/analyze_scope.c alias_register_cond_record_index whether a Struct class defines the alias's name or its target itself, before the record's own [] is aliased
 src/compiler.c comp_bsub_own_classes which builtin subclasses answer the name, for a Method's arms by class
+src/analyze_scope.c register_module_undefs whether the class or a module included later defines the name an included module undefines
+src/analyze_scope.c super_walk_next comp_cmethod_in_class =next the internal name of the copy kept behind a method, which the walk has just read off that class

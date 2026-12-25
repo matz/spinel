@@ -1,0 +1,17 @@
+["uninitialized constant SctPipe::SCT_T", :SCT_T]
+["uninitialized constant SctNamed::SCT_T", :SCT_T]
+["uninitialized constant SctPipe::SCT_T", :SCT_T]
+["uninitialized constant SctMod::SCT_T", :SCT_T]
+["uninitialized constant #<Class:XX>::SCT_T", :SCT_T]
+5
+5
+7
+["uninitialized constant SctStr::SCT_S", :SCT_S]
+["uninitialized constant SctOuter::SctIn::SCT_O", :SCT_O]
+["uninitialized constant SctErr::SCT_T", :SCT_T]
+5
+5
+["uninitialized constant SctGetSub::SCT_T", :SCT_T]
+["uninitialized constant SctRootedSub::SCT_O", :SCT_O]
+["uninitialized constant SctRootedSub::SCT_R", :SCT_R]
+["uninitialized constant #<Class:XX>::SCT_O", :SCT_O]

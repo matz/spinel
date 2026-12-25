@@ -1,0 +1,26 @@
+time_val [true, false, true, false, true]
+time_range [true, false, true, true]
+time_open [true, true, true, false]
+time_other false
+date_val [true, false, true, false, true]
+date_range [true, false, true, true]
+date_open TypeError: cannot determine inclusion in beginless/endless ranges
+meets [true, false]
+others [true, true, true]
+mixed [true, true, true]
+param [true, true, true]
+send [true, true]
+listed [v1, v2, v3, v4, v5]
+walked [5, [v1, v2], [1, 2, 3, 4, 5], 15, [v5, v4], [v4, v5], [v1, v2, v3, v4, v5], true]
+printed 12345
+nil
+open [Infinity, Infinity]
+open_date [["2024-01-01T00:00:00+00:00", "2024-01-02T00:00:00+00:00"], ["2024-01-01T00:00:00+00:00", "2024-01-02T00:00:00+00:00"]]
+width [nil, nil, 3]
+frozen [true, true]
+final v5
+low RangeError: cannot get the minimum of beginless range
+lows RangeError: cannot get the minimum of beginless range
+low_by RangeError: cannot get the minimum of beginless range
+both RangeError: cannot get the minimum of beginless range
+RangeError: cannot get the minimum of endless range with custom comparison method

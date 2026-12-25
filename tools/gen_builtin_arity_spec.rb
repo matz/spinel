@@ -186,13 +186,15 @@ CLASS_TARGETS = {
   "Array"   => %w[new try_convert []],
   "String"  => %w[new try_convert],
   "Integer" => %w[sqrt try_convert],
+  "Complex" => %w[polar rect rectangular],
   "Math"    => %w[sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh
                   atanh log log2 log10 exp hypot ldexp frexp erf erfc gamma lgamma expm1 log1p],
   "Process" => %w[getpriority setpriority getrlimit setrlimit getsid kill clock_gettime clock_getres pid ppid
                   uid gid euid egid setproctitle times spawn waitpid2 wait2 wait waitpid
                   exec last_status],
-  "Regexp"  => %w[new escape quote try_convert last_match union],
-  "Random"  => %w[new rand srand],
+  "Module"  => %w[nesting],
+  "Regexp"  => %w[new compile escape quote try_convert last_match union linear_time? timeout],
+  "Random"  => %w[new rand srand bytes new_seed urandom random_number],
   "ENV"     => %w[fetch key? has_key? include? member? assoc rassoc values_at],
   "Kernel"  => %w[format sprintf Integer Float String Array Hash Rational Complex
                   throw catch raise fail rand srand caller lambda proc binding block_given?
@@ -211,11 +213,11 @@ CLASS_TARGETS = {
   # arity-only probing is safe here: every call is made with nil arguments,
   # which these constructors and entry points reject before acting
   "Signal"  => %w[signame list trap],
-  "Socket"  => %w[new getaddrinfo getnameinfo pair socketpair gethostname sockaddr_in
+  "Socket"  => %w[new getaddrinfo getnameinfo gethostbyname gethostbyaddr pair socketpair gethostname sockaddr_in
                   unpack_sockaddr_in pack_sockaddr_in sockaddr_un pack_sockaddr_un],
   # (BasicSocket's own class methods; for_fd is ahead of IO.for_fd)
   "BasicSocket" => %w[for_fd do_not_reverse_lookup do_not_reverse_lookup=],
-  "TCPSocket"  => %w[new open],
+  "TCPSocket"  => %w[new open gethostbyname],
   "TCPServer"  => %w[new open],
   "UNIXSocket" => %w[new open],
   "UNIXServer" => %w[new open],
@@ -448,6 +450,11 @@ BLOCK_POOL_NAMES.each do |s|
 end
 def block_pool = [*BLOCK_POOL_NAMES.first(3), 1, *BLOCK_POOL_NAMES.drop(3), IO.sysopen("f")]
 BLOCK_POOL_SIZE = 7
+# An instance method's pool: values its receiver (INSTANCE_RECEIVERS) holds, finds or lacks, so that a block run
+# only on a hit or only on a miss is seen to run ("ab".sub("a") { }, {1 => 2}.fetch("a") { }): each count's
+# tuples are tried until one shows the block running
+def inst_block_pool = ["a", 0, 1, BLOCK_POOL_NAMES[0], :a, nil, [1], { 1 => 2 }, 2.0, BLOCK_POOL_NAMES[2]]
+INST_BLOCK_POOL_SIZE = 10
 
 def block_unprobed?(cls, m)
   how, = BLOCK_UNPROBED[cls]
@@ -545,22 +552,24 @@ end
 # or that outlived its deadline is made again, up to three times: on a loaded
 # machine that is the machine's slowness, not the method's answer, and a
 # verdict read from it would make the table differ from run to run.
-def block_probe_call(base, const, m, n, ix, blk)
+def block_probe_call(base, const, m, n, ix, blk, inst = false)
   out = nil
   3.times do
-    out = block_probe_once(base, const, m, n, ix, blk)
+    out = block_probe_once(base, const, m, n, ix, blk, inst)
     break unless out[0] == :died || out[0] == "Timeout::Error"
   end
   out
 end
-def block_probe_once(base, const, m, n, ix, blk)
+# (inst: const is an instance receiver's thunk, called for a fresh receiver in the child)
+def block_probe_once(base, const, m, n, ix, blk, inst = false)
   block_probe_child(base) do |dir|
-    args = block_pool.repeated_permutation(n).first(ix + 1)[ix]
+    args = (inst ? inst_block_pool : block_pool).repeated_permutation(n).first(ix + 1)[ix]
     log = []
     me = self
     pr = proc { |*a| log << [a.size, a.first.class.name, !equal?(me)]; nil }
     begin
-      r = Timeout.timeout(2) { blk ? const.public_send(m, *args, &pr) : const.public_send(m, *args) }
+      recv = inst ? const.call : const
+      r = Timeout.timeout(2) { blk ? recv.public_send(m, *args, &pr) : recv.public_send(m, *args) }
     rescue Exception => e
       next [e.class.name, log, false, nil, false]
     end
@@ -569,16 +578,17 @@ def block_probe_once(base, const, m, n, ix, blk)
   end || [:died, [], false, nil, false]
 end
 
-def block_use_of(base, cls, const, m, bmin, bmax)
-  return [:BU_UNPROVED, 0, nil] if bmin < 0 || block_unprobed?(cls, m)
+# (inst: an instance method, const its receiver's thunk, and fewer tuples a count: there are four times the rows)
+def block_use_of(base, cls, const, m, bmin, bmax, inst = false)
+  return [:BU_UNPROVED, 0, nil] if bmin < 0 || (inst ? BLOCK_UNPROBED_NAMES.include?(m) : block_unprobed?(cls, m))
   hi = bmax < 0 || bmax > bmin + 2 ? bmin + 2 : bmax
   lo = BLOCK_PATH_COUNTS_ONLY.fetch(cls, []).include?(m) ? [bmin, 1].max : bmin
   verdicts = []
   ys = []
   (lo..hi).each do |n|
     v = nil
-    [BLOCK_POOL_SIZE**n, 80].min.times do |ix|
-      r, log, kept, rcls, warned = block_probe_call(base, const, m, n, ix, true)
+    [inst ? INST_BLOCK_POOL_SIZE**n : BLOCK_POOL_SIZE**n, inst ? 24 : 80].min.times do |ix|
+      r, log, kept, rcls, warned = block_probe_call(base, const, m, n, ix, true, inst)
       next unless r == :ok || !log.empty?
       v = if log.any? { |l| l[2] } then :BU_RUNS_SELF
           elsif !log.empty? then ys.concat(log); :BU_RUNS
@@ -589,9 +599,15 @@ def block_use_of(base, cls, const, m, bmin, bmax)
             # answers nil, an iterator that ran zero times, and [] without);
             # the class, not the value, which may differ from call to call
             # (Time.now, GC.stat) and would leave the table unreproducible
-            r0, _, _, rcls0, = block_probe_call(base, const, m, n, ix, false)
-            r0 == :ok && rcls0 == rcls ? (warned ? :BU_IGNORES_WARNS : :BU_IGNORES) : :unsettled
+            # (and, of an instance method, not an Enumerator: the walk does not see a block it holds through
+            # the enumerator's internals, [].chunk { } read as ignoring it)
+            r0, _, _, rcls0, = block_probe_call(base, const, m, n, ix, false, inst)
+            enum = inst && rcls && (Object.const_get(rcls) <= Enumerator rescue false)
+            r0 == :ok && rcls0 == rcls && !enum ? (warned ? :BU_IGNORES_WARNS : :BU_IGNORES) : :unsettled
           end
+      # (an instance method's call that did not settle it, 1.upto(0) { } against its Enumerator, leaves the
+      # count's other tuples to: 1.upto(1) runs it)
+      next v = nil if inst && v == :unsettled
       break unless v == :BU_IGNORES || v == :BU_IGNORES_WARNS
     end
     verdicts << v if v
@@ -622,6 +638,7 @@ probe_pid = Process.pid
 at_exit { FileUtils.rm_rf(PROBE_DIR) if Process.pid == probe_pid }
 
 inst = []
+inst_blk_names = []
 INSTANCE_RECEIVERS.each do |cls, thunk|
   recv = thunk.call
   meths = recv.public_methods.map(&:to_s).sort -
@@ -638,6 +655,15 @@ INSTANCE_RECEIVERS.each do |cls, thunk|
   meths.each do |m|
     s = full_spec_of(thunk, m)
     inst << [cls, m, *s] if s
+    # (every name the class has is probed for its block, a count row or not: start_with? takes any count;
+    # 0 up to two more where the block side's counts are not proved)
+    # (not a library's method written in Ruby, csv's to_csv, nor one json's generator mixes into the core
+    # classes, to_json: the program's copy of the library answers for its block, and a super into it is that
+    # copy's)
+    meth = recv.method(m)
+    loc = meth.source_location
+    next if (loc && !loc[0].start_with?("<internal:")) || meth.owner.name.to_s.start_with?("JSON::")
+    inst_blk_names << [cls, m, s && s[4] >= 0 ? s[4] : 0, s && s[4] >= 0 ? s[5] : -1] unless cls == "SizedQueue"
   end
   PRIVATE_INSTANCE.fetch(cls, []).each do |m|
     s = full_spec_of(thunk, m, private_ok: true)
@@ -774,11 +800,19 @@ end
 
 # The block-use facts of the class-side rows (BLOCK_UNPROBED above)
 block_base = Dir.mktmpdir("block_use")
+inst_blk = []
 begin
   cm.map! do |r|
     r + block_use_of(block_base, r[0], CLASS_CONSTANTS.fetch(r[0]) { Object.const_get(r[0]) }, r[1], r[6], r[7])
   end
   libc.map! { |r| r + block_use_of(block_base, r[1], Object.const_get(r[1]), r[2], r[7], r[8]) }
+  # (and each instance row's, on a fresh receiver of the probe's per call: BAB rows, the proved ones; a row of
+  # a forwarding name, whose block is its target's, keeps none)
+  inst_blk_names.each do |r|
+    next if FORWARDING.fetch(r[0], []).include?(r[1])
+    use = block_use_of(block_base, r[0], INSTANCE_RECEIVERS.fetch(r[0]), r[1], r[2], r[3], true)
+    inst_blk << [r[0], r[1], *use] unless use[0] == :BU_UNPROVED
+  end
   CLASS_BLOCK_ONLY.each do |cls, ms|
     at = cm.rindex { |r| r[0] == cls } + 1
     ms.each_with_index do |m, i|
@@ -898,7 +932,14 @@ out = <<~C
      BAC and BALC end with what the method does with a block (BlockUse),
      then, where it runs it, the values a step yields (-1: they differ)
      and the first one's class (NULL: it differs); a minimum of
-     SP_ARITY_BLOCK_ONLY marks a row that records only that.
+     SP_ARITY_BLOCK_ONLY marks a row that records only that. BAB is the
+     same of an instance method, where the probe proved it, on a fresh
+     receiver of the class's per call; no BAB row: not proved. */
+  #ifndef BAB
+  #define BAB(...)
+  #define SP_BAB_DEFAULTED
+  #endif
+  /*
      Kernel Method#arity describes receiverless method(:name) wrappers.
      BAP is Method#parameters by the class or module that defines the
      method, as "kind[:name]" entries separated by spaces, and 1 where its
@@ -919,6 +960,7 @@ libc.each { |r| render.("BALC", r) }
 kwpos.each { |r| render.("BAK", r[0, 2]) }
 cmkw.each { |r| render.("BACK", r[0, 2]) }
 libkw.each { |r| render.("BALK", r[0, 3]) }
+inst_blk.each { |r| render.("BAB", r) }
 KW_PASSTHROUGH.each do |(cls, side), ms|
   ms.each do |m, key|
     row = (side == :class ? cm : inst).find { |r| r[0] == cls && r[1] == m }
@@ -927,6 +969,7 @@ KW_PASSTHROUGH.each do |(cls, side), ms|
   end
 end
 params.each { |_, k, m, ps, cside| render.("BAP", [k, m, ps, cside.to_i]) }
+out << "#ifdef SP_BAB_DEFAULTED\n#undef BAB\n#undef SP_BAB_DEFAULTED\n#endif\n"
 summary = "#{arity.length + kernel_arity.length} Method#arity + #{inst.length} instance + #{cm.length} class-method + #{lib.length + libc.length} library + #{params.length} parameters entries"
 if ARGV.include?("--check")
   # the private-Kernel list the compiler and the runtime share is held to CRuby's

@@ -75,6 +75,7 @@ typedef struct { int region; const char *name; unsigned char w; } NFRegion;
    of `name`, extended lazily through the queried statement index. */
 typedef struct { int stmts; const char *name; unsigned char *guarded; int n, cap; } NFStmtGuard;
 
+typedef struct { const char *name; int cls; } NFReader;
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
@@ -98,6 +99,8 @@ typedef struct {
   unsigned char *pl_disp;
   int *yield_nil;         /* per method scope: a value its yields may answer is nil */
   int *byname; int nbyname; /* the instance methods, sorted by name */
+  NFReader *rdname; int nrdname; /* the attr readers, sorted by name */
+  int nil_methods;        /* the program defines a method in NilClass */
   int *kid_head, *kid_next, *kid_to; /* per class: the classes right below it
                              (subclasses, and includers of a module) */
   int *dfs, *seen, stamp; /* nf_ivar's walk: its stack, and the classes it met */
@@ -119,7 +122,8 @@ enum { NF_EL_HOLDS = 1, NF_EL_STORED = 2 };
 enum { NF_CVAR = -2, NF_TOP_IVAR = -3,
        NF_ELEM_IVAR = -4, /* an ivar's Array element flag a write no class
                              family carries marks, by name (nf_elem_ivar_op) */
-       NF_ELEM_ANY = -5   /* the same, any write of the name */ };
+       NF_ELEM_ANY = -5,  /* the same, any write of the name */
+       NF_BOXED_READER = -6 /* a reader's value on a boxed receiver, by name */ };
 
 static unsigned nf_ivar_hash(int cls, const char *name) {
   return sp_strhash(name) * 31u + (unsigned)(cls + 1);
@@ -836,6 +840,31 @@ static int nf_method_value(NF *f, int mi, int owner, int dispatch, const char *n
   return r;
 }
 
+static int nf_reader_cmp(const void *a, const void *b) {
+  const NFReader *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : x->cls - y->cls;
+}
+/* the value of attr reader `name` on a boxed receiver: the ivar of each class
+   that declares one */
+static int nf_boxed_reader(NF *f, const char *name) {
+  int lo = 0, hi = f->nrdname;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(f->rdname[mid].name, name) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= f->nrdname || !sp_streq(f->rdname[lo].name, name)) return NFW_NONE;
+  const NFIvar *e = nf_ivar_slot(f, NF_BOXED_READER, name);
+  if (e->val_round == f->round) return e->val;
+  int why = NFW_NONE;
+  for (int j = lo; j < f->nrdname && nf_open(why) && sp_streq(f->rdname[j].name, name); j++)
+    why = nf_or(why, nf_ivar(f, f->rdname[j].cls, ivar_name_of(name)));
+  NFIvar *w = nf_ivar_slot(f, NF_BOXED_READER, name);
+  w->val = (unsigned char)why; w->val_round = f->round;
+  return why;
+}
+
 /* the receiver's class an element read misses on (Array, Hash) */
 static int nf_container(TyKind t) {
   return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_POLY;
@@ -855,6 +884,61 @@ static int nf_next_nil(NF *f, int n, int depth);
 static int nf_bop_argc(const NodeTable *nt, const int *av, int an) {
   if (an > 0 && av && nt_kind(nt, av[an - 1]) == NK_KeywordHashNode) an--;
   return an;
+}
+
+/* ---- a native object that holds no String (`native_share ... "nil"`) ----
+   The native class at or above k, -1 for none */
+static int nf_native_root(const Compiler *c, int k) {
+  for (int d = 0; k >= 0 && k < c->nclasses && d < 64; k = c->classes[k].parent, d++)
+    if (c->classes[k].is_native_class) return k;
+  return -1;
+}
+/* Does a binding of native class nk named nm (a constructor when ctor) hold or answer nil, `native_share ... "nil"`? */
+static int nf_native_none_binding(const Compiler *c, int nk, const char *nm, int ctor) {
+  for (int i = 0; nm && i < c->n_native_methods; i++) {
+    const NativeMethod *m = &c->native_methods[i];
+    if (m->class_id == nk && m->kind == ctor && (m->share & NSH_NONE) && sp_streq(m->name, nm)) return 1;
+  }
+  return 0;
+}
+/* May the first argument of such a constructor be nil? */
+static int nf_native_none_arg(NF *f, int a) {
+  TyKind at = comp_ntype(f->c, a);
+  return at == TY_NIL || at == TY_POLY || (nf_tracked(f->c, at) && nf_expr(f, a) != NFW_NONE);
+}
+/* A program can make such an object: a constructor handed a String that may
+   be nil, or a nil (as the round reads the slots); or an `open` whose block
+   lets one out (native_none_open, set before) */
+static void nf_native_none_ctors(NF *f) {
+  Compiler *c = f->c;
+  const NodeTable *nt = f->nt;
+  int any = 0;
+  for (int k = 0; k < c->nclasses && !any; k++) any = c->classes[k].is_native_class;
+  if (!any) return;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    int r = nt_ref(nt, id, "receiver");
+    if (!cn || r < 0 || !is_new_name(cn) || !nt_is_const_ref_kind(nt_kind(nt, r))) continue;
+    /* (a call in a method the C does not write makes none) */
+    const Scope *cs = comp_scope_of(c, id);
+    if (cs && !scope_written(c, cs)) continue;
+    int nk = nf_native_root(c, const_node_class_index(c, r));
+    if (nk < 0 || c->classes[nk].native_none || !nf_native_none_binding(c, nk, "new", 1)) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an < 1 || av[0] < 0) continue;
+    if (nf_native_none_arg(f, av[0])) { c->classes[nk].native_none = 1; f->changed = 1; }
+  }
+  /* (a subclass's initialize handing its super a nil String: the in-place twin's) */
+  NT_FOREACH_KIND(nt, NK_SuperNode, id) {
+    const Scope *cs = comp_scope_of(c, id);
+    if (!cs || !scope_written(c, cs) || cs->is_cmethod || !cs->name || !is_initialize_name(cs->name)) continue;
+    int nk = nf_native_root(c, cs->class_id);
+    if (nk < 0 || nk == cs->class_id || c->classes[nk].native_none) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (an >= 1 && av[0] >= 0 && nf_native_none_arg(f, av[0])) { c->classes[nk].native_none = 1; f->changed = 1; }
+  }
 }
 
 static int nf_call(NF *f, int v) {
@@ -878,6 +962,13 @@ static int nf_call(NF *f, int v) {
   int pmi = nf_plan(f, v, &owner, &dispatch);
   if (pmi >= 0) return nf_method_value(f, pmi, owner, dispatch, nm);
   TyKind rt = comp_ntype(c, r);
+  /* a binding that answers nil while its object holds no String, where the program can make one */
+  if (r >= 0 && ty_is_object(rt)) {
+    int nk = nf_native_root(c, ty_object_class(rt));
+    if (nk >= 0 && (c->classes[nk].native_none || c->classes[nk].native_none_open) &&
+        nf_native_none_binding(c, nk, nm, 0))
+      return NFW_NIL;
+  }
   if (is_new_name(nm) || is_allocate_name(nm)) return NFW_NONE;
   /* an attr reader: its ivar */
   if (ty_is_object(rt) || r < 0) {
@@ -891,6 +982,14 @@ static int nf_call(NF *f, int v) {
       ivn = ivar_name_of(nm);
       return nf_ivar(f, cls, ivn);
     }
+  }
+  /* on a boxed value: the ivar of each class that has the reader (an Array's or a Hash's call raises for
+     the nil itself, so its test is worth its time only beside a NilClass method; a String's raises too,
+     and beside one its slot would not hold nil's answer of another type) */
+  TyKind vt = comp_ntype(c, v);
+  if (r >= 0 && rt == TY_POLY && an == 0 && (ty_is_object(vt) || (f->nil_methods && (ty_is_array(vt) || ty_is_hash(vt))))) {
+    int why = nf_boxed_reader(f, nm);
+    if (why != NFW_NONE) return why;
   }
   int blk = nt_ref(nt, v, "block");
   /* `then` with a literal block answers its block's value,
@@ -2244,6 +2343,20 @@ void an_nil_facts(Compiler *c) {
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
   qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
+  int nrd = 0;
+  for (int k = 0; k < c->nclasses; k++) nrd += c->classes[k].nreaders;
+  f.rdname = sp_xmalloc(sizeof *f.rdname * ((size_t)nrd + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    for (int j = 0; j < c->classes[k].nreaders; j++) {
+      /* (one its superclass has too is in that class's walk) */
+      int up = c->classes[k].parent;
+      if (up >= 0 && up < c->nclasses && comp_is_reader(&c->classes[up], c->classes[k].readers[j])) continue;
+      f.rdname[f.nrdname++] = (NFReader){ c->classes[k].readers[j], k };
+    }
+  qsort(f.rdname, (size_t)f.nrdname, sizeof *f.rdname, nf_reader_cmp);
+  int nilk = comp_core_class(c, CORE_NILCLASS);
+  for (int k = 1; nilk >= 0 && k < c->nscopes && !f.nil_methods; k++)
+    f.nil_methods = c->scopes[k].class_id == nilk && !c->scopes[k].is_cmethod && c->scopes[k].def_node >= 0;
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
@@ -2314,6 +2427,9 @@ void an_nil_facts(Compiler *c) {
       if (lv->or_written && !lv->is_param && !lv->is_block_param) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
     }
   }
+  /* (recomputed below: a class whose answer moves is touched at the end) */
+  unsigned char *none_was = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int k = 0; k < c->nclasses; k++) { none_was[k] = (unsigned char)c->classes[k].native_none; c->classes[k].native_none = 0; }
   for (int g = 0; g < c->ngvars; g++) c->gvars[g].obj_may_nil = c->gvars[g].obj_elem_may_nil = 0;
   for (int k = 0; k < c->nconsts; k++) c->consts[k].obj_may_nil = c->consts[k].obj_elem_may_nil = 0;
   /* a read the definite-assignment walk finds can run before any write */
@@ -2348,6 +2464,7 @@ void an_nil_facts(Compiler *c) {
     f.round = (int)round;
     memset(f.memo, 0, (size_t)nt->count + 1);
     memset(f.ememo, 0, (size_t)nt->count + 1);
+    nf_native_none_ctors(&f);
     nf_writes(&f);
     nf_elem_writes(&f);
     nf_calls(&f, yields, nyields);
@@ -2399,13 +2516,16 @@ void an_nil_facts(Compiler *c) {
       ci->ivar_elem_may_nil[i] = (unsigned char)(nf_elem_tracked(ci->ivar_types[i]) &&
                                                  nf_elem_ivar_op(&f, k, ci->ivars[i], 0));
   }
+  for (int k = 0; k < c->nclasses; k++)
+    if (none_was[k] != (unsigned char)c->classes[k].native_none) comp_touch_class(c->classes[k].idx);
+  free(none_was);
   nf_free_lists(c, yields, nyields);
   nf_free_lists(c, rets, nrets);
   for (int k = 0; k < f.iv_cap; k++) free((char *)f.iv[k].name);
   for (int k = 0; k < f.sg_cap; k++) free(f.sg[k].guarded);
   free(f.ememo);
   free(f.par); free(f.stmt_pos); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
-  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname);
+  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname); free(f.rdname);
   free(f.kid_head); free(f.kid_next); free(f.kid_to); free(f.dfs); free(f.seen); free(f.mod);
 }
 
@@ -2430,6 +2550,63 @@ int nil_fact_why(const Compiler *c, int node) {
 int nil_fact_written(const Compiler *c, int node) {
   int w = nil_fact_why(c, node);
   return w == NFW_NIL || w == NFW_NO_ELSE || w == NFW_SAFE_NAV || w == NFW_UNSET;
+}
+
+/* a String key that may be nil: a nil the program writes, or a read of an
+   ivar before a write of it */
+int nil_fact_string_key(const Compiler *c, int node) {
+  return nil_fact_written(c, node) || nil_fact_why(c, node) == NFW_IVAR;
+}
+/* Is the Hash literal `id`, in parentheses or not, an argument of a `p` or `pp`
+   whose value nothing reads? p takes any kind of Hash; a slot it is returned
+   to may keep the String-keyed kind. */
+int nil_fact_printed(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (id < 0 || id >= nt->count) return 0;
+  for (int body; (body = par[id]) >= 0 && nt_kind(nt, body) == NK_StatementsNode && par[body] >= 0 &&
+                 nt_kind(nt, par[body]) == NK_ParenthesesNode;) {
+    int n = 0; nt_arr(nt, body, "body", &n);
+    if (n != 1) return 0;
+    id = par[body];
+  }
+  int a = par[id];
+  int call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "receiver") >= 0) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  return nm && (sp_streq(nm, "p") || sp_streq(nm, "pp")) && comp_self_call_mi(c, call, nm) < 0 &&
+         ct_value_discarded(nt, par, call);
+}
+
+/* Does the program itself give a method the name `nm`, `map` or `collect` (builtins/ defines them too)? Asked once for
+   each. */
+static int nil_prog_gives(Compiler *c, const char *nm) {
+  static const Compiler *of; static int nscopes; static int gives[2];
+  if (of != c || nscopes != c->nscopes) {
+    of = c; nscopes = c->nscopes;
+    gives[0] = an_prog_names_method("map"); gives[1] = an_prog_names_method("collect");
+    for (int i = 1; i < c->nscopes; i++) {
+      const char *sn = c->scopes[i].name;
+      if (sn && (sp_streq(sn, "map") || sp_streq(sn, "collect")) && !comp_scope_is_prelude(c, i)) gives[sn[0] == 'c'] = 1;
+    }
+  }
+  return gives[nm[0] == 'c'];
+}
+
+/* Is the Hash literal `id` the value of the block of a `map` or `collect` that is the builtin's: the
+   program defines no method of the name? */
+int nil_fact_block_value(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int body = id >= 0 && id < nt->count ? par[id] : -1;
+  int blk = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? par[body] : -1;
+  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  int n = 0; const int *st = nt_arr(nt, body, "body", &n);
+  if (n <= 0 || st[n - 1] != id) return 0;
+  const char *nm = nt_str(nt, call, "name");
+  return nm && nt_ref(nt, call, "receiver") >= 0 && (sp_streq(nm, "map") || sp_streq(nm, "collect")) &&
+         !nil_prog_gives(c, nm);
 }
 
 int nil_fact_ivar(const Compiler *c, int cid, const char *ivn) {

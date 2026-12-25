@@ -1,0 +1,4 @@
+#<MatchData "ac" 1:"a" 2:nil 3:"c">
+#<MatchData "ac" 1:"a" 2:nil 3:"c">
+["ac", "a", nil, "c"]
+[nil, nil]

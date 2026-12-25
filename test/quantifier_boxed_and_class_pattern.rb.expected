@@ -1,0 +1,12 @@
+true
+"3"
+false
+nil
+false
+"3"
+false
+"4"
+RuntimeError
+RuntimeError
+RuntimeError
+RuntimeError

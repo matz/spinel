@@ -1,0 +1,26 @@
+s_val [true, false, true, false]
+s_range [true, true, false, true]
+s_excl [false, false, true, true, false, false, true]
+s_beginless [true, true, true, false]
+s_endless [true, true, true, false]
+s_beginless_val TypeError: cannot determine inclusion in beginless/endless ranges
+s_endless_val TypeError: cannot determine inclusion in beginless/endless ranges
+f_val [true, false, true, false]
+f_range [true, true, false, true]
+f_excl [false, true, false]
+f_open [true, true, true, false, false]
+i_still [true, true, false, true]
+case_s ["in", "out"]
+case_f "in"
+grep ["b"]
+grep_range 1
+all_pat true
+in_pattern 1
+block [true, false]
+mixed [true, true, true]
+param [true, false, true]
+send true
+method_obj true
+respond [true, true, true]
+true
+false

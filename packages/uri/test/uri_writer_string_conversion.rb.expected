@@ -1,0 +1,9 @@
+undefined method 'to_str' for an instance of Integer
+undefined method 'to_str' for an instance of Integer
+undefined method 'to_str' for an instance of Symbol
+"http://h/p?x=1#f"
+"http://h/p#f"
+"http://h/p?q"
+"http://h/p#f"
+undefined method 'to_str' for an instance of Hash
+"http://h?a=1#z"

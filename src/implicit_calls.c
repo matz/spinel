@@ -67,7 +67,8 @@ static int ic_class_rows(IcSink *s, const char *name, const char *classes, int o
 /* Is class k a plain one (comp_plain_class)? Asked once per class. */
 static int ic_plain_class(Compiler *c, int k) {
   if (k < 0 || k >= c->nclasses || !c->ic->plain) return 0;
-  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) ? 2 : 1;
+  /* (a reopened builtin answers its builtin's methods, so it is not one) */
+  if (!c->ic->plain[k]) c->ic->plain[k] = comp_plain_class(c, k) && !is_builtin_reopen(c->classes[k].name) ? 2 : 1;
   return c->ic->plain[k] == 2;
 }
 
@@ -120,6 +121,39 @@ static int ic_super_calls(Compiler *c, int id, IcSink *s) {
 typedef enum { IC_REACHABLE, IC_ALL, IC_ROWS } IcMode;
 
 /* The calls of node id into the sink. */
+/* A Regexp a `when` or a pattern tests its subject against. The literal is no
+   operand nt_implied_calls keeps, as it holds no object of the program's, but
+   Regexp#=== hands the subject over as its argument and converts it through
+   #to_str. */
+static int ic_is_regexp(Compiler *c, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(c->nt, n);
+  if (k == NK_RegularExpressionNode || k == NK_InterpolatedRegularExpressionNode) return 1;
+  return c->ic && c->ic->typed && comp_ntype(c, n) == TY_REGEX;
+}
+static int ic_tests_regexp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  static const char *const arrs[] = { "conditions", "requireds", "posts" };
+  static const char *const refs[] = { "left", "right", "value" };
+  switch (nt_kind(nt, id)) {
+  case NK_InNode: case NK_MatchPredicateNode: case NK_MatchRequiredNode:
+    return ic_is_regexp(c, nt_unguarded_pattern(nt, nt_ref(nt, id, "pattern")));
+  case NK_WhenNode: case NK_ArrayPatternNode: case NK_FindPatternNode:
+    for (size_t a = 0; a < sizeof arrs / sizeof arrs[0]; a++) {
+      int n = 0;
+      const int *el = nt_arr(nt, id, arrs[a], &n);
+      for (int i = 0; i < n; i++) if (ic_is_regexp(c, el[i])) return 1;
+    }
+    return 0;
+  case NK_AlternationPatternNode: case NK_CapturePatternNode:
+    for (size_t r = 0; r < sizeof refs / sizeof refs[0]; r++)
+      if (ic_is_regexp(c, nt_ref(nt, id, refs[r]))) return 1;
+    return 0;
+  default:
+    return 0;
+  }
+}
+
 static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
   const NodeTable *nt = c->nt;
   if (nt_implied_super(nt, id)) return mode == IC_ROWS ? 0 : ic_super_calls(c, id, s);
@@ -144,6 +178,7 @@ static int ic_calls(Compiler *c, int id, IcSink *s, IcMode mode) {
       ic_builtin_callbacks(s, "+", "String", id, BCR_ARG, 1);
   }
   free(big);
+  if (mode != IC_ROWS && ic_tests_regexp(c, id)) ic_builtin_callbacks(s, "===", "Regexp", id, BCR_ARG, 0);
   /* an index-and/or-write is a call of `[]=` on its receiver with its index as the argument: the index's
      to_int is as much its callback as a call's */
   NodeKind nk = nt_kind(nt, id);
@@ -379,6 +414,15 @@ int ic_call_converts_to_str(Compiler *c, int id) {
     }
   }
   if (!has_obj) return 0;
+  /* a package's native_func, which the module's constant calls in C: its :string arguments convert the same way */
+  int recv = nt_ref(nt, id, "receiver");
+  int nvi = c->n_native_funcs > 0 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv))
+              ? comp_native_find(c, const_key_at(c, recv), name) : -1;
+  if (nvi >= 0) {
+    const NativeFunc *nf = &c->native_funcs[nvi];
+    for (int a = 0; a < an && a < nf->nargs; a++)
+      if (sp_streq(nf->args[a], "string") && ty_is_object(comp_ntype(c, av[a]))) return 1;
+  }
   /* (the method the call plan binds, and the parameters the call's layout gives each argument) */
   int mi = cplan_user_fresh(c, id).mi;
   if (mi < 0) return 0;
@@ -477,6 +521,17 @@ int ic_operand_may_hold(Compiler *c, const IcCall *k) {
   if (!c->ic || !c->ic->typed) return 1;
   if (!k->role) return k->operand < 0 ? 1 : ic_may_be_object(c, k->operand, k->name);
   int call = k->operand;
+  /* the argument of a `when` or a pattern's Regexp#=== is the subject it tests
+     (ic_tests_regexp); a nested pattern's is a part of it, which may be anything */
+  if (k->role == BCR_ARG && call >= 0 && ic_tests_regexp(c, call)) {
+    const int *par = comp_parent_map(c);
+    int subj = -1, up = par[call];
+    NodeKind ck = nt_kind(nt, call);
+    if (ck == NK_MatchPredicateNode || ck == NK_MatchRequiredNode) subj = nt_ref(nt, call, "value");
+    else if ((ck == NK_WhenNode || ck == NK_InNode) && up >= 0) subj = nt_ref(nt, up, "predicate");
+    if ((ck == NK_WhenNode || ck == NK_InNode) && subj < 0) return 0;   /* a case with no subject tests each condition alone */
+    return subj < 0 || ic_may_be_object(c, subj, k->name);
+  }
   /* The argument of a slot's String#+ is its RHS. A user-defined
      operator does not ask that argument for a String. */
   if (k->recv && k->role == BCR_ARG) {

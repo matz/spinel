@@ -97,11 +97,39 @@ static int fx_exc_is(sp_RbVal v, const char *name) {
   return 0;
 }
 
+/* Raises for a keyword of kw that is not in keys, as CRuby does. */
+static void fx_exc_keys_only(sp_PolyPolyHash *kw, const char *const *keys) {
+  const char *list = NULL;
+  SP_GC_ROOT_STR(list);
+  int unknown = 0;
+  for (sp_int i = 0; i < SP_HLEN(kw); i++) {
+    sp_RbVal k = kw->keys[kw->order[i]];
+    int known = 0;
+    for (int j = 0; keys[j] && k.tag == SP_TAG_SYM; j++) known |= !strcmp(keys[j], sp_sym_to_s((sp_sym)k.v.i));
+    if (known) continue;
+    const char *one = sp_poly_inspect(k);
+    SP_GC_ROOT_STR(one);
+    list = unknown++ ? sp_sprintf("%s, %s", list, one) : one;
+  }
+  if (unknown) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", unknown > 1 ? "s" : "", list));
+}
+
 /* Exception#initialize: an optional message. */
 static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   sp_PolyPolyHash *kw = NULL;
-  if (argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash)
+  /* the keywords that the class takes; the Hash of any other class is its message */
+  static const char *const recv_only[] = { "receiver", NULL }, *const recv_key[] = { "receiver", "key", NULL };
+  static const char *const matchee_key[] = { "matchee", "key", NULL };
+  const char *const *keys = fx_exc_is(v, "KeyError") ? recv_key
+                            : fx_exc_is(v, "NoMatchingPatternKeyError") ? matchee_key
+                            : fx_exc_is(v, "FrozenError") || fx_exc_is(v, "NameError") ? recv_only : NULL;
+  /* (an UncaughtThrowError leaves them out: its third argument is a format, which a Hash is not) */
+  if ((keys || (argc > 2 && fx_exc_is(v, "UncaughtThrowError"))) && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ &&
+      argv[argc - 1].v.p == L.kwhash) {
     kw = sp_poly_as_poly_poly_hash(argv[--argc]);
+    if (argc > 1 && (keys == recv_key || keys == matchee_key)) fx_arity_error(argc, 0, 1, 0);
+    if (keys) fx_exc_keys_only(kw, keys);
+  }
   /* KeyError.new(msg, receiver: r, key: k) and FrozenError.new(msg,
      receiver: r) record the values that #receiver and #key answer */
   if (kw) {
@@ -217,6 +245,7 @@ static void fx_exc_init(sp_RbVal v, int argc, sp_RbVal *argv) {
   int kind = sp_syserr_kind(e->cls_name, &num);
   if (kind == SP_SYSERR_BASE && argc == 0) fx_arity_error(0, 1, 2, 0);
   if (kind == SP_SYSERR_NUM || kind == SP_SYSERR_BASE) {
+    if (argc >= 1 && fx_is_hash(argv[0])) sp_raise_cls("TypeError", "no implicit conversion of Hash into String");
     const char *m = argc >= 1 && argv[0].tag != SP_TAG_NIL ? sp_poly_to_s(argv[0]) : NULL;
     SP_GC_ROOT_STR(m);
     const char *text = sp_syserr_text(kind == SP_SYSERR_NUM, num, NULL, m);
@@ -257,6 +286,15 @@ static int fx_exit_status(int argc, sp_RbVal *argv) {
   return (int)sp_poly_arg_int_chk(argv[0]);
 }
 
+/* Whether v is an object with a write of the program whose arity is 1. */
+static int fx_writes_one(sp_RbVal v) {
+  sp_sym write = sp_sym_intern("write");
+  if (!fx_is_fx_object(v) || !fx_own_method(v, write)) return 0;
+  sp_RbVal m;
+  if (!fx_method_value_new(v, sp_box_sym(write), 0, &m)) return 0;
+  return fx_method_value_arity((const FxMethodValue *)m.v.p) == 1;
+}
+
 /* Kernel#exit and #abort raise a SystemExit, which ends the program when
    no rescue takes it, as the runtime does for AOT code. exit! ends it at
    once, with no at_exit. */
@@ -269,7 +307,27 @@ static int fx_exit_kernel(const char *name, int argc, sp_RbVal *argv) {
   }
   if (FX_IS("abort")) {
     if (argc > 1) fx_arity_error(argc, 0, 1, 0);
-    sp_abort_raise(argc ? sp_poly_arg_str_chk(argv[0]) : NULL);
+    if (!argc) sp_abort_raise((const char *)0);
+    /* the message goes to the $stderr of the program, by its write */
+    const char *msg = sp_poly_arg_str_chk(argv[0]);
+    SP_GC_ROOT_STR(msg);
+    size_t n = sp_str_byte_len(msg);
+    /* (the converted message: an object with to_str writes that String) */
+    sp_RbVal parts[2] = { sp_box_str_new(msg), sp_box_nil() };
+    SP_GC_ROOT_RBVAL(parts[0]);
+    int count = 1;
+    if (!n || msg[n - 1] != '\n') parts[count++] = sp_box_str_new("\n");
+    SP_GC_ROOT_RBVAL(parts[1]);
+    sp_RbVal to = fx_gvar_get("$stderr");
+    SP_GC_ROOT_RBVAL(to);
+    /* as CRuby: a write of one argument is called once for each part */
+    if (count == 2 && fx_writes_one(to)) {
+      fx_send(to, "write", 1, &parts[0]);
+      fx_send(to, "write", 1, &parts[1]);
+    } else {
+      fx_send(to, "write", count, parts);
+    }
+    sp_abort_raise_written(msg);
   }
   return 0;
 }
@@ -292,7 +350,7 @@ static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv) {
    The cause that the raise was given is held over the methods of the program
    that make the exception and take its trace: a raise inside one of them
    would use it up. */
-static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class) {
+static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class, int made) {
   SP_GC_ROOT_RBVAL(a);
   void *cause = sp_explicit_cause;
   SP_GC_ROOT(cause);
@@ -301,7 +359,7 @@ static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class
   sp_explicit_cause_set = 0;
   /* a message is for a copy, which Exception#exception makes */
   if (is_class) a = fx_exc_of_class(a, argc, argv);
-  else if (argc >= 2) a = fx_send(a, "exception", 1, argv + 1);
+  else if (argc >= 2 && !made) a = fx_send(a, "exception", 1, argv + 1);
   /* a return or break out of one of these methods goes on, with no raise */
   if (L.ctl != FX_CTL_NONE) return;
   if (!fx_is_exc(a)) sp_raise_cls("TypeError", "exception object expected");
@@ -312,6 +370,31 @@ static void fx_exc_raise_with(sp_RbVal a, int argc, sp_RbVal *argv, int is_class
   sp_explicit_cause = cause;
   sp_explicit_cause_set = set;
   sp_raise_exc((sp_Exception *)a.v.p);
+}
+
+/* raise of an object that is no exception and no class of one: argv[0] becomes
+   the exception that its method exception gives for the message. */
+static void fx_exc_from_object(int argc, sp_RbVal *argv) {
+  sp_RbVal a = argv[0];
+  /* the cause that the raise was given is for the exception, and not for a raise in the methods of a */
+  void *cause = sp_explicit_cause;
+  SP_GC_ROOT(cause);
+  const int set = sp_explicit_cause_set;
+  sp_explicit_cause = NULL;
+  sp_explicit_cause_set = 0;
+  sp_RbVal e = sp_box_nil();
+  /* a value alone can be the message, by its to_str */
+  sp_RbVal text = argc == 1 ? fx_try_convert_by(a, "to_str", "String", fx_is_string) : sp_box_nil();
+  SP_GC_ROOT_RBVAL(text);
+  if (L.ctl != FX_CTL_NONE) return;   /* a return out of the methods of a: no raise */
+  const int has = text.tag != SP_TAG_NIL || fx_check_funcall(a, "exception", argc >= 2 ? 1 : 0, argv + 1, &e);
+  if (L.ctl != FX_CTL_NONE) return;
+  if (text.tag != SP_TAG_NIL) e = fx_send(fx_class_box(fx_builtin("RuntimeError")), "new", 1, &text);
+  if (!has) sp_raise_cls("TypeError", "exception class/object expected");
+  if (!fx_is_exc(e)) sp_raise_cls("TypeError", "exception object expected");
+  sp_explicit_cause = cause;
+  sp_explicit_cause_set = set;
+  argv[0] = e;
 }
 
 /* Kernel#raise and #fail, throw, and exit and abort. */
@@ -340,15 +423,23 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
   sp_RbVal a = argv[0];
   if (fx_is_string(a)) {
     if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
-    /* an empty message stays empty, and a NUL in it stays */
-    sp_raise_cls("RuntimeError", sp_exc_msg_given(sp_poly_recv_s(a, name)));
+    /* the message is the String itself, with its encoding */
+    a = fx_exc_new(fx_builtin("RuntimeError"), 1, argv, NULL);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    fx_exc_raise_with(a, 1, argv, 0, 1);
   }
-  const int is_class = !fx_is_exc(a);
+  int is_class = !fx_is_exc(a), made = 0;
   if (is_class) {
     const FxClass *k = fx_class_value(a);
-    if (!k || !fx_is_exc_class(k)) sp_raise_cls("TypeError", "exception class/object expected");
+    if (!k || !fx_is_exc_class(k)) {
+      fx_exc_from_object(argc, argv);
+      if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+      a = argv[0];
+      is_class = 0;
+      made = 1;   /* the message is in the exception */
+    }
   }
-  fx_exc_raise_with(a, argc, argv, is_class);
+  fx_exc_raise_with(a, argc, argv, is_class, made);
   *out = sp_box_nil();
   return 1;
 }
@@ -736,6 +827,8 @@ static int fx_exc_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, s
 static int fx_exc_matches(const char *cls, sp_RbVal ev, sp_RbVal target) {
   FxClass *k = fx_class_value(target);
   if (!k) sp_raise_cls("TypeError", "class or module required for rescue clause");
+  /* a === of the program decides, as CRuby asks it for each class */
+  if (fx_find_smethod(k, sp_sym_intern("==="))) return sp_poly_truthy(fx_send(target, "===", 1, &ev));
   if (k->is_module) return fx_is_a(ev, k);
   return sp_exc_cls_matches(cls, k->name);
 }

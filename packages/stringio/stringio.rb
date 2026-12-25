@@ -112,7 +112,10 @@ module StringIOPackage
   # #reopen's in-place restart (below, in Ruby): the String, the sides its
   # mode leaves closed (1 read, 2 write), truncate, append
   native_method :__reopen,  [:string, :int, :int, :int], :nil, "sp_StringIO_restart"
+  native_method :__check_mode, [:string], :nil, "sp_StringIO_check_mode"
   native_method :__attach,  [:any], :nil, "sp_StringIO_attach"
+  # send(:initialize, ...), after StringIO.allocate
+  native_method :initialize, [:rest], :nil, "sp_StringIO_initialize_va"
   native_method :sync,     [], :bool,    "sp_StringIO_sync"
   native_method :isatty,   [], :bool,    "sp_StringIO_isatty"
   native_method :tty?,     [], :bool,    "sp_StringIO_isatty"
@@ -131,14 +134,39 @@ module StringIOPackage
   native_share "new",      [:string, :string], "keeps",   "sp_StringIO_new_hm"
   native_share "string",   [],                 "answers", "sp_StringIO_string_h"
   native_share "string=",  [:string],          "keeps",   "sp_StringIO_set_string_h"
+  # kind "nil": a constructor's nil String makes a StringIO that holds
+  # none, as CRuby's StringIO.new(nil), and a method answers nil while it
+  # holds none. A program that can make one (a nil String handed to a
+  # constructor, or an object a `StringIO.open` block lets out, which holds
+  # none once the block ends: __open_none, by `__attach(nil)`) reads those answers as values
+  # that may be nil; another reads them as it did.
+  native_share "new",      "nil"
+  native_share "string",   "nil"
+  native_share "read",     "nil"
 end
 
 # StringIO.open: sugar over .new -- plain Ruby, no compiler knowledge needed.
 # With a block, yields the io and returns the block's value; without, acts
 # as .new.
 class StringIO
+  # CRuby 4.0's stringio gem version
+  VERSION = +"3.2.0" # not frozen, as in CRuby
+
   # Enumerable over its lines, which #each yields, as CRuby's StringIO is
   include Enumerable
+
+  # io/console adds IO::generic_readable#getch to StringIO, which is #getc
+  # (no keyword options: CRuby raises ArgumentError for them too). Here it
+  # needs no require "io/console" to be present, where CRuby's needs one.
+  def getch
+    getc
+  end
+
+  # an empty one, open both ways, where CRuby's raises IOError
+  # ("uninitialized stream") until #initialize
+  def self.allocate
+    new
+  end
 
   def self.open(init = nil, mode = nil)
     io = if mode
@@ -150,8 +178,8 @@ class StringIO
     end
     return io unless block_given?
     # the block's value, and the io closed after it, as CRuby's (whose
-    # #string then answers nil: here it keeps the String, which keeps
-    # #string a String for every caller)
+    # #string then answers nil: a block that lets the io out runs in
+    # __open_none, which drops the String; here nothing reads it after)
     begin
       yield io
     ensure
@@ -159,9 +187,36 @@ class StringIO
     end
   end
 
+  # StringIO.open where the block lets the object out (the compiler calls
+  # this one there): once the block ends it holds no String, as CRuby's
+  def self.__open_none(init = nil, mode = nil)
+    io = if mode
+      StringIO.new(init, mode)
+    elsif init
+      StringIO.new(init)
+    else
+      StringIO.new
+    end
+    return io unless block_given?
+    begin
+      yield io
+    ensure
+      io.close unless io.closed?
+      io.__attach(nil)   # (attached to no core's String: it holds none from now on)
+    end
+  end
+
   # No descriptor and no process: nil, as CRuby's StringIO answers
-  def fileno = nil
-  def pid = nil
+  # (a frozen one raises, as from any call that reads its state: #sync does)
+  def fileno
+    sync
+    nil
+  end
+
+  def pid
+    sync
+    nil
+  end
 
   def fcntl(*)
     raise NotImplementedError, "fcntl() function is unimplemented on this machine"
@@ -182,6 +237,7 @@ class StringIO
       outbuf.replace(s)
       return outbuf
     end
+    sync   # (a frozen StringIO raises ahead of a bad length)
     n = __read_len(maxlen)
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
@@ -201,13 +257,13 @@ class StringIO
   alias sysread readpartial
 
   def read_nonblock(maxlen, outbuf = nil, exception: true)
-    raise FrozenError, "can't modify frozen StringIO" if frozen?
     if maxlen.nil?
       s = read
       return s unless outbuf
       outbuf.replace(s)
       return outbuf
     end
+    sync   # (a frozen StringIO raises ahead of a bad length)
     n = __read_len(maxlen)
     raise IOError, "not opened for reading" if closed_read?
     s = n == 0 ? String.new : read(n)   # a new BINARY String, as CRuby's
@@ -239,6 +295,38 @@ class StringIO
     n
   end
 
+  # The bytes at an offset, leaving the position alone; a given buffer takes
+  # them and is the answer.
+  def pread(len, offset, outbuf = nil)
+    n = __int_arg(len)
+    off = __int_arg(offset)
+    raise ArgumentError, "negative string size (or size too big): #{n}" if n < 0
+    raise IOError, "not opened for reading" if closed_read?
+    return String.new if n == 0
+    raise Errno::EINVAL, "pread: Invalid offset argument: #{off}" if off < 0
+    str = string
+    raise EOFError, "end of file reached" if off >= str.bytesize
+    s = str.byteslice(off, n).b
+    return s if outbuf.nil?
+    outbuf.replace(s)
+    outbuf.force_encoding(Encoding::BINARY)
+  end
+
+  # an Integer argument, through #to_int, else TypeError
+  def __int_arg(v)
+    return v if v.is_a?(Integer)
+    raise TypeError, "no implicit conversion from nil to integer" if v.nil?
+    unless v.respond_to?(:to_int)
+      raise TypeError, "no implicit conversion of #{__type_name(v)} into Integer"
+    end
+    v.to_int
+  end
+
+  # a value's name in a conversion's TypeError: its class, or itself
+  def __type_name(v)
+    v.nil? || v == true || v == false ? v.inspect : v.class.to_s
+  end
+
   # syswrite: write, of one argument (the bytes written)
   def syswrite(s)
     write(s)
@@ -247,6 +335,7 @@ class StringIO
   # The iteration surface, plain Ruby over gets / getc / getbyte. Without a
   # block each answers an Enumerator, as CRuby's does.
   def each_line(sep = $/, limit = nil, chomp: false)
+    raise IOError, "not opened for reading" if closed_read?
     return to_enum(:each_line, sep, limit, chomp: chomp) unless block_given?
     # new locals: the spliced parameters would follow a block that rebinds the
     # variables passed in
@@ -306,6 +395,7 @@ class StringIO
   # of that codepoint, or that byte) back in front of the position, as
   # CRuby's StringIO does; nil pushes nothing. Both answer nil.
   def ungetc(c)
+    raise IOError, "not opened for reading" if closed_read?
     return nil if c.nil?
     if c.is_a?(Integer)
       __ungetbytes(external_encoding == Encoding::BINARY ? c.chr : c.chr(Encoding::UTF_8))
@@ -316,6 +406,7 @@ class StringIO
   end
 
   def ungetbyte(c)
+    raise IOError, "not opened for reading" if closed_read?
     return nil if c.nil?
     if c.is_a?(Integer)
       __ungetbytes((c & 0xff).chr)
@@ -333,8 +424,9 @@ class StringIO
   end
 
   # printf: the formatted String, written; nil, as IO#printf answers
-  def printf(fmt, *args)
-    write(format(fmt, *args))
+  def printf(*args)
+    raise ArgumentError, "too few arguments" if args.empty?
+    write(format(*args))
     nil
   end
 
@@ -345,6 +437,7 @@ class StringIO
 
   # A StringIO is always in sync
   def sync=(v)
+    sync
     v
   end
 
@@ -394,7 +487,6 @@ class StringIO
   # UTF-16/32 Strings: under their marks the StringIO reads BINARY, and a
   # write raises NotImplementedError.
   def set_encoding_by_bom
-    raise FrozenError, "can't modify frozen StringIO: #{inspect}" if frozen?
     return nil if closed_read?
     s = string
     n = s.bytesize
@@ -433,7 +525,7 @@ class StringIO
     elsif args.size == 1 && !args[0].is_a?(String)
       o = args[0]
       o = o.to_strio if !o.is_a?(StringIO) && o.respond_to?(:to_strio)
-      raise TypeError, "can't convert #{args[0].class} into StringIO" unless o.is_a?(StringIO)
+      raise TypeError, "can't convert #{__type_name(args[0])} into StringIO" unless o.is_a?(StringIO)
       __attach(o)
     else
       str = __str_arg(args[0])
@@ -446,6 +538,7 @@ class StringIO
         __reopen(str, sides, (m & File::TRUNC) != 0 ? 1 : 0, (m & File::APPEND) != 0 ? 1 : 0)
       else
         ms = __str_arg(args[1])
+        __check_mode(ms)
         c = ms[0]
         sides = ms.include?("+") ? 0 : (c == "r" ? 2 : 1)
         __reopen(str, sides, c == "w" ? 1 : 0, c == "a" ? 1 : 0)

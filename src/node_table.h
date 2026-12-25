@@ -143,6 +143,8 @@ _Static_assert(sizeof(void *) == 8 ? sizeof(SpNode) == 128 : sizeof(SpNode) <= 1
    `nd->a[]`, which nt_child_next iterates as child node ids). */
 typedef struct { int node; int *files; int n; } LoadCands;
 
+enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2, NT_LOW_MAX = 128 };
+
 #define NT_EDITED_MAX 4096
 typedef struct {
   LoadCands *load_cands; int nload_cands, cload_cands;
@@ -177,12 +179,20 @@ typedef struct {
   /* Bumped only when a local-variable write/target node is created, cloned,
      retyped to/from, renamed, swapped, or truncated. */
   unsigned lvw_ver;
+  /* The part of lvw_ver that touched a node below lvw_mark, the count an
+     index of those nodes covers (lw_sync): appends leave it unchanged. */
+  unsigned lvw_low_ver;
+  int lvw_mark;
   /* Bumped only when a constant-write or class/module header node is created,
      cloned, retyped, renamed, modified, swapped, or truncated, or when an
      existing ConstantReadNode/ConstantPathNode is edited or retyped. Pure
      appends of non-constant/non-class nodes (e.g. desugar splits) leave it
      unchanged. */
   unsigned const_ver;
+  /* Bumped whenever a SymbolNode or StringNode is created, cloned, retyped
+     to/from, reset, string-edited, swapped, or truncated, or on an unnoted
+     version bump. Pure appends/edits of other node kinds leave it unchanged. */
+  unsigned lit_str_ver;
   /* Bumped whenever parent/child edges, node kinds, or node slots below
      cref_mark change (truncation, reparenting, array splice, reset, swap,
      or retype). Pure appends of new nodes >= cref_mark leave it unchanged. */
@@ -191,11 +201,13 @@ typedef struct {
   /* The part of version that a call renamed by nt_node_swap_str or
      nt_node_restore_str bumped (nt_stamp_holds). */
   unsigned rename_version;
-  /* The count the named-call index covers (low_mark) and the ID edited below
-     it since nt_low_watch, or NT_LOW_UNCHANGED / NT_LOW_REBUILD. Appends
-     leave the watch unchanged. */
+  /* The count the named-call index covers (low_mark) and whether an ID below
+     it was edited since nt_low_watch: NT_LOW_UNCHANGED, the last one edited,
+     with each of them in low_ids[0..nlow_ids), or NT_LOW_REBUILD past what
+     the list holds. Appends leave the watch unchanged. */
   int low_mark;
   int low_edited_id;
+  int low_ids[NT_LOW_MAX], nlow_ids;
   /* The count SelfOnlyFacts (call_plan.c) last scanned to (sof_mark, set by
      nt_sof_watch), whether an edit since mutated a CallNode, AliasMethodNode,
      ArgumentsNode, DefNode, or node kind below it (sof_touched), the
@@ -204,6 +216,12 @@ typedef struct {
      the one it set (sof_ren; more than it holds touch the table). */
   int sof_mark;
   unsigned char sof_touched;
+  /* The count the index of the names the program may define (md_pred_defined_in_ast) covers (mdx_mark, set by
+     nt_mdx_watch), and whether an edit since touched a node below it that the index reads: a CallNode, DefNode,
+     AliasMethodNode, UndefNode, ArgumentsNode, ArrayNode, SymbolNode or StringNode, or the table was cut below
+     it (mdx_touched) */
+  int mdx_mark;
+  unsigned char mdx_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -242,6 +260,10 @@ typedef struct {
      in the list too: the reader leaves out what was not there before. */
   int edited[NT_EDITED_MAX];
   int nedited, edited_over;
+  /* The nodes edited since nt_watch_start, each as edited counts it, for one
+     reader that keeps a table over the program (nt_watch_start empties it);
+     watch_over where an edit named no node. Off (watching 0) but there. */
+  int *watched, nwatched, cwatched; unsigned char watching, watch_over;
   /* Per node (node_table.c): where a node appended from orig_lo on came
      from and the pass that appended it (nt_origin), and the scratch
      nt_clone_subtree marks its subtree with (a node is in the clone being
@@ -291,13 +313,15 @@ typedef struct {
   /* the name written for each slot a pass named (nt_slot_name, nt_set_local_name) */
   struct NtSlots *slots;
   /* arena-backed interned symbol table (node_table.c), owned by and freed
-     with the table. sym_cstr[sid] / sym_len[sid] / sym_traits[sid] are mirrored
-     directly here for O(1) inline lookup from SpSymId (0 = none, 1..sym_count). */
+     with the table. sym_cstr[sid] / sym_len[sid] / sym_hash[sid] / sym_traits[sid]
+     are mirrored directly here for O(1) inline lookup from SpSymId (0 = none, 1..sym_count). */
   struct NtSymTable *syms;
   const char *const *sym_cstr;
   const size_t *sym_len;
+  const unsigned *sym_hash;
   const BnTraits *sym_traits;
   int sym_count;
+  uint64_t sym_table_id; /* unique monotonic id of syms (0 when syms == NULL) */
   /* transient per-file Prism constant-id -> SpSymId cache during parse */
   SpSymId *pm_sym_map;
   size_t pm_sym_cap;
@@ -700,6 +724,9 @@ const char *nt_name_written(const char *held);
 SpSymId nt_sym_intern(NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_lookup(const NodeTable *nt, const char *s, size_t len);
 SpSymId nt_sym_find_raw(const NodeTable *nt, const char *s, size_t len);
+/* 1 iff `s` is an arena-owned or pre-seeded symbol pointer of `nt` (immutable
+   for the lifetime of `nt->syms`), given precomputed `hash = sp_strhash(s)`. */
+int nt_sym_is_ptr(const NodeTable *nt, const char *s, unsigned hash);
 static inline const char *nt_sym_cstr(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_cstr[sym] : NULL;
 }
@@ -711,6 +738,9 @@ static inline const char *nt_name_hold(NodeTable *nt, const char *s) {
 }
 static inline size_t nt_sym_len(const NodeTable *nt, SpSymId sym) {
   return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_len[sym] : 0;
+}
+static inline unsigned nt_sym_hash(const NodeTable *nt, SpSymId sym) {
+  return (sym && sym <= (SpSymId)nt->sym_count) ? nt->sym_hash[sym] : 0u;
 }
 static inline SpSymId nt_name_sym(const NodeTable *nt, int id) {
   NT_WORK();
@@ -826,6 +856,9 @@ void nt_node_set_arr(NodeTable *nt, int id, const char *key, const int *ids, int
 /* see NodeTable.edited */
 static inline void nt_edited_reset(NodeTable *nt) { nt->nedited = 0; nt->edited_over = 0; }
 void nt_version_bump_unnoted(NodeTable *nt);
+/* see NodeTable.watched */
+static inline void nt_watch_start(NodeTable *nt) { nt->watching = 1; nt->nwatched = 0; nt->watch_over = 0; }
+void nt_watch_stop(NodeTable *nt);
 /* Point parent's references to child old, in its ref fields and its array
    fields, at with instead. */
 void nt_replace_child(NodeTable *nt, int parent, int old, int with);
@@ -864,11 +897,12 @@ int  nt_new_frozen_str_like(NodeTable *nt, int like, const char *s);
    Such a read is a leaf, so a whole-tree index built before it was appended
    (one that reads no local variable read) is still the index of the table. */
 int  nt_appended_only_local_reads(const NodeTable *nt, int from);
-enum { NT_LOW_UNCHANGED = -1, NT_LOW_REBUILD = -2 };
 /* Start watching the nodes below the count for edits (low_mark, low_edited_id). */
 void nt_low_watch(NodeTable *nt);
 /* Start watching the nodes below the count for SelfOnlyFacts (sof_mark). */
 void nt_sof_watch(NodeTable *nt);
+/* ...and for the index of the names the program may define (mdx_mark). */
+void nt_mdx_watch(NodeTable *nt);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */
@@ -1700,7 +1734,7 @@ NodeTable *sp_parse_snippet_in(const char *src, const SnipFrame *f);
    src/main.c sets them, spinel_parse.c defines them. A string is a path to
    write, or NULL. */
 typedef struct {
-  int debug, line_map, warn_widen, warn_boxed_builtin, check_stores,
+  int debug, line_map, warn_widen, warn_boxed_builtin, warn_conditional_def, check_stores,
       defer_refusals, emit_types_keep_c, strict_rbs, warn_verbose;
   const char *emit_types, *emit_rbs, *emit_symbol_map, *profile_symbol_map,
              *rbs_seed, *eval_path;
@@ -1710,6 +1744,7 @@ extern SpCliOpts g_opt;
 #define g_opt_line_map           (g_opt.line_map)
 #define g_opt_warn_widen         (g_opt.warn_widen)
 #define g_opt_warn_boxed_builtin (g_opt.warn_boxed_builtin)
+#define g_opt_warn_conditional_def (g_opt.warn_conditional_def)
 #define g_opt_check_stores       (g_opt.check_stores)
 #define g_opt_defer_refusals     (g_opt.defer_refusals)
 #define g_opt_emit_types_keep_c  (g_opt.emit_types_keep_c)

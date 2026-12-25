@@ -1,0 +1,12 @@
+[:in_each, false]
+[:in_times, false]
+[:in_index, false]
+[:in_own, false]
+[:constant, false]
+[:singleton, false]
+[:sent_singleton, false]
+[:literal, false]
+1
+4
+5
+2

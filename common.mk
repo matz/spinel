@@ -73,7 +73,7 @@ CFLAGS   = $(OPT) -Wno-all -Wno-unknown-warning-option -Wno-alloc-size-larger-th
 # What src/main.c gives the generated program's own command line beyond
 # the flags above, for the test harness's compile of it: every NULL test
 # kept, so a read the C compiler drops does not make it take nil for set.
-GEN_FLAGS = -fno-delete-null-pointer-checks
+GEN_FLAGS = -fno-delete-null-pointer-checks $(CC_COLD_FLAGS)
 
 # gcc 11 and 12 drop the condition of a call that has to run in some functions
 # with a setjmp (a wrong answer, no warning): -ftree-dce does it, on code that
@@ -83,8 +83,17 @@ ifeq ($(origin CC_DCE_FLAGS),undefined)
   CC_DCE_FLAGS := $(shell echo | $(CC) -dM -E - 2>/dev/null | awk '/__clang__/{c=1} $$2=="__GNUC__"{g=$$3} END{if(!c && (g==11 || g==12)) print "-fno-tree-sra -fno-tree-dce"}')
 endif
 
+# Apple's clang splits cold paths off into functions the linker places after
+# sp_fiber_text_end, where a fault on nil is not raised. src/main.c gives the
+# generated program the same.
+ifeq ($(origin CC_COLD_FLAGS),undefined)
+  CC_COLD_FLAGS := $(shell echo | $(CC) -dM -E - 2>/dev/null | grep -q __apple_build_version__ && $(CC) -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1 && echo -Xclang -fno-split-cold-code)
+endif
+
 # Per-function sections let the linker strip unused bigint/regexp code.
-SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(CC_DCE_FLAGS) $(PLATFORM_FLAGS)
+SEC_FLAGS = -ffunction-sections -fdata-sections $(FP_FLAGS) $(CC_DCE_FLAGS) $(CC_COLD_FLAGS) $(PLATFORM_FLAGS)
+# The same for the wasm and Emscripten compiles, whose compilers are not $(CC).
+CROSS_SEC_FLAGS = $(subst -Xclang -fno-split-cold-code,,$(SEC_FLAGS))
 # The target's word width, asked of the C compiler: 32 or 64. A 32-bit
 # target (`make CC='cc -m32'` on a 64-bit host, or a 32-bit host) gets a
 # 32-bit sp_int (lib/sp_types.h) and two things a Ruby needs there: 64-bit

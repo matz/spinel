@@ -92,7 +92,7 @@ module CextRecord
     raise Refusal, "scanner: unterminated API call"
   end
 
-  SCANNED = %w[rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
+  SCANNED = %w[rb_class_new_instance_kw rb_intern rb_intern2 rb_funcall rb_funcallv rb_apply rb_block_call
                rb_iv_get rb_iv_set rb_ivar_get rb_ivar_set rb_ivar_defined rb_const_get rb_const_get_at rb_eval_string].freeze
   # A name without the @ is a hidden ivar (sqlite3's "-instances"): kept where
   # no Ruby code reads it, so it needs no stub.
@@ -105,6 +105,7 @@ module CextRecord
   def scan(text)
     tokens = source_only(text).scan(TOKEN)
     names = []; arities = []; ivars = []; evals = []; constants = false; computed = false; spread = false
+    constructors = []
     tokens.each_with_index do |t, i|
       raise Refusal, "scanner: inline assembly is outside the recorder subset" if %w[asm __asm __asm__].include?(t)
       raise Refusal, "#{t}: runtime-computed method IDs are unsupported" if DYNAMIC_IDS.include?(t)
@@ -113,6 +114,11 @@ module CextRecord
       raise Refusal, "#{t}: taking an API function address is outside the literal scanner subset" unless tokens[i+1] == "("
       args, = arguments(tokens, i+2)
       case t
+      when "rb_class_new_instance_kw"
+        raise Refusal, "#{t}: expected a literal argument count" unless args.size == 4 && args[0].join.match?(/\A[0-9]+\z/)
+        count = Integer(args[0].join, 10)
+        raise Refusal, "#{t}: too many arguments" if count > 15
+        constructors << count
       when "rb_intern", "rb_intern2"
         raise Refusal, "#{t}: invalid argument count" unless args.length == (t == "rb_intern2" ? 2 : 1)
         value = c_string(args[0], t)
@@ -166,7 +172,7 @@ module CextRecord
     end
     [names.uniq.sort, arities.uniq.sort,
      {"ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constants, "computed_ids" => computed,
-      "spread_sends" => spread}]
+      "spread_sends" => spread, "constructors" => (constructors unless constructors.empty?)}.compact]
   end
 
   def write_atomic(path, bytes)
@@ -336,7 +342,7 @@ module CextRecord
     Dir.mktmpdir("spinel-cext-record-") do |dir|
       flags = ["-std=c11", "-O0", "-DSP_CEXT_RECORDER", "-I#{ROOT}/include", *cflags]
       flags += ["-DSP_THREADS", "-ftls-model=initial-exec"] if threaded
-      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; callable = []
+      objects = []; names = []; arities = []; ivars = []; evals = []; constant_reads = false; computed_ids = false; spread_sends = false; constructors = []; callable = []
       sources.each_with_index do |source, i|
         source = File.expand_path(source)
         raise Refusal, "missing C source #{source}" unless File.file?(source)
@@ -359,6 +365,7 @@ module CextRecord
         ivars.concat(bridge["ivars"]); evals.concat(bridge["evals"])
         constant_reads ||= bridge["constant_reads"]
         computed_ids ||= bridge["computed_ids"]
+        constructors.concat(bridge.fetch("constructors", []))
         spread_sends ||= bridge["spread_sends"]
         command(*compiler, *flags, "-c", source, "-o", obj)
         objects << obj
@@ -438,6 +445,14 @@ module CextRecord
                   "definitions" => events, "literal_ids" => names.uniq.sort,
                   "funcall_arities" => arities.uniq.sort,
                   "ivars" => ivars.uniq.sort, "evals" => evals.uniq.sort, "constant_reads" => constant_reads}
+      manifest["object_allocation"] = true if undefined.include?("rb_obj_alloc")
+      structs = events.select { _1["kind"] == "struct" }
+      unless structs.empty?
+        manifest["definitions"] = name_structs(events)
+        manifest["literal_ids"] |= ["new", "[]"]
+        manifest["funcall_arities"] |= [1, *structs.map { _1["members"].size }]
+      end
+      manifest["constructors"] = constructors.uniq.sort unless constructors.empty?
       manifest["computed_ids"] = true if computed_ids
       manifest["spread_sends"] = true if spread_sends
       ruby = render(manifest)
@@ -454,6 +469,24 @@ module CextRecord
 
   # These internal declarations are artifacts for step 5, not runnable Ruby.
   # String arguments are escaped as Ruby literals; no source text is eval'ed.
+  # A Struct takes the name of the first constant Init binds it to, as in CRuby: the declaration moves to that
+  # constant's place, under that name, and keeps the generated one as the name the bridge asks for. The send
+  # names rb_struct_new and RSTRUCT_GET use are declared with it.
+  def name_structs(definitions)
+    definitions.select { _1["kind"] == "struct" }.each do |struct|
+      anonymous = struct["path"]
+      struct["anonymous"] = anonymous
+      at = definitions.index { _1["kind"] == "constant" && _1["value"] == {"type" => "reference", "value" => anonymous} }
+      next unless at
+      constant = definitions[at]
+      struct["path"] = constant["owner"] == "Object" ? constant["name"] : "#{constant["owner"]}::#{constant["name"]}"
+      struct["constant"] = true
+      definitions[at] = struct
+      definitions.delete_at(definitions.index { _1.equal?(struct) })
+    end
+    definitions
+  end
+
   def render(manifest)
     lines = ["# Generated C extension declarations (compiler bridge required).",
              "__cext_extension(#{manifest['extension'].dump}, #{manifest['init'].dump}, 1)"]
@@ -461,6 +494,7 @@ module CextRecord
       args = case d["kind"]
              when "class" then [d["path"], d["superclass"]]
              when "module" then [d["path"]]
+             when "struct" then [d["path"], d["anonymous"], !!d["constant"], *d["members"]]
              when "reference" then [d["path"]]
              when "method" then d.values_at("owner", "name", "scope", "visibility", "arity", "function")
              when "allocator" then d.values_at("owner", "function")
@@ -489,11 +523,17 @@ module CextRecord
         lines << "__cext_stub(3, #{name.dump}, 0)"
       end
     end
+    # Keep the class-value allocation path reachable even for a class only C builds.
+    lines << '__cext_stub(9, "allocate", 0)' if manifest["object_allocation"]
     manifest.fetch("ivars", []).each do |name|
       lines << "__cext_stub(1, #{name.dump}, 0)"
       lines << "__cext_stub(2, #{name.dump}, 1)"
     end
     manifest.fetch("evals", []).each { |code| lines << "__cext_stub(4, #{code.dump}, 0)" }
+    manifest.fetch("constructors", []).each do |arity|
+      lines << "__cext_stub(8, \"new\", #{arity})" if arity.positive?
+      lines << "__cext_stub(0, \"new\", #{arity})" unless lines.include?("__cext_stub(0, \"new\", #{arity})")
+    end
     if manifest["spread_sends"]
       manifest["literal_ids"].each do |name|
         next if name.start_with?("@") || name.match?(HIDDEN_IVAR)

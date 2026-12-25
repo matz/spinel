@@ -121,9 +121,10 @@ static const char *fx_embed_bytes(const char *path, size_t *len) {
 }
 
 /* realpath(path, NULL): for a path of the libraries in the binary, the
-   path with no "." and ".." when the table has it. */
+   path with no "." and ".." when the table has it. A search asks for many
+   paths that do not exist, and access finds that in one system call. */
 static char *fx_real_path(const char *path) {
-  if (!fx_path_embedded(path)) return realpath(path, NULL);
+  if (!fx_path_embedded(path)) return access(path, F_OK) ? NULL : realpath(path, NULL);
   const char *clean = fx_path_clean(path);
   return fx_embed_find(clean) >= 0 ? strdup(clean) : NULL;
 }
@@ -436,6 +437,7 @@ static const char *fx_parse_in(const char *path, const char *real, char *buf, si
      to 0, so the start goes in after it */
   s->parser.node_id = L.node_ids;
   s->root = pm_parse(&s->parser);
+  if (s->parser.encoding != PM_ENCODING_UTF_8_ENTRY) fx_other_encodings = 1;
   /* the start depends on a field of the parser of prism: stop if a new
      prism counts in another way */
   if (s->root->node_id <= L.node_ids || s->root->node_id > s->parser.node_id) fx_side_broken(s->root->node_id);
@@ -496,11 +498,16 @@ static bool fx_eval_keeps_state(const pm_node_t *n, void *data) {
   int *no = data;
   switch (PM_NODE_TYPE(n)) {
   case PM_DEF_NODE: case PM_CLASS_NODE: case PM_MODULE_NODE: case PM_SINGLETON_CLASS_NODE: case PM_FLIP_FLOP_NODE:
-  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE:
+  case PM_PRE_EXECUTION_NODE: case PM_POST_EXECUTION_NODE: case PM_REGULAR_EXPRESSION_NODE: case PM_MATCH_LAST_LINE_NODE:
     *no = 1;
     break;
   case PM_INTERPOLATED_REGULAR_EXPRESSION_NODE:
+  case PM_INTERPOLATED_MATCH_LAST_LINE_NODE:
     if (PM_NODE_FLAG_P(n, PM_REGULAR_EXPRESSION_FLAGS_ONCE)) *no = 1;
+    break;
+  /* Proc#ruby2_keywords flags the block of one run (fx_r2k_note) */
+  case PM_BLOCK_NODE: case PM_LAMBDA_NODE:
+    if (fx_r2k_block(n)) *no = 1;
     break;
   case PM_CALL_NODE:
     if (!strcmp(sp_sym_to_s(fx_sym(((const pm_call_node_t *)n)->name)), "using")) *no = 1;
@@ -558,6 +565,138 @@ static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
   fx_evals_n++;
 }
 
+/* A yield in the body of a class or a module, with no def between: prism
+   refuses it in a file, and leaves it to the compiler of CRuby in an eval. */
+typedef struct { int in_class; const pm_node_t *at; } FxYieldScan;
+
+/* The branches that a condition can reach, as CRuby's compiler finds them: it leaves the other one out. */
+enum { FX_COND_THEN = 1, FX_COND_ELSE = 2, FX_COND_BOTH = 3 };
+
+/* The same for a value that is computed ahead of the branch, as in parentheses: only one literal, with literals alone
+   before it. nil is not one there. A String is one only when it is frozen, so it counts as none. */
+static int fx_value_cond(const pm_node_t *n) {
+  const pm_statements_node_t *body = NULL;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_FALSE_NODE: return FX_COND_ELSE;
+    case PM_TRUE_NODE: case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_RATIONAL_NODE:
+    case PM_IMAGINARY_NODE: case PM_SOURCE_LINE_NODE: case PM_SOURCE_ENCODING_NODE: return FX_COND_THEN;
+    case PM_BEGIN_NODE: {
+      const pm_begin_node_t *b = (const pm_begin_node_t *)n;
+      if (!b->rescue_clause && !b->else_clause && !b->ensure_clause) body = b->statements;
+      break;
+    }
+    case PM_PARENTHESES_NODE: {
+      const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+      if (b && PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) body = (const pm_statements_node_t *)b;
+      break;
+    }
+    default: break;
+  }
+  if (!body || !body->body.size) return FX_COND_BOTH;
+  for (size_t i = 0; i + 1 < body->body.size; i++)
+    if (!PM_NODE_TYPE_P(body->body.nodes[i], PM_NIL_NODE) && fx_value_cond(body->body.nodes[i]) == FX_COND_BOTH) return FX_COND_BOTH;
+  return fx_value_cond(body->body.nodes[body->body.size - 1]);
+}
+
+static int fx_static_cond(const pm_node_t *n) {
+  switch (PM_NODE_TYPE(n)) {
+    case PM_NIL_NODE: return FX_COND_ELSE;
+    case PM_STRING_NODE: case PM_LAMBDA_NODE: return FX_COND_THEN;
+    /* (both sides are compiled, whatever the left one is) */
+    case PM_AND_NODE:
+      return (fx_static_cond(((const pm_and_node_t *)n)->left) & FX_COND_ELSE) | fx_static_cond(((const pm_and_node_t *)n)->right);
+    case PM_OR_NODE:
+      return (fx_static_cond(((const pm_or_node_t *)n)->left) & FX_COND_THEN) | fx_static_cond(((const pm_or_node_t *)n)->right);
+    default: return fx_value_cond(n);
+  }
+}
+
+static bool fx_class_yield(const pm_node_t *n, void *data);
+/* A yield in the condition itself: the body of a lambda that is one side of it is left out. */
+static void fx_cond_yield(const pm_node_t *n, FxYieldScan *y) {
+  if (PM_NODE_TYPE_P(n, PM_LAMBDA_NODE)) return;
+  if (PM_NODE_TYPE_P(n, PM_AND_NODE)) {
+    fx_cond_yield(((const pm_and_node_t *)n)->left, y);
+    fx_cond_yield(((const pm_and_node_t *)n)->right, y);
+  } else if (PM_NODE_TYPE_P(n, PM_OR_NODE)) {
+    fx_cond_yield(((const pm_or_node_t *)n)->left, y);
+    fx_cond_yield(((const pm_or_node_t *)n)->right, y);
+  } else pm_visit_node(n, fx_class_yield, y);
+}
+
+static bool fx_class_yield(const pm_node_t *n, void *data) {
+  FxYieldScan *y = (FxYieldScan *)data;
+  if (y->at || PM_NODE_TYPE_P(n, PM_DEFINED_NODE)) return false;
+  if (PM_NODE_TYPE_P(n, PM_YIELD_NODE)) {
+    if (y->in_class) y->at = n;
+    return true;
+  }
+  if (PM_NODE_TYPE_P(n, PM_IF_NODE) || PM_NODE_TYPE_P(n, PM_UNLESS_NODE)) {
+    const int is_if = PM_NODE_TYPE_P(n, PM_IF_NODE);
+    const pm_if_node_t *i = (const pm_if_node_t *)n;
+    const pm_unless_node_t *u = (const pm_unless_node_t *)n;
+    const pm_node_t *cond = is_if ? i->predicate : u->predicate;
+    const int c = fx_static_cond(cond);
+    const pm_node_t *then = (const pm_node_t *)(is_if ? i->statements : u->statements);
+    const pm_node_t *other = is_if ? i->subsequent : (const pm_node_t *)u->else_clause;
+    fx_cond_yield(cond, y);
+    if (then && (c & (is_if ? FX_COND_THEN : FX_COND_ELSE))) pm_visit_node(then, fx_class_yield, y);
+    if (other && (c & (is_if ? FX_COND_ELSE : FX_COND_THEN))) pm_visit_node(other, fx_class_yield, y);
+    return false;
+  }
+  /* the superclass, the path and the object of the class are outside of it */
+  const pm_node_t *outer[2] = { NULL, NULL }, *body;
+  int in = 1;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_CLASS_NODE:
+      outer[0] = ((const pm_class_node_t *)n)->constant_path;
+      outer[1] = ((const pm_class_node_t *)n)->superclass;
+      body = ((const pm_class_node_t *)n)->body;
+      break;
+    case PM_MODULE_NODE:
+      outer[0] = ((const pm_module_node_t *)n)->constant_path;
+      body = ((const pm_module_node_t *)n)->body;
+      break;
+    case PM_SINGLETON_CLASS_NODE:
+      outer[0] = ((const pm_singleton_class_node_t *)n)->expression;
+      body = ((const pm_singleton_class_node_t *)n)->body;
+      break;
+    case PM_DEF_NODE:
+      in = 0;
+      outer[0] = ((const pm_def_node_t *)n)->receiver;
+      body = NULL;
+      break;
+    default: return true;
+  }
+  for (int i = 0; i < 2; i++)
+    if (outer[i]) pm_visit_node(outer[i], fx_class_yield, y);
+  const int was = y->in_class;
+  y->in_class = in;
+  if (!in) {
+    const pm_def_node_t *d = (const pm_def_node_t *)n;
+    if (d->parameters) pm_visit_node((const pm_node_t *)d->parameters, fx_class_yield, y);
+    body = d->body;
+  }
+  if (body) pm_visit_node(body, fx_class_yield, y);
+  y->in_class = was;
+  return false;
+}
+
+/* The SyntaxError of code from path, which SyntaxError#path answers */
+static SP_NORETURN void fx_raise_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  SP_GC_ROOT_STR(path);
+  sp_exc_stage_key(sp_box_str_new(sp_str_dup(path)));
+  sp_raise_cls("SyntaxError", err);
+}
+
+/* The same for a load, whose path CRuby has whole, with no "." and "..", unless it is a bare name */
+static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) {
+  SP_GC_ROOT_STR(err);
+  if (path[0] == '/' || path[0] == '~' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) path = sp_file_expand_path(path, NULL);
+  fx_raise_syntax(err, path);
+}
+
 /* Runs the code src in a new scope under the frame under, as a block
    does: it reads and writes the locals of that frame and of the scopes
    around it, and its own new locals stay in it. self, the lexical class
@@ -568,6 +707,8 @@ static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
    chain of the scopes does not grow. */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  SP_GC_ROOT_STR(src);
+  SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   int n = 0;
   for (FxFrame *p = under; p; p = p->parent) n++;
   const pm_constant_id_list_t **scopes = malloc(sizeof *scopes * (size_t)n);
@@ -588,7 +729,23 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
     free(scopes);
     if (err) {
       free(key);
-      sp_raise_cls("SyntaxError", err);
+      fx_raise_syntax(err, path);
+    }
+    if (strstr(src, "yield")) {
+      FxYieldScan y = { 0, NULL };
+      pm_visit_node(s->root, fx_class_yield, &y);
+      if (y.at) {
+        free(key);
+        /* its backtrace is the name of the source alone */
+        const char *msg = sp_sprintf("%s:%d: Invalid yield", path, fx_line(y.at));
+        SP_GC_ROOT_STR(msg);
+        sp_PolyArray *bt = sp_PolyArray_new();
+        SP_GC_ROOT(bt);
+        sp_PolyArray_push(bt, sp_box_str_new(sp_str_dup(path)));
+        sp_RbVal av[3] = { fx_class_box(fx_builtin("SyntaxError")), sp_box_str_new(sp_str_dup(msg)), sp_box_poly_array(bt) }, out;
+        SP_GC_ROOT_RBVAL(av[1]);
+        fx_exc_kernel("raise", 3, av, &out);
+      }
     }
     int no = s->parser.warning_list.size != 0;
     if (!no) pm_visit_node(s->root, fx_eval_keeps_state, &no);
@@ -600,6 +757,7 @@ static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, 
   FX_FRAME(top, &prog->locals, ctx->self, ctx->cref);
   fx_frame_context(&top, ctx);
   top.parent = under;
+  top.eval_top = 1;
   /* a backtrace names the frame of an eval after its method, as CRuby does */
   fx_frame_tag(&top, top.method ? FX_TR_METHOD : FX_TR_TOP, top.method, NULL, NULL, top.self.tag == SP_TAG_CLASS, 0);
   sp_RbVal v = fx_eval_stmts(&top, prog->statements);
@@ -886,6 +1044,36 @@ static int fx_feature_listed(sp_StrArray *feats, const char *real) {
   }
   return 0;
 }
+/* Whether $LOADED_FEATURES has path, as it is or with the extension of a
+   feature when it has none: a program can add a file that is not there. In a
+   directory of $LOAD_PATH, another extension does not count (exact is 0). */
+static int fx_feature_given(const char *path, int exact) {
+#ifdef __APPLE__
+  static const char *const exts[] = { ".rb", ".so", ".o", ".bundle" };   /* (the last is DLEXT) */
+#else
+  static const char *const exts[] = { ".rb", ".so", ".o" };
+#endif
+  const size_t n = sizeof exts / sizeof exts[0];
+  sp_StrArray *feats = sp_get_loaded_features();
+  const int listed = fx_feature_listed(feats, path);
+  if (listed && exact) return 1;
+  const char *dot = strrchr(path, '.');
+  for (size_t i = 0; i < n; i++) if (dot && !strcmp(dot, exts[i])) return listed;
+  for (size_t i = 0; i < n; i++)
+    if (fx_feature_listed(feats, sp_sprintf("%s%s", path, exts[i]))) return 1;
+  return 0;
+}
+/* The same for the name of a library, also in a directory of $LOAD_PATH */
+static int fx_feature_given_lib(const char *name) {
+  if (fx_feature_given(name, 1)) return 1;
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; lp && i < lp->len; i++) {
+    const char *file = sp_StrArray_get(lp, i) ? sp_sprintf("%s/%s", sp_StrArray_get(lp, i), name) : NULL;
+    SP_GC_ROOT_STR(file);
+    if (file && fx_feature_given(file, 0)) return 1;
+  }
+  return 0;
+}
 /* The list as the last lookup read it: its length and its elements. CRuby
    rebuilds its index of the features at a lookup that finds the list
    changed, and on a frozen list the rebuild raises FrozenError. */
@@ -982,7 +1170,7 @@ static int fx_load_once_as(char *real, char *feature, const char *extra, const c
   }
   FxSource *s;
   const char *err = fx_parse(feature ? feature : real, real, buf, len, &s);
-  if (err) sp_raise_cls("SyntaxError", err);
+  if (err) fx_raise_syntax(err, feature ? feature : real);
   s->file = 1;
   s->loaded = 1;
   const int depth = fx_fs()->depth;
@@ -1053,6 +1241,7 @@ static sp_RbVal fx_require(const pm_node_t *n, const char *arg, int rel) {
   size_t plen = strlen(path);
   file = plen > 3 && !strcmp(path + plen - 3, ".rb") ? path : sp_sprintf("%s.rb", path);
   char *real = fx_real_path(file);
+  if (!real && fx_feature_given(path, 1)) return sp_box_bool(0);
   if (!real) {
     /* the message names the path that it tried, with no .rb: as given for
        require, and absolute for require_relative */
@@ -1125,6 +1314,37 @@ static char *fx_load_path_find_as(const char *name, char **feature) {
     }
   }
   return NULL;
+}
+
+/* Whether load can read the file: a directory of the name is passed over. */
+static int fx_load_readable(const char *path) {
+  struct stat st;
+  return !stat(path, &st) && S_ISREG(st.st_mode) && !access(path, R_OK);
+}
+
+/* The file of load(path): a path with no / or ./ at its start is one of a
+   directory of $LOAD_PATH, else of the working directory. The extension is
+   written in it. */
+static const char *fx_load_path_file(const char *path) {
+  if (strlen(path) != sp_str_byte_len(path)) sp_raise_cls("ArgumentError", "string contains null byte");
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) return path;
+  SP_GC_ROOT_STR(path);
+  sp_StrArray *lp = sp_get_load_path();
+  size_t len = strlen(path);
+  while (len > 1 && path[len - 1] == '/') len--;   /* (as File.expand_path has it) */
+  for (sp_int i = 0; i < lp->len; i++) {
+    const char *dir = sp_StrArray_get(lp, i);
+    char *real = dir ? fx_real_path(sp_sprintf("%s/%.*s", dir, (int)len, path)) : NULL;
+    if (!real) continue;
+    if (!fx_load_readable(real)) {
+      free(real);
+      continue;
+    }
+    const char *found = sp_str_dup_external(real);
+    free(real);
+    return found;
+  }
+  return path;
 }
 
 /* The version at the end of the name of a gem directory
@@ -1345,6 +1565,14 @@ static int fx_gem_active_n, fx_gem_active_init;
 static int fx_gem_known(const char *name) {
   for (int i = 0; fx_gem_names[i]; i++)
     if (!strcmp(fx_gem_names[i], name)) return 1;
+  /* the package that Fluxpinel has in place of the gem (lib/sqlite3) */
+  if (!strcmp(name, "sqlite3")) return 1;
+  /* a gem that is on $LOAD_PATH already, from its directory gems/NAME-VERSION */
+  size_t n = strlen(name);
+  sp_StrArray *lp = sp_get_load_path();
+  for (sp_int i = 0; n && lp && i < lp->len; i++)
+    for (const char *p = sp_StrArray_get(lp, i); p && (p = strstr(p, "/gems/")) != NULL; p++)
+      if (!strncmp(p + 6, name, n) && p[6 + n] == '-' && isdigit((unsigned char)p[7 + n])) return 1;
   return 0;
 }
 /* Activates the gem of the name: 1 when it was not active, 0 when it was */
@@ -1439,6 +1667,8 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     if (ran && nl == 7 && !strncmp(name, "strscan", 7)) fx_pkg_exc_consts("StringScanner", (const char *const[]){ "Error", NULL });
     /* json: #to_json on the core classes and Object, which AOT rewrites to the walk (lib/fluxpinel/json.rb) */
     if (ran && nl == 4 && !strncmp(name, "json", 4)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/json.rb"), NULL);
+    /* did_you_mean: DidYouMean::Correctable, which the package leaves out (lib/fluxpinel/did_you_mean.rb) */
+    if (ran && nl == 12 && !strncmp(name, "did_you_mean", 12)) fx_load_once(strdup(FX_LIB_DIR "/fluxpinel/did_you_mean.rb"), NULL);
     if (!ran || pre) return sp_box_bool(0);
     return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
   }
@@ -1479,6 +1709,7 @@ static sp_RbVal fx_require_lib_run(const char *name) {
     }
     return sp_box_bool(0);
   }
+  if (fx_feature_given_lib(name)) return sp_box_bool(0);
   const char *gem = fx_gem_lib_find(name);
   if (gem) {
     fx_strs_push(sp_get_load_path(), gem);
@@ -1500,6 +1731,26 @@ static int fx_feature_running(const char *feat) {
   return 0;
 }
 
+/* The real path of entry i of $LOAD_PATH, or NULL for a directory that does
+   not exist. As CRuby does, the paths are kept until $LOAD_PATH changes; a
+   relative or missing directory is read each time. */
+static const char *fx_load_path_real(sp_StrArray *lp, sp_int i) {
+  static struct { char *dir, *real; } *kept;
+  static sp_int nkept;
+  const char *dir = sp_StrArray_get(lp, i);
+  if (nkept != lp->len || (kept[i].dir && strcmp(kept[i].dir, dir))) {
+    for (sp_int j = 0; j < nkept; j++) { free(kept[j].dir); free(kept[j].real); }
+    free(kept);
+    kept = calloc((size_t)lp->len, sizeof *kept);
+    nkept = lp->len;
+  }
+  if (kept[i].dir && kept[i].real && dir[0] == '/') return kept[i].real;
+  free(kept[i].dir);
+  free(kept[i].real);
+  kept[i].dir = strdup(dir);
+  return kept[i].real = fx_real_path(dir);
+}
+
 /* Whether the file that an autoload names has run, or runs now: its source is loaded.
    A path that is absolute or begins with ./ or ../ names the file; any
    other name is found as require finds it, in $LOAD_PATH. */
@@ -1518,14 +1769,12 @@ static int fx_autoload_provided(const char *path) {
   int rb = nl > 3 && !strcmp(path + nl - 3, ".rb");
   sp_StrArray *lp = sp_get_load_path();
   for (sp_int i = 0; lp && i < lp->len; i++) {
-    const char *dir = sp_StrArray_get(lp, i);
-    if (!dir) continue;
+    if (!sp_StrArray_get(lp, i)) continue;
     /* a directory of $LOAD_PATH is read by its real path, as CRuby does */
-    char *rd = fx_real_path(dir);
+    const char *rd = fx_load_path_real(lp, i);
     if (!rd) continue;
     const char *feat = sp_sprintf("%s/%s%s", rd, path, rb ? "" : ".rb");
     SP_GC_ROOT_STR(feat);
-    free(rd);
     if ((feats && fx_feature_listed(feats, feat)) || fx_feature_running(feat)) return 1;
   }
   return 0;
@@ -1594,17 +1843,17 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   /* the first letter turns away most calls, before a strcmp */
   if (name[0] != '_' && name[0] != 'r' && name[0] != 'l') return 0;
   if (!FX_IS("__dir__") && !FX_IS("require_relative") && !FX_IS("require") && !FX_IS("load")) return 0;
-  if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
+  const FxClass *k = on_kernel ? NULL : fx_class_value(self);   /* (a class has its own methods first) */
+  if (k && fx_find_smethod(k, sp_sym_intern(name))) return 0;
+  if (!on_kernel && (fx_undef_hides(self, sp_sym_intern(name)) || fx_find_method(fx_lookup_class(self), sp_sym_intern(name))))
+    return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);
   /* load(path): the file runs at each call, from the path as given, which
      is relative to the current directory. */
   if (FX_IS("load") && argc == 2 && sp_poly_truthy(argv[1])) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1612,7 +1861,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     char *real = fx_real_path(path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* the wrap is the module given, else a module of its own; self is a copy
        of main that the wrap extends, so a def of the file is callable there */
@@ -1623,10 +1872,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     return 1;
   }
   if (FX_IS("load") && (argc == 1 || (argc == 2 && !sp_poly_truthy(argv[1])))) {
-    if (!fx_is_string(argv[0]))
-      sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String",
-                                           argv[0].tag == SP_TAG_NIL ? "nil" : sp_poly_class_name(argv[0])));
-    const char *path = sp_poly_recv_s(argv[0], name);
+    const char *path = fx_load_path_file(sp_poly_arg_path(argv[0]));
     SP_GC_ROOT_STR(path);
     size_t len;
     char *buf = fx_read_file(path, &len);
@@ -1635,7 +1881,7 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
     if (fx_cext_declarations(buf)) fx_raise_cext(real ? real : strdup(path), buf, path);
     FxSource *s;
     const char *err = fx_parse(strdup(path), real ? real : strdup(path), buf, len, &s);
-    if (err) sp_raise_cls("SyntaxError", err);
+    if (err) fx_raise_load_syntax(err, path);
     s->file = 1;
     /* a load inside a wrapped load keeps the wrap and its self */
     FxClass *inner = fx_wrap_of(self);
@@ -1682,19 +1928,24 @@ static void fx_require_exact(const char *path) {
 
 #undef FX_IS
 
-/* Whether the class or module k is one of a package of spinel or of lib/
-   of Fluxpinel: a native class, or one with a method from those files. */
+/* Whether n is code of a package of spinel or of lib/ of Fluxpinel. */
+static int fx_library_code(const pm_node_t *n) {
+  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
+  const char *path = fx_source_of(n)->real;
+  for (int d = 0; path && d < 3; d++)
+    if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+  return 0;
+}
+
+/* Whether the class or module k is one of those files: a native class, or
+   one with a method from there. */
 static int fx_library_class(const FxClass *k) {
   if (k->native) return 1;
   const FxMethodTable *tables[] = { &k->methods, &k->smethods };
-  static const char *const dirs[] = { FX_PACKAGES_DIR "/", FX_BUILTINS_DIR "/", FX_LIB_DIR "/" };
   for (int t = 0; t < 2; t++)
     for (int i = 0; i < tables[t]->n; i++) {
       const FxMethod *m = tables[t]->items[i];
-      if (m->kind != FX_M_DEF || !m->def) continue;
-      const char *path = fx_source_of(&m->def->base)->real;
-      for (int d = 0; path && d < 3; d++)
-        if (!strncmp(path, dirs[d], strlen(dirs[d]))) return 1;
+      if (m->kind == FX_M_DEF && m->def && fx_library_code(&m->def->base)) return 1;
     }
   return 0;
 }

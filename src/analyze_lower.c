@@ -75,13 +75,13 @@ typedef struct {
    one row. Where a row must come before another, the order is in the
    stage's list (an_phase_desugar_register). */
 static const Lowering lowerings[LW__COUNT] = {
-  [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode },
-    desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a bare `super` in a `define_method` block" },
+  [LW_DEFINE_METHOD_ZSUPER] = { "desugar_define_method_zsuper", 0, { NK_ForwardingSuperNode, NK_SuperNode },
+    desugar_define_method_zsuper_at, desugar_define_method_zsuper_left, "a `super` in a `define_method` block" },
   [LW_SEQ_OPERAND] = { "desugar_seq_operand", 0, { NK_ParenthesesNode, NK_BeginNode },
     desugar_seq_operand_at, desugar_seq_operand_left, "`(f; x).m`, `v = (f; x)`: a sequence its owner evaluates first", NULL, 8 },
-  [LW_CONST_PICKED_VALUE] = { "desugar_const_picked_value", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode },
+  [LW_CONST_PICKED_VALUE] = { "desugar_const_picked_value", 0, { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_CallNode },
     desugar_const_picked_value_at, desugar_const_picked_value_left,
-    "`X = [v, 1][0]`, `X = (1; v)`: a constant written an element picked by a literal" },
+    "`X = [v, 1][0]`, `X = (1; v)`, `define_method(:m, [v, 1][0])`: an element picked by a literal" },
   [LW_SYM_PROC_BLOCK] = { "desugar_sym_proc_block", 0, { NK_BlockArgumentNode },
     desugar_sym_proc_block_at, desugar_sym_proc_block_left,
     "`&:name` block argument -> `{ |_spx| _spx.name }`" },
@@ -102,6 +102,9 @@ static const Lowering lowerings[LW__COUNT] = {
   [LW_CONST_SET_WRITE] = { "desugar_const_set_write", 0, { NK_CallNode },
     desugar_const_set_write_at, desugar_const_set_write_left, "`M.const_set(:N, v)` with a literal name",
     desugar_const_set_write_gate },
+  [LW_TOP_CONST_PATH_WRITE] = { "desugar_top_const_path_write", 0, { NK_ConstantPathWriteNode },
+    desugar_top_const_path_write_at, desugar_top_const_path_write_left, "`::N = v`, `Object::N = v` at the top level",
+    desugar_top_const_path_write_gate },
   [LW_THREAD_START] = { "desugar_thread_start", 0, { NK_CallNode },
     desugar_thread_start_at, desugar_thread_start_left, "`Thread.start`, `Thread.fork`", desugar_thread_start_gate },
   [LW_MARSHAL_RESTORE] = { "desugar_marshal_restore", 0, { NK_CallNode },
@@ -140,7 +143,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_send_class_makers_at, desugar_send_class_makers_left, "`Struct.send(:new, ..)`, `Data.send(:define, ..)`" },
   [LW_CLASS_VALUE_RECORD_BUILDERS] = { "desugar_class_value_record_builders", 0, { NK_CallNode },
     desugar_class_value_record_builders_at, desugar_class_value_record_builders_left,
-    "`v.define(:a)`, `v.new(:a)` on a value that may hold Data or Struct", desugar_class_value_record_builders_gate },
+    "`v.define(:a)`, `v.new(:a)`, `v[a: 1]` on a value that may hold Data, Struct, Class, Module or Hash", desugar_class_value_record_builders_gate },
   [LW_BODY_MIXIN_EACH] = { "desugar_body_mixin_each", 0, { NK_CallNode },
     desugar_body_mixin_each_at, desugar_body_mixin_each_left, "`LIST.each { |m| include m }` in a class body: a list of modules the program writes once" },
   [LW_BODY_SEND_DECL] = { "desugar_body_send_decl", LF_STMT | LF_FRAMES, { NK_NONE },
@@ -327,6 +330,8 @@ static void lower_scratch_reset(LowerCtx *lc) {
      program: the program's names and answers (lower_settle drops them) */
   if (!lc->span) {
     for (int i = 0; i < 5; i++) lc->prog_memo[i] = -1;
+    lc->send_defined[0] = lc->send_defined[1] = 0;
+    lc->send_scanned[0] = lc->send_scanned[1] = 0;
   }
   if (!lc->span) free(lc->ids);   /* a span's are its gate's, kept for the step (span_ids) */
   lc->ids = NULL;

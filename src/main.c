@@ -373,9 +373,50 @@ static int refuse_log_overwrite(const char *path) {
    caller to run the single-unit command, whose diagnostics name the .rb. */
 /* the generated unit's size from which a build splits unasked */
 #define SPLIT_AUTO_BYTES (4L << 20)
+/* ...and from which --jobs=1 cuts it too, its parts compiled one after
+   another: clang -O0 held 15 GB for the 409 MB of an app with aasm whole, and
+   6.6 GB for its largest part of 20 */
+#define SPLIT_ONE_JOB_BYTES (128L << 20)
+#define SPLIT_ONE_JOB_PART (20L << 20)
+/* what cc is allowed for when it compiles a part of about that size: gcc -O2
+   took under 700 MB for one, and grows with the part */
+#define SPLIT_PART_MEMORY (768LL << 20)
+
+/* The machine's memory in bytes, or a container's limit where that is less;
+   0 when neither can be read. */
+static long long sp_driver_memory(void) {
+  long long bytes = 0;
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+  long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+  if (pages > 0 && size > 0) bytes = (long long)pages * size;
+#endif
+#if defined(__linux__)
+  FILE *f = fopen("/sys/fs/cgroup/memory.max", "r");
+  if (f) {
+    long long limit = 0;   /* ("max" where there is none, which reads nothing) */
+    if (fscanf(f, "%lld", &limit) == 1 && limit > 0 && (!bytes || limit < bytes)) bytes = limit;
+    fclose(f);
+  }
+#endif
+  return bytes;
+}
+
+/* How many compiles an unasked split runs at once: one a core, as far as
+   three quarters of the memory go. Eight of gcc on a 100 MB program used to
+   run a machine of 8 GB out of memory, and the single unit tried next needs
+   more than they did. */
+static int split_auto_jobs(void) {
+  long nc = sysconf(_SC_NPROCESSORS_ONLN);
+  int jobs = nc > 16 ? 16 : nc > 1 ? (int)nc : 1;
+  long long fit = sp_driver_memory() / 4 * 3 / SPLIT_PART_MEMORY;
+  /* (at least two, so that the unit is still cut in parts) */
+  if (fit > 0 && fit < jobs) jobs = fit > 2 ? (int)fit : 2;
+  return jobs;
+}
 
 /* --split-parts=M: the parts the split cuts, apart from the compiles that
-   run at once (--jobs); 0 or below --jobs is --jobs. More parts than slots
+   run at once (--jobs); 0 or below --jobs is --jobs, except in a split
+   nobody asked for, whose parts stay near SPLIT_AUTO_BYTES. More parts than slots
    go through the slots as a queue, the biggest first, so the slowest part
    does not run alone at the end of the build (#10325). */
 static int g_split_parts = 0;
@@ -479,6 +520,18 @@ static int cc_split_build(const char *cmd, size_t src_at, size_t src_end,
   return rc;
 }
 
+/* Apple's clang moves a path it thinks unlikely, a write through nil among them, into a `.cold` function, and the
+   linker places those after sp_fiber_text_end, where a fault is not converted. common.mk gives the runtime the
+   same flag. Asked of the compiler: one that does not take the flag is not given it. */
+static int cc_splits_cold(const char *cc_cmd) {
+  static int answer = -1;
+  if (answer >= 0) return answer;
+  char q[1100];
+  snprintf(q, sizeof q, "%s -Xclang -fno-split-cold-code -E -x c /dev/null >/dev/null 2>&1", cc_cmd);
+  answer = system(q) == 0;
+  return answer;
+}
+
 static int cc_is_clang(const char *cc_cmd) {
   static int answer = -1;
   if (answer >= 0) return answer;
@@ -554,6 +607,9 @@ static void usage(void) {
     "              ruby writes by default are always written\n"
     "  --warn-widen  Warn, at the slot, for each parameter or return that\n"
     "              widened to untyped (the boxed slow path)\n"
+    "  --warn-conditional-def  Warn, at the definition, for each method, constant,\n"
+    "              mixin or visibility word that may not run as the program loads\n"
+    "              (under a condition, in a block, in a method body)\n"
     "  --check-stores  Warn, at the store, for each value written raw into a\n"
     "              C slot of another C type (a compiler self-check)\n"
     "  --emit-symbol-map  Dump emitted-symbol -> Ruby-name map as JSON, no binary\n"
@@ -587,9 +643,11 @@ static void usage(void) {
     "  --cc=CMD    C compiler (default: cc)\n"
     "  --jobs=N    compile the generated C as N units in parallel\n"
     "              (default: split only a unit of 4 MB or more, and no wasm32-wasi\n"
-    "              module; --jobs=1 never)\n"
+    "              module, as many at once as cores and memory allow; --jobs=1\n"
+    "              only one of 128 MB or more, its parts one after another)\n"
     "  --split-parts=M  With a split: cut M parts and compile them N at a time,\n"
-    "              the biggest first (default: M = N)\n"
+    "              the biggest first (default: M = N; parts of about 4 MB when\n"
+    "              --jobs is not given, of about 20 MB with --jobs=1)\n"
     "  --incremental  Development build: compile the C in units, reuse the cached\n"
     "              objects of units whose text did not change (not with -S, --emit-*)\n"
     "  --unit-bytes=N[K|M]  With --incremental: the target size of one unit\n"
@@ -1101,17 +1159,21 @@ static int cc_native_build(const char *cmd, const char *pch_cmd, size_t src_at, 
      core is the build (campfire's 10 MB: 77 s whole, 36 s split). A
      wasm32-wasi module splits only when --jobs asks: it was never split
      before, and a module that got slower unasked would say nothing why. */
+  int one_job = cc_jobs == 1;
+  struct stat cst;
   if (cc_jobs == 0) {
-    struct stat cst;
     cc_jobs = 1;
     if (!target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_AUTO_BYTES) {
-      long nc = sysconf(_SC_NPROCESSORS_ONLN);
-      cc_jobs = nc > 16 ? 16 : nc > 1 ? (int)nc : 1;
+      cc_jobs = split_auto_jobs();
+      if (!g_split_parts) g_split_parts = (int)(cst.st_size / SPLIT_AUTO_BYTES);
     }
   }
-  if (cc_jobs > 1)
+  else if (one_job && !g_split_parts && !target_wasi && stat(c_path, &cst) == 0 && cst.st_size >= SPLIT_ONE_JOB_BYTES)
+    g_split_parts = (int)(cst.st_size / SPLIT_ONE_JOB_PART);
+  int split = cc_jobs > 1 || (one_job && g_split_parts > 1);
+  if (split)
     cc_rc = cc_split_build(cmd, src_at, src_end, c_path, cc_jobs);
-  if (cc_rc != 0 && !(cc_jobs > 1 && getenv("SPINEL_SPLIT_STRICT")))
+  if (cc_rc != 0 && !(split && getenv("SPINEL_SPLIT_STRICT")))
     cc_rc = cc_single_unit(cmd, pch_cmd);   /* the single unit, or the fallback */
   return cc_rc;
 }
@@ -1334,7 +1396,7 @@ typedef struct {
   int write_pch;     /* --write-pch: precompile the runtime header for this build's flags (make) */
   int cc_jobs;       /* --jobs=N: compile the C as N units in parallel (#4847); 0 = auto */
   int emit_rbs, emit_types, emit_symbol_map;
-  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, check_stores;
+  int debug, line_map, want_g, profile, warn_widen, warn_boxed_builtin, warn_conditional_def, check_stores;
   /* Accumulated -e source and the program ARGV after the -E boundary. */
   Str eval_src;
   int eval_used;
@@ -1452,6 +1514,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--defer-refusals")) { g_opt_defer_refusals = 1; i++; }
     else if (sp_streq(a, "--warn-widen"))  { o->warn_widen = 1; i++; }
     else if (sp_streq(a, "--warn-boxed-builtin")) { o->warn_boxed_builtin = 1; i++; }
+    else if (sp_streq(a, "--warn-conditional-def")) { o->warn_conditional_def = 1; i++; }
     else if (sp_streq(a, "-w"))            { g_opt_warn_verbose = 1; i++; }
     else if (sp_streq(a, "--check-stores")) { o->check_stores = 1; i++; }
     /* keep every GC root, so a suspected miscompile can be bisected against
@@ -1527,6 +1590,7 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
 #endif
     else if (sp_streq(a, "--check-bop-arity")) { *exit_code = builtin_ops_arity_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--check-bop-callbacks")) { *exit_code = builtin_ops_callbacks_check() ? 1 : 0; return 1; }
+    else if (sp_streq(a, "--check-bop-features")) { *exit_code = builtin_ops_features_check() ? 1 : 0; return 1; }
     else if (sp_streq(a, "--dump-traits"))  { g_dump_traits = 1; i++; }
     else if (sp_streq(a, "--emit-symbol-map")) { o->emit_symbol_map = 1; i++; }
     else if (table_mode_of(a))             { o->dump_ast = table_mode_of(a); i++; }
@@ -1664,6 +1728,8 @@ static int configure_emit_opts(const CliOpts *o, const char *basename, char *emi
   if (o->warn_widen) { g_opt_line_map = 1; g_opt_warn_widen = 1; }
   /* --warn-boxed-builtin places each warning at its call, the same way */
   if (o->warn_boxed_builtin) { g_opt_line_map = 1; g_opt_warn_boxed_builtin = 1; }
+  /* --warn-conditional-def places its warnings by the parser's own positions: the C, and --no-line-map, stay as they are */
+  if (o->warn_conditional_def) g_opt_warn_conditional_def = 1;
   /* --check-stores reports each store at its Ruby line, so it needs them too */
   if (o->check_stores) { g_opt_line_map = 1; g_opt_check_stores = 1; }
   /* A decision key names its site by position: forced the same way. */
@@ -1889,6 +1955,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
      `target.send(method, *arguments, &block)`), each ending the build of
      its unit. Lifted, in clang's own spelling; gcc has no such limit. */
   if (cc_clang) s_add(cmd, "-fbracket-depth=4096 ");
+  if (cc_clang && target_apple && cc_splits_cold(o->cc_cmd)) s_add(cmd, "-Xclang -fno-split-cold-code ");
   /* With #line on, cc reports against the .rb -- but only the LINE is remapped.
      The column is the C one, and a whole Ruby line is emitted as one C line, so
      it routinely lands hundreds of columns past the end of the source line it

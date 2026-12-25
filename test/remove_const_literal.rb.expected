@@ -1,0 +1,46 @@
+1
+[:K, :L, :S]
+"constant"
+true
+1
+nil
+false
+[:L, :S]
+false
+"uninitialized constant M::K"
+:K
+"constant M::K not defined"
+:K
+2
+"constant"
+[:K, :L, :S]
+"strx"
+2
+nil
+nil
+"uninitialized constant M::S"
+:S
+:sym
+nil
+false
+"uninitialized constant X"
+:X
+5
+5
+nil
+2
+:none
+9
+9
+"can't modify frozen Module: F"
+1
+1
+nil
+false
+1
+nil
+2
+nil
+FrozenError
+can't modify frozen Class: Object
+1

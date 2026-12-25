@@ -1,0 +1,12 @@
+0
+[[0, 1], [1, 1], [1, 2], [2, 3], [3, 5]]
+[nil, nil, nil]
+[[1], {a: 1}]
+5
+5
+:done
+[9, 9]..[1, 2, 3]
+false
+false
+"bad value for range"
+1

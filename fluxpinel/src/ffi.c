@@ -25,6 +25,8 @@
 
 #if FX_FFI
 #include <dlfcn.h>
+#include <dirent.h>
+#include <glob.h>
 /* Prefer <ffi.h> when present (e.g. Linux or a Homebrew/custom prefix),
    and fall back to the macOS SDK's <ffi/ffi.h> when none is on the path. */
 #if defined(__has_include)
@@ -285,6 +287,15 @@ static void fx_buf_add(FxBuf *b, const char *s) {
   b->n += len;
 }
 
+/* dir/name, malloc'ed */
+static char *fx_ffi_join(const char *dir, const char *name) {
+  FxBuf b = { 0 };
+  fx_buf_add(&b, dir);
+  fx_buf_add(&b, "/");
+  fx_buf_add(&b, name);
+  return b.p;
+}
+
 /* s in single quotes for /bin/sh */
 static void fx_buf_add_quoted(FxBuf *b, const char *s) {
   fx_buf_add(b, "'");
@@ -488,11 +499,239 @@ static int fx_ffi_sources_build(void) {
 #endif
 }
 
-/* dlsym, after the fragments that wait are compiled when the symbol is
-   not there yet */
+/* A package with C of its own: spin compiles the files of `sources` in the
+   [package] table of its spin.toml. A declaration in a file of a package
+   keeps the directory of its spin.toml. The first call of a function that
+   dlsym does not find compiles the files of the packages that wait, each
+   package into a shared object of the cache of ffi_source. The name of the
+   object is a hash of the command and of the path, the size and the time of
+   each .c and .h file of the package. */
+typedef struct FxFfiPackage {
+  char *dir;
+  int built;
+  struct FxFfiPackage *next;
+} FxFfiPackage;
+
+static FxFfiPackage *fx_ffi_packages;
+
+/* The package of the file that runs, from the nearest spin.toml above it */
+static void fx_ffi_package_note(void) {
+  static const FxSource *last;
+  const FxFrameStack *fs = fx_fs();
+  const pm_node_t *n = NULL;
+  for (int d = fs->depth - 1; d >= 0 && !n; d--) n = fs->tr[d].at ? fs->tr[d].at : fs->tr[d].body;
+  const FxSource *src = n ? fx_source_of(n) : NULL;
+  if (!src || src == last || !src->real || src->real[0] != '/') return;
+  last = src;
+  char *dir = fx_dirname(src->real);
+  for (;;) {
+    char *toml = fx_ffi_join(dir, "spin.toml");
+    int there = !access(toml, R_OK);
+    free(toml);
+    if (there) break;
+    char *up = fx_dirname(dir);
+    int top = !strcmp(up, dir);
+    free(dir);
+    dir = up;
+    if (top) {
+      free(dir);
+      return;
+    }
+  }
+  for (FxFfiPackage *p = fx_ffi_packages; p; p = p->next)
+    if (!strcmp(p->dir, dir)) {
+      free(dir);
+      return;
+    }
+  FxFfiPackage *p = calloc(1, sizeof *p);
+  p->dir = dir;
+  p->next = fx_ffi_packages;
+  fx_ffi_packages = p;
+}
+
+#ifdef FX_KIT_CONF
+/* The files of `sources` in the [package] table of dir/spin.toml */
+static void fx_ffi_package_sources(const char *dir, glob_t *g) {
+  char *toml = fx_ffi_join(dir, "spin.toml");
+  FILE *f = fopen(toml, "r");
+  free(toml);
+  if (!f) return;
+  char *line = NULL;
+  size_t cap = 0;
+  int package = 0, list = 0;
+  while (getline(&line, &cap, f) >= 0) {
+    char *q = line + strspn(line, " \t");
+    if (!list) {
+      if (*q == '[') package = !strncmp(q, "[package]", 9);
+      if (!package || strncmp(q, "sources", 7)) continue;
+      q += 7 + strspn(q + 7, " \t");
+      if (*q++ != '=') continue;
+      list = 1;
+    }
+    for (; *q && *q != '#' && *q != ']'; q++) {
+      if (*q != '"' && *q != '\'') continue;
+      char *end = strchr(q + 1, *q);
+      if (!end) break;
+      *end = 0;
+      char *pattern = fx_ffi_join(dir, q + 1);
+      glob(pattern, g->gl_pathc ? GLOB_APPEND : 0, NULL, g);
+      free(pattern);
+      q = end;
+    }
+    if (*q == ']') break;
+  }
+  free(line);
+  fclose(f);
+}
+
+/* h with the .c and .h files under dir, whatever their order in it */
+static uint64_t fx_ffi_package_hash(uint64_t h, const char *dir) {
+  DIR *d = opendir(dir);
+  uint64_t sum = 0;
+  struct dirent *e;
+  while (d && (e = readdir(d))) {
+    if (e->d_name[0] == '.') continue;
+    char *path = fx_ffi_join(dir, e->d_name);
+    struct stat st;
+    size_t n = strlen(path);
+    if (!lstat(path, &st)) {
+      if (S_ISDIR(st.st_mode)) sum += fx_ffi_package_hash(h, path);
+      else if (n > 2 && path[n - 2] == '.' && (path[n - 1] == 'c' || path[n - 1] == 'h')) {
+#ifdef __APPLE__
+        const long nsec = st.st_mtimespec.tv_nsec;
+#else
+        const long nsec = st.st_mtim.tv_nsec;
+#endif
+        sum += fx_fnv64(fx_fnv64(h, path), sp_sprintf("%lld %lld.%09ld", (long long)st.st_size, (long long)st.st_mtime, nsec));
+      }
+    }
+    free(path);
+  }
+  if (d) closedir(d);
+  return h ^ sum;
+}
+
+/* Whether the file i of g is one of those before it, as with `"one.c", "*.c"`. */
+static int fx_ffi_source_again(const glob_t *g, size_t i) {
+  struct stat a, b;
+  if (stat(g->gl_pathv[i], &a)) return 0;
+  for (size_t j = 0; j < i; j++)
+    if (!stat(g->gl_pathv[j], &b) && a.st_dev == b.st_dev && a.st_ino == b.st_ino) return 1;
+  return 0;
+}
+
+/* Runs cmd with its output in log. */
+static int fx_ffi_run(const char *cmd, const char *log) {
+  FxBuf b = { 0 };
+  fx_buf_add(&b, "{ ");
+  fx_buf_add(&b, cmd);
+  fx_buf_add(&b, "\n} > ");
+  fx_buf_add_quoted(&b, log);
+  fx_buf_add(&b, " 2>&1");
+  int st = system(b.p);
+  free(b.p);
+  return st == 0;
+}
+
+/* Compiles the package in dir and opens the object. Answers 1 when it opened. */
+static int fx_ffi_package_build(const char *dir) {
+  glob_t g = { 0 };
+  fx_ffi_package_sources(dir, &g);
+  if (!g.gl_pathc) {
+    globfree(&g);
+    return 0;
+  }
+  int ok = 0;
+  char *cc = fx_kit_value("cc"), *cflags = fx_kit_value("cflags"), *cache = NULL;
+  if (!cc || !*cc || !cflags) fx_ffi_source_fail(strdup(sp_sprintf("no C compiler in the kit %s to compile %s", FX_KIT_CONF, dir)));
+  else cache = fx_ffi_source_dir();
+  if (cache) {
+    FxBuf cmd = { 0 };
+    fx_buf_add(&cmd, cc);
+    fx_buf_add(&cmd, " -I");
+    fx_buf_add_quoted(&cmd, dir);
+    fx_buf_add(&cmd, " ");
+    fx_buf_add(&cmd, cflags);
+    fx_buf_add(&cmd, " -fPIC -ftls-model=global-dynamic");
+    uint64_t h = fx_fnv64(14695981039346656037ULL, cmd.p);
+#ifdef FX_SPINEL_REV
+    h = fx_fnv64(h, FX_SPINEL_REV);
+#endif
+    for (size_t i = 0; i < g.gl_pathc; i++) h = fx_fnv64(h, g.gl_pathv[i]);
+    h = fx_ffi_package_hash(h, dir);
+    char *base = strdup(sp_sprintf("%s/%016llx", cache, (unsigned long long)h));
+    char *so = strdup(sp_sprintf("%s.so", base)), *log = strdup(sp_sprintf("%s.log", base));
+    if (access(so, R_OK)) {
+      char *tmp = strdup(sp_sprintf("%s.%d.so", base, (int)getpid()));
+      FxBuf all = { 0 }, link = { 0 }, rm = { 0 };
+      fx_buf_add(&link, cc);
+      fx_buf_add(&link, " -shared -o ");
+      fx_buf_add_quoted(&link, tmp);
+#ifdef __APPLE__
+      fx_buf_add(&link, " -undefined dynamic_lookup");
+#endif
+      /* eight compilers at a time; the link fails when an object is not there */
+      for (size_t i = 0; i < g.gl_pathc; i++) {
+        if (fx_ffi_source_again(&g, i)) continue;
+        char *o = strdup(sp_sprintf("%s.%d.%d.o", base, (int)getpid(), (int)i));
+        fx_buf_add(&all, cmd.p);
+        fx_buf_add(&all, " -c ");
+        fx_buf_add_quoted(&all, g.gl_pathv[i]);
+        fx_buf_add(&all, " -o ");
+        fx_buf_add_quoted(&all, o);
+        fx_buf_add(&all, i % 8 == 7 ? " & wait\n" : " &\n");
+        fx_buf_add(&link, " ");
+        fx_buf_add_quoted(&link, o);
+        fx_buf_add(&rm, " ");
+        fx_buf_add_quoted(&rm, o);
+        free(o);
+      }
+      fx_buf_add(&all, "wait\n");
+      fx_buf_add(&all, link.p);
+      fx_buf_add(&all, "\nst=$?\nrm -f");
+      fx_buf_add(&all, rm.p);
+      fx_buf_add(&all, "\n(exit $st)");
+      if (fx_ffi_run(all.p, log) && !rename(tmp, so)) unlink(log);
+      else {
+        unlink(tmp);
+        fx_ffi_source_fail(strdup(sp_sprintf("the C of %s did not compile: %s", dir, log)));
+      }
+      free(all.p), free(link.p), free(rm.p), free(tmp);
+    }
+    if (!access(so, R_OK)) {
+      if (dlopen(so, RTLD_NOW | RTLD_GLOBAL)) ok = 1;
+      else fx_ffi_source_fail(strdup(sp_sprintf("could not open %s: %s", so, dlerror())));
+    }
+    free(cmd.p), free(base), free(so), free(log), free(cache);
+  }
+  free(cc), free(cflags);
+  globfree(&g);
+  if (ok) fx_ffi_source_fail(NULL);
+  return ok;
+}
+#endif
+
+/* Compiles the packages that wait. Answers 1 when an object opened. */
+static int fx_ffi_packages_build(void) {
+  int ok = 0;
+  for (FxFfiPackage *p = fx_ffi_packages; p; p = p->next) {
+    if (p->built) continue;
+    p->built = 1;
+#ifdef FX_KIT_CONF
+    ok |= fx_ffi_package_build(p->dir);
+#else
+    fx_ffi_source_fail(strdup("this binary has no kit to compile the C of a package"));
+#endif
+  }
+  return ok;
+}
+
+/* dlsym, after the fragments and the packages that wait are compiled when
+   the symbol is not there yet */
 static void *fx_ffi_find(const char *name) {
   void *fn = dlsym(RTLD_DEFAULT, name);
   if (!fn && fx_ffi_sources && fx_ffi_sources_build()) fn = dlsym(RTLD_DEFAULT, name);
+  if (!fn && fx_ffi_packages_build()) fn = dlsym(RTLD_DEFAULT, name);
   return fn;
 }
 
@@ -666,6 +905,7 @@ static int fx_native_decl(const char *name, int argc, sp_RbVal *argv) {
 static int fx_ffi_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (strncmp(name, "ffi_", 4) && strncmp(name, "native_", 7)) return 0;
   *out = sp_box_nil();
+  if (FX_IS("ffi_func") || FX_IS("native_func") || FX_IS("native_struct")) fx_ffi_package_note();
   if (FX_IS("ffi_lib")) {
     for (int i = 0; i < argc; i++) fx_ffi_open(sp_poly_recv_s(argv[i], name));
     return 1;
@@ -1143,8 +1383,8 @@ static sp_RbVal fx_native_alloc(const FxFfi *set, FxClass *rc) {
   }
   if (!x) fx_gap(sp_sprintf("allocate of the native class %s", rc->name));
   if (!x->fn) {
-    x->fn = dlsym(RTLD_DEFAULT, x->name);
-    if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("native function %s not found", x->name));
+    x->fn = fx_ffi_find(x->name);
+    if (!x->fn) sp_raise_cls("NotImplementedError", fx_ffi_missing("native function", x->name));
   }
   int nc = 1 + x->nargs;
   FxFfiSlot slots[nc];
@@ -1212,8 +1452,8 @@ static sp_RbVal fx_native_call(const FxFfi *set, sp_RbVal self, int argc, sp_RbV
     sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected %d)", pargc,
                                              set->overloads[0]->nargs));
   if (!x->fn) {
-    x->fn = dlsym(RTLD_DEFAULT, x->name);
-    if (!x->fn) sp_raise_cls("NotImplementedError", sp_sprintf("native function %s not found", x->name));
+    x->fn = fx_ffi_find(x->name);
+    if (!x->fn) sp_raise_cls("NotImplementedError", fx_ffi_missing("native function", x->name));
   }
   /* a :text argument that is no String passes its #to_s, kept here */
   sp_PolyArray *keep = sp_PolyArray_new();

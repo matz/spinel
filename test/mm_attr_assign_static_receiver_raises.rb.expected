@@ -1,0 +1,4 @@
+mm foo= [5]
+after
+mm []= [1, 2]
+done

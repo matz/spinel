@@ -1,0 +1,5 @@
+[:class_eval, "1"]
+[:module_eval, "1"]
+[:eval, "1"]
+NoMethodError
+NoMethodError

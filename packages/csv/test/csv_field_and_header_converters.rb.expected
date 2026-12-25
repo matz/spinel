@@ -1,0 +1,33 @@
+[["Name", "Qty Left", "Price!"], ["foo", 1, 2.5], ["bar", nil, 16]]
+[["Name", "Qty Left", "Price!"], ["foo", 1, 2.5], ["bar", nil, 16]]
+[["Name", "Qty Left", "Price!"], ["foo", 1, 2.5], ["bar", nil, 16]]
+[["NAME", "QTY LEFT", "PRICE!"], ["FOO", "1", "2.5"], ["BAR", nil, "0X10"]]
+[{"Name" => ["foo", 0, 2, "Name"], "Qty Left" => ["1", 1, 2, "Qty Left"], "Price!" => ["2.5", 2, 2, "Price!"]}, {"Name" => ["bar", 0, 3, "Name"], "Qty Left" => [nil, 1, 3, "Qty Left"], "Price!" => ["0x10", 2, 3, "Price!"]}]
+[["Name!", "Qty Left!", "Price!!"], ["foo!", 1, "2.5!"], ["bar!", nil, 16]]
+[["1", "x"]]
+[{name: "foo", qty_left: "1", price: "2.5"}, {name: "bar", qty_left: nil, price: "0x10"}]
+["name", "qty left", "price!"]
+[:Name, :"Qty Left", :Price!]
+["name", "qty-left", "price!"]
+["0:Name", "1:Qty Left", "2:Price!"]
+{a: "1", nil => "2"}
+{a: "1", b: "2"}
+{a: 1, b: 2}
+1
+nil
+[[5, 6, "x"]]
+["A"]
+true
+12
+"z"
+undefined method 'arity' for nil
+{name: "foo", qty_left: 1, price: 2.5}
+{name: "bar", qty_left: nil, price: 16}
+[{"name" => "foo", "qty left" => 1.0, "price!" => 2.5}, {"name" => "bar", "qty left" => nil, "price!" => 16.0}]
+{name: "foo", qty_left: "1", price: "2.5"}
+{name: "<foo>", qty_left: 1, price: "<2.5>"}
+{name: "<bar>", qty_left: nil, price: 16}
+["1@1", "a\nb@1"]
+[]
+["2@3", "c@3"]
+nil

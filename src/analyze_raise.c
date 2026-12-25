@@ -47,6 +47,9 @@ typedef struct {
   /* the program has a visibility edit by a name the run gives (dedit_vis_any): a call from outside may find the
      method closed where the edit ran */
   int vis_rt;
+  /* the program has an undef or a remove by a name the run gives (dedit_undef_any): an instance method may raise
+     NoMethodError at its entry, sp_dedit_check */
+  int undef_rt;
 } RF;
 
 static void rf_add_edge(RF *f, int from, int to) {
@@ -299,6 +302,8 @@ static int rf_class_or_sub_undef_or_closed(RF *f, int id, int k, const char *nm,
   if (k < 0 || k >= c->nclasses || !nm || depth > 128) return 1;
   if (cplan_undefined(c, k, 0, nm)) return 1;
   if (check_vis && cplan_method_vis(c, id, k, nm, 0, NULL) != SP_VIS_PUBLIC) return 1;
+  /* (a word on an inherited method whose entry the run makes: closed once it has run, cplan_forwarding_vis_cond) */
+  if (check_vis && elab_forwarding_cell(c, k, nm, NULL) >= 0) return 1;
   if (f->cls_head) {
     for (int d = f->cls_head[k]; d >= 0; d = f->cls_next[d])
       if (rf_class_or_sub_undef_or_closed(f, id, d, nm, check_vis, depth + 1)) return 1;
@@ -307,7 +312,7 @@ static int rf_class_or_sub_undef_or_closed(RF *f, int id, int k, const char *nm,
   for (int d = 0; d < c->nclasses; d++) {
     if (d == k || !is_descendant(c, d, k)) continue;
     if (cplan_undefined(c, d, 0, nm)) return 1;
-    if (check_vis && cplan_method_vis(c, id, d, nm, 0, NULL) != SP_VIS_PUBLIC) return 1;
+    if (check_vis && (cplan_method_vis(c, id, d, nm, 0, NULL) != SP_VIS_PUBLIC || elab_forwarding_cell(c, d, nm, NULL) >= 0)) return 1;
   }
   return 0;
 }
@@ -336,6 +341,7 @@ static int rf_check_user_target(RF *f, int from_scope, int id, int mi,
   if (mi < 0 || mi >= f->ns) return 1;
   if (f->uses_finalizers) return 1;
   const Scope *m = &c->scopes[mi];
+  if (f->undef_rt && !m->is_cmethod && m->class_id >= 0) return 1;
   if (!m->name || m->def_node < 0 || m->body < 0 || m->entry != ENTRY_NONE ||
       m->versioned || m->is_proc_form || m->is_lowered_yield ||
       m->is_ext_entry || m->is_ext_method || m->ret_rbs_cont ||
@@ -841,6 +847,7 @@ static void rf_collect_env(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   f->vis_rt = dedit_vis_any(c);
+  f->undef_rt = dedit_undef_any(c);
   for (int s = 0; s < f->ns; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->name) continue;

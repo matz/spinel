@@ -1,0 +1,54 @@
+last statement
+modifier
+method rescue
+return
+returned
+ensure
+past the ensure
+next 0
+next 1
+break 1
+break 2
+filled
+outer return
+outer retry
+outer else
+outer return
+outer retry
+outer else
+after 0
+0
+0
+between 2 0
+2
+0
+local before
+"before"
+call 0
+0
+0
+after 0
+0
+0
+between 12 0
+12
+0
+local before
+"before"
+call 0
+0
+0
+0
+1
+2
+2
+"after"
+0
+1
+0
+4
+12
+12
+"after"
+0
+4

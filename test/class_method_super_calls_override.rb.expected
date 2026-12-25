@@ -1,0 +1,26 @@
+["A.bar", "A.foo"]
+["B.foo", "A.foo"]
+["B.bar", "A.bar", "B.foo", "A.foo"]
+"M:e1."
+["A.run", "A.step"]
+["B.run", "A.run", "A.step"]
+["C.run", "B.run", "A.run", "C.step", "A.step"]
+["C.run", "B.run", "A.run", "C.step", "A.step"]
+24
+6
+[:a, [[1], {k: 2}, nil]]
+[:a, [[1], {k: 2}, 3]]
+[:c, [:a, [[1], {k: 2}, 4]]]
+[:c, [:a, [[], {}, nil]]]
+"a2"
+"a2"
+"c2a2"
+"c2a2"
+["C.run", "B.run", "A.run", "C.step2"]
+["C.run", "B.run", "A.run", "C.step2"]
+1
+"1!"
+U
+["A.run", "A.step"]
+["B.run", "A.run", "A.step"]
+["C.run", "B.run", "A.run", "C.step2"]

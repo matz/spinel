@@ -20,14 +20,14 @@ end
 class K
   def im = private_methods(trace(false))
   def self.cm = local_variables
-  attempt("class body") { class_variables }
+  attempt("class body") { local_variables }
 end
 
 attempt("main") { local_variables }
 attempt("instance method") { K.new.im }
 attempt("class method") { K.cm }
 attempt("explicit Integer receiver") { 5.singleton_methods(trace(false)) }
-attempt("builtin class value") { String.instance_methods(trace(false)) }
+attempt("builtin class value") { String.constants(trace(false)) }
 attempt("module value") { Comparable.constants }
 attempt("module function") { Kernel.local_variables }
 attempt("send") { send(:local_variables) }
@@ -143,7 +143,5 @@ attempt("class side of Module") { Class.constants }
 attempt("Module's own") { Module.constants }
 
 # ...and names the class side's own method for a class's own class
-# method: Class.allocate (CRuby answers a class) and Complex.polar with no
-# argument (CRuby's ArgumentError, which the gap stands in for) stay the gap
+# method: Class.allocate (CRuby answers a class) stays the gap
 attempt("Class's own allocate") { Class.allocate }
-attempt("Complex.polar with no argument") { Complex.polar }

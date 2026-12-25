@@ -1,0 +1,41 @@
+1: ArgumentError: binmode specified twice
+2: ArgumentError: textmode specified twice
+3: ArgumentError: both textmode and binmode specified
+4: ArgumentError: both textmode and binmode specified
+5: ArgumentError: both textmode and binmode specified
+6: ArgumentError: both textmode and binmode specified
+7: ArgumentError: encoding specified twice
+8: ArgumentError: encoding specified twice
+9: ArgumentError: encoding specified twice
+10: #<Encoding:BINARY (ASCII-8BIT)>
+11: #<Encoding:UTF-8>
+12: ArgumentError: mode specified twice
+13: ArgumentError: invalid access mode wbt
+14: ArgumentError: invalid access mode q
+16: #<Encoding:UTF-8>
+"example"
+"blahple"
+"5678xle"
+5
+"5678xsx"
+true
+false
+"example"
+""
+false
+false
+true
+"conv"
+true
+""
+"examplex"
+trunc: FrozenError: can't modify frozen String: "example"
+r+: Errno::EACCES: Permission denied
+w: Errno::EACCES: Permission denied
+obj: TypeError: no implicit conversion of Object into String
+args: ArgumentError: wrong number of arguments (given 3, expected 0..2)
+kw: "abcd"
+"SHared"
+"log:x1"
+"t"
+nil

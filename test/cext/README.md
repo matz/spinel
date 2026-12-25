@@ -74,6 +74,11 @@ while bypassing rescues, as documented in
 The compiler bridge, literal eval, VALUE-aware formatting, send dispatch and
 threaded extension execution remain for the later steps.
 
+`rb_struct_define` takes a NULL name only: the class is named by the first
+constant Init binds it to. `rb_struct_new` and `RSTRUCT_GET` send `new` and
+`[]`, which a subclass that redefines them answers. A method, alias, attribute,
+constant or subclass that Init defines on such a class is refused.
+
 Step 4 adds a standalone definition recorder and a versioned manifest plus
 literal Ruby declaration artifacts. See [the recorder contract](../../docs/internals/cext-recorder.md)
 for its restricted initialization API, build command, import/literal checks

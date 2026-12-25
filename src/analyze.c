@@ -5297,10 +5297,29 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
      }.call(r, NAME, *args)
    which calls the method the name has at each walk, as CRuby's Enumerator does. A size block that takes no
    parameter goes on as Enumerator.new's. A program with a to_enum or enum_for of its own keeps the call. */
+/* (a method the program gives a builtin class, `class Array; def none! = []; end`, is named by a literal: a boxed
+   receiver of `v.to_enum(:none!)` has no class to find its helper by, and one that yields nothing has no helper) */
+static int te_builtin_reopen_defines(const NodeTable *nt, const char *m) {
+  if (!m || sp_streq(m, "each")) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *cn = class_def_bare_name(nt, k);
+    if (!cn || !is_builtin_reopen(cn)) continue;
+    int body = nt_ref(nt, k, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 && sp_streq(nt_str(nt, st[i], "name"), m)) return 1;
+  }
+  return 0;
+}
 static int te_name_at_run_time(const NodeTable *nt, int id) {
   int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  if (ac < 1 || nt_safe_nav(nt, id) || nt_int(nt, id, "te_size", 0)) return 0;
-  if (nt_kind(nt, av[0]) == NK_SymbolNode || te_method_name_read(nt, av[0])) return 0;
+  if (ac < 1 || nt_safe_nav(nt, id) || nt_int(nt, id, "te_size", 0) || te_method_name_read(nt, av[0])) return 0;
+  if (nt_kind(nt, av[0]) == NK_SymbolNode) {
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_kind(nt, recv) == NK_ArrayNode || nt_kind(nt, recv) == NK_HashNode ||
+        nt_kind(nt, recv) == NK_StringNode || nt_kind(nt, recv) == NK_IntegerNode ||
+        !te_builtin_reopen_defines(nt, nt_str(nt, av[0], "value"))) return 0;
+  }
   for (int j = 0; j < ac; j++)
     if (nt_kind(nt, av[j]) != NK_SplatNode && nt_is_nonpos_arg_kind(nt_kind(nt, av[j]))) return 0;
   return 1;

@@ -3890,6 +3890,14 @@ int cond_ty_null_is_nil(TyKind t) {
       t == TY_TIME;
 }
 
+/* Does id read a constant the program never defines, or call a method on one
+   (`Gone.at(1).ok?`)? The NameError comes ahead of every call. */
+static int reads_missing_const(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  while (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") >= 0) id = nt_ref(nt, id, "receiver");
+  return nt_is_const_ref_kind(nt_kind(nt, id)) && const_read_raises(c, id);
+}
+
 void emit_cond(Compiler *c, int id, Buf *b) {
   /* A yield whose block, at the site being inlined, ends in a call no class
      answers: the resolution gate lowers that call to its NoMethodError raise
@@ -4016,6 +4024,12 @@ void emit_cond(Compiler *c, int id, Buf *b) {
      keeps for a call it does not expect to run, Rails' `template_exists?`
      behind `super ||`): the test is never read either */
   if ((ty_is_unknown_or_void(t)) && call_never_returns(c, id)) {
+    buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
+  }
+  /* ...and a read of a constant the program never defines, or a call on one
+     (`unless Web::Sock.accept(req)` with its file not required): the
+     NameError comes ahead of the call and of the test */
+  if (ty_is_unknown_or_void(t) && reads_missing_const(c, id)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)"); return;
   }
   /* ...and a call no class answers on a boxed receiver (`if account.work`
@@ -9759,7 +9773,7 @@ static void emit_subjless_cond(Compiler *c, int cond, Buf *b) {
     if (sp_in >= 0) emit_boxed(c, sp_in, b); else buf_puts(b, "sp_box_nil()");
     buf_puts(b, ")");
   }
-  else if (repr_of(c, cond).as_ty == TY_UNKNOWN) emit_expr(c, cond, b);
+  else if (repr_of(c, cond).as_ty == TY_UNKNOWN && !reads_missing_const(c, cond)) emit_expr(c, cond, b);
   else emit_cond(c, cond, b);
   buf_puts(b, ")");
 }

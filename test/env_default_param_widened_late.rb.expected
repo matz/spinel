@@ -1,0 +1,6 @@
+["ZZ_PROXY"]
+true
+[["ZZ_PROXY", "one"], ["ZZ_PROXY", "one"], ["ZZ_PROXY", "one"], {"ZZ_PROXY" => "one"}]
+["ZZ_PROXY", "ZZ_PROXY", "one", "one"]
+[false, true, false, false]
+Predicate

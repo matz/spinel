@@ -16954,8 +16954,8 @@ static int marshal_ivar_type_ok(TyKind t) {
     case TY_SYMBOL: case TY_BIGINT: case TY_POLY: case TY_NIL:
     /* a Rational held by value (DateTime's @sec_fraction) */
     case TY_RATIONAL:
-    /* a Time, by its reference (sp_marshal.c writes it as CRuby's _dump does) */
-    case TY_TIME:
+    /* a Time, by its reference (sp_marshal.c writes it as CRuby's _dump does), and a Regexp */
+    case TY_TIME: case TY_REGEX:
       return 1;
     default:
       /* a nested user object reloads with its real cls_id */
@@ -17028,6 +17028,7 @@ static void emit_marshal_box_ivar_n(Compiler *c, TyKind t, const char *expr, con
     case TY_BIGINT: buf_printf(b, "(%s ? sp_box_bigint(%s) : sp_box_nil())", expr, expr); break;
     case TY_RATIONAL: buf_printf(b, "sp_box_rational(%s)", expr); break;
     case TY_TIME:   buf_printf(b, "(%s ? sp_box_time(%s) : sp_box_nil())", expr, expr); break;
+    case TY_REGEX:  buf_printf(b, "(%s ? sp_box_obj(%s, SP_BUILTIN_REGEX) : sp_box_nil())", expr, expr); break;
     default:        buf_puts(b, "sp_box_nil()"); break;
   }
 }
@@ -17061,6 +17062,11 @@ static void emit_marshal_unbox_ivar(Compiler *c, TyKind t, Buf *b) {
     case TY_BIGINT: buf_puts(b, "(val.tag == SP_TAG_NIL ? NULL : sp_poly_as_bigint(val))"); break;
     case TY_RATIONAL: buf_puts(b, "(val.tag == SP_TAG_NIL ? (sp_Rational){0} : sp_poly_as_rational(val))"); break;
     case TY_TIME:   buf_puts(b, "(val.tag == SP_TAG_OBJ && val.cls_id == SP_BUILTIN_TIME ? (sp_Time *)val.v.p : NULL)"); break;
+    case TY_REGEX:
+      buf_puts(b, "(val.tag == SP_TAG_OBJ && val.cls_id == SP_BUILTIN_REGEX ? (mrb_regexp_pattern *)val.v.p : val.tag == SP_TAG_NIL ? NULL : "
+                  "(sp_raise_cls(\"TypeError\", sp_sprintf(\"%s reached an instance variable typed as a Regexp\", sp_poly_class_name(val))), "
+                  "(mrb_regexp_pattern *)NULL))");
+      break;
     default:        buf_puts(b, "0"); break;
   }
 }
@@ -26270,6 +26276,10 @@ static void emit_regex_section(Compiler *c, Buf *b) {
       "  sp_marshal_v.user_load = sp_mar_user_load;\n"
       "  sp_marshal_v.userdef_has = sp_mar_userdef_has;\n"
       "  sp_marshal_v.userdef_load = sp_mar_userdef_load;\n"
+      "  sp_marshal_v.plain_dump = sp_marv_plain_dump;\n"
+      "  sp_marshal_v.regexp_new = sp_marv_regexp_new;\n"
+      "  sp_marshal_v.plain_new = sp_marv_plain_new;\n"
+      "  sp_marshal_v.plain_set = sp_marv_plain_set;\n"
       "  sp_marshal_v.records = 1;\n"
       "  sp_marshal_v.raise = sp_marv_raise;\n");
     buf_puts(b, "  sp_marshal_v.cls_name = sp_mar_cls_name;\n  sp_marshal_v.cls_of_name = sp_mar_cls_of_name;\n");
@@ -26343,8 +26353,9 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     buf_puts(b, "  sp_obj_with_fn = sp_obj_with;\n");
   /* Runtime regex compiles (Regexp.new, dynamic patterns, and lazy literal
      compilation) raise a catchable RegexpError via sp_raise_cls instead of
-     aborting. Only needed when the program actually uses a regex. */
-  if (g_cgp.uses_regex)
+     aborting. Only needed when the program actually uses a regex, or can
+     load one. */
+  if (g_cgp.uses_regex || g_cgp.uses_marshal)
     buf_puts(b, "  sp_re_set_error_handler(sp_re_default_error_handler);\n");
   buf_puts(b, "}\n\n");
 }

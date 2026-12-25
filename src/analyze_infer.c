@@ -9837,7 +9837,9 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int eci = nt_is_const_ref_kind(nt_kind(nt, recv))
                 ? const_node_class_index(c, recv) : -2;
       int emi = eci >= 0 ? class_any_cmethod_eqq(c, id, -1, eci) : -1;
-      if (emi >= 0 && c->scopes[emi].ret != TY_UNKNOWN) { *out = c->scopes[emi].ret; return 1; }
+      /* (once the rounds settle, one that never gives a value answers none: typed a boolean, its void call was
+         boxed as one and the C did not build) */
+      if (emi >= 0 && (c->scopes[emi].ret != TY_UNKNOWN || !g_infer_optimistic)) { *out = c->scopes[emi].ret; return 1; }
       if (eci == -2 && class_eqq_answers_value(c)) { *out = TY_POLY; return 1; }
     }
     if (argc == 1 && (sp_streq(name, "==") || sp_streq(name, "eql?") || sp_streq(name, "!=") ||
@@ -15471,7 +15473,7 @@ static TyKind super_target_ret(Compiler *c, Scope *s, int mi, int id) {
    Errno): their names into owners and the constant's type into tys, at
    most max; the count. *rt: their one type, or TY_POLY where they differ. */
 static const char *const BUILTIN_CONST_OWNERS[] = { "Errno", "Float", "Math", "Regexp", "Complex", "Encoding", "File",
-                                                     "IO", "Process", NULL };
+                                                     "IO", "Process", "Marshal", NULL };
 /* See compiler.h. */
 const char *builtin_const_owner_at(int i) {
   return i >= 0 && i < (int)(sizeof BUILTIN_CONST_OWNERS / sizeof *BUILTIN_CONST_OWNERS) ? BUILTIN_CONST_OWNERS[i] : NULL;
@@ -15537,7 +15539,7 @@ int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const ch
   if (!nm || strstr(nm, "::")) return 0;
   return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
 }
-enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX };
+enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX, SC_MARSHAL };
 static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPED_CONSTS[] = {
   { SC_FLOAT, "MAX", TY_FLOAT }, { SC_FLOAT, "MIN", TY_FLOAT }, { SC_FLOAT, "EPSILON", TY_FLOAT },
   { SC_FLOAT, "INFINITY", TY_FLOAT }, { SC_FLOAT, "NAN", TY_FLOAT },
@@ -15546,6 +15548,7 @@ static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPE
   { SC_FLOAT, "MAX_10_EXP", TY_INT }, { SC_FLOAT, "MIN_10_EXP", TY_INT },
   { SC_MATH, "PI", TY_FLOAT }, { SC_MATH, "E", TY_FLOAT },
   { SC_COMPLEX, "I", TY_COMPLEX },
+  { SC_MARSHAL, "MAJOR_VERSION", TY_INT }, { SC_MARSHAL, "MINOR_VERSION", TY_INT },
   { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
   { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
   { SC_REGEXP, "NOENCODING", TY_INT },
@@ -15608,6 +15611,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
   else if (par_nm && sp_streq(par_nm, "Float")) grp = SC_FLOAT;
   else if (par_nm && sp_streq(par_nm, "Regexp")) grp = SC_REGEXP;
   else if (par_nm && sp_streq(par_nm, "Complex")) grp = SC_COMPLEX;
+  else if (par_nm && sp_streq(par_nm, "Marshal")) grp = SC_MARSHAL;
   else if (par_nm && sp_streq(par_nm, "Encoding")) {
     if (sp_streq(nm, "UNICODE_VERSION")) return TY_STRING;
     if (encoding_const_name(nm) || sp_streq(nm, "UTF8")) return TY_POLY;

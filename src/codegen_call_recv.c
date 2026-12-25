@@ -7759,6 +7759,20 @@ static int emit_hash_merge_plain(Compiler *c, int id, int recv, int arg, TyKind 
     TyKind mk = obj_container_conv(c, arg, at, "to_hash", &mdef);
     if (mk == rt && mdef >= 0) return emit_typed_merge_copy(c, recv, arg, rt, at_repr, mdef, -1, b);
     if (mk != TY_UNKNOWN) return emit_hash_merge_to_hash_widen(c, recv, arg, mk, mdef, b);
+    /* a #to_hash whose Hash only the run knows merges into a copy, as
+       merge! converts it */
+    if (c->uses_kw_to_hash && merge_arg_dyn_to_hash(c, arg, at) && repr_of(c, id).kind != RK_BOXED) {
+      int td = ++g_tmp, ta = ++g_tmp;
+      buf_printf(b, "({ sp_%sHash *_t%d = sp_%sHash_dup(", hn, td, hn);
+      emit_expr(c, recv, b);
+      buf_printf(b, "); SP_GC_ROOT(_t%d); sp_RbVal _t%d = ", td, ta);
+      emit_boxed(c, arg, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag != SP_TAG_NIL) _t%d = sp_kw_splat_conv(_t%d, 0); "
+                    "if (_t%d.tag == SP_TAG_NIL) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Hash\"); "
+                    "sp_poly_hash_merge_into(sp_box_obj(_t%d, %s), _t%d); _t%d; })",
+                 ta, ta, ta, ta, ta, td, hash_box_cls(rt), ta, td);
+      return 1;
+    }
     /* conv_cls_name_of leaves a Complex and a Rational to the numeric
        slots, which convert them; neither has a #to_hash */
     const char *mcn = at == TY_COMPLEX || at == TY_RATIONAL ? conv_builtin_class_name(at)

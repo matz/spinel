@@ -5303,6 +5303,12 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
    rejected there, so it stays as written */
 static int produce_size_literal(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
+  /* (parentheses answer their last statement, `("a".dup; 3)`: the others run first, as the size does) */
+  if (k == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    return n > 0 && produce_size_literal(nt, st[n - 1]);
+  }
   if (k == NK_IntegerNode || k == NK_NilNode || k == NK_LambdaNode) return 1;
   if (k != NK_ConstantPathNode || !sp_streq(nt_str(nt, v, "name"), "INFINITY")) return 0;
   int f = nt_ref(nt, v, "parent");
@@ -5310,7 +5316,15 @@ static int produce_size_literal(const NodeTable *nt, int v) {
          sp_streq(nt_str(nt, f, "name"), "Float");
 }
 
-/* `produce`, `produce(init)`, each with or without a literal `size:` */
+/* whether the parser spliced builtins/enumerator_produce_size.rb, whose top-level helper converts a size: */
+static int produce_size_conv_spliced(const NodeTable *nt) {
+  const char *target = lower_row_of(LR_PRODUCE_SIZE)->target;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), target)) return 1;
+  return 0;
+}
+
+/* `produce`, `produce(init)`, each with or without a `size:` */
 static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *init_out, int *size_out) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   *has_init = 0; *init_out = -1; *size_out = -1;
@@ -5332,7 +5346,9 @@ static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *i
   int key = nt_ref(nt, el[0], "key"), val = nt_ref(nt, el[0], "value");
   if (key < 0 || val < 0 || nt_kind(nt, key) != NK_SymbolNode) return 0;
   const char *kn = nt_str(nt, key, "value");
-  if (!kn || !sp_streq(kn, "size") || !produce_size_literal(nt, val)) return 0;
+  if (!kn || !sp_streq(kn, "size")) return 0;
+  /* (another value is converted at run time, as CRuby converts it, by the helper the parser spliced) */
+  if (!produce_size_literal(nt, val) && !produce_size_conv_spliced(nt)) return 0;
   *size_out = val;
   return 1;
 }
@@ -5445,6 +5461,8 @@ int desugar_enumerator_produce_at(Compiler *c, LowerCtx *lc, int id) {
     has_init = 1;
     init = nt_call_args(nt, id, &an)[0];
   }
+  if (size_node >= 0 && !produce_size_literal(nt, size_node))
+    size_node = te_call(nt, -1, lower_row_of(LR_PRODUCE_SIZE)->target, te_args1(nt, size_node), -1);
   if (form > 1 && size_node < 0) {
     int flt = nt_new_node(nt, "ConstantPathNode");
     nt_node_set_ref(nt, flt, "parent", -1);
@@ -10314,17 +10332,20 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   if (!arms || narm <= 0) return 0;
   enum { BSD_CAP = 32 };
   int mis[BSD_CAP], n = 0;
-  const char *bos[BSD_CAP];
+  const char *bos[BSD_CAP], *asyms[BSD_CAP];
   for (int k = 0; k < narm; k++) {
     if (!is_method_obj_call(c, arms[k])) return 0;
     int mi = method_obj_target_mi(c, arms[k]);
     const char *bo = bsm_builtin_parent(c, id, mi);
     if (!bo) continue;
+    /* (the name the arm's capture was made by, as the Method's #name answers: an alias's own) */
+    const char *as = method_sym_arg(c, arms[k]);
+    if (!as) as = comp_scope_user_name(&c->scopes[mi]);
     int dup = 0;
-    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi;
+    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi && sp_streq(asyms[i], as);
     if (dup) continue;
     if (n == BSD_CAP) return 0;
-    mis[n] = mi; bos[n] = bo; n++;
+    mis[n] = mi; bos[n] = bo; asyms[n] = as; n++;
   }
   if (!n) return 0;
   /* (the builtin's Method binds the receiver as its type has it: a boxed one would call the program's method again) */
@@ -10347,8 +10368,8 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   for (int i = n - 1; i >= 0; i--) {
     const Scope *m = &c->scopes[mis[i]];
     const char *sym = comp_scope_user_name(m);
-    int s1 = ast_sym(nt, sym), s2 = ast_sym(nt, sym);
-    nt_node_set_str(nt, s1, "unescaped", sym);
+    int s1 = ast_sym(nt, asyms[i]), s2 = ast_sym(nt, sym);
+    nt_node_set_str(nt, s1, "unescaped", asyms[i]);
     nt_node_set_str(nt, s2, "unescaped", sym);
     int same_name = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "name", -1, -1), "==", te_args1(nt, s1), -1);
     int same_owner = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "owner", -1, -1), "==",
@@ -17729,6 +17750,7 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
           else if (kn && sp_streq(kn, "by")) { by_v = nt_ref(nt, els[e], "value"); by_first = to_v < 0; }
           else other = 1;
         }
+        if (sac == 2 && to_v >= 0 && !other) return 0;       /* step(limit, to: T) raises (emit_num_step_bad_step) */
         if (sac == 2 && to_v < 0) to_v = sav[0];   /* step(limit, by: B) */
         if (other && step_kw_unknown(c, nt, id, sargs)) { *changed = 1; return 1; }
         if (!other && by_v >= 0 && (to_v >= 0 || sac == 1)) {
@@ -57296,6 +57318,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
+  desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -57564,6 +57587,7 @@ static void an_phase_desugar_register(Compiler *c) {
      written `v + x` does */
   AN_STEP_V("desugar_const_op_write_value", desugar_const_op_write_value(c));    /* p(X += 1) -> p(X = X + 1) */
   AN_STEP_V("desugar_reopened_op_write", desugar_reopened_op_write(c));          /* v += x with Integer#+ reopened -> v = v + x */
+  AN_STEP_V("desugar_rescue_eqq", desugar_rescue_eqq(c));   /* rescue M, M with its own === -> rescue M === $! */
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
      container per file (analyze_desugar.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));

@@ -9147,7 +9147,7 @@ static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int ind
   int gcl = ++g_tmp;
   emit_indent(b, indent); buf_printf(b, "int _gcb%d = sp_gc_nroots; (void)_gcb%d;\n", gcl, gcl);
   emit_indent(b, indent); buf_puts(b, "sp_exc_check_depth();\n");
-  emit_indent(b, indent); buf_puts(b, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  emit_indent(b, indent); buf_puts(b, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(b, indent); buf_puts(b, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   emit_indent(b, indent + 1); buf_puts(b, "for (;;) {\n");
   /* The frame this loop opened is live for its body: a `return` from inside
@@ -9162,7 +9162,7 @@ static int emit_kernel_loop_stmt(Compiler *c, int id, int block, Buf *b, int ind
   emit_indent(b, indent); buf_puts(b, "}\n");
   emit_indent(b, indent); buf_puts(b, "else {\n");
   emit_indent(b, indent + 1); buf_puts(b, "sp_exc_top--;\n");
-  emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d;\n", gcl);
+  emit_indent(b, indent + 1); buf_printf(b, "sp_gc_nroots = _gcb%d; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n", gcl);
   /* a non-local unwind (throw / valued break) lands here only because this
      frame sits between the thrower and its target -- pass it through, like
      every begin/rescue handler does. */

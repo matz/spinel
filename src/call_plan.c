@@ -10203,11 +10203,12 @@ static int class_receiver_instances(Compiler *c, int id, int r, const char *qm, 
   ct_version_instance_classes(c, r, qm, pres_ask_one, &a);
   return 1;
 }
-/* A respond_to? of a name only the run knows (a plain call, one or two arguments, no literal name) */
+/* A respond_to? of a name only the run knows (a plain call, one or two arguments, no literal name). A block counts for
+   nothing: respond_to? ignores it, and a boxed receiver's call is emitted without a forwarded one (emit_call_body) */
 static int respond_to_runtime_name(Compiler *c, int id) {
   int ac = 0;
   const NodeTable *nt = c->nt;
-  if (nt_kind(nt, id) != NK_CallNode || !is_respond_to_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0) return 0;
+  if (nt_kind(nt, id) != NK_CallNode || !is_respond_to_name(nt_str(nt, id, "name"))) return 0;
   const int *av = call_args(nt, id, &ac);
   return (ac == 1 || ac == 2) && nt_kind(nt, av[0]) != NK_SplatNode && !method_sym_arg(c, id);
 }

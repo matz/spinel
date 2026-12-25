@@ -754,6 +754,7 @@ static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
 
 /* struct.c */
 static const FxClass *fx_record_of(const FxClass *k);
+static void fx_check_super(const FxClass *super);
 static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv);
 static const char *fx_record_inspect(sp_RbVal self);
 static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv,

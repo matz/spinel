@@ -23599,7 +23599,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      is the builtin's: the header reopens it, at the top level or in
      `class Object` */
   if (h->want == LR_NEW && (h->owner == LR_MAIN || h->owner == comp_core_class(c, CORE_OBJECT)) &&
-      (is_builtin_class_name(h->leaf) || is_builtin_module_name(h->leaf)))
+      (is_builtin_class_name(h->leaf) || is_builtin_module_name(h->leaf) || (strstr(h->leaf, "::") && is_builtin_exception_name(h->leaf))))
     h->want = LR_BUILTIN;
   return h->found >= 0 && nt_kind(nt, h->found) == NK_ConstantWriteNode ? h->found : -1;
 }

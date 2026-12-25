@@ -3036,6 +3036,7 @@ void       comp_class_nested(Compiler *c, int k, int encl);   /* class k lies in
 int        comp_class_in_namespace(const Compiler *c, int k);   /* does class k lie inside a class or module other than Object, whose body is the top level's? */
 int comp_toplevel_class_make(Compiler *c);
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name);
+const char *comp_class_sym(const ClassInfo *ci);   /* its name as a part of a C identifier: ClassInfo.name, or c_name where that is a path (`Errno::ENOENT`) */
 int        comp_class_c_name_exists(Compiler *c, const char *name); /* 1 if any class uses class-table key `name` (ClassInfo.name) */
 int        comp_class_c_name_lookup(const Compiler *c, const char *name); /* lowest class index with ClassInfo.name == name, or -1 */
 int        comp_class_mangled_name_exists(Compiler *c, const char *mangled); /* 1 if any class uses mangled C identifier `mangled` (ClassInfo.c_name) */

@@ -2197,7 +2197,7 @@ static int ivar_class_body_slot(Compiler *c, int id, Scope *s, char *out, size_t
   const char *nm = nt_str(c->nt, id, "name");
   int k;
   if (!nm || g_cg.self.class_body_id < 0 || holder_ivar_side(c, id, &k) != IVS_CLASS || k != g_cg.self.class_body_id) return 0;
-  snprintf(out, cap, "civ_%s_%s", c->classes[g_cg.self.class_body_id].name, iv_c(nm + 1));
+  snprintf(out, cap, "civ_%s_%s", comp_class_sym(&c->classes[g_cg.self.class_body_id]), iv_c(nm + 1));
   return 1;
 }
 
@@ -2921,7 +2921,7 @@ static int emit_local_ivar_write_expr(Compiler *c, int id, Buf *b, const NodeTab
     int cls_slot = 0;
     if (cws && cws->is_cmethod && cid2 >= 0) {
       cls_slot = 1;
-      snprintf(ref2e, sizeof ref2e, "civ_%s_%s", c->classes[cid2].name, iv_c(nm + 1));
+      snprintf(ref2e, sizeof ref2e, "civ_%s_%s", comp_class_sym(&c->classes[cid2]), iv_c(nm + 1));
     }
     else if (cid2 < 0 && g_cg.self.ie_class_id >= 0) {
       snprintf(ref2e, sizeof ref2e, "%s%siv_%s", g_cg.self.self, g_cg.self.self_deref, iv_c(nm + 1));
@@ -3264,7 +3264,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       int chk = h.cid >= 0 && cvar_read_checked(c, id, rnm);
       if (holder_static_handle_buf(c, id, &sref)) {
         if (chk) {
-          buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+          buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", comp_class_sym(&c->classes[h.cid]), rnm + 2);
           emit_cvar_name_error(c, holder_cvar_class(c, id, g_cg.self.class_body_id), rnm, b);
           buf_puts(b, "), ");
         }
@@ -3275,7 +3275,7 @@ static int emit_ivar_cvar_gvar_expr(Compiler *c, int id, Buf *b, const NodeTable
       }
       holder_slot_buf(c, &h, &sref);
       if (chk) {
-        buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", c->classes[h.cid].name, rnm + 2);
+        buf_printf(b, "((cvar_%s_%s__set ? (void)0 : ", comp_class_sym(&c->classes[h.cid]), rnm + 2);
         emit_cvar_name_error(c, holder_cvar_class(c, id, g_cg.self.class_body_id), rnm, b);
         buf_puts(b, "), ");
       }
@@ -4863,7 +4863,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       int gcid;
       if (holder_ivar_side(c, v, &gcid) != IVS_CLASS) gcid = -1;
       if (gcid >= 0 && inm && holder_ivar_slot(c, gcid, inm, IVS_CLASS, NULL) && civ_defined_probed(c, inm)) {
-        buf_printf(b, "(civ_%s_%s__set ? ", c->classes[gcid].name, iv_c(inm + 1));
+        buf_printf(b, "(civ_%s_%s__set ? ", comp_class_sym(&c->classes[gcid]), iv_c(inm + 1));
         emit_defined_label(b, "instance-variable"); buf_puts(b, " : NULL)");
         return 1;
       }

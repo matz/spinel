@@ -26877,7 +26877,7 @@ static int bind_raise_params(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int n; const int *av = nt_call_args(nt, id, &n);
   if (n < 2) return 0;
-  if (nt_is_const_ref_kind(nt_kind(nt, av[0]))) {
+  if (nt_is_const_ref_kind(nt_kind(nt, av[0])) && !cplan_raise_const_value(c, av[0])) {
     int ci = key_name(c, av[0]) ? const_node_class_index(c, av[0]) : -1;
     if (ci < 0 || !class_is_exc_subclass(c, ci)) return 0;
     int mi = cplan_hook_target(c, id, ci, "initialize", NULL);

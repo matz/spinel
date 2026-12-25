@@ -1130,6 +1130,13 @@ const char *sp_obj_to_s_fallback(sp_RbVal v)
                     (unsigned long long)(uintptr_t)v.v.p);
 }
 
+/* What interpolation and puts write for v, whose to_s gave s */
+const char *sp_to_s_or_desc(sp_RbVal v, sp_RbVal s)
+{
+  const char *r = sp_strface_b_box(s);
+  return r ? r : sp_obj_to_s_fallback(v);
+}
+
 /* The name a class method `name` of the program's answers for class c, as
    CRuby's NoMethodError text asks the class (a Class.new class whose name
    says "MyClass" is "an instance of MyClass" there, where its to_s stays

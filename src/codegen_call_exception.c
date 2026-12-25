@@ -1169,7 +1169,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
       int first_const = ac > 0 && nt_type(nt, av[0]) &&
                         repr_as_ty(c, av[0]) != TY_STRING &&
                         (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
-                        !raise_const_read_early(c, av[0]);
+                        !raise_const_read_early(c, av[0]) && !cplan_raise_const_value(c, av[0]);
       const char *first_cn = first_const ? exc_const_class_name(c, av[0]) : NULL;
       int first_xc = first_cn ? const_node_match_class_or_named(c, av[0]) : -1;
       TyKind first_ty = ac > 0 && !first_const ? repr_as_ty(c, av[0]) : TY_UNKNOWN;
@@ -1235,7 +1235,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
     if (ac == 0) buf_puts(b, "sp_raise_bare()");
     else if (ac == 1 && nt_type(nt, av[0]) &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
-             !raise_const_read_early(c, av[0]) &&
+             !raise_const_read_early(c, av[0]) && !cplan_raise_const_value(c, av[0]) &&
              /* A String constant is the message, as a String variable is. */
              repr_as_ty(c, av[0]) != TY_STRING &&
              /* a constant holding an exception INSTANCE (`ERR = RuntimeError.new(..)`;
@@ -1313,7 +1313,7 @@ static int emit_op_kernel_raise_call(Compiler *c, const BopCtx *x, Buf *b) {
     else if (ac >= 2 && nt_type(nt, av[0]) &&
              repr_as_ty(c, av[0]) != TY_STRING &&
              (nt_is_const_ref_kind(nt_kind(nt, av[0]))) &&
-             !raise_const_read_early(c, av[0])) {
+             !raise_const_read_early(c, av[0]) && !cplan_raise_const_value(c, av[0])) {
       /* `raise Cls, arg` on a user exception subclass with an initialize is
          `raise Cls.new(arg)`: construct the object so its ivars are set and
          the message comes from the class's initialize/super, then carry it.

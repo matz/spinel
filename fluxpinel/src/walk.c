@@ -4201,6 +4201,7 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
         if (!super || super->is_module)
           sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
                                                super ? "Module" : fx_class_of(sv)->name));
+        fx_check_super(super);
       }
     }
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);

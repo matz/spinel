@@ -92,10 +92,14 @@ CLI_CASES = [
     env: { "HOME" => Dir.tmpdir }, out: /^true\n+\z/ },
   # a syntax and a call that Fluxpinel does not have raise in a session,
   # and stop a program
-  { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "undef :\"a\#{1}\"\n1.succ { 2 }\n1 + 1\n",
+  { args: ["--irb", "-f", "--nocolorize", "--noprompt"], stdin: "undef :\"a\#{1}\"\n[1].member?(1) { 2 }\n1 + 1\n",
     env: { "HOME" => Dir.tmpdir },
-    out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Integer#succ \(NotImplementedError\).*^2\n+\z/m },
-  { args: ["-e", "1.succ { 2 }"], out: /\A\z/, status: 2 },
+    out: /unsupported undef of an interpolated name \(PM_UNDEF_NODE\) \(NotImplementedError\).*unsupported block for the builtin Array#member\? \(NotImplementedError\).*^2\n+\z/m },
+  { args: ["-e", "[1].member?(1) { 2 }"], out: /\A\z/, status: 2 },
+  # a method of the program in Object is ahead of the one of Kernel, and its block is not dropped
+  { args: ["-e", "class Object; def frozen? = yield; end; p 'a'.frozen? { 1 }"], out: /\A\z/, status: 2 },
+  { args: ["-e", "def itself = yield; p 1.itself { 1 }"], out: /\A\z/, status: 2 },
+  { args: ["-e", "class Object; def upcase = yield; end; p 'a'.upcase { 1 }"], out: /\A"A"\n\z/ },
   # a super to a builtin method that Fluxpinel lacks does not reach method_missing
   { args: ["super_unlisted.rb"],
     out: /\Acorrections: super\ninteger_at: super\nnosuch_zzz: super\n\[:hook, :nosuch_zzz\]\n\z/ },

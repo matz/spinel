@@ -11573,7 +11573,8 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
   }
   int tr_canon = -1;
   for (int k = 0; k < nt; k++) if (tnum[k] == tr) tr_canon = canon[k];
-  if (tr_canon < 0 || !decide_node(c->nt, id, "pd-hoist", name)) { free(tnum); free(tdecl); free(canon); return 0; }
+  /* tr < 0: a region of statements, moved into a void function */
+  if ((tr >= 0 && tr_canon < 0) || !decide_node(c->nt, id, "pd-hoist", name)) { free(tnum); free(tdecl); free(canon); return 0; }
   Buf body; memset(&body, 0, sizeof body);
   for (size_t i = 0; i < rn; ) {
     char ch = r[i];
@@ -11641,15 +11642,20 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
     emit_current_line_directive(c, &db);   /* the first site it came from */
     buf_puts(&db, "static ");
     buf_printf(&db, sig.p, pd_fn_name(fn));
-    buf_printf(&db, " { %s }", body.p ? body.p : "");
-    buf_printf(&db, " return _t%d; }\n", tr_canon);
+    buf_printf(&db, " { %s", body.p ? body.p : "");
+    /* a dispatch's region stops inside its switch; statements are whole */
+    if (tr >= 0) buf_printf(&db, " } return _t%d; }\n", tr_canon);
+    else buf_puts(&db, " }\n");
     pd_proto[fn] = pb.p; pd_def[fn] = db.p;
   }
   /* the site: the result temp from the call */
   b->len = from; b->p[from] = 0;
   /* the temp takes the plan's own slot type: its oint where the plan answers one */
-  if (g_pd_ret_ctype) buf_puts(b, g_pd_ret_ctype); else emit_ctype(c, rct, b);
-  buf_printf(b, " _t%d = sp_pd_%s(", tr, pd_fn_name(fn));
+  if (tr >= 0) {
+    if (g_pd_ret_ctype) buf_puts(b, g_pd_ret_ctype); else emit_ctype(c, rct, b);
+    buf_printf(b, " _t%d = ", tr);
+  }
+  buf_printf(b, "sp_pd_%s(", pd_fn_name(fn));
   for (int a = 0; a < np; a++) buf_printf(b, "%s_t%d", a ? ", " : "", pid[a]);
   buf_puts(b, ");");
   free(tnum); free(tdecl); free(canon); free(body.p); free(sig.p); free(key.p);
@@ -11658,6 +11664,15 @@ static int pd_hoist_h(Compiler *c, int id, const char *name, Buf *b, size_t from
 static int pd_hoist(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr, TyKind rct,
                     const int *pid, const TyKind *pty, int np) {
   return pd_hoist_h(c, id, name, b, from, lm, tr, rct, pid, pty, NULL, np);
+}
+/* The refusals a boxed receiver is checked for before its dispatch, one arm a
+   class, written alike at every site of the name: moved out of line, so that
+   K sites on K classes do not write K * K arms. */
+static void pd_hoist_vis(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tv) {
+  const TyKind pty = TY_POLY;
+  g_pd_ret_ctype = "void";
+  pd_hoist_h(c, id, name, b, from, lm, -1, TY_POLY, &tv, &pty, NULL, 1);
+  g_pd_ret_ctype = NULL;
 }
 /* See codegen_internal.h. */
 int pd_hoist_typed(Compiler *c, int id, const char *name, Buf *b, size_t from, unsigned long lm, int tr,
@@ -22031,6 +22046,9 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
   const char *vnm = nt_str(nt, id, "name");
   if (!vnm) return;
   int may_refuse = vis_name_may_refuse(c, vnm);
+  size_t from = b->len;
+  unsigned long lm = g_lm_moves;
+  int arms = 0, movable = 1;
   for (int k = 0; may_refuse && k < c->nclasses; k++) {
     if (!c->classes[k].instantiated || c->classes[k].is_native_class) continue;
     if (plain && nt_kind(nt, vrecv) == NK_SelfNode && cplan_has_method_missing(c, id, k, 0)) continue;
@@ -22070,6 +22088,7 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
       if (undeffed) {
         buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
         buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); } ", tv, vnm, tv);
+        arms++;
         continue;
       }
     }
@@ -22135,13 +22154,16 @@ void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b) {
       buf_puts(b, "if ("); vis_precheck_key(c, k, tv, b);
       /* a protected method's owner below the caller's class: the caller's self may be an instance of it (a
          superclass's method run on a subclass's object), which the run time tells */
-      if (vis == SP_VIS_PROTECTED && plain) emit_protected_self_open(c, id, k, vnm, b);
+      /* (that arm reads the caller's self, which only the site has) */
+      if (vis == SP_VIS_PROTECTED && plain) { emit_protected_self_open(c, id, k, vnm, b); movable = 0; }
+      arms++;
       buf_printf(b, ") { sp_exc_stage_recv(_t%d); sp_raise_cls(\"NoMethodError\", ", tv);
       char tvp[32]; snprintf(tvp, sizeof tvp, "_t%d.v.p", tv);
       if (!anon_class_text(c, k, tvp, head, b)) buf_printf(b, "(&(\"\\xff\" \"%s%s\")[1])", head, vrn);
       buf_puts(b, "); } ");
     }
   }
+  if (movable && arms >= 8) pd_hoist_vis(c, id, vnm, b, from, lm, tv);
   if (plain && nt_kind(nt, vrecv) == NK_SelfNode) return;
   /* a value of a reopened builtin class (Integer, String, true, ...) whose
      reopening declares the name private or protected, keyed as the
@@ -22213,9 +22235,10 @@ int call_on_builtin_class_missing(Compiler *c, int id) {
   if (!rcn && const_node_class_ref(c, recv) == CLASS_REF_NONE &&
       (rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)))
     rcn = nt_str(nt, recv, "name");
-  /* (a captured alias's name ahead of its statement is no builtin's, also on a class with no id: Random) */
-  if (!rcn || (builtin_class_id(rcn) == 0 && !nt_int(nt, id, "cm_alias_early", 0))) return 0;
   int rci = const_node_class_index(c, recv);
+  /* (a captured alias's name ahead of its statement is no builtin's, also on a class with no id: Random;
+     nor is a missing one a reopened Errno::ENOENT's) */
+  if (!rcn || (builtin_class_id(rcn) == 0 && !nt_int(nt, id, "cm_alias_early", 0) && !class_is_exc_reopen(c, rci))) return 0;
   return rci < 0 || call_target(c, id, rci, name, CT_CMETHOD, NULL) < 0;
 }
 
@@ -31237,6 +31260,7 @@ static void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b)
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name,
                             int argc, const int *argv, Buf *b) {
   ClassInfo *cls = &c->classes[ci];
+  cn = comp_class_sym(cls);
   /* the plan's answer: the slot, or no accessor here, or the def or entry
      the call binds to, which the caller's call emits */
   const char *base = NULL;

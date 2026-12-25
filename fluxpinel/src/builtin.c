@@ -1296,6 +1296,7 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   return 1;
 }
 
+static int fx_block_ignored(sp_RbVal recv, const char *name);
 /* Whether a builtin method does not read the block of the call, as in
    CRuby: the call goes on as one with no block. count, index, find_index
    and rindex read their argument and not the block. */
@@ -1526,6 +1527,12 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
   if (blk) {
     if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
+    /* a method that does not read its block, by the table of CRuby's */
+    if (fx_block_ignored(recv, name)) {
+      if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
+      *out = fx_send(recv, name, argc, argv);
+      return 1;
+    }
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method of no builtin, with a hook that takes it */
     if (!fx_object_method_name(name) && fx_find_hook(recv, "method_missing")) return 0;

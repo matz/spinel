@@ -3144,7 +3144,7 @@ void compute_instantiated(Compiler *c, int early) {
       int ran; const int *rav = nt_call_args(nt, id, &ran);
       if (ran >= 1 && rav) {
         NodeKind ak = nt_kind(nt, rav[0]);
-        if (nt_is_const_ref_kind(ak)) {
+        if (nt_is_const_ref_kind(ak) && !const_writes_may_hold_class(c, rav[0])) {
           int ci = const_node_class_index(c, rav[0]);
           if (ci >= 0) c->classes[ci].instantiated = 1;
         }
@@ -34475,20 +34475,25 @@ void dyn_blk_params(Compiler *c, int mi, int k, DynParams *out) {
     int n = g_dyn_blk.bnode[e], b = nt_ref(nt, n, "block");
     const CallPlan p = cplan_user_fresh(c, n);
     if (p.mi >= 0 && p.mi != mi) continue;
-    int hit = p.mi == mi;
+    int hit = p.mi == mi, boxed = 0;
     if (p.mi < 0) {
       int rv = nt_ref(nt, n, "receiver");
-      const char *bn = rv >= 0 ? builtin_class_of_type(comp_ntype(c, rv)) : NULL;
+      TyKind rt = rv >= 0 ? comp_ntype(c, rv) : TY_NIL;
+      const char *bn = rv >= 0 ? builtin_class_of_type(rt) : NULL;
       int ci = c->scopes[mi].class_id;
       if (bn && ci >= 0) { if (!sp_streq(bn, c->classes[ci].name)) continue; hit = 1; }
+      /* (a boxed receiver may run mi: its block's parameter is one more kind, never a reason to know nothing) */
+      else if (rv >= 0 && ci >= 0 && (rt == TY_POLY || rt == TY_UNKNOWN)) hit = boxed = 1;
     }
+    if (hit && nt_kind(nt, b) == NK_BlockNode && nt_ref(nt, b, "parameters") < 0) continue;   /* (reads no slot) */
     const char *pn = hit && nt_kind(nt, b) == NK_BlockNode ? dyn_lit_param_name(c, b, k) : NULL;
     Scope *bs = pn ? comp_scope_of(c, b) : NULL;
     LocalVar *q = bs ? scope_local(bs, pn) : NULL;
+    if (!q && boxed) continue;
     if (!q) { out->unknown = 1; return; }
     int seen = 0;
     for (int t = 0; t < out->n; t++) if (out->ty[t] == q->type) seen = 1;
-    if (seen) continue;
+    if (seen || (boxed && out->n == (int)(sizeof out->ty / sizeof out->ty[0]))) continue;
     if (out->n == (int)(sizeof out->ty / sizeof out->ty[0])) { out->unknown = 1; return; }
     out->ty[out->n++] = q->type;
   }
@@ -56557,6 +56562,7 @@ static void an_phase_desugar_register(Compiler *c) {
      Hash/Array subclass -> `def m(*__fwd_r, &__fwd_b)`, and Forwardable
      `def_delegator(s)` -> forwarding defs, all ahead of class_eval grafting
      so both initial and spliced bodies lower uniformly */
+  AN_STEP_V("desugar_path_exception_reopens", desugar_path_exception_reopens(c));   /* class Errno::ENOENT -> one word, as class KeyError */
   lower_run(c, &lc, LW_DEFINE_METHOD_ZSUPER);   /* define_method(:m) { super } -> define_method(:m) { raise RuntimeError, ... } */
   lower_run(c, &lc, LW_SEQ_OPERAND);   /* (f; x).m -> (f; x.m), v = (f; x) -> f; v = x */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);   /* X = [Foo, 1][0] -> X = Foo, so X names the class to every pass */

@@ -19150,7 +19150,8 @@ static int dsend_vis_block_reader(Compiler *c, int id, int ci, const char *send)
   const int *below = comp_descendants(c, ci, &n);
   for (int i = -1; i < n; i++)
     for (int j = 0; j < 4; j++)
-      if (send_own_in_chain(c, id, i < 0 ? ci : below[i], names[j], 1)) return 1;
+      /* (one that only calls super too: it may take other arguments, or hand the block to a module's) */
+      if (call_target(c, id, i < 0 ? ci : below[i], names[j], CT_CMETHOD, NULL) >= 0) return 1;
   return 0;
 }
 /* `send(v, name) { }` where v holds one of the visibility words: they run no block, and the send without it is the

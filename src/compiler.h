@@ -286,6 +286,8 @@ typedef struct {
   TyKind rbs_decl_type; /* original type declared by an --rbs / inline RBS
                        signature for this parameter, preserved even if
                        param_seed_holds drops rbs_seeded (for --strict-rbs) */
+  TyKind rbs_parsed_type; /* (params) that declaration as written, before a container a subclass
+                       value may reach is taken boxed (seed_slot_type) */
   int oa_seed;      /* (params) a seed's `Array[Class]`: 1 + the class index.
                        Not a pin -- the parameter is a boxed array the seed
                        left unpinned -- but the element evidence
@@ -1090,6 +1092,8 @@ typedef struct {
   char **rbs_orig_ivars;       /* ivars explicitly declared on this class by RBS */
   TyKind *rbs_orig_ivar_types; /* declared TyKinds, kept if a pin drops (--strict-rbs) */
   unsigned char *rbs_orig_ivar_cls; /* 1: the class object's variable; 0: an instance's */
+  TyKind *rbs_orig_ivar_parsed; /* the type as written, before a container a subclass value may
+                                   reach is taken boxed (seed_slot_type): a Hash's is a Hash still */
   int n_rbs_orig_ivars, c_rbs_orig_ivars;
   int ivar_box_held;    /* a box reached one of those container pins while the
                            fixpoint ran and the pin held: the settled types

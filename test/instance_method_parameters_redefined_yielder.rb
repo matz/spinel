@@ -26,3 +26,9 @@ use(b) { |x| p x }
 add = proc { |x| p x + 1 }
 b.flush(4, &add)
 p parameters_of(Buf, name)
+
+# a name a program can spell is the program's
+class Buf
+  def __spinel_reinit(x) = x
+end
+p parameters_of(Buf, %i[__spinel_reinit x][ARGV.size])

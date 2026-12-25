@@ -13940,6 +13940,14 @@ static void emit_proc_required(Compiler *c, Scope *bs, int create, const char *p
     g_cgp.needs_proc_poly_argslot = 1;
     buf_printf(pb, "(argc > %d) ? sp_poly_as_bigint_or_nil(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
   }
+  else if (pt == TY_POLY_ARRAY) {
+    /* A general Array parameter may be handed an Array of another kind (an
+       Integer one, `b.call([7, 8])`), whose pointer in the sp_int slot is
+       no PolyArray: the boxed channel the call publishes says which */
+    char ref[48];
+    g_cgp.needs_proc_poly_argslot = 1;
+    buf_printf(pb, "(argc > %d) ? sp_poly_as_poly_array(%s) : NULL;\n", k, proc_arg_ref(k, ref, sizeof ref));
+  }
   else if (proc_slot_is_ptr(pt)) {
     buf_printf(pb, "(argc > %d) ? (", k); emit_ctype(c, pt, pb);
     buf_printf(pb, ")(uintptr_t)args[%d] : NULL;\n", k);

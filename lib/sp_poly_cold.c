@@ -2662,6 +2662,18 @@ sp_queue *sp_Queue_copy_error(sp_queue *q) {
   return NULL;
 }
 
+/* +v on a frozen boxed String: an unfrozen copy, of the String subclass's
+   class where v is an instance of one (its dup), else a plain String */
+sp_RbVal sp_poly_uplus_copy(sp_RbVal v)
+{
+  if (sp_bsub_dup_hook) {
+    sp_bool handled = FALSE;
+    sp_RbVal r = sp_bsub_dup_hook(v, 0, &handled);
+    if (handled) return r;
+  }
+  return sp_box_obj((void *)sp_String_uplus((sp_String *)v.v.p), SP_BUILTIN_STRBUF);
+}
+
 sp_RbVal sp_poly_dup(sp_RbVal v, int keep_frozen)
 {
   return sp_poly_copy(v, keep_frozen, keep_frozen != 0);
@@ -13186,6 +13198,16 @@ sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
   sp_Enumerator *e = sp_Enumerator_new_from_items(items);
   e->is_chain = TRUE;
   return e;
+}
+
+/* e + other on a boxed Enumerator: the chain of the two, as the typed
+   Enumerator#+ builds it */
+sp_RbVal sp_enum_poly_plus(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_PolyArray *src = sp_PolyArray_new(); SP_GC_ROOT(src);
+  sp_PolyArray_push(src, a);
+  sp_PolyArray_push(src, b);
+  return sp_box_obj((void *)sp_enum_chain_of(sp_box_poly_array(src)), SP_BUILTIN_ENUMERATOR);
 }
 
 /* A Range of numbers against an object of the program's: CRuby's r_cover_p,

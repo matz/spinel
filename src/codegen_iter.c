@@ -8925,6 +8925,8 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
     emit_indent(b, indent);
     buf_printf(b, "lv_%s = ", rename_local(qs[k]));
     if (ty_is_untyped(lvq->type)) buf_puts(b, vx);
+    /* (a parameter the block may set to nil, `i = nil if c`, is held as the oint) */
+    else if (slot_is_oint(lvq)) emit_unbox_nilable_repr(c, repr_of_slot(c, lvq), vx, b);
     else { Repr rq = repr_of_slot(c, lvq); emit_unbox_repr(c, rq, vx, b); }
     buf_puts(b, ";\n");
   }

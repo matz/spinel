@@ -1,0 +1,11 @@
+#<Enumerator: "a".."c":each_with_index>
+#<Enumerator: [1, 2]:each_with_index>
+#<Enumerator: 1.5..2.5:each_with_index>
+[[5, 0], [6, 1]]
+["a", "bb"]
+#<Enumerator: [1, 2]:take_while>
+#<Enumerator: [1, 2]:drop_while>
+[3, 4]
+#<Enumerator: #<Foo>:each_with_index>
+[[1, 0], [2, 1]]
+nil

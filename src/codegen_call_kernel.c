@@ -1106,14 +1106,9 @@ int emit_op_kernel_process(Compiler *c, const BopCtx *x, Buf *b) {
     if (recv >= 0) return 0;
     /* abort raises a rescuable SystemExit(1) after writing the message to
        stderr (#3077) */
-    if (argc >= 1) {
-      TyKind at2 = repr_as_ty(c, argv[0]);
-      buf_puts(b, "({ sp_abort_raise(");
-      if (at2 == TY_STRING) emit_expr(c, argv[0], b);
-      else emit_str_expr(c, argv[0], b);
-      buf_puts(b, "); (sp_int)0; })");
-    }
-    else buf_puts(b, "({ sp_abort_raise((const char *)0); (sp_int)0; })");
+    buf_puts(b, "({ ");
+    emit_abort_call(c, argc >= 1 ? argv[0] : -1, b);
+    buf_puts(b, "; (sp_int)0; })");
     return 1;
 
   default: return 0;
@@ -1662,7 +1657,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       int frame = loop_may_stop(c, id), ind = g_indent + (frame ? 1 : 0);
       if (frame) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_check_depth();\n");
-        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots;\n");
+        emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_rootmark[sp_exc_top] = sp_gc_nroots; sp_rescue_mark[sp_exc_top] = sp_rescue_sp;\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
       }
@@ -1688,7 +1683,7 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
         emit_indent(g_pre, g_indent); buf_puts(g_pre, "else {\n");
         emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_exc_top--;\n");
-        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top];\n");
+        emit_indent(g_pre, g_indent + 1); buf_puts(g_pre, "sp_gc_nroots = sp_exc_rootmark[sp_exc_top]; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n");
         /* a non-local unwind (a break to a scope outside the loop) passes
            through, as in the statement form (codegen_iter.c) */
         emit_indent(g_pre, g_indent + 1);

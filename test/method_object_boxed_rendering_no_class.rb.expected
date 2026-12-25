@@ -1,0 +1,5 @@
+"1"
+:to_s
+#<Method: String(Kernel)#nil?()>
+false
+true

@@ -1,0 +1,8 @@
+[[:max], false]
+[[:max], false]
+[[1, :max], false]
+[[:max], false]
+[:reduce, [:max], true]
+[:reduce, [1, :+], true]
+nil
+nil

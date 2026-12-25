@@ -1013,7 +1013,7 @@ int ver_cell_put_if(Compiler *c, const char *cell, const char *if_cell, int list
 void ver_cells_write(Compiler *c);
 /* The version a lone hook must have reached before it can answer at id.
    Zero when there is no single-definition guard to add. */
-int cplan_hook_definition_cell(Compiler *c, int id, int mi, char cell[32]);
+int cplan_hook_definition_cell(Compiler *c, int id, int mi, int always, char cell[32]);
 /* forgets the versions the calls were answered (Compiler.ver_memo), for a
    fact they read that changed */
 void ver_memo_drop(Compiler *c);
@@ -1204,6 +1204,9 @@ int cplan_implied_target(Compiler *c, int site, int op, int cls, const char *nam
    the method undefined at the site: an undefined `===` raises, an undefined `==` (*via_eq 1) raises for any but
    the same object. The case lowering calls it, and make_yield_proc_forms clones a yielding one it answers. *ml and
    via_eq may be NULL */
+/* The === an object of class cls runs: its class chain's, else one the program
+   gives Object or Kernel. -1: none of the program's. */
+int cplan_eqq_method(Compiler *c, int site, int op, int cls, MethodLookup *ml);
 int cplan_case_eqq_target(Compiler *c, int site, int op, int cls, MethodLookup *ml, int *via_eq);
 /* The scope the display of operand node site (the part, argument or
    receiver a call or interpolation displays, ic_operand_host; -1 for a
@@ -1703,6 +1706,7 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
+int cplan_cls_value_builtin_untaken(Compiler *c, int id, const char *name);
 /* Does this class need the saved constructor rewrite before a call
    on a class value can be retargeted to method_missing? */
 int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name);
@@ -1835,6 +1839,23 @@ int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
 int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_own_eq_name(Compiler *c, const char *name);
+int exc_own_object_call(Compiler *c, int id, const char *name);
+/* What `e.respond_to?(:name)` on a rescued value asks of the program's classes, by the final tables: the classes as C
+   text (`"A", "B", `), NULL for none. Kept by name. */
+typedef struct {
+  char *arms_priv;   /* for each arm of cplan_exc_arms, 1 where include_all alone counts it; NULL where none is so */
+  char *hidden;      /* the classes that make the name private or undefine it, hiding a reopening's method */
+  char *own[2];      /* the classes that have a method of the name: public, and those include_all alone counts */
+  int from;          /* the first top-level statement whose queries find it so (exc_order_from) */
+} ExcRespond;
+/* ...for query id. *held is 0 where a body that touches the name may run after the query: NULL then, but for a name
+   builtins/ gives some exceptions. */
+const ExcRespond *cplan_exc_respond(Compiler *c, int id, const char *name, const CplanExcArm *arms, int n, int *held);
+void exc_order_note(Compiler *c);   /* reads the program as written, ahead of each pass */
+void exc_order_free(Compiler *c);
+void exc_responds_free(Compiler *c);
+int cplan_exc_object_reopened(Compiler *c, int id, int k, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
@@ -1874,6 +1895,8 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc);
    when the call writes into a holder of another hash variant; sets *fresh_out = 1
    and returns the holder's hash TyKind in that case, else sets *fresh_out = 0
    and returns rt. */
+/* Why Hash#compare_by_identity call id on recv (of hash type rt, argc arguments) is not followed, or NULL */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc);
 TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out);
 
 typedef enum {
@@ -2735,6 +2758,8 @@ int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, cons
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */
 int cplan_guard_closed(Compiler *c, int id, int *vis);
+/* Does call id's slot take what nil's method mi (NilClass's or Object's) answers, as its arm writes it? */
+int cplan_nil_object_answer_fits(Compiler *c, int id, int mi);
 int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's method's answer has the call's type */
 /* Is a nil fact's source `why` (nil_fact_why) a nil the program writes --
    a literal, a missing else, a safe navigation, a slot read before its
@@ -3946,6 +3971,8 @@ int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
+/* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */

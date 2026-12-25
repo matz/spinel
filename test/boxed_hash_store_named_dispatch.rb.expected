@@ -1,0 +1,6 @@
+link:b
+link:c
+{room: 3, a: 1}
+{room: 3, b: 1, "late" => 1}
+{bag: 1, "late" => 1}
+{room: 3}

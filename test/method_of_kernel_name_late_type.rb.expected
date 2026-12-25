@@ -1,0 +1,6 @@
+[[:puts, []], [:format, ["a"]], [:rand, 3]]
+[:puts, [1]]
+[:format, []]
+[:puts, [4]]
+"007"
+"sym"

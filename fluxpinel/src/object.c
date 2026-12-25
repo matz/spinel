@@ -129,7 +129,9 @@ static int fx_feature_required(const char *name) {
 
 static int fx_singleton_owner(const FxClass *c, sp_RbVal *out);
 
+static __attribute__((noreturn)) void fx_raise_frozen(sp_RbVal self);
 static void fx_define_method(FxClass *c, FxMethod *m, int singleton) {
+  if (c->frozen) fx_raise_frozen(fx_class_box(c));
   if (!singleton && fx_always_private(m->name)) m->vis = FX_VIS_PRIVATE;
   m->single = singleton != 0;
   fx_table_put(singleton ? &c->smethods : &c->methods, m);
@@ -1240,6 +1242,30 @@ static FxClass *fx_lookup_class(sp_RbVal v) {
   return fx_class_of(v);
 }
 
+static int fx_hook_bsub_cls(sp_RbVal v);
+
+/* Where fx_class_of keeps the class of v, for a value whose tag or class id
+   alone tells it, else NULL. The class stays right: L.builtins only grows,
+   and fx_builtin answers its first class of a name. An instance of a
+   subclass of Array, Hash or String (fx_bsub_tail) is not asked here. */
+static FxClass **fx_class_kept(sp_RbVal v) {
+  static FxClass *kept[7];
+  switch (v.tag) {
+  case SP_TAG_INT: return &kept[0];
+  case SP_TAG_FLT: return &kept[1];
+  case SP_TAG_SYM: return &kept[2];
+  case SP_TAG_NIL: return &kept[3];
+  case SP_TAG_OBJ:
+    if (sp_bsub_cls_fn != fx_hook_bsub_cls) return NULL;   /* a kernel's hook can name a subclass */
+    switch (v.cls_id) {
+    case SP_BUILTIN_POLY_ARRAY: return &kept[4];
+    case SP_BUILTIN_POLY_POLY_HASH: return &kept[5];
+    case SP_BUILTIN_STRBUF: return &kept[6];
+    }
+  }
+  return NULL;
+}
+
 /* The class of any value. An exception names its class, which can be a
    class of the program. */
 static FxClass *fx_class_of(sp_RbVal v) {
@@ -1250,8 +1276,11 @@ static FxClass *fx_class_of(sp_RbVal v) {
   }
   const FxSubTail *sub = fx_bsub_tail(v);
   if (sub) return fx_class_by_id(sub->inst_id);
+  FxClass **kept = fx_class_kept(v);
+  if (kept && *kept) return *kept;
   const char *name = sp_poly_class_name(v);
   FxClass *c = fx_builtin(name);
+  if (kept) *kept = c;
   /* Fluxpinel has no class of an arithmetic sequence: it is an Enumerator */
   if (!c && !strcmp(name, "Enumerator::ArithmeticSequence")) c = fx_builtin("Enumerator");
   if (!c && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_EXCEPTION) {
@@ -1950,6 +1979,10 @@ static void fx_name_nested(FxClass *c) {
 }
 
 static void fx_const_set(FxClass *c, sp_sym name, sp_RbVal v) {
+  if (c->frozen) {
+    SP_GC_ROOT_RBVAL(v);
+    fx_raise_frozen(fx_class_box(c));
+  }
   /* an anonymous class takes the name of the first constant that holds it */
   FxClass *anon = fx_class_value(v);
   /* a temporary name stays until the module of the constant is named */
@@ -2249,7 +2282,7 @@ static sp_RbVal fx_cvar_get(FxClass *c, sp_sym name) {
 
 /* Writes the class variable where an ancestor holds it, else in c. */
 static void fx_cvar_set(FxClass *c, sp_sym name, sp_RbVal v) {
-  if (c->frozen) sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen #<Class:%s>", c->name));
+  if (c->frozen) fx_raise_frozen(fx_class_box(c));
   FxConst *k = fx_cvar_find(c, name, NULL);
   if (k) { k->value = v; return; }
   if (c->ncvars == c->cvars_cap) {
@@ -3119,6 +3152,10 @@ static void fx_ivar_set(sp_RbVal self, sp_sym name, sp_RbVal v) {
                             sp_poly_class_name(self)));
 #endif
   if (fx_timesub_of(self) && sp_gc_is_frozen(self.v.p)) fx_raise_frozen(self);
+  if (self.tag == SP_TAG_CLASS) {
+    const FxClass *k = fx_class_value(self);
+    if (k && k->frozen) fx_raise_frozen(self);
+  }
   sp_RbVal h = fx_ivar_holder(self);
   if (!fx_is_fx_object(h) || fx_is_native_obj(h)) {
     /* a builtin value: the map of the runtime keeps the ivar, and a
@@ -3938,8 +3975,22 @@ static sp_RbVal fx_call1(sp_RbVal r, const char *name, sp_RbVal a) { return fx_s
 static const char *const fx_numeric_names[] = {
   "zero?", "nonzero?", "positive?", "negative?", "integer?", "real?", "real", "imaginary", "imag", "finite?", "infinite?",
   "-@", "+@", "abs", "magnitude", "abs2", "to_int", "conj", "conjugate", "rect", "rectangular", "polar", "arg", "angle",
-  "phase", "div", "%", "modulo", "divmod", "remainder", NULL };
+  "phase", "div", "%", "modulo", "divmod", "remainder", "numerator", "denominator", "fdiv", "quo", "floor", "ceil",
+  "round", "truncate", "step", NULL };
 
+/* The Float or the Rational that r converts to, as rb_Float and
+   rb_convert_type raise. */
+static sp_RbVal fx_numeric_to(sp_RbVal r, const char *meth, const char *cls) {
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal x;
+  if (!fx_check_funcall(r, meth, 0, NULL, &x)) sp_raise_cls("TypeError", sp_sprintf("can't convert %s into %s", fx_class_of(r)->name, cls));
+  if (strcmp(sp_poly_class_name(x), cls))
+    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to %s (%s#%s gives %s)", fx_class_of(r)->name, cls,
+                                         fx_class_of(r)->name, meth, sp_poly_class_name(x)));
+  return x;
+}
+
+static int fx_num_prec(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 /* The methods of Numeric on an object of a subclass that the program
    writes, by the operators of the object, as CRuby's Numeric calls them. */
 static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
@@ -3948,6 +3999,27 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   if (!hit || !fx_is_numeric_obj(r)) return 0;
   const sp_RbVal zero = sp_box_int(0);
   SP_GC_ROOT_RBVAL(r);
+  if (!strcmp(name, "step")) return 0;   /* (src/prelude.rb has it) */
+  /* those of the Float, or of the Rational, that the object converts to */
+  if (!strcmp(name, "floor") || !strcmp(name, "ceil") || !strcmp(name, "round") || !strcmp(name, "truncate")) {
+    const void *kw = L.kwhash;
+    sp_RbVal x = fx_numeric_to(r, "to_f", "Float");
+    L.kwhash = kw;   /* (half: of round) */
+    if (!argc && name[0] == 'f') *out = sp_poly_floor(x);
+    else if (!argc && name[0] == 'c') *out = sp_poly_ceil(x);
+    else return fx_num_prec(x, name, argc, argv, out);
+    return 1;
+  }
+  if (!strcmp(name, "numerator") || !strcmp(name, "denominator") || !strcmp(name, "fdiv") || !strcmp(name, "quo")) {
+    const int two = name[0] == 'f' || name[0] == 'q';
+    if (argc != two) fx_arity_error(argc, two, 0, 0);
+    if (name[0] == 'q' && argv[0].tag == SP_TAG_FLT) { *out = fx_call1(r, "fdiv", argv[0]); return 1; }
+    sp_RbVal x = name[0] == 'f' ? fx_numeric_to(r, "to_f", "Float")
+               : two ? fx_numeric_to(r, "to_r", "Rational") : fx_send(r, "to_r", 0, NULL);
+    SP_GC_ROOT_RBVAL(x);
+    *out = two ? fx_call1(x, "/", argv[0]) : fx_send(x, name, 0, NULL);
+    return 1;
+  }
   int want = !strcmp(name, "div") || !strcmp(name, "%") || !strcmp(name, "modulo") || !strcmp(name, "divmod") || !strcmp(name, "remainder");
   if (argc != want) fx_arity_error(argc, want, 0, 0);
 #define FX_N(s) (!strcmp(name, (s)))
@@ -5021,10 +5093,25 @@ static FxMethod *fx_module_copy(FxClass *k, const FxMethod *m) {
   return c;
 }
 
+/* Whether the call changes the class or module that it is made on, which a frozen one refuses. */
+static int fx_class_changes(const char *name, int argc) {
+  static const char *const names[] = { "define_method", "attr", "attr_reader", "attr_writer", "attr_accessor", "alias_method",
+    "undef_method", "remove_method", "private", "public", "protected", "module_function", "private_class_method",
+    "public_class_method", "remove_const", "const_set", "class_variable_set", "remove_class_variable", "autoload", NULL };
+  for (int i = 0; argc && names[i]; i++)
+    if (!strcmp(name, names[i])) return 1;
+  return 0;
+}
+
 static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
                            const FxBlock *blk, sp_RbVal *out) {
   FxClass *k = fx_class_value(r);
   if (!k) return 0;
+  if (SP_UNLIKELY(k->frozen) && fx_class_changes(name, argc) && (k->is_module || strcmp(name, "module_function"))) {
+    if (!strstr(name, "_class_method")) fx_raise_frozen(r);
+    sp_exc_stage_recv(fx_class_box(fx_meta_of(k)));
+    sp_raise_cls("FrozenError", sp_sprintf("can't modify frozen Class: #<Class:%s>", k->name));
+  }
   if (argc == 0 && !blk && !strcmp(name, "singleton_class")) { *out = fx_class_box(fx_meta_of(k)); return 1; }
   if (argc == 0 && !strcmp(name, "singleton_class?")) { *out = sp_box_bool(k->singleton); return 1; }
   if (!k->is_module && !strcmp(name, "attached_object")) {

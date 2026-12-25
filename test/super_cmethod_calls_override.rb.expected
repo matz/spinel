@@ -1,0 +1,24 @@
+m1 base Base
+B m1 base Mid
+B m1 sub Sub
+L B m1 leaf Leaf
+B m1 base XBase
+S m2 B m1 sub XSub
+S m2 B m1 leaf XLeaf
+base 1 m1 YBase
+base 2 m1 YSub
+leaf base 3 m1 YLeaf
+mid mh top YMid
+low mid mh top Low
+low mid lh top Lowest
+leafy low mid yh top Leafy
+2
+12
+two
+three 13
+mid mh top YMid
+low mid lh top Lowest
+leafy low mid yh top Leafy
+6
+52
+53

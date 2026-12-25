@@ -1,0 +1,9 @@
+./abN
+Errno::ENOENT: No such file or directory @ dir_s_mkdir - nope/aN
+Errno::ENOTDIR: Not a directory @ dir_s_mkdir - file.txt/aN
+ArgumentError: empty parent path
+Errno::ENOENT: No such file or directory @ apply2files - ./aN
+./aN.x
+40700
+ArgumentError: unexpected prefix: 1
+["file.txt"]

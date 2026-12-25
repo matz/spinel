@@ -9120,7 +9120,7 @@ int emit_call_implicit_self_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       if (!self->is_cmethod && g_cg.self.ie_class_id < 0 && g_cg.self.self && !cplan_pinned(c, id) &&
           !comp_class_is_module(c, &c->classes[dispatch_cid])) {
         int und = cplan_undef_at(c, id, dispatch_cid, name);
-        if ((und > 0 || (und < 0 && cplan_undef_stops(c, id, dispatch_cid, name))) && program_def_on_chain(c, dispatch_cid, name) &&
+        if ((und > 0 || (und < 0 && cplan_undef_stops(c, id, dispatch_cid, name))) && (program_def_on_chain(c, dispatch_cid, name) || cplan_enum_undefined(c, id, dispatch_cid, name)) &&
             implicit_self_plan(c, id, dispatch_cid).dispatch < CP_SWITCH && emit_self_undef_raise(c, id, b)) return 1;
       }
       if (emit_or_take_back(c, id, b, emit_implicit_self_member)) return 1;

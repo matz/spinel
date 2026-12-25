@@ -19534,6 +19534,8 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
       if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
       if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
+      /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
+      if (cplan_enum_undefined(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       /* (one given arguments for #each takes self for its receiver, and the
          redirect below hands them on, as for an explicit receiver) */
       int ian = 0; call_args(nt, id, &ian);
@@ -19966,6 +19968,9 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* (a super lowered onto the builtin, lower_builtin_supers, is Enumerable's past the class's own method) */
     int enum_super = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
     if (!enum_super && !comp_enum_answers_first(c, id, cid, qn)) { changed |= enum_unrename(nt, id); continue; }   /* class defines it */
+    /* (an undef of the name on the class's chain that has run at the call: the call's NoMethodError, not the
+       element array's method) */
+    if (!enum_super && (cplan_enum_undefined(c, id, cid, qn) || cplan_enum_undefined(c, id, cid, "each"))) { changed |= enum_unrename(nt, id); continue; }
     /* minmax only where Enumerable really is: a Struct, a Hash subclass, or a
        class that mixes it in, itself, through a superclass or through an included
        module (whose own minmax builtins/enumerable.rb also answers); a class with a

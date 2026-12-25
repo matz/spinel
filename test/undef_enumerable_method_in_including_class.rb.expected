@@ -1,0 +1,21 @@
+[:a, NoMethodError]
+[:b, NoMethodError]
+[:c, NoMethodError]
+3
+NoMethodError
+NoMethodError
+NoMethodError
+[10, 20]
+map: NoMethodError
+to_a: NoMethodError
+sum: NoMethodError
+min: NoMethodError
+first: NoMethodError
+include: NoMethodError
+sort: NoMethodError
+slice: NoMethodError
+sel: NoMethodError
+reduce: NoMethodError
+[3, 4]
+map: NoMethodError
+[4]

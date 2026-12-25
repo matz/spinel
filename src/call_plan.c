@@ -22908,11 +22908,82 @@ static int cplan_eval_reaches_own(Compiler *c, int id, const char *name) {
   }
   TyKind rt = comp_ntype(c, r);
   if (ty_is_object(rt)) return call_target(c, id, ty_object_class(rt), name, 0, NULL) >= 0;
-  if (nt_kind(nt, r) == NK_ConstantReadNode) {
+  if (nt_is_const_ref_kind(nt_kind(nt, r))) {
     int k = const_node_class_index(c, r);
     return k >= 0 && call_target(c, id, k, name, CT_CMETHOD, NULL) >= 0;
   }
+  /* (a builtin value whose class the program reopens with the name) */
+  const char *bc = builtin_class_of_type(rt);
+  int bk = bc ? comp_builtin_class_named(c, bc) : -1;
+  return bk >= 0 && call_target(c, id, bk, name, 0, NULL) >= 0;
+}
+/* Which defs of an eval name the program holds: bit 1 any, bit 2 one a
+   receiver of any class may reach (a module's, the top level's, or a
+   reopened builtin class's). Asked once per name. */
+static int cplan_eval_own_defs(Compiler *c, const char *name) {
+  static const char *const names[] = { "instance_eval", "class_eval", "module_eval" };
+  static Compiler *of;
+  static int nscopes, have[3];
+  if (of != c || nscopes != c->nscopes) {
+    of = c, nscopes = c->nscopes;
+    memset(have, 0, sizeof have);
+    for (int i = 1; i < c->nscopes; i++) {
+      const Scope *s = &c->scopes[i];
+      if (!s->name || s->name[0] < 'c' || s->name[0] > 'm') continue;
+      for (int k = 0; k < 3; k++) {
+        if (!sp_streq(s->name, names[k])) continue;
+        int cls = s->class_id;
+        have[k] |= 1;
+        if (cls < 0 || (!s->is_cmethod && (comp_class_is_module(c, &c->classes[cls]) ||
+                                            c->classes[cls].is_builtin_const ||
+                                            is_builtin_class_name(c->classes[cls].name))))
+          have[k] |= 2;
+      }
+    }
+  }
+  for (int k = 0; k < 3; k++) if (sp_streq(name, names[k])) return have[k];
   return 0;
+}
+/* Is call id an instance_eval, class_eval or module_eval of a String only the
+   run knows (no literal at the call, no block), reaching no method of the
+   program's? */
+int cplan_runtime_text_eval(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_CallNode) return 0;
+  const char *name = nt_str(nt, id, "name");
+  if (!name || (!sp_streq(name, "instance_eval") && !sp_streq(name, "class_eval") && !sp_streq(name, "module_eval"))) return 0;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  if (argc < 1 || nt_ref(nt, id, "block") >= 0) return 0;
+  NodeKind k = nt_kind(nt, argv[0]);
+  if (k == NK_StringNode || k == NK_SplatNode) return 0;
+  if (k != NK_InterpolatedStringNode && comp_ntype(c, argv[0]) != TY_STRING) return 0;
+  /* (a class body's own class_eval is read ahead of the run, compiled or refused there) */
+  int r = nt_ref(nt, id, "receiver");
+  int self = r < 0 || nt_kind(nt, r) == NK_SelfNode;
+  /* (`&.` skips a nil receiver, and CRuby rejects these arguments itself) */
+  if (nt_safe_nav(nt, id) || argc > 3 || (argc > 1 && comp_ntype(c, argv[1]) != TY_STRING)) return 0;
+  /* class_eval is Module's: any other receiver raises NoMethodError */
+  if (!sp_streq(name, "instance_eval") &&
+      (self || (comp_ntype(c, r) != TY_CLASS &&
+                !(nt_is_const_ref_kind(nt_kind(nt, r)) && const_node_class_index(c, r) >= 0))))
+    return 0;
+  /* (in a block, `rc(x).instance_eval(src)` loses the self rc is called on,
+     so it stays refused as before) */
+  int rr = !self && nt_kind(nt, r) == NK_CallNode ? nt_ref(nt, r, "receiver") : -1;
+  if (!self && nt_kind(nt, r) == NK_CallNode && (rr < 0 || nt_kind(nt, rr) == NK_SelfNode) && nt_ref(nt, r, "arguments") >= 0) {
+    const int *par = comp_parent_map(c);
+    for (int q = par[id]; q >= 0 && nt_kind(nt, q) != NK_DefNode; q = par[q])
+      if (nt_kind(nt, q) == NK_BlockNode || nt_kind(nt, q) == NK_LambdaNode) return 0;
+  }
+  if (elab_name_has_undef(c, name)) return 0;
+  int own = cplan_eval_own_defs(c, name);
+  /* a receiver of no known class may be an instance of any def's class */
+  TyKind rt = self ? TY_UNKNOWN : comp_ntype(c, r);
+  if ((own & 2) ||
+      (own && !self && (rt == TY_POLY || rt == TY_UNKNOWN ||
+                        (rt == TY_CLASS && !nt_is_const_ref_kind(nt_kind(nt, r))))))
+    return 0;
+  return !cplan_eval_reaches_own(c, id, name);
 }
 static const char *cplan_eval_text_what(Compiler *c, int id, const char *name) {
   const NodeTable *nt = c->nt;
@@ -25312,6 +25383,8 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
     return;
   }
   if (k != NK_CallNode) return;
+  /* (an eval of a run-time String is built, to raise where it runs: emit_text_eval_hole) */
+  if (!defer_refusals_at(c, id) && cplan_runtime_text_eval(c, id)) return;
   const char *what = NULL;
   int from = CRF_NONE;
   if ((what = cplan_runtime_send_what(c, id))) from = CRF_SEND;

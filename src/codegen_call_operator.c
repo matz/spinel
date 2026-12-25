@@ -1968,9 +1968,7 @@ int emit_call_compare_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
     else if (inst_of) {
       /* a rescued exception boxes under SP_BUILTIN_EXCEPTION, which names no
          class: its own class name is the one to compare */
-      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_EXCEPTION && _t%d.v.p) ? "
-                    "strcmp(((sp_Exception *)_t%d.v.p)->cls_name, sp_class_to_s(_t%d)) == 0 : "
-                    "sp_class_eq(sp_poly_get_class(_t%d), _t%d)", t, t, t, t, k, t, k);
+      buf_printf(b, "sp_poly_instance_of(_t%d, _t%d)", t, k);
       /* (the compiler's name of a class each run of a `Class.new` site makes afresh, which only the
          compiler's own tests name: an instance of any class the site made, by the box's site id) */
       NodeKind ak = nt_kind(nt, argv[0]);

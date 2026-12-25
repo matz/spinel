@@ -45033,8 +45033,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
   int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
-  /* ...nor a reader it declares of the name */
-  if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -45047,6 +45045,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      the C call took the Array for the tag */
   if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
+    if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
     if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
@@ -45065,11 +45064,14 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
     if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
-    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
+    /* (no method of the name the program defines elsewhere, nor a reader of it, is asked: the constant is the builtin,
+       and `def open` in some class left `File.open(*a)` its Array for the path) */
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
   }
+  /* ...nor is a reader it declares of the name */
+  if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
      `m.call { }` of a Method of reduce taking none) */
   int with_block = splat_bam_block(nt, nt_ref(nt, id, "block"));

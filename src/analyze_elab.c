@@ -1252,12 +1252,17 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (w->reg) walk_scope_stmt(c, v, k, sc, at);
     else elab_walk(w, v, at);
   }
+  const ElabPos first = at;
   for (int k = 0;; k++) {
     const int *vs = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
     if (!vs || k >= n) break;
     int v = vs[k];
     if (v < 0) continue;
     if (nt_kind(nt, v) != NK_PreExecutionNode) {
+      /* (a helper def the compiler wrote is no statement a return or a raise ahead of it stops) */
+      const ElabPos here = at;
+      int helper = nt_kind(nt, v) == NK_DefNode && nt_pass_flag(nt, v, NT_PF_PRIVATE_HELPER);
+      if (helper) { at.may = first.may; at.fmay = first.fmay; at.partial = first.partial; }
       int seen = w->r->at[v] != -2;   /* a statement two lists share joins once */
       /* (one that may raise has its own lists marked, prog_rescue_mark) */
       at.rescued = cut && nt_int(nt, v, "rescue_sure", 0) == PROG_RS_STARTS + 1;
@@ -1271,8 +1276,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
         }
         if (!seen && st >= 0) elab_fire_after(c, st, k);
       }
+      if (seen && helper) { at.may = here.may; at.fmay = here.fmay; at.partial = here.partial; }
       if (seen) continue;
       if (!w->reg) elab_walk(w, v, at);
+      if (helper) { at.may = here.may; at.fmay = here.fmay; at.partial = here.partial; }
       /* (a file a rescue around its require may end at a raise: past its
          first statement, the others may not run, and the first may stop
          partway, as in a rescued begin's body) */

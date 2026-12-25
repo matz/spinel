@@ -24834,6 +24834,16 @@ static int cplan_builtin_mixin_cond_gap(Compiler *c, int id) {
   }
   return 0;
 }
+/* Is the value of call id read, as the last statement of a literal block or of parentheses that stand in an expression
+   (a block sent to `instance_eval` is lowered to those)? */
+static int dsm_value_read(Compiler *c, int id) {
+  const int *par = comp_parent_map(c);
+  int st = par[id], in = st >= 0 && nt_kind(c->nt, st) == NK_StatementsNode ? par[st] : -1, n = 0;
+  const int *body = in >= 0 ? nt_arr(c->nt, st, "body", &n) : NULL;
+  if (n < 1 || body[n - 1] != id) return 0;
+  if (nt_kind(c->nt, in) == NK_ParenthesesNode) return par[in] >= 0 && nt_kind(c->nt, par[in]) != NK_StatementsNode;
+  return nt_kind(c->nt, in) == NK_BlockNode && !an_value_dropped(c, par, id);
+}
 /* in the order codegen meets them: the prepasses, then the emitters */
 static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, size_t cap) {
   cplan_set(p, -1, -1, UC_NONE, CP_NONE);
@@ -24984,7 +24994,8 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
          edit (`cplan_singleton_edit_resolved`). (`elab_body_extend_guarded`
          is already exempted in `feature_limit` when usable.)
        - `define_singleton_method`: statement on no receiver / `self` /
-         constant (`emit_stmt`), or resolved object singleton edit. */
+         constant (`emit_stmt`), not where its value is read, or resolved
+         object singleton edit. */
     const char *nm = why ? nt_str(c->nt, id, "name") : NULL;
     if (nm && sp_streq(nm, "extend")) {
       int crecv = nt_ref(c->nt, id, "receiver");
@@ -24998,7 +25009,7 @@ static void cplan_refuse_resolve(Compiler *c, int id, CallPlan *p, char *buf, si
       TyKind crt = crecv >= 0 ? comp_ntype(c, crecv) : TY_UNKNOWN;
       /* (a top-level one that runs the program's own definer is a call
          like any other there, and is refused as one: emit_stmt) */
-      int handled = an_dsm_call_runs_own_on_main(c, id) ? 0 :
+      int handled = an_dsm_call_runs_own_on_main(c, id) || dsm_value_read(c, id) ? 0 :
                     crecv < 0 || crk == NK_SelfNode ||
                     nt_is_static_const_ref(c->nt, crecv) ||
                     (crt == TY_CLASS && crk != NK_ConstantPathNode) ||

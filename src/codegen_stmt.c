@@ -26545,7 +26545,7 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
       /* (a substitution or translation's answer has the encoding its receiver
          and replacement share, which the receiver takes with the bytes;
          delete! leaves it the receiver's) */
-      int enc = sub || (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
+      int enc = (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
       buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
                  tbA, srefA.p, enc ? "_enc" : "", tbA);
       free(srefA.p);

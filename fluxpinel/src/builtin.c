@@ -2111,6 +2111,10 @@ static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
     sp_RbVal av[2] = { sp_box_sym(sp_sym_intern("dig")), sp_box_bool(1) };
     FxMethod *rt = fx_find_hook(v, "respond_to?");
     plain = !sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av) : fx_respond_to(v, av[0], av[1]));
+    /* (a respond_to? that says yes with no method behind it) */
+    if (!plain && fx_is_fx_object(v) && !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")) &&
+        !fx_find_hook(v, "method_missing") && !fx_record_of(fx_class_of(v)))
+      plain = 1;
     const FxClass *k = fx_class_value(v);
     if (plain && k && !k->is_module) cls = sp_sprintf("#<Class:%s>", k->name);
   }

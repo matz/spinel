@@ -126,6 +126,7 @@ int an_value_dropped(Compiler *c, const int *parent, int node);
 int method_name_implicitly_invoked(const char *nm);
 int local_all_writes_empty_hash(Compiler *c, Scope *sc, const char *name);
 int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name);
+int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name);
 int method_call_param_shift(Compiler *c, int mn, int mi);
 void mark_path_builders(Compiler *c);   /* analyze_desugar.c */
 void mark_builtin_nil_tests(Compiler *c);   /* analyze_desugar.c */
@@ -1574,6 +1575,7 @@ int desugar_local_class_eval_recv(Compiler *c);
 int desugar_called_class_lambda(Compiler *c);
 int desugar_sclass_plain_begin(Compiler *c);
 int desugar_sclass_self_calls(Compiler *c);
+int desugar_sclass_body_new(Compiler *c);
 int desugar_cond_include_aliases(Compiler *c);
 int desugar_body_word_value(Compiler *c);
 void desugar_singleton_method_copy(Compiler *c);
@@ -1782,6 +1784,7 @@ int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
 int note_root_names_both(Compiler *c);
 int desugar_builtin_reopen_methods(Compiler *c);
+void mark_written_proc_calls(Compiler *c);
 int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
 void body_ivars_restore(NodeTable *nt, int node);

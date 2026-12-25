@@ -522,11 +522,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
     return;
   }
-  /* a Regexp, Rational or Complex where the program reopens its inspect
+  /* a Regexp, Rational, Complex or Proc where the program reopens its inspect
      (Object's method under the class's guard): printed boxed, which runs it
      through the display hook, rooted for the call */
-  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX) &&
-      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : "Complex", 1)) {
+  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_PROC || t == TY_CURRY) &&
+      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : "Proc", 1)) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -18236,7 +18236,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
         else buf_puts(b, "sp_box_nil()");
       }
       else buf_puts(b, val);
-      buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
+      buf_puts(b, "; "); emit_setter_vis_precheck(c, tgt, tv, at, at_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -21126,7 +21126,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
-            buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
+            buf_puts(b, " "); emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
             buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);

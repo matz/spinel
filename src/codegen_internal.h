@@ -651,6 +651,8 @@ int builtin_method_known(const char *cls, const char *m);
 int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_super_cmethod_known(const char *cls, const char *name);
 int builtin_instance_name_known(const char *m);
+int node_may_own_to_int(Compiler *c, int node);   /* ...or a boxed value that may be one */
+int node_num_own_to_int(Compiler *c, int node);   /* codegen.c: a Rational or Complex whose class the program gives its own #to_int */
 int builtin_instance_method_known(const char *cls, const char *m);
 int builtin_arity_violation(Compiler *c, int id, int non_nil);   /* non_nil: a `&.` call's non-nil arm */
 /* Does every builtin class a boxed receiver of call id can be refuse its
@@ -1507,7 +1509,12 @@ void emit_kw_flag(Compiler *c, int node, Buf *out);
 int emit_constructor_refusal(Compiler *c, int id, TyKind slot, Buf *b);
 int  emit_vis_refusal(Compiler *c, int id, Buf *b);
 int  method_vis_for_caller(Compiler *c, int id, int vcid, const char *vnm);
-void emit_poly_vis_precheck(Compiler *c, int id, int tv, Buf *b);
+void emit_poly_vis_precheck(Compiler *c, int id, int tv, const char *stage, Buf *b);
+/* The arguments of call id, which a raise refuses, evaluated in order as statements into ops, and the expression
+   that lists them for NoMethodError#args into stage. 0, with nothing written, for a forwarded list. */
+int  emit_call_args_stage(Compiler *c, int id, Buf *ops, Buf *stage);
+/* emit_poly_vis_precheck of a setter, its value held in _t<tval>. */
+void emit_setter_vis_precheck(Compiler *c, int id, int tv, TyKind at, int at_h, int tval, Buf *b);
 void emit_vis_raise_boxed(int vis, const char *vnm, int tv, Buf *b);
 /* The per-class `case` arms that store `src` into each candidate class's
    `base` writer slot through the object pointer text `objp` (codegen_stmt.c).
@@ -4107,6 +4114,7 @@ void conv_hold_end(int tmp);
    nil/true/false TypeError arm -- see emit_nilbool_conv_raise in codegen.c */
 void emit_int_expr_nilable(Compiler *c, int node, Buf *b);
 void emit_int_expr_bound(Compiler *c, int node, const char *none, Buf *b);
+void emit_int_range_end(Compiler *c, int node, int other, const char *none, Buf *b);
 void emit_str_expr_nilable(Compiler *c, int node, Buf *b);
 void emit_str_expr_sep(Compiler *c, int node, Buf *b);
 /* A String operand held through a later evaluation. */
@@ -4389,6 +4397,7 @@ const char *bridge_blk_arg(Compiler *c, int mi);
 int emit_ptr_array_build(Compiler *c, int v, TyKind want, Buf *b);
 
 void emit_cext_dispatch(Compiler *c, Buf *b);
+void emit_cext_to_int_routes(Compiler *c, Buf *b);
 typedef struct { int id, got; } CgFaceOint;
 extern CgFaceOint g_face_oint;
 typedef struct { int recv, cls; } CgTimesubView;

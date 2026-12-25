@@ -983,13 +983,16 @@ NodeTable *nt_new_table(void) {
 /* An edit of the type or a string field of node id: noted when the node is
    below the mark an index was built to (low_mark). */
 static void nt_low_touch(NodeTable *nt, int id) {
-  if (id < nt->low_mark && nt->low_edited_id != id)
-    nt->low_edited_id = nt->low_edited_id == NT_LOW_UNCHANGED ? id : NT_LOW_REBUILD;
+  if (id < nt->low_mark && nt->low_edited_id != id && nt->low_edited_id != NT_LOW_REBUILD) {
+    if (nt->nlow_ids < NT_LOW_MAX) nt->low_ids[nt->nlow_ids++] = nt->low_edited_id = id;
+    else nt->low_edited_id = NT_LOW_REBUILD;
+  }
   nt_elab_touch(nt, id);
 }
 void nt_low_watch(NodeTable *nt) {
   nt->low_mark = nt->count;
   nt->low_edited_id = NT_LOW_UNCHANGED;
+  nt->nlow_ids = 0;
 }
 /* (a node the index of defined names reads, nt_mdx_watch) */
 static inline int nt_mdx_kind(NodeKind k) {

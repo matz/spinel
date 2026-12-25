@@ -1821,10 +1821,10 @@ static int emit_poly_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     buf_printf(b, "sp_PolyArray_slice_range(%s, ", rb.p);
     char none_hi[64]; snprintf(none_hi, sizeof none_hi, "sp_PolyArray_length(%s)", rb.p);
     free(rb.p);
-    if (lo >= 0) emit_int_expr_bound(c, lo, "0", b); else buf_puts(b, "0");
+    if (lo >= 0) emit_int_range_end(c, lo, hi, "0", b); else buf_puts(b, "0");
     buf_puts(b, ", ");
     /* a nil end reaches the length, as above */
-    if (hi >= 0) emit_int_expr_bound(c, hi, none_hi, b); else buf_puts(b, "-1");
+    if (hi >= 0) emit_int_range_end(c, hi, lo, none_hi, b); else buf_puts(b, "-1");
     buf_printf(b, ", %d)", hi >= 0 ? excl : 0);
     if (ch) buf_puts(b, "; })");
     { *out = 1; return 1; }
@@ -3144,9 +3144,9 @@ static int emit_kind_array_call(Compiler *c, int id, Buf *b, const NodeTable *nt
     char none_hi[64]; snprintf(none_hi, sizeof none_hi, "sp_%sArray_length(%s)", k, rb.p);
     free(rb.p);
     /* a poly bound (a destructured tuple element, #2923) unboxes here */
-    if (lo >= 0) emit_int_expr_bound(c, lo, "0", b); else buf_puts(b, "0");
+    if (lo >= 0) emit_int_range_end(c, lo, hi, "0", b); else buf_puts(b, "0");
     buf_puts(b, ", ");
-    if (hi >= 0) emit_int_expr_bound(c, hi, none_hi, b); else buf_puts(b, "-1");
+    if (hi >= 0) emit_int_range_end(c, hi, lo, none_hi, b); else buf_puts(b, "-1");
     buf_printf(b, ", %d)", hi >= 0 ? excl : 0);
     if (ch) buf_puts(b, "; })");
     { *out = 1; return 1; }
@@ -8784,9 +8784,9 @@ static int str_arms_slice_encode(Compiler *c, int id, Buf *b, const char *name, 
     snprintf(none_hi, sizeof none_hi, "(sp_int)sp_str_length(_t%d)", trs);
     buf_printf(b, "({ const char *_t%d = %s; SP_GC_ROOT_STR(_t%d); sp_str_sub_range_r(_t%d, ",
                trs, r, trs, trs);
-    if (lo >= 0) emit_int_expr_bound(c, lo, "0", b); else buf_puts(b, "0");
+    if (lo >= 0) emit_int_range_end(c, lo, hi, "0", b); else buf_puts(b, "0");
     buf_puts(b, ", ");
-    if (hi >= 0) { emit_int_expr_bound(c, hi, none_hi, b); buf_printf(b, ", %d); })", excl); }
+    if (hi >= 0) { emit_int_range_end(c, hi, lo, none_hi, b); buf_printf(b, ", %d); })", excl); }
     else buf_printf(b, "%s, 0); })", none_hi);  /* endless: to the end */
   }
   else if ((is_slice_alias(name)) && argc == 2) {
@@ -18038,7 +18038,7 @@ static int emit_poly_index_call(Compiler *c, int id, Buf *b, const NodeTable *nt
          raises before the switch, as the statement's does (the dispatch's
          builtin default re-entering this call ran its own: g_pd_skip) */
       buf_puts(b, " ");
-      if (g_arm.pd_skip != id) emit_poly_vis_precheck(c, id, tv, b);
+      if (g_arm.pd_skip != id) emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);

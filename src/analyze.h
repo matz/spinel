@@ -67,6 +67,8 @@ int poly_cls_value_reaches(Compiler *c, int call, int k);
    capture inherited a root. The dispatch (poly_cls_value_cands) and the
    call's type (an_class_concrete) both ask it, so they take the same arms. */
 int poly_cls_arm_left_out(Compiler *c, int call, int k, int kmi);
+/* May program class k be held in a value, and has it its try_convert from bn (String, Array or Hash) above it alone? */
+int try_convert_inherits(Compiler *c, int k, const char *bn);
 /* A class method of `name` on one of the Class values the boxed receiver of
    `call` holds, as far as the walk bounds them (poly_cls_value_reaches): a
    String face then answers only part of the call, and the call's type meets
@@ -768,6 +770,8 @@ int elab_cvar_cref_at(Compiler *c, int node);
 int elab_method_versions(Compiler *c, const char *name);
 /* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
 int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
+/* ...or may a mixin after p bring one? stop: the removal in force at p */
+int elab_mixin_brings_after(Compiler *c, int cls, const char *name, const LrDef *stop, LoadPoint p);
 int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
 /* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
    some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
@@ -1910,6 +1914,7 @@ int dedit_edit_call(Compiler *c, int id);
 int dedit_edit_used(Compiler *c);
 int dedit_shape(Compiler *c, int id, const char *name);
 int dedit_vis_any(Compiler *c);
+int dedit_undef_any(Compiler *c);
 int an_recv_reads_self(const NodeTable *nt, int recv);
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);

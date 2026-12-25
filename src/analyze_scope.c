@@ -5691,27 +5691,29 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
      and one in a method each trace their own frame's one `new` */
   int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
   int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
-  for (int w = 0; w < nt->count; w++) {
-    NodeKind k = nt_kind(nt, w);
-    if (ll_par && sg_var_write_kind(bk, k) && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
-    if (bk == SG_CONST) { if (k != NK_ConstantWriteNode) continue; }
-    else if (bk == SG_IVAR && k == NK_CallNode) {
-      if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
-      continue;
-    }
-    else if (bk != SG_LOCAL) { if (!sg_var_write_kind(bk, k)) continue; }
+  for (int kd = 0; kd < NK__COUNT; kd++) {
+    NodeKind k = (NodeKind)kd;
+    int ivar_call = bk == SG_IVAR && k == NK_CallNode;
     /* a local's `||=`, `+=`, multiple assignment or `rescue => o` writes it
        too, and then it is not the one `new` */
-    else if (!nt_is_lvar_write_kind(k)) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, name)) continue;
-    if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
-    /* an instance variable is the object's: a subclass's, a superclass's or
-       a module's method writes the same one */
-    if (bk == SG_IVAR && !sg_ivar_related(c, comp_scope_of(c, w)->class_id, owner_scope->class_id))
-      continue;
-    count++;
-    write = w;
+    if (bk == SG_CONST ? k != NK_ConstantWriteNode :
+        bk == SG_LOCAL ? !nt_is_lvar_write_kind(k) : !ivar_call && !sg_var_write_kind(bk, k)) continue;
+    NT_FOREACH_KIND(nt, k, w) {
+      if (ivar_call) {
+        if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
+        continue;
+      }
+      if (ll_par && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, name)) continue;
+      if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
+      /* an instance variable is the object's: a subclass's, a superclass's or
+         a module's method writes the same one */
+      if (bk == SG_IVAR && !sg_ivar_related(c, comp_scope_of(c, w)->class_id, owner_scope->class_id))
+        continue;
+      count++;
+      write = w;
+    }
   }
   free(ll_par);
   if (count != 1) return -1;
@@ -8247,6 +8249,37 @@ static int alias_maybe_def_scope(Compiler *c, int cid, const char *name, int at,
    name answered nothing where CRuby answers its last value; the copy is a
    method under the alias's name, compiled with its value. Asked before any
    method is made, as alias_accessor_version is. */
+/* The def an alias e of a name a run-time condition lowered to a dispatcher (desugar_conditional_defs) takes at its
+   point p, where that can be told: the dispatcher's first arm, a def that surely ran before p, with every other arm
+   still to come (`def m = 1` ... alias ... `unless c; def m = 2; end`); NULL where it cannot, the alias bound by name
+   as before. */
+static const LrDef *alias_cond_first_arm(Compiler *c, const ElabEntry *e, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  const LrDef *first = NULL;
+  int found = 0;
+  for (int s = an_scopes_named_first(c, e->target); s >= 0; s = an_scopes_named_next(c, e->target, s)) {
+    int dn = c->scopes[s].def_node;
+    if (dn < 0 || !nt_int(nt, dn, "cond_dispatch", 0) || !sp_streq(c->scopes[s].name, e->target)) continue;
+    int body = nt_ref(nt, dn, "body"), bn = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+    int arm = bn == 1 && nt_kind(nt, bs[0]) == NK_IfNode ? bs[0] : -1, k = 0;
+    const LrDef *a0 = NULL;
+    int ok = arm >= 0;
+    for (; ok && arm >= 0 && nt_kind(nt, arm) == NK_IfNode; arm = nt_ref(nt, arm, "subsequent"), k++) {
+      int st = nt_ref(nt, arm, "statements"), sn = 0;
+      const int *sv = st >= 0 ? nt_arr(nt, st, "body", &sn) : NULL;
+      const char *callee = sn == 1 && nt_kind(nt, sv[0]) == NK_CallNode ? nt_str(nt, sv[0], "name") : NULL;
+      const LrDef *d = NULL;
+      int o = callee ? elab_method_at(c, e->cls, callee, e->sg, p, &d) : ELAB_UNKNOWN;
+      if (k == 0) ok = o == ELAB_YES && d && !d->may && !d->unplaced && d->kind == LR_DEF, a0 = d;
+      else ok = o == ELAB_NO;
+    }
+    if (!ok || k < 2) continue;
+    if (found++) return NULL;   /* (two dispatchers of the name on the chain: not told here) */
+    first = a0;
+  }
+  return first;
+}
 static int alias_copy_source(Compiler *c, const ElabEntry *e) {
   LoadPoint p = elab_point_of(c, e->node);
   const LrDef *d = NULL;
@@ -8268,6 +8301,8 @@ static int alias_copy_source(Compiler *c, const ElabEntry *e) {
       int s = alias_maybe_def_scope(c, e->cls, t, e->node, e->sg);
       if (s > 0) return s;
     }
+    /* (a name a condition lowered to a dispatcher whose first arm alone has run: that arm, alias_cond_first_arm) */
+    if (hop == 0 && o == ELAB_UNKNOWN && !d && (d = alias_cond_first_arm(c, e, p))) break;
     if (o != ELAB_YES || !d || d->may || d->unplaced) return -1;
     if (d->kind != LR_ALIAS) break;
     if (!d->target) return -1;

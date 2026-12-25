@@ -75,6 +75,7 @@ typedef struct { int region; const char *name; unsigned char w; } NFRegion;
    of `name`, extended lazily through the queried statement index. */
 typedef struct { int stmts; const char *name; unsigned char *guarded; int n, cap; } NFStmtGuard;
 
+typedef struct { const char *name; int cls; } NFReader;
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
@@ -98,6 +99,8 @@ typedef struct {
   unsigned char *pl_disp;
   int *yield_nil;         /* per method scope: a value its yields may answer is nil */
   int *byname; int nbyname; /* the instance methods, sorted by name */
+  NFReader *rdname; int nrdname; /* the attr readers, sorted by name */
+  int nil_methods;        /* the program defines a method in NilClass */
   int *kid_head, *kid_next, *kid_to; /* per class: the classes right below it
                              (subclasses, and includers of a module) */
   int *dfs, *seen, stamp; /* nf_ivar's walk: its stack, and the classes it met */
@@ -119,7 +122,8 @@ enum { NF_EL_HOLDS = 1, NF_EL_STORED = 2 };
 enum { NF_CVAR = -2, NF_TOP_IVAR = -3,
        NF_ELEM_IVAR = -4, /* an ivar's Array element flag a write no class
                              family carries marks, by name (nf_elem_ivar_op) */
-       NF_ELEM_ANY = -5   /* the same, any write of the name */ };
+       NF_ELEM_ANY = -5,  /* the same, any write of the name */
+       NF_BOXED_READER = -6 /* a reader's value on a boxed receiver, by name */ };
 
 static unsigned nf_ivar_hash(int cls, const char *name) {
   return sp_strhash(name) * 31u + (unsigned)(cls + 1);
@@ -836,6 +840,31 @@ static int nf_method_value(NF *f, int mi, int owner, int dispatch, const char *n
   return r;
 }
 
+static int nf_reader_cmp(const void *a, const void *b) {
+  const NFReader *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : x->cls - y->cls;
+}
+/* the value of attr reader `name` on a boxed receiver: the ivar of each class
+   that declares one */
+static int nf_boxed_reader(NF *f, const char *name) {
+  int lo = 0, hi = f->nrdname;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(f->rdname[mid].name, name) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= f->nrdname || !sp_streq(f->rdname[lo].name, name)) return NFW_NONE;
+  const NFIvar *e = nf_ivar_slot(f, NF_BOXED_READER, name);
+  if (e->val_round == f->round) return e->val;
+  int why = NFW_NONE;
+  for (int j = lo; j < f->nrdname && nf_open(why) && sp_streq(f->rdname[j].name, name); j++)
+    why = nf_or(why, nf_ivar(f, f->rdname[j].cls, ivar_name_of(name)));
+  NFIvar *w = nf_ivar_slot(f, NF_BOXED_READER, name);
+  w->val = (unsigned char)why; w->val_round = f->round;
+  return why;
+}
+
 /* the receiver's class an element read misses on (Array, Hash) */
 static int nf_container(TyKind t) {
   return ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_POLY;
@@ -953,6 +982,14 @@ static int nf_call(NF *f, int v) {
       ivn = ivar_name_of(nm);
       return nf_ivar(f, cls, ivn);
     }
+  }
+  /* on a boxed value: the ivar of each class that has the reader (an Array's or a Hash's call raises for
+     the nil itself, so its test is worth its time only beside a NilClass method; a String's raises too,
+     and beside one its slot would not hold nil's answer of another type) */
+  TyKind vt = comp_ntype(c, v);
+  if (r >= 0 && rt == TY_POLY && an == 0 && (ty_is_object(vt) || (f->nil_methods && (ty_is_array(vt) || ty_is_hash(vt))))) {
+    int why = nf_boxed_reader(f, nm);
+    if (why != NFW_NONE) return why;
   }
   int blk = nt_ref(nt, v, "block");
   /* `then` with a literal block answers its block's value,
@@ -2306,6 +2343,20 @@ void an_nil_facts(Compiler *c) {
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
   qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
+  int nrd = 0;
+  for (int k = 0; k < c->nclasses; k++) nrd += c->classes[k].nreaders;
+  f.rdname = sp_xmalloc(sizeof *f.rdname * ((size_t)nrd + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    for (int j = 0; j < c->classes[k].nreaders; j++) {
+      /* (one its superclass has too is in that class's walk) */
+      int up = c->classes[k].parent;
+      if (up >= 0 && up < c->nclasses && comp_is_reader(&c->classes[up], c->classes[k].readers[j])) continue;
+      f.rdname[f.nrdname++] = (NFReader){ c->classes[k].readers[j], k };
+    }
+  qsort(f.rdname, (size_t)f.nrdname, sizeof *f.rdname, nf_reader_cmp);
+  int nilk = comp_core_class(c, CORE_NILCLASS);
+  for (int k = 1; nilk >= 0 && k < c->nscopes && !f.nil_methods; k++)
+    f.nil_methods = c->scopes[k].class_id == nilk && !c->scopes[k].is_cmethod && c->scopes[k].def_node >= 0;
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
@@ -2474,7 +2525,7 @@ void an_nil_facts(Compiler *c) {
   for (int k = 0; k < f.sg_cap; k++) free(f.sg[k].guarded);
   free(f.ememo);
   free(f.par); free(f.stmt_pos); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
-  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname);
+  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname); free(f.rdname);
   free(f.kid_head); free(f.kid_next); free(f.kid_to); free(f.dfs); free(f.seen); free(f.mod);
 }
 

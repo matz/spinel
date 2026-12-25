@@ -86,8 +86,128 @@ static void owner_open(Compiler *c, int site, Buf *b, const char *name) {
   path(c, site, name);
   buf_printf(b, "%s %s\n", owner_module(c, name) ? "module" : "class", name);
 }
+/* 1 for Rational, 2 for Complex, both for Numeric, 0 for another constant */
+static int numeric_class_bits(const NodeTable *nt, int cp) {
+  const char *cn = cp >= 0 && nt_is_const_ref_kind(nt_kind(nt, cp)) ? nt_str(nt, cp, "name") : NULL;
+  return !cn ? 0 : sp_streq(cn, "Rational") ? 1 : sp_streq(cn, "Complex") ? 2 : sp_streq(cn, "Numeric") ? 3 : 0;
+}
+/* ...of the class that ClassNode id of the program opens: `class Numeric` in a module's or a class's body is a class of
+   its own, and one of builtins/numeric.rb, which a subclass of Numeric loads, is not the program's */
+static int numeric_class_opened(const NodeTable *nt, int id) {
+  int cp = nt_ref(nt, id, "constant_path"), bits = numeric_class_bits(nt, cp);
+  if (!bits || nt_int(nt, id, "node_bi", 0)) return 0;
+  if (nt_kind(nt, cp) == NK_ConstantPathNode) return nt_ref(nt, cp, "parent") < 0 ? bits : 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) if (nt_subtree_contains(nt, m, id)) return 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) if (k != id && nt_subtree_contains(nt, k, id)) return 0;
+  return bits;
+}
+static int to_int_name(const char *s, int with_to_i) {
+  return s && (sp_streq(s, "to_int") || (with_to_i && sp_streq(s, "to_i")));
+}
+static int class_edit_word(const char *s) {
+  static const char *const w[] = { "prepend", "include", "class_eval", "module_eval", "class_exec", "module_exec", "define_method",
+                                   "alias_method", "undef_method", "remove_method", "send", "__send__", "public_send", NULL };
+  for (int i = 0; s && w[i]; i++) if (sp_streq(s, w[i])) return 1;
+  return 0;
+}
+/* Is statement id of a class body `undef to_int` or `undef_method :to_int`? */
+static int undefs_to_int(const NodeTable *nt, int id) {
+  int n = 0; const int *av = NULL;
+  if (nt_kind(nt, id) == NK_UndefNode) av = nt_arr(nt, id, "names", &n);
+  else if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_str(nt, id, "name") &&
+           sp_streq(nt_str(nt, id, "name"), "undef_method")) av = nt_call_args(nt, id, &n);
+  for (int i = 0; av && i < n; i++)
+    if (nt_kind(nt, av[i]) == NK_SymbolNode && to_int_name(nt_str(nt, av[i], "value"), 0)) return 1;
+  return 0;
+}
+/* Does the program define to_int in the body of `class Rational`, `class Complex` or `class Numeric`? Which of them do is
+   told in cext_to_int_own, and which undefine it in cext_to_int_undef. What else changes the to_int of one is told in
+   cext_to_int_edits: a def of to_i, which Numeric#to_int calls, a def that is no plain statement of the body, an alias,
+   and a mixin or an eval where the program has a to_int or a to_i. */
+static int numeric_defs_to_int(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  int own = 0, spelled = 0, edits = 0, undef = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) spelled |= !nt_int(nt, d, "node_bi", 0) && to_int_name(nt_str(nt, d, "name"), 1);
+  NT_FOREACH_KIND(nt, NK_SymbolNode, d) spelled |= !nt_int(nt, d, "node_bi", 0) && to_int_name(nt_str(nt, d, "value"), 1);
+  if (!spelled) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id)
+    if (class_edit_word(nt_str(nt, id, "name"))) edits |= numeric_class_bits(nt, nt_ref(nt, id, "receiver"));
+  NT_FOREACH_KIND(nt, NK_ClassNode, id) {
+    int bits = numeric_class_opened(nt, id), body = nt_ref(nt, id, "body"), n = 0, cls = bits == 3 ? 4 : bits;
+    if (!bits || body < 0) continue;
+    const int *st = nt_arr(nt, body, "body", &n);
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0) {
+        if (to_int_name(nt_str(nt, st[i], "name"), 0)) own |= cls;
+        else if (cls != 4 && to_int_name(nt_str(nt, st[i], "name"), 1)) edits |= bits;   /* (each has a to_i before Numeric's) */
+      }
+      else if (undefs_to_int(nt, st[i])) undef |= cls;
+      else if (nt_kind(nt, st[i]) != NK_DefNode) {
+        NT_FOREACH_KIND(nt, NK_DefNode, d)
+          if (to_int_name(nt_str(nt, d, "name"), 1) && nt_subtree_contains(nt, st[i], d)) edits |= bits;
+        NT_FOREACH_KIND(nt, NK_SymbolNode, d)
+          if (to_int_name(nt_str(nt, d, "value"), 1) && nt_subtree_contains(nt, st[i], d)) edits |= bits;
+        const char *word = nt_kind(nt, st[i]) == NK_CallNode ? nt_str(nt, st[i], "name") : NULL;
+        if (class_edit_word(word) && nt_ref(nt, st[i], "receiver") < 0) edits |= bits;
+      }
+  }
+  if (own & undef) edits |= ((own & undef) & 4) ? 3 : own & undef;   /* the later of the two holds */
+  c->cext_to_int_edits = edits; c->cext_to_int_own = own; c->cext_to_int_undef = undef;
+  return own;
+}
+/* NUM2LONG and its kin send such a to_int, so it gets the stub that a send in the extension's own C has, declared after
+   the first extension's header. */
+static void declare_to_int_stub(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (!numeric_defs_to_int(c)) return;
+  int at = -1, st = -1;
+  NT_FOREACH_KIND(nt, NK_StatementsNode, id) {
+    int n = 0; const int *body = nt_arr(nt, id, "body", &n);
+    for (int i = 0; i < n; i++) {
+      const char *name = nt_kind(nt, body[i]) == NK_CallNode ? nt_str(nt, body[i], "name") : NULL;
+      if (name && sp_streq(name, "__cext_extension") && (at < 0 || body[i] < at)) { at = body[i]; st = id; }
+    }
+  }
+  if (at < 0) return;
+  NodeTable *tmp = sp_parse_snippet("__cext_stub(0, \"to_int\", 0)");
+  int n = 0; const int *roots = tmp ? nt_arr(tmp, nt_ref(tmp, tmp->root_id, "statements"), "body", &n) : NULL;
+  int stub = n == 1 ? comp_import_subtree(c, tmp, roots[0]) : -1;
+  if (tmp) nt_free(tmp);
+  if (stub < 0) unsupported_feature(c, at, "cannot declare the C extension stub of to_int");
+  int nb = 0; const int *body = nt_arr(nt, st, "body", &nb);
+  int *grown = sp_xmalloc(sizeof(int) * (size_t)(nb + 1)), k = 0;
+  for (int i = 0; i < nb; i++) { grown[k++] = body[i]; if (body[i] == at) grown[k++] = stub; }
+  nt_node_set_arr(nt, st, "body", grown, k);
+  free(grown);
+}
+/* Does Object's to_int, where desugar_builtin_reopen_methods puts the def of `class Rational`, test self for cn? */
+static int object_to_int_tests(Compiler *c, const char *cn) {
+  const NodeTable *nt = c->nt;
+  int oc = comp_core_class(c, CORE_OBJECT), mi = oc >= 0 ? comp_method_in_class(c, oc, "to_int") : -1;
+  if (mi < 0) return 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int n = 0; const int *av = id < c->node_cap && c->nscope[id] == mi ? nt_call_args(nt, id, &n) : NULL;
+    if (n == 1 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "is_a?") &&
+        nt_kind(nt, nt_ref(nt, id, "receiver")) == NK_SelfNode && nt_kind(nt, av[0]) == NK_ConstantReadNode &&
+        sp_streq(nt_str(nt, av[0], "name"), cn)) return 1;
+  }
+  return 0;
+}
+/* How NUM2LONG and its kin convert a value of the builtin class cn (sp_cext.h), NULL for the builtin's own to_int */
+static const char *numeric_to_int_route(Compiler *c, const char *cn, int bit) {
+  if (c->cext_to_int_edits & bit) return "SP_CEXT_TO_INT_REFUSED";
+  if ((c->cext_to_int_own & bit) && object_to_int_tests(c, cn)) return "SP_CEXT_TO_INT_SENT";
+  if (c->cext_to_int_undef & bit) return "SP_CEXT_TO_INT_NONE";
+  return c->cext_to_int_own & 4 ? "SP_CEXT_TO_INT_SENT" : c->cext_to_int_undef & 4 ? "SP_CEXT_TO_INT_NONE" : NULL;
+}
+void emit_cext_to_int_routes(Compiler *c, Buf *b) {
+  const char *r = numeric_to_int_route(c, "Rational", 1), *x = numeric_to_int_route(c, "Complex", 2);
+  if (r) buf_printf(b, "sp_cext_rational_to_int = %s;\n", r);
+  if (x) buf_printf(b, "sp_cext_complex_to_int = %s;\n", x);
+}
 void desugar_cext_decls(Compiler *c) {
   if (!c->nt->has_cext_decls) return;
+  declare_to_int_stub(c);
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, ext = -1;
   for (int site = 0; site < n0; site++) {

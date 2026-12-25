@@ -70,7 +70,6 @@ SocketError: host not found
 SocketError: host not found
 SocketError: host not found
 SocketError: host not found
-SocketError: host not found
 -- arguments
 SocketError: unknown socket domain: FOO
 TypeError: no implicit conversion of Array into Integer

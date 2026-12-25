@@ -690,3 +690,357 @@ class IO
     self
   end
 end
+
+# The methods of Enumerable that take a block, for an object of the program
+# with its own each (fx_enum_core_of), so that the block runs inside each and
+# a return or a break ends it. One value of each is that value and several
+# are one Array, and the block gets the values as each yielded them. Only
+# builtin receivers have the helpers, so a body calls nothing on self but
+# each.
+class Enumerable
+  def map
+    out = []
+    self.each { |*a| out << yield(*a) }
+    out
+  end
+
+  def collect
+    out = []
+    self.each { |*a| out << yield(*a) }
+    out
+  end
+
+  def filter_map
+    out = []
+    self.each do |*a|
+      v = yield(*a)
+      out << v if v
+    end
+    out
+  end
+
+  def select
+    out = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      out << v if (v || a.size != 0 ? yield(v) : yield)
+    end
+    out
+  end
+
+  def filter
+    out = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      out << v if (v || a.size != 0 ? yield(v) : yield)
+    end
+    out
+  end
+
+  def find_all
+    out = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      out << v if (v || a.size != 0 ? yield(v) : yield)
+    end
+    out
+  end
+
+  def reject
+    out = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      out << v unless (v || a.size != 0 ? yield(v) : yield)
+    end
+    out
+  end
+
+  def partition
+    yes = []
+    no = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      ((v || a.size != 0 ? yield(v) : yield) ? yes : no) << v
+    end
+    [yes, no]
+  end
+
+  def uniq
+    seen = {}
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      k = yield(*a)
+      seen[k] = v unless seen.key?(k)
+    end
+    seen.values
+  end
+
+  def count
+    n = 0
+    self.each { |*a| n += 1 if yield(*a) }
+    n
+  end
+
+  def find(ifnone = nil)
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      return v if (v || a.size != 0 ? yield(v) : yield)
+    end
+    ifnone&.call
+  end
+
+  def detect(ifnone = nil)
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      return v if (v || a.size != 0 ? yield(v) : yield)
+    end
+    ifnone&.call
+  end
+
+  def find_index
+    i = 0
+    self.each do |*a|
+      return i if yield(*a)
+      i += 1
+    end
+    nil
+  end
+
+  def take_while
+    out = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      break unless yield(*a)
+      out << v
+    end
+    out
+  end
+
+  def any?(*pattern)
+    if !pattern.empty?
+      self.each do |*a|
+        return true if pattern[0] === (a.size > 1 ? a : a[0])
+      end
+    elsif defined?(yield)
+      self.each do |*a|
+        return true if yield(*a)
+      end
+    else
+      self.each do |*a|
+        return true if (a.size > 1 ? a : a[0])
+      end
+    end
+    false
+  end
+
+  def all?(*pattern)
+    if !pattern.empty?
+      self.each do |*a|
+        return false unless pattern[0] === (a.size > 1 ? a : a[0])
+      end
+    elsif defined?(yield)
+      self.each do |*a|
+        return false unless yield(*a)
+      end
+    else
+      self.each do |*a|
+        return false unless (a.size > 1 ? a : a[0])
+      end
+    end
+    true
+  end
+
+  def none?(*pattern)
+    if !pattern.empty?
+      self.each do |*a|
+        return false if pattern[0] === (a.size > 1 ? a : a[0])
+      end
+    elsif defined?(yield)
+      self.each do |*a|
+        return false if yield(*a)
+      end
+    else
+      self.each do |*a|
+        return false if (a.size > 1 ? a : a[0])
+      end
+    end
+    true
+  end
+
+  def one?(*pattern)
+    found = false
+    matching = !pattern.empty?
+    given = defined?(yield)
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      t = if matching then pattern[0] === v
+          elsif given then yield(*a)
+          else v
+          end
+      next unless t
+      return false if found
+      found = true
+    end
+    found
+  end
+
+  def each_with_index(*args)
+    i = 0
+    self.each(*args) do |*a|
+      yield((a.size > 1 ? a : a[0]), i)
+      i += 1
+    end
+    self
+  end
+
+  def each_with_object(memo)
+    self.each { |*a| yield((a.size > 1 ? a : a[0]), memo) }
+    memo
+  end
+
+  def each_entry(*args)
+    self.each(*args) do |*a|
+      v = a.size > 1 ? a : a[0]
+      v || a.size != 0 ? yield(v) : yield
+    end
+    self
+  end
+
+  def inject(*init)
+    have = !init.empty?
+    memo = init[0]
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      if have
+        memo = yield(memo, v)
+      else
+        memo = v
+        have = true
+      end
+    end
+    memo
+  end
+
+  def reduce(*init)
+    have = !init.empty?
+    memo = init[0]
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      if have
+        memo = yield(memo, v)
+      else
+        memo = v
+        have = true
+      end
+    end
+    memo
+  end
+
+  def sum(init = 0)
+    out = []
+    self.each { |*a| out << yield(a.size > 1 ? a : a[0]) }
+    out.sum(init)
+  end
+
+  def max
+    best = nil
+    first = true
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      best = first ? v : [best, v].max { |x, y| yield(x, y) }
+      first = false
+    end
+    best
+  end
+
+  def min
+    best = nil
+    first = true
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      best = first ? v : [best, v].min { |x, y| yield(x, y) }
+      first = false
+    end
+    best
+  end
+
+  # The values are compared in pairs, as CRuby's minmax does: the two with each
+  # other, then the smaller with the minimum and the larger with the maximum.
+  # [b, a].max calls the block with (a, b).
+  def minmax
+    lo = hi = held = nil
+    first = true
+    odd = false
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      if !odd
+        held = v
+        odd = true
+        next
+      end
+      odd = false
+      c = nil
+      [v, held].max { |x, y| c = yield(x, y) }
+      small = c > 0 ? v : held
+      large = c < 0 ? v : held
+      if first
+        lo = small
+        hi = large
+        first = false
+      else
+        [lo, small].max { |x, y| c = yield(x, y) }
+        lo = small if c < 0
+        [hi, large].max { |x, y| c = yield(x, y) }
+        hi = large if c > 0
+      end
+    end
+    if odd && first
+      lo = hi = held
+    elsif odd
+      c = nil
+      [lo, held].max { |x, y| c = yield(x, y) }
+      lo = held if c < 0
+      [hi, held].max { |x, y| c = yield(x, y) }
+      hi = held if c > 0
+    end
+    [lo, hi]
+  end
+
+  # The key of each value is made as each yields it; the Array sorts the
+  # values afterwards, by those keys in their order.
+  def sort_by
+    vals = []
+    keys = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      vals << v
+      keys << (v || a.size != 0 ? yield(v) : yield)
+    end
+    i = -1
+    vals.sort_by { keys[i += 1] }
+  end
+
+  def cycle(n = nil)
+    if !n.nil?
+      raise TypeError, "no implicit conversion of #{n.class} into Integer" unless n.respond_to?(:to_int)
+      n = n.to_int
+      return nil if n <= 0
+    end
+    seen = []
+    self.each do |*a|
+      v = a.size > 1 ? a : a[0]
+      seen << a
+      v || a.size != 0 ? yield(v) : yield
+    end
+    return nil if seen.empty?
+    round = 1
+    while n.nil? || round < n
+      seen.each do |a|
+        v = a.size > 1 ? a : a[0]
+        v || a.size != 0 ? yield(v) : yield
+      end
+      round += 1
+    end
+    nil
+  end
+end

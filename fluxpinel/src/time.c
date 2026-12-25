@@ -580,7 +580,7 @@ static int fx_time_class(const FxClass *k, const char *name, int argc, sp_RbVal 
     sp_TimeFrac fr = { 0, 0, 0 };
     for (int i = 0; i < 6; i++)
       f[i] = i == 5 && !fx_is_string(argv[0]) ? sp_poly_time_sec_split(argv[0], &fr) : fx_time_field(argv[5 - i], i);
-    t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5]) : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
+    t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5]) : sp_time_new_dst(f[0], f[1], f[2], f[3], f[4], f[5], sp_poly_truthy(argv[8]));
     if (fr.ns || fr.rd) sp_time_frac_set(t, &fr);
   } else if (argc >= 1 && argc <= 7) {
     t = fx_time_civil(is_utc, is_new, argc, argv, has_zone, zone);

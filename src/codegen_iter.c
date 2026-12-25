@@ -5796,6 +5796,9 @@ static void emit_poly_auto_splat(Compiler *c, int block, int telem, Buf *b, int 
       char src[32]; snprintf(src, sizeof src, "_t%d", telem);
       emit_block_param_from_boxed(c, rename_local(pnj), pt, src, plv, b);
     }
+    /* (a slot typed from another arm of the call's dispatch may hold no nil) */
+    else if (plv && oint_kind(pt) && repr_of_slot(c, plv).kind != RK_OPT)
+      emit_block_param_from_boxed(c, rename_local(pnj), pt, "sp_box_nil()", plv, b);
     else {
       buf_printf(b, "lv_%s = ", rename_local(pnj));
       emit_block_param_nil(c, pt, b);

@@ -27253,7 +27253,9 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
             !elab_method_recorded_after(c, ci, name, dp);
     }
     if (framed) elab_plan_leave(c);
-    if (!own) *undef = -1;
+    /* (an own undef or removal that a call's argument or block runs, which the point query may not order, keeps
+       the chain's answer) */
+    if (!own && !elab_own_undef_in_call(c, ci, name)) *undef = -1;
   }
   if (!*undef) return 0;
   *hook = cplan_mm_owner(c, id, ci, 0).hook;

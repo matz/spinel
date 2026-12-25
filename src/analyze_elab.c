@@ -18013,6 +18013,19 @@ int elab_own_has_undef(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+int elab_own_undef_in_call(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  const int *parent = comp_parent_map(c);
+  for (int i = 0; h && i < h->n; i++) {
+    if (h->v[i].kind != LR_UNDEF && h->v[i].kind != LR_REMOVE) continue;
+    if (h->v[i].node < 0 || h->v[i].unplaced) return 1;
+    for (int k = parent[h->v[i].node]; k >= 0; k = parent[k])
+      if (nt_kind(c->nt, k) == NK_CallNode) return 1;
+  }
+  return 0;
+}
+
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   if (!lr_ready(c, p) || !name) return NULL;
   const LrDef *d = NULL;

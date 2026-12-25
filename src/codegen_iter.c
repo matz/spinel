@@ -6273,9 +6273,41 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     int tm = ++g_tmp, ti = ++g_tmp;
     Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
     iter_hold_built_str_recv(c, recv, sp_argv, sp_argc, &rb, b, indent);
+    /* (a block that reads or sets `$~` meets the match of each field's search) */
+    int rx = sp_argc > 0 && (re_lit_index(c, sp_argv[0]) >= 0 || repr_as_ty(c, sp_argv[0]) == TY_REGEX);
+    int turns = rx && g_cgp.reads_match_regs && (subtree_reads_match_globals(c, body) || block_may_set_match(c, block));
+    int ts = 0, tp = 0, tk = 0, tl = 0;
+    if (turns) {
+      /* (a limit that changes the String in a local runs ahead of the copy of it) */
+      const char *rv = nt_kind(nt, recv) == NK_LocalVariableReadNode ? nt_str(nt, recv, "name") : NULL;
+      if (rv && sp_argc == 2 && nt_kind(nt, sp_argv[1]) != NK_IntegerNode && !subtree_writes_var(c, sp_argv[1], rv, VW_LOCAL) &&
+          re_lit_index(c, sp_argv[0]) >= 0) {
+        tl = ++g_tmp;
+        Buf lb = {0, 0, 0};
+        emit_int_expr(c, sp_argv[1], &lb);
+        emit_indent(b, indent);
+        buf_printf(b, "sp_int _t%d = %s;\n", tl, lb.p ? lb.p : "0");
+        free(lb.p);
+      }
+      ts = ++g_tmp; tp = ++g_tmp; tk = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_cstrf(b, ts, "\n", "sp_str_frozen_snapshot(%s)", rb.p ? rb.p : "");   /* (one copy for the MatchData of each field) */
+      emit_indent(b, indent);
+      int reli = re_lit_index(c, sp_argv[0]);
+      buf_printf(b, "mrb_regexp_pattern *_t%d = ", tp);
+      if (reli >= 0) buf_puts(b, re_pat_name(reli)); else emit_expr(c, sp_argv[0], b);
+      buf_printf(b, "; sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);\n", tk, tk);
+    }
     emit_indent(b, indent);
     buf_printf(b, "sp_StrArray *_t%d = ", tm);
-    if (sp_argc == 0) buf_printf(b, "sp_str_split_ws(%s);\n", rb.p ? rb.p : "");
+    if (turns) {
+      buf_printf(b, "sp_re_split_marked(_t%d, _t%d, ", tp, ts);
+      if (tl) buf_printf(b, "_t%d", tl);
+      else if (sp_argc == 2) emit_int_expr(c, sp_argv[1], b);
+      else buf_puts(b, "0");
+      buf_printf(b, ", _t%d);\n", tk);
+    }
+    else if (sp_argc == 0) buf_printf(b, "sp_str_split_ws(%s);\n", rb.p ? rb.p : "");
     else if (sp_argc == 1) {
       NodeKind ak = nt_kind(nt, sp_argv[0]);
       int ws = (ak == NK_NilNode) ||
@@ -6314,8 +6346,11 @@ static int iter_tap_slice_string_arms(Compiler *c, int id, Buf *b, int indent, c
     free(rb.p);
     emit_indent(b, indent); buf_printf(b, "SP_GC_ROOT(_t%d);\n", tm);
     emit_indent(b, indent);
-    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d); _t%d++) {\n", ti, ti, tm, ti);
+    buf_printf(b, "for (sp_int _t%d = 0; _t%d < sp_StrArray_length(_t%d)", ti, ti, tm);
+    if (turns) buf_printf(b, " || sp_re_split_end(_t%d, _t%d, _t%d)", tp, ts, tk);
+    buf_printf(b, "; _t%d++) {\n", ti);
     int spIndent = indent + 1;
+    if (turns) { emit_indent(b, spIndent); buf_printf(b, "sp_re_split_turn(_t%d, _t%d, _t%d, _t%d);\n", tp, ts, tk, ti); }
     if (use_shadow_sp) {
       /* (the element is the handle the Array keeps, so a change through the
          parameter shows in the Array, and so is the parameter that holds

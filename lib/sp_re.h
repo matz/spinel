@@ -234,6 +234,15 @@ void sp_re_keep_match(sp_re_kept_match *k);
 void sp_re_put_back_match(const sp_re_kept_match *k);
 sp_StrArray *sp_re_split(mrb_regexp_pattern *pat, const char *str);
 sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int limit);
+sp_StrArray *sp_re_split_untracked(mrb_regexp_pattern *pat, const char *str, sp_int limit);   /* ... and `$~` as it was */
+/* split(regexp) with a block that reads or sets `$~`: each field is yielded
+   with the match its search left, nil past the last. marks takes, for each
+   field, where that search began (-1 for one that matched nothing, -2 for
+   none), then the last search's and the one now in the registers.
+   sp_re_split_turn sets them for field i, sp_re_split_end past the last. */
+sp_StrArray *sp_re_split_marked(mrb_regexp_pattern *pat, const char *str, sp_int limit, sp_IntArray *marks);
+void sp_re_split_turn(mrb_regexp_pattern *pat, const char *str, sp_IntArray *marks, sp_int i);
+int sp_re_split_end(mrb_regexp_pattern *pat, const char *str, sp_IntArray *marks);   /* 0 */
 sp_oint sp_re_rindex_opt(mrb_regexp_pattern *pat, const char *str);
 sp_RbVal sp_re_rindex_poly(mrb_regexp_pattern *pat, const char *str);
 sp_RbVal sp_re_index_poly(mrb_regexp_pattern *pat, const char *str);

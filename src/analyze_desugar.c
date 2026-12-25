@@ -24538,6 +24538,7 @@ static int fwd_arity_pick(Compiler *c, NodeTable *nt, int ex, int id, int pair, 
   int twoargs = ast_args(nt, kv, 2);
   int two = fwd_new_call(nt, nt_clone_subtree(nt, ex), "call", -1);
   nt_node_set_ref(nt, two, "arguments", twoargs);
+  nt_node_set_int(nt, two, "fwd_call", 1);
   int then = ast_stmts(nt, &two, 1);
   int other = ast_stmts(nt, &pair, 1);
   int els = nt_new_node(nt, "ElseNode");
@@ -27467,6 +27468,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       callnode = fwd_new_call(nt, proc_clone, "call", -1);
       nt_node_set_ref(nt, callnode, "arguments", callargs);
+      nt_node_set_int(nt, callnode, "fwd_call", 1);
     }
     if (spread < 0 && callnode >= 0)
       callnode = fwd_arity_pick(c, nt, ex, id, callnode, is_find_alias(name),

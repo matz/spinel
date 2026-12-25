@@ -1678,16 +1678,16 @@ sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a 
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a .rbs under test/ left alone rebuilt the executable: $OUT" ;; esac
 sleep 1.1; touch test/sig.rbs
-OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
-case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a .rbs under test/ did not rebuild" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a .rbs under test/ failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a .rbs under test/ did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: the build after an edit of a .rbs under test/: $OUT" ;; esac
 mv test/sig.rbs test/sig.old
-OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
-case "$OUT" in *"(up to date)"*) fail "testedit: a .rbs gone from test/ did not rebuild" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after the removal of a .rbs under test/ failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: a .rbs gone from test/ did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: the build after the removal of a .rbs under test/: $OUT" ;; esac
 # (a binary built with flags of its own is not the plain build's)
 printf 'puts "plain"\n' > bin/testedit.rb
 sleep 1.1; "$TE_BIN/spin" build -- --no-line-map >/dev/null 2>&1 || fail "testedit: build with a flag"
-OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
-case "$OUT" in *"(up to date)"*) fail "testedit: a plain build reused a binary built with a flag" ;; esac
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after one with a flag failed: $OUT"
+case "$OUT" in *"(up to date)"*) fail "testedit: a plain build reused a binary built with a flag" ;; "build testedit"*) ;; *) fail "testedit: the build after one with a flag: $OUT" ;; esac
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: the plain build after it was not reused: $OUT" ;; esac
 # (carried C compiled again for other flags is linked again, though its object

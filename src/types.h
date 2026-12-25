@@ -226,6 +226,7 @@ static inline int ty_is_range(TyKind t) {
   return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
 }
 static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
+int ty_no_string_arg(TyKind t);        /* (codegen.c) a String pattern slot raises for every value */
 static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }
 static inline int ty_is_unknown_or_void(TyKind t)    { return t == TY_UNKNOWN || t == TY_VOID; }

@@ -4908,11 +4908,16 @@ compile_quantifiers(re_compiler *c, uint32_t begin, uint32_t start)
         patch(c, split_pos, c->code_len);
       }
       else {
+        /* Each split leaves for the end of the repeat, as in (?:x(?:x)?)?.
+           One that went on to the next copy would give the backtracking
+           engine each choice of k copies out of max as a path of its own. */
+        uint32_t copies = c->code_len;
         for (int i = lo; i < max; i++) {
-          uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
+          emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
           emit_atom_copy(c, start, atom_size);
-          patch(c, split_pos, c->code_len);
         }
+        for (int i = lo; i < max; i++)
+          patch(c, copies + (uint32_t)(i - lo) * (atom_size + 1), c->code_len);
       }
       if (wrap_optional) {
         /* Make the whole {1,m}/{1,} body skippable so it matches zero times. */

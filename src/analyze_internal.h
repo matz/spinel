@@ -67,6 +67,7 @@ const char *method_sym_arg(Compiler *c, int node);
 int is_method_obj_call(Compiler *c, int node);
 int method_user_override_recv(Compiler *c, int node);
 int method_obj_target_mi(Compiler *c, int node);
+int method_bound_copy(Compiler *c, int node, int mi);
 int method_obj_self_family(Compiler *c, int node, int **cls, int **mi);
 int method_obj_alias_owner(Compiler *c, int node, int *sg);
 int method_recv_node(Compiler *c, int recv);
@@ -1203,6 +1204,7 @@ int elab_has_singleton_method(Compiler *c, int cls, const char *name, LoadPoint 
 int elab_class_builtin_method(Compiler *c, int cls, const char *name, LoadPoint p);
 int desugar_socket_constants(Compiler *c);
 int desugar_file_constants(Compiler *c);
+int desugar_path_exception_reopens(Compiler *c);
 int desugar_hook_defs(Compiler *c);
 int refuse_instance_eval_defs(Compiler *c);
 int desugar_user_send_others(Compiler *c);
@@ -1780,6 +1782,7 @@ int desugar_builtin_qualified_const_reads(Compiler *c);
 int desugar_builtin_reopen_self_calls(Compiler *c);
 int note_root_names_both(Compiler *c);
 int desugar_builtin_reopen_methods(Compiler *c);
+void mark_written_proc_calls(Compiler *c);
 int desugar_object_method_builtin_overrides(Compiler *c);
 int desugar_body_ivars(Compiler *c);
 void body_ivars_restore(NodeTable *nt, int node);
@@ -1810,6 +1813,12 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h);
 int desugar_extend_enumerable(Compiler *c, HostStep *h);
 int desugar_include_math_methods(Compiler *c, HostStep *h);
 int desugar_delegate_class_superclass(Compiler *c, HostStep *h);   /* class X < DelegateClass(C) -> a Delegator subclass of C's delegating methods ahead of it */
+#define SUPERCLASS_CALL_WHAT "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)"
+void refuse_superclass_expr(Compiler *c, int id, const char *what);
+int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap);
+int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap);
+int desugar_superclass_maker(Compiler *c, HostStep *h);   /* analyze_supermaker.c: class X < M.make(C) -> the class make builds, ahead of X */
+void superclass_maker_check(Compiler *c, int id);   /* ...and, as the walk enters such a class, whether the call reaches that def there */
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is
    rewritten with: the hook's parameter, the mixin's argument naming the

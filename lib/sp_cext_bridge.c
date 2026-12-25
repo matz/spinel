@@ -320,6 +320,7 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     if(keep_frozen && hdr->frozen)((sp_gc_hdr *)ptr-1)->frozen=1;
     return copy;
 }
+size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
 /* NUM2LONG and NUM2INT answer as CRuby's rb_num2long / rb_num2int, with the
  * same messages; an object of the program converts through its to_int. */
 long rb_num2long(VALUE value) {
@@ -334,7 +335,18 @@ long rb_num2long(VALUE value) {
         else snprintf(text,sizeof text,"%-.10g",d);
         rb_raise(rb_eRangeError,"float %s out of range of integer",text);
     }
-    if(number.tag==SP_TAG_BIGINT)rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
+    if(number.tag==SP_TAG_BIGINT) {
+        /* (-(2**63) fits and is held as a Bignum, its bit length one short of a long's) */
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        if(sp_bigint_bit_length(b)<(intptr_t)(sizeof(long)*8)) {
+            unsigned char bytes[8]={0};
+            sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
+            unsigned long n=0;
+            for(int i=(int)sizeof n-1;i>=0;i--)n=(n<<8)|bytes[i];
+            return (long)(sp_bigint_sign(b)<0 ? 0UL-n : n);
+        }
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
+    }
     if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
@@ -353,6 +365,8 @@ long long rb_num2ll(VALUE value) {
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion from boolean");
     if(sp_rbval_is_string(number))
         rb_raise(rb_eTypeError,"no implicit conversion from string");
+    if(number.tag==SP_TAG_BIGINT && sp_bigint_bit_length((sp_Bigint *)number.v.p)>=64)
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return (long long)rb_num2long(value);
 }
 unsigned int rb_num2uint(VALUE value) {
@@ -381,7 +395,6 @@ char rb_num2chr(VALUE value) {
 /* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
  * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
  * maximum converts, past either end raises CRuby's RangeError */
-size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
 static unsigned long long num2unsigned(VALUE value,const char *type) {
     sp_RbVal number=sp_cext_rbval(value);
     if(number.tag==SP_TAG_BIGINT) {

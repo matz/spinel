@@ -1107,6 +1107,8 @@ typedef struct {
   NameIdx writers_ix;
   char **undefs;       /* method names removed via `undef` */
   int nundefs, cundefs;
+  char **mod_undefs;   /* of undefs, the names an included module's undef takes */
+  int nmod_undefs, cmod_undefs;
   char **removes;      /* instance method names a `remove_method` takes from the class's own,
                           with no later def (register_removes): the table answers the chain
                           past the class for them */
@@ -1332,6 +1334,8 @@ typedef struct {
      includes that module. */
   int *included_mods;
   int nincluded_mods, cincluded_mods;
+  int *inherited_mods;   /* of those, the ones a superclass had where the include ran, which added nothing */
+  int ninherited_mods, cinherited_mods;
   int *prepended_mods;   /* the modules it prepends (a program module of the class table) */
   int nprepended_mods, cprepended_mods;
   /* Where Enumerable sits among this class's own includes: 0 when its bodies
@@ -3032,6 +3036,7 @@ void       comp_class_nested(Compiler *c, int k, int encl);   /* class k lies in
 int        comp_class_in_namespace(const Compiler *c, int k);   /* does class k lie inside a class or module other than Object, whose body is the top level's? */
 int comp_toplevel_class_make(Compiler *c);
 int comp_main_extend_defines(Compiler *c, int call_id, const char *name);
+const char *comp_class_sym(const ClassInfo *ci);   /* its name as a part of a C identifier: ClassInfo.name, or c_name where that is a path (`Errno::ENOENT`) */
 int        comp_class_c_name_exists(Compiler *c, const char *name); /* 1 if any class uses class-table key `name` (ClassInfo.name) */
 int        comp_class_c_name_lookup(const Compiler *c, const char *name); /* lowest class index with ClassInfo.name == name, or -1 */
 int        comp_class_mangled_name_exists(Compiler *c, const char *mangled); /* 1 if any class uses mangled C identifier `mangled` (ClassInfo.c_name) */
@@ -3699,6 +3704,8 @@ char      *setter_name_of(const char *attr);
 /* NULL for a non-setter. Free the result if it differs from scratch. */
 char      *setter_base_of(const char *name, char *scratch, size_t cap);
 void       comp_add_undef(ClassInfo *ci, const char *name);
+void       comp_add_module_undef(ClassInfo *ci, const char *name);
+int        comp_module_undef_hides(Compiler *c, int cls, const char *name, int mi);
 void       comp_add_remove(Compiler *c, ClassInfo *ci, const char *name);
 int        comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name);
 void       comp_add_sg_reader(ClassInfo *ci, const char *name);

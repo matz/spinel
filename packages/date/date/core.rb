@@ -1953,6 +1953,13 @@ class Date
     @year  = 100 * b + d - 4800 + m / 10
   end
 
+  # A Date is at midnight. DateTime has these as public methods.
+  private def hour = 0
+  private def min = 0
+  private def minute = 0
+  private def sec = 0
+  private def second = 0
+
   # Compute [cwyear, cweek] from the Julian Day. Recomputed on each access
   # rather than cached, since commercial fields are rarely read repeatedly.
   def compute_commercial

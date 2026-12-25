@@ -229,6 +229,8 @@ module Psych
     def initialize(src, file, resolver, aliases, symbolize_names)
       @kept = nil
       @file = file
+      check_utf8(src)
+      src = src.byteslice(3, src.bytesize - 3) if src.start_with?("\uFEFF")
       src = normalize_breaks(src)
       if src.valid_encoding? && src.match?(CONTROL_RE)
         raise SyntaxError.new(@file, 1, 1, 0, "control characters are not allowed", nil)
@@ -246,6 +248,63 @@ module Psych
       @claimed = {}   # the object_id of a collection that has its anchor from its start
       @early_anchor = nil
       @doc_count = 0
+    end
+
+    # libyaml's reader accepts only UTF-8 input (a binary string included),
+    # before the scanner runs: the first malformed sequence is a SyntaxError
+    # at the reader's mark (line 1, column 1) carrying the byte's offset.
+    def check_utf8(src)
+      n = src.bytesize
+      i = 0
+      while i < n
+        b = src.getbyte(i)
+        if b < 0x80
+          i += 1
+          next
+        end
+        if b < 0xC0
+          utf8_error(i, "invalid leading UTF-8 octet")
+        elsif b < 0xE0
+          width = 2
+          min = 0x80
+          value = b & 0x1F
+        elsif b < 0xF0
+          width = 3
+          min = 0x800
+          value = b & 0x0F
+        elsif b < 0xF8
+          width = 4
+          min = 0x10000
+          value = b & 0x07
+        else
+          utf8_error(i, "invalid leading UTF-8 octet")
+        end
+        j = i + 1
+        k = 1
+        while k < width
+          if j >= n
+            utf8_error(i, "incomplete UTF-8 octet sequence")
+          end
+          c = src.getbyte(j)
+          if c < 0x80 || c > 0xBF
+            utf8_error(j, "invalid trailing UTF-8 octet")
+          end
+          value = (value << 6) | (c & 0x3F)
+          j += 1
+          k += 1
+        end
+        if value < min
+          utf8_error(i, "invalid length of a UTF-8 sequence")
+        end
+        if (value >= 0xD800 && value <= 0xDFFF) || value > 0x10FFFF
+          utf8_error(i, "invalid Unicode character")
+        end
+        i = j
+      end
+    end
+
+    def utf8_error(offset, problem)
+      raise SyntaxError.new(@file, 1, 1, offset, problem, nil)
     end
 
     # The line breaks, as libyaml's YAML 1.1 reading has them: CR LF, CR,
@@ -1632,7 +1691,7 @@ module Psych
       raise TypeError, "no implicit conversion of #{yaml.nil? ? 'nil' : yaml.class} into String" unless yaml.respond_to?(:read)
       yaml = yaml.read
     end
-    yaml.start_with?("\uFEFF") ? yaml.byteslice(3, yaml.bytesize - 3) : yaml
+    yaml
   end
 
   def self.sp_load(yaml, resolver, aliases, filename, fallback, symbolize_names, freeze)

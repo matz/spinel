@@ -10859,6 +10859,9 @@ static int bam_recv_kernel_fn(Compiler *c, int id, int recv, const char *sym) {
           : rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
     if (!cname || builtin_method_known(cname, sym) || cplan_builtin_reopen_def(c, id, cname, sym, NULL) >= 0) return 0;
   }
+  /* (an early type may be of a part alone: `[o, 1][i]` is an Integer until o, a parameter, is typed. Rewritten on
+     that, the Method stayed Kernel's where o's class has its own: the capture waits for the settled types) */
+  if (rt != TY_POLY && g_infer_optimistic && an_user_defines_method(c, sym)) return -1;
   int pub = (int)nt_int(nt, id, "public_capture", 0);
   /* (a capture that keeps its receiver's effect is a Method its readers cannot see through: only where it is only
      ever called, bam_value_only_called) */
@@ -11734,7 +11737,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *bsm = nt_str(nt, id, "bsm_owner");
     if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
     if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
-    if (!bsm && !imcap && bam_recv_kernel_fn(c, id, recv, sym)) { changed = 1; continue; }
+    int kfn = !bsm && !imcap ? bam_recv_kernel_fn(c, id, recv, sym) : 0;
+    if (kfn) { changed |= kfn > 0; continue; }
     /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
        a unary one (5.method(:-@)) the 1-param wrapper of a method that takes
        no argument; other non-letter syms have no wrapper shape */

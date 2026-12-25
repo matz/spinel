@@ -68756,10 +68756,23 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
    `class Rational` is: Ruby accepts the superclass because it is the one the
    class already has. Left in, it made a user class of the builtin's name,
    whose struct the runtime's own type already took. The superclass is
-   dropped when it is the builtin's own (not for the exception classes,
-   whose chain the runtime answers). Only a header at the top level reopens
+   dropped when it is the builtin's own (`class KeyError < IndexError` too).
+   Only a header at the top level reopens
    the builtin: `module M; class Float < Numeric` makes a class M::Float of
    its own, whose superclass stays. */
+static int exception_super_is(const char *cn, const char *sn) {
+  size_t len;
+  const char *p = core_class_ancestors(cn);
+  for (p = p ? core_ancestor_step(p, &len) : NULL; p; ) {   /* (past itself and the modules it includes) */
+    const char *at = p;
+    char nm[64];
+    p = core_ancestor_step(p, &len);
+    if (len >= sizeof nm) return 0;
+    memcpy(nm, at, len); nm[len] = 0;
+    if (!is_builtin_module_name(nm)) return sp_streq(nm, sn);
+  }
+  return 0;
+}
 int desugar_builtin_reopen_named_superclass(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -68768,9 +68781,20 @@ int desugar_builtin_reopen_named_superclass(Compiler *c) {
   NT_FOREACH_KIND(nt, NK_ClassNode, n) {
     if (n >= n0 || !top[n]) continue;
     int cp = nt_ref(nt, n, "constant_path"), sc = nt_ref(nt, n, "superclass");
-    if (cp < 0 || sc < 0 || nt_kind(nt, cp) != NK_ConstantReadNode || nt_kind(nt, sc) != NK_ConstantReadNode) continue;
-    const char *cn = key_name(c, cp), *sn = nt_str(nt, sc, "name");
-    if (!cn || !sn || is_builtin_exception_name(cn)) continue;
+    if (cp < 0 || sc < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+    const char *cn = key_name(c, cp);
+    if (cn && is_builtin_exception_name(cn)) {
+      sc = nt_paren_single(nt, sc);
+      const char *en = sc < 0 ? NULL : nt_kind(nt, sc) == NK_ConstantReadNode ||
+                       (nt_kind(nt, sc) == NK_ConstantPathNode && nt_ref(nt, sc, "parent") < 0) ? nt_str(nt, sc, "name") : NULL;
+      if (!en || !exception_super_is(cn, en)) continue;
+      nt_node_set_ref(nt, n, "superclass", -1);
+      changed = 1;
+      continue;
+    }
+    if (nt_kind(nt, sc) != NK_ConstantReadNode) continue;
+    const char *sn = nt_str(nt, sc, "name");
+    if (!cn || !sn) continue;
     int cid = builtin_class_id(cn), sid = builtin_class_id(sn);
     if (cid == 0 || sid == 0 || builtin_class_parent_id(cid) != sid) continue;
     nt_node_set_ref(nt, n, "superclass", -1);

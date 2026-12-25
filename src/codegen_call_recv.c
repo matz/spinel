@@ -6277,6 +6277,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       free(rb.p);
       emit_indent(g_pre, g_indent);
       emit_root_rbval(g_pre, tres, NULL, "\n");
+      PolyWalkRegion region = emit_poly_walk_open(c, g_pre, g_indent);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
       char es[64]; snprintf(es, sizeof es, "sp_poly_each_elem(_t%d, _t%d)", trecv, ti);
@@ -6288,6 +6289,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
       else buf_printf(g_pre, "if (%s) { _t%d = %s; break; }\n", cb.p ? cb.p : "0", tres, es);
       free(cb.p);
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+      emit_poly_walk_close(c, &region, trecv, g_pre, g_indent);
       buf_printf(b, "_t%d", tres); return 1;
     }
   }
@@ -6456,6 +6458,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, tbox);
       }
+      PolyWalkRegion region = emit_poly_walk_open(c, g_pre, g_indent);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
                  ti, ti, twalk, twalk, trecv, ti);
@@ -6492,6 +6495,7 @@ static int emit_array_call_arms(Compiler *c, int id, Buf *b) {
                  keep_truthy ? "" : "!", cb.p ? cb.p : "0", tres, es);
       free(cb.p);
       emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+      emit_poly_walk_close(c, &region, twalk, g_pre, g_indent);
       if (pf_sel || pf_rej) buf_printf(b, "sp_poly_kept_result(_t%d, _t%d)", tbox, tres);
       else buf_printf(b, "_t%d", tres);
       return 1;

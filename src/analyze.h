@@ -2315,6 +2315,7 @@ int curry_apply_info(Compiler *c, int node, int *out_complete, TyKind *out_ret);
 int curry_count_max(Compiler *c, int recv);
 int an_program_builds_methods(Compiler *c);   /* the program builds Method objects at all */
 int an_program_names_name_error(Compiler *c);   /* the program names NameError or NoMethodError */
+int an_program_sees_close(Compiler *c);   /* an ensure of the program's can run when an Enumerator's walk is closed */
 int an_program_makes_dir(Compiler *c);   /* the program names Dir anywhere */
 int an_program_names_path_exc(Compiler *c);   /* the program names LoadError, SyntaxError or ScriptError */
 int an_program_makes_bsearch_enum(Compiler *c);   /* Array#bsearch without a block, anywhere */

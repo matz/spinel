@@ -14923,6 +14923,8 @@ sp_RbVal sp_poly_each_answer(sp_RbVal v);
 sp_RbVal sp_poly_each_walk_answer(sp_RbVal v, sp_RbVal walk);
 /* The answer of an each block over walk `w` (sp_poly_iter_walk): a
    generator's `y.yield` returns it when the walk resumes (#feed's slot). */
+/* The walk `w` is over: a generator's run is closed, which runs its body's ensure. */
+void sp_poly_walk_close(sp_RbVal w);
 static void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) SP_UNUSED;
 static SP_O0_INLINE void sp_poly_walk_feed(sp_RbVal w, sp_RbVal v) {
   if (!sp_enum_is_walker(w)) return;

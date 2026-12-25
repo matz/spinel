@@ -6630,6 +6630,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
        to_a's) */
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
+    PolyWalkRegion region2 = emit_poly_walk_open(c, g_pre, g_indent);
     emit_indent(g_pre, g_indent);
     /* (a walker's length is read every turn: it is the items its source
        has yielded so far, and one more while it has more) */
@@ -6801,6 +6802,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     buf_puts(g_pre, "}\n");
     emit_indent(g_pre, g_indent);
     buf_puts(g_pre, "}\n");
+    emit_poly_walk_close(c, &region2, trecv2, g_pre, g_indent);
     if (pair_view >= 0) view_pop(c, pair_view);
     view_pop(c, map_view);
     buf_printf(b, "_t%d", tres2);

@@ -726,6 +726,7 @@ void emit_poly_quantifier_walk(Compiler *c, int id, int ta, int tp, int tn, int 
                   " if (sp_poly_truthy(sp_poly_each_elem(_t%d, _t%d))) _t%d++; ",
                tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tcnt);
   }
+  if (an_program_sees_close(c)) buf_printf(b, "sp_poly_walk_close(_t%d); ", ta);
   switch (qop) {
     case PQ_ANY:  snprintf(ans, cap, "_t%d > 0", tcnt); break;
     case PQ_ALL:  snprintf(ans, cap, "_t%d == _t%d", tcnt, tn); break;

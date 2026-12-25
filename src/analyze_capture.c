@@ -884,6 +884,26 @@ int an_program_names_path_exc(Compiler *c) {
   memo_nt = nt; memo_n = nt->count;
   return memo;
 }
+/* Can the program tell that a boxed Enumerator's walk was left open? Only by an `ensure` that a
+   generator's body runs, so it takes one and something that makes a generator. */
+int an_program_sees_close(Compiler *c) {
+  static const NodeTable *memo_nt = NULL;
+  static int memo_n = -1, memo = 0;
+  const NodeTable *nt = c->nt;
+  if (memo_nt == nt && memo_n == nt->count) return memo;
+  int ens = 0, gen = an_calls_named_first(c, "to_enum") >= 0 || an_calls_named_first(c, "enum_for") >= 0;
+  for (int id = 0; id < nt->count && !(ens && gen); id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_EnsureNode) ens = 1;
+    else if (nt_is_const_ref_kind(k)) {
+      const char *nm = key_name(c, id);
+      if (nm && sp_streq(nm, "Enumerator")) gen = 1;
+    }
+  }
+  memo = ens && gen;
+  memo_nt = nt; memo_n = nt->count;
+  return memo;
+}
 int an_program_makes_dir(Compiler *c) {
   static const NodeTable *memo_nt = NULL;
   static int memo_n = -1, memo = 0;

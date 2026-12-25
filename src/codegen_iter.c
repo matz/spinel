@@ -5345,6 +5345,26 @@ void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, in
   emit_ensure_exit(c, completed, b, indent);
 }
 
+/* The region of a boxed receiver's walk, whose generator is closed however the block leaves it. The
+   region and the close are emitted only where the program can tell. */
+PolyWalkRegion emit_poly_walk_open(Compiler *c, Buf *b, int indent) {
+  PolyWalkRegion r = { .loop = g_cg.loop };
+  if (g_exc_abort || g_cg.fn.ensure_depth >= MAX_ENSURE_DEPTH || !an_program_sees_close(c)) return r;
+  r.eid = ++g_tmp;
+  emit_walk_ensure_open(c, r.eid, b, indent);
+  /* (an ensure in the block ends its own jumps there, not in this region) */
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth;
+  g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
+  return r;
+}
+void emit_poly_walk_close(Compiler *c, const PolyWalkRegion *r, int walk, Buf *b, int indent) {
+  if (!r->eid) return;
+  g_cg.loop = r->loop;
+  EnsureCtx completed = emit_walk_ensure_cleanup(r->eid, b, indent);
+  emit_indent(b, indent); buf_printf(b, "sp_poly_walk_close(_t%d);\n", walk);
+  emit_walk_ensure_finish(c, &completed, b, indent);
+}
+
 /* The in-place filter loop of select! / filter! / reject! / keep_if /
    delete_if on a hash of any variant, into `b` at `indent`, over the receiver
    text `rs`: the hash in `_t<tr>`, its pair count before the loop in
@@ -8081,6 +8101,9 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       buf_printf(b, "if (!_t%d) _t%d = sp_poly_iter_subject(sp_poly_enum_chk(_t%d, \"%s\"));\n", trev, ta, ta, wn);
     else
       buf_printf(b, "_t%d = sp_poly_iter_walk(_t%d);\n", ta, ta);
+    /* (a generator's walk is closed however the block leaves it, as the typed walk's is) */
+    PolyWalkRegion region = { 0 };
+    if (!is_rev) region = emit_poly_walk_open(c, b, indent);
     emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
     int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
     int thash = 0, titer = 0, walk_key = 0;
@@ -8335,6 +8358,7 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
       g_cg.loop.enum_item_empty_tmp = sv_es; }
     emit_indent(b, indent); buf_puts(b, "}\n");
     if (titer) emit_hash_iter_pop(titer, b, indent);
+    if (!is_rev) emit_poly_walk_close(c, &region, ta, b, indent);
     if (twres) {
       Buf ob; memset(&ob, 0, sizeof ob); emit_expr(c, recv, &ob);
       emit_indent(b, indent);

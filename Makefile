@@ -3749,6 +3749,10 @@ ALIAS_RAISE_LIMIT ?= 2.2
 # one statement list are placed in one rebuild of it, where one copy of the
 # list per write grew as K^2.
 COND_DEFS_LIMIT ?= 2.2
+# `...` forwarders of one name (test/scale/dot_forwarders.sh) in 200 and 400
+# classes: each walked the program for the def around each sibling's call,
+# 7.4x.
+DOT_FORWARDERS_LIMIT ?= 2.3
 # The same program at K=800 and K=3200, by the whole compile's work: a
 # parent map of the whole program rebuilt per history (nt_parents counts
 # its walk) read 13.5x by CPU time, where the program reads 5.8x to 6.7x
@@ -4388,6 +4392,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen class_macro_left_calls 100 ml1.rb; gen class_macro_left_calls 200 ml2.rb; \
 	mla=$$(sw -c -o "$$tmp/ml1.c" "$$tmp/ml1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	mlb=$$(sw -c -o "$$tmp/ml2.c" "$$tmp/ml2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen dot_forwarders 200 df2.rb; gen dot_forwarders 400 df4.rb; \
+	dfa=$$(sw -c -o "$$tmp/df2.c" "$$tmp/df2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	dfb=$$(sw -c -o "$$tmp/df4.c" "$$tmp/df4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen cond_defs 200 q2.rb; gen cond_defs 400 q4.rb; \
 	qa=$$(sw -c -o "$$tmp/q2.c" "$$tmp/q2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	qb=$$(sw -c -o "$$tmp/q4.c" "$$tmp/q4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4686,6 +4693,11 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$mla" -v b="$$mlb" -v lim="$(CLASS_MACRO_LEFT_CALLS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro left call work at 2x the classes and calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a macro call walked the program for what a call left as written touches: see ct_macro_touches)"; exit 1; }; \
+	awk -v a="$$dfa" -v b="$$dfb" -v lim="$(DOT_FORWARDERS_LIMIT)" 'BEGIN { \
+	  if (a <= 0 || b <= 0) { print "scale-test: FAIL (no work count for test/scale/dot_forwarders.sh)"; exit 2 } \
+	  r = b / a; \
+	  printf "scale-test: same-name forwarder work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { [ $$? -eq 2 ] || echo "scale-test: FAIL (each forwarder read the program again for its callers: see fwd_call_counts_but)"; exit 1; }; \
 	awk -v a="$$qa" -v b="$$qb" -v lim="$(COND_DEFS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: open method history work at 2x the histories is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the open histories' entries or their cell writes grew superlinearly: see ver_named_one and ver_cells_write)"; exit 1; }; \

@@ -41,3 +41,29 @@ end
 end
 
 p [pass(Parent) { |v| v }.method(:read)].first.super_method.call(5)
+
+# a capture only asked what it is, beside one whose parent is taken
+def pick(i) = [Root, Parent, Kid][i]
+p pass(pick(2)) { |v| v }.method(:read).arity
+
+# more captures than a handful, each asked for its parent
+c1 = [pass(pick(1)) { |v| v }.method(:read)].first
+c2 = [pass(pick(1)) { |v| v }.method(:read)].first
+c3 = [pass(pick(1)) { |v| v }.method(:read)].first
+c4 = [pass(pick(1)) { |v| v }.method(:read)].first
+c5 = [pass(pick(1)) { |v| v }.method(:read)].first
+c6 = [pass(pick(1)) { |v| v }.method(:read)].first
+c7 = [pass(pick(1)) { |v| v }.method(:read)].first
+c8 = [pass(pick(1)) { |v| v }.method(:read)].first
+c9 = [pass(pick(1)) { |v| v }.method(:read)].first
+c10 = [pass(pick(1)) { |v| v }.method(:read)].first
+[c1, c2, c3, c4, c5, c6, c7, c8, c9, c10].each { |m| p m.super_method.call(6) }
+p c1.super_method.call(7)
+p c10.super_method.call(8)
+
+# a class method with no parent anywhere in its chain
+class Alone; def self.only = "alone"; end
+class Beside; def self.other = 1; end
+lone = [pass([Alone, Beside][0]) { |v| v }.method(:only), 1].first
+p lone.call
+p lone.super_method

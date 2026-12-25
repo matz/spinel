@@ -1700,9 +1700,20 @@ static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *
   emit_super_target(c, pmip, (SuperCapture){ recv, tvp, method_expr_kind(c, recv) == MK_UNBOUND, NULL }, b);
 }
 
-/* The parent of a class's class method a boxed capture's wrapper may hold (`k.method(:read)` on a Class value) */
+/* The parent of a class's class method a boxed capture's wrapper may hold (`k.method(:read)` on a Class value):
+   up is CPLAN_ARM_NONE where nothing is behind it, and WRAPPER_UP_BUILTIN where a builtin's method is (Class's own
+   `name`), whose Method no capture made */
+enum { WRAPPER_UP_BUILTIN = -1000 };
 typedef struct { int cls, up; } WrapperParent;
-/* The parents of the wrapper `mi`, one per class that has one, *n of them; -1 in *n where a step is no plain one.
+/* Is a builtin's method behind the last class method of the name in cls's class chain? A class under a builtin one
+   has that one's class methods too, which are not asked. */
+static int cmethod_behind_is_builtin(Compiler *c, int cls, const char *sym) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, cls, &self);
+  return !root || !(sp_streq(root, "Object") || sp_streq(root, "BasicObject")) ||
+         builtin_super_owner(comp_class_is_module(c, &c->classes[cls]) ? "Module" : "Class", sym, 0);
+}
+/* The parents of the wrapper `mi`, one per class that has the method, *n of them; -1 in *n where a step is no plain one.
    NULL where there is none. The caller frees it. */
 static WrapperParent *wrapper_cmethod_parents(Compiler *c, int mi, int *n) {
   const NodeTable *nt = c->nt;
@@ -1718,7 +1729,8 @@ static WrapperParent *wrapper_cmethod_parents(Compiler *c, int mi, int *n) {
     if (cm < 0) continue;
     int ok = cplan_boxed_super_step(c, cm, &up);
     if (!ok) { free(r); *n = -1; return NULL; }
-    if (ok > 0 && up >= 0) r[(*n)++] = (WrapperParent){ k, up };
+    if (ok < 0 || up < 0) up = cmethod_behind_is_builtin(c, k, sym) ? WRAPPER_UP_BUILTIN : CPLAN_ARM_NONE;
+    r[(*n)++] = (WrapperParent){ k, up };
   }
   if (!*n) { free(r); return NULL; }
   return r;
@@ -1729,7 +1741,9 @@ static void emit_wrapper_cmethod_supers(Compiler *c, const WrapperParent *cup, i
   for (int i = 0; i < ncup; i++) {
     int k = cup[i].cls, up = cup[i].up;
     buf_printf(b, "_t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d ? ", trv, trv, k);
-    if (c->scopes[up].entry) emit_super_target(c, up, (SuperCapture){ src, tvp, 0, "NULL, SP_BM_SELF_NONE" }, b);
+    if (up == CPLAN_ARM_NONE) buf_puts(b, "(sp_BoundMethod *)NULL");
+    else if (up < 0) buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method of a class method whose parent is a builtin's is not supported\"), (sp_BoundMethod *)NULL)");
+    else if (c->scopes[up].entry) emit_super_target(c, up, (SuperCapture){ src, tvp, 0, "NULL, SP_BM_SELF_NONE" }, b);
     else {
       g_super_rb_none = 1;
       emit_super_method_value_cls(c, tvp, up, 0, "NULL, SP_BM_SELF_NONE", k, k, b);
@@ -1771,16 +1785,19 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
   int n = cplan_boxed_super_methods(c, recv, &arm);
   /* (a boxed Method may hold a boxed capture's wrapper of a class method, `[k.method(:read)].first`: its parent is
      the class value's, by the class the wrapper holds) */
-  int wm[8], ncup[8], nw = 0;
-  WrapperParent *wcup[8];
-  int nwr = 0;
+  int nw = 0, nwr = 0;
   const int *wr = boxed ? cmethod_wrappers(c, &nwr) : NULL;
-  for (int i = 0; i < nwr && nw < 8; i++) {
+  int *wm = sp_xcalloc((size_t)nwr + 1, sizeof *wm), *ncup = sp_xcalloc((size_t)nwr + 1, sizeof *ncup);
+  WrapperParent **wcup = sp_xcalloc((size_t)nwr + 1, sizeof *wcup);
+  for (int i = 0; i < nwr; i++) {
+    /* (a capture only asked what it is, `k.method(:read).arity`, has a wrapper the C does not write, and no Method
+       holds it) */
+    if (!scope_written(c, &c->scopes[wr[i]])) continue;
     WrapperParent *cup = wrapper_cmethod_parents(c, wr[i], &ncup[nw]);
     if (!cup) continue;
     wm[nw] = wr[i]; wcup[nw++] = cup;
   }
-  if (!n && !nw) return 0;
+  if (!n && !nw) { free(arm); free(wm); free(ncup); free(wcup); return 0; }
   int tv = boxed ? ++g_tmp : 0, tvp = ++g_tmp;
   if (boxed) {
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
@@ -1815,7 +1832,7 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
   }
   if (boxed) buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"super_method\", _t%d)), (sp_BoundMethod *)NULL)), SP_BUILTIN_METHOD); })", tv);
   else buf_puts(b, "(sp_raise_cls(\"NotImplementedError\", \"spinel: Method#super_method of a local that may hold more than one method is not supported\"), (sp_BoundMethod *)NULL); })");
-  free(arm);
+  free(arm); free(wm); free(ncup); free(wcup);
   return 1;
 }
 

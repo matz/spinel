@@ -25463,9 +25463,9 @@ int desugar_splat_to_a(Compiler *c) {
             : t == TY_DIR ? cplan_builtin_reopen_def(c, id, "Dir", "to_a", "Dir") : -1;
     if (own == -2 || (own >= 0 && !ty_is_array(c->scopes[own].ret))) continue;
     int base = nt->count;
-    /* a File::Stat has the type of a File and no to_a: the run time tells them apart, in Kernel#Array */
+    /* a File::Stat has the type of a File and no to_a: the run time tells them apart */
     if (t == TY_IO && own < 0) {
-      int conv = fwd_new_call(nt, -1, "Array", val);
+      int conv = fwd_new_call(nt, -1, "__splat_items", val);
       if (conv < 0) continue;
       nt_mark_builtin_call(nt, conv);
       nt_node_set_ref(nt, id, "expression", conv);

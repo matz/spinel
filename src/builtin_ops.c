@@ -441,6 +441,9 @@ static const BuiltinOp bop_rows[] = {
     "sp_enum_resume_collect($b0, $s1)", 0, 0, BOPF_INTERNAL },
   /* (an Array operation's operand converted through its #to_ary at run time: the Array, else CRuby's TypeError; and
      for <=>, that object boxed, which the call converts itself, once: desugar_array_op_to_ary) */
+  /* what a splat of the value gathers: its to_a's elements, or the value alone (desugar_splat_to_a) */
+  { BOP_KERNEL, "__splat_items", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
+    "sp_poly_to_poly_array(sp_splat_to_array($b0))", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__ary_operand", 1, 1, BF_NONE, TY_POLY_ARRAY, BOPE_TEMPLATE,
     "sp_poly_set_operand($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__ary_operand_boxed", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,

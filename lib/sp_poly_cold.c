@@ -14474,8 +14474,9 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
     sp_int k = n == 10 ? 5 - i : i;
     if (k < n) f[i] = sp_time_list_field(a->data[k], i, &ns);
   }
+  /* (of ten, the ninth is isdst) */
   sp_Time *t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
-                      : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
+                      : sp_time_new_dst(f[0], f[1], f[2], f[3], f[4], f[5], n == 10 && sp_poly_truthy(a->data[8]));
   SP_GC_ROOT(t);
   sp_time_frac_set(t, &ns);
   /* with eight, the seventh is ignored along with the eighth */

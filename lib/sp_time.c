@@ -493,6 +493,16 @@ const sp_Time *sp_time_fix(const sp_Time *t) {
   return t;
 }
 
+/* A local time that a clock set back shows two times: CRuby answers the
+   later one, where mktime picks by the C library. e is one of the two, and
+   the other is as far from it as the clock moved. */
+static int64_t sp_time_later_twin(int64_t e) {
+  int64_t off = sp_time_local_offset((time_t)e), next = sp_time_local_offset((time_t)(e + 10800));
+  int64_t back = off - next;
+  if (back <= 0 || back > 10800) return e;
+  return sp_time_local_offset((time_t)(e + back)) == next ? e + back : e;
+}
+
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
                     int64_t h, int64_t mi, int64_t s) {
   sp_time_check_args(mo, d, h, mi, s);
@@ -514,7 +524,7 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
     epoch = guess - sp_time_local_offset((time_t)epoch);
     return (sp_Time){ epoch, 0, 0 };
   }
-  return (sp_Time){ (int64_t)e, 0, 0 };
+  return (sp_Time){ sp_time_later_twin((int64_t)e), 0, 0 };
 }
 
 /* Civil (y, mo, d, h, mi, s) -> UTC epoch seconds. Avoid timegm
@@ -2278,6 +2288,18 @@ const char *sp_time_mdump(const sp_Time *t) {
   sp_str_set_len(b, 8);
   sp_str_mark_binary(b);
   return b;
+}
+
+/* Time.local with its ten arguments: of the two times that a clock set back
+   shows, isdst asks for the earlier one, whatever the zone calls summer time.
+   It says nothing of a time that comes once. */
+sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int isdst) {
+  sp_Time *t = sp_time_new(y, mo, d, h, mi, s);
+  if (!isdst) return t;
+  int64_t off = sp_time_local_offset((time_t)t->tv_sec), prev = sp_time_local_offset((time_t)(t->tv_sec - 10800));
+  int64_t back = prev - off;
+  if (back > 0 && back <= 10800 && sp_time_local_offset((time_t)(t->tv_sec - back)) == prev) t->tv_sec -= back;
+  return t;
 }
 /* Time._load: CRuby's time_mload over the 8 bytes. With the top bit clear
    the words are the seconds and microseconds of the epoch (the old form),

@@ -3924,7 +3924,8 @@ static void cf_construct_ut(CF *f, int v, int x, const int *argv, int argc, int 
        directly to the initializers this construction may reach. */
     if (hit) {
       forwarded = nt_int(nt, c->scopes[cn].def_node, "fwd_new_super", 0);
-      if (!forwarded) return;
+      /* (a def made after a run of the call: its initialize takes them there) */
+      if (!forwarded && (v < 0 || c->scopes[cn].def_node < 0 || elab_def_before_call(c, v, c->scopes[cn].def_node))) return;
     }
   }
   if (sp_streq(nm, "allocate")) return;
@@ -5794,8 +5795,11 @@ static int cf_call(CF *f, int v) {
       if (f->pool[dsi].all) { cf_call_any(f, v, nm, argv, argc, blk); return in_exec || args_dyn; }
       /* `new` or `allocate` in a class method: an instance of the class
          the method runs for, which a subclass's call makes its own */
-      if (s->is_cmethod && (is_new_name(nm) || is_allocate_name(nm)) &&
-          call_target(c, v, s->class_id, nm, CT_CMETHOD, NULL) < 0) {
+      int own_new = s->is_cmethod && (is_new_name(nm) || is_allocate_name(nm)) ? call_target(c, v, s->class_id, nm, CT_CMETHOD, NULL) : 0;
+      /* (the program's `new`, made after a run of this call: the constructor's instance too, past that `new`) */
+      if (own_new > 0 && is_new_name(nm) && c->scopes[own_new].def_node >= 0 && !elab_def_before_call(c, v, c->scopes[own_new].def_node))
+        cf_self_new(f, v, s->class_id, argv, argc, blk, "[]", -1);
+      if (own_new < 0) {
         cf_add_set(f, v, f->desc[s->class_id]);
         /* each class as `X.new` builds it: its initialize, or a Struct's
            or Data's members, which have none */

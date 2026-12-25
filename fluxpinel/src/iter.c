@@ -21,10 +21,32 @@ typedef struct {
   int walk;               /* src is a walker (sp_enum_walker_boxed) */
   sp_PolyPolyHash *hash;  /* a Hash: src itself, or a poly copy of a typed one */
   sp_int i, last;
+  int mark;               /* the frame of a Hash on the path of the walks, which holds the
+                             next place (sp_hash_iter_relocate), or -1 */
 } FxSeq;
 
+/* A Hash that a block walks: a new key raises, and a delete moves the place
+   of the walk. */
+static int fx_hash_walk(const void *h) {
+  return h ? sp_poly_recur_push(SP_POLY_RECUR_HASH_ITER, h, NULL) : -1;
+}
+static void fx_hash_walked(int *mark) {
+  if (*mark >= 0) sp_poly_recur_pop(*mark);
+}
+#define FX_HASH_WALK(m, h) int SP_CLEANUP(fx_hash_walked) m = fx_hash_walk(h)
+
+/* The next entry of h for the walk of the frame mark: its slot, or -1 at the end. */
+static sp_int fx_hash_step(sp_PolyPolyHash *h, int mark) {
+  const sp_int n = SP_HLEN(h);
+  const sp_int i = sp_poly_recur_stack[mark].hash_next;
+  if (i >= n) return -1;
+  sp_poly_recur_stack[mark].hash_next = i + 1;
+  return h->order[i];
+}
+
 /* The caller roots a FxSeq with this, after fx_seq_open. */
-#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src)
+#define FX_SEQ_ROOT(s) SP_GC_ROOT((s).hash); SP_GC_ROOT_RBVAL((s).src); \
+  FX_HASH_WALK(fx_seq_mark, (s).hash); (s).mark = fx_seq_mark
 
 static int fx_is_range(sp_RbVal v) {
   return v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p;
@@ -138,8 +160,8 @@ static int fx_seq_next(FxSeq *s, sp_RbVal *v) {
     return 1;
   }
   if (s->hash) {
-    if (s->i >= SP_HLEN(s->hash)) return 0;
-    sp_int slot = s->hash->order[s->i++];
+    const sp_int slot = fx_hash_step(s->hash, s->mark);
+    if (slot < 0) return 0;
     *v = fx_pair(s->hash->keys[slot], s->hash->vals[slot]);
     return 1;
   }
@@ -195,8 +217,8 @@ static sp_RbVal fx_pair(sp_RbVal a, sp_RbVal b) {
 static sp_int fx_cmp(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
   SP_GC_ROOT_RBVAL(b);
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
-  if (c.tag != SP_TAG_INT) fx_cmp_failed(a, b);
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  if (c.tag == SP_TAG_NIL) fx_cmp_failed(a, b);
   return c.v.i;
 }
 
@@ -682,6 +704,9 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 0 && FX_IS("reverse_each")) {
     acc = fx_seq_array(r);
+    /* (from here on a Hash is not walked, its Array is) */
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     for (sp_int i = acc->len - 1; i >= 0; i--) {
       fx_y1(blk, acc->data[i]);
       FX_STOP();
@@ -816,6 +841,7 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
   }
   if (argc == 0 && (FX_IS("sort_by") || FX_IS("sort"))) {
     acc = fx_seq_array(r);
+    if (name[4] != '_') { fx_hash_walked(&fx_seq_mark); fx_seq_mark = -1; }
     sp_PolyArray *keys = NULL;
     SP_GC_ROOT(keys);
     if (name[4] == '_') {
@@ -901,6 +927,8 @@ static int fx_seq_iter(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, c
       fx_y1(blk, sp_box_poly_array(acc));
       FX_STOP();
     }
+    fx_hash_walked(&fx_seq_mark);
+    fx_seq_mark = -1;
     if (!cons && win->len) {
       fx_y1(blk, sp_box_poly_array(win));
       FX_STOP();
@@ -1690,9 +1718,8 @@ static int fx_is_orange(sp_RbVal r) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_orange_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
-  if (c.tag != SP_TAG_INT) return 2;
-  return c.v.i < 0 ? -1 : c.v.i > 0;
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  return c.tag == SP_TAG_NIL ? 2 : (int)c.v.i;
 }
 
 /* Whether the Range covers v by <=>, as CRuby's r_cover_p: an end that
@@ -1936,6 +1963,117 @@ static int fx_orange_enumerable(const char *name) {
   return 0;
 }
 
+/* An end that CRuby's include? compares with, where another end is walked:
+   a number, or an object with to_int. */
+static int fx_orange_linear(sp_RbVal v) {
+  if (fx_orange_real(v) || fx_is_a(v, fx_builtin("Numeric"))) return 1;
+  return sp_poly_is_user_obj(v) && sp_poly_truthy(fx_respond_to(v, sp_box_sym(sp_sym_intern("to_int")), sp_box_bool(1)));
+}
+
+static int fx_orange_int(sp_RbVal v) { return v.tag == SP_TAG_INT || v.tag == SP_TAG_BIGINT; }
+
+/* a op b of two numbers */
+static sp_RbVal fx_orange_op(sp_RbVal a, const char *op, sp_RbVal b) {
+  SP_GC_SAVE();
+  SP_GC_ROOT_RBVAL(a);
+  SP_GC_ROOT_RBVAL(b);
+  return fx_send(a, op, 1, &b);
+}
+
+/* The methods CRuby computes from the ends of a Range of Integers, one of
+   them past a fixnum, where the walk would not end. */
+static int fx_orange_computed(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                              sp_RbVal *out) {
+  SP_GC_SAVE();
+  const sp_ObjRange *g = (const sp_ObjRange *)r.v.p;
+  sp_RbVal first = g->first, last = g->last;
+  const int excl = g->excl != 0, endless = last.tag == SP_TAG_NIL;
+  if (blk || !(fx_orange_int(first) || first.tag == SP_TAG_NIL)) return 0;
+  SP_GC_ROOT_RBVAL(first);
+  SP_GC_ROOT_RBVAL(last);
+  sp_RbVal zero = sp_box_int(0), one = sp_box_int(1);
+  if (argc == 0 && (FX_IS("count") || FX_IS("size"))) {
+    if (first.tag == SP_TAG_NIL) {
+      if (FX_IS("size")) return 0;   /* TypeError, as for each */
+      *out = sp_box_float(INFINITY);
+      return 1;
+    }
+    if (endless || (last.tag == SP_TAG_FLT && !isfinite(last.v.f))) {
+      *out = endless || last.v.f > 0 ? sp_box_float(INFINITY) : zero;
+      return 1;
+    }
+    if (!fx_orange_real(last)) return 0;
+    sp_RbVal diff = fx_orange_op(last, "-", first);
+    SP_GC_ROOT_RBVAL(diff);
+    sp_RbVal n = fx_send(diff, "floor", 0, NULL);
+    SP_GC_ROOT_RBVAL(n);
+    if (!excl || fx_orange_cmp(n, diff) != 0) n = fx_orange_op(n, "+", one);
+    *out = fx_orange_cmp(n, zero) < 0 ? zero : n;
+    return 1;
+  }
+  const int sum = FX_IS("sum") && argc <= 1, minmax = FX_IS("minmax") && argc == 0;
+  const int top = FX_IS("max") && argc == 0 && excl;
+  const int tail = argc == 1 && (FX_IS("max") || FX_IS("last"));
+  if (argc == 1 && FX_IS("min") && first.tag != SP_TAG_NIL) {
+    *out = fx_send(r, "first", 1, argv);
+    return 1;
+  }
+  if (!(sum || minmax || top || tail)) return 0;
+  if (endless) {
+    if (tail)
+      sp_raise_cls("RangeError", FX_IS("max") ? "cannot get the maximum of endless range"
+                                              : "cannot get the last element of endless range");
+    return 0;
+  }
+  if (!fx_orange_int(last) || ((sum || minmax) && first.tag == SP_TAG_NIL)) return 0;
+  if (sum && argc == 1 && !fx_orange_int(argv[0])) return 0;
+  sp_RbVal hi = excl ? fx_orange_op(last, "-", one) : last;
+  SP_GC_ROOT_RBVAL(hi);
+  const int none = first.tag != SP_TAG_NIL && fx_orange_cmp(first, hi) > 0;
+  if (top) {
+    *out = none ? sp_box_nil() : hi;
+    return 1;
+  }
+  if (minmax) {
+    *out = fx_pair(none ? sp_box_nil() : first, none ? sp_box_nil() : hi);
+    return 1;
+  }
+  if (sum) {
+    sp_RbVal acc = argc == 1 ? argv[0] : zero;
+    SP_GC_ROOT_RBVAL(acc);
+    if (!none) {
+      sp_RbVal ends = fx_orange_op(hi, "+", first);
+      SP_GC_ROOT_RBVAL(ends);
+      sp_RbVal n = fx_orange_op(fx_orange_op(hi, "-", first), "+", one);
+      SP_GC_ROOT_RBVAL(n);
+      sp_RbVal all = fx_orange_op(ends, "*", n);
+      SP_GC_ROOT_RBVAL(all);
+      acc = fx_orange_op(acc, "+", fx_orange_op(all, "/", sp_box_int(2)));
+    }
+    *out = acc;
+    return 1;
+  }
+  sp_int want = sp_poly_arg_int_chk(argv[0]);
+  if (want < 0)
+    sp_raise_cls("ArgumentError", FX_IS("max") ? "negative array size (or size too big)" : "negative array size");
+  if (first.tag != SP_TAG_NIL) {
+    sp_RbVal n = none ? zero : fx_orange_op(fx_orange_op(hi, "-", first), "+", one);
+    SP_GC_ROOT_RBVAL(n);
+    if (fx_orange_cmp(n, sp_box_int(want)) < 0) want = sp_poly_arg_int_chk(n);
+  }
+  sp_PolyArray *a = sp_PolyArray_new();
+  SP_GC_ROOT(a);
+  const int down = FX_IS("max");
+  sp_RbVal v = down || want == 0 ? hi : fx_orange_op(hi, "-", sp_box_int(want - 1));
+  SP_GC_ROOT_RBVAL(v);
+  for (sp_int i = 0; i < want; i++) {
+    sp_PolyArray_push(a, v);
+    if (i + 1 < want) v = fx_orange_op(v, down ? "-" : "+", one);
+  }
+  *out = sp_box_poly_array(a);
+  return 1;
+}
+
 static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                           sp_RbVal *out) {
   if (!fx_is_orange(r)) return 0;
@@ -1945,6 +2083,19 @@ static int fx_orange_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
     *out = sp_box_bool(fx_orange_covers(r, argv[0]));
     return 1;
   }
+  /* include? and member? compare too where an end is a number; other ends
+     are walked, which a Range with a side open cannot be */
+  if (argc == 1 && (FX_IS("include?") || FX_IS("member?"))) {
+    if (fx_orange_linear(g->first) || fx_orange_linear(g->last)) {
+      *out = sp_box_bool(fx_orange_covers(r, argv[0]));
+      return 1;
+    }
+    g = (const sp_ObjRange *)r.v.p;
+    if (g->first.tag == SP_TAG_NIL || g->last.tag == SP_TAG_NIL)
+      sp_raise_cls("TypeError", "cannot determine inclusion in beginless/endless ranges");
+  }
+  if (fx_orange_computed(r, name, argc, argv, blk, out)) return 1;
+  g = (const sp_ObjRange *)r.v.p;
   /* ==: a Range of the same ends by ==, and eql? by eql? */
   if (argc == 1 && (FX_IS("==") || FX_IS("eql?"))) {
     sp_RbVal o = argv[0];
@@ -2428,7 +2579,7 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
     ((FxMethodValue *)out->v.p)->at = e;
   }
   /* a class method: the one that the class of r keeps, not an instance method of Class */
-  if (m && m->single && r.tag == SP_TAG_CLASS && m == fx_find_smethod(fx_class_value(r), s)) ((FxMethodValue *)out->v.p)->sing = 1;
+  if (m && (m->single || (m->home && m->home_single)) && r.tag == SP_TAG_CLASS && m == fx_find_smethod(fx_class_value(r), s)) ((FxMethodValue *)out->v.p)->sing = 1;
   return 1;
 }
 
@@ -2752,7 +2903,17 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
     sp_RbVal out;
     if (fx_enum_core_of(mv->recv, mn, argc, argv, blk, &out, 1)) return out;
   }
-  if (rk ? fx_find_smethod(rk, mv->name) != NULL : fx_find_method(fx_lookup_class(mv->recv), mv->name) != NULL) {
+  /* (nor would a call by name find one that the class undefines, or that a BasicObject does not have) */
+  const int away = fx_is_fx_object(mv->recv) && (fx_object_method_name(mn) || fx_kernel_private(mn)) && fx_object_root(fx_method_value_owner(mv)) &&
+                   (fx_basic_only(mv->recv, mn) || fx_undef_hides(mv->recv, mv->name));
+  if (away && !strcmp(mn, "class") && argc == 0) return fx_class_box(fx_class_of(mv->recv));
+  /* a function of Kernel does not read its receiver: with a block, the module function of the name */
+  if (blk && fx_is_fx_object(mv->recv) && fx_kernel_private(mn) && fx_row_singleton("Kernel", mn) &&
+      !strcmp(fx_method_value_owner(mv)->name, "Kernel")) {
+    if (!strcmp(mn, "lambda")) sp_raise_cls("ArgumentError", "the lambda method requires a literal block");
+    return fx_send_b(fx_class_box(fx_builtin("Kernel")), mn, argc, argv, fx_kernel_drops_block(mn) ? NULL : blk);
+  }
+  if (away || (rk ? fx_find_smethod(rk, mv->name) != NULL : fx_find_method(fx_lookup_class(mv->recv), mv->name) != NULL)) {
     sp_RbVal out;
     /* a method of Comparable or Enumerable that Object has too (==), hash,
        and to_s and the equalities of an instance of a subclass of Array
@@ -2773,6 +2934,9 @@ static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal
       return out;
     if (direct && rk && fx_class_core(NULL, mv->recv, mn, argc, argv, blk, &out)) return out;
     if (direct && fx_builtin_call(mv->recv, mn, argc, argv, blk, &out)) return out;
+    /* a function of Kernel does not read its receiver: the module function of the name */
+    if (fx_kernel_private(mn) && !strcmp(ok->name, "Kernel") && fx_row_singleton("Kernel", mn))
+      return fx_send_b(fx_class_box(fx_builtin("Kernel")), mn, argc, argv, blk);
     sp_raise_cls("NotImplementedError",
                  sp_sprintf("the builtin method '%s' of a Method on a receiver that defines '%s' is not supported", mn, mn));
   }
@@ -3111,7 +3275,8 @@ static const char *fx_method_value_inspect(const FxMethodValue *mv) {
   sp_String *o = sp_String_new(mv->bm.unbound ? "#<UnboundMethod: " : "#<Method: ");
   SP_GC_ROOT(o);
   int meta = !mv->bm.unbound && m && mv->recv.tag == SP_TAG_CLASS && fx_find_smethod(fx_class_value(mv->recv), mv->name) == m;
-  int single = !mv->bm.unbound && m && m->owner && (m->owner->singleton || meta);
+  /* (an alias in the singleton class of an object is that object's, wherever the method comes from) */
+  int single = !mv->bm.unbound && m && m->owner && (m->owner->singleton || meta || (m->home && m->home->singleton));
   /* a builtin singleton method of a class (Array.try_convert): its owner is the singleton class of the class */
   const FxClass *bo = !mv->bm.unbound && !m && mv->recv.tag == SP_TAG_CLASS ? fx_method_value_owner(mv) : NULL;
   if (bo && bo->singleton && bo->attached) single = 1;
@@ -3165,7 +3330,8 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     if (FX_IS("bind") && argc != 1) fx_arity_error(argc, 1, 0, 0);
     if (FX_IS("bind_call") && argc < 1) fx_arity_error(argc, 1, 0, 1);
     if (argc >= 1 && (FX_IS("bind") || FX_IS("bind_call"))) {
-      const FxClass *k = fx_method_value_owner(mv);
+      FxClass *in = mv->m ? (FxClass *)mv->m->home : NULL;
+      const FxClass *k = in ? (mv->m->home_single ? fx_meta_of(in) : in) : fx_method_value_owner(mv);
       if (mv->sing ? !fx_method_value_bindable_class(argv[0], k) : !fx_method_value_bindable(argv[0], k)) {
         if (mv->sing || k->singleton) sp_raise_cls("TypeError", "singleton method called for a different object");
         sp_raise_cls("TypeError", sp_sprintf("bind argument must be an instance of %s", k->name));
@@ -3242,6 +3408,12 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
   }
   if (FX_IS("receiver")) { *out = mv->recv; return 1; }
   if (FX_IS("super_method")) { *out = fx_method_value_super(mv); return 1; }
+  /* (an alias of an inherited method: the class of the alias, while a super goes on from the method's) */
+  if (FX_IS("owner") && mv->m && mv->m->home) {
+    FxClass *in = (FxClass *)mv->m->home;
+    *out = fx_class_box(mv->m->home_single ? fx_meta_of(in) : in);
+    return 1;
+  }
   if (FX_IS("owner")) { *out = fx_class_box(fx_method_value_owner(mv)); return 1; }
   /* the lines of the source that holds the def, for the
      RubyVM::InstructionSequence of lib/fluxpinel/irb_script_lines.rb */
@@ -3507,9 +3679,8 @@ static int fx_is_overlap_range(sp_RbVal v) {
 
 /* a <=> b as -1, 0 or 1, or 2 when they do not compare */
 static int fx_range_cmp(sp_RbVal a, sp_RbVal b) {
-  sp_RbVal c = fx_send(a, "<=>", 1, &b);
-  if (c.tag != SP_TAG_INT) return 2;
-  return c.v.i < 0 ? -1 : c.v.i > 0;
+  sp_RbVal c = fx_class_cmp_int(fx_send(a, "<=>", 1, &b));
+  return c.tag == SP_TAG_NIL ? 2 : (int)c.v.i;
 }
 
 /* Whether no value lies between b and e: a nil side is open. */

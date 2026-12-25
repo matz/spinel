@@ -1190,6 +1190,7 @@ enum {
   PCR_BOXED     = 1 << 2, /* helper returns sp_RbVal directly */
   PCR_REC_TEST  = 1 << 3, /* keyword_init?: guarded with emit_cls_record_test */
   PCR_UNBOX_CLS = 1 << 4, /* helper takes sp_unbox_class(_t<tv>) */
+  PCR_BOOL      = 1 << 5, /* helper answers a bool, not an Array */
 };
 
 static const PolyNameArm *poly_cls_reflect_find(const char *s) {
@@ -1197,6 +1198,7 @@ static const PolyNameArm *poly_cls_reflect_find(const char *s) {
     {"ancestors", 0, "sp_class_ancestors", PCR_UNBOX_CLS},
     {"included_modules", 0, "sp_class_included_modules", PCR_UNBOX_CLS},
     {"superclass", 0, NULL, PCR_CLS_ONLY},
+    {"singleton_class?", 0, "sp_class_sclass_p", PCR_UNBOX_CLS | PCR_BOOL},
     {"subclasses", 0, "sp_cls_subclasses", PCR_CLS_ONLY | PCR_GEN_ANS},
     {"allocate", 0, "sp_cls_allocate", PCR_CLS_ONLY | PCR_GEN_ANS | PCR_BOXED},
     {"keyword_init?", 0, "sp_cls_keyword_init_p", PCR_GEN_ANS | PCR_BOXED | PCR_REC_TEST},
@@ -1206,6 +1208,16 @@ static const PolyNameArm *poly_cls_reflect_find(const char *s) {
 
 int poly_is_cls_reflect_name(const char *name) {
   return poly_cls_reflect_find(name) != NULL;
+}
+
+/* the superclass of the class value boxed in _t<tv>; with module_raises, a
+   module, which is no Class, raises CRuby's NoMethodError */
+void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b) {
+  buf_printf(b, "({ sp_Class _cs%d = sp_unbox_class(_t%d); ", tv, tv);
+  if (module_raises)
+    buf_printf(b, "if (sp_class_is_module_val(_cs%d)) sp_raise_nomethod(sp_nomethod_msg(\"superclass\", _t%d)); ", tv, tv);
+  emit_cv_canon(c, b, "_cs%d.cls_id >= 0 ? sp_class_superclass(_cs%d) : sp_builtin_superclass(_cs%d)", tv, tv, tv);
+  buf_puts(b, "; })");
 }
 
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only) {
@@ -1802,7 +1814,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        keyword_init? answer a boxed value already. */
     int boxed_ans = cr && (cr->flag & PCR_BOXED);
     const char *cbo = (ret == TY_POLY && !boxed_ans)
-                        ? ((!cr || !cr->fn) ? "sp_box_class(" : "sp_box_poly_array(")
+                        ? ((!cr || !cr->fn) ? "sp_box_class(" : (cr->flag & PCR_BOOL) ? "sp_box_bool(" : "sp_box_poly_array(")
                         : "";
     const char *cbc = (ret == TY_POLY && !boxed_ans) ? ")" : "";
     if (ps->class_reflect_cls_only)
@@ -1825,12 +1837,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
     else if (cr && cr->fn)
       buf_printf(b, (cr->flag & PCR_UNBOX_CLS) ? "%s(sp_unbox_class(_t%d))" : "%s(_t%d)", cr->fn, tv);
     else {
-      /* (a module, which is no Class, has no superclass: CRuby's NoMethodError) */
-      buf_printf(b, "({ sp_Class _cs%d = sp_unbox_class(_t%d); ", tv, tv);
-      if (!ps->class_reflect_cls_only)
-        buf_printf(b, "if (sp_class_is_module_val(_cs%d)) sp_raise_nomethod(sp_nomethod_msg(\"superclass\", _t%d)); ", tv, tv);
-      emit_cv_canon(c, b, "_cs%d.cls_id >= 0 ? sp_class_superclass(_cs%d) : sp_builtin_superclass(_cs%d)", tv, tv, tv);
-      buf_puts(b, "; })");
+      emit_boxed_superclass(c, tv, !ps->class_reflect_cls_only, b);
     }
     buf_printf(b, "%s; else ", cbc);
   }
@@ -1859,10 +1866,11 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
   if (is_poly_to_a) {
     if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_TO_A, -1, TY_UNKNOWN, PC_SAME);
     buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (sp_poly_is_hash_kind(_t%d.cls_id)"
-                  " || sp_poly_is_array_kind(_t%d.cls_id)"
-                  " || _t%d.cls_id == SP_BUILTIN_RANGE"
-                  " || _t%d.cls_id == SP_BUILTIN_STR_RANGE)",
-               tv, tv, tv, tv, tv);
+                  " || sp_poly_is_array_kind(_t%d.cls_id)",
+               tv, tv, tv);
+    if (!range_redefines(c, id, name))
+      buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+    buf_puts(b, ")");
     emit_arysub_own_name_exclusions(c, id, name, b, tv);
     buf_printf(b, ") { _t%d = ", tr);
     /* (an Array answered boxed is itself, as for the call without a dispatch; an Array subclass's to_a is a new
@@ -2001,7 +2009,9 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
        always did; min/max/first/last since #4192's follow-up), so it
        must not fall into the user switch either. */
     char tg[128];
-    int tn = snprintf(tg, sizeof tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
+    /* (a Range whose class in the program answers the name takes the switch too) */
+    int tn = range_redefines(c, id, name) ? (tg[0] = 0, 0)
+           : snprintf(tg, sizeof tg, " || _t%d.cls_id == SP_BUILTIN_RANGE || _t%d.cls_id == SP_BUILTIN_STR_RANGE", tv, tv);
     if (pa->flag)
       snprintf(tg + tn, sizeof tg - (size_t)tn,
                " || _t%d.cls_id == SP_BUILTIN_TIME", tv);
@@ -3363,8 +3373,12 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   int is_strsetop_n = ps->strsetop_n, is_pstore = ps->pstore, is_strencode = ps->strencode;
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
   int is_strsplit = ps->strsplit, is_index = ps->index;
-  /* a boxed Range of Times answers its methods through sp_trange_send */
-  if (trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
+  /* a boxed Range of Times answers its methods through sp_trange_send, but include? and === the program's
+     Range defines are the switch's own arm (not for the super inside it) */
+  int rci = comp_core_class(c, CORE_RANGE);
+  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+                 !cplan_builtin_call(c, T->id) && call_answers(c, -1, rci, name, 0, NULL);
+  if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
       (ret == TY_POLY || is_scalar_ret(ret))) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);
@@ -4634,7 +4648,8 @@ void emit_poly_cases_n(Compiler *c, int id, const char *name, const PolySpecials
          kind the switch above has no Range arm for (nil, a String, a
          Symbol, ...): (nil..nil) raises CRuby's TypeError for such a
          value and a bounded Range answers false, where the default arm
-         answered false for both. A Float Range answers false. */
+         answered false for both. A Float Range answers false. An object
+         of the program's compares with the ends by its <=> and #coerce. */
       if (at != TY_INT && at != TY_FLOAT && at != TY_RATIONAL && at != TY_BIGINT && at != TY_POLY) {
         buf_printf(b, " case SP_BUILTIN_RANGE: _t%d = %ssp_range_include_poly((sp_Range *)_t%d.v.p, %s)%s; break;",
                    tr, ibo, tv, ab7.p ? ab7.p : "sp_box_nil()", ibc);

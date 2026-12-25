@@ -346,6 +346,10 @@ SP_WEAK void (*sp_gc_collect_fn)(void) = sp_gc_collect;
    (sp_gc_collect clears it). Here, not in sp_gc.c, so the --gc=none archive
    that names no collector still links GC.start. */
 int sp_gc_full_next = 0;
+/* GC.disable. An allocation then collects only when the heap has no room for it (sp_gc_alloc_or_collect); GC.start
+   collects as ever, as CRuby's does. */
+int sp_gc_disabled = 0;
+int sp_gc_set_disabled(int off) { return SP_ATOMIC_EXCHANGE(&sp_gc_disabled, off, __ATOMIC_RELAXED); }
 static int sp_gc_collect_installed(void) {
   if (sp_gc_collect_fn) return 1;
   SP_GC_CTR_SET(sp_gc_threshold, (size_t)-1 / 4);
@@ -368,7 +372,7 @@ int sp_gc_collection_wanted(void) {
      is set, and this is only called with it clear, under the same lock
      that publishes it. A stale read at worst skips one redundant
      collection. */
-  return SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold);
+  return SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !SP_ATOMIC_LOAD(&sp_gc_disabled, __ATOMIC_RELAXED);
 }
 
 /* sp_gc_alloc lives in lib/sp_slab.c: the allocation fast path is one
@@ -402,7 +406,7 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
      the program has, a loop's back-edge or a method's entry: a loop whose
      only allocations come this way (`s = (s * 75 + 74) % m`) otherwise never
      collected, and its memory grew with its round count (#11106). */
-  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0)) {
+  if (SP_EXPECT(SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold) && !sp_gc_poll_due, 0) && sp_gc_collection_wanted()) {
     sp_gc_poll_due = 1;
     SP_ATOMIC_STORE(&sp_sig_pending_flag, 1, __ATOMIC_RELEASE);
   }
@@ -414,9 +418,9 @@ void *sp_gc_alloc_nogc(size_t sz, void (*fin)(void *), void (*scn)(void *)) {
 void sp_gc_poll_collect(void) {
 #ifndef SP_GC_NONE
 #ifdef SP_THREADS
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold)) sp_stw_collect();
+  if (sp_gc_collection_wanted()) sp_stw_collect();
 #else
-  if (SP_GC_CTR_GET(sp_gc_bytes) > SP_GC_CTR_GET(sp_gc_threshold)) sp_gc_collect_retune();
+  if (sp_gc_collection_wanted()) sp_gc_collect_retune();
 #endif
 #endif
 }

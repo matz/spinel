@@ -47,11 +47,11 @@ module JSON
         io = nil
       end
     end
-    if kwargs
+    if kwargs || @dump_default_options
       # options given: the State walk, with dump's defaults under them
-      opts = { max_nesting: false, allow_nan: true }
+      opts = dump_default_options.dup
       opts[:max_nesting] = limit if limit
-      kwargs.each { |k, v| opts[k] = v }
+      kwargs.each { |k, v| opts[k] = v } if kwargs
       begin
         return State.generate(obj, opts, io)
       rescue ::JSON::NestingError
@@ -462,8 +462,17 @@ module JSON
     end
   end
 
+  NaN = Float::NAN
+  Infinity = Float::INFINITY
+  MinusInfinity = -Infinity
+
+  # The key create_additions reads a class under, a thread's own as in json.
   def self.create_id
-    "json_class"
+    Thread.current[:"JSON.create_id"] || "json_class"
+  end
+
+  def self.create_id=(name)
+    Thread.current[:"JSON.create_id"] = name.dup.freeze
   end
 
   # ---- generating ----------------------------------------------------
@@ -912,15 +921,44 @@ module JSON
 
   # ---- load, dump, Coder ----------------------------------------------
 
-  def self.load_default_options = { allow_nan: true, allow_blank: true, create_additions: nil }
-  def self.unsafe_load_default_options = { max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true }
+  # The options dump, load and unsafe_load start from, for a program to change.
+  def self.dump_default_options
+    @dump_default_options ||= { max_nesting: false, allow_nan: true }
+  end
+
+  def self.dump_default_options=(options)
+    @dump_default_options = options
+  end
+
+  def self.load_default_options
+    @load_default_options ||= { allow_nan: true, allow_blank: true, create_additions: nil }
+  end
+
+  def self.load_default_options=(options)
+    @load_default_options = options
+  end
+
+  def self.unsafe_load_default_options
+    @unsafe_load_default_options ||= { max_nesting: false, allow_nan: true, allow_blank: true, create_additions: true }
+  end
+
+  def self.unsafe_load_default_options=(options)
+    @unsafe_load_default_options = options
+  end
+
+  # The names json keeps for its older callers. (restore names JSON: a bare
+  # `load` may be Kernel's to the compiler, which then runs no class-body macro)
+  def self.restore(source, proc = nil, options = nil) = JSON.load(source, proc, options)
+  def self.unparse(obj, opts = nil) = generate(obj, opts)
+  def self.fast_unparse(obj, opts = nil) = generate(obj, opts)
+  def self.pretty_unparse(obj, opts = nil) = pretty_generate(obj, opts)
 
   def self.load(source, proc = nil, options = nil)
     if proc && options.nil? && proc.is_a?(Hash)
       options = proc
       proc = nil
     end
-    __load(source, proc, load_default_options, options)
+    __load(source, proc, load_default_options.dup, options)
   end
 
   def self.unsafe_load(source, proc = nil, options = nil)
@@ -928,7 +966,7 @@ module JSON
       options = proc
       proc = nil
     end
-    __load(source, proc, unsafe_load_default_options, options)
+    __load(source, proc, unsafe_load_default_options.dup, options)
   end
 
   def self.__load(source, proc, defaults, options) # :nodoc:
@@ -972,6 +1010,10 @@ module JSON
   def pretty_generate(obj, opts = nil) = JSON.pretty_generate(obj, opts)
   def load(source, proc = nil, options = nil) = JSON.load(source, proc, options)
   def unsafe_load(source, proc = nil, options = nil) = JSON.unsafe_load(source, proc, options)
+  def restore(source, proc = nil, options = nil) = JSON.load(source, proc, options)
+  def unparse(obj, opts = nil) = JSON.generate(obj, opts)
+  def fast_unparse(obj, opts = nil) = JSON.generate(obj, opts)
+  def pretty_unparse(obj, opts = nil) = JSON.pretty_generate(obj, opts)
   private :dump, :parse, :parse!, :load_file, :load_file!, :generate, :fast_generate, :pretty_generate, :load, :unsafe_load
 
   class Coder
@@ -1007,5 +1049,16 @@ module Kernel
 
   def JSON(object, opts = nil)
     JSON[object, opts]
+  end
+
+  # Prints each object's JSON text on a line, or (jj) in the pretty form.
+  def j(*objs)
+    objs.each { |obj| puts JSON.generate(obj, allow_nan: true, max_nesting: false) }
+    nil
+  end
+
+  def jj(*objs)
+    objs.each { |obj| puts JSON.pretty_generate(obj, allow_nan: true, max_nesting: false) }
+    nil
   end
 end

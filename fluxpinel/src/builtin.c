@@ -855,6 +855,7 @@ static const char *const fx_fibersub_names[] = { "resume", "transfer", "raise", 
    methods that Fluxpinel can call, so it answers false for a method of CRuby
    that Fluxpinel lacks. */
 static int fx_builtin_responds(sp_RbVal r, const char *name) {
+  if (fx_is_stat(r)) return fx_rs_instance("File::Stat", name);
   if (fx_is_numeric_obj(r))
     for (int i = 0; fx_numeric_names[i]; i++)
       if (!strcmp(name, fx_numeric_names[i])) return 1;
@@ -1295,6 +1296,7 @@ static int fx_block_via_array(sp_RbVal recv, const char *name, int argc, sp_RbVa
   return 1;
 }
 
+static int fx_block_ignored(sp_RbVal recv, const char *name);
 /* Whether a builtin method does not read the block of the call, as in
    CRuby: the call goes on as one with no block. count, index, find_index
    and rindex read their argument and not the block. */
@@ -1330,6 +1332,7 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (argc >= 1 && argc <= 4 && fx_is_string(recv))
     for (int i = 0; i < argc; i++) objs |= fx_is_fx_object(argv[i]);
   if (!objs || !fx_str_takes_to_str(name)) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+  if (fx_re_is_subst(name) && (argc == 2 || (argc == 1 && blk))) return fx_re_subst_objs(recv, name, argc, argv, blk, out);
   int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
   int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
   /* (a search takes one or two arguments: a third is an ArgumentError
@@ -1524,6 +1527,12 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (fx_iter(recv, name, argc, argv, blk, out)) return 1;
   if (blk) {
     if (argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) return 0;
+    /* a method that does not read its block, by the table of CRuby's */
+    if (fx_block_ignored(recv, name)) {
+      if (recv.tag != SP_TAG_CLASS) return fx_builtin_call_1(recv, name, argc, argv, NULL, out);
+      *out = fx_send(recv, name, argc, argv);
+      return 1;
+    }
     if (fx_prelude_call(recv, name, argc, argv, blk, out)) return 1;
     /* a method of no builtin, with a hook that takes it */
     if (!fx_object_method_name(name) && fx_find_hook(recv, "method_missing")) return 0;
@@ -1631,6 +1640,8 @@ static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal
                              sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  /* (a File::Stat has the methods of a stream in the table of the runtime) */
+  if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
   if (argc != ckw || blk || (strcmp(name, "dup") && strcmp(name, "clone")) ||
       !(fx_is_array(recv) || fx_is_hash(recv) || fx_is_string(recv) || fx_is_plain_time(recv)))
@@ -2107,6 +2118,10 @@ static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
     sp_RbVal av[2] = { sp_box_sym(sp_sym_intern("dig")), sp_box_bool(1) };
     FxMethod *rt = fx_find_hook(v, "respond_to?");
     plain = !sp_poly_truthy(rt ? fx_invoke(rt, v, fx_respond_to_two_args(rt) ? 2 : 1, av) : fx_respond_to(v, av[0], av[1]));
+    /* (a respond_to? that says yes with no method behind it) */
+    if (!plain && fx_is_fx_object(v) && !fx_find_method(fx_lookup_class(v), sp_sym_intern("dig")) &&
+        !fx_find_hook(v, "method_missing") && !fx_record_of(fx_class_of(v)))
+      plain = 1;
     const FxClass *k = fx_class_value(v);
     if (plain && k && !k->is_module) cls = sp_sprintf("#<Class:%s>", k->name);
   }
@@ -2115,6 +2130,7 @@ static sp_RbVal fx_dig_rest(sp_RbVal v, int argc, sp_RbVal *argv) {
 }
 
 static int fx_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
+  if (fx_fiber_kernel(name, argc, argv, out)) return 1;   /* sleep */
   if (fx_random_kernel(name, argc, argv, out)) return 1;
   if (fx_process_kernel(name, argc, argv, out)) return 1;
   /* Kernel.exit, exit!, abort, raise and throw, and Kernel.trap with a

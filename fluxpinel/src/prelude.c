@@ -100,6 +100,7 @@ static __attribute__((noinline, cold)) void fx_prelude_gap(const char *name, int
 
 /* Whether the prelude has the method name for r, for respond_to?. */
 static int fx_prelude_has(sp_RbVal r, const char *name) {
+  if (fx_is_stat(r)) return 0;
   return fx_prelude_find(r, name) != NULL;
 }
 

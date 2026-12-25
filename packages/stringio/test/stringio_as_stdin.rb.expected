@@ -1,0 +1,20 @@
+"a\n"
+"b\n"
+"c\n"
+"d "
+"e\n"
+["f\n", "g\n"]
+nil
+"end of file reached"
+6
+true
+0
+["x", "y"]
+["k"]
+"own"
+"kernel\n"
+"f1\n"
+"f2\n"
+2
+["f3\n"]
+nil

@@ -195,6 +195,11 @@ prepended, one that references `IO::Buffer` gets `require "io/buffer"`
 gets `require "unicode_normalize"`. Writing the require explicitly is fine
 too -- the splice only fills it in when absent.
 
+A fourth, `packages/detailed_message`, is the runtime's own and has no require
+to write: a program that defines a method named `detailed_message` gets it, and
+`Exception#full_message` and the report of an uncaught exception then show what
+that method answers.
+
 `packages/unicode_normalize` is CRuby's own implementation over the tables
 CRuby generates from the Unicode data, so a program that normalizes carries
 them (about 160 KB of string data, built into Hashes as the package loads)

@@ -131,14 +131,28 @@ static void fx_host_init(void) {
    the scope, so the ensure clauses of the kernel run. fx_extm_invoke lands
    and puts the jump back, and the walker goes on with it as after a block
    of a builtin method. */
+/* The landing of a call of the kernel (fx_extm_invoke_landed): the jump
+   that breaks to its scope, which the landing gives back to the walker.
+   It is a local of the call, so it is of the call alone: the `ensure`
+   clauses of the kernel run between the break and the landing, and they
+   can run another jump, or park the thread. The last jump that breaks to
+   the scope is the one that lands. */
+typedef struct {
+  int depth;             /* of the frame stack of the walker at the call */
+  FxCtl ctl;
+  const void *target;
+} FxLand;
+
 typedef struct {
   FxProc *proc;          /* the block of the script */
   sp_int scope;          /* the serial of the break scope of the call */
-  FxCtl ctl;             /* the jump that left the block */
-  const void *target;
+  FxLand *land;          /* the landing of the call, live while scope is */
 } FxExtmBlock;
 
 static void fx_extm_block_scan(void *p) { sp_gc_mark(((FxExtmBlock *)p)->proc); }
+
+/* The block of the script that the cap of fx_extm_block_fn carries. */
+static FxProc *fx_extm_block_proc(void *cap) { return ((FxExtmBlock *)cap)->proc; }
 
 /* Whether the break scope of the call is live in the running thread. It
    is not when the kernel kept the Proc and calls it after the call, or
@@ -161,8 +175,8 @@ static sp_RbVal fx_extm_block_yield(FxExtmBlock *xb, int live, int argc, sp_RbVa
   *ctl = L.ctl;
   if (L.ctl == FX_CTL_NONE) return r;
   if (live) {
-    xb->ctl = L.ctl;
-    xb->target = L.ctl_target;
+    xb->land->ctl = L.ctl;
+    xb->land->target = L.ctl_target;
   }
   L.ctl = FX_CTL_NONE;
   return L.ctl_val;
@@ -200,40 +214,88 @@ static sp_int fx_extm_block_fn(void *cap, sp_int argc, sp_int *args) {
   return 0;
 }
 
-/* A call with a block: the method runs in a break scope, where a jump out
-   of the block lands. */
-static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_RbVal kw,
-                                     const FxBlock *blk) {
+/* The mark of a landing in the value of its break scope: the address of
+   its FxLand. The value of a scope of the kernel is nil until a jump
+   lands there, and no value of a program has this cls_id with the tag of
+   an Integer. The runtime keeps the value with the scope when a fiber
+   switches. A break to the scope writes its value over the mark, so the
+   scope is no landing for a second jump while the first is on its way. */
+#define FX_LAND_MAGIC 0x464c
+static sp_RbVal fx_land_mark(FxLand *land) {
+  sp_RbVal r;
+  r.tag = SP_TAG_INT;
+  r.cls_id = FX_LAND_MAGIC;
+  r.v.i = (sp_int)(intptr_t)land;
+  return r;
+}
+
+/* The innermost landing of the running thread, for a jump that a run of
+   the walker at the depth of the frame stack `depth` left pending. The
+   landing is at that depth when only frames of the kernel are between the
+   two. With another depth, frames of the walker are between (a call of
+   the kernel with no landing: an entry, a Proc of the kernel), and a
+   break to the scope would pass them: there is no landing then. */
+static FxLand *fx_land_find(int depth, sp_int *serial) {
+  for (int i = sp_brk_top - 1; i >= 0; i--) {
+    const sp_RbVal v = sp_brk_val[i];
+    if (v.tag != SP_TAG_INT || v.cls_id != FX_LAND_MAGIC) continue;
+    FxLand *land = (FxLand *)(intptr_t)v.v.i;
+    if (land->depth != depth) return NULL;
+    *serial = sp_brk_serial[i];
+    return land;
+  }
+  return NULL;
+}
+
+/* A call of a method of the kernel, with the block blk or with none
+   (NULL): the method runs in a break scope, where a jump lands. The jump
+   comes out of the block (fx_extm_block_fn), or out of a run of the
+   walker that the method started (fx_api_jump). */
+static sp_RbVal fx_extm_invoke_landed(sp_RbVal self, const char *name, int argc, sp_RbVal *argv, sp_RbVal kw,
+                                      const FxBlock *blk) {
   SP_GC_SAVE();
   SP_GC_ROOT_RBVAL(kw);
-  sp_RbVal pv = fx_block_proc(blk);
-  SP_GC_ROOT_RBVAL(pv);
-  FxExtmBlock *xb = (FxExtmBlock *)sp_gc_alloc(sizeof *xb, NULL, fx_extm_block_scan);
-  xb->proc = (FxProc *)pv.v.p;
-  xb->ctl = FX_CTL_NONE;
+  FxExtmBlock *xb = NULL;
   SP_GC_ROOT(xb);
-  sp_Proc *bp = sp_proc_new((void *)fx_extm_block_fn, xb, sp_bm_cap_scan);
-  /* a compiled instance_eval hands its receiver to fx_extm_block_fn */
-  bp->ie_cls = -1;
-  sp_RbVal b = sp_box_proc(bp);
+  sp_RbVal b = sp_box_nil();
   SP_GC_ROOT_RBVAL(b);
+  if (blk) {
+    sp_RbVal pv = fx_block_proc(blk);
+    SP_GC_ROOT_RBVAL(pv);
+    xb = (FxExtmBlock *)sp_gc_alloc(sizeof *xb, NULL, fx_extm_block_scan);
+    xb->proc = (FxProc *)pv.v.p;
+    sp_Proc *bp = sp_proc_new((void *)fx_extm_block_fn, xb, sp_bm_cap_scan);
+    /* a compiled instance_eval hands its receiver to fx_extm_block_fn */
+    bp->ie_cls = -1;
+    b = sp_box_proc(bp);
+  }
   sp_RbVal r = sp_box_nil();
   SP_GC_ROOT_RBVAL(r);
   const int depth = fx_fs()->depth, lockmark = fx_lock_depth();
   const int exc_top = sp_exc_top, catch_top = sp_catch_top, nroots = sp_gc_nroots;
   void *const cause = sp_inflight_cause;
   const int rescue_sp = sp_rescue_sp;
-  xb->scope = sp_brk_push();
+  FxLand land = { depth, FX_CTL_NONE, NULL };
+  const sp_int scope = sp_brk_push();
   const int slot = sp_brk_top;
+  if (xb) {
+    xb->scope = scope;
+    xb->land = &land;
+  }
+  sp_brk_val[slot - 1] = fx_land_mark(&land);
   if (setjmp(sp_brk_stack[slot - 1]) == 0) {
     int found;
 #ifdef FX_EXT_KW
-    FX_UNLOCKED(found = sp_ext_send_kw(self, name, argc, argv, kw, b, &r));
+    /* with no block, the caller keeps the Hash of the keywords: it is
+       still in argv, after the last positional argument */
+    if (blk || kw.tag != SP_TAG_NIL) FX_UNLOCKED(found = sp_ext_send_kw(self, name, argc, argv, kw, b, &r));
+    else FX_UNLOCKED(found = sp_ext_send(self, name, argc, argv, &r));
 #else
-    FX_UNLOCKED(found = sp_ext_send_block(self, name, argc, argv, b, &r));
+    if (blk) FX_UNLOCKED(found = sp_ext_send_block(self, name, argc, argv, b, &r));
+    else FX_UNLOCKED(found = sp_ext_send(self, name, argc, argv, &r));
 #endif
     sp_brk_top = slot - 1;
-    if (!found) fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
+    if (!found) fx_no_method_args(self, name, argc + (!blk && kw.tag != SP_TAG_NIL ? 1 : 0), argv, FX_MISS_METHOD);
     return r;
   }
   /* the landing of a jump: the state of the runtime and of the walker as
@@ -249,8 +311,8 @@ static sp_RbVal fx_extm_invoke_block(sp_RbVal self, const char *name, int argc, 
   fx_lock_set_depth(lockmark);
   fx_fs()->depth = depth;
   L.kwhash = NULL;
-  L.ctl = xb->ctl;
-  L.ctl_target = xb->target;
+  L.ctl = land.ctl;
+  L.ctl_target = land.target;
   L.ctl_val = sp_brk_val[slot - 1];
   sp_brk_top = slot - 1;
   return sp_box_nil();
@@ -280,21 +342,7 @@ static sp_RbVal fx_extm_invoke(const FxMethod *m, sp_RbVal self, int argc, sp_Rb
   L.kwhash = NULL;
   if (kwp && argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == kwp) kw = argv[--argc];
 #endif
-  if (blk) return fx_extm_invoke_block(self, name, argc, argv, kw, blk);
-  sp_RbVal r = sp_box_nil();
-  int found;
-#ifdef FX_EXT_KW
-  if (kw.tag != SP_TAG_NIL) {
-    /* the caller keeps the Hash: it is still in argv, after the last
-       positional argument */
-    FX_UNLOCKED_ROOT(found = sp_ext_send_kw(self, name, argc, argv, kw, sp_box_nil(), &r), SP_GC_ROOT_RBVAL(r));
-    if (!found) fx_no_method_args(self, name, argc + 1, argv, FX_MISS_METHOD);
-    return r;
-  }
-#endif
-  FX_UNLOCKED_ROOT(found = sp_ext_send(self, name, argc, argv, &r), SP_GC_ROOT_RBVAL(r));
-  if (!found) fx_no_method_args(self, name, argc, argv, FX_MISS_METHOD);
-  return r;
+  return fx_extm_invoke_landed(self, name, argc, argv, kw, blk);
 }
 
 /* A call of an entry: the arguments go as they are, and the wrapper
@@ -320,6 +368,47 @@ static void fx_api_check(void) {
   fx_start();
 }
 
+/* A jump that a run of the walker for the kernel left pending: a `return`
+   or a `break` of a block or a Proc of a script, to a frame of the walker
+   above the frames of the kernel. depth is that of the frame stack at the
+   end of the run. */
+typedef struct {
+  FxCtl ctl;
+  const void *target;
+  sp_RbVal val;
+  int depth;
+} FxApiJump;
+
+/* The end of such a run, under the walker lock. The jump goes to *j, and
+   the walker has none: the code of the kernel that comes next would run
+   on with it. */
+static sp_RbVal fx_api_end(sp_RbVal r, FxApiJump *j) {
+  j->ctl = L.ctl;
+  j->target = L.ctl_target;
+  j->val = L.ctl_val;
+  j->depth = fx_fs()->depth;
+  L.ctl = FX_CTL_NONE;
+  return r;
+}
+
+/* The jump of fx_api_end, with the walker lock given up. It breaks to the
+   landing of the call of the kernel (fx_extm_invoke_landed): the `ensure`
+   clauses of the kernel run, and the walker goes on with the jump there.
+   With no landing the jump has no call to end, and the call raises, as a
+   call of such a Proc from the kernel does (fx_proc_fn). */
+static void fx_api_jump(const FxApiJump *j) {
+  if (j->ctl == FX_CTL_NONE) return;
+  sp_int serial;
+  FxLand *land = fx_land_find(j->depth, &serial);
+  if (land) {
+    land->ctl = j->ctl;
+    land->target = j->target;
+    sp_brk_throw(serial, j->val);
+  }
+  if (j->ctl == FX_CTL_RETURN) sp_raise_cls("LocalJumpError", "unexpected return");
+  sp_raise_cls("LocalJumpError", "break from proc-closure");
+}
+
 /* Runs a new source at the top level and answers the value of its last
    statement. The source stays: a method of it can run later. */
 static sp_RbVal fx_api_run(const char *path, char *buf, size_t len) {
@@ -339,7 +428,10 @@ sp_RbVal fx_api_load(const char *path) {
   char *buf = fx_read_file(path, &len);
   if (!buf) sp_raise_load_error(path);
   sp_RbVal r;
-  FX_LOCKED(r = fx_api_run(path, buf, len));
+  FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
+  SP_GC_ROOT_RBVAL(j.val);
+  FX_LOCKED(r = fx_api_end(fx_api_run(path, buf, len), &j));
+  fx_api_jump(&j);
   return r;
 }
 
@@ -353,7 +445,10 @@ sp_RbVal fx_api_eval(const char *src) {
   memcpy(buf, src, len);
   buf[len] = 0;
   sp_RbVal r;
-  FX_LOCKED(r = fx_api_run("(eval)", buf, len));
+  FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
+  SP_GC_ROOT_RBVAL(j.val);
+  FX_LOCKED(r = fx_api_end(fx_api_run("(eval)", buf, len), &j));
+  fx_api_jump(&j);
   return r;
 }
 
@@ -369,7 +464,10 @@ sp_RbVal fx_api_call(sp_RbVal obj, const char *name, sp_RbVal args) {
   sp_RbVal argv[argc > 0 ? argc : 1];
   for (int i = 0; i < argc; i++) argv[i] = sp_poly_arr_get(args, i);
   sp_RbVal r;
-  FX_LOCKED(r = fx_send(obj, name, argc, argv));
+  FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
+  SP_GC_ROOT_RBVAL(j.val);
+  FX_LOCKED(r = fx_api_end(fx_send(obj, name, argc, argv), &j));
+  fx_api_jump(&j);
   return r;
 }
 
@@ -535,7 +633,10 @@ sp_RbVal fx_api_eval_with(sp_RbVal recv, const char *scope, const char *src, sp_
   SP_GC_ROOT_STR(path);
   fx_api_check();
   sp_RbVal r;
-  FX_LOCKED(r = fx_api_eval_with_run(recv, scope, src, names, values, path, line));
+  FxApiJump j = { FX_CTL_NONE, NULL, sp_box_nil(), 0 };
+  SP_GC_ROOT_RBVAL(j.val);
+  FX_LOCKED(r = fx_api_end(fx_api_eval_with_run(recv, scope, src, names, values, path, line), &j));
+  fx_api_jump(&j);
   return r;
 }
 

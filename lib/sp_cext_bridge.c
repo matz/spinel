@@ -37,6 +37,7 @@ static void cext_exit_resume(CextExit e) {
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
+VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_cSymbol, rb_cNumeric;
@@ -226,6 +227,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
+    BUILTIN(rb_mKernel, "Kernel");
     BUILTIN(rb_cBasicObject,"BasicObject");BUILTIN(rb_cObject,"Object");
     BUILTIN(rb_cClass,"Class");BUILTIN(rb_cModule,"Module");
     BUILTIN(rb_cString,"String");BUILTIN(rb_cArray,"Array");
@@ -269,11 +271,14 @@ static sp_cext_data *data_object(VALUE object) {
         rb_raise(rb_eTypeError,"expected TypedData object");
     return r.v.p;
 }
+static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
+    if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
+        return dispatch(9,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
@@ -1127,6 +1132,9 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
     for (int i = 0; i < argc; i++) boxed->data[i] = sp_cext_rbval(args[i]);
     boxed->len = (sp_int)argc;
     return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, boxed->data, block, NULL));
+}
+VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
+    return dispatch(kw && argc > 0 ? 8 : 0, "new", klass, argc, argv, NULL);
 }
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     const char *name = rb_id2name(id);

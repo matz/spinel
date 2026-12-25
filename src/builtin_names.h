@@ -173,6 +173,9 @@ int builtin_cmethod_known(const char *cls, const char *name);
 int builtin_cmethod_takes_argc(const char *cls, const char *name, int argc);
 int builtin_cmethod_known_any(const char *name);
 int builtin_cmethod_name_any(const char *name);
+/* Does some builtin class or module answer this name, for its instances or itself (`Time.now`), whether or not
+   the program requires its library? */
+int builtin_name_answered_any(const char *name);
 int builtin_cmethod_span(const char *cls, const char *name, int *lo, int *hi);
 /* The class-side row (builtin_arity.inc) of builtin class cls's own class method `name`, found on its singleton
    chain as CRuby looks it up (File.foreach is IO's), of the core or a library the program has: NULL for none. */
@@ -189,6 +192,9 @@ int builtin_stat_method_known(const char *m);
 const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, int cside, int every_lib);
 int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n);
+/* a row's text for a call given a pattern and a block, where one of them is taken */
+#define ARITY_EXP_BOTH "pattern or block"
+void arity_exp_message(char *out, size_t n, int given, const char *exp);
 const char *builtin_arity_expected(const char *cls, const char *name, int with_block, int argc,
                                    char *exp, size_t n);
 int builtin_arity_admits(const char *cls, const char *name, int argc);
@@ -588,6 +594,7 @@ const char *core_class_name(int k);
 static inline int is_builtin_method_host_name(const char *n) { return is_object_root(n) || sp_streq(n, "Comparable") || sp_streq(n, "Enumerable") || sp_streq(n, "Module"); } /* Object BasicObject Kernel Comparable Enumerable Module */
 static inline int is_boolean_class_name(const char *n) { return n && (sp_streq(n, "TrueClass") || sp_streq(n, "FalseClass")); } /* FalseClass TrueClass */
 static inline int is_numeric_literal_tag(const char *n) { return n && (sp_streq(n, "Int") || sp_streq(n, "Float")); } /* Float Int */
+static inline int is_std_stream_global(const char *n) { return n && (sp_streq(n, "$stdin") || sp_streq(n, "$stdout") || sp_streq(n, "$stderr")); } /* $stderr $stdin $stdout */
 static inline int is_standard_output_global(const char *n) { return n && (sp_streq(n, "$stdout") || sp_streq(n, "$stderr")); } /* $stderr $stdout */
 static inline int is_program_name_global(const char *n) { return n && (sp_streq(n, "$PROGRAM_NAME") || sp_streq(n, "$0")); } /* $0 $PROGRAM_NAME */
 static inline int is_loaded_features_global(const char *n) { return n && (sp_streq(n, "$\"") || sp_streq(n, "$LOADED_FEATURES")); } /* $" $LOADED_FEATURES */
@@ -625,6 +632,7 @@ int str_mutator_str_args(const char *n, int argc, int *int_ok); /* the arguments
 
 int builtin_answers_ahead_of(const char *cls, const char *m, const char *root); /* an ancestor of cls ahead of root (NULL: any) owns instance method m, or undefines it (CRuby's tables) */
 int builtin_some_class_answers_ahead_of(const char *m, const char *root); /* builtin_answers_ahead_of for some class of CRuby's tables the program has */
+int builtin_alias_answers_differ(const char *m, int lazy);   /* does a class of CRuby's tables other than Array answer m by a method of its own, not Enumerable's or Object's? lazy: ask Enumerator::Lazy too */
 int builtin_answering_classes_under(const char *m, const char *root, const char *base); /* some class does, and every one that does is base or below it */
 int builtin_answers_first_ahead_of(const char *cls, const char *m, const char *root); /* ...and no superclass with a class row does: the topmost row of a subtree that does */
 const char *builtin_super_owner(const char *root, const char *m, int after_root);   /* the table name of the ancestor of root that a super's method m reaches, NULL for none */
@@ -635,6 +643,7 @@ BownKind builtin_owner_kind(const char *owner);
 int builtin_table_known(const char *name);   /* CRuby's method tables hold the class or module, in a library the program has */
 const char *builtin_ancestor_at(const char *cls, int i);   /* the i-th ancestor (0: cls) in CRuby's lookup order, NULL past the last */
 int builtin_owns_instance_method(const char *cls, const char *m);   /* cls's own instance method m, any visibility (CRuby's tables) */
+int builtin_core_method_name(const char *m);   /* some builtin class or module has an instance method m, of any visibility, with no library loaded */
 int builtin_owns_public_instance_method(const char *cls, const char *m);   /* cls's own public instance method m (CRuby's tables) */
 const char *builtin_next_class_answering(int *i, const char *m);   /* the next class of the tables, from table *i, that Spinel has as a value and that answers m ahead of Object */
 int builtin_id_below_object_answers(int id, const char *m);   /* the builtin class with run-time id `id` does */
@@ -688,6 +697,7 @@ int builtin_comparable_owns(const char *cls, const char *name); /* Comparable's,
 static inline int builtin_comparable_arity(const char *m) { return sp_streq(m, "between?") ? 2 : sp_streq(m, "clamp") ? -1 : 1; }
 int builtin_enumerable_owns(const char *cls, const char *name); /* Enumerable's, on Array or Hash, not the class's own */
 int builtin_enumerable_arity(const char *name, int *out);
+const char *builtin_enumerable_arity_name(int i);
 int builtin_numeric_owns(const char *cls, const char *name); /* Numeric's, on Integer or Float */
 int builtin_numeric_arity(const char *name, int *out);
 
@@ -789,6 +799,7 @@ static inline int kernel_private_method(const char *name) { return bn_has(name, 
 void kernel_fn_alias_add(const char *name);   /* the program aliases a Kernel function by name on every object */
 int kernel_fn_alias_name(const char *name);   /* ...one of those names */
 const char *kernel_fn_too_few(const char *m, int argc);   /* the count CRuby's ArgumentError says Kernel function m expects, where argc is too few */
+const char *kernel_fn_miscounted(const char *m, int argc);   /* the same, where argc is too few or too many */
 const char *kernel_fn_counted_at(int i);   /* the i-th name kernel_fn_too_few holds, NULL past the last */
 const char *kernel_private_method_at(int i);   /* ...the i-th of them, NULL past the last */
 int is_object_method_name(const char *nm);   /* one of Object's public or private instance methods, Kernel's private ones too */
@@ -842,9 +853,16 @@ typedef struct { const char *name; int module; unsigned flags; const char *const
    NoMethodError because of the answer needs it sure, and an unknown builtin
    is none. */
 int builtin_method_answers(const char *cls, const char *name, int certain);
+/* Does the row of builtin class cls's method `name` that names library `feature` (NULL: the core's) state where CRuby has
+   it: 0 where CRuby's tables have the method only with a library and that is not `feature`, 1 otherwise (the --check-bop-features
+   check) */
+int builtin_method_lib_ok(const char *cls, const char *name, const char *feature);
+
 /* Does CRuby's method table hold builtin class or module cls? Where it does not, builtin_method_answers' 0 and builtin_singleton's
    any say nothing: the builtin may have the method. */
 int builtin_method_table_has(const char *cls);
+/* Is anc among builtin cls's ancestors in CRuby? 1 where the tables lack cls. */
+int builtin_class_below(const char *cls, const char *anc);
 /* The first name of the group of builtin cls's instance methods that CRuby's
    Method#== calls one method, name itself when it has no alias. */
 const char *builtin_method_canonical(const char *cls, const char *name);
@@ -979,6 +997,7 @@ enum {
   LR_KERNEL_GEM,       /* desugar_kernel_gem */
   LR_POPEN_BLOCK,      /* desugar_io_popen_block */
   LR_PIPE_BLOCK,       /* desugar_dir_surface */
+  LR_SOCKET_OPEN_BLOCK,   /* desugar_socket_open */
   LR_FOREACH_FIRST,    /* desugar_dir_surface's File.foreach(..).first(n) */
   LR_ENUM_WALK,        /* desugar_enum_walk_calls */
   LR_QUANT_CALLABLE,   /* desugar_quant_callable_pattern: any?(pattern) with a Proc or a Method for the pattern */
@@ -1135,4 +1154,6 @@ int is_forwardable_mod_name(const char *n);
 int is_forwardable_reserved_name(const char *n);
 static inline int is_object_space_name(const char *n) { return n && sp_streq(n, "ObjectSpace"); }
 int is_pure_numeric_const(const char *mod, const char *name);
+/* Does CRuby hold a constant `nm` under a builtin class or module? */
+int is_cruby_scoped_const(const char *nm);
 #endif

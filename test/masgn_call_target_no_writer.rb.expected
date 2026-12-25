@@ -1,0 +1,28 @@
+undefined method 'nope=' for an instance of Dog
+recv
+rhs 1
+rhs 2
+undefined method 'nope=' for an instance of Dog
+rhs 3
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for nil
+undefined method 'label=' for an instance of Integer
+undefined method 'label=' for an instance of Float
+undefined method 'label=' for an instance of Symbol
+undefined method 'label=' for true
+undefined method 'label=' for an instance of String
+undefined method 'label=' for an instance of Integer
+undefined method 'nope=' for an instance of Exc
+[1, 2]
+undefined method 'nope=' for an instance of Dog
+7
+nil
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for nil
+nil
+undefined method 'tail=' for an instance of Dog
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for an instance of Dog
+undefined method 'nope=' for an instance of Array

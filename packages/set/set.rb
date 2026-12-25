@@ -296,51 +296,6 @@ class Set
   end
   private :index_of
 
-  # Members a method has rebuilt whole, in order and unique, become the
-  # Set's. The index is built before anything is replaced, so a #hash that
-  # raises leaves the Set as it was.
-  def adopt(members, ident)
-    walk = !ident && walk_size?(members.size)
-    idx = (ident || walk) ? nil : index_of(members)
-    hs = walk ? hashes_of(members) : []
-    @data = members
-    @hashes = hs
-    @index = idx
-    @ident = ident
-  end
-  private :adopt
-
-  # Members a filter has kept, in the order they had: each stays under the
-  # hash it joined with, as CRuby's Set deletes the others from its table.
-  def keep_members(kept)
-    idx = @index
-    if idx && !@ident && idx.size == @data.size
-      # (the index holds the members in @data's order)
-      j = 0
-      idx.delete_if do |k, _v|
-        gone = true
-        if j < kept.size && kept[j].equal?(k)
-          j += 1
-          gone = false
-        end
-        gone
-      end
-      @data = kept
-      return
-    end
-    return adopt(kept, @ident) if @ident || idx
-    hs = []
-    j = 0
-    kept.each do |x|
-      j += 1 while j < @data.size && !@data[j].equal?(x)
-      hs.push(j < @hashes.size ? @hashes[j] : x.hash)
-      j += 1
-    end
-    @data = kept
-    @hashes = hs
-  end
-  private :keep_members
-
   # A new Set of this one's class that compares as it does, holding its
   # members: what CRuby's dup gives the combining operators.
   def same_kind_copy
@@ -508,15 +463,36 @@ class Set
   def map
     return enum_for(:map) { size } unless block_given?
     r = []
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      r.push(yield(x))
-      _i += 1
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        r.push(yield(x))
+        # (the walk stays where a member the block deleted was, as in each)
+        _i += 1 if _i < @data.size && @data[_i].equal?(x)
+      end
+    ensure
+      walk_end(walk)
     end
     r
   end
   alias collect map
+
+  # A walk of the Set for a method that takes a block, as each's: until
+  # walk_end no member may join. A Set frozen already takes none, and one the
+  # block froze has no @iter to set back.
+  def walk_begin
+    return false if frozen?
+    @iter += 1
+    true
+  end
+  private :walk_begin
+
+  def walk_end(walk)
+    @iter -= 1 if walk && !frozen?
+  end
+  private :walk_end
 
   # In-place block methods (each answers an Enumerator over itself without a
   # block, as CRuby's does). map!/collect! replace the elements (re-deduplicating);
@@ -525,22 +501,26 @@ class Set
   # new plain Set and takes it over, so an identity Set compares by eql?
   # afterwards, as CRuby's does.
   def map!
-    return enum_for(:map!) unless block_given?
+    return enum_for(:map!) { size } unless block_given?
     check_frozen
-    r = []
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      r.push(yield(x))
-      _i += 1
-    end
     t = Set.new
-    r.each { |v| t.add(v) }
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        t.add(yield(x))
+        _i += 1 if _i < @data.size && @data[_i].equal?(x)
+      end
+    ensure
+      walk_end(walk)
+    end
     # (the members are replaced, which a walk forbids, only after the block
     # saw them all and the new table is filled, as CRuby's collect! builds
     # its new set before it replaces: an error from a mapped value's hash
     # comes first, then the refusal)
-    check_iterating("cannot replace set during iteration")
+    # (one the block froze cannot count its walk back, and is refused below)
+    check_iterating("cannot replace set during iteration") unless frozen?
     @data = []
     @index = nil
     @hashes = []
@@ -550,63 +530,153 @@ class Set
   end
   alias collect! map!
 
-  def keep_if
-    return enum_for(:keep_if) unless block_given?
-    check_frozen
-    r = []
+  # The filters take a member out as soon as the block has answered for it,
+  # as CRuby's do: the block sees the Set shrink, and what it took out before
+  # an exception or a break stays out. In a Set of more members than this
+  # that would shift the rest once per member, so there the members leave
+  # together when the walk ends, however it ends.
+  def filter_now?
+    @data.size <= 256
+  end
+  private :filter_now?
+
+  # The member at i leaves: from @index by identity, since its hash may have
+  # changed since it joined. No ivar is assigned, so a Set the block froze
+  # is still filtered, as CRuby's is.
+  def filter_out(i)
+    x = @data[i]
+    @index.delete_if { |k, _v| k.equal?(x) } if @index
+    @hashes.delete_at(i) if i < @hashes.size
+    @data.delete_at(i)
+  end
+  private :filter_out
+
+  # The members of gone, in the Set's order, leave together. (One the block
+  # itself deleted is not found again and is passed over.)
+  def filter_out_all(gone)
+    return if gone.empty?
+    out = {}.compare_by_identity
+    gone.each { |x| out[x] = true }
+    @index.delete_if { |k, _v| out.key?(k) } if @index
+    kept = []
+    hs = []
     _i = 0
     while _i < @data.size
       x = @data[_i]
-      r.push(x) if yield(x)
+      unless out.key?(x)
+        kept.push(x)
+        hs.push(@hashes[_i]) if _i < @hashes.size
+      end
       _i += 1
     end
-    keep_members(r)
+    @data.replace(kept)
+    @hashes.replace(hs)
+  end
+  private :filter_out_all
+
+  def keep_if
+    return enum_for(:keep_if) { size } unless block_given?
+    check_frozen
+    gone = []
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        out = yield(x) ? false : true
+        next unless _i < @data.size && @data[_i].equal?(x)
+        if out && filter_now?
+          filter_out(_i)
+        else
+          gone.push(x) if out
+          _i += 1
+        end
+      end
+    ensure
+      walk_end(walk)
+      filter_out_all(gone)
+    end
     self
   end
 
   def delete_if
-    return enum_for(:delete_if) unless block_given?
+    return enum_for(:delete_if) { size } unless block_given?
     check_frozen
-    r = []
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      r.push(x) unless yield(x)
-      _i += 1
+    gone = []
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        out = yield(x)
+        next unless _i < @data.size && @data[_i].equal?(x)
+        if out && filter_now?
+          filter_out(_i)
+        else
+          gone.push(x) if out
+          _i += 1
+        end
+      end
+    ensure
+      walk_end(walk)
+      filter_out_all(gone)
     end
-    keep_members(r)
     self
   end
 
   def select!
-    return enum_for(:select!) unless block_given?
+    return enum_for(:select!) { size } unless block_given?
     check_frozen
-    n = @data.size
-    r = []
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      r.push(x) if yield(x)
-      _i += 1
+    gone = []
+    changed = false
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        out = yield(x) ? false : true
+        next unless _i < @data.size && @data[_i].equal?(x)
+        if out && filter_now?
+          filter_out(_i)
+          changed = true
+        else
+          gone.push(x) if out
+          _i += 1
+        end
+      end
+    ensure
+      walk_end(walk)
+      filter_out_all(gone)
     end
-    keep_members(r)
-    @data.size == n ? nil : self
+    changed || !gone.empty? ? self : nil
   end
   alias filter! select!
 
   def reject!
-    return enum_for(:reject!) unless block_given?
+    return enum_for(:reject!) { size } unless block_given?
     check_frozen
-    n = @data.size
-    r = []
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      r.push(x) unless yield(x)
-      _i += 1
+    gone = []
+    changed = false
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        out = yield(x)
+        next unless _i < @data.size && @data[_i].equal?(x)
+        if out && filter_now?
+          filter_out(_i)
+          changed = true
+        else
+          gone.push(x) if out
+          _i += 1
+        end
+      end
+    ensure
+      walk_end(walk)
+      filter_out_all(gone)
     end
-    keep_members(r)
-    @data.size == n ? nil : self
+    changed || !gone.empty? ? self : nil
   end
 
   def merge(*enums, **kw)
@@ -732,7 +802,7 @@ class Set
   # `x.to_set`): one with no Enumerable behind it has no to_set at all, the
   # NoMethodError CRuby raises, where Set.new said "value must be enumerable".
   def self.__sp_to_set(x, &blk)
-    unless x.is_a?(Enumerable)
+    unless x.is_a?(Enumerable) || Struct === x
       d = x.nil? ? "nil" : x == true ? "true" : x == false ? "false" : "an instance of #{x.class}"
       raise NoMethodError.new("undefined method 'to_set' for #{d}", :to_set, receiver: x)
     end
@@ -741,6 +811,12 @@ class Set
       raise TypeError, "can't iterate from NilClass" if x.begin.equal?(nil)
     end
     new(x, &blk)
+  end
+
+  # `x&.to_set`, which is nil for a nil x.
+  def self.__sp_to_set_nav(x, &blk)
+    return nil if x.nil?
+    __sp_to_set(x, &blk)
   end
 
   # The combining ops reject a non-enumerable operand with ArgumentError rather
@@ -945,20 +1021,25 @@ class Set
   # classify { |x| key } -> { key => Set of members }, each of the
   # receiver's class (a subclass's, as divide's groups are)
   def classify
-    return enum_for(:classify) unless block_given?
+    return enum_for(:classify) { size } unless block_given?
     # The nil pre-write pins k to a boxed (poly) key; see divide.
     # A while loop, as map! and select! walk @data: in a program where @data
     # is boxed, `@data.each do ... yield ... end` made its block a Proc, and
     # spliced into __to_enum_classify (enum_for above) the yield was refused.
     h = {}
-    _i = 0
-    while _i < @data.size
-      x = @data[_i]
-      k = nil
-      k = yield(x)
-      h[k] = self.class.new unless h.key?(k)
-      h[k].add(x)
-      _i += 1
+    walk = walk_begin
+    begin
+      _i = 0
+      while _i < @data.size
+        x = @data[_i]
+        k = nil
+        k = yield(x)
+        h[k] = self.class.new unless h.key?(k)
+        h[k].add(x)
+        _i += 1 if _i < @data.size && @data[_i].equal?(x)
+      end
+    ensure
+      walk_end(walk)
     end
     h
   end
@@ -969,7 +1050,7 @@ class Set
   # chain of such pairs (CRuby's union-find form). Without a block, an
   # Enumerator whose block's arity picks the form, as CRuby's.
   def divide(&func)
-    return enum_for(:divide) unless block_given?
+    return enum_for(:divide) { size } unless block_given?
     divide_by(func)
   end
 
@@ -1020,11 +1101,19 @@ class Set
       # boxed (poly) key: call sites with different block value types share
       # this body, and a concretely-typed k would collapse them to one type.
       h = {}
-      @data.each do |x|
-        k = nil
-        k = func.call(x)
-        h[k] = self.class.new unless h.key?(k)
-        h[k].add(x)
+      walk = walk_begin
+      begin
+        _i = 0
+        while _i < @data.size
+          x = @data[_i]
+          k = nil
+          k = func.call(x)
+          h[k] = self.class.new unless h.key?(k)
+          h[k].add(x)
+          _i += 1 if _i < @data.size && @data[_i].equal?(x)
+        end
+      ensure
+        walk_end(walk)
       end
       r = Set.new
       h.each_value { |s| r.add(s) }

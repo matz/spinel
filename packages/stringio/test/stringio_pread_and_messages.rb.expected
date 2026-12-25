@@ -1,0 +1,22 @@
+1 "\xC3\xA9l"
+2 ["", #<Encoding:BINARY (ASCII-8BIT)>, #<Encoding:BINARY (ASCII-8BIT)>, 0]
+3 EOFError: end of file reached
+4 ArgumentError: negative string size (or size too big): -1
+5 Errno::EINVAL: Invalid argument - pread: Invalid offset argument: -1
+6 ["\xA9ll", "\xA9ll", true, #<Encoding:BINARY (ASCII-8BIT)>]
+7 TypeError: no implicit conversion of String into Integer
+8 TypeError: no implicit conversion of String into Integer
+9 TypeError: no implicit conversion from nil to integer
+10 "\nab"
+11 IOError: not opened for reading
+12 "zz"
+13 "h\xC3"
+14 EOFError: end of file reached
+16 Errno::EINVAL: Invalid argument - negative length
+17 TypeError: can't convert nil into StringIO
+18 ArgumentError: too few arguments
+19 TypeError: can't convert Integer into StringIO
+20 TypeError: can't convert true into StringIO
+21 "h"
+22 "ab"
+23 ""

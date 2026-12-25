@@ -1,0 +1,37 @@
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[true, true]
+[3, 2]
+[1204119961, 2269656532]
+[3557922173, 3612934156]
+[12461807, 3473423]
+[2, 4293787649]
+[0, 4294967295]
+[2105013314, 117964811]
+[3988292389, 3805872139]
+[1996959892, 2]
+1900556
+131056
+TypeError: no implicit conversion of String into Integer
+TypeError: no implicit conversion of nil into Integer
+TypeError: no implicit conversion of Symbol into Integer
+RangeError: bignum too big to convert into 'unsigned long'
+RangeError: bignum too big to convert into 'long'
+"3.2.3"
+true
+3
+4
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 255]

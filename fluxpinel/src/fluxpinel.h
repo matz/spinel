@@ -74,6 +74,9 @@ typedef struct {
   void *proc;                 /* FX_M_PROC: the FxProc of define_method; L.procs roots it */
   sp_sym builtin;             /* FX_M_BUILTIN: the builtin method that the entry calls
                                  (an alias of one); FX_NO_SYM for the method of its own name */
+  const struct FxClass *home; /* an alias of a method of another class, or its copy with another visibility:
+                                 the class that has it */
+  uint8_t home_single;        /* it is in the singleton class of home */
   sp_sym orig;                /* an alias: the name of the method it copies
                                  (Method#original_name); FX_NO_SYM for a method of its own name */
   unsigned char *r2k;         /* FX_M_DEF, FX_M_PROC: the ruby2_keywords flag, shared by the copies of the
@@ -244,6 +247,8 @@ typedef struct {
   uint8_t kind;                   /* FX_TR_* */
   uint8_t singleton;              /* the method runs on a class: "A.m", not "A#m" */
   uint8_t levels;                 /* a block: how many blocks deep in its method */
+  uint8_t scope;                  /* a block: the kind of the frame around its blocks
+                                     (FX_TR_CLASS with the name in cls, ...) */
   uint64_t call;                  /* the serial of the call of the frame that has a
                                      block literal now (FxBlock.call); 0 for none */
 } FxTrace;
@@ -356,6 +361,10 @@ typedef struct FxFrame {
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
                                  ends a `using` in it; NULL otherwise */
+  /* the scope that the label of a block written here tells, also after this frame has ended */
+  const FxMethod *bt_method;
+  const char *bt_cls;
+  uint8_t bt_scope, bt_single, bt_levels;
 } FxFrame;
 
 /* A frame that a Proc keeps, on the heap, since the Proc can outlive the
@@ -609,7 +618,7 @@ static int fx_defer_release(FxFrameStack *s);
 #define FX_YIELD(call) do { FxFrameStack *_ys = fx_fs(); const int _deferred = fx_defer_release(_ys); FX_SWITCH(call); if (_deferred) fx_defer_hold(_ys); } while (0)
 static sp_RbVal fx_exc_of_class(sp_RbVal klass, int argc, sp_RbVal *argv);
 static const char *fx_str_mut(sp_RbVal r, const char *name);   /* string.c */
-static void fx_frame_tag(const FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
+static void fx_frame_tag(FxFrame *f, int kind, const FxMethod *m, const char *cls, const pm_node_t *body,
                          int singleton, int levels);
 
 /* The exception that a handler caught: its class name, message and object
@@ -735,6 +744,8 @@ static sp_RbVal fx_re_nth(int n);
 static sp_RbVal fx_re_backref(const char *g);
 static sp_RbVal fx_re_match_write(FxFrame *f, const pm_match_write_node_t *w);
 static int fx_re_frame_enter(const FxMethod *m, sp_re_frame *rf);
+static int fx_re_is_subst(const char *name);
+static int fx_re_subst_objs(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk, sp_RbVal *out);
 static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out);
 
@@ -925,12 +936,15 @@ static sp_RbVal fx_io_select(int argc, sp_RbVal *argv);
 static void fx_gvar_set(const char *name, sp_RbVal v);
 static void fx_gvar_alias(sp_sym from, const char *old);
 static int fx_is_io(sp_RbVal v);
+static int fx_is_stat(sp_RbVal v);
 static int fx_io_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out);
 static int fx_io_console(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_env_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                          sp_RbVal *out);
 static int fx_is_proc(sp_RbVal v);
+static int fx_is_rt_proc(sp_RbVal v);
+static sp_RbVal fx_proc_in(sp_RbVal v);
 static int fx_is_range(sp_RbVal v);
 static int fx_is_hash(sp_RbVal v);
 static sp_RbVal fx_clone_kwargs(sp_RbVal h);

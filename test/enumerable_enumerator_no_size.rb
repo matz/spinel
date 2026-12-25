@@ -49,4 +49,10 @@ p [StS.new(1, 2), StT.new(1)].map { |v| v.each.size }
 class StU < Struct.new(:x)
   undef_method :size
 end
+p StU.new(1).each.size
 p [StU.new(1).map.size, StU.new(1).each_entry.size]
+StV = Struct.new(:a) { undef size }
+p StV.new(1).each.size, StV.new(1).map.size, StV.new(1).each_entry.size
+memo = [1, 2, 3].each
+r = StV.new(1).each_with_object(memo) { |x, m| x }
+p r.size, memo.size

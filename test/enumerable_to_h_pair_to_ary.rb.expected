@@ -1,0 +1,6 @@
+to_ary
+to_ary
+{1 => 2, 2 => 4}
+"wrong element type nil (expected array)"
+to_ary
+"can't convert Pr to Array (Pr#to_ary gives Integer)"

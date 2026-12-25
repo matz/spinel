@@ -5739,10 +5739,9 @@ static void sp_thread_raise_main_locked(const char *cls, const char *msg, void *
     fputs("unhandled exception: out of memory\n", stderr);
     _exit(1);
   }
-  if (SP_TH_STATE(t) == SP_TH_BLOCKED) {
-    sp_sched_unpark(t);
+  /* (a waker that took main off its list first owns the wake: sp_thread_deliver) */
+  if (SP_TH_STATE(t) == SP_TH_BLOCKED && sp_sched_unpark(t))
     SP_TH_SET_STATE(t, SP_TH_RUNNABLE);
-  }
   /* A main that runs has no wait to be woken from: it is asked to its next
      safe point, as the monitor asks it past a quantum, and the raise fires
      there (sp_safepoint_preempt), as CRuby raises it at the thread's next
@@ -5808,12 +5807,17 @@ static void sp_thread_deliver(sp_thread *t, int is_kill,
      registration locked prevents its data from expiring during delivery. */
   if (t->cext_unblock) t->cext_unblock(t->cext_unblock_data);
 #endif
-  if (SP_TH_STATE(t) == SP_TH_BLOCKED) {
-    sp_sched_unpark(t);
-    /* runq_requeue, not rq_push: a STARTED thread is pinned to its home
-       worker's TLS (home_wid) and must not resume on another worker. */
+  /* Woken only if it was still on a list. A waker that took it off first
+     (ConditionVariable#broadcast collects its waiters, then wakes them) owns
+     the wake, as for a timer (sp_sched_timer_expire), and the inject fires
+     when it runs. Woken here as well, it could run on and park again, on the
+     Mutex say, before the waker's own wake reached it: that one then ran it
+     while it was still linked, and its next park broke the list, so the
+     threads behind it slept for good.
+     (runq_requeue, not rq_push: a STARTED thread is pinned to its home
+     worker's TLS (home_wid) and must not resume on another worker.) */
+  if (SP_TH_STATE(t) == SP_TH_BLOCKED && sp_sched_unpark(t))
     sched_make_runnable(t);
-  }
   /* RUNNABLE threads are already queued; the inject fires when they run. */
   SCHED_UNLOCK();
 }

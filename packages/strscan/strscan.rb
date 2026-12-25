@@ -75,9 +75,23 @@ module StringScannerPackage
   native_method :beginning_of_line?, [], :bool,   "sp_StringScanner_bol_p"
   native_method :size,       [], :any,            "sp_StringScanner_size"
   native_method :fixed_anchor?, [], :bool,        "sp_StringScanner_fixed_anchor_p"
+
+  # A StringScanner reads the String it is given, not a copy: a change to it
+  # shows in the next scan, #<< appends to it, and #string answers it (see
+  # stringio.rb for the declaration).
+  native_share "new",      [:string],       "keeps",   "sp_StringScanner_new_h"
+  native_share "new",      [:string, :any], "keeps",   "sp_StringScanner_new_opt_h"
+  native_share "string",   [],              "answers", "sp_StringScanner_string_h"
+  native_share "string=",  [:string],       "keeps",   "sp_StringScanner_string_set_h"
 end
 
 class StringScanner
+  Version = "3.1.6"
+  Id = "$Id$"
+
+  # CRuby's answer to "is this the C version": the class itself
+  def self.must_C_version = self
+
   # scan_full / search_full: the general forms CRuby's scan, skip, check and
   # match? (and their _until kin) are made of -- whether the scan pointer
   # advances, and whether the answer is the matched String or its length

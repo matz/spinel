@@ -1,0 +1,3 @@
+test/exception_uncaught_detailed_message_at_exit_cause.rb:14:in 'block in <main>': own
+test/exception_uncaught_detailed_message_at_exit_cause.rb:9:in 'Integer#/': zero
+test/exception_uncaught_detailed_message_at_exit_cause.rb:20:in '<main>': own

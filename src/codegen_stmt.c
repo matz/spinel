@@ -14169,12 +14169,14 @@ static int tap_recv_answers_no_value(Compiler *c, int node) {
   if (recv < 0 || !nm || !(sp_streq(nm, "tap") || is_then_alias(nm))) return 0;
   return call_answers_no_value(c, recv) || boxed_dispatch_no_value(c, recv);
 }
-/* Is body a statement list whose last statement returns from the method? */
+static int splice_jump_found(const NodeTable *nt, int jump, void *ud) { (void)nt; (void)jump; (void)ud; return 1; }
+/* Is body a statement list that ends in a return from the method and has no
+   `next` or `break` of the block's own, which gives the call a value? */
 static int stmts_end_in_return(const NodeTable *nt, int body) {
   int n = 0;
   const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
   int last = n > 0 ? nt_paren_single(nt, st[n - 1]) : -1;
-  if (last < 0) return 0;
+  if (last < 0 || vp_each_jump(nt, body, VJ_BREAK | VJ_NEXT, splice_jump_found, NULL)) return 0;
   NodeKind k = nt_kind(nt, last);
   return k == NK_ReturnNode || ((k == NK_ParenthesesNode || k == NK_BeginNode) && stmts_end_in_return(nt, nt_ref(nt, last, "body")));
 }

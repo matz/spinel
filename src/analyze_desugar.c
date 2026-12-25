@@ -71035,6 +71035,163 @@ static int is_mixin_hook_def_name(const char *n) {
   for (size_t i = 0; n && i < sizeof hooks / sizeof hooks[0]; i++) if (sp_streq(n, hooks[i])) return 1;
   return 0;
 }
+/* Does the subtree give a `new` or an `allocate`: a def, an alias, or a definer naming one? */
+static int sclass_new_given(const NodeTable *nt, int n) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  const char *nm = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, n, "name") : k == NK_SymbolNode ? nt_str(nt, n, "value") : NULL;
+  if (nm && k != NK_CallNode && (sp_streq(nm, "new") || sp_streq(nm, "allocate"))) return 1;
+  if (nm && k == NK_CallNode && (sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) return 1;
+  int ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (sclass_new_given(nt, ch)) return 1;
+  return 0;
+}
+static const char *const sclass_new_iter[] = { "each", "map", "collect", "flat_map", "times", "upto", "downto", "tap", "each_with_index",
+  "each_with_object", "select", "filter", "reject", "filter_map", "find", "each_pair", "inject", "reduce", NULL };
+static int sclass_new_core(const char *cn) {
+  static const char *const core[] = { "Array", "Hash", "Range", "Integer", "Numeric", "Enumerable", "Object", "Kernel",
+    "BasicObject", NULL };
+  return cn && str_in(cn, core);
+}
+/* May the program give a literal another iterator: a def or a literal of its name, or a module mixed into a core class? */
+static int sclass_new_iters_reopened(const NodeTable *nt) {
+  for (int n = 0; n < nt->count; n++) {
+    NodeKind k = nt_kind(nt, n);
+    const char *nm = k == NK_DefNode ? nt_str(nt, n, "name") : k == NK_SymbolNode ? nt_str(nt, n, "value")
+                     : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
+    if (nm && str_in(nm, sclass_new_iter)) return 1;
+    if (k == NK_CallNode) {
+      int r = nt_ref(nt, n, "receiver");
+      nm = nt_str(nt, n, "name");
+      if (nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend") || sp_streq(nm, "extend") || sp_streq(nm, "refine")) &&
+          r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) && sclass_new_core(nt_str(nt, r, "name"))) return 1;
+    }
+    if ((k == NK_ClassNode || k == NK_ModuleNode) && sclass_new_core(class_def_bare_name(nt, n))) {
+      int body = nt_ref(nt, n, "body"), bn = 0;
+      const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+      for (int i = 0; i < bn; i++) {
+        const char *w = nt_kind(nt, bb[i]) == NK_CallNode ? nt_str(nt, bb[i], "name") : NULL;
+        if (w && (sp_streq(w, "include") || sp_streq(w, "prepend"))) return 1;
+      }
+    }
+  }
+  return 0;
+}
+/* `(self)` is self, `(K)` K */
+static int sclass_new_unparen(const NodeTable *nt, int r) {
+  while (r >= 0 && nt_kind(nt, r) == NK_ParenthesesNode) {
+    int b = nt_ref(nt, r, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    if (n != 1) break;
+    r = st[0];
+  }
+  return r;
+}
+/* Is this a block which surely runs with the self around it: an iteration of a literal? */
+static int sclass_new_keeps_self(const NodeTable *nt, int call) {
+  const char *nm = nt_str(nt, call, "name");
+  int r = sclass_new_unparen(nt, nt_ref(nt, call, "receiver"));
+  if (r < 0 || !nm) return 0;
+  NodeKind k = nt_kind(nt, r);
+  if (k != NK_ArrayNode && k != NK_HashNode && k != NK_RangeNode && k != NK_IntegerNode) return 0;
+  return str_in(nm, sclass_new_iter);
+}
+/* `new` or `allocate` sent by the body to itself becomes CRuby's TypeError, after the arguments run */
+static int sclass_new_raise(NodeTable *nt, int n, int alloc, int iters) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
+  const char *nm = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
+  /* (defined? calls nothing; another block or a lambda may run under another self) */
+  if (k == NK_DefinedNode || k == NK_LambdaNode) return 0;
+  int skip = nm && !(iters && sclass_new_keeps_self(nt, n)) ? nt_ref(nt, n, "block") : -1;
+  if (skip >= 0 && nt_kind(nt, skip) != NK_BlockNode) skip = -1;
+  int changed = 0, ch = -1;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ch != skip) changed |= sclass_new_raise(nt, ch, alloc, iters);
+  if (!nm || (!sp_streq(nm, "new") && !(alloc && sp_streq(nm, "allocate")))) return changed;
+  int recv = nt_ref(nt, n, "receiver"), ac = 0;
+  if (recv >= 0 && nt_kind(nt, sclass_new_unparen(nt, recv)) != NK_SelfNode) return changed;
+  const int *av = nt_call_args(nt, n, &ac);
+  int stmts[2], ns = 0, alloc_call = !sp_streq(nm, "new");
+  /* (allocate counts its arguments: a splat's or a keyword's count is not the node's) */
+  if (alloc_call)
+    for (int i = 0; i < ac; i++)
+      if (nt_kind(nt, av[i]) == NK_KeywordHashNode || nt_kind(nt, av[i]) == NK_SplatNode) return changed;
+  /* (a passed block is converted as the call runs, and a forwarded or double-splatted argument too: left as it is) */
+  int blk = nt_ref(nt, n, "block");
+  if (blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) return changed;
+  for (int i = 0; i < ac; i++) {
+    if (nt_kind(nt, av[i]) == NK_ForwardingArgumentsNode) return changed;
+    if (nt_kind(nt, av[i]) == NK_SplatNode && nt_ref(nt, av[i], "expression") < 0) return changed;
+    if (nt_kind(nt, av[i]) != NK_KeywordHashNode) continue;
+    int ne = 0;
+    const int *ev = nt_arr(nt, av[i], "elements", &ne);
+    for (int j = 0; j < ne; j++)
+      if (nt_kind(nt, ev[j]) == NK_AssocSplatNode) return changed;
+  }
+  if (ac > 0) {
+    int ary = nt_new_node(nt, "ArrayNode");
+    if (ary < 0) return changed;
+    nt_node_set_arr(nt, ary, "elements", av, ac);
+    stmts[ns++] = ary;
+  }
+  char msg[64] = "can't create instance of singleton class";
+  if (alloc_call && ac > 0) snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected 0)", ac);
+  int ra[2] = { ast_const_read(nt, alloc_call && ac > 0 ? "ArgumentError" : "TypeError"), ast_str(nt, msg) };
+  int fail = ast_call(nt, -1, "raise", ast_args(nt, ra, 2));
+  stmts[ns++] = fail;
+  int list = ast_stmts(nt, stmts, ns);
+  nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
+  nt_node_set_ref(nt, n, "body", list);
+  return 1;
+}
+/* Is the body surely that of a class's singleton class? A module has no allocate to refuse an instance with. */
+static int sclass_new_of_class(Compiler *c, int d) {
+  const NodeTable *nt = c->nt;
+  int e = sclass_new_unparen(nt, nt_ref(nt, d, "expression"));
+  if (e >= 0 && nt_kind(nt, e) == NK_SelfNode) {
+    const int *par = comp_parent_map(c);
+    for (int p = par[d]; p >= 0; p = par[p]) {
+      NodeKind k = nt_kind(nt, p);
+      if (k == NK_ClassNode || k == NK_ModuleNode) return k == NK_ClassNode;
+      /* (self may be another's there) */
+      if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode || k == NK_SingletonClassNode) return 0;
+    }
+  }
+  else if (e >= 0 && nt_kind(nt, e) == NK_ConstantReadNode) {
+    int is_class = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+      const char *cn = class_def_bare_name(nt, k);
+      if (cn && sp_streq(cn, nt_str(nt, e, "name"))) is_class = 1;
+    }
+    NT_FOREACH_KIND(nt, NK_ModuleNode, k) {
+      const char *cn = class_def_bare_name(nt, k);
+      if (cn && sp_streq(cn, nt_str(nt, e, "name"))) is_class = 0;
+    }
+    return is_class;
+  }
+  return 0;
+}
+/* The body of `class << x` runs with the singleton class as self, which makes no instance */
+int desugar_sclass_body_new(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  /* (a `new` of Class or Module is the singleton class's too) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, d) {
+    const char *cn = class_def_bare_name(nt, d);
+    if (cn && (sp_streq(cn, "Class") || sp_streq(cn, "Module")) && sclass_new_given(nt, nt_ref(nt, d, "body"))) return 0;
+  }
+  int changed = 0, iters = -1;
+  NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) {
+    int body = nt_ref(nt, d, "body");
+    if (iters < 0) iters = !sclass_new_iters_reopened(nt);
+    if (!sclass_new_given(nt, body)) changed |= sclass_new_raise(nt, body, sclass_new_of_class(c, d), iters);
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 int desugar_sclass_plain_begin(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;

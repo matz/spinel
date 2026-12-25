@@ -83,3 +83,8 @@ p Yielder.give(1) { |x| x + 1 }
 gives = [pass([Heir, Taker][0]) { |v| v }.method(:give)].first
 p gives.call(2)
 p gives.super_method.call(3)
+
+# a parent that calls a class method the class has no other of
+class Shelf; def self.label = "shelf"; def self.show = [label, name]; end
+class Rack < Shelf; def self.show = "rack"; end
+p [pass([Rack, Beside][0]) { |v| v }.method(:show)].first.super_method.call

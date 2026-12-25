@@ -1715,13 +1715,15 @@ static int cmethod_behind_is_builtin(Compiler *c, int cls, const char *sym) {
 }
 /* Is the step from class method cm to its parent up (CPLAN_ARM_NONE: none) one the class value's super_method cannot
    take: a module extended into a class on the way has the name (a class's own method takes the place of the copy the
-   extend made), or the parent reads instance variables, which its function takes from its own class and not from the
-   class value k? */
+   extend made), or the parent's body depends on the class it runs on (instance variables, `new`, a class method k has
+   its own of), which its function takes from its own class and not from the class value k? */
 static int cmethod_step_unmodeled(Compiler *c, int k, int cm, int up, const char *sym) {
   int stop = up >= 0 ? c->scopes[up].class_id : -1;
   static const NodeKind iv[] = { NK_InstanceVariableReadNode, NK_InstanceVariableWriteNode, NK_InstanceVariableOperatorWriteNode,
                                  NK_InstanceVariableOrWriteNode, NK_InstanceVariableAndWriteNode, NK_InstanceVariableTargetNode };
-  if (up >= 0 && stop != k && nt_subtree_has_any_kind(c->nt, c->scopes[up].def_node, iv, (int)(sizeof iv / sizeof *iv))) return 1;
+  int has_new = 0;
+  if (up >= 0 && stop != k && (nt_subtree_has_any_kind(c->nt, c->scopes[up].def_node, iv, (int)(sizeof iv / sizeof *iv)) ||
+                               cmethod_needs_specialization(c, up, k, stop, &has_new) || has_new)) return 1;
   for (int j = c->scopes[cm].class_id, g = 0; j >= 0 && j != stop && g < c->nclasses; j = c->classes[j].parent, g++)
     for (int e = 0; e < c->classes[j].nextended_mods; e++) {
       int m = comp_method_in_class(c, c->classes[j].extended_mods[e], sym);

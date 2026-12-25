@@ -52615,7 +52615,7 @@ int desugar_core_initialize_calls(Compiler *c) {
     if (core < 0 && ty_is_object(rt) && nt_str(nt, id, "send_blind") && sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
       /* (a reopened Array, Hash or String at the top of the chain is that builtin, `class H < Hash` after `class Hash`) */
       int root = class_chain_root(c, ty_object_class(rt));
-      const char *bn = root >= 0 && is_builtin_reopen(c->classes[root].name) ? c->classes[root].name
+      const char *bn = root >= 0 && class_is_builtin_reopen(c, root) ? c->classes[root].name
                      : builtin_class_name_of_id(class_builtin_parent(c, ty_object_class(rt)));
       core = !bn ? -1 : sp_streq(bn, "Array") ? CORE_ARRAY : sp_streq(bn, "Hash") ? CORE_HASH : sp_streq(bn, "String") ? CORE_STRING : -1;
       sub = ty_object_class(rt);

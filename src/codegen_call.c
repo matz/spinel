@@ -10294,14 +10294,8 @@ int emit_poly_callable_spread_prearm(Compiler *c, int id, const char *name, int 
   if (!name || !is_call_or_yield(name)) return 0;
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
-  /* (the dispatch after this arm has no splat arm for the program's `call`:
-     where that `call` is in place from the start, no splat can run) */
-  Buf pt = {0};
-  emit_builtin_proc_test(c, id, name, tv, &pt);
-  if (sp_streq(name, "call") && pt.p && sp_streq(pt.p, "0"))
-    unsupported(c, id, "a splat into `call` on a value of more than one type, where the program redefines Proc#call");
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (%s", tv, pt.p ? pt.p : "0");
-  free(pt.p);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+  emit_builtin_proc_test(c, id, name, tv, b);
   if (is_call_alias(name)) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_METHOD", tv);
   buf_printf(b, ")) { sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
   for (int k = 0; k < sa; k++) {

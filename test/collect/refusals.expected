@@ -4416,12 +4416,6 @@ spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_read.rb [promote] rc=1
 spinel: test/reject/platform_guard_match_state_read.rb:5: unsupported eval of a runtime string is not supported by AOT compilation (define the code statically): node N (CallNode `eval`) recv=-/ty-1 argc=1 arg0ty6
 spinel: 1 refusal, nothing written
-== test/reject/proc_call_redefined_boxed_splat.rb [default] rc=1
-spinel: test/reject/proc_call_redefined_boxed_splat.rb:8: unsupported a splat into `call` on a value of more than one type, where the program redefines Proc#call: node N (CallNode `call`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty3
-spinel: 1 refusal, nothing written
-== test/reject/proc_call_redefined_boxed_splat.rb [promote] rc=1
-spinel: test/reject/proc_call_redefined_boxed_splat.rb:8: unsupported a splat into `call` on a value of more than one type, where the program redefines Proc#call: node N (CallNode `call`) recv=LocalVariableReadNode/ty49 argc=1 arg0ty3
-spinel: 1 refusal, nothing written
 == test/reject/range_prepended_alias_chain_endpoint_write.rb [default] rc=1
 spinel: test/reject/range_prepended_alias_chain_endpoint_write.rb:17: a method the program defines in Range, called on a Range of Strings: only an Integer Range runs it
 == test/reject/range_prepended_alias_chain_endpoint_write.rb [promote] rc=1

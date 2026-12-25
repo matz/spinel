@@ -243,10 +243,10 @@ spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the ali
 == test/reject/alias_unplaced_unordered.rb [promote] rc=1
 spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/allocate_native_struct_class.rb [default] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/allocate_native_struct_class.rb [promote] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
@@ -782,26 +782,18 @@ spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/builtin_singleton_alias_private_computed.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_computed.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_saved.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_saved.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_sent.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_sent.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_raise.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_raise.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_raise.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_raise.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_undef.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_undef.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_undef.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_undef.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_restored.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_restored.rb [promote] rc=1
 spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_splat_wrapper.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_splat_wrapper.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_wrapped_new.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_wrapped_new.rb:6: Time.new: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_wrapped_new.rb [promote] rc=1
@@ -868,6 +860,12 @@ spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance va
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_many_forwarded_calls.rb [promote] rc=1
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
+== test/reject/class_eval_guard_jump_cond_def.rb [default] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_guard_jump_cond_def.rb [promote] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_hooked_site_local.rb [default] rc=1
 spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
@@ -1338,6 +1336,12 @@ spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_const_get_changes_a_string.rb [promote] rc=1
 spinel: test/reject/class_macro_after_a_const_get_changes_a_string.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_copy_hook_super_that_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_a_copy_hook_super_that_writes_its_state.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_macro_after_a_copy_hook_super_that_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_a_copy_hook_super_that_writes_its_state.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb [default] rc=1
 spinel: test/reject/class_macro_after_a_cycle_of_methods_writes_its_state.rb:9: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
@@ -1580,41 +1584,11 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb [promote] rc=1
 spinel: test/reject/class_macro_after_alias_of_a_load_effect_name_whose_def_defines.rb:11: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/class_macro_after_an_append_through_a_default_argument.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_append_through_a_default_argument.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+== test/reject/class_macro_after_an_inspect_super_that_writes_its_state.rb [default] rc=1
+spinel: test/reject/class_macro_after_an_inspect_super_that_writes_its_state.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_append_through_a_default_argument.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_append_through_a_default_argument.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_append_to_an_array_two_variables_hold.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_append_to_an_array_two_variables_hold.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_append_to_an_array_two_variables_hold.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_append_to_an_array_two_variables_hold.rb:6: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_append_to_its_state.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_append_to_its_state.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_append_to_its_state.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_append_to_its_state.rb:5: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_inject_that_changes_an_element.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_inject_that_changes_an_element.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_inject_that_changes_an_element.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_inject_that_changes_an_element.rb:10: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_object_of_its_state_changes_it.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_object_of_its_state_changes_it.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_object_of_its_state_changes_it.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_object_of_its_state_changes_it.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_operator_write_runs_a_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_an_operator_write_runs_a_method.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
-spinel: 1 refusal, nothing written
-== test/reject/class_macro_after_an_operator_write_runs_a_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_an_operator_write_runs_a_method.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+== test/reject/class_macro_after_an_inspect_super_that_writes_its_state.rb [promote] rc=1
+spinel: test/reject/class_macro_after_an_inspect_super_that_writes_its_state.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb [default] rc=1
 spinel: test/reject/class_macro_after_an_own_load_a_subclass_aliases.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
@@ -2280,6 +2254,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_method_super_into_reflection_builtin.rb [promote] rc=1
 spinel: test/reject/class_method_super_into_reflection_builtin.rb:6: super from class method `instance_methods` into the builtin Module#instance_methods is not supported: the class's list is not known ahead of time
 spinel: 1 refusal, nothing written
+== test/reject/class_new_bad_mixin_attr_ahead.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_attr_ahead.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_attr_ahead.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_attr_ahead.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_block_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_block_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_block_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_block_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_list_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_list_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_list_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_list_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_module_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_module_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_module_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_module_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_range_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_range_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_range_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_range_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_superclass_alias.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_superclass_alias.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_superclass_alias.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_superclass_alias.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/class_new_basicsocket_builder.rb [default] rc=1
 spinel: test/reject/class_new_basicsocket_builder.rb:4: class Socket < BasicSocket: subclassing BasicSocket is not supported yet (a subclass would answer differently from CRuby); wrap a BasicSocket in an instance variable instead
 == test/reject/class_new_basicsocket_builder.rb [promote] rc=1
@@ -2480,10 +2478,6 @@ spinel: test/reject/class_subclasses_monitor.rb:5: class A::Monitor < Monitor: s
 spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: subclassing TCPSocket is not supported yet (a subclass would answer differently from CRuby); wrap a TCPSocket in an instance variable instead
 == test/reject/class_subclasses_tcpsocket.rb [promote] rc=1
 spinel: test/reject/class_subclasses_tcpsocket.rb:5: class MySock < TCPSocket: subclassing TCPSocket is not supported yet (a subclass would answer differently from CRuby); wrap a TCPSocket in an instance variable instead
-== test/reject/class_superclass_method_call.rb [default] rc=1
-spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
-== test/reject/class_superclass_method_call.rb [promote] rc=1
-spinel: test/reject/class_superclass_method_call.rb:10: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/class_value_against_overridden_literal.rb [default] rc=0
 == test/reject/class_value_against_overridden_literal.rb [promote] rc=0
 == test/reject/class_value_ends_in_ivar_write.rb [default] rc=1
@@ -3398,10 +3392,26 @@ spinel: 1 refusal, nothing written
 == test/reject/exception_own_ivar_reflection.rb [promote] rc=1
 spinel: test/reject/exception_own_ivar_reflection.rb:9: unsupported call: node N (CallNode `instance_variables`) recv=LocalVariableReadNode/ty17 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/extend_alias_of_own_class_method.rb [default] rc=1
-spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
-== test/reject/extend_alias_of_own_class_method.rb [promote] rc=1
-spinel: test/reject/extend_alias_of_own_class_method.rb:7: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_in_the_module_itself.rb [default] rc=1
+spinel: test/reject/extend_alias_in_the_module_itself.rb:6: Copies.copied: alias in the extended module Copies of a class method Copies defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_in_the_module_itself.rb [promote] rc=1
+spinel: test/reject/extend_alias_in_the_module_itself.rb:6: Copies.copied: alias in the extended module Copies of a class method Copies defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_a_writer_makes.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_a_writer_makes.rb:5: Holder.copied=: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_a_writer_makes.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_a_writer_makes.rb:5: Holder.copied=: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_computed.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_defined_computed.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_computed.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_defined_computed.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb:5: Holder__Foo_Bar.copied: alias in the extended module Copies of a class method Holder__Foo_Bar defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_defined_on_a_qualified_class.rb:5: Holder__Foo_Bar.copied: alias in the extended module Copies of a class method Holder__Foo_Bar defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_the_class_reads.rb [default] rc=1
+spinel: test/reject/extend_alias_of_name_the_class_reads.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
+== test/reject/extend_alias_of_name_the_class_reads.rb [promote] rc=1
+spinel: test/reject/extend_alias_of_name_the_class_reads.rb:5: Holder.copied: alias in the extended module Copies of a class method Holder defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [default] rc=1
 spinel: test/reject/extend_alias_over_earlier_copy.rb:11: K.copied: alias in the extended module M of a class method K defines itself is not supported; see docs/limitations.md
 == test/reject/extend_alias_over_earlier_copy.rb [promote] rc=1
@@ -4060,6 +4070,12 @@ spinel: 1 refusal, nothing written
 == test/reject/method_defined_unlisted_builtin_superclass.rb [promote] rc=1
 spinel: test/reject/method_defined_unlisted_builtin_superclass.rb:6: unsupported method_defined? (needs a compile-time-known class and literal method name): node N (CallNode `method_defined?`) recv=ConstantReadNode/ty48 argc=1 arg0ty7
 spinel: 1 refusal, nothing written
+== test/reject/method_hook_alias_of_other_class.rb [default] rc=1
+spinel: test/reject/method_hook_alias_of_other_class.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/method_hook_alias_of_other_class.rb [promote] rc=1
+spinel: test/reject/method_hook_alias_of_other_class.rb:12: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/method_of_builtin_module.rb [default] rc=1
 spinel: test/reject/method_of_builtin_module.rb:6: ENV.method(:each) is not supported: a Method object of a builtin module or class function has no compiled function to bind. Call ENV.each directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
@@ -4078,6 +4094,10 @@ spinel: 1 refusal, nothing written
 == test/reject/method_of_package_native_func.rb [promote] rc=1
 spinel: test/reject/method_of_package_native_func.rb:17: Hasher.method(:hexdigest) is not supported: a Method object of a package's native function has no compiled function to bind. Call Hasher.hexdigest directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
+== test/reject/mixin_bad_argument_behind_unknown.rb [default] rc=1
+spinel: test/reject/mixin_bad_argument_behind_unknown.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/mixin_bad_argument_behind_unknown.rb [promote] rc=1
+spinel: test/reject/mixin_bad_argument_behind_unknown.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/mixin_block_extend_run.rb [default] rc=1
 spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_block_extend_run.rb [promote] rc=1
@@ -4278,6 +4298,10 @@ spinel: 1 refusal, nothing written
 == test/reject/own_include_class_method_super.rb [promote] rc=1
 spinel: test/reject/own_include_class_method_super.rb:15: a class method `include` of the program that may call super or a builtin mixin is not supported by AOT compilation: the builtin mixin would add a module as the program runs, and a class's ancestors are fixed at compile time. Mix the module in with the builtin form, or define the method without it (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/path_header_held_value_toplevel_leaf.rb [default] rc=1
+spinel: test/reject/path_header_held_value_toplevel_leaf.rb:13: `class Holder::Leaf`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and the header at line 6 opens a Leaf of the same name in another namespace; write the namespace's own name
+== test/reject/path_header_held_value_toplevel_leaf.rb [promote] rc=1
+spinel: test/reject/path_header_held_value_toplevel_leaf.rb:13: `class Holder::Leaf`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and the header at line 6 opens a Leaf of the same name in another namespace; write the namespace's own name
 == test/reject/path_header_namespace_held_value.rb [default] rc=1
 spinel: test/reject/path_header_namespace_held_value.rb:13: `module Holder::HMAC`: the compiler does not resolve the value Holder holds (written at line 12) to a class or module, and line 19 reads HMAC through another namespace; write the namespace's own name
 == test/reject/path_header_namespace_held_value.rb [promote] rc=1
@@ -4643,6 +4667,12 @@ spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported ex
 spinel: 1 refusal, nothing written
 == test/reject/respond_to_missing_forwarder_enumerated.rb [promote] rc=1
 spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
+spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [default] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [promote] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
 spinel: 1 refusal, nothing written
 == test/reject/retry_in_ensure.rb [default] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
@@ -5214,6 +5244,14 @@ spinel: test/reject/super_freeze_reopened_hash.rb:5: `super` in a `freeze` metho
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
 == test/reject/super_freeze_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_freeze_reopened_string.rb:5: `super` in a `freeze` method of a reopened Array, Hash or String is unsupported
+== test/reject/super_in_reopened_exception_inspect.rb [default] rc=1
+spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
+spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
+spinel: 2 refusals, nothing written
+== test/reject/super_in_reopened_exception_inspect.rb [promote] rc=1
+spinel: test/reject/super_in_reopened_exception_inspect.rb:4: super in a reopened Exception method inspect, which reaches Object's or Kernel's method of the name, is not supported
+spinel: test/reject/super_in_reopened_exception_inspect.rb:6: unsupported puts argument: node N (CallNode `inspect`) recv=CallNode/ty17 argc=0
+spinel: 2 refusals, nothing written
 == test/reject/super_init_value.rb [default] rc=1
 spinel: test/reject/super_init_value.rb:13: unsupported value of `super` in initialize: initialize is compiled to return nothing, so the parent's last value is not there to answer (see docs/limitations.md)
 == test/reject/super_init_value.rb [promote] rc=1
@@ -5260,6 +5298,78 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
 == test/reject/super_itself_reopened_string.rb [promote] rc=1
 spinel: test/reject/super_itself_reopened_string.rb:4: `super` in an `itself` method of a reopened String is unsupported
+== test/reject/superclass_class_new_block_later.rb [default] rc=1
+spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later.rb [promote] rc=1
+spinel: test/reject/superclass_class_new_block_later.rb:6: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later_module.rb [default] rc=1
+spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_class_new_block_later_module.rb [promote] rc=1
+spinel: test/reject/superclass_class_new_block_later_module.rb:3: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_arg_later.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_arg_later.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_arg_later.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_before_def.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_before_def.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_before_def.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_before_def.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_class.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_block_class.rb:2: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_class.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_block_class.rb:2: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_later.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_block_later.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_block_later.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_block_later.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_branch.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_branch.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_branch.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_branch.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_class_private.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_class_private.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_class_private.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_class_private.rb:11: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_defined.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_defined.rb:7: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_defined.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_defined.rb:7: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_early_read.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_early_read.rb:8: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_early_read.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_early_read.rb:8: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_mixin_const.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_mixin_const.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_mixin_const.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_mixin_const.rb:14: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_include.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nested_include.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_include.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nested_include.rb:13: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_word.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nested_word.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nested_word.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nested_word.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nesting.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_nesting.rb:4: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_nesting.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_nesting.rb:4: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_own_class.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_own_class.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_own_class.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_own_class.rb:9: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_private.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_private.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_private.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_private.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_redefined.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_redefined.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_redefined.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_redefined.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_reopened.rb [default] rc=1
+spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
+== test/reject/superclass_from_maker_reopened.rb [promote] rc=1
+spinel: test/reject/superclass_from_maker_reopened.rb:12: unsupported superclass expression (a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)): write the superclass as a constant
 == test/reject/superclass_lexical_cond_header.rb [default] rc=1
 spinel: test/reject/superclass_lexical_cond_header.rb:11: class B__C__Foo < Foo: the superclass is a constant whose class is chosen at run time (a case, an if or a call); write the class it holds, or assign it a class constant
 == test/reject/superclass_lexical_cond_header.rb [promote] rc=1
@@ -5648,12 +5758,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
 == test/reject/toplevel_include_yield_ivar_target.rb [promote] rc=1
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
-== test/reject/typed_array_include_user_eq.rb [default] rc=1
-spinel: test/reject/typed_array_include_user_eq.rb:12: Array#include? of a user object defining == in a typed Array
-spinel: 1 refusal, nothing written
-== test/reject/typed_array_include_user_eq.rb [promote] rc=1
-spinel: test/reject/typed_array_include_user_eq.rb:12: Array#include? of a user object defining == in a typed Array
-spinel: 1 refusal, nothing written
 == test/reject/undef_in_lambda_or_proc_body.rb [default] rc=1
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
 == test/reject/undef_in_lambda_or_proc_body.rb [promote] rc=1

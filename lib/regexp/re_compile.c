@@ -1649,7 +1649,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* Room for the longest name looked up, once normalized. */
 #define RE_PROP_NAME_MAX 24
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_XID };
 
 #ifdef RE_UNICODE_CTYPE
 /* Look up `norm` in a flat NUL-separated string table (terminated by an empty
@@ -1715,6 +1715,40 @@ prop_gc_mask(const char *code, size_t n)
 }
 #endif
 
+#ifdef RE_UNICODE_CTYPE
+/* XID_Start and XID_Continue are the categories below, plus `add` and less
+   `del` (Unicode 17.0.0 DerivedCoreProperties). Both lists ascend. */
+typedef struct { uint32_t lo, hi; } prop_span;
+static const prop_span xid_start_add[] = {
+  {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}
+};
+static const prop_span xid_start_del[] = {
+  {0x037A, 0x037A}, {0x0E33, 0x0E33}, {0x0EB3, 0x0EB3}, {0x2E2F, 0x2E2F},
+  {0xFC5E, 0xFC63}, {0xFDFA, 0xFDFB}, {0xFE70, 0xFE70}, {0xFE72, 0xFE72},
+  {0xFE74, 0xFE74}, {0xFE76, 0xFE76}, {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A},
+  {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}, {0xFF9E, 0xFF9F}
+};
+static const prop_span xid_continue_add[] = {
+  {0x00B7, 0x00B7}, {0x0387, 0x0387}, {0x1369, 0x1371}, {0x19DA, 0x19DA},
+  {0x200C, 0x200D}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x30FB, 0x30FB},
+  {0xFF65, 0xFF65}
+};
+static const prop_span xid_continue_del[] = {
+  {0x037A, 0x037A}, {0x2E2F, 0x2E2F}, {0xFC5E, 0xFC63}, {0xFDFA, 0xFDFB},
+  {0xFE70, 0xFE70}, {0xFE72, 0xFE72}, {0xFE74, 0xFE74}, {0xFE76, 0xFE76},
+  {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A}, {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}
+};
+#define PROP_SPANS(a) a, (sizeof(a) / sizeof((a)[0]))
+static const struct {
+  const char *gc;        /* two letters a category, or one for its group */
+  const prop_span *add; size_t num_add;
+  const prop_span *del; size_t num_del;
+} prop_xid[] = {
+  { "L Nl", PROP_SPANS(xid_start_add), PROP_SPANS(xid_start_del) },
+  { "L NlMnMcNdPc", PROP_SPANS(xid_continue_add), PROP_SPANS(xid_continue_del) },
+};
+#endif
+
 /* What the property `name` is: CRuby reads one without regard to case or to
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
@@ -1751,6 +1785,10 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
   if (idx >= 0) {
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
+  }
+  if (strcmp(norm, "xidstart") == 0 || strcmp(norm, "xidcontinue") == 0) {
+    *want = norm[3] == 'c';
+    return RE_PROP_XID;
   }
   idx = prop_find_name(re_prop_emoji_names, norm);
   if (idx >= 0) {
@@ -1797,6 +1835,19 @@ class_add_span(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi)
   class_add_range(c, cc, lo, hi);
 }
 
+/* class_add_span() of lo to hi, leaving out the codepoints in `del` */
+static void
+class_add_span_but(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi,
+                   const prop_span *del, size_t num_del)
+{
+  for (size_t i = 0; i < num_del && lo <= hi; i++) {
+    if (del[i].hi < lo || del[i].lo > hi) continue;
+    if (del[i].lo > lo) class_add_span(c, cc, lo, del[i].lo - 1);
+    lo = del[i].hi + 1;
+  }
+  if (lo <= hi) class_add_span(c, cc, lo, hi);
+}
+
 /* Decode packed byte runs from re_prop.h or re_script.h and add the runs
    admitted by `want` to `cc`. Each run starts with one byte holding the value
    in its low `bits` bits and (when bits < 8) an inline length in the high bits;
@@ -1804,7 +1855,8 @@ class_add_span(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi)
    For RE_PROP_GC, values 30/31 encode alternating Lu/Ll and Ll/Lu runs. */
 static void
 class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
-                      size_t size, int bits, uint32_t want, int kind)
+                      size_t size, int bits, uint32_t want, int kind,
+                      const prop_span *del, size_t num_del)
 {
   const uint8_t *p = runs;
   const uint8_t *end = runs + size;
@@ -1831,7 +1883,7 @@ class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
     if (kind == RE_PROP_GC && v >= RE_PROP_GC_COUNT) {
       uint32_t pair = want & 3;
       if (pair == 3) {
-        class_add_span(c, cc, lo, hi);
+        class_add_span_but(c, cc, lo, hi, del, num_del);
       }
       else if (pair != 0) {
         uint32_t first = lo + (((pair >> (v - RE_PROP_GC_COUNT)) & 1) ? 0 : 1);
@@ -1844,7 +1896,7 @@ class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
     mrb_bool hit = kind == RE_PROP_SCRIPT ? (v == want)
                  : kind == RE_PROP_EMOJI  ? ((v & want) != 0)
                                           : (((want >> v) & 1) != 0);
-    if (hit) class_add_span(c, cc, lo, hi);
+    if (hit) class_add_span_but(c, cc, lo, hi, del, num_del);
   }
 }
 #endif
@@ -1902,18 +1954,30 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     re_charclass *set = &c->pat->classes[tmp];
     if (kind == RE_PROP_GC) {
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
-                            RE_PROP_GC_BITS, want, RE_PROP_GC);
+                            RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
+    }
+    else if (kind == RE_PROP_XID) {
+      uint32_t mask = 0;
+      for (const char *gc = prop_xid[want].gc; *gc; gc += 2) {
+        mask |= prop_gc_mask(gc, gc[1] == ' ' ? 1 : 2);
+      }
+      class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
+                            RE_PROP_GC_BITS, mask, RE_PROP_GC,
+                            prop_xid[want].del, prop_xid[want].num_del);
+      for (size_t i = 0; i < prop_xid[want].num_add; i++) {
+        class_add_span(c, set, prop_xid[want].add[i].lo, prop_xid[want].add[i].hi);
+      }
     }
     else if (kind == RE_PROP_RANGE) {
       class_add_range(c, set, 0x1F1E6, 0x1F1FF);
     }
     else if (kind == RE_PROP_SCRIPT) {
       class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,
-                            RE_SCRIPT_BITS, want, RE_PROP_SCRIPT);
+                            RE_SCRIPT_BITS, want, RE_PROP_SCRIPT, NULL, 0);
     }
     else {
       class_add_packed_runs(c, set, re_prop_emoji_runs, RE_PROP_EMOJI_RUN_SIZE,
-                            RE_PROP_EMOJI_BITS, want, RE_PROP_EMOJI);
+                            RE_PROP_EMOJI_BITS, want, RE_PROP_EMOJI, NULL, 0);
     }
     if (neg) {
       class_complement(c, set);
@@ -4844,11 +4908,16 @@ compile_quantifiers(re_compiler *c, uint32_t begin, uint32_t start)
         patch(c, split_pos, c->code_len);
       }
       else {
+        /* Each split leaves for the end of the repeat, as in (?:x(?:x)?)?.
+           One that went on to the next copy would give the backtracking
+           engine each choice of k copies out of max as a path of its own. */
+        uint32_t copies = c->code_len;
         for (int i = lo; i < max; i++) {
-          uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
+          emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
           emit_atom_copy(c, start, atom_size);
-          patch(c, split_pos, c->code_len);
         }
+        for (int i = lo; i < max; i++)
+          patch(c, copies + (uint32_t)(i - lo) * (atom_size + 1), c->code_len);
       }
       if (wrap_optional) {
         /* Make the whole {1,m}/{1,} body skippable so it matches zero times. */

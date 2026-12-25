@@ -1166,12 +1166,13 @@ module Zlib
       @closed = false
       @finished = false
       @sync = false
-      # where the gzip member starts in the IO: rewind goes back there
-      @start = io.respond_to?(:pos) ? io.pos : 0
       # the furthest @pos before bytes were pushed back
       @top = 0
       @head = String.new
       __check_header
+      # where the member's data starts in the IO: rewind goes back there, the
+      # header being read once
+      @start = io.respond_to?(:pos) ? io.pos : 0
     end
 
     def __check_header

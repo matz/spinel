@@ -718,6 +718,7 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->rbs_orig_ivars, ci->n_rbs_orig_ivars);
   free(ci->rbs_orig_ivar_types);
   free(ci->rbs_orig_ivar_cls);
+  free(ci->rbs_orig_ivar_parsed);
   free_str_vec(ci->cvars, ci->ncvars);
   free((TyKind *)ci->cvar_types);
   free(ci->cvar_nullable_int);
@@ -725,6 +726,8 @@ static void comp_class_free(ClassInfo *ci) {
   free_str_vec(ci->own_readers, ci->nown_readers); free(ci->own_readers_ix.slot);
   free_str_vec(ci->writers, ci->nwriters); free(ci->writers_ix.slot);
   free_str_vec(ci->undefs, ci->nundefs);
+  free_str_vec(ci->mod_undefs, ci->nmod_undefs);
+  free(ci->inherited_mods);
   free_str_vec(ci->removes, ci->nremoves);
   free_str_vec(ci->vis_names, ci->nvis); free(ci->vis_kinds); free(ci->vis_ix);
   free_str_vec(ci->cm_vis_names, ci->ncm_vis); free(ci->cm_vis_kinds);
@@ -763,6 +766,7 @@ void comp_free(Compiler *c) {
   codegen_stmt_caches_free();
   ysa_free();
   free(c->ts_site);
+  free(c->hook_defs);
   for (int i = 0; i < 8; i++) free(c->mc_ring[i]);
   free_str_vec(c->rsc_names, c->n_rsc_names);
   for (int i = 0; i < c->n_cext_extensions; i++) { free(c->cext_extensions[i].name); free(c->cext_extensions[i].init); }
@@ -924,6 +928,7 @@ void comp_free(Compiler *c) {
   free(c->mih.nodes);
   free(c->mih.calls);
   free(c->mih.bound);
+  free(c->mih.arms);
   free_lv_vec(c->consts, c->nconsts);
   const_writes_free(c);
   free(c->toplevel_includes);
@@ -2229,6 +2234,7 @@ static char *sp_class_c_name(const Compiler *c, const char *name) {
     if (!m) return sp_xstrdup(name);
     m[0] = 'u'; m[1] = '_'; memcpy(m + 2, name, n + 1);
   }
+  for (char *p = m; p && *p; p++) if (*p == ':') *p = '_';   /* (`Errno::ENOENT`) */
   if (!m || strlen(m) <= SP_CLASS_C_NAME_MAX) return m;
   char *s = malloc(SP_CLASS_C_NAME_MAX + 1);
   if (!s) return m;
@@ -2369,6 +2375,7 @@ int comp_class_in_namespace(const Compiler *c, int k) {
   return e >= 0 && e != comp_core_class(c, CORE_OBJECT);
 }
 
+const char *comp_class_sym(const ClassInfo *ci) { return ci->name && ci->c_name && strchr(ci->name, ':') ? ci->c_name : ci->name; }
 ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   SP_VEC_ENSURE(c->classes, c->cclasses, c->nclasses + 1, 8);
   ClassInfo *ci = &c->classes[c->nclasses++];
@@ -2382,7 +2389,7 @@ ClassInfo *comp_class_new(Compiler *c, const char *name, int def_node) {
   ci->name = name ? sp_xstrdup(name) : NULL;
   class_hash_add(c, ci->idx);
   ci->c_name = sp_class_c_name(c, name);
-  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name);
+  ci->is_builtin_const = is_builtin_class_name(name) || is_builtin_module_const_name(name) || is_builtin_exception_name(name);
   /* Creation is where a builtin's name becomes a class id. The fill moves
      to the class entity later (#9898); the first class of this name answers
      until then. */
@@ -3426,6 +3433,14 @@ static void cmc_def_populate(Compiler *c) {
    6 comp_cmethod_vis_declared, and 7 comp_member_in_chain's ranked
    method-vs-reader answer; def_mask bit 7 marks names with any class undef;
    a reader, writer, visibility or undef added drops the answers too.) */
+int comp_lookup_stamp(const Compiler *c, unsigned out[COMP_LOOKUP_STAMP]) {
+  if (!sm_frozen || mv_n) return 0;
+  unsigned v[COMP_LOOKUP_STAMP] = { sm_gen, cmc_shape, comp_table_gen, comp_vis_gen, c->mixin_gen, (unsigned)c->nscopes,
+    (unsigned)c->nclasses, c->nscope_rewrites, (unsigned)c->ver_built, (unsigned)c->nver_entries,
+    c->scope_name_gen };
+  memcpy(out, v, sizeof v);
+  return 1;
+}
 /* The slot of name in the pre-populated table, -1 when the memo cannot be
    trusted now, or -2 when no class defines/aliases `name` at all. */
 static int cmc_slot_idx(Compiler *c, const char *name) {
@@ -4352,7 +4367,9 @@ int comp_arysub_kernel_array(Compiler *c, int id) {
 int comp_builtin_kind_reopen_mi(Compiler *c, int id, TyKind t, const char *name) {
   int cn = t == TY_INT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
            ty_is_array(t) || ty_is_obj_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR
-           ? core_of_type(t) : -1;
+           ? core_of_type(t)
+           /* (a Range where the reopening's methods take self boxed) */
+           : g_range_self_boxed && ty_range_reopened(t) ? CORE_RANGE : -1;
   if (cn < 0 || !name) return -1;
   int ci = comp_core_class(c, cn);
   if (ci < 0) return -1;
@@ -4645,17 +4662,10 @@ int comp_trampoline_kind(Compiler *c, int mi) {
 int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
   *out = NULL;
   const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, call_id);
-  if (k != NK_CallNode) return 0;
-  if (nt_ref(nt, call_id, "block") >= 0) return 0;
-  if (nt_ref(nt, call_id, "arguments") >= 0) return 0;
-  const char *nm = nt_str(nt, call_id, "name");
-  if (!nm) return 0;
-  if (name_is_plain_setter(nm)) return 0;
-  int recv = nt_ref(nt, call_id, "receiver");
+  int recv = comp_sg_reader_call_recv(nt, call_id);
   if (recv < 0) return 0;
-  NodeKind rk = nt_kind(nt, recv);
-  if (!nt_is_const_ref_kind(rk)) return 0;
+  const char *nm = nt_str(nt, call_id, "name");
+  if (!nm || name_is_plain_setter(nm)) return 0;
   int ci = const_node_class_index(c, recv);
   if (ci < 0 || !comp_is_sg_reader(&c->classes[ci], nm)) return 0;
 
@@ -4692,11 +4702,11 @@ int comp_sg_reader_candidates(Compiler *c, int call_id, int **out) {
    inside `module Underscore::Rails` must not resolve through the nested
    entry. Walks the AST: a Class/Module/ConstantWrite of that name counts
    only when not enclosed by another class/module body. Builtins count. */
-static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, int depth) {
+static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out) {
   if (node < 0 || nt_kind(nt, node) == NK_NONE) return;
   NodeKind ty_k = nt_kind(nt, node);
   int is_mod = nt_is_class_or_mod_kind(ty_k);
-  if (depth == 0 && (is_mod || ty_k == NK_ConstantWriteNode)) {
+  if (is_mod || ty_k == NK_ConstantWriteNode) {
     const char *nm = NULL;
     if (is_mod) {
       int cp = nt_ref(nt, node, "constant_path");
@@ -4708,10 +4718,10 @@ static void const_top_level_walk(const NodeTable *nt, int node, ANameHash *out, 
     else nm = nt_str(nt, node, "name");
     if (nm && !anh_has(out, nm)) anh_add(out, nm);
   }
-  int ndepth = depth + (is_mod ? 1 : 0);
+  if (is_mod) return;   /* (what is under it is not at the top level) */
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
-    const_top_level_walk(nt, ch, out, ndepth);
+    const_top_level_walk(nt, ch, out);
 }
 /* The names the walk finds, for the tree as it is: the C generation asks
    again for the same names, and a walk of every file per question was near
@@ -4728,7 +4738,7 @@ static const ANameHash *const_top_level_names(const NodeTable *nt) {
       g_top_names.count != nt->count) {
     anh_free(&g_top_names.names); memset(&g_top_names.names, 0, sizeof g_top_names.names);
     for (int r = 0; r < nt_nroots(nt); r++)   /* each file's tree */
-      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names, 0);
+      const_top_level_walk(nt, nt_root(nt, r), &g_top_names.names);
     g_top_names.nt = nt; g_top_names.ver = ver; g_top_names.edits = edits; g_top_names.count = nt->count;
   }
   return &g_top_names.names;
@@ -4763,7 +4773,8 @@ int const_name_resolves_top_level(Compiler *c, const char *cn) {
    or as a program class the path names (A::B, renamed apart from an X::B) */
 int const_seg_resolves(Compiler *c, int seg) {
   const char *cn = const_key_at(c, seg);
-  if (cn && (comp_const(c, cn) || comp_is_wellknown_const(cn))) return 1;
+  /* (a constant of the name, but not in the builtin the path names, is none of its: File::X with a top-level X) */
+  if (cn && ((comp_const(c, cn) && !const_path_in_closed_builtin(c, seg)) || comp_is_wellknown_const(cn))) return 1;
   return const_node_class_index(c, seg) >= 0 || const_seg_builtin(c, seg) ||
          const_path_class(c, seg) >= 0;
 }
@@ -5120,6 +5131,20 @@ void comp_add_remove(Compiler *c, ClassInfo *ci, const char *name) {
   c->has_removes = 1;
   name_add(&ci->removes, &ci->nremoves, &ci->cremoves, name);
   comp_class_shape_changed();   /* (every chain answer of the name may move past the class) */
+}
+void comp_add_module_undef(ClassInfo *ci, const char *name) {
+  comp_add_undef(ci, name);
+  name_add(&ci->mod_undefs, &ci->nmod_undefs, &ci->cmod_undefs, name);
+  comp_method_vis_set(ci, name, SP_VIS_PUBLIC);   /* (no private method of the name is left to refuse a call) */
+}
+/* Does an included module's undef of name stand between cls and the scope mi a lookup found? The record passes a
+   mixin's undef by, as the module's copy holds none */
+int comp_module_undef_hides(Compiler *c, int cls, const char *name, int mi) {
+  for (int k = cls, n = 0; k >= 0 && k < c->nclasses && n <= c->nclasses; k = c->classes[k].parent, n++) {
+    if (name_list_has(c->classes[k].mod_undefs, c->classes[k].nmod_undefs, name)) return 1;
+    if (k == c->scopes[mi].class_id) break;
+  }
+  return 0;
 }
 int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   if (g_method_table_check) mtab_read(c, MT_IS_UNDEFFED_IN_CHAIN, class_id, MTS_INST, name);
@@ -5717,7 +5742,7 @@ static int subclass_answers(Compiler *c, int class_id, const char *name, int bui
     int k = ds[i];
     if (built && !c->classes[k].ctor_reachable) continue;
     int mi = j != -2 ? chain_lookup_at(c, k, name, NULL, 0, j) : -1;
-    if (mi >= 0) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
+    if (mi >= 0 && !comp_module_undef_hides(c, k, name, mi)) { IMEMO_DEP_SCOPE(mi); ans = 1; continue; }
     if (j != -2 && accessor_chain_at(c, k, name, NULL, 0, j)) { ans = 1; continue; }
     if (wr && wj != -2 && accessor_chain_at(c, k, wbase, NULL, 1, wj) && comp_method_vis_in_chain(c, k, name) == SP_VIS_PUBLIC)
       ans = 1;
@@ -6081,6 +6106,13 @@ static struct NameOwners *name_owners(Compiler *c) {
     if (ci->is_native_class || ci->nsub_root > 0) m->always[m->nalways++] = k;
   }
   return m;
+}
+/* See compiler.h. */
+int comp_name_has_any_owner(Compiler *c, const char *name) {
+  if (!name) return 0;
+  struct NameOwners *m = name_owners(c);
+  if (!m) return 1;
+  return anh_find(&m->names, name) >= 0;
 }
 /* See compiler.h. */
 int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int **out, int *n) {
@@ -8195,6 +8227,15 @@ const char *comp_super_builtin_root(Compiler *c, int cid, int *self) {
     sn = nt_str(c->nt, sc, "name");
   if (class_is_blank_slate(c, k)) return cplan_class_kernel(c, cid) == KERN_LACKS ? "BasicObject" : "Object";
   if (sn && builtin_table_known(sn)) return sn;
+  /* (the superclass named by an alias of the builtin, `Obj = Array`: an embedding one is
+     read off the class, another off the constant written once) */
+  if (comp_ary_root(c, k) >= 0) return core_class_name(comp_arysub_builtin(c, k));
+  for (int hop = 0; sn && hop < 8 && !builtin_table_known(sn) && comp_class_c_name_lookup(c, sn) < 0; hop++) {
+    int w = const_single_write(c, sn), v = w >= 0 ? nt_ref(c->nt, w, "value") : -1;
+    if (v < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, v))) break;
+    sn = nt_str(c->nt, v, "name");
+    if (sn && builtin_table_known(sn)) return sn;
+  }
   return sc >= 0 ? NULL : "Object";
 }
 /* The builtin whose method a `super` named uname in instance method scope s
@@ -8311,6 +8352,68 @@ const BuiltinOp *comp_super_kernel_row(Compiler *c, const Scope *s, const char *
   const BuiltinOp *op = uname ? bop_find(BOP_KERNEL, uname, comp_super_plain_argc(c, id, s), 0) : NULL;
   return op && !(op->flags & BOPF_INTERNAL) ? op : NULL;
 }
+/* May a super in a def of respond_to_missing? pass the two arguments respond_to? gives it? Not where a call of the
+   program passes another count, or where the program takes a Method of the name. Read once over the program's calls,
+   and again when nodes are added. */
+static int rtm_callers_pass_two(Compiler *c) {
+  static const NodeTable *at; static int count, answer;
+  const NodeTable *nt = c->nt;
+  if (at == nt && count == nt->count) return answer;
+  at = nt; count = nt->count;
+  int lo, hi;
+  answer = fwd_call_counts(nt, RESPOND_TO_MISSING_NAME, 0, &lo, &hi) && (lo > hi || (lo == 2 && hi == 2));
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!answer) break;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int an, maker = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      NodeKind k = nt_kind(nt, av[i]);
+      const char *lit = k == NK_SymbolNode ? nt_str(nt, av[i], "value") : k == NK_StringNode ? nt_str(nt, av[i], "content") : NULL;
+      if (maker && lit && is_respond_to_missing_method(lit)) answer = 0;
+      if (i == 0) maker = str_in(nm, method_object_maker_names) || (is_send_family(nm) && lit && str_in(lit, method_object_maker_names));
+      if (i == 0 && str_in(nm, method_object_maker_names) && lit && is_respond_to_missing_method(lit)) answer = 0;
+    }
+  }
+  return answer;
+}
+/* May the subtree at n change the rest parameter named rest? Reading an element or a count does not. */
+static int rtm_may_change_rest(const NodeTable *nt, int n, const char *rest) {
+  NodeKind k = nt_kind(nt, n);
+  int skip = -1;
+  if (k == NK_CallNode) {
+    int r = nt_ref(nt, n, "receiver");
+    static const char *const reads[] = { "[]", "first", "last", "length", "size", "count", "empty?", "include?", "==", NULL };
+    const char *m = nt_str(nt, n, "name");
+    if (r >= 0 && nt_kind(nt, r) == NK_LocalVariableReadNode && m && str_in(m, reads) && nt_ref(nt, n, "block") < 0) skip = r;
+  }
+  else if (k != NK_RestParameterNode) {
+    const char *name = nt_str(nt, n, "name");
+    if (name && sp_streq(name, rest)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, n); nt_child_next(nt, &it, &ch); )
+    if (ch >= 0 && ch != skip && rtm_may_change_rest(nt, ch, rest)) return 1;
+  return 0;
+}
+/* A bare super in a respond_to_missing? with a rest: its arguments are the name and include_all, which Kernel's
+   answers false. */
+int comp_super_rest_respond_to_missing(Compiler *c, const Scope *s, const char *uname, int id) {
+  const NodeTable *nt = c->nt;
+  if (!uname || !is_respond_to_missing_method(uname) || nt_kind(nt, id) != NK_ForwardingSuperNode) return 0;
+  int pn = s->def_node >= 0 ? nt_ref(nt, s->def_node, "parameters") : -1;
+  int rest = pn >= 0 ? nt_ref(nt, pn, "rest") : -1;
+  if (rest < 0 || nt_kind(nt, rest) != NK_RestParameterNode || nt_ref(nt, pn, "keyword_rest") >= 0) return 0;
+  int req = 0, posts = 0, kws = 0;
+  (void)nt_arr(nt, pn, "requireds", &req);
+  (void)nt_arr(nt, pn, "posts", &posts);
+  (void)nt_arr(nt, pn, "keywords", &kws);
+  if (req > 2 || posts || kws) return 0;
+  const char *rn = nt_str(nt, rest, "name");
+  int body = nt_ref(nt, s->def_node, "body");
+  if (rn && body >= 0 && rtm_may_change_rest(nt, body, rn)) return 0;
+  return rtm_callers_pass_two(c);
+}
 int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, int id) {
   if (!s || s->is_cmethod || !uname || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
   int kind = 0, nargs = 0, kernel = 0;
@@ -8333,6 +8436,7 @@ int comp_super_object_builtin(Compiler *c, const Scope *s, const char *uname, in
     break;
   }
   int pargc = comp_super_plain_argc(c, id, s);
+  if (comp_super_rest_respond_to_missing(c, s, uname, id)) { kind = SUPER_OBJ_FALSE; kernel = any_core = 1; nargs = pargc; }
   /* (`def hash(...) = super` hands on the call's arguments, none for the ones a call of the program makes) */
   if ((kind == SUPER_OBJ_HASH || kind == SUPER_OBJ_DUP) && pargc < 0 && nt_kind(c->nt, id) == NK_ForwardingSuperNode &&
       s->def_node >= 0) {
@@ -8577,6 +8681,16 @@ const char *comp_def_ruby_name(const Compiler *c, int def_node) {
    as CRuby's does. A proc-form clone keeps its "#pf" mark. A hidden copy
    answers the name the program wrote (Scope.shadow_user), and a scope that
    still carries its def's name answers its own name, however it is spelled. */
+static const char *scope_super_target(Compiler *c, const Scope *s) {
+  return s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode ? nt_str(c->nt, s->def_node, "super_target") : NULL;
+}
+/* ...and the one its super is lowered under: the user name, but for an
+   alias's forwarder (exc_alias_forwarder), whose super is into the name the
+   alias took */
+const char *comp_scope_super_user_name(Compiler *c, const Scope *s) {
+  const char *t = scope_super_target(c, s);
+  return t ? t : comp_scope_user_name(s);
+}
 const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   const char *u = comp_scope_user_name(s);
   /* (a define_method's copy an alias made keeps the name of the method it copies) */
@@ -8586,7 +8700,8 @@ const char *comp_scope_def_name(Compiler *c, const Scope *s) {
   if (s->name && s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_CallNode && strncmp(s->name, "__memo ", 7) == 0)
     return s->name + 7;
   if (!s->name || s->def_node < 0 || nt_kind(c->nt, s->def_node) != NK_DefNode) return u;
-  const char *dn = comp_def_ruby_name(c, s->def_node);
+  const char *dn = scope_super_target(c, s);
+  if (!dn) dn = comp_def_ruby_name(c, s->def_node);
   if (!dn) return u;
   size_t dl = strlen(dn);
   size_t n = strlen(u);

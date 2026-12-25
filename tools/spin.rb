@@ -564,6 +564,29 @@ def newest_native_input(dir, newest, excl)
   newest
 end
 
+# Fingerprint of every header or table file (.h, .inc, .def) a dependent C file
+# could include from `dir` (leaving out spin's own build/, vendor/packages/ and
+# test/, while keeping a package's own vendor/ headers). Records sorted
+# relative path, byte size and mtime so deleting an older header, editing an
+# .inc/.def table, or changing a file within the same second moves the stamp.
+def native_dep_stamp(dir, prefix, excl)
+  entries = []
+  Dir.children(dir).sort.each do |e|
+    next if e.start_with?(".")
+    next if prefix == "" && (e == "build" || e == "test")
+    rel = prefix == "" ? e : prefix + "/" + e
+    next if rel == "vendor/packages"
+    p2 = File.join(dir, e)
+    next if path_excluded?(p2, excl)
+    if File.directory?(p2)
+      sub = native_dep_stamp(p2, rel, excl)
+      entries.push(sub) if sub != ""
+    elsif e.end_with?(".h") || e.end_with?(".inc") || e.end_with?(".def")
+      entries.push(rel + ":" + File.size(p2).to_s + ":" + File.mtime(p2).to_i.to_s)
+    end
+  end
+  entries.join(",")
+end
 # Where a package's compiled objects live. Shared across projects and keyed by
 # (package, version, commit when fetched from git, toolchain), so the same package is not rebuilt for every
 # consumer.
@@ -607,7 +630,7 @@ def native_objs_key(name, dir, version) = name + "-" + version + fetched_rev(dir
 # computes <stem>_mt.o from each --link and prefers it when the program
 # uses threads, falling back to the plain one otherwise. So one build
 # serves either kind of project, and the --link list is unchanged.
-def native_objs_for(name, dir, version)
+def native_objs_for(name, dir, version, inc_deps = "")
   excl = native_excludes(dir)
   $spin_emitted_c = ""
   $spin_undeclared_c = ""
@@ -665,9 +688,21 @@ def native_objs_for(name, dir, version)
   # argument below then split into two words at it.
   odir = native_cache_dir(native_objs_key(name, dir, version))
   flags_file = File.join(odir,"pkg-config.flags")
-  flags_changed = !File.file?(flags_file) || File.read(flags_file) != package_flags
   hdr = spinel_hdr_dir
   hnew = newest_native_input(dir, 0, excl)
+  dep_inc_flags = ""
+  dep_stamp = ""
+  inc_deps.split("\n").each do |dr|
+    next if dr == ""
+    df = dr.split("\t")
+    dd = df[1]
+    dep_inc_flags += " -I " + sh_single_quote(dd)
+    dep_stamp += "\n" + dd + "=" + native_dep_stamp(dd, "", native_excludes(dd))
+  end
+  cache_state = package_flags + dep_stamp
+  flags_changed = !File.file?(flags_file) || File.read(flags_file) != cache_state
+  # a compile that fails below leaves objects of both states
+  File.delete(flags_file) if flags_changed && File.file?(flags_file)
   cs.split("\n").each do |c|
     next if c == ""
     m = File.mtime(c).to_i
@@ -701,9 +736,9 @@ def native_objs_for(name, dir, version)
       o = File.join(odir, base + suffix + ".o")
       mkdir_p_path(File.dirname(o)) if rel.include?("/")
       if flags_changed || !File.exist?(o) || File.mtime(o).to_i < hnew || ENV["SPIN_NO_NATIVE_CACHE"].to_s != ""
-        cmd = native_cc + " -O2" + flags + package_flags + " -c '#{c}' -I '#{dir}'"
-        cmd += " -I '#{hdr}'" if hdr != ""
-        cmd += " -o '#{o}'"
+        cmd = native_cc + " -O2" + flags + package_flags + " -c " + sh_single_quote(c) + " -I " + sh_single_quote(dir) + dep_inc_flags
+        cmd += " -I " + sh_single_quote(hdr) if hdr != ""
+        cmd += " -o " + sh_single_quote(o)
         spin_die("native compile failed: " + rel + " (" + name + ")") unless run_command(cmd)
         # stderr, not stdout: `spin flags` prints a flag string on stdout and
         # a cold cache compiles here first, so progress on stdout would be
@@ -723,7 +758,7 @@ def native_objs_for(name, dir, version)
       objs.push(o) if suffix == ""
     end
   end
-  File.write(flags_file,package_flags)
+  File.write(flags_file,cache_state)
   objs
 end
 
@@ -1375,12 +1410,42 @@ class Project
     ""
   end
 
+  # Transitive [dependencies] of the package at `start_dir`, resolved against
+  # @dep_srcs, as newline-packed "name\tdir" records in breadth-first order.
+  def pkg_deps_of(start_dir)
+    by_name = { "" => "" }
+    @dep_srcs.split("\n").each do |s|
+      next if s == ""
+      f = s.split("\t")
+      by_name[f[0]] = f[1]
+    end
+    out = ""
+    seen = { "" => "" }
+    queue = [start_dir]
+    while queue.length > 0
+      cur = queue.shift.to_s
+      mf = File.join(cur, "spin.toml")
+      next unless File.exist?(mf)
+      toml = TomlDoc.parse(File.read(mf))
+      toml.table_keys("dependencies").each do |dep|
+        next if seen.key?(dep)
+        seen[dep] = "1"
+        dd = by_name.key?(dep) ? by_name[dep] : ""
+        next if dd == "" || dd == start_dir
+        out += "\n" unless out == ""
+        out += dep + "\t" + dd
+        queue.push(dd)
+      end
+    end
+    out
+  end
+
   # carried native C across the root package and every resolved dep (M2)
   def native_objs
     objs = []
     @dep_srcs.split("\n").each do |s|
       f = s.split("\t")
-      native_objs_for(f[0], f[1], f[2]).each { |o| objs.push(o) }
+      native_objs_for(f[0], f[1], f[2], pkg_deps_of(f[1])).each { |o| objs.push(o) }
     end
     objs
   end
@@ -1771,6 +1836,24 @@ def pack_mkdir(d)
   Dir.mkdir(d) unless Dir.exist?(d)
 end
 
+# What a package's C includes: headers, and the `.inc` / `.def` tables C code
+# includes by the same rule (cmark's entities.inc). Skip spin's own build/ and
+# vendor/packages/ outputs so packing two executables of one package does not
+# nest earlier packs into later ones.
+def pack_copy_headers(src_dir, outdir, pdir)
+  abs_out = File.expand_path(outdir)
+  ["*.h", "*.inc", "*.def"].each do |pat|
+    Dir.glob(File.join(src_dir, "**", pat)).each do |hf|
+      rel = hf[(src_dir.length + 1)..-1].to_s
+      next if rel.start_with?("build/") || rel.start_with?("vendor/packages/")
+      next if File.expand_path(hf).start_with?(abs_out + "/")
+      hd = File.join(outdir, pdir, rel)
+      mkdir_p_path(File.dirname(hd))
+      pack_copy(hf, hd)
+    end
+  end
+end
+
 # `spin pack`: a directory that builds the program from C alone -- no spinel,
 # no spin, a C compiler and make.
 #
@@ -1875,8 +1958,9 @@ def cmd_pack(prj, targets, outdir)
   natives = ""
   rtdir = ""
   threaded = false   # the program uses Thread: its runtime needs pthread on the recipient
-  pack_pkgs = []     # dep packages whose headers are already in the pack
-  pkg_rules = ""     # one compile rule per dep package: its root is on -I
+  pack_pkgs = []     # packages with a compile rule in the pack's Makefile
+  pack_hdr_pkgs = [] # packages whose headers are already in the pack
+  pkg_rules = ""     # one compile rule per package: its root and its deps' on -I
   report.each_line do |ln|
     ln = ln.chomp
     sp = ln.index(" ")
@@ -1930,17 +2014,29 @@ def cmd_pack(prj, targets, outdir)
         pack_copy(src, dst)
         natives += " " + pdir + "/" + pf[2] + ".o"
         unless pack_pkgs.include?(pf[0])
+          spin_die("pack: invalid package name: " + pf[0]) unless library_name?(pf[0])
           pack_pkgs.push(pf[0])
-          # what a source includes: headers, and the `.inc` / `.def` tables
-          # C code includes by the same rule (cmark's entities.inc)
-          ["*.h", "*.inc", "*.def"].each do |pat|
-            Dir.glob(File.join(pf[1], "**", pat)).each do |hf|
-              hd = File.join(outdir, pdir, hf[(pf[1].length + 1)..-1].to_s)
-              mkdir_p_path(File.dirname(hd))
-              pack_copy(hf, hd)
+          unless pack_hdr_pkgs.include?(pf[0])
+            pack_hdr_pkgs.push(pf[0])
+            pack_copy_headers(pf[1], outdir, pdir)
+          end
+          inc = "-I" + pdir
+          prj.pkg_deps_of(pf[1]).split("\n").each do |dr|
+            next if dr == ""
+            df = dr.split("\t")
+            spin_die("pack: invalid dependency name: " + df[0]) unless library_name?(df[0])
+            if df[0] == pf[0]
+              spin_die("pack: dependency '#{df[0]}' collides with package '#{pf[0]}'") if df[1] != pf[1]
+              next
+            end
+            dpdir = "native/" + df[0]
+            inc += " -I" + dpdir
+            unless pack_hdr_pkgs.include?(df[0])
+              pack_hdr_pkgs.push(df[0])
+              pack_copy_headers(df[1], outdir, dpdir)
             end
           end
-          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) $(CFLAGS) -I" + pdir + " -c $< -o $@\n\n"
+          pkg_rules += pdir + "/%.o: " + pdir + "/%.c\n\t$(CC) " + inc + " $(CFLAGS) -c $< -o $@\n\n"
         end
       elsif src != ""
         stem = File.basename(src)

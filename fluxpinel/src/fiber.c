@@ -23,7 +23,7 @@ typedef struct {
   int kind;
   sp_RbVal recv;         /* to_enum: the receiver and the method it calls */
   const char *meth;
-  int kw;                /* to_enum: the last of args is the keywords of the call */
+  int kw;                /* to_enum, Thread.new: the last of args is the keywords of the call */
   FxProc *size;          /* to_enum: the block of the call, which Enumerator#size calls */
   sp_RbVal self;         /* a Fiber: the instance of a subclass of Fiber that holds it, else nil */
   unsigned char is_waiter; /* Process.detach waiter thread: exposes #pid from [:pid] */
@@ -73,6 +73,33 @@ static int fx_is_waiter_thread(sp_RbVal r) {
   if (r.tag != SP_TAG_OBJ || r.cls_id != SP_BUILTIN_THREAD || !r.v.p) return 0;
   sp_thread *t = (sp_thread *)r.v.p;
   return t->fiber && t->fiber->user_data && ((FxFiberData *)t->fiber->user_data)->is_waiter;
+}
+
+/* Thread#backtrace and backtrace_locations: the frames of the thread, which
+   stands still while this one runs; nil for a dead one. The arguments
+   select levels as those of caller do, from 0. */
+static sp_RbVal fx_thread_backtrace(sp_RbVal r, int locs, int argc, sp_RbVal *argv) {
+  if (argc > 2) fx_arity_error(argc, 0, 2, 0);
+  for (int i = 0; i < argc; i++)
+    if (argv[i].tag == SP_TAG_INT && argv[i].v.i < 0)
+      sp_raise_cls("ArgumentError", sp_sprintf("negative %s (%lld)", i ? "size" : "level", (long long)argv[i].v.i));
+  sp_thread *t = (sp_thread *)r.v.p;
+  if (!sp_poly_truthy(fx_send(r, "alive?", 0, NULL))) return sp_box_nil();
+  const FxFrameStack *fs = NULL;
+  if (t == sp_Thread_current()) fs = fx_fs();
+  else if (t == sp_Thread_main()) fs = L.main_fs;
+  else if (t->fiber && L.fstacks_cap) {
+    int i = fx_fs_slot(t->fiber);
+    if (L.fstacks[i].fiber) fs = L.fstacks[i].fs;
+  }
+  sp_RbVal all = !fs ? sp_box_poly_array(sp_PolyArray_new())
+                 : locs ? fx_locations_build(fs, fs->depth, 0, -1)
+                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+  if (argc == 0) return all;
+  SP_GC_ROOT_RBVAL(all);
+  sp_RbVal av[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };
+  if (!fx_is_range(av[0]) && av[1].tag == SP_TAG_NIL) av[1] = sp_box_int(sp_poly_length(all));
+  return fx_send(all, "[]", fx_is_range(av[0]) ? 1 : 2, av);
 }
 
 /* The value that resume, Fiber.yield and the like pass: nil, the one
@@ -130,6 +157,7 @@ static void fx_fiber_body(sp_Fiber *f) {
       v = fx_send_b(d->recv, d->meth, (int)args->len, args->data, &cb);
       L.kwhash = NULL;
     } else {
+      if (d->kw) L.kwhash = args->data[args->len - 1].v.p;
       v = fx_yield(&d->proc->b, (int)args->len, args->data);
     }
     sp_exc_top--;
@@ -618,6 +646,12 @@ static sp_RbVal fx_handle_interrupt(sp_RbVal mask, const FxBlock *blk) {
   fx_reraise(fx_caught());
 }
 
+/* The Thread of a program: the instance of a subclass of Thread that holds t, else t. */
+static sp_RbVal fx_thread_box(sp_thread *t) {
+  const FxFiberData *d = t && t->fiber && t->fiber->body == fx_fiber_body ? (const FxFiberData *)t->fiber->user_data : NULL;
+  return d && d->self.tag != SP_TAG_NIL ? d->self : sp_box_obj(t, SP_BUILTIN_THREAD);
+}
+
 static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                             sp_RbVal *out) {
   if (k->cls_id >= 0) return 0;
@@ -678,6 +712,7 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       sp_gc_wb(d);
       d->args = a;
       for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
+      d->kw = argc > 0 && argv[argc - 1].tag == SP_TAG_OBJ && argv[argc - 1].v.p == L.kwhash;
       sp_Fiber *f = sp_Fiber_new(fx_fiber_body);
       SP_GC_ROOT(f);
       sp_gc_wb(f);
@@ -698,15 +733,19 @@ static int fx_fiber_class(FxClass *k, const char *name, int argc, sp_RbVal *argv
       *out = sp_box_obj(sp_Thread_spawn_fiber(f, sp_box_nil()), SP_BUILTIN_THREAD);
       return 1;
     }
-    if (FX_IS("current") && argc == 0) { *out = sp_box_obj(sp_Thread_current(), SP_BUILTIN_THREAD); return 1; }
+    if (FX_IS("current") && argc == 0) { *out = fx_thread_box(sp_Thread_current()); return 1; }
     if (FX_IS("main") && argc == 0) { *out = sp_box_obj(sp_Thread_main(), SP_BUILTIN_THREAD); return 1; }
+    if (FX_IS("kill") && argc == 1 && fx_is_fx_object(argv[0]) && fx_queue_kind(fx_class_of(argv[0])) == 9) {
+      *out = fx_send(argv[0], "kill", 0, NULL);
+      return 1;
+    }
     if (FX_IS("stop") && argc == 0) { FX_UNLOCKED(sp_Thread_stop()); *out = sp_box_nil(); return 1; }
     if (FX_IS("pass") && argc == 0) { FX_UNLOCKED(sp_Thread_pass()); *out = sp_box_nil(); return 1; }
     if (FX_IS("list") && argc == 0) {
       sp_PolyArray *a = sp_PolyArray_new();
       SP_GC_ROOT(a);
       for (sp_int i = 0; i < sp_Thread_list_count(); i++)
-        sp_PolyArray_push(a, sp_box_obj(sp_Thread_list_at(i), SP_BUILTIN_THREAD));
+        sp_PolyArray_push(a, fx_thread_box(sp_Thread_list_at(i)));
       *out = sp_box_poly_array(a);
       return 1;
     }
@@ -791,7 +830,7 @@ static sp_RbVal fx_thread_spawn(const FxBlock *blk) {
 
 /* The kind of the class: 2 for a subclass of Thread::Queue, 3 for one of
    Thread::SizedQueue, 4 for Fiber, 5 for Monitor, 6 for OpenStruct, 7 for
-   Enumerator, 8 for Thread::Mutex, else 1. The instance is an object of the program that holds an
+   Enumerator, 8 for Thread::Mutex, 9 for Thread, else 1. The instance is an object of the program that holds an
    instance of the runtime class in a slot named "queue" (no @, so
    instance_variables and inspect skip it), and the methods of that class run
    on it. */
@@ -809,6 +848,7 @@ static int fx_queue_kind(FxClass *k) {
     else if (!strcmp(s->name, "OpenStruct")) kind = 6;
     else if (!strcmp(s->name, "Enumerator")) kind = 7;
     else if (!strcmp(s->name, "Thread::Mutex")) kind = 8;
+    else if (!strcmp(s->name, "Thread")) kind = 9;
   }
   return k->qkind = ruby ? 1 : kind;
 }
@@ -818,6 +858,8 @@ static sp_RbVal fx_queue_inner(sp_RbVal self) {
   if (!fx_ivar_defined(self, slot)) {
     /* (an initialize with no super, or an allocate) */
     const int kind = fx_queue_kind(fx_class_of(self));
+    if (kind == 9)
+      sp_raise_cls("ThreadError", sp_sprintf("uninitialized thread - check '%s#initialize'", fx_class_of(self)->name));
     if (kind == 4) sp_raise_cls("FiberError", "uninitialized fiber");
     if (kind == 7) sp_raise_cls("ArgumentError", "uninitialized enumerator");
     if (kind == 2 || kind == 3) sp_raise_cls("TypeError", sp_sprintf("%s not initialized", sp_poly_inspect(self)));
@@ -875,6 +917,18 @@ static void fx_queue_init(sp_RbVal self, int argc, sp_RbVal *argv, const FxBlock
     fx_ivar_set(self, sp_sym_intern("queue"), in);
     return;
   }
+  if (kind == 9) {
+    if (fx_ivar_defined(self, sp_sym_intern("queue"))) sp_raise_cls("ThreadError", "already initialized thread");
+    sp_RbVal in = sp_box_nil();
+    SP_GC_ROOT_RBVAL(in);
+    fx_fiber_class(fx_builtin("Thread"), "new", argc, argv, blk, &in);
+    /* (the thread does not run before this one gives up the walker lock) */
+    FxFiberData *d = (FxFiberData *)((sp_thread *)in.v.p)->fiber->user_data;
+    sp_gc_wb(d);
+    d->self = self;
+    fx_ivar_set(self, sp_sym_intern("queue"), in);
+    return;
+  }
   /* (a program's method_missing comes ahead of OpenStruct's own, which the held instance would not give way to) */
   if (kind == 6) {
     FxClass *lk = fx_lookup_class(self);
@@ -912,7 +966,13 @@ static int fx_native_hit(int kind, const char *name) {
                                          "try_mon_enter", "synchronize", "mon_synchronize", "new_cond",
                                          "mon_locked?", "mon_owned?", "mon_check_owner", "wait_for_cond", NULL };
   static const char *const mutex[] = { "lock", "unlock", "try_lock", "locked?", "owned?", "synchronize", "sleep", NULL };
-  const char *const *names = kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : kind == 8 ? mutex : queue;
+  static const char *const thread[] = {
+    "[]", "[]=", "abort_on_exception", "abort_on_exception=", "add_trace_func", "alive?", "backtrace",
+    "backtrace_locations", "exit", "fetch", "group", "inspect", "join", "key?", "keys", "kill", "name", "name=",
+    "native_thread_id", "pending_interrupt?", "priority", "priority=", "raise", "report_on_exception",
+    "report_on_exception=", "run", "set_trace_func", "status", "stop?", "terminate", "thread_variable?",
+    "thread_variable_get", "thread_variable_set", "thread_variables", "to_s", "value", "wakeup", NULL };
+  const char *const *names = kind == 9 ? thread : kind == 4 ? fx_fibersub_names : kind == 5 ? monitor : kind == 8 ? mutex : queue;
   if (kind == 6 || kind == 7) return !fx_native_own(name) && strcmp(name, "initialize");
   for (int i = 0; names[i]; i++)
     if (!strcmp(name, names[i])) return 1;
@@ -934,6 +994,8 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
     sp_RbVal st = self;
     fx_no_method_args(st, "initialize_copy", 0, NULL, FX_MISS_METHOD);
   }
+  if (kind == 9 && (!strcmp(name, "dup") || !strcmp(name, "clone")))
+    sp_raise_cls("TypeError", sp_sprintf("allocator undefined for %s", ck->name));
   /* (an OpenStruct's != is the negation of its ==; an Enumerator's == is the object's identity) */
   int ne = kind == 6 && argc == 1 && !strcmp(name, "!=");
   if (ne) name = "==";
@@ -970,6 +1032,11 @@ static int fx_queue_delegate(sp_RbVal self, const char *name, int argc, sp_RbVal
   if (fib && (!strcmp(name, "inspect") || !strcmp(name, "to_s"))) {
     const char *s = sp_poly_recv_s(*out, name);
     if (!strncmp(s, "#<Fiber:", 8)) *out = sp_box_str_new(sp_sprintf("#<%s:%s", ck->name, s + 8));
+    return 1;
+  }
+  if (kind == 9 && (!strcmp(name, "inspect") || !strcmp(name, "to_s"))) {
+    const char *s = sp_poly_recv_s(*out, name);
+    if (!strncmp(s, "#<Thread:", 9)) *out = sp_box_str_new(sp_sprintf("#<%s:%s", ck->name, s + 9));
     return 1;
   }
   if (out->tag == SP_TAG_OBJ && out->v.p == in.v.p) *out = self;
@@ -1069,10 +1136,14 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
     if (argc == 0 && (FX_IS("stop?") || FX_IS("status"))) {
       const int stop = name[2] == 'o';
       sp_RbVal v = stop ? sp_box_bool(sp_Thread_stop_p(t)) : sp_Thread_status(t);
-      if (stop ? v.v.b : fx_is_string(v)) {
-        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup("run"));
+      if (stop ? v.v.b : fx_is_string(v) && !strcmp(sp_poly_to_s(v), "sleep")) {
+        if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup(t->aborting ? "aborting" : "run"));
       }
       *out = v;
+      return 1;
+    }
+    if (FX_IS("backtrace") || FX_IS("backtrace_locations")) {
+      *out = fx_thread_backtrace(r, name[9] == '_', argc, argv);
       return 1;
     }
     /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot

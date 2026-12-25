@@ -1,0 +1,136 @@
+#<Enumerator: [1, 2, 3]:permutation>
+6
+[[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]
+#<Enumerator: [1, 2, 3]:permutation(1)>
+3
+[[1], [2], [3]]
+#<Enumerator: [1, 2, 3]:combination(2)>
+3
+[[1, 2], [1, 3], [2, 3]]
+#<Enumerator: [1, 2, 3]:repeated_combination(2)>
+6
+[[1, 1], [1, 2], [1, 3], [2, 2], [2, 3], [3, 3]]
+#<Enumerator: [1, 2, 3]:repeated_permutation(2)>
+9
+[[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3]]
+815915283247897734345611269596115894272000000000
+137846528820
+1152921504606846976000000000000000000000000000000
+158753389900
+40
+[210, 211]
+30
+["x", "y"]
+["x", "z"]
+["y", "z"]
+"done"
+["X", "Y"]
+6
+6
+[[1, "a"], [1, nil], [1, 2.5], ["a", 1], ["a", nil], ["a", 2.5], [nil, 1], [nil, "a"], [nil, 2.5], [2.5, 1], [2.5, "a"], [2.5, nil]]
+4
+[[1, "a", nil], [1, "a", 2.5]]
+[[1, "a", nil]]
+[[1, 1], [1, "a"], [1, nil], [1, 2.5], ["a", "a"], ["a", nil], ["a", 2.5], [nil, nil], [nil, 2.5], [2.5, 2.5]]
+[[1, nil], [1, 3], [nil, 3]]
+6
+[]
+[]
+[]
+[]
+0
+0
+0
+0
+0
+0
+0
+0
+[[]]
+[[]]
+[[]]
+[[]]
+1
+1
+1
+1
+1
+1
+1
+1
+[[1], [2]]
+[[1], [2]]
+[]
+[]
+2
+2
+2
+2
+0
+0
+0
+0
+[]
+[]
+[]
+[]
+0
+0
+16
+5
+0
+0
+0
+0
+[[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]
+[1, 2, 3]
+[[[1], 0], [[2], 1]]
+[3, 4, 5]
+[0, 4, 10]
+[3, 4]
+[[[3, 4], 0], [[4, 3], 1]]
+[[[1, 2], [1, 3]], [[2, 3]]]
+#<Enumerator: [1, 2, 3]:combination(1)>
+3
+[[1], [2], [3]]
+0
+6
+[[1, 1], [1, 2]]
+[1]
+[2]
+[3]
+undefined method 'combination' for an instance of Integer
+arg
+undefined method 'combination' for an instance of Integer
+#<Enumerator: #<Enumerator: [1, 2, 3]:combination(2)>:with_index>
+3
+#<Enumerator: #<Enumerator: [1, 2, 3]:combination(2)>:each_slice(2)>
+2
+6
+3
+#<Enumerator: #<Enumerator: [1, 2, 3, 4]:combination(2)>:each_cons(2)>
+5
+#<Enumerator: #<Enumerator: [1, 2, 3, 4]:permutation>:with_index(1)>
+#<Enumerator: #<Enumerator: [1, 2, 3, 4]:permutation>:each_with_index>
+24
+#<Enumerator: #<Enumerator: [1, 2, 3, 4]:permutation>:each_entry>
+24
+24
+#<Enumerator: #<Enumerator: #<Enumerator: [1, 2, 3, 4]:permutation>:each_slice(4)>:with_index>
+6
+#<Enumerator: #<Enumerator: [1, 2, 3, 4]:combination(2)>:cycle>
+Infinity
+0
+[[1, 2], [1, 3], [1, 4], [2, 3], [2, 4], [3, 4], [1, 2]]
+37893265687455865519472640000000
+265252859812191058636308479999994
+265252859812191058636308480000000
+[1]
+["x"]
+[[1], ["x"]]
+2
+[["x", 2]]
+#<Enumerator: #<Enumerator: #<Enumerator: [1, 2]:combination(1)>:each_with_object([])>:with_index>
+2
+[[]]
+[]

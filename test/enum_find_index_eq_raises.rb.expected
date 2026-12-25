@@ -1,0 +1,14 @@
+ens
+[:find_index, "boom"]
+uens
+[:find_index, "ub"]
+ens
+[:include?, "boom"]
+uens
+[:include?, "ub"]
+ens
+[:count, "boom"]
+uens
+[:count, "ub"]
+ens
+0

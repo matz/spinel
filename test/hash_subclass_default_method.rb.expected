@@ -1,0 +1,39 @@
+1
+100
+100
+1
+0
+100
+1
+{a: 1, x: 101}
+"db"
+"dx"
+false
+"abab"
+{ab: "abab"}
+5
+3
+1
+"no b"
+nil
+7
+8
+nil
+5
+wrong number of arguments (given 1, expected 0)
+7
+[:default, :get]
+5
+8
+7
+nil
+3
+4
+[nil, 7, nil]
+[1]
+1
+[2]
+[1, [1], [2]]
+7
+99
+[:__hash_ref, :default]

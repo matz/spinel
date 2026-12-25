@@ -242,6 +242,8 @@ module Psych
       @aliases = aliases
       @symbolize_names = symbolize_names
       @anchors = {}
+      @early_sequence = false
+      @claimed = {}   # the object_id of a collection that has its anchor from its start
       @early_anchor = nil
       @doc_count = 0
     end
@@ -471,13 +473,14 @@ module Psych
 
     # The node starting at the cursor (its first content), inside a parent at
     # column `parent`. A node at or left of that column is empty.
-    def parse_block_node(parent)
+    # `indentless`: as in block_node_or_nil, for a node after properties.
+    def parse_block_node(parent, indentless = false)
       return nil if eof? || doc_marker?
       c = col
       return nil if c <= parent
       b = byte
       if b == 38 || b == 33  # & anchor, ! tag
-        return parse_properties(parent, true)
+        return parse_properties(parent, true, indentless)
       end
       return parse_alias if b == 42 && !mapping_key_here?
       return parse_block_sequence(c) if seq_entry?
@@ -500,12 +503,12 @@ module Psych
       if b == 91 || b == 123  # [ {
         start_line = @line
         start_col = col
+        # an anchor on the line above is the mapping's, when this is its first key
+        return parse_block_mapping(start_col) if !inline && @early_anchor && flow_key_here?
         v = parse_flow_node(0)
         skip_space
         # a collection that is a mapping's first key (`[a]: 1`)
-        if !inline && @line == start_line && byte == 58 && blank_at?(1)
-          return parse_block_mapping(start_col, true, v)
-        end
+        return parse_block_mapping(start_col, true, v) if !inline && @line == start_line && byte == 58 && blank_at?(1)
         expect_line_end
         return v
       end
@@ -532,11 +535,14 @@ module Psych
       # (anything else on the line is the enclosing collection's error)
     end
 
-    def parse_properties(parent, block)
+    # `outer_anchor`, `outer_tag`: properties on a line above, which are the
+    # node's too, or those of the mapping when this line has its first key.
+    def parse_properties(parent, block, indentless = !block, outer_anchor = nil, outer_tag = nil)
       pstart = @i
       pcol = col
       anchor = nil
       tag = nil
+      tag_first = false
       while byte == 38 || byte == 33
         start = @i
         skip_property(true)
@@ -546,8 +552,26 @@ module Psych
           anchor = anchor_name("an anchor")
         else
           tag = word
+          tag_first = anchor.nil?
         end
         skip_space
+      end
+      check_after_property(parent) if !eol? && (outer_anchor || outer_tag || byte == 42)
+      return second_properties(parent, anchor, tag) if byte == 42 && !(outer_anchor || outer_tag)
+      if outer_anchor || outer_tag
+        if !eol? && (mapping_key_here? || flow_key_here?)
+          @i = pstart
+          @early_anchor = same_collection_tag?(outer_tag) ? outer_anchor : nil
+          return finish_node(parse_block_mapping(pcol), outer_anchor, outer_tag)
+        end
+        if (anchor && outer_anchor) || (tag && outer_tag) || byte == 42
+          tag_first = true unless anchor && outer_anchor
+          # (a tag before the second anchor is still the first node's)
+          return second_properties(parent, outer_anchor, outer_tag || (tag_first ? tag : nil))
+        else
+          anchor ||= outer_anchor
+          tag ||= outer_tag
+        end
       end
       # an untagged collection is its anchor's from the start, so an alias
       # inside it (`&1 [a, *1]`) is the collection itself, as in Psych
@@ -555,7 +579,16 @@ module Psych
       value =
         if eol?
           skip_to_content
-          block_node_or_nil(parent, !block)
+          if (byte == 38 || byte == 33) && !doc_marker? && col > parent
+            return parse_properties(parent, true, indentless, anchor, tag)
+          end
+          return second_properties(parent, anchor, tag) if byte == 42 && parent < 0 && !mapping_key_here?
+          if tag && col > parent && !eof? && !doc_marker? && !seq_entry? && !mapping_key_here?
+            error("did not find expected key", "while parsing a block mapping") if byte == 42
+            parse_tagged(tag, parent, false)   # (a scalar is read by its tag)
+          else
+            block_node_or_nil(parent, indentless)
+          end
         elsif block
           c = col
           if seq_entry?
@@ -566,33 +599,136 @@ module Psych
             @i = pstart
             @early_anchor = nil
             return parse_block_mapping(pcol)
+          elsif byte == 91 || byte == 123
+            # so are those of a collection that is a key (`&a [1]: v`)
+            line = @line
+            v = parse_flow_node(0)
+            skip_space
+            return parse_block_mapping(pcol, true, finish_node(v, anchor, tag)) if @line == line && byte == 58 && blank_at?(1)
+            expect_line_end
+            v
           else
             parse_tagged(tag, parent, false)
           end
         else
           parse_tagged(tag, parent, true)
         end
-      @early_anchor = nil
-      value = apply_tag(tag, value) if tag
-      @anchors[anchor] = value if anchor
-      value
+      finish_node(value, anchor, tag)
     end
 
     # Does the tag leave the collection it is on as it is (none, !!seq or
     # !!map)? Then the collection is the node's value from the start.
     def same_collection_tag?(tag)
+      @early_sequence = false
       return true if tag.nil?
       t = expand_tag(tag)
-      t == "tag:yaml.org,2002:seq" || t == "tag:yaml.org,2002:map"
+      return true if t == "tag:yaml.org,2002:seq" || t == "tag:yaml.org,2002:map"
+      # (a tag of a scalar does nothing to a sequence)
+      @early_sequence = %w[str int float bool null].any? { |name| t == "tag:yaml.org,2002:#{name}" }
     end
 
     # The collection just begun takes the anchor its properties named
     # (parse_properties), before its entries are read.
+    # Properties with a second anchor or tag, or with an alias, after them:
+    # they are an empty node's. The document's root ends there, and Psych
+    # reads no further; anywhere else the rest is an error.
+    def second_properties(parent, anchor, tag)
+      error("did not find expected node content", "while parsing a block node") unless parent < 0
+      skip_to_content
+      check_token unless eof? || doc_marker?
+      finish_node(nil, anchor, tag)
+    end
+
+    # The token at the cursor, which Psych has read when it stops there.
+    def check_token
+      case byte
+      when 34, 39 then parse_flow_node(0)
+      when 38 then anchor_name("an anchor")
+      when 42 then anchor_name("an alias")
+      when 33
+        if byte(1) == 60
+          skip_property(true)
+          error("did not find the expected '>'", "while scanning a tag") unless @s.getbyte(@i - 1) == 62
+        end
+      when 124, 62
+        error("did not find expected comment or line break", "while scanning a block scalar") unless block_header_here?
+      when 37, 64, 96 then error("found character that cannot start any token", "while scanning for the next token")
+      end
+    end
+
+    # Whether the `|` or `>` here has only its indicators and a comment after it.
+    def block_header_here?
+      @s.byteslice(@i + 1, @n - @i - 1).match?(/\A(?:[-+][1-9]?|[1-9][-+]?)?(?:[ \t]*(?:#[^\r\n]*)?)(?:[\r\n]|\z)/)
+    end
+
+    # Whether the flow collection here ends on its line with a `:` after it.
+    def flow_key_here?
+      return false unless byte == 91 || byte == 123
+      j = @i
+      depth = 0
+      start = true   # (a quote is one only where a token starts)
+      while j < @n
+        b = @s.getbyte(j)
+        return false if b == 10 || b == 13
+        if start && (b == 34 || b == 39)
+          j = quoted_end(j)
+          return false if j < 0
+          start = false
+        elsif b == 91 || b == 123
+          depth += 1
+          start = true
+        elsif b == 93 || b == 125
+          depth -= 1
+          if depth == 0
+            j += 1
+            j += 1 while j < @n && (@s.getbyte(j) == 32 || @s.getbyte(j) == 9)
+            return j < @n && @s.getbyte(j) == 58 && blank_byte_at?(j + 1)
+          end
+          start = false
+        elsif b == 35 && ws_byte?(@s.getbyte(j - 1))
+          return false
+        else
+          start = b == 32 || b == 9 || b == 44 || b == 58
+        end
+        j += 1
+      end
+      false
+    end
+
+    # What cannot follow a property on its line: an entry, an alias, a character
+    # that starts no token, a block scalar's `|` or `>` with text after it.
+    # (An alias alone comes after the end of the document's root.)
+    def check_after_property(parent)
+      bad = seq_entry? || (byte == 42 && (parent >= 0 || mapping_key_here?)) || byte == 64 || byte == 96 || (byte == 63 && blank_at?(1))
+      bad = true if (byte == 124 || byte == 62) && !block_header_here?
+      return unless bad
+      error("did not find expected node content", "while parsing a block node")
+    end
+
+    # A node with its tag, under its anchor.
+    def finish_node(value, anchor, tag)
+      @early_anchor = nil
+      value = apply_tag(tag, value) if tag
+      set_anchor(anchor, value)
+      value
+    end
+
+    # The node that an anchor means from its end on. An untagged collection
+    # has it from its start (claim_anchor), and an anchor of the same name
+    # inside is the newer one.
+    def set_anchor(anchor, value)
+      return unless anchor
+      return if @claimed[value.object_id] == anchor
+      @anchors[anchor] = value
+    end
+
     def claim_anchor(v)
       a = @early_anchor
       return unless a
       @early_anchor = nil
+      return if @early_sequence && !v.is_a?(Array)
       @anchors[a] = v
+      @claimed[v.object_id] = a
     end
 
     # `indentless`: the node is a key's value, which a sequence at the key's
@@ -600,7 +736,7 @@ module Psych
     def block_node_or_nil(parent, indentless)
       return nil if eof? || doc_marker?
       return parse_block_sequence(col, true) if indentless && col == parent && seq_entry? && parent >= 0
-      parse_block_node(parent)
+      parse_block_node(parent, indentless)
     end
 
     # A tagged scalar keeps its text for the tag to read.
@@ -836,7 +972,7 @@ module Psych
             indicator_space
             # (an explicit key's value may be a block collection that starts
             # on the `:` line: `? a` / `: b: c`, `: - b`)
-            value = eol? ? mapping_value(indent) : parse_block_node(indent)
+            value = eol? ? mapping_value(indent) : parse_block_node(indent, true)
           else
             value = nil
           end
@@ -856,13 +992,20 @@ module Psych
             end
             skip_space
           end
+          error("did not find expected key", "while parsing a block mapping", start_line, start_col) if byte == 42 && (key_tag || key_anchor)
           key_line = @line
           key_col = col
           key_is_text = byte == 34 || byte == 39
           key_is_node = keyed || byte == 91 || byte == 123 || byte == 42
           key_text = nil
           if key_is_node
-            first_key = parse_flow_node(0) unless keyed  # (or an alias)
+            unless keyed
+              # (an alias in it to its own anchor is the key itself)
+              @early_anchor = same_collection_tag?(key_tag) ? key_anchor : nil
+              first_key = parse_flow_node(0)  # (or an alias)
+              @early_anchor = nil
+              first_key = apply_tag(key_tag, first_key) if key_tag
+            end
           else
             if !h.empty? && (byte == 44 || byte == 93 || byte == 125)
               error("did not find expected key", "while parsing a block mapping", start_line, start_col)
@@ -881,7 +1024,7 @@ module Psych
             end
           keyed = false
           key_is_text ||= !key_tag.nil?
-          @anchors[key_anchor] = key if key_anchor
+          set_anchor(key_anchor, key)
           skip_space
           error("could not find expected ':'", "while scanning a simple key", key_line, key_col) unless byte == 58
           @i += 1
@@ -908,7 +1051,7 @@ module Psych
         skip_to_content
         return nil if eof? || doc_marker?
         return parse_block_sequence(indent, true) if col == indent && seq_entry?
-        return parse_block_node(indent)
+        return parse_block_node(indent, true)
       end
       parse_inline_value(indent)
     end
@@ -918,16 +1061,40 @@ module Psych
     def store(h, key, value, plain_key)
       if plain_key && key == "<<"
         if value.is_a?(Hash)
-          h.merge!(value)
+          merge_into(h, value)
           return
         end
         if value.is_a?(Array) && value.all? { |x| x.is_a?(Hash) }
-          value.reverse_each { |x| h.merge!(x) }
+          value.reverse_each { |x| merge_into(h, x) }
           return
         end
       end
       key = key.to_sym if @symbolize_names && key.is_a?(String)
       h[key] = value
+    end
+
+    # A mapping merged into itself keeps its entries. One that is in a key of its
+    # own is not found again, so the merge adds to it while it walks it.
+    def merge_into(h, other)
+      return h.merge!(other) unless other.equal?(h)
+
+      # (a key read when the mapping was in itself already is found)
+      inside = false
+      h.each do |k, v|
+        in_key = holds?(k, h, {})
+        raise "can't add a new key into hash during iteration" if in_key && !inside
+        inside ||= in_key || holds?(v, h, {})
+      end
+    end
+
+    # Whether the node v is h or has h in it.
+    def holds?(v, h, seen)
+      return true if v.equal?(h)
+      return false unless (v.is_a?(Array) || v.is_a?(Hash)) && !seen[v.object_id]
+      seen[v.object_id] = true
+      return v.any? { |x| holds?(x, h, seen) } if v.is_a?(Array)
+
+      v.any? { |k, x| holds?(k, h, seen) || holds?(x, h, seen) }
     end
 
     # `indentless`: the value of a key at the key's own column (`a:\n- 1`),
@@ -1011,8 +1178,7 @@ module Psych
           @i += 1 until byte == 58 && blank_at?(1)
           error("mapping values are not allowed in this context")
         end
-        text += fold_breaks(lead, trail)
-        text += plain_line(inline)
+        text << fold_breaks(lead, trail) << plain_line(inline)
       end
       text
     end
@@ -1295,7 +1461,7 @@ module Psych
             apply_tag(tag, [:sp_tagged_text, flow_scalar_text])
           end
         @early_anchor = nil
-        @anchors[anchor] = v if anchor
+        set_anchor(anchor, v)
         return v
       end
       return parse_alias if b == 42
@@ -1320,8 +1486,7 @@ module Psych
         end
         part = byte == 35 ? "" : flow_plain_line
         break if part.empty?
-        text += fold_breaks(lead, trail)
-        text += part
+        text << fold_breaks(lead, trail) << part
       end
       text
     end
@@ -1378,10 +1543,14 @@ module Psych
         item = parse_flow_node(depth + 1)
         flow_space
         # (a key without `? ` is on one line, with its `:`)
-        if byte == 58 && (explicit || @line == key_line)
-          @i += 1
-          flow_space
-          v = (byte == 44 || byte == 93) ? nil : parse_flow_node(depth + 1)
+        # and one with it is a pair with no `:` too
+        if explicit || (byte == 58 && @line == key_line)
+          v = nil
+          if byte == 58
+            @i += 1
+            flow_space
+            v = parse_flow_node(depth + 1) unless byte == 44 || byte == 93
+          end
           pair = {}
           store(pair, item, v, true)
           item = pair
@@ -1636,8 +1805,8 @@ module Psych
       @column += str.length
     end
 
-    def put_break
-      @out << "\n"
+    def put_break(text = "\n")
+      @out << text
       @column = 0
     end
 
@@ -1872,7 +2041,7 @@ module Psych
     # emoji) is escaped.
     def printable?(c)
       o = c.ord
-      o == 0x0A || (o >= 0x20 && o <= 0x7E) || o == 0x85 || (o >= 0xA0 && o <= 0xD7FF) ||
+      o == 0x0A || (o >= 0x20 && o <= 0x7E) || (o >= 0xA0 && o <= 0xD7FF) ||
         (o >= 0xE000 && o <= 0xFFFD && o != 0xFEFF)
     end
 
@@ -1978,7 +2147,7 @@ module Psych
           spaces = true
         elsif break_char?(c)
           put_break if !breaks && c == "\n"
-          put_break
+          put_break(c)
           @indention = true
           breaks = true
         else
@@ -2082,7 +2251,7 @@ module Psych
       breaks = true
       chars.each do |c|
         if break_char?(c)
-          put_break
+          put_break(c)
           @indention = true
           breaks = true
         else

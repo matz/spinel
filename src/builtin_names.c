@@ -216,7 +216,8 @@ static void bn_trait_init(void) {
     "attr_accessor", "attr_reader", "attr_writer");
   BN_ADD(BN_CODEGEN_INTRINSIC_NAME,
     "__exc_class", "__rself_bound", "__ie_bind", "__enum_chain", "__enum_chain_of", "__aseq_step", "__enum_pairs",
-    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+    "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_CLASS_ONLY_METHOD, "new", "allocate", "attached_object", "subclasses", "superclass");
   BN_ADD(BN_FRESH_ARRAY_BUILTIN_NAME,
     "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject", "sort",
@@ -420,7 +421,8 @@ static void bn_trait_init(void) {
   BN_ADD(BN_P_IS_COUNT_ALIAS, "length", "size", "count");
   BN_ADD(BN_P_IS_EACH_WALK, "each", "each_entry", "reverse_each");
   BN_ADD(BN_P_IS_ELEMENT_PICK, "first", "last", "sample");
-  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer");
+  BN_ADD(BN_P_IS_ENUM_HELPER_NAME, "__enum_pairs", "__enum_count_int", "__enum_named", "__enum_sizeless", "__enum_each_answer",
+    "__enum_as_call");
   BN_ADD(BN_P_IS_EQUALITY_NAME, "equal?", "eql?", "==");
   BN_ADD(BN_P_IS_EXTREMA_FAMILY, "min", "max", "minmax");
   BN_ADD(BN_P_IS_FALLBACK_BLOCK_CALL, "fetch", "delete", "fetch_values");
@@ -502,6 +504,12 @@ int is_data_class_builder(const char *recv, const char *meth) {
 int is_record_class_cmethod(const char *n, int data) {
   if (!n) return 0;
   return bn_has(n, BN_RECORD_CLASS_CMETHOD) || (!data && sp_streq(n, "keyword_init?"));
+}
+
+/* See builtin_names.h. */
+const char *record_class_cmethod_name(int i, int data) {
+  static const char *const names[] = { "[]", "members", "keyword_init?", NULL };
+  return i < 0 || i > 2 || (data && i == 2) ? NULL : names[i];
 }
 
 /* Class.new: the builder of an anonymous class */
@@ -1584,6 +1592,14 @@ int core_class_value_answers(const char *cls, const char *m) {
   }
   CoreSingletonRow key = { cls, m };
   return bsearch(&key, rows, N, sizeof rows[0], csm_cmp) != NULL;
+}
+/* See builtin_names.h. */
+const char *core_class_value_name_next(const char *cls, int *it) {
+  while (cls && core_singleton_methods[*it].cls) {
+    const CoreSingletonRow *r = &core_singleton_methods[(*it)++];
+    if (sp_streq(r->cls, cls)) return r->m;
+  }
+  return NULL;
 }
 /* See builtin_names.h. */
 static SpStrSet csm_mname_set;
@@ -2718,6 +2734,63 @@ sp_builtin_cmeth_arity_spec_tbl[] = {
 #undef BALK
 #undef BAP
 
+/* BAB: what an instance method does with a block, where the probe proved it (builtin_arity.inc) */
+#define BAI(...)
+#define BAM(...)
+#define BAS(...)
+#define BAC(...)
+#define BAK(...)
+#define BACK(...)
+#define BAKT(...)
+#define BAP(...)
+#define BAL(...)
+#define BALC(...)
+#define BALK(...)
+#define BAB(c, m, u, ny, yc) {c, m, u, ny, yc},
+static const struct { const char *cls, *m; BlockUse use; int nyield; const char *ycls; } sp_builtin_bab_tbl[] = {
+#include "builtin_arity.inc"
+  {NULL, NULL, BU_UNPROVED, 0, NULL}
+};
+#undef BAI
+#undef BAM
+#undef BAS
+#undef BAC
+#undef BAK
+#undef BACK
+#undef BAKT
+#undef BAP
+#undef BAL
+#undef BALC
+#undef BALK
+#undef BAB
+
+BlockUse builtin_method_block_use(const char *cls, const char *m, int *nyield, const char **ycls) {
+  BlockUse u = BU_UNPROVED;
+  int i = 0;
+  for (; cls && m && sp_builtin_bab_tbl[i].cls; i++)
+    if (sp_streq(sp_builtin_bab_tbl[i].m, m) && sp_streq(sp_builtin_bab_tbl[i].cls, cls)) { u = sp_builtin_bab_tbl[i].use; break; }
+  if (nyield) *nyield = u == BU_RUNS ? sp_builtin_bab_tbl[i].nyield : 0;
+  if (ycls) *ycls = u == BU_RUNS ? sp_builtin_bab_tbl[i].ycls : NULL;
+  return u;
+}
+
+/* The names some builtin class's instance method of leaves a block unused (BU_IGNORES, BU_IGNORES_WARNS) and
+   none of them runs or keeps it */
+static SpStrSet bab_ign_set, bab_use_set;
+static int bab_ready = 0;
+int builtin_name_ignores_block(const char *m) {
+  if (!m) return 0;
+  if (!bab_ready) {
+    for (int i = 0; sp_builtin_bab_tbl[i].cls; i++) {
+      BlockUse u = sp_builtin_bab_tbl[i].use;
+      if (u == BU_IGNORES || u == BU_IGNORES_WARNS) sp_strset_add_ref(&bab_ign_set, sp_builtin_bab_tbl[i].m, 512);
+      else if (u != BU_UNPROVED) sp_strset_add_ref(&bab_use_set, sp_builtin_bab_tbl[i].m, 512);
+    }
+    bab_ready = 1;
+  }
+  return sp_strset_has(&bab_ign_set, m) && !sp_strset_has(&bab_use_set, m);
+}
+
 /* O(1) hash tables over sp_builtin_arity_tbl, built once on first lookup. */
 static int *bi_arity_ht = NULL;
 static unsigned bi_arity_mask = 0;
@@ -2970,6 +3043,12 @@ const SpAritySpec *builtin_arity_spec_find(const char *cls, const char *name, in
   return NULL;
 }
 
+/* CRuby's message for `given` arguments where exp, a row's text, is taken */
+void arity_exp_message(char *out, size_t n, int given, const char *exp) {
+  if (sp_streq(exp, ARITY_EXP_BOTH)) snprintf(out, n, "both pattern and block are given");
+  else snprintf(out, n, "wrong number of arguments (given %d, expected %s)", given, exp);
+}
+
 /* That row read for the bare or the block-carrying call. Answers whether
    the table has the row; exp receives CRuby's wording when argc falls
    outside the accepted counts. */
@@ -2977,6 +3056,8 @@ int builtin_arity_spec_row(const char *cls, const char *name, int cside,
                            int with_block, int argc, char *exp, size_t n) {
   const SpAritySpec *r = builtin_arity_spec_find(cls, name, cside, 0);
   if (!r) return 0;
+  /* (slice_after takes a pattern or a block, and names no count when given both) */
+  if (with_block && argc > 0 && sp_streq(name, "slice_after")) { snprintf(exp, n, "%s", ARITY_EXP_BOTH); return 1; }
   int mn = with_block ? r->blk_min : r->min;
   int mx = with_block ? r->blk_max : r->max;
   const char *lo = with_block ? r->blk_lo_exp : r->lo_exp;

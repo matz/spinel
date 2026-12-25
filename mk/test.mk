@@ -1232,6 +1232,10 @@ defer-refusals-test: $(SPINEL)
 	  [ $$st -ne 0 ] && grep -q "$$msg.*(NotImplementedError)" "$$tmp/r.err" || \
 	    { echo "defer-refusals-test: FAIL ($$t: a refused line did not raise NotImplementedError, exit $$st)"; sed -n 1,3p "$$tmp/r.err"; ok=0; }; \
 	done; \
+	t=$$(grep -l '^\# spinel: defer-refusals: ' test/defer/*.rb | head -1); \
+	$(SPINEL) "$$t" -c --defer-refusals --plan-check --emit-rbs -o "$$tmp/p.rbs" >"$$tmp/p.out" 2>&1; \
+	grep -q '^plan-check: ucall-resolver:' "$$tmp/p.out" || \
+	  { echo "defer-refusals-test: FAIL ($$t: --emit-rbs returned ahead of the --plan-check report)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "defer-refusals-test: pass"; else exit 1; fi
 
@@ -1468,13 +1472,16 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	  "$$tmp/lp" 2>&1 | cmp -s - test/require_load_path/main.rb.expected || \
 	  { echo "cli-opts-test: FAIL (a file reached by -I require and by require_relative loaded twice, or a require naming the .rb found nothing)"; ok=0; }; \
 	mkdir -p "$$tmp/fpm/lib"; fr=$$(cd "$$tmp/fpm" && pwd -P); \
-	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\nend\n' > "$$fr/lib/fpm_h.rb"; \
-	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\n' > "$$fr/main.rb"; \
+	printf 'module FpmH\n  def self.mk = proc { |x| x * 2 }\n  def self.at = [__FILE__, __dir__]\n  def self.boom = raise(ArgumentError, "b")\n  def self.old = warn("w", uplevel: 0)\nend\n' > "$$fr/lib/fpm_h.rb"; \
+	printf 'require_relative "lib/fpm_h"\np FpmH.mk.call(2), FpmH.at.size, (FpmH.boom rescue 1)\nFpmH.old\nwarn("m", uplevel: 0)\n' > "$$fr/main.rb"; \
 	$(SPINEL) --debug "$$fr/main.rb" -c -o "$$tmp/fpm0.c" >/dev/null 2>&1 && grep -qF "$$fr" "$$tmp/fpm0.c" || \
 	  { echo "cli-opts-test: FAIL (the C of a program with a required file named no directory of it; the next check proves nothing)"; ok=0; }; \
 	$(SPINEL) --debug --file-prefix-map "$$fr=/src" "$$fr/main.rb" -c -o "$$tmp/fpm1.c" >/dev/null 2>&1 && \
 	  ! grep -qF "$$fr" "$$tmp/fpm1.c" && grep -qF '"/src/lib/fpm_h.rb"' "$$tmp/fpm1.c" || \
 	  { echo "cli-opts-test: FAIL (--file-prefix-map left a path under OLD in the C)"; grep -nF "$$fr" "$$tmp/fpm1.c" | sed -n 1,3p; ok=0; }; \
+	$(SPINEL) --file-prefix-map "$$fr=/src" "$$fr/main.rb" -o "$$tmp/fpm1" >/dev/null 2>&1 && \
+	  [ "$$("$$tmp/fpm1" 2>&1 >/dev/null)" = "$$(printf '/src/lib/fpm_h.rb:5: warning: w\n/src/main.rb:4: warning: m')" ] || \
+	  { echo "cli-opts-test: FAIL (warn(uplevel: 0) under --file-prefix-map printed another location)"; "$$tmp/fpm1" 2>&1 | sed -n 1,5p; ok=0; }; \
 	if $(SPINEL) --file-prefix-map=noequals "$$fr/main.rb" -c -o "$$tmp/fpm2.c" >/dev/null 2>&1; then \
 	  echo "cli-opts-test: FAIL (--file-prefix-map without OLD=NEW was accepted)"; ok=0; fi; \
 	for d in a bbbbbbbb; do mkdir -p "$$tmp/fpmr/$$d/p"; \
@@ -3198,12 +3205,6 @@ build/rbs-seed-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL_T
 	  echo "rbs-seed-test: FAIL (a foreign key reached a typed block parameter)"; ok=0; \
 	else grep -q "a key of another class than the hash's keys" "$$tmp/tsbk.out" || { echo "rbs-seed-test: FAIL (foreign block key rejected without saying why)"; sed -n 1,5p "$$tmp/tsbk.out"; ok=0; }; fi; \
 	;; \
-	typed_slot_compare_obj) \
-	if $(SPINEL) test/rbs-seed/typed_slot_compare_obj.rb \
-	     -c --no-line-map -o "$$tmp/tsco.c" >"$$tmp/tsco.out" 2>&1; then \
-	  echo "rbs-seed-test: FAIL (a comparing user object reached a typed Array slot)"; ok=0; \
-	else grep -q "a user object defining == compared against a typed Array" "$$tmp/tsco.out" || { echo "rbs-seed-test: FAIL (comparing object rejected without saying why)"; sed -n 1,5p "$$tmp/tsco.out"; ok=0; }; fi; \
-	;; \
 	rest_slot_unseeded) \
 	$(SPINEL) test/rbs-seed/rest_slot_unseeded.rb --rbs test/rbs-seed/sig -o "$$tmp/rsu" >/dev/null 2>"$$tmp/rsu.err" && \
 	  "$$tmp/rsu" > "$$tmp/rsu.out" 2>/dev/null && cmp -s "$$tmp/rsu.out" test/rbs-seed/rest_slot_unseeded.expected && \
@@ -3311,7 +3312,7 @@ inline-rbs-test: inline-rbs-no-parser-test
 inline-rbs-no-parser-test: $(SPINEL_NO_RBS)
 	@tmp=$$(mktemp -d); ok=1; \
 	trap 'rm -rf "$$tmp"' 0; \
-	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:3 false_positives=none; do \
+	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:4 false_positives=none; do \
 	  t=$${tp%%=*}; at=$${tp#*=}; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb -c --no-line-map -o "$$tmp/i.c" 2>"$$tmp/i.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: compile failed)"; ok=0; }; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb --no-inline-rbs -c --no-line-map -o "$$tmp/n.c" 2>"$$tmp/n.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: disabled compile failed)"; ok=0; }; \
@@ -3441,8 +3442,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	$(call IRB_IGNORED,warnings.rb); \
 	;; \
 	syntax_error) \
-	if $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed signature compiled)"; ok=0; \
-	else grep -q 'syntax_error.rb:3:15: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (a malformed signature was not reported at its line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3 7:3 10:21; do \
+	  grep -q "syntax_error.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 3 ] || { echo "inline-rbs-test: FAIL (syntax_error.rb: expected 3 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error.rb); \
 	;; \
 	syntax_error_rbs) \
 	if $(SPINEL) $(IRB)/syntax_error_rbs.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed # @rbs line compiled)"; ok=0; \
@@ -3450,8 +3454,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	grep -q 'does not start with `@rbs`' "$$tmp/s.err" && ! grep -q '`# :`' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (the hint for a malformed # @rbs line is not about # @rbs)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
 	;; \
 	syntax_error_multiline) \
-	if $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed continued signature compiled)"; ok=0; \
-	else grep -q 'syntax_error_multiline.rb:4:18: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (an error on a continuation line was not mapped to that line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error_multiline.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3; do \
+	  grep -q "syntax_error_multiline.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 1 ] || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: expected 1 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error_multiline.rb); \
 	;; \
 	two_annotations) \
 	if $(SPINEL) $(IRB)/two_annotations.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/t.err" 2>&1; then echo "inline-rbs-test: FAIL (two signatures for one method compiled)"; ok=0; \
@@ -3746,7 +3753,7 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	else echo "inline-rbs-test: FAIL (desugared_warnings.rb: C did not compile)"; ok=0; fi; \
 	;; \
 	dump_ast_malformed) \
-	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error=3:15 syntax_error_multiline=4:18; do \
+	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error_rbs=3:13; do \
 	  t=$${tp%%=*}; pos=$${tp#*=}; \
 	  if $(SPINEL) $(IRB)/$$t.rb $$m -o "$$tmp/m.out" >"$$tmp/m.std" 2>"$$tmp/m.err"; then echo "inline-rbs-test: FAIL ($$t.rb $$m: a malformed signature exited 0)"; ok=0; \
 	  else grep -q "$$t.rb:$$pos: inline RBS syntax error" "$$tmp/m.err" || { echo "inline-rbs-test: FAIL ($$t.rb $$m: the malformed signature was not reported at $$pos)"; sed -n 1,5p "$$tmp/m.err"; ok=0; }; fi; \

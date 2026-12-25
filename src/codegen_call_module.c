@@ -797,12 +797,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         buf_printf(b, "(sp_int)%d; })", argc - 2); return 1;
       }
-      case FOP_FILE_P: {
-        /* the path is named once: a #to_path behind it runs once */
-        int tfp = ++g_tmp;
-        buf_printf(b, "({ const char *_t%d = ", tfp); emit_path_expr(c, argv[0], b);
-        buf_printf(b, "; !sp_file_directory(_t%d) && sp_file_exist(_t%d); })", tfp, tfp); return 1;
-      }
+      case FOP_FILE_P:
+        buf_puts(b, "sp_file_file("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
       case FOP_DELETE:
         if (argc == 0 && rcore != CORE_FILE) break;
         if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
@@ -1397,6 +1393,11 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
             return 1;
           }
+          /* (a class, a true or false, or a value of no type, such as the raise an undefined constant leaves) */
+          if (at != TY_INT && at != TY_FLOAT) {
+            buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+            return 1;
+          }
           buf_printf(b, "sp_time_at_%s(", at == TY_FLOAT ? "float" : "int");
           emit_expr(c, argv[0], b); buf_puts(b, ")");
           return 1;
@@ -1753,6 +1754,7 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       {"stat", MOD_LIT0, 0, 0, "sp_gc_stat()", 0}, {"total_time", MOD_LIT0, 0, 0, "((sp_int)(sp_gc_stat_seconds * 1e9))", 0},
       {"count", MOD_LIT0, 0, 0, "((sp_int)sp_gc_cycle)", 0}, {"start", GCOP_START_KW, 1, 1, NULL, 0},
       {"stat", GCOP_STAT_KEY, 1, 1, NULL, 0},
+      {"enable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(0))", 0}, {"disable", MOD_LIT0, 0, 0, "((sp_bool)sp_gc_set_disabled(1))", 0},
     };
     const ModArm *arm = MOD_ARM_FIND(k_gc_arms, name, argc);
     if (arm) {
@@ -1988,7 +1990,9 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_puts(b, "sp_float_isqrt("); emit_scalar_operand(c, argv[0], "SP_FLT(0.0)", b); buf_puts(b, ")");
       return 1;
     }
-    buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    if (node_num_own_to_int(c, argv[0])) { buf_puts(b, "sp_int_sqrt_arg("); emit_boxed(c, argv[0], b); }
+    else { buf_puts(b, "sp_int_sqrt("); emit_int_expr(c, argv[0], b); }
+    buf_puts(b, ")");
     return 1;
   }
 

@@ -223,6 +223,16 @@ void view_unbind(int n) {
   g_argov.n = n;
 }
 
+/* See codegen_internal.h. */
+void view_bind_as(int node, int of) {
+  int slot = view_slot_for(of);
+  if (slot < 0) return;
+  argov_reserve();
+  int s = view_bind(node, "%s", g_argov.text[slot]);
+  g_argov.temps[s] = g_argov.temps[slot];
+  g_argov.flag[s] = g_argov.flag[slot];
+}
+
 /* See codegen_internal.h. A parked binding keeps its slot and its text; its
    node reads as none any lookup asks for (-1 is one they do ask for: a call
    with no receiver), until the entry that parked it is closed. */

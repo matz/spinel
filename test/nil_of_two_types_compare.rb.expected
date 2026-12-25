@@ -1,0 +1,30 @@
+[true, true, true, true]
+[true, true, true]
+[true, true, true, true, true]
+[false, false, false, false]
+[false, false, false]
+[true, true, true, false, false]
+int: int
+:ary
+:hsh
+one: none
+nil
+nil
+left
+right
+true
+left
+right
+true
+left
+one
+one
+false
+left
+one
+false
+false
+false
+true
+empty
+none

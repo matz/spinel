@@ -2,24 +2,37 @@
 #
 # spinel writes the forwarding methods of def_delegator and its kin at
 # compile time, and its package is a stub. Fluxpinel defines them when the
-# program calls the declarations. An accessor names an instance variable
-# (:@a), a method (:items), a constant (Reline), self, or a chain of them
-# ("@a.first"). The target is read at each call.
+# program calls the declarations. An accessor is an instance variable (:@a),
+# a method (:items), or any code: a constant, a global, "@a.first(2)". Its
+# value is read at each call.
 
 module Forwardable
-  def self.__fx_target(obj, accessor)
-    first, *rest = accessor.to_s.split(".")
-    v = if first == "self"
-          obj
-        elsif first.start_with?("@")
-          obj.instance_variable_get(first)
-        elsif first.match?(/\A[A-Z]/)
-          Object.const_get(first)
-        else
-          obj.__send__(first)
-        end
-    rest.each { |m| v = v.__send__(m) }
-    v
+  # The method ali, a call of method on the target that the accessor gives.
+  # As in CRuby, the code of an accessor has the constants and the class
+  # variables that Forwardable sees, and the name of a method that owner has
+  # is its call.
+  def self.__fx_define(mod, owner, accessor, method, ali)
+    name = accessor.to_s
+    if name == "self"
+      mod.define_method(ali) { |*args, **kw, &blk| __send__(method, *args, **kw, &blk) }
+    elsif name.match?(/\A@[A-Za-z_]\w*\z/) && mod.method_defined?(:instance_variable_get)
+      mod.define_method(ali) { |*args, **kw, &blk| instance_variable_get(name).__send__(method, *args, **kw, &blk) }
+    elsif Module === owner ? owner.method_defined?(name) || owner.private_method_defined?(name) : owner.respond_to?(name, true)
+      mod.define_method(ali) { |*args, **kw, &blk| __send__(name).__send__(method, *args, **kw, &blk) }
+    else
+      @code = "proc { #{name}\n}"
+      target = __fx_code
+      mod.define_method(ali) { |*args, **kw, &blk| EXEC.bind_call(self, &target).__send__(method, *args, **kw, &blk) }
+    end
+  end
+
+  # (a class can have an instance_exec of its own)
+  EXEC = BasicObject.instance_method(:instance_exec)
+  private_constant :EXEC
+
+  # The accessor sees no local variable of the methods here.
+  def self.__fx_code
+    module_eval(@code)
   end
 
   def self.__fx_names(methods)
@@ -46,9 +59,7 @@ module Forwardable
     ali = ali.to_sym
     # an object that extends Forwardable takes the method alone
     mod = Module === self ? self : self.singleton_class
-    mod.define_method(ali) do |*args, **kw, &blk|
-      Forwardable.__fx_target(self, accessor).__send__(method, *args, **kw, &blk)
-    end
+    Forwardable.__fx_define(mod, self, accessor, method, ali)
     ali
   end
   alias def_delegator def_instance_delegator
@@ -71,9 +82,7 @@ module SingleForwardable
   def def_single_delegator(accessor, method, ali = method)
     method = method.to_sym
     ali = ali.to_sym
-    define_singleton_method(ali) do |*args, **kw, &blk|
-      Forwardable.__fx_target(self, accessor).__send__(method, *args, **kw, &blk)
-    end
+    Forwardable.__fx_define(singleton_class, singleton_class, accessor, method, ali)
     ali
   end
   alias def_delegator def_single_delegator

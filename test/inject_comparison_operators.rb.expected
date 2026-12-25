@@ -1,0 +1,40 @@
+true
+true
+true
+true
+true
+true
+false
+1
+nil
+false
+false
+true
+true
+true
+[:a, 1]
+true
+true
+:own
+:ne
+:eqq
+true
+true
+true
+-1
+-1
+true
+false
+ArgumentError
+comparison of Integer with String failed
+NoMethodError
+undefined method '<' for true
+true
+true
+[[:mine, :==], true]
+true
+true
+false
+[true, false]
+6
+6

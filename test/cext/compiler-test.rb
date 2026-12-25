@@ -89,10 +89,11 @@ Dir.mktmpdir('spinel-cext-compiler-') do |tmp|
 end
 # An extension and its program, compiled plain, with shared Strings and under GC
 # stress, each printing what CRuby prints with the same C built by mkmf.
-def cruby_oracle(name, assembly: [], cc: nil)
+def cruby_oracle(name, assembly: [], cc: nil, program: name)
   Dir.mktmpdir("spinel-cext-#{name}-") do |tmp|
     source = File.join(ROOT, "test/cext/compiler/#{name}.c")
-    program = File.join(ROOT, "test/cext/compiler/#{name}.rb")
+    recorded = File.join(ROOT, "test/cext/compiler/#{program}.rb.expected")
+    program = File.join(ROOT, "test/cext/compiler/#{program}.rb")
     archive = File.join(tmp, "#{name}.a")
     machine = assembly.map { |file| File.join(ROOT, "test/cext/compiler", file) }
     CextRecord.record(name: name, init: "Init_#{name}", sources: [source, *machine],
@@ -114,9 +115,9 @@ def cruby_oracle(name, assembly: [], cc: nil)
     command(RbConfig.ruby, '-rmkmf', '-e', "$objs = #{objects.inspect}; create_makefile(#{name.dump})", chdir: native)
     command('make', "CC=#{ENV.fetch('CC', RbConfig::CONFIG['CC'])}", env: CextRecord::MAKE_ENV, chdir: native)
     expected = command(RbConfig.ruby, '-EUTF-8', File.join(native, 'program.rb'))
-    recorded = File.join(ROOT, "test/cext/compiler/#{name}.rb.expected")
     raise "stale #{name} CRuby expectation" if File.file?(recorded) && File.read(recorded) != expected
     raise "CRuby differs on #{name}\nexpected:\n#{expected}\nactual:\n#{actual}" unless actual == expected
+    yield tmp, archive if block_given?
   end
 end
 cruby_oracle('display')
@@ -160,6 +161,21 @@ cruby_oracle('unsigned_longs')
 cruby_oracle('assembly_sources', assembly: ['assembly_answer.S'])
 cruby_oracle('util_strdup')
 cruby_oracle('integer_queries')
+cruby_oracle('integer_conversions')
+# A to_int of the program's own; one changed in a form the compiler does not follow is refused where a conversion runs
+cruby_oracle('integer_conversions', program: 'numeric_to_int') do |tmp, archive|
+  ['def forty = 40; alias to_int forty', 'def to_i = 40', 'prepend(Module.new { def to_int = 40 })'].each do |body|
+    file = File.join(tmp, 'refused.rb')
+    File.write(file, "require_relative 'integer_conversions'\nclass Rational; #{body}; end\np IntConv.long(Complex(3, 0))\n" \
+                     "begin; IntConv.long(7r/2); rescue NotImplementedError => e; puts e.message; end\n")
+    command(File.join(ROOT, 'bin/spinel'), file, '--link', archive, '-o', File.join(tmp, 'refused'))
+    want = "3\nconverting a Rational is supported only where the program's to_int is a def in the class's body\n"
+    raise "to_int by #{body}: #{want}" unless command(File.join(tmp, 'refused')) == want
+  end
+end
+# A subclass of Numeric, or an undef of to_int, beside them
+cruby_oracle('integer_conversions', program: 'numeric_subclass_to_int')
+cruby_oracle('integer_conversions', program: 'numeric_undef_to_int')
 cruby_oracle('string_constants')
 cruby_oracle('opened_consts')
 puts 'C extension compiler bridge: CRuby oracle and GC modes passed'

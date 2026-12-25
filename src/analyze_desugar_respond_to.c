@@ -580,6 +580,54 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
     if ((j == k || is_descendant(c, j, k)) && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
   return 0;
 }
+/* `a&.respond_to?(x)`: call id becomes `(t = a; t.nil? ? nil : t.respond_to?(x))`, and the call of the other arm,
+   which the rewrite below takes, is returned. */
+static int rtm_under_defined(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v >= 0 && nt_paren_single(nt, v) == id) return 1;
+  }
+  return 0;
+}
+static int rtm_split_safe_nav(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, wr = -1, recv = nt_ref(nt, id, "receiver");
+  char t[64];
+  snprintf(t, sizeof t, "__rtm_q%s", comp_node_tag(c, id));
+  int temp = rtm_hold(c, nt, id, recv, t, &wr);
+  if (temp < 0) return -1;
+  int call = nt_clone_subtree(nt, id);
+  nt_set_safe_nav(nt, call, 0);
+  nt_node_set_ref(nt, call, "receiver", rtm_read(c, nt, id, recv, t, temp));
+  /* (nil.equal?(t): the receiver's own nil? is not run) */
+  int arg = rtm_read(c, nt, id, recv, t, temp);
+  int q = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &arg, 1);
+  nt_mark_builtin_call(nt, q);
+  int nil = nt_new_node(nt, "NilNode");
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &nil, 1);
+  nt_node_set_arr(nt, ns, "body", &call, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, iff, "predicate", q);
+  nt_node_set_ref(nt, iff, "statements", ys);
+  nt_node_set_ref(nt, iff, "subsequent", el);
+  int stm[2], sn = 0;
+  if (wr >= 0) stm[sn++] = wr;
+  stm[sn++] = iff;
+  int body = ast_stmts(nt, stm, sn);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  return call;
+}
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (a program's own respond_to?, by def, alias or define_method, answers
@@ -597,7 +645,7 @@ int desugar_respond_to_missing(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
-        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+        nt_int(nt, id, "dyn_arm", 0) || nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
@@ -617,6 +665,12 @@ int desugar_respond_to_missing(Compiler *c) {
     char sbuf[256];
     if (sym && strlen(sym) >= sizeof sbuf) continue;
     snprintf(sbuf, sizeof sbuf, "%s", sym ? sym : "");   /* copy before realloc */
+    if (nt_safe_nav(nt, id)) {
+      if (rtm_under_defined(nt, id)) continue;   /* (defined? reads the call as written) */
+      id = rtm_split_safe_nav(c, id);
+      if (id < 0) continue;
+      argv = nt_call_args(nt, id, &argc);
+    }
     int recv = nt_ref(nt, id, "receiver"), a1 = argc == 2 ? argv[1] : -1, a0 = argv[0];
     char tr[64], ti[64], tn[64];
     snprintf(tr, sizeof tr, "__rtm_r%s", comp_node_tag(c, id));

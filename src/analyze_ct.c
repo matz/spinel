@@ -831,6 +831,14 @@ int ct_table_each_changed_now(NodeTable *nt, const char *cls, const char *meth) 
   return m->ans;
 }
 
+/* Is node id a def, an alias or a definer call of `meth`, as ct_method_defined counts them? */
+int ct_node_binds(const NodeTable *nt, int id, const char *meth) {
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_DefNode) return ct_eq(nt_str(nt, id, "name"), meth);
+  if (k == NK_AliasMethodNode) return ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth);
+  return k == NK_CallNode && ct_call_names(nt, id, meth);
+}
+
 /* Does the program define a method `meth` anywhere, on any receiver: a def,
    an alias, or a definer call that names it or names a method the scan
    can't read (ct_call_names), directly or through a send. Asked of the methods
@@ -841,12 +849,8 @@ int ct_method_defined(const NodeTable *nt, const char *meth) { return ct_method_
 
 /* ct_method_defined among the nodes from `from` on */
 int ct_method_defined_from(const NodeTable *nt, const char *meth, int from) {
-  for (int id = from; id < nt->count; id++) {
-    NodeKind k = nt_kind(nt, id);
-    if (k == NK_DefNode && ct_eq(nt_str(nt, id, "name"), meth)) return 1;
-    if (k == NK_AliasMethodNode && ct_eq(nt_str(nt, nt_ref(nt, id, "new_name"), "value"), meth)) return 1;
-    if (k == NK_CallNode && ct_call_names(nt, id, meth)) return 1;
-  }
+  for (int id = from; id < nt->count; id++)
+    if (ct_node_binds(nt, id, meth)) return 1;
   return 0;
 }
 

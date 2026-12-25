@@ -37,6 +37,7 @@ static void cext_exit_resume(CextExit e) {
 }
 extern void (*sp_user_init_copy_hook_lib)(sp_RbVal, sp_RbVal, int);
 extern int (*sp_poly_is_a_hook_lib)(sp_RbVal, sp_Class);
+VALUE rb_mKernel;
 VALUE rb_cObject, rb_cBasicObject, rb_cClass, rb_cModule;
 VALUE rb_cString, rb_cArray, rb_cHash, rb_cInteger, rb_cFloat, rb_cIO;
 VALUE rb_cSymbol, rb_cNumeric;
@@ -226,6 +227,7 @@ static void sp_cext_init_locked(sp_cext_extension *extension) {
     if (extension->initialized) return;
     sp_cext_exceptions_init();
 #define BUILTIN(var,name) do { var=lookup(name);rb_gc_register_address(&var); } while(0)
+    BUILTIN(rb_mKernel, "Kernel");
     BUILTIN(rb_cBasicObject,"BasicObject");BUILTIN(rb_cObject,"Object");
     BUILTIN(rb_cClass,"Class");BUILTIN(rb_cModule,"Module");
     BUILTIN(rb_cString,"String");BUILTIN(rb_cArray,"Array");
@@ -269,11 +271,14 @@ static sp_cext_data *data_object(VALUE object) {
         rb_raise(rb_eTypeError,"expected TypedData object");
     return r.v.p;
 }
+static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
 VALUE rb_obj_alloc(VALUE klass) {
     if(!strcmp(class_name(klass),"Object"))return sp_cext_value(sp_cext_plain_object_new());
     sp_RbVal value=sp_cext_rbval(klass);
     if(value.tag==SP_TAG_CLASS && value.cls_id>=0 && sp_cext_data_class_fn && sp_cext_data_class_fn(value.cls_id))
         return sp_cext_value(sp_box_obj(sp_cext_class_alloc_fn(value.cls_id),value.cls_id));
+    if(value.tag==SP_TAG_CLASS && value.cls_id>=0)
+        return dispatch(9,"allocate",klass,0,NULL,NULL);
     rb_raise(rb_eTypeError,"class has no C extension allocation hook");
 }
 VALUE rb_data_typed_object_wrap(VALUE klass,void *data,const rb_data_type_t *type) {
@@ -298,6 +303,34 @@ void *rb_check_typeddata(VALUE value,const rb_data_type_t *type) {
 }
 void *sp_cext_data_ptr(VALUE value) { return data_object(value)->cext_data; }
 const rb_data_type_t *sp_cext_data_type(VALUE value) { return data_object(value)->cext_type; }
+/* CRuby's float_out_of_range */
+static void float_out_of_range(double d,const char *type) {
+    char text[32];
+    if(isnan(d))snprintf(text,sizeof text,"NaN");
+    else if(isinf(d))snprintf(text,sizeof text,d<0?"-Inf":"Inf");
+    else snprintf(text,sizeof text,"%-.10g",d);
+    rb_raise(rb_eRangeError,"float %s out of range of %s",text,type);
+}
+int sp_cext_rational_to_int, sp_cext_complex_to_int;
+static VALUE dispatch(int, const char *, VALUE, int, const VALUE *, sp_Proc *);
+/* a Rational or a Complex as its to_int answers, the program's own where it defines one; any other value as it is */
+static sp_RbVal integer_part(VALUE value) {
+    sp_RbVal number=sp_cext_rbval(value);
+    if(number.tag!=SP_TAG_OBJ)return number;
+    int complex=number.cls_id==SP_BUILTIN_COMPLEX;
+    if(!complex && number.cls_id!=SP_BUILTIN_RATIONAL && number.cls_id!=SP_BUILTIN_BIG_RATIONAL)return number;
+    const char *name=complex ? "Complex" : "Rational";
+    int route=complex ? sp_cext_complex_to_int : sp_cext_rational_to_int;
+    if(route==SP_CEXT_TO_INT_BUILTIN)return sp_cext_integer_part(number);
+    if(route==SP_CEXT_TO_INT_NONE)return number;
+    if(route==SP_CEXT_TO_INT_REFUSED)
+        rb_raise(rb_eNotImpError,"converting a %s is supported only where the program's to_int is a def in the class's body",name);
+    VALUE converted=dispatch(0,"to_int",value,0,NULL,NULL);
+    number=sp_cext_rbval(converted);
+    if(number.tag!=SP_TAG_INT && number.tag!=SP_TAG_BIGINT)
+        rb_raise(rb_eTypeError,"can't convert %s to Integer (%s#to_int gives %s)",name,name,rb_class2name(rb_obj_class(converted)));
+    return number;
+}
 /* sp_cext_allocate is defined below with sp_cext_init and sp_cext_invoke. */
 sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     if(value.tag!=SP_TAG_OBJ || !value.v.p || value.cls_id<0 || !sp_cext_data_class_fn || !sp_cext_data_class_fn(value.cls_id))return value;
@@ -315,21 +348,29 @@ sp_RbVal sp_cext_duplicate(sp_RbVal value,int keep_frozen) {
     if(keep_frozen && hdr->frozen)((sp_gc_hdr *)ptr-1)->frozen=1;
     return copy;
 }
+size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
 /* NUM2LONG and NUM2INT answer as CRuby's rb_num2long / rb_num2int, with the
  * same messages; an object of the program converts through its to_int. */
 long rb_num2long(VALUE value) {
-    sp_RbVal number=sp_cext_rbval(value);
+    sp_RbVal number=integer_part(value);
     if(number.tag==SP_TAG_INT)return (long)number.v.i;
     if(number.tag==SP_TAG_FLT) {
         double d=number.v.f;
         if(d<-(double)LONG_MIN && d>=(double)LONG_MIN)return (long)d;
-        char text[32];
-        if(isnan(d))snprintf(text,sizeof text,"NaN");
-        else if(isinf(d))snprintf(text,sizeof text,d<0?"-Inf":"Inf");
-        else snprintf(text,sizeof text,"%-.10g",d);
-        rb_raise(rb_eRangeError,"float %s out of range of integer",text);
+        float_out_of_range(d,"integer");
     }
-    if(number.tag==SP_TAG_BIGINT)rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
+    if(number.tag==SP_TAG_BIGINT) {
+        /* (-(2**63) fits and is held as a Bignum, its bit length one short of a long's) */
+        sp_Bigint *b=(sp_Bigint *)number.v.p;
+        if(sp_bigint_bit_length(b)<(intptr_t)(sizeof(long)*8)) {
+            unsigned char bytes[8]={0};
+            sp_bigint_to_le_bytes(b,bytes,sizeof bytes);
+            unsigned long n=0;
+            for(int i=(int)sizeof n-1;i>=0;i--)n=(n<<8)|bytes[i];
+            return (long)(sp_bigint_sign(b)<0 ? 0UL-n : n);
+        }
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long'");
+    }
     if(number.tag==SP_TAG_OBJ && number.cls_id>=0)return (long)sp_cext_object_to_int(number);
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil to integer");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion of %s into Integer",number.v.b?"true":"false");
@@ -343,11 +384,16 @@ int rb_num2int(VALUE value) {
 }
 /* NUM2LL: CRuby's rb_num2ll names the kind it cannot convert */
 long long rb_num2ll(VALUE value) {
-    sp_RbVal number=sp_cext_rbval(value);
+    sp_RbVal number=integer_part(value);
+    value=sp_cext_value(number);
+    if(number.tag==SP_TAG_FLT && !(number.v.f<9223372036854775808.0 && number.v.f>=-9223372036854775808.0))
+        float_out_of_range(number.v.f,"long long");
     if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion from nil");
     if(number.tag==SP_TAG_BOOL)rb_raise(rb_eTypeError,"no implicit conversion from boolean");
     if(sp_rbval_is_string(number))
         rb_raise(rb_eTypeError,"no implicit conversion from string");
+    if(number.tag==SP_TAG_BIGINT && sp_bigint_bit_length((sp_Bigint *)number.v.p)>=64)
+        rb_raise(rb_eRangeError,"bignum too big to convert into 'long long'");
     return (long long)rb_num2long(value);
 }
 unsigned int rb_num2uint(VALUE value) {
@@ -376,9 +422,10 @@ char rb_num2chr(VALUE value) {
 /* NUM2ULONG / NUM2ULL as CRuby's rb_num2ulong / rb_num2ull: a negative number
  * down to the signed minimum wraps, a Bignum or a Float up to the unsigned
  * maximum converts, past either end raises CRuby's RangeError */
-size_t sp_bigint_to_le_bytes(sp_Bigint *, unsigned char *, size_t);
 static unsigned long long num2unsigned(VALUE value,const char *type) {
-    sp_RbVal number=sp_cext_rbval(value);
+    sp_RbVal number=integer_part(value);
+    value=sp_cext_value(number);
+    if(number.tag==SP_TAG_NIL)rb_raise(rb_eTypeError,"no implicit conversion of nil into Integer");
     if(number.tag==SP_TAG_BIGINT) {
         sp_Bigint *b=(sp_Bigint *)number.v.p;
         int negative=sp_bigint_sign(b)<0;
@@ -395,14 +442,10 @@ static unsigned long long num2unsigned(VALUE value,const char *type) {
     }
     if(number.tag==SP_TAG_FLT) {
         double d=number.v.f;
-        if(d<9223372036854775808.0 && d>-9223372036854775809.0)return (unsigned long long)(long long)d;
+        if(d<9223372036854775808.0 && d>=-9223372036854775808.0)return (unsigned long long)(long long)d;
         if(d>=0 && d<18446744073709551616.0)return (unsigned long long)d;
-        char text[32];
-        if(isnan(d))snprintf(text,sizeof text,"NaN");
-        else if(isinf(d))snprintf(text,sizeof text,d<0?"-Inf":"Inf");
-        else snprintf(text,sizeof text,"%-.10g",d);
         /* (CRuby names Integer for unsigned long here, the type for unsigned long long) */
-        rb_raise(rb_eRangeError,"float %s out of range of %s",text,strcmp(type,"unsigned long") ? type : "integer");
+        float_out_of_range(d,strcmp(type,"unsigned long") ? type : "integer");
     }
     return (unsigned long long)rb_num2long(value);
 }
@@ -1127,6 +1170,9 @@ static VALUE dispatch(int kind, const char *key, VALUE receiver, int argc, const
     for (int i = 0; i < argc; i++) boxed->data[i] = sp_cext_rbval(args[i]);
     boxed->len = (sp_int)argc;
     return sp_cext_value(call_ruby_unlocked(kind, key, sp_cext_rbval(receiver), argc, boxed->data, block, NULL));
+}
+VALUE rb_class_new_instance_kw(int argc, const VALUE *argv, VALUE klass, int kw) {
+    return dispatch(kw && argc > 0 ? 8 : 0, "new", klass, argc, argv, NULL);
 }
 VALUE rb_funcallv(VALUE receiver, ID id, int argc, const VALUE *args) {
     const char *name = rb_id2name(id);

@@ -771,6 +771,10 @@ static inline int nt_is_lvw_kind(NodeKind k) {
          k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode ||
          k == NK_LocalVariableOperatorWriteNode;
 }
+static inline void nt_lvw_touch(NodeTable *nt, int id) {
+  nt->lvw_ver++;
+  if (id < nt->lvw_mark) nt->lvw_low_ver++;
+}
 
 static inline int nt_is_const_write_or_hdr_kind(NodeKind k) {
   return k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode ||
@@ -879,7 +883,7 @@ void nt_truncate(NodeTable *nt, int count) {
   if (count < nt->sof_mark) nt->sof_touched = 1;
   if (count < nt->mdx_mark) nt->mdx_touched = 1;
   nt->kind_retype_ver++;
-  nt->lvw_ver++;
+  nt->lvw_ver++; nt->lvw_low_ver++;
   nt->const_ver++;
   nt->lit_str_ver++;
   nt->par_ver++;
@@ -983,13 +987,16 @@ NodeTable *nt_new_table(void) {
 /* An edit of the type or a string field of node id: noted when the node is
    below the mark an index was built to (low_mark). */
 static void nt_low_touch(NodeTable *nt, int id) {
-  if (id < nt->low_mark && nt->low_edited_id != id)
-    nt->low_edited_id = nt->low_edited_id == NT_LOW_UNCHANGED ? id : NT_LOW_REBUILD;
+  if (id < nt->low_mark && nt->low_edited_id != id && nt->low_edited_id != NT_LOW_REBUILD) {
+    if (nt->nlow_ids < NT_LOW_MAX) nt->low_ids[nt->nlow_ids++] = nt->low_edited_id = id;
+    else nt->low_edited_id = NT_LOW_REBUILD;
+  }
   nt_elab_touch(nt, id);
 }
 void nt_low_watch(NodeTable *nt) {
   nt->low_mark = nt->count;
   nt->low_edited_id = NT_LOW_UNCHANGED;
+  nt->nlow_ids = 0;
 }
 /* (a node the index of defined names reads, nt_mdx_watch) */
 static inline int nt_mdx_kind(NodeKind k) {
@@ -1745,7 +1752,7 @@ void nt_node_set_name_sym(NodeTable *nt, int id, SpSymId sym) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
   nt->version++; nt->edits++; nt_note_edited(nt, id);
-  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt_lvw_touch(nt, id);
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);
@@ -1767,7 +1774,7 @@ void nt_node_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return;
   nt->version++; nt->edits++; nt_note_edited(nt, id);
-  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt_lvw_touch(nt, id);
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);
@@ -1798,7 +1805,7 @@ char *nt_node_swap_str(NodeTable *nt, int id, const char *key, const char *val) 
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return NULL;
   nt->version++; nt->edited_over = 1; nt->watch_over = 1;
-  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt_lvw_touch(nt, id);
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
@@ -1857,7 +1864,7 @@ void nt_node_restore_str(NodeTable *nt, int id, const char *key, char *held) {
     return;
   }
   nt->version++; nt->edited_over = 1; nt->watch_over = 1;
-  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt_lvw_touch(nt, id);
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   if (nt_kind(nt, id) == NK_CallNode && sp_streq(key, "name")) {
@@ -2386,7 +2393,7 @@ static void nki_retyped(NodeTable *nt, int id, NodeKind was) {
   if (now != was) {
     nt->kind_retype_ver++;
     if (id < nt->cref_mark) nt->par_ver++;
-    if (nt_is_lvw_kind(was) || nt_is_lvw_kind(now)) nt->lvw_ver++;
+    if (nt_is_lvw_kind(was) || nt_is_lvw_kind(now)) nt_lvw_touch(nt, id);
     if (nt_is_const_ref_or_hdr_kind(was) || nt_is_const_ref_or_hdr_kind(now)) nt->const_ver++;
     if (nt_is_lit_str_kind(was) || nt_is_lit_str_kind(now)) nt->lit_str_ver++;
   }
@@ -2490,9 +2497,26 @@ static int nt_is_decl_scope(NodeKind k) {
   return k == NK_ProgramNode || k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode || k == NK_ClassNode ||
          k == NK_ModuleNode || k == NK_SingletonClassNode;
 }
+/* The parent map after a and b trade what they hold (ids: each child of the two, once): a child only one of them held
+   is the other's now. One with another parent too drops the map. */
+static void par_trade(NodeTable *nt, int a, int b) {
+  int ids[2][64], n[2];
+  for (int s = 0; s < 2; s++) {
+    n[s] = 0;
+    int ch;
+    for (NtChildIter it = nt_children(nt, s ? b : a); nt_child_next(nt, &it, &ch); ) {
+      if (ch < 0 || ch >= nt->count) continue;
+      if (n[s] == 64 || nt->par_nref[ch] != 1) { par_drop(nt); return; }
+      ids[s][n[s]++] = ch;
+    }
+  }
+  for (int s = 0; s < 2; s++) for (int k = 0; k < n[s]; k++) nt->par[ids[s][k]] = s ? a : b;
+}
 void nt_swap_nodes(NodeTable *nt, int a, int b) {
   nt_elab_touch(nt, a); nt_elab_touch(nt, b);
   if (a < 0 || b < 0 || a >= nt->count || b >= nt->count || a == b) return;
+  if (nt_is_lvw_kind(nt_kind(nt, a)) || nt_is_lvw_kind(nt_kind(nt, b))) nt->lvw_low_ver++;
+  if (nt->par) par_trade(nt, a, b);
   SpNode t = nt->nodes[a];
   nt->nodes[a] = nt->nodes[b];
   nt->nodes[b] = t;
@@ -2526,7 +2550,6 @@ void nt_swap_nodes(NodeTable *nt, int a, int b) {
   nt->version++; nt->edits++; nt_note_edited(nt, a); nt_note_edited(nt, b);
   nt_low_touch(nt, a); nt_low_touch(nt, b);
   nt_sof_touch(nt, a); nt_sof_touch(nt, b);
-  par_drop(nt);   /* every node a or b held, and each that holds them, moves */
   nki_drop(nt);   /* the kind index lists ids by kind: rebuild it */
 }
 
@@ -2553,7 +2576,7 @@ int nt_set_str(NodeTable *nt, int id, const char *key, const char *val) {
   SpNode *nd = (SpNode *)node_at(nt, id);
   if (!nd) return 0;
   nt->version++; nt->edits++; nt_note_edited(nt, id);
-  if (nt_is_lvw_kind(nt_kind(nt, id))) nt->lvw_ver++;
+  if (nt_is_lvw_kind(nt_kind(nt, id))) nt_lvw_touch(nt, id);
   if (nt_is_const_ref_or_hdr_kind(nt_kind(nt, id))) nt->const_ver++;
   if (nt_is_lit_str_kind(nt_kind(nt, id))) nt->lit_str_ver++;
   nt_low_touch(nt, id);

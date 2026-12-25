@@ -16245,6 +16245,527 @@ int desugar_engine_branches(Compiler *c) {
   return changed;
 }
 
+/* ---- bare visibility words under a condition, or sent ----
+   A bare `private` in a class body holds for the defs after it, and the load record reads the words of a body in
+   the order they are written, whichever branch runs. Two passes leave it words it reads right:
+   - desugar_vis_section_words, ahead of the engine checks: `send(:private)` ahead of another statement is `private`,
+     `c && private` is `if c; private; end`, and a condition that literals and constants holding one fix (`EV == 5 ?
+     private : public`) is settled as an engine check is, whose live branch desugar_engine_branches splices into the body;
+   - desugar_vis_section_conds, after them: for a condition the run decides, each word writes its number to a local
+     of the body, and each def up to the body's next unconditional word is followed by named words under it
+     (`private :m if __vissec == 2`), whose visibility the method's cells carry. */
+
+/* The bare visibility word node id is (BVIS_*), else 0 */
+static int vsec_word(const NodeTable *nt, int id) {
+  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+         nt_ref(nt, id, "block") < 0 ? visibility_of_name(nt_str(nt, id, "name")) : 0;
+}
+/* Does block blk of call `call` run as the body of a class: a class_eval's, a class builder's? */
+static int vsec_block_is_body(const NodeTable *nt, int call, int blk) {
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode) return 0;
+  if (class_eval_block(nt, call) == blk) return 1;
+  int rv = nt_ref(nt, call, "receiver");
+  const char *rn = rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode ? nt_str(nt, rv, "name") : NULL, *cn = nt_str(nt, call, "name");
+  return rn && cn && ((sp_streq(cn, "new") && (sp_streq(rn, "Class") || sp_streq(rn, "Module") || sp_streq(rn, "Struct"))) ||
+                      (sp_streq(cn, "define") && sp_streq(rn, "Data")));
+}
+/* The class, module or block whose body node id runs in, no def, lambda or other block between; -1 for none */
+static int vsec_frame(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_module_body_kind(k)) return p;
+    if (k == NK_BlockNode) return vsec_block_is_body(nt, par[p], p) ? p : -1;
+    if (k == NK_DefNode || k == NK_LambdaNode) return -1;
+  }
+  return -1;
+}
+/* Does a statement of body f follow node id, or a loop around id run it ahead of one? A word with none after it opens
+   no section. */
+static int vsec_followed(const NodeTable *nt, const int *par, int id, int f) {
+  for (int p = par[id]; p >= 0 && id != f; id = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    int n = 0; const int *st = k == NK_StatementsNode ? nt_arr(nt, p, "body", &n) : NULL;
+    if ((n > 0 && st[n - 1] != id) || k == NK_WhileNode || k == NK_UntilNode || k == NK_BeginNode || k == NK_RescueNode) return 1;
+  }
+  return 0;
+}
+/* The names a pass here asks of the program's own methods: a class that has one of its own runs that. (Not an instance
+   method of a class, `def send(data)`, which no class object finds, but for one of Object, Module and the like.) */
+enum { VSEC_OWN_SEND = 1, VSEC_OWN_WORD = 2 };
+static int vsec_own_names(NodeTable *nt) {
+  const int *par = nt_parents(nt);
+  int own = 0;
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *n = NULL;
+    if (k == NK_DefNode) n = nt_str(nt, id, "name");
+    else if (k == NK_AliasMethodNode && nt_ref(nt, id, "new_name") >= 0) n = nt_str(nt, nt_ref(nt, id, "new_name"), "value");
+    int kind = !n ? 0 : is_send_family(n) ? VSEC_OWN_SEND
+             : visibility_of_name(n) || is_attr_name(n) || is_define_method_name(n) ? VSEC_OWN_WORD : 0;
+    if (!kind || (own & kind)) continue;
+    int f = par[id];
+    while (f >= 0 && !nt_is_module_body_kind(nt_kind(nt, f))) f = par[f];
+    const char *cn = f >= 0 && nt_kind(nt, f) == NK_ClassNode && (k != NK_DefNode || nt_ref(nt, id, "receiver") < 0)
+                   ? class_def_name(nt, f) : NULL;
+    if (!cn || sp_streq(cn, "Object") || sp_streq(cn, "BasicObject") || sp_streq(cn, "Module") || sp_streq(cn, "Class"))
+      own |= kind;
+  }
+  return own;
+}
+
+/* What the conditions are read with, made when the first one is asked: every constant the program writes, with its
+   write where there is one alone, and each statement's place in its list */
+typedef struct {
+  NodeTable *nt;
+  const int *par;
+  int n0, ready, unsure;   /* unsure: a const_set or remove_const may write any of them */
+  PreNtCtx pctx;
+  ANameHash names;
+  int *node, nnode, cnode;   /* by the index of a name: its one write, -1 for more */
+  int *place;
+} VsecCtx;
+static void vsec_ctx_make(VsecCtx *x) {
+  NodeTable *nt = x->nt;
+  x->ready = 1;
+  pre_nt_scan_ctx(nt, x->n0, &x->pctx);
+  x->place = sp_xcalloc((size_t)x->n0, sizeof(int));
+  for (int id = 0; id < x->n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_StatementsNode) {
+      int n = 0; const int *st = nt_arr(nt, id, "body", &n);
+      for (int i = 0; i < n; i++) if (st[i] >= 0 && st[i] < x->n0) x->place[st[i]] = i;
+      continue;
+    }
+    if (k == NK_CallNode) {
+      const char *cn = nt_str(nt, id, "name");
+      if (cn && (is_remove_const_name(cn) || sp_streq(cn, "const_set"))) x->unsure = 1;
+    }
+    else if (k == NK_SymbolNode) {   /* (`send(:const_set, ...)`) */
+      const char *v = nt_str(nt, id, "value");
+      if (v && (is_remove_const_name(v) || sp_streq(v, "const_set"))) x->unsure = 1;
+    }
+    const char *wn = engine_written(nt, id);
+    if (!wn) continue;
+    int at = anh_find(&x->names, wn);
+    if (at < 0) {
+      anh_add(&x->names, wn);
+      at = anh_find(&x->names, wn);
+      if (at >= x->cnode) x->node = sp_xrealloc(x->node, sizeof(int) * (size_t)(x->cnode = 2 * at + 16));
+      while (x->nnode <= at) x->node[x->nnode++] = -1;
+      x->node[at] = id;
+    }
+    else x->node[at] = -1;
+  }
+}
+static void vsec_ctx_free(VsecCtx *x) {
+  if (!x->ready) return;
+  free(x->pctx.def_shadowed);
+  free((void *)x->pctx.match_hot);
+  anh_free(&x->names);
+  free(x->node); free(x->place);
+}
+/* The value a constant read finds: the one write of its name, a literal's, that a list around the read runs ahead of
+   it, at a file's top level or in a class or module body; -1 where that is not sure. */
+static int vsec_const_value(VsecCtx *x, int id) {
+  const NodeTable *nt = x->nt;
+  int at = x->unsure ? -1 : anh_find(&x->names, nt_str(nt, id, "name")), w = at >= 0 ? x->node[at] : -1;
+  if (w < 0 || nt_kind(nt, w) != NK_ConstantWriteNode) return -1;
+  int list = x->par[w], own = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? x->par[list] : -1;
+  NodeKind ok = own >= 0 ? nt_kind(nt, own) : NK_NONE;
+  if (ok != NK_ProgramNode && !nt_is_class_or_mod_kind(ok)) return -1;
+  int cls = -1, s = id;
+  for (; s >= 0 && x->par[s] != list; s = x->par[s])
+    if (cls < 0 && nt_is_module_body_kind(nt_kind(nt, s))) cls = s;
+  if (s < 0 || x->place[s] <= x->place[w]) return -1;
+  /* (a constant of Object's comes after those of the class's ancestors, which only a class of the program's is known
+     not to have) */
+  int sup = cls >= 0 && ok == NK_ProgramNode && nt_kind(nt, cls) == NK_ClassNode ? nt_ref(nt, cls, "superclass") : -1;
+  if (sup >= 0 && (nt_kind(nt, sup) != NK_ConstantReadNode || anh_find(&x->names, nt_str(nt, sup, "name")) < 0)) return -1;
+  int v = nt_ref(nt, w, "value");
+  if (v >= 0 && nt_kind(nt, v) == NK_CallNode && sp_streq(nt_str(nt, v, "name"), "freeze") && nt_ref(nt, v, "receiver") >= 0 &&
+      nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0)
+    v = nt_ref(nt, v, "receiver");
+  return v;
+}
+/* The value of condition id where literals and such constants fix it: 1, and the value in *out */
+static int vsec_eval(VsecCtx *x, int id, Mv *out, int depth) {
+  NodeTable *nt = x->nt;
+  if (id < 0 || depth > 64) return 0;
+  switch (nt_kind(nt, id)) {
+    case NK_TrueNode: *out = (Mv){ .k = MV_TRUE }; return 1;
+    case NK_FalseNode: *out = (Mv){ .k = MV_FALSE }; return 1;
+    case NK_NilNode: *out = mv_nil(); return 1;
+    case NK_IntegerNode:
+      if (nt_str(nt, id, "bigval")) return 0;
+      *out = (Mv){ .k = MV_INT, .i = nt_int(nt, id, "value", 0) };
+      return 1;
+    case NK_StringNode: case NK_SymbolNode: {
+      int sym = nt_kind(nt, id) == NK_SymbolNode;
+      const char *s = nt_str(nt, id, sym ? "value" : "content");
+      if (!s || nt_str_len(nt, id, sym ? "value" : "content") != strlen(s)) return 0;
+      *out = (Mv){ .k = sym ? MV_SYM : MV_STR, .s = (char *)s, .slen = strlen(s) };
+      return 1;
+    }
+    case NK_ConstantReadNode: {
+      int v = vsec_const_value(x, id);
+      NodeKind vk = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+      return (vk == NK_TrueNode || vk == NK_FalseNode || vk == NK_NilNode || vk == NK_IntegerNode || vk == NK_StringNode ||
+              vk == NK_SymbolNode) && vsec_eval(x, v, out, depth + 1);
+    }
+    case NK_ParenthesesNode: {
+      int body = nt_ref(nt, id, "body"), n = 0;
+      const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+      return n == 1 && vsec_eval(x, b[0], out, depth + 1);
+    }
+    case NK_AndNode: case NK_OrNode:
+      if (!vsec_eval(x, nt_ref(nt, id, "left"), out, depth + 1)) return 0;
+      return mv_truthy(*out) == (nt_kind(nt, id) == NK_OrNode) || vsec_eval(x, nt_ref(nt, id, "right"), out, depth + 1);
+    case NK_CallNode: {
+      const char *op = nt_str(nt, id, "name");
+      int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+      Mv l, r;
+      if (!op || nt_ref(nt, id, "block") >= 0 || nt_ref(nt, id, "receiver") < 0 || ac > 1 || x->pctx.core_ops_reopened ||
+          x->pctx.core_mixed || !vsec_eval(x, nt_ref(nt, id, "receiver"), &l, depth + 1)) return 0;
+      if (!ac) {
+        if (!sp_streq(op, "!")) return 0;
+        *out = (Mv){ .k = mv_truthy(l) ? MV_FALSE : MV_TRUE };
+        return 1;
+      }
+      if (!vsec_eval(x, av[0], &r, depth + 1)) return 0;
+      int eq = sp_streq(op, "=="), ne = sp_streq(op, "!="), same = l.k == r.k, cmp = 0, t;
+      if (same && l.k == MV_INT) cmp = l.i < r.i ? -1 : l.i > r.i;
+      else if (same && (l.k == MV_STR || l.k == MV_SYM)) cmp = strcmp(l.s, r.s);
+      if (eq || ne) t = (same && !cmp) == eq;
+      else if (!same || (l.k != MV_INT && l.k != MV_STR)) return 0;
+      else if (sp_streq(op, "<")) t = cmp < 0;
+      else if (sp_streq(op, "<=")) t = cmp <= 0;
+      else if (sp_streq(op, ">")) t = cmp > 0;
+      else if (sp_streq(op, ">=")) t = cmp >= 0;
+      else return 0;
+      *out = (Mv){ .k = t ? MV_TRUE : MV_FALSE };
+      return 1;
+    }
+    default: return 0;
+  }
+}
+/* Is a bare name in the body of a class below BasicObject, where Object's constants are not found? */
+static int vsec_in_basic_object(const NodeTable *nt, const int *par, int id) {
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    int sup = nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "superclass") : -1;
+    const char *sn = sup >= 0 ? pre_nt_const_name((NodeTable *)nt, sup, 1) : NULL;
+    if (sn && sp_streq(sn, "BasicObject")) return 1;
+  }
+  return 0;
+}
+int desugar_vis_section_words(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, own = -1, changed = 0;
+  VsecCtx x = { .nt = nt, .n0 = n0 };
+  const int *par = NULL;
+  int *conds = NULL, nc = 0, cc = 0;
+  for (int id = 0; id < n0; id++) {
+    int skip = 0, ac = 0, sent = 0;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    if (!vsec_word(nt, id)) {
+      if (!is_send_family(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+      const char *w = vis_word_call(nt, id, &skip);
+      nt_call_args(nt, id, &ac);
+      int rv = nt_ref(nt, id, "receiver");
+      if (!w || skip != 1 || ac != 1 || !visibility_of_name(w) || (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)) continue;
+      sent = visibility_of_name(w);
+    }
+    if (!par) {   /* (the edits below move no node the map is asked of) */
+      const int *p0 = nt_parents(nt);
+      int *p = sp_xmalloc(sizeof(int) * (size_t)n0);
+      memcpy(p, p0, sizeof(int) * (size_t)n0);
+      x.par = par = p;
+    }
+    int f = vsec_frame(nt, par, id);
+    if (f < 0 || (sent && !vsec_followed(nt, par, id, f))) continue;
+    if (sent) {
+      if (own < 0) own = vsec_own_names(nt);
+      /* (a class has no module_function: the send raises NoMethodError, a bare word NameError) */
+      if ((own & VSEC_OWN_SEND) || (sent == BVIS_MODULE_FUNCTION && nt_kind(nt, f) != NK_ModuleNode)) continue;
+      const char *w = nt_name_hold(nt, vis_word_call(nt, id, NULL));
+      nt_node_set_ref(nt, id, "arguments", -1);
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_str(nt, id, "name", w);
+      changed = 1;
+    }
+    /* `c && private`, `c and private` as a statement ahead of another: `if c; private; end` */
+    int e = id;
+    while (par[e] >= 0 && (nt_kind(nt, par[e]) == NK_ParenthesesNode ||
+                           (nt_kind(nt, par[e]) == NK_StatementsNode && par[par[e]] >= 0 && nt_kind(nt, par[par[e]]) == NK_ParenthesesNode)))
+      e = par[e];
+    int op = par[e], list = op >= 0 && nt_is_logical_op_kind(nt_kind(nt, op)) && nt_ref(nt, op, "right") == e ? par[op] : -1;
+    if (list >= 0 && nt_kind(nt, list) == NK_StatementsNode && par[list] == f) {
+      int n = 0; const int *st = nt_arr(nt, list, "body", &n);
+      if (n > 0 && st[n - 1] != op) {
+        int or = nt_kind(nt, op) == NK_OrNode, pred = nt_ref(nt, op, "left");
+        nt_node_reset_keep_loc(nt, op, or ? "UnlessNode" : "IfNode");
+        nt_node_set_ref(nt, op, "predicate", pred);
+        int body = ast_stmts(nt, &e, 1);
+        nt_copy_loc(nt, body, e);
+        nt_node_set_ref(nt, op, "statements", body);
+        changed = 1;
+      }
+    }
+    for (int p = par[id]; p >= 0 && p != f; p = par[p])
+      if (nt_is_cond_kind(nt_kind(nt, p))) {
+        if (nc == cc) conds = sp_xrealloc(conds, sizeof(int) * (size_t)(cc = cc ? 2 * cc : 16));
+        conds[nc++] = p;
+      }
+  }
+  for (int i = 0; i < nc; i++) {
+    int id = conds[i], pred = nt_ref(nt, id, "predicate");
+    if (pred < 0 || nt_pass_flag(nt, pred, NT_PF_ENGINE_CHECK) > 0) continue;
+    if (!x.ready) vsec_ctx_make(&x);
+    Mv v;
+    if (vsec_in_basic_object(nt, par, id) || !vsec_eval(&x, pred, &v, 0)) continue;
+    int truth = mv_truthy(v), nr = nt_num_refs(nt, pred);
+    pre_nt_record_dead_locals(nt, id, pred);
+    for (int j = 0; j < nr; j++) engine_blank(nt, nt_ref_at(nt, pred, j));
+    nt_node_reset(nt, pred, truth ? "TrueNode" : "FalseNode");
+    nt_pass_flag_set(nt, pred, NT_PF_ENGINE_CHECK);
+    changed = 1;
+  }
+  vsec_ctx_free(&x);
+  free(conds);
+  free((void *)par);
+  if (nt->count > n0) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* What statement `id` of a body holds for desugar_vis_section_conds: words under a condition (*word the last one's
+   visibility), and in *bad whether it may also define a method in the section, or holds a word it does not lower. at:
+   where id stands (VSEC_*); blk: in an iterator's block, whose words are not the body's. */
+enum { VSEC_PLAIN, VSEC_COND, VSEC_VALUE };   /* runs with the body; under a condition; where its value is read */
+static void vsec_scan(const NodeTable *nt, int id, int is_class, int at, int blk, int *word, int *bad) {
+  if (id < 0 || *bad) return;
+  NodeKind k = nt_kind(nt, id);
+  if (nt_is_module_body_kind(k) || k == NK_LambdaNode) return;
+  if (k == NK_DefNode) { if (nt_ref(nt, id, "receiver") < 0) *bad = 1; return; }
+  if (k == NK_CallNode) {
+    int v = vsec_word(nt, id), used = 0, rv = nt_ref(nt, id, "receiver"), b = nt_ref(nt, id, "block");
+    const char *sn = call_sent_name(nt, id, &used);
+    if (v == BVIS_MODULE_FUNCTION && is_class) return;   /* (raises, and opens no section) */
+    if (v) {
+      if (blk) return;
+      if (at != VSEC_COND || v == BVIS_MODULE_FUNCTION) *bad = 1;
+      *word = v;
+      return;
+    }
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      if (visibility_of_name(sn)) return;   /* (`private def m`: the word's own) */
+      if (sn && (is_attr_name(sn) || is_define_method_name(sn) || sp_streq(sn, "eval"))) { *bad = 1; return; }
+    }
+    if (b >= 0 && nt_kind(nt, b) == NK_BlockNode) {
+      if (vsec_block_is_body(nt, id, b)) return;
+      vsec_scan(nt, nt_ref(nt, b, "body"), is_class, VSEC_COND, 1, word, bad);
+      vsec_scan(nt, rv, is_class, VSEC_VALUE, blk, word, bad);
+      vsec_scan(nt, nt_ref(nt, id, "arguments"), is_class, VSEC_VALUE, blk, word, bad);
+      return;
+    }
+  }
+  int in = at == VSEC_VALUE ? VSEC_VALUE : VSEC_COND;
+  if (nt_is_cond_kind(k)) {   /* (in the order written) */
+    vsec_scan(nt, nt_ref(nt, id, "predicate"), is_class, VSEC_VALUE, blk, word, bad);
+    vsec_scan(nt, nt_ref(nt, id, "statements"), is_class, in, blk, word, bad);
+    vsec_scan(nt, nt_ref(nt, id, k == NK_IfNode ? "subsequent" : "else_clause"), is_class, in, blk, word, bad);
+    return;
+  }
+  if (nt_is_logical_op_kind(k)) {
+    vsec_scan(nt, nt_ref(nt, id, "left"), is_class, VSEC_VALUE, blk, word, bad);
+    vsec_scan(nt, nt_ref(nt, id, "right"), is_class, in, blk, word, bad);
+    return;
+  }
+  switch (k) {
+    case NK_StatementsNode: case NK_ParenthesesNode: in = at; break;
+    case NK_BeginNode: if (nt_ref(nt, id, "rescue_clause") < 0) in = at; break;
+    case NK_ElseNode: case NK_CaseNode: case NK_WhenNode: case NK_RescueNode: case NK_RescueModifierNode:
+    case NK_WhileNode: case NK_UntilNode: break;
+    default: in = VSEC_VALUE; break;
+  }
+  { int _ch; for (NtChildIter _ci = nt_children(nt, id); nt_child_next(nt, &_ci, &_ch); ) vsec_scan(nt, _ch, is_class, in, blk, word, bad); }
+}
+/* The section words of a statement vsec_scan passed, each a write of its number to local `var`; their set, by bit */
+static int vsec_lower_words(NodeTable *nt, int id, const char *var) {
+  NodeKind k = nt_kind(nt, id);
+  if (id < 0 || nt_is_module_body_kind(k) || k == NK_LambdaNode || k == NK_DefNode || k == NK_BlockNode) return 0;
+  int v = vsec_word(nt, id), set = 0;
+  if (v == BVIS_MODULE_FUNCTION) return 0;
+  if (v) {
+    nt_node_reset_keep_loc(nt, id, "LocalVariableWriteNode");
+    nt_node_set_str(nt, id, "name", var);
+    nt_node_set_int(nt, id, "depth", 0);
+    int n = nt_new_int(nt, v);
+    nt_copy_loc(nt, n, id);
+    nt_node_set_ref(nt, id, "value", n);
+    return 1 << v;
+  }
+  int nch = 0, cch = 0, *ch = NULL, one;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &one); ) {   /* (the writes add nodes) */
+    if (nch == cch) ch = sp_xrealloc(ch, sizeof(int) * (size_t)(cch = cch ? 2 * cch : 8));
+    ch[nch++] = one;
+  }
+  for (int i = 0; i < nch; i++) set |= vsec_lower_words(nt, ch[i], var);
+  free(ch);
+  return set;
+}
+typedef struct { int *v, n, cap; } VsecList;
+static void vsec_push(VsecList *l, int id) {
+  if (l->n == l->cap) l->v = sp_xrealloc(l->v, sizeof(int) * (size_t)(l->cap = l->cap ? 2 * l->cap : 16));
+  l->v[l->n++] = id;
+}
+/* `<word> :name if var == <word's number>` after a def at `like` */
+static void vsec_push_word(NodeTable *nt, VsecList *out, int like, const char *var, int v, const char *name) {
+  int base = nt->count, sym = ast_sym(nt, name), num = nt_new_int(nt, v), ifn = nt_new_node(nt, "IfNode");
+  int w = ast_call_args(nt, -1, v == BVIS_PRIVATE ? "private" : v == BVIS_PROTECTED ? "protected" : "public", &sym, 1);
+  int eq = ast_call_args(nt, ast_lvar_read(nt, var), "==", &num, 1);
+  nt_mark_builtin_call(nt, eq);
+  nt_node_set_ref(nt, ifn, "predicate", eq);
+  nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &w, 1));
+  for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, like);
+  vsec_push(out, ifn);
+}
+/* What a section makes of a direct statement of the body: a def or define_method of a literal name (1, *name), an attr
+   of literal names (2), an alias (3, *name the new one), nothing for vsec_scan to find (0) */
+static int vsec_def_form(const NodeTable *nt, int st, const char **name) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, st, "new_name");
+    *name = nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+    return *name ? 3 : 0;
+  }
+  if (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0) { *name = nt_str(nt, st, "name"); return *name != NULL; }
+  const char *cn = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  int ac = 0; const int *av = cn ? nt_call_args(nt, st, &ac) : NULL;
+  if (!cn || ac < 1) return 0;
+  if (is_alias_method_name(cn)) { *name = ac == 2 ? vis_arg_name(nt, av[0]) : NULL; return *name ? 3 : 0; }
+  if (is_define_method_name(cn)) { *name = vis_arg_name(nt, av[0]); return *name != NULL; }
+  if (!is_attr_name(cn) || nt_ref(nt, st, "block") >= 0) return 0;
+  for (int i = 0; i < ac; i++) if (!vis_arg_name(nt, av[i])) return 0;
+  return 2;
+}
+/* The name alias statement st takes its method from; NULL for one that is no literal */
+static const char *vsec_alias_old(const NodeTable *nt, int st) {
+  int ac = 0, on = nt_kind(nt, st) == NK_AliasMethodNode ? nt_ref(nt, st, "old_name") : -1;
+  if (on < 0 && nt_kind(nt, st) == NK_CallNode) { const int *av = nt_call_args(nt, st, &ac); on = ac == 2 ? av[1] : -1; }
+  return on >= 0 ? vis_arg_name(nt, on) : NULL;
+}
+static int vsec_body(Compiler *c, int body, int is_class, int *own) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n = 0; const int *st0 = nt_arr(nt, body, "body", &n);
+  int any = 0;
+  for (int i = 0; i + 1 < n && !any; i++) {
+    int word = 0, bad = 0;
+    const char *nm;
+    if (vsec_word(nt, st0[i]) || vsec_def_form(nt, st0[i], &nm)) continue;
+    vsec_scan(nt, st0[i], is_class, VSEC_PLAIN, 0, &word, &bad);
+    any = word && !bad;
+  }
+  if (!any) return 0;
+  if (*own < 0) *own = vsec_own_names(nt);
+  if (*own & VSEC_OWN_WORD) return 0;
+  int *st = sp_xmalloc(sizeof(int) * (size_t)n), changed = 0;
+  memcpy(st, st0, sizeof(int) * (size_t)n);
+  VsecList out = {0};
+  int sec = BVIS_PUBLIC;
+  for (int i = 0; i < n; ) {
+    /* st[i..e): the statements up to the next unconditional word */
+    int e = i, first = -1, bad = 0, defs = 0;
+    for (; e < n && !vsec_word(nt, st[e]); e++) {
+      const char *nm;
+      int word = 0;
+      if (vsec_def_form(nt, st[e], &nm)) { defs |= first >= 0; continue; }
+      vsec_scan(nt, st[e], is_class, VSEC_PLAIN, 0, &word, &bad);
+      if (word && first < 0) { first = e; if (bad) break; }
+      if (first < 0) bad = 0;   /* (a def ahead of the first conditional word has the section it is written in) */
+    }
+    while (e < n && !vsec_word(nt, st[e])) e++;
+    if (first < 0 || bad || !defs || sec == BVIS_MODULE_FUNCTION) {
+      for (; i < e; i++) vsec_push(&out, st[i]);
+    }
+    else {
+      char var[128];
+      snprintf(var, sizeof var, "__vissec_%s", comp_node_tag(c, st[first]));
+      for (; i < first; i++) vsec_push(&out, st[i]);
+      ANameHash made = {0};   /* (the methods made since the last word: an alias of one has its visibility) */
+      int w0 = ast_lvar_write(nt, var, nt_new_int(nt, sec)), set = 1 << sec, last = sec;
+      nt_copy_loc(nt, w0, st[first]);
+      nt_copy_loc(nt, nt_ref(nt, w0, "value"), st[first]);
+      vsec_push(&out, w0);
+      for (; i < e; i++) {
+        const char *nm = NULL;
+        int form = vsec_def_form(nt, st[i], &nm), word = 0, b2 = 0, ac = 0;
+        if (!form) {
+          vsec_scan(nt, st[i], is_class, VSEC_PLAIN, 0, &word, &b2);
+          if (word && i < n - 1) { set |= vsec_lower_words(nt, st[i], var); last = word; anh_free(&made); memset(&made, 0, sizeof made); }
+          vsec_push(&out, st[i]);
+          continue;
+        }
+        if (form == 3) {
+          const char *old = vsec_alias_old(nt, st[i]);
+          if (!old || !anh_has(&made, old)) { vsec_push(&out, st[i]); continue; }
+        }
+        /* an attr as the defs it makes, whose visibility the cells hold */
+        const char *names[2] = { NULL, NULL };
+        const char *cn = form == 2 ? nt_str(nt, st[i], "name") : NULL;
+        int rd = cn && (is_attr_decl_reader(cn) || sp_streq(cn, "attr")), wr = cn && is_attr_decl_writer(cn);
+        if (form == 2) nt_call_args(nt, st[i], &ac); else ac = 1;
+        for (int a = 0; a < ac; a++) {
+          names[0] = names[1] = NULL;
+          if (form != 2) { vsec_push(&out, st[i]); names[0] = nt_name_hold(nt, nm); }
+          else {
+            int an = 0;
+            const char *base = nt_name_hold(nt, vis_arg_name(nt, nt_call_args(nt, st[i], &an)[a]));
+            for (int q = 0; q < 2; q++) {
+              if (!(q ? wr : rd)) continue;
+              int d = attr_as_def(nt, st[i], base, q);
+              if (d < 0) continue;
+              names[q] = nt_name_hold(nt, nt_str(nt, d, "name"));
+              vsec_push(&out, d);
+            }
+          }
+          /* (the reflection lists read a method's last word: the one the body's last word says) */
+          for (int q = 0; q < 2; q++) {
+            if (!names[q] || is_implicitly_private_name(names[q])) continue;
+            anh_add(&made, names[q]);
+            for (int v = BVIS_MODULE_FUNCTION + 1; v < 8; v++)
+              if ((set & (1 << v)) && v != last && v != sec) vsec_push_word(nt, &out, st[i], var, v, names[q]);
+            if (set != 1 << last) vsec_push_word(nt, &out, st[i], var, last, names[q]);
+          }
+        }
+      }
+      anh_free(&made);
+      changed = 1;
+    }
+    if (e < n) { sec = vsec_word(nt, st[e]); if (sec == BVIS_MODULE_FUNCTION && is_class) sec = BVIS_PUBLIC; vsec_push(&out, st[e]); }
+    i = e + 1;
+  }
+  if (changed) nt_node_set_arr(nt, body, "body", out.v, out.n);
+  free(out.v); free(st);
+  return changed;
+}
+int desugar_vis_section_conds(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0, own = -1, words = 0;
+  for (int id = 0; id < n0 && !words; id++) words = vsec_word(nt, id) != 0;
+  if (!words) return 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int body = -1, is_class = k == NK_ClassNode || k == NK_SingletonClassNode;
+    if (nt_is_module_body_kind(k)) body = nt_ref(nt, id, "body");
+    else if (k == NK_CallNode) {
+      int b = nt_ref(nt, id, "block");
+      if (b >= 0 && nt_kind(nt, b) == NK_BlockNode && vsec_block_is_body(nt, id, b)) body = nt_ref(nt, b, "body");
+    }
+    if (body >= 0 && nt_kind(nt, body) == NK_StatementsNode) changed |= vsec_body(c, body, is_class, &own);
+  }
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* `recv.send(name_expr, args)` with a NON-literal name and an explicit receiver:
    lower it to a static dispatch over the method names that appear as symbol
    literals in the program. For each candidate name `m` we synthesize an ordinary

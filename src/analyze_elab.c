@@ -6255,6 +6255,12 @@ static int lr_body_def_word(Compiler *c, const int *par, int n, int d) {
   int v = wn ? visibility_of_name(wn) : 0;
   return v != BVIS_PUBLIC ? v : 0;
 }
+/* Is frame the body of a class or a singleton class, which has no module_function? The word raises NameError there and
+   the visibility of the defs after it stays (`module_function if false`, or one a rescue takes). */
+static int lr_frame_no_mf(const NodeTable *nt, int frame) {
+  NodeKind k = frame >= 0 ? nt_kind(nt, frame) : NK_NONE;
+  return k == NK_ClassNode || k == NK_SingletonClassNode;
+}
 /* The visibility def node d, which a body around it makes (lr_body_around),
    has where it runs (BVIS_*): a visibility word's that takes it
    (lr_body_def_word), else for a def with no receiver the last bare word
@@ -6282,7 +6288,7 @@ static int lr_body_def_vis(Compiler *c, const int *par, int n, int d, int sg) {
                       ? nt_arr(nt, l, "body", &m) : NULL;
   for (int i = 0; nt_ref(nt, d, "receiver") < 0 && i < m && st[i] != s; i++) {
     int v = lr_section_word(nt, st[i]);
-    if (v) sec = v;
+    if (v && !(v == BVIS_MODULE_FUNCTION && lr_frame_no_mf(nt, f))) sec = v;
   }
   return sec;
 }
@@ -9903,6 +9909,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   }
   if (!nested && nm && (bvis || is_method_naming_call(nm) || mix)) lr_form_runs(x, node, cls, sg, may);
   if (bvis && !ac && self && cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node))) return;
+  if (bvis == BVIS_MODULE_FUNCTION && !ac && self && lr_frame_no_mf(nt, fnode)) return;
   if (bvis && !ac && self) {
     /* the frame's visibility from here on: kept by the frame's node, so
        also in a body whose class the record does not know */

@@ -1208,8 +1208,16 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
      sibling is) */
   { TyKind at = repr_as_ty(c, nd);
     int nd1 = nt_paren_single(nt, nd);
+    /* (a tap of one, `stop.tap { }`, answers its receiver: no value either, whose boxed nil is never reached) */
+    int tapped = 0;
+    while (nd1 >= 0 && nt_kind(nt, nd1) == NK_CallNode && nt_ref(nt, nd1, "receiver") >= 0 &&
+           nt_kind(nt, nt_ref(nt, nd1, "block")) == NK_BlockNode && is_tap_name(nt_str(nt, nd1, "name")) &&
+           !user_defines_or_reads(c, "tap")) {
+      nd1 = nt_paren_single(nt, nt_ref(nt, nd1, "receiver"));
+      tapped = 1;
+    }
     int no_val = nd1 >= 0 && nt_kind(nt, nd1) == NK_CallNode && call_answers_no_value(c, nd1) &&
-                 (at == TY_STRING || at == TY_UNKNOWN) && res != TY_STRING;
+                 (at == TY_STRING || at == TY_UNKNOWN || (tapped && at == TY_POLY)) && (res != TY_STRING || tapped);
     if ((ty_is_nil_or_void(at) || no_val || yield_hands_no_value(c, nd)) && !ty_is_untyped(res) &&
         !ty_is_nil_or_void(res)) {
       Buf ab; memset(&ab, 0, sizeof ab);

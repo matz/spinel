@@ -6494,6 +6494,37 @@ sp_Enumerator *sp_loop_enum(void) {
   e->size = sp_box_float(1.0 / 0.0);   /* loop.size is Infinity */
   return e;
 }
+/* What a StopIteration that reached a pull walk over `run` does: 0, it is the program's, to raise; 1, it ends the walk;
+   2, the walk goes on. One its own pull raised (`pulling`) ends it, but for one a program's generator raised in its
+   body. One the block raised, Kernel#loop rescues. A program's generator gets it where it yielded, as the block runs
+   there in CRuby: it can rescue it and finish, or yield again. */
+int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj) {
+  if (pulling) return !walk->gen || walk->gen == sp_enum_direct_generate || walk->gen_finished;
+  sp_Enumerator *run = walk;
+  sp_Fiber *fiber = walk->fib;
+  while (run && run->gen == sp_enum_direct_generate) {
+    const sp_EnumDerivedRun *d = (const sp_EnumDerivedRun *)run->gen_cap;
+    /* (each_slice yields the group it holds once more after its source ends, so there it is raised) */
+    if (d->direct.pull != sp_enum_with_index_pull && d->direct.pull != sp_enum_entries_pull &&
+        d->direct.pull != sp_enum_with_object_pull && !(d->direct.pull == sp_enum_regroup_pull && d->cons)) return 0;
+    fiber = d->fiber;
+    run = d->walk ? d->walk : d->source;
+  }
+  if (!run || !run->gen) return 0;
+  if (sp_enum_reenum_base(run)->gen == sp_loop_gen) return 1;
+  if (!fiber || !sp_Fiber_alive(fiber)) return 0;
+  SP_GC_ROOT(walk); SP_GC_ROOT(fiber);
+  sp_RbVal v = sp_Fiber_raise(fiber, cls, msg, obj);
+  SP_GC_ROOT_RBVAL(v);
+  sp_gc_wb(walk);
+  if (!sp_Fiber_alive(fiber)) {
+    if (run == walk) { walk->gen_finished = TRUE; walk->gen_result = v; }
+    return 1;
+  }
+  if (run != walk) return 0;
+  walk->peeked = TRUE; walk->peek_val = v;
+  return 2;
+}
 
 /* IO codepoints, bytes, chars and lines are read when the Enumerator is
    walked, retaining its source. */

@@ -10987,6 +10987,13 @@ static void si_facts(Compiler *c) {
     int body = si_kept_body(c, f, id);
     if (body >= 0 && si_walk(c, f, -1, body, 0)) f->all = 1;
   }
+  /* a walk over an Enumerator raises its block's StopIteration where the generator yielded, inside any loop there */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
+    if (f->all) return;
+    if (r >= 0 && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && comp_ntype(c, r) == TY_ENUMERATOR &&
+        si_walk(c, f, -1, nt_ref(nt, blk, "body"), 0)) f->all = 1;
+  }
 }
 
 /* See analyze.h. */

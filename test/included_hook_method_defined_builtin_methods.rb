@@ -89,3 +89,14 @@ module MinByMix
 end
 class MinByHash < Hash; include MinByMix; end
 p MinByHash.ancestors.include?(MinByImpl)
+# A module prepended into String stands on no Array subclass's lookup path.
+module HideStrEach; private def each(*) = super; end
+class String; prepend HideStrEach; end
+module ArrEachImpl; def each = "impl"; end
+module ArrEachMix
+  def self.included(k)
+    k.include ArrEachImpl unless k.method_defined?(:each)
+  end
+end
+class ArrEach < Array; include ArrEachMix; end
+p ArrEach.ancestors.include?(ArrEachImpl)

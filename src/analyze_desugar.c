@@ -66997,6 +66997,35 @@ static int mo_program_owns(const Compiler *c, const NodeTable *nt, int n0, const
   return 0;
 }
 
+/* Does a `class Proc` alias one of Proc's own methods (`alias orig call`)?
+   The alias captures the builtin, which only class Proc's own table records:
+   a def folded into Object would leave the alias naming nothing, so such a
+   program's defs stay in class Proc, where the typed dispatch reaches them. */
+static int mo_proc_aliases_builtin(const NodeTable *nt, int n0) {
+  for (int m = 0; m < n0; m++) {
+    if (!class_def_is_class(nt, m)) continue;
+    int cp = nt_ref(nt, m, "constant_path");
+    if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
+    const char *cn = nt_str(nt, cp, "name");
+    if (!cn || !sp_streq(cn, "Proc")) continue;
+    int b = class_def_body(nt, m);
+    int bn = 0; const int *bs = b >= 0 ? nt_arr(nt, b, "body", &bn) : NULL;
+    for (int k = 0; k < bn; k++) {
+      int old = -1;
+      if (nt_kind(nt, bs[k]) == NK_AliasMethodNode) old = nt_ref(nt, bs[k], "old_name");
+      else if (nt_kind(nt, bs[k]) == NK_CallNode && nt_ref(nt, bs[k], "receiver") < 0 &&
+               sp_streq(nt_str(nt, bs[k], "name"), "alias_method")) {
+        int a = nt_ref(nt, bs[k], "arguments"), an = 0;
+        const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+        if (an == 2) old = av[1];
+      }
+      const char *on = old >= 0 ? nt_str(nt, old, "value") : NULL;
+      if (on && builtin_answers_ahead_of("Proc", on, "Object")) return 1;
+    }
+  }
+  return 0;
+}
+
 static const char *mo_guard_class(const char *cn) {
   /* Hash, Time and Range reopenings are modelled directly (a typed receiver
      dispatches to the reopening's own method, a boxed one through the
@@ -67346,6 +67375,11 @@ void mark_written_proc_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int opens = 0;
   NT_FOREACH_KIND(nt, NK_ClassNode, id) if (sp_streq(class_def_key(c, id) ? class_def_key(c, id) : "", "Proc")) opens = 1;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {   /* (`Proc.prepend(M)` gives Proc a method as a reopening does) */
+    int r = nt_ref(nt, id, "receiver");
+    if (r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && sp_streq(nt_str(nt, r, "name"), "Proc") &&
+        sp_streq(nt_str(nt, id, "name"), "prepend")) opens = 1;
+  }
   if (!opens) return;
   static const char *const sends[] = { "send", "__send__", "public_send", NULL };
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
@@ -67376,6 +67410,7 @@ int desugar_builtin_reopen_methods(Compiler *c) {
     const char *g = cn ? mo_guard_class(cn) : NULL;
     /* only a top-level class reopens the builtin */
     if (!g || !mo_def_is_toplevel(nt, m)) continue;
+    if (sp_streq(g, "Proc") && mo_proc_aliases_builtin(nt, n0)) continue;
     /* a program's own class of the name (with a superclass) is its own */
     if (class_def_super(nt, m) >= 0 || mo_program_owns(c, nt, n0, cn)) continue;
     int b = class_def_body(nt, m);
@@ -69887,7 +69922,7 @@ static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod
     if (!target) return NULL;
     /* a program class beside Object: Object's methods run with any value as self, and so reach its
        instances too, through the reflective setter that writes each class's own slot */
-    if (!rbself_builtin(target) && !sp_streq(target, "Object")) { others = 1; continue; }
+    if (!rbself_builtin(target) && !sp_streq(target, "Proc") && !sp_streq(target, "Object")) { others = 1; continue; }
     if (host && !sp_streq(host, target)) return NULL;
     host = target;
   }
@@ -70794,6 +70829,7 @@ int desugar_object_method_builtin_overrides(Compiler *c) {
       while (lo < hi) { int mid = lo + (hi - lo) / 2; if (strcmp(x.ovr[mid].name, mname) < 0) lo = mid + 1; else hi = mid; }
       for (int e = lo; e < x.novr && sp_streq(x.ovr[e].name, mname); e++) {
         const MoOvr *o = &x.ovr[e];
+        if (sp_streq(o->g, "Proc") && mo_proc_aliases_builtin(nt, n0)) continue;
         if (mo_dispatch_arm(o->g) && !mo_vis_changed(&x, o->cn, mname)) continue;
         char sig[1024];
         if (!mo_params_sig(nt, o->def, sig, sizeof sig) || strcmp(sig, osig) != 0 ||

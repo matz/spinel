@@ -5111,6 +5111,8 @@ int is_blk_param_call(Compiler *c, int node, int mi) {
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm || !is_call_alias(nm)) return 0;
+  /* (a redefined Proc#call, `[]` or `===` answers in its own type, not the block's) */
+  if (comp_proc_method_redefined(c, nm)) return 0;
   int recv = nt_ref(nt, node, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");

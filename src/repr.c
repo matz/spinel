@@ -340,7 +340,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     /* unary `+` hands an Integer / Float its operand: the operand's form */
     if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* a proc's result comes back boxed and is unboxed with its nil */
-    if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) return 1;
+    if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) {
+      /* (a method class Proc holds itself answers in that method's form) */
+      if (cplan_core_method(c, node, CORE_PROC, nm) < 0) return 1;
+    }
     /* `o.instance_eval { ... }` spliced over an object answers its body's
        last expression in that expression's form */
     TyKind iert = rt;
@@ -1287,7 +1290,7 @@ int repr_self_string_object(const Compiler *c, int scope) {
 
 static int repr_class_is_boxed_self(const Compiler *c, int cls_id) {
   if (cls_id < 0 || cls_id >= c->nclasses) return 0;
-  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
+  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH, CORE_PROC };
   for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
     if (cls_id == comp_core_class(c, cores[i])) return 1;
   /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */

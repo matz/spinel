@@ -1815,7 +1815,7 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          sp_streq(n, "Time") || sp_streq(n, "Range") ||
          sp_streq(n, "Array") || sp_streq(n, "Hash") ||
          sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
-         sp_streq(n, "MatchData") ||
+         sp_streq(n, "MatchData") || sp_streq(n, "Proc") ||
          /* (not one with an attribute reader: the runtime's struct has no field for it) */
          ((sp_streq(n, "Enumerator") || sp_streq(n, "Random")) && !c->classes[k].nreaders) ||
          /* an IO or socket reopening: its instances are the runtime's handles */
@@ -2450,6 +2450,10 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
         buf_printf(b, ") ? %d : ", eni);
       }
       if (rni >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANDOM) ? %d : ", tv, tv, rni); } }
+    /* a boxed proc, curried or not, is Proc's: its own reopening holds what a mixin, an alias or an
+       attr_* gave it (a `def` is Object's guarded method, and not here) */
+    { int pi = poly_key_reopen(c, CORE_PROC, pick_name);
+      if (pi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC || _t%d.cls_id == SP_BUILTIN_CURRY)) ? %d : ", tv, tv, tv, pi); } }
     /* a boxed array / hash of any element kind is its reopen's; the box's
        cls_id names the container kind, which the runtime's predicates read */
     if (ai >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) ? %d : ", tv, tv, ai); }
@@ -10024,6 +10028,11 @@ void emit_bm_abi_args(Buf *b, const char *rb, int abi, const char *sig, int fixe
    from where its def has run (the marks in "mo_proc_ran", an empty one for a def ahead of any call); a call made of a
    yield or of a `&x` runs the Proc itself. */
 static void emit_builtin_proc_test(Compiler *c, int id, const char *name, int tv, Buf *b) {
+  /* (a prepended module's `call` stands in class Proc itself and has no marks) */
+  if (sp_streq(name, "call") && nt_int(c->nt, id, "wr_call", 0) && cplan_core_method(c, -1, CORE_PROC, name) >= 0) {
+    buf_puts(b, "0");
+    return;
+  }
   int oc = comp_core_class(c, CORE_OBJECT);
   int mi = nt_int(c->nt, id, "wr_call", 0) && root_guard_marked(c, name) && root_guard_admits(c, oc, name, core_class_name(CORE_PROC))
          ? call_target(c, -1, oc, name, CT_OWN, NULL) : -1;
@@ -10279,14 +10288,14 @@ int emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
   return 1;
 }
 
-int emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa,
+int emit_poly_callable_spread_prearm(Compiler *c, int id, const char *name, int sa,
                                             const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, int st,
                                             const char *kwpos, int blk, int tv, int tr, TyKind ret, Buf *b) {
   if (!name || !is_call_or_yield(name)) return 0;
   g_cgp.needs_proc_poly_argslot = 1;
   int ta = ++g_tmp;
-  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == SP_BUILTIN_PROC"
-                " || _t%d.cls_id == SP_BUILTIN_CURRY", tv, tv, tv);
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && (", tv);
+  emit_builtin_proc_test(c, id, name, tv, b);
   if (is_call_alias(name)) buf_printf(b, " || _t%d.cls_id == SP_BUILTIN_METHOD", tv);
   buf_printf(b, ")) { sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", ta, ta);
   for (int k = 0; k < sa; k++) {
@@ -34820,6 +34829,15 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (nt_ref(nt, id, "block") >= 0 && !nt_safe_nav(nt, id) && call_reaches_reopen_pf(c, id)) {
     int rr = nt_ref(nt, id, "receiver");
     if (rr >= 0 && emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, repr_as_ty(c, rr))) return;
+  }
+  /* a Proc's `call`, `arity` and the rest are emitted as intrinsics, ahead
+     of the reopen arms: where class Proc holds a method of the name (a
+     prepended module's, or an alias), that method answers, as in CRuby */
+  { int rr = nt_ref(nt, id, "receiver");
+    TyKind rrt = rr >= 0 && !nt_safe_nav(nt, id) ? repr_as_ty(c, rr) : TY_UNKNOWN;
+    /* (`yield`, renamed `call` on a Proc, is marked the builtin's: it sends no `call`) */
+    if ((rrt == TY_PROC || rrt == TY_CURRY) && !cplan_builtin_call(c, id) &&
+        emit_call_reopen_arms(c, id, b, nt, nt_str(nt, id, "name"), rr, rrt)) return;
   }
   /* a boxed receiver's `each { }` that splits on its kind answers from
      whichever arm runs (emit_iter_value_expr) */

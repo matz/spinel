@@ -1,0 +1,6 @@
+[:own, [1, 2], nil]
+[:own, [3, 4], nil]
+[:own, [], nil]
+[:other, [5]]
+[:own, [0, 6], nil]
+[:own, [7], [:own, [], nil]]

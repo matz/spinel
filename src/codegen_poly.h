@@ -162,7 +162,7 @@ static inline int kwh_param_fits(TyKind kpt, int kwall_any) {
   return kwall_any && (kpt == TY_STR_INT_HASH || kpt == TY_STR_STR_HASH || kpt == TY_STR_POLY_HASH);
 }
 int poly_call_blk_proc(Compiler *c, int id, int have);
-int  emit_poly_callable_spread_prearm(Compiler *c, const char *name, int sa, const int *atmp,
+int  emit_poly_callable_spread_prearm(Compiler *c, int id, const char *name, int sa, const int *atmp,
                                       const TyKind *atmp_ty, const unsigned char *atmp_h, int st, const char *kwpos, int blk,
                                       int tv, int tr, TyKind ret, Buf *b);
 void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,

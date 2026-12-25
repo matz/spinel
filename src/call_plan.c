@@ -557,6 +557,22 @@ int cplan_core_method(Compiler *c, int id, int core, const char *name) {
   int k = comp_core_class(c, core);
   return k >= 0 ? call_target(c, id, k, name, 0, NULL) : -1;
 }
+/* Does the program's own `call` answer on a Proc: one def'd in class Proc
+   (folded into a guarded Object method) or a prepended module's? A survey
+   of the program, asked with no site. */
+int comp_proc_method_redefined(Compiler *c, const char *name) {
+  if (cplan_core_method(c, -1, CORE_PROC, name) >= 0) return 1;
+  int mi = cplan_core_method(c, -1, CORE_OBJECT, name);
+  if (mi < 0 || c->scopes[mi].def_node < 0) return 0;
+  const char *g = nt_str(c->nt, c->scopes[mi].def_node, "mo_guard");
+  return g && strstr(g, "Proc") != NULL;
+}
+int comp_proc_call_redefined(Compiler *c) { return comp_proc_method_redefined(c, "call"); }
+/* A call made of a yield or a `&x` runs the Proc itself, whatever the program
+   gives Proc: only one it writes is marked "wr_call" (mark_written_proc_calls). */
+int comp_proc_call_runs_itself(Compiler *c, int id, const char *name) {
+  return is_call_or_yield(name) && !nt_int(c->nt, id, "wr_call", 0);
+}
 /* See call_plan.h. */
 int cplan_instance_method(Compiler *c, int id, int cid, const char *name) {
   int mi = call_target(c, id, cid, name, 0, NULL);
@@ -610,7 +626,10 @@ static int cplan_reopen_class(TyKind rt) {
   case TY_TIME: case TY_THREAD: case TY_FIBER:
   case TY_ENUMERATOR: case TY_RANDOM: case TY_CLASS:
   case TY_MATCHDATA:
+  case TY_PROC:
     return core_of_type(rt);
+  case TY_CURRY:
+    return CORE_PROC;
   /* (a Range of another kind, where the reopening's methods take self boxed) */
   case TY_STR_RANGE: case TY_FLOAT_RANGE: case TY_TIME_RANGE: case TY_OBJ_RANGE:
     return g_range_self_boxed && ty_range_boxed_kind(rt) ? CORE_RANGE : -1;

@@ -178,7 +178,7 @@ static void bn_trait_init(void) {
   BN_ADD(BN_MODULE_HOOK_NAME,
     "inherited", "included", "extended", "prepended", "method_added", "method_removed", "method_undefined",
     "const_added");
-  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Random", "String");
+  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Proc", "Random", "String");
   BN_ADD(BN_FROZEN_VALUE_CLASS, "Integer", "Float", "Symbol", "NilClass", "TrueClass", "FalseClass", "Range");
   BN_ADD(BN_IVAR_REFLECTION_NAME,
     "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "instance_variables",
@@ -3809,7 +3809,7 @@ int builtin_boxed_by_tag(int slot) {
 int core_reopen_calls_proc_form(int core) {
   return core == CORE_STRING || core == CORE_INTEGER || core == CORE_FLOAT || core == CORE_SYMBOL ||
          core == CORE_RANDOM || core == CORE_FIBER || core == CORE_THREAD || core == CORE_RANGE ||
-         core == CORE_TIME || core == CORE_MATCHDATA || core == CORE_ENUMERATOR;
+         core == CORE_TIME || core == CORE_MATCHDATA || core == CORE_PROC || core == CORE_ENUMERATOR;
 }
 /* The core class of a receiver kind; each reader keeps its own kind filter. */
 int core_of_type(TyKind t) {

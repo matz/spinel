@@ -430,12 +430,6 @@ spinel: 1 refusal, nothing written
 == test/reject/binding_eval_backref_alias.rb [promote] rc=1
 spinel: test/reject/binding_eval_backref_alias.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
 spinel: 1 refusal, nothing written
-== test/reject/binding_eval_backref_attr.rb [default] rc=1
-spinel: test/reject/binding_eval_backref_attr.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
-spinel: 1 refusal, nothing written
-== test/reject/binding_eval_backref_attr.rb [promote] rc=1
-spinel: test/reject/binding_eval_backref_attr.rb:4: unsupported call: node N (CallNode `binding`) recv=CallNode/ty30 argc=0
-spinel: 1 refusal, nothing written
 == test/reject/binding_eval_backref_block_arg.rb [default] rc=1
 spinel: test/reject/binding_eval_backref_block_arg.rb:3: unsupported call: node N (CallNode `binding`) recv=LocalVariableReadNode/ty30 argc=0
 spinel: 1 refusal, nothing written

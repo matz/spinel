@@ -1646,8 +1646,28 @@ static int fx_is_orange(sp_RbVal r);   /* iter.c */
    before the receiver. */
 static int fx_builtin_call_h(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                              sp_RbVal *out);
+/* Whether a builtin method passes the mark of kept keywords on (fx_flagged_kw):
+   the calls that CRuby's VM makes itself do, a method written in C does not. */
+static int fx_passes_kept(sp_RbVal recv, const char *name) {
+  if (!strcmp(name, "send") || !strcmp(name, "__send__")) return 1;
+  if (!strcmp(name, "new")) return fx_class_value(recv) != NULL;
+  return recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_PROC &&
+         (!strcmp(name, "call") || !strcmp(name, "()") || !strcmp(name, "yield") || !strcmp(name, "===") ||
+          !strcmp(name, "[]"));
+}
+static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out);
 static int fx_builtin_call(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                            sp_RbVal *out) {
+  const void *const kept = fx_flagged_kw;
+  if (SP_LIKELY(!kept) || fx_passes_kept(recv, name)) return fx_builtin_call_k(recv, name, argc, argv, blk, out);
+  fx_flagged_kw = NULL;
+  if (fx_builtin_call_k(recv, name, argc, argv, blk, out)) return 1;
+  fx_flagged_kw = kept;   /* (no such builtin method: method_missing gets the mark) */
+  return 0;
+}
+static int fx_builtin_call_k(sp_RbVal recv, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
+                             sp_RbVal *out) {
   /* (a File::Stat has the methods of a stream in the table of the runtime) */
   if (SP_UNLIKELY(fx_is_stat(recv)) && !fx_rs_instance("File::Stat", name)) return 0;
   const int ckw = argc == 1 && !strcmp(name, "clone") && fx_is_hash(argv[0]) && argv[0].v.p == L.kwhash;
@@ -1961,8 +1981,10 @@ static sp_RbVal fx_send_v(sp_RbVal recv, const char *name, int argc, sp_RbVal *a
   } else if (fx_builtin_call(recv, name, argc, argv, blk, &out)) {
     return out;
   }
-  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send")))
+  if (blk && argc >= 1 && (!strcmp(name, "send") || !strcmp(name, "__send__") || !strcmp(name, "public_send"))) {
+    if (name[0] == 'p') fx_flagged_kw = NULL;   /* (fx_passes_kept) */
     return fx_send_v(recv, fx_name_arg(argv[0]), argc - 1, argv + 1, blk, name[0] == 'p' ? 2 : 0, NULL);
+  }
   /* a method of Object (a top-level def) after the builtin methods of
      the receiver, which come first in its ancestors; a builtin class can
      have a class method of the name that Fluxpinel lacks (Time.at) */

@@ -386,7 +386,7 @@ sp_Time sp_timev_at_float(double epoch) {
 /* CRuby validates each civil component against a fixed range before
    normalizing overflow into neighbouring fields (e.g. Feb 30 -> Mar 1 is
    allowed, but mon 13 / mday 32 / hour 25 raise ArgumentError) (#3099). */
-static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
+static void sp_time_check_fields(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
   if (mo < 1 || mo > 12) sp_raise_cls("ArgumentError", "mon out of range");
   if (d  < 1 || d  > 31) sp_raise_cls("ArgumentError", "mday out of range");
   if (h  < 0 || h  > 24) sp_raise_cls("ArgumentError", "hour out of range");
@@ -395,6 +395,18 @@ static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int
   /* 24:00:00 alone is the next midnight */
   if (h == 24 && mi) sp_raise_cls("ArgumentError", "min out of range");
   if (h == 24 && s) sp_raise_cls("ArgumentError", "sec out of range");
+}
+/* A number given for a field is first refused by the width CRuby keeps the field in, which its message does not name,
+   each in turn; a field of a String (Time.new("2000-01-32 ...")) has no such check */
+static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) {
+  const int64_t v[] = { mo, d, h, mi, s };
+  static const int most[] = { 15, 31, 31, 63, 63 };
+  for (int i = 0; i < 5; i++) {
+    if (v[i] < INT32_MIN || v[i] > INT32_MAX)
+      sp_raise_cls("RangeError", sp_sprintf("integer %lld too %s to convert to 'int'", (long long)v[i], v[i] < 0 ? "small" : "big"));
+    if (v[i] < 0 || v[i] > most[i]) sp_raise_cls("ArgumentError", "argument out of range");
+  }
+  sp_time_check_fields(mo, d, h, mi, s);
 }
 
 static int64_t sp_time_civil_epoch(int64_t y, int64_t mo, int64_t d,
@@ -743,14 +755,18 @@ static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROO
     while (digits < 9) { frac *= 10; digits++; }
     nsec = (int32_t)frac;
   }
+  /* (CRuby refuses a day past 31 before it reads the zone, a day 0 and the other fields after) */
+  if (d > 31) sp_raise_cls("ArgumentError", "mday out of range");
   while (*p == ' ') p++;
   if (*p == 0) {
     /* no zone: the default one, host-local unless `in:` names another */
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_civil_dz(y, mo, d, h, mi, sec, dz, doff);
     t.tv_nsec = nsec;
     return t;
   }
   if (strcmp(p, "UTC") == 0 || strcmp(p, "Z") == 0) {
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_new_utc(y, mo, d, h, mi, sec);
     t.tv_nsec = nsec;
     return t;
@@ -761,6 +777,7 @@ static sp_Time sp_timev_parse_dz(const char *s, int dz, int64_t doff) {SP_GC_ROO
       n > 0 && p[1 + n] == 0) {
     int64_t off = (int64_t)oh * 3600 + (int64_t)om * 60;
     if (*p == '-') off = -off;
+    sp_time_check_fields(mo, d, h, mi, sec);
     sp_Time t = sp_timev_new_off(y, mo, d, h, mi, sec, off);
     t.tv_nsec = nsec;
     return t;

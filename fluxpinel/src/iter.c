@@ -2391,7 +2391,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda) {
   if (!ps) return 0;
   int req = (int)(ps->requireds.size + ps->posts.size);
   int rest = ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE);
-  int reqkw = 0, optkw = ps->keyword_rest != NULL;
+  int reqkw = 0, optkw = ps->keyword_rest && !PM_NODE_TYPE_P(ps->keyword_rest, PM_NO_KEYWORDS_PARAMETER_NODE);
   for (size_t i = 0; i < ps->keywords.size; i++) {
     if (PM_NODE_TYPE_P(ps->keywords.nodes[i], PM_REQUIRED_KEYWORD_PARAMETER_NODE)) reqkw = 1;
     else optkw = 1;
@@ -2428,6 +2428,8 @@ static sp_RbVal fx_curry_proc(sp_RbVal fn, sp_PolyArray *args, sp_int arity, int
 }
 
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv) {
+  L.kwhash = NULL;   /* (keywords are a last positional Hash here) */
+  fx_flagged_kw = NULL;
   FxCurry *c = (FxCurry *)ctx;
   SP_GC_ROOT(c);
   sp_PolyArray *a = sp_PolyArray_dup(c->args);
@@ -2451,6 +2453,7 @@ static void fx_compose_scan(void *p) {
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
   FxCompose *c = (FxCompose *)ctx;
   SP_GC_ROOT(c);
+  fx_flagged_kw = NULL;
   sp_RbVal v = fx_send(c->first, "call", argc, argv);
   SP_GC_ROOT_RBVAL(v);
   return fx_send(c->second, "call", 1, &v);
@@ -2938,6 +2941,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 }
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  fx_flagged_kw = NULL;   /* (as in CRuby, kept keywords do not go through a Method) */
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
   /* respond_to_missing? of Kernel, false for each receiver: a call by name

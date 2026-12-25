@@ -797,12 +797,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         }
         buf_printf(b, "(sp_int)%d; })", argc - 2); return 1;
       }
-      case FOP_FILE_P: {
-        /* the path is named once: a #to_path behind it runs once */
-        int tfp = ++g_tmp;
-        buf_printf(b, "({ const char *_t%d = ", tfp); emit_path_expr(c, argv[0], b);
-        buf_printf(b, "; !sp_file_directory(_t%d) && sp_file_exist(_t%d); })", tfp, tfp); return 1;
-      }
+      case FOP_FILE_P:
+        buf_puts(b, "sp_file_file("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
       case FOP_DELETE:
         if (argc == 0 && rcore != CORE_FILE) break;
         if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {

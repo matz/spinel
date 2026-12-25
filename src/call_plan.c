@@ -12484,6 +12484,7 @@ static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int
 }
 /* the table's answer for `name` on cls, as call_target asks it; *attr (when
    asked) is set where an attribute answers it (ct_member) */
+static int pr_cmethod_copy(Compiler *c, int si);
 static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
   int none = 0;
   if (!attr) attr = &none;
@@ -12500,6 +12501,14 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
     /* (a class-side accessor of a class below the method's, `class << self; attr_reader :m` in a subclass, comes
        first on the chain: no method, the accessor's; not where the method is itself the accessor's, whose name the
        class's subclasses list as theirs) */
+    /* (so too where the method found is an ancestor's def copied to the class that has the accessor, a subclass's
+       specialized copy: the accessor its own `class << self` gave it comes first) */
+    if (mi >= 0 && dc >= 0 && !c->classes[dc].has_cm_undef_remove && comp_sg_accessor_own(c, dc, name) &&
+        pr_cmethod_copy(c, mi)) {
+      *attr = 1;
+      if (def_class) *def_class = dc;
+      return -1;
+    }
     int def = mi >= 0 && dc >= 0 && c->scopes[mi].def_node >= 0 && nt_kind(c->nt, c->scopes[mi].def_node) == NK_DefNode &&
               !comp_is_sg_reader(&c->classes[dc], name) && !comp_is_sg_writer(&c->classes[dc], name);
     for (int k = cls, g = 0; def && k >= 0 && k != dc && g <= c->nclasses; k = c->classes[k].parent, g++)

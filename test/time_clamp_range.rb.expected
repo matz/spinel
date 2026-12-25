@@ -1,0 +1,25 @@
+2
+2
+5
+2
+9
+5
+5
+ArgumentError: cannot clamp with an exclusive range
+5
+ArgumentError: min argument must be less than or equal to max argument
+ArgumentError: comparison of Time with 1 failed
+ArgumentError: comparison of Time with String failed
+TypeError: wrong argument type Integer (expected Range)
+2
+2
+2
+2
+ArgumentError: comparison of Integer with Time failed
+ArgumentError: comparison of Float with Time failed
+true
+1970
+2
+3
+3
+"c"

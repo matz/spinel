@@ -1703,6 +1703,7 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int cls, const char *nam
 /* No class value answers name at this call, including through a builtin
    or method_missing. The call raises after evaluating its operands. */
 int cplan_cls_value_unanswered(Compiler *c, int id, const char *name);
+int cplan_cls_value_builtin_untaken(Compiler *c, int id, const char *name);
 /* Does this class need the saved constructor rewrite before a call
    on a class value can be retargeted to method_missing? */
 int cplan_record_alias_pending(Compiler *c, int id, int ci, const char *name);
@@ -1835,6 +1836,8 @@ int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
 int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
+int exc_own_eq_name(Compiler *c, const char *name);
+int exc_own_object_call(Compiler *c, int id, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
 int exc_attr_written(Compiler *c, const char *name, int argc);
 const int *exc_writer_classes(Compiler *c, const char *base, int *n);   /* the exception classes whose writer of attribute base a write on a rescued value reaches, ascending; the memo's */
@@ -3724,6 +3727,13 @@ int cplan_class_value_root_vis(Compiler *c, int id, int ci, const char *cls, con
 /* ...with none of its program's class methods: the builtin ones
    (class_object_builtin_responds, of the class's kind) */
 int cplan_class_builtin_responds(Compiler *c, int ci, const char *qm);
+/* The builtin class nearest above class ci of the program (`class S < String`, one above a parent of its own), whose
+   public class methods ci inherits; NULL for a module, a builtin class's own entry, and a class Data.define makes
+   (it undefines define) */
+const char *cplan_class_builtin_above(Compiler *c, int ci);
+/* The visibility name, a class method class ci has from a builtin, ends with on ci's class side; -1 where an
+   undef_method takes it away or may */
+int cplan_class_builtin_vis(Compiler *c, int ci, const char *name);
 /* ...or with a builtin method of any visibility of its class side: its builtin superclass's singleton methods,
    Class's (a module's Module's) instance methods and those of their ancestors, Object's, Kernel's and
    BasicObject's (`inspect`, `puts`, `private`), as CRuby's lookup on the class side finds them (cu_class_value_vis),
@@ -3939,6 +3949,8 @@ int cplan_word_on_inherited(Compiler *c, int cls, const char *nm);
    each class the query may run on, the name and whether the superclass's method answers mask. The caller's to free. */
 typedef struct { int cls; const char *name; int ans; } CplanLaterWord;
 int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWord **out);
+/* Is class method `nm` of class cls a module's alias, bound to the class's copy (alias_sg 2)? */
+int cplan_module_alias_bound(const Compiler *c, int cls, const char *nm);
 /* Is class method `nm` of class cls (its own alone with own) defined only by defs that never run: each written in
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */

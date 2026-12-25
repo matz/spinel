@@ -1090,6 +1090,9 @@ static inline sp_RbVal sp_PolyArray_get_m(sp_PolyArray *a, sp_int i) { if (SP_UN
    or NULL for nil (read to the end, chomp nothing). */
 extern const char *sp_rs;
 extern int sp_rs_set;
+/* `$\`: what print writes after its arguments, or NULL for nil; the
+   program holds it (spinel_rt.h) */
+extern const char *sp_ors;
 static inline const char *sp_rs_default(void) { return sp_rs_set ? sp_rs : SPL("\n"); }
 /* A String handle's payload (0xfd) is frozen when its owning handle is: the
    header's `next` is that handle (sp_fd_own), whose GC header has the bit.

@@ -1,0 +1,80 @@
+true
+0
+0
+1
+true
+true
+false
+true
+true
+0
+0
+1
+true
+true
+false
+true
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[:equal, :differs, true, 1]
+[true, false, :teq, 1]
+[true, false, :teq, 1]
+[true, false, :teq, 1]
+[false, true, :teq, 1]
+[true, false, :teq, 1]
+[false, true, :teq, 1]
+[true, false, :teq, 1]
+[false, true, :teq, 1]
+[nil, true, false, 2]
+[nil, true, false, 2]
+[nil, true, true, 1]
+[nil, true, false, 2]
+[nil, true, false, 2]
+[nil, true, false, 2]
+[nil, true, false, 2]
+[nil, true, false, 2]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[:hequal, :hdiffers, true, 1]
+[true, :only, true, 1]
+[true, :only, true, 1]
+[true, :only, true, 1]
+[false, :only, false, 2]
+[true, :only, true, 1]
+[false, :only, false, 2]
+[true, :only, true, 1]
+[false, :only, false, 2]
+[false, true, true, 1]
+[false, true, false, 2]
+[false, true, false, 2]
+[false, true, true, 1]
+[false, true, false, 2]
+[true, false, true, 1]
+[false, true, false, 2]
+[false, true, false, 2]
+[true, false, true, 1]
+[true, false, true, 1]
+[true, false, true, 1]
+[false, true, false, 2]
+[true, false, true, 1]
+[false, true, false, 2]
+[true, false, true, 1]
+[false, true, false, 2]
+[false, true, false, 2]
+[false, true, false, 2]
+[false, true, false, 2]
+[true, false, true, 1]
+[false, true, false, 2]
+[false, true, false, 2]
+[false, true, false, 2]
+[true, false, true, 1]

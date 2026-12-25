@@ -1417,8 +1417,6 @@ sp_Argv sp_argv;   /* type in sp_argf.h; storage here, populated by main() */
 /* ARGV as the general Array (sp_argf.h), in lib/sp_poly_cold.c */
 sp_PolyArray *sp_get_ARGV_poly(void);
 static const char *sp_program_name = SPL("");
-/* `$\ = s`: what Kernel#print writes after its arguments; NULL (nil) until assigned */
-static const char *sp_ors = NULL;
 
 /* ARGF: a pseudo-IO that reads the files named in ARGV in sequence, or stdin
    when ARGV is empty (a `-` filename also means stdin). The state is a single
@@ -1432,6 +1430,8 @@ sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* ty
 #ifndef SPINEL_EXT_HOST
 const char *sp_rs = NULL;
 int sp_rs_set = 0;
+/* `$\ = s`: what print writes after its arguments; NULL (nil) until assigned */
+const char *sp_ors = NULL;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
@@ -4956,9 +4956,10 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
   sp_RbVal ua = a.tag == SP_TAG_OBJ && a.cls_id < 0 ? sp_poly_bsub_obj(a) : a;
   /* (a Rational or a Complex asks too: a reopening's == of either is Object's, behind its is_a? arm) */
   if (ua.tag == SP_TAG_OBJ && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_MATCHDATA || ua.cls_id == SP_BUILTIN_STRBUF ||
-                               ua.cls_id == SP_BUILTIN_RATIONAL || ua.cls_id == SP_BUILTIN_COMPLEX) && sp_user_binop_hook) {
+                               ua.cls_id == SP_BUILTIN_RATIONAL || ua.cls_id == SP_BUILTIN_COMPLEX ||
+                               ua.cls_id == SP_BUILTIN_EXCEPTION) && sp_user_binop_hook) {
     sp_bool h = FALSE;
-    if (ne && ua.cls_id >= 0) {
+    if (ne && (ua.cls_id >= 0 || ua.cls_id == SP_BUILTIN_EXCEPTION)) {
       sp_RbVal r = sp_user_binop_hook("!=", ua, b, &h);
       if (h) return r;
     }
@@ -6573,9 +6574,10 @@ static SP_O0_INLINE int sp_poly_user_cmp(const char *op, sp_RbVal a, sp_RbVal b,
   if (!sp_user_binop_hook) return 0;
   /* (an object of the program's subclass of Array or Hash takes its class's
      id first: its own operator answers before Object's) */
-  /* (a Rational, Complex or Regexp is asked too: a reopening's == is Object's guarded method, under the builtin's id) */
+  /* (a Rational, Complex or Regexp is asked too: a reopening's == is Object's guarded method, under the builtin's id;
+     and an exception, whose class the table reads off it) */
   if (!(a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_MATCHDATA || a.cls_id == SP_BUILTIN_RATIONAL || a.cls_id == SP_BUILTIN_COMPLEX ||
-                                a.cls_id == SP_BUILTIN_REGEX)) && !sp_poly_is_user_obj(a) &&
+                                a.cls_id == SP_BUILTIN_REGEX || a.cls_id == SP_BUILTIN_EXCEPTION)) && !sp_poly_is_user_obj(a) &&
       !sp_poly_is_user_obj(a = sp_poly_bsub_obj(a)) && !sp_poly_kernel_op_recv(a, op)) return 0;
   sp_bool h = FALSE;
   sp_RbVal r = sp_user_binop_hook(op, a, b, &h);
@@ -7062,6 +7064,14 @@ static SP_O0_INLINE sp_RbVal sp_poly_clamp_range_box(sp_RbVal v, sp_RbVal r) {
   if (hi.tag != SP_TAG_NIL && sp_poly_range_exclude_end_p(r))
     sp_raise_cls("ArgumentError", "cannot clamp with an exclusive range");
   return sp_obj_clamp(v, lo, hi);
+}
+/* What Time#clamp answers, a Time: a program's own Time#<=> may pick a bound that is none, which has no place in a slot
+   typed Time */
+static sp_Time *sp_time_clamped(sp_RbVal v) SP_UNUSED;
+static SP_O0_INLINE sp_Time *sp_time_clamped(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_TIME || !v.v.p)
+    sp_raise_cls("TypeError", sp_sprintf("Time#clamp picked a bound of class %s, not a Time", sp_poly_class_name(v)));
+  return (sp_Time *)v.v.p;
 }
 /* Comparable#clamp(lo, hi) on a receiver whose `<=>` is undefined: CRuby's
    order before it calls it -- both bounds nil answers the receiver, both
@@ -14900,7 +14910,8 @@ static SP_O0_INLINE sp_bool sp_poly_case_eq(sp_RbVal pat, sp_RbVal e) {
   /* a program object's own === answers (a `def ===(x)`), past which Object#=== calls == */
   /* (an Array or Time subclass's object asks its class: sp_poly_bsub_obj) */
   sp_RbVal upat = pat.tag == SP_TAG_OBJ && pat.cls_id < 0 ? sp_poly_bsub_obj(pat) : pat;
-  if (upat.tag == SP_TAG_OBJ && (upat.cls_id >= 0 || upat.cls_id == SP_BUILTIN_MATCHDATA) && sp_user_binop_hook) {
+  if (upat.tag == SP_TAG_OBJ && (upat.cls_id >= 0 || upat.cls_id == SP_BUILTIN_MATCHDATA || upat.cls_id == SP_BUILTIN_EXCEPTION) &&
+      sp_user_binop_hook) {
     sp_bool h = FALSE;
     sp_RbVal r = sp_user_binop_hook("===", upat, e, &h);
     if (h) return sp_poly_truthy(r);
@@ -14919,6 +14930,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_case_eq_val(sp_RbVal pat, sp_RbVal e) {
   if (pat.tag == SP_TAG_OBJ && pat.v.p &&
       (pat.cls_id == SP_BUILTIN_PROC || pat.cls_id == SP_BUILTIN_METHOD || pat.cls_id == SP_BUILTIN_CURRY))
     return sp_poly_case_eq_callable(pat, e);
+  /* (and a rescued exception's own ===) */
+  if (pat.tag == SP_TAG_OBJ && (pat.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(pat.cls_id)) && sp_user_binop_hook) {
+    sp_bool h = FALSE;
+    r = sp_user_binop_hook("===", pat, e, &h);
+    if (h) return r;
+  }
   return sp_box_bool(sp_poly_case_eq(pat, e));
 }
 /* sp_poly_case_eq_val for an explicit `pat === e` the program wrote: a

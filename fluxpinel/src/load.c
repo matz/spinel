@@ -1845,7 +1845,8 @@ static int fx_load_call(const pm_node_t *n, sp_RbVal self, int on_kernel, const 
   if (!FX_IS("__dir__") && !FX_IS("require_relative") && !FX_IS("require") && !FX_IS("load")) return 0;
   const FxClass *k = on_kernel ? NULL : fx_class_value(self);   /* (a class has its own methods first) */
   if (k && fx_find_smethod(k, sp_sym_intern(name))) return 0;
-  if (!on_kernel && fx_find_method(fx_lookup_class(self), sp_sym_intern(name))) return 0;
+  if (!on_kernel && (fx_undef_hides(self, sp_sym_intern(name)) || fx_find_method(fx_lookup_class(self), sp_sym_intern(name))))
+    return 0;
   /* the file runs under a frame of the call, as in a backtrace of CRuby
      ("in 'Kernel#load'" above "in '<top (required)>'") */
   int bt __attribute__((cleanup(fx_bt_builtin_exit))) = FX_IS("__dir__") ? -1 : fx_bt_builtin_enter("Kernel", name, 0);

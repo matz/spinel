@@ -7612,7 +7612,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "sp_exc_check_depth();\n");
   emit_indent(g_pre, g_indent);
-  buf_puts(g_pre, "sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
+  buf_puts(g_pre, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
   emit_indent(g_pre, g_indent + 1);
@@ -7716,7 +7716,7 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "sp_exc_top--;\n");
   emit_indent(g_pre, g_indent + 1);
-  buf_printf(g_pre, "sp_gc_nroots = _t%d;\n", tg);
+  buf_printf(g_pre, "sp_gc_nroots = _t%d; sp_rescue_sp = sp_rescue_mark[sp_exc_top];\n", tg);
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_indent(g_pre, g_indent + 1);

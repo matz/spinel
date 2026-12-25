@@ -1169,8 +1169,22 @@ static void udc_build(Compiler *c) {
   }
 }
 
+/* Is constant read id a value of the Thread class, one a variable may hold,
+   and not the receiver of a call (but one that gives it back) or the name in
+   a path or a class line? With takes_class (the program calls `class` on a
+   value), the receiver of `current` or `main` too: `Thread.current.class`. */
+static int an_thread_const_held(Compiler *c, int id, int takes_class) {
+  static const char *const gives_self[] = { "itself", "tap", "then", "yield_self", "freeze", "dup", "clone", NULL };
+  const NodeTable *nt = c->nt;
+  if (const_node_core_class(c, id) != CORE_THREAD) return 0;
+  static const char *const gives_thread[] = { "current", "main", NULL };
+  int p = nt_parents((NodeTable *)nt)[id];
+  return p < 0 || !((nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && !str_in(nt_str(nt, p, "name"), gives_self) &&
+                     !(takes_class && str_in(nt_str(nt, p, "name"), gives_thread))) ||
+                    nt_kind(nt, p) == NK_ConstantPathNode || nt_is_class_or_mod_kind(nt_kind(nt, p)));
+}
 /* Does the program spawn a Thread anywhere (`Thread.new` / `.start` /
-   `.fork`)? Then a boxed receiver's `join` may be a Thread's, whose answer is
+   `.fork`, or a `new { }` on a variable where some value is Thread)? Then a boxed receiver's `join` may be a Thread's, whose answer is
    the thread itself, not the arrays' joined String (#4466 gave the dispatch
    the arm; the call's type still said String, so the thread came back as
    "" and `t.join.value` had nothing to ask). Cached per node table. */
@@ -1180,13 +1194,20 @@ static int an_program_spawns_threads(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cached_nt == nt && cached_count == nt->count) return cached;
   cached_nt = nt; cached_count = nt->count; cached = 0;
+  int held_new = 0, takes_class = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "class") && nt_ref(nt, id, "receiver") >= 0) takes_class = 1;
     if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "start") && !sp_streq(nm, "fork"))) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    if (recv < 0) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) { held_new |= is_new_name(nm) && nt_ref(nt, id, "block") >= 0; continue; }
     if (const_node_core_class(c, recv) == CORE_THREAD) { cached = 1; break; }
   }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
   return cached;
 }
 
@@ -5517,12 +5538,44 @@ const BuiltinOp *an_bop_row_for_kind(Compiler *c, int id, TyKind rt) {
   return op && op->result != TY_UNKNOWN ? op : NULL;  /* as an_bop_find records */
 }
 
+/* Can a search of an Integer or Float Array (rt) for the value arg ask a
+   reopened ==, of the classes in `open` (SP_OPEN_EQ_* bits)? Not where neither
+   the elements, nil among them, nor the value can be of such a class (a
+   number's own == asks another value's). */
+int an_open_eq_reaches(Compiler *c, int open, TyKind rt, int arg) {
+  if (!open) return 0;
+  if (open & ((rt == TY_INT_ARRAY ? 1 : 2) | 8)) return 1;
+  switch (infer_type(c, arg)) {
+  case TY_INT: return open & 1;
+  case TY_FLOAT: return open & 2;
+  case TY_SYMBOL: return open & 4;
+  case TY_BOOL: return open & 16;
+  case TY_STRING: return 0;
+  default: return 1;
+  }
+}
+/* Does `delete` call id on such an Array ask one, by the call plan? Its result is boxed then where arg is of another class
+   than the elements: Array#delete gives its argument after an == that shortened the Array. */
+int an_delete_asks_open_eq(Compiler *c, int id, TyKind rt, int arg) {
+  static const struct { const char *name; int bit; } names[] = { {"Integer", 1}, {"Float", 2}, {"Symbol", 4}, {"NilClass", 8},
+                                                                 {"TrueClass", 16}, {"FalseClass", 16}, {"Range", 32} };
+  int open = 0;
+  for (int k = 0; k < c->nclasses; k++)
+    for (size_t i = 0; c->classes[k].name && i < sizeof names / sizeof *names; i++)
+      if (sp_streq(c->classes[k].name, names[i].name) && cplan_implied_target(c, id, -1, k, "==", 0, NULL) >= 0) open |= names[i].bit;
+  return an_open_eq_reaches(c, open, rt, arg);
+}
+
 /* bop_result_args with the call's arguments' kinds from infer_type, for the
    rows whose result turns on them (BOPR_ARRAY_PLUS, BOPR_ARRAY_SETOP,
    BOPR_ARG0, BOPR_ARG1, BOPR_ARG_LAST, BOPR_HASH_REPLACE, BOPR_HASH_STORE); any other row
    answers as bop_result does. Seeded sums also read the seed's literal kind
    and the integer overflow mode. */
 TyKind an_bop_result(Compiler *c, const BuiltinOp *op, TyKind rt, int id, int argc, const int *argv) {
+  if (op->result == BOPR_ELEM && argc == 1 && ty_is_num_array(rt) && sp_streq(nt_str(c->nt, id, "name"), "delete")) {
+    TyKind at = infer_type(c, argv[0]);
+    if (at != TY_UNKNOWN && at != TY_NIL && at != (rt == TY_INT_ARRAY ? TY_INT : TY_FLOAT) && an_delete_asks_open_eq(c, id, rt, argv[0])) return TY_POLY;
+  }
   AnBopArgs a = { c, argv };
   BopArgKind arg_of = op->result == BOPR_ARRAY_SUM_SEED ? an_bop_seed_type : an_bop_arg_type;
   return bop_result_args(op, rt, argc, arg_of, &a, an_bop_facts(c, op, id));
@@ -13632,6 +13685,13 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
   }
   return TY_UNKNOWN;
 }
+/* Does the program give Complex a class method `name` of its own, which call `id` reaches (not a module's by
+   `extend`, which Complex's own stands ahead of)? */
+static int complex_maker_reopened(Compiler *c, int id, const char *name) {
+  int k = comp_builtin_class_named(c, "Complex");
+  int t = k >= 0 ? call_target(c, id, k, name, CT_CMETHOD, NULL) : -1;
+  return t >= 0 && c->scopes[t].is_extend_copy != 1;
+}
 
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
@@ -13945,6 +14005,13 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     if (is_exception_full_message(name)) return TY_STRING;
   }
 
+  /* Object's own answer to these is the exception, or an Integer or nil: a
+     method of its class answers anything, and so does a reopened class's of
+     any of the names, beside Object's for an exception not under it */
+  if (recv >= 0 && name && exc_own_object_call(c, id, name) &&
+      (is_object_copy(name) || is_freeze_name(name) || is_itself_name(name) || sp_streq(name, "<=>") || cplan_exc_reopened(c, name, -1)) &&
+      infer_type(c, recv) == TY_EXCEPTION)
+    return TY_POLY;
   /* A copy of a value whose type is only known at run time is itself only known
      at run time: answering UNKNOWN left the slot open to the usage rules, and an
      int-keyed `copy[i] = v` then typed the copy of an Array as a HASH -- the
@@ -14213,7 +14280,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     NodeKind rrk = nt_kind(nt, recv);
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") &&
-        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")))
+        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")) &&
+        !complex_maker_reopened(c, id, name))
       return TY_COMPLEX;
   }
   /* Numeric receivers: the Complex and Rational faces, the mixed Integer/Float x Complex operators, and the curried-Proc accumulator (analyze_infer_recv.c).
@@ -15137,13 +15205,12 @@ static TyKind an_empty_arm_join(Compiler *c, int then_b, int else_b, TyKind tt, 
       (tn & 2 && an_empty_container_disagrees(1, et)) || (tn & 4 && an_empty_container_disagrees(2, et)))
     return TY_POLY;
   if (tk && ek && tk != ek) return TY_POLY;
-  /* (`c ? nil : []`: an empty literal in an else is still UNKNOWN, and the unify took the nil beside it for the
-     whole answer. It is the container, as in `c ? [] : nil`.) */
-  if (tt == TY_NIL && et == TY_UNKNOWN && ek && !tk) return ek == 1 ? TY_POLY_ARRAY : TY_STR_POLY_HASH;
   if (!ek && an_empty_array_takes(c, then_b, et)) return et;
   if (!tk && an_empty_array_takes(c, else_b, tt)) return tt;
   if (tt == TY_UNKNOWN && tk && ek == 0 && an_empty_container_disagrees(tk, et)) return TY_POLY;
   if (et == TY_UNKNOWN && ek && tk == 0 && an_empty_container_disagrees(ek, tt)) return TY_POLY;
+  /* (an_branch_ty opens no ElseNode: `f ? nil : []` boxes, as a NULL container would be read as an empty one) */
+  if (et == TY_UNKNOWN && ek && tt == TY_NIL) return TY_POLY;
   /* ...and against an arm that settles on no type at all (a call nothing
      answers raises), once the rounds are no longer optimistic, the empty
      literal is the value: `if q then Parser.new.parse(q) else [] end`
@@ -16895,6 +16962,8 @@ TyKind infer_uncached(Compiler *c, int id) {
       /* ...and so does one on a receiver only known at run time, whose
          clamp is the boxed one (no bounds are folded there) */
       if (ct == TY_POLY) clamp_arg = 0;
+      /* a Time's takes the Range too, and no other fold reads a Time as a bound */
+      if (ct == TY_TIME || lt == TY_TIME || ht == TY_TIME) clamp_arg = 0;
     }
     if (!clamp_arg && (lt == TY_TIME || ht == TY_TIME) &&
         (lo < 0 || lt == TY_TIME || lt == TY_NIL) && (hi < 0 || ht == TY_TIME || ht == TY_NIL))
@@ -17601,6 +17670,11 @@ TyKind infer_uncached(Compiler *c, int id) {
           const char *vm = nt_str(nt, vnode, "name");
           if (vm && !any_method_named(c, vm)) vt_elem = TY_POLY;
         }
+        /* And a constant the program does not define, or a call on one
+           (`{ 0 => Missing.new }`): NameError where it runs. */
+        int root = vnode;
+        while (nt_kind(nt, root) == NK_CallNode && nt_ref(nt, root, "receiver") >= 0) root = nt_ref(nt, root, "receiver");
+        if (nt_is_const_ref_kind(nt_kind(nt, root)) && comp_const_undefined(c, root)) vt_elem = TY_POLY;
       }
       if (vt_elem == TY_NIL) vt_elem = TY_POLY;   /* a nil value keeps the hash poly-valued (see the array literal) */
       /* a value stored as the shared handle settles the
@@ -17816,6 +17890,8 @@ TyKind infer_uncached(Compiler *c, int id) {
        that cannot hold a nil, a Range or a bool, is boxed). A Range or
        boolean rescue arm took that nil as its own `0..0`/false. */
     if (et == TY_NIL && !ty_is_unknown_or_void(rt) && rescue_try_answers_nil(c, e)) return ty_unify(et, rt);
+    /* (an empty `[]` / `{}` there boxes, as a conditional's arm beside nil) */
+    if (ty_is_nil_or_void(et) && rt == TY_UNKNOWN && an_empty_container_kind(c, r)) return TY_POLY;
     if (ty_is_nil_or_void(et)) return rt;
     /* a KNOWN diverging form never produces a try value however the fixpoint
        settles, nor does a call the owner raises for, whose placeholder is

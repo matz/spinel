@@ -1854,12 +1854,12 @@ int reopen_copy_cmethod(Compiler *c, int call, int k, const char *name, int own)
    which register_extends makes on it, as on each class and module of the
    program's */
 int class_reopen_cmethod(Compiler *c, int call, int recv, const char *name) {
-  int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   if (!name) return -1;
+  if (recv >= 0 && !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return -1;
+  int cm = comp_core_class(c, CORE_CLASS_REOPEN), mm = module_reopen_class(c);
   int is_mod = 0;
   if (recv >= 0) {
-    NodeKind rk = nt_kind(c->nt, recv);
-    const char *cn = nt_is_const_ref_kind(rk) ? nt_str(c->nt, recv, "name") : NULL;
+    const char *cn = nt_str(c->nt, recv, "name");
     /* (a path naming a builtin whole, `Errno::ENOENT` or `File::Stat`: its leaf is no builtin's name) */
     const char *qn = cn ? const_reopen_builtin_name(c, recv) : NULL;
     if (qn) cn = qn;
@@ -7667,6 +7667,39 @@ static int alias_rebind_supported(Compiler *c, const ClassInfo *cls, const char 
   return no + nk + np == 0;
 }
 
+static int raise_in_place(Compiler *c, int node, const char *msg);
+/* Is call id an extend, or an include or a prepend that may reach a class's
+   singleton class (one with a receiver, or inside `class << x`)? */
+static int alias_mixin_may_bind(const NodeTable *nt, const int *par, int id) {
+  const char *m = nt_str(nt, id, "name");
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  int sent = 0;
+  if (m && is_send_family(m) && ac > 0) {
+    NodeKind wk = nt_kind(nt, av[0]);
+    const char *word = wk == NK_SymbolNode ? nt_str(nt, av[0], "value") : wk == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (word) { m = word; sent = 1; }
+  }
+  if (!m) return 0;
+  if (sp_streq(m, "extend")) return 1;
+  if (!sp_streq(m, "include") && !sp_streq(m, "prepend")) return 0;
+  if (sent || nt_ref(nt, id, "receiver") >= 0) return 1;
+  for (int p = par ? par[id] : -1; p >= 0; p = par[p])
+    if (nt_kind(nt, p) == NK_SingletonClassNode) return 1;
+  return 0;
+}
+/* Is statement s other than the one event that may bind the class method nw?
+   A def, an alias or a definer of the name (or of a name the scan can't
+   read) anywhere, an undef, or a mixin that may bring the name. */
+static int alias_other_binding(Compiler *c, int s, const char *nw) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int id = 0; id < nt->count; id++) {
+    if (id == s || ext_def_in_builtins(nt, id)) continue;
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_UndefNode || ct_node_binds(nt, id, nw) || (k == NK_CallNode && alias_mixin_may_bind(nt, par, id))) return 1;
+  }
+  return 0;
+}
 static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const char *od, int s, int singleton) {
   alias_refuse_early_call(c, cls, nw, s, singleton);
   int cid = cls->name ? (int)(cls - c->classes) : -1;
@@ -7685,6 +7718,12 @@ static void alias_register(Compiler *c, ClassInfo *cls, const char *nw, const ch
       if (cls->alias_builtin[i] == 2 && sp_streq(cls->alias_old[i], nw) &&
           !alias_rebind_supported(c, cls, nw, cls->alias_new[i], comp_cmethod_in_class(c, cid, od))) {
         char msg[512];
+        snprintf(msg, sizeof msg, "spinel: %s.%s: rebinding a builtin singleton method captured by an alias is not supported", cls->name, nw);
+        /* the statement raises where it runs, and binds nothing. Refused
+           instead: a wrapped `new`, as a class held as a value would run past
+           it, and a name the program binds or removes anywhere else, whose events
+           the analysis would order around this statement */
+        if (!sp_streq(nw, "new") && s >= 0 && !alias_other_binding(c, s, nw) && raise_in_place(c, s, msg)) return;
         snprintf(msg, sizeof msg, "%s.%s: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md", cls->name, nw);
         unsupported_feature(c, s, msg);
       }
@@ -8207,9 +8246,11 @@ static int alias_exc_reopened_above(Compiler *c, int cls, const char *t, LoadPoi
   }
   for (int i = 0; root && (a = builtin_ancestor_at(root, i)); i++) {
     int k = is_exc_name(a) ? comp_class_at_ruby_path(c, a) : -1;
-    if (k < 0 || k == cls) continue;
-    int at = elab_method_at(c, k, t, 0, p, d);
+    int at = k < 0 || k == cls ? ELAB_NO : elab_method_at(c, k, t, 0, p, d);
     if (at != ELAB_NO) return at == ELAB_YES;
+    /* (the class's own reader, SystemExit#status, is nearer than a def above it) */
+    const char *const *own = gated_exception_accessor_owners(t);
+    for (int o = 0; own && o < 4 && own[o]; o++) if (sp_streq(own[o], a)) return 0;
   }
   return 0;
 }
@@ -14263,6 +14304,231 @@ void unmark_referenced_module_sources(Compiler *c) {
   }
 }
 
+/* The instance aliases of the module an extend reads, by the method each names at last (module_alias_root) */
+typedef struct {
+  int mod, n;                    /* the module, -1 for none, and its aliases when read */
+  ANameHash by; int *first, cfirst;    /* a method's name -> its first alias, */
+  int *next; const char **root;        /* and the one after alias i; alias i's method */
+} ExtendAliasRoots;
+static ExtendAliasRoots g_exr = { .mod = -1 };
+
+static void extend_alias_roots_free(void) {
+  anh_free(&g_exr.by);
+  free(g_exr.first); free(g_exr.next); free(g_exr.root);
+  memset(&g_exr, 0, sizeof g_exr);
+  g_exr.mod = -1;
+}
+
+static void extend_alias_roots(const ClassInfo *m, int mod_id) {
+  ExtendAliasRoots *x = &g_exr;
+  if (x->mod == mod_id && x->n == m->naliases) return;
+  extend_alias_roots_free();
+  x->mod = mod_id; x->n = m->naliases;
+  x->next = sp_xcalloc((size_t)x->n + 1, sizeof *x->next);
+  x->root = sp_xcalloc((size_t)x->n + 1, sizeof *x->root);
+  /* each new name -> the first alias that gives it to another name */
+  ANameHash made = { 0 };
+  int *at = NULL, cat = 0;
+  for (int i = 0; i < x->n; i++) {
+    const char *nw = m->alias_new[i], *od = m->alias_old[i];
+    if ((m->alias_sg && m->alias_sg[i]) || !nw || !od || sp_streq(nw, od) || anh_has(&made, nw)) continue;
+    anh_add(&made, nw);
+    SP_VEC_ENSURE(at, cat, made.n, 16);
+    at[made.n - 1] = i;
+  }
+  for (int i = 0; i < x->n; i++) {
+    if ((m->alias_sg && m->alias_sg[i]) || !m->alias_new[i] || !m->alias_old[i]) continue;
+    const char *t = m->alias_old[i];
+    for (int hops = 0, k; hops < x->n && (k = anh_find(&made, t)) >= 0; hops++)
+      t = at[k] < i && !anh_has(&made, x->root[at[k]]) ? x->root[at[k]] : m->alias_old[at[k]];
+    x->root[i] = t;
+  }
+  for (int i = x->n - 1; i >= 0; i--) {
+    x->next[i] = -1;
+    if (!x->root[i]) continue;
+    int k = anh_find(&x->by, x->root[i]);
+    if (k >= 0) x->next[i] = x->first[k];
+    else {
+      anh_add(&x->by, x->root[i]);
+      k = x->by.n - 1;
+      SP_VEC_ENSURE(x->first, x->cfirst, x->by.n, 16);
+    }
+    x->first[k] = i;
+  }
+  anh_free(&made);
+  free(at);
+}
+
+/* The index of an instance alias module mod_id makes of its own method
+   `name` (of one of its aliases too), the first or the one after alias
+   `after`, or -1. */
+static int extend_alias_next(Compiler *c, int mod_id, int after, const char *name) {
+  const ClassInfo *m = &c->classes[mod_id];
+  extend_alias_roots(m, mod_id);
+  int k = after < 0 ? anh_find(&g_exr.by, name) : -1;
+  for (int i = after >= 0 ? g_exr.next[after] : k >= 0 ? g_exr.first[k] : -1; i >= 0; i = g_exr.next[i])
+    /* (one with a def of its own is copied as any method is: ensure_module_alias_defs) */
+    if (!sp_streq(m->alias_new[i], name) && comp_name_responder(c, mod_id, m->alias_new[i], CT_OWN) < 0) return i;
+  return -1;
+}
+
+/* What the extend pass asks of the whole program for a module's alias, read
+   once: the nodes and scopes appended since are added at the next ask. */
+typedef struct {
+  const Compiler *c;
+  int nupto, supto, mods_made;
+  ANameHash lit;  int *lit_node, clit;        /* a Symbol's or String's text -> the node */
+  ANameHash own;  int *own_scope, cown;       /* "class:name" -> the scope */
+  ANameHash def;  int *def_scope, cdef;       /* "class:def node" -> the scope */
+  ANameHash mod;  int *mod_cls, cmod;         /* a module's method or alias name -> the module */
+  ANameHash extended;                         /* the constants a call of `extend` is given */
+  int *computed, ncomputed, ccomputed;        /* the nodes that may define under a computed name */
+  int computed_send;                          /* a send whose name is not written */
+  signed char *taken, *by_value; int cmemo;   /* [alias node]: the answer + 1, 0 for not asked */
+  char **keys; int nkeys, ckeys;
+} ExtendAliasIx;
+static ExtendAliasIx g_exa;
+
+static void extend_alias_ix_free(void) {
+  ExtendAliasIx *x = &g_exa;
+  anh_free(&x->lit); anh_free(&x->own); anh_free(&x->def); anh_free(&x->mod); anh_free(&x->extended);
+  free(x->lit_node); free(x->own_scope); free(x->def_scope); free(x->mod_cls); free(x->computed);
+  free(x->taken); free(x->by_value);
+  for (int i = 0; i < x->nkeys; i++) free(x->keys[i]);
+  free(x->keys);
+  memset(x, 0, sizeof *x);
+}
+
+static void extend_alias_put(ANameHash *h, int **val, int *cap, const char *key, int v) {
+  anh_add(h, key);
+  if (h->n > *cap) { *cap = h->n * 2; *val = sp_xrealloc(*val, sizeof **val * (size_t)*cap); }
+  (*val)[h->n - 1] = v;
+}
+
+static const char *extend_alias_key(ExtendAliasIx *x, int cls, const char *name, int node) {
+  size_t n = (name ? strlen(name) : 0) + 32;
+  char *k = sp_xmalloc(n);
+  if (name) snprintf(k, n, "%d:%s", cls, name);
+  else snprintf(k, n, "%d:%d", cls, node);
+  SP_VEC_ENSURE(x->keys, x->ckeys, x->nkeys + 1, 64);
+  x->keys[x->nkeys++] = k;
+  return k;
+}
+
+/* May call n define under a name its arguments do not spell? */
+static int extend_alias_computes(const NodeTable *nt, int n, const char *m, int at, const int *av, int an) {
+  static const char *const EVAL[] = { "instance_eval", "class_eval", "module_eval", NULL };
+  static const char *const DEF[] = { "define_singleton_method", "define_method", "alias_method", NULL };
+  static const char *const ATTR[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
+  static const char *const MIX[] = { "extend", "include", "prepend", NULL };
+  int rcv = nt_ref(nt, n, "receiver");
+  if (m && rcv >= 0 && nt_kind(nt, rcv) == NK_CallNode && nt_str(nt, rcv, "name") &&
+      sp_streq(nt_str(nt, rcv, "name"), "singleton_class") && (strstr(m, "_eval") || strstr(m, "_exec")))
+    return 1;
+  if (!m || an <= at) return 0;
+  if (str_in(m, EVAL)) return 1;
+  int last = str_in(m, DEF) ? at + 1 : str_in(m, ATTR) || str_in(m, MIX) ? an : at;
+  for (int a = at; a < last; a++) {
+    NodeKind k = nt_kind(nt, av[a]);
+    if (str_in(m, MIX) ? !nt_is_const_ref_kind(k) && k != NK_SelfNode : k != NK_SymbolNode && k != NK_StringNode)
+      return 1;
+  }
+  return 0;
+}
+
+/* the name and arguments of call n, a `send(:name, ...)` read as its name */
+static const char *extend_alias_call(const NodeTable *nt, int n, const int **av, int *an, int *at) {
+  static const char *const SEND[] = { "send", "__send__", "public_send", NULL };
+  const char *m = nt_str(nt, n, "name");
+  *an = 0; *at = 0;
+  *av = nt_call_args(nt, n, an);
+  if (m && str_in(m, SEND) && *an > 0 &&
+      (nt_kind(nt, (*av)[0]) == NK_SymbolNode || nt_kind(nt, (*av)[0]) == NK_StringNode)) {
+    m = nt_str(nt, (*av)[0], nt_kind(nt, (*av)[0]) == NK_SymbolNode ? "value" : "content");
+    *at = 1;
+  }
+  return m;
+}
+
+static ExtendAliasIx *extend_alias_ix(Compiler *c) {
+  ExtendAliasIx *x = &g_exa;
+  const NodeTable *nt = c->nt;
+  if (x->c != c) { extend_alias_ix_free(); x->c = c; }
+  for (; x->nupto < nt->count; x->nupto++) {
+    int n = x->nupto;
+    NodeKind k = nt_kind(nt, n);
+    int computes = 0;
+    if (k == NK_SymbolNode || k == NK_StringNode) {
+      const char *t = nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+      if (t) extend_alias_put(&x->lit, &x->lit_node, &x->clit, t, n);
+    }
+    else if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, n, "new_name");
+      computes = nn >= 0 && nt_kind(nt, nn) != NK_SymbolNode && nt_kind(nt, nn) != NK_StringNode;
+    }
+    else if (k == NK_CallNode) {
+      const int *av; int an, at;
+      const char *m = extend_alias_call(nt, n, &av, &an, &at), *wm = nt_str(nt, n, "name");
+      computes = extend_alias_computes(nt, n, m, at, av, an);
+      if (wm && is_send_family(wm) && an > 0 && nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode)
+        x->computed_send = 1;
+      if (wm && sp_streq(wm, "extend"))
+        for (int a = 0; a < an; a++) {
+          const char *mn = nt_is_const_ref_kind(nt_kind(nt, av[a])) ? nt_str(nt, av[a], "name") : NULL;
+          if (mn && !anh_has(&x->extended, mn)) anh_add(&x->extended, mn);
+        }
+    }
+    if (computes) {
+      SP_VEC_ENSURE(x->computed, x->ccomputed, x->ncomputed + 1, 16);
+      x->computed[x->ncomputed++] = n;
+    }
+  }
+  if (!x->mods_made) {
+    x->mods_made = 1;
+    for (int k = 0; k < c->nclasses; k++) {
+      const ClassInfo *m = &c->classes[k];
+      if (!comp_class_is_module(c, &c->classes[k])) continue;
+      for (int a = 0; a < m->naliases; a++)
+        if (m->alias_new[a]) extend_alias_put(&x->mod, &x->mod_cls, &x->cmod, m->alias_new[a], k);
+    }
+  }
+  for (; x->supto < c->nscopes; x->supto++) {
+    int i = x->supto;
+    const Scope *sc = &c->scopes[i];
+    if (sc->class_id < 0 || !sc->name) continue;
+    extend_alias_put(&x->own, &x->own_scope, &x->cown,
+                     extend_alias_key(x, sc->class_id, comp_scope_user_name(sc), -1), i);
+    extend_alias_put(&x->def, &x->def_scope, &x->cdef, extend_alias_key(x, sc->class_id, NULL, sc->def_node), i);
+    if (!sc->is_cmethod && comp_class_is_module(c, &c->classes[sc->class_id]))
+      extend_alias_put(&x->mod, &x->mod_cls, &x->cmod, sc->name, sc->class_id);
+  }
+  if (nt->count > x->cmemo) {
+    int cap = nt->count * 2;
+    x->taken = sp_xrealloc(x->taken, (size_t)cap);
+    x->by_value = sp_xrealloc(x->by_value, (size_t)cap);
+    memset(x->taken + x->cmemo, 0, (size_t)(cap - x->cmemo));
+    memset(x->by_value + x->cmemo, 0, (size_t)(cap - x->cmemo));
+    x->cmemo = cap;
+  }
+  return x;
+}
+
+/* Does a superclass of ci have its own class method over a copy of the
+   module's method ms? */
+static int extend_alias_over_own_above(Compiler *c, int ci, int ms) {
+  int dn = c->scopes[ms].def_node;
+  for (int k = c->classes[ci].parent; k >= 0; k = c->classes[k].parent) {
+    int own = comp_cmethod_in_class(c, k, c->scopes[ms].name);
+    if (own < 0 || c->scopes[own].is_extend_copy) continue;
+    ExtendAliasIx *x = extend_alias_ix(c);
+    char key[32];
+    snprintf(key, sizeof key, "%d:%d", k, dn);
+    for (int i = anh_find(&x->def, key); i >= 0; i = x->def.next[i])
+      if (c->scopes[x->def_scope[i]].is_extend_copy) return 1;
+  }
+  return 0;
+}
+
 /* An instance alias in module mod_id of `name`, which the class ci that
    extends the module defines as its own class method (`alias copied
    original` in the module, `def self.original` in the class): the alias
@@ -14283,6 +14549,313 @@ static void extend_alias_refuse_own(Compiler *c, int mod_id, int ci, const char 
              "supported; see docs/limitations.md", c->classes[ci].name, m->alias_new[i], m->name, c->classes[ci].name);
     unsupported_feature(c, m->alias_node[i] >= 0 ? m->alias_node[i] : c->classes[ci].def_node, msg);
     return;
+  }
+}
+
+/* Is node n, a Symbol or String, part of the alias declaration `decl`? */
+static int extend_alias_own_decl(const NodeTable *nt, const int *par, int n, int decl) {
+  for (int a = par[n], d = 0; a >= 0 && d < 3; a = par[a], d++)
+    if (a == decl) return 1;
+  return 0;
+}
+
+/* Is `name` ci, one of its superclasses, or Object? */
+static int extend_alias_in_chain(Compiler *c, int ci, const char *name) {
+  for (int k = ci, d = 0; k >= 0 && d < 64; k = c->classes[k].parent, d++) {
+    /* (or its last name, `Outer__Foo_Bar` for a Foo_Bar) */
+    const char *s = c->classes[k].name;
+    size_t ls = strlen(s), ln = strlen(name);
+    if (sp_streq(s, name) || (ls > ln + 1 && sp_streq(s + ls - ln, name) && !strncmp(s + ls - ln - 2, "__", 2))) return 1;
+  }
+  return sp_streq(name, "Object");
+}
+
+/* May the definition made by call n land on ci's class side? `singleton` says
+   the call defines on the object it is sent to (`define_singleton_method`, an
+   eval of a text); the others define on it as a module. */
+static int extend_alias_may_reach(Compiler *c, const int *par, int n, int ci, int singleton) {
+  const NodeTable *nt = c->nt;
+  int rcv = nt_ref(nt, n, "receiver");
+  if (rcv >= 0 && nt_kind(nt, rcv) != NK_SelfNode) {
+    const char *k = nt_is_const_ref_kind(nt_kind(nt, rcv)) ? nt_str(nt, rcv, "name") : NULL;
+    if (!k) return 1;
+    return singleton ? extend_alias_in_chain(c, ci, k) : anh_has(&extend_alias_ix(c)->extended, k);
+  }
+  int in_def = 0, rooted = 0;
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    NodeKind ak = nt_kind(nt, a);
+    if (ak == NK_ProgramNode) rooted = 1;
+    if (ak == NK_SingletonClassNode) return 1;
+    if (ak == NK_DefNode) in_def = 1;
+    if (ak == NK_CallNode && nt_ref(nt, a, "block") >= 0) {
+      int r = nt_ref(nt, a, "receiver");
+      const char *m = nt_str(nt, a, "name");
+      if (r >= 0 && !nt_is_const_ref_kind(nt_kind(nt, r)) && m && (strstr(m, "_eval") || strstr(m, "_exec"))) return 1;
+    }
+    if (ak != NK_ClassNode && ak != NK_ModuleNode) continue;
+    if (in_def && singleton) return 1;
+    int path = nt_ref(nt, a, "constant_path");
+    const char *k = path >= 0 ? nt_str(nt, path, "name") : NULL;
+    if (!k) return 1;
+    if (singleton) return extend_alias_in_chain(c, ci, k);
+    return ak == NK_ModuleNode && anh_has(&extend_alias_ix(c)->extended, k);
+  }
+  /* (a statement an earlier rewrite moved: where it runs is not known here) */
+  return !rooted || (in_def && singleton);
+}
+
+/* Could the name that node v computes be `nw`? A literal head or tail of an
+   interpolation can rule it out. A literal is the caller's to compare. */
+static int extend_alias_name_may_be(const NodeTable *nt, int v, const char *nw) {
+  NodeKind k = nt_kind(nt, v);
+  if (k == NK_SymbolNode || k == NK_StringNode) return 0;
+  if (k != NK_InterpolatedStringNode && k != NK_InterpolatedSymbolNode) return 1;
+  int np = 0;
+  const int *p = nt_arr(nt, v, "parts", &np);
+  size_t len = strlen(nw);
+  for (int end = 0; end < 2 && np > 0; end++) {
+    int e = p[end ? np - 1 : 0];
+    const char *s = nt_kind(nt, e) == NK_StringNode ? nt_str(nt, e, "content") : NULL;
+    if (!s) continue;
+    size_t l = strlen(s);
+    if (l > len || strncmp(end ? nw + len - l : nw, s, l)) return 0;
+  }
+  return 1;
+}
+
+/* Does the program define under a name the compiler cannot read, in a way that
+   may give ci's class side `nw`? */
+static int extend_alias_computed_definer(Compiler *c, const char *nw, int ci) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  static const char *const EVAL[] = { "instance_eval", "class_eval", "module_eval", NULL };
+  static const char *const ATTR[] = { "attr", "attr_reader", "attr_writer", "attr_accessor", NULL };
+  static const char *const MIX[] = { "extend", "include", "prepend", NULL };
+  ExtendAliasIx *x = extend_alias_ix(c);
+  for (int q = 0; q < x->ncomputed; q++) {
+    int n = x->computed[q];
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_AliasMethodNode) {
+      int nn = nt_ref(nt, n, "new_name");
+      if (nn >= 0 && extend_alias_name_may_be(nt, nn, nw)) return 1;
+      continue;
+    }
+    if (k != NK_CallNode) continue;
+    const int *av; int an, at;
+    const char *m = extend_alias_call(nt, n, &av, &an, &at);
+    /* (a block run on a singleton class: what it declares may be moved out of
+       it before this looks) */
+    int rcv = nt_ref(nt, n, "receiver");
+    if (m && rcv >= 0 && nt_kind(nt, rcv) == NK_CallNode && nt_str(nt, rcv, "name") &&
+        sp_streq(nt_str(nt, rcv, "name"), "singleton_class") && (strstr(m, "_eval") || strstr(m, "_exec")) &&
+        extend_alias_may_reach(c, par, rcv, ci, 1))
+      return 1;
+    if (!m || an <= at) continue;
+    if (str_in(m, EVAL)) {
+      /* (an eval of a text may define anything; a literal one only what it says) */
+      const char *text = nt_kind(nt, av[at]) == NK_StringNode ? nt_str(nt, av[at], "content") : NULL;
+      if ((!text || strstr(text, nw)) && extend_alias_may_reach(c, par, n, ci, 1)) return 1;
+    }
+    else if (sp_streq(m, "define_singleton_method")) {
+      if (extend_alias_name_may_be(nt, av[at], nw) && extend_alias_may_reach(c, par, n, ci, 1)) return 1;
+    }
+    else if (sp_streq(m, "define_method") || sp_streq(m, "alias_method")) {
+      if (extend_alias_name_may_be(nt, av[at], nw) && extend_alias_may_reach(c, par, n, ci, 0)) return 1;
+    }
+    else if (str_in(m, ATTR)) {
+      /* (a writer's argument spells the name without its `=`) */
+      size_t len = strlen(nw);
+      char *base = (sp_streq(m, "attr_writer") || sp_streq(m, "attr_accessor")) && len > 1 && nw[len - 1] == '='
+                   ? strndup(nw, len - 1) : NULL;
+      int hit = 0;
+      for (int a = at; a < an && !hit; a++)
+        hit = extend_alias_name_may_be(nt, av[a], base ? base : nw) && extend_alias_may_reach(c, par, n, ci, 0);
+      free(base);
+      if (hit) return 1;
+    }
+    else if (str_in(m, MIX)) {
+      for (int a = at; a < an; a++)
+        if (!nt_is_const_ref_kind(nt_kind(nt, av[a])) && nt_kind(nt, av[a]) != NK_SelfNode &&
+            extend_alias_may_reach(c, par, n, ci, 1))
+          return 1;
+    }
+  }
+  return 0;
+}
+
+/* Is the name `nw` written elsewhere than in `decl` and in a call that only
+   looks a method up? A definer given it (`attr_reader`, `alias_method`,
+   `define_singleton_method`, `class << self; alias`) may give the class the
+   name, which no method scope records. */
+/* Is node n a name given to a call that declares a writer (`attr_writer
+   :jobs` makes `jobs=`, which the source does not spell)? */
+static int extend_alias_writer_name(const NodeTable *nt, const int *par, int n) {
+  int call = par[n] >= 0 && nt_kind(nt, par[n]) == NK_ArgumentsNode ? par[par[n]] : -1;
+  if (call < 0) return 0;
+  const int *av;
+  int an, at;
+  const char *m = extend_alias_call(nt, call, &av, &an, &at);
+  return m && (sp_streq(m, "attr_writer") || sp_streq(m, "attr_accessor"));
+}
+
+static int extend_alias_name_written(Compiler *c, const char *nw, int decl) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  static const char *const READS[] = { "respond_to?", "send", "__send__", "public_send", "method", "public_method", NULL };
+  ExtendAliasIx *x = extend_alias_ix(c);
+  for (int i = anh_find(&x->lit, nw); i >= 0; i = x->lit.next[i]) {
+    int n = x->lit_node[i];
+    if (par[n] < 0 || extend_alias_own_decl(nt, par, n, decl)) continue;
+    /* (the old name of an alias is only read) */
+    if (nt_kind(nt, par[n]) == NK_AliasMethodNode && nt_ref(nt, par[n], "old_name") == n) continue;
+    int call = nt_kind(nt, par[n]) == NK_ArgumentsNode ? par[par[n]] : -1, an = 0;
+    const char *m = call >= 0 ? nt_str(nt, call, "name") : NULL;
+    const int *av = m ? nt_call_args(nt, call, &an) : NULL;
+    if (m && sp_streq(m, "alias_method") && an == 2 && av[1] == n) continue;
+    if (!m || !str_in(m, READS) || an < 1 || av[0] != n) return 1;
+  }
+  size_t len = strlen(nw);
+  if (len < 2 || nw[len - 1] != '=') return 0;
+  char *base = strndup(nw, len - 1);
+  int hit = 0;
+  for (int i = anh_find(&x->lit, base); i >= 0 && !hit; i = x->lit.next[i])
+    hit = extend_alias_writer_name(nt, par, x->lit_node[i]);
+  free(base);
+  return hit;
+}
+
+static int extend_alias_name_taken(Compiler *c, const char *nw, int decl) {
+  ExtendAliasIx *x = extend_alias_ix(c);
+  if (decl < 0) return extend_alias_name_written(c, nw, decl);
+  if (!x->taken[decl]) {
+    int r = extend_alias_name_written(c, nw, decl);
+    x->taken[decl] = (signed char)(r + 1);
+  }
+  return x->taken[decl] - 1;
+}
+
+/* May a call of `nw` reach a class that the source does not name: on a value,
+   by a Symbol or String of the name, or by a send of a computed name? */
+static int extend_alias_value_call(Compiler *c, const char *nw, int decl) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  ExtendAliasIx *x = extend_alias_ix(c);
+  if (x->computed_send) return 1;
+  for (int i = anh_find(&x->lit, nw); i >= 0; i = x->lit.next[i]) {
+    int n = x->lit_node[i];
+    if (par[n] < 0 || extend_alias_own_decl(nt, par, n, decl)) continue;
+    /* (`K.respond_to?(:copied)` calls nothing on a value) */
+    int call = nt_kind(nt, par[n]) == NK_ArgumentsNode ? par[par[n]] : -1;
+    int rcv = call >= 0 ? nt_ref(nt, call, "receiver") : -1;
+    if (rcv < 0 || !nt_is_const_ref_kind(nt_kind(nt, rcv)) || !nt_str(nt, call, "name") ||
+        !sp_streq(nt_str(nt, call, "name"), "respond_to?"))
+      return 1;
+  }
+  for (int n = an_calls_named_first(c, nw); n >= 0; n = an_calls_named_next(n)) {
+    int rcv = nt_ref(nt, n, "receiver");
+    if (rcv >= 0 && !nt_is_const_ref_kind(nt_kind(nt, rcv))) return 1;
+  }
+  return 0;
+}
+static int extend_alias_called_by_value(Compiler *c, const char *nw, int decl) {
+  ExtendAliasIx *x = extend_alias_ix(c);
+  if (decl < 0) return extend_alias_value_call(c, nw, decl);
+  if (!x->by_value[decl]) {
+    int r = extend_alias_value_call(c, nw, decl);
+    x->by_value[decl] = (signed char)(r + 1);
+  }
+  return x->by_value[decl] - 1;
+}
+
+/* Does the subtree at n hold a `super` (*supers), or a yield or an ask for
+   the block (*blocks)? */
+static void extend_alias_body_uses(const NodeTable *nt, int n, int *supers, int *blocks) {
+  NodeKind k = nt_kind(nt, n);
+  const char *m = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 ? nt_str(nt, n, "name") : NULL;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) *supers = 1;
+  else if (k == NK_YieldNode || (m && (sp_streq(m, "block_given?") || sp_streq(m, "iterator?")))) *blocks = 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    extend_alias_body_uses(nt, ch, supers, blocks);
+}
+
+/* Does the module's def dn take a block, which a call of its alias `nw` on a
+   value does not find; or does it call `super` where another module of ci's
+   has the name, which the search from ci's copy does not reach as the alias would? */
+static int extend_alias_needs_own_name(Compiler *c, int mod_id, int ci, int dn, const char *name, const char *nw,
+                                       int decl) {
+  const NodeTable *nt = c->nt;
+  int pn = nt_ref(nt, dn, "parameters"), supers = 0, blocks = pn >= 0 && nt_ref(nt, pn, "block") >= 0;
+  extend_alias_body_uses(nt, dn, &supers, &blocks);
+  if (blocks && extend_alias_called_by_value(c, nw, decl)) return 1;
+  for (int s = ci; supers && s >= 0; s = c->classes[s].parent) {
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, s, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_EXTEND && mx[i].kind != LR_SG_PREPEND) continue;
+      int k = elab_mixin_module(c, &mx[i]);
+      if (k < 0 || k == mod_id) continue;
+      if (comp_method_in_class(c, k, name) >= 0) return 1;
+      for (int a = 0; a < c->classes[k].naliases; a++)
+        if (sp_streq(c->classes[k].alias_new[a], name)) return 1;
+    }
+  }
+  return 0;
+}
+
+/* May the module's aliases of its method ms be bound to ci's copy of it, so
+   that ci's own method of the name does not answer for them? Only where it is
+   plain what each names: one def of the method in the module, written ahead
+   of the alias, one def of the name in the class, a public alias whose name
+   no other module or class method gives, and no superclass that already has
+   the module under a method of its own. */
+static int extend_alias_binds(Compiler *c, int mod_id, int ci, int ms) {
+  const char *name = c->scopes[ms].name;
+  int dn = c->scopes[ms].def_node, ndefs = 0, nown = 0;
+  if (dn < 0 || nt_kind(c->nt, dn) != NK_DefNode || c->scopes[ms].shadow || extend_alias_over_own_above(c, ci, ms)) return 0;
+  ExtendAliasIx *x = extend_alias_ix(c);
+  for (int side = 0; side < 2; side++) {
+    int cls = side ? ci : mod_id;
+    const char *key = extend_alias_key(x, cls, name, -1);
+    for (int i = anh_find(&x->own, key); i >= 0; i = x->own.next[i]) {
+      const Scope *s = &c->scopes[x->own_scope[i]];
+      if (!side && !s->is_cmethod) ndefs++;
+      if (side && s->is_cmethod && !s->is_extend_copy) nown++;
+    }
+  }
+  /* (a module that extends itself copies its instance method, not the class method it would bind to) */
+  if (mod_id == ci || ndefs != 1 || nown != 1) return 0;
+  int i = extend_alias_next(c, mod_id, -1, name);
+  if (i < 0) return 0;
+  for (; i >= 0; i = extend_alias_next(c, mod_id, i, name)) {
+    ClassInfo *m = &c->classes[mod_id];
+    const char *nw = m->alias_new[i];
+    if (extend_alias_needs_own_name(c, mod_id, ci, dn, name, nw, m->alias_node[i]) ||
+        extend_alias_name_taken(c, nw, m->alias_node[i]) || extend_alias_computed_definer(c, nw, ci)) return 0;
+    if (m->alias_node[i] < dn || comp_method_vis(m, nw) != SP_VIS_PUBLIC || comp_cmethod_in_class(c, ci, nw) >= 0) return 0;
+    x = extend_alias_ix(c);
+    for (int k = anh_find(&x->mod, nw); k >= 0; k = x->mod.next[k])
+      if (x->mod_cls[k] != mod_id) return 0;
+  }
+  return 1;
+}
+
+/* The module's `alias copied original` on ci's class side, bound to mi, ci's
+   copy of the module's original (extend_alias_binds). */
+static void extend_alias_bind(Compiler *c, int mod_id, int ci, int ms, int mi) {
+  const char *name = c->scopes[ms].name;
+  for (int i = extend_alias_next(c, mod_id, -1, name); i >= 0; i = extend_alias_next(c, mod_id, i, name)) {
+    const ClassInfo *m = &c->classes[mod_id];
+    const char *nw = m->alias_new[i];
+    int an = m->alias_node[i];
+    comp_cmethod_extend_vis_set(&c->classes[ci], nw, SP_VIS_PUBLIC);
+    char *target = sp_xstrdup(c->scopes[mi].name);
+    alias_register(c, &c->classes[ci], nw, target, an, 1);
+    free(target);
+    /* (2: a singleton alias that is the module's, no method of ci's own) */
+    ClassInfo *k = &c->classes[ci];
+    for (int a = 0; a < k->naliases; a++)
+      if (k->alias_node[a] == an && sp_streq(k->alias_new[a], nw)) k->alias_sg[a] = 2;
   }
 }
 
@@ -14573,6 +15146,10 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       continue;
     }
     int own = comp_cmethod_in_class(c, ci, src->name);
+    /* the module mixed in again below a class that has its own method: its
+       alias would be bound by name here, to that class's */
+    if (!prepend && !src->shadow && extend_alias_over_own_above(c, ci, ms))
+      extend_alias_refuse_own(c, mod_id, ci, src->name);
     if (own >= 0 && inherited) continue;
     /* a later version of a method of the module's: a version of the
        earlier one's copy, by its name (mixin_prev_version) */
@@ -14592,6 +15169,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
     int dm = cells ? mixin_def_module(c, src) : -1;
     int cell_owner = dm >= 0 && dm < c->nclasses ? dm : mod_id;
     char behind[256] = "";
+    int bind = 0;
     if (own >= 0 && (!c->scopes[own].is_extend_copy || c->scopes[own].is_extend_copy == 2) && !prepend) {
       ClassInfo *cif = &c->classes[ci];
       /* A singleton prepend (is_extend_copy == 2) sits ahead of both the
@@ -14610,7 +15188,10 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
         const char *nn = cprep_chain_next_name(cif, c->scopes[anchor].name);
         if (nn) anchor_next = comp_cmethod_in_class(c, ci, nn);
       }
-      if (!c->scopes[anchor].is_extend_copy) extend_alias_refuse_own(c, mod_id, ci, src->name);
+      if (!c->scopes[anchor].is_extend_copy) {
+        bind = !plain && !cells && extend_alias_binds(c, mod_id, ci, ms);
+        if (!bind) extend_alias_refuse_own(c, mod_id, ci, src->name);
+      }
       else if (c->scopes[anchor].is_extend_copy == 2) {
         /* Preserve E's captured body for any alias of src->name on mod_id
            when a singleton prepend occupies src->name on ci. */
@@ -14646,7 +15227,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
           }
         }
       }
-      if (!mixin_reached_behind_own(c, ci, 1, own, ms)) continue;
+      if (!mixin_reached_behind_own(c, ci, 1, own, ms) && !bind) continue;
       if (cells) {
         if (anchor_next >= 0) behind_mi = anchor_next;
         else if (c->classes[ci].parent >= 0)
@@ -14767,6 +15348,11 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
       } }
     if (guard && !own_name) prepend_copy_name(c, comp_cmethod_in_class(c, ci, src->name));
     did_clone = 1;
+    src = &c->scopes[ms];
+    if (bind && made[ms]) {
+      extend_alias_bind(c, mod_id, ci, ms, made[ms] - 1);
+      src = &c->scopes[ms];
+    }
     /* a module_function stays callable on the module itself
        (`Coordinates.countdown(1)`), so its source is not dead */
     if (!src->is_module_function) src->is_transplanted_source = 1;
@@ -15075,29 +15661,37 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
   }
   return 0;
 }
+/* Put `raise NotImplementedError, msg` where the statement node stands in its
+   list: 0 where it stands in none */
+static int raise_in_place(Compiler *c, int node, const char *msg) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const int *par = comp_parent_map(c);
+  int list = par ? par[node] : -1, bn = 0;
+  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return 0;
+  const int *b = nt_arr(nt, list, "body", &bn);
+  int at = -1;
+  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
+  if (at < 0) return 0;
+  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
+  int rz = ast_call_args(nt, -1, "raise", ea, 2);
+  b = nt_arr(nt, list, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
+  nt_node_set_arr(nt, list, "body", nb, bn);
+  free(nb);
+  return 1;
+}
+
 /* An include or a prepend of a `class << K` body that may not run (sg_mixin_may_not_run, lr_foreign_mixin), which no
    copy of the module's guarded by whether it ran stands for: the statement raises NotImplementedError where it runs,
    naming the module and the class, in place of mixing nothing in */
 static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
   NodeTable *nt = (NodeTable *)c->nt;
-  const int *par = comp_parent_map(c);
-  int list = par ? par[node] : -1, bn = 0;
-  if (list < 0 || nt_kind(nt, list) != NK_StatementsNode) return;
-  const int *b = nt_arr(nt, list, "body", &bn);
-  int at = -1;
-  for (int i = 0; i < bn && at < 0; i++) if (b[i] == node) at = i;
-  if (at < 0) return;
   const char *nm = nt_str(nt, node, "name"), *mn = class_ruby_name(c, mod), *cn = class_ruby_name(c, cls);
   char msg[384];
   snprintf(msg, sizeof msg, "spinel: %s %s in the singleton class of %s, under a condition or in a body that may not run, "
            "is not supported", nm ? nm : "include", mn ? mn : "the module", cn ? cn : "the class");
-  int ea[2] = { ast_const_read(nt, "NotImplementedError"), ast_str(nt, msg) };
-  int rz = ast_call_args(nt, -1, "raise", ea, 2);
-  int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
-  for (int i = 0; i < bn; i++) nb[i] = i == at ? rz : b[i];
-  nt_node_set_arr(nt, list, "body", nb, bn);
-  free(nb);
-  nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+  if (raise_in_place(c, node, msg)) nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
 }
 /* Is extend stmt of ci in a begin with a rescue, an else or an ensure, where the program removes a method of its
    module mod or of ci's class side? (The record then follows no removal past the begin: the extend is left out, as
@@ -15409,6 +16003,8 @@ void register_extends(Compiler *c) {
   g_list_has_c = NULL;
   if (did_clone) register_locals(c);
   mtab_leave(c);
+  extend_alias_ix_free();
+  extend_alias_roots_free();
 }
 
 /* The nodes of each scope, chained in node order, while
@@ -15548,6 +16144,22 @@ static void cmk_clear(Compiler *c) {
   if (g_cmk.ivar) memset(g_cmk.ivar, -1, (size_t)c->nscopes + 1);
 }
 
+/* The class method super id in class method mi (asked as def_cls's) reaches, -1 for none of the program's; *sdef its
+   class */
+static int cmethod_super_target(Compiler *c, int id, int mi, int def_cls, int *sdef) {
+  const Scope *m = &c->scopes[mi];
+  if (!m->is_cmethod || !m->name || def_cls < 0) return -1;
+  MethodLookup sml = { .def_class = -1 };
+  int pm = -1;
+  if (m->class_id == def_cls) pm = cplan_super_target(c, id, m, &sml);
+  else {
+    int par = comp_super_parent(c, def_cls, 1);
+    if (par >= 0) pm = call_target(c, id, par, m->name, CT_CMETHOD | CT_REACH, &sml);
+  }
+  *sdef = sml.def_class;
+  return sml.def_class >= 0 ? pm : -1;
+}
+
 static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_cls, unsigned char *seen);
 static int cmethod_reaches_override_walk(Compiler *c, int mi, int ci, int def_cls,
                                          unsigned char *seen) {
@@ -15572,6 +16184,12 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
   seen[mi] = 1;
   const NodeTable *nt = c->nt;
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
+    /* a super runs the method behind mi with self still ci, whose overrides that method's calls reach too */
+    if (nt_is_super_kind(nt_kind(nt, id))) {
+      int sdef = -1, pm = cmethod_super_target(c, id, mi, def_cls, &sdef);
+      if (pm >= 0 && cmethod_reaches_override_walk(c, pm, ci, sdef, seen)) return 1;
+      continue;
+    }
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (!cm_call_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -15661,16 +16279,9 @@ static int cmethod_reaches_class_ivar_walk1(Compiler *c, int mi, int def_cls, un
     if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_ivar_reflection_literal_call(nt, id)) return 1;
     /* a super runs the parent's method of the name with self the same
        class: its @ivars are the calling class's as well */
-    if ((nt_is_super_kind(k)) && c->scopes[mi].is_cmethod &&
-        c->scopes[mi].name && def_cls >= 0) {
-      MethodLookup sml = { .def_class = -1 };
-      int pm = -1;
-      if (c->scopes[mi].class_id == def_cls) pm = cplan_super_target(c, id, &c->scopes[mi], &sml);
-      else {
-        int par = comp_super_parent(c, def_cls, 1);
-        if (par >= 0) pm = call_target(c, id, par, c->scopes[mi].name, CT_CMETHOD | CT_REACH, &sml);
-      }
-      if (pm >= 0 && sml.def_class >= 0 && cmethod_reaches_class_ivar_walk(c, pm, sml.def_class, seen)) return 1;
+    if (nt_is_super_kind(k)) {
+      int sdef = -1, pm = cmethod_super_target(c, id, mi, def_cls, &sdef);
+      if (pm >= 0 && cmethod_reaches_class_ivar_walk(c, pm, sdef, seen)) return 1;
     }
   }
   for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
@@ -16184,54 +16795,16 @@ static void guard_late_super_copy(Compiler *c, int own, int cp, int def) {
   prepend_cell_write(c, def, list, def, cell);
 }
 
-/* Where the walk up the parents' methods that super reaches in turn stands:
-   the class the next search starts above, and the method the last step found
-   with its class (-1 before the first). */
-typedef struct { int from, up, up_cls; } SuperWalk;
-/* The next method of the walk, or -1; *def_cls its class, *chained whether the
-   last method's class keeps it behind that one. */
-static int super_walk_next(Compiler *c, const SuperWalk *w, const char *name, int *def_cls, int *chained) {
-  /* (the copy behind the parent's method there, a module's it extends, comes before its parent's) */
-  const char *next = w->up >= 0 ? cprep_chain_next_name(&c->classes[w->up_cls], c->scopes[w->up].name) : NULL;
-  int pm = next ? comp_cmethod_in_class(c, w->up_cls, next) : -1;
-  *def_cls = w->up_cls;
-  *chained = pm >= 0;
-  if (pm >= 0) return pm;
-  int par = comp_super_parent(c, w->from, 1);
-  MethodLookup ml = { .def_class = -1 };
-  pm = par >= 0 ? call_target(c, -1, par, name, CT_CMETHOD | CT_REACH, &ml) : -1;
-  *def_cls = pm >= 0 ? ml.def_class : -1;
-  return *def_cls >= 0 ? pm : -1;
-}
-/* Go past method pm of class def_cls, which has a super of its own. */
-static void super_walk_past(Compiler *c, SuperWalk *w, int pm, int def_cls, int snap) {
-  /* (a subclass's copy of an inherited method stands for the one written above: the search goes on from there) */
-  for (int o = 1; pm >= snap && !c->scopes[pm].is_extend_copy && o < snap; o++)
-    if (c->scopes[o].def_node == c->scopes[pm].def_node && c->scopes[o].is_cmethod && !c->scopes[o].is_extend_copy) {
-      pm = o;
-      def_cls = c->scopes[o].class_id;
-      break;
-    }
-  w->from = def_cls;
-  w->up = pm;
-  w->up_cls = def_cls;
-}
-/* How many of the parents' methods super reaches in turn from class `from`'s
-   method `name` need a copy for ci: up to the last whose body names a
-   class-level @ivar or calls, on self, a class method ci has its own of (`foo`
-   in A.bar, run by B.bar's super, is B.foo). One between that and ci is copied
-   for its super to go on to the next copy. */
-static int super_cmethods_to_copy(Compiler *c, int from, int ci, const char *name, int snap) {
-  int need = 0;
-  SuperWalk w = { from, -1, -1 };
-  for (int depth = 0; depth < 32; depth++) {
-    int pdef, chained, pm = super_walk_next(c, &w, name, &pdef, &chained);
-    if (pm < 0) break;
-    if (cmethod_reaches_class_ivar(c, pm, pdef, 0) || cmethod_reaches_override(c, pm, ci, pdef, 0)) need = depth + 1;
-    if (!scope_body_has_super(c, pm)) break;
-    super_walk_past(c, &w, pm, pdef, snap);
+/* The method class method copy mi of class ci is made of, below snap: the nearest one above ci of its def; -1 for
+   none */
+static int cmethod_copy_source(Compiler *c, int mi, int ci, int snap) {
+  int src = -1;
+  for (int o = 1; o < snap; o++) {
+    const Scope *s = &c->scopes[o];
+    if (s->def_node == c->scopes[mi].def_node && s->is_cmethod && s->class_id != ci && is_descendant(c, ci, s->class_id) &&
+        (src < 0 || is_descendant(c, s->class_id, c->scopes[src].class_id))) src = o;
   }
-  return need;
+  return src;
 }
 /* A class method `own` that calls super into its parent's method of the
    name: super runs that method with self still own's class, so a
@@ -16240,9 +16813,9 @@ static int super_cmethods_to_copy(Compiler *c, int from, int ci, const char *nam
    made only for a class that does not define the name; here the parent's
    method is copied into own's class behind a shadow name, and own's super
    reaches the copy (its prepend chain), as extend's copy behind a class's
-   own method is reached (extend_class_with). Only a parent's method with no
-   super of its own: the copy's super would start at own's class's parent,
-   which is that method again. */
+   own method is reached (extend_class_with). So is a parent's method that
+   calls a class method own's class overrides: `def self.build = super` into
+   a `build` that asks a hook (`kind`) asked the parent's. */
 static void specialize_super_cmethod(Compiler *c, int own, int snap) {
   Scope *os = &c->scopes[own];
   int ci = os->class_id;
@@ -16265,64 +16838,39 @@ static void specialize_super_cmethod(Compiler *c, int own, int snap) {
     return;
   }
   /* A copy this pass made of an inherited method for a subclass that calls
-     it (own >= snap): its super starts above the class that wrote the
-     method, not above the subclass, and still runs with self the subclass */
-  int from = ci;
-  if (own >= snap)
-    for (int o = 1; o < snap; o++)
-      if (c->scopes[o].def_node == os->def_node && c->scopes[o].is_cmethod) { from = c->scopes[o].class_id; break; }
-  /* (a copy of a prepended module's method, whose super an ancestor's prepend chain sends to the copy behind it
-     there: that copy is the one copied, behind this one) */
-  int behind_of = -1, behind_cls = -1;
-  if (own >= snap) {
-    char key[320];
-    snprintf(key, sizeof key, "self.%s", os->name);
-    for (int a = c->classes[ci].parent; a >= 0 && behind_of < 0; a = c->classes[a].parent) {
-      const char *t = comp_prep_chain_target(c, a, key);
-      if (!t) continue;
-      int pm = comp_cmethod_in_class(c, a, t);
-      if (pm < 0 || scope_body_has_super(c, pm) || !cmethod_reaches_class_ivar(c, pm, a, 0)) return;
-      behind_of = pm; behind_cls = a;
-    }
-  }
-  int ncopy = behind_of >= 0 ? 0 : super_cmethods_to_copy(c, from, ci, os->name, snap);
-  /* aside while each copy takes the name, then back */
-  char *own_name = os->name;
-  comp_scope_set_name(c, own, sp_xstrdup("\x01own"), 0);
-  /* Up the chain: each parent's method is copied behind the one whose super
-     reaches it, and a parent's own super reaches the next copy, so every
-     method of the chain runs with self ci (Rails' LogSubscriber.attach_to
-     supers into Subscriber's, and a subclass's own supers into it). */
+     it (own >= snap): its super starts at the method it is a copy of, the
+     nearest one above the subclass, and still runs with self the subclass */
+  int src = own < snap ? own : cmethod_copy_source(c, own, ci, snap);
+  if (src < 0) return;
+  /* Up the chain: each method a super reaches, a parent's or a mixin's
+     behind a parent's own, is copied behind the one whose super reaches it,
+     so every method of the chain runs with self ci (Rails'
+     LogSubscriber.attach_to supers into Subscriber's, and a subclass's own
+     supers into it). */
+  const char *uname = comp_scope_user_name(os);
   int cur = own;
-  if (behind_of >= 0) {
-    char behind[256];
-    snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
-    specialize_cmethod_for(c, behind_of, behind, behind_cls, ci, 0, -1);
-    int cp = comp_cmethod_in_class(c, ci, behind);
-    if (cp >= 0 && cp != own) {
-      comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
-      comp_cprep_chain_add(&c->classes[ci], own_name, behind);
-    }
-    comp_scope_set_name(c, own, own_name, 1);
-    return;
-  }
-  SuperWalk w = { from, -1, -1 };
-  for (int depth = 0; depth < ncopy; depth++) {
-    int pdef, chained, pm = super_walk_next(c, &w, own_name, &pdef, &chained);
-    if (pm < 0) break;
-    char behind[256];
-    snprintf(behind, sizeof behind, "__inc %d %s", c->classes[ci].prep_shadow_count++, own_name);
-    specialize_cmethod_for(c, pm, chained ? behind : NULL, pdef, ci, 0, -1);
-    int cp = comp_cmethod_in_class(c, ci, chained ? behind : own_name);
+  for (int depth = 0; depth < 32; depth++) {
+    MethodLookup ml = { .def_class = -1 };
+    int pm = cplan_super_target(c, -1, &c->scopes[src], &ml);
+    /* (one a class between has of its own: the method it copies) */
+    if (pm >= snap) pm = cmethod_copy_source(c, pm, c->scopes[pm].class_id, snap);
+    if (pm < 0 || ml.def_class < 0 || c->scopes[pm].mixin_guarded) break;
+    int pdef = c->scopes[pm].class_id;
+    if (!cmethod_reaches_class_ivar(c, pm, pdef, 0) && !cmethod_reaches_override(c, pm, ci, pdef, 0)) break;
+    int cp = cmethod_copy_behind_extend(c, pm, pdef, ci, uname);
     if (cp < 0 || cp == own || cp == cur) break;
-    comp_scope_set_name(c, cp, sp_xstrdup(behind), 1);
-    comp_scope_set_shadow(c, cp, SHADOW_INC, own_name);
-    comp_cprep_chain_add(&c->classes[ci], cur == own ? own_name : c->scopes[cur].name, behind);
-    if (!scope_body_has_super(c, pm)) break;
+    comp_cprep_chain_add(&c->classes[ci], c->scopes[cur].name, c->scopes[cp].name);
     cur = cp;
-    super_walk_past(c, &w, pm, pdef, snap);
+    src = pm;
+    if (!scope_body_has_super(c, pm)) return;
   }
-  comp_scope_set_name(c, own, own_name, 1);
+  /* The last copy's super is its method's: looked for above ci, a hidden
+     copy's would start at the chain again, and a copy's of a class's own
+     method would pass the mixin's behind that one. */
+  if (cur != own || (own >= snap && comp_super_shadow(c, &c->scopes[src]))) {
+    c->scopes[cur].super_of = src + 1;
+    comp_touch_scope(cur);
+  }
 }
 
 /* Is u a write whose value's block is a class body: a class builder's

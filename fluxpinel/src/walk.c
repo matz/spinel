@@ -1982,7 +1982,7 @@ static int fx_binding_call(FxFrame *f, const pm_node_t *n, int has_recv, sp_RbVa
   if (argc || blk || name[0] != 'b' || strcmp(name, "binding")) return 0;
   if (has_recv) {
     if (!fx_is_kernel(recv)) return 0;
-  } else if (fx_find_method(fx_lookup_class(f->self), sp_sym_intern(name))) {
+  } else if (fx_undef_hides(f->self, sp_sym_intern(name)) || fx_find_method(fx_lookup_class(f->self), sp_sym_intern(name))) {
     return 0;
   }
   *out = fx_binding_new(f, sp_re_home(), fx_source_of(n)->path, fx_line(n));
@@ -2594,16 +2594,30 @@ static int fx_class_without_new(const FxClass *k) {
   return 0;
 }
 
+/* The methods that main has in its singleton class: an undef in Object does not reach them. */
+static int fx_main_own(sp_RbVal self, const char *name) {
+  static const char *const names[] = { "to_s", "inspect", "include", "using", "public", "private", "define_method",
+                                       "ruby2_keywords", NULL };
+  for (int i = 0; names[i]; i++)
+    if (!strcmp(name, names[i])) return fx_main_like(self);
+  return 0;
+}
+
 static sp_RbVal fx_call_self(FxFrame *f, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk) {
   /* fx_call marks a call with no arguments and no parentheses */
   int why = L.vcall ? FX_MISS_VCALL : FX_MISS_METHOD;
   L.vcall = 0;
   sp_sym s = fx_name_sym(name);
   sp_RbVal self = f->self, out;
-  /* an undefined loop is not Kernel's to run: a method the program still has, method_missing, or a NoMethodError */
-  if (!strcmp(name, "loop") && fx_undef_hides(self, s) &&
+  /* an undefined name is not Kernel's or Module's to run: a method the program still has, method_missing, or a
+     NoMethodError */
+  if (L.nundefs && fx_undef_hides(self, s) && !fx_main_own(self, name) &&
       !(self.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(self), s) : fx_find_method(fx_lookup_class(self), s))) {
     if (fx_method_missing(self, name, argc, argv, blk, why, &out)) return out;
+    if (why == FX_MISS_VCALL) {   /* (NameError#local_variables, as at the end) */
+      sp_exc_stage_key(fx_frame_locals(f));
+      fx_no_method(self, name, why);
+    }
     fx_no_method_args(self, name, argc, argv, why);
   }
   if (self.tag == SP_TAG_CLASS) {
@@ -5666,7 +5680,9 @@ static sp_RbVal fx_eval(FxFrame *f, const pm_node_t *n) {
     const char *g = fx_gvar_canon(sp_sym_to_s(fx_sym(((const pm_global_variable_read_node_t *)n)->name)));
     if (!strcmp(g, "$~")) return fx_re_last();
     if (strcmp(g, "$!")) return fx_gvar_eval(f, n);
-    return sp_rescue_sp > 0 ? fx_exc_box((sp_Exception *)sp_exc_handling[sp_rescue_sp - 1]) : sp_box_nil();
+    /* nil while a kill unwinds the thread (sp_errinfo) */
+    void *e = sp_errinfo();
+    return e ? fx_exc_box((sp_Exception *)e) : sp_box_nil();
   }
   case PM_GLOBAL_VARIABLE_WRITE_NODE:
   case PM_GLOBAL_VARIABLE_OPERATOR_WRITE_NODE:

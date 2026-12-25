@@ -10342,6 +10342,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
 }
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
+  if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
   if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is

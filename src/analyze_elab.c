@@ -19920,28 +19920,170 @@ static void lr_rta_drain(LrRta *t) {
   }
 }
 
+/* Is `nm` one of the class-body declaration words or hook/protocol methods whose
+   removal could change plain-declaration behavior (e.g. dispatch to method_missing
+   or alter control flow via rescue)? */
+static int lr_is_plain_decl_word(const char *nm) {
+  if (!nm) return 0;
+  if (sp_streq(nm, "include") || sp_streq(nm, "prepend") || is_attr_name(nm) ||
+      sp_streq(nm, "method_added") || sp_streq(nm, "const_added") ||
+      sp_streq(nm, "inherited") || sp_streq(nm, "included") ||
+      sp_streq(nm, "prepended") || sp_streq(nm, "append_features") ||
+      sp_streq(nm, "prepend_features") || sp_streq(nm, "const_missing")) return 1;
+  int vis = visibility_of_name(nm);
+  return vis && vis != BVIS_MODULE_FUNCTION;
+}
+
+/* Can `nm` define, remove, alias, load, or indirectly invoke a hook or plain-decl word? */
+static int lr_is_meta_decl_op(const char *nm) {
+  return nm && (is_method_naming_call(nm) || is_code_eval_name(nm) || is_send_family(nm) ||
+                is_method_object_maker(nm) || is_enumerator_maker(nm) || is_to_proc_name(nm) ||
+                is_reduce_alias(nm) || is_file_load_name(nm));
+}
+
+/* Fail closed unless `id` is a plain SymbolNode whose name is not a meta-decl op. */
+static int lr_sym_is_meta_op(const NodeTable *nt, int id) {
+  const char *nm = id >= 0 && nt_kind(nt, id) == NK_SymbolNode ? vis_arg_name(nt, id) : NULL;
+  return !nm || lr_is_meta_decl_op(nm);
+}
+
+/* Can any AST-level undef/remove/alias/eval/send/method-object/to_proc/reduce/super
+   form alter or remove a plain-decl word or define a hook dynamically without
+   showing up in r->names / r->defs_computed? Follows the pattern of lr_own_def_stays. */
+static int lr_decl_words_unstable(const NodeTable *nt, const LoadRecord *r) {
+  int has_super = 0;
+  NT_FOREACH_KIND(nt, NK_SuperNode, s) { (void)s; has_super = 1; break; }
+  if (!has_super)
+    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, s) { (void)s; has_super = 1; break; }
+  if (has_super) {
+    for (int i = 0; i < r->nnames; i++)
+      if (lr_is_meta_decl_op(r->names[i])) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
+    int ex = nt_ref(nt, ba, "expression");
+    if (ex >= 0 && lr_sym_is_meta_op(nt, ex)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name"), on = nt_ref(nt, a, "old_name");
+    const char *nwn = nn >= 0 ? vis_arg_name(nt, nn) : NULL;
+    const char *odn = on >= 0 ? vis_arg_name(nt, on) : NULL;
+    if (!nwn || !odn || lr_is_meta_decl_op(odn)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+    int nu = 0;
+    const int *uv = nt_arr(nt, u, "names", &nu);
+    for (int i = 0; i < nu; i++) {
+      const char *un = vis_arg_name(nt, uv[i]);
+      if (!un || lr_is_plain_decl_word(un)) return 1;
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, b) {
+    int u = 0, ac = 0;
+    const char *m = call_sent_name(nt, b, &u);
+    const int *av = nt_call_args(nt, b, &ac);
+    if (!m) {
+      const char *cm = nt_str(nt, b, "name");
+      if (cm && is_send_family(cm)) return 1;
+      continue;
+    }
+    if (u > 0 && is_file_load_name(m)) return 1;
+    if (is_to_proc_name(m)) {
+      if (lr_sym_is_meta_op(nt, nt_ref(nt, b, "receiver"))) return 1;
+      continue;
+    }
+    if (is_reduce_alias(m) && ac > u) {
+      int blk = nt_ref(nt, b, "block");
+      if (ac > u + 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
+          nt_kind(nt, av[u]) == NK_SplatNode || nt_kind(nt, av[u]) == NK_ForwardingArgumentsNode) {
+        if (lr_sym_is_meta_op(nt, av[ac - 1])) return 1;
+      }
+      continue;
+    }
+    if (is_enumerator_maker(m)) {
+      if (ac > u) {
+        const char *a = vis_arg_name(nt, av[u]);
+        if (!a || lr_is_meta_decl_op(a)) return 1;
+      }
+      continue;
+    }
+    if (is_code_eval_name(m) && ac > u) return 1;
+    if (is_method_object_maker(m)) {
+      if (ac <= u) return 1;
+      for (int i = u; i < ac; i++) {
+        const char *a = vis_arg_name(nt, av[i]);
+        if (!a || lr_is_meta_decl_op(a)) return 1;
+      }
+      continue;
+    }
+    if (!is_method_naming_call(m)) continue;
+    if (is_undef_method_name(m) || is_remove_method_name(m)) {
+      for (int i = u; i < ac; i++) {
+        const char *a = vis_arg_name(nt, av[i]);
+        if (!a || lr_is_plain_decl_word(a)) return 1;
+      }
+    } else if (sp_streq(m, "alias_method")) {
+      if (ac - u < 2) return 1;
+      const char *a0 = vis_arg_name(nt, av[u]);
+      const char *a1 = vis_arg_name(nt, av[u + 1]);
+      if (!a0 || !a1 || lr_is_meta_decl_op(a1)) return 1;
+    } else if (is_define_method_name(m) || is_define_singleton_method_name(m)) {
+      if (ac <= u || !vis_arg_name(nt, av[u])) return 1;
+    } else {
+      for (int i = u; i < ac; i++) {
+        const char *a = vis_arg_name(nt, av[i]);
+        if (!a) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* Is statement n of a class body a def, or an attr_* of literal names, an include or a visibility word on constants and
-   literal names, an alias or a constant of a plain literal, which runs no code of the program's? */
+   literal names, an alias or a constant of a plain literal, which runs no code of the program's?
+   Uses lr_defines (program-wide name table) rather than receiver-filtered lr_class_hook so definitions installed via
+   unresolved receivers, dynamic mixins, or *_eval/*_exec blocks cannot bypass the guard. */
 static int lr_plain_decl(Compiler *c, int n) {
   const NodeTable *nt = c->nt;
+  const LoadRecord *r = c->lrec;
   NodeKind nk = nt_kind(nt, n);
-  if (nk == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !lr_class_hook(c, "method_added", 1);
-  if (nk == NK_AliasMethodNode) return !lr_class_hook(c, "method_added", 1);
+  if (nk == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && !lr_defines(r, "method_added");
+  if (nk == NK_AliasMethodNode) {
+    int nn = nt_ref(nt, n, "new_name"), on = nt_ref(nt, n, "old_name");
+    return nn >= 0 && on >= 0 && vis_arg_name(nt, nn) && vis_arg_name(nt, on) && !lr_defines(r, "method_added");
+  }
   if (nk == NK_ConstantWriteNode) {
     NodeKind v = nt_kind(nt, nt_ref(nt, n, "value"));
     return (v == NK_IntegerNode || v == NK_FloatNode || v == NK_StringNode || v == NK_SymbolNode || v == NK_NilNode || v == NK_TrueNode || v == NK_FalseNode) &&
-           !lr_class_hook(c, "const_added", 1);
+           !lr_defines(r, "const_added");
   }
-  const char *nm = nt_kind(nt, n) == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_str(nt, n, "name") : NULL;
+  const char *nm = nk == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_str(nt, n, "name") : NULL;
   int ac = 0, mix = nm && (sp_streq(nm, "include") || sp_streq(nm, "prepend"));
-  if (!nm || !(mix || is_attr_decl_reader(nm) || is_attr_decl_writer(nm) || visibility_of_name(nm))) return 0;
-  if (mix ? lr_class_hook(c, "included", 0) || lr_class_hook(c, "prepended", 0) || lr_class_hook(c, "append_features", 0) ||
-            lr_class_hook(c, "prepend_features", 0) : lr_class_hook(c, "method_added", 1)) return 0;
+  int attr = nm && is_attr_name(nm);
+  int vis = nm ? visibility_of_name(nm) : 0;
+  if (vis == BVIS_MODULE_FUNCTION) vis = 0;   /* Class undefines module_function */
+  if (!mix && !attr && !vis) return 0;
+  if (lr_defines(r, nm)) return 0;
+  if (mix ? lr_defines(r, "included") || lr_defines(r, "prepended") || lr_defines(r, "append_features") ||
+            lr_defines(r, "prepend_features") || lr_defines(r, "const_missing") : lr_defines(r, "method_added")) return 0;
   const int *av = nt_call_args(nt, n, &ac);
-  for (int i = 0; i < ac; i++) {
-    NodeKind k = nt_kind(nt, av[i]);
-    if (mix ? k != NK_ConstantReadNode && k != NK_ConstantPathNode : !vis_arg_name(nt, av[i]) && k != NK_DefNode && !lr_plain_decl(c, av[i])) return 0;
+  if (mix) {
+    for (int i = 0; i < ac; i++)
+      if (!nt_is_static_const_ref(nt, av[i])) return 0;
+    return 1;
   }
+  if (attr) {
+    for (int i = 0; i < ac; i++)
+      if (!vis_arg_name(nt, av[i])) return 0;
+    return 1;
+  }
+  /* Visibility modifier (public / private / protected): either a single plain
+     attr_* call (e.g. `private attr_reader :x`) or literal names / plain defs. */
+  if (ac == 1 && nt_kind(nt, av[0]) == NK_CallNode && nt_ref(nt, av[0], "receiver") < 0 && nt_ref(nt, av[0], "block") < 0) {
+    const char *an = nt_str(nt, av[0], "name");
+    if (an && is_attr_name(an)) return lr_plain_decl(c, av[0]);
+  }
+  for (int i = 0; i < ac; i++)
+    if (!vis_arg_name(nt, av[i]) && !(nt_kind(nt, av[i]) == NK_DefNode && nt_ref(nt, av[i], "receiver") < 0)) return 0;
   return 1;
 }
 /* The record's first instance of each class (rinst), moved past the
@@ -19952,7 +20094,9 @@ static int lr_plain_decl(Compiler *c, int n) {
    first instance at the header itself. */
 static void lr_rta_past_decls(Compiler *c) {
   LoadRecord *r = c->lrec;
-  if (lr_class_hook(c, "inherited", 1)) return;
+  if (r->names_any || r->names_def_any || r->nanon || r->defs_computed ||
+      g_require_unread || elab_runs_unseen(c) || c->nt->has_cext_decls || c->n_cext_extensions ||
+      lr_defines(r, "inherited") || lr_defines(r, "const_added") || lr_decl_words_unstable(c->nt, r)) return;
   for (int k = 0; k < c->nclasses; k++) {
     const LrClass *kc = lr_class(r, k);
     int head = kc && kc->nopen ? kc->open[0].node : -1, n = 0;

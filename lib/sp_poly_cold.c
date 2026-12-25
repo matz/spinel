@@ -806,11 +806,16 @@ const char *sp_poly_cold_class_to_s(sp_Class c) {
    whether it is want); 1 once step answers 1. The question with no a is the
    one is_a?, === and <= ask, and for a class with no name it is answered
    here: want_id is the id the program's sp_class_eq compares a builtin's
-   with (sp_class_eq_id), SP_CLASS_NIL_ID to ask step every time. */
+   with (sp_class_eq_id), SP_CLASS_NIL_ID to ask step every time.
+   With a class table t the step is the table's (class_tab_step), and the
+   modules the program adds to a builtin class are walked too. */
+static int class_tab_step(const sp_ClassTab *t, sp_PolyArray *a, sp_Class want, sp_RbVal v);
+static int class_tab_opened(const sp_ClassTab *t, sp_int bid, int inc, sp_Class want, sp_int want_id, sp_PolyArray *a);
+#define SP_ANC_ASK(v) (t ? class_tab_step(t, a, want, (v)) : step(a, want, (v)))
 #define SP_ANC_STEP(v, x) (!a && want_id != SP_CLASS_NIL_ID && !(x).name && !sp_class_nil_p(x) \
-                           ? (x).cls_id == want_id : step(a, want, (v)))
-int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
-                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal)) {
+                           ? (x).cls_id == want_id : SP_ANC_ASK(v))
+static int builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                            int (*step)(sp_PolyArray *, sp_Class, sp_RbVal), const sp_ClassTab *t) {
   /* a builtin class carried by NAME (`Time.at(0).class`) walks as the
      builtin's id, so its modules (Time's Comparable) and its superclass
      chain come from the arms below. An exception class keeps its name:
@@ -825,12 +830,18 @@ int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArra
       (cur.name && !strcmp(cur.name, "File::Constants")))
     return SP_ANC_STEP(sp_box_class(cur), cur);
   while (1) {
+    /* the modules a program's reopening of this builtin prepends come right
+       before it, and those it includes (`class Hash; include DeepMergeable;
+       end`) right after: a Hash value carries the builtin's id, never the
+       reopening's */
+    if (t && t->nopened && class_tab_opened(t, cur.cls_id, 0, want, want_id, a)) return 1;
     if (SP_ANC_STEP(sp_box_class(cur), cur)) return 1;
+    if (t && t->nopened && class_tab_opened(t, cur.cls_id, 1, want, want_id, a)) return 1;
     /* Numeric includes Comparable; IO File::Constants, ahead of Enumerable;
        Array/Hash/Range/Enumerator/Struct/IO/Dir Enumerable (File and the
        sockets through IO); String/Symbol/Time Comparable */
     if (cur.cls_id == -113) if (SP_ANC_STEP(sp_box_class(((sp_Class){-114})), ((sp_Class){-114}))) return 1;
-    if (cur.cls_id == -120) if (step(a, want, sp_box_class_name("File::Constants"))) return 1;
+    if (cur.cls_id == -120) if (SP_ANC_ASK(sp_box_class_name("File::Constants"))) return 1;
     if (cur.cls_id == -104 || cur.cls_id == -105 || cur.cls_id == -106 || cur.cls_id == -144 ||
         cur.cls_id == -145 || cur.cls_id == -120 || cur.cls_id == -165)
       if (SP_ANC_STEP(sp_box_class(((sp_Class){-115})), ((sp_Class){-115}))) return 1;
@@ -843,7 +854,7 @@ int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArra
        includes IO::WaitReadable), as the rescue match reads them */
     if (cur.name) {
       const char *const *m = sp_exc_modules_of_name(cur.name);
-      for (int k = 0; m && m[k]; k++) if (step(a, want, sp_box_class_name(m[k]))) return 1;
+      for (int k = 0; m && m[k]; k++) if (SP_ANC_ASK(sp_box_class_name(m[k]))) return 1;
     }
     sp_Class bn = sp_builtin_superclass(cur);
     /* the root (BasicObject) yields the nil class: that terminates the walk.
@@ -856,6 +867,11 @@ int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArra
   return 0;
 }
 #undef SP_ANC_STEP
+#undef SP_ANC_ASK
+int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
+                        int (*step)(sp_PolyArray *, sp_Class, sp_RbVal)) {
+  return builtin_anc_walk(cur, want, want_id, a, step, NULL);
+}
 /* The builtin class of a boxed value of the runtime's (SP_TAG_OBJ with a
    negative cls_id other than SP_BUILTIN_METHOD), for the generated
    sp_poly_get_class: Object for one it does not know. */
@@ -910,6 +926,309 @@ sp_Class sp_poly_builtin_class(sp_RbVal v) {
   default: break;
   }
   return ((sp_Class){-116});
+}
+/* sp_class_eq's arm for a class known by name, and sp_class_to_s past the
+   program's own names (spinel_rt.h) */
+sp_bool sp_class_names_eq(sp_Class a, sp_Class b, const char *(*to_s)(sp_Class)) {
+  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
+  const char *an = to_s(a); SP_GC_ROOT_STR(an);
+  const char *bn = to_s(b);
+  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+}
+const char *sp_class_name_of(sp_Class c, const char *(*to_s)(sp_Class)) {
+  if (c.name) return c.name;
+  if (c.cls_id < 0 && c.cls_id > SP_CLASS_NIL_ID) return sp_builtin_class_to_s(c.cls_id);
+  if (sp_class_nil_p(c)) return SPL("nil");
+  /* a singleton class prints as its class does inside #<Class:...> */
+  if (sp_class_sclass_p(c)) {
+    sp_Class b = {sp_sclass_base_id(c.cls_id), NULL};
+    return sp_sprintf(SPL("#<Class:%s>"), sp_class_display_fn ? sp_class_display_fn(b) : to_s(b));
+  }
+  return sp_builtin_class_to_s(c.cls_id);
+}
+/* ---- a program's classes, through the table it passes (sp_ClassTab) ---- */
+/* the id a class with no name compares by: a reopening's is the builtin's */
+static inline sp_int class_tab_eq_id(const sp_ClassTab *t, sp_int id) {
+  return id >= 0 && id < t->n ? t->rows[id].eq_id : id;
+}
+/* the program's sp_class_eq */
+static inline sp_bool class_tab_eq(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (!a.name && !b.name)
+    return a.cls_id == b.cls_id || class_tab_eq_id(t, a.cls_id) == class_tab_eq_id(t, b.cls_id);
+  return sp_class_names_eq(a, b, t->to_s);
+}
+/* the row of class id `id` (a class made at run time: its site class's), or
+   NULL for an id that is not the program's */
+static inline const sp_ClassRow *class_tab_row(const sp_ClassTab *t, sp_int id) {
+  if (t->site) id = t->site(id);
+  return id >= 0 && id < t->n ? &t->rows[id] : NULL;
+}
+int sp_class_tab_is_module(const sp_ClassTab *t, sp_Class c) {
+  const sp_ClassRow *r = class_tab_row(t, c.cls_id);
+  return r ? r->is_module : sp_builtin_class_is_module(c);
+}
+/* the superclass of a class whose id is the program's */
+static sp_Class class_tab_super(const sp_ClassTab *t, sp_Class c) {
+  /* A class carried by its name with cls_id 0 (a Range's #class) would
+     otherwise read as user class 0; resolve those by name first (#3031). */
+  if (c.name) {
+    const char *p = sp_exc_parent_of_name(c.name);
+    if (p) {
+      sp_int id = sp_builtin_id_of_name(p);
+      return id != SP_CLASS_NIL_ID ? ((sp_Class){id, NULL}) : ((sp_Class){-1, p});
+    }
+  }
+  const sp_ClassRow *r = class_tab_row(t, c.cls_id);
+  if (!r) return ((sp_Class){-116});
+  /* a reopened exception with no id (Errno::ENOENT) answers by its name */
+  if (r->super.cls_id == SP_CLASS_REOPENS_NAMED)
+    return c.name ? ((sp_Class){-116}) : class_tab_super(t, ((sp_Class){-1, r->super.name}));
+  if (!SP_CLASS_REOPENS_P(r->super.cls_id)) return r->super;
+  /* a reopened builtin class continues up the builtin's own chain (Integer
+     -> Numeric, Class -> Module). A name-backed class with no exception
+     parent is not this class: it answers Object. */
+  return c.name ? ((sp_Class){-116}) : sp_builtin_superclass(((sp_Class){SP_CLASS_REOPENS_ID(r->super.cls_id)}));
+}
+sp_Class sp_class_tab_superclass(const sp_ClassTab *t, sp_Class c) {
+  sp_sclass_unmodeled(c);
+  return class_tab_super(t, c);
+}
+/* Is class anc class id or one above it, both the program's? Up the rows by
+   id; 0 where it does not find it, which leaves the answer to the whole walk. */
+static inline int class_tab_rows_have(const sp_ClassTab *t, sp_int anc, sp_int id) {
+  if (anc < 0) return 0;
+  sp_int want = class_tab_eq_id(t, anc);
+  for (int i = 0; i < t->n && id >= 0 && id < t->n; i++) {
+    const sp_ClassRow *r = &t->rows[id];
+    if (r->eq_id == want) return 1;
+    if (r->is_module || r->super.name) return 0;
+    id = r->super.cls_id;
+  }
+  return 0;
+}
+/* Is anc desc or a class above it (no module)? The bound ends a cycle. */
+static int class_tab_chain_has(const sp_ClassTab *t, sp_Class anc, sp_Class desc) {
+  if (!anc.name && !desc.name && class_tab_rows_have(t, anc.cls_id, desc.cls_id)) return 1;
+  sp_Class cur = desc;
+  for (int i = 0; i < t->n + 40; i++) {
+    /* class_tab_eq, not the ids: a name-backed class (an id-less builtin
+       exception such as LoadError or Errno::ENOENT) carries cls_id -1 with
+       its name, so every two of them would compare equal by id */
+    if (class_tab_eq(t, cur, anc)) return 1;
+    if (cur.cls_id == -117) break;   /* BasicObject: root */
+    if (i == 0 && sp_class_tab_is_module(t, cur)) break;   /* a module has no superclass */
+    sp_Class next = cur.cls_id >= 0 ? class_tab_super(t, cur) : sp_builtin_superclass(cur);
+    if (class_tab_eq(t, next, cur)) break;
+    cur = next;
+  }
+  return 0;
+}
+int sp_class_tab_is_ancestor(const sp_ClassTab *t, sp_Class anc, sp_Class desc) {
+  sp_sclass_unmodeled(anc); sp_sclass_unmodeled(desc);
+  return class_tab_chain_has(t, anc, desc);
+}
+/* the checked unbox's slow half (the generated sp_poly_unbox_cls): nil, an
+   instance of a subclass of cls, or a wrong value */
+void *sp_class_tab_unbox(const sp_ClassTab *t, sp_RbVal v, int cls, const char *want) {
+  if (v.tag == SP_TAG_NIL) return NULL;
+  if (v.tag == SP_TAG_OBJ && class_tab_rows_have(t, cls, v.cls_id)) return v.v.p;
+  if (v.tag == SP_TAG_OBJ && sp_class_tab_is_ancestor(t, (sp_Class){cls}, (sp_Class){v.cls_id})) return v.v.p;
+  sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected %s)", sp_poly_class_name(v), want));
+  return NULL;
+}
+/* The same walk up from a user class, matching an ANCESTOR by name: the
+   runtime's poly is_a? and class-arm helper hold the arm's class as the
+   name it was written with. The class itself was compared before the
+   call, and Object and BasicObject were answered there too, so the walk
+   starts one step up and stops at Object: a plain user class costs no
+   compare, a Struct.new class one. (A name-to-id table scan would cost
+   eighty per call, on every poly is_a? a user object fails.) */
+int sp_class_tab_kind_of_name(const sp_ClassTab *t, int cls, const char *cn) {
+  sp_Class cur = {cls, NULL};
+  sp_sclass_unmodeled(cur);
+  for (int i = 0; i < t->n + 40; i++) {
+    sp_Class next = cur.cls_id >= 0 ? class_tab_super(t, cur) : sp_builtin_superclass(cur);
+    if (class_tab_eq(t, next, cur) || next.cls_id == -116 || next.cls_id == -117) return 0;
+    const char *s = t->to_s(next);
+    if (s && s[0] && !strcmp(s, cn)) return 1;
+    if (t->queue_names && s && (!strcmp(cn, "Queue") || !strcmp(cn, "SizedQueue")) &&
+        !strncmp(s, "Thread::", 8) && !strcmp(s + 8, cn)) return 1;
+    cur = next;
+  }
+  return 0;
+}
+/* One ancestor of a walk: pushed onto a, or with no a asked whether it is
+   want. An ancestor that is a builtin the program reopens goes into the array
+   as the reopening's index, as Class#superclass answers it. */
+static int class_tab_step(const sp_ClassTab *t, sp_PolyArray *a, sp_Class want, sp_RbVal v) {
+  if (a) {
+    if (t->cv_reopen && v.tag == SP_TAG_CLASS && v.cls_id < 0) {
+      int k = t->cv_reopen((int)v.cls_id);
+      if (k >= 0) v = sp_box_class(((sp_Class){k}));
+    }
+    sp_PolyArray_push(a, v);
+    return 0;
+  }
+  return v.tag == SP_TAG_CLASS && class_tab_eq(t, sp_unbox_class(v), want);
+}
+static int class_tab_mods(const sp_ClassTab *t, const int *m, int n, sp_Class want, sp_int want_id, sp_PolyArray *a) {
+  for (int k = 0; k < n; k++) {
+    if (m[k] <= SP_CLASS_MOD_NAMED(0)) {
+      if (class_tab_step(t, a, want, sp_box_class_name(t->mod_names[SP_CLASS_MOD_NAMED(0) - m[k]]))) return 1;
+    }
+    else if (!a && want_id != SP_CLASS_NIL_ID) {
+      if (class_tab_eq_id(t, m[k]) == want_id) return 1;
+    }
+    else if (class_tab_step(t, a, want, sp_box_class(((sp_Class){m[k]})))) return 1;
+  }
+  return 0;
+}
+/* the modules the program's reopenings of builtin class bid prepend (inc 0)
+   or include (inc 1) */
+static int class_tab_opened(const sp_ClassTab *t, sp_int bid, int inc, sp_Class want, sp_int want_id, sp_PolyArray *a) {
+  for (int i = 0; i < t->nopened; i++) {
+    if (t->opened[i][1] != bid) continue;
+    const sp_ClassRow *r = &t->rows[t->opened[i][0]];
+    if (class_tab_mods(t, t->mods + r->mods + (inc ? r->npre : 0), inc ? r->ninc : r->npre, want, want_id, a)) return 1;
+  }
+  return 0;
+}
+/* The ancestors walk of a program whose mixins the rows say. With an array
+   `a` it pushes each ancestor in order (Module#ancestors); with none it
+   answers whether `want` is among them, stopping at the first match (is_a?,
+   === and <=, which built the whole array to scan it once). */
+int sp_class_tab_anc_walk(const sp_ClassTab *t, sp_Class c, sp_Class want, sp_PolyArray *a) {
+  if (t->walk) return t->walk(c, want, a);
+  sp_int want_id = want.name ? SP_CLASS_NIL_ID : class_tab_eq_id(t, want.cls_id);
+  sp_Class cur = c;
+  for (int i = 0; i < t->n + 20; i++) {
+    const sp_ClassRow *r = NULL;
+    if (cur.cls_id >= 0) {
+      r = class_tab_row(t, cur.cls_id);
+      /* a reopened builtin class walks as the builtin: its modules (String's
+         Comparable) are on the builtin's arm */
+      if (r && !cur.name && SP_CLASS_REOPENS_P(r->super.cls_id)) cur.cls_id = SP_CLASS_REOPENS_ID(r->super.cls_id);
+    }
+    if (cur.cls_id < 0) return builtin_anc_walk(cur, want, want_id, a, NULL, t);
+    /* prepended modules come BEFORE the class itself */
+    if (r && r->npre && class_tab_mods(t, t->mods + r->mods, r->npre, want, want_id, a)) return 1;
+    if (!a && !cur.name && want_id != SP_CLASS_NIL_ID ? class_tab_eq_id(t, cur.cls_id) == want_id
+                                                      : class_tab_step(t, a, want, sp_box_class(cur))) return 1;
+    if (r && r->ninc && class_tab_mods(t, t->mods + r->mods + r->npre, r->ninc, want, want_id, a)) return 1;
+    /* A module has no superclass chain: `M.ancestors` is [M] and
+       `N.ancestors` (N includes M) is [N, M]. */
+    if (r ? r->is_module : sp_builtin_class_is_module(cur)) break;
+    sp_Class next = class_tab_super(t, cur);
+    if (class_tab_eq(t, next, cur)) break;
+    cur = next;
+  }
+  return 0;
+}
+/* The question sp_class_tab_anc_walk answers with no array, where every class met has an id, the usual case: is the
+   class that compares as want_id (want's) among the ancestors of id? -1 leaves
+   the answer to the whole walk. */
+static int class_tab_builtin_has_id(const sp_ClassTab *t, sp_int id, sp_Class want, sp_int want_id) {
+  /* a builtin class but an IO has no ancestor of the program's */
+  if (want_id >= 0 && !t->nopened && id > -120) return 0;
+  if (id == -114 || id == -115 || id == -119 || id == -130) return id == want_id ? 1 : -1;
+  while (1) {
+    if (t->nopened && class_tab_opened(t, id, 0, want, want_id, NULL)) return 1;
+    if (id == want_id) return 1;
+    if (t->nopened && class_tab_opened(t, id, 1, want, want_id, NULL)) return 1;
+    /* (the modules of builtin_anc_walk) */
+    switch (id) {
+    case -102: case -103: case -107: case -113: if (want_id == -114) return 1; break;
+    case -120: if (class_tab_step(t, NULL, want, sp_box_class_name("File::Constants"))) return 1; /* fall through */
+    case -104: case -105: case -106: case -144: case -145: case -165: if (want_id == -115) return 1; break;
+    case -116:
+      if (want_id == -119) return 1;
+      if (!t->nopened) return want_id == -117;
+      break;
+    case -117: return 0;
+    default: break;
+    }
+    sp_Class up = sp_builtin_superclass(((sp_Class){id, NULL}));
+    if (up.name) return -1;
+    if (up.cls_id == SP_CLASS_NIL_ID || up.cls_id == id) return 0;
+    id = up.cls_id;
+  }
+}
+static int class_tab_has_id(const sp_ClassTab *t, sp_int id, sp_Class want, sp_int want_id) {
+  for (int i = 0; i < t->n + 20; i++) {
+    if (id < 0) return class_tab_builtin_has_id(t, id, want, want_id);
+    const sp_ClassRow *r = class_tab_row(t, id);
+    if (!r) return -1;
+    if (SP_CLASS_REOPENS_P(r->super.cls_id)) { id = SP_CLASS_REOPENS_ID(r->super.cls_id); continue; }
+    if (r->npre) {
+      if (r->npre < 0) return -1;
+      if (class_tab_mods(t, t->mods + r->mods, r->npre, want, want_id, NULL)) return 1;
+    }
+    if (class_tab_eq_id(t, id) == want_id) return 1;
+    if (r->ninc && class_tab_mods(t, t->mods + r->mods + r->npre, r->ninc, want, want_id, NULL)) return 1;
+    if (r->is_module || r->super.name) return -1;
+    id = r->super.cls_id;
+  }
+  return -1;
+}
+/* Class#<= with the modules: is b among a's ancestors? */
+static int class_tab_le(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (!t->walk_all && !a.name && !b.name && b.cls_id != SP_CLASS_NIL_ID) {
+    int has = class_tab_has_id(t, a.cls_id, b, class_tab_eq_id(t, b.cls_id));
+    if (has >= 0) return has;
+  }
+  if (sp_class_tab_anc_walk(t, a, b, NULL)) return 1;
+  /* a builtin the walk stops short of: the superclass chain alone; not from
+     a builtin module, whose ancestors the walk gave whole: the chain would
+     climb from it to Object (`Comparable < Object` is nil) */
+  return b.cls_id < 0 && !(a.cls_id < 0 && sp_class_tab_is_module(t, a)) && class_tab_chain_has(t, b, a);
+}
+int sp_class_tab_le(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  sp_sclass_unmodeled(a); sp_sclass_unmodeled(b);
+  return class_tab_le(t, a, b);
+}
+/* Tri-state class ordering: CRuby's Class#< / <= / <=> answer nil for two
+   classes with no subclass relationship (not false / not raising). */
+sp_RbVal sp_class_tab_lt3(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (class_tab_eq(t, a, b)) return sp_box_bool(0);
+  if (sp_class_tab_le(t, a, b)) return sp_box_bool(1);
+  return class_tab_le(t, b, a) ? sp_box_bool(0) : sp_box_nil();
+}
+sp_RbVal sp_class_tab_le3(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (sp_class_tab_le(t, a, b)) return sp_box_bool(1);
+  return class_tab_le(t, b, a) ? sp_box_bool(0) : sp_box_nil();
+}
+sp_RbVal sp_class_tab_cmp3(const sp_ClassTab *t, sp_Class a, sp_Class b) {
+  if (class_tab_eq(t, a, b)) return sp_box_int(0);
+  if (sp_class_tab_le(t, a, b)) return sp_box_int(-1);
+  return class_tab_le(t, b, a) ? sp_box_int(1) : sp_box_nil();
+}
+/* the class of a boxed value, for a dynamic is_a? */
+sp_Class sp_class_tab_of(const sp_ClassTab *t, sp_RbVal v) {
+  switch (v.tag) {
+  /* a Bignum is an Integer too, to grep, all? and === */
+  case SP_TAG_INT: case SP_TAG_BIGINT: return ((sp_Class){-100});
+  case SP_TAG_FLT: return ((sp_Class){-101});
+  case SP_TAG_BOOL: return v.v.b ? ((sp_Class){-111}) : ((sp_Class){-112});
+  case SP_TAG_NIL: return ((sp_Class){-110});
+  case SP_TAG_SYM: return ((sp_Class){-103});
+  case SP_TAG_CLASS: return sp_class_tab_is_module(t, sp_unbox_class(v)) ? ((sp_Class){-108}) : ((sp_Class){-109});
+  case SP_TAG_OBJ:
+    /* (an instance of a site class: the class made at run time it was built for) */
+    if (t->site && sp_obj_rtclass_fn) { sp_int k = sp_obj_rtclass_fn(v); if (k >= 0) return ((sp_Class){k}); }
+    if (v.cls_id >= 0) return ((sp_Class){v.cls_id});
+    /* an Array subclass instance boxed as its Array (#7449) */
+    if (t->bsub) { int k = t->bsub(v); if (k >= 0) return ((sp_Class){k}); }
+    if (v.cls_id == SP_BUILTIN_METHOD)
+      return v.v.p && ((sp_BoundMethod *)v.v.p)->unbound ? t->unbound_method : t->method;
+    return sp_poly_builtin_class(v);
+  default: return ((sp_Class){-116});
+  }
+}
+/* is_a? for a boxed value but an exception, which the generated sp_poly_is_a
+   answers, and a class value; a name-backed class matches by name. */
+int sp_class_tab_is_a(const sp_ClassTab *t, sp_RbVal obj, sp_Class klass) {
+  if (klass.name) return sp_poly_is_a_named(obj, sp_class_val_display(sp_box_class(klass)), 0);
+  return sp_class_tab_le(t, sp_class_tab_of(t, obj), klass);
 }
 /* The superclass of a builtin class (spinel_rt.h), the simplified Ruby class
    hierarchy every program shares. */

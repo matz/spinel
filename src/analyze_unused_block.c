@@ -60,6 +60,7 @@ typedef struct {
   int made_any;      /* one is written where the tree does not tell the class (ub_owner_name), or in Object */
   int data_define;   /* a `def Data.define` of the file's own statements, its node + 1: Data's own runs no block after it */
   int any;           /* a definition whose name or body the tree does not show */
+  SpStrIntMap *new_memo;   /* ub_new_ignores' answers by class name */
 } UbProgram;
 
 /* Does code under root read the block of the method it is in? A plain super hands it to a method of the same name,
@@ -198,6 +199,7 @@ static int ub_top_statement(const UbProgram *u, int id) {
 static void ub_read_program(UbProgram *u) {
   const NodeTable *nt = u->nt;
   int *pairs = NULL, npairs = 0, pcap = 0, cap = 0, ncap = 0;
+  u->new_memo = sp_xcalloc(1, sizeof *u->new_memo);
   for (int id = 0; id < nt->count && !u->any; id++) {
     const char *nm;
     switch (nt_kind(nt, id)) {
@@ -252,7 +254,16 @@ static void ub_read_program(UbProgram *u) {
 
 /* Does `K.new { }` leave the block unused: is each class the program gives the name built on one that does, up to
    Object, a record or a builtin whose row says so, with no initialize or new on the way that uses one? */
+static int ub_new_ignores_ask(const UbProgram *u, const char *k, int depth);
 static int ub_new_ignores(const UbProgram *u, const char *k, int depth) {
+  int v = sp_strint_get(u->new_memo, k, -1);
+  if (v >= 0) return v;
+  sp_strint_put_copy(u->new_memo, k, 0, 64);   /* (classes of one name in two modules may be each other's parents) */
+  v = ub_new_ignores_ask(u, k, depth);
+  sp_strint_put_copy(u->new_memo, k, v, 64);
+  return v;
+}
+static int ub_new_ignores_ask(const UbProgram *u, const char *k, int depth) {
   const NodeTable *nt = u->nt;
   const char *seen = NULL;
   int own = 0, builtin = is_builtin_class_name(k) || builtin_cmethod_row(k, "new") != NULL;
@@ -298,6 +309,8 @@ static int ub_call_ignores(const UbProgram *u, int recv, const char *nm) {
 static int ub_own_data_define(const UbProgram *u, int id, const char *nm) {
   const NodeTable *nt = u->nt;
   int def = u->data_define - 1;
+  /* (a BEGIN runs ahead of the def, wherever it is written) */
+  for (int p = def >= 0 ? u->par[id] : -1; p >= 0; p = u->par[p]) if (nt_kind(nt, p) == NK_PreExecutionNode) return 0;
   return def >= 0 && sp_streq(nm, "define") && ub_is_const(nt, nt_ref(nt, id, "receiver"), "Data") && !sp_strset_has(&u->uses, nm) &&
     id > def && nt_int(nt, id, "node_file", 0) == nt_int(nt, def, "node_file", 0) &&
     nt_int(nt, id, "node_line", 0) > nt_int(nt, def, "node_line", 0);
@@ -352,10 +365,13 @@ int desugar_unused_literal_blocks(Compiler *c) {
     free(ids);
     changed = 1;
   }
+  if (sends && !read && (u.par = an_parent_map(nt))) {
+    ub_read_program(&u);
+    read = 1;
+  }
   free((void *)u.par);
   u.par = NULL;
-  if (sends && !read) ub_read_program(&u);
   ub_kept = u;
-  ub_kept_read = read || sends;
+  ub_kept_read = read;
   return changed;
 }

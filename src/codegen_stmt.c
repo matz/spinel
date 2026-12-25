@@ -3899,6 +3899,28 @@ static int reads_missing_const(Compiler *c, int id) {
   return nt_is_const_ref_kind(nt_kind(nt, id)) && const_read_raises(c, id);
 }
 
+/* Does this block tail leave the block on every path: a break, a return, a call that never returns, or a conditional
+   or a begin all of whose arms do? A test made of it is never read. */
+int block_tail_leaves(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  node = nt_paren_single(nt, node);
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_BreakNode || k == NK_ReturnNode) return 1;
+  if (k == NK_StatementsNode) {
+    int n = 0; const int *bb = nt_arr(nt, node, "body", &n);
+    return n > 0 && block_tail_leaves(c, bb[n - 1]);
+  }
+  if (nt_is_cond_kind(k)) {
+    int e = nt_ref(nt, node, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (!block_tail_leaves(c, nt_ref(nt, node, "statements"))) return 0;
+    return nt_kind(nt, e) == NK_ElseNode ? block_tail_leaves(c, nt_ref(nt, e, "statements")) : block_tail_leaves(c, e);
+  }
+  if (k == NK_BeginNode)
+    return nt_ref(nt, node, "rescue_clause") < 0 && nt_ref(nt, node, "else_clause") < 0 &&
+           block_tail_leaves(c, nt_ref(nt, node, "statements"));
+  return k == NK_CallNode && cplan_diverges(c, node, g_cg.self.ie_class_id, g_cg.self.emitting_class_id);
+}
+
 void emit_cond(Compiler *c, int id, Buf *b) {
   /* A yield whose block, at the site being inlined, ends in a call no class
      answers: the resolution gate lowers that call to its NoMethodError raise
@@ -3920,10 +3942,10 @@ void emit_cond(Compiler *c, int id, Buf *b) {
        the test would have to read. */
     /* A block that ends in `break v` never hands the test a value either:
        the break leaves the call with v, so the test after the yield is never
-       read (`[1, 2].any? { |x| break 8 }` was refused as non-bool). */
-    int tail = bn > 0 ? nt_paren_single(c->nt, bb[bn - 1]) : -1;
+       read (`[1, 2].any? { |x| break 8 }` was refused as non-bool). Nor does
+       one that leaves another way (`{ throw :t }`). */
     if (bn > 0 && block_next_value_ty(c, bbody) == TY_UNKNOWN &&
-        (nt_kind(c->nt, tail) == NK_BreakNode ||
+        (block_tail_leaves(c, bb[bn - 1]) ||
          (ty_is_unknown_or_void(btt) && block_tail_is_unresolved(c, bb[bn - 1])))) {
       buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
       return;
@@ -3958,8 +3980,8 @@ void emit_cond(Compiler *c, int id, Buf *b) {
   }
   /* a block body that ends in `break v`, read as the test of a walk that
      splices it (`a.delete_if { break 8 }`): the break leaves the call, so
-     the test is never read */
-  if (nt_kind(c->nt, nt_paren_single(c->nt, id)) == NK_BreakNode) {
+     the test is never read. Nor is one that leaves another way. */
+  if (block_tail_leaves(c, id)) {
     buf_puts(b, "(("); emit_expr_for_effect(c, id, b); buf_puts(b, "), 0)");
     return;
   }
@@ -10249,6 +10271,8 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
   if (lbody < 0) return 0;
   int lbn = 0; const int *lbb = nt_arr(nt, lbody, "body", &lbn);
   if (lbn < 1) return 0;
+  /* spliced here, a jump of the lambda's own would leave the code around the case */
+  if (vp_first_jump(nt, lbody, VJ_LOOP | elab_return_jumps(c)) >= 0) return 0;
   int lbp = nt_ref(nt, cond, "parameters");
   int lbi = lbp >= 0 ? nt_ref(nt, lbp, "parameters") : -1;
   int lpn = lbi >= 0 ? lbi : lbp;

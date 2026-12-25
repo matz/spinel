@@ -628,6 +628,46 @@ spinel: test/reject/body_definer_other_receiver_twice.rb:5: Module#define_single
 spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/body_definer_other_receiver_unrelated_definer.rb [promote] rc=1
 spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
+== test/reject/body_extend_module_removes_own_over_included.rb [default] rc=1
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_removes_own_over_included.rb [promote] rc=1
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_alias.rb [default] rc=1
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_alias.rb [promote] rc=1
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_method.rb [default] rc=1
+spinel: test/reject/body_extend_module_undefs_included_method.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_method.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_included_method.rb [promote] rc=1
+spinel: test/reject/body_extend_module_undefs_included_method.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_included_method.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_own_method.rb [default] rc=1
+spinel: test/reject/body_extend_module_undefs_own_method.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_own_method.rb:19: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_module_undefs_own_method.rb [promote] rc=1
+spinel: test/reject/body_extend_module_undefs_own_method.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_module_undefs_own_method.rb:19: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_nested_module_undefs.rb [default] rc=1
+spinel: test/reject/body_extend_nested_module_undefs.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_nested_module_undefs.rb:26: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/body_extend_nested_module_undefs.rb [promote] rc=1
+spinel: test/reject/body_extend_nested_module_undefs.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
+spinel: test/reject/body_extend_nested_module_undefs.rb:26: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: 2 refusals, nothing written
 == test/reject/body_extend_removed_attr.rb [default] rc=1
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
@@ -764,6 +804,12 @@ spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a bloc
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/body_mixin_splat_unfrozen_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/body_sg_prepend_module_undefs_own_name.rb [default] rc=1
+spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
+== test/reject/body_sg_prepend_module_undefs_own_name.rb [promote] rc=1
+spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
+spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
 spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
 spinel: 1 refusal, nothing written

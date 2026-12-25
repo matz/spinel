@@ -94,10 +94,11 @@ rescue OpenSSL::PKey::ECError => e
   puts "ECError: #{e.message}"
 end
 
+p OpenSSL::KDF.hkdf("ikm", salt: "", info: "", length: 32, hash: "MD5").unpack1("H*")
 begin
-  OpenSSL::KDF.hkdf("ikm", salt: "", info: "", length: 32, hash: "MD5")
+  OpenSSL::KDF.hkdf("ikm", salt: "", info: "", length: 32, hash: "NOPE")
 rescue OpenSSL::OpenSSLError => e
-  puts "#{e.class}: #{e.message}"
+  puts e.class
 end
 
 begin

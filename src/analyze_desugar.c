@@ -7849,25 +7849,30 @@ static int hwi_lwrite(NodeTable *nt, const char *nm, int val, int model) {
    the blockless walk `recv.m` of a builtin collection or Enumerator whose
    block's values are its answer (map, select, sort_by, ...), where the
    program defines none of those names? */
-static int hwi_value_walk_recv(Compiler *c, int id, int n0) {
+static int hwi_value_walk_ty(Compiler *c, int id, int n0, TyKind *st) {
   static const char *const walks[] = { "map", "collect", "select", "filter", "find_all", "reject",
     "sort_by", "filter_map", "flat_map", "collect_concat", "min_by", "max_by", "group_by",
-    "partition", "find_index", NULL };
+    "partition", "find_index", "each", NULL };
   const NodeTable *nt = c->nt;
-  int blk = nt_ref(nt, id, "block"), an = 0;
+  int blk = nt_ref(nt, id, "block"), an = 0, safe = nt_safe_nav(nt, id);
   nt_call_args(nt, id, &an);
-  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || an > 0 || nt_safe_nav(nt, id)) return 0;
+  if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || an > 0) return 0;
   int r = nt_ref(nt, id, "receiver");
-  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 || nt_ref(nt, r, "arguments") >= 0 ||
-      nt_safe_nav(nt, r)) return 0;
+  if (r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 || nt_ref(nt, r, "arguments") >= 0) return 0;
   const char *m = nt_str(nt, r, "name");
   int src = nt_ref(nt, r, "receiver"), k = 0;
+  safe |= nt_safe_nav(nt, r);
   while (m && walks[k] && !sp_streq(m, walks[k])) k++;
-  if (!m || !walks[k] || src < 0) return 0;
-  TyKind st = infer_type(c, src);
-  if (!ty_is_array(st) && !ty_is_hash(st) && st != TY_RANGE && st != TY_ENUMERATOR) return 0;
+  if (!m || !walks[k] || src < 0 || (!safe && sp_streq(m, "each"))) return 0;
+  *st = infer_type(c, src);
+  if (!ty_is_array(*st) && !ty_is_hash(*st) && *st != TY_RANGE && *st != TY_ENUMERATOR &&
+      !(safe && (*st == TY_POLY || *st == TY_UNKNOWN))) return 0;
   return !program_defines_name(nt, n0, m) && !program_defines_name(nt, n0, "each_with_index") &&
          !program_defines_name(nt, n0, "with_index");
+}
+static int hwi_value_walk_recv(Compiler *c, int id, int n0) {
+  TyKind st;
+  return hwi_value_walk_ty(c, id, n0, &st) && st != TY_UNKNOWN;
 }
 /* The walks that call their block once an element, in order, with the element alone */
 static int hwi_single_walk(const char *m) {
@@ -30585,6 +30590,8 @@ static int sbwi_deferred(Compiler *c, int id, int n0) {
 /* ... or one whose receiver a later round may still type: the passes that would take the each_with_index for
    themselves leave it whole */
 int sbwi_waits(Compiler *c, int id, int n0) {
+  TyKind wt;
+  if (nt_name_is(c->nt, id, SYM_EACH_WITH_INDEX) && hwi_value_walk_ty(c, id, n0, &wt)) return wt != TY_UNKNOWN || g_infer_optimistic;
   int blk, wi_off, src = sbwi_site(c->nt, id, &blk, &wi_off);
   if (src < 0 || !program_defines_name(c->nt, n0, "sort_by")) return 0;
   return infer_type(c, src) == TY_UNKNOWN ? g_infer_optimistic : !sort_by_is_own(c, src);

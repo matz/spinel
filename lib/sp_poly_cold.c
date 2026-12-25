@@ -5669,6 +5669,23 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
 }
 
 static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key);
+/* Exception#eql? is Object's, the same object, and not its ==, which compares
+   the class, message and backtrace; one the exception's class or a reopened
+   class above it defines decides (sp_user_eql_hook finds it by class). */
+static int sp_exc_boxed_p(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(v.cls_id));
+}
+static sp_bool sp_exc_eql(sp_RbVal a, sp_RbVal b) {
+  if (b.tag == SP_TAG_OBJ && a.v.p == b.v.p) return TRUE;
+  if (!sp_user_eql_hook) return FALSE;
+  if (b.tag == SP_TAG_OBJ && sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return TRUE;
+  sp_bool h = FALSE;
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.tag == SP_TAG_OBJ ? b.v.p : NULL);
+  sp_RbVal u = sp_user_eql_hook("eql?", a, b, &h);
+  sp_poly_recur_pop(mark);
+  return h && sp_poly_truthy(u);
+}
 /* An object of the program's subclass of String or Time whose class defines
    eql?: that method decides, as String#eql? does not for a plain String. Returns 1
    with the answer in *r, 0 where the bytes decide. */
@@ -6670,6 +6687,7 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(
     }
     return h && sp_poly_truthy(u);
   }
+  if (sp_exc_boxed_p(a)) return sp_exc_eql(a, b);
   /* an object of a program's class against a value of another class: its own eql? where the class has one,
      else Object's, identity; not its ==, which a class may define alone */
   if (sp_poly_is_user_obj(a)) return sp_poly_eql_strict_obj(a, b);
@@ -9200,6 +9218,7 @@ sp_int sp_poly_arr_len_ex_slow(sp_RbVal a) {
 }
 
 static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a = sp_arr_res(a); b = sp_arr_res(b);
+  if (sp_exc_boxed_p(a)) return sp_exc_eql(a, b);
   if (b.tag == SP_TAG_OBJ && a.v.p == b.v.p && a.cls_id == b.cls_id) return TRUE;
   /* a program object's own eql? takes any argument */
   if (sp_poly_is_user_obj(a)) {

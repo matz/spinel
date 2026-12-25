@@ -22241,7 +22241,8 @@ int emit_native_object_protocol(Compiler *c, int id, Buf *b) {
    same way there as an explicit `===` does (subj_ref is the subject's temp). */
 int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_ref, Buf *b) {
   TyKind ct = repr_as_ty(c, cond);
-  if (ct == TY_MATCHDATA && cplan_matchdata_target(c, cond, "===") >= 0) {
+  /* (an exception whose class has its own === or == asks that one: exc_own_eq_name) */
+  if ((ct == TY_MATCHDATA && cplan_matchdata_target(c, cond, "===") >= 0) || (ct == TY_EXCEPTION && exc_own_eq_name(c, "==="))) {
     int tc = ++g_tmp;
     buf_puts(b, "({ "); emit_root_boxed_node(c, cond, tc, " ", b);
     buf_printf(b, "sp_poly_case_eq(_t%d, ", tc);
@@ -22251,7 +22252,6 @@ int emit_native_case_eq(Compiler *c, int cond, TyKind subj_t, const char *subj_r
     return 1;
   }
   if (!ty_object_protocol_answers(ct, subj_t, "===", 1)) return 0;
-  if (ct == TY_EXCEPTION && exc_subclass_defines(c, "===")) return 0;
   Buf cs = expr_buf(c, cond);
   emit_native_object_protocol_text(c, "===", ct, cs.p ? cs.p : "0", subj_t, subj_ref, b);
   free(cs.p);

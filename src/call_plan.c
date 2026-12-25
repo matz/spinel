@@ -1979,9 +1979,48 @@ int exc_state_reader(Compiler *c, int id, const char *name, int argc) {
   return argc == 0 && (sp_streq(name, "backtrace") || sp_streq(name, "cause")) &&
          (id < 0 || (nt_ref(c->nt, id, "block") < 0 && !cplan_builtin_call(c, id)));
 }
+/* Does the program give nil a method `name`, in NilClass, Object or Kernel?
+   An absent #cause answers by it. */
+static int nil_answers_own(Compiler *c, const char *name) {
+  static const char *const from[] = { "NilClass", "Object", "Kernel" };
+  for (int i = 0; i < 3; i++) {
+    int k = comp_class_at_ruby_path(c, from[i]);
+    if (k >= 0 && call_answers(c, -1, k, name, 0, NULL)) return 1;
+  }
+  return 0;
+}
+/* Does an exception class of the program's, or its reopening of a builtin
+   one, define the operator `name` asks: ==, which != and Object#=== call too,
+   or != or === itself? */
+int exc_own_eq_name(Compiler *c, const char *name) {
+  if (!sp_streq(name, "===") && !sp_streq(name, "==") && !sp_streq(name, "!=")) return 0;
+  return exc_subclass_defines(c, "==") || cplan_exc_reopened(c, "==", -1) ||
+         (!sp_streq(name, "==") && (exc_subclass_defines(c, name) || cplan_exc_reopened(c, name, -1)));
+}
+/* A call of it: the class the value has at run time picks the method, or
+   Exception's comparison. */
+static int exc_own_eq_call(Compiler *c, int id, const char *name, int argc) {
+  return argc == 1 && id >= 0 && nt_ref(c->nt, id, "block") < 0 && exc_own_eq_name(c, name) && !cplan_builtin_call(c, id);
+}
+/* Object's methods an exception class of the program's, or its reopening of
+   a builtin one, may define in Object's place. (The rest of
+   exc_surface_name's have paths of their own.) */
+static int exc_object_method_name(const char *name) {
+  static const char *const own[] = { "hash", "eql?", "equal?", "<=>", "=~", "!", "object_id", "nil?", "frozen?", "is_a?", "kind_of?",
+    "instance_of?", "respond_to?", "itself", "dup", "clone", "freeze", NULL };
+  for (int i = 0; own[i]; i++) if (sp_streq(name, own[i])) return 1;
+  return 0;
+}
+int exc_own_object_call(Compiler *c, int id, const char *name) {
+  return exc_object_method_name(name) && (id < 0 || !cplan_builtin_call(c, id)) &&
+         (exc_subclass_defines(c, name) || (!sp_streq(name, "respond_to?") && cplan_exc_reopened(c, name, -1)));   /* (a reopened respond_to? has cplan_exc_reopen) */
+}
 int exc_user_method_name(Compiler *c, int id, const char *name, int argc) {
   if (!name) return 0;
-  if (exc_surface_name(name)) return exc_state_reader(c, id, name, argc) && exc_subclass_defines(c, name);
+  if (exc_own_eq_call(c, id, name, argc) || exc_own_object_call(c, id, name)) return 1;
+  if (exc_surface_name(name))
+    return exc_state_reader(c, id, name, argc) &&
+           (exc_subclass_defines(c, name) || (cplan_exc_reopened(c, name, -1) && nil_answers_own(c, name)));
   /* (an attribute writer's is the write itself: not the probe of a respond_to?, nor a Method's bridge, which has a block) */
   if (!exc_subclass_defines(c, name))
     return id >= 0 && nt_ref(c->nt, id, "block") < 0 && !nt_int(c->nt, id, "rt_probe", 0) && exc_subclass_writes(c, name) &&

@@ -1,0 +1,15 @@
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+LocalJumpError: no block given (yield)
+[:own, 3]
+nil
+[3, 6]
+3
+[3, 12]
+[4, 8]
+[3, 6]
+2
+[1, 2]
+2
+[1, 2]
+[1, 7]

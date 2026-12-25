@@ -3486,6 +3486,9 @@ int cplan_cmethod_later(Compiler *c, int id, int cls, const char *name);
    was made in, as Method#owner names it (*own_sg: on its singleton); -1 for
    none or not known. It asks for the versions ct_version_at does
    (elab_call_meet) and answers only where that meets one. */
+/* The def node of the one version of class method `name` that call id meets on class cls (its own or a class
+   above it), as the record answers where id runs: -2 where it surely meets none, -1 where the record cannot tell. */
+int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name);
 int cplan_alias_holder(Compiler *c, int id, int cls, const char *name, int sg, int *own_sg);
 /* Does a method no version of the program's gives answer `name` on cls's side
    sg (LR_MAIN's, -1, is Object's): a builtin's, a Struct or Data member, a

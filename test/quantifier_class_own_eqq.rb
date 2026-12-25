@@ -19,3 +19,7 @@ module M; def self.===(x) = x == 1; end
 p a.any?(M), a.one?(M)
 class CO; def self.===(x) = (puts "eqq #{x}"; false); end
 p [1, 2, 3].any?(CO)
+KC = ARGV.empty? ? CP : Integer
+p a.any?(KC), a.one?(KC)
+def quant_in_method(xs) = xs.any?(CP)
+p quant_in_method([2]), quant_in_method([1])

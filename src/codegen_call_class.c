@@ -6986,7 +6986,14 @@ static int some_class_own_cmethod_eqq(Compiler *c, int row) {
    not reopen, which holds no class of the program). Another value holds what cls_value_reaches answers: that set
    also holds Class, Module and the other classes above every class, and the ancestors of each class. */
 static int class_value_holds(Compiler *c, int row, int k) {
-  if (row >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, row))) return class_recv_static_ci(c, row) == k;
+  if (row >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, row))) {
+    int ci = class_recv_static_ci(c, row);
+    if (ci >= 0) return ci == k;
+    /* (a builtin class's name holds no class of the program; another constant, one the program
+       computes, may hold any of them) */
+    const char *nm = nt_kind(c->nt, row) == NK_ConstantReadNode ? nt_str(c->nt, row, "name") : NULL;
+    if (nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm))) return 0;
+  }
   return row < 0 || cls_value_reaches(c, row, k);
 }
 /* See codegen_internal.h. */
@@ -7016,7 +7023,10 @@ int class_value_eqq_uncalled(Compiler *c, int row, int call) {
     int mi = class_any_cmethod_eqq(c, host, row, k);
     if (mi < 0) continue;
     if (class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
-    if (call >= 0 && cmethod_eqq_has_other(c, mi)) return 1;
+    /* (the dispatcher calls mi, the last self.===: the call must meet mi for sure where it runs, not an earlier
+       one, nor none yet) */
+    if (call >= 0 && (cmethod_eqq_has_other(c, mi) || cplan_cmethod_met_def(c, call, k, "===") != c->scopes[mi].def_node))
+      return 1;
   }
   return 0;
 }

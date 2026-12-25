@@ -59472,6 +59472,23 @@ static int an_range_walk_owned(Compiler *c) {
   }
   return 0;
 }
+/* See call_plan.h. (A subclass with no method of its own answers as String does, and keeps the handle.) */
+static int an_latch_string_self_boxed(Compiler *c) {
+  if (g_string_self_boxed) return 0;
+  int sci = comp_core_class(c, CORE_STRING);
+  if (sci < 0) return 0;
+  int any = 0;
+  for (int s = 0; s < c->nscopes && !any; s++) {
+    const Scope *m = &c->scopes[s];
+    int k = m->class_id;
+    any = m->def_node >= 0 && !m->is_cmethod && k >= 0 && k != sci && !comp_class_is_module(c, &c->classes[k]) &&
+          is_descendant(c, k, sci);
+  }
+  if (!any) return 0;
+  g_string_self_boxed = 1;
+  comp_touch_global();
+  return 1;
+}
 static int an_latch_range_self_boxed(Compiler *c) {
   if (g_range_self_boxed) return 0;
   int rci = comp_core_class(c, CORE_RANGE);
@@ -59552,6 +59569,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     g_infer_round = iter + 1;
     int ch = 0;
     ch |= AN_PASS("an_latch_range_self_boxed", an_latch_range_self_boxed(c));   /* ahead of the round's binding: self of a reopened Range */
+    ch |= AN_PASS("an_latch_string_self_boxed", an_latch_string_self_boxed(c));   /* ...and of a reopened String */
     AN_PASS_V("seed_unsupplied_nil_defaults", seed_unsupplied_nil_defaults(c));   /* ahead of the round's binding, every round: the round's reset clears it (#4583) */
     sp_narrow_memo_bump();  /* invalidate per-iteration narrow-helper memo */
     AN_PASS_V("build_ie_map", build_ie_map(c));  /* refresh instance_exec receiver-class map each pass */

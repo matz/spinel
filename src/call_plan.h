@@ -53,6 +53,11 @@ typedef enum { BSP_NONE, BSP_ARRAY, BSP_KERNEL, BSP_PREPENDED, BSP_OBJECT, BSP_E
    literal Range's call is seen before any type is bound, one that flows through a slot on the round its slot is
    typed. It never swings back. */
 extern int g_range_self_boxed;
+/* A subclass of String the program defines has instance methods of its own: an instance of it may be self in a
+   method the program adds to String, so every method of the reopening takes self boxed (repr_self_boxed), as one
+   of Array does, and a call on self or on a value it hands out finds the subclass's method by the value. Set
+   once ahead of the fixpoint from the class tables (an_latch_string_self_boxed, analyze.c). */
+extern int g_string_self_boxed;
 /* Is a value of kind t a Range the program's reopening of Range runs its methods on: an Integer Range, and a Range
    of Strings or Floats where the methods take self boxed? */
 int ty_range_reopened(TyKind t);

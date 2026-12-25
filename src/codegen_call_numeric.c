@@ -1161,10 +1161,17 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       int up = arm->a[0] == '1';
       int en = repr_as_ty(c, id) == TY_ENUMERATOR;
       int tr = ++g_tmp, tl = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       Repr ar = repr_of(c, argv[0]);
+      if (!ar.big && ar.as_ty != TY_INT) {
+        /* a limit that is no typed Integer is compared with each value as it is */
+        buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", tr, r, tr);
+        emit_root_boxed_node(c, argv[0], tl, " ", b);
+        if (en) buf_printf(b, "(sp_Enumerator *)sp_poly_upto_enum(sp_box_bigint(_t%d), _t%d, %d).v.p; })", tr, tl, up);
+        else buf_printf(b, "sp_bigint_walk_array(_t%d, _t%d, %d); })", tr, tl, up);
+        break;
+      }
+      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, tl);
       if (ar.big) emit_expr(c, argv[0], b);
-      else if (ty_is_object(ar.as_ty)) { buf_puts(b, "sp_bigint_new_int(sp_int_obj_walk_limit("); emit_boxed(c, argv[0], b); buf_printf(b, ", %d))", up); }
       else { buf_puts(b, "sp_bigint_new_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); }
       buf_printf(b, "; SP_GC_ROOT(_t%d); ", tl);
       if (en)

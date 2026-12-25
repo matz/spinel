@@ -872,6 +872,7 @@ const char *sp_StringScanner_string_set(sp_StringScanner *sc, const char *str) {
    the position and the last match stay, as offsets into the longer source. */
 sp_StringScanner *sp_StringScanner_concat(sp_StringScanner *sc, const char *str) {SP_GC_ROOT(sc);SP_GC_ROOT_STR(str);
   if (!sc || !str) return sc;
+  sc_sync(sc);   /* the program may have grown the String since the last entry */
   int bin = sp_str_is_binary(sc->source);
   sp_String_append_n(sc->str, str, sp_str_byte_len(str));
   sc_sync(sc);

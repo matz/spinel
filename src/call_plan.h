@@ -3920,6 +3920,9 @@ int cplan_query_later_words(Compiler *c, int id, int ci, int mask, CplanLaterWor
    the body of a top-level method nothing calls, with no alias or accessor of the name. A list made after the
    analysis leaves such a name out, which no version cell of it says is live */
 int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm);
+/* ...and an instance method nm: every def of it is in the body of a method no call reaches, and nothing else (an
+   alias, a define_method, an accessor, a method_missing) makes it */
+int cplan_method_never_defined(Compiler *c, const char *nm);
 /* Is module m's instance-method list (`Mod.instance_methods`, `Mod.instance_methods(false)`, their public, private and
    protected forms) listable ahead of time: the module and the modules it includes are defined by `module` bodies
    and mix in nothing but each other through statements of the body itself, no two of them that are not one

@@ -13272,6 +13272,18 @@ int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm) {
   }
   return seen;
 }
+/* See call_plan.h. */
+int cplan_method_never_defined(Compiler *c, const char *nm) {
+  if (!nm || !an_name_maker_free(c, nm, NB_MM | NB_NO_DEFS)) return 0;
+  int seen = 0;
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, nm) || sc->is_cmethod) continue;
+    if (!cmethod_def_never_runs(c, sc)) return 0;
+    seen = 1;
+  }
+  return seen;
+}
 static void list_cmethod_candidates(Compiler *c, int cls, unsigned side, CplanCandFn fn, void *ud) {
   for (int k = cls, g = 0; k >= 0 && g <= c->nclasses; k = c->classes[k].parent, g++) {
     ClassInfo *kc = &c->classes[k];

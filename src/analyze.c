@@ -48713,12 +48713,56 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
   return body;
 }
 
+/* May call `id` reach a method of the program's that takes no `&` parameter,
+   and so leave its acting block expression `be` (-1 for none) unrun: a call
+   of a name some def without a named one has, or a send of a name the run
+   gives. Any other call keeps its form: a builtin's (`puts("a", &e)`,
+   `attr_reader(:a, &e)`, `Struct.new(:a, &e)`) is known by it, in
+   parentheses no more, and so does a call `defined?` reads. Nor is a mixin
+   or `binding`, which runs the operand or is refused for it, nor a sequence
+   that ends in `true` or `false`, whose conversion is the literal's. */
+static int bo_may_be_dropped(Compiler *c, int id, int be) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (be < 0 || !name || is_mixin_call(name) || sp_streq(name, "binding")) return 0;
+  int tail = be;
+  while (nt_kind(nt, tail) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, tail, "body"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n < 1) break;
+    tail = st[n - 1];
+  }
+  if (nt_kind(nt, tail) == NK_TrueNode || nt_kind(nt, tail) == NK_FalseNode) return 0;
+  int drops = 0;
+  if (is_send_family(name)) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) return 0;
+    NodeKind k = nt_kind(nt, av[0]);
+    name = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    drops = !name;
+  }
+  if (!drops) {
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      if (!dn || !sp_streq(dn, name)) continue;
+      int params = nt_ref(nt, d, "parameters"), bp = params >= 0 ? nt_ref(nt, params, "block") : -1;
+      if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name")) continue;
+      drops = 1;
+      break;
+    }
+  }
+  if (!drops) return 0;
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_subtree_contains(nt, d, id)) return 0;
+  return 1;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
    the order of function arguments to the compiler: `run(say(1), &blk(1))`
    printed the block's side effect first. When the block expression can act
-   and something ahead of it can too, the call becomes
+   and something ahead of it can too, or the method called may take no block
+   (bo_may_be_dropped), the call becomes
      (__bo_N_0 = recv; __bo_N_1 = arg; ...; __bo_N_b = expr; __bo_N_0.m(__bo_N_1, ..., &__bo_N_b))
    so the order is the statements'. A safe navigation guards the argument
    statements and call with a nil test on the held receiver. An operand
@@ -48794,9 +48838,10 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        an effectful block argument at the lookup even for a constant
        receiver and a literal name. */
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
-    /* An ordinary << can lower to a mutation that ignores the block.
-       Evaluate its block operand even when the argument is inert. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push)) continue;
+    /* An ordinary << can lower to a mutation that ignores the block, and
+       a method that takes none leaves the operand out of its call.
+       Evaluate its block operand even when nothing ahead of it acts. */
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !bo_may_be_dropped(c, id, effect))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;

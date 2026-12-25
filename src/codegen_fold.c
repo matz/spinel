@@ -6184,7 +6184,7 @@ static void emit_collect_window_prolog(Compiler *c, int arr_recv, TyKind arr_rt,
   if (with_offset) {
     int toff = ++g_tmp;
     Buf ob = {0};
-    if (off_arg >= 0) emit_int_expr(c, off_arg, &ob);
+    if (off_arg >= 0) emit_with_index_offset(c, off_arg, &ob);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "sp_int _t%d = %s;\n", toff, ob.p ? ob.p : "0");
     free(ob.p);

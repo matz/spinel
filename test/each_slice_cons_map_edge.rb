@@ -40,3 +40,7 @@ begin
 rescue ArgumentError => e
   p [log, e.class.name]
 end
+
+p [1, 2, 3, 4].each_cons(2).with_index(nil).map { |x, i| [x, i] }
+off_nil = ARGV.empty? ? nil : 5
+p [1, 2, 3, 4].each_cons(2).with_index(off_nil).map { |(a, b), i| [a, b, i] }

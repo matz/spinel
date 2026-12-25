@@ -57,6 +57,7 @@ fed nil nil
 [[3, 0], [1, 1]]
 fed nil nil
 [0, 1]
+fed 7 7
 fed nil nil
 fed 7 7
 fed nil nil
@@ -72,6 +73,7 @@ fed nil nil
 [4, 5]
 [4, 5]
 fed nil
+fed 7
 fed 7
 fed 7
 fed 7

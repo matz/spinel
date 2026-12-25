@@ -46,6 +46,9 @@ p s.drop_while { |x| x > 1 }
 # to_a and map over the Enumerator each_with_index answers
 p s.each_with_index.to_a
 p s.each_with_index.map { |x, i| x * i }
+# its each hands back the block's answer
+e = s.each_with_index
+e.each { |x, i| 7 }
 
 # a receiver known only at run time
 [s, [4, 5]].each do |r|
@@ -71,6 +74,7 @@ end
 t = Pairs.new
 t.each_entry { |x| 7 }
 t.each_with_index { |x, i| 7 }
+t.each_with_index.each { |x, i| 7 }
 t.each_with_object([]) { |x, a| 7 }
 [t, [4]].each { |r| r.each_with_index { |x, i| 7 } }
 

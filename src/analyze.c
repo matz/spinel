@@ -62493,7 +62493,8 @@ static int slot_widened_since(Compiler *c, const SlotTypesSnap *sn, int v) {
    the program's, or a boxed one that may be, the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a
    Range's walk reads no answer, and one kept in a local would cost it the element read at the counter and box what
    the block pushes. The walk of a class whose #each yields several values is bound to its helper
-   (enum_copy_each_bind). */
+   (enum_copy_each_bind). The blockless form's Enumerator hands an each of the program's what its own block answers,
+   `v = y.yield([x, j]); j += 1; v`: a walk of a Range subclass's builtin each cannot capture y where that is read. */
 static int desugar_ewi_block_answer(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *const walks[] = { "each", enum_walk_helper(EW_ONE) };
@@ -62504,12 +62505,20 @@ static int desugar_ewi_block_answer(Compiler *c) {
     int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
     /* (a parameter renamed into the copy is assigned first: `x = <the block's>`) */
-    int at = n == 3 && nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? 1 : 0;
-    if (n != at + 2 || nt_kind(nt, st[at]) != NK_YieldNode || nt_kind(nt, st[at + 1]) != NK_LocalVariableOperatorWriteNode) continue;
+    int at = n > 2 && nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? 1 : 0;
+    if (n < at + 2 || nt_kind(nt, st[at + 1]) != NK_LocalVariableOperatorWriteNode) continue;
+    /* (the blockless form's Enumerator: `y << [x, j]; j += 1; nil`) */
+    int push = n == at + 3 && nt_kind(nt, st[at]) == NK_CallNode && nt_name_is(nt, st[at], SYM_LSHIFT) &&
+               nt_kind(nt, st[at + 2]) == NK_NilNode;
+    if (!push && (n != at + 2 || nt_kind(nt, st[at]) != NK_YieldNode)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0 || sc->nparams < 1) continue;
     LocalVar *p = scope_local(sc, sc->pnames[0]);
-    if (!p || !(ty_is_object(p->type) || (p->type == TY_POLY && prog_defines_method_named(nt, "each")))) continue;
+    if (!p || !(ty_is_object(p->type) || (!push && p->type == TY_POLY && prog_defines_method_named(nt, "each")))) continue;
+    if (push) {
+      if (call_target(c, id, ty_object_class(p->type), "each", CT_METHODS, NULL) < 0) continue;
+      nt_node_set_str(nt, st[at], "name", "yield");
+    }
     int first = st[0], y = st[at], count = st[at + 1], base = nt->count;
     int four[4] = { first, te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
     nt_node_set_arr(nt, body, "body", four + 1 - at, 3 + at);

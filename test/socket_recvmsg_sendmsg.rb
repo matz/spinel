@@ -85,6 +85,7 @@ client.connect("127.0.0.1", server.addr[1])
 p client.sendmsg_nonblock("connected")
 [server].each { |s| p s.recvmsg[0] }
 p [client].first.sendmsg("boxed")
+IO.select([server], nil, nil, 5)   # (macOS delivers it a little later)
 p [server].first.recvmsg_nonblock[0]
 begin
   UDPSocket.new.sendmsg("nowhere")

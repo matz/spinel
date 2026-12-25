@@ -44670,6 +44670,19 @@ static int splat_leaf_node(NodeTable *nt, int id) {
       return 0;
   }
 }
+/* A `**h` of locals that hold a Hash (a method's own `**kw`): building the keywords from them runs no code, which
+   no to_hash is asked of, so the operands ahead of them need no hold */
+static int kwsplat_hash_locals(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, id) != NK_KeywordHashNode) return 0;
+  int n = 0;
+  const int *el = nt_arr(nt, id, "elements", &n);
+  for (int i = 0; i < n; i++) {
+    int v = nt_kind(nt, el[i]) == NK_AssocSplatNode ? nt_ref(nt, el[i], "value") : -1;
+    if (v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || !ty_is_hash(infer_type(c, v))) return 0;
+  }
+  return n > 0;
+}
 /* Is `e`, the operand of a `&`, a read CRuby leaves to the send: a local,
    instance, global or class variable (a block or method parameter, a
    block-local and `_1` among the locals), a constant, a constant path
@@ -46118,7 +46131,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      local) is held, as is a local splat: that code may change them. */
   int last_run = -1;
   for (int k = 0; k < argc; k++)
-    if (k == sp_at ? !ex_local : !splat_leaf_node(nt, argv[k])) last_run = k;
+    if (k == sp_at ? !ex_local : !splat_leaf_node(nt, argv[k]) && !kwsplat_hash_locals(c, argv[k])) last_run = k;
   /* A `&expr` other than a local, nil or a Symbol runs code: CRuby evaluates
      it once, after every argument and before the count is checked, so it is
      held after them (below) and each arm reads the hold. The error arm then

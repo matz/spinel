@@ -32465,6 +32465,11 @@ const LrMixin *elab_class_mixins(Compiler *c, int cls, int *n) {
   *n = k ? k->nmix : 0;
   return k ? k->mix : NULL;
 }
+/* See analyze.h. */
+int elab_class_mixin_repeats(Compiler *c, int cls, int i) {
+  LrClass *k = lr_class(c->lrec, cls);
+  return lr_mixin_dup(c, cls, elab_mix_on_singleton(k->mix[i].kind), k, i);
+}
 
 /* The list that executes a conditional include or prepend inside its
    class body. A repeat or rescue can skip the statement, so the guard is

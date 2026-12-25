@@ -561,10 +561,10 @@ int builtin_read_ignores_block(const char *nm) {
   return builtin_name_ignores_block(nm) || builtin_write_ignores_block(nm);
 }
 
-/* Does call id's `&x` hand a Proc or nil: a Symbol, nil, a lambda, a local
+/* Does call id's `&x` hand a Proc, a Method or nil: a Symbol, nil, a lambda, a local
    of those types, or the method's own block parameter, written nowhere in
    the method, that each call of the method hands no block, a literal block,
-   or a Proc or nil (an_block_param_callers_callable)? Another value calls
+   or one of these (an_block_param_callers_callable)? Another value calls
    its to_proc, or raises TypeError, before the method runs. A literal
    block, or none, is 1. */
 int call_block_arg_callable(Compiler *c, int id) {
@@ -582,7 +582,7 @@ int call_block_arg_callable(Compiler *c, int id) {
   if (bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn))
     return !an_block_param_written(c, bs, bn) && an_block_param_callers_callable(c, bs);
   TyKind bt = infer_type(c, bx);
-  return bt == TY_PROC || bt == TY_NIL;
+  return bt == TY_PROC || bt == TY_NIL || bt == TY_METHOD;
 }
 /* builtin_read_ignores_block at call id: a mutator (insert, pop, ...:
    builtin_write_ignores_block) drops a `&x` only where x is a Proc or nil
@@ -645,7 +645,7 @@ int call_ignored_block_drops(Compiler *c, int id) {
     const Scope *bs = comp_scope_of(c, bx);
     const char *bn = nt_str(nt, bx, "name");
     int own = bs && bs->blk_param && bn && sp_streq(bs->blk_param, bn) && !an_block_param_written(c, bs, bn);
-    if (bt != TY_PROC && bt != TY_NIL && !own) return 0;
+    if (bt != TY_PROC && bt != TY_NIL && bt != TY_METHOD && !own) return 0;
   }
   if (builtin_write_ignores_block(name) && !call_block_arg_callable(c, id)) return 0;
   /* (a class method of the name too: the boxed value may be the class, `[C, [1]].each { |o| o.length { 3 } }`) */

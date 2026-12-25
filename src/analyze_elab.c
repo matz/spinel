@@ -272,6 +272,9 @@ struct LoadRecord {
      of them only where its name may be a definer's (elab_defines_unreadable) */
   unsigned char names_def_any, names_send_any;
   unsigned char plain_written;   /* lr_plain_root_written's answer plus 1, 0 until asked */
+  /* names_any and nanon put aside while lr_opaque_unread asks (names_off), and the other mode's lr_*_defines answers,
+     swapped in for the ask: a def's are kept under keys of their own (lr_ask_key) */
+  unsigned char names_off, off_at[15];
   /* ...the blocks of the define_methods whose name the record cannot read,
      each of which defines one method that runs that block: a call of any
      name may run one, and does what its body does (lr_anon_defines) */
@@ -6523,6 +6526,7 @@ static int lr_body_followed(Compiler *c, const int *par, int n, int node) {
   if (body < 0) return 1;
   const LrHist *h = lr_hist(r, LR_KEY_DEFINES, body, "follows", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
+  if (r->names_off) return 0;   /* (what the record holds does not change with the ask) */
   LrFollow f = { c, 1 };
   nt_walk_preorder(nt, body, lr_follow_visit, &f);
   int ok = f.ok;
@@ -7458,7 +7462,9 @@ enum { LR_WALK_HELD = 2 };   /* (LoadRecord.walk_unheld: the finished record hol
 static int lr_body_held(Compiler *c, int def) {
   const LrHist *h = lr_hist(c->lrec, LR_KEY_HELD, def, "", 0);
   if (h && h->n) return h->v[h->n - 1].vis;
-  int held = (def < c->lrec->nwalk_unheld && c->lrec->walk_unheld[def] == LR_WALK_HELD) || lr_body_holds(c, def);
+  int held = def < c->lrec->nwalk_unheld && c->lrec->walk_unheld[def] == LR_WALK_HELD;
+  if (c->lrec->names_off) return held;
+  held = held || lr_body_holds(c, def);
   if (held || c->lrec->recorded)
     lr_version(c->lrec, LR_KEY_HELD, def, "", (LrDef){ def, LR_OPAQUE, (unsigned char)held, 0, 0, NULL });
   else if (c->lrec->walk) {
@@ -7960,6 +7966,11 @@ static int lr_name_runs_stored_block(const char *name) {
 }
 
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key);
+/* The memo key of an ask of a def's body: plain, direct, ahead of the walk (either), the tree's */
+static const char *lr_ask_key(const LoadRecord *r, int which) {
+  static const char *const keys[2][5] = { { "", "direct", "ahead", "ahead-direct", "tree" }, { "n", "ndirect", "nahead", "nahead-direct", "ntree" } };
+  return keys[r->names_off][which];
+}
 static int lr_alias_copies_program(Compiler *c, int an, const char *made, const char *old);
 static int lr_callee_defines(Compiler *c, const char *name, int direct, int depth);
 
@@ -8187,7 +8198,7 @@ static int lr_callee_defines(Compiler *c, const char *name, int direct, int dept
          asked once the walk has reached it) */
       if (!tree && !r->recorded && !held && lr_def_ahead(c, d[i].node, p)) {   /* (a watching ask's under keys of its own) */
         int a = lr_body_defines_as(c, d[i].node, direct, depth + 1,
-                                   r->watch ? r->watch_ahead_key[direct != 0] : direct ? "ahead-direct" : "ahead");
+                                   r->watch ? r->watch_ahead_key[direct != 0] : lr_ask_key(r, direct ? 3 : 2));
         if (a == LR_OPAQUE_DEFINES && r->ndask > 0) r->dask[r->ndask - 1].ahead = 1;
         o = lr_most(o, a);
       }
@@ -9191,7 +9202,7 @@ static int lr_node_defines_at(Compiler *c, int n, int direct, int depth) {
    at may have made that one, which can only refuse. */
 static int lr_body_defines(Compiler *c, int def, int direct, int depth) {
   LoadRecord *r = c->lrec;
-  return lr_body_defines_as(c, def, direct, depth, direct == LR_DEFINES_TREE ? "tree" : r->watch ? r->watch_key[direct != 0] : direct ? "direct" : "");
+  return lr_body_defines_as(c, def, direct, depth, direct == LR_DEFINES_TREE ? lr_ask_key(r, 4) : r->watch ? r->watch_key[direct != 0] : lr_ask_key(r, direct != 0));
 }
 /* ...memoized under key */
 static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const char *key) {
@@ -9253,7 +9264,7 @@ static int lr_body_defines_as(Compiler *c, int def, int direct, int depth, const
     /* Answer depended on an unreached ahead def before the walk finished:
        roll back its memo (and any inner memos made under its guess) and
        propagate to an enclosing !tree ask. */
-    if (me > 0 && r->dask[me - 1].key && !sp_streq(r->dask[me - 1].key, "tree"))
+    if (me > 0 && r->dask[me - 1].key && r->dask[me - 1].key != lr_ask_key(r, 4))
       r->dask[me - 1].ahead = 1;
     lr_journal_drop(r, jr0);
   }
@@ -9426,6 +9437,31 @@ static int lr_opaque_call(Compiler *c, int node, int cls, int sg) {
   if (o != LR_OPAQUE_DEFINES && def && blk >= 0)
     o = nt_kind(nt, blk) == NK_BlockNode ? lr_most(o, lr_node_defines(c, blk, 0, 0)) : LR_OPAQUE_DEFINES;
   return o;
+}
+/* Is call `node`, which may define (o: lr_opaque_call's answer), opaque only for a definer whose name the record cannot
+   read (names_any, nanon), which makes each call of the program's methods so? That definer is refused where it runs, so
+   the ask is made again with it put aside: a call that reaches it, another definition form or a computed send still
+   defines */
+static void lr_off_swap(LoadRecord *r) {
+  unsigned char *const at[] = { r->anon_at, r->sc_at, r->hc_at, r->ap_at }, *const one[] = { &r->at_asked, &r->callbacks, &r->callbacks_asked };
+  for (int i = 0; i < 15; i++) {
+    unsigned char *v = i < 12 ? &at[i / 3][i % 3] : one[i - 12], was = *v;
+    *v = r->off_at[i];
+    r->off_at[i] = was;
+  }
+  r->names_off ^= 1;
+}
+static int lr_opaque_unread(Compiler *c, int node, int cls, int sg, int o) {
+  LoadRecord *r = c->lrec;
+  if (o != LR_OPAQUE_DEFINES || (!r->names_any && !r->nanon) || r->names_off || r->watch || r->ndask || lr_busy_state(r)) return 0;
+  unsigned char any = r->names_any;
+  int anon = r->nanon;
+  lr_off_swap(r);
+  r->names_any = 0; r->nanon = 0;
+  o = lr_opaque_call(c, node, cls, sg);
+  r->names_any = any; r->nanon = anon;
+  lr_off_swap(r);
+  return o != LR_OPAQUE_DEFINES;
 }
 /* Is call `node` (named nm) a definition form a statement may hold in its
    parts (`r = attr_reader :a`, `p(private :b)`, `memoize private def c`):
@@ -10375,7 +10411,7 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     lr_settle_add(x->r, SET_OPAQUE, node, cls, sg, may, 0, NULL);
   }
   if (opaque && cls >= 0 && !x->unplaced)
-    lr_version(x->r, LR_KEY_OPAQUE, lr_const_owner(cls), "", (LrDef){ node, LR_OPAQUE, (unsigned char)opaque, (unsigned char)may, 0, NULL });
+    lr_version(x->r, LR_KEY_OPAQUE, lr_const_owner(cls), "", (LrDef){ .node = node, .kind = LR_OPAQUE, .vis = (unsigned char)opaque, .may = (unsigned char)may, .unread = (unsigned char)lr_opaque_unread(x->c, node, cls, sg, opaque) });
 }
 
 /* The definition forms statement node p (standing at pp, in the frame fc,
@@ -13080,7 +13116,8 @@ static void lr_settle_regions(Compiler *c) {
       int seen = 0;
       for (int j = 0; h && j < h->n; j++) seen |= h->v[j].node == t->node;
       int o = !seen && t->cls >= 0 ? lr_opaque_call(c, t->node, t->cls, t->sg) : 0;
-      if (o) lr_version(r, LR_KEY_OPAQUE, lr_const_owner(t->cls), "", (LrDef){ t->node, LR_OPAQUE, (unsigned char)o, (unsigned char)t->may, 0, NULL });
+      if (o) lr_version(r, LR_KEY_OPAQUE, lr_const_owner(t->cls), "", (LrDef){ .node = t->node, .kind = LR_OPAQUE, .vis = (unsigned char)o, .may = (unsigned char)t->may,
+                                                                                         .unread = (unsigned char)lr_opaque_unread(c, t->node, t->cls, t->sg, o) });
     }
     else if (t->fam == SET_ALIAS) {
       h = lr_hist(r, t->cls, t->sg, t->name, 0);
@@ -16185,7 +16222,7 @@ static int lr_opaque_node_defines(Compiler *c, int k, int node, const char *name
 static int lr_opaque_defines_name(Compiler *c, int k, const char *name, int behind) {
   const LrHist *op = lr_hist(c->lrec, LR_KEY_OPAQUE, lr_const_owner(k), "", 0);
   for (int j = 0; op && j < op->n; j++)
-    if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_opaque_node_defines(c, k, op->v[j].node, name, behind)) return 1;
+    if (op->v[j].vis == LR_OPAQUE_DEFINES && !op->v[j].unread && lr_opaque_node_defines(c, k, op->v[j].node, name, behind)) return 1;
   return 0;
 }
 static int lr_mixin_class(Compiler *c, LrMixin *m);
@@ -18832,7 +18869,7 @@ static int lr_chain_moves(Compiler *c, int cls, int sg, const char *name, LoadPo
     }
     /* (an opaque mixin of builtin modules lacking the name defines none of it, lr_opaque_node_defines) */
     for (int j = 0; op && j < op->n; j++)
-      if (op->v[j].vis == LR_OPAQUE_DEFINES && lr_inside(c, op->v[j].node, p0, p1) &&
+      if (op->v[j].vis == LR_OPAQUE_DEFINES && !op->v[j].unread && lr_inside(c, op->v[j].node, p0, p1) &&
           lr_opaque_node_defines(c, k, op->v[j].node, name, held && !sg)) return 1;
   }
   return 0;

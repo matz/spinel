@@ -22810,6 +22810,10 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
          (empty_kind == 1 && !ty_is_array(p->type) && !ty_is_ptr_array(p->type)))) {
       slot_rule(c, p, TY_POLY, anode, "an empty literal argument of one container kind where another call site passed the other: only the boxed slot holds both"); changed = 1; continue;
     }
+    /* An empty `[]` that shares its storage with other sites keeps the poly-array kind the group took before the
+       parameter narrowed to an object array. It has no element to say so, and is built at the parameter's kind:
+       bound as an array of another kind it widened the parameter, and the next round narrowed it again. */
+    if (empty_kind == 0 && at == TY_POLY_ARRAY && ty_is_ptr_array(p->type) && is_empty_array_literal(nt, anode, c->node_cap)) continue;
     /* A void arg (`sink(always_raising_method)`) is nil-ish in value position:
        bind the param poly so it is declarable; the arg is emitted via
        emit_boxed (it diverges and yields nil). */

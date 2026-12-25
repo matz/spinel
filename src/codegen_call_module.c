@@ -596,8 +596,9 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             return 1;
           }
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_oint _t%d = ", tp, tl);
-          if (lt == TY_POLY) {
-            /* a boxed length: nil reads the rest, an Integer is the length, and
+          if (lt == TY_POLY || ty_is_array(lt) || ty_is_hash(lt) || is_empty_array_lit(c->nt, argv[1])) {
+            /* a boxed length, or a list (`one.read(input, [])` on a receiver
+               that may be the class File): nil reads the rest, an Integer is the length, and
                anything else raises as the Integer slot does (a numeric String
                too), after the open as CRuby converts it */
             int tv = ++g_tmp;

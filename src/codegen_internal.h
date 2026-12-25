@@ -1141,6 +1141,10 @@ void emit_retry_jump(Compiler *c, int id, Buf *b);
 /* The pops of a deferred return handed on to an enclosing ensure (codegen_stmt.c) */
 void emit_ensure_chain_pops(Buf *b, const EnsureCtx *outer);
 void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
+/* a walk's own ensure region, which closes its generator on every way out (codegen_iter.c) */
+void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent);
+EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent);
+void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
 /* Unwind to the target's independent exception and handled depths.

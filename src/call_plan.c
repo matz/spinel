@@ -34040,6 +34040,19 @@ void ver_entries_build(Compiler *c) {
   c->pnext_memo = (struct GuardMemo){ NULL, 0, NULL, 0, 0 };
   c->ver_built = 1;
 }
+/* The statement list and its statement the zero writes go ahead of: the entry file's first statement, or the first
+   statement of its first BEGIN block, which runs ahead of every other statement of the file */
+static const int *ver_zero_list(Compiler *c, int *list, int *n) {
+  const NodeTable *nt = c->nt;
+  *list = prog_root_stmts(c, 0), *n = 0;
+  const int *body = *list >= 0 ? nt_arr(nt, *list, "body", n) : NULL;
+  for (int i = 0; i < *n; i++) {
+    int st = nt_kind(nt, body[i]) == NK_PreExecutionNode ? nt_ref(nt, body[i], "statements") : -1, m = 0;
+    const int *in = st >= 0 ? nt_arr(nt, st, "body", &m) : NULL;
+    if (m > 0) { *list = st, *n = m; return in; }
+  }
+  return body;
+}
 /* `cell = v`, in at's scope and on its line (ver_cell_put places it) */
 int ver_cell_node(Compiler *c, const char *cell, int at, int v) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -34735,8 +34748,8 @@ static void ver_eval_cells_for(Compiler *c, int keep, MethodIdSets *seen, const 
       if (!sp_strset_add_ref(&seen->cells, name, 16)) continue;
       if (keep) { ver_cell_keep(c, cell); continue; }
       int index = evals, in_call;
-      int top = prog_root_stmts(c, 0), ntop = 0, at;
-      const int *body = top >= 0 ? nt_arr(c->nt, top, "body", &ntop) : NULL;
+      int top, ntop, at;
+      const int *body = ver_zero_list(c, &top, &ntop);
       if (ntop) elab_record_write(c, ver_cell_put(c, cell, top, body[0], 0, 0));
       while ((at = elab_next_id_site(c, &evals, &in_call)) >= 0) {
         if (in_call == ID_AT_CIV_SETTER) {
@@ -35607,8 +35620,8 @@ static int ver_cells_put(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   ElabVersion vs[VER_MAX_ARMS];
   VerWrite *w = NULL;
-  int nw = 0, top = prog_root_stmts(c, 0), ntop = 0, nh = 0;
-  const int *first = top >= 0 ? nt_arr(nt, top, "body", &ntop) : NULL;
+  int nw = 0, top, ntop, nh = 0;
+  const int *first = ver_zero_list(c, &top, &ntop);
   /* (the parents the program's tree reaches: a class_eval block spliced
      into its class body still names its statements, and the statement a
      write goes beside is the class body's) */

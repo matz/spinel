@@ -10280,7 +10280,8 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVal key, int has_dflt, sp_RbVal dflt) {
   SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(dflt);
   sp_sym k = sp_thread_local_key(key);
-  if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
+  sp_RbVal held;
+  if (sp_Thread_tls_find(t, k, &held)) return held;
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
   sp_raise_key_not_found_whole(key);

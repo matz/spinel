@@ -50,6 +50,7 @@ typedef struct sp_thread {
   int cext_repeat_unblock;
 #endif
   sp_Fiber         *fiber;       /* the green thread's coroutine; NULL for the main thread (root) */
+  sp_Fiber         *slot_fiber;  /* the Fiber whose Thread#[] slots it uses now, or NULL for its own */
   sp_Fiber         *at;          /* the Fiber it resumed and stopped inside, or NULL when it
                                     stopped in its own: run_thread_once switches back there */
   sp_RbVal          arg;         /* Thread.new(arg) -> the block's first param, on first run */
@@ -237,6 +238,7 @@ sp_RbVal   sp_Thread_status(sp_thread *t); /* #status: "run"/"sleep"/false/nil *
 const char *sp_Thread_inspect(sp_thread *t); /* #inspect / #to_s */
 sp_RbVal   sp_Thread_tls_get(sp_thread *t, sp_sym k);              /* Thread#[] */
 sp_RbVal   sp_Thread_tls_set(sp_thread *t, sp_sym k, sp_RbVal v);  /* Thread#[]= */
+sp_bool   sp_Thread_tls_find(sp_thread *t, sp_sym k, sp_RbVal *out);   /* key? and #[] in one look */
 sp_bool   sp_Thread_tls_key(sp_thread *t, sp_sym k);             /* Thread#key? */
 sp_RbVal   sp_Thread_tvar_get(sp_thread *t, sp_sym k);             /* Thread#thread_variable_get */
 sp_RbVal   sp_Thread_tvar_set(sp_thread *t, sp_sym k, sp_RbVal v); /* Thread#thread_variable_set */

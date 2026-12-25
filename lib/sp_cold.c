@@ -5750,6 +5750,7 @@ sp_Fiber *sp_Enumerator_new_fiber(sp_Enumerator *e) {
      it in the registers of the fiber that resumes it: that thread's slot
      and the maker's would be one, which two workers switch at once. */
   f->re_shared = 2;
+  f->walk = 1;   /* (sp_enum_gen_pull takes it back) */
   if (e->re_home && e->re_thread == sp_thread_cur_id()) {
     sp_gc_wb(f);
     f->re_owner = e->re_home;
@@ -6628,6 +6629,7 @@ sp_RbVal sp_enum_gen_pull(sp_Enumerator *e) {SP_GC_ROOT(e); sp_gc_wb((void*)e);
   sp_RbVal feed = sp_box_nil();
   if (!e->fib || !sp_Fiber_alive(e->fib)) {
     e->fib = sp_Enumerator_new_fiber(e);
+    if (!e->walk_slots) e->fib->walk = 0;   /* Enumerator#next: a fiber as Fiber.new makes it */
     sp_gc_wb(e);   /* creating the fiber can collect */
   } else {
     /* Only a run suspended at a yield can receive a pending feed. */

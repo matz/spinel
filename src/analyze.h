@@ -186,6 +186,8 @@ static inline int an_const_effect_runs_nothing(ConstReadEffect e) {
 }
 int an_class_needs_presence(Compiler *c, int ci);
 int an_class_presence_is_read(const Compiler *c, int ci);
+int an_time_self_call(Compiler *c, int id);
+int an_time_sub_has_own(Compiler *c, int cid, const char *name); /* a Time subclass `cid` or one below defines it */
 int an_class_presence_write(Compiler *c, int id);
 ConstReadEffect an_const_read_effect(Compiler *c, int id);
 /* Do the segments of constant / constant path node v all resolve at compile

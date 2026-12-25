@@ -4958,9 +4958,161 @@ static int poly_cls_value_answers(Compiler *c, int id) {
   an_face_pop();
   return !ty_is_unknown_or_void(kt);
 }
+/* What the whole program says of the methods of a reopened Time, read once: the name of each def in a
+   `class Time` (+1) and of each undef or removal (marked). A removal whose name the text does not tell
+   takes them all. */
+/* Could node n, an end of a Range or an argument of clamp or Time.at, be a Time? Not a number or String literal. */
+static int time_may_be(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return k != NK_IntegerNode && k != NK_FloatNode && k != NK_StringNode;
+}
+/* Is node n the program's own? A package's files, those it require_relatives beside and below it included, are not. */
+static int time_program_node(const NodeTable *nt, int n) {
+  if (nt_int(nt, n, "node_bi", 0)) return 0;
+  int fid = (int)nt_int(nt, n, "node_file", -1);
+  if (nt_file_tier(nt, fid) != SP_LIB_NONE) return 0;
+  const char *path = nt_file_path(nt, fid), *cut = path ? strstr(path, "packages/") : NULL;
+  if (!cut) return 1;
+  const char *end = strchr(cut + 9, '/');
+  if (!end) return 1;
+  /* (the package file is named from the root, what it require_relatives may not be) */
+  for (int p = 0; nt_file_path(nt, p); p++) {
+    const char *in = strstr(nt_file_path(nt, p), "packages/");
+    if (in && nt_file_tier(nt, p) == SP_LIB_PACKAGE && strncmp(in, cut, (size_t)(end - cut + 1)) == 0) return 0;
+  }
+  return 1;
+}
+/* Can the receiver of an `at` or `new` be Time or Range? Any but a constant that names another class: a
+   local, a parameter or an alias the compiler does not follow may hold either. */
+static int time_or_range_recv(Compiler *c, int recv) {
+  if (recv < 0 || !nt_is_const_ref_kind(nt_kind(c->nt, recv))) return 1;
+  int ref = const_node_class_ref(c, recv);
+  if (CLASS_REF_IS_CORE(ref)) return CLASS_REF_TO_CORE(ref) == CORE_TIME || CLASS_REF_TO_CORE(ref) == CORE_RANGE;
+  if (!CLASS_REF_IS_PROG(ref)) return 1;
+  const ClassInfo *ci = &c->classes[ref];
+  return ci->core_slot >= 0 || comp_ary_is_time(c, ref) || comp_ty_is_rangesub(c, ty_object(ref));
+}
+/* Does the program build a Range, clamp or call Time.at with values none of which is such a literal? Those take
+   a Time and no subclass's object. */
+static int time_taken_as_value(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_RangeNode, rg)
+    if (time_program_node(nt, rg) && time_may_be(nt, nt_ref(nt, rg, "left")) && time_may_be(nt, nt_ref(nt, rg, "right")))
+      return 1;
+  static const char *const names[] = { "clamp", "at", "new" };
+  for (int k = 0; k < 3; k++)
+    for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id)) {
+      int an = 0, lit = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      for (int i = 0; i < an; i++) lit |= !time_may_be(nt, av[i]);
+      if (an && !lit && time_program_node(nt, id) && (!k || time_or_range_recv(c, nt_ref(nt, id, "receiver"))))
+        return 1;
+    }
+  return 0;
+}
+typedef struct { const char *name; int gone; } TimeName;
+static int time_name_cmp(const void *a, const void *b) {
+  return strcmp(((const TimeName *)a)->name, ((const TimeName *)b)->name);
+}
+static int time_name_has_one_def(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  static const Compiler *seen;
+  static TimeName *v;
+  static int n, cap, untold;
+  if (seen != c) {
+    seen = c; n = 0; untold = time_taken_as_value(c);
+#define TIME_NAME(node, took) do { \
+      if (nt_kind(nt, node) != NK_SymbolNode) untold = 1; \
+      else { SP_VEC_ENSURE(v, cap, n + 1, 16); v[n].name = nt_str(nt, node, "value"); v[n++].gone = (took); } \
+    } while (0)
+    static const char *const removers[] = { "remove_method", "undef_method" };
+    for (int r = 0; r < 2; r++)
+      for (int rm = an_calls_named_first(c, removers[r]); rm >= 0; rm = an_calls_named_next(rm)) {
+        int rn = 0; const int *rv = nt_call_args(nt, rm, &rn);
+        for (int i = 0; i < rn; i++) TIME_NAME(rv[i], 1);
+      }
+    static const char *const vis[] = { "private", "protected", "public", "private_class_method" };
+    for (int r = 0; r < 4; r++)
+      for (int vc = an_calls_named_first(c, vis[r]); vc >= 0; vc = an_calls_named_next(vc)) {
+        int vn = 0; const int *vv = nt_call_args(nt, vc, &vn);
+        for (int i = 0; i < vn; i++)
+          if (nt_kind(nt, vv[i]) != NK_DefNode) TIME_NAME(vv[i], 1);
+      }
+    NT_FOREACH_KIND(nt, NK_UndefNode, u) {
+      int un = 0; const int *uv = nt_arr(nt, u, "names", &un);
+      for (int i = 0; i < un; i++) TIME_NAME(uv[i], 1);
+    }
+#undef TIME_NAME
+    NT_FOREACH_KIND(nt, NK_ClassNode, cl) {
+      int cp = nt_ref(nt, cl, "constant_path"), cb = nt_ref(nt, cl, "body"), m = 0;
+      if (nt_kind(nt, cp) != NK_ConstantReadNode || !sp_streq(nt_str(nt, cp, "name"), "Time")) continue;
+      const int *in = cb >= 0 && nt_kind(nt, cb) == NK_StatementsNode ? nt_arr(nt, cb, "body", &m) : NULL;
+      for (int i = 0; i < m; i++)
+        if (nt_kind(nt, in[i]) == NK_DefNode) {
+          SP_VEC_ENSURE(v, cap, n + 1, 16);
+          v[n].name = nt_str(nt, in[i], "name"); v[n++].gone = 0;
+        }
+    }
+    if (n) qsort(v, (size_t)n, sizeof *v, time_name_cmp);
+  }
+  TimeName key = { .name = name };
+  TimeName *hit = untold || !n ? NULL : bsearch(&key, v, (size_t)n, sizeof *v, time_name_cmp);
+  if (!hit || hit->gone) return 0;
+  return (hit == v || !sp_streq(hit[-1].name, name)) && (hit == v + n - 1 || !sp_streq(hit[1].name, name));
+}
+/* Does the Time subclass `cid`, or one below it, define `name` itself? Read once: each def marks its class and
+   the classes above it. */
+typedef struct { const char *name; int cid; } TimeOwn;
+static int time_own_cmp(const void *a, const void *b) {
+  const TimeOwn *x = a, *y = b;
+  return x->cid != y->cid ? (x->cid < y->cid ? -1 : 1) : strcmp(x->name, y->name);
+}
+int an_time_sub_has_own(Compiler *c, int cid, const char *name) {
+  static const Compiler *seen;
+  static TimeOwn *v;
+  static int n, cap;
+  if (seen != c) {
+    seen = c; n = 0;
+    for (int i = 0; i < c->nscopes; i++) {
+      const Scope *m = &c->scopes[i];
+      if (!m->name || m->class_id < 0 || m->is_cmethod) continue;
+      for (int k = m->class_id; k >= 0 && comp_ary_is_time(c, k) && !sp_streq(c->classes[k].name, "Time"); k = c->classes[k].parent) {
+        SP_VEC_ENSURE(v, cap, n + 1, 16);
+        v[n].name = m->name; v[n++].cid = k;
+      }
+    }
+    if (n) qsort(v, (size_t)n, sizeof *v, time_own_cmp);
+  }
+  TimeOwn key = { name, cid };
+  return n && bsearch(&key, v, (size_t)n, sizeof *v, time_own_cmp) != NULL;
+}
+/* `t.to_time` of a Time subclass's object, where Time's method is just
+   `self` (date's): the object itself, so the call is its receiver. Only
+   where one def of the name is all the program has to say of it. */
+int an_time_self_call(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver"), ac = 0;
+  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) return 0;
+  nt_call_args(nt, id, &ac);
+  if (ac) return 0;
+  TyKind rt = comp_ntype(c, recv);
+  if (!ty_is_object(rt) || !comp_ary_is_time(c, ty_object_class(rt))) return 0;
+  const char *name = nt_str(nt, id, "name");
+  MethodLookup ml = { .def_class = -1 };
+  int mi = call_target(c, id, ty_object_class(rt), name, 0, &ml), def = ml.def_class;
+  if (mi < 0 || def < 0 || !c->classes[def].name || !sp_streq(c->classes[def].name, "Time")) return 0;
+  int dn = c->scopes[mi].def_node;
+  int body = dn >= 0 && nt_kind(nt, dn) == NK_DefNode ? nt_ref(nt, dn, "body") : -1, n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (n != 1 || nt_kind(nt, st[0]) != NK_SelfNode || c->scopes[mi].nparams) return 0;
+  if (cplan_method_vis(c, -1, def, name, 0, NULL) != SP_VIS_PUBLIC) return 0;
+  return time_name_has_one_def(c, name) && !an_time_sub_has_own(c, ty_object_class(rt), name);
+}
+
 TyKind infer_call(Compiler *c, int id) {
   { int rm = (int)nt_int(c->nt, id, "const_removes", 0);
     if (rm) return c->consts[rm - 1].type; }
+  if (an_time_self_call(c, id)) return comp_ntype(c, nt_ref(c->nt, id, "receiver"));
   /* a boxed receiver's call of a method the program's Integer reopening
      defines answers what its Bignum arm answers too
      (desugar_builtin_scalar_calls' bx_big_call) */

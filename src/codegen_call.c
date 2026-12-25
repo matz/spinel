@@ -28471,6 +28471,13 @@ static void emit_call_in_frame(Compiler *c, int id, Buf *b) {
   if (emit_try_convert_test(c, id, b)) return;
   if (emit_const_removal(c, id, b)) return;
   if (emit_timesub_compare(c, id, b)) return;
+  if (an_time_self_call(c, id)) {
+    int t = ++g_tmp;   /* (the slot may hold nil, which has no such method) */
+    buf_printf(b, "({ __auto_type _t%d = ", t);
+    emit_expr(c, nt_ref(c->nt, id, "receiver"), b);
+    buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); _t%d; })", t, nt_str(c->nt, id, "name"), t);
+    return;
+  }
   emit_plain_obj_miss_args(c, id, NULL, 0);
   if (g_opt_warn_boxed_builtin) bb_note_call(c, id);
   if (emit_late_mixin_limit(c, id, b)) return;

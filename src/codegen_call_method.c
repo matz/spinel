@@ -1361,10 +1361,12 @@ static const char *class_value_method_owner(const char *sym) {
   for (int i = 0; of_module[i]; i++) if (sp_streq(sym, of_module[i])) return "Module";
   return builtin_method_owner("Class", sym);
 }
-/* ...and is a class value's method at `site` that builtin, whatever class the value is: no class method of the name,
+/* ...and is a class value's method of wrapper mi that builtin, whatever class the value is: no class method of the name,
    nor a def of it a reopening of Class or Module gives? */
-static const char *class_value_builtin_owner(Compiler *c, int site, const char *sym) {
-  const char *own = class_value_method_owner(sym);
+static const char *class_value_builtin_owner(Compiler *c, int mi, const char *sym) {
+  /* (a receiver of a known builtin class is no class value) */
+  int dn = mi >= 0 ? c->scopes[mi].def_node : -1, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
+  const char *own = dn >= 0 && !nt_str(c->nt, dn, "bam_classes") ? class_value_method_owner(sym) : NULL;
   int recv = site >= 0 ? nt_ref(c->nt, site, "receiver") : -1;
   int named = recv >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, recv));   /* (a class with one of its own took no wrapper) */
   return own && (named || !cplan_any_cmethod_at(c, -1, sym)) && !class_value_reopened(c, sym) && cplan_root_method(c, site, "Object", sym, NULL) < 0 ? own : NULL;
@@ -1406,7 +1408,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
   }
   free(fallback);
   if (!unbound) emit_priv_recv_arms(c, site, sym, PRA_DESC, tbr, b);
-  const char *cown = unbound ? NULL : class_value_builtin_owner(c, site, sym);
+  const char *cown = unbound ? NULL : class_value_builtin_owner(c, mi, sym);
   if (cown) {
     Buf ps = {0};
     if (class_own_builtin_arity(0, sym, &ps) < -1) {
@@ -1416,7 +1418,11 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
     char *ds = builtin_method_desc("#<Class:%s>", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
     /* (a module has no class of its own to name: `Module#===(_)`) */
     char *dm = builtin_method_desc("Module", cown, sp_streq(sym, "inspect") ? "inspect(to_s)" : sym, ps.p, 0);
-    buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? (sp_class_is_module_val(sp_unbox_class(_t%d)) ? ", tbr, tbr);
+    /* (the generated test answers the program's own modules; with none, the runtime's of the builtin ones) */
+    for (int k = 0; k < c->nclasses && !g_cgp.needs_class_machinery; k++)
+      if (!c->classes[k].is_builtin_const && comp_class_is_module(c, &c->classes[k])) g_cgp.needs_class_machinery = 1;
+    buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? (%s(sp_unbox_class(_t%d)) ? ", tbr,
+               g_cgp.needs_class_machinery ? "sp_class_is_module_val" : "sp_builtin_class_is_module", tbr);
     emit_str_literal(b, dm);
     buf_puts(b, " : sp_sprintf(");
     emit_str_literal(b, ds);
@@ -1462,8 +1468,7 @@ static void emit_method_desc_by_recv(Compiler *c, int mn, int mi, const char *sy
    Keep the result across the remaining arguments and the allocation of
    the Method. The Method's scanner takes over from there. */
 static int hold_method_desc(Compiler *c, int id, int mi, const char *sym, int tbr, Buf *b) {
-  int dn = c->scopes[mi].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) - 1 : -1;
-  if (!sym || !(builtin_private_method("Object", sym) || class_value_builtin_owner(c, site, sym))) return 0;
+  if (!sym || !(builtin_private_method("Object", sym) || class_value_builtin_owner(c, mi, sym))) return 0;
   int desc = ++g_tmp;
   buf_printf(b, "const char *_t%d = ", desc);
   emit_method_desc_by_recv(c, id, mi, sym, 0, tbr, b);
@@ -1486,11 +1491,11 @@ static const char *poly_owner_of(const char *cls, const char *sym) {
   if (own && !sp_streq(own, "Kernel") && !sp_streq(own, "BasicObject")) return own;
   return builtin_instance_method_known(cls, sym) ? cls : own;
 }
-static void emit_poly_owner_by_recv(Compiler *c, int site, const char *sym, int tbr, Buf *b) {
+static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *sym, int tbr, Buf *b) {
   /* (an Object's owner is the last arm's, and an arm of the same owner is left to it) */
   const char *fb = poly_owner_of("Object", sym);
   buf_puts(b, "(");
-  const char *cown = class_value_builtin_owner(c, site, sym);
+  const char *cown = class_value_builtin_owner(c, mi, sym);
   if (cown && !(fb && sp_streq(cown, fb))) {
     buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr);
     emit_builtin_class_value(c, cown, b);
@@ -1578,7 +1583,7 @@ static void emit_method_desc_args(Compiler *c, int mn, int mi, int from, const c
     buf_puts(b, ")");
   }
   else if (tbr > 0 && !unbound && sym && bam_poly_wrapper(c, mi) && method_owner_unstamped(c, mn, mi, unbound))
-    emit_poly_owner_by_recv(c, site, sym, tbr, b);
+    emit_poly_owner_by_recv(c, mi, site, sym, tbr, b);
   else {
     const char *nown;
     int nar, nil_arm = tbr > 0 && !unbound && int_nil_facts(c, mi, sym, &nown, &nar, NULL);

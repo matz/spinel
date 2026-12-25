@@ -70,3 +70,14 @@ class PrivWord
 end
 puts PrivWord.shadowed
 puts PrivWord.included(1)
+# A private_class_method word on an inherited Object method, and a private
+# Object method in front of a BasicObject one, end the lookup too.
+class Object; def worded = "object"; end
+class WordOnly
+  def self.method_missing(n, *a) = "mm:#{n}"
+  private_class_method :worded
+end
+puts WordOnly.worded
+class BasicObject; def behind = "basic"; end
+class Object; private def behind = "object"; end
+puts PrivSelf.behind

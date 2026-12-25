@@ -56837,18 +56837,19 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   if (!cplan_cmethod_undef_at(c, id, k, nm) && !closed &&
       (mi >= 0 || ml.unsure || cmethod_chain_has_accessor(c, k, nm) ||
        cmethod_chain_has_record_cmethod(c, k, nm))) return 0;
-  /* (a class object is an Object too: a public method the program gives Object, Kernel, BasicObject or a module
-     included in them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
+  /* (a class object is an Object too: a public method the program gives Object, Kernel or a module included in
+     them answers the call ahead of the hook, as CRuby's lookup has it, under the instance side's
      rules: an undef or a private word in force at the call takes it away, mm_answers. A private or protected
-     method the lookup meets first, the class's own singleton one (closed) or Class's and Module's builtin one,
-     ends the lookup there, and the call goes to the hook) */
-  int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module")));
+     method the lookup meets first, the class's own singleton one (closed, or a private_class_method word on an
+     inherited name) or Class's and Module's builtin one, ends the lookup there, and the call goes to the hook.
+     A method that only BasicObject has is left to the hook's own rules: Object's chain stands in front of it) */
+  int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module"))) ||
+              (outside && mi < 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL));
   if (!ahead && !cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
-    int oc = comp_core_class(c, CORE_OBJECT), bc = comp_core_class(c, CORE_BASIC_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
     /* (an undef_method in a Kernel reopening takes Kernel's method away from every object, a class too) */
     int kernel_undef = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
     if (!kernel_undef && oc >= 0 && oc < c->nclasses && mm_answers(c, id, oc, nm, 0)) return 0;
-    if (!kernel_undef && bc >= 0 && bc < c->nclasses && mm_answers(c, id, bc, nm, 0)) return 0;
   }
   return 1;
 }

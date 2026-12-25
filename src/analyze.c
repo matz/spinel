@@ -13741,6 +13741,26 @@ static int rrs_held_operator(const NodeTable *nt, int s) {
   }
   return 1;
 }
+/* Does the program give a reduce or inject of its own: a def, an alias, an alias_method or a define_method? */
+static int rrs_program_names_reduce(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && is_reduce_alias(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int n = nt_ref(nt, a, "new_name");
+    const char *v = n >= 0 ? nt_str(nt, n, "value") : NULL;
+    if (v && is_reduce_alias(v)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "alias_method") || sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    NodeKind k = an > 0 && av ? nt_kind(nt, av[0]) : NK_NONE;
+    const char *v = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (v && is_reduce_alias(v)) return 1;
+  }
+  return 0;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, n0 = nt->count;
@@ -13757,9 +13777,7 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
     if (!lit && (vn ? rrs_single_symbol_write(nt, vn) : !rrs_held_operator(nt, s))) continue;
     if (own < 0) {
-      own = 0;
-      NT_FOREACH_KIND(nt, NK_DefNode, d)
-        if (nt_str(nt, d, "name") && is_reduce_alias(nt_str(nt, d, "name"))) own = 1;
+      own = rrs_program_names_reduce(nt);
     }
     if (own) break;
     if (lit) {
@@ -13803,7 +13821,8 @@ static int rrs_hold_operator(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   TyKind rt = infer_type(c, recv);
-  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) {
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt) &&
+      rt != TY_RANGE && !ty_is_hash(rt)) {
     if (!ty_is_object(rt)) return 0;
     int ci = ty_object_class(rt);
     if (an_enum_reaches(c, ci) != 1 || cplan_enum_may_undef(c, ci, nt_str(nt, id, "name"), 1)) return 0;
@@ -13904,7 +13923,7 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     /* (a String literal left by desugar_reduce_runtime_symbol: a class of the program has an inject of its
        own, or the call was made from a send) */
     if (!bsym && reduce_string_name(nt, av[an - 1]) && !rms_builtin_reopened(c, id, nm) &&
-        (rms_builtin_receiver(c, id, nm) || !rms_program_defines(c, nm))) {
+        rms_builtin_receiver(c, id, nm)) {
       int sbase = nt->count;
       reduce_string_to_symbol(nt, id, av, an);
       comp_stamp_scope_from(c, sbase, id);

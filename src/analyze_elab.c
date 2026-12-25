@@ -23383,6 +23383,30 @@ void elab_unplaced_headers_check(Compiler *c) {
                      : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
       if (an && sp_streq(an, u->leaf)) bad = cl;
     }
+    /* (...or a header of another path opened the same class, `class Leaf` at the top level: the
+       class goes by the leaf alone, where Holder's is another namespace's constant) */
+    int other = -1, uk = bad < 0 ? elab_header_class(c, u->node, NULL, NULL) : -1;
+    char mine[512] = "";
+    if (uk >= 0) const_path_written(nt, nt_ref(nt, u->node, "constant_path"), mine, sizeof mine);
+    for (int pass = 0; uk >= 0 && mine[0] && other < 0 && pass < 2; pass++)
+      NT_FOREACH_KIND(nt, pass ? NK_ModuleNode : NK_ClassNode, hd) {
+        if (other >= 0) break;
+        int hp = nt_ref(nt, hd, "constant_path");
+        if (hd == u->node || hp < 0 || elab_header_class(c, hd, NULL, NULL) != uk) continue;
+        char theirs[512] = "";
+        const_path_written(nt, hp, theirs, sizeof theirs);
+        if (!sp_streq(mine, theirs)) other = hd;
+      }
+    if (other >= 0) {
+      char msg[640];
+      snprintf(msg, sizeof msg,
+               "`%s %s::%s`: the compiler does not resolve the value %s holds (written at line %d) to a class "
+               "or module, and the header at line %d opens a %s of the same name in another namespace; write the "
+               "namespace's own name",
+               nt_kind(nt, u->node) == NK_ModuleNode ? "module" : "class", u->ns, u->leaf, u->ns,
+               (int)nt_int(nt, u->write, "node_line", 0), (int)nt_int(nt, other, "node_line", 0), u->leaf);
+      unsupported_feature(c, u->node, msg);
+    }
     if (bad >= 0) {
       char msg[640];
       snprintf(msg, sizeof msg,
@@ -23599,7 +23623,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      is the builtin's: the header reopens it, at the top level or in
      `class Object` */
   if (h->want == LR_NEW && (h->owner == LR_MAIN || h->owner == comp_core_class(c, CORE_OBJECT)) &&
-      (is_builtin_class_name(h->leaf) || is_builtin_module_name(h->leaf)))
+      (is_builtin_class_name(h->leaf) || is_builtin_module_name(h->leaf) || (strstr(h->leaf, "::") && is_builtin_exception_name(h->leaf))))
     h->want = LR_BUILTIN;
   return h->found >= 0 && nt_kind(nt, h->found) == NK_ConstantWriteNode ? h->found : -1;
 }

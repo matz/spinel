@@ -357,6 +357,8 @@ typedef struct FxFrame {
   int depth;                  /* the index of this frame in its frame stack */
   FxFrameStack *fs;         /* the frame stack of the fiber that runs it */
   int heap;                   /* the frame of a FxEnv */
+  uint64_t flips;             /* the flip-flops that are on, in the frame of a method or of an eval (fx_flip_flop) */
+  int eval_top;               /* the first frame of an eval, which has its own flip-flops */
   struct FxEnv *env;        /* a frame on the C stack: its heap copy, once a
                                  Proc keeps it; a GC root */
   const pm_node_t *body;      /* a class body frame: the body node, whose end
@@ -737,6 +739,7 @@ static sp_RbVal fx_re_literal(FxFrame *f, const pm_node_t *n);
 static sp_RbVal fx_re_graphemes(const char *s);
 static sp_RbVal fx_re_last(void);
 static void fx_re_set_last(sp_RbVal v);
+static sp_RbVal fx_time_exact(sp_RbVal v);
 static const char *fx_gvar_canon(const char *name);
 static unsigned fx_gvar_alias_gen;
 static FxConst *fx_gvar_slot(sp_sym s);
@@ -751,6 +754,7 @@ static int fx_re_call(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, co
 
 /* struct.c */
 static const FxClass *fx_record_of(const FxClass *k);
+static void fx_check_super(const FxClass *super);
 static void fx_record_init(sp_RbVal self, int argc, sp_RbVal *argv);
 static const char *fx_record_inspect(sp_RbVal self);
 static int fx_struct_class(FxFrame *f, FxClass *k, const char *name, int argc, sp_RbVal *argv,
@@ -976,6 +980,7 @@ static int fx_autoload_provided(const char *path);
    is frozen, as in the code that spinel emits. A host build keeps these
    defaults. */
 static int fx_gems = 1;
+static int fx_did_you_mean = 1;   /* --disable=did_you_mean */
 /* The categories of warnings that -w, -W and -W:category set, in the order
    of the names: -1 for one that they leave as it is, 0 off, 1 on
    (fx_options of main.c). Warning takes them when it loads. */

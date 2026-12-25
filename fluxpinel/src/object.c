@@ -2279,10 +2279,10 @@ static void fx_const_check_private(const FxClass *scope, sp_sym name) {
                                        owner == L.object ? sp_sprintf("Object::%s", sp_sym_to_s(name)) : fx_const_full(owner, name)));
 }
 
-/* The own constant of scope for const_get(name, false): a constant of the
+/* The own constant of scope for const_get(name, false) and its kin: a constant of the
    program, or a builtin class of Object or of a builtin class. */
-static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out) {
-  FxConst *k = fx_const_find(scope, name, 1);
+static int fx_const_own_read(const FxClass *scope, sp_sym name, sp_RbVal *out, int load) {
+  FxConst *k = fx_const_find(scope, name, load);
   if (k) { *out = k->value; return 1; }
   if (scope->cls_id < 0 && !strcmp(scope->name, "Encoding") && fx_encoding_const((FxClass *)scope, name, out)) return 1;
   FxClass *b = NULL;
@@ -2348,7 +2348,7 @@ static const FxClass *fx_const_walk(const FxClass *scope, const char *path, int 
     sp_sym s = sp_sym_intern(seg);
     if (!*e) { *last = s; return scope; }
     sp_RbVal v;
-    int ok = !inherit ? fx_const_own_read(scope, s, &v) : *first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+    int ok = !inherit ? fx_const_own_read(scope, s, &v, 1) : *first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
     if (!ok && peek) return NULL;
     if (!ok) v = fx_const_missed(scope, s);
     const FxClass *next = fx_class_value(v);
@@ -2365,7 +2365,7 @@ static sp_RbVal fx_const_get_path(const FxClass *scope, const char *path, int is
   int first;
   scope = fx_const_walk(scope, path, is_sym, inherit, 0, &s, &first);
   sp_RbVal v;
-  int ok = !inherit ? fx_const_own_read(scope, s, &v) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
+  int ok = !inherit ? fx_const_own_read(scope, s, &v, 1) : first ? fx_const_scoped(scope, s, &v) : fx_const_path(scope, s, &v);
   if (!ok) v = fx_const_missed(scope, s);
   return v;
 }
@@ -3577,12 +3577,29 @@ static sp_RbVal fx_hook_binop_u(const char *op, sp_RbVal a, sp_RbVal b, sp_bool 
   return fx_invoke(m, a, 1, &b);
 }
 
+static sp_RbVal fx_time_op_u(const char *op, sp_RbVal t, sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(t);
+  sp_RbVal n = fx_time_exact(v);
+  SP_GC_ROOT_RBVAL(n);
+  return fx_send(t, op, 1, &n);
+}
+
 static sp_RbVal fx_hook_binop(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {
   *handled = FALSE;
   if (a.tag == SP_TAG_OBJ && fx_kernel_cls(a.cls_id) && fx_kernel_hooks.binop)
     return fx_kernel_hooks.binop(op, a, b, handled);
-  if (!fx_is_fx_object(a)) return sp_box_nil();
   sp_RbVal r;
+  /* Time#+ and Time#- take an object of the program as a number of seconds */
+  if ((!strcmp(op, "+") || !strcmp(op, "-")) && fx_is_fx_object(b) && !fx_timesub_of(fx_bsub_unview(b))) {
+    sp_RbVal t = fx_bsub_unview(a);
+    if (t.tag == SP_TAG_OBJ && t.cls_id == SP_BUILTIN_TIME &&
+        (!fx_is_fx_object(a) || !fx_find_method(fx_lookup_class(a), sp_sym_intern(op)))) {
+      *handled = TRUE;
+      FX_HOOKED(r = fx_time_op_u(op, t, b));
+      return r;
+    }
+  }
+  if (!fx_is_fx_object(a)) return sp_box_nil();
   FX_HOOKED(r = fx_hook_binop_u(op, a, b, handled));
   return r;
 }
@@ -5579,7 +5596,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     sp_RbVal v;
     int first, inherit = argc == 1 || sp_poly_truthy(argv[1]);
     const FxClass *in = fx_const_walk(kc, fx_name_arg(argv[0]), argv[0].tag == SP_TAG_SYM, inherit, 1, &s, &first);
-    *out = sp_box_bool(in && (inherit ? fx_const_in(in, s, &v, first || in == L.object, 0) : fx_const_find(in, s, 0) != NULL));
+    *out = sp_box_bool(in && (inherit ? fx_const_in(in, s, &v, first || in == L.object, 0) : fx_const_own_read(in, s, &v, 0)));
     return 1;
   }
   /* const_source_location(name, inherit = true): the file and the line
@@ -5595,7 +5612,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
     for (const FxEntry *e = inherit ? fx_anc_first(in) : NULL; e && !found && (top || e->mod != L.object); e = fx_anc_next(e))
       found = fx_const_find(e->mod, s, 0);
     sp_RbVal v;
-    if (!found && !(inherit ? fx_const_in(in, s, &v, top, 0) : 0)) { *out = sp_box_nil(); return 1; }
+    if (!found && !(inherit ? fx_const_in(in, s, &v, top, 0) : fx_const_own_read(in, s, &v, 0))) { *out = sp_box_nil(); return 1; }
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);
     if (found && found->at) {

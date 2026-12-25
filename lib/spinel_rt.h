@@ -1847,6 +1847,7 @@ static inline const char *sp_strface_b_box(sp_RbVal v) {
   return NULL;
 }
 const char *sp_obj_to_s_fallback(sp_RbVal v);
+const char *sp_to_s_or_desc(sp_RbVal v, sp_RbVal s);
 static inline const char *sp_class_val_user_bytes(sp_RbVal v, sp_RbVal (*fn)(sp_Class, int *),
                                                   size_t *length) {
   if (fn && v.cls_id != SP_CLASS_BY_NAME) {
@@ -1907,6 +1908,9 @@ typedef struct {
 #define SP_CLASS_REOPENS(bid) ((sp_int)(bid) - 10000)
 #define SP_CLASS_REOPENS_P(id) ((id) < -10000 && (id) > -20000)
 #define SP_CLASS_REOPENS_ID(id) ((id) + 10000)
+/* (a class that reopens a builtin exception with no id, Errno::ENOENT: the
+   row's super carries this id and the exception's name) */
+#define SP_CLASS_REOPENS_NAMED ((sp_int)-20001)
 /* a module of the mods list with no class id: the i-th of mod_names */
 #define SP_CLASS_MOD_NAMED(i) (-1000000 - (i))
 typedef struct {
@@ -5858,6 +5862,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->first;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 0);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN); }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("begin", v);
   return sp_box_oint(sp_range_begin_o(*(sp_Range *)v.v.p));
 }
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
@@ -5866,6 +5871,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->last;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 1);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END); }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("end", v);
   return sp_range_end_box(*(sp_Range *)v.v.p);
 }
 /* every Range kind carries its own exclude-end flag; a Range read out of a
@@ -10437,6 +10443,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.v.p) switch (v.cls_id) {
     case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
       return sp_range_frozen(v);
+    case SP_BUILTIN_TIME_RANGE: return TRUE;
+    case SP_BUILTIN_OBJ_RANGE: return !((sp_ObjRange *)v.v.p)->unfrozen || sp_gc_is_frozen(v.v.p);
   }
 
   /* a Rational and a Complex are frozen values, as in CRuby */
@@ -14556,6 +14564,10 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+int sp_poly_no_pattern(sp_RbVal pat);
+const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
+extern int sp_array_own_to_int;
+sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/
@@ -16073,6 +16085,12 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
 
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->first.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->last.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of endless range with custom comparison method");
   return sp_poly_enum_proc_add(recv, op, blk, sp_poly_add);
 }
 /* The walk of a Struct's members, each read at its turn. select and filter

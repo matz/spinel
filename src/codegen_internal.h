@@ -3383,6 +3383,8 @@ typedef struct BoxedTemps BoxedTemps;
 void view_hold_boxed_temp(Compiler *c, int node, int temp, BoxedTemps **group);
 int view_bind_temp_form(int node, int t, int optional);
 int view_bind_temp_read(int node, const char *reader, int t);
+/* Bind node, a copy of node `of`, as `of` is bound; nothing where it is not. */
+void view_bind_as(int node, int of);
 void view_unbind(int n);
 /* Newest binding of this exact node, or -1. Valid until the view changes. */
 int view_slot_for(int node);
@@ -3782,6 +3784,7 @@ void emit_range_bound_cover(Compiler *c, int range, int arg, const char *held, B
 int emit_range_call(Compiler *c, int id, Buf *b);
 int emit_boxed_class_aref(Compiler *c, int id, Buf *b);
 int emit_poly_call(Compiler *c, int id, Buf *b);
+int str_pattern_always_wrong(Compiler *c, int node);
 int emit_boxed_recv_call(Compiler *c, int id, Buf *b);
 int diagnose_eval_call(Compiler *c, int id);
 int diagnose_unsupported_call(Compiler *c, int id);

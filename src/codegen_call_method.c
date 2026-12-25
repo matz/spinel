@@ -1781,7 +1781,7 @@ static int super_method_cond_module(Compiler *c, int mi) {
 int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   int mnp = method_recv_node(c, recv);
-  int imip = mnp >= 0 ? method_obj_target_mi(c, mnp) : -1;
+  int imip = mnp >= 0 ? method_bound_copy(c, recv, method_obj_target_mi(c, mnp)) : -1;
   int cmod = imip >= 0 ? super_method_cond_module(c, imip) : -1;
   if (cmod >= 0) {
     emit_held_method_open(c, recv, ++g_tmp, "super_method", b);

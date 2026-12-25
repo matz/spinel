@@ -3373,8 +3373,12 @@ void emit_poly_prearms_n(Compiler *c, const char *name, const PolySpecialsN *ps,
   int is_strsetop_n = ps->strsetop_n, is_pstore = ps->pstore, is_strencode = ps->strencode;
   int str_builtin = ps->str_arm == CP_STR_BUILTIN;
   int is_strsplit = ps->strsplit, is_index = ps->index;
-  /* a boxed Range of Times answers its methods through sp_trange_send */
-  if (trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
+  /* a boxed Range of Times answers its methods through sp_trange_send, but include? and === the program's
+     Range defines are the switch's own arm (not for the super inside it) */
+  int rci = comp_core_class(c, CORE_RANGE);
+  int reopened = g_range_self_boxed && !g_range_walk_owned && rci >= 0 && (sp_streq(name, "include?") || sp_streq(name, "===")) &&
+                 !cplan_builtin_call(c, T->id) && call_answers(c, -1, rci, name, 0, NULL);
+  if (!reopened && trange_poly_name(name, pos_argc) && kwn == 0 && pos_argc == argc && !nt_argv_has_splat(nt, argv, argc) &&
       (ret == TY_POLY || is_scalar_ret(ret))) {
     Buf call; memset(&call, 0, sizeof call);
     buf_printf(&call, "sp_trange_send((sp_TimeRange *)_t%d.v.p, \"%s\", %d, ", tv, name, pos_argc);

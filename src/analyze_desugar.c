@@ -2863,11 +2863,309 @@ static int file_constants_index(const char *n) {
   return -1;
 }
 /* (`IO` or `::IO`) */
-static int const_read_is(NodeTable *nt, int id, const char *name) {
+static int const_read_is(const NodeTable *nt, int id, const char *name) {
   if (id < 0 || !(nt_kind(nt, id) == NK_ConstantReadNode || (nt_kind(nt, id) == NK_ConstantPathNode && nt_ref(nt, id, "parent") < 0)))
     return 0;
   const char *n = nt_str(nt, id, "name");
   return n && sp_streq(n, name);
+}
+/* The builtin exception constant path cp reads by its whole path (`Errno::ENOENT`, `::Math::DomainError`), or NULL */
+static const char *path_exception_name(const NodeTable *nt, int cp, char *qn, size_t cap) {
+  int par = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode ? nt_ref(nt, cp, "parent") : -1;
+  if (par < 0 || !(nt_kind(nt, par) == NK_ConstantReadNode || (nt_kind(nt, par) == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0))) return NULL;
+  const char *pn = nt_str(nt, par, "name"), *nm = nt_str(nt, cp, "name");
+  if (!pn || !nm || (size_t)snprintf(qn, cap, "%s::%s", pn, nm) >= cap || !is_builtin_exception_name(qn)) return NULL;
+  return errno_canonical_name(qn);
+}
+/* The exception whose `class Errno::ENOENT` body node id is in, or NULL: the nearest body, or (outer) one around it */
+static const char *path_exception_body(const NodeTable *nt, const int *par, int id, int outer, char *qn, size_t cap) {
+  for (int p = par[id], at = id; p >= 0; at = p, p = par[p]) {
+    if (!nt_is_class_or_mod_kind(nt_kind(nt, p)) || nt_ref(nt, p, "body") != at) continue;
+    const char *q = nt_kind(nt, p) == NK_ClassNode ? path_exception_name(nt, nt_ref(nt, p, "constant_path"), qn, cap) : NULL;
+    if (q || !outer) return q;
+  }
+  return NULL;
+}
+static int const_read_named_errno(const NodeTable *nt, int n) {
+  return n >= 0 && nt_kind(nt, n) == NK_ConstantReadNode && sp_streq(nt_str(nt, n, "name"), "Errno");
+}
+/* Is def d a method of the class it is written in: `def self.x`, or one in `class << self`? */
+static int def_is_class_method(const NodeTable *nt, const int *par, int d) {
+  if (nt_kind(nt, d) != NK_DefNode) return 0;
+  int body = par[d], sg = body >= 0 ? par[body] : -1;
+  return nt_ref(nt, d, "receiver") >= 0 || (sg >= 0 && nt_kind(nt, sg) == NK_SingletonClassNode);
+}
+/* May statement st stand in the body of a builtin exception that is read as one word? */
+static int path_exception_stmt(const NodeTable *nt, int st) {
+  static const char *const words[] = { "attr_accessor", "attr_reader", "attr_writer", "alias_method", "define_method", "extend",
+    "private_class_method", "private_constant", NULL };
+  switch (nt_kind(nt, st)) {
+    case NK_DefNode: case NK_ConstantWriteNode: case NK_ClassVariableWriteNode: case NK_InstanceVariableWriteNode:
+    case NK_AliasMethodNode: case NK_SingletonClassNode: case NK_ClassNode: case NK_ModuleNode: case NK_IfNode: return 1;
+    case NK_CallNode: return nt_ref(nt, st, "receiver") < 0 && str_in(nt_str(nt, st, "name"), words);
+    default: return 0;
+  }
+}
+/* Is node id, in the body of such an exception, a form that a reopened KeyError does not run as CRuby does (a class
+   that has one stays as written): a method of one of these names, one that takes a block, a call on self.class, a
+   `new` within another expression? */
+static int path_exception_unread(const NodeTable *nt, const int *par, int id) {
+  static const char *const defs[] = { "initialize", "inspect", "to_s", "==", "method_missing", "to_ary", "to_str", "to_proc",
+    "deconstruct", "deconstruct_keys", NULL };
+  static const char *const cdefs[] = { "to_s", "inspect", "exception", "new", "method_missing", NULL };
+  static const char *const on_class[] = { "new", "name", "to_s", NULL };
+  int p = par[id], pp = p >= 0 ? par[p] : -1, r;
+  const char *nm = nt_str(nt, id, "name");
+  if (p >= 0 && pp >= 0 && nt_kind(nt, p) == NK_StatementsNode && nt_is_class_or_mod_kind(nt_kind(nt, pp)) &&
+      !path_exception_stmt(nt, id)) return 1;
+  switch (nt_kind(nt, id)) {
+    case NK_UndefNode: case NK_YieldNode: case NK_BlockParameterNode: return 1;
+    case NK_DefNode: return str_in(nm, def_is_class_method(nt, par, id) ? cdefs : defs);
+    case NK_CallNode:
+      r = nt_ref(nt, id, "receiver");
+      if ((r < 0 || nt_kind(nt, r) == NK_SelfNode) && nm && sp_streq(nm, "new"))
+        return p >= 0 && nt_kind(nt, p) != NK_StatementsNode && nt_kind(nt, p) != NK_LocalVariableWriteNode;
+      if (r < 0) return str_in(nm, (const char *const[]){ "include", "prepend", "private", "protected", "undef_method", "remove_method",
+                                                         "block_given?", NULL });
+      return nt_kind(nt, r) == NK_CallNode && sp_streq(nt_str(nt, r, "name"), "class") && !str_in(nm, on_class);
+    default: return 0;
+  }
+}
+/* The name a const_get on node id's receiver reads, a literal, or NULL */
+static const char *literal_const_get_name(const NodeTable *nt, int id) {
+  if (nt_kind(nt, id) != NK_CallNode || !nt_name_is(nt, id, SYM_CONST_GET) || nt_ref(nt, id, "block") >= 0) return NULL;
+  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+  if (ac != 1) return NULL;
+  NodeKind k = nt_kind(nt, av[0]);
+  return k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+}
+/* Is q reopened, and none of the names left as written, nor under one the program defines itself? */
+static int path_exception_open(const SpStrSet *open, const SpStrSet *off, const char *q) {
+  if (!q || !sp_strset_has(open, q) || sp_strset_has(off, q)) return 0;
+  char owner[64];
+  snprintf(owner, sizeof owner, "%.*s", (int)(strstr(q, "::") - q), q);
+  return !sp_strset_has(off, owner);
+}
+/* How a program makes the exceptions it reopens, by name: with arguments, without any, and whether one is held in a
+   value, whose `new` is counted for each held one */
+typedef struct { SpStrSet given, bare, held, below; int dyn_given, dyn_bare; } PathExcUse;
+/* The reopened exception constant n reads, by its path, by its last name (`E::ENOENT`, `ENOENT` after an `include
+   Errno`), or as a class of the program below it, or NULL */
+static const char *path_exception_read(const NodeTable *nt, const SpStrSet *open, const PathExcUse *u, int n, char *buf, size_t cap) {
+  if (n < 0 || !nt_is_const_ref_kind(nt_kind(nt, n))) return NULL;
+  const char *q = path_exception_name(nt, n, buf, cap), *nm = nt_str(nt, n, "name");
+  if (q) return sp_strset_has(open, q) ? q : NULL;
+  for (int i = 0; nm && i < open->cap; i++) {
+    const char *o = open->slots[i];
+    if (!o) continue;
+    char key[256];
+    snprintf(key, sizeof key, "%s < %s", nm, o);
+    if (sp_streq(strstr(o, "::") + 2, nm) || sp_strset_has(&u->below, key)) return o;
+  }
+  return NULL;
+}
+static void path_exception_use(const NodeTable *nt, const int *par, const SpStrSet *open, PathExcUse *u, int id) {
+  char buf[256];
+  NodeKind k = nt_kind(nt, id);
+  const char *nm = nt_str(nt, id, "name"), *q = NULL;
+  if (k == NK_CallNode && nm) {
+    int rv = nt_ref(nt, id, "receiver"), ac = 0, given;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (rv < 0 && ac > 0 && (sp_streq(nm, "raise") || sp_streq(nm, "fail"))) {
+      q = path_exception_read(nt, open, u, av[0], buf, sizeof buf);
+      if (!q && (nt_is_const_ref_kind(nt_kind(nt, av[0])) || ac < 2)) return;
+      given = 1;
+    }
+    else if (sp_streq(nm, "new") || sp_streq(nm, "exception") || sp_streq(nm, "allocate")) {
+      int on_class = rv >= 0 && nt_kind(nt, rv) == NK_CallNode && sp_streq(nt_str(nt, rv, "name"), "class");
+      given = ac > 0;
+      if (rv < 0 || on_class || nt_kind(nt, rv) == NK_SelfNode) q = path_exception_body(nt, par, id, 0, buf, sizeof buf);
+      else q = path_exception_read(nt, open, u, rv, buf, sizeof buf);
+      if (!q && (rv < 0 || nt_is_const_ref_kind(nt_kind(nt, rv)))) return;
+    }
+    else return;
+    if (q) sp_strset_add_copy(given ? &u->given : &u->bare, q, 8);
+    else if (given) u->dyn_given = 1;
+    else u->dyn_bare = 1;
+    return;
+  }
+  /* (super with arguments in a class below one passes them on) */
+  if (k == NK_SuperNode && nt_ref(nt, id, "arguments") >= 0) {
+    int p = par[id];
+    while (p >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, p))) p = par[p];
+    if (p >= 0 && nt_kind(nt, p) == NK_ClassNode && (q = path_exception_read(nt, open, u, nt_ref(nt, p, "superclass"), buf, sizeof buf)))
+      sp_strset_add_copy(&u->given, q, 8);
+    return;
+  }
+  int p = par[id];
+  NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+  if ((pk == NK_ArrayNode || pk == NK_AssocNode || pk == NK_ArgumentsNode || pk == NK_StatementsNode || (nt_kind_traits(pk) & NTK_ANY_WRITE)) &&
+      (q = path_exception_read(nt, open, u, id, buf, sizeof buf))) sp_strset_add_copy(&u->held, q, 8);
+}
+/* Leaves as written (off) each reopened exception the program makes, and makes without arguments only: it is an object
+   of a class of the program then, which every form of the language takes. An exception takes a message. */
+static void path_exception_uses(const NodeTable *nt, const int *par, int n, const SpStrSet *open, SpStrSet *off) {
+  PathExcUse u = {0};
+  char buf[256], key[512];
+  const char *q;
+  for (int grew = 1; grew;) {
+    grew = 0;
+    NT_FOREACH_KIND(nt, NK_ClassNode, k)
+      if (class_def_name(nt, k) && (q = path_exception_read(nt, open, &u, nt_ref(nt, k, "superclass"), buf, sizeof buf))) {
+        snprintf(key, sizeof key, "%s < %s", class_def_name(nt, k), q);
+        grew |= sp_strset_add_copy(&u.below, key, 8);
+      }
+  }
+  for (int id = 0; id < n; id++) path_exception_use(nt, par, open, &u, id);
+  /* (`class Errno::ENOENT < SystemCallError` as written makes no object without arguments either) */
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (nt_ref(nt, k, "superclass") >= 0 && (q = path_exception_name(nt, nt_ref(nt, k, "constant_path"), buf, sizeof buf)) && !strncmp(q, "Errno::", 7))
+      sp_strset_add_copy(&u.given, q, 8);
+  for (int i = 0; i < open->cap; i++) {
+    const char *o = open->slots[i];
+    if (!o) continue;
+    int held = sp_strset_has(&u.held, o);
+    if ((sp_strset_has(&u.bare, o) || (held && u.dyn_bare)) && !sp_strset_has(&u.given, o) && !(held && u.dyn_given))
+      sp_strset_add_copy(off, o, 64);
+  }
+  sp_strset_free_owned(&u.given);
+  sp_strset_free_owned(&u.bare);
+  sp_strset_free_owned(&u.held);
+  sp_strset_free_owned(&u.below);
+}
+static void path_exception_word(NodeTable *nt, int id, const char *q) {
+  if (nt_kind(nt, id) != NK_ConstantPathNode) nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+  nt_node_set_str(nt, id, "name", q);
+  nt_node_set_ref(nt, id, "parent", -1);
+}
+/* Node id becomes `Errno::ENOENT::Errno`, that class's number */
+static void path_exception_errno(Compiler *c, int id, const char *q) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int at = nt_new_node(nt, "ConstantPathNode");
+  nt_node_set_str(nt, at, "name", q);
+  nt_node_set_int(nt, at, "node_line", nt_int(nt, id, "node_line", 0));
+  nt_node_set_int(nt, at, "node_file", nt_int(nt, id, "node_file", 0));
+  comp_grow_node_arrays(c);
+  c->nscope[at] = c->nscope[id];
+  nt_node_reset_keep_loc(nt, id, "ConstantPathNode");
+  nt_node_set_str(nt, id, "name", "Errno");
+  nt_node_set_ref(nt, id, "parent", at);
+}
+/* Is receiverless call id a `new`, or a `send(:new)`? */
+static int makes_own_object(const NodeTable *nt, int id) {
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (nt_name_is(nt, id, SYM_NEW)) return 1;
+  return ac > 0 && str_in(nt_str(nt, id, "name"), (const char *const[]){ "send", "__send__", "public_send", NULL }) &&
+         nt_kind(nt, av[0]) == NK_SymbolNode && sp_streq(nt_str(nt, av[0], "value"), "new");
+}
+/* The superclass of builtin exception q, one that goes by a path (lib/sp_exc.c has the whole table), or NULL */
+static const char *path_exception_super(const char *q) {
+  static const char *const by[][2] = {
+    { "Errno::", "SystemCallError" }, { "Math::DomainError", "StandardError" }, { "Encoding::", "EncodingError" },
+    { "IO::TimeoutError", "IOError" }, { "IO::EAGAINWait", "Errno::EAGAIN" }, { "IO::EINPROGRESSWait", "Errno::EINPROGRESS" } };
+  for (size_t i = 0; i < sizeof by / sizeof *by; i++) if (!strncmp(q, by[i][0], strlen(by[i][0]))) return by[i][1];
+  return NULL;
+}
+/* Does node sc read the superclass of q, by its name or by a constant the top level gives it once, ahead of header k? */
+static int path_exception_super_read(const NodeTable *nt, const int *par, int n0, int k, int sc, const char *q) {
+  const char *want = path_exception_super(q);
+  char buf[256];
+  sc = nt_paren_single(nt, sc);
+  if (!want || sc < 0 || !nt_is_const_ref_kind(nt_kind(nt, sc))) return 0;
+  const char *nm = path_exception_name(nt, sc, buf, sizeof buf);
+  if (nm) return sp_streq(nm, want);
+  if (nt_kind(nt, sc) == NK_ConstantPathNode && nt_ref(nt, sc, "parent") >= 0) return 0;
+  nm = nt_str(nt, sc, "name");
+  int w = -1;
+  for (int id = 0; id < n0; id++)
+    if ((nt_kind_traits(nt_kind(nt, id)) & NTK_CONST) && (nt_kind_traits(nt_kind(nt, id)) & NTK_ANY_WRITE) && sp_streq(nt_str(nt, id, "name"), nm)) {
+      if (w >= 0) return 0;
+      w = id;
+    }
+  if (w < 0) return sp_streq(nm, want);
+  return w < k && nt_kind(nt, w) == NK_ConstantWriteNode && par[w] >= 0 && par[par[w]] >= 0 && nt_kind(nt, par[par[w]]) == NK_ProgramNode &&
+         !sp_streq(nm, want) && nt_str(nt, nt_ref(nt, w, "value"), "name") &&
+         nt_is_const_ref_kind(nt_kind(nt, nt_ref(nt, w, "value"))) &&
+         ((nm = path_exception_name(nt, nt_ref(nt, w, "value"), buf, sizeof buf))
+            ? sp_streq(nm, want) : const_read_is(nt, nt_ref(nt, w, "value"), want));
+}
+/* `class Errno::ENOENT` reopens a builtin exception that goes by its whole path. The header and the reads of a path the
+   program reopens become one word, a constant of the top level of that whole name, as a reopened KeyError is. */
+int desugar_path_exception_reopens(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  char buf[256];
+  const char *q;
+  SpStrSet open = {0}, off = {0};
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if ((q = path_exception_name(nt, nt_ref(nt, k, "constant_path"), buf, sizeof buf))) sp_strset_add_copy(&open, q, 8);
+  if (open.n == 0) return 0;
+  int n0 = nt->count;
+  int *par = sp_xmalloc(sizeof *par * (size_t)n0);
+  memcpy(par, nt_parents(nt), sizeof *par * (size_t)n0);
+  for (int id = 0; id < n0; id++) {
+    /* (calls that a reopened exception's object or its method object has no form for yet) */
+    if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") >= 0 &&
+        str_in(nt_str(nt, id, "name"), (const char *const[]){ "owner", "bind", "bind_call", "arity", "parameters", "clone", "instance_eval", "instance_exec", "singleton_methods", NULL })) {
+      free(par);
+      sp_strset_free_owned(&open);
+      sp_strset_free_owned(&off);
+      return 0;
+    }
+    /* (an Errno, a Math, an IO or an Encoding of the program's own: the names under it stay) */
+    NodeKind k = nt_kind(nt, id);
+    const char *dn = nt_is_class_or_mod_kind(k) ? class_def_name(nt, id)
+                   : (nt_kind_traits(k) & NTK_CONST) && (nt_kind_traits(k) & NTK_ANY_WRITE) ? nt_str(nt, id, "name") : NULL;
+    if (dn && *dn) sp_strset_add_copy(&off, dn, 64);
+    /* (a header with a superclass that is not known to be the exception's own: a mismatch in CRuby) */
+    if (k == NK_ClassNode && nt_ref(nt, id, "superclass") >= 0 && (q = path_exception_name(nt, nt_ref(nt, id, "constant_path"), buf, sizeof buf)) &&
+        !path_exception_super_read(nt, par, n0, id, nt_ref(nt, id, "superclass"), q)) sp_strset_add_copy(&off, q, 64);
+    if (path_exception_unread(nt, par, id) && (q = path_exception_body(nt, par, id, 0, buf, sizeof buf))) sp_strset_add_copy(&off, q, 64);
+    /* (in the body of Errno::ENOENT, Errno is its number, which has no constants) */
+    if (k == NK_ConstantPathNode && const_read_named_errno(nt, nt_ref(nt, id, "parent")) &&
+        (q = path_exception_body(nt, par, id, 1, buf, sizeof buf))) sp_strset_add_copy(&off, q, 64);
+  }
+  path_exception_uses(nt, par, n0, &open, &off);
+  /* The reads that ask which body they are in go first, while the headers still have their paths */
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    int p = k == NK_ConstantPathNode ? nt_ref(nt, id, "parent") : -1;
+    if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && makes_own_object(nt, id)) {
+      /* (`new` in a method of the class: the class value's own, as `self.new` is) */
+      int d = par[id];
+      while (d >= 0 && nt_kind(nt, d) != NK_DefNode && !nt_is_class_or_mod_kind(nt_kind(nt, d))) d = par[d];
+      if (d < 0 || !def_is_class_method(nt, par, d) || !path_exception_open(&open, &off, path_exception_body(nt, par, d, 0, buf, sizeof buf))) continue;
+      int self = nt_new_node(nt, "SelfNode");
+      comp_grow_node_arrays(c);
+      c->nscope[self] = c->nscope[id];
+      nt_node_set_ref(nt, id, "receiver", self);
+    }
+    else if ((k == NK_ConstantReadNode || (p >= 0 && nt_kind(nt, p) == NK_SelfNode)) && sp_streq(nt_str(nt, id, "name"), "Errno")) {
+      q = path_exception_body(nt, par, id, 1, buf, sizeof buf);
+      if (!path_exception_open(&open, &off, q) || strncmp(q, "Errno::", 7)) continue;
+      path_exception_errno(c, id, q);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_ClassNode, k)
+    if (path_exception_open(&open, &off, path_exception_name(nt, nt_ref(nt, k, "constant_path"), buf, sizeof buf))) nt_node_set_ref(nt, k, "superclass", -1);
+  for (int id = 0; id < n0; id++) {
+    const char *nm = literal_const_get_name(nt, id);
+    int rv = nm ? nt_ref(nt, id, "receiver") : -1;
+    int number = nm && sp_streq(nm, "Errno");
+    if (number) q = path_exception_name(nt, rv, buf, sizeof buf);
+    else if (nm && rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode && nt_name_is(nt, rv, SYM_OBJECT)) {
+      q = nm[0] == ':' && nm[1] == ':' ? nm + 2 : nm;
+      q = strstr(q, "::") && is_builtin_exception_name(q) ? errno_canonical_name(q) : NULL;
+    }
+    else q = path_exception_name(nt, id, buf, sizeof buf);
+    if (!path_exception_open(&open, &off, q) || (number && strncmp(q, "Errno::", 7))) continue;
+    if (number) path_exception_errno(c, id, q);
+    else path_exception_word(nt, id, q);
+  }
+  free(par);
+  sp_strset_free_owned(&open);
+  sp_strset_free_owned(&off);
+  return 1;
 }
 int desugar_file_constants(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -7892,6 +8190,8 @@ int desugar_obj_range_via_a(Compiler *c) {
     int hit = 1;
     if (sp_streq(nm, "count") || sp_streq(nm, "min") || sp_streq(nm, "max")) hit = blk || an > 0;
     else if (sp_streq(nm, "last")) hit = an > 0;
+    /* a blockless minmax is [min, max], a row of its own: the walk's last member may step over the end */
+    else if (sp_streq(nm, "minmax")) hit = blk || an > 0;
     /* each with a block walks by succ itself (codegen_iter), so an endless one stops where it breaks */
     else if (sp_streq(nm, "each") && blk && an == 0) hit = 0;
     /* ...and without one, or each_entry without one, is the Enumerator that
@@ -19613,16 +19913,17 @@ static int interp_part_of_core(TyKind t, int cn) {
     case CORE_REGEXP: return t == TY_REGEX;
     case CORE_RATIONAL: return t == TY_RATIONAL;
     case CORE_COMPLEX: return t == TY_COMPLEX;
+    case CORE_ENUMERATOR: return t == TY_ENUMERATOR;
   }
   return 0;
 }
 /* true and false: either class's own to_s makes the part a call, which
    picks the side by value (cplan_bool_sides). An Array, a Hash, a Range,
-   MatchData and nil convert by their class's to_s too (`class Array; def to_s`). */
+   MatchData, an Enumerator and nil convert by their class's to_s too (`class Array; def to_s`). */
 /* (refuse_reopened_to_s_writers reads TrueClass and FalseClass at 3 and 4) */
 static const int interp_names[] = { CORE_INTEGER, CORE_FLOAT, CORE_SYMBOL, CORE_TRUECLASS, CORE_FALSECLASS,
                                     CORE_ARRAY, CORE_HASH, CORE_RANGE, CORE_NILCLASS, CORE_MATCHDATA,
-                                    CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX };
+                                    CORE_REGEXP, CORE_RATIONAL, CORE_COMPLEX, CORE_ENUMERATOR };
 enum { NOWN = (int)(sizeof interp_names / sizeof *interp_names) };
 /* Which of interp_names the program reopens with its own to_s; any at all? */
 static int interp_reopened_to_s_owners(Compiler *c, int *own) {
@@ -19668,7 +19969,19 @@ static int interp_to_s_of(Compiler *c, NodeTable *nt, int expr) {
   nt_node_set_ref(nt, tsc, "block", -1);
   comp_grow_node_arrays(c);
   c->nscope[tsc] = c->nscope[expr];
-  return tsc;
+  /* A to_s that gives no String leaves the default text:
+     `__to_s_or_desc((t = expr), t.to_s)` */
+  TyKind et = infer_type(c, expr);
+  if (et != TY_ENUMERATOR && !ty_is_array(et) && !ty_is_obj_array(et)) return tsc;
+  int mark = nt->count;
+  char tn[64]; snprintf(tn, sizeof tn, "__tos_%s", comp_node_tag(c, expr));
+  int av[2] = { ast_lvar_write(nt, tn, expr), tsc };
+  nt_node_set_ref(nt, tsc, "receiver", ast_lvar_read(nt, tn));
+  int call = ast_call_args(nt, -1, "__to_s_or_desc", av, 2);
+  nt_mark_builtin_call(nt, call);
+  comp_stamp_scope_from(c, mark, expr);
+  scope_local_intern(comp_scope_of(c, expr), tn);
+  return call;
 }
 int desugar_interp_reopened_to_s(Compiler *c) {
   if (g_infer_optimistic) return 0;
@@ -45083,6 +45396,12 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
     int via_enum = m != 0;
     hash_pair = 0;
     if (m == 0) m = iter_shape_count(rt, nm, argc, &elem, &hash_pair);
+    /* tap and then yield their receiver: one with no type yet after the optimistic rounds (`[].then`) is spread by
+       what it holds when the block runs */
+    if (m == 0 && !g_infer_optimistic && rt == TY_UNKNOWN && argc == 0 && is_tap_alias(nm)) {
+      m = 1;
+      elem = TY_POLY;
+    }
     /* A method's parameter may hold, at this round, the type of one caller's
        argument the narrowing of an `is_a?` arm has not yet taken out (json's
        `__hash(h)`, typed an Integer Array from `generate([5])` though only a
@@ -45207,6 +45526,7 @@ int desugar_builtin_iter_block_shapes(Compiler *c) {
       int cr = bs_new(&b, "ConstantReadNode");
       if (cr >= 0) nt_node_set_str(nt, cr, "name", "Array");
       int pred = bs_call(&b, bs_read(&b, argn[0]), "is_a?", &cr, 1);
+      if (pred >= 0) nt_mark_builtin_call(nt, pred);
       pro[np++] = bs_if(&b, pred, dw, nd, sw, ns);
     }
     for (int i = 0; i < np; i++) if (pro[i] < 0) b.ok = 0;
@@ -59991,6 +60311,10 @@ int desugar_missing_method_calls(Compiler *c) {
     for (int i = 0; i < ncl; i++) mm_copy_note(nt, r, clones[i], 0);
     if (replacement != id) mm_copy_note(nt, id, replacement, 0);
     mm_copy_facts(c, nt->count);
+    /* (a dynamic send runs its receiver and arguments once ahead of its arms: a copy in an arm is read as what it
+       copies is, dsend_bind_copies) */
+    for (int k = 0; dyn && k < mm_copy_hi && mm_copy_mark + k < nt->count; k++)
+      if (mm_copy_of[k] >= 0 && mm_copy_mark + k != replacement) nt_node_set_int(nt, mm_copy_mark + k, "dsend_copy_of", mm_copy_of[k] + 1);
     for (int i = 0; i < nmiss; i++) {
       int mi = str_arm && miss[i] == str_class ? str_mi : mm_user(c, id, miss[i]);
       mm_relower_sends(c, nt, mi, nm, had_block);
@@ -61758,9 +62082,9 @@ int desugar_builtin_reopen_methods(Compiler *c) {
         last = bif;
       }
       /* a name every Object has (to_s, inspect, ==): the other classes keep
-         Object's own method, which the else arm reaches by super (not hash:
-         a super in Object#hash does not compile) */
-      if (is_object_method_name(mname) && !sp_streq(mname, "hash")) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
+         Object's own method, which the else arm reaches by super (not a hash
+         with parameters, which that super would pass on) */
+      if (is_object_method_name(mname) && (!sp_streq(mname, "hash") || nt_ref(nt, d, "parameters") < 0)) rc = fwd_new_node_like(nt, d, "ForwardingSuperNode");
       else {
         rc = fwd_new_node_like(nt, d, "CallNode");
         int ra = fwd_new_node_like(nt, d, "ArgumentsNode");
@@ -70913,6 +71237,10 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
       memcpy(nb + i + sn, bb + i + 1, sizeof(int) * (size_t)(bn - i - 1));
       nt_node_set_arr(nt, body, "body", nb, bn - 1 + sn);
       free(nb);
+      /* (the begin, out of the tree, holds its statements no more: a parent map built from the table finds the
+         body they stand in now, not the begin's list) */
+      if (s >= 0) nt_node_set_arr(nt, s, "body", NULL, 0);
+      nt_node_set_ref(nt, st, "statements", -1);
       bb = nt_arr(nt, body, "body", &bn);
       /* (the spliced statements are looked at again: a begin among them, `begin begin ... end end`, is unwrapped
          too; each splice takes one begin out, so this ends) */

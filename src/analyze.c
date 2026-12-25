@@ -36587,8 +36587,17 @@ int new_recv_every_class(Compiler *c, int recv) {
       rk == NK_SelfNode) return 0;
   /* (a constant a Class value of no known class names, `B = y(Data) { |v| v }.define(:x)`, is one: its dispatch
      builds each record the call plan finds it may hold, whose members take the arguments) */
-  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY &&
-      infer_type(c, recv) != TY_CLASS) return 0;
+  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    TyKind ct = infer_type(c, recv);
+    if (ct != TY_POLY && ct != TY_CLASS) return 0;
+    /* (a Class one only where the program writes it once, with a value that is no record call: a builtin's
+       constant, `Struct.new(:a)`, and `S = Struct.new(:a) do ... end` before the walk names its class, build
+       what they name, where taken for every class each built every record of the program) */
+    if (ct == TY_CLASS) {
+      int w = rk == NK_ConstantReadNode ? const_writes_single(c, nt_str(c->nt, recv, "name")) : -1;
+      if (w < 0 || class_def_record(c->nt, w) >= 0) return 0;
+    }
+  }
   if (rk == NK_CallNode && class_def_is_record_call(c->nt, recv)) return 0;
   if (self_class_static_ci(c, recv) >= 0 || class_var_static_ci(c, recv) >= 0) return 0;
   TyKind rt = infer_type(c, recv);

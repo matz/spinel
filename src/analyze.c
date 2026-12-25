@@ -45666,11 +45666,14 @@ static int splat_operand_read(Compiler *c, NodeTable *nt, const char *anm, long 
 }
 
 /* The splat_view reads once their local is typed: a builtin scalar spreads
-   as itself, so the read becomes the one-element list `[x]` (nil the empty
+   as itself, so the read becomes the list `[*x]` (`[x]`, nil the empty
    one) the arms measure and index; `h.fetch(*k)` with k an Integer local
-   read k's length and its C did not compile. An Array or a boxed value
-   reads as it is (the box through sp_splat_to_array); anything else (a
-   Hash, a Range, an object's to_a) keeps the read. */
+   read k's length and its C did not compile. The splat stays in the list:
+   a local typed first by one call may widen with another's argument (an
+   Array of a Hash's value, `m("s")` typed it first), and its splat then
+   spreads it. An Array or a boxed value reads as it is (the box through
+   sp_splat_to_array); anything else (a Hash, a Range, an object's to_a)
+   keeps the read. */
 static int desugar_splat_view_scalars(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -45683,15 +45686,14 @@ static int desugar_splat_view_scalars(Compiler *c) {
     int scalar = t == TY_INT || t == TY_BIGINT || t == TY_FLOAT || t == TY_STRING || t == TY_SYMBOL ||
                  t == TY_BOOL || t == TY_RATIONAL || t == TY_COMPLEX;
     if (!scalar && t != TY_NIL) continue;
-    int el = -1;
-    if (scalar) {
-      el = nt_new_local_of(nt, "LocalVariableReadNode", id);
-      nt_node_set_int(nt, el, "depth", nt_int(nt, id, "depth", 0));
-    }
+    int rd = nt_new_local_of(nt, "LocalVariableReadNode", id);
+    nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+    int el = nt_new_node(nt, "SplatNode");
+    nt_node_set_ref(nt, el, "expression", rd);
     nt_node_set_type(nt, id, "ArrayNode");
-    nt_node_set_arr(nt, id, "elements", &el, scalar ? 1 : 0);
+    nt_node_set_arr(nt, id, "elements", &el, 1);
     comp_grow_node_arrays(c);
-    if (el >= 0) c->nscope[el] = c->nscope[id];
+    c->nscope[el] = c->nscope[rd] = c->nscope[id];
     comp_set_ntype(c, id, TY_UNKNOWN);
     changed = 1;
   }

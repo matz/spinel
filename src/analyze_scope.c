@@ -418,6 +418,8 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
     return !def_drops_value(c, p);
   case NK_DefinedNode:   /* defined?(x) asks about x and never runs it */
     return 0;
+  case NK_ProgramNode:   /* (the program's last value, which nothing reads) */
+    return 0;
   case NK_CallNode: {   /* ...nor does respond_to? run the probes it keeps (desugar_respond_to_probe) */
     int pn = 0;
     const int *pr = nt_arr(nt, p, "rt_probes", &pn);

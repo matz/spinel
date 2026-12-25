@@ -20889,7 +20889,12 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     for (int k = 0; k < nuse; k++) {
       /* (a boxed socket write's literal keeps them: its arm is the
          retargeted call, which reaches them as send does) */
-      if (!sock_name && (sp_streq(use[k], "initialize") || sp_streq(use[k], "initialize_copy"))) continue;
+      /* (but where the program spells the name as a literal, which the send's name may give, and the send's value is
+         thrown away: CRuby's send runs the private method, `Flag.allocate.__send__(Box.new(:initialize).v)`, and
+         initialize, a void C function, has no value to answer, refuse_initialize_call_value) */
+      if (!sock_name && (sp_streq(use[k], "initialize") || sp_streq(use[k], "initialize_copy")) &&
+          !(anh_has(&c->dsn.lits, use[k]) && an_node_dropped(c, id)))
+        continue;
       /* nor, for a computed name, a method the compiler made for itself
          (the enumerator's `__enumw_map`, a builtin's per-site copy): no
          Ruby name reaches it, and the dispatch raises NoMethodError for its

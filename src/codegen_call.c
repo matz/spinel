@@ -5375,6 +5375,12 @@ static void emit_dynamic_send_arm(Compiler *c, int arm, int t, int mo, int *seen
                  kepre.p ? kepre.p : "", t, kebody.p ? kebody.p : "sp_box_nil()");
       seen[(*nseen)++] = comp_sym_intern(c, nm);
     }
+    /* (a call of a program's initialize, a void C function: its value is the send's only where the send's value is
+       not used, refuse_initialize_call_value, so the case answers nil after the call) */
+    else if (cplan_init_call_void(c, arm)) {
+      buf_printf(b, "%s; _r%d = sp_box_nil(); break; }\n", body.p ? body.p : "(void)0", t);
+      seen[(*nseen)++] = comp_sym_intern(c, nm);
+    }
     else {
       buf_printf(b, "_r%d = ", t);
       if (arm_oint) buf_printf(b, "%s(%s)", oint_box(at), body.p ? body.p : "sp_oint_nil()");

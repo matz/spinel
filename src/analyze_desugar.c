@@ -35102,7 +35102,10 @@ static int cdef_guard_respond_to(Compiler *c, int id, const char *q, char *const
     const int *k0 = nt_arr(nt, ka, "arguments", &kn);
     for (int i = 0; i < kn; i++) kv[i] = k0[i];
     int w = cdef_local(nt, "LocalVariableWriteNode", tn);
-    nt_node_set_ref(nt, w, "value", kv[0]);
+    /* (as respond_to? takes it: an object's to_str runs once, ahead of the comparison) */
+    int conv = ast_call_args(nt, -1, "__rtm_method_name", kv, 1);
+    nt_mark_builtin_call(nt, conv);
+    nt_node_set_ref(nt, w, "value", conv);
     kv[0] = w;
     nt_node_set_arr(nt, ka, "arguments", kv, kn);
   }
@@ -72037,8 +72040,9 @@ static int bsv_const_calls(Compiler *c, int x) {
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
       const char *nm = ak == NK_SymbolNode || ak == NK_StringNode ? sym_or_str_literal(nt, av[0]) : NULL;
       if (!nm) return 1;
+      /* (a parent that is a call or a variable may read the constant itself) */
       for (int p = x; p >= 0; p = nt_kind(nt, p) == NK_ConstantPathNode ? nt_paren_single(nt, nt_ref(nt, p, "parent")) : -1)
-        if (hd_named(nt, p, nm)) return 1;
+        if (!nt_is_const_ref_kind(nt_kind(nt, p)) || hd_named(nt, p, nm)) return 1;
     }
   return 0;
 }

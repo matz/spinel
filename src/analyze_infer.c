@@ -9735,6 +9735,8 @@ int eqq_takes_one(Compiler *c, int mi) {
 int eqq_takes_one_packed(Compiler *c, int mi) {
   Scope *s = &c->scopes[mi];
   if (s->nparams < 1 || s->kwrest_idx >= 0 || s->npost_rest > 0 || opt_before_required(c, s)) return 0;
+  /* (a positional first parameter or a rest takes the value: a keyword sits in pnames too) */
+  if (s->rest_idx != 0 && arm_arg_param(c, s) != 0) return 0;
   if (s->rest_idx != 0 && !(s->nrequired == 1 && (!s->pdefault || s->pdefault[0] < 0))) return 0;
   for (int i = 0; i < s->nparams; i++) {
     if (i == s->rest_idx || (i == 0 && s->rest_idx != 0)) continue;

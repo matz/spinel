@@ -1695,6 +1695,19 @@ else {
       free(up_pre.p);
       return 1;
     }
+    /* CRuby evaluates and renders every message before it writes any, to
+       the $stderr there is then: where one after the first runs code, they
+       are written as below, with no prefix */
+    if (!up_pre.p && !bad_cat[0] && !to_text) {
+      int seen = 0;
+      for (int k = 0; k < argc && !msgs_held; k++) {
+        if (k == kw_idx) continue;
+        NodeKind mk = nt_kind(c->nt, argv[k]);
+        if (seen++ && mk != NK_StringNode && mk != NK_SymbolNode && mk != NK_IntegerNode && mk != NK_NilNode)
+          msgs_held = emit_warn_messages(c, argv, argc, kw_idx, b, indent);
+      }
+      if (msgs_held) buf_puts(&up_pre, "sp_str_empty");
+    }
     /* with a prefix: the messages, evaluated in order, go into one Array,
        and the prefix and their lines are one write, which another thread's
        write cannot split */
@@ -1713,18 +1726,15 @@ else {
       emit_indent(b, indent); buf_puts(b, "}\n");
       argc = 0;
     }
-    /* (held messages are written as the one Array they are in) */
-    int nmsg = msgs_held && argc > 0 ? 1 : argc;
-    for (int k = 0; k < nmsg; k++) {
-      if (!msgs_held && (k == kw_idx || to_text)) continue;
+    /* (here held messages have an unknown category, which raises below) */
+    for (int k = 0; k < argc && !msgs_held; k++) {
+      if (k == kw_idx || to_text) continue;
       if (bad_cat[0]) {
-        if (msgs_held) break;
         emit_indent(b, indent); buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[k], b); buf_puts(b, ");\n");
         continue;
       }
       Buf mb = {0, 0, 0};   /* the message, boxed */
-      if (msgs_held) buf_printf(&mb, "sp_box_poly_array(_t%d)", msgs_held);
-      else emit_boxed(c, argv[k], &mb);
+      emit_boxed(c, argv[k], &mb);
       if (redirect_boxed >= 0) {
         /* rendered as warn renders it, into the StringIO the slot holds, else
            onto the stream it holds (the standard one while never assigned) */

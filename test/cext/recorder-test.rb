@@ -21,7 +21,25 @@ C
 check(ids == %w[@other Error split strip], "bridge literal IDs")
 check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
-check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false}, "bridge scan operations")
+check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false,
+                 "paths" => ["Error"], "host_open" => []}, "bridge scan operations")
+# What the C may hand back (host_facts): closed only where every API function is on the closed list, a
+# constant read by a literal name alone, rb_obj_class only where nothing allocates
+check(CextRecord.scan('rb_path2class("A::B"); rb_const_get(rb_cObject, rb_intern_const("Racc"));')[2]["paths"] == %w[A::B Racc],
+      "literal constant paths")
+check(CextRecord.scan("rb_path2class(name); rb_const_get(k, id);")[2]["host_open"] ==
+      ["rb_const_get of a computed name", "rb_path2class of a computed path"], "computed constant reads open the host")
+host = ->(api, paths: [], open: [], computed: false, ctors: []) { CextRecord.host_facts(api, paths, open, computed, ctors) }
+check(host.(%w[rb_ary_new rb_funcall rb_cObject rb_eArgError rb_path2class sqlite3_step]) == {"closed" => true},
+      "closed host: builtin makers, a literal call, class objects, a library")
+check(host.(%w[rb_ary_new rb_gv_get]) == {"closed" => false, "open" => ["rb_gv_get"]}, "an unlisted function opens the host")
+check(host.(%w[rb_eval_string rb_catch]) == {"closed" => false, "open" => %w[rb_catch rb_eval_string]}, "listed open functions")
+check(host.(%w[rb_obj_class rb_class2name]) == {"closed" => true}, "rb_obj_class without an allocation")
+check(host.(%w[rb_obj_class rb_obj_alloc]) == {"closed" => false, "open" => ["rb_obj_class beside an allocation"]},
+      "rb_obj_class beside an allocation")
+check(host.(%w[rb_errinfo], paths: %w[A]) == {"closed" => true, "paths" => %w[A], "errinfo" => true}, "rb_errinfo's rule")
+check(host.(%w[rb_funcall], computed: true) == {"closed" => false, "open" => ["a method ID the extension computed"]},
+      "a computed ID opens the host")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")
 check(CextRecord.scan("rb_funcallv(obj, id, argc, argv);")[2]["spread_sends"], "a computed rb_funcallv count marks spread sends")
 check(CextRecord.scan("rb_apply(obj, rb_intern(\"call\"), params);")[2]["spread_sends"], "rb_apply marks spread sends")

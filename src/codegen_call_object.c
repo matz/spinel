@@ -1806,7 +1806,7 @@ static int clone_calls_super(Compiler *c, int mi) {
 static int class_has_own_clone(Compiler *c, int id, int k, int lit) {
   if (class_is_builtin_reopen(c, k)) return 0;
   MethodLookup ml = { .def_class = -1 };
-  int mi = call_target(c, id, k, "clone", 0, &ml);
+  int mi = cplan_method_target(c, id, k, "clone", 0, &ml);
   return mi >= 0 && !(lit && clone_calls_super(c, mi));
 }
 static int g_clone_dispatch_id = -1;   /* the call being emitted again as the program's */
@@ -2640,7 +2640,14 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       if (lzsrc >= 0) recv = lzsrc;
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
-      if (rrt == TY_NIL) {
+      /* (a boxed local that only ever holds nil, where infer_call typed the call nil: the call never runs, and a
+         dispatch written for it had a result of no C type) */
+      int only_nil = 0;
+      if (rrr.kind == RK_BOXED && nt_kind(nt, recv) == NK_LocalVariableReadNode && repr_as_ty(c, id) == TY_NIL) {
+        LocalVar *lv = scope_local(comp_scope_of(c, recv), nt_str(nt, recv, "name"));
+        only_nil = lv && lv->nil_only;
+      }
+      if (rrt == TY_NIL || only_nil) {
         /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
            nil still calls f) */
         TyKind ret = repr_as_ty(c, id);
@@ -2772,6 +2779,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
              the arm below installs -- ask with the same pin, or the answer
              comes back poly while the value arm renders that face's C type. */
           if (ret2 == TY_POLY && natg == TY_POLY &&
+              !user_defines_or_reads(c, nt_str(nt, id, "name")) &&
               ty_poly_hash_face_name(nt_str(nt, id, "name"))) {
             int fv = view_push_face(recv, TY_POLY_POLY_HASH);
             TyKind fac = cg_natural_type(c, id);
@@ -3587,7 +3595,7 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
 }
 
 /* printing a value: $stderr.puts / print, and to_s / inspect / nil? on an object no arm above answered */
-int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
+int emit_call_print_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int recv, int argc, const int *argv, TyKind rt) {
   enum {
     PRM_NONE = 0,
     PRM_PUTS,
@@ -3671,6 +3679,10 @@ int emit_call_print_arms(Compiler *c, Buf *b, const NodeTable *nt, const char *n
   switch (prm) {
   case PRM_INSPECT:
   case PRM_TO_S:
+    /* (an undef of the name that has run where the call runs: the call's NoMethodError, not the default text) */
+    if (ty_is_object(rt) && !cplan_builtin_call(c, id) &&
+        cplan_undef_proved(c, id, ty_object_class(rt), name))
+      return 0;
     if (ty_is_object(rt) && !comp_ty_value_obj(c, rt)) {
       if (prm == PRM_INSPECT) {
         /* default Object#inspect: the generated per-class ivar walk */

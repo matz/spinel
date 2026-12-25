@@ -1275,6 +1275,13 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
     Buf ab; memset(&ab, 0, sizeof ab);
     emit_expr(c, nd, &ab);
     int un = nt_value_unwrap(c->nt, nd);
+    int tail = un;   /* (the value of a sequence, `(s = a; if .. end)`, is its last statement's) */
+    while (nt_kind(nt, tail) == NK_ParenthesesNode) {
+      int sn = 0, body = nt_ref(nt, tail, "body");
+      const int *sv = nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+      if (!sv || sn < 1) break;
+      tail = nt_value_unwrap(nt, sv[sn - 1]);
+    }
     /* An arm that compiles to a NoMethodError raise (e.g. `u.details` where u is
        unresolvable) evaluates to sp_RbVal but never returns; the sibling arm has
        the concrete result type, so coerce the raise to it -- `(raise, default)`
@@ -1290,8 +1297,8 @@ static void emit_ternary_arm_o(Compiler *c, int nd, TyKind res, int res_o, Buf *
         (text_diverges(ab.p) || (jump >= 0 && dv && !sp_streq(dv, jump_placeholder(c, jump))))) {
       emit_arm_default(c, res, ab.p, dv, b);
     }
-    else if (ab.p && repr_as_ty(c, un) == TY_UNKNOWN && !ty_is_untyped(res) &&
-             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, un)) || nt_is_logical_op_kind(nt_kind(nt, un))))
+    else if (ab.p && repr_as_ty(c, tail) == TY_UNKNOWN && !ty_is_untyped(res) &&
+             res != TY_VOID && (nt_is_cond_kind(nt_kind(nt, tail)) || nt_is_logical_op_kind(nt_kind(nt, tail))))
       emit_unbox_text(c, res, ab.p, b);   /* (an untyped if or chain is held boxed, untyped_cond_node) */
     /* a boxed arm in a typed result: a call spliced in place whose method's
        answer is held boxed (a send copy of a builtin in Ruby that two calls
@@ -1681,9 +1688,10 @@ void emit_slot_orw_value(Compiler *c, Repr slot, const char *ref, int v, int is_
          poly/unknown) is a raise-all returning sp_RbVal; into a pointer-backed
          slot, keep the raise for effect but yield the slot's typed NULL so the
          assignment compiles -- the raise aborts before the NULL is reached
-         (#2457). */
+         (#2457). So is one behind the statements of a receiver in
+         parentheses, `(a; b).map { }`. */
       const char *ivtxt = vval.p ? vval.p : "";
-      if (emitted_no_method(ivtxt) ||
+      if (emitted_no_method(ivtxt) || text_diverges(ivtxt) ||
           strncmp(ivtxt, "(sp_raise_cls(", 14) == 0) {
         Buf w; memset(&w, 0, sizeof w);
         buf_printf(&w, "(%s, %s)", ivtxt, default_value_from_compiler(c, t));
@@ -7529,37 +7537,100 @@ static void emit_self_expr(Compiler *c, int id, Buf *b) {
    before the values: all the targets', in Ruby's order (the splat's, the
    rights' and those nested in a `(a, b)` too). Each is held in a rooted temp
    that its node reads through the override table. */
-static void masgn_hold_target_parts(Compiler *c, int id) {
+/* does part v only raise, throw or exit, so that nothing behind it is reached? */
+static int masgn_part_never_returns(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (node_diverges(c, v) || call_never_returns(c, v)) return 1;
+  if (nt_kind(nt, v) != NK_CallNode) return 0;
+  int recv = nt_ref(nt, v, "receiver");
+  const char *nm = nt_str(nt, v, "name");
+  /* (a name nil does not answer, with no type: the call raises) */
+  if (recv >= 0 && repr_as_ty(c, recv) == TY_NIL)
+    return nm && repr_as_ty(c, v) == TY_UNKNOWN && !is_nil_method(nm);
+  if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) return 0;
+  int mi = nm ? comp_self_call_mi(c, v, nm) : -1;
+  return mi >= 0 && scope_always_raises(c, mi) && !overridden_below(c, v, mi, nm);
+}
+typedef enum { MP_LEAVE, MP_NEVER_RETURNS, MP_NIL, MP_HOLD, MP_STUCK } MasgnPart;
+/* What the value form does with a target's receiver or index ahead of the right side; MP_STUCK runs something and
+   cannot be held or run in place */
+static MasgnPart masgn_target_part(Compiler *c, int id, int v, int index, int scalar) {
+  if (masgn_part_never_returns(c, v)) return MP_NEVER_RETURNS;
+  if (!subtree_has_side_effect(c, v) && !masgn_value_changes(c, id, v) && !masgn_part_jumps(c->nt, v) &&
+      !operand_op_may_raise(c, v)) return MP_LEAVE;
+  Repr rp = repr_of(c, v);
+  /* (a part that only returns nil has no value to hold) */
+  if (rp.as_ty == TY_NIL && (!index || scalar)) return MP_NIL;
+  if (ty_is_nil_void_or_unknown(rp.as_ty) || rp.kind == RK_STRUCT || rp.kind == RK_VOBJ) return MP_STUCK;
+  return MP_HOLD;
+}
+static int masgn_hold_target_parts(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   int nf = masgn_flat_targets(nt, id, NULL, 0);
-  int *flat = nf > 0 ? alloca(sizeof(int) * (size_t)nf) : NULL;
+  if (nf <= 0) return 0;
+  int *flat = alloca(sizeof(int) * (size_t)nf);
   masgn_flat_targets(nt, id, flat, 0);
+  int *part = alloca(sizeof(int) * 2 * (size_t)nf);
+  int *scalar = alloca(sizeof(int) * (size_t)nf);
+  MasgnPart *how = alloca(sizeof(MasgnPart) * 2 * (size_t)nf);
+  /* a part that would go ahead of a stuck one keeps the order of the stores for the whole assignment */
+  int stuck = 0, reordered = 0, any_scalar = 0, ended = 0;
   for (int i = 0; i < nf; i++) {
     NodeKind tk = nt_kind(nt, flat[i]);
-    if (tk != NK_IndexTargetNode && tk != NK_CallTargetNode) continue;
+    int target = tk == NK_IndexTargetNode || tk == NK_CallTargetNode;
     int args = tk == NK_IndexTargetNode ? nt_ref(nt, flat[i], "arguments") : -1, an = 0;
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    int parts[2] = { nt_ref(nt, flat[i], "receiver"), an == 1 ? av[0] : -1 };
+    part[2 * i] = target ? nt_ref(nt, flat[i], "receiver") : -1;
+    part[2 * i + 1] = an == 1 ? av[0] : -1;
+    /* a `[]=` of nil or a number is one there is none of: its index is held boxed */
+    TyKind recv_t = part[2 * i] >= 0 ? repr_as_ty(c, part[2 * i]) : TY_UNKNOWN;
+    scalar[i] = tk == NK_IndexTargetNode &&
+                (recv_t == TY_NIL || recv_t == TY_INT || recv_t == TY_FLOAT || recv_t == TY_BOOL || recv_t == TY_SYMBOL);
+    any_scalar |= scalar[i];
     for (int p = 0; p < 2; p++) {
-      int v = parts[p];
-      if (v < 0 || g_argov.n >= MAX_ARG_OVERRIDE ||
-          !(subtree_has_side_effect(c, v) || masgn_value_changes(c, id, v))) continue;
-      Repr rp = repr_of(c, v);
-      TyKind vt = rp.as_ty;
-      if (ty_is_nil_void_or_unknown(vt) ||
-          rp.kind == RK_STRUCT || rp.kind == RK_VOBJ) continue;
-      Buf vb; memset(&vb, 0, sizeof vb);
-      emit_expr(c, v, &vb);
-      int t = ++g_tmp;
-      emit_indent(g_pre, g_indent);
-      emit_ctype(c, vt, g_pre);
-      buf_printf(g_pre, " _t%d = %s; ", t, vb.p ? vb.p : "");
-      emit_gc_root_tmp(c, vt, t, g_pre);
-      buf_puts(g_pre, "\n");
-      free(vb.p);
-      view_bind_temp(v, t);
+      int v = part[2 * i + p];
+      how[2 * i + p] = v < 0 ? MP_LEAVE : masgn_target_part(c, id, v, p, scalar[i]);
+      /* (nothing behind a part that never returns is reached) */
+      if (ended) continue;
+      if (how[2 * i + p] == MP_STUCK) stuck = 1;
+      else if (how[2 * i + p] != MP_LEAVE && stuck) reordered = 1;
+      ended = how[2 * i + p] == MP_NEVER_RETURNS;
     }
   }
+  /* (a `[]=` there is none of builds only with its parts ahead of the right side) */
+  if (stuck && any_scalar) unsupported(c, id, "multiple assignment index target non-array/hash");
+  for (int j = 0; j < 2 * nf; j++) {
+    int v = part[j], p = j % 2;
+    if (how[j] == MP_LEAVE || how[j] == MP_STUCK || g_argov.n >= MAX_ARG_OVERRIDE) continue;
+    if (reordered && !(subtree_has_side_effect(c, v) || masgn_value_changes(c, id, v))) continue;
+    Repr rp = repr_of(c, v);
+    TyKind vt = rp.as_ty;
+    if (reordered && (ty_is_nil_void_or_unknown(vt) || rp.kind == RK_STRUCT || rp.kind == RK_VOBJ)) continue;
+    if (!reordered && how[j] != MP_HOLD) {
+      Buf nb; memset(&nb, 0, sizeof nb);
+      emit_expr(c, v, &nb);
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "(void)(%s);\n", nb.p ? nb.p : "0");
+      free(nb.p);
+      if (how[j] == MP_NEVER_RETURNS) return 1;
+      view_bind(v, "sp_box_nil()");
+      continue;
+    }
+    int boxed = scalar[j / 2] && p == 1 && vt != TY_POLY;
+    Buf vb; memset(&vb, 0, sizeof vb);
+    if (boxed) { emit_boxed(c, v, &vb); vt = TY_POLY; }
+    else emit_expr(c, v, &vb);
+    int t = ++g_tmp;
+    emit_indent(g_pre, g_indent);
+    emit_ctype(c, vt, g_pre);
+    buf_printf(g_pre, " _t%d = %s; ", t, vb.p ? vb.p : "");
+    emit_gc_root_tmp(c, vt, t, g_pre);
+    buf_puts(g_pre, "\n");
+    free(vb.p);
+    if (boxed) view_bind_typed_temp(c, v, t, TY_POLY);
+    else view_bind_temp(v, t);
+  }
+  return 0;
 }
 /* The Proc ABI returns a box. An optional number keeps its nil bit until
    consumed. A boxed block.call already has its answer type (#3886), while
@@ -7836,7 +7907,12 @@ static void emit_masgn_value(Compiler *c, int id, Buf *b) {
   int *back = en > 0 ? alloca(sizeof(int) * (size_t)en) : NULL;
   for (int i = 0; i < en; i++) back[i] = 0;
   ViewMark mark = view_mark();
-  masgn_hold_target_parts(c, id);
+  /* (behind a part which never returns there is nothing to assign) */
+  if (masgn_hold_target_parts(c, id)) {
+    emit_expr(c, value, b);
+    view_unwind(mark);
+    return;
+  }
   for (int i = els ? 0 : -1; i < en; i++) {
     int v = i < 0 ? one : els[i];
     if (v < 0 || g_argov.n >= MAX_ARG_OVERRIDE) continue;

@@ -34,9 +34,11 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
 
 static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta);
 static void fx_display_note(const FxMethod *m);
+static void fx_re_note_method(const FxMethod *m);   /* re.c */
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
   fx_display_note(m);
+  fx_re_note_method(m);
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
   if (m->name == const_added) fx_const_added_seen = 1;
@@ -957,10 +959,10 @@ static int fx_is_fx_object(sp_RbVal v) {
    is holds it, else the answer of v's meth (to_hash, to_ary, to_regexp or
    to_io), private ones included. A converter that the class lacks is asked
    of a method_missing as CRuby's rb_check_funcall asks it: a
-   respond_to_missing? that answers false leaves it absent, and a
-   NoMethodError from the method_missing is absent too. nil for an absent
-   converter, and nil stays nil. Another answer is TypeError, which names
-   the class and the answer's class. */
+   respond_to_missing? that answers false leaves it absent. A NoMethodError
+   from method_missing propagates when a hook advertised the converter.
+   An absent converter answers nil, and nil stays nil. An answer of the
+   wrong class raises TypeError. */
 static FxMethod *fx_find_hook(sp_RbVal r, const char *hook);
 /* the IO that IO.try_convert takes: a File::Stat is an IO handle too */
 static int fx_is_io_conv(sp_RbVal v) {
@@ -982,18 +984,17 @@ static int fx_respond_to_two_args(const FxMethod *m) {
   return fx_params_arity(m->def->parameters, 1) != 1;
 }
 
-static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, sp_RbVal *out) {
-  int explicit = 0;
+static int fx_check_missing(sp_RbVal v, const char *meth, int argc, sp_RbVal *argv, int advertised, sp_RbVal *out) {
   FxMethod *rtm = fx_find_hook(v, "respond_to_missing?");
   if (rtm) {
     SP_GC_SAVE();
     sp_RbVal args[2] = { sp_box_sym(sp_sym_intern(meth)), sp_box_bool(1) };
     if (!sp_poly_truthy(fx_invoke(rtm, v, 2, args)) || L.ctl != FX_CTL_NONE) return 0;
-    explicit = 1;
+    advertised = 1;
   }
   if (!fx_find_hook(v, "method_missing")) return 0;   /* (asked after respond_to_missing?, as in CRuby) */
   SP_GC_ROOT_RBVAL(v);
-  if (explicit) {
+  if (advertised) {
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
@@ -1038,7 +1039,7 @@ static int fx_check_funcall(sp_RbVal v, const char *meth, int argc, sp_RbVal *ar
     *out = fx_send(v, meth, argc, argv);
     return 1;
   }
-  return fx_check_missing(v, meth, argc, argv, out);
+  return fx_check_missing(v, meth, argc, argv, rt != NULL, out);
 }
 static sp_RbVal fx_try_convert_by(sp_RbVal v, const char *meth, const char *cls, int (*is)(sp_RbVal)) {
   if (is(v)) return v;
@@ -1326,6 +1327,7 @@ static const char *fx_recv_words(sp_RbVal self) {
 /* The error of a call that missed for the reason why (FX_MISS_*):
    NameError for a bare name, else NoMethodError. */
 static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *name, int why) {
+  if (L.fs) fx_fs()->mm_why = why;
   /* the receiver of the NameError or NoMethodError (#receiver), as the
      runtime stages it for its own raise (sp_nomethod_msg) */
   sp_exc_stage_recv(self);
@@ -1459,7 +1461,7 @@ static int fx_ffi_attached_call(sp_RbVal r, const char *name, int argc, sp_RbVal
    receiver, with the block of the call. Answers 0 when the program
    defines no method_missing for the receiver. why (FX_MISS_*) is the
    reason of the miss, for the error of a super from the hook
-   (L.mm_why). A miss of a name of Object is a gap of Fluxpinel, which the
+   (fx_fs()->mm_why). A miss of a name of Object is a gap of Fluxpinel, which the
    hook does not take; a call that the visibility of the method refuses is
    a miss in CRuby too, for any name. */
 static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -1475,10 +1477,9 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  int saved = L.mm_why;
-  L.mm_why = why;
+  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
+  fx_fs()->mm_why = why;
   *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
-  L.mm_why = saved;
   return 1;
 }
 
@@ -4077,11 +4078,12 @@ static int fx_ffi_attached_own(FxClass *k, const char *name) {
 }
 
 /* respond_to?(name, include_all): a method of the program or a builtin
-   method, else what respond_to_missing?(name, include_all) answers. A
-   private or protected method answers include_all, and the hook does not
-   run for it, as in CRuby. */
+   method, a private or protected one with include_all only, else what
+   respond_to_missing?(name, include_all) answers, as in CRuby. */
+/* defined? and public_method do not take the hook for a name that is a
+   private or protected method: hook_past_private is 0 for them. */
 static int fx_complex_lacks(const char *mn);   /* responds.c */
-static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
+static sp_RbVal fx_respond_to_as(sp_RbVal r, sp_RbVal a, sp_RbVal all, int hook_past_private) {
   const char *mn = fx_name_arg(a);
   sp_sym s = sp_sym_intern(mn);
   FxMethod *pm = r.tag == SP_TAG_CLASS ? fx_find_smethod(fx_class_value(r), s) : NULL;
@@ -4096,15 +4098,19 @@ static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) {
     yes = fx_ffi_attached(r, mn, &key) != 0;
   }
   if (yes) return sp_box_bool(1);
-  /* (a private method answers only with the second argument, and else is missing for respond_to_missing?) */
-  if (sp_poly_truthy(all) && (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn))))) return sp_box_bool(1);
+  if (pm || (!hidden && (fx_kernel_private(mn) || fx_module_private(r, mn)))) {
+    if (sp_poly_truthy(all)) return sp_box_bool(1);
+    if (!hook_past_private) return sp_box_bool(0);
+  }
   FxMethod *m = fx_find_hook(r, "respond_to_missing?");
   if (!m) return sp_box_bool(0);
   SP_GC_SAVE();
-  sp_RbVal args[2] = { sp_box_sym(s), all };
+  sp_RbVal args[2] = { sp_box_sym(s), sp_box_bool(sp_poly_truthy(all)) };
   SP_GC_ROOT_RBVAL(args[1]);
   return sp_box_bool(sp_poly_truthy(fx_invoke(m, r, 2, args)));
 }
+
+static sp_RbVal fx_respond_to(sp_RbVal r, sp_RbVal a, sp_RbVal all) { return fx_respond_to_as(r, a, all, 1); }
 
 /* Raises ArgumentError when the keywords kw have another key than fk. */
 static void fx_only_keyword(sp_PolyPolyHash *kw, sp_RbVal fk) {
@@ -4253,6 +4259,14 @@ static int fx_numeric_core(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
 
 static int fx_object_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (fx_is_fx_object(r) && fx_numeric_core(r, name, argc, argv, out)) return 1;
+  /* Kernel#display: the value, to the write of a port or of $stdout */
+  if (!strcmp(name, "display")) {
+    if (argc > 1) fx_arity_error(argc, 0, 1, 0);
+    SP_GC_ROOT_RBVAL(r);
+    fx_send(argc ? argv[0] : fx_gvar_get("$stdout"), "write", 1, &r);
+    *out = sp_box_nil();
+    return 1;
+  }
   if (argc == 2 && !strcmp(name, "respond_to?")) {
     *out = fx_respond_to(r, argv[0], argv[1]);
     return 1;

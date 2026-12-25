@@ -178,7 +178,7 @@ static int fx_identical_stat(sp_RbVal v, struct stat *st) {
    in the binary (FX_EMBED). Answers -1 for a file that is not there. */
 static long long fx_file_size_of(sp_RbVal v) {
   struct stat st;
-  if (fx_is_io(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), &st) == 0 ? (long long)st.st_size : -1;
+  if (fx_is_io(v) && !sp_poly_io_is_stat(v)) return fstat((int)sp_poly_arg_int_chk(fx_send(v, "fileno", 0, NULL)), &st) == 0 ? (long long)st.st_size : -1;
   const char *path = sp_poly_arg_path(v);
   SP_GC_ROOT_STR(path);
   sp_file_path_check(path);
@@ -373,11 +373,32 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
   }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
                                      "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
-                                     "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",
+                                     "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?", "split",
                                      NULL };
   int is_one = 0;
   for (int i = 0; argc == 1 && one[i]; i++)
     if (FX_IS(one[i])) is_one = 1;
+  if (FX_IS("split") && argc != 1) fx_arity_error(argc, 1, 0, 0);
+  /* an open File is asked by its descriptor, as CRuby does: its path may be another file's by now */
+  static const char *const by_fd[] = { "exist?", "directory?", "file?", "size", "mtime", "atime", "ctime", "chardev?",
+                                       "blockdev?", "pipe?", "socket?", NULL };
+  for (int i = 0; is_one && by_fd[i] && fx_is_io(argv[0]) && !sp_poly_io_is_stat(argv[0]); i++) {
+    if (!FX_IS(by_fd[i])) continue;
+    struct stat st;
+    const int fd = (int)sp_poly_arg_int_chk(fx_send(argv[0], "fileno", 0, NULL));
+    if (fstat(fd, &st) != 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
+    const mode_t m = st.st_mode;
+    if (FX_IS("size")) *out = sp_box_int((sp_int)st.st_size);
+    else if (strstr(name, "time")) {
+      const char *path = sp_io_fd_path((sp_File *)argv[0].v.p);
+      SP_GC_ROOT_STR(path);
+      *out = sp_box_timev(FX_IS("mtime") ? sp_filev_mtime(path) : FX_IS("atime") ? sp_filev_atime(path) : sp_filev_ctime(path));
+    } else {
+      *out = sp_box_bool(FX_IS("exist?") || (FX_IS("directory?") ? S_ISDIR(m) : FX_IS("file?") ? S_ISREG(m) : FX_IS("chardev?") ? S_ISCHR(m)
+                         : FX_IS("blockdev?") ? S_ISBLK(m) : FX_IS("pipe?") ? S_ISFIFO(m) : S_ISSOCK(m)));
+    }
+    return 1;
+  }
   if (is_one) {
     const char *path = sp_poly_arg_path(argv[0]);
     SP_GC_ROOT_STR(path);
@@ -414,6 +435,7 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     if (FX_IS("size")) { *out = sp_box_int(sp_file_size(path)); return 1; }
     if (FX_IS("basename")) { *out = sp_box_str_new(sp_file_basename(path)); return 1; }
     if (FX_IS("dirname")) { *out = sp_box_str_new(sp_file_dirname(path)); return 1; }
+    if (FX_IS("split")) { *out = fx_box_poly_arr(sp_box_nullable_obj((void *)sp_file_split(path), SP_BUILTIN_STR_ARRAY)); return 1; }
     if (FX_IS("extname")) { *out = sp_box_str_new(sp_file_extname(path)); return 1; }
     /* File.path: the path of a String or of a value with to_path, as a new String */
     if (FX_IS("path")) { *out = sp_box_str_new(sp_str_dup(path)); return 1; }
@@ -1129,6 +1151,12 @@ static int fx_dir_class(const char *name, int argc, sp_RbVal *argv, const FxBloc
   SP_GC_ROOT_RBVAL(enc);
   if (argc < 1 || argc > 2 || (argc == 2 && !FX_IS("mkdir"))) return 0;
   if (blk && !each && !FX_IS("open") && !FX_IS("chdir")) return 0;
+  /* an open File is asked by its descriptor, as in File.directory? */
+  if (FX_IS("exist?") && fx_is_io(argv[0]) && !sp_poly_io_is_stat(argv[0])) {
+    struct stat st;
+    *out = sp_box_bool(fstat((int)sp_poly_arg_int_chk(fx_send(argv[0], "fileno", 0, NULL)), &st) == 0 && S_ISDIR(st.st_mode));
+    return 1;
+  }
   const char *path = sp_poly_arg_path(argv[0]);
   SP_GC_ROOT_STR(path);
   /* Dir.new and Dir.open: a handle; open with a block closes it after */
@@ -1576,7 +1604,7 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
   static const char *const names[] = { "open", "new", "foreach", "readlines", "join", "delete", "unlink",
                                        "write", "binwrite", "read", "binread",
                                        "exist?", "directory?", "file?", "symlink?", "chardev?", "blockdev?", "pipe?",
-                                       "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
+                                       "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname", "split",
                                        "extname", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
                                        "absolute_path?", "pipe", "select", "copy_stream", "setuid?", "setgid?", "sticky?", "owned?",

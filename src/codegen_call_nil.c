@@ -1288,8 +1288,17 @@ static int emit_nil_program_call(Compiler *c, int id, Buf *b, int stmt) {
      switch's are: --plan-check stamps each as an arm (ucall_arm_push) */
   ucall_arm_push();
   emit_call_held(c, id, &cb);
-  /* (nil's: as on a receiver that is nil) */
-  if (!nil_private) emit_call_reopen_arms(c, id, &nb, nt, nt_str(nt, id, "name"), r, TY_NIL);
+  /* (nil's: as on a receiver that is nil. What it runs ahead of itself stays in nil's arm: the ArgumentError of a count nil's method does not take, raised
+     ahead of the choice, was every receiver's) */
+  if (!nil_private) {
+    Buf np = {0}, nx = {0};
+    CgPre sv_pre = cg_pre_enter(&np, 0);
+    emit_call_reopen_arms(c, id, &nx, nt, nt_str(nt, id, "name"), r, TY_NIL);
+    cg_pre_leave(sv_pre);
+    if (np.p && *np.p) buf_printf(&nb, "({ %s%s; })", np.p, nx.p ? nx.p : "0");
+    else buf_puts(&nb, nx.p ? nx.p : "0");
+    free(np.p); free(nx.p);
+  }
   ucall_arm_pop();
   view_pop(c, vt);
   nil_target_release(c, mark, held);

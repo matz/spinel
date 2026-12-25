@@ -308,13 +308,6 @@ static inline ssize_t sp_io_getline(sp_File *f, char **buf, size_t *cap) {
   if (f->own_buf) return sp_io_rbuf_getline(f, buf, cap);
   return sp_io_getdelim(f, buf, cap, '\n');
 }
-/* Up to n of the bytes the handle already holds (sp_io_pending), never a
-   read: another thread may have taken some of them since they were
-   counted, so the answer can be smaller, even 0. The caller holds a use. */
-static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
-  if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
-  return SP_SIG_BLOCKING(fread(buf, 1, n, f->fp));
-}
 static inline char *sp_io_fgets(sp_File *f, char *buf, int size) {
   if (f->own_buf) return sp_io_rbuf_fgets(f, buf, size);
   FILE *fp = sp_io_enter(f);
@@ -380,6 +373,18 @@ static inline size_t sp_io_pending(sp_File *f) {
 #else
   return __freadahead(fp);   /* musl */
 #endif
+}
+/* The caller holds a use. Recount under the stream lock so a read that
+   consumed some buffered bytes cannot make this drain wait for more. */
+static inline size_t sp_io_take(sp_File *f, void *buf, size_t n) {
+  if (f->own_buf) return sp_io_rbuf_take(f, buf, n);
+  FILE *fp = f->fp;
+  flockfile(fp);
+  size_t pending = sp_io_pending(f);
+  if (n > pending) n = pending;
+  size_t got = fread(buf, 1, n, fp);
+  funlockfile(fp);
+  return got;
 }
 /* The bytes stdio holds behind a backup buffer, which sp_io_pending does not
    count: glibc puts a pushed-back byte that differs from the one read in a

@@ -1,0 +1,20 @@
+init 0
+undefined method 'to_s' for an instance of UrfC
+init 0
+argument
+undefined method 'y' for an instance of UrfC
+""
+"nil"
+init 1
+undefined method 'to_s' for an instance of UrfC
+init 1
+undefined method 'inspect' for an instance of UrfC
+arg
+undefined method 'f' for nil
+init 1
+arg
+undefined method 'f' for an instance of UrfC
+make
+init 2
+arg2
+undefined method 'f' for an instance of UrfC

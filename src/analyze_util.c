@@ -3198,6 +3198,18 @@ int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* See the header. */
+int class_relatives_own(Compiler *c, int call, int node, const char *name) {
+  static const char *const names[] = { "superclass", "ancestors", "subclasses", "included_modules" };
+  int asked = 0, n = 0;
+  for (int i = 0; i < 4 && !asked; i++) asked = sp_streq(name, names[i]);
+  if (!asked || cplan_builtin_call(c, call)) return 0;
+  if (class_recv_static_ci(c, node) >= 0) return class_recv_user_cmethod(c, call, node, name) >= 0;
+  if (!class_recv_is_dynamic(c, node)) return 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
+
 /* A static method name is consumed as a C string. Leave symbols with
    embedded NULs to runtime dispatch, which has the full byte length. */
 static const char *static_symbol_name(const NodeTable *nt, int id) {
@@ -5099,6 +5111,8 @@ int is_blk_param_call(Compiler *c, int node, int mi) {
   if (node < 0 || nt_kind(nt, node) != NK_CallNode) return 0;
   const char *nm = nt_str(nt, node, "name");
   if (!nm || !is_call_alias(nm)) return 0;
+  /* (a redefined Proc#call, `[]` or `===` answers in its own type, not the block's) */
+  if (comp_proc_method_redefined(c, nm)) return 0;
   int recv = nt_ref(nt, node, "receiver");
   if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return 0;
   const char *rn = nt_str(nt, recv, "name");
@@ -8200,6 +8214,8 @@ int name_is_synth_method(Compiler *c, const char *m) {
   /* `__mm a` / `__rtm a`: a method_missing Method's target and its
      respond_to_missing? test (desugar_missing_method_obj), spaced too */
   if (strncmp(m, "__mm ", 5) == 0 || strncmp(m, "__rtm ", 6) == 0) return 1;
+  /* `__mmc to_int`: a conversion method_missing answers (desugar_conv_method_missing), spaced too */
+  if (strncmp(m, "__mmc ", 6) == 0) return 1;
   /* `__kern test a` and its kin: a Kernel guard's test and else arm, made
      once per holder and name (ver_kernel_guards), spaced too */
   if (strncmp(m, "__kern ", 7) == 0) return 1;
@@ -8304,6 +8320,15 @@ int send_blind_recv_owns(Compiler *c, int call, int recv, TyKind srt, const char
   if (ty_is_object(srt)) {
     int k = ty_object_class(srt);
     if (call_answers(c, call, k, name, 0, &ml)) return 1;
+    /* (a descendant's own method of the name answers an instance of it, `class Ints < Base; def flags`: the call
+       dispatches on the receiver's class, the top-level def its default, where the plan makes that switch:
+       cplan_recv_root_override, which takes no private override, a singleton class's. Not a Kernel function's
+       name, whose send keeps its own split, a nil receiver's arm among them) */
+    if (!kernel_private_method(name) && !is_kernel_module_function(name)) {
+      int tmi = call_target(c, call, -1, name, CT_TOP, NULL);
+      if (tmi >= 0 && c->scopes[tmi].class_id < 0 && !c->scopes[tmi].is_cmethod && !c->scopes[tmi].yields &&
+          cplan_recv_root_override(c, call, k, tmi)) return 1;
+    }
     /* a package's native class answers by its bindings (StringIO#gets),
        ahead of Kernel's private function of the name */
     int nb = comp_native_binding_class(c, k, name);

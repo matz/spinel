@@ -1,0 +1,37 @@
+valid utf8: loaded {"a" => "あ"}
+valid nonascii binary: loaded {"a" => "é"}
+bom valid binary: loaded {"a" => 1}
+bom valid utf8: loaded {"a" => 1}
+short trailing invalid: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[nil, 1, 1, 14, "invalid leading UTF-8 octet", nil]
+leading: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[nil, 1, 1, 3, "invalid leading UTF-8 octet", nil]
+binary: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[nil, 1, 1, 3, "invalid leading UTF-8 octet", nil]
+truncated: Psych::SyntaxError: (<unknown>): incomplete UTF-8 octet sequence at line 1 column 1
+[nil, 1, 1, 3, "incomplete UTF-8 octet sequence", nil]
+trailing: Psych::SyntaxError: (<unknown>): invalid trailing UTF-8 octet at line 1 column 1
+[nil, 1, 1, 4, "invalid trailing UTF-8 octet", nil]
+overlong: Psych::SyntaxError: (<unknown>): invalid length of a UTF-8 sequence at line 1 column 1
+[nil, 1, 1, 3, "invalid length of a UTF-8 sequence", nil]
+surrogate: Psych::SyntaxError: (<unknown>): invalid Unicode character at line 1 column 1
+[nil, 1, 1, 3, "invalid Unicode character", nil]
+too high: Psych::SyntaxError: (<unknown>): invalid Unicode character at line 1 column 1
+[nil, 1, 1, 3, "invalid Unicode character", nil]
+second line: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[nil, 1, 1, 8, "invalid leading UTF-8 octet", nil]
+bom binary: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[nil, 1, 1, 6, "invalid leading UTF-8 octet", nil]
+load: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+unsafe_load: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+load_stream: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+safe_load_stream: Psych::SyntaxError: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+filename: Psych::SyntaxError: (cfg.yml): invalid leading UTF-8 octet at line 1 column 1
+["cfg.yml", 1, 1, 3, "invalid leading UTF-8 octet", nil]
+{"a" => 1}
+#<Encoding:UTF-8>
+"ok"
+["ok"]
+consumed: (<unknown>): invalid leading UTF-8 octet at line 1 column 1
+[20005, "invalid leading UTF-8 octet"]
+"ok"

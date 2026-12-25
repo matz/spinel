@@ -178,7 +178,7 @@ static void bn_trait_init(void) {
   BN_ADD(BN_MODULE_HOOK_NAME,
     "inherited", "included", "extended", "prepended", "method_added", "method_removed", "method_undefined",
     "const_added");
-  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Random", "String");
+  BN_ADD(BN_BIVAR_KEYED_CLASS, "Array", "Hash", "Proc", "Random", "String");
   BN_ADD(BN_FROZEN_VALUE_CLASS, "Integer", "Float", "Symbol", "NilClass", "TrueClass", "FalseClass", "Range");
   BN_ADD(BN_IVAR_REFLECTION_NAME,
     "instance_variable_get", "instance_variable_set", "instance_variable_defined?", "instance_variables",
@@ -3685,6 +3685,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
+     CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
+  { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
+    "__sp_produce_size", "builtins/enumerator_produce_size" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 
@@ -3805,7 +3809,7 @@ int builtin_boxed_by_tag(int slot) {
 int core_reopen_calls_proc_form(int core) {
   return core == CORE_STRING || core == CORE_INTEGER || core == CORE_FLOAT || core == CORE_SYMBOL ||
          core == CORE_RANDOM || core == CORE_FIBER || core == CORE_THREAD || core == CORE_RANGE ||
-         core == CORE_TIME || core == CORE_MATCHDATA || core == CORE_ENUMERATOR;
+         core == CORE_TIME || core == CORE_MATCHDATA || core == CORE_PROC || core == CORE_ENUMERATOR;
 }
 /* The core class of a receiver kind; each reader keeps its own kind filter. */
 int core_of_type(TyKind t) {
@@ -3948,6 +3952,10 @@ int synth_stands_for(const char *name, int i, const char **proto) {
   static const char *const noarg_to_s[] = { "to_s" };
   static const char *const noarg_inspect[] = { "inspect" };
   static const char *const enum_to_a[] = { "each", "to_a", "deconstruct" };
+  /* a conversion method_missing answers (desugar_conv_method_missing): as live as the conversion */
+  static const char *const mmc_to_int[] = { "to_int" }, *const mmc_to_i[] = { "to_i" }, *const mmc_to_f[] = { "to_f" },
+                           *const mmc_to_str[] = { "to_str" }, *const mmc_to_hash[] = { "to_hash" },
+                           *const mmc_to_r[] = { "to_r" }, *const mmc_to_c[] = { "to_c" };
   static const char *const to_enum_each[] = {
     "first", "take", "include?", "member?", "lazy",
     "each_slice", "each_cons", "each_with_index", "find_index",
@@ -3957,6 +3965,14 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__noarg inspect", noarg_inspect, (int)(sizeof noarg_inspect / sizeof noarg_inspect[0]) },
     { "__enum_to_a",     enum_to_a,     (int)(sizeof enum_to_a / sizeof enum_to_a[0]) },
     { "__to_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
+    { "__mmc to_int",    mmc_to_int,    1 },
+    { "__mmc to_i",      mmc_to_i,      1 },
+    { "__mmc to_f",      mmc_to_f,      1 },
+    { "__mmc to_str",    mmc_to_str,    1 },
+    { "__mmc to_hash",   mmc_to_hash,   1 },
+    { "__mmc to_r",      mmc_to_r,      1 },
+    { "__mmc to_r?",     mmc_to_r,      1 },
+    { "__mmc to_c",      mmc_to_c,      1 },
   };
   if (!name || i < 0) return 0;
   for (size_t k = 0; k < sizeof tbl / sizeof tbl[0]; k++) {

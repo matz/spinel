@@ -101,6 +101,7 @@ enum {
   MOD_LIT0 = 1,   /* buf_puts(b, arm->fn) */
   MOD_PATH1,      /* arm->fn(emit_path_expr(argv[0])) */
   MOD_PATH2,      /* arm->fn(emit_path_expr(argv[0]), emit_path_expr(argv[1])) */
+  MOD_IDENTICAL,  /* File.identical?, which takes an open File by its descriptor */
   MOD_STR1,       /* arm->fn(emit_str_expr(argv[0])) */
   MOD_INT1,       /* arm->fn(emit_int_expr(argv[0])) */
   MOD_INT2,       /* arm->fn(emit_int_expr(argv[0]), emit_int_expr(argv[1])) */
@@ -128,10 +129,40 @@ static const ModArm *mod_arm_find(const ModArm *tbl, size_t n, const char *s, in
 
 #define MOD_ARM_FIND(tbl, s, argc) mod_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
 
+/* What takes the boxed argument of a file test: CRuby asks the descriptor of an open File, so its path may
+   be another file's by now. The mode bits of a descriptor's path are not the file's on macOS, and those
+   tests refuse an open File. */
+static const char *path1_slot(const char *fn) {
+  static const char *const stat[] = { "sp_file_exist", "sp_file_directory", "sp_file_zero", "sp_file_size", "sp_file_size_q",
+                                      "sp_file_mtime", "sp_file_atime", "sp_file_ctime", "sp_file_birthtime", "sp_file_socket",
+                                      "sp_file_blockdev", "sp_file_chardev", "sp_file_owned", "sp_file_grpowned", NULL };
+  static const char *const mode[] = { "sp_file_setuid", "sp_file_setgid", "sp_file_sticky", "sp_file_world_readable",
+                                      "sp_file_world_writable", NULL };
+  for (int i = 0; stat[i]; i++) if (sp_streq(fn, stat[i])) return "sp_poly_arg_stat_path";
+  for (int i = 0; mode[i]; i++) if (sp_streq(fn, mode[i])) return "sp_poly_arg_mode_path";
+  return "sp_poly_arg_path";
+}
+
 static int emit_mod_simple_arm(Compiler *c, const ModArm *arm, const int *argv, Buf *b) {
   switch (arm->op) {
   case MOD_LIT0:   buf_puts(b, arm->fn); return 1;
-  case MOD_PATH1:  buf_printf(b, "%s(", arm->fn); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
+  case MOD_PATH1:  buf_printf(b, "%s(", arm->fn); emit_path_expr_slot(c, argv[0], path1_slot(arm->fn), b); buf_puts(b, ")"); return 1;
+  case MOD_IDENTICAL: {
+    int io = 0;
+    for (int k = 0; k < 2; k++) io |= yield_site_type(c, argv[k]) == TY_POLY || repr_as_ty(c, argv[k]) == TY_IO;
+    if (!io) { buf_printf(b, "%s(", arm->fn); emit_path_expr(c, argv[0], b); buf_puts(b, ", "); emit_path_expr(c, argv[1], b); buf_puts(b, ")"); return 1; }
+    int t = ++g_tmp;
+    buf_puts(b, "({ ");
+    for (int k = 0; k < 2; k++) {
+      Buf x = {0};
+      if (yield_site_type(c, argv[k]) == TY_POLY || repr_as_ty(c, argv[k]) == TY_IO) emit_boxed(c, argv[k], &x);
+      else { buf_puts(&x, "sp_box_str_new("); emit_path_expr(c, argv[k], &x); buf_puts(&x, ")"); }
+      buf_printf(b, "sp_RbVal _id%d_%d = %s; SP_GC_ROOT_RBVAL(_id%d_%d); ", k, t, x.p, k, t);
+      free(x.p);
+    }
+    buf_printf(b, "sp_file_identical_boxed(_id0_%d, _id1_%d); })", t, t);
+    return 1;
+  }
   case MOD_PATH2:  buf_printf(b, "%s(", arm->fn); emit_path_expr(c, argv[0], b); buf_puts(b, ", "); emit_path_expr(c, argv[1], b); buf_puts(b, ")"); return 1;
   case MOD_STR1:   buf_printf(b, "%s(", arm->fn); emit_str_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
   case MOD_INT1:   buf_printf(b, "%s(", arm->fn); emit_int_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
@@ -492,7 +523,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     {"world_writable?", MOD_PATH1, 1, 1, "sp_file_world_writable", 0}, {"readlink", MOD_PATH1, 1, 1, "sp_file_readlink", 0},
     {"mtime", MOD_PATH1, 1, 1, "sp_file_mtime", 0}, {"size", MOD_PATH1, 1, 1, "sp_file_size", 0},
     /* 2-arg (path, path) -> runtime helper */
-    {"identical?", MOD_PATH2, 2, 2, "sp_file_identical", 0}, {"symlink", MOD_PATH2, 2, 2, "sp_file_do_symlink", 0},
+    {"identical?", MOD_IDENTICAL, 2, 2, "sp_file_identical", 0}, {"symlink", MOD_PATH2, 2, 2, "sp_file_do_symlink", 0},
     {"link", MOD_PATH2, 2, 2, "sp_file_do_link", 0},
     /* specialized arms */
     {"basename", FOP_BASENAME2, 2, 2, NULL, 0}, {"read", FOP_READ, 1, -1, NULL, 0},
@@ -596,8 +627,9 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             return 1;
           }
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_oint _t%d = ", tp, tl);
-          if (lt == TY_POLY) {
-            /* a boxed length: nil reads the rest, an Integer is the length, and
+          if (lt == TY_POLY || ty_is_array(lt) || ty_is_hash(lt) || is_empty_array_lit(c->nt, argv[1])) {
+            /* a boxed length, or a list (`one.read(input, [])` on a receiver
+               that may be the class File): nil reads the rest, an Integer is the length, and
                anything else raises as the Integer slot does (a numeric String
                too), after the open as CRuby converts it */
             int tv = ++g_tmp;
@@ -798,7 +830,7 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         buf_printf(b, "(sp_int)%d; })", argc - 2); return 1;
       }
       case FOP_FILE_P:
-        buf_puts(b, "sp_file_file("); emit_path_expr(c, argv[0], b); buf_puts(b, ")"); return 1;
+        buf_puts(b, "sp_file_file("); emit_path_expr_slot(c, argv[0], "sp_poly_arg_stat_path", b); buf_puts(b, ")"); return 1;
       case FOP_DELETE:
         if (argc == 0 && rcore != CORE_FILE) break;
         if (argc == 1 && nt_kind(nt, argv[0]) == NK_SplatNode) {
@@ -1076,7 +1108,8 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
        exit and returns the block's value (#2821) */
     if ((is_open_constructor(name)) && argc >= 1) {
       int dblk = nt_ref(nt, id, "block");
-      if (dblk < 0) {
+      /* (Dir.new takes no block: one given is left unused) */
+      if (dblk < 0 || is_new_name(name)) {
         buf_puts(b, "sp_Dir_new("); emit_path_expr(c, argv[0], b); buf_puts(b, ")");
         return 1;
       }

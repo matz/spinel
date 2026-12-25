@@ -29,6 +29,13 @@ module URI
 
   class Generic
     include URI
+
+    # What URI.for calls on a scheme's class. `klass.new` there could be any class's, and
+    # every initialize in the program would take these arguments' types.
+    def self.__build(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser)
+      new(scheme, userinfo, host, port, registry, path, opaque, query, fragment, parser)
+    end
+
     attr_reader :scheme, :userinfo, :host, :port, :path, :query, :fragment
     # What follows the scheme of a URI with no hierarchy ("isbn:1" in
     # "urn:isbn:1"); nil for every other URI.
@@ -1319,7 +1326,7 @@ module URI
       pn = port.to_i
     end
     path = "" if path.nil? && opaque.nil?
-    u = klass.new(s, userinfo, host, pn, nil, path, opaque, query, fragment, parser)
+    u = klass.__build(s, userinfo, host, pn, nil, path, opaque, query, fragment, parser)
     u.check_mailto! if u.is_a?(MailTo)
     u
   end

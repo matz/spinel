@@ -587,8 +587,10 @@ typedef struct {
   int reachable;    /* method name is referenced somewhere (else dead code) */
   /* how compute_reachable reached it: by a call that passes a count of
      arguments it cannot take (miscalled, the "\x09<scope>" mark), or by
-     anything else (called); see comp_scope_only_miscalled */
-  unsigned char reach_miscalled, reach_called;
+     anything else (called); see comp_scope_only_miscalled. Sent: by an arm
+     of a computed send, or a class method by a call on a receiver nothing is
+     known of, which name every method it could be; see comp_scope_only_sent */
+  unsigned char reach_miscalled, reach_called, reach_sent;
   /* a method's versions (#9898), from the load record once it is made:
      versioned, the record holds more than one version of the name (in any
      class), so call_target binds a call of it to the version it runs;
@@ -1441,7 +1443,10 @@ typedef struct { char *mod; char *names; } FfiLib;   /* names: ;-separated lib n
 typedef struct { char *mod; char *val; } FfiCflag;   /* val: ;-separated cflags, or "" */
 typedef struct { char *mod; char *val; } FfiSource;  /* ffi_source inline C translation-unit fragment */
 
-typedef struct { char *name, *init; int slots, constants; } CextExtension;
+/* host_*: what the C may hand back, as the recorder found it (cext-record.rb host_facts); host_known 0 for a
+   declaration that does not say */
+typedef struct { char *name, *init; int slots, constants; int host_closed, host_errinfo; char **host_paths; int nhost_paths;
+                 int host_known; } CextExtension;
 typedef struct { char *key; int kind, argc, node; } CextStub;
 typedef struct { char *path; int module, extension, allocator, site; char *alias; } CextClass;   /* site: the declaring call; alias: the name the bridge asks for a Struct by */
 
@@ -1785,6 +1790,8 @@ typedef struct {
   int writes_hook_name;
   char *hook_defs;         /* by node: the def is aliased as its class's method_added hook (in_method_hook) */
   int hook_ndefs;          /* the nodes it was filed over, 0 before */
+  /* the program's text names default_proc: it may read a Hash's default Proc back */
+  int reads_default_proc;
   /* an alias in a rescued begin may make no method though its original is there: the program defines an alias_method,
      or freezes what may be a class (prog_alias_unsure) */
   int alias_unsure;
@@ -2051,6 +2058,8 @@ typedef struct {
   /* Kernel#Complex converts a lone program object through its #to_c (row 9
      of the bridge): the program calls Complex and defines a to_c */
   int uses_c_conv;
+  /* desugar_conv_method_missing made a method for a conversion: without one no class is asked for it */
+  int has_conv_mm;
   /* the methods CRuby calls that the program does not name, as the last
      reachability run found them (implicit_calls.h); freed with the Compiler */
   struct IcState *ic;
@@ -3131,6 +3140,9 @@ int        const_writes_may_hold_class(Compiler *c, int node); /* ...by its writ
 int        const_writes_hold_value(Compiler *c, const char *key);
 int        const_class_value_only(Compiler *c, int node); /* constant slot that may hold a class known only at run time */
 int        class_recv_user_cmethod(Compiler *c, int call, int node, const char *name); /* call's user class method of the name on it */
+/* May the class value `node` answer Class's superclass, ancestors, subclasses or included_modules by a class method of the
+   program's own: the class it names has one, or some class does and the run decides which class it is? */
+int        class_relatives_own(Compiler *c, int call, int node, const char *name);
 /* the builtin reader's arity raise applies */
 int        class_name_reader_argc_raises(Compiler *c, int id, const char *nm, int argc, const int *argv);
 /* a Module/Class reopen or an Object class method answers name/to_s/inspect */
@@ -3601,6 +3613,14 @@ int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
    answers class method `nm` (comp_cmethod_candidates_at is empty)? Its call
    then reaches an instance's method of the name, never a class's. */
 int cr_recv_holds_no_answering_class(Compiler *c, int id, const char *nm);
+/* (analyze_pass.c) Is call `id` no sign that its receiver holds a class? One
+   typed as an instance of a class of the program's (`c.column` where
+   `c.is_a?(Order)`) holds none. Of one the class facts saw and learned
+   nothing of (cls_fact_unbounded: the parameter of a block the program
+   stores and calls later) the call lists every method of its name, a
+   class's too, which says nothing. A receiver a pass copied after the facts
+   is asked of as the one it is a copy of. */
+int cr_recv_unknown(Compiler *c, int id);
 /* May node's value be an OpenStruct (an OpenStruct.new reaches it, or the
    walk has no answer for it), in a program that requires "ostruct"? */
 int cls_fact_may_ostruct(Compiler *c, int node);
@@ -3819,6 +3839,7 @@ int scope_is_initialize(const Scope *s);   /* is s compiled as a void initialize
 int comp_scope_copied_away(Compiler *c, int s);
 int comp_scope_may_run(Compiler *c, int s);
 int comp_scope_only_miscalled(const Compiler *c, int s);
+int comp_scope_only_sent(const Compiler *c, int s);
 int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_def_ruby_name(const Compiler *c, int def_node);
@@ -3842,6 +3863,9 @@ int cg_expr_is_pure(Compiler *c, int id);   /* a value that is made and does not
 int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
 int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);
+int comp_proc_call_redefined(Compiler *c);
+int comp_proc_call_runs_itself(Compiler *c, int id, const char *name);
+int comp_proc_method_redefined(Compiler *c, const char *name);   /* `call`, `[]` or `===` of Proc */
 int comp_super_class_new_boxed(Compiler *c, int id);
 int comp_new_receiver(Compiler *c, int k);
 int comp_new_receivers(Compiler *c, int own);

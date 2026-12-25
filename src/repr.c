@@ -340,7 +340,10 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     /* unary `+` hands an Integer / Float its operand: the operand's form */
     if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* a proc's result comes back boxed and is unboxed with its nil */
-    if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) return 1;
+    if (is_call_or_yield(nm) && r >= 0 && rt == TY_PROC) {
+      /* (a method class Proc holds itself answers in that method's form) */
+      if (cplan_core_method(c, node, CORE_PROC, nm) < 0) return 1;
+    }
     /* `o.instance_eval { ... }` spliced over an object answers its body's
        last expression in that expression's form */
     TyKind iert = rt;
@@ -542,6 +545,12 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       int a1n; const int *a1a = nt_call_args(nt, node, &a1n);
       return a1a && a1n == 2 && (nt_kind(nt, a1a[1]) == NK_NilNode || node_has_oint_form_ctx(c, a1a[1], ctx));
     }
+    /* On the safe-navigation re-entry (g_sn_skip) the `&.`'s nil belongs to
+       the guard around the call; the inner poly dispatch's own arms can still
+       answer a nil (a reader over a nullable scalar field, a method returning
+       nil), and its result slot has to hold it. */
+    if (ctx.sn_skip == node && rt == TY_POLY && nm &&
+        an_poly_dispatch_nullable(c, node, nm)) return 1;
     /* a receiver that stayed poly (or a rescued value, boxed for an attribute
        of its class's): the dispatch answers an oint when a
        target can answer nil (the analysis's dispatch set) -- except on the
@@ -1272,7 +1281,7 @@ int repr_boxed_to_s_operand(Compiler *c, int v) {
 static int scope_self_is_string(const Compiler *c, int scope) {
   if (scope < 0 || scope >= c->nscopes) return 0;
   const Scope *s = &c->scopes[scope];
-  return !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
+  return !g_string_self_boxed && !s->is_cmethod && s->class_id >= 0 && s->class_id == comp_core_class(c, CORE_STRING);
 }
 
 int repr_self_handle(const Compiler *c, int scope) {
@@ -1287,10 +1296,11 @@ int repr_self_string_object(const Compiler *c, int scope) {
 
 static int repr_class_is_boxed_self(const Compiler *c, int cls_id) {
   if (cls_id < 0 || cls_id >= c->nclasses) return 0;
-  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH };
+  static const int cores[] = { CORE_OBJECT, CORE_NUMERIC, CORE_ARRAY, CORE_HASH, CORE_PROC };
   for (size_t i = 0; i < sizeof cores / sizeof cores[0]; i++)
     if (cls_id == comp_core_class(c, cores[i])) return 1;
   /* (a Range's too, where a Range of another kind reaches the reopening's methods: g_range_self_boxed) */
+  if (g_string_self_boxed && cls_id == comp_core_class(c, CORE_STRING)) return 1;
   return g_range_self_boxed && cls_id == comp_core_class(c, CORE_RANGE);
 }
 
@@ -1958,6 +1968,14 @@ int repr_range_value(const Compiler *c, int v) {
   Repr r = repr_of(c, v);
   return r.as_ty == TY_RANGE && r.kind != RK_BOXED;
 }
+int repr_class_value(const Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.as_ty == TY_CLASS && r.kind != RK_BOXED;
+}
+int repr_proc_value(const Compiler *c, int v) {
+  Repr r = repr_of(c, v);
+  return r.as_ty == TY_PROC && r.kind != RK_BOXED;
+}
 
 Repr repr_of_slot(const Compiler *c, const LocalVar *lv) {
   Repr r;
@@ -2248,7 +2266,7 @@ ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
   if (cls_id < 0 || cls_id >= c->nclasses) return SA_SELF_NONE;
   const char *cn = c->classes[cls_id].c_name;
   const char *rn = c->classes[cls_id].name;
-  if (cls_id == comp_core_class(c, CORE_STRING)) return SA_SELF_STRBUF;
+  if (cls_id == comp_core_class(c, CORE_STRING)) return g_string_self_boxed ? SA_SELF_BOXED : SA_SELF_STRBUF;
   if (cn && is_string_class_name(cn)) return SA_SELF_STR_BYTES;
   if (cn && sp_streq(cn, "Integer")) return SA_SELF_INT;
   if (cn && sp_streq(cn, "Float")) return SA_SELF_FLOAT;

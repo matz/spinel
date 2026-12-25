@@ -1,0 +1,12 @@
+c
+c
+undefined method 'to_s' for an instance of C
+undefined method 'to_s' for an instance of C
+undefined method 'hash' for an instance of C
+rescued
+again
+undefined method 'to_s' for an instance of K
+p
+undefined method 'inspect' for an instance of Q
+true
+undefined method 'to_s' for an instance of C

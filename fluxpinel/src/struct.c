@@ -529,6 +529,7 @@ static int fx_record_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv
   int data = fx_record_kind(rk) == FX_REC_DATA;
   sp_RbVal v = sp_box_nil();
   SP_GC_ROOT_RBVAL(v);
+  if (!data && !blk && argc == 0 && fx_enum_over(r, name, out)) return 1;
   if (argc == 0 && FX_IS("members")) {
     sp_PolyArray *a = sp_PolyArray_new();
     SP_GC_ROOT(a);

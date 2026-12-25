@@ -59,3 +59,26 @@ TypeError
 NotImplementedError
 NotImplementedError
 NotImplementedError
+tried to create Proc object without a block
+name
+list 1
+list 2
+none
+tried to create Proc object without a block
+name
+list 1
+list 2
+none
+NotImplementedError
+list 1
+tried to create Proc object without a block
+list 1
+tried to create Proc object without a block
+list 1
+NotImplementedError
+list 1
+TypeError
+list 1
+tried to create Proc object without a block
+tried to create Proc object without a block
+tried to create Proc object without a block

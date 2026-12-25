@@ -1891,16 +1891,67 @@ sp_Class sp_poly_builtin_class(sp_RbVal v);
    handing each ancestor to the program's step (lib/sp_poly_cold.c). */
 int sp_builtin_anc_walk(sp_Class cur, sp_Class want, sp_int want_id, sp_PolyArray *a,
                         int (*step)(sp_PolyArray *, sp_Class, sp_RbVal));
-/* sp_class_eq's arm for a class known by name: two sp_class_to_s, a root and
-   a strcmp. Out of line, it is compiled once per program instead of at each
-   of the dozens of places sp_class_eq inlines into (the ancestors walk behind
-   is_a?, ===, <= has about a dozen); those keep the id compare, the common
-   case. */
+/* A program's classes, as the class questions the runtime answers for it
+   (sp_class_tab_is_a and the rest, lib/sp_poly_cold.c) read them: the
+   generated unit writes the rows and passes the table, so each program that
+   shares the archive asks about its own classes. */
+typedef struct {
+  sp_Class super;   /* its superclass; for a class that reopens a builtin
+                       one, SP_CLASS_REOPENS of that builtin's id */
+  int mods;         /* where its modules start in the table's mods: */
+  int npre, ninc;   /* npre it prepends, then ninc it includes, in ancestors
+                       order; npre -1 when only the table's walk knows them */
+  int eq_id;        /* the id it compares by (sp_class_eq_id): its own, or the
+                       builtin's that it reopens */
+  int is_module;
+} sp_ClassRow;
+#define SP_CLASS_REOPENS(bid) ((sp_int)(bid) - 10000)
+#define SP_CLASS_REOPENS_P(id) ((id) < -10000 && (id) > -20000)
+#define SP_CLASS_REOPENS_ID(id) ((id) + 10000)
+/* (a class that reopens a builtin exception with no id, Errno::ENOENT: the
+   row's super carries this id and the exception's name) */
+#define SP_CLASS_REOPENS_NAMED ((sp_int)-20001)
+/* a module of the mods list with no class id: the i-th of mod_names */
+#define SP_CLASS_MOD_NAMED(i) (-1000000 - (i))
+typedef struct {
+  int n;                      /* the program's class ids: 0 to n-1 */
+  const sp_ClassRow *rows;
+  const int *mods;
+  const char *const *mod_names;
+  const int (*opened)[2];     /* the reopenings that add a module to a builtin class: row, builtin id */
+  int nopened;
+  const char *(*to_s)(sp_Class);
+  sp_Class method, unbound_method;   /* the classes of a Method value */
+  /* each NULL where the program has no use for it: */
+  int (*walk)(sp_Class, sp_Class, sp_PolyArray *);   /* its own ancestors walk, for mixins only the run knows */
+  int walk_all;               /* and one of those is into a builtin class */
+  int (*cv_reopen)(int);      /* the reopening of a builtin id, or -1 */
+  sp_int (*site)(sp_int);     /* the site class of a class made at run time */
+  int (*bsub)(sp_RbVal);      /* the class of a builtin container's subclass instance, or -1 */
+  int queue_names;            /* a class is under Queue or SizedQueue, asked for by that name and shown as Thread::Queue */
+} sp_ClassTab;
+int sp_class_tab_is_module(const sp_ClassTab *t, sp_Class c);
+sp_Class sp_class_tab_superclass(const sp_ClassTab *t, sp_Class c);
+int sp_class_tab_is_ancestor(const sp_ClassTab *t, sp_Class anc, sp_Class desc);
+SP_COLD void *sp_class_tab_unbox(const sp_ClassTab *t, sp_RbVal v, int cls, const char *want);
+int sp_class_tab_kind_of_name(const sp_ClassTab *t, int cls, const char *cn);
+int sp_class_tab_anc_walk(const sp_ClassTab *t, sp_Class c, sp_Class want, sp_PolyArray *a);
+int sp_class_tab_le(const sp_ClassTab *t, sp_Class a, sp_Class b);
+sp_RbVal sp_class_tab_lt3(const sp_ClassTab *t, sp_Class a, sp_Class b);
+sp_RbVal sp_class_tab_le3(const sp_ClassTab *t, sp_Class a, sp_Class b);
+sp_RbVal sp_class_tab_cmp3(const sp_ClassTab *t, sp_Class a, sp_Class b);
+sp_Class sp_class_tab_of(const sp_ClassTab *t, sp_RbVal v);
+int sp_class_tab_is_a(const sp_ClassTab *t, sp_RbVal obj, sp_Class klass);
+/* sp_class_to_s of any class but the program's own, whose names are in its
+   unit; to_s is that sp_class_to_s, for the class inside #<Class:...>. */
+const char *sp_class_name_of(sp_Class c, const char *(*to_s)(sp_Class));
+/* sp_class_eq's arm for a class known by name: two class names (to_s, the
+   program's sp_class_to_s), a root and a strcmp. */
+sp_bool sp_class_names_eq(sp_Class a, sp_Class b, const char *(*to_s)(sp_Class));
+/* Out of line, so that the dozens of places sp_class_eq inlines into keep the
+   id compare, the common case, and a call. */
 static SP_NOINLINE sp_bool sp_class_eq_by_name(sp_Class a, sp_Class b) {
-  /* (the first name rooted while the second is built: sp_poly_eq_slow) */
-  const char *an = sp_class_to_s(a); SP_GC_ROOT_STR(an);
-  const char *bn = sp_class_to_s(b);
-  return (an && bn) ? strcmp(an, bn) == 0 : an == bn;
+  return sp_class_names_eq(a, b, sp_class_to_s);
 }
 /* Class identity: a name-backed class compares by its (complete) name, so it
    equals the id-backed class of the same name. */
@@ -2838,6 +2889,7 @@ static inline const void *sp_poly_identity_ptr(sp_RbVal v) {
   return v.v.p;
 }
 sp_int sp_rbval_hash_key(sp_RbVal v);   /* with the Hash key machinery below */
+sp_int sp_hash_answer_word(sp_RbVal v);
 SP_UNUSED sp_PolyArray *sp_orange_to_a(const sp_ObjRange *r);
 /* The Range walk, as the cold half (lib/sp_poly_cold.c) reaches it: the walk
    calls the program's succ and <=> through hooks the generated unit keeps
@@ -3091,6 +3143,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_ary_operand(sp_RbVal v) {
 /* The same for an operand CRuby converts strictly (to_ary of + - | &
    concat product): a #to_ary that answers nil is the TypeError too */
 SP_COLD SP_NOINLINE sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v);
+/* The TypeError of an operand v whose typed #to_ary answered nil (`zip`: which has no #each either) */
+SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip);
 
 /* One element of Array#to_h, converted as CRuby's rb_check_array_type: a
    program object with #to_ary (public or not) becomes that Array. One with
@@ -3684,7 +3738,14 @@ mrb_regexp_pattern *sp_re_union_boxed(sp_RbVal v);
    CRuby's rb_get_path asks #to_path before #to_str, which is how a Pathname,
    or any user class that names a file, is accepted wherever a String path is.
    Everything else is the strict String slot's protocol, unchanged. */
+static SP_O0_INLINE sp_bool sp_poly_io_is_stat(sp_RbVal v);
+const char *sp_Dir_path(sp_Dir *d);
 static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
+  /* an open File or Dir is its own path (a stream with none, or with an empty one as a UNIXSocket, reads as nil) */
+  if (v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_DIR || (v.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(v)))) {
+    const char *p = v.cls_id == SP_BUILTIN_DIR ? sp_Dir_path((sp_Dir *)v.v.p) : sp_IO_path((sp_File *)v.v.p);
+    return p && *p ? p : sp_poly_arg_str_chk(sp_box_nil());
+  }
   if (v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_path_fn) {
     SP_GC_ROOT_RBVAL(v);   /* across the user #to_path, as sp_poly_check_str_obj roots it */
     const char *r = sp_obj_to_path_fn((int)v.cls_id, v.v.p);
@@ -3698,6 +3759,29 @@ static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_path_slow(sp_RbVal v) {
 static SP_INLINE const char *sp_poly_arg_path(sp_RbVal v) {
   if (sp_rbval_is_string(v)) return sp_rbval_string_bytes(v);
   return sp_poly_arg_path_slow(v);
+}
+/* The same for a test that stats: an open File is asked by its descriptor. */
+const char *sp_io_fd_path(sp_File *io);
+static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_stat_path(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p && !sp_poly_io_is_stat(v)) return sp_io_fd_path((sp_File *)v.v.p);
+  return sp_poly_arg_path(v);
+}
+/* File.identical?: an open File is taken by its descriptor. A path /dev/fd/N does not do here: macOS gives its
+   stat the device of fdesc. */
+sp_bool sp_file_identical_io(sp_File *a, const char *pa, sp_File *b, const char *pb);
+static SP_O0_INLINE SP_NOINLINE sp_bool sp_file_identical_boxed(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_File *fa = a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(a) ? (sp_File *)a.v.p : NULL;
+  sp_File *fb = b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_IO && !sp_poly_io_is_stat(b) ? (sp_File *)b.v.p : NULL;
+  const char *pa = fa ? NULL : sp_poly_arg_path(a);
+  SP_GC_ROOT_STR(pa);
+  const char *pb = fb ? NULL : sp_poly_arg_path(b);
+  return sp_file_identical_io(fa, pa, fb, pb);
+}
+/* The same for a test of the mode bits, which an open File has no path for. */
+static SP_O0_INLINE SP_NOINLINE const char *sp_poly_arg_mode_path(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO && v.v.p) return sp_poly_arg_str_chk_slow(v);
+  return sp_poly_arg_path(v);
 }
 /* IO#reopen(other) with a boxed or user-object argument. CRuby asks anything
    but a String for #to_io first (rb_io_check_io) and reopens onto that IO's
@@ -7331,6 +7415,16 @@ static SP_O0_INLINE sp_float sp_poly_float_operand(sp_RbVal v) {
     sp_float f;
     if (sp_poly_numeric_obj_f(v, &f)) return f;
     sp_poly_div_operand_fail(sp_box_float(0.0), v, NULL);
+  }
+  return sp_poly_to_f(v);
+}
+/* ...and an Integer's fdiv divisor read out of a box: the same TypeError,
+   worded for the Integer receiver ("String can't be coerced into Integer") */
+static SP_O0_INLINE sp_float sp_int_fdiv_operand(sp_RbVal v) {
+  if (SP_UNLIKELY(!sp_poly_tower_p(v))) {
+    sp_float f;
+    if (sp_poly_numeric_obj_f(v, &f)) return f;
+    sp_poly_div_operand_fail(sp_box_int(0), v, NULL);
   }
   return sp_poly_to_f(v);
 }
@@ -14504,6 +14598,7 @@ sp_Enumerator *sp_enum_raise_lazy(const char *cls, const char *msg);
 typedef struct { sp_RbVal lim; } sp_enum_cmp_raise_cap;
 void sp_enum_cmp_raise_scan(void *p);
 void sp_enum_cmp_raise_gen(sp_Fiber *f);
+sp_Enumerator *sp_enum_upto_cmp_raise(sp_RbVal recv, sp_RbVal lim, int up);
 sp_Enumerator *sp_enum_int_cmp_raise_lazy(sp_RbVal lim);
 /* Lazy stepping for a blockless #each over an endless integer range: rather
    than materialize (impossible -- sp_enum_items_from raises RangeError), yield
@@ -14590,6 +14685,7 @@ int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
 extern int sp_array_own_to_int;
 sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
+sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/
@@ -14687,6 +14783,9 @@ void sp_int_step_cap_scan(void *p);
    which leaves the walk empty unless it starts there: the Enumerator walk,
    sp_int_step_enum, reads the Bignum itself) */
 sp_int sp_int_step_lim(sp_RbVal v, int up);
+int sp_int_step_past_word(sp_RbVal lim);
+sp_RbVal sp_int_step_next(sp_RbVal v, sp_int step);
+sp_int sp_poly_walk_limit_away(sp_RbVal v, int up, int *away);
 /* The Range a blockless #upto (`up`) or #downto from `recv` with a boxed
    limit stands for where its chain keeps it: a Bignum away from the walk
    leaves it empty, and one toward it would walk past the Integer word, which

@@ -881,7 +881,7 @@ int ctor_arm_incompat(Compiler *c, Scope *is, const ArgLayout *L, const int *arg
   return ctor_arm_incompat_as(c, is, L, argv, 0);
 }
 /* The layout from the call's nodes can upcast. For hoisted boxes the
-   checked pointer unbox also accepts descendants (sp_poly_unbox_cls_slow).
+   checked pointer unbox also accepts descendants (sp_class_tab_unbox).
    A value object instead needs its own layout. */
 static int ctor_arm_incompat_as(Compiler *c, Scope *is, const ArgLayout *L, const int *argv, int upcast) {
   for (int j = 0; is && argv && j < is->nparams; j++) {
@@ -5506,7 +5506,7 @@ static int emit_hash_new_block_arg(Compiler *c, int id, int argc, Buf *b) {
   Buf pb; memset(&pb, 0, sizeof pb);
   if (ex < 0 || !emit_block_arg_proc(c, ex, &pb)) { free(pb.p); return 0; }
   int tp = ++g_tmp;
-  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)_t%d) : sp_PolyPolyHash_new(); })",
+  buf_printf(b, "({ sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d); _t%d ? sp_PolyPolyHash_new_dproc(sp_dyn_hash_dproc, (void *)sp_default_proc_chk(_t%d)) : sp_PolyPolyHash_new(); })",
              tp, pb.p, tp, tp, tp);
   free(pb.p);
   return 1;
@@ -6293,8 +6293,8 @@ static void emit_message_exception_new(Compiler *c, const char *cn, int argc, co
   /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
   int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
   if (bm) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], bm, " ", b);
   }
   if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
   Buf mh; memset(&mh, 0, sizeof mh);

@@ -232,3 +232,46 @@ show("array class singleton to_ary") { Array.try_convert(SingletonToAry) }
 show("io class singleton to_io") { IO.try_convert(SingletonToIO) }
 show("regexp class singleton to_regexp") { Regexp.try_convert(SingletonToRegexp) }
 show("hash identity") { h = {a: 1}; Hash.try_convert(h).equal?(h) }
+
+class RtmOneArg
+  def respond_to_missing?(name) = true
+  def method_missing(name, *) = {one: 1}
+end
+show("hash respond_to_missing? one argument") { Hash.try_convert(RtmOneArg.new) }
+
+class RtmOptionalArg
+  def respond_to_missing?(name, priv = false) = true
+  def method_missing(name, *) = {opt: 1}
+end
+show("hash respond_to_missing? optional argument") { Hash.try_convert(RtmOptionalArg.new) }
+
+class RespondToAdvertised
+  def respond_to?(name, all = false) = name == :to_hash || super
+  def method_missing(name, *) = name == :to_hash ? super : nil
+end
+show("hash respond_to? true, method_missing super") { Hash.try_convert(RespondToAdvertised.new) }
+
+class RespondToAdvertisedOnly
+  def respond_to?(name, all = false) = name == :to_hash
+  def method_missing(name, *) = super
+end
+show("hash respond_to? true only, method_missing super") { Hash.try_convert(RespondToAdvertisedOnly.new) }
+
+class RespondToAdvertisedNil
+  def respond_to?(name, all = false) = name == :to_hash
+  def method_missing(name, *) = nil
+end
+show("hash respond_to? true, method_missing nil") { Hash.try_convert(RespondToAdvertisedNil.new) }
+
+class NotAdvertisedSuper
+  def method_missing(name, *) = super
+end
+show("hash method_missing super, not advertised") { Hash.try_convert(NotAdvertisedSuper.new) }
+
+class ContraryRespondTo < RespondToAdvertisedOnly
+  def respond_to_missing?(name, include_all) = false
+end
+
+show("hash respond_to? true, respond_to_missing? false") { Hash.try_convert(ContraryRespondTo.new) }
+show("merge respond_to? true, method_missing super") { {}.merge(RespondToAdvertisedOnly.new) }
+show("merge respond_to? true, respond_to_missing? false") { {}.merge(ContraryRespondTo.new) }

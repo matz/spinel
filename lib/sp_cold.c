@@ -1789,7 +1789,9 @@ const char *sp_slurp_stream_parked(sp_File *f) {SP_GC_ROOT(f);
         memcpy(nb, buf, len);
         buf = nb; cap = nc;
       }
-      size_t got = sp_io_fread(f, buf + len, avail);
+      (void)sp_io_enter(f);
+      size_t got = sp_io_take(f, buf + len, avail);
+      sp_io_leave(f);
       len += got;
       if (got == 0) break;
     }
@@ -4431,6 +4433,22 @@ sp_bool sp_file_pipe_io(sp_File *io) {SP_GC_ROOT(io);
   sp_io_fd_unuse(io);
   return r == 0 && S_ISFIFO(st.st_mode);
 }
+/* A path that stats as the descriptor of io does, also when its file has another name or none by now. */
+const char *sp_io_fd_path(sp_File *io) {SP_GC_ROOT(io);
+  SP_IO_OPEN(io);
+  return sp_sprintf("/dev/fd/%d", fileno(io->fp));
+}
+static sp_bool sp_file_stat_arg(sp_File *io, const char *path, struct stat *st) {
+  if (!io) { sp_file_path_nil(path); return stat(path ? path : "", st) == 0; }
+  SP_IO_OPEN(io);
+  return fstat(fileno(io->fp), st) == 0;
+}
+sp_bool sp_file_identical_io(sp_File *a, const char *pa, sp_File *b, const char *pb) {
+  SP_GC_ROOT(a); SP_GC_ROOT(b);
+  struct stat sa, sb;
+  if (!sp_file_stat_arg(a, pa, &sa) || !sp_file_stat_arg(b, pb, &sb)) return 0;
+  return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
 sp_bool sp_file_identical(const char *a, const char *b) { sp_file_path_nil(a); sp_file_path_nil(b);
   struct stat sa, sb;
   if (stat(a ? a : "", &sa) != 0 || stat(b ? b : "", &sb) != 0) return 0;
@@ -5550,6 +5568,7 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off);
 sp_Enumerator *sp_Enumerator_new_gen(void (*gen)(sp_Fiber *), void *cap, sp_RbVal size);
 void sp_range_nobeg_gen(sp_Fiber *f);   /* lib/sp_poly_cold.c */
 int sp_srange_each_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
+int sp_enum_cmp_raise_p(const sp_Enumerator *e);   /* lib/sp_poly_cold.c */
 sp_RbVal sp_enum_gen_pull(sp_Enumerator *e);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
@@ -6369,8 +6388,8 @@ sp_Enumerator *sp_Enumerator_with_index(sp_Enumerator *e, sp_int off) {
     sp_Enumerator *r = sp_enum_derived(e, sp_enum_with_index_pull, off, FALSE, e->size);
     r->yields_pair = SP_PAIR_EACH;
     /* (one on a String Range's walk inspects nested in it, as before that
-       walk was a generator) */
-    if (sp_enum_nests(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
+       walk was a generator; so does one on a raising upto's) */
+    if (sp_enum_nests(e) || sp_enum_cmp_raise_p(e)) sp_enum_set_insp(r, sp_box_obj(e, SP_BUILTIN_ENUMERATOR), SPL("with_index"), off ? 1 : 0, sp_box_int(off));
     return r;
   }
   sp_PolyArray *src = e ? e->items : NULL;

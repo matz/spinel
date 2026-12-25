@@ -49758,6 +49758,17 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     s->spec_call = outer_call;
   }
   if (calls != cbuf) free(calls);
+  /* (a send by a name the run gives, `q.__send__(name, :reverse)`, may be a call of the method too: its argument
+     after the name is the parameter's, read as a call's is, where no splat comes before it) */
+  static const char *const sends[] = { "send", "__send__", "public_send" };
+  for (int w = 0; w < 3; w++)
+    for (int call = an_calls_named_first(c, sends[w]); call >= 0; call = an_calls_named_next(call)) {
+      if (nt_kind(nt, call) != NK_CallNode || !psb_runtime_named_send(nt, call)) continue;
+      int ac = 0; const int *av = call_args(nt, call, &ac);
+      int plain = pos + 1 < ac;
+      for (int k = 0; k <= pos + 1 && plain; k++) plain = nt_kind(nt, av[k]) != NK_SplatNode;
+      if (plain) psb_collect(c, av[pos + 1], elems, s, depth + 1);
+    }
 }
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;

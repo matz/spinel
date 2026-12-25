@@ -2276,6 +2276,7 @@ ScopeSelfKind repr_self_kind_for(const Compiler *c, int cls_id, int mi) {
   if (repr_class_is_boxed_self(c, cls_id)) return SA_SELF_BOXED;
   if (cn && sp_streq(cn, "Range")) return SA_SELF_RANGE;
   if (cn && sp_streq(cn, "Time")) return SA_SELF_TIME;
+  if (rn && sp_streq(rn, "Regexp")) return SA_SELF_REGEX;
   if (cn && sp_streq(cn, "Thread")) return SA_SELF_THREAD;
   if (cn && sp_streq(cn, "Fiber")) return SA_SELF_FIBER;
   if (rn && sp_streq(rn, "Random")) return SA_SELF_RANDOM;

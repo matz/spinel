@@ -12719,7 +12719,10 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
         /* (Proc's `call`, `[]`, `===` and `yield` take any count, so they
            are in no fixed-arity row) */
         (builtin_method_known(c->classes[ci].name, src->name) ||
-         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object"))) &&
+         (sp_streq(c->classes[ci].name, "Proc") && builtin_answers_ahead_of("Proc", src->name, "Object")) ||
+         /* (Regexp's and MatchData's are in the self facts alone) */
+         ((ci == comp_core_class(c, CORE_REGEXP) || ci == comp_core_class(c, CORE_MATCHDATA)) &&
+          builtin_instance_method_known(c->classes[ci].name, src->name))) &&
         !module_aliases_name(&c->classes[mod_id], src->name) && !class_aliases_name(c, &c->classes[ci], src->name, NULL)) {
       if (!src->is_module_function) src->is_transplanted_source = 1;
       continue;

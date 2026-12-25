@@ -67160,6 +67160,7 @@ void analyze_program(Compiler *c) {
   refuse_bigint_values(c);   /* --no-bigint, on the settled types */
   refuse_conv_hook_sites(c);   /* (on the settled types) */
   refuse_reopened_to_s_writers(c);   /* (on the settled types) */
+  refuse_regexp_prepend_overrides(c);
   { char ex[80];
     snprintf(ex, sizeof ex, " rounds=%d%s total_rounds=%d", g_fixpoint_rounds,
              g_fixpoint_capped ? " capped=1" : "", g_fixpoint_total_rounds);

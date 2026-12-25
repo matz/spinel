@@ -6384,11 +6384,25 @@ static int bsc_walk(NodeTable *nt, int n, const char *cn, int keep_bare) {
   }
   return changed;
 }
+/* A module's `def class` may be Regexp's: `self.class` there stays a call,
+   which raises where it runs (emit_regexp_mixin_raise). */
+static int bsc_class_kept(const NodeTable *nt, const char *cn) {
+  if (!sp_streq(cn, "Regexp")) return 0;
+  NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
+    int body = nt_ref(nt, m, "body"), n = 0;
+    const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++)
+      if (nt_kind(nt, st[i]) == NK_DefNode && nt_ref(nt, st[i], "receiver") < 0 &&
+          sp_streq(nt_str(nt, st[i], "name"), "class"))
+        return 1;
+  }
+  return 0;
+}
 /* The same rewrite on a module method an include copied into the reopened
    builtin cn (register_includes clones the body per includer, so the
    module's own body keeps its run-time `self.class`). */
 int desugar_included_self_class(Compiler *c, int body, const char *cn) {
-  if (!cn || !bsc_builtin_one_class(cn)) return 0;
+  if (!cn || !bsc_builtin_one_class(cn) || bsc_class_kept(c->nt, cn)) return 0;
   return bsc_walk((NodeTable *)c->nt, body, cn, bsc_subclassed(c, cn));
 }
 
@@ -6449,7 +6463,11 @@ static int bib_user_defines(Compiler *c, const char *cn, const char *nm) {
   }
   g_bib.done_cls = c->nscopes;
   c->scope_min_dirty = c->nscopes;
-  return anh_has(&g_bib.mod_names, nm) || anh_has(&g_bib.cls_names, nm);
+  if (anh_has(&g_bib.cls_names, nm)) return 1;
+  /* (Regexp's and MatchData's own shadows a module's copy, so a module's def
+     of the name leaves the bare call the builtin's) */
+  if (sp_streq(cn, "Regexp") || sp_streq(cn, "MatchData")) return 0;
+  return anh_has(&g_bib.mod_names, nm);
 }
 static int bib_walk(Compiler *c, int n, const char *cn) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -6496,7 +6514,7 @@ static int bib_walk(Compiler *c, int n, const char *cn) {
    a def written in the reopening resolves it; the module's own body, run on
    its other includers, keeps the bare call. */
 int desugar_included_bare_builtin(Compiler *c, int body, const char *cn) {
-  if (!cn || !bsc_builtin_one_class(cn)) return 0;
+  if (!cn || !(bsc_builtin_one_class(cn) || sp_streq(cn, "MatchData"))) return 0;
   int changed = bib_walk(c, body, cn);
   if (changed) comp_grow_node_arrays(c);
   return changed;
@@ -6686,7 +6704,7 @@ int desugar_builtin_reopen_self_class(Compiler *c) {
     int cp = nt_ref(nt, n, "constant_path");
     if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) continue;
     const char *cn = key_name(c, cp);
-    if (!cn || !bsc_builtin_one_class(cn)) continue;
+    if (!cn || !bsc_builtin_one_class(cn) || bsc_class_kept(nt, cn)) continue;
     int keep_bare = bsc_subclassed(c, cn);
     char cname[64]; snprintf(cname, sizeof cname, "%s", cn);
     int b = nt_ref(nt, n, "body");

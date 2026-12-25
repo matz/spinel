@@ -7764,6 +7764,7 @@ const char *method_ret_zero(Compiler *c, const Scope *s) {
 static TyKind builtin_self_pointer_type(ScopeSelfKind sk) {
   switch (sk) {
     case SA_SELF_TIME:   return TY_TIME;
+    case SA_SELF_REGEX:  return TY_REGEX;
     case SA_SELF_THREAD: return TY_THREAD;
     case SA_SELF_FIBER:  return TY_FIBER;
     case SA_SELF_RANDOM: return TY_RANDOM;
@@ -17380,6 +17381,7 @@ static void emit_obj_to_json_dispatch(Compiler *c, Buf *b) {
       switch (repr_self_kind_for(c, dc, mi)) {
         case SA_SELF_SYM:   snprintf(self, sizeof self, "(sp_sym)v.v.i"); break;
         case SA_SELF_TIME:  snprintf(self, sizeof self, "(sp_Time *)v.v.p"); break;
+        case SA_SELF_REGEX: snprintf(self, sizeof self, "(mrb_regexp_pattern *)v.v.p"); break;
         case SA_SELF_RANGE: snprintf(self, sizeof self, "*(sp_Range *)v.v.p"); break;
         case SA_SELF_BOXED: snprintf(self, sizeof self, "v"); break;
         case SA_SELF_VOBJ:  snprintf(self, sizeof self, "*(sp_%s *)v.v.p", c->classes[dc].c_name); break;
@@ -21736,6 +21738,7 @@ void emit_reopen_self_boxed(Compiler *c, Scope *s, Buf *b) {
     case SA_SELF_BOXED:     buf_puts(b, g_cg.self.self); break;
     case SA_SELF_RANGE:     emit_boxed_text(c, TY_RANGE, g_cg.self.self, b); break;
     case SA_SELF_TIME:      emit_boxed_text(c, TY_TIME, g_cg.self.self, b); break;
+    case SA_SELF_REGEX:     emit_boxed_text(c, TY_REGEX, g_cg.self.self, b); break;
     default:                emit_boxed_text(c, ty_object(cls), g_cg.self.self, b); break;
   }
 }

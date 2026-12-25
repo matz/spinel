@@ -8819,6 +8819,8 @@ sp_RbVal sp_splat_to_array(sp_RbVal v) { v = sp_arr_res(v);
   /* an object is held across its to_a and the wrapping Array's allocation:
      the caller's copy of it is not a root */
   SP_GC_ROOT_RBVAL(v);
+  { sp_PolyArray *hi = sp_poly_handle_items(v);
+    if (hi) return sp_box_poly_array(hi); }
   if (v.tag == SP_TAG_OBJ && v.v.p &&
       (v.cls_id == SP_BUILTIN_OBJECT || v.cls_id == SP_BUILTIN_BASIC_OBJECT)) {
     sp_Object *obj = (sp_Object *)v.v.p;
@@ -12772,6 +12774,14 @@ const char *sp_sysexit_super(sp_Exception *self, sp_int argc, const sp_RbVal *av
   return self->msg;
 }
 
+sp_PolyArray *sp_poly_handle_items(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return NULL;
+  if (v.cls_id == SP_BUILTIN_DIR) return sp_StrArray_to_poly_fmt(sp_Dir_entries_h((sp_Dir *)v.v.p, 0));
+  if (v.cls_id == SP_BUILTIN_ENV) return sp_enum_items_from(sp_env_box_read(v));
+  if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
+  return NULL;
+}
+
 sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_NIL) {
     if (!nil_ok) sp_raise_nomethod(sp_nomethod_msg(m, v));
@@ -12796,8 +12806,9 @@ sp_PolyArray *sp_poly_to_a_arr_as(sp_RbVal v, const char *m, int nil_ok) { v = s
   /* an Enumerator read out of a container drains like the typed receiver does */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)
     return sp_enum_to_a_boxed(v);
-  /* a File or an IO: Enumerable#to_a, the lines each reads from where it is */
-  if (sp_poly_io_lines_p(v)) return sp_enum_to_a_boxed(sp_poly_io_as_lines(v));
+  /* a File, an IO, a Dir or ENV: Enumerable#to_a */
+  { sp_PolyArray *hi = sp_poly_handle_items(v);
+    if (hi) return hi; }
   /* a user class that includes Enumerable: its elements, through the
      materializer the generated to_a dispatch calls (#3761) */
   { sp_PolyArray *ue = sp_poly_user_elems(v);
@@ -21627,11 +21638,17 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && sp_poly_is_array_kind(x.cls_id)) return x;
   return sp_box_poly_array(sp_kernel_array(x));
 }
-int sp_md_array_own;
+int sp_md_array_own, sp_io_array_own;
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
     if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_poly_array(sp_splat_to_array(x));   /* Time#to_a */
+    if (sp_io_array_own && x.v.p &&
+        ((x.cls_id == SP_BUILTIN_DIR && (sp_io_array_own & 4)) ||
+         (sp_poly_io_lines_p(x) && ((sp_io_array_own & 2) || ((sp_io_array_own & 1) && sp_poly_io_owns(x))))))
+      sp_raise_cls("NotImplementedError", sp_sprintf("Array() of a %s does not call the program's to_ary or to_a", sp_poly_class_name(x)));
+    { sp_PolyArray *hi = sp_poly_handle_items(x);
+      if (hi) return hi; }
     if (x.cls_id == SP_BUILTIN_MATCHDATA && x.v.p && sp_md_array_own != 2) {
       if (sp_md_array_own) sp_raise_cls("NotImplementedError", "Array() of a MatchData does not call the program's to_ary or to_a");
       return sp_MatchData_to_a((sp_MatchData *)x.v.p);

@@ -25437,7 +25437,9 @@ int desugar_splat_to_a(Compiler *c) {
        into any call, proc, yield or `new`; one that is nil (no match)
        spreads nothing, so the call is `md&.to_a` */
     /* A Time, or an instance of a subclass, spreads its to_a as well; a nil one nothing */
-    int md = (t == TY_MATCHDATA || t == TY_TIME || comp_ty_is_timesub(c, t)) && !g_infer_optimistic;
+    /* and so do a File or an IO (its lines), a Dir and ENV */
+    int md = (t == TY_MATCHDATA || t == TY_TIME || t == TY_IO || t == TY_DIR || t == TY_ENV || comp_ty_is_timesub(c, t)) &&
+             !g_infer_optimistic;
     if (md) ;
     else if ((t == TY_RANGE || t == TY_STR_RANGE || t == TY_ENUMERATOR) && !g_infer_optimistic &&
         splat_feeds_user_method(c, id)) ;
@@ -25454,7 +25456,23 @@ int desugar_splat_to_a(Compiler *c) {
         continue;
       }
     }
+    /* the program's own to_a of such a value is called where it answers an
+       Array; one that may answer nil or another value stays unconverted, for
+       refuse_conv_hook_ty */
+    int own = t == TY_IO ? cplan_builtin_reopen_def(c, id, "File", "to_a", "IO")
+            : t == TY_DIR ? cplan_builtin_reopen_def(c, id, "Dir", "to_a", "Dir") : -1;
+    if (own == -2 || (own >= 0 && !ty_is_array(c->scopes[own].ret))) continue;
     int base = nt->count;
+    /* a File::Stat has the type of a File and no to_a: the run time tells them apart, in Kernel#Array */
+    if (t == TY_IO && own < 0) {
+      int conv = fwd_new_call(nt, -1, "Array", val);
+      if (conv < 0) continue;
+      nt_mark_builtin_call(nt, conv);
+      nt_node_set_ref(nt, id, "expression", conv);
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+      continue;
+    }
     int call = nt_new_node(nt, "CallNode");
     if (call < 0) continue;
     nt_node_set_ref(nt, call, "receiver", val);
@@ -38387,6 +38405,11 @@ static int md_conversion_touched(Compiler *c) {
   return touched;
 }
 
+/* Does Array() of a cls value ask a to_ary or to_a of the program's? (an Object#to_a is behind the class's own) */
+static int array_conv_owned(const char *cls) {
+  const char *own = conv_hook_owner(cls, "to_a");
+  return conv_hook_owner(cls, "to_ary") || (own && sp_streq(own, cls));
+}
 /* At an implicit-conversion site whose value is statically of a builtin
    class whose conversion hook the program redefines in a reopening, where
    the conversion would answer as if the hook were not there: a splat
@@ -38401,6 +38424,8 @@ void refuse_conv_hook_sites(Compiler *c) {
   const char *own = conv_hook_owner("MatchData", "to_a");
   c->md_array_own = conv_hook_owner("MatchData", "to_ary") || (own && sp_streq(own, "MatchData")) ? 1
                     : md_conversion_touched(c) ? 2 : 0;
+  /* ...nor does that of a File, an IO or a Dir, which reads it */
+  c->io_array_own = (array_conv_owned("File") ? 1 : 0) | (array_conv_owned("IO") ? 2 : 0) | (array_conv_owned("Dir") ? 4 : 0);
   refuse_num_eq_operands(c);
   if (!chk_n) { refuse_to_str_takers(c); return; }   /* (an exception class's own to_str) */
   const NodeTable *nt = c->nt;

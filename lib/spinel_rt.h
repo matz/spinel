@@ -3082,6 +3082,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_ary_operand(sp_RbVal v) {
 /* The same for an operand CRuby converts strictly (to_ary of + - | &
    concat product): a #to_ary that answers nil is the TypeError too */
 SP_COLD SP_NOINLINE sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v);
+/* The TypeError of an operand v whose typed #to_ary answered nil (`zip`: which has no #each either) */
+SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip);
 
 /* One element of Array#to_h, converted as CRuby's rb_check_array_type: a
    program object with #to_ary (public or not) becomes that Array. One with

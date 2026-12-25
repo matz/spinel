@@ -21422,6 +21422,11 @@ sp_PolyArray *sp_poly_as_poly_array(sp_RbVal v) { v = sp_arr_res(v);
   sp_raise_cls("TypeError", sp_sprintf("wrong argument type %s (expected Array)", sp_poly_class_name(v)));
   return NULL;
 }
+SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip) {
+  const char *cn = sp_poly_class_name(v);
+  sp_raise_cls("TypeError", zip ? sp_sprintf("wrong argument type %s (must respond to :each)", cn)
+                                : sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
+}
 sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v) {
   if (!(sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn)) return v;
   SP_GC_ROOT_RBVAL(v);

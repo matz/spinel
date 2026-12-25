@@ -666,6 +666,25 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
   free(r.p);
 }
 
+/* The operand `op` of an Array method converted through its #to_ary, typed as the Array kind `ak`, whose answer may
+   be nil at run time (a variable not set yet): CRuby's TypeError then, where the NULL was read as an empty Array.
+   The conversion is the call node `call`, or with none the method of class `def`. `zip` words the error as zip,
+   which looks for an #each next. */
+void emit_ary_conv_checked(Compiler *c, int op, TyKind ak, int call, int def, int zip, Buf *b) {
+  TyKind ot = repr_as_ty(c, op);
+  int t = ++g_tmp, ta = ++g_tmp;
+  buf_puts(b, "({ "); emit_ctype(c, ot, b); buf_printf(b, " _t%d = ", t); emit_expr(c, op, b); buf_puts(b, "; ");
+  emit_gc_root_tmp(c, ot, t, b);
+  int sv = g_argov.n;
+  view_bind_temp(op, t);
+  buf_puts(b, " "); emit_ctype(c, ak, b); buf_printf(b, " _t%d = ", ta);
+  if (call >= 0) emit_call_in_frame(c, call, b);
+  else emit_obj_container_conv(c, op, def, "to_ary", b);
+  buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_raise_to_ary_nil(", ta); emit_boxed(c, op, b);
+  buf_printf(b, ", %d); _t%d; })", zip, ta);
+  view_unbind(sv);
+}
+
 /* Array#product's operand as an Array: an array passes; an object converts
    through #to_ary; any other class is CRuby's TypeError. Answers the Array
    kind the text is typed as. */
@@ -680,7 +699,7 @@ static TyKind emit_product_operand(Compiler *c, int node, TyKind at, Buf *b) {
       return TY_POLY_ARRAY;
     }
   }
-  if (k != TY_UNKNOWN) { emit_obj_container_conv(c, node, def, "to_ary", b); return k; }
+  if (k != TY_UNKNOWN) { emit_ary_conv_checked(c, node, k, -1, def, 0, b); return k; }
   /* a boxed operand is an Array only at run time: taken as one, or the
      implicit-conversion TypeError CRuby raises for anything else (a String,
      nil). Declared as the poly array it holds, the box did not build. */
@@ -952,10 +971,11 @@ static void emit_zip_args(Compiler *c, int id, const int *argv, int nargs, const
          #each enumerates; any other is the scalar's TypeError */
       int zdef = -1;
       TyKind zk = obj_container_conv(c, argv[j], at[j], "to_ary", &zdef);
-      if (zk != TY_UNKNOWN) {
+      /* (nil from it leaves the object: one with an #each goes to the run time, which walks that) */
+      if (zk != TY_UNKNOWN && cplan_implied_target(c, id, argv[j], ty_object_class(at[j]), "each", 0, NULL) < 0) {
         const char *kz = zk == TY_POLY_ARRAY ? "Poly" : array_kind(zk);
         buf_printf(b, " sp_%sArray *_t%d = ", kz ? kz : "Poly", tb[j]);
-        emit_obj_container_conv(c, argv[j], zdef, "to_ary", b);
+        emit_ary_conv_checked(c, argv[j], kz ? zk : TY_POLY_ARRAY, -1, zdef, 1, b);
         /* rooted: the answer is the conversion's own allocation, read
            across every row the loop below allocates */
         buf_printf(b, "; SP_GC_ROOT(_t%d);", tb[j]);

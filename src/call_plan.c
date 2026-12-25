@@ -29113,12 +29113,13 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
    the receiver's class by its Ruby name, read at run time when cls has
    subclasses, is a module or is a Class.new class (which may have no name,
    or take one only at run time) */
-static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
   char msg[512];
   int super = vcall == 2, priv = vcall == 3, prot = vcall == 4;   /* (2: super reaching no method; 3: private method called; 4: protected method called) */
   const char *what = prot ? "protected method" : priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
   const char *verb = priv || prot ? " called" : "";
   vcall = vcall == 1;
+  if (vcall) args = -1;   /* (NameError takes no arguments array) */
   int mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]), nd = 0;
   comp_sym_intern(c, name);   /* (the error's name, a Symbol made after the literals were interned) */
   if (cls >= 0) comp_descendants(c, cls, &nd);
@@ -29127,23 +29128,26 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
                    cls == comp_core_class(c, CORE_KERNEL) || cls == comp_core_class(c, CORE_NILCLASS) ||
                    sp_streq(class_ruby_name(c, cls), "TrueClass") || sp_streq(class_ruby_name(c, cls), "FalseClass"))) {
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
-    return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
+    return disp_raise_no_method_recv_desc_args(c, name, msg, args, ar, vcall);
   }
   else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
     snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
-    return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
+    return disp_raise_no_method_self_args(c, name, msg, !sg, args, ar, vcall);
   }
   else if (sg) snprintf(msg, sizeof msg, "%s '%s'%s for %s %s", what, name, verb, mod ? "module" : "class", class_ruby_name(c, cls));
   else snprintf(msg, sizeof msg, "%s '%s'%s for an instance of %s", what, name, verb, class_ruby_name(c, cls));
-  return disp_raise_no_method(c, name, msg, ar, vcall);
+  return disp_raise_no_method_args(c, name, msg, args, ar, vcall);
 }
 /* The raise of the NoMethodError (or NameError) of cls's side sg for `name`. On a builtin's own singleton, where the
    program may define `Kernel.raise` itself, it is the builtin's raise, as `Kernel.raise` written so is once
    desugar_kernel_recv has dropped its receiver. */
-static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
-  int r = ver_no_method_node(c, cls, sg, name, ar, vcall);
+static int ver_no_method_raise_args(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
+  int r = ver_no_method_node(c, cls, sg, name, args, ar, vcall);
   if (sg && cls >= 0 && c->classes[cls].is_builtin_const && nt_kind(c->nt, r) == NK_CallNode) nt_set_kernel_fn_call((NodeTable *)c->nt, r);
   return r;
+}
+static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+  return ver_no_method_raise_args(c, cls, sg, name, -1, ar, vcall);
 }
 /* See analyze_internal.h. */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
@@ -38344,7 +38348,19 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   ver_cell_name(plan->cell, cell);
   int result = call;
   ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
-  if (plan->lacks) result = ver_no_method_raise(c, plan->lacks - 1, 0, "each", 0, 0);
+  if (plan->lacks) {
+    int args = -1, an = nt_ref(nt, call, "arguments"), argc = 0;
+    const int *argv = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
+    if (argc > 0) {
+      int *el = sp_xmalloc((size_t)argc * sizeof *el), ne = 0;
+      for (int i = 0; i < argc; i++)
+        if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode) el[ne++] = argv[i];
+      for (int i = 0; i < ne; i++) el[i] = nt_clone_subtree(nt, el[i]);
+      if (ne > 0) args = ast_array(nt, el, ne);
+      free(el);
+    }
+    result = ver_no_method_raise_args(c, plan->lacks - 1, 0, "each", args, 0, 0);
+  }
   for (int i = plan->n - (plan->lacks ? 1 : 2); i >= 0; i--) {
     int arm = i == plan->n - 1 ? call : nt_clone_subtree(nt, call);
     ver_pin(c, arm, plan->arms[i].scope, 0);

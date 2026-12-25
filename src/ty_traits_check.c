@@ -120,6 +120,37 @@ void ty_traits_dump(Compiler *c) {
   }
 }
 
+/* A slot's type is the join of what is written to it, taken in program order
+   and again each round of the fixpoint, so the join must not depend on that
+   order. Two classes with a common ancestor and two without stand for the
+   objects. Answers the number of failures. */
+static int join_check_lca(int a, int b) {
+  if (a == b) return a;
+  return a <= 2 && b <= 2 ? 0 : -1;   /* 1 and 2 inherit from 0; 3 and 4 from nothing */
+}
+static int ty_join_check(void) {
+  int (*saved)(int, int) = g_ty_obj_lca;
+  TyKind ks[TY_TRAITS_N + 7];
+  int n = 0, bad = 0;
+  for (int t = 0; t < TY_TRAITS_N; t++) ks[n++] = (TyKind)t;
+  for (int k = 0; k < 5; k++) ks[n++] = ty_object(k);
+  ks[n++] = ty_obj_array(0); ks[n++] = ty_obj_array(1);
+  g_ty_obj_lca = join_check_lca;
+  for (int i = 0; i < n; i++)
+    for (int j = 0; j < n; j++) {
+      TyKind ij = ty_unify(ks[i], ks[j]);
+      if (ij != ty_unify(ks[j], ks[i])) {
+        fprintf(stderr, "check-traits: join of %s and %s depends on their order\n", ty_name(ks[i]), ty_name(ks[j])); bad++;
+      }
+      for (int k = 0; k < n; k++)
+        if (ty_unify(ij, ks[k]) != ty_unify(ks[i], ty_unify(ks[j], ks[k]))) {
+          fprintf(stderr, "check-traits: join of %s, %s and %s depends on their order\n", ty_name(ks[i]), ty_name(ks[j]), ty_name(ks[k])); bad++;
+        }
+    }
+  g_ty_obj_lca = saved;
+  return bad;
+}
+
 /* --check-traits: every cell against its function; answers the number of
    cells that differ, each reported on stderr */
 int ty_traits_check(Compiler *c) {
@@ -145,5 +176,5 @@ int ty_traits_check(Compiler *c) {
 #undef TRAIT_B
   }
   fprintf(stderr, "check-traits: %d kinds, %d cells differ\n", TY_TRAITS_N, bad);
-  return bad;
+  return bad + ty_join_check();
 }

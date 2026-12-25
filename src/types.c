@@ -1010,6 +1010,12 @@ TyKind ty_unify(TyKind a, TyKind b) {
      to poly stripped every IO method from an `h = nil; h = <accept>` slot. */
   if (a == TY_NIL && b == TY_IO) return b;
   if (b == TY_NIL && a == TY_IO) return a;
+  /* A Bignum that also sees nil stays a (nullable) Bignum: its NULL is nil.
+     It has to follow the Integer's join above. nil | Integer | Bignum is
+     joined in the order the program writes them, and it was a Bignum in one
+     order and untyped in another. */
+  if (a == TY_NIL && b == TY_BIGINT) return b;
+  if (b == TY_NIL && a == TY_BIGINT) return a;
   if (g_ty_obj_lca && ty_is_object(a) && ty_is_object(b)) {
     int k = g_ty_obj_lca(ty_object_class(a), ty_object_class(b));
     if (k >= 0) return ty_object(k);

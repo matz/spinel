@@ -63815,7 +63815,16 @@ static VoAction mm_value_may_be_nil_node(VoWalk *w, int n, int depth, void *ud) 
     if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0) return VO_STOP_0;
     int body = nt_ref(nt, c->scopes[mi].def_node, "body");
     if (body < 0) return VO_STOP_1; /* empty method body returns nil */
-    return vo_walk_node(w, body, depth + 1) ? VO_STOP_1 : VO_STOP_0;
+    if (vo_walk_node(w, body, depth + 1)) return VO_STOP_1;
+    /* (only for a Bignum: the walk above ends at the body's last value, and `return nil if` leaves ahead of it) */
+    if (infer_type(c, n) != TY_BIGINT) return VO_STOP_0;
+    NT_FOREACH_KIND(nt, NK_ReturnNode, ret) {
+      if (comp_scope_of(c, ret) != &c->scopes[mi]) continue;
+      int a = nt_ref(nt, ret, "arguments"), an = 0;
+      const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+      if (an == 0 || (an == 1 && vo_walk_node(w, av[0], depth + 1))) return VO_STOP_1;
+    }
+    return VO_STOP_0;
   }
   return VO_CONT;
 }
@@ -64284,7 +64293,12 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     if (!ty_is_object(rt) && rt != TY_BIGINT && !onum && sk < 0 && !differs) continue;
     int k = sk >= 0 ? sk : rt == TY_BIGINT || rt == TY_INT ? comp_core_class(c, CORE_INTEGER)
           : rt == TY_FLOAT ? comp_core_class(c, CORE_FLOAT) : ty_object_class(rt);
-    if (!differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
+    /* (Integer has a class of its own here only where the program reopens it. Not `&`, `|` and `^`: with nil's
+       true or false beside it the answer is untyped, and arithmetic on it raises past the word; nor `<=>`, whose
+       typed emission reads a NULL on both sides) */
+    int big_bare = rt == TY_BIGINT && k < 0 && !differs;
+    if (big_bare ? is_bit_op(nm) || sp_streq(nm, "<=>")
+                 : !differs && (k < 0 || k >= c->nclasses || class_is_exc_subclass(c, k))) continue;
     int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
     int splat = 0;
     for (int i = 0; i < argc; i++) {
@@ -64293,7 +64307,9 @@ int desugar_nilable_object_nil_methods(Compiler *c) {
     }
     if (splat) continue;
     if (differs) { /* (a builtin's method, which no class of the program's holds) */ }
-    else if (always == 2) {
+    else if (big_bare) {
+      if (always != 1) continue;
+    } else if (always == 2) {
       /* (the class's own method ran with a NULL self where CRuby runs NilClass's) */
       if (call_target(c, id, k, nm, 0, NULL) < 0 && call_attr_target(c, id, k, nm, 0, NULL) == 0) continue;
     } else if (!always) {

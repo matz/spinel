@@ -7621,6 +7621,13 @@ SP_COLD sp_RbVal sp_enum_walker_boxed(sp_RbVal v) {
   return sp_box_obj(w, SP_BUILTIN_ENUMERATOR);
 }
 
+SP_COLD void sp_poly_walk_close(sp_RbVal w) {
+  if (!sp_enum_is_walker(w)) return;
+  SP_GC_ROOT_RBVAL(w);
+  sp_Enumerator *e = (sp_Enumerator *)w.v.p;
+  sp_enum_run_close(e, e->fib);
+}
+
 static sp_int sp_enum_walk_fill(sp_RbVal v, const sp_exc_guard_state *error) {
   sp_Enumerator *w = (sp_Enumerator *)v.v.p;
   SP_GC_ROOT(w);

@@ -2412,6 +2412,7 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
                 " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
                 " if (sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)) _t%d++; ",
              tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tc2, tcnt);
+  if (an_program_sees_close(c)) buf_printf(b, "sp_poly_walk_close(_t%d); ", ta);
   if (qa->kind == QK_ALL) buf_printf(b, "_t%d == _t%d; })", tcnt, tn);
   else buf_printf(b, "_t%d %s; })", tcnt, qa->cmp_op);
   return 1;

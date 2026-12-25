@@ -1145,6 +1145,9 @@ void emit_ensure_push(Compiler *c, int eid, int has_retval, Buf *b, int indent);
 void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent);
 EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent);
 void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
+typedef struct { int eid; CgLoopState loop; } PolyWalkRegion;
+PolyWalkRegion emit_poly_walk_open(Compiler *c, Buf *b, int indent);
+void emit_poly_walk_close(Compiler *c, const PolyWalkRegion *r, int walk, Buf *b, int indent);
 void emit_ensure_exit(Compiler *c, const EnsureCtx *completed, Buf *b, int indent);
 void emit_loop_unwind(Buf *b);
 /* Unwind to the target's independent exception and handled depths.

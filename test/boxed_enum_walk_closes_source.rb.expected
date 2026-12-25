@@ -1,0 +1,43 @@
+2 [:closed]
+[1] [:closed]
+true [:closed]
+true [:closed]
+true [:closed]
+false [:closed]
+false [:closed]
+false [:closed]
+true [:closed]
+1 [:closed]
+[1, 2] [:closed]
+1 [:closed]
+1 [:closed]
+1 [:closed]
+1 [:closed]
+[1, 0] [:closed]
+2 [:closed]
+[1, 2] [:closed]
+[2, 3, 4] [:closed]
+12 [:closed]
+1 [:closed]
+"in block" [:closed]
+"in block" [:closed]
+"in block" [:closed]
+5 [:closed]
+1 [1, :closed]
+[2, 4, 6] [1, 2, 3, :closed]
+2 [1, 2, :closed]
+[1, 2] [:closed, :closed]
+[2, 2] [:closed]
+40000 []
+closed
+#<RuntimeError: in find>
+closed
+1
+closed
+:broke
+closed
+11
+closed
+:thrown
+closed
+#<RuntimeError: opt>

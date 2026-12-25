@@ -1643,6 +1643,11 @@ const char *sp_exc_inspect(void *p) {
   return sp_exc_cat(5, SPL("#<"), cn, SPL(": "), msg, SPL(">"));
 }
 
+const char *(*sp_user_exc_inspect_fn)(sp_Exception *) = NULL;
+const char *sp_exc_inspect_v(void *p) {
+  const char *s = p && sp_user_exc_inspect_fn ? sp_user_exc_inspect_fn((sp_Exception *)p) : NULL;
+  return s ? s : sp_exc_inspect(p);
+}
 const char *(*sp_user_exc_to_s_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_message_fn)(sp_Exception *) = NULL;
 const char *(*sp_user_exc_detailed_fn)(sp_Exception *, int, sp_RbVal) = NULL;

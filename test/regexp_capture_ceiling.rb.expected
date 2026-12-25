@@ -2,9 +2,51 @@
 15: size=16 last="a"
 30: size=31 last="a"
 31: size=32 last="a"
-32: too many capture groups are specified: /
-40: too many capture groups are specified: /
-200: too many capture groups are specified: /
+32: size=33 last="a"
+40: size=41 last="a"
+200: size=201 last="a"
 [2, "a"]
 32
-too many capture groups are specified: /
+accepted
+[32, nil, nil, nil, true]
+[32, "a3", "x", nil, ["a3", "a3"]]
+[33, nil, nil, nil, true]
+[33, "a3", "x", nil, ["a3", "a3"]]
+[34, nil, nil, nil, true]
+[34, "a3", "x", nil, ["a3", "a3"]]
+[65, nil, nil, nil, true]
+[65, "a6", "x", nil, ["a6", "a6"]]
+[201, nil, nil, nil, true]
+[201, "a2", "x", nil, ["a2", "a2"]]
+[1002, nil, nil, nil, true]
+[1002, "a1", "x", nil, ["a1", "a1"]]
+0
+["1", "9", "0", "1", "2", "3", "0", nil]
+["0", 41]
+"31"
+"0"
+1
+41
+"19"
+"0"
+"3"
+0
+0
+41
+40
+"100,"
+100
+"64,"
+"0"
+"0"
+"q"
+"9"
+"8"
+0
+10001
+"a1"
+2
+"- -0000"
+5
+1001
+1002

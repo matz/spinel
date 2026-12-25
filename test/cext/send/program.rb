@@ -170,3 +170,25 @@ begin
 rescue NameError => e
   p e.class
 end
+
+module CextSend
+  class Point
+    attr_reader :x
+    def initialize(x) = @x = x
+  end
+  class Child < Point
+    def self.allocate = raise("unexpected Ruby allocate")
+    def initialize = raise("unexpected initialization")
+  end
+end
+p CextSend::Point.new(1).x
+p CextSend.make_point(2).x
+child = CextSend.blank(CextSend::Child)
+p child.class, child.x
+point = CextSend.make_point(+"retained")
+point.freeze
+GC.start
+p point.frozen?, point.x
+copy = point.dup
+GC.start
+p copy.class, copy.frozen?, copy.x, copy.equal?(point)

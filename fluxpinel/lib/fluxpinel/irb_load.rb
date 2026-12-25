@@ -3,7 +3,7 @@
 #
 # Fluxpinel runs the irb of the build (IRB_LIBS, tools/gem_dirs.rb), or
 # the one that -I or RUBYLIB names. An irb before 1.18 parses with ripper,
-# which Fluxpinel does not have. irb 1.18 and later parse with prism. When
+# which Fluxpinel has over prism (lib/ripper.rb). irb 1.18 and later parse with prism. When
 # the require stops at irb, ripper or prism, the message names the
 # libraries and `make libs`, and the process exits with status 1. An other
 # LoadError goes on as it is.

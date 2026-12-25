@@ -15,6 +15,12 @@ sp_RbVal sp_cext_hash_copy(sp_RbVal);
 sp_RbVal sp_cext_plain_object_new(void);
 void sp_cext_hash_set(sp_RbVal, sp_RbVal, sp_RbVal);
 sp_int sp_cext_object_to_int(sp_RbVal);
+sp_RbVal sp_cext_integer_part(sp_RbVal);
+/* How NUM2LONG and its kin convert a Rational and a Complex: by the builtin's to_int, by the program's own, sent through
+   its stub, not at all where the program undefines it (a TypeError), or, where the compiler cannot send the program's, with
+   a NotImplementedError. The generated setup sets it. */
+enum { SP_CEXT_TO_INT_BUILTIN, SP_CEXT_TO_INT_SENT, SP_CEXT_TO_INT_NONE, SP_CEXT_TO_INT_REFUSED };
+extern int sp_cext_rational_to_int, sp_cext_complex_to_int;
 int sp_cext_type(sp_RbVal, int (*)(int));
 sp_RbVal sp_cext_hash_get(sp_RbVal, sp_RbVal);
 int sp_cext_hidden_defined(sp_RbVal, sp_sym);

@@ -101,10 +101,11 @@ typedef struct {
   int io_skip_node;    /* -1 when plain */
   int pd_skip;         /* -1 when plain */
   const char *arm_cls; /* NULL when plain */
+  int root_split;      /* 0 when plain */
 } ReprQueryCtx;
 
 static inline ReprQueryCtx repr_ctx_plain(void) {
-  return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL };
+  return (ReprQueryCtx){ -1, 0, -1, -1, -1, -1, NULL, 0 };
 }
 
 static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
@@ -116,6 +117,7 @@ static inline ReprQueryCtx repr_ctx_codegen(const Compiler *c) {
     .io_skip_node = c->io_builtin_node,
     .pd_skip = g_arm.builtin_arm ? g_arm.pd_skip : -1,
     .arm_cls = g_arm.arm_cls,
+    .root_split = g_arm.root_split,
   };
 }
 
@@ -437,10 +439,21 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
        (`class Symbol; def mark = ...`) */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_untyped(rt) && !ty_is_object(rt))
       mi = comp_builtin_kind_reopen_mi(c, node, rt, nm);
+    /* (a Time, a Range and an exception call the reopening's method too) */
+    if (mi < 0 && !io_bi && r >= 0 && !cplan_builtin_call(c, node) &&
+        (rt == TY_TIME || rt == TY_RANGE || rt == TY_EXCEPTION)) {
+      int ci = comp_core_class(c, core_of_type(rt));
+      if (ci >= 0) mi = call_target(c, node, ci, nm, 0, NULL);
+    }
     /* ... or the one the plan binds to the call (a root class's, a poly
        receiver's included): its return form is the call's */
     if (mi < 0 && !io_bi && r >= 0 && !ty_is_object(rt))
       mi = cplan_reopen_target(c, cplan_user(c, node));
+    /* (a bare call in top-level code of a method a module main extends holds, `extend M; g(x)`) */
+    if (mi < 0 && !io_bi && r < 0 && self_is_main(c, node)) {
+      int em = call_target(c, node, -1, nm, CT_TOP | CT_INCLUDED, NULL);
+      if (em >= 0 && c->scopes[em].class_id >= 0 && comp_class_is_module(c, &c->classes[c->scopes[em].class_id])) mi = em;
+    }
     /* a method whose return widened past the call's (a yielding method
        answering its block, typed per call site): the call's own analysis */
     if (mi >= 0 && (ty_is_untyped(c->scopes[mi].ret))) return nullable_int_value(c, node);
@@ -494,8 +507,15 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       if (owner->is_struct || owner->is_data) {
         int nkeys = 0;
         const int *keys = nt_call_args(nt, node, &nkeys);
+        ClassInfo *top = owner;
         int m = struct_dig_member(c, &owner, keys, nkeys, NULL);
         if (m >= 0) return ivar_has_nilbit(c, (int)(owner - c->classes), m);
+        /* (a member's Integer or Float Array dug by an index: an index past
+           its end is nil, the read's oint, as the emitter's sp_*Array_oget) */
+        owner = top;
+        if (is_dig_name(nm) && nkeys == 2 && (m = struct_dig_member(c, &owner, keys, 1, NULL)) >= 0 &&
+            (owner->ivar_types[m] == TY_INT_ARRAY || owner->ivar_types[m] == TY_FLOAT_ARRAY))
+          return 1;
       }
     }
     /* `o.instance_variable_get(:@x)` on a typed object: the field's read,
@@ -538,7 +558,7 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
       /* ... unless the arm's call reaches the program's Object method,
          which answers in its own form (in a String's arm, a name String
          answers is String's own: cplan_arm_object_target) */
-      if (ctx.pd_skip == node) {
+      if (ctx.pd_skip == node && ctx.root_split != node + 1) {
         int omi = cplan_arm_object_target(c, node, ctx.arm_cls);
         if (omi >= 0 && method_ret_is_oint(&c->scopes[omi])) return 1;
       }
@@ -608,6 +628,8 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (sp_streq(nm, "getbyte") && r >= 0 && !oint_kind(rt)) return 1;
     if (sp_streq(nm, "exitstatus") || sp_streq(nm, "termsig") || sp_streq(nm, "stopsig") ||
         sp_streq(nm, "world_readable?") || sp_streq(nm, "world_writable?")) return 1;
+    /* (a boxed receiver's pid: an IO's, nil where no child runs on it) */
+    if (sp_streq(nm, "pid") && an2 == 0 && r >= 0 && rt == TY_POLY) return 1;
     if (r >= 0 && ty_is_array(rt) &&
         (sp_streq(nm, "index") || sp_streq(nm, "rindex") || sp_streq(nm, "find_index") || sp_streq(nm, "delete_at") || sp_streq(nm, "delete") ||
          ((sp_streq(nm, "pop") || sp_streq(nm, "shift")) && an2 == 0))) return 1;

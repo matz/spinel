@@ -244,7 +244,8 @@ typedef struct sp_re_record {
    source and flags are two of these with one record, so `equal?` and
    `object_id` are each object's own while the compiled program is made
    once. The record stays while a Regexp points at it. */
-typedef struct { sp_re_record *rec; } sp_re_obj;
+typedef struct { sp_re_record *rec; int nregs; uint32_t unfrozen; } sp_re_obj;   /* sp_re_head in sp_re.h */
+_Static_assert(offsetof(sp_re_obj, nregs) == sizeof(void *), "sp_re_head");
 static inline sp_re_record *re_rec(const void *vpat) {
   return vpat ? ((const sp_re_obj *)vpat)->rec : NULL;
 }
@@ -339,6 +340,8 @@ static void re_record_free(sp_re_record *r) {
 static mrb_regexp_pattern *re_obj_new(sp_re_record *r) {
   sp_re_obj *o = (sp_re_obj *)mrb_malloc(NULL, sizeof *o);
   o->rec = r;
+  o->nregs = r->pat.num_captures > RE_FIXED_CAPTURES ? r->pat.num_captures * 2 : RE_FIXED_CAPTURES * 2;
+  o->unfrozen = 0;
   return (mrb_regexp_pattern *)o;
 }
 
@@ -494,7 +497,9 @@ int re_exec_attempt_range_raw(const mrb_regexp_pattern *pat, const char *str, mr
     *attempt = n > 0 && captures_size > 0 ? captures[0] : -1;
     return n;
   }
-  int full[RE_MAX_CAPTURES * 2 + 2];
+  int full_fix[RE_FIXED_CAPTURES * 2 + 2];
+  int *full = keep_slot <= RE_FIXED_CAPTURES * 2 ? full_fix
+            : (int *)__builtin_alloca(sizeof(int) * (size_t)(keep_slot + 2));
   int n = mrb_re_exec_range(&re_mrb, p, str, len, start, start_limit, gpos,
                             full, keep_slot + 2, (mrb_bool)(binary != 0));
   if (n == RE_NOMEM) re_nomem();
@@ -516,7 +521,9 @@ int re_exec_attempt(const mrb_regexp_pattern *pat, const char *str, mrb_int len,
     *attempt = n > 0 && captures_size > 0 ? captures[0] : -1;
     return n;
   }
-  int full[RE_MAX_CAPTURES * 2 + 2];
+  int full_fix[RE_FIXED_CAPTURES * 2 + 2];
+  int *full = keep_slot <= RE_FIXED_CAPTURES * 2 ? full_fix
+            : (int *)__builtin_alloca(sizeof(int) * (size_t)(keep_slot + 2));
   int n = spinel_re_exec(pat, str, len, start, full, keep_slot + 2, binary);
   *attempt = n > 0 ? full[keep_slot] : -1;
   if (n > 0) memcpy(captures, full, sizeof(int) * (size_t)(n < captures_size ? n : captures_size));
@@ -672,3 +679,8 @@ int sp_re_char_const_initial(uint32_t cp) {
   return 0;
 #endif
 }
+
+/* Regexp#frozen? (lib/sp_re.h): zero is a literal's frozen state */
+mrb_regexp_pattern *sp_re_unfrozen(mrb_regexp_pattern *pat) { if (pat) ((sp_re_obj *)pat)->unfrozen = 1; return pat; }
+mrb_regexp_pattern *sp_re_freeze(mrb_regexp_pattern *pat) { if (pat) ((sp_re_obj *)pat)->unfrozen = 0; return pat; }
+int sp_re_frozen(const mrb_regexp_pattern *pat) { return !pat || !((const sp_re_obj *)pat)->unfrozen; }

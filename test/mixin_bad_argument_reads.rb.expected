@@ -1,0 +1,26 @@
+1
+wrong argument type Array (expected Module)
+2
+3
+wrong argument type String (expected Module)
+4
+5
+wrong argument type Range (expected Module)
+6
+wrong argument type Integer (expected Module)
+Missing
+Missing
+false
+7
+:to_s
+wrong argument type Integer (expected Module)
+8
+no implicit conversion of Integer into Proc
+wrong argument type Integer (expected Module)
+wrong argument type Float (expected Module)
+9
+uninitialized constant A::Missing
+11
+uninitialized constant M::Nope
+12
+uninitialized constant A::Later

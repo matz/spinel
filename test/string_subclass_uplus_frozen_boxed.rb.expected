@@ -1,0 +1,7 @@
+Buf
+false
+false
+"x"
+[Tail, false, false, "t"]
+[String, false, false, "plain"]
+[Buf, false, true, "open"]

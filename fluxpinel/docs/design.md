@@ -2056,7 +2056,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a node see the refinement, as in CRuby. `Symbol#to_proc` does not. A
   refinement is a Class, not a Refinement; `Module#refinements` and
   `import_methods` are not defined.
-- **Gaps.** A semantics that Fluxpinel does not model stops the program as an
+- **Gaps.** A semantics that Fluxpinel does not model raises as an
   unsupported node does (`fx_gap`): an instance of a subclass of a
   builtin class other than Object, Exception, Struct, Data, Array, Hash
   and Numeric, an ivar on a builtin value that the runtime keeps no
@@ -2389,6 +2389,36 @@ functions (`src/host.c`), and a kernel does `require_relative` of it:
 - `Fluxpinel.session` and `Fluxpinel.feed(session, line)` run a console
   session (section 5.1).
 
+A Proc or a block of a script can end a run of `load`, `eval`, `call`
+or `eval_with` with a jump: a `return` from the method of the script
+that made it, or a `break` from the call that passed the block. The
+frames of the kernel are between the run and the place where the jump
+ends.
+
+- Each call of a method of the kernel from a script runs in a break
+  scope of the runtime (`fx_extm_invoke_landed`, `src/host.c`). The
+  call has a landing (`FxLand`): the depth of the frame stack of the
+  walker, and the jump that breaks to the scope. The value of the scope
+  has a mark with the address of the landing.
+- At the end of the run, the function of the API gives the jump to the
+  innermost landing and breaks to its scope (`fx_api_jump`). The
+  `ensure` clauses of the kernel run, and the code of the kernel after
+  the call does not. The walker goes on with the jump at the call.
+- An `ensure` clause of the kernel can end the jump (a `return`, a
+  raise), and it can run a script with a jump of its own. The break
+  writes its value over the mark, so a second jump to the same call
+  finds no landing while the first is on its way. Such a jump raises
+  `LocalJumpError`.
+- A `throw` out of a method of the kernel leaves the scope of its call.
+  The landing of `catch` drops it (`fx_catch`, `src/walk.c`).
+- The break is safe only when no frame of the walker is between the
+  scope and the run. The depth in the landing tells this. An entry and a
+  Proc of the kernel start the kernel with no such scope. When the
+  depths differ, or when no scope has the mark, the call raises
+  `LocalJumpError`.
+- A Proc of a script that the kernel calls directly does not use the
+  scope: its `return` raises `LocalJumpError` (section 3.6.3).
+
 Fluxpinel starts after the top level of the kernel. A call of one of these
 functions from the top level or from a class body of the kernel starts
 Fluxpinel at that call (`fx_start`, `src/main.c`). Threads of the kernel can
@@ -2463,11 +2493,11 @@ Classes beyond the table above: `fx_only` (spinel refuses the program,
 Fluxpinel gives the CRuby answer), `fx_unsupported`, `fx_missing` and
 `fx_crash`.
 
-A syntax or a call that Fluxpinel does not have stops the program with
-status 2 (`fx_unsupported`, `fx_gap`), which the oracle reads. A process
-with a session of a user is different: `--irb`, `--irb-port` and
-`Fluxpinel::Session` make both raise `NotImplementedError`. A line of the
-session then shows the error, and the program runs on.
+A syntax or a call that Fluxpinel does not have raises
+`NotImplementedError` (`fx_unsupported`, `fx_gap`), which the program can
+rescue. An uncaught one ends the program with status 1, and the oracle
+reads its message. A line of a session shows the error, and the program
+runs on.
 
 Most of the time of the oracle goes to the compile of each test by spinel
 and the C compiler. `make agree` and `make regress` skip this part:

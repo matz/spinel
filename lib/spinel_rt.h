@@ -1305,6 +1305,7 @@ sp_int sp_io_copy_stream_range(sp_RbVal src, sp_RbVal dst, sp_RbVal length, sp_R
 const char *sp_io_copy_stream_read(sp_File *f);
 const char *sp_slurp_stream(FILE *fp);
 const char *sp_slurp_stream_err(FILE *fp, int *err);
+const char *sp_slurp_file_err(sp_File *f, int stale, int *err);
 sp_File *sp_File_set_encoding(sp_File *f, sp_RbVal ext, sp_RbVal in);
 const char *sp_File_read(sp_File *f);
 /* IO#read(n): read up to n bytes from the current position. Returns NULL
@@ -1423,9 +1424,9 @@ static const char *sp_ors = NULL;
    when ARGV is empty (a `-` filename also means stdin). The state is a single
    global; the ARGF constant is a marker pointer to it. */
 #ifdef SPINEL_EXT_HOST
-extern sp_Argf sp_argf_obj;
+extern sp_static_argf sp_argf_box;
 #else
-sp_Argf sp_argf_obj = {NULL, 0, NULL};   /* type in sp_argf.h */
+sp_static_argf sp_argf_box = { SP_STATIC_GC_HDR_INIT, {NULL, 0, NULL} };   /* type in sp_argf.h */
 #endif
 /* `$/` (sp_alloc.h): written only by a program that assigns it */
 #ifndef SPINEL_EXT_HOST
@@ -1434,7 +1435,7 @@ int sp_rs_set = 0;
 #endif
 /* ENV's one object (sp_argf.h) */
 #ifndef SPINEL_EXT_HOST
-sp_env_object sp_env_obj = {0};
+sp_static_env sp_env_box = { SP_STATIC_GC_HDR_INIT, {0} };
 #endif
 /* ENV boxed: the one object under its own class id, so it keeps its
    identity in a slot that holds other values too (#11340) */
@@ -1846,6 +1847,7 @@ static inline const char *sp_strface_b_box(sp_RbVal v) {
   return NULL;
 }
 const char *sp_obj_to_s_fallback(sp_RbVal v);
+const char *sp_to_s_or_desc(sp_RbVal v, sp_RbVal s);
 static inline const char *sp_class_val_user_bytes(sp_RbVal v, sp_RbVal (*fn)(sp_Class, int *),
                                                   size_t *length) {
   if (fn && v.cls_id != SP_CLASS_BY_NAME) {
@@ -1968,6 +1970,8 @@ static inline sp_bool sp_PolyArray_one_truthy(const sp_PolyArray *a) {
    too. The empty string is no options. */
 uint32_t sp_re_opts_from_str(const char *s);
 
+void sp_re_new_kw_check(sp_RbVal opts);
+void sp_re_new_kw_names(sp_RbVal opts);
 static SP_O0_INLINE uint32_t sp_re_opts_from_poly(sp_RbVal v) {
   if (v.tag == SP_TAG_INT) return sp_re_opts_to_flags(v.v.i);
   if (sp_rbval_is_string(v)) return sp_re_opts_from_str(sp_rbval_string_bytes(v));
@@ -1993,6 +1997,9 @@ sp_PolyArray *sp_poly_to_poly_array(sp_RbVal v);
    argument as a container regardless, so a nil quietly became a column of nils
    and an Integer stopped the C build. */
 sp_PolyArray *sp_zip_arg(sp_RbVal v);
+/* The first n of them, all a receiver of n elements reads: an endless Range
+   or Enumerator stops there. */
+sp_PolyArray *sp_zip_arg_n(sp_RbVal v, sp_int n);
 sp_PolyArray *sp_PolyArray_intersect(sp_PolyArray *a, sp_PolyArray *b);
 sp_PolyArray *sp_PolyArray_union(sp_PolyArray *a, sp_PolyArray *b);
 static inline int sp_poly_is_user_obj(sp_RbVal v);
@@ -2108,8 +2115,33 @@ static SP_O0_INLINE sp_Time sp_timev_in_zone_v(sp_Time t, sp_RbVal z, int nil_lo
 static sp_Time *sp_time_in_zone_v(const sp_Time *t, sp_RbVal z, int nil_local) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_in_zone_v(const sp_Time *t, sp_RbVal z, int nil_local) { return sp_time_ref(sp_timev_in_zone_v(*t, z, nil_local)); }
 /* localtime / utc with a zone value: t itself re-read in it */
+/* clone(freeze: f) of a Time: nil keeps the receiver's state, true and false set it */
+static SP_UNUSED sp_Time *sp_time_clone_freeze(const sp_Time *t, sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return sp_time_clone(t);
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  if (!t && !f.v.i) sp_raise_cls("ArgumentError", "can't unfreeze NilClass");
+  sp_Time *p = sp_time_dup(t);
+  if (p && f.v.i) sp_gc_freeze(p);
+  return p;
+}
+/* clone with a keyword Hash made at run time: its freeze:, the one keyword it takes */
+SP_UNUSED sp_RbVal sp_kwargs_one_key(sp_RbVal h, const char *name);
+static SP_UNUSED sp_Time *sp_time_clone_kw(const sp_Time *t, sp_RbVal kw) {
+  SP_GC_ROOT(t);
+  return sp_time_clone_freeze(t, sp_kwargs_one_key(kw, "freeze"));
+}
 static sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) SP_UNUSED;
-static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) { SP_GC_ROOT(t); sp_Time v = sp_timev_in_zone_v(*t, z, nil_local); *t = v; return t; }
+static SP_O0_INLINE sp_Time *sp_time_in_zone_v_bang(sp_Time *t, sp_RbVal z, int nil_local) {
+  SP_GC_ROOT(t);
+  sp_Time v = sp_timev_in_zone_v(*t, z, nil_local);
+  /* no change of the zone (local for a local Time, UTC for a UTC one) is allowed on a frozen Time */
+  if ((z.tag == SP_TAG_NIL && t->is_utc == 0) || (v.is_utc == 1 && t->is_utc == 1)) {
+    if (!sp_gc_is_frozen((void *)t)) *t = v;
+    return t;
+  }
+  sp_time_modify(t); *t = v; return t;
+}
 /* respond_to? on an IO handle, by its kind: the names CRuby 4.0 answers for
    that kind (File::Stat, IO with Enumerable, File, BasicSocket and each
    socket class) that spinel can also call on it. A typed handle and one in a
@@ -3047,6 +3079,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_ary_operand(sp_RbVal v) {
   if (!(sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn)) return v;
   return sp_poly_ary_answer(v, sp_obj_to_ary_fn(v));
 }
+/* The same for an operand CRuby converts strictly (to_ary of + - | &
+   concat product): a #to_ary that answers nil is the TypeError too */
+SP_COLD SP_NOINLINE sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v);
 
 /* One element of Array#to_h, converted as CRuby's rb_check_array_type: a
    program object with #to_ary (public or not) becomes that Array. One with
@@ -3094,8 +3129,9 @@ static SP_O0_INLINE SP_UNUSED int sp_poly_bsub_binop(const char *op, sp_RbVal a,
 }
 /* A boxed `a op b` the program writes, where a subclass of String, Array
    or Hash defines op: that class's method, else the builtin's helper fn.
-   A `super` into the builtin's operator calls fn itself. */
-static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_bsub_op(const char *op, sp_RbVal (*fn)(sp_RbVal, sp_RbVal), sp_RbVal a, sp_RbVal b) {
+   A `super` into the builtin's operator calls fn itself. Not inlined:
+   gcc refuses a call of an always_inline fn through the pointer. */
+static SP_NOINLINE SP_UNUSED sp_RbVal sp_poly_bsub_op(const char *op, sp_RbVal (*fn)(sp_RbVal, sp_RbVal), sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_poly_bsub_binop(op, a, b, &u)) return u;
   return fn(a, b);
@@ -3117,15 +3153,16 @@ extern SP_TLS int sp_poly_bsub_ran;
 /* Two Integers return from an inline head at the call site, as in
    sp_poly_bitop; another pair calls the full body (sp_poly_add_slow). */
 static sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b);
+sp_RbVal sp_enum_poly_plus(sp_RbVal a, sp_RbVal b);   /* Enumerator#+ on a boxed Enumerator */
 static SP_INLINE sp_RbVal sp_poly_add(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(add, a.v.i, b.v.i); return sp_poly_add_slow(a, b); }
-static SP_O0_INLINE sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f + b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(add, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f + (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i + b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("+", a, b); /* Time arithmetic takes any real number of the tower -- an offset may be a Rational or a Bignum -- so it answers before the guard below, which would otherwise call the pair a coercion failure. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_add_i(*(sp_Time *)a.v.p, b.v.i)); /* a Rational exactly to the nanosecond (sp_timev_add_rat) */ if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 0)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, sp_poly_to_d_with_rational(b))); /* anything else is CRuby's TypeError, as on the typed path */ if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME) sp_raise_cls("TypeError", "time + time?"); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("+", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_add(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b)); return sp_brat_add_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(add, 0, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) + sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_add(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(add, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f + b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i + b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f + (sp_float)b.v.i); if (sp_rbval_is_string(a) && sp_rbval_is_string(b)) return sp_box_str_new(sp_str_concat(sp_rbval_string_bytes(a), sp_rbval_string_bytes(b))); if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id)) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); sp_PolyArray *pa = sp_poly_to_poly_array(a); SP_GC_ROOT(pa); sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb); return sp_box_poly_array(sp_PolyArray_concat(pa, pb)); } return sp_poly_binop_bad("+", a, b); }
+static SP_O0_INLINE sp_RbVal sp_poly_add_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f + b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(add, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f + (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i + b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand_strict(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("+", a, b); /* Time arithmetic takes any real number of the tower -- an offset may be a Rational or a Bignum -- so it answers before the guard below, which would otherwise call the pair a coercion failure. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_add_i(*(sp_Time *)a.v.p, b.v.i)); /* a Rational exactly to the nanosecond (sp_timev_add_rat) */ if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 0)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, sp_poly_to_d_with_rational(b))); /* anything else is CRuby's TypeError, as on the typed path */ if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME) sp_raise_cls("TypeError", "time + time?"); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("+", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_add(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b)); return sp_brat_add_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(add, 0, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) + sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) + sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_add(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(add, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f + b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i + b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f + (sp_float)b.v.i); if (sp_rbval_is_string(a) && sp_rbval_is_string(b)) return sp_box_str_new(sp_str_concat(sp_rbval_string_bytes(a), sp_rbval_string_bytes(b))); if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && b.tag == SP_TAG_OBJ && sp_poly_is_array_kind(b.cls_id)) { SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b); sp_PolyArray *pa = sp_poly_to_poly_array(a); SP_GC_ROOT(pa); sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb); return sp_box_poly_array(sp_PolyArray_concat(pa, pb)); } if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_ENUMERATOR && a.v.p) return sp_enum_poly_plus(a, b); return sp_poly_binop_bad("+", a, b); }
 /* The walk of a sequence whose step is no number (lib/sp_poly_cold.c) adds through this unit's
    sp_poly_add, whose overflow check follows the unit's mode: a call that can make such a sequence
    sets the hook. */
 extern sp_RbVal (*sp_poly_add_hook_lib)(sp_RbVal a, sp_RbVal b);
 static sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_RbVal sp_poly_sub(sp_RbVal a, sp_RbVal b) { if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); return sp_poly_sub_slow(a, b); }
-static SP_O0_INLINE sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("-", a, b); /* see sp_poly_add: Time answers before the guard, and Time - Time is a Float count of seconds. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_box_float(sp_timev_sub_t(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p)); if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(*(sp_Time *)a.v.p, b.v.i)); if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, -sp_poly_to_d_with_rational(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("-", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_brat_sub_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(sub, 1, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) - sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_sub(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i);
+static SP_O0_INLINE sp_RbVal sp_poly_sub_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(b); /* Two plain numbers are what a boxed arithmetic loop actually holds, and the tower checks below cannot match either tag: answer them first rather than after eight of them (#3984). */ if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); /* a user object on either side belongs to the binop hook and the coerce protocol, not to the tower branches below -- those match on the RECEIVER kind and would convert the object to a number of that kind */ if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id) && sp_poly_is_user_obj(b)) b = sp_poly_ary_operand_strict(b); if (SP_UNLIKELY(sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b))) return sp_poly_binop_bad("-", a, b); /* see sp_poly_add: Time answers before the guard, and Time - Time is a Float count of seconds. */ if (SP_UNLIKELY(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p)) { if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_box_float(sp_timev_sub_t(*(sp_Time *)a.v.p, *(sp_Time *)b.v.p)); if (b.tag == SP_TAG_INT) return sp_box_timev(sp_timev_sub_i(*(sp_Time *)a.v.p, b.v.i)); if (sp_poly_is_rational(b) && b.v.p) return sp_box_timev(sp_timev_add_rat(*(sp_Time *)a.v.p, ((sp_Rational *)b.v.p)->num, ((sp_Rational *)b.v.p)->den, 1)); if (sp_poly_tower_p(b) && !(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_timev(sp_timev_add_f(*(sp_Time *)a.v.p, -sp_poly_to_d_with_rational(b))); sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(b))); } if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("-", a, b); if ((a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) || (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX)) return sp_box_complex(sp_complex_sub(sp_poly_as_complex(a), sp_poly_as_complex(b))); if (sp_poly_brat_pair(a, b)) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_brat_sub_poly(a, b); } if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && a.tag != SP_TAG_FLT && b.tag != SP_TAG_FLT) return SP_POLY_RAT_OP(sub, 1, a, b); if ((sp_poly_is_rational(a) || sp_poly_is_rational(b)) && (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT)) return sp_box_float(sp_poly_to_f_with_rational(a) - sp_poly_to_f_with_rational(b)); if (a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT) { if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_poly_to_f(a) - sp_poly_to_f(b)); return sp_box_bigint(sp_bigint_sub(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); } if (a.tag == SP_TAG_INT && b.tag == SP_TAG_INT) return SP_POLY_INT_OP(sub, a.v.i, b.v.i); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(a.v.f - b.v.f); if (a.tag == SP_TAG_INT && b.tag == SP_TAG_FLT) return sp_box_float((sp_float)a.v.i - b.v.f); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_INT) return sp_box_float(a.v.f - (sp_float)b.v.i);
   /* two Arrays: the set difference, mirroring the concat branch sp_poly_add
      has. Without it a poly-carried Array pair reached the failure message,
      which then read "no implicit conversion of Array into Array" (#3475). */
@@ -3190,6 +3227,10 @@ sp_int sp_obj_to_int_answer(int cls_id, sp_RbVal r);   /* a user #to_int's answe
    and fits. */
 static SP_O0_INLINE int sp_bigint_fits_int(sp_Bigint *b) {
   return sp_bigint_bit_length(b) <= (sp_int)(sizeof(sp_int) * 8 - 1);
+}
+/* equal?: the same object, or two values CRuby holds as the same Integer */
+static inline sp_bool sp_bigint_identical(sp_Bigint *a, sp_Bigint *b) {
+  return a == b || (a && b && sp_bigint_fits_int(a) && sp_bigint_fits_int(b) && sp_bigint_cmp(a, b) == 0);
 }
 /* A Bignum shift count as an sp_int: one past the word's range is held at
    the largest count of its sign, which shifts every bit out (`5 >> 2**65`
@@ -3308,6 +3349,13 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 /* A builtin value's conversion (sp_root_conv_fn's which) through the program's method at the roots, its answer in
    *out; 0 where the program has none */
 int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out);
+sp_RbVal sp_poly_own_int_obj(sp_RbVal v);
+sp_int sp_num_shift_arg(sp_RbVal v);
+sp_int sp_int_operand_rest(sp_RbVal v, int shift);
+sp_int sp_poly_range_end_int(sp_RbVal v);
+/* An Integer argument v through the program's #to_int, where v is a Rational or Complex: the tag is tested in place,
+   so a number of another kind makes no call */
+#define SP_OWN_INT(v) do { if (SP_UNLIKELY((v).tag == SP_TAG_OBJ && (v).cls_id < 0)) (v) = sp_poly_own_int_obj(v); } while (0)
 static const char *sp_obj_to_str_answer(sp_RbVal r, const char *cn);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through
@@ -3611,7 +3659,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -3751,6 +3799,15 @@ static SP_INLINE sp_Bigint *sp_bm_arg_bigint(sp_RbVal v) {
 static SP_INLINE void *sp_bm_arg_ptr(void *p, sp_RbVal v, const char *want) {
   if (p || v.tag == SP_TAG_NIL) return p;
   sp_bm_arg_mismatch(v, want);
+}
+/* a builtin kind's box, by its class: the payload, TypeError for any other value */
+static SP_INLINE void *sp_bm_arg_box(sp_RbVal v, int cls, const char *want) {
+  if (v.tag == SP_TAG_OBJ && v.cls_id == cls && v.v.p) return v.v.p;
+  sp_bm_arg_mismatch(v, want);
+}
+static SP_INLINE sp_Class sp_bm_arg_class(sp_RbVal v) {
+  if (v.tag == SP_TAG_CLASS) return sp_unbox_class(v);
+  sp_bm_arg_mismatch(v, "Class");
 }
 static SP_INLINE sp_Proc *sp_bm_arg_proc(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_PROC) return (sp_Proc *)v.v.p;
@@ -4465,6 +4522,16 @@ static SP_O0_INLINE SP_UNUSED sp_int sp_random_bytes_count(sp_RbVal v) {
   if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
   return sp_poly_arg_int_chk(v);
 }
+/* IO#seek's whence: an Integer, or :SET, :CUR, :END, :DATA or :HOLE */
+static SP_O0_INLINE SP_UNUSED sp_int sp_io_whence(sp_RbVal v) {
+  if (v.tag == SP_TAG_SYM) {
+    static const char *const names[] = { "SET", "CUR", "END", "DATA", "HOLE" };
+    const char *s = sp_sym_to_s((sp_sym)v.v.i);
+    for (int i = 0; s && i < 5; i++) if (!strcmp(s, names[i])) return i;
+  }
+  if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
+  return sp_poly_arg_int_chk(v);
+}
 /* A boxed Random uses the same generator as a typed receiver. The Random
    class itself answers each of these names (rand, bytes, seed) from its
    default generator, as `Random.bytes(n)` written on the constant does. */
@@ -4851,6 +4918,13 @@ static SP_INLINE sp_bool sp_poly_rb_equal_nan_apart(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return a.v.f == b.v.f;
   return sp_poly_rb_equal(a, b);
 }
+/* Set where the program's NilClass#== is defined, as the program runs: a number compared with nil asks it from
+   there on (num_equal). The generated unit's, as sp_cmp_builtin_open is. */
+#ifdef SPINEL_EXT_HOST
+extern sp_bool sp_num_nil_eq;
+#else
+sp_bool sp_num_nil_eq = 0;
+#endif
 /* `a == b` (or `!=`) answered as a value: a program object's own == gives
    whatever it returns (Ruby's == may answer any object). An explicit
    != supplies its own answer, otherwise negate the truthiness of ==. */
@@ -4884,6 +4958,12 @@ static SP_O0_INLINE sp_RbVal sp_poly_eq_value(sp_RbVal a, sp_RbVal b, int ne) {
     }
     sp_RbVal r = sp_user_binop_hook("==", ua, b, &h);
     if (h) return ne ? sp_box_bool(!sp_poly_truthy(r)) : r;
+  }
+  if (SP_UNLIKELY(sp_num_nil_eq) && sp_user_binop_hook && b.tag == SP_TAG_NIL && sp_poly_tower_p(a)) {
+    sp_RbVal pn = b; pn.cls_id = SP_PRIM_CID_NIL;
+    sp_bool h = FALSE;
+    sp_RbVal r = sp_user_binop_hook("==", pn, a, &h);
+    if (h) return sp_box_bool(sp_poly_truthy(r) != (ne != 0));
   }
   return sp_box_bool(sp_poly_eq(a, b) != (ne != 0));
 }
@@ -5543,6 +5623,8 @@ static SP_O0_INLINE sp_RbVal sp_poly_succ_m(sp_RbVal v, sp_bool allow_enum) {
    case. A class that does define #to_i never reaches here (poly dispatch gives
    it its own arm), and a builtin receiver carries a negative cls_id. */
 sp_int sp_poly_to_i_meth(sp_RbVal v);
+/* the default mode's boxed to_i: a Bignum is itself, the rest as the sp_int form answers them */
+sp_RbVal sp_poly_to_i_keep_big(sp_RbVal v);
 
 /* Like sp_nomethod_msg, but also stages the failed call's argument list for
    NoMethodError#args (#2837). */
@@ -5737,6 +5819,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_begin_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->first;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 0);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_BEGIN) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.first), SP_FRANGE_INT_BEGIN | SP_FRANGE_RT_INT_BEGIN); }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("begin", v);
   return sp_box_oint(sp_range_begin_o(*(sp_Range *)v.v.p));
 }
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
@@ -5745,6 +5828,7 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_range_end_v(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p) return ((sp_ObjRange *)v.v.p)->last;
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) return sp_poly_srange_end_box(v, 1);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p) { sp_FloatRange r = (*(sp_FloatRange *)v.v.p); if (r.omitted & SP_FRANGE_NO_END) return sp_box_nil(); return sp_frange_box_bound(r, sp_ofloat_of(r.last), SP_FRANGE_INT_END | SP_FRANGE_RT_INT_END); }
+  if (v.tag != SP_TAG_OBJ || v.cls_id != SP_BUILTIN_RANGE || !v.v.p) sp_raise_poly_nomethod0("end", v);
   return sp_range_end_box(*(sp_Range *)v.v.p);
 }
 /* every Range kind carries its own exclude-end flag; a Range read out of a
@@ -5986,8 +6070,12 @@ sp_bool sp_poly_int_bits_test(sp_RbVal v, sp_RbVal m, int which);
    Bignum mask tests in the Bignum, where the word converted to a C long is
    CRuby's RangeError but anybits?/nobits?/allbits? take any Integer. */
 static SP_O0_INLINE SP_UNUSED SP_INLINE sp_bool sp_int_bits_test_arg(sp_int r, sp_RbVal m, int which) {
-  if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
-  sp_int mm = sp_poly_arg_int_chk(m), x = r & mm;
+  if (SP_UNLIKELY(m.tag != SP_TAG_INT)) {
+    SP_OWN_INT(m);
+    if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
+    m = sp_box_int(sp_poly_arg_int_chk(m));
+  }
+  sp_int mm = m.v.i, x = r & mm;
   return which == 0 ? x == mm : which == 1 ? x != 0 : x == 0;
 }
 /* Integer#pow(exp, mod) and Integer.sqrt in a call typed Integer, with the
@@ -6066,6 +6154,8 @@ sp_int sp_poly_bit_index_arg(sp_RbVal v);
    typed Random.new(2**70) does (the PRNG state holds 64 bits of seed); any
    other value converts as an Integer argument does. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_seed_arg(sp_RbVal v) {
+  if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
+  SP_OWN_INT(v);
   if (v.tag == SP_TAG_BIGINT && v.v.p) return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
   return sp_poly_to_int_arg(v);
 }
@@ -6401,6 +6491,15 @@ extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 static sp_obj_infinite_fn sp_obj_infinite_hook = NULL;
 extern sp_obj_infinite_fn sp_obj_infinite_hook_lib;
 #endif
+/* `floor` of a program's class, for the quotient Float#div and Rational#div
+   floor (Numeric#div) where #coerce made it an object; the same switch. */
+#ifdef SPINEL_EXT_HOST
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
+#define sp_obj_floor_hook sp_obj_floor_hook_lib
+#else
+static sp_obj_infinite_fn sp_obj_floor_hook = NULL;
+extern sp_obj_infinite_fn sp_obj_floor_hook_lib;
+#endif
 #define SP_IS_BUILTIN_ARRAY(id) ((id) == SP_BUILTIN_INT_ARRAY || (id) == SP_BUILTIN_STR_ARRAY || \
                                  (id) == SP_BUILTIN_FLT_ARRAY || (id) == SP_BUILTIN_POLY_ARRAY)
 /* A String compared with a user object that answers #to_str: CRuby's
@@ -6530,6 +6629,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_spaceship_answer(sp_RbVal u) 
 /* The body, inlined where a hot loop compares (a sort's comparator); the
    function below is the one every other caller shares */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b);
+sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b);   /* below: the boxed relational operators */
 static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b);
 /* An infinite Float's <=> against a program object: flo_cmp asks the object
@@ -6566,9 +6666,19 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_poly_spaceship_infinite(sp_Rb
 }
 #define SP_POLY_INFINITE_CMP_P(a, b) \
   SP_UNLIKELY(sp_poly_is_user_obj(b) && (a).tag == SP_TAG_FLT && isinf((a).v.f))
+/* an infinite Float <=> a Complex: flo_cmp asks the Complex's infinite?, and
+   answers 1 (-1 for -Infinity) unless the Complex is infinite too, which
+   leaves 0 for Infinity's */
+#define SP_POLY_INFINITE_CMP_COMPLEX_P(a, b) \
+  SP_UNLIKELY((a).tag == SP_TAG_FLT && isinf((a).v.f) && (b).tag == SP_TAG_OBJ && (b).cls_id == SP_BUILTIN_COMPLEX && (b).v.p)
+static SP_O0_INLINE sp_int sp_float_inf_cmp_complex(sp_float a, sp_Complex z) {
+  int zinf = isinf(sp_complex_re_f(z)) || isinf(sp_complex_im_f(z));
+  return a > 0.0 ? (zinf ? 0 : 1) : -1;
+}
 static SP_INLINE sp_oint sp_poly_spaceship_body(sp_RbVal a, sp_RbVal b) {
   { sp_RbVal _u; if (sp_poly_user_cmp("<=>", a, b, &_u))
       return sp_spaceship_answer(_u); }
+  if (SP_POLY_INFINITE_CMP_COMPLEX_P(a, b)) return sp_oint_of(sp_float_inf_cmp_complex(a.v.f, *(sp_Complex *)b.v.p));
   if (SP_POLY_INFINITE_CMP_P(a, b)) {
     sp_bool _asked; sp_oint _r = sp_poly_spaceship_infinite(a, b, &_asked);
     if (_asked) return _r;
@@ -6583,6 +6693,7 @@ static SP_INLINE sp_oint sp_poly_spaceship_body(sp_RbVal a, sp_RbVal b) {
    operators are not Complex methods, so a boxed Complex compared as nil. */
 sp_oint sp_complex_cmp_poly(sp_Complex a, sp_RbVal b);
 sp_oint sp_poly_complex_cmp(sp_RbVal a, sp_RbVal b);
+sp_oint sp_poly_str_invcmp(sp_RbVal a, sp_RbVal b, sp_bool *asked);
 static SP_INLINE int sp_poly_complex_cmp_p(sp_RbVal a, sp_RbVal b) {
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) return 1;
   /* a real number's <=> takes a Complex through its #coerce */
@@ -6594,6 +6705,11 @@ static SP_INLINE int sp_poly_complex_cmp_p(sp_RbVal a, sp_RbVal b) {
    caller that tried them itself goes on here */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
   if (SP_UNLIKELY(sp_poly_complex_cmp_p(a, b))) return sp_poly_complex_cmp(a, b);
+  /* String#<=> of a program object asks the object's <=> the other way (rb_invcmp) */
+  if (SP_UNLIKELY(sp_poly_is_user_obj(b) && sp_rbval_is_string(a))) {
+    sp_bool asked; sp_oint r = sp_poly_str_invcmp(a, b, &asked);
+    if (asked) return r;
+  }
   sp_bool comparable; sp_int cmp = sp_poly_cmp(a, b, &comparable);
   if (comparable) return sp_oint_of(cmp);
   if (a.tag == b.tag &&
@@ -6603,6 +6719,12 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      retrying equality repeats it or bypasses Numeric's identity rule. */
   if (sp_poly_is_user_obj(a) && sp_obj_comparable_hook &&
       sp_obj_comparable_hook(a.cls_id)) return sp_oint_nil();
+  /* two Arrays whose elements sp_poly_arr_cmp found no order for answer nil,
+     as Array#<=> does: their == finds the same NaN equal to itself */
+  if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
+    return sp_oint_nil();
+  /* Module#<=> asks no == of the class, and a number none of a class */
+  if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b) ? sp_oint_of(0) : sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
   if (sp_poly_rb_equal_nan_apart(a, b)) return sp_oint_of(0);
@@ -6616,6 +6738,7 @@ static SP_O0_INLINE sp_oint sp_poly_spaceship(sp_RbVal a, sp_RbVal b) { return s
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_spaceship_v(sp_RbVal a, sp_RbVal b) {
   sp_RbVal u;
   if (sp_poly_user_cmp("<=>", a, b, &u)) return u;
+  if (SP_POLY_INFINITE_CMP_COMPLEX_P(a, b)) return sp_box_int(sp_float_inf_cmp_complex(a.v.f, *(sp_Complex *)b.v.p));
   if (SP_POLY_INFINITE_CMP_P(a, b)) {
     sp_bool asked; sp_oint r = sp_poly_spaceship_infinite(a, b, &asked);
     if (asked) return sp_box_oint(r);
@@ -6853,7 +6976,7 @@ static inline int sp_int_operand_bad(sp_RbVal v, int shift) {
   switch (v.tag) {
     case SP_TAG_NIL: case SP_TAG_BOOL: case SP_TAG_SYM: case SP_TAG_CLASS: return 1;
     case SP_TAG_FLT: return !shift;
-    case SP_TAG_OBJ: return v.cls_id == SP_BUILTIN_STRBUF || sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id);
+    case SP_TAG_OBJ: return v.cls_id == SP_BUILTIN_STRBUF || v.cls_id == SP_BUILTIN_OBJECT || sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id);
     default: return 0;
   }
 }
@@ -6862,9 +6985,7 @@ static inline sp_int sp_poly_bit_operand(sp_RbVal v, int shift) {
   if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
   if (sp_int_operand_bad(v, shift)) sp_int_operand_fail(v, shift);
   if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
-  /* a Bignum shift count saturates (sp_bigint_shift_count) */
-  if (shift && v.tag == SP_TAG_BIGINT && v.v.p) return sp_bigint_shift_count((sp_Bigint *)v.v.p);
-  return sp_poly_to_i(v);
+  return sp_int_operand_rest(v, shift);
 }
 /* An Integer Range's boxed step: a value that is no number (nil, true, a
    Symbol, a String, a container, a Range) is CRuby's coerce TypeError ("nil
@@ -7104,7 +7225,16 @@ static SP_O0_INLINE sp_RbVal sp_box_rat_exact(sp_Bigint *n, sp_Bigint *d) {
 sp_RbVal sp_rat_mod_v(sp_RbVal a, sp_RbVal b, int trunc, sp_RbVal *qout);
 /* (defined with the Range of objects, below) */
 static sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int argc, sp_RbVal a0);
-static SP_O0_INLINE sp_RbVal sp_poly_mod_slow(sp_RbVal a, sp_RbVal b) { /* Two plain Integers first, ahead of every other arm, as add/sub/mul already do (#3984): the Range test before it left the Integer path behind a jump */ if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return sp_box_int(sp_imod(a.v.i, b.v.i)); if (a.tag == SP_TAG_OBJ && a.v.p && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE)) return sp_poly_range_pct(a, b); /* a Range of objects (Dates) steps by its begin's own `+ n`, as its step(n) does */ if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_OBJ_RANGE) return sp_orange_send((sp_ObjRange *)a.v.p, "%", 1, b); if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_pct(a, b); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f)); if (sp_rbval_is_string(a)) return sp_poly_str_mod(a, b); /* a receiver with no % of its own (nil, an Array) is NoMethodError ahead of the Float arm, which converted it (nil % 3.0 answered TypeError) */ if (!sp_poly_is_user_obj(a) && !sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); /* the user-object arm has to come before the float one: a Float on either side otherwise converted the object to a number (0.0) and answered a division by zero where CRuby coerces. */ if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("%", a, b); /* a Rational by a Float is Numeric#% (sp_rat_fmod_f) */ if (b.tag == SP_TAG_FLT && (sp_poly_is_rational(a) || sp_poly_is_brat(a))) return sp_box_float(sp_rat_fmod_f(sp_poly_to_f_with_rational(a), b.v.f)); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(sp_poly_to_f(a), sp_poly_to_f(b))); /* two exact numbers with a Rational: sp_rat_mod_v */ if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) && sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b)) return sp_rat_mod_v(a, b, 0, NULL); if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) return sp_box_rational(sp_rational_mod(sp_poly_as_rational(a), sp_poly_as_rational(b))); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_mod(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); /* the sibling helpers (div_m, remainder, fdiv, divmod) all refuse a non-numeric RECEIVER; `%` did not, so nil/Array/Hash/Symbol/true/false reaching here (a poly-dispatch collision default, or plain `nil % 1`) fell through to sp_poly_to_i below and answered 0 instead of raising the method they lack (#4816). */ if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); return sp_box_int(sp_imod(sp_poly_to_i(a), sp_poly_to_i(b))); }  /* sp_fmod: CRuby divisor-sign result + zero-divisor raise */
+/* A real number's %, modulo, div or divmod given a Complex: CRuby coerces
+   the receiver to a Complex, which has none of them (NoMethodError on the
+   Complex); a Rational's are Numeric's, whose floor of the quotient is the
+   Complex's that is missing */
+static SP_O0_INLINE void sp_poly_complex_divisor(sp_RbVal a, sp_RbVal b, const char *name) {
+  if (SP_UNLIKELY(b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_COMPLEX && b.v.p &&
+                  (sp_poly_numeric_p(a) || sp_poly_is_rat_kind(a))))
+    sp_raise_poly_nomethod(sp_poly_is_rat_kind(a) ? "floor" : name, b);
+}
+static SP_O0_INLINE sp_RbVal sp_poly_mod_slow(sp_RbVal a, sp_RbVal b) { /* Two plain Integers first, ahead of every other arm, as add/sub/mul already do (#3984): the Range test before it left the Integer path behind a jump */ if (SP_LIKELY(a.tag == SP_TAG_INT && b.tag == SP_TAG_INT)) return sp_box_int(sp_imod(a.v.i, b.v.i)); if (a.tag == SP_TAG_OBJ && a.v.p && (a.cls_id == SP_BUILTIN_RANGE || a.cls_id == SP_BUILTIN_FLOAT_RANGE)) return sp_poly_range_pct(a, b); /* a Range of objects (Dates) steps by its begin's own `+ n`, as its step(n) does */ if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_OBJ_RANGE) return sp_orange_send((sp_ObjRange *)a.v.p, "%", 1, b); if (a.tag == SP_TAG_OBJ && a.v.p && a.cls_id == SP_BUILTIN_STR_RANGE) return sp_poly_srange_pct(a, b); if (a.tag == SP_TAG_FLT && b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(a.v.f, b.v.f)); if (sp_rbval_is_string(a)) return sp_poly_str_mod(a, b); /* a receiver with no % of its own (nil, an Array) is NoMethodError ahead of the Float arm, which converted it (nil % 3.0 answered TypeError) */ if (!sp_poly_is_user_obj(a) && !sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); sp_poly_complex_divisor(a, b, "%"); /* the user-object arm has to come before the float one: a Float on either side otherwise converted the object to a number (0.0) and answered a division by zero where CRuby coerces. */ if (sp_poly_is_user_obj(a) || sp_poly_is_user_obj(b)) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_numeric_p(a) && (b.tag == SP_TAG_NIL || b.tag == SP_TAG_BOOL))) return sp_poly_binop_bad("%", a, b); if (SP_UNLIKELY(sp_poly_tower_mismatch(a, b))) return sp_poly_binop_bad("%", a, b); /* a Rational by a Float is Numeric#% (sp_rat_fmod_f) */ if (b.tag == SP_TAG_FLT && (sp_poly_is_rational(a) || sp_poly_is_brat(a))) return sp_box_float(sp_rat_fmod_f(sp_poly_to_f_with_rational(a), b.v.f)); if (a.tag == SP_TAG_FLT || b.tag == SP_TAG_FLT) return sp_box_float(sp_fmod(sp_poly_to_f(a), sp_poly_to_f(b))); /* two exact numbers with a Rational: sp_rat_mod_v */ if ((sp_poly_is_rat_kind(a) || sp_poly_is_rat_kind(b)) && sp_poly_is_exact_num(a) && sp_poly_is_exact_num(b)) return sp_rat_mod_v(a, b, 0, NULL); if (sp_poly_is_rational(a) || sp_poly_is_rational(b)) return sp_box_rational(sp_rational_mod(sp_poly_as_rational(a), sp_poly_as_rational(b))); if ((a.tag == SP_TAG_BIGINT || b.tag == SP_TAG_BIGINT)) return sp_box_bigint(sp_bigint_mod(sp_poly_as_bigint(a), sp_poly_as_bigint(b))); /* the sibling helpers (div_m, remainder, fdiv, divmod) all refuse a non-numeric RECEIVER; `%` did not, so nil/Array/Hash/Symbol/true/false reaching here (a poly-dispatch collision default, or plain `nil % 1`) fell through to sp_poly_to_i below and answered 0 instead of raising the method they lack (#4816). */ if (!sp_poly_numeric_p(a) && !sp_poly_is_rational(a) && !sp_poly_is_brat(a)) sp_raise_poly_nomethod("%", a); return sp_box_int(sp_imod(sp_poly_to_i(a), sp_poly_to_i(b))); }  /* sp_fmod: CRuby divisor-sign result + zero-divisor raise */
 /* Numeric#modulo: same computation as `%`, but a receiver with no such
    method spells the message with "modulo" (CRuby distinguishes the two
    call syntaxes) and, unlike `%`, a String has no modulo method at all
@@ -7171,6 +7301,9 @@ static SP_O0_INLINE sp_float sp_poly_float_operand(sp_RbVal v) {
    divisor scaled to 64 (both shifts floor, as Ruby's >>), converted with
    one rounding. */
 sp_float sp_bigint_fdiv(sp_Bigint *x, sp_Bigint *y);
+/* Rational#fdiv by a Rational or an Integer: the exact quotient as a Float
+   (nurat_fdiv), rounded once; a zero divisor divides by 0.0 */
+sp_float sp_rational_fdiv_q(sp_Rational a, sp_Rational b);
 sp_float sp_poly_fdiv(sp_RbVal a, sp_RbVal b);
 
 /* Boxed fdiv: Complex#fdiv returns Complex (real divisor via sp_complex_div_real,
@@ -7513,9 +7646,12 @@ static inline const char *sp_str_uplus(const char *s) {
 }
 /* +v on a boxed value: the same for a String, whether it is boxed as a
    plain value or as a shared handle; anything else is itself */
+sp_RbVal sp_poly_uplus_copy(sp_RbVal v);
 static SP_O0_INLINE sp_RbVal sp_poly_uplus(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STRBUF && v.v.p) {
     sp_String *h = (sp_String *)v.v.p;
+    /* (a frozen one's copy keeps a String subclass's class) */
+    if (SP_UNLIKELY(sp_String_is_frozen(h))) return sp_poly_uplus_copy(v);
     sp_String *n = sp_String_uplus(h);
     return n == h ? v : sp_box_obj((void *)n, SP_BUILTIN_STRBUF);
   }
@@ -8667,6 +8803,8 @@ const char *sp_PolyArray_sum_str(sp_PolyArray *a, const char *init);
 /* Bignum#downto(hi)/#upto(hi) materialized: a poly array of Bignums from `lo`
    to `hi` inclusive (descending for downto, ascending for upto) (#2305). */
 sp_PolyArray *sp_bigint_range_array(sp_Bigint *lo, sp_Bigint *hi, int up);
+sp_PolyArray *sp_bigint_walk_array(sp_Bigint *from, sp_RbVal lim, int up);
+sp_int sp_bigint_walk_from(sp_Bigint *from, sp_RbVal lim, int up, sp_int *last, int *where);
 /* Array#sum with an Array initial value over an array of arrays: one-level
    concatenation into a fresh poly array ([[1],[2]].sum([]) == [1, 2]). */
 sp_PolyArray *sp_PolyArray_sum_concat(sp_PolyArray *a, sp_RbVal init);
@@ -9525,6 +9663,13 @@ sp_String *sp_io_pread_buffer(sp_File *f, sp_int length, sp_int offset,
    returned by #to_str. EOF clears it and would-block leaves it alone. */
 sp_String *sp_io_read_nonblock_buffer(sp_File *f, sp_int n, sp_RbVal buffer,
                                              const sp_RbVal *exception, sp_bool *eof);
+/* recvfrom_nonblock(*a, exception: exc) of a Socket or a UDPSocket */
+sp_RbVal sp_sock_recvfrom_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
+/* recvmsg(*a, scm_rights: rights), sendmsg(*a) and their _nonblock forms */
+sp_RbVal sp_sock_recvmsg_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights);
+sp_RbVal sp_sock_recvmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal rights, sp_RbVal exc, sp_bool *wait);
+sp_int sp_sock_sendmsg_args(sp_File *f, sp_PolyArray *a);
+sp_int sp_sock_sendmsg_nb_args(sp_File *f, sp_PolyArray *a, sp_RbVal exc, sp_bool *wait);
 /* The same through a receiver that is no variable -- an element read, a Hash
    value: a shared handle absorbs the new contents and every alias observes
    the change; a plain string box has nowhere to send them, and the call
@@ -10139,7 +10284,8 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVal key, int has_dflt, sp_RbVal dflt) {
   SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(dflt);
   sp_sym k = sp_thread_local_key(key);
-  if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
+  sp_RbVal held;
+  if (sp_Thread_tls_find(t, k, &held)) return held;
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
   sp_raise_key_not_found_whole(key);
@@ -10201,6 +10347,13 @@ static inline int sp_poly_freeze_own_p(sp_RbVal v) {
   return sp_rbval_is_string(v) || v.tag == SP_TAG_CLASS ||
          (v.tag == SP_TAG_OBJ && (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_hash_kind(v.cls_id) || v.cls_id == SP_BUILTIN_QUEUE));
 }
+/* clone's freeze: value as sp_poly_clone_freeze takes it */
+static inline int sp_clone_freeze_kw(sp_RbVal f) {
+  if (f.tag == SP_TAG_NIL) return -1;
+  if (f.tag != SP_TAG_BOOL)
+    sp_raise_cls("ArgumentError", sp_sprintf("unexpected value for freeze: %s", sp_poly_class_name(f)));
+  return sp_poly_truthy(f) ? 1 : 0;
+}
 static inline sp_RbVal sp_poly_clone_freeze(sp_RbVal v, int fz) {
   int immutable = v.tag != SP_TAG_OBJ && v.tag != SP_TAG_CLASS;
   if (immutable) {
@@ -10233,8 +10386,11 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
-       mark, and frozen already, as the typed Regexp#frozen? answers) */
-    if (v.cls_id == SP_BUILTIN_REGEX) return v;
+       mark: its own field says so) */
+    if (v.cls_id == SP_BUILTIN_REGEX) { sp_re_freeze((mrb_regexp_pattern *)v.v.p); return v; }
+    /* (a foreign pointer is C's own memory, with no header either) */
+    if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
+    if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
     sp_gc_freeze(v.v.p);
     /* the array mutators test the array's own field, not the header bit, so
        a boxed array frozen here went on taking pushes (found under #4486) */
@@ -10257,13 +10413,16 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.v.p) switch (v.cls_id) {
     case SP_BUILTIN_RANGE: case SP_BUILTIN_FLOAT_RANGE: case SP_BUILTIN_STR_RANGE:
       return sp_range_frozen(v);
+    case SP_BUILTIN_TIME_RANGE: return TRUE;
+    case SP_BUILTIN_OBJ_RANGE: return !((sp_ObjRange *)v.v.p)->unfrozen || sp_gc_is_frozen(v.v.p);
   }
 
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
-  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): its own field, as the typed Regexp#frozen? */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return sp_re_frozen((const mrb_regexp_pattern *)v.v.p);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
   /* a Proc frozen through its typed receiver sets its own field, not the
@@ -10523,6 +10682,12 @@ static int (*sp_cmeth_eqq_hook)(sp_RbVal, sp_Class, sp_RbVal *) = NULL;
 sp_bool sp_poly_kind_of_builtin(sp_RbVal v, const char *cn);
 /* the gap test of a call no arm was written for (sp_poly_cold.c) */
 sp_RbVal sp_poly_gap_check(sp_RbVal v, const char *cls, const char *nm, int argc);
+/* Is v of one of the kinds given as bits: its tag's in `tags` (SP_TAG_OBJ's for an instance of a program class), a
+   builtin object's -cls_id in `kinds`? */
+static SP_INLINE SP_UNUSED sp_bool sp_poly_kind_in(sp_RbVal v, unsigned tags, unsigned long long kinds) {
+  if (v.tag != SP_TAG_OBJ || v.cls_id >= 0) return (tags >> v.tag) & 1;
+  return v.cls_id > -64 && ((kinds >> -v.cls_id) & 1);
+}
 /* is_a?/instance_of? for a poly value against a RUNTIME class value `cls` (a
    method param or other non-literal). The class's name drives the check: exact
    name match for instance_of? (and same-class is_a?), plus the builtin-ancestry
@@ -11017,9 +11182,15 @@ static SP_O0_INLINE const char *sp_cvar_name_check(sp_RbVal value, sp_RbVal klas
   const char *name = sp_poly_to_name(value);
   SP_GC_ROOT_STR(name);
   if (name[0] != '@' || name[1] != '@' || !sp_sym_plain_name_p(name + 2, FALSE) ||
-      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name))
-    sp_raise_cls("NameError", (sp_exc_stage_recv(klass), sp_exc_stage_name(name),
-                               sp_sprintf("'%s' is not allowed as a class variable name", name)));
+      sp_str_byte_len(name) != strlen(name) || !sp_str_valid_encoding(name)) {
+    /* (concatenated: a name's NUL is part of the message) */
+    const char *msg = sp_str_concat(sp_str_concat(&("\xff" "'")[1], name),
+                                    &("\xff" "' is not allowed as a class variable name")[1]);
+    SP_GC_ROOT_STR(msg);
+    sp_exc_stage_recv(klass);
+    if (value.tag == SP_TAG_SYM) sp_exc_stage_name(name); else sp_exc_stage_name_str(name);
+    sp_raise_cls("NameError", sp_exc_msg_given(msg));
+  }
   return name;
 }
 /* The member of the `n` a Struct constructor's keyword key that is not a
@@ -11109,9 +11280,13 @@ static SP_O0_INLINE sp_RbVal sp_poly_to_a_m(sp_RbVal v) { v = sp_arr_res(v);
 sp_Time sp_timev_at_args(sp_RbVal args);
 /* Time.at(v) with v boxed: an Integer or a Rational read exactly (sp_poly_cold.c) */
 sp_Time sp_timev_at_sec(sp_RbVal sec);
+sp_RbVal sp_time_num_v(sp_RbVal v);   /* sp_poly_cold.c: an object as the number of seconds a Time takes */
+sp_Time sp_timev_shift_obj(sp_Time t, sp_RbVal offset, int neg);
 static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_at_poly(sp_RbVal sec) { return sp_time_ref(sp_timev_at_sec(sec)); }
 static sp_Time *sp_time_at_args(sp_RbVal args) SP_UNUSED;
 static SP_O0_INLINE sp_Time *sp_time_at_args(sp_RbVal args) { return sp_time_ref(sp_timev_at_args(args)); }
+/* Time.at(*args, **kw) with its keywords boxed (sp_poly_cold.c) */
+sp_Time *sp_time_at_args_kw(sp_RbVal args, sp_RbVal kw);
 sp_RbVal sp_poly_to_h_m(sp_RbVal v);
 /* Hash[*args]: the splatted list is Hash[]'s argument list. One argument is
    a Hash (copied) or a list of pairs; an even count alternates keys and
@@ -11812,7 +11987,7 @@ sp_RbVal sp_poly_thread_status(sp_RbVal v);
    compares, anything else is Comparable's failure (#4465). */
 static SP_O0_INLINE int sp_polyv_time_cmp_arg(sp_Time a, sp_RbVal b) {
   if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_TIME && b.v.p) return sp_timev_cmp(a, *(sp_Time *)b.v.p);
-  sp_raise_cls("ArgumentError", "comparison of Time with an incompatible value failed");
+  sp_raise_cls("ArgumentError", sp_sprintf("comparison of Time with %s failed", sp_cmperr_desc(b)));
   return 0;
 }
 static int sp_poly_time_cmp_arg(const sp_Time *a, sp_RbVal b) SP_UNUSED;
@@ -13472,9 +13647,11 @@ sp_PolyArray *sp_addrinfo_getaddrinfo(const char *host, sp_int port, sp_RbVal fa
                                       sp_RbVal flags);
 /* Socket.const_defined?(name, inherit) of a run-time name (lib/sp_io.c) */
 sp_bool sp_sock_const_defined_val(sp_RbVal name, sp_bool inherit);
-/* Socket.getservbyname / Socket.gethostbyname (lib/sp_io.c) */
+/* Socket.getservbyname, Socket.gethostbyname (TCPSocket's with text) and
+   Socket.gethostbyaddr (lib/sp_io.c) */
 sp_int sp_sock_getservbyname(const char *service, const char *proto);
-sp_PolyArray *sp_sock_gethostbyname(const char *host);
+sp_PolyArray *sp_sock_gethostbyname(sp_RbVal host, sp_bool text);
+sp_PolyArray *sp_sock_gethostbyaddr(sp_RbVal addr, sp_RbVal family);
 /* a port given as an Integer, a numeric String or a service name (lib/sp_io.c) */
 sp_int sp_sock_port_arg(sp_RbVal v);
 sp_int sp_sock_port_arg_st(sp_RbVal v, sp_int socktype);
@@ -13923,6 +14100,7 @@ sp_PolyArray *sp_orange_take(const sp_ObjRange *r, sp_int n);
 sp_ObjRange *sp_orange_new_typed(sp_RbVal f, sp_RbVal l, sp_int x);
 sp_bool sp_orange_cover(const sp_ObjRange *r, sp_RbVal v);
 sp_bool sp_orange_eq(const sp_ObjRange *a, const sp_ObjRange *b);
+sp_bool sp_orange_eql(const sp_ObjRange *a, const sp_ObjRange *b);
 sp_int sp_orange_hash(const sp_ObjRange *r);
 /* a when arm: a variable holding nil matches nil, and Range#=== takes no Range */
 sp_bool sp_orange_case_eq(const sp_ObjRange *r, sp_RbVal v);
@@ -13953,6 +14131,7 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr);
 /* a blockless each, each_entry or reverse_each on a boxed receiver, with
    no size over a String Range or one of the program's objects (sp_poly_cold.c) */
 sp_Enumerator *sp_poly_each_enum(sp_RbVal v, const char *m);
+sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m);
 /* ...and on a Range of the program's objects, an endless one walked lazily
    by succ (sp_poly_cold.c) */
 sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m);
@@ -14015,7 +14194,8 @@ static SP_O0_INLINE sp_RbVal sp_orange_send(sp_ObjRange *r, const char *n, int a
     if (!strcmp(n, "==="))
       return sp_box_bool(!(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE) && sp_orange_cover(r, a0));
     if (!strcmp(n, "==") || !strcmp(n, "eql?"))
-      return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE && sp_orange_eq(r, (sp_ObjRange *)a0.v.p));
+      return sp_box_bool(a0.tag == SP_TAG_OBJ && a0.cls_id == SP_BUILTIN_OBJ_RANGE &&
+                         (n[0] == 'e' ? sp_orange_eql : sp_orange_eq)(r, (sp_ObjRange *)a0.v.p));
     if (!strcmp(n, "overlap?")) return sp_box_bool(sp_orange_overlap_v(sp_box_obj(r, SP_BUILTIN_OBJ_RANGE), a0));
     if (!strcmp(n, "first")) return sp_box_poly_array(sp_orange_first_n(r, sp_poly_to_i(a0)));
     /* step(n) and %(n) without a block: the members from the begin by `+ n`
@@ -14354,6 +14534,10 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
 sp_Enumerator *sp_enum_as_gen(sp_Enumerator *e);
 /* the call a generator stands for, for its #inspect (sp_Enumerator.insp_meth) */
 sp_Enumerator *sp_enum_set_insp(sp_Enumerator *e, sp_RbVal src, const char *meth, sp_int nargs, sp_RbVal arg);
+int sp_poly_no_pattern(sp_RbVal pat);
+const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
+extern int sp_array_own_to_int;
+sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/
@@ -14497,6 +14681,8 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr);
    sources in order; the chain holds every source's items, each read as
    #to_a reads it, and reports as Enumerator::Chain. */
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources);
+sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);
+extern int sp_chain_own_size;
 /* What a block of map and its kin binds from one step of an Enumerator,
    given as the item its materialized form holds: `pair` is the Enumerator's
    yields_pair, which says which items pack the values of a step that
@@ -14608,6 +14794,9 @@ sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args);
    else materializes as sp_poly_to_a_call does, and to_ary is Array's alone. */
 /* The key and value of a to_h block's answer, which must be a pair */
 void sp_to_h_pair(sp_RbVal p, sp_RbVal *k, sp_RbVal *v);
+/* ...its checks alone, on one answer of an Enumerable#to_h block as the
+   walk takes it */
+void sp_to_h_pair_chk(sp_RbVal p);
 /* The Array an array pattern matches, out of a #deconstruct answer that may
    be none: CRuby's TypeError for anything but an Array */
 sp_RbVal sp_pm_check_deconstruct_keys(sp_RbVal v);
@@ -14641,6 +14830,9 @@ sp_Enumerator *sp_poly_cycle_n(sp_RbVal v, sp_int n);
 /* blockless cycle with no count on a boxed receiver: the endless
    Enumerator over the same items. */
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
+/* An argument of Enumerator::Lazy#zip walked as it is read: anything with
+   an #each (sp_poly_lazy_src), and CRuby's TypeError for anything else */
+sp_Enumerator *sp_lazy_zip_src(sp_RbVal v);
 sp_Enumerator *sp_Enumerator_cycle_gen(sp_Enumerator *e);
 sp_Enumerator *sp_poly_cycle(sp_RbVal v);
 /* A boxed value against an Integer range: a Float compares as a Float, a
@@ -14751,6 +14943,9 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pa
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *cur = sp_PolyArray_new(); SP_GC_ROOT(cur);
+  /* (the match of a Method is the Enumerator's) */
+  sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+  if (sp_re_track_last && pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_METHOD) sp_re_frame_push(&rf); else rf.kind = 2;
   sp_int len = items ? items->len : 0;
   for (sp_int i = 0; i < len; i++) {
     sp_RbVal e = items->data[i];
@@ -14832,6 +15027,7 @@ void sp_string_line_begin(sp_StringLineWalk *walk, sp_RbVal receiver, sp_RbVal s
 sp_String *sp_string_line_step(sp_StringLineWalk *walk);
 sp_Enumerator *sp_io_each_enumerator(sp_File *io, const char *meth);
 sp_Enumerator *sp_io_line_enumerator(sp_File *io, const char *sep, sp_bool chomp);
+sp_Enumerator *sp_io_line_enumerator_lim(sp_File *io, const char *sep, sp_int limit, sp_bool chomp);
 /* A boxed IO for the each_byte / each_char block walks, or NULL for
    another receiver; a stat rides in the same boxed handle and raises
    NoMethodError. */
@@ -14871,10 +15067,6 @@ sp_Enumerator *sp_enum_product_new(sp_PolyArray *factors);
    `unknown keywords: :k, "s"`, each key inspected, once the arguments are
    evaluated. An empty `**{}` passes nothing. */
 void sp_enum_product_kw_check(sp_RbVal kw);
-/* Regexp.new's keywords, once the arguments are evaluated: `timeout:` is
-   ignored, as the engine has no match timeout, and another key raises CRuby's
-   ArgumentError */
-void sp_re_new_kw_check(sp_RbVal kw);
 sp_RbVal sp_enum_next_item(sp_Enumerator *e);
 sp_RbVal sp_enum_peek_item(sp_Enumerator *e);
 sp_RbVal sp_enum_feed_value(sp_Enumerator *e, sp_RbVal v);
@@ -15868,6 +16060,12 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
 sp_RbVal sp_poly_transform_keys_mapping(sp_RbVal recv, sp_RbVal arg, sp_Proc *blk);
 
 static SP_O0_INLINE sp_RbVal sp_poly_enum_proc(sp_RbVal recv, int op, sp_Proc *blk) {
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->first.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of beginless range");
+  if (op == SP_PENUM_MIN && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_OBJ_RANGE && recv.v.p &&
+      ((sp_ObjRange *)recv.v.p)->last.tag == SP_TAG_NIL)
+    sp_raise_cls("RangeError", "cannot get the minimum of endless range with custom comparison method");
   return sp_poly_enum_proc_add(recv, op, blk, sp_poly_add);
 }
 /* The walk of a Struct's members, each read at its turn. select and filter
@@ -16131,6 +16329,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   _sp_proc_kwpos = kwpos;
   sp_BoundMethod *mt = sp_method_proc_thunk_of((sp_Proc *)v.v.p);
   if (mt) {
+    /* (a Method's proc keeps what it matches from its caller) */
+    sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+    if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
     _sp_proc_blk = NULL;
     ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
   }
@@ -16175,8 +16376,11 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, con
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     if (v.cls_id == SP_BUILTIN_METHOD) sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, blk);
-    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p))
+    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p)) {
+      sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+      if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
       sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
+    }
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
     return _sp_proc_poly_ret;
   }
@@ -16485,6 +16689,11 @@ static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_add_boxed(sp_Time *t, sp_RbVal of
   SP_GC_ROOT_RBVAL(offset);
   sp_RbVal boxed = sp_box_time(t);
   return sp_poly_as_time_chk(sp_poly_add(boxed, offset));
+}
+
+/* t + an object of the program's as a number of seconds, or t - it */
+static SP_O0_INLINE SP_UNUSED sp_Time *sp_time_shift_obj(sp_Time *t, sp_RbVal offset, int neg) {
+  return sp_time_ref(sp_timev_shift_obj(*t, offset, neg));
 }
 
 static SP_O0_INLINE SP_UNUSED sp_mutex *sp_monitor_check(sp_mutex *m, const char *name) {

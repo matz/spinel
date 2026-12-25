@@ -265,6 +265,8 @@ static void refl_cmethod_cand_note(void *ud, const char *nm, int vis) {
   /* (a name only defs that never run define, `def make = (def K.v = 1)` with make never called: no cell of it
      says it is live, and the list shows it nowhere) */
   if (cplan_cmethod_never_defined(n->c, n->cls, n->own, nm) || refl_metaclass_copy(n->c, n->cls, nm)) return;
+  /* (a module's alias bound to the class's copy is no method of its own) */
+  if (n->own && cplan_module_alias_bound(n->c, n->cls, nm)) return;
   if (n->r->at) vis = cplan_cmethod_list_vis(n->c, n->r->at - 1, n->r->at_cls, nm, vis);
   refl_cand_note(ud, nm, vis);
 }

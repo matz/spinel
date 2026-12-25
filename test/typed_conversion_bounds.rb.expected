@@ -1,0 +1,36 @@
+ArgumentError: comparison of ToStr with String failed
+#<ToStr:X>
+ArgumentError: comparison of ToStr with String failed
+"hello"
+TypeError: class or module required
+TypeError: class or module required
+TypeError: class or module required
+true
+[[5, 2], [6, 3]]
+TypeError: 0 can't be coerced into ToInt
+ArgumentError: comparison of Integer with ToInt failed
+ArgumentError: comparison of Integer with ToInt failed
+TypeError: wrong argument type nil (expected Range)
+TypeError: wrong argument type Integer (expected Range)
+TypeError: wrong argument type Symbol (expected Range)
+TypeError: wrong argument type String (expected Range)
+TypeError: wrong argument type nil (expected Range)
+5
+TypeError: ToInt can't be coerced into Integer
+3.0
+[0, 0, 1, 1]
+TypeError: no implicit conversion of Object into Integer
+TypeError: no implicit conversion of nil into String
+TypeError: no implicit conversion of Integer into String
+TypeError: no implicit conversion of Symbol into String
+nil
+2
+nil
+false
+TypeError: wrong argument type ToInt (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)
+TypeError: wrong argument type NoStr (expected Regexp)

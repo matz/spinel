@@ -1,0 +1,3 @@
+[NoMethodError, "undefined method 'pw' for an instance of Object"]
+[NoMethodError, "undefined method 'pw' for an instance of Integer"]
+[[NoMethodError, "undefined method 'pw' for an instance of Object"], [NoMethodError, "undefined method 'pw' for an instance of Integer"]]

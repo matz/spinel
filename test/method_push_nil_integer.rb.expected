@@ -1,0 +1,15 @@
+[1, nil]
+[1, nil, 5, nil, 2, 3, nil, nil]
+nil
+5
+nil
+[nil, nil, 5, nil, 2, 3, nil, nil]
+nil
+nil
+[nil, nil, 5, nil, 2, 3, nil, nil]
+TypeError
+"no implicit conversion from nil to integer"
+TypeError
+"no implicit conversion from nil to integer"
+["a"]
+FrozenError

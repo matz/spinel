@@ -9,6 +9,8 @@
    runtime calls, from a boxed receiver. A wait of the runtime (accept)
    gives the walker lock up for its time, as a read does. */
 
+#include <netdb.h>
+
 #define FX_IS(s) (!strcmp(name, (s)))
 
 /* The kind of sp_sock_for_fd for a class name: 0 for Socket. */
@@ -99,14 +101,41 @@ static int fx_sock_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!strcmp(cn, "Socket")) {
     /* Socket.getaddrinfo(host, port[, family[, socktype]]): the family and
        the socket type as an Integer, a String or a Symbol, or nil for any */
-    if (FX_IS("getaddrinfo") && argc >= 2 && argc <= 4) {
+    if (FX_IS("getaddrinfo") && argc >= 2 && argc <= 7) {
       const char *host = argv[0].tag == SP_TAG_NIL ? NULL : sp_poly_arg_str_chk(argv[0]);
       SP_GC_ROOT_STR(host);
       sp_int port = argv[1].tag == SP_TAG_NIL ? 0 : sp_poly_arg_int_chk(argv[1]);
       sp_int fam = argc > 2 && argv[2].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[2], 1) : 0;
       sp_int st = argc > 3 && argv[3].tag != SP_TAG_NIL ? sp_sock_addrinfo_hint(argv[3], 0) : 0;
       sp_PolyArray *a;
-      FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st), SP_GC_ROOT(a));
+      /* AI_PASSIVE with no host: the wildcard addresses, not the loopback ones */
+      sp_int flags = argc > 5 && argv[5].tag != SP_TAG_NIL ? sp_poly_arg_int_chk(argv[5]) : 0;
+      /* CRuby takes an Integer or nil for the protocol */
+      if (argc > 4 && argv[4].tag != SP_TAG_NIL) (void)sp_poly_arg_int_chk(argv[4]);
+      int rl = argc > 6 ? sp_sock_rl_flag(argv[6]) : -1;
+      /* the platform may refuse a canonical name of no host */
+      if (!host && (flags & sp_sock_const("AI_CANONNAME"))) {
+        struct addrinfo hints = { .ai_family = (int)fam, .ai_socktype = (int)st, .ai_flags = (int)flags };
+        struct addrinfo *res = NULL;
+        char service[24];
+        snprintf(service, sizeof service, "%lld", (long long)port);
+        int rc = getaddrinfo(NULL, service, &hints, &res);
+        if (rc != 0) sp_raise_resolution_error(rc, sp_sprintf("getaddrinfo: %s", gai_strerror(rc)));
+        freeaddrinfo(res);
+      }
+      if (!host && (flags & sp_sock_const("AI_PASSIVE"))) {
+        sp_int v6 = sp_sock_const("AF_INET6");
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(fam == v6 ? "::" : "0.0.0.0", port, fam, st, rl), SP_GC_ROOT(a));
+        if (fam == 0) {
+          SP_GC_ROOT(a);
+          sp_PolyArray *b;
+          FX_UNLOCKED_ROOT(b = sp_sock_getaddrinfo("::", port, v6, st, rl), SP_GC_ROOT(b));
+          SP_GC_ROOT(b);
+          for (sp_int i = 0; i < b->len; i++) sp_PolyArray_push(a, sp_PolyArray_get(b, i));
+        }
+      } else {
+        FX_UNLOCKED_ROOT(a = sp_sock_getaddrinfo(host, port, fam, st, rl), SP_GC_ROOT(a));
+      }
       *out = sp_box_poly_array(a);
       return 1;
     }
@@ -343,7 +372,8 @@ static void fx_sock_init(void) {
     "SO_DONTROUTE", "SO_ACCEPTCONN",
     "TCP_NODELAY", "TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL", "TCP_KEEPCNT", "TCP_MAXSEG",
     "MSG_PEEK", "MSG_WAITALL", "MSG_DONTROUTE", "MSG_OOB", "SOMAXCONN",
-    "SHUT_RD", "SHUT_WR", "SHUT_RDWR", NULL };
+    "SHUT_RD", "SHUT_WR", "SHUT_RDWR",
+    "AI_PASSIVE", "AI_CANONNAME", "AI_NUMERICHOST", "AI_NUMERICSERV", NULL };
   FxClass *sock = fx_builtin("Socket");
   for (int i = 0; names[i]; i++) {
     sp_int v = sp_sock_const(names[i]);

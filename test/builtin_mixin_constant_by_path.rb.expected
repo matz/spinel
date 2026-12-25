@@ -1,0 +1,18 @@
+9
+3
+:hi
+9
+"deep"
+[1, 2]
+:front
+true
+"/"
+File::Stat
+3
+"own"
+[1, 2]
+10
+9
+"constant"
+nil
+uninitialized constant Hash::W

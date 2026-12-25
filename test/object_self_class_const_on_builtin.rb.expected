@@ -1,0 +1,42 @@
+NameError
+"uninitialized constant String::String"
+:String
+String
+NameError
+"uninitialized constant Array::Zed"
+:Zed
+Array
+NameError
+"uninitialized constant Integer::Zed"
+:Zed
+Integer
+NameError
+"uninitialized constant Symbol::Zed"
+:Zed
+Symbol
+NameError
+"uninitialized constant Float::Zed"
+:Zed
+Float
+NameError
+"uninitialized constant NilClass::Zed"
+:Zed
+NilClass
+NameError
+"uninitialized constant Hash::Zed"
+:Zed
+Hash
+NameError
+"uninitialized constant Range::Zed"
+:Zed
+Range
+NameError
+"uninitialized constant TrueClass::Zed"
+:Zed
+TrueClass
+nil
+nil
+nil
+"constant"
+"constant"
+"constant"

@@ -41,6 +41,11 @@ typedef struct sp_mar_buf_s {
   sp_mar_wsym *wsyms; size_t nws, cws;
   char *sym_pool; size_t sym_pool_len, sym_pool_cap;
   int e_sym_id_plus1;  /* cached symbol-link id + 1 for "E" (0 = not yet written) */
+  /* the values written so far, kept until the dump ends: the link table knows
+     an object by its address, which a freed one would pass on */
+  sp_RbVal *kept; size_t nk, ck;
+  sp_RbVal kept0[6];           /* the first of them: a small dump allocates no more */
+  struct sp_mar_buf_s *prev;   /* the writers at work (sp_marshal_mark_active) */
 } sp_mar_buf;
 void sp_mar_b(sp_mar_buf *b, unsigned char c);
 void sp_mar_sym(sp_mar_buf *b, const char *name);
@@ -121,5 +126,5 @@ void *sp_mar_memo_get(sp_RbVal v, int kind);
    holds it), and answers it */
 typedef sp_RbVal (*sp_mar_boxfn)(void *, const uint8_t *);
 void *sp_mar_memo_put(sp_RbVal v, int kind, sp_mar_boxfn bx, void *dst);
-void sp_marshal_mark_active(void);   /* mark the in-flight load tables (lib/sp_marshal.c) */
+void sp_marshal_mark_active(void);   /* mark the tables of the loads and dumps at work (lib/sp_marshal.c) */
 #endif /* SP_MARSHAL_H */

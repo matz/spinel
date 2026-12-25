@@ -8402,6 +8402,8 @@ void emit_str_pattern_expr(Compiler *c, int node, Buf *b) {
 int obj_tree_has_to_str(Compiler *c, int node, TyKind t) {
   if (!ty_is_object(t)) return 0;
   int cid = ty_object_class(t);
+  /* (a String subclass's instance is one) */
+  if (c->classes[cid].ary_root > 0 && c->classes[cid].ary_str) return 1;
   /* (one of a reopened Object, or of the top level, is every object's) */
   if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, "to_str") >= 0) return 1;
   for (int i = 0; i < c->nclasses; i++) {

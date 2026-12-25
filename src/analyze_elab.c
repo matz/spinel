@@ -158,6 +158,7 @@ typedef struct LrSlotPoint { int region, sure, any, next; } LrSlotPoint;
 struct LoadRecord {
   unsigned char *definer;   /* per def node, lr_def_no_definer's answer + 1 (0: not asked) */
   int cdefiner;
+  signed char const_set_any;   /* an_const_set_any, asked once: 1 yes, -1 no */
   LrStmt *st; int nst, cst;  /* the walked statements, in the order they run: seq is the index */
   int *at;                   /* [n] each node's statement; -1 under no file's root */
   int *lastin, nlastin;      /* [nlastin] by a statement list's node: the last statement the walk recorded in it, -1 for none
@@ -9464,21 +9465,99 @@ int elab_class_remove_builtin(Compiler *c, int node, int cls) {
    singleton methods. nested: a form the statement holds in its parts
    (lr_nested_part), whose own call the form's answers (lr_form_runs, an opaque
    call) are not asked of. */
-/* Does a mixin call name a class where a module is expected (`include K`,
-   `extend String`): one of the program's, a builtin one the program reopens,
-   or a builtin class by name? CRuby checks every argument before mixing any
-   in, so the statement raises TypeError and brings nothing. */
-static int lr_mix_names_class(Compiler *c, const int *av, int ac) {
+/* See analyze.h. */
+const char *elab_literal_class(const NodeTable *nt, int v, int own_freeze) {
+  v = nt_paren_single(nt, v);
+  while (!own_freeze && v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_name_is(nt, v, SYM_FREEZE) && nt_ref(nt, v, "receiver") >= 0 &&
+         nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0) v = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+  switch (v < 0 ? NK_NONE : nt_kind(nt, v)) {
+  case NK_IntegerNode: return "Integer";
+  case NK_FloatNode: return "Float";
+  case NK_RationalNode: return "Rational";
+  case NK_ImaginaryNode: return "Complex";
+  case NK_StringNode: case NK_InterpolatedStringNode: return "String";
+  case NK_SymbolNode: case NK_InterpolatedSymbolNode: return "Symbol";
+  case NK_ArrayNode: return "Array";
+  case NK_HashNode: return "Hash";
+  case NK_RangeNode: return "Range";
+  case NK_RegularExpressionNode: case NK_InterpolatedRegularExpressionNode: return "Regexp";
+  case NK_LambdaNode: return "Proc";
+  case NK_NilNode: return "nil";     /* (CRuby names these three as they are written) */
+  case NK_TrueNode: return "true";
+  case NK_FalseNode: return "false";
+  default: return NULL;
+  }
+}
+/* ...and of the value a constant holds, where its one write the lookup finds is of such a value or of another
+   constant that holds one; NULL for any other. */
+static const char *lr_const_value_class(Compiler *c, int node, int depth);
+static const char *lr_value_class(Compiler *c, int v, int depth) {
+  if (v < 0 || depth > 8) return NULL;
+  v = nt_paren_single(c->nt, v);
+  if (v < 0) return NULL;
+  if (nt_is_const_ref_kind(nt_kind(c->nt, v))) return lr_const_value_class(c, v, depth + 1);
+  return elab_literal_class(c->nt, v, nt_kind(c->nt, v) == NK_CallNode && an_user_defines_method(c, "freeze"));
+}
+/* Does a const_set or remove_const give constant nm another value, for what the text tells? */
+static int lr_const_set_again(Compiler *c, const char *nm) {
+  static const char *const names[] = { "const_set", "remove_const", "send", "__send__", "public_send" };
+  if (!c->lrec->const_set_any) c->lrec->const_set_any = an_const_set_any(c->nt, comp_parent_map(c), c->nt->count) ? 1 : -1;
+  if (c->lrec->const_set_any > 0) return 1;
+  const char *cn;
+  for (size_t k = 0; k < sizeof names / sizeof *names; k++)
+    for (int id = an_calls_named_first(c, names[k]); id >= 0; id = an_calls_named_next(id))
+      if (an_const_set_call(c->nt, id, &cn) && cn && sp_streq(cn, nm)) return 1;
+  NT_FOREACH_KIND(c->nt, NK_ConstantPathWriteNode, w)   /* (`Object::CC = M` in a method, as a const_set there is made) */
+    if (sp_streq(nt_str(c->nt, nt_ref(c->nt, w, "target"), "name"), nm) && elab_in_method_body(c, w)) return 1;
+  return 0;
+}
+static const char *lr_const_value_class(Compiler *c, int node, int depth) {
+  const NodeTable *nt = c->nt;
+  const char *nm = lr_written_name(nt, node);
+  int at = lr_anchor(c, node), o;
+  const LrDef *d = NULL;
+  if (!nm) return NULL;
+  LoadPoint p = elab_point_of(c, at);
+  if (nt_kind(nt, node) == NK_ConstantReadNode && !lr_root_read(nt, node)) o = lr_const_at(c, at, nm, p, &d, LR_KEY_CONST);
+  else {
+    int par = nt_kind(nt, node) == NK_ConstantPathNode ? nt_ref(nt, node, "parent") : -1, core = -1;
+    int pc = par >= 0 ? lr_class_ref_at(c, par, &core) : LR_MAIN;
+    if (pc < LR_MAIN || core >= 0) return NULL;
+    o = lr_const_in(c, pc, nm, p, p.region < 0, pc == LR_MAIN, &d, 0, LR_KEY_CONST);
+  }
+  if (o != ELAB_YES || !d || d->node < 0) return NULL;
+  NodeKind dk = nt_kind(nt, d->node);
+  const char *cls = dk == NK_ConstantWriteNode || dk == NK_ConstantPathWriteNode ? lr_value_class(c, nt_ref(nt, d->node, "value"), depth) : NULL;
+  return cls && !lr_const_set_again(c, nm) ? cls : NULL;
+}
+static int lr_const_path_fails(Compiler *c, int n);
+/* The first argument of a mixin call that is no module (`include K`,
+   `extend String`, `include CC` with CC = 3): a class of the program's, a
+   builtin one the program reopens, a builtin class by name, or a value
+   lr_value_class tells. CRuby checks every argument before mixing any in, so
+   the statement raises TypeError and brings nothing. Answers its index and,
+   in *cls, how the message names it, or -1: also for one behind an argument
+   whose value only the run tells, which may be the first. */
+static int lr_mix_bad_arg(Compiler *c, const int *av, int ac, const char **cls) {
   const NodeTable *nt = c->nt;
   for (int i = 0; i < ac; i++) {
     int m = lr_mix_arg_ref(c, av[i], NULL);
-    if (m >= 0 && m < c->nclasses) { if (!comp_class_is_module(c, &c->classes[m])) return 1; continue; }
+    *cls = "Class";
+    if (m >= 0 && m < c->nclasses) { if (!comp_class_is_module(c, &c->classes[m])) return i; continue; }
     const char *nm = nt_kind(nt, av[i]) == NK_ConstantReadNode ? nt_str(nt, av[i], "name") : NULL;
-    if (nm && m == LR_UNKNOWN_CLASS && is_builtin_class_name(nm) && !is_builtin_module_name(nm)) return 1;
+    if (m == LR_UNKNOWN_CLASS && (*cls = lr_value_class(c, av[i], 0))) return i;
+    *cls = "Class";
+    if (nm && m == LR_UNKNOWN_CLASS && is_builtin_class_name(nm) && !is_builtin_module_name(nm)) return i;
+    if (!nt_is_const_ref_kind(nt_kind(nt, av[i]))) return -1;
+    if (m == LR_UNKNOWN_CLASS && !(nm && is_builtin_module_name(nm)) && lr_const_path_fails(c, av[i]) < 0) return -1;
   }
-  return 0;
+  return -1;
 }
-
+/* Does the mixin call `node`, given a value of class cls that is no module, raise by the load record? One in the block
+   of a Class.new does so for a class alone: that block's body does not run where the call does (cn_mark_early_mixins). */
+static int lr_mix_raises(const NodeTable *nt, int node, const char *cls) {
+  return sp_streq(cls, "Class") || !nt_int(nt, node, "mixin_early", 0);
+}
 /* The statement list a frame's statements are in: a file's, a class or
    module body's; -1 for any other frame */
 static int lr_frame_body(const NodeTable *nt, int fnode) {
@@ -9652,7 +9731,6 @@ static int lr_form_never_runs(ElabRec *x, int node, int fc, int fs) {
   return n.hit;
 }
 static int lr_const_root_undefined(Compiler *c, int n);
-static int lr_const_path_fails(Compiler *c, int n);
 static int lr_const_root_later(Compiler *c, int n);
 /* Is node written in the body of frame node f, with no method, lambda or
    block between? */
@@ -9960,15 +10038,16 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
          nowhere, or `Known::Thing` where Known holds no Thing): the
          statement raises NameError where it runs, before it mixes any in,
          so it is no mixin and defines nothing (codegen reads the mark) */
-      int fail = -1, later = 0;
+      int fail = -1, later = 0, fq = 0;
       for (int q = 0; q < ac && fail < 0; q++)
-        if (q == i ? mod < 0 : lr_mix_arg_ref(x->c, av[q], NULL) < 0) {
+        if ((q == i ? mod < 0 : lr_mix_arg_ref(x->c, av[q], NULL) < 0) && !lr_value_class(x->c, av[q], 0)) {   /* (one with a value is found) */
           if (q != i || mod != LR_LATER) fail = lr_const_path_fails(x->c, av[q]);
           /* (a statement written in the body the walk is in: one the
              walk made of a hook's body, on the class the hook was given,
              stands in no body of the source) */
           if (fail < 0 && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) && lr_written_in(x->c, node, fnode))
             later = (fail = lr_const_root_later(x->c, av[q])) >= 0;
+          if (fail >= 0) fq = q;
         }
       /* (a name the program defines further down: a bare statement of a
          body raises too, which codegen reads; one it defines nowhere may
@@ -9977,13 +10056,25 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
       if (fail >= 0) {
         int path = nt_kind(nt, fail) == NK_ConstantPathNode && nt_ref(nt, fail, "parent") >= 0;
         nt_node_set_int((NodeTable *)nt, node, path ? "mixin_undefined_path" : "mixin_undefined_const", path ? fail + 1 : 1);
+        nt_node_set_int((NodeTable *)nt, node, "mixin_fail_arg", fq);   /* (codegen reads the arguments ahead of it first) */
+        /* (beside an argument that is no module the statement runs, and this lookup raises first: every argument is
+           read before any is checked) */
+        const char *badn = NULL;
+        if (lr_mix_bad_arg(x->c, av, ac, &badn) >= 0 && lr_mix_raises(nt, node, badn))
+          nt_node_set_str((NodeTable *)nt, node, "mixin_bad_arg", badn);
         foreign_all = 0;
         continue;
       }
-      /* a class among the arguments: TypeError where the statement runs, once every argument is
+      /* an argument that is no module: TypeError where the statement runs, once every argument is
          looked up (a NameError of one comes first, above)
          (codegen reads the mark), and no mixin, not of the modules beside it */
-      if (lr_mix_names_class(x->c, av, ac)) { foreign_all = 0; nt_node_set_int((NodeTable *)nt, node, "mixin_class_arg", 1); continue; }
+      const char *bad = NULL;
+      if (lr_mix_bad_arg(x->c, av, ac, &bad) >= 0 && lr_mix_raises(nt, node, bad)) {
+        foreign_all = 0;
+        nt_node_set_str((NodeTable *)nt, node, "mixin_bad_arg", bad);
+        if (cls == LR_MAIN) nt_node_set_int((NodeTable *)nt, node, "mixin_on_main", 1);
+        continue;
+      }
       /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
          where CRuby's include changes nothing) */
       const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))
@@ -30311,6 +30402,7 @@ static void lr_final_index(Compiler *c) {
       struct LrFinal *f = lr_final(r, nm, 1);
       if (kinds[k] != NK_ConstantWriteNode && kinds[k] != NK_ConstantOrWriteNode &&
           !nt_is_class_or_mod_kind(kinds[k])) { f->unseen = 1; continue; }
+      if (nt_int(nt, v[i], "const_path_write", 0)) f->unseen = 1;   /* (`Object::N = v`: desugar_top_const_path_write) */
       int top = v[i];
       for (int a = par[v[i]]; a >= 0; top = a, a = par[a]) {
         NodeKind ak = nt_kind(nt, a);

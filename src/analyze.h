@@ -278,6 +278,9 @@ void rf_drop_unactivated(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
+/* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
+   "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
+const char *elab_literal_class(const NodeTable *nt, int v, int own_freeze);
 LoadPoint elab_point_done(Compiler *c, int node);
 int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);

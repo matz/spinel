@@ -944,8 +944,8 @@ static void ctor_init_call(Compiler *c, int cid, int initm, int t, const char *a
   char *self = ctor_self_text(c, cid, initm, t);
   if (initm >= 0) buf_printf(b, "%s(%s%s%s); ", mc_method(c, &c->scopes[initm]), is_val ? "&" : "", self, args);
   free(self);
-  /* These paths bypass the constructor wrapper, which freezes a Data. */
-  if (c->classes[cid].is_data) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
+  /* These paths bypass the constructor wrapper, which freezes a Data with no initialize of its own. */
+  if (c->classes[cid].is_data && initm < 0) buf_printf(b, "sp_gc_freeze(_t%d); ", t);
 }
 /* Does construction id of class ci allocate the object and run initm on
    it itself (emit_ctor_alloc_init), as the plan answers (cplan_ctor_run:
@@ -5720,7 +5720,7 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "void *_t%d = (void *)(%s);\n", ts, rv.p ? rv.p : "0");
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d));\n",
+    buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_unfrozen(re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d)));\n",
                tp, ts, ts, ts);
     free(rv.p);
     emit_regexp_new_kw(c, kw);
@@ -5762,14 +5762,14 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
     buf_printf(g_pre, "mrb_regexp_pattern *_t%d;\n", tp);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX) { void *_t%d = _t%d.v.p; "
-                      "_t%d = re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d)); }\n",
+                      "_t%d = sp_re_unfrozen(re_compile(sp_re_source(_t%d), (int64_t)sp_re_source_len(_t%d), sp_re_raw_flags(_t%d))); }\n",
                tv, tv, ts, tv, tp, ts, ts, ts);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "else { const char *_t%d = sp_poly_arg_str_chk(_t%d); "
-                      "_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), ",
+                      "_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), ",
                ts, tv, tp, ts, ts, ts);
-    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d)); }\n", to);
-    else buf_puts(g_pre, "0); }\n");
+    if (to >= 0) buf_printf(g_pre, "sp_re_opts_from_poly(_t%d))); }\n", to);
+    else buf_puts(g_pre, "0)); }\n");
     free(bv.p);
     buf_printf(b, "_t%d", tp);
     return;
@@ -5796,7 +5796,7 @@ static void emit_regexp_args(Compiler *c, int argc, const int *argv, int kwv, in
     emit_regexp_new_kw(c, kw);
   }
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s);\n",
+  buf_printf(g_pre, "mrb_regexp_pattern *_t%d = sp_re_unfrozen(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), %s));\n",
              tp, ts, ts, ts, flagbuf.p ? flagbuf.p : "0");
   free(flagbuf.p);
   buf_printf(b, "_t%d", tp);

@@ -1233,6 +1233,7 @@ typedef struct {
   int uses_symbols, uses_marshal, uses_program_name, uses_regex, uses_argv, writes_rs, uses_ors;
   int uses_threads, uses_thread_current, uses_finalizers, uses_traps, uses_ensure;
   int reads_match_regs;
+  int match_method;       /* 1 + does the program hold a Method of a builtin that matches (program_has_match_method) */
   int records_re_home;   /* a proc's $~ frame is asked for (rehome_of): blocks record it */
   int emit_sym_rt, tu_poly_values, emit_class_names, emit_obj_dispatch;
   enum { CG_FORMAT_NONE, CG_FORMAT_NO_FLOAT, CG_FORMAT_FULL } format;
@@ -1907,6 +1908,7 @@ int block_may_set_match(Compiler *c, int block);
 int subtree_reads_match_regs(Compiler *c, int id);
 int scope_is_quantifier_body(Compiler *c, const Scope *m);
 const char *pattern_eqq_fn(void);
+int scope_match_is_callers(const Compiler *c, const Scope *m);   /* a Method's wrapper of a builtin, whose matches are its caller's `$~` */
 int args_perform_match(Compiler *c, const int *argv, int argc);
 int ensure_region_has_retval(void);
 void emit_retf_return(int eid, int has_retval, Buf *b);

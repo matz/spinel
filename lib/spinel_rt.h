@@ -3658,7 +3658,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -10381,8 +10381,8 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
-       mark, and frozen already, as the typed Regexp#frozen? answers) */
-    if (v.cls_id == SP_BUILTIN_REGEX) return v;
+       mark: its own field says so) */
+    if (v.cls_id == SP_BUILTIN_REGEX) { sp_re_freeze((mrb_regexp_pattern *)v.v.p); return v; }
     /* (a foreign pointer is C's own memory, with no header either) */
     if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
     if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
@@ -10415,8 +10415,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
-  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): its own field, as the typed Regexp#frozen? */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return sp_re_frozen((const mrb_regexp_pattern *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
@@ -14676,6 +14676,8 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr);
    sources in order; the chain holds every source's items, each read as
    #to_a reads it, and reports as Enumerator::Chain. */
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources);
+sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);
+extern int sp_chain_own_size;
 /* What a block of map and its kin binds from one step of an Enumerator,
    given as the item its materialized form holds: `pair` is the Enumerator's
    yields_pair, which says which items pack the values of a step that
@@ -14936,6 +14938,9 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pa
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *cur = sp_PolyArray_new(); SP_GC_ROOT(cur);
+  /* (the match of a Method is the Enumerator's) */
+  sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+  if (sp_re_track_last && pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_METHOD) sp_re_frame_push(&rf); else rf.kind = 2;
   sp_int len = items ? items->len : 0;
   for (sp_int i = 0; i < len; i++) {
     sp_RbVal e = items->data[i];
@@ -16319,6 +16324,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   _sp_proc_kwpos = kwpos;
   sp_BoundMethod *mt = sp_method_proc_thunk_of((sp_Proc *)v.v.p);
   if (mt) {
+    /* (a Method's proc keeps what it matches from its caller) */
+    sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+    if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
     _sp_proc_blk = NULL;
     ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
   }
@@ -16363,8 +16371,11 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, con
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     if (v.cls_id == SP_BUILTIN_METHOD) sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, blk);
-    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p))
+    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p)) {
+      sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+      if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
       sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
+    }
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
     return _sp_proc_poly_ret;
   }

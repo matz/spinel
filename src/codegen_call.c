@@ -7552,7 +7552,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
   if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    if (nt_int(nt, id, "chain_live", 0)) buf_puts(b, "sp_enum_chain_live(");
+    else buf_puts(b, "sp_enum_chain_of(");
+    emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
   /* __aseq_step(recv, limit, step): a blockless step's Enumerator::ArithmeticSequence
@@ -28166,9 +28168,19 @@ static int call_recv_path_root_call(Compiler *c, int id) {
 }
 
 static void emit_call_in_frame(Compiler *c, int id, Buf *b);
+/* Is call ID the one a block made for `&m` makes to Method m, in a method? What a builtin matches there stays its own
+   (scope_match_is_callers), as in CRuby, where the same line at the top level of a file leaves the match. */
+static int fwd_method_match_is_own(Compiler *c, int id) {
+  if (!g_cgp.reads_match_regs || !nt_int(c->nt, id, "fwd_call", 0) || comp_scope_of(c, id) == &c->scopes[0]) return 0;
+  TyKind rt = repr_as_ty(c, nt_ref(c->nt, id, "receiver"));
+  return rt == TY_METHOD || rt == TY_POLY;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();
+  int own = fwd_method_match_is_own(c, id);
+  if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
   emit_call_in_frame(c, id, b);
+  if (own) buf_puts(b, "; })");
   class_arg_leave(saved);
 }
 
@@ -30320,6 +30332,9 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     : emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
+  /* (what a builtin matches as a Method's proc is no `$~` of the caller's: scope_match_is_callers) */
+  if (strncmp(fname, "_mtp_", 5) == 0 && scope_match_is_callers(c, tm))
+    buf_puts(pb, "  sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf);\n");
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
      for a target that keeps a `&blk` parameter: passed on, or NULL -- left
      out, the callee read an unset register as its block and crashed calling
@@ -34374,6 +34389,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_unresolved_call)) return;
   /* a constant's class whose class side answers nothing: NoMethodError when it runs */
   if (emit_call_const_cmethod_unanswered(c, id, b)) return;
+  if (recv < 0 && nt_str(nt, id, "mixin_bad_arg")) {   /* (a mixin that raises, in value position: no value) */
+    buf_puts(b, "({ "); emit_stmt(c, id, b, 0); buf_printf(b, "%s; })", default_value(repr_as_ty(c, id)));
+    return;
+  }
   unsupported(c, id, "call");
 }
 

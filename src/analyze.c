@@ -3292,6 +3292,7 @@ static void reject_dynamic_mixin_args(Compiler *c) {
       if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) continue;
       const char *nm = nt_str(nt, st, "name");
       if (!nm || !(sp_streq(nm, "include") || sp_streq(nm, "extend") || sp_streq(nm, "prepend"))) continue;
+      if (nt_str(nt, st, "mixin_bad_arg")) continue;   /* (`include 3`: it raises where it runs) */
       int ac; const int *av = nt_call_args(nt, st, &ac);
       for (int a = 0; a < ac; a++) {
         NodeKind ak = nt_kind(nt, av[a]);
@@ -48015,6 +48016,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     if (!is_super && nt_kind(nt, id) != NK_CallNode) continue;
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode) continue;
+    if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, its operands read in order) */
     /* A literal nil skips block conversion. Record this before ordering
        can turn &. into an explicit guard around an ordinary call. */
     if (!is_super && nt_safe_nav(nt, id) &&
@@ -49472,6 +49474,7 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     int ba = nt_ref(nt, id, "block");
     if (ba < 0 || nt_kind(nt, ba) != NK_BlockArgumentNode) continue;
     if (nt_int(nt, ba, "psb_done", 0)) continue;   /* its own value reads the Symbols again */
+    if (nt_str(nt, id, "mixin_bad_arg")) continue;   /* (it raises where it stands, a statement of the body) */
     /* `r&.m(&v)` evaluates v only when r is not nil, and the parentheses
        would read it first */
     if (nt_safe_nav(nt, id)) continue;
@@ -56794,6 +56797,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* M.const_set(:N, v) -> M::N = v, a constant write to every pass */
   AN_STEP_V("desugar_table_loop_const_sets", desugar_table_loop_const_sets(c)); /* %w[A B].each { |n| const_set(n, Class.new(P)) } -> one copy per entry, ahead of the builder lowering */
   lower_run(c, &lc, LW_CONST_SET_WRITE);            /* ...and the copies' const_set("A", v) -> A = v */
+  lower_run(c, &lc, LW_TOP_CONST_PATH_WRITE);       /* ::N = v, Object::N = v at the top level -> N = v */
   lower_run(c, &lc, LW_CONST_PICKED_VALUE);         /* ...and their values: const_set(:N, (nil; v)) -> N = v, as N = (nil; v) */
   lower_run(c, &lc, LW_THREAD_START);               /* Thread.start / .fork -> Thread.new */
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
@@ -58506,6 +58510,7 @@ static const char *const an_tree_only_passes[] = {
   "desugar_defined_method_call",
   "desugar_descendant_reader_calls",
   "desugar_dynamic_const_get_arms",
+  "desugar_held_const_get",
   "desugar_dynamic_respond_to",
   "desugar_empty_block_body",
   "desugar_file_stat_new",
@@ -59006,6 +59011,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_masgn_store_evidence", desugar_masgn_store_evidence(c));     /* h[k], o.x = v, w -> detached h[k] = v, o.x = w as type evidence */
     ch |= AN_PASS("desugar_index_assign_user_recv", desugar_index_assign_user_recv(c));   /* r[k] ||= v on a user [] / []= receiver -> r[k] || (r[k] = v) */
     ch |= AN_PASS("desugar_dynamic_const_get_arms", desugar_dynamic_const_get_arms(c));   /* recv.const_get(var) on any other receiver -> static name dispatch */
+    ch |= AN_PASS("desugar_held_const_get", desugar_held_const_get(c));   /* k.const_get(:X) -> k::X where classes hold X */
     ch |= AN_PASS("desugar_value_const_missing", desugar_value_const_missing(c));   /* v::X a Class value lacks -> K.const_missing(:X) arms */
     ch |= AN_PASS("desugar_reopen_implicit_self", desugar_reopen_implicit_self(c));     /* `last` in `class Range; def m` -> self.last */
     ch |= AN_PASS("desugar_const_fall_out", desugar_const_fall_out(c));       /* a constant written under a condition: the outer one where it was not */
@@ -63512,18 +63518,23 @@ static void vt_freeze_marks(Compiler *c, int id) {
         c->classes[q2].freeze_observed = 1;
       }
 }
-/* A Data instance is frozen: an ivar write in a method of the class, `initialize` aside, raises, although the
-   program may call no freeze or frozen? of its own */
+/* A Data instance is frozen once Data#initialize has run: a method that writes an instance variable of one then
+   raises FrozenError, so its class takes the write guard */
 static void vt_data_write_marks(Compiler *c, int id) {
-  NodeKind k = nt_kind(c->nt, id);
-  if (k != NK_InstanceVariableWriteNode && k != NK_InstanceVariableOrWriteNode && k != NK_InstanceVariableAndWriteNode &&
-      k != NK_InstanceVariableOperatorWriteNode && k != NK_InstanceVariableTargetNode) return;
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (!nt_is_ivar_assign_kind(k) && !(k == NK_CallNode && sp_streq(nt_str(nt, id, "name"), "instance_variable_set"))) return;
   Scope *s = comp_scope_of(c, id);
-  if (!s || s->is_cmethod || s->class_id < 0 || !s->name || is_initialize_name(s->name)) return;
-  ClassInfo *ci = &c->classes[s->class_id];
-  if (ci->is_data && !ci->freeze_observed)
-    for (int q = 0; q < c->nclasses; q++)
-      if (q == s->class_id || is_descendant(c, q, s->class_id)) c->classes[q].freeze_observed = 1;
+  if (!s || s->class_id < 0 || s->is_cmethod) return;
+  int data = 0;
+  for (int a = s->class_id, d = 0; a >= 0 && a < c->nclasses && d < 64 && !data; a = c->classes[a].parent, d++)
+    data = c->classes[a].is_data;
+  if (!data) return;
+  for (int q = 0; q < c->nclasses; q++)
+    if (q == s->class_id || is_descendant(c, q, s->class_id)) {
+      c->classes[q].is_value_type = 0;
+      c->classes[q].freeze_observed = 1;
+    }
 }
 static void an_phase_value_types(Compiler *c) {
   /* The nil fact (analyze_nil.c, #7444): whether each object-typed node and

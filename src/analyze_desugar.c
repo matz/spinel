@@ -9998,12 +9998,49 @@ int desugar_enumerable_chain(Compiler *c) {
       if (rt == TY_UNKNOWN && an_user_defines_or_reads(c, "chain")) continue;
       if (rt != TY_POLY && !chain_operand_ok(c, id, recv)) continue;
     }
-    int ok = 1;
+    int ok = 1, has_splat = 0;
     int recv_boxed = is_chain && infer_type(c, recv) == TY_POLY;
-    for (int k = 0; k < argc && ok; k++)
-      if (nt_kind(nt, argv[k]) == NK_SplatNode ||   /* (its elements are the operands) */
-          (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY))) ok = 0;
+    for (int k = 0; k < argc && ok; k++) {
+      if (nt_kind(nt, argv[k]) == NK_SplatNode) {   /* (its elements are the operands) */
+        if (is_chain) { has_splat = 1; continue; }
+        ok = 0;
+        break;
+      }
+      if (!chain_operand_ok(c, id, argv[k]) && !(recv_boxed && infer_type(c, argv[k]) == TY_POLY)) ok = 0;
+    }
     if (!ok) continue;
+    /* a splat among the operands: the sources are known at run time, so the chain is Enumerator::Chain.new's
+       (`__enum_chain_of([recv, *ops])`), which spreads a splat's elements as sources */
+    if (has_splat) {
+      /* (splats of Array literals alone are spread into the arguments later, a lazy element included, which
+         cannot be held among the operands here) */
+      int spread = 1;
+      for (int k = 0; k < argc && spread; k++) {
+        if (nt_kind(nt, argv[k]) != NK_SplatNode) continue;
+        int x = nt_ref(nt, argv[k], "expression");
+        spread = x >= 0 && nt_kind(nt, x) == NK_ArrayNode;
+      }
+      if (spread) continue;
+      c->chain_own_size = an_user_defines_method(c, "size");
+      int *els = sp_xmalloc(sizeof(int) * (size_t)(argc + 1));
+      els[0] = recv;
+      for (int k = 0; k < argc; k++) els[k + 1] = argv[k];
+      int srcs = nt_new_node(nt, "ArrayNode");
+      int nargs = srcs >= 0 ? nt_new_node(nt, "ArgumentsNode") : -1;
+      if (nargs < 0) { free(els); continue; }
+      nt_node_set_arr(nt, srcs, "elements", els, argc + 1);
+      nt_node_set_arr(nt, nargs, "arguments", &srcs, 1);
+      free(els);
+      comp_grow_node_arrays(c);
+      c->nscope[srcs] = c->nscope[id];
+      c->nscope[nargs] = c->nscope[id];
+      nt_node_set_ref(nt, id, "receiver", -1);
+      nt_node_set_str(nt, id, "name", "__enum_chain_of");
+      nt_node_set_int(nt, id, "chain_live", 1);
+      nt_node_set_ref(nt, id, "arguments", nargs);
+      changed = 1;
+      continue;
+    }
 
     int saved[32];
     for (int k = 0; k < argc; k++) saved[k] = argv[k];  /* copy before realloc */
@@ -24501,6 +24538,7 @@ static int fwd_arity_pick(Compiler *c, NodeTable *nt, int ex, int id, int pair, 
   int twoargs = ast_args(nt, kv, 2);
   int two = fwd_new_call(nt, nt_clone_subtree(nt, ex), "call", -1);
   nt_node_set_ref(nt, two, "arguments", twoargs);
+  nt_node_set_int(nt, two, "fwd_call", 1);
   int then = ast_stmts(nt, &two, 1);
   int other = ast_stmts(nt, &pair, 1);
   int els = nt_new_node(nt, "ElseNode");
@@ -27430,6 +27468,7 @@ int desugar_value_callable_forwards(Compiler *c) {
     else {
       callnode = fwd_new_call(nt, proc_clone, "call", -1);
       nt_node_set_ref(nt, callnode, "arguments", callargs);
+      nt_node_set_int(nt, callnode, "fwd_call", 1);
     }
     if (spread < 0 && callnode >= 0)
       callnode = fwd_arity_pick(c, nt, ex, id, callnode, is_find_alias(name),
@@ -50707,13 +50746,17 @@ static int cn_names_module(const NodeTable *nt, const int *parent, int id, int k
 
 /* `Class.new(M)` with M a module: CRuby raises this TypeError as the call
    runs, so the call, and a constant write holding it, become that raise. */
+static void cn_raise_type_error(NodeTable *nt, int id, int par, const char *text);
 static void cn_raise_module_super(NodeTable *nt, int id, int par) {
+  cn_raise_type_error(nt, id, par, "superclass must be an instance of Class (given an instance of Module)");
+}
+static void cn_raise_type_error(NodeTable *nt, int id, int par, const char *text) {
   nt_node_reset(nt, id, "CallNode");
   nt_node_set_str(nt, id, "name", "raise");
   int args = fwd_new_node_like(nt, id, "ArgumentsNode");
   int ex = fwd_new_node_like(nt, id, "ConstantReadNode");
   nt_node_set_str(nt, ex, "name", "TypeError");
-  int msg = nt_new_str_like(nt, id, "superclass must be an instance of Class (given an instance of Module)");
+  int msg = nt_new_str_like(nt, id, text);
   int av2[2] = { ex, msg };
   nt_node_set_arr(nt, args, "arguments", av2, 2);
   nt_node_set_ref(nt, id, "arguments", args);
@@ -52639,15 +52682,288 @@ static void cn_rt_body(NodeTable *nt, int blk, int body, const char *cname, cons
   nt_node_set_arr(nt, body, "body", keep, nk);
   free(keep); free(run);
 }
+/* Is statement s a receiverless include, extend or prepend? */
+static int cn_mixin_stmt(const NodeTable *nt, int s) {
+  const char *nm = nt_kind(nt, s) == NK_CallNode && nt_ref(nt, s, "receiver") < 0 ? nt_str(nt, s, "name") : NULL;
+  return nm && (is_include_name(nm) || is_extend_name(nm) || is_prepend_name(nm));
+}
+/* The program's constant writes and class and module headers by leaf name, for the mixins of a Class.new block: the
+   pass runs ahead of the load record's walk, which places them. */
+typedef struct { const char *name; int node, scoped; } CnConst;   /* scoped: in a class or module body, or by a path */
+typedef struct { CnConst *v; int n, cap, any_set, built; } CnConsts;   /* any_set: a const_set or remove_const of a name not in the text */
+static int cn_const_cmp(const void *a, const void *b) {
+  const CnConst *x = a, *y = b;
+  int o = strcmp(x->name, y->name);
+  if (o || x->scoped != y->scoped) return o ? o : x->scoped - y->scoped;
+  return x->node < y->node ? -1 : x->node > y->node;
+}
+static int cn_in_class_body(const NodeTable *nt, const int *parent, int n) {
+  for (int p = parent[n]; p >= 0; p = parent[p]) if (nt_is_module_body_kind(nt_kind(nt, p))) return 1;
+  return 0;
+}
+/* ...one whose constants are not the top level's, as those of a `class Object` body there are? */
+static int cn_in_scoped_body(const NodeTable *nt, const int *parent, int n) {
+  int p = parent[n];
+  while (p >= 0 && !nt_is_module_body_kind(nt_kind(nt, p))) p = parent[p];
+  if (p < 0) return 0;
+  int cp = nt_kind(nt, p) == NK_ClassNode ? nt_ref(nt, p, "constant_path") : -1, path = cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode;
+  if (cp < 0 || !nt_str(nt, cp, "name") || !sp_streq(nt_str(nt, cp, "name"), "Object") || (path && nt_ref(nt, cp, "parent") >= 0)) return 1;
+  return !path && cn_in_class_body(nt, parent, p);
+}
+/* Is call w a const_set or remove_const, or a send of one? *name is the constant's, NULL where the text does not tell. */
+int an_const_set_call(const NodeTable *nt, int w, const char **name) {
+  const char *nm = nt_kind(nt, w) == NK_CallNode ? nt_str(nt, w, "name") : NULL;
+  int ac; const int *av = nt_call_args(nt, w, &ac);
+  int first = nm && is_send_family(nm) && ac > 0;
+  if (first) nm = an_literal_name(nt, av[0]);
+  if (!nm || !(sp_streq(nm, "const_set") || sp_streq(nm, "remove_const"))) return 0;
+  *name = ac > first ? an_literal_name(nt, av[first]) : NULL;
+  return 1;
+}
+/* Does the program set or remove a constant whose name is not in the text: such a call, or the method's name as a
+   value (`method(:const_set)`, an alias)? */
+int an_const_set_any(const NodeTable *nt, const int *parent, int n) {
+  static const NodeKind lk[] = { NK_SymbolNode, NK_StringNode };
+  const char *cn;
+  NT_FOREACH_KIND(nt, NK_CallNode, w) if (an_const_set_call(nt, w, &cn) && !cn) return 1;
+  for (size_t q = 0; q < sizeof lk / sizeof *lk; q++)
+    NT_FOREACH_KIND(nt, lk[q], l) {
+      const char *v = an_literal_name(nt, l);
+      if (!v || !(sp_streq(v, "const_set") || sp_streq(v, "remove_const"))) continue;
+      int args = l < n ? parent[l] : -1, call = args >= 0 && args < n && nt_kind(nt, args) == NK_ArgumentsNode ? parent[args] : -1, ac = 0;
+      const int *av = call >= 0 ? nt_call_args(nt, call, &ac) : NULL;
+      if (!(ac > 0 && av[0] == l && an_const_set_call(nt, call, &cn))) return 1;
+    }
+  return 0;
+}
+static void cn_consts_build(const NodeTable *nt, const int *parent, CnConsts *k) {
+  static const NodeKind wk[] = { NK_ConstantWriteNode, NK_ConstantTargetNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                 NK_ConstantOperatorWriteNode, NK_ConstantPathWriteNode, NK_ConstantPathTargetNode,
+                                 NK_ConstantPathOrWriteNode, NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode,
+                                 NK_ClassNode, NK_ModuleNode };
+  for (size_t q = 0; q < sizeof wk / sizeof *wk; q++)
+    NT_FOREACH_KIND(nt, wk[q], w) {
+      int t = nt_ref(nt, w, nt_is_class_or_mod_kind(wk[q]) ? "constant_path" : "target");
+      const char *nm = t >= 0 ? nt_str(nt, t, "name") : nt_str(nt, w, "name");
+      if (!nm) continue;
+      SP_VEC_ENSURE(k->v, k->cap, k->n + 1, 64);
+      int path = t >= 0 && nt_kind(nt, t) == NK_ConstantPathNode, in = path ? nt_ref(nt, t, "parent") : -1;
+      int root = path && (in < 0 || (nt_kind(nt, in) == NK_ConstantReadNode && sp_streq(nt_str(nt, in, "name"), "Object")));   /* (`Object::CC = 3`, as a const_set is made) */
+      k->v[k->n++] = (CnConst){ nm, w, !root && (path || cn_in_scoped_body(nt, parent, w)) };
+    }
+  k->built = 1;
+  k->any_set = an_const_set_any(nt, parent, nt->count);
+  const char *cn;
+  NT_FOREACH_KIND(nt, NK_CallNode, w)
+    if (an_const_set_call(nt, w, &cn) && cn) {   /* (a further write of the name) */
+      SP_VEC_ENSURE(k->v, k->cap, k->n + 1, 64);
+      k->v[k->n++] = (CnConst){ cn, w, 0 };
+    }
+  if (k->n > 1) qsort(k->v, (size_t)k->n, sizeof *k->v, cn_const_cmp);
+}
+/* The names `::N = v` and `Object::N = v` write as `N = v` does, read once a run of LW_TOP_CONST_PATH_WRITE: the
+   program's one write of the name, which a mixin reads (cn_mixin_names), a statement of the top level with a constant
+   or a literal for v, and nothing that mentions the name in that statement or ahead of it. */
+static ANameHash g_top_path_names;
+/* the statement of the top level's list `list` that node is in, by its place there (at), -1 where it is in another
+   file's; -2 for a node of no program */
+static int cn_top_place(const NodeTable *nt, const int *parent, const int *at, int list, int node) {
+  for (int p = parent[node]; p >= 0; node = p, p = parent[p]) {
+    if (p == list) return at[node];
+    if (nt_kind(nt, p) == NK_ProgramNode) return -1;
+  }
+  return -2;
+}
+/* Adds the names of the constants the subtree at node reads to h */
+static void cn_read_names(const NodeTable *nt, int node, ANameHash *h) {
+  if (node < 0) return;
+  if (nt_is_const_ref_kind(nt_kind(nt, node))) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && !anh_has(h, nm)) anh_add(h, nm);
+    return;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &ch); ) cn_read_names(nt, ch, h);
+}
+/* The names a mixin's arguments read, in the call or through constants that hold one another (`X = N; include X`) */
+static void cn_mixin_names(const NodeTable *nt, const CnConsts *k, ANameHash *h) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int first = nm && is_send_family(nm) && ac > 0;
+    if (first) nm = an_literal_name(nt, av[0]);
+    if (!nm || !is_mixin_call(nm)) continue;
+    for (int i = first; i < ac; i++) cn_read_names(nt, av[i], h);
+  }
+  for (int round = 0, was = -1; h->n != was && round < 8; round++) {
+    was = h->n;
+    for (int i = 0; i < k->n; i++) {
+      int val = nt_ref(nt, k->v[i].node, "value");
+      if (val >= 0 && nt_is_const_ref_kind(nt_kind(nt, val)) && anh_has(h, k->v[i].name)) cn_read_names(nt, val, h);
+    }
+  }
+}
+int desugar_top_const_path_write_gate(Compiler *c, LowerCtx *lc) {
+  static const NodeKind mk[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_SymbolNode, NK_StringNode };
+  const NodeTable *nt = c->nt;
+  int nw = 0, nc = 0;
+  anh_free(&g_top_path_names);
+  memset(&g_top_path_names, 0, sizeof g_top_path_names);
+  nt_nodes_of_kind(nt, NK_ConstantPathWriteNode, &nw);
+  if (!nw) return 0;
+  const int *parent = lower_parents(c, lc);
+  CnConsts k = {0};
+  cn_consts_build(nt, parent, &k);
+  ANameHash mixed = {0};
+  cn_mixin_names(nt, &k, &mixed);
+  CnConst *v = k.v;   /* (the candidates, in the order of the names; `scoped` marks one that is out) */
+  for (int i = 0, e; i < k.n && !k.any_set; i = e) {
+    for (e = i + 1; e < k.n && sp_streq(k.v[e].name, k.v[i].name); ) e++;
+    int w = k.v[i].node, st = parent[w];
+    if (e != i + 1 || k.v[i].scoped || !anh_has(&mixed, k.v[i].name) || nt_kind(nt, w) != NK_ConstantPathWriteNode || st < 0 || nt_kind(nt, st) != NK_StatementsNode ||
+        parent[st] < 0 || nt_kind(nt, parent[st]) != NK_ProgramNode) continue;
+    int val = nt_ref(nt, w, "value");
+    if (val < 0 || !(nt_is_const_ref_kind(nt_kind(nt, val)) || elab_literal_class(nt, val, 0))) continue;
+    v[nc++] = k.v[i];
+  }
+  if (nc) {
+    int *at = sp_xcalloc((size_t)nt->count, sizeof(int));   /* (a list's own entry: its places are written) */
+    for (int j = 0; j < nc; j++) {   /* (each file's top level is a list of its own) */
+      int n = 0, list = parent[v[j].node]; const int *body = nt_arr(nt, list, "body", &n);
+      for (int i = 0; i < n && !at[list]; i++) at[body[i]] = i;
+      at[list] = 1;
+    }
+    for (size_t q = 0; q < sizeof mk / sizeof *mk; q++)
+      NT_FOREACH_KIND(nt, mk[q], r) {
+        const char *nm = q < 2 ? nt_str(nt, r, "name") : an_literal_name(nt, r);
+        int lo = 0, hi = nc;
+        while (nm && lo < hi) {
+          int m = (lo + hi) / 2;
+          if (strcmp(v[m].name, nm) < 0) lo = m + 1;
+          else hi = m;
+        }
+        if (!nm || lo == nc || !sp_streq(v[lo].name, nm) || v[lo].scoped || r == nt_ref(nt, v[lo].node, "target")) continue;
+        int p = cn_top_place(nt, parent, at, parent[v[lo].node], r);
+        if (p != -2 && p <= at[v[lo].node]) v[lo].scoped = 1;
+      }
+    for (int i = 0; i < nc; i++) if (!v[i].scoped) anh_add(&g_top_path_names, v[i].name);
+    free(at);
+  }
+  anh_free(&mixed);
+  free(k.v);
+  return g_top_path_names.n > 0;
+}
+int desugar_top_const_path_write_left(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  int t = nt_kind(nt, id) == NK_ConstantPathWriteNode ? nt_ref(nt, id, "target") : -1;
+  (void)lc;
+  return t >= 0 && nt_str(nt, t, "name") && anh_has(&g_top_path_names, nt_str(nt, t, "name"));
+}
+int desugar_top_const_path_write_at(Compiler *c, LowerCtx *lc, int id) {
+  if (!desugar_top_const_path_write_left(c, lc, id)) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int v = nt_ref(nt, id, "value");
+  char *n = sp_xstrdup(nt_str(nt, nt_ref(nt, id, "target"), "name"));
+  nt_node_reset_keep_loc(nt, id, "ConstantWriteNode");
+  nt_node_set_int(nt, id, "const_path_write", 1);
+  nt_node_set_str(nt, id, "name", n);
+  nt_node_set_ref(nt, id, "value", v);
+  free(n);
+  return 1;
+}
+/* What argument a of a mixin in the block of call `id` holds, by the text: "" for a module, the class the TypeError
+   names for what is none, NULL where the text does not tell. Of the literals only the plain ones tell it, whose
+   reading runs nothing. A constant tells it only where the program defines the name once, by a statement of the top
+   level ahead of the call, and no const_set or remove_const of it; a call at the top level reads no other scope's. */
+static const char *cn_mixin_arg_class(const NodeTable *nt, const int *parent, const CnConsts *k, int id, int a, int depth) {
+  switch (nt_kind(nt, a)) {
+  case NK_IntegerNode: case NK_FloatNode: case NK_StringNode: case NK_SymbolNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode:
+    return elab_literal_class(nt, a, 1);
+  default: if (depth > 8) return NULL;
+  }
+  if (k->any_set || nt_kind(nt, a) != NK_ConstantReadNode || !nt_str(nt, a, "name")) return NULL;
+  const char *nm = nt_str(nt, a, "name");
+  int lo = 0, hi = k->n;
+  while (lo < hi) {
+    int m = (lo + hi) / 2;
+    if (strcmp(k->v[m].name, nm) < 0) lo = m + 1;
+    else hi = m;
+  }
+  if (lo == k->n || !sp_streq(k->v[lo].name, nm))
+    return is_builtin_module_name(nm) ? "" : is_builtin_class_name(nm) ? "Class" : NULL;
+  int w = k->v[lo].node, st = parent[w];
+  int again = lo + 1 < k->n && sp_streq(k->v[lo + 1].name, nm);
+  if ((again && (!k->v[lo + 1].scoped || cn_in_class_body(nt, parent, id))) || k->v[lo].scoped || is_builtin_class_name(nm) || is_builtin_module_name(nm) || w > id ||
+      st < 0 || nt_kind(nt, st) != NK_StatementsNode || parent[st] < 0 || nt_kind(nt, parent[st]) != NK_ProgramNode) return NULL;
+  NodeKind wk = nt_kind(nt, w);
+  if (nt_is_class_or_mod_kind(wk))
+    return nt_kind(nt, nt_ref(nt, w, "constant_path")) != NK_ConstantReadNode ? NULL : wk == NK_ModuleNode ? "" : "Class";
+  return wk == NK_ConstantWriteNode ? cn_mixin_arg_class(nt, parent, k, w, nt_ref(nt, w, "value"), depth + 1) : NULL;
+}
+/* Does the block of the Class.new or Module.new call `id` stop at a mixin of what is no module (`Class.new(Base) {
+   include CC }`, CC = 3) with nothing that runs or raises ahead of it: only defs on the class's instances, no
+   definition hook (hooks) and no superclass but a builtin class or one the program defines ahead? The call then
+   raises that TypeError, and answers the class the message names; NULL for any other. */
+static const char *cn_block_bad_mixin(const NodeTable *nt, const int *parent, CnConsts *k0, int id, int hooks, const ANameHash *defnames) {
+  int blk = nt_ref(nt, id, "block"), body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  int n = 0, ac; const int *av = nt_call_args(nt, id, &ac);
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode || hooks || ac > is_class_const_name(nt_str(nt, nt_ref(nt, id, "receiver"), "name"))) return NULL;
+  if (ac) {
+    if (!k0->built) cn_consts_build(nt, parent, k0);
+    const char *sup = nt_kind(nt, av[0]) == NK_ConstantReadNode ? cn_mixin_arg_class(nt, parent, k0, id, av[0], 8) : NULL;   /* (no constant followed: the name is the class's own) */
+    if (!sup || !sp_streq(sup, "Class") || sp_streq(nt_str(nt, av[0], "name"), "Class")) return NULL;
+  }
+  const int *st = nt_arr(nt, body, "body", &n);
+  for (int i = 0; i < n; i++) {
+    if (cn_mixin_stmt(nt, st[i])) {
+      if (anh_has(defnames, nt_str(nt, st[i], "name"))) return NULL;   /* (the program's own may answer it) */
+      const char *bad = NULL;
+      if (nt_ref(nt, st[i], "block") >= 0) return NULL;
+      int na; const int *ma = nt_call_args(nt, st[i], &na);
+      if (!k0->built) cn_consts_build(nt, parent, k0);
+      for (int j = 0; j < na; j++) {   /* (each argument is read before any is checked: one not known may raise NameError) */
+        const char *w = cn_mixin_arg_class(nt, parent, k0, id, ma[j], 0);
+        if (!w) return NULL;
+        if (*w && !bad) bad = w;
+      }
+      if (bad || !na) return bad;
+      continue;
+    }
+    if (nt_kind(nt, st[i]) != NK_DefNode || nt_ref(nt, st[i], "receiver") >= 0) return NULL;
+  }
+  return NULL;
+}
+/* An anonymous class's body runs where the class is hoisted, ahead of the statement that holds the call: a mixin in
+   the body that raises would do so outside the method, branch or rescue around the call, and ahead of what the call's
+   own argument or the block raises first. The mark keeps the load record from a raise there. */
+static void cn_mark_early_mixins(NodeTable *nt, int node) {
+  if (node < 0 || nt_kind(nt, node) == NK_DefNode) return;
+  const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
+  if (nm && (is_include_name(nm) || is_extend_name(nm) || is_prepend_name(nm) || is_send_family(nm))) nt_node_set_int(nt, node, "mixin_early", 1);
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) cn_mark_early_mixins(nt, ch);
+}
 int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int n0 = nt->count, changed = 0, serial = 0, named = 0;
+  int n0 = nt->count, changed = 0, serial = 0, named = 0, hooks = 0;
   ANameHash defnames = {0};   /* (the program's def names, for a run-time site's block: cn_rt_body) */
   struct { int host, is_module, cls; char *sup; } *bare = NULL;   /* the shared site classes of a held Class's blockless arms */
   int nbare = 0, cbare = 0;
   int *parent = an_build_parent_index(nt, n0);
   if (!parent) return 0;
   int *super_core = cn_super_cores(c, parent, n0);
+  CnConsts consts = {0};
+  const char **bad_mix = NULL;   /* (by call node, cn_block_bad_mixin) */
+  for (int id = 0; id < n0; id++) {
+    int recv = nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0 ? nt_ref(nt, id, "receiver") : -1;
+    const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
+    if (!rn || !(is_class_new(rn, nt_str(nt, id, "name")) || is_module_new(rn, nt_str(nt, id, "name")))) continue;
+    if (!named) { hooks = program_def_names(nt, &defnames); named = 1; }
+    const char *bad = cn_block_bad_mixin(nt, parent, &consts, id, hooks, &defnames);
+    if (bad && !bad_mix) bad_mix = sp_xcalloc((size_t)n0, sizeof *bad_mix);
+    if (bad) bad_mix[id] = bad;
+    else cn_mark_early_mixins(nt, nt_ref(nt, nt_ref(nt, id, "block"), "body"));
+  }
   for (int id = 0; id < n0; id++) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -52750,6 +53066,14 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
     if (super_node >= 0 && cn_names_module(nt, parent, id, super_node)) {
       cn_neutralize(nt, blk);
       cn_raise_module_super(nt, id, parent[id]);
+      changed = 1;
+      continue;
+    }
+    if (bad_mix && bad_mix[id]) {
+      char text[96];
+      snprintf(text, sizeof text, "wrong argument type %s (expected Module)", bad_mix[id]);
+      cn_neutralize(nt, blk);
+      cn_raise_type_error(nt, id, parent[id], text);
       changed = 1;
       continue;
     }
@@ -52946,6 +53270,8 @@ int desugar_class_new_blocks(Compiler *c, HostStep *h) {
   for (int q = 0; q < nbare; q++) free(bare[q].sup);
   free(bare);
   free(super_core);
+  free(bad_mix);
+  free(consts.v);
   anh_free(&defnames);
   if (changed) comp_grow_node_arrays(c);
   return changed;
@@ -56359,6 +56685,59 @@ int desugar_self_const_get(Compiler *c) {
   free(seen);
   free(parent);
   if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* `k.const_get(:NAME)` with a class in k, NAME held by two or more class bodies and not at the top level: the
+   read `k::NAME`, which asks the class at run time (the literal rule has no one constant to fold to). A name
+   the program makes private keeps const_get, which reads it, as does a program with a const_get or a
+   method_missing of its own. An arm of a computed name stays a call. */
+int desugar_held_const_get(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (an_calls_named_first(c, "const_get") < 0) return 0;
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name &&
+        (sp_streq(c->scopes[s].name, "const_get") || sp_streq(c->scopes[s].name, "method_missing"))) return 0;
+  int n0 = nt->count, changed = 0, *parent = NULL;
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || !nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "const_get") ||
+        nt_int(nt, id, "dyn_arm", 0)) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode || nt_is_const_ref_kind(nt_kind(nt, recv)) ||
+        nt_ref(nt, id, "block") >= 0 || nt_safe_nav(nt, id)) continue;
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an != 1) continue;
+    const char *cname = sym_or_str_literal(nt, av[0]);
+    if (!cname || cname[0] < 'A' || cname[0] > 'Z' || strstr(cname, "::") || scg_any_privatizes(nt, cname, n0) ||
+            is_builtin_toplevel_const(cname)) continue;
+    int held = 0;
+    for (int m = 0; m < n0 && held < 2; m++)
+      if (class_def_opens_cref(nt, m) && scg_body_defines(nt, m, cname)) held++;
+    if (held < 2) continue;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    int top = 0;
+      for (int m = 0; m < n0 && !top; m++) {
+        NodeKind mk = nt_kind(nt, m);
+        int cp = nt_is_class_or_mod_kind(mk) ? nt_ref(nt, m, "constant_path") : -1;
+        const char *wn = mk == NK_ConstantWriteNode || mk == NK_ConstantTargetNode ? nt_str(nt, m, "name")
+                       : cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
+        if (!wn || !sp_streq(wn, cname)) continue;
+        int p = parent[m];
+        while (p >= 0 && !class_def_opens_frame(nt, p)) p = parent[p];
+        top = p < 0;
+      }
+      if (top) continue;
+    int line = (int)nt_int(nt, id, "node_line", 0);
+    int file = (int)nt_int(nt, id, "node_file", 0);
+    nt_node_reset(nt, id, "ConstantPathNode");
+    if (line) nt_node_set_int(nt, id, "node_line", line);
+    if (file) nt_node_set_int(nt, id, "node_file", file);
+    nt_node_set_str(nt, id, "name", cname);
+    nt_node_set_ref(nt, id, "parent", recv);
+    nt_node_set_int(nt, recv, "held_get", 1);
+    changed = 1;
+  }
+  free(parent);
   return changed;
 }
 

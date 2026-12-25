@@ -11017,6 +11017,14 @@ static int cvb_is_returned(Compiler *c, int id) {
   }
   return 0;
 }
+/* Is t an instance of a class a builtin's `[]` may make, one below Array or Struct?
+   (not of any class: comp_super_builtin_root answers "Object" for a plain one) */
+static int cvb_ret_made_by_index(Compiler *c, TyKind t) {
+  if (!ty_is_object(t)) return 0;
+  int k = ty_object_class(t), self = 0;
+  const char *root = k >= 0 && k < c->nclasses ? comp_super_builtin_root(c, k, &self) : NULL;
+  return !root || sp_streq(root, "Struct") || sp_streq(root, "Data") || builtin_cmethod_known(root, "[]");
+}
 /* May the receiver of call id, a `[]`, be an instance that `[]` indexes: by the facts rs (NULL where they say nothing) a
    Hash, a Proc, an OpenStruct or a program's own? A Class object and a Hash in one place (a Rack env held beside a page
    class, or Dir) is an index far more often than a class method's call.
@@ -11025,7 +11033,7 @@ static int cvb_is_returned(Compiler *c, int id) {
 static int cvb_may_be_indexed(Compiler *c, int id, const ClsSet *rs) {
   const Scope *sc = comp_scope_of(c, id);
   if (sc && sc->ret_rbs_seeded && sc->ret_rbs_type != TY_UNKNOWN && sc->ret_rbs_type != TY_POLY && sc->ret_rbs_type != TY_VOID &&
-      !ty_is_object(sc->ret_rbs_type) && !ty_is_array(sc->ret_rbs_type) && !ty_is_hash(sc->ret_rbs_type) && cvb_is_returned(c, id)) return 1;
+      !cvb_ret_made_by_index(c, sc->ret_rbs_type) && !ty_is_array(sc->ret_rbs_type) && !ty_is_hash(sc->ret_rbs_type) && cvb_is_returned(c, id)) return 1;
   if (!rs) return 0;
   /* (a set of every kind of value is no evidence either: `fk = Fiber; fk = nil if x` says no more of fk) */
   int kinds = 0;

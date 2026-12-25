@@ -124,3 +124,15 @@ class Held
   end
 end
 p Held.new.ok
+
+# (a class of the program's own below no builtin is no maker's answer either)
+class Client
+  # @rbs options: untyped
+  # @rbs return: Client
+  def self.of(options)
+    options[:client] || Client.new
+  end
+end
+kept = Client.new
+many = [{ client: kept }, {}, "uvw", 5, :s, 1.5, nil, Dir, Page, [1], 1..2, Client]
+p Client.of(many[0]).equal?(kept), Client.of(many[1]).equal?(kept)

@@ -8929,13 +8929,15 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
 static int when_subject_may_nil(Compiler *c, int cond, int t, TyKind pt) {
   char oref[24];
   if (case_subject_oint(t, pt, oref, sizeof oref)) return 1;
-  /* (the case or case/in around the arm: a pin's pattern sits a few nodes below its case/in) */
+  /* (the case or case/in around the arm, where the arm tests the case's whole subject: a pin, an alternation or
+     a capture of it. A pin inside an array, hash or find pattern tests an element, which may be nil.) */
   const int *up = comp_parent_map(c);
   int pred = -1;
-  for (int n = ic_operand_host(c, cond), d = 0; n >= 0 && d < 8 && pred < 0; n = up[n], d++) {
+  for (int n = ic_operand_host(c, cond); n >= 0 && pred < 0; n = up[n]) {
     NodeKind k = nt_kind(c->nt, n);
     if (k == NK_CaseNode || k == NK_CaseMatchNode) { pred = nt_ref(c->nt, n, "predicate"); break; }
-    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) break;
+    if (k != NK_WhenNode && k != NK_InNode && k != NK_PinnedVariableNode && k != NK_PinnedExpressionNode &&
+        k != NK_AlternationPatternNode && k != NK_CapturePatternNode) break;
   }
   return pred < 0 || repr_of(c, pred).may_nil;
 }
@@ -8969,12 +8971,14 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   char sref[24], oref[24];
   snprintf(sref, sizeof sref, "_t%d", t);
   int oint_subj = case_subject_oint(t, pt, oref, sizeof oref);
-  buf_printf(b, "({ sp_RbVal _t%d = ", tc);
-  emit_boxed(c, cond, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tc, ts);
+  /* (the subject is boxed and rooted first: boxing cond, a value object's copy, allocates, and the case may leave
+     the subject's temporary unrooted) */
+  buf_printf(b, "({ sp_RbVal _t%d = ", ts);
   if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oref);
   else emit_boxed_text(c, pt, sref, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", ts, tc, ts);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tc);
+  emit_boxed(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
   return 1;
 }
 static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety, Buf *b) {

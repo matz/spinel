@@ -66784,26 +66784,35 @@ static const char *bq_leaf(const NodeTable *nt, int cp);
 static int bq_builtin(const char *q);
 /* at: the top-level statement that makes it readable; mixed: a mixin brought it; maybe: under a condition or in a block */
 typedef struct { const char *nm; int at, mixed, maybe; } BicName;
-typedef struct { BicName *v; int n, cap; } BicNames;
+/* ix: the names by their place in v (a builtin reopened K times holds names of the order of K, and each bare read in
+   its bodies asks them) */
+typedef struct { BicName *v; int n, cap; ANameHash ix; } BicNames;
 /* own: the constants of cn; ors: those a `||=` gives it where it has none; open: it may have others;
    seen: the modules collected, each with the first statement it was collected from */
 typedef struct { BicNames own, ors, seen; int open; } BicHeld;
 typedef struct { const char *cn; BicHeld h; const char *anc[8]; int nanc; } BicOwner;
-typedef struct { Compiler *c; const int *tb; int tn; int *top; BicOwner *v; int n, cap; ANameHash shadow, tops; int user_cg, changed; } Bic;
+/* BicIx: the top-level statements that open a class or module and the nodes of bic_collect's kinds, each under the
+   name it may stand for (the header's, the path's parent's, the call's receiver's), in bic_collect's order of them; made
+   again after a read is rewritten (gen). A module mixed in K times was asked of every statement and node K times. */
+typedef struct { int *v; int n, cap; } BicIds;
+typedef struct { int gen, made; ANameHash names; BicIds *tops, *nodes; int nn, ncap; } BicIx;
+typedef struct { Compiler *c; const int *tb; int tn; int *top; BicOwner *v; int n, cap; ANameHash shadow, tops; int user_cg, changed, gen; BicIx *ix; } Bic;
 static void bic_add(BicNames *w, const char *nm, int at) {
   if (!nm) return;
-  for (int i = 0; i < w->n; i++)
-    if (sp_streq(w->v[i].nm, nm)) { if (at < w->v[i].at) w->v[i].at = at; return; }
+  int f = anh_find(&w->ix, nm);
+  if (f >= 0) { if (at < w->v[f].at) w->v[f].at = at; return; }
   SP_VEC_ENSURE(w->v, w->cap, w->n + 1, 8);
   w->v[w->n].nm = nm; w->v[w->n].mixed = w->v[w->n].maybe = 0; w->v[w->n++].at = at;
+  anh_add(&w->ix, nm);
 }
 /* did a mixin that ran for sure bring nm? */
 static int bic_mixed_sure(const BicNames *w, const char *nm) {
-  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i].nm, nm)) return w->v[i].mixed && !w->v[i].maybe;
-  return 0;
+  int f = anh_find(&w->ix, nm);
+  return f >= 0 && w->v[f].mixed && !w->v[f].maybe;
 }
 static int bic_at(const BicNames *w, const char *nm) {
-  for (int i = 0; i < w->n; i++) if (sp_streq(w->v[i].nm, nm)) return w->v[i].at;
+  int f = nm ? anh_find(&w->ix, nm) : -1;
+  if (f >= 0) return w->v[f].at;
   return -1;
 }
 /* does node p name cn, as `cn` or `::cn`? */
@@ -66817,6 +66826,59 @@ static const char *bic_path_leaf(const NodeTable *nt, int path, const char *cn) 
              ? nt_str(nt, path, "name") : NULL;
 }
 static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHeld *out);
+static void bic_ix_put(BicIx *ix, int nodes, const char *nm, int v) {
+  if (!nm) return;
+  int k = anh_find(&ix->names, nm);
+  if (k < 0) {
+    k = ix->nn;
+    SP_VEC_ENSURE(ix->tops, ix->ncap, ix->nn + 1, 16);
+    ix->nodes = sp_xrealloc(ix->nodes, sizeof *ix->nodes * (size_t)ix->ncap);
+    memset(&ix->tops[k], 0, sizeof ix->tops[k]); memset(&ix->nodes[k], 0, sizeof ix->nodes[k]);
+    ix->nn++;
+    anh_add(&ix->names, nm);
+  }
+  BicIds *w = nodes ? &ix->nodes[k] : &ix->tops[k];
+  if (w->n && w->v[w->n - 1] == v) return;
+  SP_VEC_ENSURE(w->v, w->cap, w->n + 1, 8);
+  w->v[w->n++] = v;
+}
+static void bic_ix_free(BicIx *ix) {
+  for (int k = 0; k < ix->nn; k++) { free(ix->tops[k].v); free(ix->nodes[k].v); }
+  free(ix->tops); free(ix->nodes); anh_free(&ix->names);
+  memset(ix, 0, sizeof *ix);
+}
+/* the name node p may stand for in bic_names (the name of `cn` or `::cn`), or NULL */
+static const char *bic_ix_name(const NodeTable *nt, int p) {
+  NodeKind k = p >= 0 ? nt_kind(nt, p) : NK_NilNode;
+  return k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, p, "parent") < 0) ? nt_str(nt, p, "name") : NULL;
+}
+static const BicIx *bic_ix(const Bic *x) {
+  BicIx *ix = x->ix;
+  if (ix->made && ix->gen == x->gen) return ix;
+  bic_ix_free(ix);
+  const NodeTable *nt = x->c->nt;
+  for (int j = 0; j < x->tn; j++) {
+    int st = x->tb[j];
+    if (!class_def_opens_cref(nt, st)) continue;
+    int cp = nt_ref(nt, st, "constant_path");
+    if (cp < 0) continue;
+    bic_ix_put(ix, 0, bic_ix_name(nt, cp), j);
+    if (nt_kind(nt, cp) == NK_ConstantReadNode) bic_ix_put(ix, 0, key_name(x->c, cp), j);
+  }
+  static const NodeKind pk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode,
+                                 NK_ConstantPathOrWriteNode, NK_ConstantPathTargetNode, NK_ClassNode, NK_ModuleNode, NK_CallNode };
+  for (int h = 0; h < 8; h++)
+    NT_FOREACH_KIND(nt, pk[h], id) {
+      if (pk[h] == NK_CallNode) { bic_ix_put(ix, 1, bic_ix_name(nt, nt_ref(nt, id, "receiver")), id); continue; }
+      int path = pk[h] == NK_ConstantPathTargetNode ? id
+               : nt_ref(nt, id, pk[h] == NK_ClassNode || pk[h] == NK_ModuleNode ? "constant_path" : "target");
+      /* (bic_names of the path itself, for an opened class's `open`; bic_path_leaf of its parent) */
+      bic_ix_put(ix, 1, bic_ix_name(nt, path), id);
+      if (path >= 0 && nt_kind(nt, path) == NK_ConstantPathNode) bic_ix_put(ix, 1, bic_ix_name(nt, nt_ref(nt, path, "parent")), id);
+    }
+  ix->made = 1; ix->gen = x->gen;
+  return ix;
+}
 /* top[] of a class or module header that is no top-level statement, yet in no other's body */
 enum { BIC_INNER = -2 };
 static void bic_mark(const Bic *x, int n) {
@@ -66879,9 +66941,11 @@ static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHe
   if (was >= 0 && was <= from) return;
   bic_add(&out->seen, cn, from);
   int found = 0;
-  for (int j = 0; j < x->tn; j++) {
-    int st = x->tb[j];
-    if (!class_def_opens_cref(nt, st)) continue;
+  const BicIx *ix = bic_ix(x);
+  int slot = anh_find(&ix->names, cn);
+  const BicIds *tl = slot >= 0 ? &ix->tops[slot] : NULL;
+  for (int q0 = 0; tl && q0 < tl->n; q0++) {
+    int j = tl->v[q0], st = x->tb[j];
     int cp = nt_ref(nt, st, "constant_path");
     if (cp < 0 || !(bic_names(nt, cp, cn) || (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(key_name(x->c, cp), cn)))) continue;
     found = 1;
@@ -66893,8 +66957,12 @@ static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHe
   if (!found && mixed && !is_builtin_module_name(cn)) out->open = 1;
   static const NodeKind pk[] = { NK_ConstantPathWriteNode, NK_ConstantPathOperatorWriteNode, NK_ConstantPathAndWriteNode,
                                  NK_ConstantPathOrWriteNode, NK_ConstantPathTargetNode, NK_ClassNode, NK_ModuleNode, NK_CallNode };
-  for (int h = 0; h < 8; h++)
-    NT_FOREACH_KIND(nt, pk[h], id) {
+  const BicIds *nl = slot >= 0 ? &ix->nodes[slot] : NULL;
+  for (int q1 = 0; nl && q1 < nl->n; q1++) {
+    int id = nl->v[q1], h = 0;
+    while (h < 8 && nt_kind(nt, id) != pk[h]) h++;
+    if (h == 8) continue;
+    {
       int t = x->top[id], at = t < 0 ? x->tn : t > from ? t : from;
       if (pk[h] == NK_CallNode) {
         if (bic_names(nt, nt_ref(nt, id, "receiver"), cn)) bic_call(x, id, at, out);
@@ -66908,6 +66976,7 @@ static void bic_collect(const Bic *x, const char *cn, int from, int mixed, BicHe
       if (pk[h] == NK_ConstantPathOrWriteNode) bic_add(&out->ors, bic_path_leaf(nt, path, cn), t < 0 ? -1 : at);
       else bic_add(&out->own, bic_path_leaf(nt, path, cn), at);
     }
+  }
 }
 static BicOwner *bic_owner(Bic *x, const char *cn) {
   for (int i = 0; i < x->n; i++) if (sp_streq(x->v[i].cn, cn)) return &x->v[i];
@@ -66925,8 +66994,7 @@ static BicOwner *bic_owner(Bic *x, const char *cn) {
 /* does cn have nm by a `||=`, or may it by a mixin or a const_set not followed? */
 static int bic_unsure(const BicHeld *h, const char *nm) {
   if (h->open) return 1;
-  for (int i = 0; i < h->ors.n; i++) if (sp_streq(h->ors.v[i].nm, nm)) return 1;
-  return 0;
+  return anh_has(&h->ors.ix, nm);
 }
 static int bic_ruby_has(Compiler *c, const char *pn, const char *nm) {
   char q[256];
@@ -66989,7 +67057,7 @@ static void bic_read(Bic *x, int par, const char *nm, int i, int later, int nest
   nt_node_set_str(nt, par, "name", an);
   /* (`::Numeric` where a class of that name nested around the read would answer the bare one) */
   if (!root && nested && anh_has(&x->shadow, an)) nt_node_set_type(nt, par, "ConstantPathNode");
-  x->changed = 1;
+  x->changed = 1; x->gen++;
 }
 /* the bare read n in a top-level body of the builtin cn: `Q` in `class Integer` becomes `Numeric::Q`, or `Integer::Q`
    for one a module mixed into Integer itself holds. A constant the class writes is left to the passes that move its
@@ -67003,8 +67071,9 @@ static void bic_bare(Bic *x, int n, const char *cn, int i, int later) {
   if (anh_has(&x->tops, nm)) later = 0;
   const char *an = NULL;
   const BicNames *own = &x->v[k].h.own;
-  for (int g = 0; g < own->n; g++)
-    if (sp_streq(own->v[g].nm, nm) && own->v[g].mixed && own->v[g].at < x->tn && (later || own->v[g].at <= i) &&
+  int g = anh_find(&own->ix, nm);
+  if (g >= 0)
+    if (own->v[g].mixed && own->v[g].at < x->tn && (later || own->v[g].at <= i) &&
         !x->v[k].h.open && !bic_unsure(&x->v[k].h, nm) && !bic_ruby_has(x->c, cn, nm)) an = cn;
   if (!an) an = bic_holder(x, cn, nm, i, later);
   if (!an || (anh_has(&x->tops, nm) && !bic_mixed_sure(&bic_owner(x, an)->h.own, nm))) return;
@@ -67015,7 +67084,7 @@ static void bic_bare(Bic *x, int n, const char *cn, int i, int later) {
   nt_node_set_type(nt, n, "ConstantPathNode");
   nt_node_set_ref(nt, n, "parent", par);
   nt_node_set_int(nt, n, "lexical_read", 1);   /* (spelled bare: a private constant answers it) */
-  x->changed = 1;
+  x->changed = 1; x->gen++;
 }
 /* the builtin class whose top-level body statement st is, or NULL */
 static const char *bic_header(const Bic *x, int st) {
@@ -67047,7 +67116,8 @@ static void bic_walk(Bic *x, int n, int i, int later, int nested, const char *cr
 }
 int desugar_builtin_inherited_const_paths(Compiler *c) {
   const NodeTable *nt = c->nt;
-  Bic x = { c, NULL, 0, NULL, NULL, 0, 0, { 0 }, { 0 }, 0, 0 };
+  BicIx ix = { 0 };
+  Bic x = { c, NULL, 0, NULL, NULL, 0, 0, { 0 }, { 0 }, 0, 0, 0, &ix };
   int *tfile = NULL, *tb = prog_top_seq(c, &x.tn, &tfile), any = 0;
   x.tb = tb;
   /* (nothing to do unless a top-level statement opens a builtin, writes a path or mixes into one) */
@@ -67092,8 +67162,11 @@ int desugar_builtin_inherited_const_paths(Compiler *c) {
     for (int i = 0; i < x.tn; i++) bic_walk(&x, tb[i], i, 0, 0, NULL);
     if (x.changed) comp_grow_node_arrays(c);
   }
-  for (int i = 0; i < x.n; i++) { free(x.v[i].h.own.v); free(x.v[i].h.ors.v); free(x.v[i].h.seen.v); }
-  free(x.v); free(x.top); anh_free(&x.shadow); anh_free(&x.tops); free(tb); free(tfile);
+  for (int i = 0; i < x.n; i++) {
+    free(x.v[i].h.own.v); free(x.v[i].h.ors.v); free(x.v[i].h.seen.v);
+    anh_free(&x.v[i].h.own.ix); anh_free(&x.v[i].h.ors.ix); anh_free(&x.v[i].h.seen.ix);
+  }
+  free(x.v); free(x.top); anh_free(&x.shadow); anh_free(&x.tops); bic_ix_free(&ix); free(tb); free(tfile);
   return x.changed;
 }
 

@@ -38044,6 +38044,12 @@ static int chk_defines_eq(Compiler *c, int id, const char *cls, int operand) {
   }
   return 0;
 }
+/* Does the compare already ask an operand of builtin class cls for the == the program gives it: nil's by any
+   compare but ===, a Symbol's, true's and false's by an Array's or a Hash's search? */
+static int num_eq_asks_operand(const char *cls, int op, const char *nm) {
+  if (sp_streq(cls, "NilClass")) return !sp_streq(nm, "===");
+  return !op && (sp_streq(cls, "Symbol") || sp_streq(cls, "TrueClass") || sp_streq(cls, "FalseClass"));
+}
 /* Integer#== and Float#== hand an operand that is no number to its own ==.
    Refuse a compare of a number (or of a numeric Array's or Hash's elements)
    with a value of a builtin class, or an exception, whose == the program
@@ -38083,10 +38089,10 @@ static void refuse_num_eq_operands(Compiler *c) {
         if ((class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, id, k, "==")) cls = "Exception";
     }
     else if (!ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
-      cls = t == TY_PROC ? "Proc" : chk_class_of(t);
+      cls = t == TY_PROC ? "Proc" : t == TY_METHOD ? "Method" : chk_class_of(t);
       NodeKind vk = nt_kind(nt, v1[0]);
       if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_defines_eq(c, id, "TrueClass", 1)))) cls = "FalseClass";
-      if (cls && !chk_defines_eq(c, id, cls, 1)) cls = NULL;
+      if (cls && (num_eq_asks_operand(cls, op, nm) || !chk_defines_eq(c, id, cls, 1))) cls = NULL;
     }
     if (!cls) continue;
     char msg[320];

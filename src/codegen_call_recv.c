@@ -5024,11 +5024,12 @@ static int str_bang_frozen_first(const char *n) {
                                    "delete_prefix!", "delete_suffix!", NULL };
   return n && str_in(n, N);
 }
-static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const char *rtext, Buf *b) {
+static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, int enc_wb, const char *rtext, Buf *b) {
+  const char *set_fn = enc_wb ? "sp_String_set_bin_enc" : "sp_String_set_bin";
   /* Mutate the receiver captured before argument evaluation. An
      argument may have rebound the variable to a different object. */
   if (lvw && ran_first_handle(recv) >= 0) {
-    buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", ran_first_handle(recv), tn);
+    buf_printf(b, "%s(_t%d, _t%d); ", set_fn, ran_first_handle(recv), tn);
     return 1;
   }
   if (lvw) { emit_recv_lvalue(c, recv, b); buf_printf(b, " = _t%d; ", tn); return 0; }
@@ -5037,18 +5038,18 @@ static int emit_str_mut_writeback(Compiler *c, int recv, int lvw, int tn, const 
   if (base < 0) return 0;
   /* Likewise, a chained receiver uses the handle captured at its base. */
   if (ran_first_handle(base) >= 0) {
-    buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", ran_first_handle(base), tn);
+    buf_printf(b, "%s(_t%d, _t%d); ", set_fn, ran_first_handle(base), tn);
     return 1;
   }
   Buf sref; memset(&sref, 0, sizeof sref);
   if (strbuf_slot_text(c, base, &sref)) {
-    buf_printf(b, "sp_String_set_bin(%s, _t%d); ", sref.p, tn);
+    buf_printf(b, "%s(%s, _t%d); ", set_fn, sref.p, tn);
     free(sref.p);
     return 1;
   }
   else if (repr_as_ty(c, base) == TY_STRING) { emit_recv_lvalue(c, base, b); buf_printf(b, " = _t%d; ", tn); }
   else if (repr_as_ty(c, base) == TY_POLY) {
-    emit_recv_slot(c, base, b); buf_puts(b, " = sp_poly_str_become(");
+    emit_recv_slot(c, base, b); buf_printf(b, " = sp_poly_str_become%s(", enc_wb ? "_enc" : "");
     emit_expr(c, base, b); buf_printf(b, ", _t%d); ", tn);
   }
   return 0;
@@ -5275,6 +5276,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
     /* a bang that writes only a change (scrub!): a frozen receiver raises
        when the transform would change it, and is otherwise left alone */
     int sb_same_ok = (sb_fl & PF_SAME_OK) != 0;
+    int sb_enc = (sb_fl & PF_ENC) != 0;
     /* gsub!(pattern) with no block returns an Enumerator. */
     if (sb_fl && repr_as_ty(c, id) != TY_ENUMERATOR) {
       StrTransform transform = {0};
@@ -5375,7 +5377,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
           if (sb_nil_nc || sb_same_ok)
             buf_printf(b, "int _t%d = !sp_str_eq(_t%d, _t%d)%s; ", tchg, tob, tnb, match);
           if (sb_same_ok) buf_printf(b, "if (_t%d) ", tchg);
-          buf_printf(b, "sp_String_set_bin(_t%d, _t%d); ", tsb, tnb);
+          buf_printf(b, "%s(_t%d, _t%d); ", sb_enc ? "sp_String_set_bin_enc" : "sp_String_set_bin", tsb, tnb);
           free(nbB.p);
           /* (one representation: a bang answers its receiver, the String the
              handle is, read through its bytes face: a sink finds the handle
@@ -5435,7 +5437,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          x).upcase!`), so "did it change?" is decided ahead of it, as the
          handle arm above does */
       Buf wb; memset(&wb, 0, sizeof wb);
-      int ttc = 0, inpl = emit_str_mut_writeback(c, recv, lvw, tn2, NULL, &wb);
+      int ttc = 0, inpl = emit_str_mut_writeback(c, recv, lvw, tn2, sb_enc, NULL, &wb);
       if (inpl && sb_nil_nc) {
         ttc = ++g_tmp;
         buf_printf(b, "int _t%d = (sp_str_eq(_t%d, _t%d)%s); ", ttc, to, tn2, match);
@@ -5550,7 +5552,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
          evaluates the args). sp_str_concat allocates a fresh string and never
          mutates the receiver, so a frozen receiver is still untouched here. */
       buf_printf(b, "sp_str_check_mutable(_t%d); ", trc);
-      { char rt[24]; snprintf(rt, sizeof rt, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, rt, b); }
+      { char rt[24]; snprintf(rt, sizeof rt, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, 0, rt, b); }
       buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
     }
@@ -5598,7 +5600,7 @@ static int emit_str_mutator_call(Compiler *c, int id, Buf *b, const NodeTable *n
         emit_root_boxed_node(c, argv[0], ta2, " ", b);
         buf_printf(b, "sp_str_check_mutable(_t%d); const char *_t%d = sp_str_dup(sp_poly_arg_str_chk(_t%d)); ", trc, tn2, ta2);
       }
-      { char rt2[24]; snprintf(rt2, sizeof rt2, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, rt2, b); }
+      { char rt2[24]; snprintf(rt2, sizeof rt2, "_t%d", trc); emit_str_mut_writeback(c, recv, lvw, tn2, 0, rt2, b); }
       buf_printf(b, "_t%d; })", tn2);
       { *out = 1; return 1; }
     }
@@ -17137,7 +17139,8 @@ static void emit_face_str_bang(Compiler *c, int id, unsigned own, Buf *b) {
      (`@s.chomp!(@s = +"b")`), and the bang changes the String it read,
      not what the variable holds after. */
   int tbox = ++g_tmp;
-  buf_printf(b, "sp_RbVal _t%d = sp_poly_str_become(_t%d, _t%d); ", tbox, tvb, tnb);
+  buf_printf(b, "sp_RbVal _t%d = sp_poly_str_become%s(_t%d, _t%d); ",
+             tbox, (own & PF_ENC) ? "_enc" : "", tvb, tnb);
   if (!boxed && nil_nc) buf_printf(b, "_t%d ? sp_poly_unbox_s(_t%d) : NULL; })", tchg, tbox);
   else if (!boxed) buf_printf(b, "sp_poly_unbox_s(_t%d); })", tbox);
   else if (nil_nc) buf_printf(b, "_t%d ? _t%d : sp_box_nil(); })", tchg, tbox);

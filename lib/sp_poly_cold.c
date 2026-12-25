@@ -11125,7 +11125,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   const char *res = sp_str_dup(out->data); SP_GC_ROOT_STR(res);
   if (!bang) return sp_box_str_new(res);
   if (!matched) return sp_box_nil();
-  return sp_poly_str_become(recv, res);
+  return sp_poly_str_become_enc(recv, res);
 }
 /* with_index over a gsub or gsub! Enumerator: the walk of one substitution, driven by the with_index loop
    (emit_enum_with_index_expr). w->e stays NULL for another Enumerator. Each search reads the receiver's bytes
@@ -11267,7 +11267,7 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   const char *res = sp_str_dup(w->out->data); SP_GC_ROOT_STR(res);
   if (!w->bang) return sp_box_str_new(res);
   if (!w->matched) return sp_box_nil();
-  return sp_poly_str_become(w->e->source, res);
+  return sp_poly_str_become_enc(w->e->source, res);
 }
 
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {

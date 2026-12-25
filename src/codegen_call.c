@@ -34612,6 +34612,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     buf_puts(b, "({ "); emit_stmt(c, id, b, 0); buf_printf(b, "%s; })", default_value(repr_as_ty(c, id)));
     return;
   }
+  if (emit_call_cls_value_untaken(c, id, b)) return;
   unsupported(c, id, "call");
 }
 

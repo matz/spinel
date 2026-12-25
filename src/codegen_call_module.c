@@ -1397,6 +1397,11 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             buf_puts(b, "sp_time_at_int("); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
             return 1;
           }
+          /* (a class, a true or false, or a value of no type, such as the raise an undefined constant leaves) */
+          if (at != TY_INT && at != TY_FLOAT) {
+            buf_puts(b, "sp_time_at_poly("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+            return 1;
+          }
           buf_printf(b, "sp_time_at_%s(", at == TY_FLOAT ? "float" : "int");
           emit_expr(c, argv[0], b); buf_puts(b, ")");
           return 1;

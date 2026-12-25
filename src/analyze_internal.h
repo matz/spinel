@@ -1256,6 +1256,7 @@ int toplevel_include_object_eligible(Compiler *c, int st);
 const char *method_body_builtin_sclass_mixin(const NodeTable *nt, int st);
 void elab_ensure_builtin_mixin_class(Compiler *c, int node, const char *leaf);
 int desugar_table_loop_const_sets(Compiler *c);
+int args_seen_copies(Compiler *c, int args, int **out);
 int desugar_table_loop_defines(Compiler *c);
 int desugar_define_method_numbered_params(Compiler *c);
 int desugar_attr_const_splat(Compiler *c);

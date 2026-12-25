@@ -52771,6 +52771,12 @@ static int tmcv_arity_arms(Compiler *c, int id, int recv, const char *nm, int ar
   }
   return tail;
 }
+/* Is argument n a read of a class variable or constant the program never sets, which only raises (or, in an early
+   round, one with no type yet)? */
+static int arg_never_set(Compiler *c, int n) {
+  NodeKind k = nt_kind(c->nt, n);
+  return (k == NK_ClassVariableReadNode || nt_is_const_ref_kind(k)) && infer_type(c, n) == TY_UNKNOWN;
+}
 static int rewrite_time_maker_class_value(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -52789,17 +52795,23 @@ static int rewrite_time_maker_class_value(Compiler *c) {
        program's inherits, packages/time's `self.now`, self is Time or the
        subclass) */
     if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_CallNode &&
-        rk != NK_SelfNode) continue;
+        rk != NK_GlobalVariableReadNode && rk != NK_ClassVariableReadNode && rk != NK_SelfNode) continue;
     if (infer_type(c, recv) != TY_CLASS || nt_int(nt, id, "tmcv_else", 0)) continue;
     int args = nt_ref(nt, id, "arguments");
     /* (another class's class method of the name is not self's: self is
        Time or a subclass of it, so no call is left to the dispatch) */
     int ncc = rk == NK_SelfNode ? 0 : tmcv_cands_taking(c, nm, args);
+    int shared = rk == NK_GlobalVariableReadNode || rk == NK_ClassVariableReadNode, held = 0;
+    if (shared) {   /* (an argument may write it; one that is a Class or was never set fits no Time's) */
+      int an = 0, cls = 0; const int *av = nt_call_args(nt, id, &an);
+      for (int a = 0; a < an; a++) { held |= subtree_has_side_effect(c, av[a]); cls |= infer_type(c, av[a]) == TY_CLASS || arg_never_set(c, av[a]); }
+      if (cls) continue;
+    }
     int base = nt->count;
     /* a call's Class value (`self.class`, `klass`) is read once, into a
        local each arm reads: the arms test and use it more than once */
     int hoist = -1;
-    if (rk == NK_CallNode) {
+    if (rk == NK_CallNode || held) {
       char tname[128]; snprintf(tname, sizeof tname, "__tmcv_%s", comp_node_tag(c, id));
       hoist = tmcv_node(c, "LocalVariableWriteNode", id);
       int rd = tmcv_node(c, "LocalVariableReadNode", id);
@@ -52842,34 +52854,7 @@ static int rewrite_time_maker_class_value(Compiler *c) {
       /* CRuby evaluates the arguments before it finds no such method (or
          the wrong count): an argument that can run code runs once ahead of
          the raise, as the Time arms run it in their own call */
-      int aargc = 0; const int *aargv = args >= 0 ? nt_arr(nt, args, "arguments", &aargc) : NULL;
-      /* A keyword hash runs its keys and values in order, and a double
-         splat its operand */
-      size_t evcap = (size_t)aargc + 1;
-      for (int a = 0; a < aargc; a++)
-        if (nt_kind(nt, aargv[a]) == NK_KeywordHashNode) {
-          int en = 0; nt_arr(nt, aargv[a], "elements", &en);
-          evcap += 2 * (size_t)en;
-        }
-      int *ev = malloc(sizeof(int) * evcap), nev = 0;
-      if (!ev) continue;
-      for (int a = 0; a < aargc; a++) {
-        NodeKind ak = nt_kind(nt, aargv[a]);
-        if (ak == NK_KeywordHashNode) {
-          int en = 0; const int *els = nt_arr(nt, aargv[a], "elements", &en);
-          for (int e = 0; e < en; e++) {
-            int parts[2] = { -1, -1 };
-            if (nt_kind(nt, els[e]) == NK_AssocNode) { parts[0] = nt_ref(nt, els[e], "key"); parts[1] = nt_ref(nt, els[e], "value"); }
-            else if (nt_kind(nt, els[e]) == NK_AssocSplatNode) parts[0] = nt_ref(nt, els[e], "value");
-            for (int q = 0; q < 2; q++)
-              if (parts[q] >= 0 && subtree_has_side_effect(c, parts[q])) ev[nev++] = nt_clone_subtree(nt, parts[q]);
-          }
-          continue;
-        }
-        if (ak == NK_SplatNode || ak == NK_BlockArgumentNode ||
-            ak == NK_ForwardingArgumentsNode || !subtree_has_side_effect(c, aargv[a])) continue;
-        ev[nev++] = nt_clone_subtree(nt, aargv[a]);
-      }
+      int *ev = NULL, nev = args_seen_copies(c, args, &ev);
       if (nev > 0) {
         int st = tmcv_node(c, "StatementsNode", id), pn = tmcv_node(c, "ParenthesesNode", id);
         if (st < 0 || pn < 0) { free(ev); continue; }

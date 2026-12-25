@@ -1169,8 +1169,22 @@ static void udc_build(Compiler *c) {
   }
 }
 
+/* Is constant read id a value of the Thread class, one a variable may hold,
+   and not the receiver of a call (but one that gives it back) or the name in
+   a path or a class line? With takes_class (the program calls `class` on a
+   value), the receiver of `current` or `main` too: `Thread.current.class`. */
+static int an_thread_const_held(Compiler *c, int id, int takes_class) {
+  static const char *const gives_self[] = { "itself", "tap", "then", "yield_self", "freeze", "dup", "clone", NULL };
+  const NodeTable *nt = c->nt;
+  if (const_node_core_class(c, id) != CORE_THREAD) return 0;
+  static const char *const gives_thread[] = { "current", "main", NULL };
+  int p = nt_parents((NodeTable *)nt)[id];
+  return p < 0 || !((nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == id && !str_in(nt_str(nt, p, "name"), gives_self) &&
+                     !(takes_class && str_in(nt_str(nt, p, "name"), gives_thread))) ||
+                    nt_kind(nt, p) == NK_ConstantPathNode || nt_is_class_or_mod_kind(nt_kind(nt, p)));
+}
 /* Does the program spawn a Thread anywhere (`Thread.new` / `.start` /
-   `.fork`)? Then a boxed receiver's `join` may be a Thread's, whose answer is
+   `.fork`, or a `new { }` on a variable where some value is Thread)? Then a boxed receiver's `join` may be a Thread's, whose answer is
    the thread itself, not the arrays' joined String (#4466 gave the dispatch
    the arm; the call's type still said String, so the thread came back as
    "" and `t.join.value` had nothing to ask). Cached per node table. */
@@ -1180,13 +1194,20 @@ static int an_program_spawns_threads(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (cached_nt == nt && cached_count == nt->count) return cached;
   cached_nt = nt; cached_count = nt->count; cached = 0;
+  int held_new = 0, takes_class = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
+    if (nm && sp_streq(nm, "class") && nt_ref(nt, id, "receiver") >= 0) takes_class = 1;
     if (!nm || (!sp_streq(nm, "new") && !sp_streq(nm, "start") && !sp_streq(nm, "fork"))) continue;
     int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || !nt_is_const_ref_kind(nt_kind(nt, recv))) continue;
+    if (recv < 0) continue;
+    if (!nt_is_const_ref_kind(nt_kind(nt, recv))) { held_new |= is_new_name(nm) && nt_ref(nt, id, "block") >= 0; continue; }
     if (const_node_core_class(c, recv) == CORE_THREAD) { cached = 1; break; }
   }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
+  if (!cached && held_new)
+    NT_FOREACH_KIND(nt, NK_ConstantPathNode, id) if (an_thread_const_held(c, id, takes_class)) { cached = 1; break; }
   return cached;
 }
 
@@ -13630,6 +13651,13 @@ static TyKind infer_binary_result(Compiler *c, int id, const char *name,
   }
   return TY_UNKNOWN;
 }
+/* Does the program give Complex a class method `name` of its own, which call `id` reaches (not a module's by
+   `extend`, which Complex's own stands ahead of)? */
+static int complex_maker_reopened(Compiler *c, int id, const char *name) {
+  int k = comp_builtin_class_named(c, "Complex");
+  int t = k >= 0 ? call_target(c, id, k, name, CT_CMETHOD, NULL) : -1;
+  return t >= 0 && c->scopes[t].is_extend_copy != 1;
+}
 
 static TyKind infer_call_inner(Compiler *c, int id) {
   TyKind prelude = infer_call_prelude(c, id);
@@ -14218,7 +14246,8 @@ static TyKind infer_call_inner(Compiler *c, int id) {
     NodeKind rrk = nt_kind(nt, recv);
     if (rrk == NK_ConstantReadNode && key_name(c, recv) &&
         sp_streq(key_name(c, recv), "Complex") &&
-        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")))
+        (sp_streq(name, "polar") || sp_streq(name, "rect") || sp_streq(name, "rectangular")) &&
+        !complex_maker_reopened(c, id, name))
       return TY_COMPLEX;
   }
   /* Numeric receivers: the Complex and Rational faces, the mixed Integer/Float x Complex operators, and the curried-Proc accumulator (analyze_infer_recv.c).

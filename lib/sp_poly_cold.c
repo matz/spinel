@@ -13848,6 +13848,50 @@ sp_String *sp_string_new_kw(sp_int npos, sp_RbVal src, sp_RbVal opts) {
   sp_String *copy = source ? sp_String_new_unfrozen(sp_strbuf_read(source)) : sp_String_from_cbinstr("", 0);
   return sp_String_force_encoding(copy, mode);
 }
+/* `k.new(...) { }` where k holds Thread: the block's fiber, handed the
+   arguments as emit_thread_constructor hands them */
+static sp_RbVal sp_thread_value_new(sp_int argc, const sp_RbVal *av, int kw, sp_Proc *blk) {
+  SP_GC_ROOT(blk);
+  if (!blk) sp_raise_cls("ThreadError", "must be called with a block");
+  sp_RbVal arg = argc == 1 ? av[0] : sp_box_nil();
+  SP_GC_ROOT_RBVAL(arg);
+  if (argc > 1) {
+    sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+    for (sp_int i = 0; i < argc; i++) sp_PolyArray_push(r, av[i]);
+    arg = sp_box_poly_array(r);
+  }
+  sp_Fiber *f = sp_Fiber_new_callable(sp_box_proc(blk)); SP_GC_ROOT(f);
+  f->pass_argc = (int)argc;
+  if (kw) f->pass_kw = 1;
+  return sp_box_obj(sp_Thread_spawn_fiber(f, arg), SP_BUILTIN_THREAD);
+}
+/* ...and Fiber, whose `new` takes keywords only (positionals count where
+   there are some) */
+static sp_RbVal sp_fiber_value_new(sp_int npos, sp_RbVal opts, int kw, sp_Proc *blk) {
+  SP_GC_ROOT(blk); SP_GC_ROOT_RBVAL(opts);
+  if (kw && npos) sp_raise_arity(npos, 0, 0, 0);
+  if (!blk) {
+    if (kw) sp_Fiber_init_opts(NULL, opts);
+    sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
+  }
+  sp_Fiber *f = sp_Fiber_new_callable(sp_box_proc(blk)); SP_GC_ROOT(f);
+  if (kw) sp_Fiber_init_opts(f, opts);
+  return sp_box_obj(f, SP_BUILTIN_FIBER);
+}
+/* ...and Regexp: a Regexp's source and options, or a String's */
+static sp_RbVal sp_regexp_value_new(sp_int argc, const sp_RbVal *av) {
+  sp_arity_check(argc, 1, 2, NULL);
+  mrb_regexp_pattern *p;
+  if (av[0].tag == SP_TAG_OBJ && av[0].cls_id == SP_BUILTIN_REGEX) {
+    void *r = av[0].v.p;
+    p = re_compile(sp_re_source(r), (int64_t)sp_re_source_len(r), sp_re_raw_flags(r));
+  }
+  else {
+    const char *s = sp_poly_arg_str_chk(av[0]); SP_GC_ROOT_STR(s);
+    p = re_compile(s, (int64_t)(s ? sp_str_byte_len(s) : 0), argc > 1 ? sp_re_opts_from_poly(av[1]) : 0);
+  }
+  return sp_box_obj((void *)sp_re_unfrozen(p), SP_BUILTIN_REGEX);
+}
 
 /* Regexp.new's keywords: `timeout:` alone, which CRuby checks ahead of the compile */
 void sp_re_new_kw_names(sp_RbVal opts) {
@@ -13891,6 +13935,15 @@ sp_RbVal sp_class_value_new_fallback_kw(sp_RbVal cls, const char *cn, sp_int arg
   /* receiver: and key: are keywords of these exceptions' initialize */
   if (cn && !(cls.tag == SP_TAG_CLASS && sp_sclass_id_p(cls.v.i)) && sp_exc_attrs_family(cn))
     return sp_exc_attrs_value_new(cn, npos, av, av[npos]);
+  if (cls.tag == SP_TAG_CLASS && !sp_sclass_id_p(cls.v.i) && cn) {
+    if (!strcmp(cn, "Thread")) return sp_thread_value_new(argc, av, 1, blk);
+    if (!strcmp(cn, "Fiber")) return sp_fiber_value_new(npos, av[npos], 1, blk);
+    if (!strcmp(cn, "Regexp")) {
+      sp_kwargs_verify_names(av[npos], "timeout", "", 1);
+      if (sp_poly_length(av[npos]) == 0) return sp_regexp_value_new(npos, av);
+      sp_raise_cls("NotImplementedError", "spinel: Regexp.new with keywords on a class held in a variable is not supported");
+    }
+  }
   /* a `new` that takes no keywords takes them as one positional Hash */
   return sp_class_value_new_fallback_blk(cls, cn, argc, av, blk);
 }
@@ -14002,12 +14055,9 @@ sp_RbVal sp_class_value_new_fallback_blk(sp_RbVal cls, const char *cn, sp_int ar
     if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
     return sp_box_proc(blk);
   }
-  /* a Fiber whose body is the block, called with what the first resume passes, as `Fiber.new(&b)` makes one */
-  if (cn && !strcmp(cn, "Fiber")) {
-    sp_dyn_new_arity(argc, 0);
-    if (!blk) sp_raise_cls("ArgumentError", "tried to create Proc object without a block");
-    return sp_box_obj(sp_Fiber_new_callable(sp_box_proc(blk)), SP_BUILTIN_FIBER);
-  }
+  if (cn && !strcmp(cn, "Thread")) return sp_thread_value_new(argc, av, 0, blk);
+  if (cn && !strcmp(cn, "Fiber")) return sp_fiber_value_new(argc, sp_box_nil(), 0, blk);
+  if (cn && !strcmp(cn, "Regexp")) return sp_regexp_value_new(argc, av);
   if (cn && !strncmp(cn, "Thread::", 8)) cn += 8;
   if (cn && !strcmp(cn, "Random")) {
     sp_dyn_new_arity(argc, 1);
@@ -17506,7 +17556,8 @@ void sp_fiber_callable_body(sp_Fiber *f) {
     if (n == 1 || (n < 0 && rv.tag != SP_TAG_NIL)) sp_PolyArray_push(args, rv);
   }
   SP_GC_ROOT(args);
-  f->yielded_value = sp_poly_callable_spread(*(sp_RbVal *)f->user_data, sp_box_poly_array(args), 0);
+  /* (a Thread's keywords are the last value: pass_kw) */
+  f->yielded_value = sp_poly_callable_spread(*(sp_RbVal *)f->user_data, sp_box_poly_array(args), f->pass_kw && n > 0 ? 2 : 0);
 }
 
 void sp_Fiber_init_opts(sp_Fiber *f, sp_RbVal kw) {

@@ -9290,8 +9290,8 @@ static int cmethod_eqq_rest_takes_box(Compiler *c, Scope *ws) {
    takes it, or boxed into the rest's Array where wp is NULL, then each other parameter's plain default, an empty
    rest and the block slot, as a written call with one argument binds them. A statement expression when the
    binding packs a rest first. */
-static void emit_cmethod_eqq_packed_args(Compiler *c, int node, int mi, LocalVar *wp, TyKind pt, const char *subj,
-                                         const char *oint_subj, Buf *b) {
+static int emit_cmethod_eqq_packed_args(Compiler *c, int node, int mi, LocalVar *wp, TyKind pt, const char *subj,
+                                        const char *oint_subj, Buf *b) {
   Scope *ws = &c->scopes[mi];
   Buf arg = {0}, pre = {0}, args = {0};
   if (wp) emit_case_subject_arg(c, node, ws, pt, subj, NULL, oint_subj, &arg);
@@ -9302,8 +9302,13 @@ static void emit_cmethod_eqq_packed_args(Compiler *c, int node, int mi, LocalVar
   char raise[640];
   int builds = 0;
   int calls = emit_arm_args_text(c, mi, NULL, &av, 1, &pre, &args, &builds, raise, sizeof raise);
-  /* (eqq_takes_one_packed leaves no shape whose count or keyword the one value misses) */
-  if (!calls) unsupported_feature(c, node, "a class's own self.=== whose parameters one value cannot bind");
+  /* (eqq_takes_one_packed leaves no shape whose count or keyword the one value misses; the dispatcher, with no
+     site, writes no arm for one) */
+  if (!calls) {
+    if (node >= 0) unsupported_feature(c, node, "a class's own self.=== whose parameters one value cannot bind");
+    free(arg.p); free(pre.p); free(args.p);
+    return 0;
+  }
   const char *ap = args.p ? args.p : "";
   if (ap[0] == ',' && ap[1] == ' ') ap += 2;
   /* (the class argument, if any, already ends in ", ") */
@@ -9317,6 +9322,7 @@ static void emit_cmethod_eqq_packed_args(Compiler *c, int node, int mi, LocalVar
     free(call);
   }
   free(arg.p); free(pre.p); free(args.p);
+  return 1;
 }
 
 /* Call class `ci`'s own class method `===` (see class_own_cmethod_eqq) with
@@ -9349,7 +9355,9 @@ int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oi
   Buf cl; memset(&cl, 0, sizeof cl);
   buf_printf(&cl, "%s(", mc_method(c, ws));
   buf_puts(&cl, emit_cmethod_self_cls_arg(c, mi, ci, cls, &cl));
-  if (packed) emit_cmethod_eqq_packed_args(c, node, mi, wp, pt, subj, oint_subj, &cl);
+  if (packed) {
+    if (!emit_cmethod_eqq_packed_args(c, node, mi, wp, pt, subj, oint_subj, &cl)) { free(cl.p); return 0; }
+  }
   else {
     emit_case_subject_arg(c, node, ws, pt, subj, NULL, oint_subj, &cl);
     emit_eqq_call_tail(c, mi, &cl);

@@ -193,7 +193,7 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_alias_method_values_at, desugar_alias_method_values_left, "a value-used `alias_method` in a body" },
   [LW_BODY_INHERITED_ALIAS] = { "desugar_body_inherited_alias", LF_STMT | LF_FRAMES, { NK_NONE },
     desugar_body_inherited_alias_at, NULL, "an alias of a builtin's method in a class whose chain is rooted at Hash, Array or String" },
-  [LW_REASSIGNED_BLOCK_PARAMS] = { "desugar_reassigned_block_params", 0, { NK_BlockNode },
+  [LW_REASSIGNED_BLOCK_PARAMS] = { "desugar_reassigned_block_params", 0, { NK_BlockNode, NK_LambdaNode, NK_DefNode },
     desugar_reassigned_block_params_at, desugar_reassigned_block_params_left, "a block parameter the body assigns" },
   [LW_BODY_SINGLETON_CLASS_META] = { "desugar_singleton_class_meta", 0, { NK_CallNode },
     desugar_body_singleton_class_meta_at, NULL, "`Foo.singleton_class.attr_accessor :a` / `singleton_class.alias_method :a, :b`" },

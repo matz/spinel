@@ -53737,8 +53737,11 @@ static int rbp_captured(const NodeTable *nt, int node, const char *name, int lev
 /* block b's parameter list and body, when it has both (a StatementsNode body) */
 static int rbp_block(const NodeTable *nt, int b, int *ps, int *body) {
   int bps = nt_ref(nt, b, "parameters");
-  if (bps < 0 || nt_kind(nt, bps) != NK_BlockParametersNode) return 0;
-  *ps = nt_ref(nt, bps, "parameters");
+  if (bps < 0) return 0;
+  /* (a lambda's list may stand without the BlockParametersNode) */
+  if (nt_kind(nt, bps) == NK_ParametersNode && nt_kind(nt, b) == NK_LambdaNode) *ps = bps;
+  else if (nt_kind(nt, bps) == NK_BlockParametersNode) *ps = nt_ref(nt, bps, "parameters");
+  else return 0;
   if (*ps < 0) return 0;
   *body = nt_ref(nt, b, "body");
   return *body >= 0 && nt_kind(nt, *body) == NK_StatementsNode;
@@ -53771,22 +53774,71 @@ static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   return 1;
 }
 
-int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {
-  const NodeTable *nt = c->nt;
-  int ps, body, rn = 0;
-  if (!rbp_block(nt, id, &ps, &body)) return 0;
-  const int *rq = nt_arr(nt, ps, "requireds", &rn);
-  for (int i = 0; i < rn; i++) if (rbp_reassigned(nt, ps, body, rq[i])) return 1;
-  /* (an optional one too, `|a, n = 0| n = [nil] if c`: its slot took the write's type alone where the
-     iteration binds it from a boxed element) */
-  int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
-  for (int i = 0; i < on; i++) if (rbp_reassigned(nt, ps, body, op[i])) return 1;
+/* Does a pattern in the subtree at node bind `name`? in_pat: node is inside one. */
+static int rbp_pattern_binds(const NodeTable *nt, int node, const char *name, int level, int in_pat) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_class_mod_def_kind(k)) return 0;
+  if (in_pat && k == NK_LocalVariableTargetNode && nt_str(nt, node, "name") &&
+      sp_streq(nt_str(nt, node, "name"), name) && nt_int(nt, node, "depth", 0) == level) return 1;
+  int pat = k == NK_InNode || k == NK_MatchRequiredNode || k == NK_MatchPredicateNode ? nt_ref(nt, node, "pattern") : -1;
+  int inner = nt_is_block_kind(k) ? level + 1 : level;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (rbp_pattern_binds(nt, ch, name, inner, in_pat || ch == pat)) return 1;
   return 0;
 }
 
+/* rbp_reassigned for the block or lambda id: a lambda's parameter is split only where a pattern binds it */
+static int rbp_split(const NodeTable *nt, int id, int ps, int body, int p) {
+  return rbp_reassigned(nt, ps, body, p) &&
+         (nt_kind(nt, id) != NK_LambdaNode || rbp_pattern_binds(nt, body, nt_str(nt, p, "name"), 0, 0));
+}
+
+/* The `**x` of method d a pattern binds, or -1: split too, as each call fills it with a Hash of the kind the parameter
+   is. A bare super reads the parameter itself. */
+static int rbp_def_kwrest(const NodeTable *nt, int d) {
+  int ps = nt_ref(nt, d, "parameters"), body = nt_ref(nt, d, "body"), kr = ps >= 0 ? nt_ref(nt, ps, "keyword_rest") : -1;
+  if (body < 0 || kr < 0 || nt_kind(nt, kr) != NK_KeywordRestParameterNode || !nt_str(nt, kr, "name") ||
+      strncmp(nt_str(nt, kr, "name"), "P_", 2) == 0 || nt_subtree_has_kind(nt, body, NK_ForwardingSuperNode)) return -1;
+  return rbp_pattern_binds(nt, body, nt_str(nt, kr, "name"), 0, 0) ? kr : -1;
+}
+
+int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {
+  const NodeTable *nt = c->nt;
+  int ps, body, rn = 0;
+  if (nt_kind(nt, id) == NK_DefNode) return rbp_def_kwrest(nt, id) >= 0;
+  if (!rbp_block(nt, id, &ps, &body)) return 0;
+  const int *rq = nt_arr(nt, ps, "requireds", &rn);
+  for (int i = 0; i < rn; i++) if (rbp_split(nt, id, ps, body, rq[i])) return 1;
+  /* (an optional one too, `|a, n = 0| n = [nil] if c`: its slot took the write's type alone where the
+     iteration binds it from a boxed element) */
+  int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
+  for (int i = 0; i < on; i++) if (rbp_split(nt, id, ps, body, op[i])) return 1;
+  return 0;
+}
+
+static int rbp_rebind(NodeTable *nt, int p);
 int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int ps, body, rn = 0;
+  if (nt_kind(nt, id) == NK_DefNode) {
+    int kr = rbp_def_kwrest(nt, id);
+    if (kr < 0) return 0;
+    int st[2] = { rbp_rebind(nt, kr), nt_ref(nt, id, "body") };
+    int list = fwd_new_node_like(nt, st[1], "StatementsNode");
+    if (nt_kind(nt, st[1]) != NK_StatementsNode) nt_node_set_arr(nt, list, "body", st, 2);
+    else {
+      int bn = 0; const int *bs = nt_arr(nt, st[1], "body", &bn);
+      int *out = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+      out[0] = st[0];
+      if (bn) memcpy(out + 1, bs, sizeof(int) * (size_t)bn);
+      nt_node_set_arr(nt, list, "body", out, bn + 1);
+      free(out);
+    }
+    nt_node_set_ref(nt, id, "body", list);
+    return 1;
+  }
   if (!rbp_block(nt, id, &ps, &body)) return 0;
   const int *rq0 = nt_arr(nt, ps, "requireds", &rn);
   int on = 0; const int *op = nt_arr(nt, ps, "optionals", &on);
@@ -53796,24 +53848,8 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
   rn += on;
   int *pre = NULL; int npre = 0;
   for (int i = 0; i < rn; i++) {
-    if (!rbp_reassigned(nt, ps, body, rq[i])) continue;
-    const char *pn = nt_str(nt, rq[i], "name");
-    char *orig = sp_xstrdup(pn);   /* copy: nt_set_str frees pn's storage */
-    /* the parameter keeps the name it was written with (nt_wname), and its slot takes a name of its own */
-    size_t rl = strlen(orig) + 8;
-    char *renamed = sp_xmalloc(rl);
-    snprintf(renamed, rl, "P_%s", orig);
-    nt_set_local_name(nt, rq[i], renamed);
-    int w = fwd_new_node_like(nt, rq[i], "LocalVariableWriteNode");
-    nt_node_set_str(nt, w, "name", orig);
-    nt_node_set_int(nt, w, "depth", 0);
-    nt_local_facts_from(nt, w, rq[i]);   /* the block's variable the body writes */
-    int rd = fwd_new_node_like(nt, rq[i], "LocalVariableReadNode");
-    nt_node_set_str(nt, rd, "name", renamed);
-    nt_node_set_int(nt, rd, "depth", 0);
-    nt_local_facts_from(nt, rd, rq[i]);   /* the parameter, read under its own slot */
-    free(orig); free(renamed);
-    nt_node_set_ref(nt, w, "value", rd);
+    if (!rbp_split(nt, id, ps, body, rq[i])) continue;
+    int w = rbp_rebind(nt, rq[i]);
     /* the iteration's setup, which a redo does not re-run
        (block_param_rebind_len) */
     nt_node_set_int(nt, w, "bp_rebind", 1);
@@ -53831,6 +53867,27 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
   free(pre);
   free(rq);
   return npre > 0;
+}
+
+/* Parameter p under a slot name of its own, and the write of the body's variable from it */
+static int rbp_rebind(NodeTable *nt, int p) {
+  char *orig = sp_xstrdup(nt_str(nt, p, "name"));   /* copy: nt_set_str frees the name's storage */
+  /* the parameter keeps the name it was written with (nt_wname), and its slot takes a name of its own */
+  size_t rl = strlen(orig) + 8;
+  char *renamed = sp_xmalloc(rl);
+  snprintf(renamed, rl, "P_%s", orig);
+  nt_set_local_name(nt, p, renamed);
+  int w = fwd_new_node_like(nt, p, "LocalVariableWriteNode");
+  nt_node_set_str(nt, w, "name", orig);
+  nt_node_set_int(nt, w, "depth", 0);
+  nt_local_facts_from(nt, w, p);   /* the variable the body writes */
+  int rd = fwd_new_node_like(nt, p, "LocalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", renamed);
+  nt_node_set_int(nt, rd, "depth", 0);
+  nt_local_facts_from(nt, rd, p);   /* the parameter, read under its own slot */
+  free(orig); free(renamed);
+  nt_node_set_ref(nt, w, "value", rd);
+  return w;
 }
 
 /* ---- Class.new / Module.new with a block ----

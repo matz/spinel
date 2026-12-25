@@ -6771,6 +6771,11 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     }
     else if (bn2 < 1) buf_puts(&vb2, "sp_box_nil()");
     else if (res_poly2) emit_boxed(c, bb2[bn2 - 1], &vb2);
+    /* (a tail that is a break leaves the walk: no element is stored) */
+    else if (nt_kind(nt, bb2[bn2 - 1]) == NK_BreakNode) {
+      emit_stmt(c, bb2[bn2 - 1], g_pre, g_indent);
+      buf_puts(&vb2, res_r2.elem == TY_STRING ? "NULL" : default_value_from_compiler(c, res_r2.elem));
+    }
     /* (a tail that can answer nil, `f(k)` of a method whose value may be nil, is read in its oint form and stored
        with its nil: read as a plain number, the nil raised) */
     else if (*nil_store_sfx(c, rk2, bb2[bn2 - 1])) { emit_elem_store_value(c, rk2, bb2[bn2 - 1], &vb2); tail_o2 = 1; }

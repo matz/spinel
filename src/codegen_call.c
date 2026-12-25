@@ -17440,6 +17440,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_ig = c->an.infer_ignore_brk; c->an.infer_ignore_brk = 1;
   TyKind normal_ty = self_ret ? repr_as_ty(c, wrecv) : cg_natural_type(c, id);
   c->an.infer_ignore_brk = sv_ig;
+  /* (`v&.m { }` whose answer has no nil of its own is boxed, as infer_type types the call without the break) */
+  if (!self_ret && nt_safe_nav(nt, id) && wrecv >= 0 && g_cg.arm.sn_skip != id && !an_ty_holds_nil(normal_ty)) normal_ty = TY_POLY;
   int tR = ++g_tmp, tG = ++g_tmp, tS = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tR, NULL, "\n");
@@ -17504,7 +17506,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_bexc = g_cg.loop.brk_exc_base; g_cg.loop.brk_exc_base = g_cg.fn.exc_frame_depth;
   int sv_bres = g_cg.loop.brk_rescue_base; g_cg.loop.brk_rescue_base = g_cg.fn.rescue_save_depth;
   int sv_skip = g_cg.loop.brk_skip_id; g_cg.loop.brk_skip_id = id;
-  Buf inner = {0}, body = {0};
+  Buf inner = {0}, body = {0}, boxed = {0};
   Buf *sv_pre = g_pre; g_pre = &body;
   g_indent++;
   /* A no-value normal type (a yield method ending in puts/nil) runs as a
@@ -17540,12 +17542,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     /* (a call of an inlined method's own block parameter is the site's
        block spliced, as emit_call_value runs it: the parameter is no local
        there) */
-    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_expr(c, id, &inner);
+    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_boxed(c, id, &boxed);
     else if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   if (vnh >= 0) view_pop(c, vnh);
-  Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break
      value, and nil when the iteration runs out. */
   int foreach_nil = nt_int(nt, id, "foreach_nil_result", 0);
@@ -32049,6 +32050,10 @@ static void emit_sg_reader_arity(Compiler *c, const int *argv, int argc, Buf *b)
   buf_printf(b, "if (_t%d) sp_raise_arity(_t%d, 0, 0, NULL); ", tn, tn);
 }
 
+/* Does the singleton accessor call id, whose slot holds a String's handle, answer its bytes? */
+static int sg_answers_bytes(Compiler *c, int id) {
+  return id >= 0 && !native_handle_wanted(c, id) && !call_lifted_reads_bytes(c, id) && repr_as_ty(c, id) == TY_STRING;
+}
 int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *name,
                             int argc, const int *argv, Buf *b) {
   ClassInfo *cls = &c->classes[ci];
@@ -32099,6 +32104,8 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
         free(setf.p);
         return 1;
       }
+      /* (a String's handle, answered where its bytes go, as the getter's read below) */
+      int bytes = ivt_h && sg_answers_bytes(c, id);
       int tv = ++g_tmp;
       buf_puts(b, "({ ");
       emit_repr_ctype(c, repr_rendered(c, ivt, ivt_h), b);
@@ -32121,8 +32128,8 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
         emit_unbox_repr(c, repr_rendered(c, ivt, ivt_h), ab2.p ? ab2.p : "sp_box_nil()", b);
         free(ab2.p);
       }
-      buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s _t%d; })",
-                 ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, tv);
+      buf_printf(b, "; if (sp_class_frozen_id(%d)) sp_raise_cls(\"FrozenError\", \"can't modify frozen %s: %s\"); civ_%s_%s = _t%d;%s %s_t%d%s; })",
+                 ci, fk, fn ? fn : "?", cn, iv_c(base), tv, sf, bytes ? "sp_strbuf_read(" : "", tv, bytes ? ")" : "");
       if (te >= 0) buf_puts(b, "; })");
       free(setf.p);
       return 1;
@@ -32150,8 +32157,7 @@ int emit_sg_accessor(Compiler *c, int id, int ci, const char *cn, const char *na
     int ivx = holder_ivar_named(c, ci, ivn, IVS_INST | IVS_CLASS, &h) ? h.idx : -1;
     int plain = ivx >= 0 && civ_is_oint(c, ci, ivx) && id >= 0 && !repr_opt_producer(c, id);
     /* (a slot that holds a String's handle, read where its bytes go) */
-    int bytes = h.r.handle && id >= 0 && !native_handle_wanted(c, id) &&
-                !call_lifted_reads_bytes(c, id) && repr_as_ty(c, id) == TY_STRING;
+    int bytes = h.r.handle && sg_answers_bytes(c, id);
     if (plain) buf_printf(b, "%s(", oint_arg(h.r.as_ty == TY_FLOAT ? TY_FLOAT : TY_INT));
     else if (bytes) buf_puts(b, "sp_strbuf_read(");
     buf_printf(b, "civ_%s_%s", cn, iv_c(rn));

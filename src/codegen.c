@@ -3111,8 +3111,8 @@ int untyped_cond_node(Compiler *c, int node) {
 }
 
 /* A parenthesized sequence with no value of its own whose tail is a call
-   that answers nothing or never returns (`(x; bottom)`): its text is that
-   call's placeholder, which the typed slot does not hold */
+   that answers nothing or never returns (`(x; bottom)`), or a yield whose
+   block only breaks out: its text is that call's placeholder, which the typed slot does not hold */
 static int paren_value_tail(Compiler *c, int node) {
   if (node < 0 || nt_kind(c->nt, node) != NK_ParenthesesNode) return -1;
   if (!ty_is_nil_void_or_unknown(repr_as_ty(c, node))) return -1;
@@ -3123,7 +3123,8 @@ static int paren_value_tail(Compiler *c, int node) {
 static int paren_tail_has_no_value(Compiler *c, int node, TyKind target) {
   int tail = paren_value_tail(c, node);
   if (tail < 0) return 0;
-  return call_answers_no_value(c, tail) || (target != TY_POLY && call_never_returns(c, tail));
+  return call_answers_no_value(c, tail) || yield_hands_no_value(c, tail) ||
+         (target != TY_POLY && call_never_returns(c, tail));
 }
 /* ...the same for a receiver held for its block (tap, then) */
 int paren_tail_answers_no_value(Compiler *c, int node) {

@@ -233,6 +233,7 @@ int basicobject_own_method(const char *n);
 int mm_builtin_above_answers(Compiler *c, int k, const char *nm, int own);
 int builtin_read_ignores_block(const char *nm);
 int builtin_ignores_block_at(Compiler *c, int id, const char *nm);
+int yield_chain_block_unused(Compiler *c, int id);
 int boxed_row_has_block(Compiler *c, int id, const char *nm);
 int call_block_arg_callable(Compiler *c, int id);
 int json_to_json_drops_block(Compiler *c, int id);   /* analyze_infer.c */
@@ -453,6 +454,7 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
    (`...`, `&` of the block parameter) rather than a proc value of its own. */
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
+int yield_boxed_site(Compiler *c, int mi);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
@@ -1860,6 +1862,8 @@ void refuse_superclass_expr(Compiler *c, int id, const char *what);
 int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap);
 int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap);
 int desugar_superclass_maker(Compiler *c, HostStep *h);   /* analyze_supermaker.c: class X < M.make(C) -> the class make builds, ahead of X */
+int desugar_unused_literal_blocks(Compiler *c);   /* analyze_unused_block.c: xs.take(2) { } -> xs.take(2), where no method the call reaches runs a block */
+int unused_block_name(const char *nm);   /* ...and is nm such a name on every receiver, for an arm of a run-time name's send? */
 void superclass_maker_check(Compiler *c, int id);   /* ...and, as the walk enters such a class, whether the call reaches that def there */
 /* An included / extended / prepended hook body spliced at its mixin
    (elab_fire_after, at the walk's mixin event): what the cloned body is

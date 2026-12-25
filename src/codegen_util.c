@@ -1591,7 +1591,7 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   int recv = nt_ref(nt, id, "receiver");
   if (!op || recv < 0) return 0;
   if (nt_kind(nt, recv) != NK_YieldNode && nt_kind(nt, recv) != NK_CallNode) return 0;
-  if (nt_ref(nt, id, "block") >= 0) return 0;
+  if (!yield_chain_block_unused((Compiler *)c, id)) return 0;
   if (comp_ntype_settled(c, id) != TY_POLY) return 0;
   int an = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;

@@ -7351,8 +7351,9 @@ static int emit_range_expr(Compiler *c, int id, Buf *b, const NodeTable *nt, Nod
 int g_paren_raised_node = -1;
 static int g_paren_tail_raised;
 /* A parenthesized sequence answers its last expression. Across inlined
-   copies, the sequence may need a box even when this tail is concrete. */
-static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
+   copies, the sequence may need a box even when this tail is concrete.
+   `n` is how many expressions the sequence has. */
+static TyKind emit_paren_tail(Compiler *c, Repr result, int n, int tail, Buf *b) {
   Repr r = repr_of(c, tail);
   TyKind t = r.as_ty;
   if (result.kind == RK_BOXED && r.kind != RK_BOXED) {
@@ -7362,6 +7363,14 @@ static TyKind emit_paren_tail(Compiler *c, Repr result, int tail, Buf *b) {
       emit_boxed(c, tail, b);
       return TY_POLY;
     }
+  }
+  /* a yield (or a call of the block) whose block only leaves by a jump has no value here: its splice ends in an
+     int filler, and an untyped sequence is read as a box (`a << (f; yield)` with a `{ break v }` block) */
+  if (n > 1 && ty_is_nil_void_or_unknown(t) && yield_hands_no_value(c, tail)) {
+    buf_puts(b, "((void)(");
+    emit_expr_for_effect(c, tail, b);
+    buf_puts(b, "), sp_box_nil())");
+    return t;
   }
   /* (one whose emission leads with a raise helper, every one SP_NORETURN,
      is noted: a scalar slot the sequence feeds takes its own zero for it,
@@ -7411,7 +7420,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
   g_paren_raised_node = -1;
   if (n == 1) {
     buf_puts(b, "(");
-    emit_paren_tail(c, result, tail, b);
+    emit_paren_tail(c, result, n, tail, b);
     buf_puts(b, ")");
     if (g_paren_tail_raised) g_paren_raised_node = id;
     return;
@@ -7421,7 +7430,7 @@ static void emit_paren_value(Compiler *c, int id, Buf *b) {
      held temps have no effects and can stay in the enclosing prelude. */
   Buf pre = {0}, value = {0};
   Buf *save = cg_pre_capture(&pre);
-  TyKind t = emit_paren_tail(c, result, tail, &value);
+  TyKind t = emit_paren_tail(c, result, n, tail, &value);
   int raised = g_paren_tail_raised;
   cg_pre_restore(save);
   if (g_pre && prelude_is_held_decls(pre.p)) buf_drain_to(&pre, g_pre);

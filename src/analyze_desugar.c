@@ -20407,10 +20407,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          would type by turns, and the inference did not settle) */
       int kyield = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, use[k], 0) &&
                    (sp_streq(use[k], "tap") || sp_streq(use[k], "then") || sp_streq(use[k], "yield_self"));
+      int arm_unused_blk = 0;
       if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) {
         nt_node_set_int(nt, call, "dsend_no_block", 1);
         buf_puts(&noblk, use[k]); buf_puts(&noblk, "\n");
       }
+      /* (a literal block no method of the name runs is no part of its arm, as at a written call) */
+      else if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && unused_block_name(use[k])) arm_unused_blk = 1;
       else if (sblk >= 0 && !drop_blk && !dsend_writer_drops_block(c, id, recv, sblk, use[k]))
         nt_node_set_ref(nt, call, "block", bi_blk || kyield ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
@@ -20442,7 +20445,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       enum_send_copy_take(nt, call);
       if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
-      if (computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
+      if (computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && !arm_unused_blk && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
       /* public_send arms enforce visibility at the dispatch site */
       if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
       else nt_node_set_str(nt, call, "send_blind", "1");
@@ -20546,8 +20549,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        of the fixpoint, `(w = o; w = nil if c; w)` names only the nil
        while o, a parameter, is not typed yet, and its arms shared the
        sequence itself, whose last value a String arm's handle step
-       rewrote into its own call. */
-    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL)) {
+       rewrote into its own call. A receiver a yield gives takes one
+       whatever its type: drt is one site's block's, and the arms were
+       typed on it, or on another site's, one by one. */
+    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL || fpi_has_yield(nt, recv))) {
       char tname[64]; snprintf(tname, sizeof tname, "__dsr_%s", comp_node_tag(c, id));
       int tw = nt_new_node(nt, "LocalVariableWriteNode"), tp = nt_new_node(nt, "LocalVariableReadNode");
       int ta = nt_new_node(nt, "LocalVariableReadNode");
@@ -22144,8 +22149,10 @@ void desugar_readonly_gvar_write(Compiler *c) {
 /* A print with no arguments prints $_ (Kernel#print, IO#print): it is
    given the read, `print($_)`, so the frame reads $_ as a `$_` spelled
    there does (the gets rewrite, a method's own $_). Not in a program that
-   may define its own print, which may take none, and not one with a block.
-   The call is given its argument, so it is rewritten once. */
+   may give a method the name print by a value known only at run time, not a
+   call that may reach a print of the program's own, which may take none
+   (print_is_builtin), and not one with a block. The call is given its
+   argument, so it is rewritten once. */
 /* does name spell print? a Symbol or String literal that says so, or a name
    not known until run time (an interpolated one, a variable), which may */
 static int ppd_names_print(const NodeTable *nt, int n) {
@@ -22182,11 +22189,19 @@ static int ppd_definer_from(const NodeTable *nt, int call, const char *cn, int *
       sp_streq(cn, "def_single_delegators")) return 1;
   return -1;
 }
-/* Does the program define a method named print? A def, an alias to it, or
-   a call that defines methods by name (ppd_definer_from) naming it, or
-   naming a method by a value known only at run time; a send of such a call
-   by a name that may be one of them counts as that call. A "print" that
-   defines nothing (a String, an argument to puts) leaves print Kernel's. */
+/* Does the program define a method named print? PPD_NAMED: by a def, an
+   alias to it, or a call that defines methods by name (ppd_definer_from)
+   naming it, whose owner call_target knows; PPD_COMPUTED: by such a call
+   naming a method by a value known only at run time, or by a delegator, whose
+   owner it may not know; a send of such a call by a name that may be one of
+   them counts as that call. A "print" that defines nothing (a String, an
+   argument to puts) leaves print Kernel's. */
+enum { PPD_NONE, PPD_NAMED, PPD_COMPUTED };
+/* does argument n of a definer spell the name print, rather than hold it? */
+static int ppd_named(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode || k == NK_StringNode ? PPD_NAMED : PPD_COMPUTED;
+}
 static struct {
   const NodeTable *nt; int cnt, ans; unsigned ver; unsigned long edits;
 } ppd_print_cache;
@@ -22195,13 +22210,16 @@ static int program_may_define_print(Compiler *c) {
   if (ppd_print_cache.nt == nt && ppd_print_cache.cnt == nt->count &&
       ppd_print_cache.ver == nt->version && ppd_print_cache.edits == nt->edits)
     return ppd_print_cache.ans;
-  int ans = 0;
+  int ans = PPD_NONE;
   NT_FOREACH_KIND(nt, NK_DefNode, i) {
     const char *nm = nt_str(nt, i, "name");
-    if (nm && sp_streq(nm, "print")) { ans = 1; goto done; }
+    if (nm && sp_streq(nm, "print")) { ans = PPD_NAMED; break; }
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, i) {
-    if (ppd_names_print(nt, nt_ref(nt, i, "new_name"))) { ans = 1; goto done; }
+    int nn = nt_ref(nt, i, "new_name");
+    if (!ppd_names_print(nt, nn)) continue;
+    ans = ppd_named(nt, nn);
+    if (ans == PPD_COMPUTED) goto done;
   }
   static const char *const ppd_call_names[] = {
     "send", "__send__", "public_send",
@@ -22224,7 +22242,7 @@ static int program_may_define_print(Compiler *c) {
         NodeKind k0 = nt_kind(nt, av[0]);
         if (k0 != NK_SymbolNode && k0 != NK_StringNode) {
           /* a method chosen at run time may be a definer: any name after it */
-          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
+          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) { ans = PPD_COMPUTED; goto done; }
           continue;
         }
         cn = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
@@ -22235,7 +22253,10 @@ static int program_may_define_print(Compiler *c) {
       int upto, from = ppd_definer_from(nt, i, cn, &upto);
       if (from < 0) continue;
       for (int j = shift + from; j < ac && j < shift + upto; j++)
-        if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
+        if (ppd_names_print(nt, av[j])) {
+          ans = shift || from > 0 || sp_streq(cn, "delegate") ? PPD_COMPUTED : ppd_named(nt, av[j]);
+          if (ans == PPD_COMPUTED) goto done;
+        }
     }
   }
 done:
@@ -22925,6 +22946,27 @@ int desugar_enum_no_each_call(Compiler *c) {
   free(asked.ans);
   return changed;
 }
+/* Is print call id (on an IO, recv >= 0, or on self) the builtin's in a program with a print of its own? For a call on
+   self the bare-call owner says so for every self it lists; where it lists none, a top-level def's call is Kernel's
+   as its lowering has it, a class method's is where neither the class nor one below it has a print, and a block's
+   another object may be the self of is left as it is. */
+static int print_is_builtin(Compiler *c, int id, int recv) {
+  if (recv >= 0) {
+    int ci = comp_core_class(c, CORE_IO);
+    return !(ci >= 0 && call_answers(c, id, ci, "print", 0, NULL)) && !cplan_object_side_answers(c, id, "print", 0, 1);
+  }
+  if (std_stream_bare_call_own(c, id, "print") || !cplan_kernel_output_reaches(c, id, "print", -1, -1)) return 0;
+  KernelFn kf = cplan_kernel_fn(c, id, "print", -1, -1);
+  if (kf != KF_HELD) return kf == KF_ALL;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || cplan_block_self_call(c, id) >= 0) return 0;
+  if (s->class_id < 0) return 1;
+  if (!s->is_cmethod) return 0;
+  int n = 0;
+  const int *ds = comp_descendants(c, s->class_id, &n);
+  for (int i = 0; i < n; i++) if (call_answers(c, id, ds[i], "print", CT_CMETHOD, NULL)) return 0;
+  return 1;
+}
 int desugar_print_last_line(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
@@ -22941,9 +22983,10 @@ int desugar_print_last_line(Compiler *c) {
                            comp_native_method_find(c, ty_object_class(rt), "print", 1, 0) >= 0)) continue;
     }
     if (own < 0) own = program_may_define_print(c);
-    if (own) break;
+    if (own == PPD_COMPUTED) break;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
+    if (own && !print_is_builtin(c, id, recv)) continue;
     int mark = nt->count;
     int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
     nt_node_set_str(nt, rd, "name", "$_");
@@ -42195,8 +42238,9 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
   return tail;
 }
 /* `s.scrub!(repl) { |bytes| .. }`: the replacement the block answers, in
-   place, as `(t = s; t.replace(t.scrub(repl) { .. }))`, whose emitters run
-   the block (scrub!'s own ran no block). */
+   place, as `(t = s; t.valid_encoding? ? t : t.replace(t.scrub { .. }))`,
+   whose emitters run the block (scrub!'s own ran no block); given repl,
+   with no test. */
 int desugar_scrub_bang_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -42235,6 +42279,12 @@ int desugar_scrub_bang_block(Compiler *c) {
     }
     int scrub = spl_call(nt, hwi_lread(nt, tn), "scrub", &arg, argc, blk);
     int repl = spl_call(nt, hwi_lread(nt, tn), "replace", &scrub, 1, -1);
+    /* (a valid String is answered as it is, frozen or not: CRuby writes only where it replaced) */
+    if (!argc) {
+      int valid = spl_call(nt, hwi_lread(nt, tn), "valid_encoding?", NULL, 0, -1);
+      nt_mark_builtin_call(nt, valid);
+      repl = disp_choose(nt, valid, hwi_lread(nt, tn), repl);
+    }
     if (poly) {
       int arg2 = argc ? hwi_lread(nt, an) : -1;
       int as_written = spl_call(nt, hwi_lread(nt, tn), "scrub!", &arg2, argc, -1);
@@ -52929,8 +52979,9 @@ static int rbp_reads(const NodeTable *nt, int node, const char *name, int level)
 }
 
 /* Is p, a required or optional parameter of the block with parameter list ps and this body, one the body
-   assigns, no default of the list reads (the default runs before the split's write), and no nested block or
-   lambda captures? A parameter written with a leading underscore says it is unused: it keeps its slot. */
+   assigns and no default of the list reads (the default runs before the split's write)? One a nested block or
+   lambda captures too: the local it becomes has a cell per iteration, as any local of the block. A parameter
+   written with a leading underscore says it is unused: it keeps its slot. */
 static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   if (nt_kind(nt, p) != NK_RequiredParameterNode && nt_kind(nt, p) != NK_OptionalParameterNode) return 0;
   const char *pn = nt_str(nt, p, "name"), *wn = nt_wname(nt, p);
@@ -52939,9 +52990,7 @@ static int rbp_reassigned(const NodeTable *nt, int ps, int body, int p) {
   for (int i = 0; i < on; i++) if (rbp_reads(nt, nt_ref(nt, opts[i], "value"), pn, 0)) return 0;
   int kn = 0; const int *kws = nt_arr(nt, ps, "keywords", &kn);
   for (int i = 0; i < kn; i++) if (rbp_reads(nt, nt_ref(nt, kws[i], "value"), pn, 0)) return 0;
-  /* a parameter a nested block or lambda captures keeps its one cell per
-     iteration, which only a block parameter has */
-  return !rbp_captured(nt, body, pn, 0);
+  return 1;
 }
 
 int desugar_reassigned_block_params_left(Compiler *c, LowerCtx *lc, int id) {

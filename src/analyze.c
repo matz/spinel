@@ -6630,17 +6630,23 @@ static int an_hash_or_array_subclass(Compiler *c, int k) {
   int slot = root && !self ? builtin_core_class_slot(root) : -1;
   return slot == CORE_HASH || slot == CORE_ARRAY;
 }
+/* Is ci a Hash or Array subclass with an #each of the program's? */
+static int an_builtin_sub_each(Compiler *c, int ci) {
+  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
+}
 /* Is ci such a subclass with method name from Enumerable (an_builtin_root_enum) and an #each of the program's, which
    that method then walks? */
 int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
-  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && an_builtin_root_enum(c, ci, name) &&
-         call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
+  return an_builtin_sub_each(c, ci) && an_builtin_root_enum(c, ci, name);
 }
-
-/* Is ci a Hash or Array subclass with an #each of the program's, whose methods that Hash or Array defines itself
-   (Array#find_index, Hash#any?) walk the elements, not that #each? */
-int an_builtin_sub_own_each(Compiler *c, int ci) {
-  return ci >= 0 && ci < c->nclasses && an_hash_or_array_subclass(c, ci) && call_target(c, -1, ci, "each", CT_METHODS, NULL) >= 0;
+/* Is ci such a subclass, and does the builtin it stands on define name itself (Array#find_index, Hash#any?), which
+   walks the elements, not the subclass's #each? A name the builtin's tables do not hold (a helper of a builtin
+   body) is no such name. */
+int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
+  if (!an_builtin_sub_each(c, ci)) return 0;
+  const char *root = comp_super_builtin_root(c, ci, NULL);
+  const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
+  return owner && !sp_streq(owner, "Enumerable");
 }
 
 typedef enum { EG_MIXIN, EG_RANGE_SUM, EG_SUM_SEED, EG_RANGE_EACH } EnumGuard;

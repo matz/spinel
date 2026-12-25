@@ -69,3 +69,7 @@ p [:cls_in_array, (case [2]
                    end)]
 p [:cls_grep, [1, 2, "x"].grep(CR), [1, 2].grep_v(CK)]
 p [:written, k === 1, r === 2, CK === 1, CR === 2]
+
+# A value object (a small class Spinel may keep by value) with a plain ===
+class W2; def initialize(n) = @n = n; def ===(x) = x == @n; end
+p [:value_object, (case 3 when W2.new(3) then :y else :n end), W2.new(3) === 3]

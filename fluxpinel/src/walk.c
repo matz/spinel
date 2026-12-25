@@ -2913,7 +2913,7 @@ static sp_RbVal fx_super_call(FxFrame *f, const pm_node_t *n, const pm_arguments
   sp_RbVal out;
   /* the builtin method_missing: the error of the method that was missing;
      the builtin respond_to_missing?: false */
-  if (!strcmp(name, "method_missing")) fx_super_of_hook(f->self, argc, argv, L.mm_why);
+  if (!strcmp(name, "method_missing")) fx_super_of_hook(f->self, argc, argv, fx_fs()->mm_why);
   /* an instance of BasicObject with no builtin method of the name above:
      the defaults of Object are not its own */
   if (fx_is_fx_object(f->self) && !fx_is_a(f->self, L.object) && !fx_super_has(f, name))

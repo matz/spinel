@@ -1327,6 +1327,7 @@ static const char *fx_recv_words(sp_RbVal self) {
 /* The error of a call that missed for the reason why (FX_MISS_*):
    NameError for a bare name, else NoMethodError. */
 static __attribute__((noreturn)) void fx_no_method(sp_RbVal self, const char *name, int why) {
+  if (L.fs) fx_fs()->mm_why = why;
   /* the receiver of the NameError or NoMethodError (#receiver), as the
      runtime stages it for its own raise (sp_nomethod_msg) */
   sp_exc_stage_recv(self);
@@ -1460,7 +1461,7 @@ static int fx_ffi_attached_call(sp_RbVal r, const char *name, int argc, sp_RbVal
    receiver, with the block of the call. Answers 0 when the program
    defines no method_missing for the receiver. why (FX_MISS_*) is the
    reason of the miss, for the error of a super from the hook
-   (L.mm_why). A miss of a name of Object is a gap of Fluxpinel, which the
+   (fx_fs()->mm_why). A miss of a name of Object is a gap of Fluxpinel, which the
    hook does not take; a call that the visibility of the method refuses is
    a miss in CRuby too, for any name. */
 static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
@@ -1476,10 +1477,9 @@ static int fx_method_missing(sp_RbVal r, const char *name, int argc, sp_RbVal *a
   SP_GC_ROOT(a);
   sp_PolyArray_push(a, sp_box_sym(sp_sym_intern(name)));
   for (int i = 0; i < argc; i++) sp_PolyArray_push(a, argv[i]);
-  int saved = L.mm_why;
-  L.mm_why = why;
+  /* the reason stays after the hook, as CRuby's last one does: a super from the outer hook reads it */
+  fx_fs()->mm_why = why;
   *out = fx_invoke_b(m, r, (int)a->len, a->data, blk);
-  L.mm_why = saved;
   return 1;
 }
 

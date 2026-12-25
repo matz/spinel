@@ -302,7 +302,6 @@ typedef struct {
   const void *kwhash;
   const void *flagged_kw;   /* its mark, fx_flagged_kw */
   int vcall;
-  int mm_why;
 } FxPark;
 static void fx_park_save(FxPark *p);
 static void fx_park_restore(const FxPark *p);

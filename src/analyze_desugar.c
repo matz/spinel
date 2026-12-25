@@ -527,6 +527,10 @@ int desugar_builtin_class_var_recv(Compiler *c) {
       int alias_nil = hasnil[l] && anode >= 0 && order == PROG_BEFORE && !nt_int(nt, anode, "record_alias_stop", 0) &&
                       !nt_int(nt, id, "record_alias_else", 0) && nt_ref(nt, id, "block") < 0;
       if (hasnil[l] && !bcv_nil_guard_takes(c, id, recv, alias_nil)) continue;
+      /* (nor an arm of a run-time name's const_get or const_defined?, desugar_dynamic_const_get_arms: the call
+         that holds it reads it as the call on the name, and the guard's parentheses hid the name; that call guards
+         the nil itself) */
+      if (hasnil[l] && nt_int(nt, id, "dyn_arm", 0)) continue;
       if (anode >= 0 && nt_int(nt, anode, "record_alias_stop", 0)) continue;
       if (order == PROG_AFTER && nt_int(nt, anode, "record_alias_prior", 0)) continue;
       if (anode >= 0 && order != PROG_AFTER &&

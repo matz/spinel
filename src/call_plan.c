@@ -16461,7 +16461,11 @@ static void held_method_add(Compiler *c, struct CplanMemo *m, unsigned char *see
       if (m->held[i].mi == mi && m->held[i].singleton_ci != t.singleton_ci) m->held[i].singleton_ci = -1;
   }
   if (seen[mi]) return;
-  if (s->class_id < 0 && !bam_builtin_sym(c, mi, NULL)) return;
+  if (s->class_id < 0) {
+    /* (Kernel#method's own wrapper keeps no body for a boxed bind, bam_unbound_unreached: the explicit error) */
+    const char *sym = bam_builtin_sym(c, mi, NULL);
+    if (!sym || (is_bound_method_maker(sym) && bam_poly_wrapper(c, mi))) return;
+  }
   if (s->entry || !scope_is_emitted(c, mi)) return;
   seen[mi] = 1;
   if (m->nheld == m->cheld) {

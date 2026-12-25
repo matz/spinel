@@ -1,0 +1,9 @@
+[:plus, Seven]
+[:plus, Bad]
+[:and, Seven]
+[:and, Bad]
+[:cmp, Seven]
+[1]
+[1, 7]
+can't convert Bad to Array (Bad#to_ary gives String)
+[:sub, Seven]

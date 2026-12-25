@@ -8830,6 +8830,15 @@ int scope_refuses_keywords(Compiler *c, const Scope *m) {
 void kw_error_message(char *out, size_t n, const char *kind, int count, const char *names) {
   snprintf(out, n, "%s keyword%s: %s", kind, count > 1 ? "s" : "", names);
 }
+/* Is the Symbol key of element `at` of the n keyword elements ELS given again by a later one? (the last one stands) */
+int kw_key_again(const NodeTable *nt, const int *els, int at, int n) {
+  const char *kn = nt_str(nt, nt_ref(nt, els[at], "key"), "value");
+  for (int i = at + 1; kn && i < n; i++) {
+    int key = nt_kind(nt, els[i]) == NK_AssocNode ? nt_ref(nt, els[i], "key") : -1;
+    if (key >= 0 && nt_kind(nt, key) == NK_SymbolNode && sp_streq(nt_str(nt, key, "value"), kn)) return 1;
+  }
+  return 0;
+}
 /* Appends one name, already inspected, to such a list. */
 void kw_names_add(char *list, size_t n, int *count, const char *inspected) {
   size_t l = strlen(list);

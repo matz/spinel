@@ -421,6 +421,21 @@ int emit_time_civil_ctor(Compiler *c, int id, int is_utc, int is_new, Buf *b) {
     else buf_printf(b, " _t%d; })", ts);
     return 1;
   }
+  /* a nil year raises, once every argument has run, in the order they are written. (Time.new(nil) alone, or
+     with a zone, is the current time.) */
+  int nfld = kh >= 0 ? argc - 1 : argc;
+  if (nfld >= (is_new && prec < 0 ? 2 : 1) && repr_as_ty(c, argv[0]) == TY_NIL) {
+    int tn = ++g_tmp, en = 0;
+    const int *els = kh >= 0 ? nt_arr(nt, kh, "elements", &en) : NULL;
+    buf_puts(b, "({ ");
+    for (int i = 0; i < nfld + en; i++) {
+      buf_puts(b, "(void)(");
+      emit_expr_for_effect(c, i < nfld ? argv[i] : nt_ref(nt, els[i - nfld], "value"), b);
+      buf_puts(b, "); ");
+    }
+    buf_printf(b, "(void)sp_poly_time_field(sp_box_nil(), 0); SP_TIME_TMP(_t%d) = sp_time_now(); _t%d; })", tn, tn);
+    return 1;
+  }
   /* `precision:` reads only the string form's fraction: the civil form
      evaluates it and makes the time of the fields, as CRuby does. (A lone
      field that is, or may be, a String keeps the keyword.) */
@@ -610,6 +625,7 @@ else buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
       else if (fit == TY_STRING && i == 1) { buf_puts(b, "sp_time_month_arg("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
       else if (fit == TY_STRING) { buf_puts(b, "sp_time_str_field("); emit_expr(c, argv[i], b); buf_puts(b, ")"); }
       else if (fr.kind == RK_BOXED || fit == TY_UNKNOWN) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_printf(b, ", %d)", i); }
+      else if (fit == TY_NIL && i == 0) { buf_puts(b, "sp_poly_time_field("); emit_boxed(c, argv[i], b); buf_puts(b, ", 0)"); }  /* a nil year raises */
       else if (fit == TY_NIL) buf_puts(b, (i == 1 || i == 2) ? "1" : "0");  /* a nil field is its default */
       else emit_int_expr(c, argv[i], b);
     }

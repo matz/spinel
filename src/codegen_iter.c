@@ -9738,6 +9738,14 @@ static int emit_iteration_stmt_body(Compiler *c, int id, Buf *b, int indent) {
   if (op == ITER_OP_TIMES && (rt == TY_INT || rr.big))
     return emit_times_walk(c, &walk, rr.big, b, indent);
   if (op == ITER_OP_STEP) {
+    Buf bad; memset(&bad, 0, sizeof bad);
+    if (emit_num_step_bad_step(c, id, &bad)) {
+      emit_indent(b, indent);
+      buf_printf(b, "(void)%s;\n", bad.p);
+      free(bad.p);
+      return 1;
+    }
+    free(bad.p);
     int rv = emit_step_walk(c, &walk, rr, b, indent);
     if (rv >= 0) return rv;
   }

@@ -523,7 +523,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
    NULL: the runtime asks whether the class has the method. */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE) return NULL;
-  FxClass *k = fx_class_by_id(v.cls_id);
+  FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
+  if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
 
@@ -680,6 +681,24 @@ static sp_RbVal fx_hook_class_text(sp_Class c, const char *name, int *found) {
 static sp_RbVal fx_hook_class_to_s(sp_Class c, int *found) { return fx_hook_class_text(c, "to_s", found); }
 static sp_RbVal fx_hook_class_inspect(sp_Class c, int *found) { return fx_hook_class_text(c, "inspect", found); }
 
+/* The == of a class or module that the program defines, for the searches and
+   comparisons of an Array or a Hash (sp_class_eq_fn). The same class is
+   equal to itself with no call, as in CRuby. */
+static int fx_hook_class_eq(sp_RbVal a, sp_RbVal b, sp_bool *eq) {
+  int found = 0;
+  FX_HOOKED({
+    FxClass *k = fx_class_value(a);
+    int undef = 0;
+    if (k && k != fx_class_value(b) && (fx_module_method(k, sp_sym_intern("=="), &undef) || undef)) {
+      SP_GC_ROOT_RBVAL(a);
+      SP_GC_ROOT_RBVAL(b);
+      *eq = sp_poly_truthy(fx_send(a, "==", 1, &b));
+      found = 1;
+    }
+  });
+  return found;
+}
+
 /* The answer of a class's <=> as sort reads it (rb_cmpint): nil stays nil, an Integer or a Bignum by its sign, any
    other value by its > 0 and < 0 (a Float, a Rational; a NaN is 0), which raises for a value with no such order. */
 static sp_RbVal fx_class_cmp_int(sp_RbVal c) {
@@ -736,6 +755,7 @@ static sp_RbVal fx_hook_class_cmp(sp_RbVal a, sp_RbVal b) {
   return r;
 }
 
+static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
 /* to_path, for a path argument (sp_poly_arg_path): NULL for a class with
    no to_path, which then takes to_str. */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
@@ -744,11 +764,7 @@ static const char *fx_hook_to_path_u(int cls_id, void *p) {
   if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  if (!fx_is_string(s)) {
-    const char *cn = sp_poly_class_name(v);
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_path gives %s)", cn, cn,
-                                         sp_poly_class_name(s)));
-  }
+  if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
   return sp_poly_recv_s(s, "to_path");
 }
 
@@ -798,6 +814,7 @@ static void fx_array_init(void) {
   sp_class_user_to_str_fn = fx_hook_class_to_str;
   sp_class_user_to_s_fn = fx_hook_class_to_s;
   sp_class_user_inspect_fn = fx_hook_class_inspect;
+  sp_class_eq_fn = fx_hook_class_eq;
   sp_class_cmp_fn = fx_hook_class_cmp;
   sp_obj_to_path_fn = fx_hook_to_path;
   sp_bm_desc_fn = fx_method_desc_hook;

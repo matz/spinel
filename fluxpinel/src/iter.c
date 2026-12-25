@@ -1533,7 +1533,8 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return fx_cblock_stop(w->self);
   }
   default: {
-    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v)) : sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
+    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v))
+                     : (v.tag == SP_TAG_CLASS && sp_poly_equal(v, w->arg)) || sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (!eq) { w->index++; return sp_box_nil(); }
     w->hit = 1;
@@ -2632,6 +2633,15 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
 
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv);
 
+/* Whether CRuby has an initialize of k or of a superclass that the lookup does not know. */
+static int fx_init_below(const FxClass *k) {
+  static const char *const names[] = { "Random", "ClosedQueueError", "Process::Tms", NULL };
+  for (; k; k = k->super)
+    for (int i = 0; names[i]; i++)
+      if (!strcmp(k->name, names[i])) return 1;
+  return 0;
+}
+
 /* A Method of recv, or an UnboundMethod of the class or module k. */
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound) {
   SP_GC_ROOT_RBVAL(recv);
@@ -2647,6 +2657,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->klass = k;
   mv->sing = 0;
   mv->waiter_pid = 0;
+  mv->own_init = !m && !strcmp(mv->bm.name, "initialize") && fx_init_below(unbound ? k : fx_class_of(recv));
   mv->bowner = NULL;
   /* a builtin method keeps the owner that it had when the value was made:
      a module that the class includes later does not take it over */
@@ -3082,12 +3093,19 @@ static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
   if (!strcmp(m && m->builtin != FX_NO_SYM ? sp_sym_to_s(m->builtin) : m ? sp_sym_to_s(m->name) : mn,
               "respond_to_missing?"))
     return 2;
+  if (m && m->builtin != FX_NO_SYM) mn = sp_sym_to_s(m->builtin);   /* (an alias has that of its method) */
   /* (the #pid of a Process.detach waiter takes no argument) */
   if (!strcmp(mn, "pid") && (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv))) return 0;
   /* (a class method of a builtin class: by the class and its superclasses) */
   if (!mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS)
     for (const FxClass *k = fx_class_value(mv->recv); k; k = k->super)
       if (fx_builtin_arity(k->name, mn, 1, &a)) return a;
+  if (own && !own->attached && !strcmp(mn, "initialize")) {
+    static const struct { const char *cls; int arity; } rows[] = {
+      { "BasicObject", 0 }, { "Module", 0 }, { "Thread::Mutex", 0 }, { "Thread::ConditionVariable", 0 }, { "Thread::SizedQueue", 1 } };
+    for (size_t i = 0; !mv->own_init && i < sizeof rows / sizeof *rows; i++)
+      if (!strcmp(own->name, rows[i].cls)) return rows[i].arity;
+  }
   if (own && own->attached) return fx_builtin_arity(own->attached->name, mn, 1, &a) ? a : -1;
   if (own && fx_builtin_arity(own->name, mn, 0, &a)) return a;
   if (mv->bm.unbound) return -1;
@@ -3308,7 +3326,10 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
     fx_param_push(a, "key", 0, "category");
     return sp_box_poly_array(a);
   }
-  fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
+  /* a method in C with a fixed count has that many with no name */
+  const int n = !m || m->kind == FX_M_BUILTIN ? fx_method_value_builtin_arity(mv) : -1;
+  for (int i = 0; i < n; i++) fx_param_push(a, "req", 0, NULL);
+  if (n < 0) fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }
 
@@ -3442,6 +3463,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = fx_method_value_make(sp_box_nil(), mv->m, mv->name, fx_method_value_owner(mv), 1);
     FxMethodValue *um = (FxMethodValue *)out->v.p;
     um->sing = mv->sing;
+    um->own_init = mv->own_init;
     um->waiter_pid = !mv->m && !strcmp(sp_sym_to_s(mv->name), "pid") && fx_is_waiter_thread(mv->recv);
     return 1;
   }

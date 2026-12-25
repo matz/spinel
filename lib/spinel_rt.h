@@ -3348,6 +3348,13 @@ sp_String *sp_poly_arg_str_obj(sp_RbVal v);
 /* A builtin value's conversion (sp_root_conv_fn's which) through the program's method at the roots, its answer in
    *out; 0 where the program has none */
 int sp_root_conv(sp_RbVal v, int which, sp_RbVal *out);
+sp_RbVal sp_poly_own_int_obj(sp_RbVal v);
+sp_int sp_num_shift_arg(sp_RbVal v);
+sp_int sp_int_operand_rest(sp_RbVal v, int shift);
+sp_int sp_poly_range_end_int(sp_RbVal v);
+/* An Integer argument v through the program's #to_int, where v is a Rational or Complex: the tag is tested in place,
+   so a number of another kind makes no call */
+#define SP_OWN_INT(v) do { if (SP_UNLIKELY((v).tag == SP_TAG_OBJ && (v).cls_id < 0)) (v) = sp_poly_own_int_obj(v); } while (0)
 static const char *sp_obj_to_str_answer(sp_RbVal r, const char *cn);
 /* A boxed value entering a `const char *` ARGUMENT slot. sp_poly_to_s cannot
    carry the protocol the way sp_poly_to_i does: its object arm renders through
@@ -3651,7 +3658,7 @@ static inline const char *sp_re_last_group_v(sp_RbVal k) {
 static SP_O0_INLINE mrb_regexp_pattern *sp_re_union_one(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX && v.v.p) return (mrb_regexp_pattern *)v.v.p;
   const char *s = sp_re_escape_operand(v);
-  return re_compile(s, (int64_t)sp_str_byte_len(s), 0);
+  return sp_re_unfrozen(re_compile(s, (int64_t)sp_str_byte_len(s), 0));
 }
 /* Regexp.union(v) with its one argument boxed: an Array is the union of its
    elements, each a checked operand as above; any other value is the lone
@@ -6062,8 +6069,12 @@ sp_bool sp_poly_int_bits_test(sp_RbVal v, sp_RbVal m, int which);
    Bignum mask tests in the Bignum, where the word converted to a C long is
    CRuby's RangeError but anybits?/nobits?/allbits? take any Integer. */
 static SP_O0_INLINE SP_UNUSED SP_INLINE sp_bool sp_int_bits_test_arg(sp_int r, sp_RbVal m, int which) {
-  if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
-  sp_int mm = sp_poly_arg_int_chk(m), x = r & mm;
+  if (SP_UNLIKELY(m.tag != SP_TAG_INT)) {
+    SP_OWN_INT(m);
+    if (m.tag == SP_TAG_BIGINT) return sp_poly_int_bits_test(sp_box_int(r), m, which);
+    m = sp_box_int(sp_poly_arg_int_chk(m));
+  }
+  sp_int mm = m.v.i, x = r & mm;
   return which == 0 ? x == mm : which == 1 ? x != 0 : x == 0;
 }
 /* Integer#pow(exp, mod) and Integer.sqrt in a call typed Integer, with the
@@ -6142,6 +6153,8 @@ sp_int sp_poly_bit_index_arg(sp_RbVal v);
    typed Random.new(2**70) does (the PRNG state holds 64 bits of seed); any
    other value converts as an Integer argument does. */
 static SP_O0_INLINE SP_UNUSED sp_int sp_poly_seed_arg(sp_RbVal v) {
+  if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
+  SP_OWN_INT(v);
   if (v.tag == SP_TAG_BIGINT && v.v.p) return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
   return sp_poly_to_int_arg(v);
 }
@@ -6615,6 +6628,7 @@ static SP_O0_INLINE SP_NOINLINE SP_COLD sp_oint sp_spaceship_answer(sp_RbVal u) 
 /* The body, inlined where a hot loop compares (a sort's comparator); the
    function below is the one every other caller shares */
 static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b);
+sp_bool sp_poly_equal(sp_RbVal a, sp_RbVal b);
 static SP_INLINE sp_bool sp_poly_lt(sp_RbVal a, sp_RbVal b);   /* below: the boxed relational operators */
 static SP_INLINE sp_bool sp_poly_gt(sp_RbVal a, sp_RbVal b);
 /* An infinite Float's <=> against a program object: flo_cmp asks the object
@@ -6708,6 +6722,8 @@ static SP_INLINE sp_oint sp_poly_spaceship_rest(sp_RbVal a, sp_RbVal b) {
      as Array#<=> does: their == finds the same NaN equal to itself */
   if (a.tag == SP_TAG_OBJ && b.tag == SP_TAG_OBJ && SP_IS_BUILTIN_ARRAY(a.cls_id) && SP_IS_BUILTIN_ARRAY(b.cls_id))
     return sp_oint_nil();
+  /* Module#<=> asks no == of the class, and a number none of a class */
+  if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b) ? sp_oint_of(0) : sp_oint_nil();
   /* the default Object#<=> answers 0 when the operands are ==, nil otherwise
      -- so an object compared with itself is 0, not nil (#3017) */
   if (sp_poly_rb_equal_nan_apart(a, b)) return sp_oint_of(0);
@@ -6968,9 +6984,7 @@ static inline sp_int sp_poly_bit_operand(sp_RbVal v, int shift) {
   if (SP_LIKELY(v.tag == SP_TAG_INT)) return v.v.i;
   if (sp_int_operand_bad(v, shift)) sp_int_operand_fail(v, shift);
   if (v.tag == SP_TAG_FLT) return sp_float_to_i_checked(v.v.f);
-  /* a Bignum shift count saturates (sp_bigint_shift_count) */
-  if (shift && v.tag == SP_TAG_BIGINT && v.v.p) return sp_bigint_shift_count((sp_Bigint *)v.v.p);
-  return sp_poly_to_i(v);
+  return sp_int_operand_rest(v, shift);
 }
 /* An Integer Range's boxed step: a value that is no number (nil, true, a
    Symbol, a String, a container, a Range) is CRuby's coerce TypeError ("nil
@@ -10266,7 +10280,8 @@ static SP_O0_INLINE SP_UNUSED sp_RbVal sp_poly_thread_tls(sp_RbVal v, const char
 static SP_O0_INLINE SP_UNUSED sp_RbVal sp_Thread_tls_fetch(sp_thread *t, sp_RbVal key, int has_dflt, sp_RbVal dflt) {
   SP_GC_ROOT(t); SP_GC_ROOT_RBVAL(key); SP_GC_ROOT_RBVAL(dflt);
   sp_sym k = sp_thread_local_key(key);
-  if (sp_Thread_tls_key(t, k)) return sp_Thread_tls_get(t, k);
+  sp_RbVal held;
+  if (sp_Thread_tls_find(t, k, &held)) return held;
   if (has_dflt) return dflt;
   sp_exc_stage_recv(sp_box_obj(t, SP_BUILTIN_THREAD));
   sp_raise_key_not_found_whole(key);
@@ -10367,8 +10382,8 @@ static inline sp_RbVal sp_poly_freeze(sp_RbVal v) { v = sp_arr_res(v);
        TypeError, and the queue stays as it was) */
     if (v.v.p && v.cls_id == SP_BUILTIN_QUEUE) sp_raise_cannot_freeze(sp_Queue_class_name((sp_queue *)v.v.p), v.v.p);
     /* (a Regexp is the regexp engine's own allocation, with no GC header to
-       mark, and frozen already, as the typed Regexp#frozen? answers) */
-    if (v.cls_id == SP_BUILTIN_REGEX) return v;
+       mark: its own field says so) */
+    if (v.cls_id == SP_BUILTIN_REGEX) { sp_re_freeze((mrb_regexp_pattern *)v.v.p); return v; }
     /* (a foreign pointer is C's own memory, with no header either) */
     if (v.cls_id == SP_BUILTIN_FOREIGN_PTR) return v;
     if (v.cls_id == SP_BUILTIN_ENV) sp_raise_cls("TypeError", "cannot freeze ENV");
@@ -10401,8 +10416,8 @@ static inline sp_bool sp_poly_frozen(sp_RbVal v) {
   /* a Rational and a Complex are frozen values, as in CRuby */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL ||
                               v.cls_id == SP_BUILTIN_COMPLEX)) return TRUE;
-  /* a Regexp has no GC header (sp_poly_freeze): frozen, as the typed Regexp#frozen? answers */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return TRUE;
+  /* a Regexp has no GC header (sp_poly_freeze): its own field, as the typed Regexp#frozen? */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_REGEX) return sp_re_frozen((const mrb_regexp_pattern *)v.v.p);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FOREIGN_PTR) return FALSE;
   /* a Range is frozen, whatever its kind */
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE || v.cls_id == SP_BUILTIN_STR_RANGE)) return TRUE;
@@ -14662,6 +14677,8 @@ sp_Enumerator *sp_enum_chain_new(sp_RbVal arr);
    sources in order; the chain holds every source's items, each read as
    #to_a reads it, and reports as Enumerator::Chain. */
 sp_Enumerator *sp_enum_chain_of(sp_RbVal sources);
+sp_Enumerator *sp_enum_chain_live(sp_RbVal sources);
+extern int sp_chain_own_size;
 /* What a block of map and its kin binds from one step of an Enumerator,
    given as the item its materialized form holds: `pair` is the Enumerator's
    yields_pair, which says which items pack the values of a step that
@@ -14922,6 +14939,9 @@ static SP_O0_INLINE sp_PolyArray *sp_poly_slice_groups(sp_RbVal arr, sp_RbVal pa
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_PolyArray *cur = sp_PolyArray_new(); SP_GC_ROOT(cur);
+  /* (the match of a Method is the Enumerator's) */
+  sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+  if (sp_re_track_last && pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_METHOD) sp_re_frame_push(&rf); else rf.kind = 2;
   sp_int len = items ? items->len : 0;
   for (sp_int i = 0; i < len; i++) {
     sp_RbVal e = items->data[i];
@@ -16305,6 +16325,9 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_kw(sp_RbVal v, sp_int n, cons
   _sp_proc_kwpos = kwpos;
   sp_BoundMethod *mt = sp_method_proc_thunk_of((sp_Proc *)v.v.p);
   if (mt) {
+    /* (a Method's proc keeps what it matches from its caller) */
+    sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+    if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
     _sp_proc_blk = NULL;
     ((sp_int (*)(void *, sp_int, sp_int *))(uintptr_t)mt->thunk)((void *)mt, n, slots);
   }
@@ -16349,8 +16372,11 @@ static SP_O0_INLINE sp_RbVal sp_poly_callable_call_blk(sp_RbVal v, sp_int n, con
     sp_int slots_s[16], *slots = n > 16 ? (sp_int *)args : slots_s;
     for (sp_int i = 0; i < n && i < 16; i++) slots[i] = args[i];
     if (v.cls_id == SP_BUILTIN_METHOD) sp_bm_enter((sp_BoundMethod *)v.v.p, n, slots, kwpos, blk);
-    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p))
+    else if (sp_method_proc_thunk_of((sp_Proc *)v.v.p)) {
+      sp_re_frame rf SP_CLEANUP(sp_re_frame_pop);
+      if (sp_re_track_last) sp_re_frame_push(&rf); else rf.kind = 2;
       sp_bm_enter(sp_method_proc_thunk_of((sp_Proc *)v.v.p), n, slots, kwpos, blk);
+    }
     else { _sp_proc_kwpos = kwpos; sp_proc_call_blk((sp_Proc *)v.v.p, blk, n, slots); }
     return _sp_proc_poly_ret;
   }

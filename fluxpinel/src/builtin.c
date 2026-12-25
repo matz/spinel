@@ -797,8 +797,9 @@ static int fx_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, sp_Rb
       if (fx_is_array(r)) a = argv[0] = fx_to_ary_of(a);
       sp_bool comparable = FALSE;
       sp_int c = sp_poly_cmp(r, a, &comparable);
-      /* Object#<=>: 0 for the same object or an == one, else nil */
+      /* Object#<=>: 0 for the same object or an == one, else nil; an Array has its own */
       if (comparable) *out = sp_box_int(c);
+      else if (fx_is_array(r)) *out = sp_box_nil();
       else *out = sp_poly_truthy(sp_poly_eq_value(r, a, 0)) ? sp_box_int(0) : sp_box_nil();
       return 1;
     }

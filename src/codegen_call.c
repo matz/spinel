@@ -1968,7 +1968,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
 }
 /* The block's answer can be boxed in the proc form and narrower at
    the call site. Apply the same conversion to each runtime arm. */
-static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
+void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
   Repr wr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
@@ -7552,7 +7552,9 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   }
   /* __enum_chain_of([*sources]): the desugared Enumerator::Chain.new */
   if (recv < 0 && sp_streq(name, "__enum_chain_of") && argc == 1) {
-    buf_puts(b, "sp_enum_chain_of("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+    if (nt_int(nt, id, "chain_live", 0)) buf_puts(b, "sp_enum_chain_live(");
+    else buf_puts(b, "sp_enum_chain_of(");
+    emit_boxed(c, argv[0], b); buf_puts(b, ")");
     return 1;
   }
   /* __aseq_step(recv, limit, step): a blockless step's Enumerator::ArithmeticSequence
@@ -13689,6 +13691,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         char an[32]; snprintf(an, sizeof an, "_t%d", wr_src);
         buf_printf(b, "_t%d = ", tr);
         if (wr_ty == TY_POLY && ret != TY_POLY && oint_kind(ret)) buf_printf(b, "%s(%s)", oint_unbox(ret), an);
+        else if (trn_o && wr_ty != TY_POLY) buf_printf(b, "%s(%s)", oint_of(ret), an);
         else if (wr_ty == TY_POLY || ret != TY_POLY) buf_puts(b, an);
         else emit_boxed_repr(c, repr_rendered(c, wr_ty, wr_h), an, b);
         buf_puts(b, "; ");
@@ -18064,11 +18067,27 @@ static void class_value_name_once(Buf *b, Buf *seen, const char *nm) {
   buf_putn(seen, nm, n + 1);
   buf_puts(b, "\""); emit_c_escaped(b, nm); buf_puts(b, "\", ");
 }
-typedef struct { Compiler *c; Buf *b, *priv, *seen; } ClassValueNames;
+typedef struct { Compiler *c; Buf *b, *priv, *seen, *guard; int cls; } ClassValueNames;
 /* one class-side name of the call plan's list that a respond_to? answers, and not the compiler's own: a public one
-   goes in b, a private or protected one in priv (the helper's include_all list) */
+   goes in b, a private or protected one in priv (the helper's include_all list), and one a mixin that may not have
+   run brings in guard, a term of its own that tests the mixin's cells */
 static void class_value_name(void *ud, const char *name, int vis) {
   const ClassValueNames *o = ud;
+  CplanCells cs, all;
+  if (!name_is_synth_method(o->c, name) && cplan_class_guarded_cells(o->c, o->cls, name, 1, &cs) &&
+      cplan_class_guarded_cells(o->c, o->cls, name, 7, &all)) {
+    Buf one; memset(&one, 0, sizeof one);
+    class_value_name_once(&one, o->seen, name);
+    if (one.len) {
+      buf_printf(o->guard, "(sp_str_in_list(n, (const char *const[]){%sNULL}) && (", one.p);
+      emit_class_cells_answer(o->c, &cs, cs.els, o->guard);
+      buf_puts(o->guard, " || (a && ");
+      emit_class_cells_answer(o->c, &all, all.els, o->guard);
+      buf_puts(o->guard, "))) || ");
+    }
+    free(one.p);
+    return;
+  }
   if (!name_is_synth_method(o->c, name)) class_value_name_once(vis == SP_VIS_PUBLIC ? o->b : o->priv, o->seen, name);
 }
 void class_value_responds_runtime(int tv, Buf *b) {
@@ -18132,17 +18151,19 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
   for (int k = 0; k < c->nclasses; k++) {
     if (k == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     int is_module = comp_class_is_module(c, &c->classes[k]);
-    Buf nb, pb;
+    Buf nb, pb, gb;
     memset(&nb, 0, sizeof nb);
     memset(&pb, 0, sizeof pb);
+    memset(&gb, 0, sizeof gb);
     memset(&seen, 0, sizeof seen);
-    ClassValueNames cvn = { c, &nb, &pb, &seen };
+    ClassValueNames cvn = { c, &nb, &pb, &seen, &gb, k };
     cplan_list_candidates(c, k, CT_CMETHOD, class_value_name, &cvn);
     free(seen.p);
     /* a class with no names of its own answers by the default's; a module
        answers neither Class's own methods nor the reopening's */
-    if (!nb.len && !pb.len && !is_module) continue;
+    if (!nb.len && !pb.len && !gb.len && !is_module) continue;
     buf_printf(b, " case %d: r = ", k);
+    if (gb.len) buf_puts(b, gb.p);
     if (nb.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", nb.p);
     /* (a private or protected class method: for a true include_all) */
     if (pb.len) buf_printf(b, "(a && sp_str_in_list(n, (const char *const[]){%sNULL})) || ", pb.p);
@@ -18153,6 +18174,7 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     buf_puts(b, "0; break;");
     free(nb.p);
     free(pb.p);
+    free(gb.p);
   }
   /* a core module value: none of Class's own, and Kernel its module
      functions (`Kernel.respond_to?(:puts)`: the private instance methods
@@ -28146,9 +28168,19 @@ static int call_recv_path_root_call(Compiler *c, int id) {
 }
 
 static void emit_call_in_frame(Compiler *c, int id, Buf *b);
+/* Is call ID the one a block made for `&m` makes to Method m, in a method? What a builtin matches there stays its own
+   (scope_match_is_callers), as in CRuby, where the same line at the top level of a file leaves the match. */
+static int fwd_method_match_is_own(Compiler *c, int id) {
+  if (!g_cgp.reads_match_regs || !nt_int(c->nt, id, "fwd_call", 0) || comp_scope_of(c, id) == &c->scopes[0]) return 0;
+  TyKind rt = repr_as_ty(c, nt_ref(c->nt, id, "receiver"));
+  return rt == TY_METHOD || rt == TY_POLY;
+}
 void emit_call(Compiler *c, int id, Buf *b) {
   CgClassArg saved = class_arg_enter();
+  int own = fwd_method_match_is_own(c, id);
+  if (own) { int t = ++g_tmp; buf_printf(b, "({ sp_re_frame _rf%d SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_rf%d); ", t, t); }
   emit_call_in_frame(c, id, b);
+  if (own) buf_puts(b, "; })");
   class_arg_leave(saved);
 }
 
@@ -30300,6 +30332,9 @@ static int tramp_emit(Compiler *c, Scope *tm, int shift, const char *fname, int 
     : emit_cmethod_self_cls_arg(c, mi, self_cls, NULL, &clsarg);
   if (bind && tm->rest_idx >= 0) buf_puts(pb, "  SP_GC_SAVE();\n");
   buf_puts(pb, src->preamble);
+  /* (what a builtin matches as a Method's proc is no `$~` of the caller's: scope_match_is_callers) */
+  if (strncmp(fname, "_mtp_", 5) == 0 && scope_match_is_callers(c, tm))
+    buf_puts(pb, "  sp_re_frame _sp_rf SP_CLEANUP(sp_re_frame_pop); sp_re_frame_push(&_sp_rf);\n");
   /* the block a `.call { }` or `.call(&b)` gave this call (_sp_proc_blk),
      for a target that keeps a `&blk` parameter: passed on, or NULL -- left
      out, the callee read an unset register as its block and crashed calling
@@ -33671,6 +33706,25 @@ static int emit_arms_recv_checked(Compiler *c, int id, Buf *b, const NodeTable *
   free(mb.p);
   return 1;
 }
+/* `3&.zz?`: a receiver that is never nil has no guard, and a method of the program's whose value has no C nil (true,
+   a Symbol, a Rational) is called under its own type and boxed for the call's slot */
+static int emit_never_nil_safe_nav(Compiler *c, int id, Buf *b) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !nt_safe_nav(c->nt, id) || g_cg.arm.sn_skip == id || repr_of(c, id).kind != RK_BOXED ||
+      repr_of(c, recv).kind == RK_BOXED || sn_guard_pending(c, id)) return 0;
+  int mi = cplan_user(c, id).mi;
+  TyKind nat = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_UNKNOWN;
+  if (ty_is_untyped(nat) || ty_is_nil_or_void(nat) || an_ty_holds_nil(nat)) return 0;
+  int sv_skip = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;
+  int vw = view_push(c, id, nat);
+  Buf val; memset(&val, 0, sizeof val);
+  emit_expr(c, id, &val);
+  view_pop(c, vw);
+  g_cg.arm.sn_skip = sv_skip;
+  emit_boxed_text(c, nat, val.p ? val.p : "", b);
+  free(val.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -33743,6 +33797,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     }
   }
   if (emit_private_enum_index(c, id, b)) return;
+  if (emit_never_nil_safe_nav(c, id, b)) return;
   /* A reopening owns the name ahead of the builtin arms. */
   CplanReopenArm arm = cplan_reopen_arm(c, id);
   /* (under a boxed dispatch's handle face the receiver is typed for the builtin's own arm) */
@@ -33970,11 +34025,13 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
         int en = 0; const int *elems = nt_arr(nt, urecv, "elements", &en);
         int tr = ++g_tmp;
         buf_puts(b, "({ "); emit_root_new(b, "sp_PolyArray", tr, " ");
-        for (int a = 0; a < uargc; a++) {
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", tr); emit_boxed(c, uargv[a], b); buf_puts(b, "); ");
-        }
+        /* the receiver's elements run first, as CRuby evaluates them; a splat spreads */
         for (int e = 0; e < en; e++) {
+          if (emit_poly_concat_splat(c, tr, elems[e], b)) { buf_puts(b, " "); continue; }
           buf_printf(b, "sp_PolyArray_push(_t%d, ", tr); emit_boxed(c, elems[e], b); buf_puts(b, "); ");
+        }
+        for (int a = 0; a < uargc; a++) {
+          buf_printf(b, "sp_PolyArray_insert(_t%d, %d, ", tr, a); emit_boxed(c, uargv[a], b); buf_puts(b, "); ");
         }
         buf_printf(b, "_t%d; })", tr);
         return;
@@ -34332,6 +34389,10 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   if (emit_or_take_back(c, id, b, emit_unresolved_call)) return;
   /* a constant's class whose class side answers nothing: NoMethodError when it runs */
   if (emit_call_const_cmethod_unanswered(c, id, b)) return;
+  if (recv < 0 && nt_str(nt, id, "mixin_bad_arg")) {   /* (a mixin that raises, in value position: no value) */
+    buf_puts(b, "({ "); emit_stmt(c, id, b, 0); buf_printf(b, "%s; })", default_value(repr_as_ty(c, id)));
+    return;
+  }
   unsupported(c, id, "call");
 }
 

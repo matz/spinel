@@ -4023,6 +4023,12 @@ static int emit_constant_value(Compiler *c, int id, Buf *b, Buf *checks, const N
       int par = nt_ref(nt, id, "parent");
       TyKind pt = par >= 0 ? repr_as_ty(c, par) : TY_UNKNOWN;
       if (!ty_is_untyped(pt) && pt != TY_CLASS && pt != TY_VOID) {
+        if (nt_int(nt, par, "held_get", 0)) {
+          buf_puts(b, "((void)");
+          emit_boxed_path_parent(c, par, b);
+          buf_printf(b, ", %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));
+          return 1;
+        }
         buf_puts(b, "(sp_raise_cls(\"TypeError\", sp_sprintf(\"%s is not a class/module\", sp_poly_inspect(");
         emit_boxed(c, par, b);
         buf_printf(b, "))), %s)", slot ? "NULL" : default_value_from_compiler(c, repr_as_ty(c, id)));

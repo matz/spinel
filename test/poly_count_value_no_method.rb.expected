@@ -1,0 +1,11 @@
+[:own, 2]
+undefined method 'count' for an instance of Base
+v 2
+v 0
+v 1
+v [:own, 2]
+v undefined method 'count' for an instance of Base
+v 2
+v undefined method 'count' for an instance of Lists
+v 2
+1

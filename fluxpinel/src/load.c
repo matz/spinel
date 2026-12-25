@@ -569,22 +569,59 @@ static void fx_eval_keep(FxSource *s, char *key, size_t len, uint64_t hash) {
    refuses it in a file, and leaves it to the compiler of CRuby in an eval. */
 typedef struct { int in_class; const pm_node_t *at; } FxYieldScan;
 
-/* 1 or 0 for a condition that CRuby's compiler knows, whose other branch it
-   leaves out; -1 for any other. */
+/* The branches that a condition can reach, as CRuby's compiler finds them: it leaves the other one out. */
+enum { FX_COND_THEN = 1, FX_COND_ELSE = 2, FX_COND_BOTH = 3 };
+
+/* The same for a value that is computed ahead of the branch, as in parentheses: only one literal, with literals alone
+   before it. nil is not one there. A String is one only when it is frozen, so it counts as none. */
+static int fx_value_cond(const pm_node_t *n) {
+  const pm_statements_node_t *body = NULL;
+  switch (PM_NODE_TYPE(n)) {
+    case PM_FALSE_NODE: return FX_COND_ELSE;
+    case PM_TRUE_NODE: case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_RATIONAL_NODE:
+    case PM_IMAGINARY_NODE: case PM_SOURCE_LINE_NODE: case PM_SOURCE_ENCODING_NODE: return FX_COND_THEN;
+    case PM_BEGIN_NODE: {
+      const pm_begin_node_t *b = (const pm_begin_node_t *)n;
+      if (!b->rescue_clause && !b->else_clause && !b->ensure_clause) body = b->statements;
+      break;
+    }
+    case PM_PARENTHESES_NODE: {
+      const pm_node_t *b = ((const pm_parentheses_node_t *)n)->body;
+      if (b && PM_NODE_TYPE_P(b, PM_STATEMENTS_NODE)) body = (const pm_statements_node_t *)b;
+      break;
+    }
+    default: break;
+  }
+  if (!body || !body->body.size) return FX_COND_BOTH;
+  for (size_t i = 0; i + 1 < body->body.size; i++)
+    if (!PM_NODE_TYPE_P(body->body.nodes[i], PM_NIL_NODE) && fx_value_cond(body->body.nodes[i]) == FX_COND_BOTH) return FX_COND_BOTH;
+  return fx_value_cond(body->body.nodes[body->body.size - 1]);
+}
+
 static int fx_static_cond(const pm_node_t *n) {
   switch (PM_NODE_TYPE(n)) {
-    case PM_FALSE_NODE: case PM_NIL_NODE: return 0;
-    case PM_TRUE_NODE: case PM_INTEGER_NODE: case PM_FLOAT_NODE: case PM_SYMBOL_NODE: case PM_STRING_NODE: return 1;
-    case PM_AND_NODE: {
-      int l = fx_static_cond(((const pm_and_node_t *)n)->left);
-      return l == 1 ? fx_static_cond(((const pm_and_node_t *)n)->right) : l;
-    }
-    case PM_OR_NODE: {
-      int l = fx_static_cond(((const pm_or_node_t *)n)->left);
-      return l == 0 ? fx_static_cond(((const pm_or_node_t *)n)->right) : l;
-    }
-    default: return -1;
+    case PM_NIL_NODE: return FX_COND_ELSE;
+    case PM_STRING_NODE: case PM_LAMBDA_NODE: return FX_COND_THEN;
+    /* (both sides are compiled, whatever the left one is) */
+    case PM_AND_NODE:
+      return (fx_static_cond(((const pm_and_node_t *)n)->left) & FX_COND_ELSE) | fx_static_cond(((const pm_and_node_t *)n)->right);
+    case PM_OR_NODE:
+      return (fx_static_cond(((const pm_or_node_t *)n)->left) & FX_COND_THEN) | fx_static_cond(((const pm_or_node_t *)n)->right);
+    default: return fx_value_cond(n);
   }
+}
+
+static bool fx_class_yield(const pm_node_t *n, void *data);
+/* A yield in the condition itself: the body of a lambda that is one side of it is left out. */
+static void fx_cond_yield(const pm_node_t *n, FxYieldScan *y) {
+  if (PM_NODE_TYPE_P(n, PM_LAMBDA_NODE)) return;
+  if (PM_NODE_TYPE_P(n, PM_AND_NODE)) {
+    fx_cond_yield(((const pm_and_node_t *)n)->left, y);
+    fx_cond_yield(((const pm_and_node_t *)n)->right, y);
+  } else if (PM_NODE_TYPE_P(n, PM_OR_NODE)) {
+    fx_cond_yield(((const pm_or_node_t *)n)->left, y);
+    fx_cond_yield(((const pm_or_node_t *)n)->right, y);
+  } else pm_visit_node(n, fx_class_yield, y);
 }
 
 static bool fx_class_yield(const pm_node_t *n, void *data) {
@@ -598,11 +635,13 @@ static bool fx_class_yield(const pm_node_t *n, void *data) {
     const int is_if = PM_NODE_TYPE_P(n, PM_IF_NODE);
     const pm_if_node_t *i = (const pm_if_node_t *)n;
     const pm_unless_node_t *u = (const pm_unless_node_t *)n;
-    const int c = fx_static_cond(is_if ? i->predicate : u->predicate);
-    if (c < 0) return true;
-    const pm_node_t *live = c == is_if ? (const pm_node_t *)(is_if ? i->statements : u->statements)
-                                       : is_if ? i->subsequent : (const pm_node_t *)u->else_clause;
-    if (live) pm_visit_node(live, fx_class_yield, y);
+    const pm_node_t *cond = is_if ? i->predicate : u->predicate;
+    const int c = fx_static_cond(cond);
+    const pm_node_t *then = (const pm_node_t *)(is_if ? i->statements : u->statements);
+    const pm_node_t *other = is_if ? i->subsequent : (const pm_node_t *)u->else_clause;
+    fx_cond_yield(cond, y);
+    if (then && (c & (is_if ? FX_COND_THEN : FX_COND_ELSE))) pm_visit_node(then, fx_class_yield, y);
+    if (other && (c & (is_if ? FX_COND_ELSE : FX_COND_THEN))) pm_visit_node(other, fx_class_yield, y);
     return false;
   }
   /* the superclass, the path and the object of the class are outside of it */
@@ -668,6 +707,8 @@ static SP_NORETURN void fx_raise_load_syntax(const char *err, const char *path) 
    chain of the scopes does not grow. */
 static sp_RbVal fx_eval_in(FxFrame *under, const FxFrame *ctx, const char *src, const char *path, int line,
                            FxFrame **kept) {
+  SP_GC_ROOT_STR(src);
+  SP_GC_ROOT_STR(path);   /* (a warning of the parser can collect) */
   int n = 0;
   for (FxFrame *p = under; p; p = p->parent) n++;
   const pm_constant_id_list_t **scopes = malloc(sizeof *scopes * (size_t)n);

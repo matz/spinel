@@ -672,13 +672,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
      runtime's message dispatchers (sp_user_exc_message / sp_user_exc_to_s). */
   if (mk != EXCM_MESSAGE && mk != EXCM_TO_S) {
     TyKind xrt = repr_as_ty(c, recv);
-    MethodLookup ml = { .def_class = -1 };
-    int xob = ty_is_object(xrt) ? ty_object_class(xrt) : -1;
-    int xhit = xob >= 0 && class_is_exc_subclass(c, xob)
-                 ? cplan_method_target(c, id, xob, name, 0, &ml) : -1;
-    if (xrt == TY_EXCEPTION ||
-        (xob >= 0 && class_is_exc_subclass(c, xob) &&
-         (xhit < 0 || (ml.def_class >= 0 && is_builtin_reopen(c->classes[ml.def_class].name))))) {
+    if (cplan_exc_recv_reopened(c, id, xrt, name)) {
       int xn;
       CplanExcArm *xr = cplan_exc_arms(c, id, name, EXC_CALL, -1, &xn);
       if (xn > 0) {
@@ -715,8 +709,9 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
           buf_puts(b, " : ");
         }
         for (int q = 0; q < xn; q++) {
-          int mi = xr[q].mi;
+          int mi = xr[q].mi, pf = is_tap_alias(name) ? -1 : scope_proc_form_of(c, mi);
           if (g_plan_check) ucall_observe(c, id, mi, xr[q].cls, 1);   /* one definer's arm */
+          if (pf >= 0) mi = pf;
           if (q != xn - 1) buf_printf(b, "_xi%d == %d ? ", pk, q);
           emit_exc_reopen_arm(c, id, mi, xv, NULL, xpoly && c->scopes[mi].ret != TY_POLY,
                               xread && repr_method_ret_is_handle(&c->scopes[mi]), b);

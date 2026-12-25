@@ -278,6 +278,9 @@ void rf_drop_unactivated(Compiler *c);
 int rf_env_of(Compiler *c, int id);
 int prog_stmt_call_executable(Compiler *c, int node, int ci);
 int prog_sclass_call_executable(Compiler *c, int node);
+/* The class of the value node v, a literal or one frozen (own_freeze: the program defines a freeze), as CRuby's
+   "wrong argument type" names it ("Integer", "nil"); NULL for any other node */
+const char *elab_literal_class(const NodeTable *nt, int v, int own_freeze);
 LoadPoint elab_point_done(Compiler *c, int node);
 int elab_in_method_body(Compiler *c, int node);
 int elab_cmp(LoadPoint a, LoadPoint b);
@@ -715,6 +718,10 @@ int elab_fold_md_guard(Compiler *c, int id, int list, int j, int cls);
    unless a removal follows them: they are not asked. A Method's NameError
    names the class `#<Class:M>` once it is made, `Module` before. */
 int elab_singleton_made(Compiler *c, int cls, int at, const char *own);
+/* Does the program remove or undefine a method of cls (its class side for sg)? */
+int elab_class_removes(Compiler *c, int cls, int sg);
+/* Does an extend in a begin of module cls's body bring method own? */
+int elab_begin_extend_brings(Compiler *c, int cls, const char *own);
 /* May module cls be on a singleton class's chain, so that a Method of
    that class side finds its instance methods: an extend of it (or of a
    module the record cannot name), a prepend to a singleton, an include
@@ -770,6 +777,8 @@ int elab_cvar_cref_at(Compiler *c, int node);
 int elab_method_versions(Compiler *c, const char *name);
 /* ...does one of them on cls's instance side lookup, not a visibility change, stand after p or unordered against it? */
 int elab_method_recorded_after(Compiler *c, int cls, const char *name, LoadPoint p);
+/* ...or may a mixin after p bring one? stop: the removal in force at p */
+int elab_mixin_brings_after(Compiler *c, int cls, const char *name, const LrDef *stop, LoadPoint p);
 int elab_instance_has(Compiler *c, int cls, const char *name);   /* has cls the instance method, for certain, from the first statement an instance of it may exist? */
 /* May a visibility word, an undef or a remove_method change instance method `name`: on every class (ELAB_RESTRICTED), on
    some, which elab_method_restricted answers by class (ELAB_RESTRICTED_SOME), or on none (0)? *cond (*ncond of them, the
@@ -1912,6 +1921,7 @@ int dedit_edit_call(Compiler *c, int id);
 int dedit_edit_used(Compiler *c);
 int dedit_shape(Compiler *c, int id, const char *name);
 int dedit_vis_any(Compiler *c);
+int dedit_undef_any(Compiler *c);
 int an_recv_reads_self(const NodeTable *nt, int recv);
 int an_call_vis_exempt(const NodeTable *nt, int id, int recv);
 int dedit_call_vis_exempt(const NodeTable *nt, int id);

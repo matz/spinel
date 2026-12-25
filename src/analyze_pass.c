@@ -1298,6 +1298,25 @@ int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name)
   return local_all_writes_empty(c, sc, name, NK_HashNode, 1);
 }
 
+/* local_all_writes_empty_hash_or_new, where a `Hash.new` with a default or a block is a Hash of the local's own too */
+static int value_is_hash_new(const NodeTable *nt, int id);
+int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name) {
+  const NodeTable *nt = c->nt;
+  int saw = 0, si = (int)(sc - c->scopes);
+  for (int id = comp_lvw_first_valued(c, si, name); id >= 0; id = comp_lvw_next_valued(c, id, si, name)) {
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+    int v = nt_ref(nt, id, "value"), en = 0;
+    if (v < 0) return 0;
+    if (!value_is_hash_new(nt, v)) {
+      if (nt_kind(nt, v) != NK_HashNode) return 0;
+      nt_arr(nt, v, "elements", &en);
+      if (en != 0) return 0;
+    }
+    saw = 1;
+  }
+  return saw;
+}
+
 /* 1 if local `name` in scope `sc` has at least one write and every write
    assigns an empty `[]` array literal -- the array analogue of
    local_all_writes_empty_hash. Such a local carries no element evidence of
@@ -26062,13 +26081,16 @@ static int *boxed_capture_targets(Compiler *c, const int *nodes, int count) {
   return targets;
 }
 
-static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
+static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps,
+                                   int val, TyKind vty) {
   const NodeTable *nt = c->nt;
   int args = nt_ref(nt, id, "arguments"), argc = 0, boxed = 0, typed = 0, changed = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
   /* (`o.instance_eval(&m)` calls the Method with o) */
   int self = nt_ref(nt, id, "receiver");
   if (nt_name_is(nt, id, SYM_INSTANCE_EVAL) && self >= 0) argv = &self, argc = 1;
+  /* (a block argument's one value, of type vty, which `val` gives) */
+  if (val >= 0) argv = &val, argc = 1;
   /* (a keyword hash may hold a boxed value: each target's layout says; a
      typed argument may be of another kind than a target's parameter: see
      below). Each argument up to the first boxed one is inferred, typed or
@@ -26078,7 +26100,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   for (int k = 0; k < argc && !boxed; k++) {
     NodeKind ak = nt_kind(nt, argv[k]);
     TyKind t = ak != NK_SplatNode && ak != NK_BlockArgumentNode && ak != NK_KeywordHashNode
-               ? infer_type(c, argv[k]) : TY_UNKNOWN;
+               ? (val >= 0 ? vty : infer_type(c, argv[k])) : TY_UNKNOWN;
     /* (a splat's elements: boxed unless its operand is a typed array) */
     if (ak == NK_SplatNode) {
       TyKind arr = infer_type(c, nt_ref(nt, argv[k], "expression"));
@@ -26118,7 +26140,7 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
          receiver-less bind at compile time. The gate still checks the value. */
       if (p->type == TY_METHOD) continue;
       int a = layout_source_arg(c, m, argv, &L, i);
-      TyKind at = a >= 0 ? infer_type(c, a) : TY_UNKNOWN;
+      TyKind at = a >= 0 ? (val >= 0 ? vty : infer_type(c, a)) : TY_UNKNOWN;
       /* a keyword no key names, where the call spreads a `**` hash or
          computes a key: the value the run time finds for it may be of any
          kind */
@@ -26168,6 +26190,10 @@ static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ct
   return changed;
 }
 
+static int bind_boxed_args_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps) {
+  return bind_values_to_captures(c, id, caps, ctmi, ncaps, -1, TY_UNKNOWN);
+}
+
 /* Do the nmn nodes method_recv_nodes answered for `recv` name every Method
    it may hold: the one the expression names, or one for each write of the
    local? A write that names none (a factory's result) may hold any captured
@@ -26183,6 +26209,53 @@ static int method_recv_all_named(Compiler *c, int recv, int nmn) {
     if (comp_scope_of(c, w) == sc && wn && sp_streq(wn, vn)) nmn--;
   }
   return nmn == 0 && !local_takes_unwritten_value(c, sc, vn);
+}
+
+static int method_recv_all_named(Compiler *c, int recv, int nmn);
+
+static int bind_values_to_captures(Compiler *c, int id, int **caps, int **ctmi, int *ncaps,
+                                   int val, TyKind vty);
+/* `xs.map(&m)` left as written hands the runtime the Method's proc, which
+   is called with one element of xs: each method m may be takes the element
+   type of an Array, or any value. */
+static int bind_method_block_elements(Compiler *c, int id, int recv,
+                                      int **caps, int **ctmi, int *ncaps) {
+  static const char *const one_value[] = {
+    "each", "map", "collect", "flat_map", "collect_concat", "filter_map", "select", "filter", "reject",
+    "find", "detect", "find_index", "partition", "group_by", "sort_by", "min_by", "max_by", "sum",
+    "count", "uniq", "any?", "all?", "none?", "one?", "take_while", "drop_while", NULL };
+  const NodeTable *nt = c->nt;
+  int blk = nt_ref(nt, id, "block");
+  const char *name = nt_str(nt, id, "name");
+  if (recv < 0 || !name || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode ||
+      nt_ref(nt, id, "arguments") >= 0) return 0;
+  int ex = nt_ref(nt, blk, "expression"), k = 0;
+  while (one_value[k] && !sp_streq(one_value[k], name)) k++;
+  if (ex < 0 || !one_value[k] || infer_type(c, ex) != TY_METHOD) return 0;
+  TyKind rt = infer_type(c, recv);
+  if (rt != TY_POLY && rt != TY_ENUMERATOR && !ty_is_array(rt)) return 0;
+  TyKind vt = ty_is_array(rt) ? ty_array_elem(rt) : TY_POLY;
+  if (vt == TY_UNKNOWN || vt == TY_NIL) return 0;
+
+  int *nodes, changed = 0;
+  int n = method_recv_nodes(c, ex, &nodes);
+  /* (a capture on self runs a subclass's override too) */
+  int *targets = boxed_capture_targets(c, nodes, n);
+  for (int j = 0; targets[j] >= 0; j++) {
+    int mi = targets[j];
+    if (c->scopes[mi].nparams < 1 || !c->scopes[mi].pnames[0] || c->scopes[mi].rest_idx == 0 ||
+        !method_takes_args(c, &c->scopes[mi], &recv, 1)) continue;
+    LocalVar *p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+    if (!p || p->rbs_seeded || ty_is_untyped(p->type) || p->type == TY_METHOD) continue;
+    if (vt != TY_POLY && ty_unify(p->type, vt) == p->type) continue;
+    changed |= slot_take(c, p, vt, recv);
+    if (p->type == TY_POLY) p->poly_dispatch_widened = 1;
+  }
+  free(targets);
+  free(nodes);
+  if (!method_recv_all_named(c, ex, n))
+    changed |= bind_values_to_captures(c, id, caps, ctmi, ncaps, recv, vt);
+  return changed;
 }
 
 /* A Method and its to_proc trampoline reach the same parameter slots.
@@ -27189,6 +27262,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
     changed |= bind_proc_block_arg(c, id);
+    changed |= bind_method_block_elements(c, id, recv, &caps, &ctmi, &ncaps);
     /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's
        arguments, so they reach each method it may be, as a `.call(a, b)` on it does (bind_method_invocation);
        instance_eval's receiver does the same */
@@ -27302,6 +27376,12 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
         changed |= widen_self_replaced_recv(c, recv, rt, bmi);
         changed |= bind_call_params(c, id, bmi);
         continue;
+      }
+      /* A number's reaches Numeric's ahead of Object's. */
+      if (cplan_numeric_reach(c, id, rt, name)) {
+        int nci = comp_core_class(c, CORE_NUMERIC);
+        int nmi = nci >= 0 ? call_target(c, id, nci, name, CT_OWN, NULL) : -1;
+        if (nmi >= 0) { changed |= bind_call_params(c, id, nmi); continue; }
       }
       /* Without one, the call reaches Object's universal fallback. */
       int ocb = comp_core_class(c, CORE_OBJECT);
@@ -31701,10 +31781,12 @@ TyKind ewo_memo_elem_type(Compiler *c, int callid) {
    rest), unknown (untraceable, keywords), or already fixed (the runtime
    validates a non-negative target arity by itself). */
 /* Is body the wrapper a builtin's Method calls through (`__bam_N(receiver, ...)`)? Its parameters count the
-   receiver too, so a curry of it reads the count off the Method's Proc at run time. */
+   receiver too, so a curry of it reads the count off the Method's Proc at run time. So is it for a dispatcher of
+   defs a run-time condition chooses, whose own parameters are the compiler's. */
 static int curry_base_is_wrapper(Compiler *c, int body) {
   Scope *s = body >= 0 ? comp_scope_of(c, body) : NULL;
-  return s && s->name && strncmp(s->name, "__bam_", 6) == 0;
+  return s && s->name && (strncmp(s->name, "__bam_", 6) == 0 ||
+                          (s->def_node >= 0 && nt_int(c->nt, s->def_node, "cond_dispatch", 0)));
 }
 int curry_count_max(Compiler *c, int recv) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -33382,6 +33464,14 @@ int method_obj_block_sites_each(Compiler *c, int ymi, int call, int depth,
     free(io.arm);
     if (io.block) return changed;
   }
+  /* (a reopened exception's method, and each override of it in a class of the program) */
+  int n, *t = cplan_exc_block_targets(c, call, nt_str(c->nt, call, "name"), &n);
+  if (t) {
+    int changed = 0;
+    for (int i = 0; i < n; i++) changed |= method_obj_body_sites(c, t[i], call, depth, visit, ctx);
+    free(t);
+    return changed;
+  }
   return method_obj_body_sites(c, ymi, call, depth, visit, ctx);
 }
 
@@ -34540,11 +34630,12 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       int tmi = method_obj_target_mi(c, bmns[j]);
       if (tmi >= 0 && !method_call_param_shift(c, bmns[j], tmi)) bmns[ntgt++] = tmi;
     }
-    int ymi = -1, io_block = 0;
+    int ymi = -1, boxed_block = 0;
     if (ntgt > 0) {
       TyKind rt = recv < 0 ? TY_UNKNOWN : infer_type(c, recv);
       if (recv < 0) ymi = comp_self_call_mi(c, id, name);
-      else if (rt == TY_IO) io_block = cplan_io_block(c, id, name).takes;
+      else if (rt == TY_IO) boxed_block = cplan_io_block(c, id, name).takes;
+      else if (cplan_exc_block_arms(c, id, rt, name, &ymi)) boxed_block = 1;
       else if (rt == TY_STRING) ymi = cplan_user_fresh(c, id).mi;
       else if (sp_streq(name, "new") && (nt_is_const_ref_kind(nt_kind(nt, recv)))) {
         int cid = nt_str(nt, recv, "name") ? const_node_class_index(c, recv) : -1;
@@ -34553,7 +34644,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
       else if (ty_is_object(rt)) ymi = call_target(c, id, ty_object_class(rt), name, 0, NULL);
       else ymi = const_recv_cmethod_mi(c, id, recv, name);
     }
-    if (io_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
+    if (boxed_block || (ymi >= 0 && (cplan_forwarded_yield_target(c, ymi) >= 0 || super_reaches_yield(c, ymi, 0)))) {
       for (int j = 0; j < ntgt; j++) changed |= bind_method_obj_block_sites(c, ymi, bmns[j], id);
       free(bmns);
       return changed | 2;
@@ -34726,6 +34817,8 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
          take self at one call and an Integer at another). */
       if (rt0 == TY_IO && cplan_io_block(c, id, name).yields)
         return changed | block_params_box(c, block) | 2;
+      /* so does a reopened exception's */
+      if (cplan_exc_block_arms(c, id, rt0, name, &mi) && mi < 0) return changed | block_params_box(c, block) | 2;
       if (rt0 == TY_STRING || rt0 == TY_RANDOM || rt0 == TY_FLOAT || rt0 == TY_SYMBOL || rt0 == TY_NIL) {
         mi = cplan_user_fresh(c, id).mi;
         /* a Random, Float or Symbol method that hands its block a container is
@@ -34745,7 +34838,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
             c->scopes[rp.mi].yields)
           mi = rp.mi;
       }
-      if (ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
+      if (mi < 0 && ty_is_object(rt0)) mi = call_target(c, id, ty_object_class(rt0), name, 0, NULL);
       /* ...and a yielding method an Object reopen gives the class, which
          the plan binds the call to and the class chain leaves out: its
          yields bind the block as they do on any receiver */

@@ -63490,6 +63490,9 @@ int desugar_nil_count_arg(Compiler *c) {
     if (nt_safe_nav(nt, id)) continue;
     int base = nt->count;
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+    /* (a cycle over a program object keeps the hop beside it in each arm, and holds the object) */
+    int obj = nt_ref(nt, id, "block") < 0 && sp_streq(nm, "cycle") ? comp_cycle_object(c, recv) : -1;
+    if (obj >= 0) recv = obj;
     NodeKind rk = nt_kind(nt, recv);
     int rheld = !nt_is_lvar_or_ivar_read_kind(rk) && rk != NK_SelfNode && rk != NK_ConstantReadNode;
     int aheld = ak != NK_LocalVariableReadNode;
@@ -63506,8 +63509,8 @@ int desugar_nil_count_arg(Compiler *c) {
       body[nb++] = w;
       int r1 = ast_lvar_read(nt, rn), r2 = ast_lvar_read(nt, rn);
       nt_node_set_int(nt, r1, "depth", 0); nt_node_set_int(nt, r2, "depth", 0);
-      nt_node_set_ref(nt, with, "receiver", r1);
-      nt_node_set_ref(nt, without, "receiver", r2);
+      nt_node_set_ref(nt, obj >= 0 ? nt_ref(nt, with, "receiver") : with, "receiver", r1);
+      nt_node_set_ref(nt, obj >= 0 ? nt_ref(nt, without, "receiver") : without, "receiver", r2);
     }
     int test_of;
     if (aheld) {

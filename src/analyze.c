@@ -2192,7 +2192,20 @@ int comp_cycle_asks_size(Compiler *c, int id, int typed) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
   if (recv < 0 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "cycle")) return 0;
-  return !typed || ty_is_untyped(comp_ntype(c, recv));
+  return !typed || ty_is_untyped(comp_ntype(c, recv)) || comp_cycle_object(c, recv) >= 0;
+}
+/* The program object under `recv`, the __enum_to_a hop a cycle's receiver takes: a blockless cycle goes over the object
+   itself, as a boxed one's does (sp_poly_cycle), for the hop walks the whole #each and has the Array's size. -1 where
+   recv is no such hop, or is an Array subclass's, whose cycle is Array's and is sized by its length. */
+int comp_cycle_object(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_CallNode || !sp_streq(nt_str(nt, recv, "name"), "__enum_to_a")) return -1;
+  int obj = nt_ref(nt, recv, "receiver");
+  TyKind t = obj >= 0 ? comp_ntype(c, obj) : TY_UNKNOWN;
+  if (t == TY_UNKNOWN && obj >= 0) t = infer_type(c, obj);
+  if (!ty_is_object(t)) return -1;
+  int cid = ty_object_class(t);
+  return comp_ary_root(c, cid) < 0 && comp_enum_reaches(c, cid) ? obj : -1;
 }
 
 void compute_reachable(Compiler *c, int typed) {

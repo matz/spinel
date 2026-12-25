@@ -9798,6 +9798,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     /* (the builtin's answers, unless the class answers with a class method of its own, whose dispatch below types
        the call) */
     int own_cm = class_recv_user_cmethod(c, id, recv, name) >= 0;
+    int own_rel = argc == 0 && class_relatives_own(c, id, recv, name);
+    if (own_rel && !own_cm) { *out = TY_POLY; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "nil?")) { *out = TY_BOOL; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "singleton_class?")) { *out = TY_BOOL; return 1; }
     if (!own_cm && argc == 0 && sp_streq(name, "singleton_class") && nt_ref(nt, id, "block") < 0) { *out = TY_CLASS; return 1; }
@@ -9823,11 +9825,11 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
     }
     if (sp_streq(name, "constants") && argc <= 1 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
     if (sp_streq(name, "class_variables") && argc == 0 && class_recv_user_cmethod(c, id, recv, name) < 0) { *out = TY_POLY_ARRAY; return 1; }
-    if (sp_streq(name, "included_modules") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && sp_streq(name, "included_modules") && argc == 0) { *out = TY_POLY_ARRAY; return 1; }
     if (argc == 0 && sp_streq(name, "class")) { *out = TY_CLASS; return 1; }
     /* #superclass is a (nullable) class value: BasicObject's is the nil-class
        sentinel, carried within TY_CLASS (#2654). */
-    if (argc == 0 && sp_streq(name, "superclass")) { *out = TY_CLASS; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "superclass")) { *out = TY_CLASS; return 1; }
     /* a class method `===` of the program's own answers what it answers:
        named, that method's answer; a class value, boxed when one of them
        answers more than true or false */
@@ -9849,8 +9851,8 @@ static int infer_class_module_call(Compiler *c, int id, const NodeTable *nt, con
       int oci = class_recv_static_ci(c, recv);
       if (oci < 0 || call_target(c, id, oci, name, CT_CMETHOD, NULL) < 0) { *out = TY_POLY; return 1; }
     }
-    if (argc == 0 && sp_streq(name, "ancestors")) { *out = TY_POLY_ARRAY; return 1; }
-    if (argc == 0 && sp_streq(name, "subclasses")) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "ancestors")) { *out = TY_POLY_ARRAY; return 1; }
+    if (!own_rel && argc == 0 && sp_streq(name, "subclasses")) { *out = TY_POLY_ARRAY; return 1; }
     if (argc == 1 && is_kind_query(name)) { *out = TY_BOOL; return 1; }
     /* the Class rows (Module#include?), unless the class answers with a
        class method of its own */
@@ -14231,7 +14233,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (nil_only), and typed by m's builtin arm the call then answered an
      Integer, which an argument converted as one for a parameter the
      fixpoint had settled on nil */
-  if (recv >= 0 && nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && nt_safe_nav(nt, id) &&
       (rt == TY_NIL || (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode))) {
     if (rt == TY_NIL) return TY_NIL;
     const char *rn = nt_str(nt, recv, "name");
@@ -18358,17 +18360,22 @@ int an_range_step_rat(Compiler *c, int id, int infer) {
   if (!an_rat_operand(c, sv[0], infer) &&
       (infer ? infer_type(c, sv[0]) : comp_ntype(c, sv[0])) != TY_POLY) return 0;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || range_lit_endless(c, recv)) return 0;
+  if (recv < 0) return 0;
+  int rn = nt_paren_single(nt, recv);
+  if (rn >= 0 && nt_kind(nt, rn) != NK_RangeNode) rn = -1;
+  int hi = rn >= 0 ? nt_ref(nt, rn, "right") : -1;
+  /* (an endless one, `(1..)` or `(1..nil)`, is walked by a block alone: a boxed Float step yields Floats) */
+  int bn = nt_ref(nt, id, "block"), open = range_lit_endless(c, recv) || (hi >= 0 && nt_kind(nt, hi) == NK_NilNode);
+  if (open && (bn < 0 || nt_kind(nt, bn) != NK_BlockNode)) return 0;
   /* a program's own Range#step is not this walk */
   int rg = comp_core_class(c, CORE_RANGE);
   int mi = rg >= 0 ? comp_method_in_chain(c, rg, "step", NULL) : -1;
   if (mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 &&
       !nt_int(nt, c->scopes[mi].def_node, "node_bi", 0)) return 0;
-  int rn = nt_paren_single(nt, recv);
-  if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
-    int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
-    if (lo < 0 || hi < 0) return 0;
-    for (int k = 0; k < 2; k++) {
+  if (rn >= 0) {
+    int lo = nt_ref(nt, rn, "left");
+    if (lo < 0 || (hi < 0 && !open)) return 0;
+    for (int k = 0; k < (open ? 1 : 2); k++) {
       int e = k ? hi : lo;
       if ((infer ? infer_type(c, e) : comp_ntype(c, e)) != TY_INT) return 0;
     }

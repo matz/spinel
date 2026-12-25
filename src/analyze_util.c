@@ -3198,6 +3198,18 @@ int class_recv_user_cmethod(Compiler *c, int call, int node, const char *name) {
   return ci >= 0 ? call_target(c, call, ci, name, CT_CMETHOD, NULL) : -1;
 }
 
+/* See the header. */
+int class_relatives_own(Compiler *c, int call, int node, const char *name) {
+  static const char *const names[] = { "superclass", "ancestors", "subclasses", "included_modules" };
+  int asked = 0, n = 0;
+  for (int i = 0; i < 4 && !asked; i++) asked = sp_streq(name, names[i]);
+  if (!asked || cplan_builtin_call(c, call)) return 0;
+  if (class_recv_static_ci(c, node) >= 0) return class_recv_user_cmethod(c, call, node, name) >= 0;
+  if (!class_recv_is_dynamic(c, node)) return 0;
+  comp_cmethod_candidates(c, name, &n);
+  return n > 0;
+}
+
 /* A static method name is consumed as a C string. Leave symbols with
    embedded NULs to runtime dispatch, which has the full byte length. */
 static const char *static_symbol_name(const NodeTable *nt, int id) {

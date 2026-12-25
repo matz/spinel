@@ -1252,12 +1252,17 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
     if (w->reg) walk_scope_stmt(c, v, k, sc, at);
     else elab_walk(w, v, at);
   }
+  const ElabPos first = at;
   for (int k = 0;; k++) {
     const int *vs = st >= 0 ? nt_arr(nt, st, "body", &n) : NULL;
     if (!vs || k >= n) break;
     int v = vs[k];
     if (v < 0) continue;
     if (nt_kind(nt, v) != NK_PreExecutionNode) {
+      /* (a helper def the compiler wrote is no statement a return or a raise ahead of it stops) */
+      const ElabPos here = at;
+      int helper = nt_kind(nt, v) == NK_DefNode && nt_pass_flag(nt, v, NT_PF_PRIVATE_HELPER);
+      if (helper) { at.may = first.may; at.fmay = first.fmay; at.partial = first.partial; }
       int seen = w->r->at[v] != -2;   /* a statement two lists share joins once */
       /* (one that may raise has its own lists marked, prog_rescue_mark) */
       at.rescued = cut && nt_int(nt, v, "rescue_sure", 0) == PROG_RS_STARTS + 1;
@@ -1271,8 +1276,10 @@ static void elab_file(ElabWalk *w, int f, const ElabPos *site) {
         }
         if (!seen && st >= 0) elab_fire_after(c, st, k);
       }
+      if (seen && helper) { at.may = here.may; at.fmay = here.fmay; at.partial = here.partial; }
       if (seen) continue;
       if (!w->reg) elab_walk(w, v, at);
+      if (helper) { at.may = here.may; at.fmay = here.fmay; at.partial = here.partial; }
       /* (a file a rescue around its require may end at a raise: past its
          first statement, the others may not run, and the first may stop
          partway, as in a rescued begin's body) */
@@ -33484,7 +33491,10 @@ static int lr_chain_root(Compiler *c, int cls, int (*visit)(void *ud, int cls), 
       *ref = k->sup_ref;
       return LR_ROOT_NAMED;
     }
-    a = lr_super(c, a);
+    int up = lr_super(c, a);
+    /* (a header the record did not walk, a class in a lambda's body, that names a superclass the program has no class of) */
+    if (up == LR_MAIN && dn >= 0 && !(k && k->has_sup) && (*ref = class_def_super(c->nt, dn)) >= 0) return LR_ROOT_NAMED;
+    a = up;
   }
   return LR_ROOT_UNKNOWN;
 }
@@ -33555,7 +33565,11 @@ int elab_class_kernel(Compiler *c, int cls) {
   LoadRecord *r = c->lrec;
   LrKernelWalk x = { c, 0 };
   int ref, core = -1, root = r && r->recorded ? lr_chain_root(c, cls, lr_kw_class, &x, &ref) : LR_ROOT_UNKNOWN;
-  if (root == LR_ROOT_NAMED) (void)elab_class_ref_at(c, ref, &core);
+  /* (a superclass written in a body the record did not walk is no placed reference: its name says) */
+  if (root == LR_ROOT_NAMED && elab_class_ref_at(c, ref, &core) < 0 && core < 0 && nt_kind_is_constant(nt_kind(c->nt, ref))) {
+    const char *sn = lr_written_name(c->nt, ref);
+    core = sn ? builtin_core_class_slot(sn) : -1;
+  }
   return root == LR_ROOT_BASIC || core == CORE_BASIC_OBJECT ? KERN_LACKS : KERN_HAS;
 }
 /* See analyze.h. */

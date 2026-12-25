@@ -17437,6 +17437,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_ig = c->an.infer_ignore_brk; c->an.infer_ignore_brk = 1;
   TyKind normal_ty = self_ret ? repr_as_ty(c, wrecv) : cg_natural_type(c, id);
   c->an.infer_ignore_brk = sv_ig;
+  /* (`v&.m { }` whose answer has no nil of its own is boxed, as infer_type types the call without the break) */
+  if (!self_ret && nt_safe_nav(nt, id) && wrecv >= 0 && g_cg.arm.sn_skip != id && !an_ty_holds_nil(normal_ty)) normal_ty = TY_POLY;
   int tR = ++g_tmp, tG = ++g_tmp, tS = ++g_tmp;
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tR, NULL, "\n");
@@ -17501,7 +17503,7 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   int sv_bexc = g_cg.loop.brk_exc_base; g_cg.loop.brk_exc_base = g_cg.fn.exc_frame_depth;
   int sv_bres = g_cg.loop.brk_rescue_base; g_cg.loop.brk_rescue_base = g_cg.fn.rescue_save_depth;
   int sv_skip = g_cg.loop.brk_skip_id; g_cg.loop.brk_skip_id = id;
-  Buf inner = {0}, body = {0};
+  Buf inner = {0}, body = {0}, boxed = {0};
   Buf *sv_pre = g_pre; g_pre = &body;
   g_indent++;
   /* A no-value normal type (a yield method ending in puts/nil) runs as a
@@ -17537,12 +17539,11 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
     /* (a call of an inlined method's own block parameter is the site's
        block spliced, as emit_call_value runs it: the parameter is no local
        there) */
-    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_expr(c, id, &inner);
+    if (nt_kind(nt, id) == NK_CallNode && is_block_call(c, id)) emit_boxed(c, id, &boxed);
     else if (nt_kind(nt, id) == NK_CallNode) emit_call(c, id, &inner);
     else if (!emit_super_inline(c, id, &inner, 0, 1)) emit_super(c, id, &inner);
   }
   if (vnh >= 0) view_pop(c, vnh);
-  Buf boxed; memset(&boxed, 0, sizeof boxed);
   /* A desugared block-form foreach (desugar_dir_surface) answers its break
      value, and nil when the iteration runs out. */
   int foreach_nil = nt_int(nt, id, "foreach_nil_result", 0);

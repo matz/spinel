@@ -20402,10 +20402,13 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          would type by turns, and the inference did not settle) */
       int kyield = sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && !comp_name_answered(c, use[k], 0) &&
                    (sp_streq(use[k], "tap") || sp_streq(use[k], "then") || sp_streq(use[k], "yield_self"));
+      int arm_unused_blk = 0;
       if (sblk >= 0 && blk_by_name && !anh_has(&mm_blocks.with, use[k])) {
         nt_node_set_int(nt, call, "dsend_no_block", 1);
         buf_puts(&noblk, use[k]); buf_puts(&noblk, "\n");
       }
+      /* (a literal block no method of the name runs is no part of its arm, as at a written call) */
+      else if (sblk >= 0 && nt_kind(nt, sblk) == NK_BlockNode && unused_block_name(use[k])) arm_unused_blk = 1;
       else if (sblk >= 0 && !drop_blk && !dsend_writer_drops_block(c, id, recv, sblk, use[k]))
         nt_node_set_ref(nt, call, "block", bi_blk || kyield ? dsend_arm_block_for(c, nt, id, sblk, use[k]) : sblk);
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
@@ -20437,7 +20440,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       }
       enum_send_copy_take(nt, call);
       if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
-      if (computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
+      if (computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && !arm_unused_blk && nt_ref(nt, call, "block") < 0) nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
       /* public_send arms enforce visibility at the dispatch site */
       if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
       else nt_node_set_str(nt, call, "send_blind", "1");
@@ -42145,8 +42148,9 @@ static int spl_chain(Compiler *c, int id, int recv, const char *rest, int lo, in
   return tail;
 }
 /* `s.scrub!(repl) { |bytes| .. }`: the replacement the block answers, in
-   place, as `(t = s; t.replace(t.scrub(repl) { .. }))`, whose emitters run
-   the block (scrub!'s own ran no block). */
+   place, as `(t = s; t.valid_encoding? ? t : t.replace(t.scrub { .. }))`,
+   whose emitters run the block (scrub!'s own ran no block); given repl,
+   with no test. */
 int desugar_scrub_bang_block(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
@@ -42185,6 +42189,12 @@ int desugar_scrub_bang_block(Compiler *c) {
     }
     int scrub = spl_call(nt, hwi_lread(nt, tn), "scrub", &arg, argc, blk);
     int repl = spl_call(nt, hwi_lread(nt, tn), "replace", &scrub, 1, -1);
+    /* (a valid String is answered as it is, frozen or not: CRuby writes only where it replaced) */
+    if (!argc) {
+      int valid = spl_call(nt, hwi_lread(nt, tn), "valid_encoding?", NULL, 0, -1);
+      nt_mark_builtin_call(nt, valid);
+      repl = disp_choose(nt, valid, hwi_lread(nt, tn), repl);
+    }
     if (poly) {
       int arg2 = argc ? hwi_lread(nt, an) : -1;
       int as_written = spl_call(nt, hwi_lread(nt, tn), "scrub!", &arg2, argc, -1);

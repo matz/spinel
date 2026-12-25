@@ -2501,7 +2501,9 @@ int emit_call_kernel_flow_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
                 else emit_coerce(c, dval, dpoly ? TY_POLY : TY_STRING, CO_HOLD, "an ENV.delete block result", &dv);
                 cg_pre_leave(sv_dp);
                 buf_drain_to(&dpre, b);
-                buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
+                /* (a block ending in a break leaves no value) */
+                if (dpoly && nt_kind(nt, dval) == NK_BreakNode) buf_printf(b, "(void)(%s); ", dv.p ? dv.p : "0");
+                else buf_printf(b, "_t%d = %s; ", result, dv.p ? dv.p : "NULL");
                 free(dv.p);
               }
               buf_puts(b, "} ");

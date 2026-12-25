@@ -1806,6 +1806,19 @@ int ty_no_string_arg(TyKind t) {
   return !ty_is_string(t) && conv_wrong_cls_name(t) != NULL;
 }
 
+/* conv_wrong_cls_name for a slot that takes a String, where a Rational and a Complex are wrong too (a numeric slot
+   converts them, so the name above leaves them out) */
+const char *conv_wrong_str_cls_name(TyKind t) {
+  return t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : conv_wrong_cls_name(t);
+}
+
+/* Does the program give Rational or Complex, whichever T is, a to_str: its own, or one of a class or module above it? */
+int num_has_to_str(TyKind t) {
+  if (t != TY_RATIONAL && t != TY_COMPLEX) return 0;
+  return conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str") || conv_hook_owner("Numeric", "to_str") ||
+         conv_hook_owner("Comparable", "to_str");
+}
+
 /* The Ruby class name a TypeError should name for any settled static kind:
    the scalar and container names above, "nil" for nil, and a user class by
    its own name. NULL only where the kind is not settled (poly, unknown). */
@@ -1846,9 +1859,15 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
   /* a builtin value with no conversion of its own (nil none to an Integer) converts through the program's at the
      roots, which the runtime calls (sp_root_conv) */
   int wrong = t == TY_BOOL || (t == TY_NIL ? want == TY_STRING && !nil_ok
-                                           : conv_wrong_cls_name(t) && !(want == TY_STRING && ty_is_string(t)) &&
+                                           : (want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t)) &&
+                                             !(want == TY_STRING && ty_is_string(t)) &&
                                              !(want == TY_INT && ty_is_numeric(t)));
-  if (wrong && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
+  /* (a to_str the program gives another builtin class stands at the roots too, and is none of these two's) */
+  int other = want == TY_STRING && (t == TY_RATIONAL || t == TY_COMPLEX) && !num_has_to_str(t);
+  if (wrong && want == TY_STRING && num_has_to_str(t) && !conv_hook_owner(t == TY_RATIONAL ? "Rational" : "Complex", "to_str"))
+    unsupported_feature(c, node, "an implicit conversion of a Rational or a Complex through the to_str of Numeric or Comparable; "
+                                 "call to_str explicitly here");
+  if (wrong && !other && root_conv_arm_method(c, -1, want == TY_STRING ? "to_str" : "to_int") >= 0) {
     if (want == TY_INT) g_conv.emitted++;
     int tmp = 0;
     Buf *hb = want == TY_INT ? NULL : conv_hold_begin(b, &tmp), *ob = hb ? hb : b;
@@ -1866,7 +1885,8 @@ static int emit_nilbool_conv_raise_w(Compiler *c, int node, TyKind want, int nil
        truncation arm above); stringish kinds belong in a String slot. */
     if (want == TY_STRING && (ty_is_string(t))) return 0;
     if (want == TY_INT && (ty_is_numeric(t))) return 0;
-    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node) : conv_wrong_cls_name(t);
+    const char *cn = t == TY_UNKNOWN ? unsettled_container_cls(c, node)
+                   : want == TY_STRING ? conv_wrong_str_cls_name(t) : conv_wrong_cls_name(t);
     if (!cn) return 0;
     buf_puts(b, "({ (void)(");
     emit_expr_for_effect(c, node, b);

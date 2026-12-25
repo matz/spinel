@@ -8969,8 +8969,13 @@ sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok);
    String its #to_str answers (CRuby's get_pat_quoted), or the TypeError
    naming the Regexp it wanted; any other value is left for the caller to
    take as a Regexp or a String or to refuse. */
+/* ... and so is a Rational or a Complex whose class the program gives a #to_str */
+static SP_INLINE SP_UNUSED int sp_poly_pattern_converts(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id >= 0 || (sp_root_conv_fn && (v.cls_id == SP_BUILTIN_RATIONAL ||
+                                 v.cls_id == SP_BUILTIN_BIG_RATIONAL || v.cls_id == SP_BUILTIN_COMPLEX)));
+}
 static SP_INLINE SP_UNUSED sp_RbVal sp_poly_pattern_conv(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id >= 0) return sp_poly_pattern_chk(v, 0);
+  if (sp_poly_pattern_converts(v)) return sp_poly_pattern_chk(v, 0);
   return v;
 }
 /* match? / match on a boxed operand, ahead of the poly match helpers,

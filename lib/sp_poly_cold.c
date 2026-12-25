@@ -12220,7 +12220,7 @@ void sp_PolyArray_flatten_into_n(sp_PolyArray *dst, sp_RbVal v, sp_int depth) { 
 
 void sp_poly_match_check(sp_RbVal a, const char *m, sp_int n, sp_RbVal *args) {
   sp_RbVal b = args[0];
-  if (b.tag == SP_TAG_OBJ && b.cls_id >= 0 &&
+  if (sp_poly_pattern_converts(b) &&
       (sp_rbval_is_string(a) || a.tag == SP_TAG_SYM ||
        (a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_STRBUF || a.cls_id == SP_BUILTIN_REGEX)))) {
     sp_RbVal converted = sp_poly_check_str_box(b);
@@ -20099,6 +20099,15 @@ sp_int sp_bigint_walk_from(sp_Bigint *from, sp_RbVal lim, int up, sp_int *last, 
 }
 
 sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok) {
+  /* a Rational's or a Complex's own #to_str; one that answers no String is CRuby's TypeError naming it */
+  if (v.tag == SP_TAG_OBJ && v.cls_id < 0 && sp_poly_pattern_converts(v)) {
+    sp_RbVal r;
+    if (sp_root_conv(v, 1, &r)) {
+      SP_GC_ROOT_RBVAL(r);
+      (void)sp_obj_to_str_answer(r, sp_poly_class_name(v));
+      return r;
+    }
+  }
   if (v.tag == SP_TAG_NIL ? !nil_ok : v.tag != SP_TAG_OBJ || (v.cls_id < 0 && !sp_rbval_is_string(v)))
     sp_scan_bad_pattern(v);
   /* a user object without #to_str is no pattern either */
@@ -22666,7 +22675,7 @@ sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth) {
   return sp_enum_set_insp(e, src, meth, 1, pat);
 }
 sp_StrArray *sp_scan_boxed(const char *s, sp_RbVal pat) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
+  if (sp_poly_pattern_converts(pat)) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_scan((mrb_regexp_pattern *)pat.v.p, s);
   if (sp_rbval_is_string(pat)) return sp_str_scan(s, sp_poly_to_s(pat));
@@ -22693,7 +22702,7 @@ sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat) {
   return sp_Enumerator_new_gen(sp_gsub_obj_gen, cap, sp_box_nil());
 }
 sp_PolyArray *sp_scan_boxed_poly(const char *s, sp_RbVal pat) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
+  if (sp_poly_pattern_converts(pat)) { SP_GC_ROOT_STR(s); pat = sp_poly_pattern_conv(pat); }
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX)
     return sp_re_scan_poly((mrb_regexp_pattern *)pat.v.p, s);
   if (sp_rbval_is_string(pat)) {
@@ -23223,7 +23232,7 @@ sp_PolyArray *sp_poly_flatten_d(sp_RbVal v, sp_int d, int has_d) {
   return sp_PolyArray_flatten_depth(src, has_d ? d : 1);
 }
 const char *sp_poly_pat_gsub(sp_RbVal pat, const char *s, const char *rep, int once) {
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) {
+  if (sp_poly_pattern_converts(pat)) {
     SP_GC_ROOT_STR(s); SP_GC_ROOT_STR(rep);
     pat = sp_poly_pattern_conv(pat);
     sp_re_sub_matched = 0;   /* (a to_str may have substituted) */
@@ -23244,17 +23253,17 @@ void sp_repl_check(sp_RbVal r) {
 }
 const char *sp_poly_pat_gsub_v(sp_RbVal pat, const char *s, sp_RbVal r, int once) {
   SP_GC_ROOT_STR(s); SP_GC_ROOT_RBVAL(r); SP_GC_ROOT_RBVAL(pat);
-  if (pat.tag == SP_TAG_OBJ && pat.cls_id >= 0) { pat = sp_poly_pattern_conv(pat); sp_re_sub_matched = 0; }
+  /* (the replacement converts first, and once: a Hash is taken as it is) */
+  if (!(r.tag == SP_TAG_OBJ && r.v.p && sp_poly_is_hash_kind(r.cls_id))) r = sp_box_str_new(sp_poly_arg_str_chk(r));
+  if (sp_poly_pattern_converts(pat)) pat = sp_poly_pattern_conv(pat);
+  sp_re_sub_matched = 0;   /* (either conversion may have substituted) */
   mrb_regexp_pattern *re = NULL;
   if (pat.tag == SP_TAG_OBJ && pat.cls_id == SP_BUILTIN_REGEX && pat.v.p) re = (mrb_regexp_pattern *)pat.v.p;
   else if (sp_rbval_is_string(pat)) {
     const char *es = sp_re_escape(sp_poly_recv_s(pat, once ? "sub" : "gsub"));
     re = re_compile(es, (int64_t)sp_str_byte_len(es), 0);
   }
-  else {
-    sp_repl_check(r);
-    sp_scan_bad_pattern(pat);
-  }
+  else sp_scan_bad_pattern(pat);
   return once ? sp_re_sub_v(re, s, r) : sp_re_gsub_v(re, s, r);
 }
 int64_t sp_time_unit_nsec(sp_RbVal u) {

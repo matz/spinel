@@ -44360,7 +44360,14 @@ static int mark_nullable_param_block_round(Compiler *c, const NamedMethod *imeth
              !(mi >= 0 && is_class_ivar_accessor_name(cn) && nt_is_const_ref_kind(nt_kind(nt, recv))) &&
              (infer_type(c, recv) == TY_CLASS || infer_type(c, recv) == TY_POLY)) {
       /* (only a class with a class-side scope of the name, or a pin of the call, answers CT_OWN: asking every class for each such call was a twentieth of a large program's compile) */
-      if (!c->ver_built || cplan_pinned(c, id))
+      int rk = c->ver_built && !cplan_pinned(c, id) && nt_is_const_ref_kind(nt_kind(nt, recv)) ? const_node_class_index(c, recv) : -1;
+      /* (a constant that names a class: that class and those above it) */
+      if (rk >= 0)
+        for (int k = rk; k >= 0; k = c->classes[k].parent) {
+          int cmi = call_target(c, id, k, cn, CT_OWN | CT_CMETHOD, NULL);
+          if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);
+        }
+      else if (!c->ver_built || cplan_pinned(c, id))
         for (int k = 0; k < c->nclasses; k++) {
           int cmi = call_target(c, id, k, cn, CT_OWN | CT_CMETHOD, NULL);   /* an inherited one is its definer's */
           if (cmi >= 0) changed |= mark_nullable_params_of_call(c, id, cmi);

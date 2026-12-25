@@ -26171,6 +26171,18 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
    (widen_boxed_array_sources). Without this `when M` with
    `def self.===(x) = x << "s"` left the subject an Array[Integer], and the
    store raised TypeError where CRuby appends. */
+/* For a `===` mi whose rest takes the case subject (def ===(*r), called with the one value): its element writes
+   through r[0] reach the subject, as a written call's do (widen_rest_arg_arrays), so the arrays that the
+   subject pred may hold are widened for them. 1 if one changed. */
+static int widen_eqq_rest_subject(Compiler *c, int mi, int pred) {
+  if (mi >= 0 && c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  if (mi < 0 || c->scopes[mi].rest_idx != 0) return 0;
+  Scope *m = &c->scopes[mi];
+  LocalVar *rp = m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  if (!rp || rp->rbs_seeded || g_infer_optimistic) return 0;
+  TyKind need = rest_elem_need(rp, 0, 1);
+  return need == TY_UNKNOWN ? 0 : widen_boxed_array_sources(c, pred, need, 0);
+}
 static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   const NodeTable *nt = c->nt;
   int ch = 0;
@@ -26190,14 +26202,26 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
       for (int j = 0; j < nc; j++) {
         NodeKind ck = nt_kind(nt, conds[j]);
         LocalVar *p = NULL;
-        if (nt_kind(nt, arms[w]) == NK_WhenNode)
+        int rmi = -1;   /* (a === whose rest takes the subject) */
+        if (nt_kind(nt, arms[w]) == NK_WhenNode) {
           p = when_eqq_param(c, arms[w], conds[j]);
+          TyKind wt = p ? TY_UNKNOWN : infer_type(c, conds[j]);
+          if (ty_is_object(wt)) rmi = cplan_eqq_method(c, arms[w], conds[j], ty_object_class(wt), NULL);
+        }
         if (!p && nt_is_const_ref_kind(ck)) {
           int ci = const_node_class_index(c, conds[j]);
           int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
-          if (mi >= 0) p = scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]);
+          if (mi >= 0) p = cmethod_eqq_value_local(c, mi);
+          if (mi >= 0 && !p) rmi = mi;
         }
-        if (!p) continue;
+        if (!p) {
+          if (rmi >= 0) {
+            *changed |= ch; ch = 0;
+            wbas_share_step(changed, any);
+            ch |= widen_eqq_rest_subject(c, rmi, pred);
+          }
+          continue;
+        }
         ch |= widen_seeded_array_arg(c, p, pred);
         if (p->type != TY_POLY) continue;
         if (at != TY_POLY) {
@@ -27719,7 +27743,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   for (int k = 0; k < c->nclasses; k++) {
     int emi = class_own_cmethod_eqq(c, -1, -1, k);
     if (emi < 0 || c->scopes[emi].nparams < 1) continue;
-    LocalVar *ep = scope_local(&c->scopes[emi], c->scopes[emi].pnames[0]);
+    LocalVar *ep = cmethod_eqq_value_local(c, emi);
     if (ep && !ep->rbs_seeded && lv_widen(ep, TY_POLY)) changed = 1;
   }
   /* So is the eql? of a class with a #hash of its own, the Hash key idiom: a
@@ -35856,6 +35880,16 @@ static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
   return changed;
 }
 
+/* The parameter of an object's === (or ==) mi outside the shape a direct call passes (eqq_takes_one) that the
+   boxed call binds the one value to (arm_arg_param, the operator table's arm, emit_when_eqq_boxed), or NULL where
+   a rest takes it or no parameter does; a yielding one's proc-form clone's, which the table calls */
+static LocalVar *eqq_boxed_value_local(Compiler *c, int mi) {
+  if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  if (mi < 0) return NULL;
+  Scope *m = &c->scopes[mi];
+  int api = arm_arg_param(c, m);
+  return api >= 0 && api < m->nparams ? scope_local(m, m->pnames[api]) : NULL;
+}
 /* The parameter of the === an object `when` condition cond (of the when node wn) calls with the one value, in the
    shape the case emitter calls (eqq_takes_one, emit_when_user_eq), or NULL: the planned version's, or for a
    yielding one its proc-form clone's, which the emitter calls with no block (none made yet: NULL) */
@@ -35865,7 +35899,8 @@ LocalVar *when_eqq_param(Compiler *c, int wn, int cond) {
   /* (=== only: the #== Kernel#=== reaches keeps the type its operator calls give it, and the arm passes the
      subject in that form or steps aside) */
   int mi = cplan_eqq_method(c, wn, cond, ty_object_class(wt), NULL);
-  if (mi < 0 || !eqq_takes_one(c, mi)) return NULL;
+  if (mi < 0) return NULL;
+  if (!eqq_takes_one(c, mi)) return eqq_boxed_value_local(c, mi);
   if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
   return mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
 }
@@ -35880,9 +35915,13 @@ static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
   for (int k = cls_set_next(cs, -1); k >= 0 && k < c->nclasses; k = cls_set_next(cs, k)) {
     int mi = cplan_eqq_method(c, wn, cond, k, NULL);
     /* (a version entry's arms are bound where the entry is) */
-    if (mi < 0 || c->scopes[mi].entry || !eqq_takes_one(c, mi)) continue;
-    if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
-    LocalVar *plv = mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+    if (mi < 0 || c->scopes[mi].entry) continue;
+    LocalVar *plv;
+    if (!eqq_takes_one(c, mi)) plv = eqq_boxed_value_local(c, mi);
+    else {
+      if (c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+      plv = mi >= 0 ? scope_local(&c->scopes[mi], c->scopes[mi].pnames[0]) : NULL;
+    }
     if (plv && !plv->rbs_seeded && lv_widen(plv, st)) changed = 1;
   }
   return changed;

@@ -8924,23 +8924,84 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
    value. The arm and subject stay rooted across the call. A nil arm matches
    only a nil subject; return 0 for other patterns so the caller can use its
    existing typed comparisons. */
+/* May the subject a `when cond` (or a pattern's value) tests, of type pt in _t<t>, be nil: one beside its nil flag
+   (case_subject_oint), the case's subject where it may be, and any where the arm stands in no `case ... when`. */
+static int when_subject_may_nil(Compiler *c, int cond, int t, TyKind pt) {
+  char oref[24];
+  if (case_subject_oint(t, pt, oref, sizeof oref)) return 1;
+  /* (the case or case/in around the arm, where the arm tests the case's whole subject: a pin, an alternation or
+     a capture of it. A pin inside an array, hash or find pattern tests an element, which may be nil.) */
+  const int *up = comp_parent_map(c);
+  int pred = -1;
+  for (int n = ic_operand_host(c, cond); n >= 0 && pred < 0; n = up[n]) {
+    NodeKind k = nt_kind(c->nt, n);
+    if (k == NK_CaseNode || k == NK_CaseMatchNode) { pred = nt_ref(c->nt, n, "predicate"); break; }
+    if (k != NK_WhenNode && k != NK_InNode && k != NK_PinnedVariableNode && k != NK_PinnedExpressionNode &&
+        k != NK_AlternationPatternNode && k != NK_CapturePatternNode) break;
+  }
+  return pred < 0 || repr_of(c, pred).may_nil;
+}
+/* `when cond`, an object of the program's class, whose === (or the == Kernel#=== runs) is outside the shape a
+   direct call passes (eqq_takes_one: a rest, a keyword, an optional before a required one, a default that needs
+   the method's frame): `cond === subject` with both boxed, as a boxed pattern asks it (sp_poly_case_eq), whose
+   operator table binds the one value to the method's parameters as a written call does. Every class cond may
+   hold at run time needs an arm that takes the subject (user_binop_arm_takes); otherwise the arm is refused,
+   never answered by another method. */
+static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) {
+  TyKind wpt = repr_of(c, cond).as_ty;
+  int wcid = ty_object_class(wpt), wn = ic_operand_host(c, cond);
+  int nd = 0;
+  const int *ds = comp_descendants(c, wcid, &nd);
+  int may_nil = when_subject_may_nil(c, cond, t, pt);
+  for (int j = -1; j < nd; j++) {
+    int k = j < 0 ? wcid : ds[j];
+    if (!c->classes[k].instantiated) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int via_eq = 0;
+    int mi = cplan_case_eqq_target(c, wn, cond, k, &ml, &via_eq);
+    if (mi < 0) continue;
+    if (!user_binop_arm_takes(c, k, via_eq ? "==" : "===", pt, may_nil)) {
+      unsupported_feature(c, cond, "a `when` value whose #=== (or #==) takes a keyword, a rest or a default "
+                                   "that needs its frame, where the boxed call cannot pass the subject");
+      buf_puts(b, "0");
+      return 1;
+    }
+  }
+  int tc = ++g_tmp, ts = ++g_tmp;
+  char sref[24], oref[24];
+  snprintf(sref, sizeof sref, "_t%d", t);
+  int oint_subj = case_subject_oint(t, pt, oref, sizeof oref);
+  /* (the subject is boxed and rooted first: boxing cond, a value object's copy, allocates, and the case may leave
+     the subject's temporary unrooted) */
+  buf_printf(b, "({ sp_RbVal _t%d = ", ts);
+  if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oref);
+  else emit_boxed_text(c, pt, sref, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tc);
+  emit_boxed(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
+  return 1;
+}
 static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety, Buf *b) {
   TyKind wpt = repr_of(c, cond).as_ty;
   int wcid = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
-  if (wcid < 0 || comp_ty_value_obj(c, wpt)) return 0;
+  if (wcid < 0) return 0;
   /* the === the when's row makes on cond (rb_equal's == where the class has
      none of its own), the plan's answer at the when */
   int wn = ic_operand_host(c, cond);
   MethodLookup wml;
   int via_eq = 0;   /* (Object#=== is rb_equal: the arm itself matches before its == runs) */
   int weq = cplan_case_eqq_target(c, wn, cond, wcid, &wml, &via_eq);
+  /* (a value object, which the direct calls below take by pointer, goes through the operator table, whose arm
+     takes it by value, whatever the shape: emit_when_eqq_boxed) */
+  if (comp_ty_value_obj(c, wpt)) return weq >= 0 ? emit_when_eqq_boxed(c, cond, t, pt, b) : 0;
   if (weq < 0 && wml.why == MLW_RECORD) {
     if (via_eq) emit_when_eqeq_gone(c, cond, t, pt, b);
     else emit_when_eqq_gone_raise(c, cond, t, b);
     return 1;
   }
-  /* (one outside the shape this call takes, eqq_takes_one, is left to the caller's other arms) */
-  if (weq < 0 || !eqq_takes_one(c, weq)) return 0;
+  /* (one outside the shape this call takes, eqq_takes_one, goes through the operator table) */
+  if (weq >= 0 && !eqq_takes_one(c, weq)) return emit_when_eqq_boxed(c, cond, t, pt, b);
+  if (weq < 0) return 0;
   int wdef = wml.def_class;
   if ((weq = when_eqq_fn(c, cond, weq)) < 0) { buf_puts(b, "0"); return 1; }
   Scope *ws = &c->scopes[weq];
@@ -9176,6 +9237,18 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
       buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? (sp_bool)0 : ", tpw, tpw, k);
       continue;
     }
+    /* (one outside the shape a direct call passes asks the operator table, which binds the value as a written
+       call does, and so does a value object's, which the table's arm takes by value: emit_when_eqq_boxed) */
+    if ((!one || c->classes[k].is_value_type) && user_binop_arm_takes(c, k, "===", pt, when_subject_may_nil(c, cond, t, pt))) {
+      int ts = ++g_tmp;
+      char sref[24], oref[24]; snprintf(sref, sizeof sref, "_t%d", t);
+      int opt = case_subject_oint(t, pt, oref, sizeof oref);
+      buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d) ? ({ sp_RbVal _t%d = ", tpw, tpw, k, ts);
+      if (opt) buf_printf(b, "%s(%s)", oint_box(pt), oref);
+      else emit_boxed_text(c, pt, sref, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); }) : ", ts, tpw, ts);
+      continue;
+    }
     if (fn < 0 || !when_boxed_eqq_passable(c, fn, pt))
       unsupported_feature(c, cond, "a `when` pattern held boxed whose class's #=== takes or answers "
                                    "a value this arm cannot pass");
@@ -9213,22 +9286,91 @@ static void emit_when_boxed_user_arms(Compiler *c, int cond, int t, TyKind pt, i
   }
 }
 
+/* Can the rest of a class's own `self.===` (eqq_takes_one_packed, the rest first) take the one value boxed: an
+   Array of any element, the Array the binding packs (emit_arm_args_text)? */
+static int cmethod_eqq_rest_takes_box(Compiler *c, Scope *ws) {
+  LocalVar *rp = ws->rest_idx >= 0 ? scope_local(ws, ws->pnames[ws->rest_idx]) : NULL;
+  if (!rp) return 0;
+  TyKind rt = repr_of_slot(c, rp).as_ty;
+  return rt == TY_POLY_ARRAY || rt == TY_POLY;
+}
+/* The arguments of a call of a class's own `self.===` mi in a shape eqq_takes_one_packed allows, past the class
+   argument, ended by `)`: the value subj (of type pt; oint_subj its sp_oint when it may be nil) in the form wp
+   takes it, or boxed into the rest's Array where wp is NULL, then each other parameter's plain default, an empty
+   rest and the block slot, as a written call with one argument binds them. A statement expression when the
+   binding packs a rest first. */
+static int emit_cmethod_eqq_packed_args(Compiler *c, int node, int mi, LocalVar *wp, TyKind pt, const char *subj,
+                                        const char *oint_subj, Buf *b) {
+  Scope *ws = &c->scopes[mi];
+  Buf arg = {0}, pre = {0}, args = {0};
+  if (wp) emit_case_subject_arg(c, node, ws, pt, subj, NULL, oint_subj, &arg);
+  else if (oint_subj) buf_printf(&arg, "%s(%s)", oint_box(pt), oint_subj);
+  else if (pt == TY_POLY) buf_puts(&arg, subj);
+  else emit_boxed_text(c, pt, subj, &arg);
+  const char *av = arg.p ? arg.p : "";
+  char raise[640];
+  int builds = 0;
+  int calls = emit_arm_args_text(c, mi, NULL, &av, 1, &pre, &args, &builds, raise, sizeof raise);
+  /* (eqq_takes_one_packed leaves no shape whose count or keyword the one value misses; the dispatcher, with no
+     site, writes no arm for one) */
+  if (!calls) {
+    if (node >= 0) unsupported_feature(c, node, "a class's own self.=== whose parameters one value cannot bind");
+    free(arg.p); free(pre.p); free(args.p);
+    return 0;
+  }
+  const char *ap = args.p ? args.p : "";
+  if (ap[0] == ',' && ap[1] == ' ') ap += 2;
+  /* (the class argument, if any, already ends in ", ") */
+  buf_puts(b, ap);
+  buf_puts(b, ")");
+  if (pre.p && pre.p[0]) {
+    /* the packing's statements run first: wrap the whole call */
+    char *call = sp_xstrdup(b->p);
+    b->len = 0; b->p[0] = 0;
+    buf_printf(b, "({ %s%s; })", pre.p, call);
+    free(call);
+  }
+  free(arg.p); free(pre.p); free(args.p);
+  return 1;
+}
+
 /* Call class `ci`'s own class method `===` (see class_own_cmethod_eqq) with
    the value in C variable `subj` of type `pt`, and test the answer as `if`
    does (or give it boxed). The value is boxed when the method's parameter
    is. 0: no such method, or one this call cannot pass the value to. */
 int emit_class_cmethod_eqq(Compiler *c, int ci, const char *subj, const char *oint_subj, TyKind pt, TyKind ety, int node, int boxed, const char *cls, Buf *b) {
   int mi = pm_own_cmethod_eqq(c, node, ci);
+  /* (one of the program's own in neither shape these calls bind, eqq_takes_one and eqq_takes_one_packed, is
+     refused at its site, never answered by the class test) */
+  if (mi < 0 && node >= 0 && ci >= 0) {
+    int any = class_any_cmethod_eqq(c, ic_operand_host(c, node), node, ci);
+    if (any >= 0 && !eqq_takes_one(c, any) && !eqq_takes_one_packed(c, any))
+      unsupported_feature(c, node, "a class's own self.=== with a required keyword, a keyword rest or a default "
+                                   "that needs its frame, called with one value");
+  }
   /* (a yielding one's clone runs wherever its source is reached: proc_form_live) */
   if (mi < 0 || !(c->scopes[mi].is_proc_form ? proc_form_live(c, mi) : c->scopes[mi].reachable)) return 0;
   Scope *ws = &c->scopes[mi];
-  LocalVar *wp = eqq_param(ws);
-  if (!when_eqq_param_ok(c, wp, pt, ety) || ws->ret == TY_UNKNOWN) return 0;
+  int packed = !eqq_takes_one(c, mi);
+  LocalVar *wp = packed ? cmethod_eqq_value_local(c, mi) : eqq_param(ws);
+  if (ws->ret == TY_UNKNOWN) return 0;
+  if (wp ? !when_eqq_param_ok(c, wp, pt, ety) : !cmethod_eqq_rest_takes_box(c, ws)) {
+    /* (a rest or keyword shape outside the plain call is refused, never answered by the class test) */
+    if (packed && node >= 0)
+      unsupported_feature(c, node, "a class's own self.=== with a rest or a keyword, called with a value its "
+                                   "parameter does not take");
+    return 0;
+  }
   Buf cl; memset(&cl, 0, sizeof cl);
   buf_printf(&cl, "%s(", mc_method(c, ws));
   buf_puts(&cl, emit_cmethod_self_cls_arg(c, mi, ci, cls, &cl));
-  emit_case_subject_arg(c, node, ws, pt, subj, NULL, oint_subj, &cl);
-  emit_eqq_call_tail(c, mi, &cl);
+  if (packed) {
+    if (!emit_cmethod_eqq_packed_args(c, node, mi, wp, pt, subj, oint_subj, &cl)) { free(cl.p); return 0; }
+  }
+  else {
+    emit_case_subject_arg(c, node, ws, pt, subj, NULL, oint_subj, &cl);
+    emit_eqq_call_tail(c, mi, &cl);
+  }
   const char *call = cl.p ? cl.p : "";
   /* boxed: the answer itself, as a boxed value; else tested as `if` tests it */
   if (boxed) {

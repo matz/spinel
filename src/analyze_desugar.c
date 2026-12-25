@@ -263,6 +263,9 @@ static void bcv_nil_guard(Compiler *c, int id, int recv, int cr) {
   nt_node_set_ref(nt, ifn, "statements", ast_stmts(nt, &id, 1));
   nt_node_set_ref(nt, ifn, "subsequent", kel);
   int paren = ast_paren(nt, ast_stmts(nt, &ifn, 1));
+  /* (a runtime-name send's arm keeps its name where the send's arms list it, and its class value's gate) */
+  if (nt_str(nt, id, "dyn_name")) nt_node_set_str(nt, paren, "dyn_name", nt_str(nt, id, "dyn_name"));
+  if (nt_int(nt, id, "dsend_class_only", 0)) nt_node_set_int(nt, paren, "dsend_class_only", 1);
   nt_replace_child(nt, par, id, paren);
   comp_grow_node_arrays(c);
   for (int j = base; j < nt->count; j++) c->nscope[j] = c->nscope[id];
@@ -20354,7 +20357,7 @@ static int desugar_dynamic_send_inner(Compiler *c) {
     int obj_recv = -1;       /* the class an object receiver is known to have */
     int builtin_recv = 0;   /* the arms are a builtin class's methods */
     int nprog = -1;         /* a boxed receiver's: how many of its arms the program names */
-    unsigned class_only = 0;   /* which of name, superclass and ancestors are a class value's arm only */
+    unsigned class_only = 0;   /* which of name, superclass, ancestors, allocate and new are a class value's arm only */
     int no_lit_relower = 0; /* a computed send whose arms do not depend on newly-spelled literals */
     /* A name that is not computed -- a variable, a parameter, a table read
        (`send(type, ...)`, `send(*DISPATCH[op])`) -- holds one of the names
@@ -20557,6 +20560,18 @@ static int desugar_dynamic_send_inner(Compiler *c) {
             int core = builtin_core_class_slot(held[k]);
             if (core >= 0 && !cls_fact_may_hold_builtin(c, recv, core)) continue;
             dsend_add_builtin_names(c, held[k], &own, &nown, &cap, &seen);
+          }
+          /* (and Class's own allocate and new where the receiver may hold a class object of the program's: no
+             builtin class the list holds is Class. One no list above named is a class value's arm only) */
+          if (dsend_may_hold_class(c, recv)) {
+            static const char *const cls_own[] = { "allocate", "new" };
+            for (int q = 0; q < 2; q++) {
+              int before = nown;
+              dsend_add_name(&own, &nown, &cap, &seen, cls_own[q]);
+              /* (a literal of the program's the list holds already is one too, where no method of the program has
+                 the name) */
+              if (nown > before || !an_user_defines_method(c, cls_own[q])) class_only |= 8u << q;
+            }
           }
         }
         /* A send that splats its arguments, to a receiver that may hold a class object of the program's, takes
@@ -20898,6 +20913,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
          row takes at this count stays, and one only a builtin answers goes
          where no row takes it. */
       int record_ctor = class_recv >= 0 && cplan_record_index_alias_node(c, class_recv, use[k]) >= 0;
+      /* (Class's allocate and new on a class value, whose counts are the class's: not the program's defs') */
+      if ((class_only & 8u && sp_streq(use[k], "allocate")) || (class_only & 16u && sp_streq(use[k], "new"))) record_ctor = 1;
       if (!record_ctor && splat_src < 0 && !rest_variadic && !builtin_recv && !sock_name && nprog >= 0) {
         int lo = 0, hi = -1;
         int brow = builtin_recv_arity_span(use[k], &lo, &hi);
@@ -21028,7 +21045,8 @@ static int desugar_dynamic_send_inner(Compiler *c) {
       if (nt_int(nt, id, "block_arg", 0)) nt_node_set_int(nt, call, "block_arg", 1);
       nt_node_set_str(nt, call, "name", use[k]);
       if ((class_only & 1u && sp_streq(use[k], "name")) || (class_only & 2u && sp_streq(use[k], "superclass")) ||
-          (class_only & 4u && sp_streq(use[k], "ancestors"))) nt_node_set_int(nt, call, "dsend_class_only", 1);
+          (class_only & 4u && sp_streq(use[k], "ancestors")) || (class_only & 8u && sp_streq(use[k], "allocate")) ||
+          (class_only & 16u && sp_streq(use[k], "new"))) nt_node_set_int(nt, call, "dsend_class_only", 1);
       comp_sym_intern(c, use[k]);
       /* (a Hash's transform_keys! / transform_values! { } arm lowers as the
          call written does, once its receiver is typed a Hash (desugar_transform_wait): the transformed

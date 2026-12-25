@@ -22142,8 +22142,10 @@ void desugar_readonly_gvar_write(Compiler *c) {
 /* A print with no arguments prints $_ (Kernel#print, IO#print): it is
    given the read, `print($_)`, so the frame reads $_ as a `$_` spelled
    there does (the gets rewrite, a method's own $_). Not in a program that
-   may define its own print, which may take none, and not one with a block.
-   The call is given its argument, so it is rewritten once. */
+   may give a method the name print by a value known only at run time, not a
+   call that may reach a print of the program's own, which may take none
+   (print_is_builtin), and not one with a block. The call is given its
+   argument, so it is rewritten once. */
 /* does name spell print? a Symbol or String literal that says so, or a name
    not known until run time (an interpolated one, a variable), which may */
 static int ppd_names_print(const NodeTable *nt, int n) {
@@ -22180,11 +22182,19 @@ static int ppd_definer_from(const NodeTable *nt, int call, const char *cn, int *
       sp_streq(cn, "def_single_delegators")) return 1;
   return -1;
 }
-/* Does the program define a method named print? A def, an alias to it, or
-   a call that defines methods by name (ppd_definer_from) naming it, or
-   naming a method by a value known only at run time; a send of such a call
-   by a name that may be one of them counts as that call. A "print" that
-   defines nothing (a String, an argument to puts) leaves print Kernel's. */
+/* Does the program define a method named print? PPD_NAMED: by a def, an
+   alias to it, or a call that defines methods by name (ppd_definer_from)
+   naming it, whose owner call_target knows; PPD_COMPUTED: by such a call
+   naming a method by a value known only at run time, or by a delegator, whose
+   owner it may not know; a send of such a call by a name that may be one of
+   them counts as that call. A "print" that defines nothing (a String, an
+   argument to puts) leaves print Kernel's. */
+enum { PPD_NONE, PPD_NAMED, PPD_COMPUTED };
+/* does argument n of a definer spell the name print, rather than hold it? */
+static int ppd_named(const NodeTable *nt, int n) {
+  NodeKind k = nt_kind(nt, n);
+  return k == NK_SymbolNode || k == NK_StringNode ? PPD_NAMED : PPD_COMPUTED;
+}
 static struct {
   const NodeTable *nt; int cnt, ans; unsigned ver; unsigned long edits;
 } ppd_print_cache;
@@ -22193,13 +22203,16 @@ static int program_may_define_print(Compiler *c) {
   if (ppd_print_cache.nt == nt && ppd_print_cache.cnt == nt->count &&
       ppd_print_cache.ver == nt->version && ppd_print_cache.edits == nt->edits)
     return ppd_print_cache.ans;
-  int ans = 0;
+  int ans = PPD_NONE;
   NT_FOREACH_KIND(nt, NK_DefNode, i) {
     const char *nm = nt_str(nt, i, "name");
-    if (nm && sp_streq(nm, "print")) { ans = 1; goto done; }
+    if (nm && sp_streq(nm, "print")) { ans = PPD_NAMED; break; }
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, i) {
-    if (ppd_names_print(nt, nt_ref(nt, i, "new_name"))) { ans = 1; goto done; }
+    int nn = nt_ref(nt, i, "new_name");
+    if (!ppd_names_print(nt, nn)) continue;
+    ans = ppd_named(nt, nn);
+    if (ans == PPD_COMPUTED) goto done;
   }
   static const char *const ppd_call_names[] = {
     "send", "__send__", "public_send",
@@ -22222,7 +22235,7 @@ static int program_may_define_print(Compiler *c) {
         NodeKind k0 = nt_kind(nt, av[0]);
         if (k0 != NK_SymbolNode && k0 != NK_StringNode) {
           /* a method chosen at run time may be a definer: any name after it */
-          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
+          for (int j = 1; j < ac; j++) if (ppd_names_print(nt, av[j])) { ans = PPD_COMPUTED; goto done; }
           continue;
         }
         cn = nt_str(nt, av[0], k0 == NK_SymbolNode ? "value" : "content");
@@ -22233,7 +22246,10 @@ static int program_may_define_print(Compiler *c) {
       int upto, from = ppd_definer_from(nt, i, cn, &upto);
       if (from < 0) continue;
       for (int j = shift + from; j < ac && j < shift + upto; j++)
-        if (ppd_names_print(nt, av[j])) { ans = 1; goto done; }
+        if (ppd_names_print(nt, av[j])) {
+          ans = shift || from > 0 || sp_streq(cn, "delegate") ? PPD_COMPUTED : ppd_named(nt, av[j]);
+          if (ans == PPD_COMPUTED) goto done;
+        }
     }
   }
 done:
@@ -22923,6 +22939,27 @@ int desugar_enum_no_each_call(Compiler *c) {
   free(asked.ans);
   return changed;
 }
+/* Is print call id (on an IO, recv >= 0, or on self) the builtin's in a program with a print of its own? For a call on
+   self the bare-call owner says so for every self it lists; where it lists none, a top-level def's call is Kernel's
+   as its lowering has it, a class method's is where neither the class nor one below it has a print, and a block's
+   another object may be the self of is left as it is. */
+static int print_is_builtin(Compiler *c, int id, int recv) {
+  if (recv >= 0) {
+    int ci = comp_core_class(c, CORE_IO);
+    return !(ci >= 0 && call_answers(c, id, ci, "print", 0, NULL)) && !cplan_object_side_answers(c, id, "print", 0, 1);
+  }
+  if (std_stream_bare_call_own(c, id, "print") || !cplan_kernel_output_reaches(c, id, "print", -1, -1)) return 0;
+  KernelFn kf = cplan_kernel_fn(c, id, "print", -1, -1);
+  if (kf != KF_HELD) return kf == KF_ALL;
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || cplan_block_self_call(c, id) >= 0) return 0;
+  if (s->class_id < 0) return 1;
+  if (!s->is_cmethod) return 0;
+  int n = 0;
+  const int *ds = comp_descendants(c, s->class_id, &n);
+  for (int i = 0; i < n; i++) if (call_answers(c, id, ds[i], "print", CT_CMETHOD, NULL)) return 0;
+  return 1;
+}
 int desugar_print_last_line(Compiler *c) {
   unsigned long long work = nt_work_now();
   NodeTable *nt = (NodeTable *)c->nt;
@@ -22939,9 +22976,10 @@ int desugar_print_last_line(Compiler *c) {
                            comp_native_method_find(c, ty_object_class(rt), "print", 1, 0) >= 0)) continue;
     }
     if (own < 0) own = program_may_define_print(c);
-    if (own) break;
+    if (own == PPD_COMPUTED) break;
     Scope *sc = comp_scope_of(c, id);
     if (sc && !sc->reachable) continue;
+    if (own && !print_is_builtin(c, id, recv)) continue;
     int mark = nt->count;
     int rd = fwd_new_node_like(nt, id, "GlobalVariableReadNode");
     nt_node_set_str(nt, rd, "name", "$_");

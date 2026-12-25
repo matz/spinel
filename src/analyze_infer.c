@@ -12292,8 +12292,10 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
              all, so the value is boxed, as a yield's is (infer_yield_node);
              the first site's type held the others' values in its slot. As
              the method's own tail it keeps the first site's type, as a bare
-             yield tail does: each inlined site returns its own value */
-          if (yield_value_diverges(c, emi) && !node_is_scope_tail(c, emi, id)) { *out = TY_POLY; return 1; }
+             yield tail does: each inlined site returns its own value (a
+             boxed receiver's site calls the method, whose one body answers
+             every such site's block) */
+          if (yield_boxed_site(c, emi) || (yield_value_diverges(c, emi) && !node_is_scope_tail(c, emi, id))) { *out = TY_POLY; return 1; }
           TyKind ft = yield_value_type(c, emi);
           if (!ty_is_unknown_or_void(ft)) { *out = ft; return 1; }
         }

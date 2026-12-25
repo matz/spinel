@@ -71,3 +71,32 @@ class T
 end
 puts("kept", &T.hook)
 p T.new.a
+
+# and keeps it where another class has a method of the builtin's name
+class Shadow
+  def puts(*) = "Shadow's puts"
+  def attr_accessor(*) = "Shadow's attr_accessor"
+  def attr_reader(*) = nil
+  def new(*) = nil
+  def shown = puts("a", &U.said(19))
+end
+class U
+  def self.said(t) = (puts("said #{t}"); nil)
+  def self.hook = nil
+  attr_accessor(:a, &hook)
+  attr_reader(:b, &hook)
+  def initialize = @b = self.a = 4
+end
+puts("still kept", &T.hook)
+Pair = Struct.new(:l, :r, &T.hook)
+p U.new.b, Pair.new(1, 2).r
+p Shadow.new.shown, Shadow.new.attr_accessor(:a, &U.said(20))
+
+# a method called by an alias, and by an alias of that
+alias other plain
+class Q
+  alias_method :aliased, :with
+  alias again aliased
+  def on_alias = aliased(5, &none(21))
+end
+p other(&none(22)), q.on_alias, q.again(6, &made(23)), q.send(:again, 7, &none(24))

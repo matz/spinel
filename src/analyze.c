@@ -27569,8 +27569,10 @@ static const char *ur_super_name(Compiler *c, const int *par, const int *body_sc
    builtin is handed it, so only code that names the method runs it, whose
    reads an_unread_returns sees. (That walk misses the class an exception's
    `receiver` answers, so a name a builtin does call back,
-   ic_core_callback, keeps its value all the same.) */
-static int ur_voidable(Compiler *c, const Scope *s) {
+   ic_core_callback, keeps its value all the same.)
+   `held` asks less: may no code hold the value, whatever its C is? Then a
+   core method's name reads it only where a builtin does call that name back. */
+static int ur_voidable(Compiler *c, const Scope *s, int held) {
   const NodeTable *nt = c->nt;
   if (!s->name || s->def_node < 0 || nt_kind(nt, s->def_node) != NK_DefNode) return 0;
   char how = 0; int a = 0, k = 0; unsigned pass = 0;
@@ -27579,7 +27581,7 @@ static int ur_voidable(Compiler *c, const Scope *s) {
     return 0;
   const ClassInfo *ci = s->class_id >= 0 && s->class_id < c->nclasses ? &c->classes[s->class_id] : NULL;
   if (core_method_name_any(s->name) &&
-      !(s->is_cmethod && ci && ci->no_class_value && !ic_core_callback(s->name, 0) && !ic_core_callback(s->name, 1)))
+      !((held || (s->is_cmethod && ci && ci->no_class_value)) && !ic_core_callback(s->name, 0) && !ic_core_callback(s->name, 1)))
     return 0;
   if (ci && ((ci->name && builtin_class_id(ci->name) != 0) || class_builtin_parent(c, s->class_id) != -116 ||
              (!s->is_cmethod && comp_class_is_module(c, ci))))
@@ -27755,7 +27757,9 @@ static void ur_follow(UrReads *r, int s) {
    name such as to_s or each, an operator, a setter, a callback of a
    builtin, ur_read_implied). A program that names methods by computed
    names or loads a C extension reads every method. A method this cannot
-   make void (ur_voidable) keeps its value, so it counts as read. */
+   make void (ur_voidable) keeps its value, so it counts as read; ahead of
+   those that only the C keeps, what is unread so far is a value no code
+   holds (Scope.ret_unheld). */
 static void an_unread_returns(Compiler *c) {
   const NodeTable *nt = c->nt;
   /* (ur_read_implied reads the implied calls of the reach compute_reachable
@@ -27837,20 +27841,25 @@ static void an_unread_returns(Compiler *c) {
     for (int ki = 0; ki < 3; ki++) NT_FOREACH_KIND(nt, cwk[ki], id) ur_read_name(&r, nt_str(nt, id, "name")); }
   for (int i = 0; i < nrc; i++)
     ur_read_call(&r, rc[i], nt_kind(nt, rc[i]) == NK_CallNode ? nt_str(nt, rc[i], "name") : ur_super_name(c, par, body_scope, rc[i]));
-  for (int s = 1; s < ns; s++) {
-    const Scope *sc = &c->scopes[s];
-    if (!sc->name || sc->def_node < 0) continue;
-    /* (an initialize answers nothing, method_is_void, unless a super reads
-       it, Scope.init_value: the calls it ends in are not read through it) */
-    int quiet_init = scope_is_initialize(sc) && !sc->init_value;
-    if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
-        (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
-        (!quiet_init && (!ur_voidable(c, sc) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
-      ur_read_method(&r, s);
+  for (int held = 1; held >= 0; held--) {
+    for (int s = 1; s < ns; s++) {
+      const Scope *sc = &c->scopes[s];
+      if (!sc->name || sc->def_node < 0) continue;
+      /* (an initialize answers nothing, method_is_void, unless a super reads
+         it, Scope.init_value: the calls it ends in are not read through it) */
+      int quiet_init = scope_is_initialize(sc) && !sc->init_value;
+      if (an_name_run_spelled(c, sc->name) || an_name_run_spelled(c, nt_str(nt, sc->def_node, "name")) ||
+          (sc->shadow_user && an_name_run_spelled(c, sc->shadow_user)) ||
+          (!quiet_init && (!ur_voidable(c, sc, held) || oa_entered_unseen(sc) || bw_entered_unseen(sc))))
+        ur_read_method(&r, s);
+    }
+    while (r.ntodo > 0) ur_follow(&r, r.todo[--r.ntodo]);
+    for (int s = 1; s < ns; s++) {
+      if (!c->scopes[s].name || c->scopes[s].def_node < 0 || r.m_read[s]) continue;
+      if (held) c->scopes[s].ret_unheld = 1;
+      else c->scopes[s].ret_unread = 1;
+    }
   }
-  while (r.ntodo > 0) ur_follow(&r, r.todo[--r.ntodo]);
-  for (int s = 1; s < ns; s++)
-    if (c->scopes[s].name && c->scopes[s].def_node >= 0 && !r.m_read[s]) c->scopes[s].ret_unread = 1;
   anh_free(&r.names);
   free(named); free(r.m_read); free(r.todo); free(tl); free(rc); free(body_scope);
   free(byc); free(byd); free(opn); free(open); free(r.rel); free(r.rlist);

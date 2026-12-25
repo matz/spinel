@@ -13,6 +13,11 @@
 #include "value_origin.h"
 #include "value_pos.h"
 
+/* A signature's token that seeds no type: "-", and "-void" for a return
+   declared `void` (rbs_map.c), which says that nobody is to use the value,
+   not what it is (Scope.ret_rbs_void). */
+static int seed_pins_nothing(const char *tok) { return tok && (sp_streq(tok, "-") || sp_streq(tok, "-void")); }
+
 typedef struct {
   char *ret, *where, *head;
   int from_rbs;
@@ -765,7 +770,7 @@ static const char *seed_field_split(const char *field, char *name, size_t n) {
 }
 
 static int seed_nfields(const char *list) {
-  if (!list || !*list || sp_streq(list, "-")) return 0;
+  if (!list || !*list || seed_pins_nothing(list)) return 0;
   int n = 1;
   for (const char *q = list; *q; q++) n += *q == ',';
   return n;
@@ -776,7 +781,7 @@ static int seed_nfields(const char *list) {
    (empty fields count too, so a skipped middle parameter shifts nothing).
    -1 past the end or for a name the scope has no parameter of. */
 static int seed_field_param(const Scope *s, const char *list, int i, char *buf, size_t n) {
-  if (!list || !*list || sp_streq(list, "-")) return -1;
+  if (!list || !*list || seed_pins_nothing(list)) return -1;
   int pos = 0;
   const char *p = list;
   for (int k = 0; ; k++) {
@@ -1345,6 +1350,7 @@ static TyKind seed_slot_type(Compiler *c, TyKind t, const Scope *s, int slot, co
 static void seed_method(Compiler *c, Scope *s, const char *ret_tok, char *ptypes,
                          const char *where, const char *head, int from_rbs, int replay) {
   if (!s) return;
+  if (ret_tok && sp_streq(ret_tok, "-void")) s->ret_rbs_void = 1;
   int ret_nilable = 0;
   TyKind rt = seed_slot_type(c, parse_seed_type(c, ret_tok, &ret_nilable, NULL), s, -2, NULL);
   if (rt != TY_UNKNOWN && seed_ret_contradicts_class_body(c, s, rt, 1)) rt = TY_UNKNOWN;
@@ -1460,7 +1466,7 @@ static void seed_declared_method(Compiler *c, Scope *s, const char *ret, char *p
     return;
   }
   seed_method(c, s, NULL, params, where, head, from_rbs, 0);
-  if (!ret || !*ret || sp_streq(ret, "-")) return;
+  if (!ret || !*ret || seed_pins_nothing(ret)) return;
   struct RbsState *rs = rbs_state(c);
   if (!rs->family_returns) {
     rs->family_returns = sp_xcalloc((size_t)c->nscopes, sizeof(*rs->family_returns));
@@ -1849,7 +1855,7 @@ static void inline_pin_record(Compiler *c, Scope *s, int ci, const char *ivar, c
 }
 
 static int inline_seed_tok_ok(Compiler *c, const char *tok) {
-  if (!tok || !*tok || sp_streq(tok, "-")) return 1;
+  if (!tok || !*tok || seed_pins_nothing(tok)) return 1;
   int unpinned = 0;
   return parse_seed_type(c, tok, NULL, &unpinned) != TY_UNKNOWN || unpinned;
 }
@@ -1864,7 +1870,7 @@ static const char *inline_tok_union_poly(const char *t) {
   return n && t[n - 1] == '?' ? "poly?" : "poly";
 }
 static int inline_tok_same(const char *a, const char *b) {
-  if (!a || !*a || sp_streq(a, "-") || !b || !*b || sp_streq(b, "-")) return 1;
+  if (!a || !*a || seed_pins_nothing(a) || !b || !*b || seed_pins_nothing(b)) return 1;
   /* a union of classes agrees where it did when every one was poly */
   return sp_streq(inline_tok_union_poly(a), inline_tok_union_poly(b));
 }
@@ -1893,7 +1899,7 @@ static const char *inline_pin_at_method(const Compiler *c, const Scope *s, int p
     const InlinePin *p = &c->rbs->inline_pins[i];
     if (!p->s || p->def_node != s->def_node) continue;
     const char *tok = param < 0 ? p->ret : inline_field(p->params, param, f, sizeof f);
-    if (tok && *tok && !sp_streq(tok, "-")) return p->where;
+    if (tok && *tok && !seed_pins_nothing(tok)) return p->where;
   }
   return NULL;
 }

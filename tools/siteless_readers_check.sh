@@ -45,6 +45,7 @@ cd "$ROOT" || exit 2
 # emitted.
 # root_conv_arm_method: the roots' conversion method (top-level or Object's) an implicit-conversion bridge's arm calls
 # for a class whose chain has none, asked once per class of the bridge's switch with no call behind it.
+# root_conv_class_arm: the same for the #to_int and #to_path bridges' class arms, a top-level def under a condition among them
 # cls_names_itself: whether a class answers a class method `name` of its own, which the runtime's NoMethodError text
 # asks wherever the error is raised (sp_class_user_name_fn); no call names it, so the raise sites ask with no site.
 # comp_proc_method_redefined: whether the program's own `call`, `[]` or `===` answers on a Proc, a survey the passes and emitters ask
@@ -144,6 +145,7 @@ src/codegen.c:object_cmp_ops_dispatched
 src/codegen.c:cycle_size_arm
 src/codegen.c:emit_cycle_size_arm
 src/codegen.c:root_conv_arm_method
+src/codegen.c:root_conv_class_arm
 src/analyze.c:pf_implied_version_wanted
 src/analyze_desugar.c:desugar_quant_callable_pattern
 src/analyze.c:desugar_conv_method_missing

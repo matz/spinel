@@ -1387,6 +1387,7 @@ const char *bridge_blk_arg(Compiler *c, int mi)          { return bridge_has_blk
 
 static void bridge_call_text(Compiler *c, int tmi, const char *self_arg, Buf *out);
 static int root_conv_arm_method(Compiler *c, int k, const char *conv);
+static int root_conv_class_arm(Compiler *c, int k, const char *conv, int *ifn);
 /* The direct call of conversion method `mi` on `self`, with no arguments:
    its receiver taken first (rooted when `root`, a pointer the defaults may
    outlive a collection of), then each default in declaration order
@@ -1707,7 +1708,8 @@ static int emit_obj_conv(Compiler *c, int node, const char *conv, TyKind want,
   /* none on the class's chain: the roots' (a top-level def, a reopened Object's), which the boxed object's bridge
      calls and judges (emit_root_conv_arms) */
   if (cplan_conv_root_method(c, ic_operand_host(c, node), cid, conv) >= 0) {
-    if (root_conv_arm_method(c, cid, conv) < 0) {
+    int ifn = -1;
+    if ((sp_streq(conv, "to_int") || sp_streq(conv, "to_path") ? root_conv_class_arm(c, cid, conv, &ifn) : root_conv_arm_method(c, cid, conv)) < 0) {
       char rmsg[256];
       snprintf(rmsg, sizeof rmsg, "an implicit conversion of an object other than main through the top-level #%s, "
                "which reads self, is not supported: it would run with main as self; define #%s in a class or in a "
@@ -18692,12 +18694,54 @@ static void conv_bridge_self(Compiler *c, int tmi, int callee, char *out, size_t
   if (repr_self_boxed(c, tmi)) snprintf(out, n, "sp_box_obj(p, cls_id)");
   else snprintf(out, n, "(sp_%s *)p", c->classes[callee].c_name);
 }
+/* The if node of top-level def rm's dispatcher, the one desugar_conditional_defs makes for a def under a condition:
+   its predicates ask whether an arm ran, its else arm raises NoMethodError. -1 for any other def. */
+static int root_conv_cond_disp_if(Compiler *c, int rm) {
+  const NodeTable *nt = c->nt;
+  int k = c->scopes[rm].class_id, dn = k < 0 || k == comp_core_class(c, CORE_OBJECT) ? c->scopes[rm].def_node : -1;
+  if (dn < 0 || !nt_int(nt, dn, "cond_raise_els", 0) || nt_int(nt, dn, "cond_first_arm", 0) <= 0) return -1;
+  int bd = nt_ref(nt, dn, "body"), n = 0;
+  const int *st = bd >= 0 && nt_kind(nt, bd) == NK_StatementsNode ? nt_arr(nt, bd, "body", &n) : NULL;
+  return n == 1 && nt_kind(nt, st[0]) == NK_IfNode ? st[0] : -1;
+}
+/* " (an arm of the dispatcher ran)", its if node's predicates */
+static void emit_cond_disp_live(Compiler *c, int ifn, Buf *b) {
+  buf_puts(b, "(");
+  for (int q = ifn, first = 1; q >= 0 && nt_kind(c->nt, q) == NK_IfNode; q = nt_ref(c->nt, q, "subsequent"), first = 0) {
+    if (!first) buf_puts(b, " || ");
+    buf_puts(b, "("); emit_cond(c, nt_ref(c->nt, q, "predicate"), b); buf_puts(b, ")");
+  }
+  buf_puts(b, ")");
+}
+/* Does an arm of dispatcher rm (root_conv_cond_disp_if) read self? */
+static int cond_disp_arm_reads_self(Compiler *c, int rm) {
+  for (int a = nt_int(c->nt, c->scopes[rm].def_node, "cond_first_arm", 0); a > 0; a = nt_int(c->nt, a, "cond_next_arm", 0)) {
+    const char *an = nt_str(c->nt, a, "name");
+    if (!an || cplan_top_name_reads_self(c, an)) return 1;
+  }
+  return 0;
+}
 /* The method a bridge's arm for class k (-1: a plain Object, main or Object.new) calls where k's chain has no `conv`:
    the roots' (cplan_conv_root_method). A top-level def that reads self is called on main alone: its lowering takes
    main's self */
 static int root_conv_arm_method(Compiler *c, int k, const char *conv) {
   int rm = cplan_conv_root_method(c, -1, k, conv);
   return rm >= 0 && c->scopes[rm].class_id < 0 && k >= 0 && cplan_top_name_reads_self(c, conv) ? -1 : rm;
+}
+/* root_conv_arm_method for the #to_int and #to_path bridges' class arms (emit_root_conv_arms), which also take a
+   top-level def under a condition whose arms read no self: called once one of them ran, the class's object having
+   none before, as CRuby's has not. *ifn: the dispatcher's if node (root_conv_cond_disp_if), whose test the arm
+   writes, or -1 */
+static int root_conv_class_arm(Compiler *c, int k, const char *conv, int *ifn) {
+  int rm = root_conv_arm_method(c, k, conv);
+  *ifn = -1;
+  if (rm < 0 && (rm = cplan_conv_root_method(c, -1, k, conv)) >= 0 &&
+      ((*ifn = root_conv_cond_disp_if(c, rm)) < 0 || cond_disp_arm_reads_self(c, rm))) {
+    *ifn = -1;
+    return -1;
+  }
+  if (rm >= 0 && *ifn < 0) *ifn = root_conv_cond_disp_if(c, rm);
+  return rm;
 }
 /* The body of that arm, up to its answer: rm called on the boxed object (cls_id `k`), or with no self for a
    top-level def, into a rooted `r` */
@@ -18713,9 +18757,13 @@ static void emit_root_conv_arms(Compiler *c, Buf *b, const char *mname, TyKind w
   for (int i = 0; i < c->nclasses; i++) {
     if (!class_has_obj_arm(c, i) || cplan_conv_bridge_hook(c, i, mname, want, want == TY_STRING ? 0 : 2, NULL).def_class >= 0)
       continue;
-    int rm = root_conv_arm_method(c, i, mname);
+    int ifn = -1, rm = root_conv_class_arm(c, i, mname, &ifn);
     if (rm < 0) continue;
     buf_printf(b, "    case %d: { ", i);
+    if (ifn >= 0) {
+      buf_puts(b, "if (!"); emit_cond_disp_live(c, ifn, b);
+      buf_puts(b, want == TY_INT ? ") { *ok = 0; return 0; } " : ") return NULL; ");
+    }
     emit_root_conv_call(c, rm, "cls_id", b);
     buf_puts(b, want == TY_INT ? "*ok = 1; return sp_obj_to_int_answer(cls_id, r); }\n" : "return sp_poly_unbox_s(r); }\n");
   }
@@ -18784,7 +18832,15 @@ static void emit_root_conv_fn(Compiler *c, Buf *b) {
     Buf gb = {0};
     if (emit_root_conv_guard(c, root_conv_names[w], &gb)) buf_printf(b, "if (!(%s)) break; ", gb.p);
     free(gb.p);
-    if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
+    int disp_ifn = root_conv_cond_disp_if(c, rm);
+    if (disp_ifn >= 0) {
+      /* (a top-level def under a condition: its dispatcher's else arm raises NoMethodError, which names main, where
+         CRuby's conversion finds no method of an object whose def has not run; asked of an object, the bridge calls
+         the dispatcher only once one of its arms ran, and the main-self guard is for an arm that reads self) */
+      buf_puts(b, "if (!"); emit_cond_disp_live(c, disp_ifn, b); buf_puts(b, ") break; ");
+      if (c->scopes[rm].class_id < 0 && cond_disp_arm_reads_self(c, rm)) buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
+    }
+    else if (c->scopes[rm].class_id < 0 && cplan_top_name_reads_self(c, root_conv_names[w]))
       buf_puts(b, "if (self.tag != SP_TAG_OBJ || self.v.p != sp_main_self().v.p) break; ");
     buf_puts(b, "sp_RbVal r = ");
     emit_zero_arg_boxed_call(c, rm, c->scopes[rm].class_id < 0 ? NULL : "self", b);

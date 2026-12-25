@@ -16423,7 +16423,6 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
            here; the signature exists only to match the inliner's call. */
         for (int i = 0; i < si->nparams; i++) buf_printf(b, "  (void)lv_%s;\n", si->pnames[i]);
       }
-      if (ci->is_data) buf_puts(b, "  sp_gc_freeze(self);\n");
       buf_puts(b, "  return self;\n}\n");
       goto struct_meta;
     }
@@ -18430,7 +18429,7 @@ static void emit_obj_with_dispatch(Compiler *c, Buf *b) {
         buf_printf(b, "      %s(%s", mc_method(c, m), self_txt);
         for (int j = 0; j < m->nparams; j++) buf_printf(b, ", lv__ow%d_%d", uid, j);
         if (m->blk_param && m->blk_param[0] && !m->yields) buf_puts(b, ", NULL");
-        buf_printf(b, ");\n      sp_gc_freeze(_t%d);\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, tn, i);
+        buf_printf(b, ");\n      return sp_box_obj(_t%d, %d);\n    }\n", tn, i);
         free(self_txt);
       } else {
         buf_printf(b, "      sp_%s *_r = sp_%s_new(", ci->c_name, ci->c_name);
@@ -21440,6 +21439,7 @@ static void emit_struct_super_spread(Compiler *c, ClassInfo *cls, const int *arg
     buf_puts(b, ";");
     free(ev.p);
   }
+  if (cls->is_data && !cls->is_value_type) buf_printf(b, " sp_gc_freeze(%s);", g_cg.self.self);
   buf_puts(b, " sp_box_nil(); })");
 }
 
@@ -21723,6 +21723,8 @@ static void emit_super_struct_init(Compiler *c, int id, Scope *s, Buf *b) {
     else emit_super_member_arg(c, cls, a, v, b);
     buf_puts(b, "; ");
   }
+  /* (CRuby freezes the object here, where Data#initialize runs, and nowhere else in an initialize of its own) */
+  if (cls->is_data && !cls->is_value_type) buf_printf(b, "sp_gc_freeze(%s); ", g_cg.self.self);
   buf_printf(b, "%s; })", struct_super_value(c, id));
 }
 

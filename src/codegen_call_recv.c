@@ -10984,9 +10984,10 @@ int emit_data_with_entry_body(Compiler *c, int scid, Scope *vm, const char *obj,
   buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", ra, " ");
   int tn = ctor_alloc_decl(c, scid, NULL, b);
   char *self = ctor_self_text(c, scid, (int)(vm - c->scopes), tn);
-  buf_printf(b, "%s(%s, _t%d, _t%d%s); sp_gc_freeze(_t%d);",
+  /* (the object is frozen where initialize reaches Data#initialize, as with `new`) */
+  buf_printf(b, "%s(%s, _t%d, _t%d%s);",
              mc_method(c, vm), self, ra, hm,
-             vm->blk_param && vm->blk_param[0] && !vm->yields ? ", NULL" : "", tn);
+             vm->blk_param && vm->blk_param[0] && !vm->yields ? ", NULL" : "");
   free(self);
   return tn;
 }
@@ -11300,8 +11301,7 @@ static void emit_data_with_init(Compiler *c, int id, int recv, ClassInfo *sc, in
   free(eparam);
   free(th);
   free(self);
-  if (alloc) buf_printf(b, "%s); sp_gc_freeze(_t%d);",
-                        m->blk_param && m->blk_param[0] && !m->yields ? ", NULL" : "", tn);
+  if (alloc) buf_printf(b, "%s);", m->blk_param && m->blk_param[0] && !m->yields ? ", NULL" : "");
   else buf_puts(b, ");");
   if (all_splat) buf_printf(b, " _t%d = _t%d; } _t%d; })", res, tn, res);
   else buf_printf(b, " _t%d; })", tn);

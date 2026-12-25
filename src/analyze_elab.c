@@ -25518,14 +25518,14 @@ static int lr_feat_name_called(Compiler *c, const int *par, int ext, const char 
   };
   for (int q = 0; sends[q]; q++)
     for (int cl = an_calls_named_first(c, sends[q]); cl >= 0; cl = an_calls_named_next(cl)) {
-      if (!lr_feat_in_tree(nt, par, cl)) continue;
-      int outer = lr_feat_outer_callable(nt, par, cl);
-      if (lr_feat_node_after(c, par, outer >= 0 ? outer : cl, p)) continue;
-      if (!lr_feat_call_on(c, cl, ext)) continue;
       int ac = 0;
       const int *av = nt_call_args(nt, cl, &ac);
       const char *s = ac >= 1 ? lr_feat_lit_name(nt, av[0]) : NULL;
-      if (!s || sp_streq(s, fn)) return 1;
+      if (s && !sp_streq(s, fn)) continue;   /* (first: the hooks the walk splices are such sends) */
+      if (!lr_feat_in_tree(nt, par, cl)) continue;
+      int outer = lr_feat_outer_callable(nt, par, cl);
+      if (lr_feat_node_after(c, par, outer >= 0 ? outer : cl, p)) continue;
+      if (lr_feat_call_on(c, cl, ext)) return 1;
     }
   return 0;
 }

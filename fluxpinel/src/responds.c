@@ -347,15 +347,17 @@ static int fx_rs_lacks(sp_RbVal r, const char *mn) {
 }
 
 /* Whether CRuby can have the method mn on r: a public builtin method, a
-   private method of Kernel, or any method after a require of a feature
-   or of a value whose class has no row (the table cannot tell). A miss of
-   such a method is a gap of Fluxpinel, not NoMethodError. */
+   private method of Kernel, or any method of a value whose class has no
+   row (the table cannot tell). The rows list the methods that a feature
+   adds. A miss of such a method is a gap of Fluxpinel, not NoMethodError. */
 static int fx_rs_known(sp_RbVal r, const char *mn) {
-  /* an object of a class of the program: a required feature gives it no
-     method that the lookup of the program does not find */
-  int plain = fx_is_fx_object(r) && !fx_is_native_obj(r);
-  if ((fx_feature_loaded && !plain) || fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
-  return r.tag != SP_TAG_CLASS && !fx_is_fx_object(r) && !fx_rs_row(sp_poly_class_name(r));
+  if (fx_kernel_private(mn) || fx_rs_responds(r, mn)) return 1;
+  if (r.tag == SP_TAG_CLASS || fx_is_fx_object(r)) {
+    /* a native class with no row, or an object of one, comes from a feature */
+    const FxClass *k = r.tag == SP_TAG_CLASS ? fx_class_value(r) : fx_class_of(r);
+    return fx_feature_loaded && k && k->native && !k->native_sub && !fx_native_has_row(k);
+  }
+  return !fx_rs_row(sp_poly_class_name(r));
 }
 
 /* The names that CRuby has on a core class and the rows do not list: those
@@ -437,15 +439,18 @@ static int fx_block_ignored(sp_RbVal recv, const char *name) {
   return 0;
 }
 
-/* The same for a method of the class itself: of cls or a superclass, or of
-   Class or Module. */
+/* The same for a method of the class itself: of cls or a superclass. */
+static int fx_row_own_singleton(const char *cls, const char *name) {
+  for (const FxRespondRow *row = fx_rs_row(cls); row; row = row->super ? fx_rs_row(row->super) : NULL)
+    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
+  return 0;
+}
+
+/* Such a method, or one of Class or Module. */
 static int fx_row_singleton(const char *cls, const char *name) {
   const FxRespondRow *row = fx_rs_row(cls);
   if (!row) return 0;
-  int module = row->is_module;
-  for (; row; row = row->super ? fx_rs_row(row->super) : NULL)
-    if (fx_rs_in(row->sing, name) || fx_rs_in(row->feat_sing, name)) return 1;
-  return fx_row_method(module ? "Module" : "Class", name);
+  return fx_row_own_singleton(cls, name) || fx_row_method(row->is_module ? "Module" : "Class", name);
 }
 
 /* Whether CRuby has the method above the builtin class cls: in a superclass or a module of one. */

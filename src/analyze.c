@@ -18,6 +18,7 @@
 #include "sp_strtab.h"
 #include "holder.h"
 #include "codegen.h"
+#include "sp_strtab.h"
 
 static int narrow_int_table_ivars(Compiler *c, int in_round);  /* declared early: the fixpoint calls it */
 int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name);
@@ -54582,16 +54583,30 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
      (__cvr = v; __cvr.equal?(Data) ? Data.define(:a) : __cvr.define(:a))
 
    the class made at the first arm, and anything else answering the call as
-   written. Only member names written as Symbols (or Strings, for define);
-   a block goes with both arms. */
-static int cvr_reads[2];   /* the program reads Data, Struct as a value (the gate's) */
-static const char *const cvr_builtin[2] = { "Data", "Struct" };
-static const char *const cvr_method[2] = { "define", "new" };
+   written. Only member names written as Symbols (or Strings, for define),
+   with a keyword_init written out for Struct; a block goes with both arms.
+   Class.new and Module.new make a class of the program the same way, and
+   Hash[...] is rewritten on the constant: `v.new`, `v.new(Base)` and
+   `v.new { def m .. end }` take their arms, and `v[a: 1]` Hash's. A
+   constant that holds the builtin (`K = Class`) is read as it. */
+static int send_decl_name(const char *mn);
+enum { CVR_DATA, CVR_STRUCT, CVR_CLASS, CVR_MODULE, CVR_HASH, CVR_N };
+static int cvr_reads[CVR_N];   /* the program reads the builtin as a value (the gate's) */
+static SpStrSet cvr_classes, cvr_hash_locals;   /* the program's class names, and the locals written `k = Hash` (the gate's) */
+static SpStrSet cvr_consts[CVR_N];   /* the constants a statement of the program writes, once, the builtin into (`K = Class`) */
+static const char *const cvr_builtin[CVR_N] = { "Data", "Struct", "Class", "Module", "Hash" };
+static const char *const cvr_method[CVR_N] = { "define", "new", "new", "new", "[]" };
+/* the builtin a value node writes out by its constant, or -1 */
+static int cvr_const_of(const NodeTable *nt, int v) {
+  const char *vn = top_level_const_name(nt, v);
+  for (int b = 0; vn && b < CVR_N; b++) if (sp_streq(vn, cvr_builtin[b])) return cvr_reads[b] ? b : -1;
+  return -1;
+}
 int desugar_class_value_record_builders_gate(Compiler *c, LowerCtx *lc) {
   const NodeTable *nt = c->nt;
-  cvr_reads[0] = cvr_reads[1] = 0;
+  memset(cvr_reads, 0, sizeof cvr_reads);
   unsigned char *not_held = sp_xcalloc((size_t)lc->n0 + 1, 1);   /* a receiver or a class test's operand: no value that holds the builtin */
-  int own[2] = { 0, 0 };
+  int own[CVR_N] = { 0 }, any = 0;
   for (int id = 0; id < lc->n0; id++) {
     NodeKind k = nt_kind(nt, id);
     if (k == NK_CallNode) {
@@ -54615,70 +54630,194 @@ int desugar_class_value_record_builders_gate(Compiler *c, LowerCtx *lc) {
     /* a constant of the program by the name is not the builtin */
     const char *dn = nt_is_class_or_mod_kind(k) ? class_def_key(c, id)
                    : k == NK_ConstantWriteNode ? nt_str(nt, id, "name") : NULL;
-    for (int b = 0; dn && b < 2; b++) own[b] |= sp_streq(dn, cvr_builtin[b]);
+    for (int b = 0; dn && b < CVR_N; b++) own[b] |= sp_streq(dn, cvr_builtin[b]);
+    if (nt_is_class_or_mod_kind(k)) {   /* (`class Struct` names the class it opens) */
+      int cp = nt_ref(nt, id, "constant_path");
+      if (cp >= 0 && cp < lc->n0) not_held[cp] = 1;
+    }
   }
   for (int id = 0; id < lc->n0; id++) {
     const char *rn = not_held[id] ? NULL : top_level_const_name(nt, id);
-    for (int b = 0; rn && b < 2; b++) cvr_reads[b] |= sp_streq(rn, cvr_builtin[b]) && !own[b];
+    for (int b = 0; rn && b < CVR_N; b++)
+      if (sp_streq(rn, cvr_builtin[b]) && !own[b] && lower_parents(c, lc)[id] >= 0) cvr_reads[b] = 1;   /* (not a node an edit dropped) */
   }
   free(not_held);
-  return cvr_reads[0] || cvr_reads[1];
+  for (int b = 0; b < CVR_N; b++) any |= cvr_reads[b];
+  sp_strset_clear_owned(&cvr_classes);
+  sp_strset_clear_owned(&cvr_hash_locals);
+  if (cvr_reads[CVR_CLASS]) NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *cn = class_def_key(c, k);
+    if (cn) sp_strset_add_copy(&cvr_classes, cn, 64);
+  }
+  if (cvr_reads[CVR_HASH]) NT_FOREACH_KIND(nt, NK_LocalVariableWriteNode, w)
+    if (cvr_const_of(nt, nt_ref(nt, w, "value")) == CVR_HASH && nt_str(nt, w, "name")) sp_strset_add_copy(&cvr_hash_locals, nt_str(nt, w, "name"), 64);
+  for (int b = 0; b < CVR_N; b++) sp_strset_clear_owned(&cvr_consts[b]);
+  if (any) NT_FOREACH_KIND(nt, NK_ProgramNode, pr) {
+    int body = nt_ref(nt, pr, "statements"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) {
+      int b = nt_kind(nt, st[i]) == NK_ConstantWriteNode ? cvr_const_of(nt, nt_ref(nt, st[i], "value")) : -1;
+      const char *kn = b >= 0 ? nt_str(nt, st[i], "name") : NULL;
+      if (kn && const_single_write(c, kn) == st[i]) sp_strset_add_copy(&cvr_consts[b], kn, 64);
+    }
+  }
+  return any;
 }
-/* the builder (0 Data, 1 Struct) call id may be on a value, or -1 */
-static int cvr_builder_of(const NodeTable *nt, int id) {
+/* Does the code under n, `level` blocks inside the class body's block, use a local of the code around that block?
+   Class.new with such a block is refused, where the value's call raises when it runs. */
+static int cvr_captures(const NodeTable *nt, int n, int level) {
+  if (n < 0) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (nt_str(nt, n, "name") && nt_int(nt, n, "depth", 0) > level) return 1;
+  level += k == NK_BlockNode || k == NK_LambdaNode;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (cvr_captures(nt, ch, level)) return 1;
+  return 0;
+}
+/* Does block blk (no parameters) hold a class body's statements: a def, or a
+   declaration on self? */
+static int cvr_class_body_block(const NodeTable *nt, int blk) {
+  if (nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) return 0;
+  int body = nt_ref(nt, blk, "body"), n = 0;
+  const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+  if (cvr_captures(nt, body, 0)) return 0;
+  for (int i = 0; i < n; i++) {
+    if (nt_kind(nt, st[i]) == NK_DefNode) return 1;
+    const char *nm = nt_kind(nt, st[i]) == NK_CallNode && nt_ref(nt, st[i], "receiver") < 0 ? nt_str(nt, st[i], "name") : NULL;
+    if (nm && (send_decl_name(nm) || sp_streq(nm, "include") || sp_streq(nm, "extend"))) return 1;
+  }
+  return 0;
+}
+/* Is a constant read the superclass of a `Class.new(K)`: a class the program
+   writes, Object or an exception class? */
+static int cvr_super_const(const NodeTable *nt, int a) {
+  const char *n = top_level_const_name(nt, a);
+  return n && (sp_streq(n, "Object") || is_builtin_exception_name(n) || sp_strset_has(&cvr_classes, n));
+}
+/* `keyword_init: true` (false, nil) alone */
+static int cvr_keyword_init(const NodeTable *nt, int kwh) {
+  int n = 0; const int *el = nt_kind(nt, kwh) == NK_KeywordHashNode ? nt_arr(nt, kwh, "elements", &n) : NULL;
+  if (n != 1 || nt_kind(nt, el[0]) != NK_AssocNode) return 0;
+  int k = nt_ref(nt, el[0], "key");
+  const char *kn = nt_kind(nt, k) == NK_SymbolNode ? nt_str(nt, k, "value") : NULL;
+  NodeKind v = nt_kind(nt, nt_ref(nt, el[0], "value"));
+  return kn && sp_streq(kn, "keyword_init") && (v == NK_TrueNode || v == NK_FalseNode || v == NK_NilNode);
+}
+/* may call id, by its name, arguments and block, be builder b's? */
+static int cvr_shape(const NodeTable *nt, int id, int b) {
   const char *nm = nt_str(nt, id, "name");
-  int b = nm && sp_streq(nm, "define") ? 0 : nm && sp_streq(nm, "new") ? 1 : -1;
-  if (b < 0 || !cvr_reads[b] || nt_int(nt, id, "cvr_split", 0) || nt_safe_nav(nt, id)) return -1;
+  if (!nm || !sp_streq(nm, cvr_method[b])) return 0;
+  int blk = nt_ref(nt, id, "block"), ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  switch (b) {
+  case CVR_HASH:
+    return blk < 0;
+  case CVR_CLASS: case CVR_MODULE:
+    if (blk >= 0 && !cvr_class_body_block(nt, blk)) return 0;
+    return ac == 0 || (b == CVR_CLASS && ac == 1 && cvr_super_const(nt, av[0]));
+  default: {
+    if (b == CVR_STRUCT && ac > 1 && cvr_keyword_init(nt, av[ac - 1])) ac--;
+    if (b == CVR_STRUCT && ac == 0) return 0;
+    for (int i = 0; i < ac; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak != NK_SymbolNode && !(b == CVR_DATA && ak == NK_StringNode)) return 0;
+    }
+    return 1;
+  } }
+}
+/* the builder a constant receiver of call id holds (cvr_consts), or -1 */
+static int cvr_const_builder(const NodeTable *nt, int id) {
+  const char *kn = top_level_const_name(nt, nt_ref(nt, id, "receiver"));
+  for (int b = 0; kn && b < CVR_N; b++) if (sp_strset_has(&cvr_consts[b], kn)) return cvr_shape(nt, id, b) ? b : -1;
+  return -1;
+}
+/* the builders (bit b of the mask) call id may be on a value */
+static int cvr_builders_of(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !(is_new_name(nm) || sp_streq(nm, "define") || sp_streq(nm, "[]")) || nt_int(nt, id, "cvr_split", 0) || nt_safe_nav(nt, id)) return 0;
   int r = nt_ref(nt, id, "receiver");
   NodeKind rk = nt_kind(nt, r);
   /* (a parenthesized sequence, `(w = Struct; w = nil if c; w).new(:a)`, too: the split reads the receiver once, into
      its local) */
   if (r < 0 || !(rk == NK_LocalVariableReadNode || rk == NK_InstanceVariableReadNode || rk == NK_GlobalVariableReadNode ||
-                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode)) return -1;
-  int blk = nt_ref(nt, id, "block");
-  if (blk >= 0 && nt_kind(nt, blk) != NK_BlockNode) return -1;
-  int ac = 0; const int *av = nt_call_args(nt, id, &ac);
-  if (b == 1 && ac == 0) return -1;
-  for (int i = 0; i < ac; i++) {
-    NodeKind ak = nt_kind(nt, av[i]);
-    if (ak != NK_SymbolNode && !(b == 0 && ak == NK_StringNode)) return -1;
+                 rk == NK_ClassVariableReadNode || rk == NK_CallNode || rk == NK_ParenthesesNode)) return 0;
+  int m = 0;
+  for (int b = 0; b < CVR_N; b++) if (cvr_reads[b] && cvr_shape(nt, id, b)) m |= 1 << b;
+  if (m & (1 << CVR_HASH)) {
+    /* an element read is far more often an Array's or a Hash's: only one with keywords, or of a local given the class */
+    int ac = 0; const int *av = nt_call_args(nt, id, &ac);
+    if (!(ac == 1 && nt_kind(nt, av[0]) == NK_KeywordHashNode) &&
+        !(rk == NK_LocalVariableReadNode && sp_strset_has(&cvr_hash_locals, nt_str(nt, r, "name")))) m &= ~(1 << CVR_HASH);
   }
-  return b;
+  return m;
 }
 int desugar_class_value_record_builders_left(Compiler *c, LowerCtx *lc, int id) {
-  return cvr_builder_of(c->nt, id) >= 0;
+  const NodeTable *nt = c->nt;
+  return cvr_builders_of(nt, id) || cvr_const_builder(nt, id) >= 0;
 }
 int desugar_class_value_record_builders_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int b = cvr_builder_of(nt, id);
-  if (b < 0) return 0;
+  int kb = cvr_const_builder(nt, id);
+  if (kb >= 0) {
+    int at = nt->count;
+    nt_node_set_ref(nt, id, "receiver", ast_const_read(nt, cvr_builtin[kb]));
+    comp_grow_node_arrays(c);
+    for (int k = at; k < nt->count; k++) c->nscope[k] = c->nscope[id];
+    if (kb == CVR_HASH) hash_brackets_desugar(c, id, 0);
+    return 1;
+  }
+  int m = cvr_builders_of(nt, id);
+  if (!m) return 0;
   long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
   int base = nt->count;
   char tname[64];
   snprintf(tname, sizeof tname, "__cvr_%s", comp_node_tag(c, id));
   int recv = nt_ref(nt, id, "receiver");
   /* the arm on the constant: a copy of the call, its receiver the builtin */
-  int arm = nt_clone_subtree(nt, id);
-  if (arm < 0) return 0;
-  nt_node_set_ref(nt, arm, "receiver", ast_const_read(nt, cvr_builtin[b]));
+  int arm[CVR_N];
+  for (int b = 0; b < CVR_N; b++) {
+    if (!(m & (1 << b))) continue;
+    arm[b] = nt_clone_subtree(nt, id);
+    if (arm[b] < 0) return 0;
+    nt_node_set_ref(nt, arm[b], "receiver", ast_const_read(nt, cvr_builtin[b]));
+    if (b == CVR_HASH) hash_brackets_desugar(c, arm[b], 0);
+    if (b == CVR_CLASS || b == CVR_MODULE) nt_node_set_int(nt, arm[b], "cvr_arm", 1);
+  }
   /* the call as written, on the local, in place */
   int keep = nt_new_node(nt, "CallNode");
   if (keep < 0) return 0;
-  nt_node_set_str(nt, keep, "name", cvr_method[b]);
+  char mbuf[16]; snprintf(mbuf, sizeof mbuf, "%s", nt_str(nt, id, "name"));
+  nt_node_set_str(nt, keep, "name", mbuf);
   nt_node_set_ref(nt, keep, "receiver", ast_lvar_read(nt, tname));
   nt_node_set_ref(nt, keep, "arguments", nt_ref(nt, id, "arguments"));
   nt_node_set_ref(nt, keep, "block", nt_ref(nt, id, "block"));
   nt_node_set_int(nt, keep, "cvr_split", 1);
-  int test = te_call(nt, ast_lvar_read(nt, tname), "equal?", te_args1(nt, ast_const_read(nt, cvr_builtin[b])), -1);
-  nt_mark_builtin_call(nt, test);   /* the compiler's identity test */
-  int els = nt_new_node(nt, "ElseNode");
-  nt_node_set_ref(nt, els, "statements", te_stmts1(nt, keep));
-  int iff = nt_new_node(nt, "IfNode");
-  nt_node_set_ref(nt, iff, "predicate", test);
-  nt_node_set_ref(nt, iff, "statements", te_stmts1(nt, arm));
-  nt_node_set_ref(nt, iff, "subsequent", els);
+  if (m & (1 << CVR_CLASS | 1 << CVR_MODULE)) nt_node_set_int(nt, keep, "cvr_arm", 1);
+  int tail = keep;
+  for (int b = CVR_N - 1; b >= 0; b--) {
+    if (!(m & (1 << b))) continue;
+    int test = te_call(nt, ast_lvar_read(nt, tname), "equal?", te_args1(nt, ast_const_read(nt, cvr_builtin[b])), -1);
+    nt_mark_builtin_call(nt, test);   /* the compiler's identity test */
+    int els = nt_new_node(nt, "ElseNode");
+    nt_node_set_ref(nt, els, "statements", te_stmts1(nt, tail));
+    int iff = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, iff, "predicate", test);
+    /* (Struct's keyword_init form, and a class body under a builtin, make one class for every evaluation: the first
+       alone is given) */
+    int ac = 0; const int *av = nt_call_args(nt, keep, &ac);
+    int once = b == CVR_STRUCT ? ac > 1 && cvr_keyword_init(nt, av[ac - 1])
+             : b == CVR_CLASS && ac == 1 && nt_ref(nt, keep, "block") >= 0 && !sp_strset_has(&cvr_classes, top_level_const_name(nt, av[0]));
+    int first = once ? te_call(nt, -1, "__cvr_once", te_args1(nt, nt_new_int(nt, arm[b])), -1) : -1;
+    if (once) nt_mark_builtin_call(nt, first);
+    int two[2] = { first, arm[b] };
+    nt_node_set_ref(nt, iff, "statements", once ? ast_stmts(nt, two, 2) : te_stmts1(nt, arm[b]));
+    nt_node_set_ref(nt, iff, "subsequent", els);
+    tail = iff;
+  }
   int w = ast_lvar_write(nt, tname, recv);
-  int body[2] = { w, iff };
+  int body[2] = { w, tail };
   int st = ast_stmts(nt, body, 2);
   comp_grow_node_arrays(c);
   for (int k = base; k < nt->count; k++) {
@@ -56248,7 +56387,7 @@ int desugar_self_superclass_at(Compiler *c, LowerCtx *lc, int id) {
    then "Faraday"), and the header nodes in encl when it is not NULL. The
    superclass expression of a class is outside that class. Returns the
    count, at most cap, or -1 for a header it cannot read. */
-static int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
+int lexical_prefixes(const NodeTable *nt, const int *par, int at, char out[][256], int *encl, int cap) {
   int n = 0, prev = at;
   for (int a = par[at]; a >= 0 && n < cap; prev = a, a = par[a]) {
     NodeKind k = nt_kind(nt, a);
@@ -56272,7 +56411,7 @@ static int lexical_prefixes(const NodeTable *nt, const int *par, int at, char ou
 }
 
 /* The qualified path class definition id writes, in q; 0 if unreadable */
-static int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
+int def_qualified(const NodeTable *nt, const int *par, int id, char *q, size_t cap) {
   int cp = class_def_path(nt, id);
   char hdr[256] = "", ep[16][256];
   if (cp >= 0) const_path_written(nt, cp, hdr, sizeof hdr);
@@ -56409,6 +56548,17 @@ int desugar_struct_subclass_new_write_at(Compiler *c, LowerCtx *lc, int id) {
   nt_node_set_int(ntc, id, "struct_parent_node", rv);
   return 1;
 }
+/* Refuses the superclass expression of class header id, of the kind `what` */
+void refuse_superclass_expr(Compiler *c, int id, const char *what) {
+  const NodeTable *nt = c->nt;
+  int ln = (int)nt_int(nt, id, "node_line", 0);
+  const char *file = nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+  if (!file || !*file) file = nt->source_file;
+  if (!file || !*file) file = "source.rb";
+  fprintf(stderr, "spinel: %s:%d: unsupported superclass expression (%s): "
+                  "write the superclass as a constant\n", file, ln, what);
+  exit(1);
+}
 /* A superclass is a constant or a call (`Struct.new(:a)`); the parser peels
    parentheses around one expression. Anything else -- `(A rescue B)`,
    `(x; Base)`, a local variable -- was read as no superclass and the class
@@ -56457,15 +56607,10 @@ int refuse_superclass_exprs_at(Compiler *c, LowerCtx *lc, int id) {
         return 1;
       }
     }
-    what = "a call other than Struct.new, Data.define, a Struct subclass's new or a blockless Class.new(Constant)";
+    what = SUPERCLASS_CALL_WHAT;
   }
-  int ln = (int)nt_int(ntc, id, "node_line", 0);
-  const char *file = nt_file_path(ntc, (int)nt_int(ntc, id, "node_file", 0));
-  if (!file || !*file) file = ntc->source_file;
-  if (!file || !*file) file = "source.rb";
-  fprintf(stderr, "spinel: %s:%d: unsupported superclass expression (%s): "
-                  "write the superclass as a constant\n", file, ln, what);
-  exit(1);
+  refuse_superclass_expr(c, id, what);
+  return 0;
 }
 /* A block written with its own rescue clause (`do ... rescue ... end`) has a
    BeginNode where every other block has a StatementsNode, so the body read as
@@ -56644,6 +56789,10 @@ static void an_phase_desugar_register(Compiler *c) {
   /* class X < DelegateClass(C) -> class DelegateClass_C < ::Delegator (C's delegating methods); class X < it */
   host_begin(&hs, &lc);
   AN_STEP_V("desugar_delegate_class_superclass", desugar_delegate_class_superclass(c, &hs));
+  host_end(c, &hs);
+  /* class X < M.make(C), where make returns Class.new(B) { .. } -> that class, anonymous, ahead of X; class X < it */
+  host_begin(&hs, &lc);
+  AN_STEP_V("desugar_superclass_maker", desugar_superclass_maker(c, &hs));
   host_end(c, &hs);
   lower_run(c, &lc, LW_SELF_SUPERCLASS);
   lower_run(c, &lc, LW_STRUCT_SUBCLASS_NEW_WRITE);
@@ -62071,13 +62220,10 @@ static void an_phase_proc_returns(Compiler *c) {
           int bn = 0; const int *bb = nt_arr(nt, sc->body, "body", &bn);
           if (bn > 0) pr = proc_ret_of(c, bb[bn - 1]);
         }
-        for (int id = 0; id < nt->count; id++) {
-          NodeKind ty_k = nt_kind(nt, id);
-          if (ty_k == NK_ReturnNode && comp_scope_of(c, id) == sc) {
-            int a = nt_ref(nt, id, "arguments"); int an = 0;
-            const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
-            if (an > 0) pr = proc_ret_of(c, av[0]);
-          }
+        for (int id = comp_ret_first(c, s); id >= 0; id = comp_ret_next(c, id)) {
+          int a = nt_ref(nt, id, "arguments"); int an = 0;
+          const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+          if (an > 0) pr = proc_ret_of(c, av[0]);
         }
         if (pr != TY_UNKNOWN && sc->ret_proc_ret != (int)pr) { scope_set_ret_proc_ret(sc, (int)pr); changed = 1; }
       }
@@ -65578,6 +65724,7 @@ void analyze_program(Compiler *c) {
   AN_STEP_V("prune_unnamed_methods", prune_unnamed_methods(c));   /* (before any pass reads or copies them) */
   g_an_src_nodes = c->nt->count;
   an_note_written_names(c);
+  mark_written_proc_calls(c);   /* (before a pass makes a call of a yield or a `&x`) */
   AN_STEP_V("mark_path_builders", mark_path_builders(c));       /* while the names are as written */
   AN_STEP_V("mark_builtin_nil_tests", mark_builtin_nil_tests(c));   /* before a pass copies a builtin's body */
   elab_note_const_writes(c);   /* before any pass drops or rewrites one (lr_const_seen) */

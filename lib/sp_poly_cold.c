@@ -4838,6 +4838,16 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
      `obj == 3` as a boolean; an object without its own == is not equal (an
      object of a subclass of Array, Hash or String is one too) */
   { sp_RbVal _u; if (sp_poly_tower_p(a) && sp_poly_is_user_obj(sp_poly_bsub_obj(b)) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+  /* a Time asks the <=> of a program object, 0 for equal (Comparable#== over Time#<=>); one that asks the Time
+     back is not equal */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && sp_poly_is_user_obj(b)) {
+    if (sp_poly_recur_seen(SP_POLY_RECUR_EQ, a.v.p, b.v.p)) return FALSE;
+    int mark = sp_poly_recur_push(SP_POLY_RECUR_EQ, a.v.p, b.v.p);
+    sp_RbVal _u = sp_box_nil();
+    if (!sp_poly_user_cmp("<=>", b, a, &_u)) _u = sp_box_nil();
+    sp_poly_recur_pop(mark);
+    return _u.tag == SP_TAG_INT && _u.v.i == 0;
+  }
   /* so does an Integer, a Float or a Rational to a Rational or a Complex of another class, whose == a reopening
      may define (num_equal, nurat_eqeq_p); a Complex compares a real itself */
   { sp_RbVal _u; if (SP_UNLIKELY(sp_user_binop_hook != NULL) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) &&
@@ -6449,6 +6459,8 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(
   if (SP_UNLIKELY(sp_bsub_cls_fn != NULL) && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p &&
       sp_poly_bsub_obj(a).cls_id >= 0)
     return sp_poly_eql_strict_obj(a, b);
+  /* (and a Time is eql? to a Time alone: its == may ask a program object) */
+  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && sp_poly_is_user_obj(b)) return FALSE;
   int a_int = (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT);
   int b_int = (b.tag == SP_TAG_INT || b.tag == SP_TAG_BIGINT);
   if ((a_int && b.tag == SP_TAG_FLT) || (a.tag == SP_TAG_FLT && b_int)) return FALSE;
@@ -9135,6 +9147,8 @@ static sp_bool sp_eql_strict_obj_inner(sp_RbVal a, sp_RbVal b, int hash_key) { a
   }
   if (!a.v.p || !b.v.p) return FALSE;
   if (a.cls_id != b.cls_id) {
+    /* (Time#eql? is true for a Time alone, whatever its == answers) */
+    if (a.cls_id == SP_BUILTIN_TIME) return FALSE;
     if (a.cls_id == SP_BUILTIN_RANGE && b.cls_id == SP_BUILTIN_FLOAT_RANGE)
       return sp_range_frange_eql(*(sp_Range *)a.v.p, *(sp_FloatRange *)b.v.p);
     if (a.cls_id == SP_BUILTIN_FLOAT_RANGE && b.cls_id == SP_BUILTIN_RANGE)
@@ -14482,8 +14496,9 @@ sp_Time *sp_time_civil_list(sp_PolyArray *a, int is_utc) {
     sp_int k = n == 10 ? 5 - i : i;
     if (k < n) f[i] = sp_time_list_field(a->data[k], i, &ns);
   }
+  /* (of ten, the ninth is isdst) */
   sp_Time *t = is_utc ? sp_time_new_utc(f[0], f[1], f[2], f[3], f[4], f[5])
-                      : sp_time_new(f[0], f[1], f[2], f[3], f[4], f[5]);
+                      : sp_time_new_dst(f[0], f[1], f[2], f[3], f[4], f[5], n == 10 && sp_poly_truthy(a->data[8]));
   SP_GC_ROOT(t);
   sp_time_frac_set(t, &ns);
   /* with eight, the seventh is ignored along with the eighth */
@@ -17337,6 +17352,7 @@ sp_RbVal sp_poly_io_each(sp_RbVal v, int kind, sp_Proc *blk)
     return v;
   }
   const char *sep = sp_rs_default();   /* `$/` as the walk starts, as IO#each reads it */
+  SP_GC_ROOT_STR(sep);   /* the block may assign `$/`, which held it */
   for (;;) {
     const char *s = kind == 0 ? sp_File_gets_sep(f, sep, 0, 0) : sp_File_getc(f);
     if (!s) break;
@@ -19257,6 +19273,35 @@ sp_PolyArray *sp_bigint_range_array(sp_Bigint *lo, sp_Bigint *hi, int up) {
     cur = up ? sp_bigint_add(cur, one) : sp_bigint_sub(cur, one);
   }
   return a;
+}
+
+/* A Bignum's upto (up) or downto to a limit of any other kind (an object of the program's, a Float, a
+   boxed value), which is compared with each value as it is, where the word of it would not do. */
+static int sp_bigint_past(sp_RbVal v, sp_RbVal lim, int up) {
+  return up ? sp_poly_gt(v, lim) : sp_poly_lt(v, lim);
+}
+sp_PolyArray *sp_bigint_walk_array(sp_Bigint *from, sp_RbVal lim, int up) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  if (lim.tag == SP_TAG_FLT && isinf(lim.v.f) && (lim.v.f > 0) == (up != 0))
+    sp_raise_cls("NotImplementedError", sp_sprintf("Integer#%s toward an infinite limit is not supported in this call chain", up ? "upto" : "downto"));
+  sp_PolyArray *a = sp_PolyArray_new(); SP_GC_ROOT(a);
+  sp_Bigint *one = sp_bigint_new_int(1); SP_GC_ROOT(one);
+  sp_Bigint *cur = from; SP_GC_ROOT(cur);
+  while (!sp_bigint_past(sp_box_bigint(cur), lim, up)) {
+    sp_PolyArray_push(a, sp_box_bigint(cur));
+    cur = up ? sp_bigint_add(cur, one) : sp_bigint_sub(cur, one);
+  }
+  return a;
+}
+/* The same walk with a block, whose counter is an sp_int: its start, with *last the end. A receiver
+   past the word walks nothing where it is past the limit already (*where -1), and raises the
+   conversion's RangeError where the walk has a value. */
+sp_int sp_bigint_walk_from(sp_Bigint *from, sp_RbVal lim, int up, sp_int *last, int *where) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  *where = 0; *last = 0;
+  if (sp_bigint_fits_int(from)) *last = sp_poly_walk_limit(lim, up);
+  else if (sp_bigint_past(sp_box_bigint(from), lim, up)) { *where = -1; return 0; }
+  return sp_bigint_arg_int_chk(from);
 }
 
 sp_RbVal sp_poly_pattern_chk(sp_RbVal v, int nil_ok) {
@@ -26320,11 +26365,42 @@ sp_Enumerator *sp_int_step_enum_m(sp_Range rng, sp_int recv, const char *op, sp_
   return e;
 }
 
+/* A limit the walk compares each value with as it is: an object of the program's, or a Rational */
+static int sp_big_step_own(sp_RbVal lim) {
+  return sp_poly_is_user_obj(lim) || sp_poly_is_rational(lim) || sp_poly_is_brat(lim);
+}
+/* Is the value k steps on past the limit? */
+static int sp_bigint_past_at(sp_Bigint *from, sp_int k, sp_RbVal lim, int up) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  sp_Bigint *v = sp_bigint_new_int(up ? k : -k); SP_GC_ROOT(v);
+  v = sp_bigint_add(from, v);
+  return sp_bigint_past(sp_box_bigint(v), lim, up);
+}
+/* The size of a walk to such a limit, searched for by the same comparison, as sp_int_obj_walk_limit
+   searches: outward by doubling, then between the two sides. One past the word is Infinity. */
+static sp_RbVal sp_bigint_walk_size(sp_Bigint *from, sp_RbVal lim, int up) {
+  SP_GC_ROOT(from); SP_GC_ROOT_RBVAL(lim);
+  if (sp_bigint_past(sp_box_bigint(from), lim, up)) return sp_box_int(0);
+  sp_int in = 0, out = 1;
+  while (!sp_bigint_past_at(from, out, lim, up)) {
+    if (out > INTPTR_MAX / 2) return sp_box_float(INFINITY);
+    in = out; out *= 2;
+  }
+  while (out - in > 1) {
+    sp_int mid = in + (out - in) / 2;
+    if (sp_bigint_past_at(from, mid, lim, up)) out = mid;
+    else in = mid;
+  }
+  return sp_box_int(in + 1);
+}
+
 static void sp_big_step_gen(sp_Fiber *f) {
   sp_big_step_cap *cap = (sp_big_step_cap *)f->user_data;
   sp_RbVal v = cap->recv;
   SP_GC_ROOT_RBVAL(v);
-  while (cap->step > 0 ? sp_poly_cmp_ck(v, cap->lim) <= 0 : sp_poly_cmp_ck(v, cap->lim) >= 0) {
+  int own = sp_big_step_own(cap->lim);
+  while (own ? !sp_bigint_past(v, cap->lim, cap->step > 0)
+             : cap->step > 0 ? sp_poly_cmp_ck(v, cap->lim) <= 0 : sp_poly_cmp_ck(v, cap->lim) >= 0) {
     sp_Fiber_yield(v);
     v = cap->ops->add(v, sp_box_int(cap->step));
   }
@@ -26341,7 +26417,8 @@ sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyMode
                                SP_BUILTIN_ENUMERATOR);
   }
   if (r.tag != SP_TAG_INT && r.tag != SP_TAG_BIGINT) sp_raise_nomethod(sp_nomethod_msg(op, r));
-  if (!(lim.tag == SP_TAG_INT || lim.tag == SP_TAG_BIGINT || lim.tag == SP_TAG_FLT))
+  int own = sp_big_step_own(lim);
+  if (!(own || lim.tag == SP_TAG_INT || lim.tag == SP_TAG_BIGINT || lim.tag == SP_TAG_FLT))
     sp_raise_cls("ArgumentError", sp_sprintf("comparison of Integer with %s failed", sp_poly_cmp_err_repr(lim)));
   if (r.tag == SP_TAG_INT) {
     sp_int l = sp_int_step_lim(lim, up);
@@ -26353,7 +26430,8 @@ sp_RbVal sp_poly_upto_enum_m(sp_RbVal r, sp_RbVal lim, int up, const sp_PolyMode
   cap->recv = r; cap->lim = lim; cap->step = up ? 1 : -1; cap->ops = ops;
   sp_RbVal size = sp_box_int(0);
   SP_GC_ROOT_RBVAL(size);
-  if (lim.tag == SP_TAG_FLT && isinf(lim.v.f)) size = (lim.v.f > 0) == (up != 0) ? sp_box_float(INFINITY) : sp_box_int(0);
+  if (own) size = sp_bigint_walk_size(sp_poly_as_bigint(r), lim, up);
+  else if (lim.tag == SP_TAG_FLT && isinf(lim.v.f)) size = (lim.v.f > 0) == (up != 0) ? sp_box_float(INFINITY) : sp_box_int(0);
   else {
     sp_RbVal edge = lim.tag == SP_TAG_FLT ? sp_box_float(up ? floor(lim.v.f) : ceil(lim.v.f)) : lim;
     SP_GC_ROOT_RBVAL(edge);

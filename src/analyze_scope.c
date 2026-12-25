@@ -3652,6 +3652,7 @@ __attribute__((noinline)) static int walk_scope_enter(Compiler *c, int id, WalkC
     /* Unsupported receiver: fall through to the generic walk below. */
   }
 
+  if (ty_k == NK_ClassNode) superclass_maker_check(c, id);
   if ((ty_k == NK_ClassNode || class_def_builder(c->nt, id) >= 0) && class_superclass_missing(c, id)) {
     walk_scope_in(c, id, w);   /* the raise the header became */
     return 0;
@@ -5690,27 +5691,29 @@ static int sg_single_new_write(Compiler *c, const char *name, int bk,
      and one in a method each trace their own frame's one `new` */
   int *ll_par = bk == SG_GVAR && (sp_streq(name, "$_") || sp_streq(name, "$LAST_READ_LINE")) ? an_parent_map(nt) : NULL;
   int ll_frame = ll_par ? ll_frame_def(nt, ll_par, use) : -1;
-  for (int w = 0; w < nt->count; w++) {
-    NodeKind k = nt_kind(nt, w);
-    if (ll_par && sg_var_write_kind(bk, k) && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
-    if (bk == SG_CONST) { if (k != NK_ConstantWriteNode) continue; }
-    else if (bk == SG_IVAR && k == NK_CallNode) {
-      if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
-      continue;
-    }
-    else if (bk != SG_LOCAL) { if (!sg_var_write_kind(bk, k)) continue; }
+  for (int kd = 0; kd < NK__COUNT; kd++) {
+    NodeKind k = (NodeKind)kd;
+    int ivar_call = bk == SG_IVAR && k == NK_CallNode;
     /* a local's `||=`, `+=`, multiple assignment or `rescue => o` writes it
        too, and then it is not the one `new` */
-    else if (!nt_is_lvar_write_kind(k)) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, name)) continue;
-    if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
-    /* an instance variable is the object's: a subclass's, a superclass's or
-       a module's method writes the same one */
-    if (bk == SG_IVAR && !sg_ivar_related(c, comp_scope_of(c, w)->class_id, owner_scope->class_id))
-      continue;
-    count++;
-    write = w;
+    if (bk == SG_CONST ? k != NK_ConstantWriteNode :
+        bk == SG_LOCAL ? !nt_is_lvar_write_kind(k) : !ivar_call && !sg_var_write_kind(bk, k)) continue;
+    NT_FOREACH_KIND(nt, k, w) {
+      if (ivar_call) {
+        if (sg_call_writes_ivar(c, w, name, owner_scope->class_id)) { count++; write = w; }
+        continue;
+      }
+      if (ll_par && ll_frame_def(nt, ll_par, w) != ll_frame) continue;
+      const char *wn = nt_str(nt, w, "name");
+      if (!wn || !sp_streq(wn, name)) continue;
+      if (bk == SG_LOCAL && comp_scope_of(c, w) != owner_scope) continue;
+      /* an instance variable is the object's: a subclass's, a superclass's or
+         a module's method writes the same one */
+      if (bk == SG_IVAR && !sg_ivar_related(c, comp_scope_of(c, w)->class_id, owner_scope->class_id))
+        continue;
+      count++;
+      write = w;
+    }
   }
   free(ll_par);
   if (count != 1) return -1;

@@ -503,10 +503,15 @@ static int emit_time_civil_argv(Compiler *c, const int *argv, int argc, int is_u
   /* the 10-argument reversed form (sec, min, hour, day, mon, year, wday,
      yday, isdst, tz) accepted by the named class methods */
   if (!is_new && argc == 10) {
-    buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "");
+    buf_printf(b, "sp_time_new%s(", is_utc ? "_utc" : "_dst");
     for (int i = 5; i >= 0; i--) {
       emit_int_expr(c, argv[i], b);
       if (i) buf_puts(b, ", ");
+    }
+    if (!is_utc) {
+      buf_puts(b, ", sp_poly_truthy(");
+      emit_boxed(c, argv[8], b);
+      buf_puts(b, ")");
     }
     buf_puts(b, ")");
     return 1;

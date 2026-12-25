@@ -3315,7 +3315,7 @@ inline-rbs-test: inline-rbs-no-parser-test
 inline-rbs-no-parser-test: $(SPINEL_NO_RBS)
 	@tmp=$$(mktemp -d); ok=1; \
 	trap 'rm -rf "$$tmp"' 0; \
-	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:3 false_positives=none; do \
+	for tp in methods=methods.rb:8 warnings=warnings.rb:7 syntax_error=syntax_error.rb:4 false_positives=none; do \
 	  t=$${tp%%=*}; at=$${tp#*=}; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb -c --no-line-map -o "$$tmp/i.c" 2>"$$tmp/i.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: compile failed)"; ok=0; }; \
 	  $(SPINEL_NO_RBS) test/inline-rbs/$$t.rb --no-inline-rbs -c --no-line-map -o "$$tmp/n.c" 2>"$$tmp/n.err" || { echo "inline-rbs-no-parser-test: FAIL ($$t: disabled compile failed)"; ok=0; }; \
@@ -3445,8 +3445,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	$(call IRB_IGNORED,warnings.rb); \
 	;; \
 	syntax_error) \
-	if $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed signature compiled)"; ok=0; \
-	else grep -q 'syntax_error.rb:3:15: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (a malformed signature was not reported at its line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3 7:3 10:21; do \
+	  grep -q "syntax_error.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 3 ] || { echo "inline-rbs-test: FAIL (syntax_error.rb: expected 3 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error.rb); \
 	;; \
 	syntax_error_rbs) \
 	if $(SPINEL) $(IRB)/syntax_error_rbs.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed # @rbs line compiled)"; ok=0; \
@@ -3454,8 +3457,11 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	grep -q 'does not start with `@rbs`' "$$tmp/s.err" && ! grep -q '`# :`' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (the hint for a malformed # @rbs line is not about # @rbs)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
 	;; \
 	syntax_error_multiline) \
-	if $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (a malformed continued signature compiled)"; ok=0; \
-	else grep -q 'syntax_error_multiline.rb:4:18: inline RBS syntax error' "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (an error on a continuation line was not mapped to that line and column)"; sed -n 1,5p "$$tmp/s.err"; ok=0; }; fi; \
+	if ! $(SPINEL) $(IRB)/syntax_error_multiline.rb -c --no-line-map -o "$$tmp/s.c" >"$$tmp/s.err" 2>&1; then echo "inline-rbs-test: FAIL (syntax_error_multiline.rb did not compile)"; sed -n 1,5p "$$tmp/s.err"; ok=0; \
+	else for at in 4:3; do \
+	  grep -q "syntax_error_multiline.rb:$$at: warning: inline RBS: this comment is not applied: it does not parse" "$$tmp/s.err" || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: no warning at $$at)"; sed -n 1,9p "$$tmp/s.err"; ok=0; }; done; \
+	  [ "$$(grep -c 'warning: inline RBS' "$$tmp/s.err")" = 1 ] || { echo "inline-rbs-test: FAIL (syntax_error_multiline.rb: expected 1 warnings)"; cat "$$tmp/s.err"; ok=0; }; fi; \
+	$(call IRB_IGNORED,syntax_error_multiline.rb); \
 	;; \
 	two_annotations) \
 	if $(SPINEL) $(IRB)/two_annotations.rb -c --no-line-map -o "$$tmp/t.c" >"$$tmp/t.err" 2>&1; then echo "inline-rbs-test: FAIL (two signatures for one method compiled)"; ok=0; \
@@ -3750,7 +3756,7 @@ build/inline-rbs-results/%.res: FORCE | rbs-seed-extractor $(SP_RT_LIB) $(SPINEL
 	else echo "inline-rbs-test: FAIL (desugared_warnings.rb: C did not compile)"; ok=0; fi; \
 	;; \
 	dump_ast_malformed) \
-	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error=3:15 syntax_error_multiline=4:18; do \
+	for m in --dump-ast --emit-types --emit-rbs; do for tp in syntax_error_rbs=3:13; do \
 	  t=$${tp%%=*}; pos=$${tp#*=}; \
 	  if $(SPINEL) $(IRB)/$$t.rb $$m -o "$$tmp/m.out" >"$$tmp/m.std" 2>"$$tmp/m.err"; then echo "inline-rbs-test: FAIL ($$t.rb $$m: a malformed signature exited 0)"; ok=0; \
 	  else grep -q "$$t.rb:$$pos: inline RBS syntax error" "$$tmp/m.err" || { echo "inline-rbs-test: FAIL ($$t.rb $$m: the malformed signature was not reported at $$pos)"; sed -n 1,5p "$$tmp/m.err"; ok=0; }; fi; \

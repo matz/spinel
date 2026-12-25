@@ -503,6 +503,8 @@ static const BuiltinOp bop_rows[] = {
   { BOP_KERNEL, "__mm_why_set", 1, 1, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (int)($i0) | 4, 0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_why_enter", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why = (sp_exc_mm_why & 4) ? (sp_exc_mm_why & 3) : 0, 0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_why_keep", 0, 0, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_exc_mm_why |= 4, 0)", 0, 0, BOPF_INTERNAL },
+  /* the one evaluation of a held Struct's keyword_init maker (desugar_class_value_record_builders) */
+  { BOP_KERNEL, "__cvr_once", 1, 1, BF_NONE, TY_NIL, BOPE_TEMPLATE, "(sp_class_site_once($i0), 0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__mm_why",     0, 0, BF_NONE, TY_INT, BOPE_TEMPLATE, "((sp_int)(sp_exc_mm_why & 3))", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "String", 1, 1, BF_ANY, TY_STRING, BOPE_KERNEL_STRING, NULL, 0, 0, BOPF_RET_HANDLE },
   /* Kernel#respond_to_missing?: false, its two operands, where they have an effect, run first (private: a program's own definition, and the explicit forms that reach it, are the plan's) */

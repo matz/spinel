@@ -1116,6 +1116,8 @@ static int ver_scope_answers_none(const Compiler *c, int s) {
    reach): for a name no ancestor of cls ahead of root owns, as CRuby's
    lookup reaches the reopening first. */
 static void cplan_root_reopen(Compiler *c, int call, const char *name, const char *cls, int root, CallPlan *p) {
+  /* (a call made of a yield or a `&x` runs the Proc, whatever `call` the program gives Proc) */
+  if (call >= 0 && cls && sp_streq(cls, "Proc") && is_call_or_yield(name) && !nt_int(c->nt, call, "wr_call", 0)) return;
   /* (a guard class's own method, moved onto Object by desugar_builtin_reopen_methods, answers ahead of the builtin's) */
   int guard_own = cls && root == CORE_OBJECT && comp_core_class(c, root) >= 0 && root_guard_marked(c, name) &&
                   root_guard_admits(c, comp_core_class(c, root), name, cls);
@@ -13269,6 +13271,18 @@ int cplan_cmethod_never_defined(Compiler *c, int cls, int own, const char *nm) {
     free(ks);
     if (live) return 0;
     if (own) break;
+  }
+  return seen;
+}
+/* See call_plan.h. */
+int cplan_method_never_defined(Compiler *c, const char *nm) {
+  if (!nm || !an_name_maker_free(c, nm, NB_MM | NB_NO_DEFS)) return 0;
+  int seen = 0;
+  for (int s = an_scopes_named_first(c, nm); s >= 0; s = an_scopes_named_next(c, nm, s)) {
+    const Scope *sc = &c->scopes[s];
+    if (!sc->name || !sp_streq(sc->name, nm) || sc->is_cmethod) continue;
+    if (!cmethod_def_never_runs(c, sc)) return 0;
+    seen = 1;
   }
   return seen;
 }

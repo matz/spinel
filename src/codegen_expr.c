@@ -547,6 +547,11 @@ static void interp_plan(Compiler *c, int id, InterpPlan *pl, int tail, int write
         buf_puts(&conv, "sp_enum_to_s((sp_Enumerator *)(");
         EMIT_IV(); buf_puts(&conv, "))");
       }
+      else if (t == TY_PROC || t == TY_CURRY) {
+        /* Proc#to_s: the program's own, never its inspect */
+        buf_puts(&conv, "sp_poly_to_s(sp_box_nullable_obj((void *)(");
+        EMIT_IV(); buf_printf(&conv, "), %s))", ty_nullable_builtin_id(t));
+      }
       else if (ty_nullable_builtin_id(t)) {
         /* a reference-backed builtin handle (Proc, Fiber, Thread, ...):
            renders as its #inspect form rather than refusing the interpolation.
@@ -1755,12 +1760,16 @@ void emit_cvar_orw(Compiler *c, int id, int value_form, Buf *b) {
 
 /* NoMethodError for a half of an `||=` / `&&=` pair, as an ordinary call
    raises it -- head is the message up to the class name: the receiver
-   (recv, of type rt) rides it as NoMethodError#receiver. */
+   (recv, of type rt) rides it as NoMethodError#receiver, and a writer's value,
+   boxed in _t<tval> (0 for a reader), as its #args. */
 static void emit_orw_raise(Compiler *c, const char *name, const char *head, int cid, TyKind rt,
-                           const char *recv, Buf *b) {
+                           const char *recv, int tval, Buf *b) {
+  /* (the receiver staged ahead of the list: the staged slot is what holds a temporary while the list is made) */
   buf_puts(b, "(sp_exc_stage_name("); emit_str_literal(b, name);
   buf_puts(b, "), sp_exc_stage_recv("); emit_boxed_text(c, rt, recv, b);
-  buf_puts(b, "), sp_raise_cls(\"NoMethodError\", ");
+  if (tval > 0) buf_printf(b, "), (void)sp_stage_args_msg(NULL, 1, &_t%d), ", tval);
+  else buf_puts(b, "), (void)sp_stage_args_msg(NULL, 0, NULL), ");
+  buf_puts(b, "sp_raise_cls(\"NoMethodError\", ");
   if (anon_class_text(c, cid, ty_is_object(rt) ? recv : NULL, head, b)) buf_puts(b, "))");
   else {
     const char *rn = class_ruby_name(c, cid) ? class_ruby_name(c, cid) : c->classes[cid].name;
@@ -1770,25 +1779,28 @@ static void emit_orw_raise(Compiler *c, const char *name, const char *head, int 
 
 /* Missing and inaccessible accessors both raise at their call site. */
 static void emit_orw_access_error(Compiler *c, int vis, const char *nm, int cid, TyKind rt,
-                                  const char *recv, Buf *b) {
+                                  const char *recv, int tval, Buf *b) {
   Buf head = {0};
   if (vis == SP_VIS_PUBLIC) buf_printf(&head, "undefined method '%s' for an instance of ", nm);
   else buf_printf(&head, "%s method '%s' called for an instance of ",
                   vis == SP_VIS_PRIVATE ? "private" : "protected", nm);
-  emit_orw_raise(c, nm, head.p, cid, rt, recv, b);
+  emit_orw_raise(c, nm, head.p, cid, rt, recv, tval, b);
   free(head.p);
 }
 
 /* Check self only when this half is actually called. Both checks use
-   the already evaluated receiver as NoMethodError#receiver. */
+   the already evaluated receiver as NoMethodError#receiver, and the writer's
+   as its #args the value val, boxed text (NULL for the reader). */
 static void emit_orw_visibility_guard(Compiler *c, int id, int owner, int cid, TyKind rt,
-                                     int tr, const char *attr, int writer, Buf *b) {
+                                     int tr, const char *attr, const char *val, Buf *b) {
   Buf cond = {0};
   char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
   if (protected_self_cond(c, id, owner, cid, &cond)) buf_printf(b, "if (%s) ", cond.p);
-  char *wn = writer ? setter_name_of(attr) : NULL;
-  emit_orw_access_error(c, SP_VIS_PROTECTED, writer ? wn : attr, cid, rt, rv, b);
-  buf_puts(b, "; ");
+  char *wn = val ? setter_name_of(attr) : NULL;
+  int tb = val ? ++g_tmp : 0;
+  if (val) buf_printf(b, "{ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); ", tb, val, tb);
+  emit_orw_access_error(c, SP_VIS_PROTECTED, val ? wn : attr, cid, rt, rv, tb, b);
+  buf_puts(b, val ? "; } " : "; ");
   free(wn);
   free(cond.p);
 }
@@ -1818,7 +1830,7 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
     int trv = ++g_tmp; char rv[32]; snprintf(rv, sizeof rv, "_t%d", trv);
     buf_puts(b, "({ "); emit_ctype(c, rt, b); buf_printf(b, " %s = ", rv); emit_expr(c, recv, b); buf_puts(b, "; ");
     if (!by_value && !recv_never_nil(c, recv)) nil_recv_check(attr, trv, b);
-    emit_orw_access_error(c, rvis, attr, cid, rt, rv, b);
+    emit_orw_access_error(c, rvis, attr, cid, rt, rv, 0, b);
     buf_printf(b, "; %s; })", oint_kind(want) && repr_opt_producer(c, id) ? oint_nil(want)
                                                                     : default_value_from_compiler(c, want));
     return 1;
@@ -1871,7 +1883,7 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
      `nil.v ||= 1` does; the reader and the writer take a NULL self */
   if (!by_value && !recv_never_nil(c, recv)) nil_recv_check(attr, tr, b);
   if (!by_value) buf_printf(b, "SP_GC_ROOT(_t%d); ", tr);
-  if (plan.read_guard >= 0) emit_orw_visibility_guard(c, id, plan.read_guard, cid, rt, tr, attr, 0, b);
+  if (plan.read_guard >= 0) emit_orw_visibility_guard(c, id, plan.read_guard, cid, rt, tr, attr, NULL, b);
   /* the reader, once */
   if (ro) buf_puts(b, oint_ctype(rdt)); else emit_repr_ctype(c, repr_rendered(c, rdt, rdt_h), b);
   buf_printf(b, " _t%d = ", tv);
@@ -1934,20 +1946,15 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
     else emit_unbox_nilable_text(c, want, sv, b);
   }
   buf_puts(b, " : ({ ");
-  /* A rejected writer has no argument slot. Run the RHS for its
-     effects only, after short-circuiting and before the access error.
-     Unwrapping an optional number here would raise on nil. */
+  /* A rejected writer has no argument slot. The RHS runs after
+     short-circuiting and before the access error, boxed for its #args:
+     unwrapping an optional number here would raise on nil. */
   if (plan.missing_writer || wvis != SP_VIS_PUBLIC) {
-    Buf pre = {0}, rhs = {0};
-    CgPre saved = cg_pre_enter(&pre, 0);
-    emit_expr_for_effect(c, v, &rhs);
-    cg_pre_leave(saved);
-    buf_drain_to(&pre, b);
-    buf_printf(b, "(void)(%s); ", rhs.p ? rhs.p : "0");
-    free(rhs.p);
+    int tb = ++g_tmp;
+    emit_missing_operand(c, v, tb, b);
     char rv[32]; snprintf(rv, sizeof rv, "_t%d", tr);
     char *wn = setter_name_of(attr);
-    emit_orw_access_error(c, wvis, wn, cid, rt, rv, b);
+    emit_orw_access_error(c, wvis, wn, cid, rt, rv, tb, b);
     free(wn);
     buf_printf(b, "; %s; }); })", wo ? oint_nil(want) : default_value_from_compiler(c, want));
     return 1;
@@ -1993,7 +2000,15 @@ static int emit_call_or_write_via_methods(Compiler *c, int id, int is_or, Buf *b
     free(vval.p); }
   if (vt == TY_POLY) buf_printf(b, "SP_GC_ROOT_RBVAL(_t%d); ", tw);
   else if (vt_h || (!is_scalar_ret(vt) && !comp_ty_value_obj(c, vt))) buf_printf(b, "SP_GC_ROOT(_t%d); ", tw);
-  if (plan.write_guard >= 0) emit_orw_visibility_guard(c, id, plan.write_guard, cid, rt, tr, attr, 1, b);
+  if (plan.write_guard >= 0) {
+    Buf bx = {0};
+    char vn[32]; snprintf(vn, sizeof vn, "_t%d", tw);
+    if (vo) buf_printf(&bx, "%s(%s)", oint_box(vt), vn);
+    else if (vt == TY_POLY) buf_puts(&bx, vn);
+    else emit_boxed_repr(c, repr_rendered(c, vt, vt_h), vn, &bx);
+    emit_orw_visibility_guard(c, id, plan.write_guard, cid, rt, tr, attr, bx.p, b);
+    free(bx.p);
+  }
   /* an attr writer is the ivar's store, `@x = v`: a frozen receiver refuses it */
   if (field_store) {
     char fobj[64]; snprintf(fobj, sizeof fobj, "((sp_%s *)_t%d)", c->classes[cid].c_name, tr);

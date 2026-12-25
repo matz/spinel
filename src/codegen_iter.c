@@ -6683,7 +6683,9 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        not compile against it (#4665). A typed limit stays as it is: a Float
        one compares as a Float (`-5.upto(-1.3)` stops at -2). */
     Buf hi; memset(&hi, 0, sizeof hi);
-    if (repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]))) {
+    int own_lim = repr_of(c, argv[0]).kind == RK_BOXED || ty_is_object(repr_as_ty(c, argv[0]));
+    if (own_lim && big_recv) emit_boxed(c, argv[0], &hi);   /* (bounded by sp_bigint_walk_from) */
+    else if (own_lim) {
       /* a boxed limit, or an object, which its own comparison bounds: a Float or a Rational stops at its floor (upto) or
          ceiling (downto), and one that is no number is the comparison's
          ArgumentError (sp_poly_walk_limit) */
@@ -6697,7 +6699,20 @@ static int iter_range_upto_arms(Compiler *c, int id, Buf *b, int indent, const N
        by sp_bigint_cmp, a Float one as a Float, and an Integer one lies
        behind a receiver past the word on that receiver's side. */
     int tbr = 0;
-    if (big_recv) {
+    if (big_recv && own_lim) {
+      int tr = ++g_tmp, tv = ++g_tmp, tl = ++g_tmp, tc = ++g_tmp;
+      tbr = ++g_tmp;
+      emit_indent(b, indent);
+      emit_root_ptr(b, "sp_Bigint", tr, lo.p, "\n");
+      emit_indent(b, indent);
+      emit_root_rbval(b, tv, hi.p, "\n");
+      emit_indent(b, indent);
+      buf_printf(b, "int _t%d; sp_int _t%d; sp_int _t%d = sp_bigint_walk_from(_t%d, _t%d, %d, &_t%d, &_t%d);\n",
+                 tbr, tl, tc, tr, tv, up, tl, tbr);
+      free(lo.p); memset(&lo, 0, sizeof lo); buf_printf(&lo, "_t%d", tc);
+      free(hi.p); memset(&hi, 0, sizeof hi); buf_printf(&hi, "_t%d", tl);
+    }
+    else if (big_recv) {
       TyKind ht = repr_as_ty(c, argv[0]);
       int big_hi = repr_of(c, argv[0]).kind != RK_BOXED && ht == TY_BIGINT;
       int tr = ++g_tmp, tl = ++g_tmp, tc = ++g_tmp;

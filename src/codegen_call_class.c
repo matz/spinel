@@ -232,6 +232,9 @@ static void emit_object_reopen_responds(Compiler *c, int k, const char *bcls, Bu
 typedef struct { Compiler *c; int k; Buf *pb, *vb; } RtrNames;
 static void rtr_name(void *ud, const char *name) {
   const RtrNames *r = ud;
+  /* (a def only a method body no call reaches makes, `def setup = String.class_eval { def shout ... }`: no object
+     has it, as a literal respond_to? answers) */
+  if (cplan_method_never_defined(r->c, name)) return;
   emit_responds_name(r->c, r->k, name, r->pb, r->vb);
 }
 static void rtr_lists_build(Compiler *c, int k, Buf *pb, Buf *vb) {
@@ -11261,6 +11264,11 @@ int emit_op_class_new(Compiler *c, const BopCtx *x, Buf *b) {
   Buf mb; memset(&mb, 0, sizeof mb);
   int nm = 0;
   if (cplan_class_new(c, x->id, &site) != CNEW_RUNTIME) {
+    /* (on a held Class or Module, a second evaluation raises: the value would be the first one's class) */
+    if (nt_int(c->nt, x->id, "cvr_arm", 0)) {
+      buf_printf(b, "(sp_class_site_once(%d), (sp_Class){%d})", -1 - site, site);
+      return 1;
+    }
     nm = emit_anc_dyn_mark_cls_expr(site, &mb);
     if (nm) buf_printf(b, "(%s((sp_Class){%d}))", mb.p, site);
     else buf_printf(b, "((sp_Class){%d})", site);

@@ -392,6 +392,9 @@ static void sp_time_check_args(int64_t mo, int64_t d, int64_t h, int64_t mi, int
   if (h  < 0 || h  > 24) sp_raise_cls("ArgumentError", "hour out of range");
   if (mi < 0 || mi > 59) sp_raise_cls("ArgumentError", "min out of range");
   if (s  < 0 || s  > 60) sp_raise_cls("ArgumentError", "sec out of range");
+  /* 24:00:00 alone is the next midnight */
+  if (h == 24 && mi) sp_raise_cls("ArgumentError", "min out of range");
+  if (h == 24 && s) sp_raise_cls("ArgumentError", "sec out of range");
 }
 
 static int64_t sp_time_civil_epoch(int64_t y, int64_t mo, int64_t d,
@@ -490,6 +493,16 @@ const sp_Time *sp_time_fix(const sp_Time *t) {
   return t;
 }
 
+/* A local time that a clock set back shows two times: CRuby answers the
+   later one, where mktime picks by the C library. e is one of the two, and
+   the other is as far from it as the clock moved. */
+static int64_t sp_time_later_twin(int64_t e) {
+  int64_t off = sp_time_local_offset((time_t)e), next = sp_time_local_offset((time_t)(e + 10800));
+  int64_t back = off - next;
+  if (back <= 0 || back > 10800) return e;
+  return sp_time_local_offset((time_t)(e + back)) == next ? e + back : e;
+}
+
 sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
                     int64_t h, int64_t mi, int64_t s) {
   sp_time_check_args(mo, d, h, mi, s);
@@ -511,7 +524,7 @@ sp_Time sp_timev_new(int64_t y, int64_t mo, int64_t d,
     epoch = guess - sp_time_local_offset((time_t)epoch);
     return (sp_Time){ epoch, 0, 0 };
   }
-  return (sp_Time){ (int64_t)e, 0, 0 };
+  return (sp_Time){ sp_time_later_twin((int64_t)e), 0, 0 };
 }
 
 /* Civil (y, mo, d, h, mi, s) -> UTC epoch seconds. Avoid timegm
@@ -1099,22 +1112,29 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       else if (*p == '_') { padsp = 1; padc = ' '; }
       else if (*p == '-') { nopad = 1; padc = 0; } else break;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
-    /* CRuby takes one to three colons only right before `z`; any other
-       token with them is copied as written */
-    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
-    if (colon_bad && p >= fend) p = fend - 1;
+    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (!colon_bad && p < fend && *p >= '0' && *p <= '9') {
+    if (p < fend && *p >= '0' && *p <= '9') {
       width = 0;
       while (p < fend && *p >= '0' && *p <= '9') {
         if (width < 1000000) width = width * 10 + (*p - '0');
         p++;
       }
     }
+    while (p < fend && *p == ':') { colon++; p++; }
+    /* CRuby takes one to three colons only right before `z`; any other
+       token with them is copied as written */
+    int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
+    if (colon_bad && p >= fend) p = fend - 1;
     /* the E / O locale modifiers select an alternative representation the C
-       locale does not have, so the unmodified directive is what they mean (#3705) */
-    while (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) p++;
+       locale does not have, so the unmodified directive is what they mean
+       (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
+       I m M S u U V w W y) the token is copied as written, as CRuby does */
+    if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
+      const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
+      p++;
+      if (!strchr(ok, *p)) colon_bad = 1;
+    }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
     if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
     char d = colon_bad ? 0 : *p;
@@ -1345,6 +1365,8 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
       } else {
         vl = strftime(val, sizeof val, "%Z", &tmv);
       }
+      /* (no zone name is no field at all: a width pads nothing, as CRuby) */
+      if (!vl) width = -1;
       break;
     case 'C': {
       int64_t yr = tm_year64;
@@ -2266,6 +2288,18 @@ const char *sp_time_mdump(const sp_Time *t) {
   sp_str_set_len(b, 8);
   sp_str_mark_binary(b);
   return b;
+}
+
+/* Time.local with its ten arguments: of the two times that a clock set back
+   shows, isdst asks for the earlier one, whatever the zone calls summer time.
+   It says nothing of a time that comes once. */
+sp_Time *sp_time_new_dst(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s, int isdst) {
+  sp_Time *t = sp_time_new(y, mo, d, h, mi, s);
+  if (!isdst) return t;
+  int64_t off = sp_time_local_offset((time_t)t->tv_sec), prev = sp_time_local_offset((time_t)(t->tv_sec - 10800));
+  int64_t back = prev - off;
+  if (back > 0 && back <= 10800 && sp_time_local_offset((time_t)(t->tv_sec - back)) == prev) t->tv_sec -= back;
+  return t;
 }
 /* Time._load: CRuby's time_mload over the 8 bytes. With the top bit clear
    the words are the seconds and microseconds of the epoch (the old form),

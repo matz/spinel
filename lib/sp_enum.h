@@ -78,8 +78,6 @@ typedef struct {
                                              Range (a Range of Strings counts no members without
                                              walking them), and what is built on such an
                                              Enumerator inherits it (sp_gc_alloc zero-fills) */
-  sp_bool size_own;                      /* a cycle over an object whose class defines size, which its
-                                             own is made of: #size is refused */
   sp_bool endless;                       /* an argless #cycle: the items are one round, and
                                              #next / #peek start over at their end, so the
                                              enumerator never stops (sp_gc_alloc zero-fills) */
@@ -113,6 +111,7 @@ typedef struct {
   sp_int walk_base;                      /* the index of walk_buf's first item: a walk stores
                                             the item it reads and the ones after it, so a
                                             long or endless source is not stored whole */
+  sp_bool walk_slots;                    /* a run of a method (find, include?): its fiber has the Thread#[] slots of the caller */
   sp_bool walk_done;                     /* the source has no more items */
   sp_bool walk_answered;                 /* a walk of this generator ran to its end: gen_result holds
                                             what the body answered (sp_enum_walk_result) */
@@ -359,7 +358,6 @@ sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
   if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
-  if (e && e->size_own) r->size_own = TRUE;
   return r;
 }
 

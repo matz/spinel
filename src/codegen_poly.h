@@ -93,6 +93,7 @@ typedef struct {
 void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s);
 /* Does a poly dispatch of `name` at call id answer a class value with
    Class's or Module's own method (the class-reflection arm)? */
+void emit_boxed_superclass(Compiler *c, int tv, int module_raises, Buf *b);
 int poly_class_reflect_arm(Compiler *c, int id, const char *name, int *cls_only);
 /* what a poly dispatch with arguments answers beside its user arms, and its
    keyword split and user candidates (poly_specials_n) */
@@ -168,7 +169,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
                         int tv, int tr, Buf *b);
 void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                             int tv, int tr, int blk_tmp0, Buf *b);
-int  emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
+int  emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const char *guard,
                                int tv, int tr, TyKind ret, int kwpos, int tblk, Buf *b);
 int  emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,

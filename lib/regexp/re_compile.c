@@ -300,7 +300,7 @@ compile_error(re_compiler *c, const char *msg)
 #define RE_KEEP_PENDING 0xffff
 
 static uint32_t
-emit(re_compiler *c, uint8_t op, uint8_t a, uint32_t offset)
+emit(re_compiler *c, uint8_t op, uint16_t a, uint32_t offset)
 {
   if (c->code_len >= RE_MAX_CODE_LEN) compile_error(c, "regexp too large");
   if (c->code_len >= c->code_capa) {
@@ -411,7 +411,7 @@ insert_insts(re_compiler *c, uint32_t pos, uint32_t count, uint32_t fixup_from)
    `fixup_from` onwards; see insert_insts(). */
 static void
 insert_inst_from(re_compiler *c, uint32_t pos, uint32_t fixup_from,
-                 uint8_t op, uint8_t a, uint32_t offset)
+                 uint8_t op, uint16_t a, uint32_t offset)
 {
   insert_insts(c, pos, 1, fixup_from);
   c->pat->code[pos].op = op;
@@ -421,7 +421,7 @@ insert_inst_from(re_compiler *c, uint32_t pos, uint32_t fixup_from,
 
 /* Insert one instruction at position `pos`; see insert_insts(). */
 static void
-insert_inst(re_compiler *c, uint32_t pos, uint8_t op, uint8_t a, uint32_t offset)
+insert_inst(re_compiler *c, uint32_t pos, uint8_t op, uint16_t a, uint32_t offset)
 {
   insert_inst_from(c, pos, pos + 1, op, a, offset);
 }
@@ -1649,7 +1649,7 @@ class_add_posix_idx(re_compiler *c, re_charclass *cc, re_charclass *ascii_set,
 /* Room for the longest name looked up, once normalized. */
 #define RE_PROP_NAME_MAX 24
 
-enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT };
+enum { RE_PROP_NONE, RE_PROP_POSIX, RE_PROP_GC, RE_PROP_EMOJI, RE_PROP_RANGE, RE_PROP_SCRIPT, RE_PROP_XID };
 
 #ifdef RE_UNICODE_CTYPE
 /* Look up `norm` in a flat NUL-separated string table (terminated by an empty
@@ -1715,6 +1715,40 @@ prop_gc_mask(const char *code, size_t n)
 }
 #endif
 
+#ifdef RE_UNICODE_CTYPE
+/* XID_Start and XID_Continue are the categories below, plus `add` and less
+   `del` (Unicode 17.0.0 DerivedCoreProperties). Both lists ascend. */
+typedef struct { uint32_t lo, hi; } prop_span;
+static const prop_span xid_start_add[] = {
+  {0x1885, 0x1886}, {0x2118, 0x2118}, {0x212E, 0x212E}
+};
+static const prop_span xid_start_del[] = {
+  {0x037A, 0x037A}, {0x0E33, 0x0E33}, {0x0EB3, 0x0EB3}, {0x2E2F, 0x2E2F},
+  {0xFC5E, 0xFC63}, {0xFDFA, 0xFDFB}, {0xFE70, 0xFE70}, {0xFE72, 0xFE72},
+  {0xFE74, 0xFE74}, {0xFE76, 0xFE76}, {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A},
+  {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}, {0xFF9E, 0xFF9F}
+};
+static const prop_span xid_continue_add[] = {
+  {0x00B7, 0x00B7}, {0x0387, 0x0387}, {0x1369, 0x1371}, {0x19DA, 0x19DA},
+  {0x200C, 0x200D}, {0x2118, 0x2118}, {0x212E, 0x212E}, {0x30FB, 0x30FB},
+  {0xFF65, 0xFF65}
+};
+static const prop_span xid_continue_del[] = {
+  {0x037A, 0x037A}, {0x2E2F, 0x2E2F}, {0xFC5E, 0xFC63}, {0xFDFA, 0xFDFB},
+  {0xFE70, 0xFE70}, {0xFE72, 0xFE72}, {0xFE74, 0xFE74}, {0xFE76, 0xFE76},
+  {0xFE78, 0xFE78}, {0xFE7A, 0xFE7A}, {0xFE7C, 0xFE7C}, {0xFE7E, 0xFE7E}
+};
+#define PROP_SPANS(a) a, (sizeof(a) / sizeof((a)[0]))
+static const struct {
+  const char *gc;        /* two letters a category, or one for its group */
+  const prop_span *add; size_t num_add;
+  const prop_span *del; size_t num_del;
+} prop_xid[] = {
+  { "L Nl", PROP_SPANS(xid_start_add), PROP_SPANS(xid_start_del) },
+  { "L NlMnMcNdPc", PROP_SPANS(xid_continue_add), PROP_SPANS(xid_continue_del) },
+};
+#endif
+
 /* What the property `name` is: CRuby reads one without regard to case or to
    '_', '-' and ' ', and so does this. For a category the members are `*want`
    as a mask of the categories it holds, a letter standing for every category
@@ -1751,6 +1785,10 @@ prop_lookup(const char *name, size_t len, uint32_t *want)
   if (idx >= 0) {
     *want = prop_gc_long_masks[idx];
     return RE_PROP_GC;
+  }
+  if (strcmp(norm, "xidstart") == 0 || strcmp(norm, "xidcontinue") == 0) {
+    *want = norm[3] == 'c';
+    return RE_PROP_XID;
   }
   idx = prop_find_name(re_prop_emoji_names, norm);
   if (idx >= 0) {
@@ -1797,6 +1835,19 @@ class_add_span(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi)
   class_add_range(c, cc, lo, hi);
 }
 
+/* class_add_span() of lo to hi, leaving out the codepoints in `del` */
+static void
+class_add_span_but(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi,
+                   const prop_span *del, size_t num_del)
+{
+  for (size_t i = 0; i < num_del && lo <= hi; i++) {
+    if (del[i].hi < lo || del[i].lo > hi) continue;
+    if (del[i].lo > lo) class_add_span(c, cc, lo, del[i].lo - 1);
+    lo = del[i].hi + 1;
+  }
+  if (lo <= hi) class_add_span(c, cc, lo, hi);
+}
+
 /* Decode packed byte runs from re_prop.h or re_script.h and add the runs
    admitted by `want` to `cc`. Each run starts with one byte holding the value
    in its low `bits` bits and (when bits < 8) an inline length in the high bits;
@@ -1804,7 +1855,8 @@ class_add_span(re_compiler *c, re_charclass *cc, uint32_t lo, uint32_t hi)
    For RE_PROP_GC, values 30/31 encode alternating Lu/Ll and Ll/Lu runs. */
 static void
 class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
-                      size_t size, int bits, uint32_t want, int kind)
+                      size_t size, int bits, uint32_t want, int kind,
+                      const prop_span *del, size_t num_del)
 {
   const uint8_t *p = runs;
   const uint8_t *end = runs + size;
@@ -1831,7 +1883,7 @@ class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
     if (kind == RE_PROP_GC && v >= RE_PROP_GC_COUNT) {
       uint32_t pair = want & 3;
       if (pair == 3) {
-        class_add_span(c, cc, lo, hi);
+        class_add_span_but(c, cc, lo, hi, del, num_del);
       }
       else if (pair != 0) {
         uint32_t first = lo + (((pair >> (v - RE_PROP_GC_COUNT)) & 1) ? 0 : 1);
@@ -1844,7 +1896,7 @@ class_add_packed_runs(re_compiler *c, re_charclass *cc, const uint8_t *runs,
     mrb_bool hit = kind == RE_PROP_SCRIPT ? (v == want)
                  : kind == RE_PROP_EMOJI  ? ((v & want) != 0)
                                           : (((want >> v) & 1) != 0);
-    if (hit) class_add_span(c, cc, lo, hi);
+    if (hit) class_add_span_but(c, cc, lo, hi, del, num_del);
   }
 }
 #endif
@@ -1902,18 +1954,30 @@ class_add_property(re_compiler *c, uint16_t id, re_charclass *ascii_set,
     re_charclass *set = &c->pat->classes[tmp];
     if (kind == RE_PROP_GC) {
       class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
-                            RE_PROP_GC_BITS, want, RE_PROP_GC);
+                            RE_PROP_GC_BITS, want, RE_PROP_GC, NULL, 0);
+    }
+    else if (kind == RE_PROP_XID) {
+      uint32_t mask = 0;
+      for (const char *gc = prop_xid[want].gc; *gc; gc += 2) {
+        mask |= prop_gc_mask(gc, gc[1] == ' ' ? 1 : 2);
+      }
+      class_add_packed_runs(c, set, re_prop_gc_runs, RE_PROP_GC_RUN_SIZE,
+                            RE_PROP_GC_BITS, mask, RE_PROP_GC,
+                            prop_xid[want].del, prop_xid[want].num_del);
+      for (size_t i = 0; i < prop_xid[want].num_add; i++) {
+        class_add_span(c, set, prop_xid[want].add[i].lo, prop_xid[want].add[i].hi);
+      }
     }
     else if (kind == RE_PROP_RANGE) {
       class_add_range(c, set, 0x1F1E6, 0x1F1FF);
     }
     else if (kind == RE_PROP_SCRIPT) {
       class_add_packed_runs(c, set, re_script_runs, RE_SCRIPT_RUN_SIZE,
-                            RE_SCRIPT_BITS, want, RE_PROP_SCRIPT);
+                            RE_SCRIPT_BITS, want, RE_PROP_SCRIPT, NULL, 0);
     }
     else {
       class_add_packed_runs(c, set, re_prop_emoji_runs, RE_PROP_EMOJI_RUN_SIZE,
-                            RE_PROP_EMOJI_BITS, want, RE_PROP_EMOJI);
+                            RE_PROP_EMOJI_BITS, want, RE_PROP_EMOJI, NULL, 0);
     }
     if (neg) {
       class_complement(c, set);
@@ -2797,7 +2861,7 @@ fixed_len_walk(re_compiler *c, uint32_t start, uint32_t end, int *chars_out,
          distinct groups nest no deeper than there are groups, so a walk
          past that is going round a cycle, which no fixed length fits --
          CRuby refuses recursion in a lookbehind the same way. */
-      if (depth > RE_MAX_CAPTURES) goto fail;
+      if (depth > RE_MAX_CALL_GROUPS) goto fail;
       uint32_t body = inst.offset;
       uint32_t close = body;
       while (close < c->code_len &&
@@ -3515,11 +3579,11 @@ emit_fold_run(re_compiler *c)
    wait for the definitions still to come, or a number past the groups open so
    far, which CRuby takes when the pattern goes on to open enough. The
    RE_CALL emitted for one carries RE_CALL_PENDING in `a` and this record's
-   index in `offset` until resolve_calls() rewrites it; RE_MAX_CAPTURES is 32,
-   so no resolved group ever wears the sentinel. What the record points into
+   index in `offset` until resolve_calls() rewrites it; a called group is below
+   RE_MAX_CALL_GROUPS, so no resolved group ever wears the sentinel. What the record points into
    is c->src, which outlives the parse, so a name is an offset and a length
    rather than a copy. */
-#define RE_CALL_PENDING 255
+#define RE_CALL_PENDING UINT16_MAX
 
 enum re_pending_kind {
   RE_PENDING_NAME,  /* resolved against the named-capture table */
@@ -3719,7 +3783,9 @@ parse_group_ref(re_compiler *c, uint32_t *set)
           memcmp(c->pat->named_captures[i].name, name, name_len) == 0) {
         uint16_t g = c->pat->named_captures[i].group;
         if (group < 0) group = g;
-        if (set) *set |= (uint32_t)1 << g;
+        else if (set && (group >= RE_MAX_CALL_GROUPS || g >= RE_MAX_CALL_GROUPS))
+          compile_error(c, "too many capture groups for a backreference to a name of several groups");
+        if (set && g < RE_MAX_CALL_GROUPS) *set |= (uint32_t)1 << g;
       }
     }
     if (group < 1) {
@@ -4037,7 +4103,7 @@ open_group(re_compiler *c, uint32_t begin, uint32_t outer_atom_start)
       }
       next_char(c);  /* skip the ')' closing the condition */
 
-      uint32_t head = emit(c, RE_COND, (uint8_t)group, 0);
+      uint32_t head = emit(c, RE_COND, (uint16_t)group, 0);
       re_level *lv = open_level(c, RE_LEVEL_COND, begin, outer_atom_start);
       lv->head = head;
       return;
@@ -4123,22 +4189,22 @@ open_group(re_compiler *c, uint32_t begin, uint32_t outer_atom_start)
 static void
 emit_multi_backref(re_compiler *c, uint32_t set, uint8_t fold)
 {
-  uint32_t taken[RE_MAX_CAPTURES];  /* the arms' jumps to the join point */
+  uint32_t taken[RE_MAX_CALL_GROUPS];  /* the arms' jumps to the join point */
   uint32_t num_taken = 0;
   uint16_t cut = next_cut(c);
 
   emit(c, RE_ATOMIC, 0, cut);
-  for (int g = RE_MAX_CAPTURES - 1; g > 0; g--) {
+  for (int g = RE_MAX_CALL_GROUPS - 1; g > 0; g--) {
     if (!((set >> g) & 1)) continue;
     set &= ~((uint32_t)1 << g);
     if (set == 0) {
       /* The last arm: nothing follows it to fall through to, so it fails
          the reference itself rather than forking first. */
-      emit(c, RE_BACKREF, (uint8_t)g, fold);
+      emit(c, RE_BACKREF, (uint16_t)g, fold);
       break;
     }
     uint32_t fork = emit(c, RE_SPLIT, 0, 0);
-    emit(c, RE_BACKREF, (uint8_t)g, fold);
+    emit(c, RE_BACKREF, (uint16_t)g, fold);
     taken[num_taken++] = emit(c, RE_JMP, 0, 0);
     patch(c, fork, (uint32_t)c->code_len);
   }
@@ -4202,14 +4268,22 @@ compile_atom(re_compiler *c)
         if (num <= UINT16_MAX) num = num * 10 + (uint32_t)(*q - '0');
         q++;
       }
-      if (num <= 9 || num <= c->num_groups) {
+      if (num >= 200 && num <= c->num_groups && num <= RE_MAX_ESCAPE_BACKREF) {
+        /* CRuby reads the escapes of bytes before those of groups: three
+           octal digits past \177 are one, and no character in UTF-8. */
+        uint32_t oct = 0;
+        for (const char *o = c->p; o < c->p + 3 && *o <= '7'; o++) oct = oct * 8 + (uint32_t)(*o - '0');
+        if (oct > 0xff) compile_error(c, "invalid escape code");
+        if (oct > 0x7f) compile_error(c, "invalid multibyte escape");
+      }
+      if (num <= 9 || (num <= c->num_groups && num <= RE_MAX_ESCAPE_BACKREF)) {
         if (c->dont_capture) {
           compile_error(c, "numbered backref/call is not allowed. (use name)");
         }
         /* Not dont_capture, so every group counted captures and num is
            within RE_MAX_CAPTURES. */
         c->p = q;
-        emit(c, RE_BACKREF, (uint8_t)num, (c->flags & RE_FLAG_IGNORECASE) ? 1 : 0);
+        emit(c, RE_BACKREF, (uint16_t)num, (c->flags & RE_FLAG_IGNORECASE) ? 1 : 0);
         c->has_backref = TRUE;
         if (num > c->max_backref) c->max_backref = (uint16_t)num;
       }
@@ -4272,7 +4346,7 @@ compile_atom(re_compiler *c)
         emit_multi_backref(c, set, fold);
       }
       else {
-        emit(c, RE_BACKREF, (uint8_t)group, fold);
+        emit(c, RE_BACKREF, (uint16_t)group, fold);
       }
       c->has_backref = TRUE;
     }
@@ -4405,7 +4479,7 @@ compile_atom(re_compiler *c)
         }
         else {
           /* group 0, or a group already open: 32 at most, so it fits `a` */
-          emit(c, RE_CALL, (uint8_t)group, 0);
+          emit(c, RE_CALL, (uint16_t)group, 0);
         }
         c->has_call = TRUE;
         c->needs_backtrack = TRUE;  /* the Pike VM has no call stack */
@@ -4834,11 +4908,16 @@ compile_quantifiers(re_compiler *c, uint32_t begin, uint32_t start)
         patch(c, split_pos, c->code_len);
       }
       else {
+        /* Each split leaves for the end of the repeat, as in (?:x(?:x)?)?.
+           One that went on to the next copy would give the backtracking
+           engine each choice of k copies out of max as a path of its own. */
+        uint32_t copies = c->code_len;
         for (int i = lo; i < max; i++) {
-          uint32_t split_pos = emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
+          emit(c, nongreedy ? RE_SPLITNG : RE_SPLIT, 0, 0);
           emit_atom_copy(c, start, atom_size);
-          patch(c, split_pos, c->code_len);
         }
+        for (int i = lo; i < max; i++)
+          patch(c, copies + (uint32_t)(i - lo) * (atom_size + 1), c->code_len);
       }
       if (wrap_optional) {
         /* Make the whole {1,m}/{1,} body skippable so it matches zero times. */
@@ -6349,9 +6428,9 @@ call_closure(uint32_t *adj)
 {
   for (;;) {
     mrb_bool changed = FALSE;
-    for (int k = 0; k < RE_MAX_CAPTURES; k++) {
+    for (int k = 0; k < RE_MAX_CALL_GROUPS; k++) {
       uint32_t reach = adj[k];
-      for (int m = 0; m < RE_MAX_CAPTURES; m++) {
+      for (int m = 0; m < RE_MAX_CALL_GROUPS; m++) {
         if ((adj[k] >> m) & 1) reach |= adj[m];
       }
       if (reach != adj[k]) { adj[k] = reach; changed = TRUE; }
@@ -6379,7 +6458,7 @@ never_ending_check(re_compiler *c, uint32_t called, const uint32_t *entry)
 {
   uint32_t code_len = c->code_len;
   const re_inst *code = c->pat->code;
-  uint32_t eps[RE_MAX_CAPTURES];   /* calls reached consuming nothing */
+  uint32_t eps[RE_MAX_CALL_GROUPS];   /* calls reached consuming nothing */
   uint32_t mark = 0;
   mrb_bool bad = FALSE;
 
@@ -6398,7 +6477,7 @@ never_ending_check(re_compiler *c, uint32_t called, const uint32_t *entry)
   uint32_t eps_done = 0;
   for (;;) {
     uint32_t before = eps_done;
-    for (int k = 0; k < RE_MAX_CAPTURES; k++) {
+    for (int k = 0; k < RE_MAX_CALL_GROUPS; k++) {
       if (!((called >> k) & 1) || ((eps_done >> k) & 1)) continue;
       mrb_bool done;
       call_walk(code, code_len, entry[k], seen, ++mark, stack,
@@ -6409,14 +6488,14 @@ never_ending_check(re_compiler *c, uint32_t called, const uint32_t *entry)
   }
 
   memset(eps, 0, sizeof(eps));
-  for (int k = 0; k < RE_MAX_CAPTURES; k++) {
+  for (int k = 0; k < RE_MAX_CALL_GROUPS; k++) {
     if (!((called >> k) & 1)) continue;
     eps[k] = call_walk(code, code_len, entry[k], seen, ++mark, stack,
                        TRUE, TRUE, 0, eps_done, (uint16_t)k, NULL);
   }
   call_closure(eps);
 
-  for (int k = 0; !bad && k < RE_MAX_CAPTURES; k++) {
+  for (int k = 0; !bad && k < RE_MAX_CALL_GROUPS; k++) {
     if (((called >> k) & 1) && ((eps[k] >> k) & 1)) bad = TRUE;
   }
 
@@ -6432,7 +6511,7 @@ never_ending_check(re_compiler *c, uint32_t called, const uint32_t *entry)
     uint32_t ends = 0;
     for (;;) {
       uint32_t before = ends;
-      for (int k = 0; k < RE_MAX_CAPTURES; k++) {
+      for (int k = 0; k < RE_MAX_CALL_GROUPS; k++) {
         if (!((called >> k) & 1) || ((ends >> k) & 1)) continue;
         mrb_bool escapes;
         call_walk(code, code_len, entry[k], seen, ++mark, stack,
@@ -6477,7 +6556,7 @@ resolve_calls(re_compiler *c)
 {
   re_pending_call *pend = c->num_pending
     ? (re_pending_call*)RSTRING_PTR(c->pending_calls) : NULL;
-  uint32_t entry[RE_MAX_CAPTURES];
+  uint32_t entry[RE_MAX_CALL_GROUPS];
   uint32_t called = 0;
   uint32_t parsed_len = c->code_len;
 
@@ -6488,7 +6567,7 @@ resolve_calls(re_compiler *c)
      the call is reachable, a name two groups carry is refused where the
      call reads it, as CRuby refuses it, and a number past the groups open
      at the call is checked against the count the finished pattern reached.
-     Every group number here is under RE_MAX_CAPTURES: the numeric forms are
+     Every group number here is under RE_MAX_CALL_GROUPS: the numeric forms are
      refused in a pattern that demotes plain groups, so the count they were
      checked against is the capture count. */
   for (uint16_t i = 0; i < c->num_pending; i++) {
@@ -6524,12 +6603,13 @@ resolve_calls(re_compiler *c)
   for (uint32_t pc = 0; pc < parsed_len; pc++) {
     re_inst *in = &c->pat->code[pc];
     if (in->op != RE_CALL || in->a != RE_CALL_PENDING) continue;
-    in->a = (uint8_t)pend[in->offset].resolved;
+    in->a = (uint16_t)pend[in->offset].resolved;
     in->offset = 0;
   }
 
   for (uint32_t pc = 0; pc < parsed_len; pc++) {
     if (c->pat->code[pc].op == RE_CALL) {
+      if (c->pat->code[pc].a >= RE_MAX_CALL_GROUPS) compile_error(c, "too many capture groups for a \\g call");
       called |= (uint32_t)1 << c->pat->code[pc].a;
     }
   }
@@ -6568,7 +6648,7 @@ resolve_calls(re_compiler *c)
       c->pat->code[pc].a = 0;
       c->pat->code[pc].offset = (uint32_t)tramp;
       c->pat->code[close].op = RE_RETURN;
-      c->pat->code[close].a = (uint8_t)k;
+      c->pat->code[close].a = (uint16_t)k;
       c->pat->code[close].offset = 0;
       if (entry[k] == 0) entry[k] = pc + 1;  /* never 0: pc 0 is group 0's open */
     }
@@ -6674,6 +6754,7 @@ mrb_re_compile(mrb_state *mrb, mrb_regexp_pattern *pat,
       if (pat->code[i].op == RE_SAVE && pat->code[i].offset == RE_KEEP_PENDING)
         pat->code[i].offset = (uint16_t)(c.num_captures * 2);
     }
+    if (c.num_captures >= RE_MAX_CAPTURES - 1) compile_error(&c, "too many capture groups are specified");
     pat->keep_slot = (uint16_t)(c.num_captures * 2);
   }
 

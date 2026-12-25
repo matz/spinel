@@ -1,0 +1,61 @@
+5
+"hello"
+#<Encoding:BINARY (ASCII-8BIT)>
+#<Addrinfo: empty-sockaddr SOCK_STREAM>
+Integer
+true
+0
+true
+""
+"he"
+"llo"
+"llo"
+:wait_readable
+nil
+3
+negative: ArgumentError: negative string size (or size too big)
+wide flags: RangeError: integer 1099511627776 too big to convert to 'int'
+nil flags: TypeError: no implicit conversion from nil to integer
+length: TypeError: no implicit conversion of String into Integer
+count: ArgumentError: wrong number of arguments (given 4, expected 0..3)
+no message: ArgumentError: wrong number of arguments (given 0, expected 1+)
+symbol: TypeError: no implicit conversion of Symbol into String
+destination: TypeError: no implicit conversion of Integer into String
+nil send flags: 3
+"abc"
+empty: IO::EAGAINWaitReadable: Resource temporarily unavailable - recvmsg(2) would block
+IO::EAGAINWaitReadable
+full: IO::EAGAINWaitWritable: Resource temporarily unavailable - sendmsg(2) would block
+:wait_writable
+2
+"ok"
+buffered: IOError: recvmsg for buffered IO
+nil
+nil
+no peer: Errno::EPIPE: Broken pipe - sendmsg(2)
+closed recvmsg: IOError: closed stream
+closed sendmsg: IOError: closed stream
+9000
+true
+Addrinfo
+"127.0.0.1"
+true
+0
+"#<Addrinfo: 127.0.0.1:port UDP>"
+"cut"
+true
+:wait_readable
+""
+"peek"
+"peek"
+9
+"connected"
+5
+"boxed"
+no destination
+[0, 1, 2, "late"]
+3000000
+IOError: stream closed in another thread
+IO::TimeoutError
+IO::TimeoutError
+[true, true]

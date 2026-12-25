@@ -447,7 +447,7 @@ static sp_RbVal fx_spawn_opts_keys(sp_RbVal opts) {
 }
 
 /* The options array of sp_process_spawn: [in, out, err, pgroup,
-   rlimit_cpu, rlimit_as, chdir, owned, env]. opts is the options Hash or
+   rlimit_cpu, rlimit_as, chdir, owned, env, unsetenv_others]. opts is the options Hash or
    nil, env the environment Hash or nil. */
 static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
   SP_GC_ROOT_RBVAL(opts);
@@ -475,7 +475,26 @@ static sp_PolyArray *fx_spawn_opts(sp_RbVal opts, sp_RbVal env) {
   }
   sp_PolyArray_push(a, sp_box_int((owned[0] >= 0) | ((owned[1] >= 0) << 1) | ((owned[2] >= 0) << 2)));
   sp_PolyArray_push(a, env);
+  sp_PolyArray_push(a, opts.tag != SP_TAG_NIL ? fx_opt_get(opts, "unsetenv_others") : sp_box_nil());
   return a;
+}
+
+/* The ArgumentError of CRuby for a key that is no option of spawn, or of system, which has exception: too. */
+static void fx_spawn_opts_known(sp_RbVal opts, int system) {
+  static const char *const known[] = { "in", "out", "err", "pgroup", "chdir", "close_others", "unsetenv_others", "umask",
+                                       "rlimit_core", "rlimit_cpu", "rlimit_as", "rlimit_data", "rlimit_fsize",
+                                       "rlimit_memlock", "rlimit_nofile", "rlimit_nproc", "rlimit_rss", "rlimit_stack", NULL };
+  for (sp_int j = 0, n = opts.tag == SP_TAG_NIL ? 0 : sp_poly_length(opts); j < n; j++) {
+    sp_RbVal key, value;
+    sp_poly_hash_pair(opts, j, &key, &value);
+    if (fx_is_string(key)) sp_raise_cls("ArgumentError", "wrong exec option");
+    if (key.tag != SP_TAG_SYM) continue;
+    const char *k = sp_sym_to_s((sp_sym)key.v.i);
+    if (system && !strcmp(k, "exception")) continue;
+    int i = 0;
+    while (known[i] && strcmp(k, known[i])) i++;
+    if (!known[i]) sp_raise_cls("ArgumentError", sp_sprintf("wrong exec option symbol: %s", k));
+  }
 }
 
 /* spawn(env, cmd, *args, opts): the pid of the child. A leading Hash is
@@ -533,6 +552,7 @@ static sp_RbVal fx_system(int argc, sp_RbVal *argv) {
   SP_GC_SAVE();
   int raise_on = 0;
   if (fx_opts_hash(argc, argv)) {
+    fx_spawn_opts_known(argv[argc - 1], 1);
     sp_RbVal e = fx_opt_get(argv[argc - 1], "exception");
     raise_on = e.tag != SP_TAG_NIL && !(e.tag == SP_TAG_BOOL && !e.v.i);
   }
@@ -861,21 +881,19 @@ static sp_RbVal fx_past_std(sp_RbVal opts) {
 }
 
 /* Puts the redirections past 2 of opts in slot 10 of the options array o
-   of fx_spawn_opts, which has slots 0 to 8: slot 9 (unsetenv_others) stays
-   nil. */
+   of fx_spawn_opts, which has slots 0 to 9. */
 static void fx_past_std_slot(sp_PolyArray *o, sp_RbVal opts) {
   if (opts.tag == SP_TAG_NIL) return;
   sp_RbVal x = fx_past_std(opts);
   SP_GC_ROOT_RBVAL(x);
   if (x.tag == SP_TAG_NIL) return;
-  while (o->len < 10) sp_PolyArray_push(o, sp_box_nil());
   sp_PolyArray_push(o, x);
 }
 
 
 /* The keys of an exec's options Hash: the ones of spawn that the runtime
    reads (in, out, err, their groups, pgroup, rlimit_cpu, rlimit_as, chdir,
-   and the ones every spawn ignores, close_others and unsetenv_others), and
+   unsetenv_others, and the one every spawn ignores, close_others), and
    a descriptor past 2 sent to an IO, a number, a file (a path, or an Array
    of path, mode and permission) or :close, which fx_past_std reads. Another
    key, or another value for such a descriptor (one of a descriptor of the
@@ -928,7 +946,11 @@ static void fx_exec_opts_check(sp_RbVal opts, const char *call) {
 
 static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   if (FX_IS("fork") && argc == 0) { *out = fx_fork(NULL); return 1; }
-  if (FX_IS("spawn")) { *out = sp_box_int(fx_spawn(argc, argv)); return 1; }
+  if (FX_IS("spawn")) {
+    if (fx_opts_hash(argc, argv)) fx_spawn_opts_known(argv[argc - 1], 0);
+    *out = sp_box_int(fx_spawn(argc, argv));
+    return 1;
+  }
   if (FX_IS("system")) { *out = fx_system(argc, argv); return 1; }
   if (FX_IS("`") && argc == 1) {
     const char *cmd = sp_poly_arg_str_chk(argv[0]), *s;
@@ -947,6 +969,7 @@ static int fx_process_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVa
     if (fx_opts_hash(argc, argv)) opts = argv[--argc];
     if (argc >= 1 && fx_is_hash(argv[0])) { env = argv[0]; argv++; argc--; }
     if (argc < 1) sp_raise_cls("ArgumentError", "wrong number of arguments (given 0, expected 1+)");
+    fx_spawn_opts_known(opts, 0);
     if (opts.tag != SP_TAG_NIL) fx_exec_opts_check(opts, "exec");
     sp_PolyArray *args = sp_PolyArray_new();
     SP_GC_ROOT(args);
@@ -1086,6 +1109,17 @@ static int fx_gc_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out) {
   return 0;
 }
 
+static int fx_filetest_has(const char *name) {
+  static const char *const names[] = {
+    "exist?", "file?", "directory?", "symlink?", "readable?", "writable?", "executable?", "readable_real?",
+    "writable_real?", "executable_real?", "world_readable?", "world_writable?", "size", "size?", "zero?", "empty?",
+    "identical?", "pipe?", "socket?", "chardev?", "blockdev?", "setuid?", "setgid?", "sticky?", "owned?",
+    "grpowned?", NULL };
+  for (int i = 0; names[i]; i++)
+    if (FX_IS(names[i])) return 1;
+  return 0;
+}
+
 /* respond_to? on Process or GC: the functions above. */
 static int fx_process_responds(sp_RbVal r, const char *name) {
   static const char *const process[] = { "pid", "ppid", "uid", "gid", "euid", "egid", "getpgrp", "times", "groups",
@@ -1098,6 +1132,7 @@ static int fx_process_responds(sp_RbVal r, const char *name) {
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0 || !k->is_module) return 0;
   if (!strcmp(k->name, "Marshal")) return fx_marshal_responds(name);
+  if (!strcmp(k->name, "FileTest")) return fx_filetest_has(name);
   const char *const *names = !strcmp(k->name, "Process") ? process : !strcmp(k->name, "GC") ? gc : NULL;
   for (int i = 0; names && names[i]; i++)
     if (FX_IS(names[i])) return 1;
@@ -1180,6 +1215,11 @@ static int fx_process_class(const FxClass *k, const char *name, int argc, sp_RbV
   if (!strcmp(k->name, "GC")) return fx_gc_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Math")) return fx_math_fn(name, argc, argv, out);
   if (!strcmp(k->name, "Marshal")) return fx_marshal_fn(name, argc, argv, out);
+  /* FileTest's functions are File's of the same name */
+  if (!strcmp(k->name, "FileTest") && fx_filetest_has(name)) {
+    *out = fx_send(fx_class_box(fx_builtin("File")), name, argc, argv);
+    return 1;
+  }
   /* Signal.trap(sig, handler): the block form is in fx_class_core */
   if (!strcmp(k->name, "Signal") && FX_IS("trap")) {
     *out = fx_trap(argc, argv, NULL);

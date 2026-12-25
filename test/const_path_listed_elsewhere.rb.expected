@@ -1,0 +1,7 @@
+uninitialized constant Base::X
+:own
+10
+"a"
+nil
+:top
+uninitialized constant B::Y

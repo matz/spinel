@@ -355,6 +355,22 @@ static int fx_file_fn(const char *name, int argc, sp_RbVal *argv, sp_RbVal *out)
     else *out = sp_box_bool(n == 0);
     return 1;
   }
+  /* the predicates of the mode and the owner: a runtime function each */
+  static const struct { const char *name; sp_bool (*fn)(const char *); } by_path[] = {
+    { "setuid?", sp_file_setuid }, { "setgid?", sp_file_setgid }, { "sticky?", sp_file_sticky },
+    { "owned?", sp_file_owned }, { "grpowned?", sp_file_grpowned }, { "readable_real?", sp_file_readable_real },
+    { "writable_real?", sp_file_writable_real }, { "executable_real?", sp_file_executable_real } };
+  for (size_t i = 0; argc == 1 && i < sizeof by_path / sizeof *by_path; i++) {
+    if (!FX_IS(by_path[i].name)) continue;
+    *out = sp_box_bool(by_path[i].fn(sp_poly_arg_path(argv[0])));
+    return 1;
+  }
+  if (argc == 1 && (FX_IS("world_readable?") || FX_IS("world_writable?"))) {
+    const char *path = sp_poly_arg_path(argv[0]);
+    sp_oint bits = FX_IS("world_readable?") ? sp_file_world_readable(path) : sp_file_world_writable(path);
+    *out = sp_box_oint(bits);
+    return 1;
+  }
   static const char *const one[] = { "exist?", "directory?", "file?", "symlink?", "size", "basename", "dirname",
                                      "extname", "readable?", "writable?", "executable?", "mtime", "atime", "ctime",
                                      "path", "stat", "lstat", "ftype", "chardev?", "blockdev?", "pipe?", "socket?",
@@ -1420,6 +1436,15 @@ static int fx_file_class(const FxClass *k, const char *name, int argc, sp_RbVal 
   if (!blk && FX_IS("foreach") && fx_file_foreach_enum(k, argc, argv, out)) return 1;
   if (k->cls_id >= 0) return 0;
   if (!strcmp(k->name, "Dir")) return fx_dir_class(name, argc, argv, blk, out);
+  /* File::Stat.new(path) is File.stat(path) */
+  if (!strcmp(k->name, "File::Stat")) {
+    if (!FX_IS("new")) return 0;
+    if (argc != 1) fx_arity_error(argc, 1, 0, 0);
+    const char *path = sp_poly_arg_path(argv[0]);
+    SP_GC_ROOT_STR(path);
+    *out = sp_box_obj(sp_file_stat_handle(path), SP_BUILTIN_IO);
+    return 1;
+  }
   /* File inherits IO's try_convert */
   if (!strcmp(k->name, "File") && FX_IS("try_convert")) return fx_try_convert_call(argc, argv, "to_io", "IO", fx_is_io_conv, out);
   if (!strcmp(k->name, "IO")) {
@@ -1526,7 +1551,9 @@ static int fx_file_responds(sp_RbVal r, const char *name) {
                                        "socket?", "size", "size?", "zero?", "empty?", "basename", "dirname",
                                        "extname", "readable?", "writable?", "executable?", "mtime", "atime",
                                        "ctime", "path", "stat", "lstat", "expand_path", "absolute_path",
-                                       "absolute_path?", "pipe", "select", "copy_stream", NULL };
+                                       "absolute_path?", "pipe", "select", "copy_stream", "setuid?", "setgid?", "sticky?", "owned?",
+                                       "grpowned?", "readable_real?", "writable_real?", "executable_real?",
+                                       "world_readable?", "world_writable?", NULL };
   FxClass *k = fx_class_value(r);
   if (!k || k->cls_id >= 0) return 0;
   const char *const *list = !strcmp(k->name, "File") ? names : !strcmp(k->name, "Dir") ? fx_dir_names : NULL;

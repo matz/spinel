@@ -1321,7 +1321,9 @@ sp_int sp_IOBuffer_read_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int of
       if (got) return (sp_int)got;   /* else another reader took them first */
     }
   }
+  (void)sp_io_enter(f);
   size_t pend = sp_io_pending(f);
+  sp_io_leave(f);
   if (pend > 0) {
     size_t want = (size_t)length < pend ? (size_t)length : pend;
     return (sp_int)sp_io_fread(f, at, want);
@@ -1329,7 +1331,9 @@ sp_int sp_IOBuffer_read_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int of
   sp_io_wait_readable(f);
   at = iob_io_span(b, &length, offset, 1);   /* the park can raise, never move a locked buffer */
   ssize_t n;
-  do { n = SP_SIG_BLOCKING(read(fileno(f->fp), at, (size_t)length)); } while (n < 0 && errno == EINTR);
+  int fd = fileno(sp_io_enter(f));
+  do { n = SP_SIG_BLOCKING(read(fd, at, (size_t)length)); } while (n < 0 && errno == EINTR);
+  sp_io_leave(f);
   return n < 0 ? -(sp_int)errno : (sp_int)n;
 }
 sp_int sp_IOBuffer_write_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int offset) {
@@ -1338,10 +1342,12 @@ sp_int sp_IOBuffer_write_io(sp_IOBuffer *b, sp_RbVal io, sp_int length, sp_int o
   uint8_t *at = iob_io_span(b, &length, offset, 0);
   if (length == 0) return 0;
   /* a buffered write still in stdio would land after this one */
-  if (fflush(f->fp) != 0) return -(sp_int)errno;
-  int fd = fileno(f->fp);
+  int r = fflush(sp_io_enter(f));
+  sp_io_leave(f);
+  if (r != 0) return -(sp_int)errno;
   for (;;) {
-    ssize_t n = write(fd, at, (size_t)length);
+    ssize_t n = write(fileno(sp_io_enter(f)), at, (size_t)length);
+    sp_io_leave(f);
     if (n >= 0) return (sp_int)n;
     if (errno == EINTR) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -1359,7 +1365,9 @@ sp_int sp_IOBuffer_pread_io(sp_IOBuffer *b, sp_RbVal io, sp_int from, sp_int len
   uint8_t *at = iob_io_span(b, &length, offset, 1);
   if (length == 0) return 0;
   ssize_t n;
-  do { n = pread(fileno(f->fp), at, (size_t)length, (off_t)from); } while (n < 0 && errno == EINTR);
+  int fd = fileno(sp_io_enter(f));
+  do { n = pread(fd, at, (size_t)length, (off_t)from); } while (n < 0 && errno == EINTR);
+  sp_io_leave(f);
   return n < 0 ? -(sp_int)errno : (sp_int)n;
 }
 sp_int sp_IOBuffer_pwrite_io(sp_IOBuffer *b, sp_RbVal io, sp_int from, sp_int length, sp_int offset) {
@@ -1368,9 +1376,10 @@ sp_int sp_IOBuffer_pwrite_io(sp_IOBuffer *b, sp_RbVal io, sp_int from, sp_int le
   if (from < 0) return -(sp_int)EINVAL;   /* the syscall's answer, as CRuby hands it on */
   uint8_t *at = iob_io_span(b, &length, offset, 0);
   if (length == 0) return 0;
-  if (fflush(f->fp) != 0) return -(sp_int)errno;
-  ssize_t n;
-  do { n = pwrite(fileno(f->fp), at, (size_t)length, (off_t)from); } while (n < 0 && errno == EINTR);
+  FILE *fp = sp_io_enter(f);
+  ssize_t n = fflush(fp) != 0 ? -1 : 0;
+  if (n == 0) do { n = pwrite(fileno(fp), at, (size_t)length, (off_t)from); } while (n < 0 && errno == EINTR);
+  sp_io_leave(f);
   return n < 0 ? -(sp_int)errno : (sp_int)n;
 }
 
@@ -1384,27 +1393,30 @@ sp_IOBuffer *sp_IOBuffer_become_map(sp_IOBuffer *b, sp_RbVal io, sp_int size, sp
   SP_GC_ROOT(b); SP_GC_ROOT_RBVAL(io);
   sp_File *f = iob_io(io);
   if (offset < 0) iob_arg("Offset can't be negative!");
-  int fd = fileno(f->fp);
-  fflush(f->fp);
   if (size < 0) {
     struct stat st;
-    if (fstat(fd, &st) != 0) sp_raise_cls("SystemCallError", sp_sprintf("%s @ IO::Buffer.map", strerror(errno)));
+    int r = fstat(fileno(sp_io_enter(f)), &st);
+    sp_io_leave(f);
+    if (r != 0) sp_raise_cls("SystemCallError", sp_sprintf("%s @ IO::Buffer.map", strerror(errno)));
     size = (sp_int)st.st_size - offset;
     if (size < 0) size = 0;
   }
   uint32_t fl = (uint32_t)flags;
   int prot = (fl & SP_IOB_READONLY) ? PROT_READ : (PROT_READ | PROT_WRITE);
   int mflags = (fl & SP_IOB_PRIVATE) ? MAP_PRIVATE : MAP_SHARED;
+  FILE *fp = sp_io_enter(f);
+  fflush(fp);
   iob_release(b);
   b->source = NULL; b->off = 0;
   b->size = size;
   b->flags = SP_IOB_MAPPED | (fl & (SP_IOB_READONLY | SP_IOB_PRIVATE)) | ((fl & SP_IOB_PRIVATE) ? 0 : SP_IOB_SHARED);
-  if (size == 0) { b->data = NULL; return b; }
+  if (size == 0) { sp_io_leave(f); b->data = NULL; return b; }
   long ps = sysconf(_SC_PAGESIZE);
   if (ps <= 0) ps = 4096;
   off_t page = (off_t)(offset - offset % ps);
   size_t len = (size_t)(size + (offset - page));
-  void *m = mmap(NULL, len, prot, mflags, fd, page);
+  void *m = mmap(NULL, len, prot, mflags, fileno(fp), page);
+  sp_io_leave(f);
   if (m == MAP_FAILED) {
     int e = errno;
     b->size = 0; b->flags = 0;

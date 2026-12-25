@@ -445,7 +445,7 @@ module Enumerable
     end
   end
 
-  def rfind
+  def rfind(ifnone = nil)
     if block_given?
       # Only an Array reaches this walk, and it reads the array live at each
       # step, as the typed path's loop does: an element the block writes
@@ -453,16 +453,20 @@ module Enumerable
       # array the block shrinks is walked from its new end (CRuby's
       # rb_ary_rfind clamps the index the same way)
       found = nil
+      hit = false
       i = size
       while i > 0
         i -= 1
         x = self[i]
         if yield(x)
           found = x
+          hit = true
           break
         end
         i = size if i > size
       end
+      # (the ifnone callable answers when nothing matched, as find's does)
+      found = ifnone.call if !hit && !nil.equal?(ifnone)
       found
     else
       to_a.reverse.each
@@ -531,7 +535,8 @@ module Enumerable
         raise unless e.receiver.equal?(recv)
         nil
       end
-      Enumerator.new(size) do |y|
+      # (inspecting as the call, `#<Enumerator: recv:each_with_index>`)
+      __enum_as_call(Enumerator.new(size) do |y|
         j = 0
         recv.each do |x|
           y << [x, j]
@@ -539,7 +544,7 @@ module Enumerable
         end
         # (Enumerator#each answers what each_with_index answers: the receiver)
         recv
-      end
+      end, recv, :each_with_index)
     end
   end
 
@@ -575,19 +580,19 @@ module Enumerable
   # and drop_while stops dropping at the first element.
   def __take_while_enum
     recv = self
-    Enumerator.new do |y|
+    __enum_as_call(Enumerator.new do |y|
       kept = []
       recv.each do |v|
         break unless y.yield(v)
         kept << v
       end
       kept
-    end
+    end, recv, :take_while)
   end
 
   def __drop_while_enum
     recv = self
-    Enumerator.new do |y|
+    __enum_as_call(Enumerator.new do |y|
       rest = []
       skip = true
       recv.each do |v|
@@ -595,7 +600,7 @@ module Enumerable
         rest << v unless skip
       end
       rest
-    end
+    end, recv, :drop_while)
   end
 
   # inject and reduce are the same method under two names in CRuby (an

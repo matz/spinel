@@ -19,6 +19,7 @@ ids, arities, bridge = CextRecord.scan(<<~C)
   rb_eval_string("ENV['FLAG']");
 C
 check(ids == %w[@other Error split strip], "bridge literal IDs")
+check(CextRecord.scan("rb_class_new_instance_kw(2, args, klass, 1);")[2]["constructors"] == [2], "keyword constructor arity")
 check(arities == [1, 2], "vector/block-call arities")
 check(bridge == {"ivars" => %w[@flags @other @paths], "evals" => ["ENV['FLAG']"], "constant_reads" => true, "computed_ids" => false, "spread_sends" => false}, "bridge scan operations")
 check(CextRecord.scan("rb_funcall(obj, sp_cext_scanned_sym2id(name), 0);")[2]["computed_ids"], "SYM2ID marks computed IDs")

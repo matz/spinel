@@ -394,8 +394,10 @@ static int fx_exc_kernel(const char *name, int argc, sp_RbVal *argv, sp_RbVal *o
   sp_RbVal a = argv[0];
   if (fx_is_string(a)) {
     if (argc > 1) sp_raise_cls("TypeError", "exception class/object expected");
-    /* an empty message stays empty, and a NUL in it stays */
-    sp_raise_cls("RuntimeError", sp_exc_msg_given(sp_poly_recv_s(a, name)));
+    /* the message is the String itself, with its encoding */
+    a = fx_exc_new(fx_builtin("RuntimeError"), 1, argv, NULL);
+    if (L.ctl != FX_CTL_NONE) { *out = sp_box_nil(); return 1; }
+    fx_exc_raise_with(a, 1, argv, 0, 1);
   }
   int is_class = !fx_is_exc(a), made = 0;
   if (is_class) {

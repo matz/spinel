@@ -38,6 +38,7 @@ Dir.mktmpdir do |dir|
     try { FileUtils.cp(["a", "b"], "d") }
     p Dir.children("d").sort
 
+    File.umask(0022)   # the new file's mode is the source's less this
     try { FileUtils.cp("a", "c") }
     p File.stat("c").mode.to_s(8)
     File.utime(Time.at(5), Time.at(7), "a")

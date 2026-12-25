@@ -47,6 +47,9 @@ typedef struct {
   /* the program has a visibility edit by a name the run gives (dedit_vis_any): a call from outside may find the
      method closed where the edit ran */
   int vis_rt;
+  /* the program has an undef or a remove by a name the run gives (dedit_undef_any): an instance method may raise
+     NoMethodError at its entry, sp_dedit_check */
+  int undef_rt;
 } RF;
 
 static void rf_add_edge(RF *f, int from, int to) {
@@ -338,6 +341,7 @@ static int rf_check_user_target(RF *f, int from_scope, int id, int mi,
   if (mi < 0 || mi >= f->ns) return 1;
   if (f->uses_finalizers) return 1;
   const Scope *m = &c->scopes[mi];
+  if (f->undef_rt && !m->is_cmethod && m->class_id >= 0) return 1;
   if (!m->name || m->def_node < 0 || m->body < 0 || m->entry != ENTRY_NONE ||
       m->versioned || m->is_proc_form || m->is_lowered_yield ||
       m->is_ext_entry || m->is_ext_method || m->ret_rbs_cont ||
@@ -843,6 +847,7 @@ static void rf_collect_env(RF *f) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   f->vis_rt = dedit_vis_any(c);
+  f->undef_rt = dedit_undef_any(c);
   for (int s = 0; s < f->ns; s++) {
     Scope *sc = &c->scopes[s];
     if (!sc->name) continue;

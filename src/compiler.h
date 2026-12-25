@@ -1988,6 +1988,8 @@ typedef struct {
 
   CextStub *cext_stubs;
   int n_cext_stubs;
+  int cext_to_int_edits;   /* 1 Rational, 2 Complex: its to_int is changed in a form no call on it follows */
+  int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */

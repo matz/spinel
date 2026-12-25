@@ -483,6 +483,22 @@ void sp_cext_hash_empty(sp_RbVal hash) {
 sp_int sp_cext_object_to_int(sp_RbVal object) {
   return sp_poly_arg_int_obj(object);
 }
+/* a Rational or a Complex as its to_int answers, an Integer that fits the word
+   in it; any other value as it is */
+sp_RbVal sp_cext_integer_part(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return v;
+  if (v.cls_id == SP_BUILTIN_COMPLEX) {
+    sp_Complex c = *(sp_Complex *)v.v.p;
+    int exact = sp_complex_re_is_i(c) || sp_complex_re_is_r(c) || sp_complex_im_is_f(c) || sp_complex_im_f(c) != 0.0;
+    /* (a Float real part past the word is a Bignum) */
+    v = exact ? sp_box_int(sp_complex_to_int(c)) : sp_poly_truncate(sp_box_float(sp_complex_re_f(c)));
+  }
+  else if (v.cls_id == SP_BUILTIN_RATIONAL || v.cls_id == SP_BUILTIN_BIG_RATIONAL) v = sp_poly_truncate(v);
+  else return v;
+  if (v.tag == SP_TAG_BIGINT && sp_bigint_bit_length((sp_Bigint *)v.v.p) < (intptr_t)(sizeof(sp_int) * 8))
+    return sp_box_int(sp_bigint_to_int((sp_Bigint *)v.v.p));
+  return v;
+}
 /* CRuby's T_* number for a value: an extension data class instance is
    T_DATA, an instance of a program class that inherits from a builtin answers
    as that builtin, a Struct's or a Data's T_STRUCT. */

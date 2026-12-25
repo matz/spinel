@@ -33456,7 +33456,9 @@ static void emit_cext_runtime(Compiler *c, Buf *b) {
                  "sp_cext_class_lookup_fn = _sp_cext_class_lookup;\n"
                  "sp_cext_object_alloc_fn = _sp_cext_object_alloc;\n"
                  "sp_cext_data_class_fn = _sp_cext_data_class;\n"
-                 "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n}\n");
+                 "sp_cext_class_alloc_fn = _sp_cext_class_alloc;\n");
+    emit_cext_to_int_routes(c, b);
+    buf_puts(b, "}\n");
 }
 
 /* Runtime class table: cls_ids of every user exception subclass.

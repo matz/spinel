@@ -1536,6 +1536,9 @@ cli-opts-test: $(SPINEL) $(SPINEL_TIMEOUT)
 	printf 'require "optparse"\np require "rbconfig"\np require "rubygems"\nputs RbConfig::CONFIG["host_os"].empty?\n' > "$$tmp/rbc.rb"; \
 	$(SPINEL) --strict-require "$$tmp/rbc.rb" -o "$$tmp/rbc" >"$$tmp/rbc.out" 2>&1 && [ "$$("$$tmp/rbc" | tr '\n' ' ')" = "false false false " ] || \
 	  { echo "cli-opts-test: FAIL (--strict-require refused rbconfig or rubygems, which the parser splices; optparse requires rbconfig, #9441)"; sed -n 1,3p "$$tmp/rbc.out"; ok=0; }; \
+	printf 'require "fileutils"\nputs FileUtils.chown(ARGV[0], ARGV[1], []).inspect\n' > "$$tmp/fuc.rb"; \
+	$(SPINEL) --strict-require "$$tmp/fuc.rb" -o "$$tmp/fuc" >"$$tmp/fuc.out" 2>&1 && [ "$$("$$tmp/fuc")" = "[]" ] || \
+	  { echo "cli-opts-test: FAIL (--strict-require refused FileUtils.chown, whose lookup of a name is etc's C)"; sed -n 1,3p "$$tmp/fuc.out"; ok=0; }; \
 	incs=""; i=0; while [ $$i -lt 70 ]; do mkdir -p "$$tmp/roots/r$$i"; incs="$$incs -I $$tmp/roots/r$$i"; i=$$((i + 1)); done; \
 	echo 'puts "deep root"' > "$$tmp/roots/r69/deep_root.rb"; echo 'require "deep_root"' > "$$tmp/dr.rb"; \
 	$(SPINEL) $$incs "$$tmp/dr.rb" -o "$$tmp/dr" >"$$tmp/dr.out" 2>&1 && [ "$$("$$tmp/dr")" = "deep root" ] || \

@@ -14004,6 +14004,8 @@ static void lr_late_make(Compiler *c) {
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1) continue;
+        /* (a reopened builtin's text, Module's and Class's to_s, is found along the builtin's chain) */
+        if (!conv && y->a >= 0 && c->classes[y->a].is_builtin_const) continue;
         int before = conv && lr_hist_removes(y) ? 1 : lr_call_before(c, y, id, conv, &win, &w);
         if (before < 0) break;
         if (before) { y->late = x->late = 2; x->pend--; }

@@ -1,0 +1,205 @@
+[true, {"b" => 2, "c" => 3}]
+"b"
+[true, {b: 2, c: 3}]
+:b
+[true, {20 => 2, 30 => 3}]
+20
+[true, {"b" => 2, nil => 3}]
+"b"
+[true, {"b" => 2, "c" => "x"}]
+"b"
+[true, {"b" => 2, "c" => 3}]
+"c"
+[true, {b: 2, c: 3}]
+:c
+[true, {20 => 2, 30 => 3}]
+30
+[true, {"b" => 2, nil => 3}]
+nil
+[false, {"b" => 2, "c" => "x"}]
+nil
+[false, {"a" => 1, "c" => 3}]
+nil
+[false, {a: 1, c: 3}]
+nil
+[false, {10 => 1, 30 => 3}]
+nil
+[false, {10 => 1, nil => 3}]
+nil
+[false, {"a" => 1, "c" => "x"}]
+nil
+[true, {"a" => 1, "c" => 3}]
+"c"
+[true, {a: 1, c: 3}]
+:c
+[true, {10 => 1, 30 => 3}]
+30
+[true, {10 => 1, nil => 3}]
+nil
+[false, {"a" => 1, "c" => "x"}]
+nil
+[true, {"a" => 1, "b" => 2}]
+"b"
+[true, {a: 1, b: 2}]
+:b
+[true, {10 => 1, 20 => 2}]
+20
+[true, {10 => 1, "b" => 2}]
+"b"
+[true, {"a" => 1, "b" => 2}]
+"b"
+[false, {"a" => 1, "b" => 2}]
+nil
+[false, {a: 1, b: 2}]
+nil
+[false, {10 => 1, 20 => 2}]
+nil
+[false, {10 => 1, "b" => 2}]
+nil
+[false, {"a" => 1, "b" => 2}]
+nil
+[false, {"c" => 3}]
+nil
+[false, {c: 3}]
+nil
+[false, {30 => 3}]
+nil
+[false, {nil => 3}]
+nil
+[false, {"c" => "x"}]
+nil
+[true, {"c" => 3}]
+"c"
+[true, {c: 3}]
+:c
+[true, {30 => 3}]
+30
+[true, {nil => 3}]
+nil
+[false, {"c" => "x"}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[false, {}]
+nil
+[true, {"a" => 7, "b" => 2, "c" => 3}]
+"b"
+[true, {a: 7, b: 2, c: 3}]
+:b
+[true, {10 => 7, 20 => 2, 30 => 3}]
+20
+[true, {10 => 7, "b" => 2, nil => 3}]
+"b"
+[true, {"a" => 7, "b" => 2, "c" => "x"}]
+"b"
+[true, {"a" => 7, "b" => 2, "c" => 3}]
+"c"
+[true, {a: 7, b: 2, c: 3}]
+:c
+[true, {10 => 7, 20 => 2, 30 => 3}]
+30
+[true, {10 => 7, "b" => 2, nil => 3}]
+nil
+[false, {"a" => 7, "b" => 2, "c" => "x"}]
+nil
+[false, {"a" => 1, "b" => 3, "c" => 3}]
+nil
+[false, {a: 1, b: 3, c: 3}]
+nil
+[false, {10 => 1, 20 => 3, 30 => 3}]
+nil
+[false, {10 => 1, "b" => 3, nil => 3}]
+nil
+[false, {"a" => 1, "b" => 3, "c" => "x"}]
+nil
+[true, {"a" => 1, "b" => 3, "c" => 3}]
+"b"
+[true, {a: 1, b: 3, c: 3}]
+:b
+[true, {10 => 1, 20 => 3, 30 => 3}]
+20
+[true, {10 => 1, "b" => 3, nil => 3}]
+"b"
+[true, {"a" => 1, "b" => 3, "c" => "x"}]
+"b"
+[true, {"b" => 2, "c" => 2}]
+"b"
+[true, {b: 2, c: 2}]
+:b
+[true, {20 => 2, 30 => 2}]
+20
+[true, {"b" => 2, nil => 2}]
+"b"
+[true, {"b" => 2, "c" => 2}]
+"b"
+[false, {"b" => 2, "c" => 2}]
+nil
+[false, {b: 2, c: 2}]
+nil
+[false, {20 => 2, 30 => 2}]
+nil
+[false, {"b" => 2, nil => 2}]
+nil
+[false, {"b" => 2, "c" => 2}]
+nil
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, "c" => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {b: 2, c: 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {20 => 2, 30 => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, nil => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, "c" => "x"}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, "c" => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {b: 2, c: 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {20 => 2, 30 => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, nil => 3}]
+"RuntimeError: can't add a new key into hash during iteration"
+["RuntimeError: can't add a new key into hash during iteration", {"b" => 2, "c" => "x"}]
+"RuntimeError: can't add a new key into hash during iteration"
+true
+{"b" => 2}
+nil
+{}
+true
+true
+{b: 2}
+nil
+{}
+true
+true
+{"b" => 2}
+nil
+{}
+true
+"NoMethodError: undefined method 'value?' for an instance of Integer"
+5
+"NoMethodError: undefined method 'key' for an instance of Integer"
+5
+"NoMethodError: undefined method 'has_value?' for an instance of Integer"
+"NoMethodError: undefined method 'value?' for nil"
+nil
+"NoMethodError: undefined method 'key' for nil"
+nil
+nil

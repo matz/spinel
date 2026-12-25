@@ -243,10 +243,10 @@ spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the ali
 == test/reject/alias_unplaced_unordered.rb [promote] rc=1
 spinel: test/reject/alias_unplaced_unordered_lib/stamp.rb:2: load model: the alias reading reads the order of two files, one of them loaded at no fixed point, for now
 == test/reject/allocate_native_struct_class.rb [default] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/allocate_native_struct_class.rb [promote] rc=1
-spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringIO, a package's native_struct class): the C it names has no pool. Construct the object with new.
+spinel: test/reject/allocate_native_struct_class.rb:5: Class#allocate on a class whose instances are a native struct (StringScanner, a package's native_struct class): the C it names has no pool. Construct the object with new.
 spinel: 1 refusal, nothing written
 == test/reject/anon_superclass_ancestors_beside_class_method.rb [default] rc=1
 spinel: test/reject/anon_superclass_ancestors_beside_class_method.rb:13: unsupported `ancestors` that can reach a class whose superclass is an anonymous class (Class.new, Struct.new or Data.define as the superclass): spinel has no class object for the anonymous class
@@ -782,26 +782,18 @@ spinel: 1 refusal, nothing written
 == test/reject/builtin_new_refused_as_rescue_value.rb [promote] rc=1
 spinel: test/reject/builtin_new_refused_as_rescue_value.rb:7: a builtin class's `new` does not run the initialize the program defines on it (a reopening's or a prepended module's): CRuby calls it, the builtin construction does not
 spinel: 1 refusal, nothing written
-== test/reject/builtin_singleton_alias_private_computed.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_computed.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_computed.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_saved.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_saved.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_saved.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_sent.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_private_sent.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_private_sent.rb:6: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_raise.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_raise.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_raise.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_raise.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_undef.rb [default] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_undef.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
+== test/reject/builtin_singleton_alias_rebound_after_undef.rb [promote] rc=1
+spinel: test/reject/builtin_singleton_alias_rebound_after_undef.rb:10: Integer.sqrt: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_restored.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_restored.rb [promote] rc=1
 spinel: test/reject/builtin_singleton_alias_restored.rb:7: Time.at: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_splat_wrapper.rb [default] rc=1
-spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
-== test/reject/builtin_singleton_alias_splat_wrapper.rb [promote] rc=1
-spinel: test/reject/builtin_singleton_alias_splat_wrapper.rb:6: Time.now: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_wrapped_new.rb [default] rc=1
 spinel: test/reject/builtin_singleton_alias_wrapped_new.rb:6: Time.new: rebinding a builtin singleton method captured by an alias is not supported; see docs/limitations.md
 == test/reject/builtin_singleton_alias_wrapped_new.rb [promote] rc=1
@@ -868,6 +860,12 @@ spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance va
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_many_forwarded_calls.rb [promote] rc=1
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
+== test/reject/class_eval_guard_jump_cond_def.rb [default] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_guard_jump_cond_def.rb [promote] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_hooked_site_local.rb [default] rc=1
 spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written
@@ -4562,6 +4560,12 @@ spinel: 1 refusal, nothing written
 == test/reject/respond_to_missing_forwarder_enumerated.rb [promote] rc=1
 spinel: test/reject/respond_to_missing_forwarder_enumerated.rb:4: unsupported expression: node N (ForwardingArgumentsNode)
 spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [default] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
+== test/reject/respond_to_missing_rest_changed_super.rb [promote] rc=1
+spinel: test/reject/respond_to_missing_rest_changed_super.rb:10: unsupported condition (non-bool): node N (CallNode `respond_to_missing?`) recv=LocalVariableReadNode/ty1000 argc=2 arg0ty7
+spinel: 1 refusal, nothing written
 == test/reject/retry_in_ensure.rb [default] rc=1
 spinel: test/reject/retry_in_ensure.rb:12: Invalid retry (SyntaxError)
 == test/reject/retry_in_ensure.rb [promote] rc=1
@@ -5646,12 +5650,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
 == test/reject/toplevel_include_yield_ivar_target.rb [promote] rc=1
 spinel: test/reject/toplevel_include_yield_ivar_target.rb:9: an instance variable of a builtin value as a multiple-assignment target: assign it on its own (`@a = x`)
-== test/reject/typed_array_include_user_eq.rb [default] rc=1
-spinel: test/reject/typed_array_include_user_eq.rb:12: Array#include? of a user object defining == in a typed Array
-spinel: 1 refusal, nothing written
-== test/reject/typed_array_include_user_eq.rb [promote] rc=1
-spinel: test/reject/typed_array_include_user_eq.rb:12: Array#include? of a user object defining == in a typed Array
-spinel: 1 refusal, nothing written
 == test/reject/undef_in_lambda_or_proc_body.rb [default] rc=1
 spinel: test/reject/undef_in_lambda_or_proc_body.rb:6: `undef` in a lambda is not supported here: the load record does not order it against the calls (see docs/limitations.md)
 == test/reject/undef_in_lambda_or_proc_body.rb [promote] rc=1

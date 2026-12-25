@@ -1,0 +1,10 @@
+:std
+"my"
+true
+false
+[:std, "my", true]
+["std"]
+:obj
+:obj
+Array
+nil

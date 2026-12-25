@@ -1555,6 +1555,18 @@ static int yield_operator_site_type(const Compiler *c, int id, TyKind recv_at, T
   return 0;
 }
 
+/* The builtin names that answer true or false on a value of every builtin kind that has them, but for a Class's
+   orderings, which answer nil too. */
+static int yield_site_test_name(const char *op, int ac, TyKind rt) {
+  static const char *const none[] = { "!", NULL };
+  static const char *const one[] = { "==", "!=", "===", "<", "<=", ">", ">=", "is_a?", "kind_of?", "instance_of?", NULL };
+  const char *const *t = ac == 0 ? none : ac == 1 ? one : NULL;
+  if (ac == 2) return sp_streq(op, "between?");
+  if (rt == TY_CLASS && is_cmp_op(op) && !is_eq_op(op)) return 0;
+  for (int k = 0; t && t[k]; k++) if (sp_streq(op, t[k])) return 1;
+  return 0;
+}
+
 /* A builtin whose result follows its receiver's kind, called on a yield:
    yield.abs on an Integer block is an Integer, on a Float block a Float;
    yield.first on a String Array block is a String. The call is lowered from
@@ -1613,6 +1625,17 @@ static int yield_builtin_method_site_type(const Compiler *c, int id, const TyKin
   if (ac == 0 && (sp_streq(op, "inspect") || sp_streq(op, "to_s")) && rt != TY_POLY &&
       !ty_is_object(rt) && !ty_is_unknown_or_void(rt)) {
     *out = TY_STRING;
+    return 1;
+  }
+  /* a comparison or a test of a builtin value is a plain true or false, which the call emits at this site whatever
+     the analysis joined over the others: the poly node read as a box, and `out = !yield(x)` stored a C int into a
+     boxed slot (#18855) */
+  if (rt != TY_POLY && !ty_is_object(rt) && !ty_is_unknown_or_void(rt) && yield_site_test_name(op, ac, rt)) {
+    *out = TY_BOOL;
+    return 1;
+  }
+  if (ac == 1 && sp_streq(op, "<=>") && (ty_is_int_or_float(rt) || ty_is_string(rt))) {
+    *out = TY_INT;
     return 1;
   }
   return 0;

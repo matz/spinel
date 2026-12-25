@@ -495,7 +495,14 @@ static void method_desc_fact(Compiler *c, int mi, Buf *b, void *ud) {
   int ctor = bam_ctor_class(c, mi);
   if (ctor >= 0) {
     Buf d; memset(&d, 0, sizeof d);
-    if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
+    /* (a Struct's or a Data class's new and [] are its own singleton methods, which the class's making defines:
+       `S.[](*)`) */
+    const char *cs = nt_str(c->nt, m->def_node, "bam_sym");
+    if ((c->classes[ctor].is_struct || c->classes[ctor].is_data) && cs) {
+      if (unbound) buf_printf(&d, "#<UnboundMethod: #<Class:%s>#%s(*)>", method_desc_class_name(c, ctor), cs);
+      else buf_printf(&d, "#<Method: %s.%s(*)>", method_desc_class_name(c, ctor), cs);
+    }
+    else if (unbound) buf_puts(&d, "#<UnboundMethod: Class#new(*)>");
     else buf_printf(&d, "#<Method: #<Class:%s>(Class)#new(*)>", method_desc_class_name(c, ctor));
     emit_str_literal(b, d.p);
     free(d.p);
@@ -4941,6 +4948,39 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
       wpt = pl ? repr_of_slot(c, pl).as_ty : TY_UNKNOWN;
       wk = ty_is_object(wpt) ? ty_object_class(wpt) : -1;
       if (wk >= 0 && (c->classes[wk].is_value_type || repr_of_slot(c, pl).kind == RK_BOXED)) wk = -1;
+      if (pl && repr_of_slot(c, pl).kind == RK_BOXED) wpt = TY_UNKNOWN;
+    }
+    /* (a builtin's wrapper, its self a reference-backed builtin's value (an Enumerator the program's to_enum
+       answers, held beside the block's value): that value binds through it, unboxed, as an instance's does) */
+    const char *bid = wk < 0 && !ty_is_object(wpt) && wpt != TY_UNKNOWN && ty_null_is_nil(wpt) ? ty_nullable_builtin_id(wpt) : NULL;
+    if (bid && !strncmp(bid, "SP_BUILTIN_", 11)) {
+      int t = ++g_tmp, n0 = g_argov.n;
+      char tn[24];
+      snprintf(tn, sizeof tn, "_t%d", t);
+      Buf ub = {0};
+      emit_unbox_text(c, wpt, tn, &ub);
+      buf_printf(b, "({ sp_RbVal _t%d = ", t);
+      emit_expr(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %s) ? ", t, t, t, bid);
+      view_bind(recv, "%s", ub.p ? ub.p : tn);
+      int vw = view_push(c, recv, wpt);
+      int ok = emit_method_obj_target(c, id, b, nt, name, recv, argc, argv, capture, captured_name);
+      view_pop(c, vw);
+      view_unbind(n0);
+      free(ub.p);
+      if (!ok) buf_puts(b, "(sp_BoundMethod *)0");
+      buf_printf(b, " : ({ sp_raise_cls(\"NameError\", sp_nomethod_class_msg("); 
+      emit_str_literal(b, usym);
+      buf_printf(b, ", _t%d)); (sp_BoundMethod *)0; }); })", t);
+      return 1;
+    }
+    /* (and a class's method_missing wrapper, which a capture on a boxed value takes behind its instance_of? test,
+       desugar_missing_method_obj: an instance of the class binds through it, unboxed) */
+    if (wk < 0 && recv >= 0 && !captured_name && mi >= 0 && cplan_capture_missing(c, id) >= 0 &&
+        c->scopes[mi].name && !strncmp(c->scopes[mi].name, "__mm ", 5) &&
+        repr_of(c, recv).kind == RK_BOXED && !c->scopes[mi].is_cmethod) {
+      int mk = c->scopes[mi].class_id;
+      if (mk >= 0 && mk < c->nclasses && !c->classes[mk].is_value_type) { wk = mk; wpt = ty_object(mk); }
     }
     if (wk >= 0) {
       int t = ++g_tmp, n0 = g_argov.n;

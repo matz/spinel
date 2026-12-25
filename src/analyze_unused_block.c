@@ -261,10 +261,18 @@ static const char *ub_called_name(const NodeTable *nt, int id) {
   return an > 0 ? vis_arg_name(nt, av[0]) : NULL;
 }
 
+/* The program as the pass below read it, kept for the sends of a run-time name (unused_block_name): 0 until read */
+static UbProgram ub_kept;
+static int ub_kept_read = 0;
+
+int unused_block_name(const char *nm) {
+  return ub_kept_read && !ub_kept.any && ub_call_ignores(&ub_kept, -1, nm);
+}
+
 int desugar_unused_literal_blocks(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   UbProgram u;
-  int changed = 0, read = 0, n = nt->count;
+  int changed = 0, read = 0, sends = 0, n = nt->count;
   memset(&u, 0, sizeof u);
   u.nt = nt;
   for (int id = 0; id < n; id++) {
@@ -272,6 +280,7 @@ int desugar_unused_literal_blocks(Compiler *c) {
     int blk = nt_ref(nt, id, "block");
     if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
     const char *nm = ub_called_name(nt, id);
+    if (!nm && nt_str(nt, id, "name") && is_send_family(nt_str(nt, id, "name"))) sends = 1;
     if (!nm || (!sp_streq(nm, "new") && !ub_builtin_ignores(nm) && ub_builtin_answers(nm))) continue;
     if (!read) {
       u.par = an_parent_map(nt);
@@ -293,14 +302,10 @@ int desugar_unused_literal_blocks(Compiler *c) {
     free(ids);
     changed = 1;
   }
-  sp_strset_free_owned(&u.defs);
-  sp_strset_free_owned(&u.uses);
-  sp_strset_free_owned(&u.classes);
-  sp_strset_free_owned(&u.written);
-  sp_strset_free_owned(&u.made_in);
-  sp_strint_free_owned(&u.hdr_by);
-  free(u.hdr);
-  free(u.hdr_next);
   free((void *)u.par);
+  u.par = NULL;
+  if (sends && !read) ub_read_program(&u);
+  ub_kept = u;
+  ub_kept_read = read || sends;
   return changed;
 }

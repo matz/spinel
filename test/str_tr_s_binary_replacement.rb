@@ -39,12 +39,65 @@ p "ααβa".tr_s("α", ""), "aabb".tr_s("a", "")
     m = +""
     m << s
     begin
-      p m.tr_s!(from, hi).nil?
+      r = m.tr_s!(from, hi)
+      puts "#{r.nil?} #{m.encoding} #{m.bytes.inspect} #{m.valid_encoding?}"
     rescue => e
       puts e.class
     end
   end
 end
+
+# handle-backed tr!/tr_s! preserve BINARY encoding, bytes, and valid_encoding?
+["abbc", "hello", "", "\0"].each do |s|
+  m1 = +""
+  m1 << s
+  r1 = m1.tr!("b", hi)
+  puts "tr! #{r1.nil?} #{m1.encoding} #{m1.bytes.inspect} #{m1.valid_encoding?}"
+  m2 = +""
+  m2 << s
+  r2 = m2.tr_s!("b", hi)
+  puts "tr_s! #{r2.nil?} #{m2.encoding} #{m2.bytes.inspect} #{m2.valid_encoding?}"
+end
+
+# chained handle writeback also preserves BINARY encoding
+ch = +""
+ch << "abbc"
+ch.tr!("a", "a").tr_s!("b", hi)
+puts "chain #{ch.encoding} #{ch.bytes.inspect} #{ch.valid_encoding?}"
+
+# statement-form handle tr! preserves BINARY encoding
+st = +""
+st << "abbc"
+st.tr!("b", hi)
+puts "stmt #{st.encoding} #{st.bytes.inspect} #{st.valid_encoding?}"
+
+# boxed / polymorphic receivers preserve BINARY encoding
+arr = [+"abbc", +"abbc", 1]
+x0 = arr[0]
+x1 = arr[1]
+x0.tr!("b", hi)
+x1.tr_s!("b", hi)
+puts "poly_tr #{x0.encoding} #{x0.bytes.inspect} #{x0.valid_encoding?}"
+puts "poly_trs #{x1.encoding} #{x1.bytes.inspect} #{x1.valid_encoding?}"
+
+class MyTrStr < String; end
+ms = MyTrStr.new("abbc")
+ms.tr_s!("b", hi)
+puts "sub #{ms.encoding} #{ms.bytes.inspect} #{ms.valid_encoding?}"
+
+arr2 = [+"abbc", 1]
+g = arr2[0]
+if g.is_a?(String)
+  g.tr_s!("b", hi)
+end
+puts "guard #{g.encoding} #{g.bytes.inspect} #{g.valid_encoding?}"
+
+# US-ASCII receiver with no match keeps US-ASCII encoding tag (distinct from UTF-8 dedup)
+ua = +""
+ua << "hello"
+ua.force_encoding("US-ASCII")
+ur = ua.tr!("x", "é")
+puts "usascii #{ur.nil?} #{(-ua).equal?(-"hello")} #{ua.valid_encoding?}"
 
 # tr_s! counts the change of encoding, tr! only a replaced character
 p (+"hello").tr!("b", hi), (+"hello").tr_s!("b", hi).nil?

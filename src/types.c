@@ -28,8 +28,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"strip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"lstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"rstrip!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"chomp!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"chop!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"squeeze!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
-  {"tr_s!", PF_STRING | PF_STR_BANG, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete!", PF_STRING | PF_STR_BANG, 0, -1, -1},
+  {"tr_s!", PF_STRING | PF_STR_BANG | PF_ENC, 0, -1, -1}, {"delete_prefix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"delete_suffix!", PF_STRING | PF_STR_BANG, 0, -1, -1},
   {"succ!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
   {"next!", PF_STRING | PF_STR_BANG | PF_STR_SELF, 0, -1, -1},
@@ -232,7 +232,7 @@ unsigned ty_str_typed_bang_flags(const char *name) {
      reverse! as well, so a boxed receiver's is either, and answers poly */
   for (const PolyFace *r = ty_poly_face_tbl; r->name; r++)
     if ((r->flags & (PF_STR_BANG | PF_STR_TYPED)) && sp_streq(name, r->name))
-      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK));
+      return PF_STR_BANG | (r->flags & (PF_STR_SELF | PF_SAME_OK | PF_ENC));
   return 0;
 }
 void str_bang_plain(const char *bang, char *out, int n) {

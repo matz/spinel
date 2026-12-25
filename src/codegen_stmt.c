@@ -26542,11 +26542,12 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
     if (strbuf_slot_text(c, recv, &srefA)) {
       int tbA = ++g_tmp;
       emit_indent(b, indent);
-      /* (a substitution's answer has the encoding its receiver and
-         replacement share, which the receiver takes with the bytes; tr!
-         and delete! leave it the receiver's) */
+      /* (a substitution or translation's answer has the encoding its receiver
+         and replacement share, which the receiver takes with the bytes;
+         delete! leaves it the receiver's) */
+      int enc = sub || (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
       buf_printf(b, "{ sp_String *_t%d = %s; sp_String_set_bin%s(_t%d, ",
-                 tbA, srefA.p, sub ? "_enc" : "", tbA);
+                 tbA, srefA.p, enc ? "_enc" : "", tbA);
       free(srefA.p);
       emit_str_transform(c, id, name, &transform, 0, b);
       /* the transform reads the handle's bytes; set_bin takes its answer back */

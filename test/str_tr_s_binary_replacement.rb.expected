@@ -169,10 +169,10 @@ UTF-8 [97, 120, 97, 120]
 "bb"
 UTF-8 [104, 101, 108, 108, 111]
 UTF-8 [104, 101, 108, 108, 111]
-true
+true UTF-8 [104, 101, 108, 108, 111] true
 ASCII-8BIT [104, 101, 255, 255, 111]
 ASCII-8BIT [104, 101, 255, 111]
-false
+false ASCII-8BIT [104, 101, 255, 111] true
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError
@@ -181,40 +181,40 @@ Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY
 Encoding::CompatibilityError
 UTF-8 [104, 101, 108, 108, 111]
 ASCII-8BIT [104, 101, 108, 108, 111]
-false
+false ASCII-8BIT [104, 101, 108, 108, 111] true
 UTF-8 [104, 101, 108, 108, 111]
 ASCII-8BIT [104, 101, 108, 108, 111]
-false
+false ASCII-8BIT [104, 101, 108, 108, 111] true
 UTF-8 [104, 101, 108, 108, 111]
 ASCII-8BIT [104, 101, 108, 108, 111]
-false
+false ASCII-8BIT [104, 101, 108, 108, 111] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 []
 UTF-8 []
-true
+true UTF-8 [] true
 UTF-8 [0]
 UTF-8 [0]
-true
+true UTF-8 [0] true
 UTF-8 [0]
 UTF-8 [0]
-true
+true UTF-8 [0] true
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError
@@ -223,19 +223,19 @@ Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY
 Encoding::CompatibilityError
 UTF-8 [0]
 UTF-8 [0]
-true
+true UTF-8 [0] true
 UTF-8 [0]
 UTF-8 [0]
-true
+true UTF-8 [0] true
 ASCII-8BIT [255]
 ASCII-8BIT [255]
-false
+false ASCII-8BIT [255] true
 UTF-8 [0, 0]
 UTF-8 [0, 0]
-true
+true UTF-8 [0, 0] true
 UTF-8 [0, 0]
 UTF-8 [0, 0]
-true
+true UTF-8 [0, 0] true
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError
@@ -244,19 +244,19 @@ Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY
 Encoding::CompatibilityError
 UTF-8 [0, 0]
 UTF-8 [0, 0]
-true
+true UTF-8 [0, 0] true
 UTF-8 [0, 0]
 UTF-8 [0, 0]
-true
+true UTF-8 [0, 0] true
 ASCII-8BIT [255, 255]
 ASCII-8BIT [255]
-false
+false ASCII-8BIT [255] true
 UTF-8 [97, 0]
 UTF-8 [97, 0]
-true
+true UTF-8 [97, 0] true
 UTF-8 [97, 0]
 UTF-8 [97, 0]
-true
+true UTF-8 [97, 0] true
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError
@@ -265,19 +265,19 @@ Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY
 Encoding::CompatibilityError
 UTF-8 [97, 0]
 ASCII-8BIT [97, 0]
-false
+false ASCII-8BIT [97, 0] true
 UTF-8 [97, 0]
 ASCII-8BIT [97, 0]
-false
+false ASCII-8BIT [97, 0] true
 ASCII-8BIT [97, 255]
 ASCII-8BIT [97, 255]
-false
+false ASCII-8BIT [97, 255] true
 UTF-8 [0, 97]
 UTF-8 [0, 97]
-true
+true UTF-8 [0, 97] true
 UTF-8 [0, 97]
 UTF-8 [0, 97]
-true
+true UTF-8 [0, 97] true
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY (ASCII-8BIT)
 Encoding::CompatibilityError
@@ -286,13 +286,28 @@ Encoding::CompatibilityError: incompatible character encodings: UTF-8 and BINARY
 Encoding::CompatibilityError
 UTF-8 [0, 97]
 ASCII-8BIT [0, 97]
-false
+false ASCII-8BIT [0, 97] true
 UTF-8 [0, 97]
 ASCII-8BIT [0, 97]
-false
+false ASCII-8BIT [0, 97] true
 ASCII-8BIT [255, 97]
 ASCII-8BIT [255, 97]
-false
+false ASCII-8BIT [255, 97] true
+tr! false ASCII-8BIT [97, 255, 255, 99] true
+tr_s! false ASCII-8BIT [97, 255, 99] true
+tr! true UTF-8 [104, 101, 108, 108, 111] true
+tr_s! false ASCII-8BIT [104, 101, 108, 108, 111] true
+tr! true UTF-8 [] true
+tr_s! true UTF-8 [] true
+tr! true UTF-8 [0] true
+tr_s! true UTF-8 [0] true
+chain ASCII-8BIT [97, 255, 99] true
+stmt ASCII-8BIT [97, 255, 255, 99] true
+poly_tr ASCII-8BIT [97, 255, 255, 99] true
+poly_trs ASCII-8BIT [97, 255, 99] true
+sub ASCII-8BIT [97, 255, 99] true
+guard ASCII-8BIT [97, 255, 99] true
+usascii true false true
 nil
 false
 nil

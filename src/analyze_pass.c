@@ -20861,6 +20861,14 @@ static int widen_boxed_call_head(Compiler *c, int v, const BoxedStoreKind *bk, i
     }
     if (dn > 0) return ch;
   }
+  /* a send of a name the run gives: the containers each arm answers, one of which the send's value is
+     (desugar_dynamic_send's arms, `o.__send__(f ? :a : :to_a)` answering a Struct member's Array) */
+  {
+    int dn = 0, ch = 0;
+    const int *da = nt_arr(nt, v, "dyn_send_arms", &dn);
+    for (int i = 0; i < dn; i++) if (da[i] >= 0) ch |= wbs_walk(c, da[i], bk, depth + 1);
+    if (dn > 0) return ch;
+  }
   const char *nm = nt_str(nt, v, "name");
   int r = nt_ref(nt, v, "receiver");
   if (!nm) return 0;

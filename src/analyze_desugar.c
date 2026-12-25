@@ -50873,8 +50873,10 @@ static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, in
                                                        sp_streq(nt_str(nt, id, "name"), "alias_method")))) {
       const char *a = NULL, *b = NULL;
       alias_pair_names(nt, id, &a, &b);
-      /* (another class's alias of the name to the same Object method is one of these too) */
-      if (a && sp_streq(a, nm) && !(same_od && b && sp_streq(b, same_od))) return 1;
+      /* (another class's alias of the name to the same Object method, or to another the table lists, is one of
+         these too: `alias o to_s` beside an exception class's `alias o inspect`, each its own class's forwarder) */
+      int olo = 0, ohi = 0;
+      if (a && sp_streq(a, nm) && !(same_od && b && (sp_streq(b, same_od) || oma_arity(b, &olo, &ohi)))) return 1;
     }
     else if (syms && k == NK_SymbolNode) {
       const char *v = nt_str(nt, id, "value");
@@ -50883,6 +50885,15 @@ static int oma_named_elsewhere(const NodeTable *nt, const char *nm, int skip, in
         int own = 0;
         if (nt_kind(nt, skip) == NK_AliasMethodNode) own = nt_ref(nt, skip, "new_name") == id || nt_ref(nt, skip, "old_name") == id;
         else { int an = 0; const int *av = nt_call_args(nt, skip, &an); for (int i = 0; i < an; i++) own |= av[i] == id; }
+        /* (nor the names of another class's `alias nm od2`, od2 one the table lists, which the check above allows) */
+        if (!own && same_od) {
+          const int *par = nt_parents((NodeTable *)nt);
+          int al = par[id];
+          const char *a = NULL, *b = NULL;
+          int olo = 0, ohi = 0;
+          if (al >= 0 && nt_kind(nt, al) == NK_AliasMethodNode) alias_pair_names(nt, al, &a, &b);
+          own = a && b && sp_streq(a, nm) && oma_arity(b, &olo, &ohi);
+        }
         /* (syms 2: not one a presence question asks of, `respond_to?(:orig)`, which a conditional def answers by its
            cells as the alias would) */
         if (!own && syms == 2) {

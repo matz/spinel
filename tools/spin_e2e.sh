@@ -1646,10 +1646,10 @@ printf 'require_relative "../gen/part"\n' > bin/testedit.rb
 sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a part"
 sleep 1.1; touch gen/part.rb
 OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a loaded file failed: $OUT"
-case "$OUT" in "build testedit"*) ;; *) fail "testedit: an edit of a loaded file did not rebuild: $OUT" ;; esac
+case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a loaded file did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: an edit of a loaded file: $OUT" ;; esac
 sleep 1.1; touch spin.toml
 OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after a manifest edit failed: $OUT"
-case "$OUT" in "build testedit"*) ;; *) fail "testedit: a manifest edit did not rebuild: $OUT" ;; esac
+case "$OUT" in *"(up to date)"*) fail "testedit: a manifest edit did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: a manifest edit: $OUT" ;; esac
 # (a require that names another file now, though an older one, is a new input;
 # so is one that names none)
 mkdir -p part
@@ -1657,13 +1657,33 @@ printf 'puts "old"\n' > part/part.rb; touch -t 200001010000 part/part.rb
 printf 'puts "new"\n' > part.rb
 printf 'require "part"\n' > bin/testedit.rb
 sleep 1.1; [ "$("$TE_BIN/spin" run 2>/dev/null | tail -1)" = new ] || fail "testedit: part.rb was not loaded"
-mv part.rb part.moved
-sleep 1.1; touch gen/out.rb
+sleep 1.1; mv part.rb part.moved
 OUT=$("$TE_BIN/spin" run 2>/dev/null | tail -1)
 [ "$OUT" = old ] || fail "testedit: the code of a file no longer there still ran: $OUT"
-mv part/part.rb part.old
-sleep 1.1; touch gen/out.rb
+sleep 1.1; mv part/part.rb part.old
 OUT=$("$TE_BIN/spin" build 2>&1) && fail "testedit: a build whose required file is gone passed: $OUT"
+# (carried C compiled again for other flags is linked again, though its object
+# keeps its path and no source changed)
+cat > "$WORK/te-pkg-config" <<EOF
+#!/bin/sh
+[ "\$1 \$2" = "--cflags tefactor" ] && { cat "$WORK/te-factor"; exit 0; }
+exit 1
+EOF
+mkdir -p "$WORK/te-path" src && mv "$WORK/te-pkg-config" "$WORK/te-path/pkg-config"
+chmod +x "$WORK/te-path/pkg-config"
+printf 'int te_factor(void) { return FACTOR; }\n' > src/te.c
+printf '[package]\nname = "testedit"\nversion = "0.1.0"\nsources = ["src/*.c"]\n\n[native]\npkg_config = ["tefactor"]\n' > spin.toml
+printf 'module TE\n  ffi_func :te_factor, [], :int\nend\nputs TE.te_factor\n' > bin/testedit.rb
+echo "-DFACTOR=4" > "$WORK/te-factor"
+sleep 1.1; OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" run 2>&1 | tail -1)
+[ "$OUT" = 4 ] || fail "testedit: carried C with flags of pkg-config: $OUT"
+echo "-DFACTOR=5" > "$WORK/te-factor"
+sleep 1.1; touch gen/out.rb
+OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" run 2>&1 | tail -1)
+[ "$OUT" = 5 ] || fail "testedit: carried C compiled again was not linked again: $OUT"
+sleep 1.1; touch gen/out.rb
+OUT=$(PATH="$WORK/te-path:$PATH" "$TE_BIN/spin" build 2>&1 | tail -1)
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: carried C left alone rebuilt the executable: $OUT" ;; esac
 
 # --- a locked commit is fetched alone, whichever object format it has ----------
 # `git fetch --depth 1` of a pinned commit needs a repository in the commit's

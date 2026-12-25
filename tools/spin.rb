@@ -1552,7 +1552,8 @@ class Project
     # Reading these compiles any carried C and runs any declared native build
     # that is not already cached, which is what makes the --link paths real.
     f += cext_flags
-    native_objs.each { |o| f += " --link #{o}" }
+    @linked_objs = native_objs
+    @linked_objs.each { |o| f += " --link #{o}" }
     native_build_libs.split("\n").each { |l| f += " --link #{l}" if l != "" }
     # The allocator the manifest asked for, as an ordinary link input. Declared
     # and missing is a hard link error, deliberately: the manifest states what
@@ -1568,6 +1569,21 @@ class Project
     allocator_library_dirs(self).each { |d| f += " --link " + sh_word("-L" + d) }
     @compile_flags = f
     f
+  end
+
+  # The carried C's objects compile_flags links, a line each with the time of
+  # both variants: a change of flags compiles them again at the same path.
+  def linked_obj_times
+    flags = compile_flags
+    list = String.new
+    return list if flags == ""
+    @linked_objs.each do |o|
+      [o, o[0..-3] + "_mt.o"].each do |path|
+        m = File.mtime(path)
+        list << "object " << path << " " << m.to_i.to_s << "." << m.nsec.to_s << "\n"
+      end
+    end
+    list
   end
 
   def dep_records
@@ -1685,9 +1701,10 @@ end
 # What executable `entry` is built from: the command that compiles it, whose
 # paths name the C extensions' configurations by content, and the compiler's
 # load graph (it parses the program and stops), which names each .rb file the
-# program loads and what each of its requires resolves to, and the names of
-# the other sources. "" when the graph does not name every file: a require
-# whose path is computed, or a program that does not parse.
+# program loads and what each of its requires resolves to, the objects of
+# carried C, and the names of the other sources. "" when the graph does not
+# name every file: a require whose path is computed, or a program that does
+# not parse.
 def build_inputs(prj, entry, out, extra)
   tmp = ENV["TMPDIR"].to_s
   tmp = "/tmp" if tmp == ""
@@ -1699,7 +1716,7 @@ def build_inputs(prj, entry, out, extra)
   graph.split("\n").each { |l| return "" if l.start_with?("site ") && l.end_with?(" -> set") }
   others = other_sources(prj.root, "test")
   prj.dep_paths.each { |d| others += other_sources(d) }
-  compile_cmd(prj, entry, out, extra) + "\n" + others + graph
+  compile_cmd(prj, entry, out, extra) + "\n" + prj.linked_obj_times + others + graph
 end
 
 # The newest mtime of the .rb files build_inputs names, -1 when one is missing.
@@ -2217,6 +2234,10 @@ def cmd_build(prj, targets, extra)
   spin_die("no bin/*.rb executables to build (a library is exercised via `spin test`)") if bins.empty?
   targets = bins if targets.empty?
   need = inputs_mtime(prj, tests: false)
+  # A file deleted from the project's own directory moves only its time. Other
+  # things do too (a file a program writes there): built_from? tells them apart.
+  root = File.mtime(prj.root).to_i
+  need = root if root > need
   # Declared native builds run first (vendor/ is excluded from the mtime
   # sweep, so a rebuilt artifact's own mtime is what re-triggers the link).
   native = 0
@@ -2247,7 +2268,7 @@ def cmd_build(prj, targets, extra)
       puts "build #{t} (up to date)"
       next
     end
-    # (read before the compile, so an edit made during it is seen by the next)
+    # (read before the compile, so it names no file the compile did not see)
     inputs = build_inputs(prj, entry, out, extra)
     inputs_stamp = File.join(bindir, ".#{t}.inputs")
     if current && built_from?(prj, out, inputs_stamp, inputs, native)

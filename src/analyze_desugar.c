@@ -18633,11 +18633,15 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
   const char *anc = core_class_ancestors(bcls);
   int is_enum = anc ? core_ancestry_contains(anc, "Enumerable") : 0;
   int is_num = anc ? core_ancestry_contains(anc, "Numeric") : is_numeric_class_name(bcls);
-  int is_cmp = anc ? core_ancestry_contains(anc, "Comparable") : is_num;
   DsendCoreCtx cx = { own, nown, cap, seen };
-  if (is_enum) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
-  if (is_cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
-  if (is_num) core_own_methods_each("Numeric", 7, dsend_add_core_public, &cx);
+  if (!anc && is_num) anc = "Comparable Numeric";
+  /* (the class's own too: the rows above hold no method whose count is not proved, IO#puts) */
+  for (const char *p = anc; p && *p;) {
+    size_t l; const char *next = core_ancestor_step(p, &l);
+    if (l == 6 && !strncmp(p, "Object", 6)) break;
+    core_own_methods_each(p, l, dsend_add_core_public, &cx);
+    p = next;
+  }
   const char *pcls[] = { bcls, "Object", is_num ? "Numeric" : NULL, is_enum ? "Enumerable" : NULL };
   for (int r = 0; r < 4; r++) {
     int pci = pcls[r] ? comp_builtin_class_named(c, pcls[r]) : -1;
@@ -18658,7 +18662,7 @@ static void dsend_add_builtin_names(Compiler *c, const char *bcls, char ***own, 
 /* ...and what a builtin superclass (Array, Hash, String), Enumerable and Comparable give an instance of class cls, or
    of a subclass (the receiver may hold one): dsend_receiver_names lists the program's methods alone, and `node.send("gr" + "ep", pat)` raised NoMethodError */
 static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) {
-  int en = 0, cmp = 0;
+  int en = 0, cmp = 0, st = 0, da = 0;
   const char *root = NULL;   /* (one for the class and its subclasses, but where cls is a plain class) */
   for (int d = 0; d < c->nclasses; d++) {
     if (d != cls && !is_descendant(c, d, cls)) continue;
@@ -18668,14 +18672,18 @@ static void dsend_add_mixed_names(Compiler *c, int cls, char ***own, int *nown) 
     if (slot == CORE_ARRAY || slot == CORE_HASH || slot == CORE_STRING) root = r;
     en = en || comp_enum_behind(c, d);
     cmp = cmp || class_is_comparable(c, d);
+    if (c->classes[d].is_data) da = 1;
+    else if (c->classes[d].is_struct) st = 1;
   }
-  if (!root && !en && !cmp) return;
+  if (!root && !en && !cmp && !st && !da) return;
   int cap = *nown; ANameHash seen; memset(&seen, 0, sizeof seen);
   for (int k = 0; k < *nown; k++) anh_add(&seen, (*own)[k]);
   DsendCoreCtx cx = { own, nown, &cap, &seen };
   if (root) dsend_add_builtin_names(c, root, own, nown, &cap, &seen);
   if (en) core_own_methods_each("Enumerable", 10, dsend_add_core_public, &cx);
   if (cmp) core_own_methods_each("Comparable", 10, dsend_add_core_public, &cx);
+  if (st) core_own_methods_each("Struct", 6, dsend_add_core_public, &cx);
+  if (da) core_own_methods_each("Data", 4, dsend_add_core_public, &cx);
   anh_free(&seen);
 }
 

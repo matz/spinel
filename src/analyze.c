@@ -57286,6 +57286,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
+  desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -57554,6 +57555,7 @@ static void an_phase_desugar_register(Compiler *c) {
      written `v + x` does */
   AN_STEP_V("desugar_const_op_write_value", desugar_const_op_write_value(c));    /* p(X += 1) -> p(X = X + 1) */
   AN_STEP_V("desugar_reopened_op_write", desugar_reopened_op_write(c));          /* v += x with Integer#+ reopened -> v = v + x */
+  AN_STEP_V("desugar_rescue_eqq", desugar_rescue_eqq(c));   /* rescue M, M with its own === -> rescue M === $! */
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
      container per file (analyze_desugar.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));

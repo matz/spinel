@@ -24529,7 +24529,9 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     int mi = user_op_arm_scope(c, k, uops[u], bcase != NULL, str_reopen && sp_streq(uops[u], "<<"), &defcls);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];
-    const char *dcn = c->classes[defcls].c_name;
+    /* (a reopening of a builtin exception takes the runtime's struct) */
+    const int xre = class_is_exc_reopen(c, defcls);
+    const char *dcn = xre ? "Exception" : c->classes[defcls].c_name;
     int self_vt = c->classes[defcls].is_value_type;
     char argbuf[160], gb[96];
     int api = arm_arg_param(c, m);
@@ -24550,7 +24552,7 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     char armself[160];
     if (boxed_self) snprintf(armself, sizeof armself, "%s", boxself);
     else snprintf(armself, sizeof armself, "%s((sp_%s *)a.v.p)",
-                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase ? c->classes[k].name : dcn);
+                  repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ ? "*" : "", bcase && !xre ? c->classes[k].name : dcn);
     const char *arg = argbuf;
     Buf pre = {0}, args = {0};
     char raise[640];
@@ -24586,9 +24588,53 @@ static void emit_class_op_arms(Compiler *c, Buf *b, int k, const char *const *uo
     free(pre.p); free(args.p); free(call.p);
   }
 }
+/* The operators a reopened builtin exception class answers from the table */
+static const char *const *exc_reopen_ops(void) {
+  static const char *const ops[] = { "==", "!=", "===", NULL };
+  return ops;
+}
+static int class_has_exc_reopen_op(Compiler *c, int k, const char *op) {
+  return class_is_exc_reopen(c, k) && user_op_arm_scope(c, k, op, 1, 0, NULL) >= 0;
+}
+static int class_has_exc_reopen_ops(Compiler *c, int k) {
+  for (const char *const *op = exc_reopen_ops(); *op; op++) if (class_has_exc_reopen_op(c, k, *op)) return 1;
+  return 0;
+}
+/* Is there an exception the operator table answers for: a class of the
+   program's, or a builtin one reopened with one of those? */
+static int exc_op_table_any(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++)
+    if ((c->classes[k].instantiated && class_is_exc_subclass(c, k)) || class_has_exc_reopen_ops(c, k)) return 1;
+  return 0;
+}
+/* An exception whose class has no such operator of its own below the
+   builtins, by its runtime class: the one of the reopening nearest up its
+   ancestry, looked for among those that define it. */
+static void emit_exc_reopen_op_arms(Compiler *c, Buf *b) {
+  int n;
+  const int *ks = comp_exc_reopenings(c, &n);
+  int *xs = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  for (const char *const *op = exc_reopen_ops(); *op; op++) {
+    int xn = 0;
+    for (int i = 0; i < n; i++) if (class_has_exc_reopen_op(c, ks[i], *op)) xs[xn++] = ks[i];
+    if (!xn) continue;
+    const char *const one[] = { *op, NULL };
+    buf_printf(b, "  if (strcmp(op, \"%s\") == 0 && a.tag == SP_TAG_OBJ && (a.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(a.cls_id)) && a.v.p) {\n    ", *op);
+    int t = emit_exc_pick(c, NULL, xs, xn, "((sp_Exception *)a.v.p)->cls_name", b);
+    buf_printf(b, "\n    switch (_xi%d) {\n", t);
+    for (int q = 0; q < xn; q++) {
+      buf_printf(b, "    case %d: {\n", q);
+      emit_class_op_arms(c, b, xs[q], one, "SP_BUILTIN_EXCEPTION", "(sp_Exception *)a.v.p", 0, 0);
+      buf_puts(b, "      break;\n    }\n");
+    }
+    buf_puts(b, "    default: break;\n    }\n  }\n");
+  }
+  free(xs);
+}
 /* The operator table behind both: a cls_id switch, then each operator in
    `uops` the class defines; `derive_eq` adds Comparable's `==` from `<=>`. */
 static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const char *const *uops, int derive_eq) {
+  if (derive_eq && exc_op_table_any(c)) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
   buf_printf(b, "static sp_RbVal %s(const char *op, sp_RbVal a, sp_RbVal b, sp_bool *handled) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "a");
   buf_puts(b, "  *handled = FALSE;\n");
@@ -24600,6 +24646,13 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
   { int ko = derive_eq ? object_reopen_class(c) : -1;
     if (ko >= 0 && class_has_kernel_cmp(c, ko)) emit_class_op_arms(c, &karms, ko, kernel_cmp_ops(), "SP_BUILTIN_OBJECT", "a", 0, 0); }
   if (karms.p) buf_printf(b, "  if (a.tag != SP_TAG_OBJ && !a.cls_id && sp_poly_kernel_op_recv(a, op)) {\n%s    return a;\n  }\n", karms.p);
+  /* (a rescued exception is boxed under the builtin's id: the class it was
+     raised as names its arm) */
+  const int xops = derive_eq && exc_op_table_any(c);
+  if (xops)
+    buf_puts(b, "  if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_EXCEPTION) {\n"
+                "    int xk = sp_exc_user_cls_id(a);\n"
+                "    if (sp_is_exc_subclass_cls(xk)) a.cls_id = xk;\n  }\n");
   /* (only an object's id is a class's: true and nil carry 0, and a primitive
      sp_poly_eq_value hands the table carries its SP_PRIM_CID) */
   buf_puts(b, "  switch (a.tag == SP_TAG_OBJ || a.cls_id ? a.cls_id : -0x7fffffff) {\n");
@@ -24734,6 +24787,7 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
       buf_puts(b, "      break;\n    }\n");
     } }
   buf_puts(b, "    default: break;\n  }\n");
+  if (xops) emit_exc_reopen_op_arms(c, b);
   if (karms.p) buf_printf(b, "  if (a.tag == SP_TAG_OBJ && sp_poly_kernel_op_recv(a, op)) {\n%s  }\n", karms.p);
   free(karms.p);
   buf_puts(b, "  return sp_box_nil();\n}\n");
@@ -33826,6 +33880,7 @@ static int class_has_user_binop(Compiler *c, int k) {
        sp_streq(kn, "TrueClass") || sp_streq(kn, "FalseClass")))
     return user_op_arm_scope(c, k, "==", 1, 0, NULL) >= 0;
   if (k == object_reopen_class(c)) return class_has_kernel_cmp(c, k) || root_guard_any_op(c);
+  if (class_is_exc_reopen(c, k)) return class_has_exc_reopen_ops(c, k);
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;

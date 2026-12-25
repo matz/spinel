@@ -7430,6 +7430,7 @@ int desugar_int_enum_with_index(Compiler *c) {
    A block that breaks keeps its shape (the walk's break is not ready), and so
    does one that redoes (its counter would move twice), or an offset that is
    not a plain Integer (nil and to_int need a conversion the counter lacks). */
+static void hwi_write_params(Compiler *c, int blk);
 static int hwi_new_int(NodeTable *nt, long long v) {
   int n = nt_new_node(nt, "IntegerNode");
   if (n >= 0) nt_node_set_int(nt, n, "value", v);
@@ -7539,6 +7540,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
       continue;
     }
     /* |p, i| exactly, p a name or (for a pair) a (k, v) pattern */
+    if (!pair) hwi_write_params(c, blk);
     int bpn = nt_ref(nt, blk, "parameters");
     int pn = bpn >= 0 ? nt_ref(nt, bpn, "parameters") : -1;
     int nreq = 0; const int *req = pn >= 0 ? nt_arr(nt, pn, "requireds", &nreq) : NULL;
@@ -31784,6 +31786,36 @@ static int numbered_block_params(Compiler *c, int np, int blk, int n, int it) {
   nt_node_set_arr(nt, params, "requireds", reqs, n);
   nt_node_set_ref(nt, bp, "parameters", params);
   return bp;
+}
+
+/* The parameters of a with_index block that names none (`_1` and `_2`, `it`, or no parameter at all) written out as
+   |x, i|; one the block does not read gets a name of its own */
+static void hwi_write_params(Compiler *c, int blk) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bpn = nt_ref(nt, blk, "parameters"), body = nt_ref(nt, blk, "body"), n = 0, base = nt->count;
+  int bscope = body >= 0 ? c->nscope[body] : -1;
+  if (bscope < 0) return;
+  if (bpn >= 0) {
+    if (nt_kind(nt, bpn) != NK_NumberedParametersNode) return;
+    n = (int)nt_int(nt, bpn, "maximum", 0);
+    if (n < 1 || n > 2) return;
+  }
+  int out = n ? numbered_block_params(c, bpn, blk, n, (int)nt_int(nt, bpn, "implicit_it", 0)) : nt_new_node(nt, "BlockParametersNode");
+  int pn = n ? nt_ref(nt, out, "parameters") : nt_new_node(nt, "ParametersNode");
+  int had = 0, req[2];
+  const int *old = nt_arr(nt, pn, "requireds", &had);
+  for (int k = 0; k < had; k++) req[k] = old[k];
+  for (int k = had; k < 2; k++) {
+    char name[64]; snprintf(name, sizeof name, "_spwu%d%s", k, comp_node_tag(c, blk));
+    req[k] = nt_new_node(nt, "RequiredParameterNode");
+    nt_node_set_str(nt, req[k], "name", name);
+    scope_local_intern(&c->scopes[bscope], name)->is_block_param = 1;
+  }
+  nt_node_set_arr(nt, pn, "requireds", req, 2);
+  nt_node_set_ref(nt, out, "parameters", pn);
+  nt_node_set_ref(nt, blk, "parameters", out);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) c->nscope[j] = bscope;
 }
 
 /* `define_method(:m, <proc>)` / `define_method(:m, &<proc>)` (or

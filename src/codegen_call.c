@@ -8538,12 +8538,18 @@ static int emit_poly_builtin_method(Compiler *c, int id, Buf *b) {
       return 1;
     }
     if (ps_pid_fn) {
-      int tv = ++g_tmp;
+      /* an IO answers its child's pid too, nil where none runs on it: the
+         oint, unwrapped where the call answers plain */
+      int tv = ++g_tmp, io = repr_opt_producer(c, id);
+      buf_puts(b, io ? "" : "sp_oint_arg(");
       buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b);
       buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROCESS_STATUS"
-                    " ? %s((sp_ProcessStatus *)_t%d.v.p)"
-                    " : (sp_int)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })",
-                 tv, tv, ps_pid_fn, tv, name, tv);
+                    " ? sp_oint_of(%s((sp_ProcessStatus *)_t%d.v.p))"
+                    " : _t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_IO && _t%d.v.p"
+                    " ? sp_unbox_oint(sp_io_popen_pid((sp_File *)_t%d.v.p))"
+                    " : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), sp_oint_nil()); })",
+                 tv, tv, ps_pid_fn, tv, tv, tv, tv, tv, name, tv);
+      buf_puts(b, io ? "" : ")");
       return 1;
     }
     /* Process::Tms: the four Float fields the typed arm reads, behind a

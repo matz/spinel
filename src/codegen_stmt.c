@@ -8929,9 +8929,14 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
 static int when_subject_may_nil(Compiler *c, int cond, int t, TyKind pt) {
   char oref[24];
   if (case_subject_oint(t, pt, oref, sizeof oref)) return 1;
-  int host = ic_operand_host(c, cond);
-  int owner = host >= 0 ? comp_parent_map(c)[host] : -1;
-  int pred = owner >= 0 && nt_kind(c->nt, owner) == NK_CaseNode ? nt_ref(c->nt, owner, "predicate") : -1;
+  /* (the case or case/in around the arm: a pin's pattern sits a few nodes below its case/in) */
+  const int *up = comp_parent_map(c);
+  int pred = -1;
+  for (int n = ic_operand_host(c, cond), d = 0; n >= 0 && d < 8 && pred < 0; n = up[n], d++) {
+    NodeKind k = nt_kind(c->nt, n);
+    if (k == NK_CaseNode || k == NK_CaseMatchNode) { pred = nt_ref(c->nt, n, "predicate"); break; }
+    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) break;
+  }
   return pred < 0 || repr_of(c, pred).may_nil;
 }
 /* `when cond`, an object of the program's class, whose === (or the == Kernel#=== runs) is outside the shape a

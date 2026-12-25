@@ -31,3 +31,6 @@ called 2 :d
 [:cls_grep, [2], [2]]
 [:written, true, true, true, true]
 [:value_object, :y, true]
+[:pin_kw, :y]
+[:cls_opt_first, :y]
+[:cls_grep_yields, [1]]

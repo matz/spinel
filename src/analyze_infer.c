@@ -9746,7 +9746,8 @@ int eqq_takes_one_packed(Compiler *c, int mi) {
   if (s->nparams < 1 || s->kwrest_idx >= 0 || s->npost_rest > 0 || opt_before_required(c, s)) return 0;
   /* (a positional first parameter or a rest takes the value: a keyword sits in pnames too) */
   if (s->rest_idx != 0 && arm_arg_param(c, s) != 0) return 0;
-  if (s->rest_idx != 0 && !(s->nrequired == 1 && (!s->pdefault || s->pdefault[0] < 0))) return 0;
+  /* (at most one required one, the first: an optional first one takes the value too, its default never runs) */
+  if (s->nrequired > 1) return 0;
   for (int i = 0; i < s->nparams; i++) {
     if (i == s->rest_idx || (i == 0 && s->rest_idx != 0)) continue;
     if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return 0;

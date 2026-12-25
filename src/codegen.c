@@ -24510,6 +24510,22 @@ static int user_op_arm_scope(Compiler *c, int k, const char *op, int bcase, int 
   if (defcls_out) *defcls_out = defcls;
   return mi;
 }
+/* Does sp_user_binop_dispatch answer `op` on an object of the program's class k with one argument of type at:
+   an arm for the class, whose parameter takes a value of that type (or no parameter does: a rest takes it, or
+   the arm raises CRuby's ArgumentError)? See codegen_internal.h. */
+int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at) {
+  if (k < 0 || !c->classes[k].instantiated || is_builtin_reopen(c->classes[k].name)) return 0;
+  int mi = user_op_arm_scope(c, k, op, 0, 0, NULL);
+  if (mi < 0) return 0;
+  Scope *m = &c->scopes[mi];
+  int api = arm_arg_param(c, m);
+  if (api < 0) return 1;
+  char gb[96], ab[160];
+  if (!user_dispatch_arg(c, m, api, "b", gb, sizeof gb, ab, sizeof ab)) return 0;
+  if (!gb[0]) return 1;
+  Repr pr = scope_param_repr(c, m, api);
+  return pr.kind == RK_BOXED || pr.as_ty == TY_POLY || (at != TY_POLY && pr.as_ty == at);
+}
 /* The emitted `<=>` scope behind Comparable's derived `==` arm in emit_user_op_dispatch, or -1 if none. */
 static int user_op_derive_eq_scope(Compiler *c, int k, int *cmp_defcls_out, CplanCells *eq_live_out, int *eq_guarded_out) {
   CplanCells eq_live;

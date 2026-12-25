@@ -693,7 +693,7 @@ static int seed_ret_contradicts_class_body(Compiler *c, Scope *s, TyKind rt, int
   const NodeTable *nt = c->nt;
   int si = (int)(s - c->scopes);
   NT_FOREACH_KIND(nt, NK_ReturnNode, rid) {
-    if (c->nscope[rid] != si) continue;
+    if (c->nscope[rid] != si || return_in_lambda(c, rid)) continue;
     int n; const int *av = nt_call_args(nt, rid, &n);
     if (!av || n != 1 || !value_leaves_are_classes(c, av[0], names, sizeof names)) return 0;
   }
@@ -2483,7 +2483,7 @@ int replaced_ret_seed_gives_way(Compiler *c, int si) {
   seed_ret_branch_sites(nt, s->body, sites, reach, &n, 64);
   NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
     if (n >= 64) break;
-    if (c->nscope[id] != si) continue;
+    if (c->nscope[id] != si || return_in_lambda(c, id)) continue;
     int an; const int *av = nt_call_args(nt, id, &an);
     if (av && an == 1) seed_ret_branch_sites(nt, av[0], sites, reach, &n, 64);
   }
@@ -3259,7 +3259,7 @@ static void strict_rbs_check_returns(Compiler *c) {
     for (int k = 0; k < 64; k++) narrow[k] = -1;
     NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
+      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
       int rv = nt_ref(nt, id, "arguments");
       if (rv < 0) continue;
       int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
@@ -3726,7 +3726,7 @@ void check_seed_contradictions(Compiler *c) {
     for (int k = 0; k < 64; k++) narrow[k] = -1;
     NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
       if (nsites >= 64) break;
-      if (c->nscope[id] != s) continue;
+      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
       int rv = nt_ref(nt, id, "arguments");
       if (rv < 0) continue;
       int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);

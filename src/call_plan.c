@@ -15952,6 +15952,25 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name) {
   int e = call_target(c, id, cls, name, 0, &ml);
   return e < 0 || ml.kind != ML_ENTRY || c->scopes[e].entry != ENTRY_DISPATCH;
 }
+/* Does an undef of uname on cls's chain stand in force at every state super id may run in: the record places one
+   where the super's window opens (elab_instance_removal_at at its start), and no version of the name comes over the
+   window (elab_call_span: none in each stretch), with no removal the record does not place? The method then runs
+   only after the undef, though its def came before it. */
+static int undef_every_span(Compiler *c, int id, int cls, const char *uname) {
+  const LrDef *ds[VER_MAX_ARMS];
+  ElabWindow w;
+  int framed = elab_plan_enter(c, id), all = 0;
+  int n = ct_chain_unplaced_removal(c, cls, uname) ? 0
+        : elab_call_span(c, id, cls, uname, 0, ct_after_point(c, id), &w, ds, VER_MAX_ARMS);
+  if (n > 0 && n <= VER_MAX_ARMS && !w.never && w.from.region >= 0) {
+    all = 1;
+    for (int k = 0; all && k < n; k++) all = ds[k] == NULL;
+    const LrDef *stop = all ? elab_instance_removal_at(c, cls, uname, w.from) : NULL;
+    all = stop && stop->kind == LR_UNDEF;
+  }
+  if (framed) elab_plan_leave(c);
+  return all;
+}
 /* Has an undef of uname on cls run where the def at node def does? */
 static int undef_at_def(Compiler *c, int def, int cls, const char *uname) {
   const LrDef *d = NULL;
@@ -15993,7 +16012,7 @@ static int super_undefined(Compiler *c, int id, int par, const char *uname) {
   if (u >= 0) return u;
   const Scope *s = comp_scope_of(c, id);
   if (!s || s->def_node < 0 || !cplan_undef_stops(c, id, par, uname)) return 0;
-  return undef_at_def(c, s->def_node, par, uname);
+  return undef_at_def(c, s->def_node, par, uname) || undef_every_span(c, id, par, uname);
 }
 /* See call_plan.h. */
 int cplan_level_answers(Compiler *c, int id, int k, const char *name) {

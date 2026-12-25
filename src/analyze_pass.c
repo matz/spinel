@@ -34935,11 +34935,13 @@ static int infer_block_params_enum_arms(Compiler *c, const NodeTable *nt, int id
     return changed | 2;
   }
 
-  /* array.reduce(init) { |acc, elem| } or inject: p0=acc type, p1=elem type */
-  if ((is_reduce_alias(name)) && ty_is_array(rt)) {
+  /* array.reduce(init) { |acc, elem| } or inject: p0=acc type, p1=elem type; a boxed receiver's elements are
+     boxed, and its accumulator is the seed's as an Array's is (left to the block's own uses, an empty `[]` the
+     block hands a lambda stayed untyped, and the lambda's parameter took the Integer default) */
+  if ((is_reduce_alias(name)) && (ty_is_array(rt) || (rt == TY_POLY && recv >= 0))) {
     if (!p0) return changed | 2;
     Scope *rs = comp_scope_of(c, block);
-    TyKind et2 = ty_array_elem(rt);
+    TyKind et2 = rt == TY_POLY ? TY_POLY : ty_array_elem(rt);
     /* `[[ints],...].inject { |a, b| a & b }`: the inner arrays are int arrays,
        so type both fold params as int arrays rather than poly. */
     if (rt == TY_POLY_ARRAY && comp_is_nested_int_array_literal(c, nt_ref(nt, id, "receiver")))

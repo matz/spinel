@@ -1298,6 +1298,25 @@ int local_all_writes_empty_hash_or_new(Compiler *c, Scope *sc, const char *name)
   return local_all_writes_empty(c, sc, name, NK_HashNode, 1);
 }
 
+/* local_all_writes_empty_hash_or_new, where a `Hash.new` with a default or a block is a Hash of the local's own too */
+static int value_is_hash_new(const NodeTable *nt, int id);
+int local_all_writes_hash_new_or_empty(Compiler *c, Scope *sc, const char *name) {
+  const NodeTable *nt = c->nt;
+  int saw = 0, si = (int)(sc - c->scopes);
+  for (int id = comp_lvw_first_valued(c, si, name); id >= 0; id = comp_lvw_next_valued(c, id, si, name)) {
+    if (nt_kind(nt, id) != NK_LocalVariableWriteNode) continue;
+    int v = nt_ref(nt, id, "value"), en = 0;
+    if (v < 0) return 0;
+    if (!value_is_hash_new(nt, v)) {
+      if (nt_kind(nt, v) != NK_HashNode) return 0;
+      nt_arr(nt, v, "elements", &en);
+      if (en != 0) return 0;
+    }
+    saw = 1;
+  }
+  return saw;
+}
+
 /* 1 if local `name` in scope `sc` has at least one write and every write
    assigns an empty `[]` array literal -- the array analogue of
    local_all_writes_empty_hash. Such a local carries no element evidence of

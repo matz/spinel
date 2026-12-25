@@ -3793,6 +3793,26 @@ static int cf_member_el(CF *f, int x, const char *name) {
   const char *ivn = ivar_name_of(name);
   return cf_entry(f, f->fam[x], ivn);
 }
+/* a keyword list's or a Hash literal's pairs into x's members: by the Symbol
+   key that names one, or into every member */
+static void cf_member_pairs(CF *f, int x, int hash) {
+  const NodeTable *nt = f->nt;
+  ClassInfo *k = &f->c->classes[x];
+  int en = 0; const int *els = nt_arr(nt, hash, "elements", &en);
+  for (int e = 0; e < en; e++) {
+    int dsplat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
+    int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
+    const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+    int val = nt_ref(nt, els[e], "value");
+    if (val < 0) continue;
+    if (kn) { cf_flow(f, val, cf_member_el(f, x, kn)); continue; }
+    for (int r = 0; r < k->nreaders; r++) {
+      int me = cf_member_el(f, x, k->readers[r]);
+      cf_flow(f, val, me);
+      if (dsplat) cf_load(f, val, me);
+    }
+  }
+}
 /* the arguments the builtin initialize of a Struct or Data x stores: the
    members in order, or by keyword; a splat, a computed key or a `**` may
    reach any member, a splat and a `**` with what they hold; a positional
@@ -3823,25 +3843,12 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
        value, the Hash typed that member, and the keyword it named was
        unboxed into a Hash slot: nil. */
     if (!kwh && k->is_struct && !k->is_data && k->kw_init > 0 && argc == 1 && !after_splat) {
-      int en = 0; const int *els = ak == NK_HashNode ? nt_arr(nt, argv[i], "elements", &en) : NULL;
-      if (ak != NK_HashNode) {
+      if (ak == NK_HashNode) cf_member_pairs(f, x, argv[i]);
+      else {
         for (int r = 0; r < k->nreaders; r++) {
           int me = cf_member_el(f, x, k->readers[r]);
           cf_flow(f, argv[i], me);
           cf_load(f, argv[i], me);
-        }
-      }
-      for (int e = 0; e < en; e++) {
-        int dsplat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
-        int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
-        const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-        int val = nt_ref(nt, els[e], "value");
-        if (val < 0) continue;
-        if (kn) { cf_flow(f, val, cf_member_el(f, x, kn)); continue; }
-        for (int r = 0; r < k->nreaders; r++) {
-          int me = cf_member_el(f, x, k->readers[r]);
-          cf_flow(f, val, me);
-          if (dsplat) cf_load(f, val, me);
         }
       }
       p++;
@@ -3856,20 +3863,7 @@ static void cf_member_args(CF *f, int x, const int *argv, int argc) {
       p++;
     }
     if (!by_name) continue;
-    int en = 0; const int *els = nt_arr(nt, argv[i], "elements", &en);
-    for (int e = 0; e < en; e++) {
-      int dsplat = nt_kind(nt, els[e]) == NK_AssocSplatNode;
-      int key = nt_kind(nt, els[e]) == NK_AssocNode ? nt_ref(nt, els[e], "key") : -1;
-      const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
-      int val = nt_ref(nt, els[e], "value");
-      if (val < 0) continue;
-      if (kn) { cf_flow(f, val, cf_member_el(f, x, kn)); continue; }
-      for (int r = 0; r < k->nreaders; r++) {
-        int me = cf_member_el(f, x, k->readers[r]);
-        cf_flow(f, val, me);
-        if (dsplat) cf_load(f, val, me);
-      }
-    }
+    cf_member_pairs(f, x, argv[i]);
   }
 }
 /* a bare `super` in method mi of a Struct or Data x hands on mi's

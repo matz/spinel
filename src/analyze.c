@@ -15952,15 +15952,7 @@ static int desugar_std_stream_bare_output(Compiler *c) {
           nt_node_set_str(nt, strc, "name", "String");
           int pred = sbo_call(nt, sbo_putc_arg(nt, simple, argv[0], tn), "is_a?", &strc, 1, id);
           nt_mark_builtin_call(nt, pred);
-          int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
-          int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-          nt_node_set_arr(nt, ys, "body", &sch, 1);
-          nt_node_set_arr(nt, es, "body", &ich, 1);
-          nt_node_set_ref(nt, el, "statements", es);
-          nt_node_set_ref(nt, ifn, "predicate", pred);
-          nt_node_set_ref(nt, ifn, "statements", ys);
-          nt_node_set_ref(nt, ifn, "subsequent", el);
-          text = ifn;
+          text = disp_choose(nt, pred, sch, ich);
         }
         int wr = sbo_call(nt, sbo_stdout_read(c, id), "write", &text, 1, id);
         if (wr < 0) continue;

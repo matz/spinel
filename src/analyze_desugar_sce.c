@@ -4119,6 +4119,26 @@ static int core_method_redefined(const NodeTable *nt, const char *cls, const cha
   }
   return core_class_prepended(nt, cls);
 }
+/* attr_each_expand's end: `call` takes a copy of each of the table's en names
+   and stands in body before statement i, which keeps the loop's value r (in
+   the write `capture`, where there is one) */
+static void attr_each_place(NodeTable *nt, int body, int i, int call, int args, const int *el, int en,
+                            int capture, int r) {
+  int *names = (int *)malloc(sizeof(int) * (size_t)en);
+  if (!names) { fprintf(stderr, "out of memory\n"); exit(1); }
+  for (int e = 0; e < en; e++) names[e] = nt_clone_subtree(nt, el[e]);
+  nt_node_set_arr(nt, args, "arguments", names, en);
+  free(names);
+  int bn = 0; const int *b0 = nt_arr(nt, body, "body", &bn);
+  int *nb = (int *)malloc(sizeof(int) * (size_t)(bn + 1));
+  if (!nb) { fprintf(stderr, "out of memory\n"); exit(1); }
+  for (int k = 0, o = 0; k < bn; k++) {
+    if (k == i) { nb[o++] = call; if (capture >= 0) nt_node_set_ref(nt, capture, "value", r); nb[o++] = capture >= 0 ? capture : r; }
+    else nb[o++] = b0[k];
+  }
+  nt_node_set_arr(nt, body, "body", nb, bn + 1);
+  free(nb);
+}
 /* `[:a, "b"].each { |v| attr_accessor v }`, statement i of a class body:
    the one call with the literals as its names, then the table (the loop's
    value); 0 when st is no such loop */
@@ -4163,20 +4183,7 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
     nt_node_set_ref(nt, call, "receiver", -1);
     nt_node_set_ref(nt, call, "block", -1);
     nt_node_set_ref(nt, call, "arguments", args);
-    int *names = (int *)malloc(sizeof(int) * (size_t)en);
-    if (!names) { fprintf(stderr, "out of memory\n"); exit(1); }
-    for (int e = 0; e < en; e++) names[e] = nt_clone_subtree(nt, el[e]);
-    nt_node_set_arr(nt, args, "arguments", names, en);
-    free(names);
-    int bn = 0; const int *b0 = nt_arr(nt, body, "body", &bn);
-    int *nb = (int *)malloc(sizeof(int) * (size_t)(bn + 1));
-    if (!nb) { fprintf(stderr, "out of memory\n"); exit(1); }
-    for (int k = 0, o = 0; k < bn; k++) {
-      if (k == i) { nb[o++] = call; if (capture >= 0) nt_node_set_ref(nt, capture, "value", r); nb[o++] = capture >= 0 ? capture : r; }
-      else nb[o++] = b0[k];
-    }
-    nt_node_set_arr(nt, body, "body", nb, bn + 1);
-    free(nb);
+    attr_each_place(nt, body, i, call, args, el, en, capture, r);
     return 1;
   }
   if (nt_kind(nt, blk) != NK_BlockNode) return 0;
@@ -4197,20 +4204,7 @@ static int attr_each_expand(NodeTable *nt, SceConsts *x, int body, int i, int st
   const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
   if (an != 1 || nt_kind(nt, av[0]) != NK_LocalVariableReadNode || !nt_str(nt, av[0], "name") ||
       !sp_streq(nt_str(nt, av[0], "name"), v)) return 0;
-  int *names = (int *)malloc(sizeof(int) * (size_t)en);
-  if (!names) { fprintf(stderr, "out of memory\n"); exit(1); }
-  for (int e = 0; e < en; e++) names[e] = nt_clone_subtree(nt, el[e]);
-  nt_node_set_arr(nt, args, "arguments", names, en);
-  free(names);
-  int bn = 0; const int *b0 = nt_arr(nt, body, "body", &bn);
-  int *nb = (int *)malloc(sizeof(int) * (size_t)(bn + 1));
-  if (!nb) { fprintf(stderr, "out of memory\n"); exit(1); }
-  for (int k = 0, o = 0; k < bn; k++) {
-    if (k == i) { nb[o++] = call; if (capture >= 0) nt_node_set_ref(nt, capture, "value", r); nb[o++] = capture >= 0 ? capture : r; }
-    else nb[o++] = b0[k];
-  }
-  nt_node_set_arr(nt, body, "body", nb, bn + 1);
-  free(nb);
+  attr_each_place(nt, body, i, call, args, el, en, capture, r);
   return 1;
 }
 static int desugar_attr_const_splat_run(Compiler *c);

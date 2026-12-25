@@ -1439,6 +1439,32 @@ static const int *lr_par(Compiler *c, int tree) {
   return r->up ? r->up : tree ? comp_parent_map(c) : NULL;
 }
 
+/* Place the nodes from `from` on by climbing their parents to a placed one;
+   the record then covers the whole table (the caller fitted it, lr_fit) */
+static void lr_climb(Compiler *c, LoadRecord *r, int from) {
+  int n = c->nt->count;
+  const int *par = comp_parent_map(c);
+  int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
+  unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
+  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - from + 1));
+  for (int id = from; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
+  for (int id = from; id < n; id++) {
+    int s = 0, a = id;
+    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
+    if (r->at[a] == -2) r->at[a] = -1;
+    while (s > 0) {
+      int b = stack[--s], p = up[b];
+      r->at[b] = r->at[p];
+      ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
+      pos = elab_child(c, p, b, &pos);
+      kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
+      r->bits[b] = (unsigned char)pos.bits;
+    }
+  }
+  free(stack);
+  r->n = n; r->up = up; r->kd = kd; r->nup = n;
+}
+
 /* The record over nodes appended since its last full build, where none of
    the nodes it was built over changed and none of them became the child of
    an appended one (the table's elab watch, elab_mark): the walk from the
@@ -1460,26 +1486,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r, int dirty) {
   r->ver = nt->version;
   r->base_ver = nt->version - nt->str_swap_ver;
   r->built_str_clean = nt->nstr_swaps == 0;
-  const int *par = comp_parent_map(c);
-  int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
-  unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
-  int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - start + 1));
-  for (int id = start; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
-  for (int id = start; id < n; id++) {
-    int s = 0, a = id;
-    while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
-    if (r->at[a] == -2) r->at[a] = -1;
-    while (s > 0) {
-      int b = stack[--s], p = up[b];
-      r->at[b] = r->at[p];
-      ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
-      pos = elab_child(c, p, b, &pos);
-      kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
-      r->bits[b] = (unsigned char)pos.bits;
-    }
-  }
-  free(stack);
-  r->n = n; r->up = up; r->kd = kd; r->nup = n;
+  lr_climb(c, r, start);
   nt_elab_ext_watch((NodeTable *)nt);
   r->builds++; r->extends++;
   if (sp_timing_on()) r->ms += sp_timing_now() - t0;
@@ -1506,26 +1513,7 @@ static LoadRecord *elab_fresh(Compiler *c) {
        only place newly appended nodes by climbing their parents. */
     int m = r->n, n = nt->count;
     lr_fit(r, n);
-    const int *par = comp_parent_map(c);
-    int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)n);
-    unsigned char *kd = sp_xrealloc(r->kd, (size_t)n);
-    int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - m + 1));
-    for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
-    for (int id = m; id < n; id++) {
-      int s = 0, a = id;
-      while (r->at[a] == -2 && up[a] >= 0) { stack[s++] = a; a = up[a]; }
-      if (r->at[a] == -2) r->at[a] = -1;
-      while (s > 0) {
-        int b = stack[--s], p = up[b];
-        r->at[b] = r->at[p];
-        ElabPos pos = { .e = r->at[p], .kind = kd[p] >> 1, .defer = kd[p] & 1, .bits = r->bits[p] };
-        pos = elab_child(c, p, b, &pos);
-        kd[b] = (unsigned char)((pos.kind << 1) | pos.defer);
-        r->bits[b] = (unsigned char)pos.bits;
-      }
-    }
-    free(stack);
-    r->n = n; r->up = up; r->kd = kd; r->nup = n;
+    lr_climb(c, r, m);
     r->hold_dirty = 1;
     return r;
   }

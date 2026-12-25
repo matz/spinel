@@ -7311,6 +7311,24 @@ static int vsite_is_read(const NodeTable *nt, int n) {
   return k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode;
 }
 
+/* A new entry, not yet in the chain of its bucket *b; -1 where var has no key */
+static int vsite_new(Compiler *c, VsKind k, int site, int var, unsigned *b) {
+  NodeKind vk; const char *vn; int key;
+  if (!vsite_key(c, var, &vk, &vn, &key)) return -1;
+  if (c->vs.count == c->vs.cap) {
+    c->vs.cap = c->vs.cap ? c->vs.cap * 2 : 256;
+    c->vs.site = sp_xrealloc(c->vs.site, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.var = sp_xrealloc(c->vs.var, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.next = sp_xrealloc(c->vs.next, sizeof(int) * (size_t)c->vs.cap);
+    c->vs.kind = sp_xrealloc(c->vs.kind, (size_t)c->vs.cap);
+  }
+  int e = c->vs.count++;
+  *b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs.nbuckets - 1);
+  c->vs.kind[e] = (unsigned char)k;
+  c->vs.site[e] = site;
+  c->vs.var[e] = var;
+  return e;
+}
 /* Variable-site chains: for each variable the String refusals name, the
    nodes that read it (VS_READ), write it (VS_WRITE, `x = v`; VS_STORE, any
    `=`, `||=` or `&&=`, a class variable's and a constant's too), call a String
@@ -7326,39 +7344,17 @@ static int vsite_is_read(const NodeTable *nt, int n) {
    Toplevel class an ivar may key on, as the mutation tables are; while the
    scope index is not frozen each question rebuilds. */
 static void vsite_add(Compiler *c, VsKind k, int site, int var) {
-  NodeKind vk; const char *vn; int key;
-  if (!vsite_key(c, var, &vk, &vn, &key)) return;
-  if (c->vs.count == c->vs.cap) {
-    c->vs.cap = c->vs.cap ? c->vs.cap * 2 : 256;
-    c->vs.site = sp_xrealloc(c->vs.site, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.var = sp_xrealloc(c->vs.var, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.next = sp_xrealloc(c->vs.next, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.kind = sp_xrealloc(c->vs.kind, (size_t)c->vs.cap);
-  }
-  int e = c->vs.count++;
-  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs.nbuckets - 1);
-  c->vs.kind[e] = (unsigned char)k;
-  c->vs.site[e] = site;
-  c->vs.var[e] = var;
+  unsigned b;
+  int e = vsite_new(c, k, site, var, &b);
+  if (e < 0) return;
   c->vs.next[e] = c->vs.head[b];
   c->vs.head[b] = e;
   if (c->vs.tail[b] < 0) c->vs.tail[b] = e;
 }
 static void vsite_add_tail(Compiler *c, VsKind k, int site, int var) {
-  NodeKind vk; const char *vn; int key;
-  if (!vsite_key(c, var, &vk, &vn, &key)) return;
-  if (c->vs.count == c->vs.cap) {
-    c->vs.cap = c->vs.cap ? c->vs.cap * 2 : 256;
-    c->vs.site = sp_xrealloc(c->vs.site, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.var = sp_xrealloc(c->vs.var, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.next = sp_xrealloc(c->vs.next, sizeof(int) * (size_t)c->vs.cap);
-    c->vs.kind = sp_xrealloc(c->vs.kind, (size_t)c->vs.cap);
-  }
-  int e = c->vs.count++;
-  unsigned b = vsite_hash(k, vk, vn, key) & (unsigned)(c->vs.nbuckets - 1);
-  c->vs.kind[e] = (unsigned char)k;
-  c->vs.site[e] = site;
-  c->vs.var[e] = var;
+  unsigned b;
+  int e = vsite_new(c, k, site, var, &b);
+  if (e < 0) return;
   c->vs.next[e] = -1;
   if (c->vs.tail[b] >= 0) c->vs.next[c->vs.tail[b]] = e;
   else c->vs.head[b] = e;

@@ -260,18 +260,29 @@ static int rtm_hold(Compiler *c, NodeTable *nt, int id, int v, const char *tname
 static int rtm_read(Compiler *c, NodeTable *nt, int id, int lit, const char *tname, int temp) {
   return temp ? an_temp_node(nt, comp_scope_of(c, id), tname, -1) : nt_clone_subtree(nt, lit);
 }
+/* call id becomes `(wr; iff)`, with no wr where it is -1, and the nodes made
+   since `base` stand where it does */
+static void rtm_into_paren(Compiler *c, int id, int base, int wr, int iff) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int stm[2], sn = 0;
+  if (wr >= 0) stm[sn++] = wr;
+  stm[sn++] = iff;
+  int body = ast_stmts(nt, stm, sn);
+  /* the node keeps its id, line and file: the parentheses */
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+}
 static int rtm_bool_of(NodeTable *nt, int pred) {
   int t = nt_new_node(nt, "TrueNode"), f = nt_new_node(nt, "FalseNode");
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  if (t < 0 || f < 0 || ys < 0 || ns < 0 || el < 0 || ifn < 0) return -1;
-  nt_node_set_arr(nt, ys, "body", &t, 1);
-  nt_node_set_arr(nt, ns, "body", &f, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", pred);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
+  return t < 0 || f < 0 ? -1 : disp_choose(nt, pred, t, f);
 }
 /* May a call whose receiver is an instance of class cid (-1: any value)
    reach a respond_to_missing? of class or module k: is k on the chain of
@@ -616,28 +627,8 @@ static int rtm_split_safe_nav(Compiler *c, int id) {
   int q = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &arg, 1);
   nt_mark_builtin_call(nt, q);
   int nil = nt_new_node(nt, "NilNode");
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &nil, 1);
-  nt_node_set_arr(nt, ns, "body", &call, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, iff, "predicate", q);
-  nt_node_set_ref(nt, iff, "statements", ys);
-  nt_node_set_ref(nt, iff, "subsequent", el);
-  int stm[2], sn = 0;
-  if (wr >= 0) stm[sn++] = wr;
-  stm[sn++] = iff;
-  int body = ast_stmts(nt, stm, sn);
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", body);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    c->node_cbody[j] = c->node_cbody[id];
-    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-  }
+  int iff = disp_choose(nt, q, nil, call);
+  rtm_into_paren(c, id, base, wr, iff);
   return call;
 }
 int desugar_respond_to_missing(Compiler *c) {
@@ -846,29 +837,8 @@ int desugar_respond_to_flag(Compiler *c) {
       if (recv >= 0) nt_node_set_ref(nt, cp, "receiver", rtm_read(c, nt, id, recv, tr, rtemp));
       arm[v] = cp;
     }
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &arm[1], 1);
-    nt_node_set_arr(nt, ns, "body", &arm[0], 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, iff, "predicate", av[1]);
-    nt_node_set_ref(nt, iff, "statements", ys);
-    nt_node_set_ref(nt, iff, "subsequent", el);
-    int stm[2], sn = 0;
-    if (rw >= 0) stm[sn++] = rw;
-    stm[sn++] = iff;
-    int body = ast_stmts(nt, stm, sn);
-    /* the node keeps its id, line and file: the parentheses */
-    long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-    nt_node_set_ref(nt, id, "body", body);
-    comp_grow_node_arrays(c);
-    for (int j = base; j < nt->count; j++) {
-      c->nscope[j] = c->nscope[id];
-      c->node_cbody[j] = c->node_cbody[id];
-      if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-      if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-    }
+    int iff = disp_choose(nt, av[1], arm[1], arm[0]);
+    rtm_into_paren(c, id, base, rw, iff);
     changed = 1;
   }
   free(dfd);

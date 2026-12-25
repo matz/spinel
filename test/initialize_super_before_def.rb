@@ -96,3 +96,17 @@ class Mid
   def initialize = puts("Mid")
 end
 build(Low)
+
+# the subclass's defined again after the superclass's: the object the first one made still reads nil
+class Kept; attr_reader :v; end
+class Twice < Kept
+  def initialize = super
+end
+early = Twice.new
+class Kept
+  def initialize = @v = 7
+end
+class Twice
+  def initialize = super
+end
+p early.v, early.v.nil?, Twice.new.v

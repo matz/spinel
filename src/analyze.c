@@ -38175,9 +38175,12 @@ static int ivs_subtree_reads(const NodeTable *nt, int n, const char *ivn, int de
    own body writes it before reading it. */
 static int ivs_body_writes(Compiler *c, int k, int defcls, int body, const char *ivn, int depth);
 static int iai_written(Compiler *c, int k, const char *ivn);
-/* is class k's initialize defined after class sub's, in one stretch of the load? */
-static int ivs_init_defined_after(Compiler *c, int k, int sub) {
-  int a = call_target(c, -1, k, "initialize", CT_METHODS, NULL), b = call_target(c, -1, sub, "initialize", CT_METHODS, NULL);
+/* is class k's initialize defined after the one of class sub's that super `w` is in, in one stretch of the load?
+   (each version of sub's is asked for itself: k's may stand between two of them) */
+static int ivs_init_defined_after(Compiler *c, int k, int sub, int w) {
+  int a = call_target(c, -1, k, "initialize", CT_METHODS, NULL);
+  const Scope *in = comp_scope_of(c, w);
+  int b = in && in->name && is_initialize_name(in->name) ? (int)(in - c->scopes) : call_target(c, -1, sub, "initialize", CT_METHODS, NULL);
   if (a <= 0 || b <= 0 || c->scopes[a].def_node < 0 || c->scopes[b].def_node < 0) return 0;
   LoadPoint p = elab_point_of(c, c->scopes[a].def_node), q = elab_point_of(c, c->scopes[b].def_node);
   return p.region >= 0 && p.region == q.region && p.seq > q.seq;
@@ -38196,7 +38199,7 @@ static int ivs_stmt_writes(Compiler *c, int k, int defcls, int w, const char *iv
      is too early for it) */
   if ((nt_is_super_kind(nt_kind(nt, w))) &&
       defcls >= 0 && c->classes[defcls].parent >= 0 && c->classes[defcls].parent != defcls &&
-      !ivs_init_defined_after(c, c->classes[defcls].parent, defcls) &&
+      !ivs_init_defined_after(c, c->classes[defcls].parent, defcls, w) &&
       iai_written(c, c->classes[defcls].parent, ivn)) return 1;
   if (nt_kind(nt, w) == NK_MultiWriteNode) {
     int ln = 0; const int *ls = nt_arr(nt, w, "lefts", &ln);

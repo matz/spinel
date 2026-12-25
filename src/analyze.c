@@ -35514,7 +35514,9 @@ static void pf_implied_sites(Compiler *c, PfImpliedSites *st) {
 static int pf_implied_version_wanted(Compiler *c, int s, PfImpliedSites *st) {
   const Scope *src = &c->scopes[s];
   int cm = src->is_cmethod, pat = is_pattern_protocol_name(src->name);
-  if (pat ? cm : !eqq_takes_one(c, s) || (cm && !is_case_eq(src->name))) return 0;
+  /* (an object's === outside the shape a direct call passes is called through the operator table, which calls
+     the clone too: emit_when_eqq_boxed; a class's own in the wider shape it binds, eqq_takes_one_packed) */
+  if (pat ? cm : (cm && !(eqq_takes_one(c, s) || eqq_takes_one_packed(c, s))) || (cm && !is_case_eq(src->name))) return 0;
   pf_implied_sites(c, st);
   int nd = 0;
   const int *ds = comp_descendants(c, src->class_id, &nd);

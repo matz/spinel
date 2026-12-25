@@ -5997,6 +5997,20 @@ sp_int sp_rbval_hash_key(sp_RbVal v) {
   }
   return 0;
 }
+/* The word of a key whose own #hash answered v: an Integer of any size, or
+   what #to_int makes of another number, by its low word (CRuby's rb_hash);
+   anything else is a TypeError. */
+sp_int sp_hash_answer_word(sp_RbVal v) {
+  if (v.tag == SP_TAG_INT) return v.v.i;
+  if (v.tag == SP_TAG_NIL) sp_raise_cls("TypeError", "no implicit conversion of nil into Integer");
+  if (v.tag == SP_TAG_FLT) {
+    sp_float f = v.v.f;
+    if (isfinite(f) && (f >= -(sp_float)INTPTR_MIN || f < (sp_float)INTPTR_MIN)) return (sp_int)sp_bigint_to_int(sp_bigint_new_double(f));
+    return sp_float_to_i_checked(f);
+  }
+  if (v.tag == SP_TAG_BIGINT && v.v.p) return (sp_int)sp_bigint_to_int((sp_Bigint *)v.v.p);
+  return sp_poly_arg_int_chk(v);
+}
 
 static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key);
 /* Exception#eql? is Object's, the same object, and not its ==, which compares
@@ -11111,7 +11125,7 @@ sp_RbVal sp_enum_gsub_each(sp_Enumerator *e, sp_Proc *blk) {
   const char *res = sp_str_dup(out->data); SP_GC_ROOT_STR(res);
   if (!bang) return sp_box_str_new(res);
   if (!matched) return sp_box_nil();
-  return sp_poly_str_become(recv, res);
+  return sp_poly_str_become_enc(recv, res);
 }
 /* with_index over a gsub or gsub! Enumerator: the walk of one substitution, driven by the with_index loop
    (emit_enum_with_index_expr). w->e stays NULL for another Enumerator. Each search reads the receiver's bytes
@@ -11253,7 +11267,7 @@ sp_RbVal sp_enum_gsub_walk_finish(sp_GsubWalk *w) {
   const char *res = sp_str_dup(w->out->data); SP_GC_ROOT_STR(res);
   if (!w->bang) return sp_box_str_new(res);
   if (!w->matched) return sp_box_nil();
-  return sp_poly_str_become(w->e->source, res);
+  return sp_poly_str_become_enc(w->e->source, res);
 }
 
 sp_int sp_proc_compose_fn(void *cap, sp_int argc, sp_int *args) {

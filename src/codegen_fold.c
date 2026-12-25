@@ -7616,6 +7616,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
     emit_root_rbval(g_pre, tres, NULL, "\n");
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tv, NULL, "\n");
+  /* However the walk is left, the source's run is closed: its `ensure` runs before the call answers */
+  int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
+  int eid = region ? ++g_tmp : 0;
+  if (region) emit_walk_ensure_open(c, eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_gc_nroots; (void)_t%d;\n", tg, tg);
   emit_indent(g_pre, g_indent);
@@ -7624,6 +7628,10 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "sp_rescue_mark[sp_exc_top] = sp_rescue_sp; sp_exc_msg[sp_exc_top] = 0; sp_exc_obj[sp_exc_top] = 0; sp_exc_top++;\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "if (setjmp(sp_exc_stack[sp_exc_top-1]) == 0) {\n");
+  g_cg.fn.exc_frame_depth++;   /* (a return in the block pops this frame too) */
+  /* (an ensure in the block ends its own jumps there, not in the walk's region) */
+  CgLoopState sv_loop = g_cg.loop;
+  g_cg.loop.exc_base = g_cg.fn.exc_frame_depth; g_cg.loop.rescue_base = g_cg.fn.rescue_save_depth; g_cg.loop.ensure_base = g_cg.fn.ensure_depth;
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "for (;;) {\n");
   int din = g_indent + 2;
@@ -7718,6 +7726,8 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent + 1);
   buf_puts(g_pre, "SP_EXC_POP(1);\n");
+  g_cg.loop = sv_loop;
+  g_cg.fn.exc_frame_depth--;
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
   emit_indent(g_pre, g_indent);
@@ -7732,6 +7742,11 @@ int emit_enum_find_expr(Compiler *c, int id, Buf *b) {
   buf_puts(g_pre, "if (!sp_exc_cls_matches((const char *)sp_last_exc_cls, \"StopIteration\")) { sp_pending_exc_obj = sp_exc_obj[sp_exc_top]; sp_bt_keep = 1; sp_raise_cls(sp_exc_cls[sp_exc_top], sp_exc_msg[sp_exc_top]); }\n");
   emit_indent(g_pre, g_indent);
   buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (region) completed = emit_walk_ensure_cleanup(eid, g_pre, g_indent);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_enum_run_close(_t%d, _t%d->fib);\n", te, te);
+  if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   if (f_ifnone) {
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "if (!_tf%d) _t%d = ((void)sp_proc_call(_t%d, 0, (sp_int[16]){0}), _sp_proc_poly_ret);\n",

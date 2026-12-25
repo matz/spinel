@@ -4645,7 +4645,7 @@ static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const T
 /* Does subtree id of a top-level def read its self for what it answers: a `self`, a super, or a bare call of a name
    a class or module of the program defines (class_names) or of an Object method that reports on its receiver? (Not
    a Kernel function, `raise` or `puts`, which a def reading nothing else runs the same on any self.) */
-static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie) {
+static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie, const TpoEntry *ents, int nent) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
   if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
@@ -4661,10 +4661,13 @@ static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *c
     if (anh_has(class_names, nm)) return 1;
     if (ie && (sp_streq(nm, "instance_eval") || sp_streq(nm, "instance_exec"))) return 1;
     for (int i = 0; reports[i]; i++) if (sp_streq(reports[i], nm)) return 1;
+    /* (a name no method of the program or of Kernel answers: one a class makes at run time, or its method_missing's) */
+    int ti = tpo_find(ents, nent, nm);
+    if ((ti < 0 || !ents[ti].has_def) && !builtin_object_method_known(nm) && !is_kernel_module_function(nm)) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, id); nt_child_next(nt, &ci, &ch); )
-    if (tpo_strict_reads_self(nt, ch, class_names, ie)) return 1;
+    if (tpo_strict_reads_self(nt, ch, class_names, ie, ents, nent)) return 1;
   return 0;
 }
 /* The top-level def (no receiver, in no class or module) call id stands in, or -1 */
@@ -4732,8 +4735,8 @@ static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent
     int di = in_cls ? -1 : tpo_find(ents, nent, nt_str(nt, d, "name"));
     int ie = di >= 0 && !(tpo_optional_block_def(nt, d) && anh_has(&bare_names, nt_str(nt, d, "name")));
     if (di >= 0 && !ents[di].blocked &&
-        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names, ie) ||
-         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie)))
+        (tpo_strict_reads_self(nt, nt_ref(nt, d, "body"), &class_names, ie, ents, nent) ||
+         tpo_strict_reads_self(nt, nt_ref(nt, d, "parameters"), &class_names, ie, ents, nent)))
       ents[di].self_via = 1;
   }
   anh_free(&class_names);
@@ -12018,6 +12021,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
+      if (nt_int(nt, id, "dyn_arm", 0)) nt_node_set_int(nt, arm, "cvb_send_arm", 1);
       if (spl_arms) spl_arms[nspl++] = arm;
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
@@ -12088,7 +12092,18 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int i = 0; i < nnest; i++) an_lower_module_nesting(c, nest[i]);
   /* (a splat's arm, `Math.sqrt(*a)`, is spread by its count as the constant's call written out is: the pass that
      does it ran before the arm stood) */
-  for (int i = 0; i < nspl; i++) expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
+  for (int i = 0; i < nspl; i++) {
+    int from = nt->count, kc = nt_ref(nt, spl_arms[i], "receiver"), send = nt_int(nt, spl_arms[i], "cvb_send_arm", 0);
+    const char *kn = send ? nt_str(nt, kc, "name") : NULL;
+    expand_static_splat_args(c, spl_arms[i], spl_arms[i] + 1);
+    /* (the call each count makes is the arm's own, one the emitter may refuse where another count's is written) */
+    for (int j = from; kn && j < nt->count; j++) {
+      int jr = nt_kind(nt, j) == NK_CallNode ? nt_ref(nt, j, "receiver") : -1;
+      if (jr < 0 || nt_kind(nt, jr) != NK_ConstantReadNode || !sp_streq(nt_str(nt, jr, "name"), kn) || !sp_streq(nt_str(nt, j, "name"), nm)) continue;
+      nt_node_set_int(nt, j, "cvb_split", 1);
+      nt_node_set_int(nt, j, "cvb_send_arm", 1);
+    }
+  }
   free(spl_arms);
   if (produce_arm >= 0) lower_row_visit_at(c, LW_ENUMERATOR_PRODUCE, produce_arm);
   free(arms); free(armk);

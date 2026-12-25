@@ -5306,7 +5306,7 @@ static void emit_hash_iter_pop(int tm, Buf *b, int indent) {
 /* A filter compacts its Array and an Enumerator closes its generator
    on every exit. Both wrap the loop in an ensure, so next stays local
    to the loop. Emit the Array or generator cleanup after popping the frame. */
-static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
+void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   emit_indent(b, indent); buf_printf(b, "int _retf%d = 0;\n", eid);
   emit_restart_region_open(b, eid, indent);
   emit_indent(b, indent); buf_printf(b, "int _excf%d = 0;\n", eid);
@@ -5321,7 +5321,7 @@ static void emit_walk_ensure_open(Compiler *c, int eid, Buf *b, int indent) {
   g_cg.fn.exc_frame_depth++;
 }
 
-static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
+EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
   g_cg.fn.exc_frame_depth--;
   emit_indent(b, indent + 1); buf_puts(b, "SP_EXC_POP(1);\n");
   emit_indent(b, indent); buf_puts(b, "}\n");
@@ -5339,7 +5339,7 @@ static EnsureCtx emit_walk_ensure_cleanup(int eid, Buf *b, int indent) {
   return completed;
 }
 
-static void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
+void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, int indent) {
   emit_indent(b, indent); buf_puts(b, "if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();\n");
   emit_restart_region_close(b, completed, indent);
   emit_ensure_exit(c, completed, b, indent);

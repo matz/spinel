@@ -25371,7 +25371,7 @@ static int class_is_hashkey(Compiler *c, int k) {
   return 1;
 }
 
-/* 1 if instantiated class k defines #hash but keeps Object#eql?: a key of it
+/* 1 if instantiated class k defines #hash, or reads it, but keeps Object#eql?: a key of it
    is still the same key only as itself, but CRuby calls its #hash wherever
    it hashes the key, and the program can watch that call */
 static int class_is_hashonly_key(Compiler *c, int k) {
@@ -25381,7 +25381,8 @@ static int class_is_hashonly_key(Compiler *c, int k) {
      class's stays identity */
   if (!ci->instantiated || ci->is_value_type) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
-  if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
+  if (cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
+  if (h_mi < 0) return cplan_hash_reader_ivar(c, k, NULL) >= 0;
   Scope *h_m = &c->scopes[h_mi];
   return hash_method_emits(h_m);
 }
@@ -25396,7 +25397,8 @@ static int class_is_valuekey(Compiler *c, int k) {
      rb_struct_eql read the members themselves) */
   return ci->instantiated && (ci->is_struct || ci->is_data) &&
          cplan_op_hook(c, k, "eql?", 1).mi < 0 &&
-         cplan_op_hook(c, k, "hash", 0).mi < 0;
+         cplan_op_hook(c, k, "hash", 0).mi < 0 &&
+         cplan_hash_reader_ivar(c, k, NULL) < 0;   /* (a member named hash is its hash) */
 }
 
 /* 1 if instantiated class k is a Struct/Data whose eql? is the field-wise
@@ -25530,7 +25532,14 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     char fld[600];
     snprintf(fld, sizeof fld, "((sp_%s *)p)->iv_%s", rcn, iv_c(rn));
     buf_printf(b, "    case %d: ", label);
-    if (c->classes[rd].ivar_types[ivx] == TY_POLY) buf_printf(b, "return sp_poly_arg_int_chk(%s);\n", fld);
+    TyKind ivt = c->classes[rd].ivar_types[ivx];
+    if (ivt == TY_POLY) buf_printf(b, "return sp_hash_answer_word(%s);\n", fld);
+    else if (ivt != TY_INT) {
+      buf_puts(b, "return sp_hash_answer_word(");
+      char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
+      emit_member_boxed_text(c, &c->classes[rd], ivx, objp, fld, b);
+      buf_puts(b, ");\n");
+    }
     else if (ivar_has_nilbit(c, rd, ivx)) {
       char objp[200]; snprintf(objp, sizeof objp, "((sp_%s *)p)->", rcn);
       char bit[400]; ivar_nilbit_test(c, rd, ivx, objp, bit, sizeof bit);
@@ -25569,7 +25578,7 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
   else if (m->ret == TY_INT)
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
   else
-    buf_printf(b, "return sp_rbval_hash_key(%s(%s%s));", mc_method(c, m), self, ha);
+    buf_printf(b, "return sp_hash_answer_word(%s(%s%s));", mc_method(c, m), self, ha);
   free(hargs.p);
   if (h_guarded) {
     buf_puts(b, " }");

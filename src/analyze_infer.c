@@ -9753,12 +9753,36 @@ int eqq_takes_one(Compiler *c, int mi) {
     if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return 0;
   return 1;
 }
-/* The same, only for a method those can call (eqq_takes_one), as the scope whose function they call:
+/* A wider shape a class's own `self.===` is called in by the `when` and `in` arms, grep and a class value: the one
+   value bound as a written call binds it (emit_arm_args_text), to a first parameter or to a rest, with the others
+   optional ones, keywords and a rest whose defaults are plain (eqq_default_is_plain). No required keyword, no
+   keyword rest, no parameter after the rest. */
+int eqq_takes_one_packed(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams < 1 || s->kwrest_idx >= 0 || s->npost_rest > 0 || opt_before_required(c, s)) return 0;
+  /* (a positional first parameter or a rest takes the value: a keyword sits in pnames too) */
+  if (s->rest_idx != 0 && arm_arg_param(c, s) != 0) return 0;
+  /* (at most one required one, the first: an optional first one takes the value too, its default never runs) */
+  if (s->nrequired > 1) return 0;
+  for (int i = 0; i < s->nparams; i++) {
+    if (i == s->rest_idx || (i == 0 && s->rest_idx != 0)) continue;
+    if (!s->pdefault || s->pdefault[i] < 0 || !eqq_default_is_plain(c->nt, s->pdefault[i])) return 0;
+  }
+  return 1;
+}
+/* The parameter of a class's own `self.===` (class_own_cmethod_eqq) that takes the one value as itself, or NULL
+   where a rest takes it into its Array */
+LocalVar *cmethod_eqq_value_local(Compiler *c, int mi) {
+  Scope *s = &c->scopes[mi];
+  if (s->nparams < 1 || s->rest_idx == 0) return NULL;
+  return scope_local(s, s->pnames[0]);
+}
+/* The same, only for a method those can call (eqq_takes_one, or for a class's own one eqq_takes_one_packed), as the scope whose function they call:
    a yielding one's proc-form clone, which they call with no block (block_given? false, as CRuby's call is), -1
    while it has none (make_yield_proc_forms makes it where a site may run it, pf_implied_version_wanted). */
 int class_own_cmethod_eqq(Compiler *c, int host, int op, int ci) {
   int mi = class_any_cmethod_eqq(c, host, op, ci);
-  if (mi < 0 || !eqq_takes_one(c, mi)) return -1;
+  if (mi < 0 || !(eqq_takes_one(c, mi) || eqq_takes_one_packed(c, mi))) return -1;
   return c->scopes[mi].yields ? scope_proc_form_of(c, mi) : mi;
 }
 

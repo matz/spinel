@@ -10538,6 +10538,31 @@ static int desugar_builtin_super_method(Compiler *c) {
 /* Is r a read of a parameter of the block it stands in that the block also writes (`|v| v = "a" if c;
    v.method(:m)`)? The first ask types the slot by the write alone, ahead of the values the block is given, and the
    wrapper made then is kept: one that takes any value (BAM_KIND_POLY) binds whatever the slot holds. */
+/* Is r a read of the yielder `Enumerator.new { |y| }` hands its block? A value of its own, which the pushes on it
+   (`y << v`) type as an Array until desugar_yielder_block_arg pins it boxed: a capture on it takes the boxed
+   receiver's wrapper, which binds the Yielder's method. */
+static int bam_enum_yielder_read(Compiler *c, int r) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  const int *par = comp_parent_map(c);
+  int up = (int)nt_int(nt, r, "depth", 0);
+  for (int p = par ? par[r] : -1, d = 0; nm && p >= 0 && d < 4096; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (nt_is_scope_owner_kind(k) && k != NK_BlockNode && k != NK_LambdaNode) return 0;
+    if (k != NK_BlockNode && k != NK_LambdaNode) continue;
+    if (up-- > 0) continue;
+    const char *yn = k == NK_BlockNode ? block_param_name(c, p, 0) : NULL;
+    int call = par[p];
+    if (!yn || !sp_streq(yn, nm) || call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != p ||
+        !sp_streq(nt_str(nt, call, "name"), "new"))
+      return 0;
+    int er = nt_ref(nt, call, "receiver");
+    const char *ecn = er >= 0 && nt_is_const_ref_kind(nt_kind(nt, er)) ? key_name(c, er) : NULL;
+    return ecn && sp_streq(ecn, "Enumerator");
+  }
+  return 0;
+}
 static int bam_block_param_rewritten(Compiler *c, int r) {
   const NodeTable *nt = c->nt;
   if (nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0)) return 0;
@@ -11639,6 +11664,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
+    if (r >= 0 && ty_is_array(rt_of[q]) && bam_enum_yielder_read(c, r)) rt_of[q] = TY_POLY;
     if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
         (reader_of[q] = bam_class_value_reflects(c, id, r)))
       rt_of[q] = TY_POLY;

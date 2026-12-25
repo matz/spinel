@@ -748,6 +748,8 @@ int body_only_declares(const NodeTable *nt, int body, const ANameHash *defnames)
 int cbi_defined_ivar_node(const NodeTable *nt, int node);
 void cbi_ivar_presence_result(NodeTable *nt, int node, int predicate);
 void cbi_lower_op_writes(NodeTable *nt, int node);
+int cbi_rewritten_access(const NodeTable *nt, int id);
+void cbi_restore_access(NodeTable *nt, int id);
 void resolve_inherited_aliases(Compiler *c);
 void settle_object_builtin_aliases(Compiler *c);
 void settle_mixin_aliases(Compiler *c);       /* an alias names the method in effect where it appears */

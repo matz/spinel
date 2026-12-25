@@ -64070,6 +64070,35 @@ static void cbi_rewrite_access(NodeTable *nt, int id, const char *cn) {
   if (args >= 0) nt_node_set_ref(nt, id, "arguments", args);
   if (line) nt_node_set_int(nt, id, "node_line", line);
   if (file) nt_node_set_int(nt, id, "node_file", file);
+  /* what was written, for a block another self may run (cbi_restore_access) */
+  nt_node_set_str(nt, id, "body_ivar", iv);
+  nt_node_set_int(nt, id, "body_ivar_kind", kind);
+}
+/* the access cbi_rewrite_access made of `@x` (0), `@x = v` (1) or
+   `defined?(@x)` (2); -1 for any other node */
+int cbi_rewritten_access(const NodeTable *nt, int id) {
+  return id >= 0 && nt_kind(nt, id) == NK_CallNode && nt_str(nt, id, "body_ivar")
+         ? (int)nt_int(nt, id, "body_ivar_kind", 0) : -1;
+}
+/* ...and back, in place. A block of a class body is the class's own code
+   where it is called, and another object's where an instance_exec runs it,
+   which is not known yet when the body's ivars are rewritten. */
+void cbi_restore_access(NodeTable *nt, int id) {
+  int kind = cbi_rewritten_access(nt, id);
+  if (kind < 0) return;
+  char iv[256]; snprintf(iv, sizeof iv, "%s", nt_str(nt, id, "body_ivar"));
+  int an = 0; const int *av = nt_call_args(nt, id, &an);
+  int v = kind == 1 && an == 1 ? av[0] : -1;
+  int rd = kind == 2 ? fwd_new_node_like(nt, id, "InstanceVariableReadNode") : -1;
+  nt_node_reset_keep_loc(nt, id, kind == 0 ? "InstanceVariableReadNode" :
+                                 kind == 1 ? "InstanceVariableWriteNode" : "DefinedNode");
+  if (kind == 2) {
+    nt_node_set_str(nt, rd, "name", iv);
+    nt_node_set_ref(nt, id, "value", rd);
+    return;
+  }
+  nt_node_set_str(nt, id, "name", iv);
+  if (kind == 1) nt_node_set_ref(nt, id, "value", v);
 }
 /* `instance_variable_set(:@x, v)` / `instance_variable_get(:@x)` with self
    (no receiver, or `self.`) in a class or module body: self is the class,

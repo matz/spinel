@@ -32417,7 +32417,18 @@ static int curry_proc_base(Compiler *c, int recv, int *arity, TyKind *ret) {
      leading requireds -- an undercount realized the curry early, calling the
      target short. */
   int rn = 0, po = 0, kreq = 0;
-  if (pn >= 0) {
+  if (pn < 0) {
+    /* `_1` to `_9` are required ones no list spells: a lambda holds their
+       count, a block its NumberedParametersNode */
+    const int *pm = comp_parent_map(c);
+    int fn = pm && body >= 0 ? pm[body] : -1;
+    if (fn >= 0 && nt_kind(nt, fn) == NK_LambdaNode) rn = (int)nt_int(nt, fn, "numbered_max", 0);
+    else if (fn >= 0 && nt_kind(nt, fn) == NK_BlockNode) {
+      int bp = nt_ref(nt, fn, "parameters");
+      if (bp >= 0 && nt_kind(nt, bp) == NK_NumberedParametersNode) rn = (int)nt_int(nt, bp, "maximum", 0);
+    }
+  }
+  else {
     nt_arr(nt, pn, "requireds", &rn);
     nt_arr(nt, pn, "posts", &po);
     int kn = 0; const int *kws = nt_arr(nt, pn, "keywords", &kn);

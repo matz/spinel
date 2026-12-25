@@ -149,3 +149,38 @@ class Wrong < Problem
 end
 try_convert { Named.new(1).fix }
 try_convert { Wrong.new.fix }
+
+# With no method argument in the splats and no block the call raises
+# ArgumentError, each argument run once and in order.
+class Empty
+  def list(n, *r) = (puts "list #{n}"; r)
+  def name = (puts "name"; :q)
+  def none = (puts "none"; nil)
+  def literal = define_singleton_method(:q, *[], &nil)
+  def two = define_singleton_method(name, *list(1), *list(2), &none)
+  def held = define_singleton_method(name, *list(1), *list(2, -> { 1 }), &none)
+  def named = define_singleton_method(*list(1, :q), &nil)
+  def sent = send(:define_singleton_method, :q, *list(1), &nil)
+  def passed = define_singleton_method(:q, *list(1), &-> { 1 })
+  def number = define_singleton_method(:q, *list(1), &3)
+  def no_block = define_singleton_method(:q, *list(1))
+  def name_alone = define_singleton_method(:q)
+end
+def try_empty
+  yield
+rescue NotImplementedError, TypeError => e
+  puts e.class
+rescue ArgumentError => e
+  puts e.message
+end
+empty = Empty.new
+try_empty { empty.literal }
+try_empty { empty.two }
+try_empty { empty.held }
+try_empty { empty.named }
+try_empty { empty.sent }
+try_empty { empty.passed }
+try_empty { empty.number }
+try_empty { empty.no_block }
+try_empty { empty.name_alone }
+try_empty { empty.freeze.literal }

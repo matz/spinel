@@ -17313,12 +17313,26 @@ sp_PolyArray *sp_Enumerator_to_a_yielded(sp_Enumerator *e, sp_bool as_args) {
   return items;
 }
 
+/* The walk of an object whose class includes Enumerable and has no #each: the call of it raises */
+static void sp_enum_no_each_gen(sp_Fiber *f) {
+  sp_raise_nomethod(sp_nomethod_msg("each", ((sp_enum_cmp_raise_cap *)f->user_data)->lim));
+}
+static sp_Enumerator *sp_enum_no_each(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  sp_enum_cmp_raise_cap *cap = (sp_enum_cmp_raise_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_enum_cmp_raise_scan);
+  SP_GC_ROOT(cap);
+  cap->lim = v;
+  return sp_Enumerator_new_gen(sp_enum_no_each_gen, cap, sp_box_nil());
+}
 /* A cycle over the program object v, whose class includes Enumerable: its #each is run only as far as the cycle is
    read, and a Struct's members stand for one. Its size is v's own times n (endless for nil), asked when it is */
 static sp_Enumerator *sp_poly_cycle_obj(sp_RbVal v, sp_RbVal n) {
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal g = sp_poly_user_gen(v);
-  sp_Enumerator *e = g.tag == SP_TAG_OBJ ? (sp_Enumerator *)g.v.p : sp_Enumerator_new_from(v);
+  if (g.tag != SP_TAG_OBJ) g = sp_obj_walk_a(v);
+  SP_GC_ROOT_RBVAL(g);
+  sp_Enumerator *e = g.tag != SP_TAG_OBJ ? sp_enum_no_each(v) : g.cls_id == SP_BUILTIN_ENUMERATOR ? (sp_Enumerator *)g.v.p
+                                                              : sp_Enumerator_new_from(g);
   SP_GC_ROOT(e);
   sp_Enumerator *u = n.tag == SP_TAG_NIL ? sp_Enumerator_cycle_gen(e) : sp_Enumerator_cycle_gen_n(e, n.v.i);
   SP_GC_ROOT(u);

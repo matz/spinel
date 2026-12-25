@@ -17151,40 +17151,30 @@ static int demr_rewrite_with_chain(Compiler *c, NodeTable *nt, int id, const cha
   if (toa < 0) return 0;
   nt_node_set_int(nt, toa, "made_to_a", 1);
   int wrapped_paren = 0;
-  /* `h.each.with_index { }` answers h, not the pairs the walk
-     now goes over: (h.to_a.each.with_index { }; h). A Hash no
-     variable names is held in a temp first, read once. */
+  /* `h.each.with_index { }` answers the original receiver h, not the pairs the
+     walk now goes over: (__hwi = h; __hwi.to_a.each.with_index { }; __hwi).
+     Always capture h once before the block runs so reassigning h inside the
+     block still returns the original Hash. */
   if (sp_streq(nm, "with_index") && sp_streq(wrn, "each") && nt_ref(nt, id, "block") >= 0) {
-    NodeKind hk = nt_kind(nt, hrecv);
-    int simple = nt_is_lvar_or_ivar_read_kind(hk) || hk == NK_ConstantReadNode;
     int base = nt->count;
     int inner = nt_new_node(nt, "CallNode");
     int st = nt_new_node(nt, "StatementsNode");
-    int pre = -1, tail = -1;
-    if (simple) tail = nt_clone_subtree(nt, hrecv);
-    else {
+    int pre = nt_new_node(nt, "LocalVariableWriteNode");
+    int r1 = nt_new_node(nt, "LocalVariableReadNode");
+    int tail = nt_new_node(nt, "LocalVariableReadNode");
+    Scope *hs = comp_scope_of(c, id);
+    if (inner >= 0 && st >= 0 && pre >= 0 && r1 >= 0 && tail >= 0 && hs) {
       char tn[64]; snprintf(tn, sizeof tn, "__hwi_%s", comp_node_tag(c, id));
-      Scope *hs = comp_scope_of(c, id);
-      pre = nt_new_node(nt, "LocalVariableWriteNode");
-      int r1 = nt_new_node(nt, "LocalVariableReadNode");
-      tail = nt_new_node(nt, "LocalVariableReadNode");
-      if (pre >= 0 && r1 >= 0 && tail >= 0 && hs) {
-        nt_node_set_str(nt, pre, "name", tn); nt_node_set_ref(nt, pre, "value", hrecv);
-        nt_node_set_str(nt, r1, "name", tn); nt_node_set_str(nt, tail, "name", tn);
-        nt_node_set_ref(nt, toa, "receiver", r1);
-        scope_local_intern(hs, tn);
-      }
-      else tail = -1;
-    }
-    if (inner >= 0 && st >= 0 && tail >= 0) {
+      nt_node_set_str(nt, pre, "name", tn); nt_node_set_ref(nt, pre, "value", hrecv);
+      nt_node_set_str(nt, r1, "name", tn); nt_node_set_str(nt, tail, "name", tn);
+      nt_node_set_ref(nt, toa, "receiver", r1);
+      scope_local_intern(hs, tn);
       nt_node_set_str(nt, inner, "name", "with_index");
       nt_node_set_ref(nt, inner, "receiver", wrecv);
       nt_node_set_ref(nt, inner, "arguments", nt_ref(nt, id, "arguments"));
       nt_node_set_ref(nt, inner, "block", nt_ref(nt, id, "block"));
-      int items[3], ni = 0;
-      if (pre >= 0) items[ni++] = pre;
-      items[ni++] = inner; items[ni++] = tail;
-      nt_node_set_arr(nt, st, "body", items, ni);
+      int items[3] = { pre, inner, tail };
+      nt_node_set_arr(nt, st, "body", items, 3);
       nt_node_set_type(nt, id, "ParenthesesNode");
       nt_node_set_ref(nt, id, "body", st);
       nt_node_set_ref(nt, id, "receiver", -1);

@@ -19465,6 +19465,8 @@ static int desugar_io_enum_via_each(Compiler *c) {
       if (each < 0) continue;
       nt_copy_loc(nt, each, recv);
       nt_node_set_str(nt, each, "io_enum_of", nm);
+      /* (`f&.map { }` asks a nil handle for no each: nil is what the outer `&.` tests) */
+      if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, each, 1);
       nt_node_set_ref(nt, id, "receiver", each);
       nt_node_set_int(nt, id, "io_enum_each", 1);
       comp_grow_node_arrays(c);

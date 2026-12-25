@@ -8439,6 +8439,8 @@ sp_int sp_poly_arr_cmp(sp_RbVal a, sp_RbVal b, sp_bool *comparable);
    Array-typed arguments are passed through directly in codegen, so this runs
    for nil/scalars and for a poly value that may hold an array at run time. */
 /* Kernel#Array's TypeError for a to_ary or to_a (m) that answered a (no Array) */
+extern int sp_io_array_own;   /* the program's own to_ary or to_a, which Array() raises for ahead of
+                                 reading the value: 1 File's, 2 IO's, 4 Dir's */
 extern int sp_md_array_own;   /* Array() of a MatchData: 0 its captures, 1 raise (the program's own
                                  to_ary or to_a), 2 wrap it (the program may change either) */
 sp_PolyArray *sp_kernel_array(sp_RbVal x);
@@ -9900,6 +9902,9 @@ static SP_INLINE sp_bool sp_poly_io_lines_p(sp_RbVal v) {
 static SP_INLINE sp_RbVal sp_poly_io_as_lines(sp_RbVal v) {
   return sp_poly_io_lines_p(v) ? sp_io_lines_enumerator((sp_File *)v.v.p) : v;
 }
+/* The to_a of a boxed File or IO (its lines from where it is), Dir (its names)
+   or ENV (its pairs); NULL for any other value */
+sp_PolyArray *sp_poly_handle_items(sp_RbVal v);
 /* the same, in place on a helper's receiver, rooted across the helper */
 #define SP_POLY_IO_AS_LINES(v) SP_GC_ROOT_RBVAL(v); (v) = sp_poly_io_as_lines(v)
 sp_RbVal sp_poly_iter_subject(sp_RbVal v);

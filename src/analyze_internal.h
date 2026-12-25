@@ -660,11 +660,12 @@ void walk_scope(Compiler *c, int id, int scope_idx, int class_id);
    may raise or leave it): LrStmt.blk, skip, unsure. A block whose call
    keeps it to run later (defer: a define_method's, a proc's, at_exit's, a
    Thread's) keeps the three of the block around it: one in a block that
-   never runs is never made. */
+   never runs is never made. norun: inside an iterator's block that may run no time (its count not sure, or surely
+   zero), whatever frame opens under it: a class body there runs only where the block does. */
 typedef struct {
   int e, file, top, frame, depth, rep;
   int list;   /* the statement list the node is an element of (a StatementsNode), -1 for a lone expression */
-  unsigned char may, partial, kind, bits, defer, fmay, fpartial, sure, kept, rescued, bmay, blk, skip, unsure;
+  unsigned char may, partial, kind, bits, defer, fmay, fpartial, sure, kept, rescued, bmay, blk, skip, unsure, norun;
 } ElabPos;
 enum { EP_NODE, EP_SPINE, EP_LIST, EP_NEW };
 ElabPos elab_child(Compiler *c, int p, int ch, const ElabPos *pp);

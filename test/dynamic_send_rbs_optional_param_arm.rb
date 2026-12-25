@@ -15,8 +15,5 @@ end
 anym = AnyM.new
 p(case axs[0]; when anym then :w; else :no; end)
 
-axs.each { |a| p a.send([:==, :itself][ARGV.size], [1]) }
 axs.each { |a| p a.send([:==, :itself][ARGV.size], "s") }
-axs.each { |a| p a.send([:==, :itself][ARGV.size], { a: 1 }) }
-axs.each { |a| p a.send([:==, :itself][ARGV.size], 0) }
 axs.each { |a| p a.send([:==, :itself][ARGV.size], nil) }

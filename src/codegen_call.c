@@ -10048,8 +10048,9 @@ static void emit_builtin_proc_test(Compiler *c, int id, const char *name, int tv
     for (const char *e = ran; *e; e += strcspn(e, ",") + 1) {
       char mark[48];
       snprintf(mark, sizeof mark, "%.*s", (int)strcspn(e, ",") - 1, e + 1);   /* (without its `$`) */
-      LocalVar *g = comp_gvar(c, mark);
-      buf_printf(b, g && repr_slot_kind(c, g) == RK_BOXED ? " || sp_poly_truthy(gv_%s)" : " || gv_%s", mark);
+      HolderRef gh;
+      int g_boxed = holder_gvar(c, mark, &gh) && gh.r.kind == RK_BOXED;
+      buf_printf(b, g_boxed ? " || sp_poly_truthy(gv_%s)" : " || gv_%s", mark);
     }
     buf_puts(b, ") && (");
   }
@@ -28586,7 +28587,7 @@ static int emit_reflection_hole(Compiler *c, int id, Buf *b) {
   int procs = sp_streq(name, "binding") && recv >= 0 && argc == 0 && comp_class_at_ruby_path(c, "Proc") < 0;
   int boxed_recv = procs && nt_kind(nt, recv) != NK_SelfNode && repr_of(c, recv).kind == RK_BOXED;
   if (boxed_recv && id == g_proc_binding_skip) return 0;
-  if (!boxed_recv && !(procs && comp_ntype(c, recv) == TY_PROC)) {
+  if (!boxed_recv && !(procs && repr_proc_value(c, recv))) {
     const CallPlan p = cplan_refuse(c, id);
     if (p.dispatch != CP_REFUSE || (p.rfrom != CRF_BINDING && p.rfrom != CRF_EVAL)) return 0;
     if (!sp_streq(name, "binding")) why = p.msg;
@@ -29429,7 +29430,7 @@ static int eval_name_written(Compiler *c, const char *name) {
 }
 /* Is each value receiver recv can hold known to have Kernel's methods: not an instance below BasicObject? */
 static int recv_has_kernel(Compiler *c, int recv) {
-  TyKind t = infer_type(c, recv);
+  TyKind t = repr_of(c, recv).ty;
   if (ty_is_object(t)) return cplan_class_kernel(c, ty_object_class(t)) == KERN_HAS;
   return (t != TY_POLY && !ty_is_untyped(t)) || !program_has_blank_slate(c);
 }
@@ -29449,7 +29450,7 @@ static int emit_eval_text_sent(Compiler *c, int id, Buf *b) {
       nt_argv_has(nt, av, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)) return 0;
   if (eval_name_written(c, name)) return 0;
   if (kernel ? nt_str(nt, id, "vis_enforce") || (nt_kind(nt, recv) != NK_SelfNode && !nt_str(nt, id, "send_blind")) || !recv_has_kernel(c, recv)
-             : !nt_is_const_ref_kind(nt_kind(nt, recv)) || infer_type(c, recv) != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
+             : !nt_is_const_ref_kind(nt_kind(nt, recv)) || repr_of(c, recv).ty != TY_CLASS || const_node_class_ref(c, recv) == CLASS_REF_NONE)
     return 0;
   /* (each runs in turn, what it hoists with it: the receiver, then the arguments) */
   buf_puts(b, "({ ");

@@ -131,6 +131,10 @@ int repr_elem_nil_reach(const Compiler *c, int node);
 int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
+/* Is the node a Class held by value (an sp_Class)? */
+int repr_class_value(const Compiler *c, int v);
+/* Is the node a typed Proc value (not boxed)? */
+int repr_proc_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);
 /* Self is an object whose leading payload is the embedded String handle. */
 int repr_self_string_object(const Compiler *c, int scope);

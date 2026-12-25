@@ -19,3 +19,5 @@ NoMethodError: undefined method 'union' for an instance of Symbol
 1
 NoMethodError: undefined method 'yday' for nil
 1971
+NoMethodError
+NoMethodError

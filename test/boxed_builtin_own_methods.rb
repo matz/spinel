@@ -52,3 +52,9 @@ try { none.yday { 1 } }
 # the answer is a value like any other
 year = time.year { 1 }
 p year + 1
+
+# An arm that converts where the call's plan names no conversion is dropped, not left calling a method nothing keeps.
+class OnlyToInt; def to_int = 5; end
+count = OnlyToInt.new
+[7, "s"].each { |v| puts((v.pow(count) { 1 } rescue $!.class)) if v == "s" }
+[7, "s"].each { |v| puts((v.gcd(count) { 1 } rescue $!.class)) if v == "s" }

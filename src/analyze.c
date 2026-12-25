@@ -10283,17 +10283,20 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   if (!arms || narm <= 0) return 0;
   enum { BSD_CAP = 32 };
   int mis[BSD_CAP], n = 0;
-  const char *bos[BSD_CAP];
+  const char *bos[BSD_CAP], *asyms[BSD_CAP];
   for (int k = 0; k < narm; k++) {
     if (!is_method_obj_call(c, arms[k])) return 0;
     int mi = method_obj_target_mi(c, arms[k]);
     const char *bo = bsm_builtin_parent(c, id, mi);
     if (!bo) continue;
+    /* (the name the arm's capture was made by, as the Method's #name answers: an alias's own) */
+    const char *as = method_sym_arg(c, arms[k]);
+    if (!as) as = comp_scope_user_name(&c->scopes[mi]);
     int dup = 0;
-    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi;
+    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi && sp_streq(asyms[i], as);
     if (dup) continue;
     if (n == BSD_CAP) return 0;
-    mis[n] = mi; bos[n] = bo; n++;
+    mis[n] = mi; bos[n] = bo; asyms[n] = as; n++;
   }
   if (!n) return 0;
   /* (the builtin's Method binds the receiver as its type has it: a boxed one would call the program's method again) */
@@ -10316,8 +10319,8 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   for (int i = n - 1; i >= 0; i--) {
     const Scope *m = &c->scopes[mis[i]];
     const char *sym = comp_scope_user_name(m);
-    int s1 = ast_sym(nt, sym), s2 = ast_sym(nt, sym);
-    nt_node_set_str(nt, s1, "unescaped", sym);
+    int s1 = ast_sym(nt, asyms[i]), s2 = ast_sym(nt, sym);
+    nt_node_set_str(nt, s1, "unescaped", asyms[i]);
     nt_node_set_str(nt, s2, "unescaped", sym);
     int same_name = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "name", -1, -1), "==", te_args1(nt, s1), -1);
     int same_owner = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "owner", -1, -1), "==",

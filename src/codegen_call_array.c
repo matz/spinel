@@ -2395,9 +2395,9 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
   /* (a class's own self.=== this call cannot run is refused, never answered by is_a?) */
-  if (class_value_eqq_uncalled(c, argv[0]))
+  if (class_value_eqq_uncalled(c, argv[0], x->id))
     unsupported_feature(c, x->id, "a quantifier given a class whose own self.=== it cannot call (a yielding one, "
-                                  "or parameters one value does not bind)");
+                                  "parameters one value does not bind, or a second self.=== in the class or a class above it)");
   int ta = ++g_tmp, tc2 = ++g_tmp, tn = ++g_tmp, tcnt = ++g_tmp, ti = ++g_tmp;
   buf_puts(b, "({ "); ta = hold_operand(c, x->recv, TY_POLY, 1, ta, 1, " ", b);
   buf_printf(b, "sp_Class _t%d = ", tc2); emit_expr(c, argv[0], b);

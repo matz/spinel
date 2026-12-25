@@ -6982,14 +6982,42 @@ static int some_class_own_cmethod_eqq(Compiler *c, int row) {
   return 0;
 }
 
+/* May the class value row hold class k? A constant names its one class (-1 for a builtin class the program does
+   not reopen, which holds no class of the program). Another value holds what cls_value_reaches answers: that set
+   also holds Class, Module and the other classes above every class, and the ancestors of each class. */
+static int class_value_holds(Compiler *c, int row, int k) {
+  if (row >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, row))) return class_recv_static_ci(c, row) == k;
+  return row < 0 || cls_value_reaches(c, row, k);
+}
 /* See codegen_internal.h. */
-int class_value_may_own_eqq(Compiler *c, int row) { return some_class_own_cmethod_eqq(c, row); }
-/* See codegen_internal.h. */
-int class_value_eqq_uncalled(Compiler *c, int row) {
+int class_value_may_own_eqq(Compiler *c, int row) {
   int host = row >= 0 ? ic_operand_host(c, row) : -1;
   for (int k = 0; k < c->nclasses; k++)
-    if ((row < 0 || cls_value_reaches(c, row, k)) && class_any_cmethod_eqq(c, host, row, k) >= 0 &&
-        class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
+    if (class_value_holds(c, row, k) && class_own_cmethod_eqq(c, host, row, k) >= 0) return 1;
+  return 0;
+}
+/* Has self.=== mi a second self.=== in its class (a version it replaces) or in a class above it? The dispatcher
+   calls mi, the last one, and a call that runs before mi's def must reach the other one. */
+static int cmethod_eqq_has_other(Compiler *c, int mi) {
+  int n = 0, r = 0, *xs = comp_scopes_user_named(c, "===", &n), owner = c->scopes[mi].class_id;
+  for (int i = 0; i < n && !r; i++) {
+    const Scope *s = &c->scopes[xs[i]];
+    if (xs[i] == mi || !s->is_cmethod || s->def_node < 0 || s->class_id < 0) continue;
+    r = s->class_id == owner ? s->replaced : is_descendant(c, owner, s->class_id);
+  }
+  free(xs);
+  return r;
+}
+/* See codegen_internal.h. */
+int class_value_eqq_uncalled(Compiler *c, int row, int call) {
+  int host = row >= 0 ? ic_operand_host(c, row) : -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_value_holds(c, row, k)) continue;
+    int mi = class_any_cmethod_eqq(c, host, row, k);
+    if (mi < 0) continue;
+    if (class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
+    if (call >= 0 && cmethod_eqq_has_other(c, mi)) return 1;
+  }
   return 0;
 }
 

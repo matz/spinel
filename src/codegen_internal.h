@@ -1046,8 +1046,11 @@ int user_op_arm_takes(Compiler *c, int mi, TyKind pt, int may_nil);
 int cmp_body_asks_eq(Compiler *c, int mi);
 int class_obj_cmp_arm_known(int k);
 int user_binop_arm_takes(Compiler *c, int k, const char *op, TyKind at, int may_nil);   /* sp_user_binop_dispatch's arm for k's op takes an argument of type at */
+/* May the class value row hold a class with its own self.=== (class_own_cmethod_eqq)? A constant holds its one class. */
 int class_value_may_own_eqq(Compiler *c, int row);
-int class_value_eqq_uncalled(Compiler *c, int row);   /* a class the value row may hold has its own self.=== that the implied call cannot run (a shape it does not bind, a yielding one with no clone) */   /* a class the value row may hold has its own self.=== (class_own_cmethod_eqq) */
+/* May the class value row hold a class whose self.=== the boxed call cannot run: a shape it does not bind, a
+   yielding one with no clone, or (call >= 0) one with a second self.=== in its class or a class above it? */
+int class_value_eqq_uncalled(Compiler *c, int row, int call);
 int class_has_obj_cmp_arm(Compiler *c, int k);   /* sp_obj_cmp_dispatch has class k's arm */
 const char *cmethod_default_cls_token(Compiler *c, Scope *encl);
 const char *cmethod_cls_token(Compiler *c, Scope *encl);

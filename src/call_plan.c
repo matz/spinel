@@ -12484,7 +12484,18 @@ static int ct_member(Compiler *c, int cls, const char *name, unsigned flags, int
 }
 /* the table's answer for `name` on cls, as call_target asks it; *attr (when
    asked) is set where an attribute answers it (ct_member) */
-static int pr_cmethod_copy(Compiler *c, int si);
+/* Is class-side scope si of class dc a copy of a superclass's def (an inherited method specialized for dc), not
+   a module's (an extend's or a prepend's)? */
+static int ct_superclass_def_copy(Compiler *c, int si, int dc) {
+  const Scope *s = &c->scopes[si];
+  if (s->origin_module_ci > 0 || s->alias_of || s->def_node < 0 || s->entry) return 0;
+  for (int j = an_scopes_named_first(c, s->name); j >= 0 && j < si; j = an_scopes_named_next(c, s->name, j)) {
+    int k = c->scopes[j].class_id;
+    if (c->scopes[j].def_node == s->def_node && k >= 0 && k != dc && c->scopes[j].is_cmethod &&
+        !comp_class_is_module(c, &c->classes[k]) && is_descendant(c, dc, k)) return 1;
+  }
+  return 0;
+}
 static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int *def_class, int *attr) {
   int none = 0;
   if (!attr) attr = &none;
@@ -12504,7 +12515,7 @@ static int ct_table(Compiler *c, int cls, const char *name, unsigned flags, int 
     /* (so too where the method found is an ancestor's def copied to the class that has the accessor, a subclass's
        specialized copy: the accessor its own `class << self` gave it comes first) */
     if (mi >= 0 && dc >= 0 && !c->classes[dc].has_cm_undef_remove && comp_sg_accessor_own(c, dc, name) &&
-        pr_cmethod_copy(c, mi)) {
+        ct_superclass_def_copy(c, mi, dc)) {
       *attr = 1;
       if (def_class) *def_class = dc;
       return -1;

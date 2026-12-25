@@ -11208,7 +11208,7 @@ static int cvb_may_be_indexed(Compiler *c, int id, const ClsSet *rs) {
   if (kinds > CORE_N / 2) return 0;
   if (rs->os || rs->pr || (rs->bv && cls_bk_has(rs, CORE_HASH))) return 1;
   for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++)
-    if (cls_set_has(rs, k) && comp_method_in_chain(c, k, "[]", NULL) >= 0) return 1;
+    if (cls_set_has(rs, k) && call_target(c, id, k, "[]", 0, NULL) >= 0) return 1;
   return 0;
 }
 /* Does program class k take an arm of cvb_split for call id's nm, a class

@@ -35767,6 +35767,8 @@ static int cdef_guard_respond_to(Compiler *c, int id, const char *q, char *const
   const int *av = nt_call_args(nt, id, &ac);
   if (!is_respond_to_name(nt_str(nt, id, "name")) || nt_ref(nt, id, "block") >= 0 || ac < 1 || ac > 2 ||
       nt_is_nonpos_arg_kind(nt_kind(nt, av[0])) || (ac == 2 && nt_is_nonpos_arg_kind(nt_kind(nt, av[1])))) return 0;
+  /* (the name is converted ahead of the flag, where CRuby evaluates the flag first) */
+  if (!q && ac == 2 && subtree_has_side_effect(c, av[1])) return 0;
   for (int j = 0; j < nlone; j++) if ((!q || sp_streq(q, lone[j])) && !alone[j]) return 0;
   int keep = nt_clone_subtree(nt, id), whole = keep, ka = nt_ref(nt, keep, "arguments");
   char tn[64];

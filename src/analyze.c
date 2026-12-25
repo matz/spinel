@@ -41048,6 +41048,17 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
 static inline TyKind nn_node_type(Compiler *c, int id) {
   return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
 }
+/* Under promote an Integer that may grow past 63 bits is boxed: `o.to_i` (or
+   to_int) of a boxed o, where no class of the program defines the name, is
+   such an Integer, never nil, as the default mode's sp_int is. */
+static int nn_promote_integer(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (!g_promote_mode || v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 ||
+      nt_ref(nt, v, "receiver") < 0 || nt_ref(nt, v, "block") >= 0 || nt_safe_nav(nt, v)) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  if (!nm || !(sp_streq(nm, "to_i") || sp_streq(nm, "to_int")) || an_user_defines_method(c, nm)) return 0;
+  return nn_node_type(c, v) == TY_POLY;
+}
 /* A MatchData offset can carry nil regardless of its selector's form. A
    boxed call reaches that builtin when its name and arity select this face
    and the receiver can reach its builtin arm. The rows own the result contract. */
@@ -41297,8 +41308,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
         /* a Float side can be NaN, which compares to nothing; a String
            side other than a literal can be the nil a String slot holds */
-        int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL;
-        int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL;
+        int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL || nn_promote_integer(c, cr);
+        int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL || nn_promote_integer(c, cav[0]);
         int flo = lt == TY_FLOAT || at == TY_FLOAT;
         int str_lit = nn_str_literal(nt, cr) && nn_str_literal(nt, cav[0]);
         /* ... and a nil number on either side answers nil */

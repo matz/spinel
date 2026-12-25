@@ -573,6 +573,17 @@ static sp_RbVal fx_hook_to_ary(sp_RbVal v) {
   return r;
 }
 
+/* Whether v answers a public to_ary, which Array#== asks of an operand that
+   is no Array (sp_obj_has_to_ary_fn). It does not call to_ary. */
+static int fx_hook_has_to_ary(sp_RbVal v) {
+  if (v.tag == SP_TAG_OBJ && fx_kernel_cls(v.cls_id))
+    return fx_kernel_hooks.has_to_ary ? fx_kernel_hooks.has_to_ary(v) : 0;
+  int r;
+  SP_GC_ROOT_RBVAL(v);
+  FX_HOOKED(r = fx_responds_to_conv(v, "to_ary"));
+  return r;
+}
+
 static sp_RbVal fx_hook_to_a_u(sp_RbVal v) {
   FxMethod *m = fx_hook_method(v, "to_a");
   if (!m || !v.v.p) return sp_box_nil();
@@ -792,6 +803,7 @@ static void fx_array_init(void) {
   sp_obj_cmp_hook = fx_hook_cmp;
 #endif
   sp_obj_to_ary_fn = fx_hook_to_ary;
+  sp_obj_has_to_ary_fn = fx_hook_has_to_ary;
   sp_obj_to_a_fn = fx_hook_to_a;
   sp_obj_to_int_fn = fx_hook_to_int;
   sp_obj_to_str_fn = fx_hook_to_str;

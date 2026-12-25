@@ -3719,16 +3719,28 @@ static int core_above_classes(Compiler *c, int root, int *out, int cap) {
   const char *bn = c->classes[root].core_slot >= 0 ? core_class_name(c->classes[root].core_slot)
                                                     : builtin_class_name_of_id(class_builtin_parent(c, root)), *a;
   int n = 0;
+  /* (up to Object: Object, Kernel and BasicObject reopenings already answer for every class) */
+  int obj = builtin_core_class_slot("Object");
   for (int i = 0; bn && n < cap && (a = builtin_ancestor_at(bn, i)); i++) {
-    int k = comp_core_class(c, builtin_core_class_slot(a));
+    int slot = builtin_core_class_slot(a);
+    if (slot < 0) continue;
+    if (builtin_core_is_a(obj, slot)) break;
+    int k = comp_core_class(c, slot);
     if (k >= 0 && k != root) out[n++] = k;
   }
   return n;
 }
-/* The method `name` that a class reopening above root (core_above_classes) holds, its class into *dc; -1 for none.
+/* The method `name` that a class reopening above root (core_above_classes) holds, its class into *dc; -1 for none
+   (and for a name the builtin superclass answers).
    A reopened builtin module (Enumerable, Comparable) answers only through the copies its hosts already get, where self
    keeps the receiver's own type, so it is left to them. */
 static int chain_lookup_core_above(Compiler *c, int root, const char *name, int *dc) {
+  /* (a name the builtin superclass itself answers keeps the builtin's own path, a reopened Exception's `cause`) */
+  const char *bn = root >= 0 && root < c->nclasses && c->classes[root].core_slot >= 0 ? core_class_name(c->classes[root].core_slot)
+                                                                                      : builtin_class_name_of_id(class_builtin_parent(c, root));
+  const char *a;
+  for (int i = 0; bn && (a = builtin_ancestor_at(bn, i)); i++)
+    if (builtin_owns_instance_method(a, name)) return -1;
   int ks[32], n = core_above_classes(c, root, ks, 32);
   for (int i = 0; i < n; i++) {
     if (comp_class_is_module(c, &c->classes[ks[i]])) continue;

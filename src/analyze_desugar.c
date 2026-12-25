@@ -51604,10 +51604,11 @@ int desugar_core_initialize_calls(Compiler *c) {
       else continue;
     }
     else if (core == CORE_STRING) {
-      if (blk >= 0) continue;
       if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
       else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
       else continue;
+      /* (String's own initialize runs no block) */
+      nt_node_set_ref(nt, id, "block", -1);
     }
     else {
       if (ac > 1 || (ac == 1 && blk >= 0)) continue;

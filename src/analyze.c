@@ -51697,13 +51697,19 @@ static void lower_super_call(Compiler *c, int id, Scope *s, const char *mname, i
      a nested instance; nor does a super from a module prepended into a
      builtin hand the method's block on, which would make a yielding method of the builtin's reopening) */
   /* (a method a subclass's own supers into keeps its shape, SafeBuffer#concat under Loud#concat: the
-     subclass's super and its super_method reach it as a method that takes a block) */
+     subclass's super and its super_method reach it as a method that takes a block; a survey of the class's
+     descendants, which no call stands behind) */
   int sup_sub = 0;
-  for (int d = 0; s->class_id >= 0 && d < c->nclasses && !sup_sub; d++)
-    if (d != s->class_id && is_descendant(c, d, s->class_id)) {
-      int dm = comp_method_in_chain(c, d, mname, NULL);
-      sup_sub = dm >= 0 && c->scopes[dm].class_id == d;
+  if (s->class_id >= 0 && builtin_read_ignores_block(mname)) {
+    int nd = 0;
+    const int *ds = comp_descendants(c, s->class_id, &nd);
+    mtab_enter(c);
+    for (int i = 0; i < nd && !sup_sub; i++) {
+      int dm = comp_method_in_chain(c, ds[i], mname, NULL);
+      sup_sub = dm >= 0 && c->scopes[dm].class_id == ds[i];
     }
+    mtab_leave(c);
+  }
   if (kfn || own_block_only || (builtin_read_ignores_block(mname) && !sup_sub)) {
     arysub_super_into(c, id, id, mname, init, args, -1, kfn);
     return;

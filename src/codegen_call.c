@@ -10360,7 +10360,9 @@ static void emit_builtin_arm_boxed(Compiler *c, int id, Repr source, const char 
   TyKind bt = source.as_ty;
   int fits = bt == TY_INT_ARRAY ? AN_LIFT_INT : bt == TY_FLOAT_ARRAY ? (AN_LIFT_INT | AN_LIFT_FLOAT)
            : bt == TY_STR_ARRAY ? AN_LIFT_STRING : 0;
-  const char *to_pa = fits && id == g_lift_recv && (g_lift_kinds & ~fits) &&
+  /* (...and one the analysis marked, whose box a store of another kind reaches: widen_boxed_array_sources) */
+  int marked = id >= 0 && id < c->node_cap && c->box_lift_arr && c->box_lift_arr[id];
+  const char *to_pa = fits && ((id == g_lift_recv && (g_lift_kinds & ~fits)) || marked) &&
                       nt_name_has(c->nt, id, BN_FRESH_ARRAY_BUILTIN_NAME) ? array_to_poly_fn(bt) : NULL;
   if (!to_pa) {
     emit_boxed_repr(c, source, text, b);

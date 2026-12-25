@@ -3199,6 +3199,12 @@ static int struct_member_set_by_new(Compiler *c, int cls, int iv) {
   ClassInfo *ci = &c->classes[cls];
   return ci->is_struct && iv >= 0 && iv < ci->nmembers && cplan_hook_target(c, -1, cls, "initialize", NULL) < 0;
 }
+/* ...or by the values a Struct's own initialize hands `super`, which widen with it as the constructor's
+   arguments do (struct_super_types_members) */
+static int struct_member_set_by_super(Compiler *c, int cls, int iv) {
+  ClassInfo *ci = &c->classes[cls];
+  return ci->is_struct && !ci->is_data && iv >= 0 && iv < ci->nmembers && cplan_hook_target(c, -1, cls, "initialize", NULL) >= 0;
+}
 
 /* Resolves `n` into *out; 0 for a parameter or a block parameter (typed
    from their call sites), an ivar a seed pins or a narrowed int table
@@ -17854,12 +17860,12 @@ static int masgn_target_walk(Compiler *c, int t, AttrArgWalk *aw) {
 }
 /* The values for member iv of Struct or Data class cls that the class's
    own initialize hands the builtin one through `super` (`def initialize(x)
-   = super([x])`, a Data's by keyword), each walked as a writer's argument
-   is (slot_value_walk):
-   nonzero stops where one may not be followed (a bare `super`, a splat,
-   an initialize above that is not the builtin's); 0 when there is no
-   initialize of the class's own. */
-static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk *w) {
+   = super([x])`, a Data's by keyword), each handed to `each` with the
+   initialize's scope: nonzero stops where one may not be followed (a bare
+   `super`, a splat, an initialize above that is not the builtin's) or
+   where `each` answers nonzero; 0 when there is no initialize of the
+   class's own. */
+static int struct_super_member_each(Compiler *c, int cls, int iv, int (*each)(Compiler *, Scope *, int, void *), void *ud) {
   const NodeTable *nt = c->nt;
   ClassInfo *ci = &c->classes[cls];
   MethodLookup ml = { .def_class = -1 };
@@ -17889,9 +17895,14 @@ static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk 
     }
     else if (data && an > 0) return 1;   /* (a Data's initialize takes its members by keyword) */
     else if (iv < an) vnode = av[iv];
-    if (vnode >= 0 && slot_value_walk(c, ms, vnode, w)) return 1;
+    if (vnode >= 0 && each(c, ms, vnode, ud)) return 1;
   }
   return 0;
+}
+/* ...each walked as a writer's argument is (slot_value_walk) */
+static int struct_super_value_walk(Compiler *c, Scope *ms, int v, void *ud) { return slot_value_walk(c, ms, v, ud); }
+static int struct_super_member_values(Compiler *c, int cls, int iv, AttrArgWalk *w) {
+  return struct_super_member_each(c, cls, iv, struct_super_value_walk, w);
 }
 /* The value write `w` leaves in an ivar's slot, walked (slot_value_walk),
    for every kind of write: the ivar's own (`@v = x`, `||=`, `&&=`, a
@@ -20500,6 +20511,13 @@ static int boxed_named_write(Compiler *c, int w, void *ctx) {
     x->ch |= widen_masgn_elem_sources(c, rhs, at, mw, x->bk.elem, x->depth, 1);
   return 0;
 }
+/* ...and a value a Struct's initialize hands super for the member (struct_super_member_each) */
+static int boxed_super_value(Compiler *c, Scope *ms, int v, void *ctx) {
+  BoxedNamedWalk *x = ctx;
+  (void)ms;
+  x->ch |= wbs_walk(c, v, &x->bk, x->depth + 1);
+  return 0;
+}
 static int widen_boxed_named_sources(Compiler *c, int v, const BoxedStoreKind *bk, int depth) {
   const NodeTable *nt = c->nt;
   TyRef ns = named_array_slot(c, v);
@@ -20801,12 +20819,15 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
       continue;
     }
     if (it != TY_POLY) continue;
-    if (!bk->is_hash && struct_member_set_by_new(c, icls, ivi) && !ci->ivar_alias_wide[ivi]) {
+    if (!bk->is_hash && (struct_member_set_by_new(c, icls, ivi) || struct_member_set_by_super(c, icls, ivi)) &&
+        !ci->ivar_alias_wide[ivi]) {
       ci->ivar_alias_wide[ivi] = 1;
       ch = 1;
     }
     BoxedNamedWalk x = { *bk, depth, 0 };
     slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
+    /* (a Struct member its own initialize sets through super: the value it hands, `super(x.bytes)`) */
+    if (struct_member_set_by_super(c, icls, ivi)) struct_super_member_each(c, icls, ivi, boxed_super_value, &x);
     ch |= x.ch;
   }
   ivar_slots_free(&isl);
@@ -21074,9 +21095,18 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   int mi = bcall ? -1 : backprop_call_target(c, v);
   TyKind crt = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
   if (!bcall && mi < 0 && r >= 0 && ty_is_array(crt)) mi = cplan_user_fresh(c, v).mi;
+  /* a dispatch whose builtin arms build a new Array (`x.bytes` where another class defines bytes): the box
+     holds the arm's Array alone, boxed as the general Array (emit_builtin_arm_boxed, emit_poly_str_array_call);
+     the program's methods of the name are followed below */
+  int lifted = 0;
+  if (vt == TY_POLY && r >= 0 && fresh_array_builtin_name(nm) && v < c->node_cap && !c->box_lift_arr[v]) {
+    c->box_lift_arr[v] = 1;
+    wbas_touch();
+    lifted = 1;
+  }
   /* A builtin copy, slice, or receiver-returning mutator preserves the
      receiver's typed-array storage kind. */
-  int ch = 0;
+  int ch = lifted;
   if (mi < 0 && array_preserves_recv_kind(c, nm, av, an)) {
     if (r < 0) return widen_reopen_self_arrays(c, comp_scope_of(c, v), elem, depth);
     ch |= nt_kind(nt, r) == NK_SelfNode
@@ -25061,6 +25091,7 @@ static int param_defaults_to_nil(Compiler *c, Scope *s, const char *name) {
    an explicit one leaves out (struct_super_omits). Typed only from the
    `.new` arguments, a member read the nil a default left as that type's
    zero. */
+static int struct_member_widens_arg(Compiler *c, int v, TyKind mt, TyKind at);
 static int struct_super_types_members(Compiler *c, int id, Scope *s) {
   const NodeTable *nt = c->nt;
   ClassInfo *cls = &c->classes[s->class_id];
@@ -25109,6 +25140,14 @@ static int struct_super_types_members(Compiler *c, int id, Scope *s) {
         nilable = nullable_int_value(c, vnode) ||
                   (nt_kind(nt, vnode) == NK_LocalVariableReadNode &&
                    param_defaults_to_nil(c, s, nt_str(nt, vnode, "name")));
+        /* (a member a store through its reader made the general Array holds the value's Array itself: it
+           widens with the member, as a constructor's argument does, struct_new_types_members_at) */
+        if ((cls->ivar_types[a] == TY_POLY_ARRAY || (cls->ivar_types[a] == TY_POLY && cls->ivar_alias_wide[a])) &&
+            ty_is_array(at)) {
+          int w = struct_member_widens_arg(c, vnode, TY_POLY_ARRAY, at);
+          if (w > 0) { changed = 1; continue; }
+          if (w == 0) continue;
+        }
       }
     }
     if (at == TY_UNKNOWN && !fwd && struct_super_omits(c, id, cls, a)) at = TY_NIL;

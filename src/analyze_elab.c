@@ -15620,6 +15620,13 @@ enum { LR_ENTRY_VIS = 2 };
 static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
   return v && v->node >= 0 && nt_int(c->nt, v->node, "kernel_def", 0);
 }
+/* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf)? Kernel's
+   singleton then answers `Kernel.m` ahead of Object's table, which these histories cannot tell from an instance call. */
+static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
+  for (int j = 0; mh && j < mh->n; j++)
+    if (lr_kernel_entry(c, &mh->v[j]) && nt_int(c->nt, mh->v[j].node, "kernel_mf", 0)) return 1;
+  return 0;
+}
 static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int vis, const LrDef **out) {
   const LrDef *v = NULL;
   int o = lr_last_before(c, h, t, p, late, !vis, &v);
@@ -15632,11 +15639,13 @@ static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, in
     /* (the two histories are one table here even where one of them holds only Kernel's defs, which lr_table_twin
        leaves out) */
     const LrHist *ot = t ? t : lr_hist(c->lrec, h->a == LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : LR_MAIN, 0, h->name, 0);
-    lr_skip_kernel = 1;
-    int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
-    lr_skip_kernel = 0;
-    if (ow == ELAB_UNKNOWN) return ELAB_UNKNOWN;
-    if (ow == ELAB_YES && w && w->kind != LR_REMOVE) { o = ow; v = w; }
+    if (!lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot)) {
+      lr_skip_kernel = 1;
+      int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
+      lr_skip_kernel = 0;
+      if (ow == ELAB_UNKNOWN) return ELAB_UNKNOWN;
+      if (ow == ELAB_YES && w && w->kind != LR_REMOVE) { o = ow; v = w; }
+    }
   }
   if (out && v) *out = v;
   if (!late && (lr_hist_runs_again(c, h, p, !vis) || lr_hist_runs_again(c, t, p, !vis))) return ELAB_UNKNOWN;

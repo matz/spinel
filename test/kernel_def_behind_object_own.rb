@@ -52,3 +52,8 @@ class KH; def call_it; greet_h; end; end
 module Kernel; def greet_h(x = 2); [:ker, x]; end; end
 def run_h; [KH.new.call_it, greet_h(5), nil.greet_h, "s".greet_h]; end
 p run_h
+
+# a module function is Kernel's own too: Kernel.m answers with it
+class Object; def greet_i; :obj; end; end
+module Kernel; module_function; def greet_i; :ker; end; end
+p Kernel.greet_i

@@ -34,9 +34,11 @@ static FxMethod *fx_table_get(const FxMethodTable *t, sp_sym name) {
 
 static const FxClass *fx_builtin_method_owner(const FxClass *start, sp_sym name, int is_meta);
 static void fx_display_note(const FxMethod *m);
+static void fx_re_note_method(const FxMethod *m);   /* re.c */
 static void fx_table_put(FxMethodTable *t, FxMethod *m) {
   fx_methods_gen++;
   fx_display_note(m);
+  fx_re_note_method(m);
   static sp_sym const_added = -1;
   if (const_added < 0) const_added = sp_sym_intern("const_added");
   if (m->name == const_added) fx_const_added_seen = 1;

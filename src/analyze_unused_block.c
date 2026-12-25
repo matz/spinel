@@ -60,6 +60,7 @@ typedef struct {
   int made_any;      /* one is written where the tree does not tell the class (ub_owner_name), or in Object */
   int data_define;   /* a `def Data.define` of the file's own statements, its node + 1: Data's own runs no block after it */
   int any;           /* a definition whose name or body the tree does not show */
+  SpStrIntMap *new_memo;   /* ub_new_ignores' answers by class name */
 } UbProgram;
 
 /* Does code under root read the block of the method it is in? A plain super hands it to a method of the same name,
@@ -198,6 +199,7 @@ static int ub_top_statement(const UbProgram *u, int id) {
 static void ub_read_program(UbProgram *u) {
   const NodeTable *nt = u->nt;
   int *pairs = NULL, npairs = 0, pcap = 0, cap = 0, ncap = 0;
+  u->new_memo = sp_xcalloc(1, sizeof *u->new_memo);
   for (int id = 0; id < nt->count && !u->any; id++) {
     const char *nm;
     switch (nt_kind(nt, id)) {
@@ -252,7 +254,16 @@ static void ub_read_program(UbProgram *u) {
 
 /* Does `K.new { }` leave the block unused: is each class the program gives the name built on one that does, up to
    Object, a record or a builtin whose row says so, with no initialize or new on the way that uses one? */
+static int ub_new_ignores_ask(const UbProgram *u, const char *k, int depth);
 static int ub_new_ignores(const UbProgram *u, const char *k, int depth) {
+  int v = sp_strint_get(u->new_memo, k, -1);
+  if (v >= 0) return v;
+  sp_strint_put_copy(u->new_memo, k, 0, 64);   /* (classes of one name in two modules may be each other's parents) */
+  v = ub_new_ignores_ask(u, k, depth);
+  sp_strint_put_copy(u->new_memo, k, v, 64);
+  return v;
+}
+static int ub_new_ignores_ask(const UbProgram *u, const char *k, int depth) {
   const NodeTable *nt = u->nt;
   const char *seen = NULL;
   int own = 0, builtin = is_builtin_class_name(k) || builtin_cmethod_row(k, "new") != NULL;

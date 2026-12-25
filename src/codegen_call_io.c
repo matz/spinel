@@ -2270,7 +2270,7 @@ int emit_call_io_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const ch
       int tpa = ++g_tmp, tfv = ++g_tmp, tio = ++g_tmp;
       /* (the receiver held ahead of the arguments, which may rebind it) */
       buf_printf(b, "({ sp_File *_t%d = %s; SP_GC_ROOT(_t%d); ", tio, r, tio);
-      buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tpa, tpa);
+      emit_root_new(b, "sp_PolyArray", tpa, " ");
       emit_push_format_arg_list(c, argv, argc, tpa, b);
       buf_printf(b, "if (_t%d->len == 0) sp_raise_cls(\"ArgumentError\", \"too few arguments\"); ", tpa);
       buf_printf(b, "sp_RbVal _t%d = sp_PolyArray_shift(_t%d); SP_GC_ROOT_RBVAL(_t%d); ", tfv, tpa, tfv);

@@ -5303,6 +5303,12 @@ static int te_lvwrite(NodeTable *nt, const char *name, int value) {
    rejected there, so it stays as written */
 static int produce_size_literal(const NodeTable *nt, int v) {
   NodeKind k = nt_kind(nt, v);
+  /* (parentheses answer their last statement, `("a".dup; 3)`: the others run first, as the size does) */
+  if (k == NK_ParenthesesNode) {
+    int b = nt_ref(nt, v, "body"), n = 0;
+    const int *st = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &n) : NULL;
+    return n > 0 && produce_size_literal(nt, st[n - 1]);
+  }
   if (k == NK_IntegerNode || k == NK_NilNode || k == NK_LambdaNode) return 1;
   if (k != NK_ConstantPathNode || !sp_streq(nt_str(nt, v, "name"), "INFINITY")) return 0;
   int f = nt_ref(nt, v, "parent");
@@ -5310,7 +5316,15 @@ static int produce_size_literal(const NodeTable *nt, int v) {
          sp_streq(nt_str(nt, f, "name"), "Float");
 }
 
-/* `produce`, `produce(init)`, each with or without a literal `size:` */
+/* whether the parser spliced builtins/enumerator_produce_size.rb, whose top-level helper converts a size: */
+static int produce_size_conv_spliced(const NodeTable *nt) {
+  const char *target = lower_row_of(LR_PRODUCE_SIZE)->target;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), target)) return 1;
+  return 0;
+}
+
+/* `produce`, `produce(init)`, each with or without a `size:` */
 static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *init_out, int *size_out) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   *has_init = 0; *init_out = -1; *size_out = -1;
@@ -5332,7 +5346,9 @@ static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *i
   int key = nt_ref(nt, el[0], "key"), val = nt_ref(nt, el[0], "value");
   if (key < 0 || val < 0 || nt_kind(nt, key) != NK_SymbolNode) return 0;
   const char *kn = nt_str(nt, key, "value");
-  if (!kn || !sp_streq(kn, "size") || !produce_size_literal(nt, val)) return 0;
+  if (!kn || !sp_streq(kn, "size")) return 0;
+  /* (another value is converted at run time, as CRuby converts it, by the helper the parser spliced) */
+  if (!produce_size_literal(nt, val) && !produce_size_conv_spliced(nt)) return 0;
   *size_out = val;
   return 1;
 }
@@ -5445,6 +5461,8 @@ int desugar_enumerator_produce_at(Compiler *c, LowerCtx *lc, int id) {
     has_init = 1;
     init = nt_call_args(nt, id, &an)[0];
   }
+  if (size_node >= 0 && !produce_size_literal(nt, size_node))
+    size_node = te_call(nt, -1, lower_row_of(LR_PRODUCE_SIZE)->target, te_args1(nt, size_node), -1);
   if (form > 1 && size_node < 0) {
     int flt = nt_new_node(nt, "ConstantPathNode");
     nt_node_set_ref(nt, flt, "parent", -1);
@@ -10314,17 +10332,20 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   if (!arms || narm <= 0) return 0;
   enum { BSD_CAP = 32 };
   int mis[BSD_CAP], n = 0;
-  const char *bos[BSD_CAP];
+  const char *bos[BSD_CAP], *asyms[BSD_CAP];
   for (int k = 0; k < narm; k++) {
     if (!is_method_obj_call(c, arms[k])) return 0;
     int mi = method_obj_target_mi(c, arms[k]);
     const char *bo = bsm_builtin_parent(c, id, mi);
     if (!bo) continue;
+    /* (the name the arm's capture was made by, as the Method's #name answers: an alias's own) */
+    const char *as = method_sym_arg(c, arms[k]);
+    if (!as) as = comp_scope_user_name(&c->scopes[mi]);
     int dup = 0;
-    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi;
+    for (int i = 0; i < n && !dup; i++) dup = mis[i] == mi && sp_streq(asyms[i], as);
     if (dup) continue;
     if (n == BSD_CAP) return 0;
-    mis[n] = mi; bos[n] = bo; n++;
+    mis[n] = mi; bos[n] = bo; asyms[n] = as; n++;
   }
   if (!n) return 0;
   /* (the builtin's Method binds the receiver as its type has it: a boxed one would call the program's method again) */
@@ -10347,8 +10368,8 @@ static int bsm_dynamic_name(Compiler *c, int id, int x) {
   for (int i = n - 1; i >= 0; i--) {
     const Scope *m = &c->scopes[mis[i]];
     const char *sym = comp_scope_user_name(m);
-    int s1 = ast_sym(nt, sym), s2 = ast_sym(nt, sym);
-    nt_node_set_str(nt, s1, "unescaped", sym);
+    int s1 = ast_sym(nt, asyms[i]), s2 = ast_sym(nt, sym);
+    nt_node_set_str(nt, s1, "unescaped", asyms[i]);
     nt_node_set_str(nt, s2, "unescaped", sym);
     int same_name = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "name", -1, -1), "==", te_args1(nt, s1), -1);
     int same_owner = te_call(nt, te_call(nt, ast_lvar_read(nt, tn), "owner", -1, -1), "==",
@@ -14680,7 +14701,9 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
     int hop_rest = !is_toproc && recv0 >= 0 && nt_kind(nt, recv0) == NK_CallNode && nt_str(nt, recv0, "enum_hop") &&
                    sp_streq(nt_str(nt, recv0, "name"), "to_a") && cn0 && enum_pair_spread_iter_name(cn0) &&
                    !enum_pair_source_call(nt, recv0);
-    if (hop_rest) {
+    int open = is_toproc || hop_rest ? 0 : sym_block_open(c, id);
+    if (open >= 2 && sym_block_arms(c, id, NULL, sym, 1, open)) npar = 0;
+    else if (hop_rest) {
       npar = 0;
       snprintf(pn[0], sizeof pn[0], "__svp_r_%s", comp_node_tag(c, id));
       int rp = nt_new_node(nt, "RestParameterNode");
@@ -14760,6 +14783,7 @@ static int desugar_symbol_var_block_arg(Compiler *c) {
       LocalVar *lv = scope_local_intern(sc2, pn[k]);
       if (lv) lv->is_block_param = 1;
     }
+    if (!is_toproc) nt_node_set_int(nt, nt_ref(nt, id, "block"), "stp_arity", 1);
     if (sc2 && is_toproc) {
       char rn[64];
       snprintf(rn, sizeof rn, "__svp_r_%s", comp_node_tag(c, id));
@@ -16691,6 +16715,8 @@ static int demr_gets_default_proc(Compiler *c, DemrPass *ctx, const LocalVar *lv
   }
   return lv->gets_default_proc;
 }
+static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, const char *nm,
+                                        DemrRecvTy *rty, DemrPass *ctx, int *changed);
 /* A CallNode's rewrites keyed by its method name, ahead of the array-enum
    ones: Enumerator and Hash chains, Struct and Set members, the finders, step
    and % (desugar_enum_method_recv's rewrites, in their order) */
@@ -17154,7 +17180,14 @@ static int desugar_enum_named_call(Compiler *c, int id, NodeTable *nt, const cha
     }
   }
 
-  /* 3. Post-`self.` rewrites dispatched by first character of the method name. */
+  /* 3. The rewrites that run after it. */
+  return desugar_enum_named_call_rest(c, id, nt, nm, rty, ctx, changed);
+}
+
+/* desugar_enum_named_call's rewrites past the `self.` receiver drop,
+   dispatched by the first character of the method name. */
+static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, const char *nm,
+                                        DemrRecvTy *rty, DemrPass *ctx, int *changed) {
   switch (nm[0]) {
   case '[':
     /* Hash[k: v, ...] with a keyword-hash argument IS the hash literal */
@@ -19147,6 +19180,8 @@ static int desugar_enum_method_recv(Compiler *c) {
     /* The no-each rewrite retains the original call only for its
        result type. Its receiver already performs the missing dispatch. */
     if (nt_int(nt, id, "ene_kept", 0)) continue;
+    /* (left whole for its own lowering, which a `to_a` put before the walk would hide it from) */
+    if (sbwi_waits(c, id, n0)) continue;
     mtab_pop(c, mt_pass);
     mtab_push_in(c, id);   /* (what the call's name asks of the tables is the call's) */
     const char *nm = nt_str(nt, id, "name");
@@ -45067,8 +45102,6 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      call of Kernel.instance_method(:respond_to?) beside a module's def of
      the name) */
   int sub = kfn || cplan_builtin_call(c, id) || splat_recv_is_builtin_subclass(c, id, name);
-  /* ...nor a reader it declares of the name */
-  if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* the tables are instance methods': a class's (`File.unlink(*paths)`)
      is no row of theirs */
   int r = nt_ref(nt, id, "receiver");
@@ -45081,6 +45114,7 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
      the C call took the Array for the tag */
   if ((r < 0 || (nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_KERNEL))) &&
       ((builtin_kernel_fn_span(name, 0, &l, &h) && h >= 0 && h <= l + 3) || kernel_fn_few_counts(name, &l, &h))) {
+    if (r < 0 && !kfn && comp_name_reader_any(c, name)) return 0;
     if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
     if (lo) *lo = l;
     if (hi) *hi = h;
@@ -45099,11 +45133,14 @@ static int splat_builtin_spec_range(Compiler *c, int id, const char *name, int *
     if (ci >= 0 && (!(is_builtin_reopen(c->classes[ci].name) || is_builtin_module_name(c->classes[ci].name)) || is_new_name(name) ||
                   call_target(c, id, ci, name, CT_CMETHOD, NULL) >= 0)) return 0;
     if (!cn || !builtin_cmethod_span(cn, name, &l, &h) || h > l + 3) return 0;
-    if (!sub && splat_program_def_owns(c, id, name, l, h)) return 0;
+    /* (no method of the name the program defines elsewhere, nor a reader of it, is asked: the constant is the builtin,
+       and `def open` in some class left `File.open(*a)` its Array for the path) */
     if (lo) *lo = l;
     if (hi) *hi = h;
     return 1;
   }
+  /* ...nor is a reader it declares of the name */
+  if (!kfn && comp_name_reader_any(c, name)) return 0;
   /* (a Method wrapper's own `&__bam_b`, given in the arm it rides in: the counts the name takes with a block,
      `m.call { }` of a Method of reduce taking none) */
   int with_block = splat_bam_block(nt, nt_ref(nt, id, "block"));
@@ -57292,6 +57329,7 @@ static void an_phase_desugar_register(Compiler *c) {
   desugar_builtin_subclasses_include(c); /* Object.subclasses.include?(K), from K's declaration */
   /* the defs the program writes, before a pass lowers a define_method body into one */
   NT_FOREACH_KIND(c->nt, NK_DefNode, d) nt_node_set_int((NodeTable *)c->nt, d, "written_def", 1);
+  desugar_missing_to_hash(c);            /* a to_hash only method_missing answers gets its def */
   AN_STEP_V("mark_step_values_use", mark_step_values_use(c));   /* 1.step(9, 2).map { }: read off the program as written */
   AN_STEP_V("refine_literal_target_raises", refine_literal_target_raises(c));   /* refine 1 do: TypeError */
   AN_STEP_V("rf_drop_unactivated", rf_drop_unactivated(c));   /* a refine no using activates: no effect */
@@ -57560,6 +57598,7 @@ static void an_phase_desugar_register(Compiler *c) {
      written `v + x` does */
   AN_STEP_V("desugar_const_op_write_value", desugar_const_op_write_value(c));    /* p(X += 1) -> p(X = X + 1) */
   AN_STEP_V("desugar_reopened_op_write", desugar_reopened_op_write(c));          /* v += x with Integer#+ reopened -> v = v + x */
+  AN_STEP_V("desugar_rescue_eqq", desugar_rescue_eqq(c));   /* rescue M, M with its own === -> rescue M === $! */
   /* builtins/integer.rb, float.rb, comparable.rb: the same idea, one more
      container per file (analyze_desugar.c's sp_bx_* table) */
   AN_STEP_V("desugar_builtin_scalar_defs", desugar_builtin_scalar_defs(c));
@@ -59691,6 +59730,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_sym_to_proc_call", lower_row_once(c, LW_SYM_TO_PROC_CALL));         /* :m.to_proc.call(r, a) -> r.m(a) */
     ch |= AN_PASS("desugar_reduce_method_symbol", desugar_reduce_method_symbol(c));     /* reduce(:gcd) -> reduce { |a,x| a.gcd(x) } */
     ch |= AN_PASS("desugar_unused_block_arg", desugar_unused_block_arg(c));         /* a.size(&b) -> a.size */
+    ch |= AN_PASS("desugar_open_sym_block", desugar_open_sym_block(c));                 /* m(&:+) -> m { |*r| r[0] + r[1] } */
     ch |= AN_PASS("desugar_symbol_var_block_arg", desugar_symbol_var_block_arg(c));     /* m(&sym_var) -> m { |x| x.public_send(sym_var) }; sym.to_proc -> a lambda */
     ch |= AN_PASS("desugar_poly_symbol_block_arg", desugar_poly_symbol_block_arg(c));    /* m(&poly) -> each literal Symbol its own proc */
     ch |= AN_PASS("desugar_poly_symbol_to_proc", desugar_poly_symbol_to_proc(c));    /* poly.to_proc -> a Symbol's lambda or its own to_proc */

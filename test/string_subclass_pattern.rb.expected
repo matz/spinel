@@ -1,0 +1,23 @@
+["a", "b", "c"]
+["a", "b", "c"]
+["a", "b,c"]
+["a,b,c"]
+[]
+["a", "b"]
+["a", ",", "b,c"]
+["a,b", ",", "c"]
+"a-b,c"
+"a-b-c"
+[",", ","]
+"a-b+c"
+"a-b"
+["a", "b"]
+["a", "b"]
+","
+true
+"a."
+false
+["a", "b"]
+["a", "b"]
+wrong argument type Other (expected Regexp)
+wrong argument type Other (expected Regexp)

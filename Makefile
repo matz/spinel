@@ -919,6 +919,7 @@ lib/libspinel_cext_rec.a: build/cext/recorder.o
 	$(AR_DET) $(AR) rcs $@ $<
 cext-recorder-test:
 	@CC="$(CC)" ruby test/cext/recorder-test.rb
+	@ruby tools/cext-host-api-check.rb
 # The extension builder (`spin` with [cext.*] recipes, a gem's extconf.rb run
 # through the host CRuby): on demand, not a prerequisite of `make test`. It
 # needs a CRuby whose RbConfig flags the builder knows, and the gate stays
@@ -4017,6 +4018,11 @@ CMETHOD_CYCLES_LIMIT ?= 2.20
 # N=12); 2.18x with such a method held for the rest of the ask
 # (cplan_block_value_ignored). Each compile runs under a CPU-time limit.
 BLOCK_FORWARD_CYCLES_LIMIT ?= 2.6
+# N calls that each hand a local proc on as `&blk`
+# (test/scale/local_proc_forwards.sh), compiled to C at N=800 and N=1600: the
+# whole compile's counted work. Asked after each rewrite, the local's closure
+# writes and nils indexed the program again (see fwa_fill).
+LOCAL_PROC_FORWARDS_LIMIT ?= 2.3
 # N classes whose merge answers the merge of what it holds or an Array
 # literal, and a String pushed into what the outermost answers
 # (test/scale/merge_answer_cycles.sh), compiled to C at N=20 and N=40: the
@@ -4484,6 +4490,12 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen cmethod_cycles 20 cy2.rb; gen cmethod_cycles 40 cy4.rb; \
 	cya=$$(ulimit -t 20; sw -c -o "$$tmp/cy2.c" "$$tmp/cy2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cyb=$$(ulimit -t 20; sw -c -o "$$tmp/cy4.c" "$$tmp/cy4.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen local_proc_forwards 800 lp8.rb; gen local_proc_forwards 1600 lp16.rb; \
+	lpfa=$$(sw -c -o "$$tmp/lp8.c" "$$tmp/lp8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	lpfb=$$(sw -c -o "$$tmp/lp16.c" "$$tmp/lp16.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	awk -v a="$$lpfa" -v b="$$lpfb" -v lim="$(LOCAL_PROC_FORWARDS_LIMIT)" 'BEGIN { if (a <= 0 || b <= 0) exit 1; r = b / a; \
+	  printf "scale-test: work at 2x the local-proc block passes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (a question about a forwarded local indexed the program again after each rewrite: see fwa_fill)"; rm -rf "$$tmp"; exit 1; }; \
 	gen block_forward_cycles 20 bf2.rb; gen block_forward_cycles 40 bf4.rb; \
 	bfa=$$(ulimit -t 20; sw -c -o "$$tmp/bf2.c" "$$tmp/bf2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	bfb=$$(ulimit -t 20; sw -c -o "$$tmp/bf4.c" "$$tmp/bf4.rb") || { rm -rf "$$tmp"; exit 1; }; \

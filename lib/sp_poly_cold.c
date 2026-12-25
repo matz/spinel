@@ -3087,7 +3087,8 @@ sp_RbVal sp_poly_to_h_m(sp_RbVal v)
   /* an Integer Range has Enumerable#to_h: its elements are no pairs, so a
      non-empty one is CRuby's TypeError, and an empty one is {} */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) {
-    if (sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
+    if (((sp_Range *)v.v.p)->nobeg) sp_raise_cls("TypeError", "can't iterate from NilClass");
+    if (!((sp_Range *)v.v.p)->noend && sp_range_count(*(sp_Range *)v.v.p) <= 0) return sp_box_obj(sp_SymPolyHash_new(), SP_BUILTIN_SYM_POLY_HASH);
     sp_raise_cls("TypeError", "wrong element type Integer (expected array)");
   }
   /* Test the walk: a digit Range can yield members even if min is nil. */
@@ -10348,6 +10349,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
 }
 
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
+  if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
   if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is

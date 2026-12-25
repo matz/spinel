@@ -13148,9 +13148,10 @@ static int arity_unjudged(Compiler *c, Scope *m) {
   return kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode;
 }
 
+/* A splat operand of a type that is no Array: nil, a number, or any object that converts by no to_a of its own (one
+   that has one is an Array by now, desugar_splat_to_a). The runtime's splat makes its list, `[v]`, or [] for nil. */
 int splat_operand_is_scalar(TyKind t) {
-  return t == TY_NIL || t == TY_INT || t == TY_BIGINT || t == TY_FLOAT || t == TY_STRING ||
-         t == TY_SYMBOL || t == TY_BOOL;
+  return !ty_is_untyped(t) && t != TY_VOID && !ty_is_array(t) && !ty_is_hash(t);
 }
 
 /* The positional count of a call with a splat among its positionals, as

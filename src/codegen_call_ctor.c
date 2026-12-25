@@ -6293,8 +6293,8 @@ static void emit_message_exception_new(Compiler *c, const char *cn, int argc, co
   /* (a boxed message, read once ahead: a String is held as its handle, sp_exc_attach_msg_poly) */
   int bm = argc >= 1 && repr_as_ty(c, argv[0]) != TY_STRING ? ++g_tmp : 0;
   if (bm) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", bm); emit_boxed(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", bm);
+    buf_puts(b, "({ ");
+    emit_root_boxed_node(c, argv[0], bm, " ", b);
   }
   if (tex) buf_printf(b, "({ sp_Exception *_t%d = ", tex);
   Buf mh; memset(&mh, 0, sizeof mh);

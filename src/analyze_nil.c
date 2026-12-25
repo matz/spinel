@@ -107,6 +107,7 @@ typedef struct {
   unsigned char *mod;     /* per class: a module some class includes */
   int round;
   int changed;
+  int leaf;               /* new_sets_ivar: the class whose instance is made */
   int all_ivars_nil;      /* an instance_variable_set the program makes */
   ANameHash dyn;          /* method names a send or a method(:m) reaches: a set,
                              asked once per method of the program */
@@ -219,6 +220,11 @@ static int nf_written_before(NF *f, int rd, ElabVar kind, const char *name) {
 /* The user method call node id reaches (cplan_user_fresh), asked once: the
    plan reads the settled types and tables, which the rounds do not change */
 static int nf_plan(NF *f, int id, int *owner, int *dispatch) {
+  if (!f->pl_mi) {   /* (new_sets_ivar, ahead of the settled types: super and self's methods, by name) */
+    const char *nm = nt_str(f->nt, id, "name");
+    if (nt_is_super_kind(nt_kind(f->nt, id))) return cplan_super_target(f->c, id, comp_scope_of(f->c, id), NULL);
+    return nm ? call_target(f->c, id, f->leaf, nm, 0, NULL) : -1;
+  }
   if (f->pl_mi[id] == -2) {
     const CallPlan p = cplan_user_fresh(f->c, id);
     f->pl_mi[id] = p.dispatch == CP_REFUSE ? -1 : p.mi;
@@ -251,12 +257,14 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
 /* A raise ends no path normally: it writes every ivar. Only raise and fail
    (a throw is caught by the method's caller, which goes on), and only the
    Kernel's: an_call_raises knows a program's own `raise` returns. */
-static int nf_raises(Compiler *c, int n) {
+static int nf_raises(NF *f, int n) {
+  Compiler *c = f->c;
   const NodeTable *nt = c->nt;
   n = nt_paren_single(nt, n);
   if (n >= 0 && nt_kind(nt, n) == NK_StatementsNode) {
     int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
-    return bn > 0 && nf_raises(c, b[bn - 1]);
+    /* (`return if quiet; raise`: a path ends in the return) */
+    return bn > 0 && vp_first_exit(nt, n, f->rj) < 0 && nf_raises(f, b[bn - 1]);
   }
   return n >= 0 && an_call_raises(c, n);
 }
@@ -268,16 +276,24 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 8) return 0;
+  /* (a return in what runs ahead of the arms or the call, `if (return if quiet; true)`, leaves before any write) */
+  static const char *const ahead[] = { "predicate", "receiver", "arguments" };
+  for (int i = 0; i < 3; i++) {
+    int a = nt_ref(nt, n, ahead[i]);
+    if (a >= 0 && vp_first_exit(nt, a, f->rj) >= 0) return 0;
+  }
   switch (nt_kind(nt, n)) {
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: {
     const char *wn = nt_str(nt, n, "name");
-    if (wn && sp_streq(wn, ivn)) return 1;
+    /* (`@v = (return if quiet; 1)` may leave before its store) */
+    if (wn && sp_streq(wn, ivn) && vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) < 0) return 1;
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   }
   case NK_LocalVariableWriteNode:
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   case NK_MultiWriteNode: {
     int ln = 0; const int *l = nt_arr(nt, n, "lefts", &ln);
+    if (vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) >= 0) return 0;
     for (int i = 0; i < ln; i++) {
       const char *wn = nt_kind(nt, l[i]) == NK_InstanceVariableTargetNode ? nt_str(nt, l[i], "name") : NULL;
       if (wn && sp_streq(wn, ivn)) return 1;
@@ -290,7 +306,13 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   case NK_BeginNode: {
     int en = nt_ref(nt, n, "ensure_clause");
     if (en >= 0 && nf_ivar_def_list(f, nt_ref(nt, en, "statements"), ivn, mi, depth)) return 1;
-    if (nt_ref(nt, n, "rescue_clause") >= 0) return 0;
+    /* (a rescued error may come before the body's write: each clause writes it too, or raises) */
+    for (int r = nt_ref(nt, n, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent")) {
+      int xn = 0; const int *xs = nt_arr(nt, r, "exceptions", &xn);
+      for (int i = 0; i < xn; i++) if (vp_first_exit(nt, xs[i], f->rj) >= 0) return 0;
+      int rs = nt_ref(nt, r, "statements");
+      if (!nf_raises(f, rs) && !nf_ivar_def_list(f, rs, ivn, mi, depth)) return 0;
+    }
     return nf_ivar_def_list(f, nt_ref(nt, n, "statements"), ivn, mi, depth);
   }
   case NK_IfNode: case NK_UnlessNode: {
@@ -298,16 +320,18 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
     int st = nt_ref(nt, n, "statements");
     int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
     if (st < 0 || els < 0) return 0;
-    return (nf_raises(c, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
-           (nf_raises(c, els) || nf_ivar_def(f, els, ivn, mi, depth));
+    return (nf_raises(f, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
+           (nf_raises(f, els) || nf_ivar_def(f, els, ivn, mi, depth));
   }
   case NK_CaseNode: {
     int els = nt_ref(nt, n, "else_clause");
-    if (els < 0 || !(nf_raises(c, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
+    if (els < 0 || !(nf_raises(f, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
+      int cn = 0; const int *cs = nt_arr(nt, w[i], "conditions", &cn);
+      for (int j = 0; j < cn; j++) if (vp_first_exit(nt, cs[j], f->rj) >= 0) return 0;
       int ws = nt_ref(nt, w[i], "statements");
-      if (!nf_raises(c, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
+      if (!nf_raises(f, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
     }
     return 1;
   }
@@ -343,6 +367,15 @@ static int nf_init_sets(NF *f, int k, const char *ivn) {
   for (int i = 0; i < n; i++)
     if (f->c->scopes[ms[i]].body < 0 || !nf_ivar_def_list(f, f->c->scopes[ms[i]].body, ivn, ms[i], 0)) return 0;
   return n > 0;
+}
+
+/* See analyze_internal.h. */
+int new_sets_ivar(Compiler *c, int k, const char *ivn) {
+  NF f;
+  memset(&f, 0, sizeof f);
+  f.c = c; f.nt = c->nt; f.rj = elab_return_jumps(c); f.leaf = k;
+  int mi = call_target(c, -1, k, "initialize", 0, NULL);
+  return mi >= 0 && c->scopes[mi].body >= 0 && nf_ivar_def_list(&f, c->scopes[mi].body, ivn, mi, 0);
 }
 
 /* A write of ivar `ivn` into an instance of class k may store nil: a write

@@ -3681,6 +3681,10 @@ static const LowerRow lower_rows[] = {
     "__enumw_sort_by", "builtins/enumerator" },
   { LR_ENUM_WALK, "zip", LR_RECV_SOME, NULL, NULL, NULL, 1, 1, LR_BLOCK_LITERAL | LR_BREAKS, 0, 0, 0,
     "__enumw_zip1", "builtins/enumerator" },
+  /* Enumerator.produce(size: n) / produce(init, size: n): a size not written as a literal is converted as
+     CRuby does (nil, a callable and Float::INFINITY kept, any other to_int) */
+  { LR_PRODUCE_SIZE, "produce", LR_RECV_CONST, "Enumerator", NULL, NULL, 1, 2, LR_KWHASH, 0, 0, 0,
+    "__sp_produce_size", "builtins/enumerator_produce_size" },
 };
 #define LOWER_ROW_N ((int)(sizeof lower_rows / sizeof lower_rows[0]))
 

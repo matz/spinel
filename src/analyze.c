@@ -5291,7 +5291,15 @@ static int produce_size_literal(const NodeTable *nt, int v) {
          sp_streq(nt_str(nt, f, "name"), "Float");
 }
 
-/* `produce`, `produce(init)`, each with or without a literal `size:` */
+/* whether the parser spliced builtins/enumerator_produce_size.rb, whose top-level helper converts a size: */
+static int produce_size_conv_spliced(const NodeTable *nt) {
+  const char *target = lower_row_of(LR_PRODUCE_SIZE)->target;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_int(nt, d, "node_bi", 0) && nt_ref(nt, d, "receiver") < 0 && sp_streq(nt_str(nt, d, "name"), target)) return 1;
+  return 0;
+}
+
+/* `produce`, `produce(init)`, each with or without a `size:` */
 static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *init_out, int *size_out) {
   int an = 0; const int *av = nt_call_args(nt, id, &an);
   *has_init = 0; *init_out = -1; *size_out = -1;
@@ -5313,7 +5321,9 @@ static int produce_parse_args(const NodeTable *nt, int id, int *has_init, int *i
   int key = nt_ref(nt, el[0], "key"), val = nt_ref(nt, el[0], "value");
   if (key < 0 || val < 0 || nt_kind(nt, key) != NK_SymbolNode) return 0;
   const char *kn = nt_str(nt, key, "value");
-  if (!kn || !sp_streq(kn, "size") || !produce_size_literal(nt, val)) return 0;
+  if (!kn || !sp_streq(kn, "size")) return 0;
+  /* (another value is converted at run time, as CRuby converts it, by the helper the parser spliced) */
+  if (!produce_size_literal(nt, val) && !produce_size_conv_spliced(nt)) return 0;
   *size_out = val;
   return 1;
 }
@@ -5426,6 +5436,8 @@ int desugar_enumerator_produce_at(Compiler *c, LowerCtx *lc, int id) {
     has_init = 1;
     init = nt_call_args(nt, id, &an)[0];
   }
+  if (size_node >= 0 && !produce_size_literal(nt, size_node))
+    size_node = te_call(nt, -1, lower_row_of(LR_PRODUCE_SIZE)->target, te_args1(nt, size_node), -1);
   if (form > 1 && size_node < 0) {
     int flt = nt_new_node(nt, "ConstantPathNode");
     nt_node_set_ref(nt, flt, "parent", -1);

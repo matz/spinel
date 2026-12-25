@@ -1016,6 +1016,7 @@ enum {
   LR_STR_CHAIN,        /* each_char's Enumerator handed on to an early answer (desugar_str_chain_call) */
   LR_TO_SET,           /* to_set -> Set.new(recv.to_a) */
   LR_BT_LOCATIONS,     /* desugar_backtrace_locations */
+  LR_PRODUCE_SIZE,     /* desugar_enumerator_produce_at: a size: it converts at run time */
   LR_GETIFADDRS        /* none: builtins/socket_ifaddr.rb defines Socket.getifaddrs itself */
 };
 /* the receiver: no condition, none, one, the constant recv_name, or a call

@@ -1452,6 +1452,25 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "sp_time_at_num(_t%d); })", tv);
           return 1;
         }
+        /* Time.at(sec, n, unit, in: zone): every argument runs, in order, and
+           then, as CRuby has it, the unit is checked, the seconds and the
+           count convert, and the zone is read */
+        if (at_kh >= 0 && at_pos == 3 && struct_kwarg_value(c, at_kh, "in") >= 0) {
+          int av[4] = { argv[0], argv[1], argv[2], struct_kwarg_value(c, at_kh, "in") }, t[4];
+          int ts = ++g_tmp, tm = ++g_tmp;
+          const char *num = c->uses_time_conv ? "sp_time_num_v" : "";
+          buf_puts(b, "({ ");
+          for (int i = 0; i < 4; i++) {
+            t[i] = ++g_tmp;
+            buf_printf(b, "sp_RbVal _t%d = ", t[i]); emit_boxed(c, av[i], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t[i]);
+          }
+          buf_printf(b, "int64_t _t%d = sp_time_unit_nsec(_t%d); SP_TIME_TMP(_t%d) = sp_time_at_num(%s(_t%d)); ",
+                     tm, t[2], ts, num, t[0]);
+          buf_printf(b, "_t%d = sp_time_add_sub_unit(_t%d, %s(_t%d), 1000000000LL / _t%d); sp_time_in_zone_v(_t%d, _t%d, 0); })",
+                     ts, ts, num, t[1], tm, ts, t[3]);
+          return 1;
+        }
         /* Time.at(sec, in: "+HH:MM") / Time.at(..., in: zone): build the time
            from the positional arguments, then re-read it in the zone the keyword
            names -- a name, an Integer offset or an offset string (#2681, #3696, #3698). */

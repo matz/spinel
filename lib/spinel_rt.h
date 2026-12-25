@@ -14589,6 +14589,7 @@ int sp_poly_no_pattern(sp_RbVal pat);
 const char *sp_str_byte_needle(const char *s, sp_int pos, int reverse, sp_RbVal needle);
 extern int sp_array_own_to_int;
 sp_Enumerator *sp_enum_bad_gsub(sp_RbVal src, sp_RbVal pat, const char *meth);
+sp_Enumerator *sp_enum_gsub_boxed(sp_RbVal src, const char *s, sp_RbVal pat);
 /* Enumerator#with_index block form returns whatever the enumerator's each
    returns with that block: for an `each`/`each_with_index` enumerator that is
    the source receiver itself. A stored collector enumerator (blockless map/

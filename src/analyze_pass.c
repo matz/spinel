@@ -10204,7 +10204,8 @@ static int infer_write_multi_assign(Compiler *c, const NodeTable *nt, const unsi
           if (lk != NK_LocalVariableTargetNode) continue;
           const char *lnm = nt_str(nt, lefts[i], "name");
           LocalVar *lv = lnm ? scope_local_intern(comp_scope_of(c, id), lnm) : NULL;
-          if (lv) lv_set_type(lv, TY_IO);   /* the end-of-pass sweep reports it */
+          /* (joined with what the local's other writes give, `w = { k: w }[:k]`; the end-of-pass sweep reports it) */
+          changed |= masgn_local_take(c, lv, TY_IO, value);
         }
         continue;
       }

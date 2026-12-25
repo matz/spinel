@@ -19687,19 +19687,24 @@ static int emit_multi_write_stmt_body(Compiler *c, int id, Buf *b, int indent, c
       const char *wn0 = nt_str(nt, lefts[1], "name");
       if (rn0 && wn0) {
         int tf = ++g_tmp;
-        /* a block or lambda that captures an end keeps it in a closure
-           cell, so name both through emit_local_ref */
-        Buf rb = {0}, wb = {0};
-        emit_local_ref(c, lefts[0], rn0, &rb);
-        emit_local_ref(c, lefts[1], wn0, &wb);
         emit_indent(b, indent);
         /* (a pipe the system refuses, at the descriptor limit, is CRuby's Errno) */
-        buf_printf(b, "{ int _t%d[2]; sp_io_pipe_or_raise(_t%d); ", tf, tf);
-        buf_printf(b, "%s = sp_io_pipe_reader(_t%d[0]); ", rb.p, tf);
-        /* the write end is sync in CRuby (sp_io_pipe_writer), as sp_io_pipe
-           makes it for the non-destructured call (#4263) */
-        buf_printf(b, "%s = sp_io_pipe_writer(_t%d[1]); }\n", wb.p, tf);
-        free(rb.p); free(wb.p);
+        buf_printf(b, "{ int _t%d[2]; sp_io_pipe_or_raise(_t%d);\n", tf, tf);
+        /* each end is stored as its local holds it: in a closure's cell where
+           a block or lambda captures it, boxed where another write gives it
+           a value that is no IO. The write end is sync in CRuby
+           (sp_io_pipe_writer), as sp_io_pipe makes it for the
+           non-destructured call (#4263) */
+        for (int i = 0; i < 2; i++) {
+          LocalVar *lv = scope_local(comp_scope_of(c, lefts[i]), i ? wn0 : rn0);
+          char end[48];
+          snprintf(end, sizeof end, "sp_io_pipe_%s(_t%d[%d])", i ? "writer" : "reader", tf, i);
+          emit_indent(b, indent);
+          emit_local_ref(c, lefts[i], i ? wn0 : rn0, b); buf_puts(b, " = ");
+          masgn_conv_h(c, id, lv ? repr_of_slot(c, lv).as_ty : TY_IO, 0, TY_IO, 0, end, b);
+          buf_puts(b, ";\n");
+        }
+        emit_indent(b, indent); buf_puts(b, "}\n");
         return 1;
       }
     }

@@ -3756,6 +3756,12 @@ static int sp_process_redirect_slot(sp_RbVal key) {
   return strcmp(name, "in") == 0 ? 0 : strcmp(name, "out") == 0 ? 1 :
          strcmp(name, "err") == 0 ? 2 : -1;
 }
+/* Does the key of an option name descriptors to redirect (`:out`, 2, an IO, an Array of them)? The others (`:umask`,
+   `:pgroup`, `:rlimit_cpu`) take values of their own. */
+static int sp_process_redirect_key(sp_RbVal key) {
+  return sp_rbval_is_array(key) || key.tag == SP_TAG_INT || key.tag == SP_TAG_BIGINT || sp_process_redirect_slot(key) >= 0 ||
+         (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_IO);
+}
 /* An Integer past a C int as a descriptor: CRuby's RangeError within its Fixnum range (-2**62 to 2**62 - 1) and
    ArgumentError with the message of its position beyond it. The copies this spawn made for its earlier slots are
    released first when owned is given. */
@@ -3953,8 +3959,7 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
     if (value.tag == SP_TAG_NIL && (group || key.tag != SP_TAG_SYM || sp_process_redirect_slot(key) >= 0))
       sp_raise_cls("ArgumentError", "wrong exec redirect action");
     /* (CRuby converts a redirect's key and value as it reads the options, ahead of opening or copying a descriptor) */
-    if (group || key.tag == SP_TAG_INT || key.tag == SP_TAG_BIGINT || sp_process_redirect_slot(key) >= 0 ||
-        (key.tag == SP_TAG_OBJ && key.cls_id == SP_BUILTIN_IO)) {
+    if (sp_process_redirect_key(key)) {
       for (sp_int i = 0; i < members; i++) (void)sp_process_past_std_fd(group ? sp_poly_arr_get(key, i) : key);
       sp_process_fd_past_check(value, NULL, "wrong exec redirect action");
       if (sp_rbval_is_array(value) && sp_poly_length(value) == 2 && sp_poly_arr_get(value, 0).tag == SP_TAG_SYM &&
@@ -4010,6 +4015,8 @@ sp_RbVal sp_process_redirect_past_std(sp_RbVal opts) {
     sp_RbVal key, value;
     sp_poly_hash_pair(opts, j, &key, &value);
     if (value.tag != SP_TAG_INT || value.v.i <= 2 || value.v.i >= 0x7fffffff) continue;
+    /* (the number of `umask: 18` or `rlimit_cpu: 10` is no descriptor) */
+    if (!sp_process_redirect_key(key)) continue;
     if (fcntl((int)value.v.i, F_GETFD) < 0) sp_raise_cls("Errno::EBADF", "Bad file descriptor");
     sp_process_name_fd(value.v.i);
     if (value.v.i >= sp_process_dup_floor) sp_process_dup_floor = (int)value.v.i + 1;

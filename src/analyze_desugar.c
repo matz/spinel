@@ -7740,7 +7740,7 @@ int desugar_hash_iter_with_index(Compiler *c) {
     int items[3], ni = 0;
     if (wn == 1 && nt_kind(nt, wv[0]) != NK_IntegerNode) {
       char rn[64]; snprintf(rn, sizeof rn, "_spwr%s", comp_node_tag(c, id));
-      scope_local_intern(&c->scopes[encl], rn)->type = st;   /* (the passes before the next inference read it) */
+      lv_set_type(scope_local_intern(&c->scopes[encl], rn), st);   /* (the passes before the next inference read it) */
       items[ni++] = hwi_lwrite(nt, rn, src, -1);
       nt_node_set_ref(nt, recv, "receiver", hwi_lread(nt, rn));
     }

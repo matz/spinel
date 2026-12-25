@@ -75,6 +75,33 @@ static int fx_is_waiter_thread(sp_RbVal r) {
   return t->fiber && t->fiber->user_data && ((FxFiberData *)t->fiber->user_data)->is_waiter;
 }
 
+/* Thread#backtrace and backtrace_locations: the frames of the thread, which
+   stands still while this one runs; nil for a dead one. The arguments
+   select levels as those of caller do, from 0. */
+static sp_RbVal fx_thread_backtrace(sp_RbVal r, int locs, int argc, sp_RbVal *argv) {
+  if (argc > 2) fx_arity_error(argc, 0, 2, 0);
+  for (int i = 0; i < argc; i++)
+    if (argv[i].tag == SP_TAG_INT && argv[i].v.i < 0)
+      sp_raise_cls("ArgumentError", sp_sprintf("negative %s (%lld)", i ? "size" : "level", (long long)argv[i].v.i));
+  sp_thread *t = (sp_thread *)r.v.p;
+  if (!sp_poly_truthy(fx_send(r, "alive?", 0, NULL))) return sp_box_nil();
+  const FxFrameStack *fs = NULL;
+  if (t == sp_Thread_current()) fs = fx_fs();
+  else if (t == sp_Thread_main()) fs = L.main_fs;
+  else if (t->fiber && L.fstacks_cap) {
+    int i = fx_fs_slot(t->fiber);
+    if (L.fstacks[i].fiber) fs = L.fstacks[i].fs;
+  }
+  sp_RbVal all = !fs ? sp_box_poly_array(sp_PolyArray_new())
+                 : locs ? fx_locations_build(fs, fs->depth, 0, -1)
+                        : fx_box_poly_arr(sp_box_nullable_obj((void *)fx_bt_build(fs, fs->depth, 0), SP_BUILTIN_STR_ARRAY));
+  if (argc == 0) return all;
+  SP_GC_ROOT_RBVAL(all);
+  sp_RbVal av[2] = { argv[0], argc == 2 ? argv[1] : sp_box_nil() };
+  if (!fx_is_range(av[0]) && av[1].tag == SP_TAG_NIL) av[1] = sp_box_int(sp_poly_length(all));
+  return fx_send(all, "[]", fx_is_range(av[0]) ? 1 : 2, av);
+}
+
 /* The value that resume, Fiber.yield and the like pass: nil, the one
    argument, or an Array of them. */
 static sp_RbVal fx_fiber_pack(int argc, sp_RbVal *argv) {
@@ -1113,6 +1140,10 @@ static int fx_fiber_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
         if (fx_lock_waits(t)) v = stop ? sp_box_bool(0) : sp_box_str_new(sp_str_dup("run"));
       }
       *out = v;
+      return 1;
+    }
+    if (FX_IS("backtrace") || FX_IS("backtrace_locations")) {
+      *out = fx_thread_backtrace(r, name[9] == '_', argc, argv);
       return 1;
     }
     /* fiber-local slots (t->tls) and thread-local variables (t->tvars). The generated wrapper answers a slot

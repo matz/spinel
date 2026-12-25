@@ -1874,6 +1874,8 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc);
    when the call writes into a holder of another hash variant; sets *fresh_out = 1
    and returns the holder's hash TyKind in that case, else sets *fresh_out = 0
    and returns rt. */
+/* Why Hash#compare_by_identity call id on recv (of hash type rt, argc arguments) is not followed, or NULL */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc);
 TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out);
 
 typedef enum {

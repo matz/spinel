@@ -13062,6 +13062,16 @@ sp_Enumerator *sp_enum_chain_of(sp_RbVal sources) {
   return e;
 }
 
+/* e + other on a boxed Enumerator: the chain of the two, as the typed
+   Enumerator#+ builds it */
+sp_RbVal sp_enum_poly_plus(sp_RbVal a, sp_RbVal b) {
+  SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);
+  sp_PolyArray *src = sp_PolyArray_new(); SP_GC_ROOT(src);
+  sp_PolyArray_push(src, a);
+  sp_PolyArray_push(src, b);
+  return sp_box_obj((void *)sp_enum_chain_of(sp_box_poly_array(src)), SP_BUILTIN_ENUMERATOR);
+}
+
 /* A Range of numbers against an object of the program's: CRuby's r_cover_p,
    `beg <=> x` (which asks the object's #coerce) and `x <=> end`, a nil end
    asking nothing and a nil answer covering nothing. */

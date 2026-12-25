@@ -860,6 +860,12 @@ spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance va
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_many_forwarded_calls.rb [promote] rc=1
 spinel: test/reject/class_eval_block_many_forwarded_calls.rb:28: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
+== test/reject/class_eval_guard_jump_cond_def.rb [default] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
+== test/reject/class_eval_guard_jump_cond_def.rb [promote] rc=1
+spinel: test/reject/class_eval_guard_jump_cond_def.rb:13: a method defined under a condition only the run time decides is not answered for by respond_to?, method_defined?, instance_methods and their kin (it would answer as if the branch had run); see docs/limitations.md
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_hooked_site_local.rb [default] rc=1
 spinel: test/reject/class_eval_hooked_site_local.rb:11: unsupported call: node N (CallNode `class_eval`) recv=LocalVariableReadNode/ty48 argc=0
 spinel: 1 refusal, nothing written

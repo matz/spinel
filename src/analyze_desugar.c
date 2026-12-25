@@ -71833,6 +71833,305 @@ int desugar_builtin_class_eval(Compiler *c) {
   return changed;
 }
 
+/* Is st one of the statements a class_eval block declares methods with? */
+static int ceb_declares(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k == NK_DefNode || k == NK_AliasMethodNode || k == NK_UndefNode) return 1;
+  const char *n = k == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  return n && (visibility_of_name(n) || is_alias_method_name(n) || is_define_method_name(n) ||
+               is_attr_decl_reader(n) || is_attr_decl_writer(n) || is_mixin_call(n));
+}
+/* Is st `next if c` or `break unless c`, with no value or nil? */
+static int ceb_guard_jump(const NodeTable *nt, int st) {
+  NodeKind k = nt_kind(nt, st);
+  if (k != NK_IfNode && k != NK_UnlessNode) return 0;
+  if (nt_ref(nt, st, k == NK_IfNode ? "subsequent" : "else_clause") >= 0) return 0;
+  int s = nt_ref(nt, st, "statements"), n = 0, ac = 0;
+  const int *b = s >= 0 ? nt_arr(nt, s, "body", &n) : NULL;
+  if (n != 1 || (nt_kind(nt, b[0]) != NK_NextNode && nt_kind(nt, b[0]) != NK_BreakNode)) return 0;
+  const int *av = nt_call_args(nt, b[0], &ac);
+  return !ac || (ac == 1 && nt_kind(nt, av[0]) == NK_NilNode);
+}
+/* The block body's statements with each guard jump turned into its opposite
+   condition around the statements after it */
+static void ceb_skip_rest(NodeTable *nt, int stmts) {
+  int n = 0;
+  const int *b = nt_arr(nt, stmts, "body", &n);
+  int i = 0;
+  while (i < n && !ceb_guard_jump(nt, b[i])) i++;
+  if (i == n) return;
+  int *kept = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(kept, b, sizeof(int) * (size_t)n);
+  int g = kept[i], pred = nt_ref(nt, g, "predicate"), is_if = nt_kind(nt, g) == NK_IfNode;
+  int rest = i + 1 < n ? nt_new_node(nt, "StatementsNode") : -1;
+  if (rest >= 0) {
+    nt_node_set_arr(nt, rest, "body", kept + i + 1, n - i - 1);
+    ceb_skip_rest(nt, rest);
+    nt_node_reset_keep_loc(nt, g, is_if ? "UnlessNode" : "IfNode");
+    nt_node_set_ref(nt, g, "predicate", pred);
+    nt_node_set_ref(nt, g, "statements", rest);
+    nt_node_set_int(nt, g, "ceb_skip", 1);
+  }
+  else kept[i] = pred;   /* (nothing to skip: the condition runs) */
+  nt_node_set_arr(nt, stmts, "body", kept, i + 1);
+  free(kept);
+}
+/* Does the subtree name method_missing or respond_to_missing?, as a def or
+   as a Symbol? A def of either is not yet conditional (a block with a guard
+   jump ahead of one is left as written) */
+static NtWalkAction ceb_missing_name(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  const char *n = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+  if (!n || !(is_method_missing_method(n) || sp_streq(n, RESPOND_TO_MISSING_NAME))) return NT_WALK_CONTINUE;
+  *(int *)ud = 1;
+  return NT_WALK_STOP;
+}
+/* each guard jump nests the statements after it one level deeper, and the
+   compiler's work grows faster than the depth */
+enum { CEB_MAX_GUARDS = 8 };
+/* A `next` guard does not compile where it is not rewritten, so what a
+   rewritten one skips is refused to the questions that would answer as if it
+   had run: a query or send by a name known at run time, unless the receiver
+   is proven unrelated to the block's target. */
+typedef struct {
+  ANameHash targets;   /* the classes and modules the blocks run on */
+  ANameHash skipped;   /* the names of the defs they skip */
+  int any;             /* a target or a mixin the source does not name */
+  int found;           /* a skipped declaration */
+} CebNext;
+
+typedef struct { const char *from, *to; } CebEdge;
+
+static int ceb_edge_cmp(const void *a, const void *b) {
+  return strcmp(((const CebEdge *)a)->from, ((const CebEdge *)b)->from);
+}
+
+static const char *ceb_const_name(const NodeTable *nt, int id) {
+  if (id < 0) return NULL;
+  NodeKind k = nt_kind(nt, id);
+  return k == NK_ConstantReadNode || k == NK_ConstantPathNode ? nt_str(nt, id, "name") : NULL;
+}
+
+/* The names the targets reach by superclass and mixin into `reach`, the
+   classes and modules the program declares into `declared`. tg->any is set
+   where the source cannot tell. */
+static void ceb_reach(const NodeTable *nt, CebNext *tg, ANameHash *reach, ANameHash *declared) {
+  CebEdge *e = NULL;
+  int ne = 0, cap = 0, nq = 0, qcap = 0;
+  const char **q = NULL;
+  int *owner = sp_xmalloc(sizeof(int) * (size_t)(nt->count + 1));
+#define CEB_REACH(nm) do { if (!anh_has(reach, nm)) { anh_add(reach, nm); SP_VEC_ENSURE(q, qcap, nq + 1, 8); q[nq++] = (nm); } } while (0)
+  for (int id = 0; id < nt->count; id++) owner[id] = -1;
+  /* each call's enclosing class or module body */
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    const char *cn = ceb_const_name(nt, nt_ref(nt, id, "constant_path"));
+    if (!cn) { tg->any = 1; continue; }
+    anh_add(declared, cn);
+    int body = nt_ref(nt, id, "body"), n = 0;
+    const int *b = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
+    for (int i = 0; i < n; i++) owner[b[i]] = id;
+    int sup = k == NK_ClassNode ? nt_ref(nt, id, "superclass") : -1;
+    if (sup < 0) continue;
+    const char *sn = ceb_const_name(nt, sup);
+    if (sn) { SP_VEC_ENSURE(e, cap, ne + 1, 8); e[ne++] = (CebEdge){ sn, cn }; }
+    else CEB_REACH(cn);
+  }
+  for (int id = 0; id < nt->count; id++) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm) continue;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    if (is_send_family(nm) && ac >= 1 && nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) {
+      const char *s = nt_str(nt, av[0], nt_kind(nt, av[0]) == NK_SymbolNode ? "value" : "content");
+      if (s && is_mixin_call(s)) tg->any = 1;
+      continue;
+    }
+    if (!is_mixin_call(nm)) continue;
+    int rv = nt_ref(nt, id, "receiver");
+    const char *to = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode ? ceb_const_name(nt, rv)
+                     : owner[id] >= 0 ? ceb_const_name(nt, nt_ref(nt, owner[id], "constant_path")) : NULL;
+    for (int i = 0; i < ac; i++) {
+      const char *from = ceb_const_name(nt, av[i]);
+      if (from && to) { SP_VEC_ENSURE(e, cap, ne + 1, 8); e[ne++] = (CebEdge){ from, to }; }
+      else if (from) { SP_VEC_ENSURE(e, cap, ne + 1, 8); e[ne++] = (CebEdge){ from, "" }; }
+      else if (to) CEB_REACH(to);
+      else tg->any = 1;
+    }
+  }
+  if (ne) qsort(e, (size_t)ne, sizeof *e, ceb_edge_cmp);
+  for (int i = 0; i < tg->targets.n; i++) CEB_REACH(tg->targets.key[i]);
+  /* (a constant that names no declared module, `M = Mo; include M`, may be any) */
+  for (int i = 0; i < ne; i++)
+    if (!anh_has(declared, e[i].from) && !builtin_class_id(e[i].from) && !is_builtin_module_name(e[i].from)) {
+      if (e[i].to[0]) CEB_REACH(e[i].to); else tg->any = 1;
+    }
+  for (int at = 0; at < nq; at++) {
+    int lo = 0, hi = ne;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (strcmp(e[mid].from, q[at]) < 0) lo = mid + 1; else hi = mid; }
+    for (; lo < ne && sp_streq(e[lo].from, q[at]); lo++) {
+      if (e[lo].to[0]) CEB_REACH(e[lo].to); else tg->any = 1;
+    }
+  }
+#undef CEB_REACH
+  free(e); free(q); free(owner);
+}
+
+/* May `new` of a class be the program's own: a def or a name "new", or a
+   definer or a constant change by a name known at run time? */
+static int ceb_new_touched(const NodeTable *nt) {
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *s = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value")
+                    : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
+    if (s && sp_streq(s, "new")) return 1;
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm) continue;
+    if (sp_streq(nm, "const_set") || sp_streq(nm, "remove_const")) return 1;
+    if (!is_define_method_name(nm) && !is_alias_method_name(nm)) continue;
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    if (ac && !nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) return 1;
+  }
+  return 0;
+}
+
+/* Is the receiver a literal, with no builtin class or module reached, or
+   `X.new` of a class written with `class` that no target reaches? */
+static int ceb_unrelated_recv(const NodeTable *nt, int recv, const ANameHash *reach, const ANameHash *classes,
+                              int literals, int news) {
+  if (recv < 0) return 0;
+  NodeKind k = nt_kind(nt, recv);
+  if (k == NK_IntegerNode || k == NK_FloatNode || k == NK_StringNode || k == NK_SymbolNode || k == NK_ArrayNode ||
+      k == NK_HashNode || k == NK_NilNode || k == NK_TrueNode || k == NK_FalseNode || k == NK_RangeNode)
+    return literals;
+  if (!news || k != NK_CallNode || !sp_streq(nt_str(nt, recv, "name"), "new")) return 0;
+  int x = nt_ref(nt, recv, "receiver");
+  const char *cn = x >= 0 && nt_kind(nt, x) == NK_ConstantReadNode ? nt_str(nt, x, "name") : NULL;
+  return cn && anh_has(classes, cn) && !anh_has(reach, cn);
+}
+
+static void ceb_refuse_reflection(NodeTable *nt, CebNext *tg) {
+  ANameHash reach = {0}, declared = {0}, classes = {0};
+  ceb_reach(nt, tg, &reach, &declared);
+  static const char *const roots[] = { "Object", "Kernel", "BasicObject", "Module", "Class", NULL };
+  for (int i = 0; roots[i]; i++) tg->any |= anh_has(&reach, roots[i]);
+  int literals = 1, news = !ceb_new_touched(nt);
+  for (int i = 0; i < reach.n; i++)
+    if (builtin_class_id(reach.key[i]) || is_builtin_module_name(reach.key[i])) literals = 0;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    const char *cn = ceb_const_name(nt, nt_ref(nt, k, "constant_path"));
+    if (cn) anh_add(&classes, cn);
+  }
+  /* (a constant written otherwise may name another class) */
+  int nk; const NodeKind *kinds = elab_const_write_kinds(&nk);
+  for (int q = 0; q < nk; q++) {
+    if (kinds[q] == NK_ClassNode || kinds[q] == NK_ModuleNode) continue;
+    int m; const int *ids = nt_nodes_of_kind(nt, kinds[q], &m);
+    for (int j = 0; j < m; j++) {
+      int tn = nt_ref(nt, ids[j], "target");
+      const char *w = nt_str(nt, tn >= 0 ? tn : ids[j], "name");
+      if (w && anh_has(&classes, w)) news = 0;
+    }
+  }
+  int n0 = nt->count;
+  for (int id = 0; id < n0; id++) {
+    const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm) continue;
+    int pq = is_method_presence_query(nm);
+    int ac; const int *av = nt_call_args(nt, id, &ac);
+    int hit = pq >= 2;
+    if (ac >= 1 && (pq == 1 || is_send_family(nm) || is_method_object_maker(nm))) {
+      NodeKind ak = nt_kind(nt, av[0]);
+      const char *v = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                      ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+      hit |= !v || (is_instance_method_name(nm) && anh_has(&tg->skipped, v));
+    }
+    if (hit && (tg->any || !ceb_unrelated_recv(nt, nt_ref(nt, id, "receiver"), &reach, &classes, literals, news)))
+      cdef_refuse(nt, id, "cond_def_reflect");
+  }
+  anh_free(&reach); anh_free(&declared); anh_free(&classes);
+}
+/* May the compiler decide the condition itself, and so compile the guard
+   as written: `defined?`, a presence question, a RUBY_ constant? */
+static NtWalkAction ceb_folded_cond(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  NodeKind k = nt_kind(nt, id);
+  const char *n = k == NK_CallNode || k == NK_ConstantReadNode ? nt_str(nt, id, "name") : NULL;
+  size_t len = n ? strlen(n) : 0;
+  int folded = k == NK_DefinedNode ||
+               (k == NK_ConstantReadNode && n && strncmp(n, "RUBY_", 5) == 0) ||
+               (k == NK_CallNode && n && (is_method_presence_query(n) || sp_streq(n, "block_given?") ||
+                                          (len > 9 && sp_streq(n + len - 9, "_defined?"))));
+  if (!folded) return NT_WALK_CONTINUE;
+  *(int *)ud = 1;
+  return NT_WALK_STOP;
+}
+/* Does a guard of the block body `next`? */
+static int ceb_has_next(const NodeTable *nt, const int *sb, int sn) {
+  for (int j = 0; j < sn; j++) {
+    if (!ceb_guard_jump(nt, sb[j])) continue;
+    int s = nt_ref(nt, sb[j], "statements"), n = 0;
+    const int *b = nt_arr(nt, s, "body", &n);
+    if (nt_kind(nt, b[0]) == NK_NextNode) return 1;
+  }
+  return 0;
+}
+/* `C.class_eval do next if c; def a = 1 end`, run as a statement of a class
+   body or the top level -> `do unless c; def a = 1 end end`: the block's
+   definitions move into the class's body, where a jump has no block to leave */
+int desugar_class_eval_guard_jump(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  CebNext tg = {0};
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ProgramNode && k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int stmts = nt_ref(nt, id, k == NK_ProgramNode ? "statements" : "body"), n = 0;
+    if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) continue;
+    nt_arr(nt, stmts, "body", &n);
+    for (int i = 0; i < n; i++) {
+      int m = 0, st = nt_arr(nt, stmts, "body", &m)[i], an = 0;
+      if (nt_kind(nt, st) != NK_CallNode || !nt_name_has(nt, st, BN_CLASS_EVAL_FAMILY)) continue;
+      int blk = nt_ref(nt, st, "block");
+      (void)nt_call_args(nt, st, &an);
+      if (an || blk < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_ref(nt, blk, "parameters") >= 0) continue;
+      int body = nt_ref(nt, blk, "body"), sn = 0;
+      const int *sb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &sn) : NULL;
+      int decl = 0, jumps = 0, missing = 0, folded = 0;
+      for (int j = 0; j < sn; j++) {
+        if (ceb_guard_jump(nt, sb[j])) nt_walk_preorder(nt, nt_ref(nt, sb[j], "predicate"), ceb_folded_cond, &folded);
+        decl |= ceb_declares(nt, sb[j]);
+        if (jumps) nt_walk_preorder(nt, sb[j], ceb_missing_name, &missing);
+        jumps += ceb_guard_jump(nt, sb[j]);
+      }
+      /* (what compiles as written stays so: a `break` alone, a condition the compiler decides) */
+      if (!decl || !jumps || jumps > CEB_MAX_GUARDS || missing || folded || !ceb_has_next(nt, sb, sn) ||
+          an_user_defines_method(c, nt_str(nt, st, "name"))) continue;
+      {
+        int rv = nt_ref(nt, st, "receiver");
+        const char *on = rv >= 0 && nt_kind(nt, rv) != NK_SelfNode ? ceb_const_name(nt, rv)
+                         : k != NK_ProgramNode ? ceb_const_name(nt, nt_ref(nt, id, "constant_path")) : NULL;
+        for (int j = 0, past = 0; j < sn; j++) {
+          if (past && ceb_declares(nt, sb[j])) {
+            if (nt_kind(nt, sb[j]) == NK_DefNode) anh_add(&tg.skipped, nt_str(nt, sb[j], "name"));
+            if (on) anh_add(&tg.targets, on); else tg.any = 1;
+            tg.found = 1;
+          }
+          past |= ceb_guard_jump(nt, sb[j]);
+        }
+      }
+      ceb_skip_rest(nt, body);
+      changed = 1;
+    }
+  }
+  if (tg.found) ceb_refuse_reflection(nt, &tg);
+  anh_free(&tg.targets); anh_free(&tg.skipped);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
 /* A top-level `K.class_eval do ... end` on a class or module K of the
    program, declared at the top level ahead of it, whose block runs other
    statements than definitions (`$g = 1`, `attr_accessor :n`, a call) ->
@@ -71935,7 +72234,7 @@ int desugar_class_eval_block_stmts(Compiler *c) {
       for (int k = 0; k < sn && !decl; k++) {
         NodeKind sk = nt_kind(nt, sb[k]);
         const char *dn = sk == NK_CallNode && nt_ref(nt, sb[k], "receiver") < 0 ? nt_str(nt, sb[k], "name") : NULL;
-        decl = sk == NK_DefNode || sk == NK_AliasMethodNode || sk == NK_UndefNode ||
+        decl = nt_int(nt, sb[k], "ceb_skip", 0) || sk == NK_DefNode || sk == NK_AliasMethodNode || sk == NK_UndefNode ||
                (dn && (visibility_of_name(dn) || is_alias_method_name(dn) || is_define_method_name(dn) ||
                        sp_streq(dn, "attr_reader") || sp_streq(dn, "attr_writer") || sp_streq(dn, "attr_accessor") ||
                        sp_streq(dn, "attr") || sp_streq(dn, "include") || sp_streq(dn, "prepend") || sp_streq(dn, "extend")));

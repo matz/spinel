@@ -56925,6 +56925,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_EXPLICIT_INITIALIZE_CALLS);  /* initialize(x) in a method -> a copy of it as a method */
   lower_run(c, &lc, LW_NOARG_DISPLAY_WRAPPERS);     /* def inspect(i = 0) -> + `__noarg inspect` = inspect */
   lower_run(c, &lc, LW_BIND_ATTR_HELPERS);          /* attr_reader :x an instance_method names -> + `__bind x` = @x */
+  /* (ahead of the next, which takes Integer::X for missing where `class Integer` has no X) */
+  AN_STEP_V("desugar_builtin_inherited_const_paths", desugar_builtin_inherited_const_paths(c));  /* class Numeric; X = 3; end; Integer::X -> Numeric::X */
   /* a bare constant CRuby's lookup cannot reach, bound by its leaf name to a
      nested definition: refused while the source still says where each
      reference is written */

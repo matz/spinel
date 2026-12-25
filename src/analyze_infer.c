@@ -1938,8 +1938,8 @@ int an_int_step_range_chain(Compiler *c, int id) {
    It keeps the Array of tuples it lays out only where it is the receiver
    of a call whose answer is the same over that Array as over the
    Enumerator, as an_int_step_range_chain keeps a Range: a walk with a
-   block that does not answer its receiver, a reader (`size` and `take(n)`
-   too, which an Array answers alike), and `each { }` or
+   block that does not answer its receiver, a reader (not `size`,
+   `first` or `take`, which need no tuples or not all), and `each { }` or
    `each_with_index { }` whose value is dropped. A blockless map or select
    (which the Enumerator has no blockless form of) and `each(&blk)` keep the
    Array as before. */
@@ -1966,8 +1966,9 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
   }
   /* a block argument (`each(&blk)`): only the Array's walk takes one */
   if (pblk >= 0) return each || ewi;
+  /* (the Enumerator counts its tuples without making them, and makes the first alone) */
+  if (sp_streq(pn, "size") || sp_streq(pn, "first") || sp_streq(pn, "take")) return 0;
   if (pac == 0) {
-    if (sp_streq(pn, "size")) return 1;
     for (int i = 0; KEPT_READ0[i]; i++) if (sp_streq(pn, KEPT_READ0[i])) return 1;
     /* a blockless map or select, which the Enumerator has no blockless
        form of: `combination(2).map.with_index { }` */
@@ -1975,8 +1976,7 @@ int an_blockless_tuples_kept(Compiler *c, int id) {
            sp_streq(pn, "filter") || sp_streq(pn, "reject") || sp_streq(pn, "flat_map") ||
            sp_streq(pn, "collect_concat") || sp_streq(pn, "filter_map");
   }
-  return pac == 1 && (sp_streq(pn, "first") || sp_streq(pn, "take") || sp_streq(pn, "drop") ||
-                      is_reduce_alias(pn) ||
+  return pac == 1 && (sp_streq(pn, "drop") || is_reduce_alias(pn) ||
                       sp_streq(pn, "any?") || sp_streq(pn, "all?") ||
                       sp_streq(pn, "none?") || sp_streq(pn, "one?"));
 }

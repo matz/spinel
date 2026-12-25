@@ -307,7 +307,11 @@ poly_tr ASCII-8BIT [97, 255, 255, 99] true
 poly_trs ASCII-8BIT [97, 255, 99] true
 sub ASCII-8BIT [97, 255, 99] true
 guard ASCII-8BIT [97, 255, 99] true
-usascii true false true
+usascii true false false true true
+usascii_replace false false [195, 169]
+bin_replace_usascii false false true [195, 169]
+bin_replace_usascii_a7 false false true
+usascii_tr_utf8 true true
 nil
 false
 nil

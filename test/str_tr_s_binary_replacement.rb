@@ -92,12 +92,35 @@ if g.is_a?(String)
 end
 puts "guard #{g.encoding} #{g.bytes.inspect} #{g.valid_encoding?}"
 
-# US-ASCII receiver with no match keeps US-ASCII encoding tag (distinct from UTF-8 dedup)
+# US-ASCII receiver with no match keeps US-ASCII encoding tag (Spinel's String#encoding
+# reports UTF-8 for US-ASCII handles, so check dedup identity against UTF-8, ASCII-8BIT, and Symbol#name)
 ua = +""
 ua << "hello"
 ua.force_encoding("US-ASCII")
 ur = ua.tr!("x", "é")
-puts "usascii #{ur.nil?} #{(-ua).equal?(-"hello")} #{ua.valid_encoding?}"
+puts "usascii #{ur.nil?} #{(-ua).equal?(-"hello")} #{(-ua).equal?(-"hello".b)} #{(-ua).equal?(:hello.name)} #{ua.valid_encoding?}"
+
+# US-ASCII receiver with high bytes preserves US-ASCII tag on self-replace and cross-replace
+us_hi = +""
+us_hi << "\xC3\xA9"
+us_hi.force_encoding("US-ASCII")
+us_hi.replace(us_hi)
+puts "usascii_replace #{(-us_hi).equal?(-"\xC3\xA9")} #{(-us_hi).equal?(-"\xC3\xA9".b)} #{us_hi.bytes.inspect}"
+
+bin_s = +"abc".b
+bin_s.replace(us_hi)
+puts "bin_replace_usascii #{(-bin_s).equal?(-"\xC3\xA9")} #{(-bin_s).equal?(-"\xC3\xA9".b)} #{(-bin_s).equal?(-us_hi)} #{bin_s.bytes.inspect}"
+
+bin_s2 = +"abc".b
+bin_s2.replace(ua)
+puts "bin_replace_usascii_a7 #{(-bin_s2).equal?(-"hello")} #{(-bin_s2).equal?(-"hello".b)} #{(-bin_s2).equal?(:hello.name)}"
+
+# US-ASCII receiver promoted to UTF-8 on non-ASCII tr! replacement
+ua2 = +""
+ua2 << "hello"
+ua2.force_encoding("US-ASCII")
+ua2.tr!("h", "é")
+puts "usascii_tr_utf8 #{(-ua2).equal?(-"éello")} #{ua2.valid_encoding?}"
 
 # tr_s! counts the change of encoding, tr! only a replaced character
 p (+"hello").tr!("b", hi), (+"hello").tr_s!("b", hi).nil?

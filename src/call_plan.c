@@ -13122,6 +13122,7 @@ int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
    `w.f(&(class W; prepend R; end; nil))`, can give the name back before the call: so the name must still be
    gone where the arguments are done, as cplan_conversion_removed asks. */
 int cplan_undef_proved(Compiler *c, int id, int cls, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
   if (!cplan_undef_before(c, id, cls, name) && cplan_undef_at(c, id, cls, name) != 1) return 0;
   int framed = elab_plan_enter(c, id);
   LoadPoint p = elab_point_done(c, id);

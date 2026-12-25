@@ -6,9 +6,9 @@ cg_comp_ntype             0  # comp_ntype() reads in codegen bypassing Repr
 cg_settled               66  # comp_ntype_settled() reads in codegen
 cg_repr_as_ty          2973  # storage type reads via repr_as_ty() or the as_ty field
 cg_node_create            0  # node construction, cloning or import in codegen
-cg_node_mut              55  # node setters, replacements, swaps and restores in codegen
+cg_node_mut              38  # node setters, replacements, swaps and restores in codegen
 cg_node_is_oint           0  # node_is_oint() / node_has_oint_form() reads in codegen bypassing Repr
-cg_call_target          239  # call_target() lookups in codegen bypassing CallPlan
+cg_call_target          139  # call_target() lookups in codegen bypassing CallPlan
 cg_holder_bypass          0  # direct ivar/cvar/gvar/const lookups in codegen bypassing HolderRef
 cg_type_mut               0  # comp_set_ntype() / lv_set_storage_type() mutations in codegen
 cg_view_push            204  # view_push*() overrides in codegen

@@ -126,9 +126,7 @@ int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
   TyKind t = repr_as_ty(c, node);
   int is_float = t == TY_FLOAT, boxed = !is_float && (t == TY_NIL || repr_of(c, node).kind == RK_BOXED);
   if (boxed) {
-    buf_printf(b, "sp_RbVal _t%d = ", temp);
-    emit_boxed(c, node, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", temp);
+    emit_root_boxed_node(c, node, temp, " ", b);
     return 2;
   }
   buf_printf(b, "%s _t%d = ", is_float ? "sp_float" : "sp_int", temp);

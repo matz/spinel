@@ -251,9 +251,9 @@ void refl_module_own_methods(Compiler *c, int m, int pub, int prot, int priv, Re
    as a singleton method. */
 static int refl_metaclass_copy(Compiler *c, int cls, const char *nm) {
   const int reopen[2] = { comp_core_class(c, CORE_CLASS_REOPEN), module_reopen_class(c) };
-  int mi = reopen[0] >= 0 || reopen[1] >= 0 ? call_target(c, -1, cls, nm, CT_CMETHOD, NULL) : -1;
+  int mi = reopen[0] >= 0 || reopen[1] >= 0 ? cplan_method_target(c, -1, cls, nm, CT_CMETHOD, NULL) : -1;
   for (int i = 0; mi >= 0 && i < 2; i++) {
-    int src = reopen[i] >= 0 ? call_target(c, -1, reopen[i], nm, 0, NULL) : -1;
+    int src = reopen[i] >= 0 ? cplan_method_target(c, -1, reopen[i], nm, 0, NULL) : -1;
     if (src >= 0 && c->scopes[src].def_node == c->scopes[mi].def_node) return 1;
   }
   return 0;

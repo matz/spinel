@@ -4819,13 +4819,26 @@ int cplan_before_record_alias(Compiler *c, int id, int cls, const char *name) {
 }
 
 static int ct_removed_at(Compiler *c, int id, int cls, const char *name, unsigned flags);
+/* An undef of cls's own method that the record proves has run where call id runs, `def yy = yield` then
+   `undef_method :yy`: call_target gives none, which raises NoMethodError. Not for another name an object's
+   builtin also answers, whose call takes the builtin's arm on none; to_s and inspect, whose text arms ask the
+   undef, do. Not for a capture (CT_CAPTURE: `C.instance_method(:f)`, `o.method(:f)`): an argument can give the
+   name back before the lookup, and the capture plan asks that itself, once desugar_block_arg_order has put the
+   argument ahead (instance_removal_before, elab_instance_missing_at). */
+static int ct_undef_proved_at(Compiler *c, int id, int cls, const char *name, unsigned flags) {
+  return id >= 0 && !(flags & (CT_CMETHOD | CT_TOP | CT_CAPTURE)) && elab_name_has_undef(c, name) &&
+         ((!builtin_object_method_known(name) && core_method_vis("Object", name, 1, NULL) <= 0) ||
+          is_text_conversion(name)) &&
+         cplan_undef_proved(c, id, cls, name);
+}
 /* A plan-only reader must not lose a user target. This assertion belongs
    with resolution, and never supplies an emission target on a miss. */
 void cplan_check_missing(Compiler *c, int id, int mi, int ci, const char *name, int cmeth, const char *site) {
   if (!g_plan_check || mi >= 0 || ci < 0 || !name || cplan_builtin_call(c, id)) return;
   if (ct_send_shadow(c, id, name) || (cmeth && cplan_before_record_alias(c, id, ci, name))) return;
-  /* (a remove_method the record proves has run at the call: the record's none, ct_removed_at) */
-  if (!cmeth && ct_removed_at(c, id, ci, name, 0)) return;
+  /* (a remove_method or an undef the record proves has run at the call: the record's none, ct_removed_at,
+     ct_undef_proved_at) */
+  if (!cmeth && (ct_removed_at(c, id, ci, name, 0) || ct_undef_proved_at(c, id, ci, name, 0))) return;
   int own = cmeth ? comp_cmethod_in_chain(c, ci, name, NULL) : comp_method_in_chain(c, ci, name, NULL);
   NodeKind k = nt_kind(c->nt, id);
   /* (a super an undef stops: the plan records that it has no method, cplan_resolve_super) */
@@ -7429,10 +7442,13 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
   return ver_chain_undef(c, cls, 0, name) != 0;
 }
 /* See call_plan.h. */
+int cplan_builtin_may_undef(Compiler *c, int core, const char *name) {
+  int ci = comp_core_class(c, core);
+  return ci >= 0 && ci < c->nclasses && elab_method_versions(c, name) &&
+         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name);
+}
 int cplan_string_may_undef(Compiler *c, const char *name) {
-  int ci = comp_core_class(c, CORE_STRING);
-  return ci >= 0 && elab_method_versions(c, name) && builtin_instance_method_known("String", name) &&
-         cplan_chain_undef(c, ci, name);
+  return cplan_builtin_may_undef(c, CORE_STRING, name);
 }
 /* the def whose body holds site, through the blocks between: -1 for none */
 static int cplan_enclosing_def(Compiler *c, int site) {
@@ -13189,7 +13205,9 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   }
   /* (a remove_method on the chain that has run where the call runs and left no method of the name: none, as the
      record proves it; the tables keep the method for the calls before it, ct_removed_at) */
-  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags))) {
+  /* (or an undef of the class's own method that the record proves has run there: none, ct_undef_proved_at) */
+  if (r >= 0 && ((!(flags & CT_CMETHOD) && comp_module_undef_hides(c, cls, name, r)) || ct_removed_at(c, id, cls, name, flags) ||
+                 ct_undef_proved_at(c, id, cls, name, flags))) {
     *ml = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = dc0 };
     r = -1;
   }
@@ -13478,6 +13496,20 @@ int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
   if (framed) elab_plan_leave(c);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
+}
+/* See call_plan.h. Both asks take the call's point, before its arguments and block run. A def or a mixin there,
+   `w.f(&(class W; prepend R; end; nil))`, can give the name back before the call: so the name must still be
+   gone where the arguments are done, as cplan_conversion_removed asks. */
+int cplan_undef_proved(Compiler *c, int id, int cls, const char *name) {
+  if (!elab_name_has_undef(c, name)) return 0;
+  if (!cplan_undef_before(c, id, cls, name) && cplan_undef_at(c, id, cls, name) != 1) return 0;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_done(c, id);
+  /* (without a point, the asks above already required an undef that holds across the method's window. A class
+     body in an argument can also restore the name by a mixin the record leaves unplaced: elab_instance_missing_at) */
+  int gone = (p.region < 0 || elab_method_at(c, cls, name, 0, p, NULL) == ELAB_NO) && elab_instance_missing_at(c, cls, name, id);
+  if (framed) elab_plan_leave(c);
+  return gone;
 }
 /* See call_plan.h. */
 typedef struct { const char *in_cand; char *hit; int mask; } SiteAsk;
@@ -16157,7 +16189,7 @@ CplanUnrouted cplan_unrouted(Compiler *c, int id, char *owner, size_t cap, int *
   }
   if (v < 0 || (v > 0 && !own)) return CU_NONE;
   /* the program may undefine the name on the receiver's chain (or Object's) */
-  if (v > 0 && ((undef_ci >= 0 && cplan_undef_stops(c, id, undef_ci, name)) ||
+  if (v > 0 && ((undef_ci >= 0 && (cplan_undef_stops(c, id, undef_ci, name) || cplan_undef_proved(c, id, undef_ci, name))) ||
                 (ocls >= 0 && cplan_undef_stops(c, id, ocls, name)))) return CU_RAISES;
   /* a method of the name that the program gives Object stands in front of
      Kernel's for every receiver (a version of it may be the live one where
@@ -17009,9 +17041,15 @@ static int bam_kernel_super_none(Compiler *c, int mi) {
   int bo = comp_builtin_class_named(c, "BasicObject");
   return bo < 0 || call_target(c, -1, bo, sym, CT_METHODS, NULL) < 0;
 }
+static int super_method_of_entry(Compiler *c, int mi);
+/* Is mi the table entry of a name a conditional mixin may put a copy in front of (`prepend M if c`), whose Method
+   holds one of the bodies the table answers (cplan_method_held), each with its own super_method? */
+static int boxed_table_entry(Compiler *c, int mi) {
+  return mi >= 0 && c->scopes[mi].entry == ENTRY_TABLE && super_method_of_entry(c, mi);
+}
 static int boxed_super_add(Compiler *c, BoxedSupers *p, int capture, int mi, int unbound) {
   int named = c->scopes[mi].entry == ENTRY_NAMED;
-  if (named || (c->scopes[mi].entry && cplan_versioned_capture(c, mi))) {
+  if (named || (c->scopes[mi].entry && (cplan_versioned_capture(c, mi) || boxed_table_entry(c, mi)))) {
     int to[2 * (VER_MAX_ARMS + 1)];
     int n = named ? boxed_named_parents(c, mi, to) : cplan_method_held(c, mi, capture, to);
     for (int i = 0; i < n; i++) {
@@ -17087,6 +17125,7 @@ static void boxed_super_wrapper(Compiler *c, BoxedSupers *p, int capture, int mi
 
 typedef struct { int capture, mi, unbound, wrapper_parent; } BoxedCapture;
 
+
 /* The methods a boxed value node may hold as a Method, each with the
    capture, scope and binding at the use, at most cap: a send by a
    name the run gives (`o.method(s)`, whose arms desugar_dynamic_send made,
@@ -17121,7 +17160,7 @@ static int boxed_method_held(Compiler *c, int node, BoxedCapture *out, int cap, 
       if (mi < 0) continue;
       const int pf = scope_proc_form_of(c, mi);
       if (c->scopes[mi].entry) {
-        if (!cplan_versioned_capture(c, mi)) return -1;
+        if (!cplan_versioned_capture(c, mi) && !boxed_table_entry(c, mi)) return -1;
       }
       else if (!scope_is_emitted(c, pf >= 0 ? pf : mi)) continue;
       MethodKind kind = method_expr_kind(c, one >= 0 ? node : a);
@@ -26718,15 +26757,18 @@ int cplan_blank_slate_lacks(Compiler *c, int id, int k, const char *name, int *m
   return 1;
 }
 
-int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {
-  /* (no undef of the name on String's chain: no call misses it, and the
+int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *hook, int *undef) {
+  /* (no undef of the name on the class's chain: no call misses it, and the
      call is not placed to say so) */
-  if (cplan_builtin_call(c, id) || !cplan_string_may_undef(c, name)) return 0;
-  int ci = comp_core_class(c, CORE_STRING);
+  if (cplan_builtin_call(c, id) || !cplan_builtin_may_undef(c, core, name)) return 0;
+  int ci = comp_core_class(c, core);
   *undef = cplan_undef_before(c, id, ci, name) ? 1 : cplan_undef_at(c, id, ci, name);
   if (!*undef) return 0;
   *hook = cplan_mm_owner(c, id, ci, 0).hook;
   return 1;
+}
+int cplan_string_missing(Compiler *c, int id, const char *name, int *hook, int *undef) {
+  return cplan_builtin_missing(c, id, CORE_STRING, name, hook, undef);
 }
 
 static int cplan_string_builtin_fallback(Compiler *c, int id, const char *name) {
@@ -30598,9 +30640,8 @@ CplanSendTarget *cplan_send_arity_targets(Compiler *c, int id, const CplanSendAr
   return out;
 }
 
-/* Does module `em` reach `mod` through any chain of included or prepended
-   modules (cycle-safe, no fixed depth truncation)? */
-static int cplan_mod_reaches(Compiler *c, int em, int mod) {
+/* See call_plan.h. */
+int cplan_mod_reaches(Compiler *c, int em, int mod) {
   if (em < 0 || em >= c->nclasses || mod < 0 || mod >= c->nclasses) return 0;
   if (em == mod) return 1;
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
@@ -33390,9 +33431,9 @@ int cplan_enum_testable(Compiler *c, const CplanEnumUndef *plan) {
 /* See call_plan.h. An undef in this class's own history stops lookup
    only when no prepend answers ahead of it. A non-undef in the same
    history can restore a Ruby method or reveal one behind it. */
-int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
-  int cls = comp_core_class(c, CORE_STRING);
-  if (!builtin_owns_instance_method("String", name)) return -1;
+int cplan_builtin_undef_guard(Compiler *c, int id, int core, const char *name) {
+  int cls = comp_core_class(c, core);
+  if (cls < 0 || cls >= c->nclasses || !builtin_owns_instance_method(c->classes[cls].name, name)) return -1;
   ElabVersion own[VER_MAX_ARMS], chain[VER_MAX_ARMS];
   int nv = undef_versions(c, cls, name, own);
   if (nv <= 0) return -1;
@@ -33406,6 +33447,9 @@ int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
   if (nc != nv || chain[0].hist != own[0].hist || call_answers(c, id, cls, name, 0, NULL)) return -1;
   ver_need_history_guard(c, cls, 0, name);
   return disp_cell_any((NodeTable *)c->nt, arm, nv);
+}
+int cplan_string_undef_guard(Compiler *c, int id, const char *name) {
+  return cplan_builtin_undef_guard(c, id, CORE_STRING, name);
 }
 
 /* A conditional dispatcher exists even before its first arm runs.

@@ -56846,10 +56846,27 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
   int ahead = closed || (vis > 0 && own && (sp_streq(own, "Class") || sp_streq(own, "Module"))) ||
               (outside && mi < 0 && cplan_cmethod_statically_closed(c, id, k, nm, -1, NULL));
   if (!ahead && !cplan_cmethod_undef_at(c, id, k, nm) && an_user_defines_method(c, nm)) {
+    /* (the instance side's pair: mm_answers, and mm_kernel_closed keeps a private Kernel builtin, `K.sleep`,
+       missing to the caller. An undef_method in a Kernel reopening takes Kernel's method away from every
+       object, a class too) */
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
-    /* (an undef_method in a Kernel reopening takes Kernel's method away from every object, a class too) */
-    int kernel_undef = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
-    if (!kernel_undef && oc >= 0 && oc < c->nclasses && mm_answers(c, id, oc, nm, 0)) return 0;
+    int stop = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
+    /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object) */
+    for (int s = 0; s < 2 && !stop; s++) {
+      int mc = comp_core_class(c, s ? CORE_MODULE : CORE_CLASS);
+      if (mc >= 0 && mc < c->nclasses && cplan_undef_before(c, id, mc, nm)) stop = 1;
+    }
+    /* (a private or protected method of a module, one included in Object, hides a public one behind it, Kernel's,
+       so the call stays missing: where any module holds the name so, the hook keeps the call, as before) */
+    LoadPoint cp = elab_point_of(c, id);
+    for (int m = 0; m < c->nclasses && !stop; m++) {
+      if (!comp_class_is_module(c, &c->classes[m])) continue;
+      int mv = elab_method_vis_at(c, m, nm, 0, cp);
+      if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
+    }
+    if (!stop && oc >= 0 && oc < c->nclasses &&
+        mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm))
+      return 0;
   }
   return 1;
 }

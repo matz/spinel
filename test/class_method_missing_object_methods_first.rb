@@ -81,3 +81,16 @@ puts WordOnly.worded
 class BasicObject; def behind = "basic"; end
 class Object; private def behind = "object"; end
 puts PrivSelf.behind
+# A private Kernel builtin stays missing to the caller, even when some class
+# of the program defines a method of that name.
+class SleepUser; def sleep(*) = 0; end
+puts PrivSelf.sleep(0)
+# An undef_method in a Module reopening stops the lookup ahead of Object, and
+# a private method of a module included in Object hides Kernel's public one.
+class Object; def mod_gone = "object"; end
+class Module; undef_method :mod_gone; end
+puts PrivSelf.mod_gone
+module Kernel; def hidden = "kernel"; end
+module HideIt; private def hidden = "hide"; end
+class Object; include HideIt; end
+puts PrivSelf.hidden

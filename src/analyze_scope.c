@@ -8860,6 +8860,7 @@ void register_undefs(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].kind != LR_UNDEF || a[i].cls < 0) continue;
     if (a[i].sg) { c->classes[a[i].cls].has_cm_undef_remove = 1; continue; }
+    c->classes[a[i].cls].has_im_undef_remove = 1;
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_UNDEF && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);
@@ -8881,6 +8882,7 @@ void register_removes(Compiler *c) {
   for (int i = 0; i < n; i++) {
     if (a[i].kind != LR_REMOVE || a[i].cls < 0) continue;
     if (a[i].sg) { c->classes[a[i].cls].has_cm_undef_remove = 1; continue; }
+    c->classes[a[i].cls].has_im_undef_remove = 1;
     int later = 0;
     for (int j = i + 1; j < n && !later; j++)
       later = a[j].kind != LR_REMOVE && a[j].cls == a[i].cls && a[j].sg == a[i].sg && sp_streq(a[j].name, a[i].name);

@@ -79032,11 +79032,10 @@ int desugar_sclass_plain_begin(Compiler *c) {
    of the name the lookup takes. The passes read the bare mixin as the body's own; under the guard an extend, or a
    mixin of a module, reached some of its readers only. A program that removes a constant is left as written. */
 typedef struct { const char *name; int scope, in, file; } GmConst;   /* scope: the one it is defined in; in: the one its body opens; file: the file it is known in, 0 for all */
-typedef struct { GmConst *v; int n, cap, *slot, nslot, nscope, file, priv; ANameHash names, nonmod, loose, inner, edited; } GmWalk;
+typedef struct { GmConst *v; int n, cap, *slot, nslot, nscope, file, priv; ANameHash names, nonmod, loose, inner; } GmWalk;
 /* (names: what the program defines or spells as a Symbol or String; nonmod: the constants some definition of which is
    no module; loose: ...stands under a condition, in a block or in a method;
-   inner: ...is not a statement of the top level; edited: the modules the program takes a method from; priv:
-   private_constant is called) */
+   inner: ...is not a statement of the top level; priv: private_constant is called) */
 typedef struct GmCref { int scope; const char *name; const struct GmCref *up; } GmCref;
 static void gm_name(ANameHash *h, const char *nm) { if (nm && !anh_has(h, nm)) anh_add(h, nm); }
 static unsigned gm_hash(int scope, const char *nm) {
@@ -79073,16 +79072,6 @@ static int gm_module_new(const NodeTable *nt, int v) {
   int r = v >= 0 && nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
   return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_module_new(nt_str(nt, r, "name"), nt_str(nt, v, "name"));
 }
-/* Note the module that node s, an undef or a call of remove_method or undef_method, takes a method from: its receiver's
-   name, or that of the body around it. A copy the bare mixin made is read as answering the name after it, where a
-   guarded one asks the run. */
-static void gm_edited(const NodeTable *nt, const int *par, GmWalk *g, int s) {
-  int r = nt_kind(nt, s) == NK_CallNode ? nt_ref(nt, s, "receiver") : -1;
-  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) { gm_name(&g->edited, nt_str(nt, r, "name")); return; }
-  int b = par[s];
-  while (b >= 0 && nt_kind(nt, b) != NK_ModuleNode && nt_kind(nt, b) != NK_ClassNode) b = par[b];
-  if (b >= 0) gm_name(&g->edited, nt_str(nt, nt_ref(nt, b, "constant_path"), "name"));
-}
 /* The names the walk is asked of; 0 where the program may remove a constant */
 static int gm_names(const NodeTable *nt, const int *par, GmWalk *g) {
   static const NodeKind wk[] = { NK_ModuleNode, NK_ClassNode, NK_ConstantWriteNode, NK_ConstantTargetNode, NK_ConstantOrWriteNode,
@@ -79096,9 +79085,7 @@ static int gm_names(const NodeTable *nt, const int *par, GmWalk *g) {
     const char *nm = nt_str(nt, s, "name");
     if (nm && sp_streq(nm, "remove_const")) return 0;
     if (nm && sp_streq(nm, "private_constant")) g->priv = 1;
-    if (nm && (sp_streq(nm, "remove_method") || sp_streq(nm, "undef_method"))) gm_edited(nt, par, g, s);
   }
-  NT_FOREACH_KIND(nt, NK_UndefNode, u) gm_edited(nt, par, g, u);
   for (size_t q = 0; q < sizeof wk / sizeof *wk; q++)
     NT_FOREACH_KIND(nt, wk[q], w) {
       int t = nt_ref(nt, w, nt_is_class_or_mod_kind(wk[q]) ? "constant_path" : "target");
@@ -79156,7 +79143,7 @@ static int gm_mixin_quiet(const NodeTable *nt, GmWalk *g, int s, const GmCref *c
   int n = 0; const int *av = nt_call_args(nt, s, &n);
   for (int i = 0; i < n; i++) {
     const GmConst *k = gm_lookup(nt, g, av[i], cref);
-    if (!k || anh_has(&g->nonmod, k->name) || anh_has(&g->edited, k->name)) return 0;
+    if (!k || anh_has(&g->nonmod, k->name)) return 0;
     for (const GmCref *b = cref; b; b = b->up) if (b->name && sp_streq(b->name, k->name)) return 0;
   }
   return n > 0;
@@ -79254,7 +79241,7 @@ int desugar_guarded_mixins(Compiler *c) {
     }
     free(own); free(top); free(file);
   }
-  free(g.v); free(g.slot); anh_free(&g.names); anh_free(&g.nonmod); anh_free(&g.loose); anh_free(&g.inner); anh_free(&g.edited);
+  free(g.v); free(g.slot); anh_free(&g.names); anh_free(&g.nonmod); anh_free(&g.loose); anh_free(&g.inner);
   return changed;
 }
 /* A predicate that reads the same in the singleton class body as in the class body around it: no self, no call

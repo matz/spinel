@@ -1121,6 +1121,7 @@ typedef struct {
                           past the class for them */
   int nremoves, cremoves;
   unsigned char has_cm_undef_remove; /* class side has any `undef_method` / `undef` / `remove_method` */
+  unsigned char has_im_undef_remove; /* instance side has any, which a class extending the module meets on its class side */
   /* Method visibility: parallel name/kind arrays (SP_VIS_*). Covers both
      def-defined methods and attr readers/writers (writers stored as "x=").
      A name absent here is public; an explicit entry records private/protected

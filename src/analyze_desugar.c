@@ -20298,8 +20298,10 @@ static int desugar_dynamic_send_inner(Compiler *c) {
        of the fixpoint, `(w = o; w = nil if c; w)` names only the nil
        while o, a parameter, is not typed yet, and its arms shared the
        sequence itself, whose last value a String arm's handle step
-       rewrote into its own call. */
-    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL)) {
+       rewrote into its own call. A receiver a yield gives takes one
+       whatever its type: drt is one site's block's, and the arms were
+       typed on it, or on another site's, one by one. */
+    if (narm > 0 && (drt == TY_STRING || drt == TY_POLY || drt == TY_UNKNOWN || drt == TY_NIL || fpi_has_yield(nt, recv))) {
       char tname[64]; snprintf(tname, sizeof tname, "__dsr_%s", comp_node_tag(c, id));
       int tw = nt_new_node(nt, "LocalVariableWriteNode"), tp = nt_new_node(nt, "LocalVariableReadNode");
       int ta = nt_new_node(nt, "LocalVariableReadNode");

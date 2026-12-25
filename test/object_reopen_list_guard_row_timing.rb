@@ -29,3 +29,17 @@ p Probe.probe
 class Object
   def late; end
 end
+
+class Q; end
+def q_list; Q.instance_methods.include?(:late_q); end
+q_pub = -> { Q.public_instance_methods.include?(:late_q) }
+p q_list
+p q_pub.call
+2.times { p Q.instance_methods.include?(:late_q) }
+
+class Object
+  def late_q; end
+  def length; 0; end if ARGV.size > 5
+end
+p Q.instance_methods.include?(:length)
+p Q.new.methods.include?(:length)

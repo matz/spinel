@@ -52,3 +52,11 @@ p r_defined
 class Object
   def late_r; end
 end
+
+class Object
+  def initialize_copy(x); end
+  public :initialize_copy
+end
+SC = Struct.new(:a)
+p SC.public_instance_methods.include?(:initialize_copy)
+p SC.instance_methods.include?(:initialize_copy)

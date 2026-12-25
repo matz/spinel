@@ -18180,6 +18180,12 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
    reopened Object's own (`class Object; def m; end`)? Every class under Object does. A module, BasicObject and a
    class under it alone do not (no Object above them). Where the name has an undef or a remove in Object, or an undef
    or a visibility word on the class's chain, the answer depends on where the run is, so none is given. */
+/* Does builtin class cls's chain answer m with a method of a class before Object, Kernel and BasicObject? */
+static int core_method_nearer_than_object(const char *cls, const char *m) {
+  const char *owner = NULL;
+  return core_method_vis(cls, m, 1, &owner) && owner && !sp_streq(owner, "Object") && !sp_streq(owner, "Kernel") &&
+         !sp_streq(owner, "BasicObject");
+}
 static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *qm) {
   int oc = comp_core_class(c, CORE_OBJECT);
   if (oc < 0 || ci == oc || !qm) return 0;
@@ -18189,8 +18195,12 @@ static int object_def_reaches(Compiler *c, int ci, const char *rn, const char *q
         k->is_singleton_of || cplan_undefined(c, ci, 0, qm)) return 0;
     for (int p = ci, g = 0; p >= 0 && g <= c->nclasses; p = c->classes[p].parent, g++)
       if (p == oc || refl_explicit_vis(&c->classes[p], qm)) return 0;
+    /* (a builtin superclass, Struct's or an exception's, whose own method of the name, at any visibility, comes
+       before Object's; or one the plan cannot name) */
+    const char *br = refl_builtin_root(c, ci);
+    if (br && !sp_streq(br, "Object") && (!*br || core_method_nearer_than_object(br, qm))) return 0;
   } else if (!rn || is_builtin_module_name(rn) || sp_streq(rn, "Object") || builtin_core_class_slot(rn) == CORE_BASIC_OBJECT ||
-             core_method_undefined(rn, qm))
+             core_method_undefined(rn, qm) || core_method_nearer_than_object(rn, qm))
     return 0;
   /* (an undef of the name anywhere, Kernel's too, whose defs Object holds, a remove_method of Object's, or more than
      one version of Object's) */

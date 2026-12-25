@@ -4904,10 +4904,18 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
      other operators now do; the field-wise hook below stays the default for
      a class that does not define one (#3501) */
   { sp_RbVal _u; if (sp_poly_user_cmp("==", a, b, &_u)) return sp_poly_truthy(_u); }
+  if (a.tag == SP_TAG_CLASS && SP_UNLIKELY(sp_class_eq_fn != NULL)) {
+    sp_bool eq;
+    if (sp_class_eq_fn(a, b, &eq)) return eq;
+  }
   /* a number hands a program object back to it, so `3 == obj` answers
      `obj == 3` as a boolean; an object without its own == is not equal (an
      object of a subclass of Array, Hash or String is one too) */
   { sp_RbVal _u; if (sp_poly_tower_p(a) && sp_poly_is_user_obj(sp_poly_bsub_obj(b)) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
+  if (b.tag == SP_TAG_CLASS && SP_UNLIKELY(sp_class_eq_fn != NULL) && sp_poly_tower_p(a)) {   /* (and a class) */
+    sp_bool eq;
+    if (sp_class_eq_fn(b, a, &eq)) return eq;
+  }
   /* a Time asks the <=> of a program object, 0 for equal (Comparable#== over Time#<=>); one that asks the Time
      back is not equal */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p && sp_poly_is_user_obj(b)) {
@@ -6532,6 +6540,8 @@ sp_bool sp_poly_eql(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_res(
   if (SP_UNLIKELY(sp_bsub_cls_fn != NULL) && a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && a.v.p &&
       sp_poly_bsub_obj(a).cls_id >= 0)
     return sp_poly_eql_strict_obj(a, b);
+  /* a class is eql? to itself alone, whatever its own == answers */
+  if (a.tag == SP_TAG_CLASS || b.tag == SP_TAG_CLASS) return sp_poly_equal(a, b);
   /* (and a Time is eql? to a Time alone: its == may ask a program object) */
   if (a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_TIME && sp_poly_is_user_obj(b)) return FALSE;
   int a_int = (a.tag == SP_TAG_INT || a.tag == SP_TAG_BIGINT);
@@ -9308,7 +9318,8 @@ static sp_bool sp_eql_strict_inner(sp_RbVal a, sp_RbVal b, int hash_key) {
     case SP_TAG_SYM: return b.tag == SP_TAG_SYM && a.v.i == b.v.i;
     case SP_TAG_BOOL: return b.tag == SP_TAG_BOOL && !a.v.b == !b.v.b;
     case SP_TAG_NIL: return b.tag == SP_TAG_NIL;
-    case SP_TAG_ENCODING: case SP_TAG_CLASS: return a.tag == b.tag && sp_poly_eq(a, b);
+    case SP_TAG_ENCODING: return a.tag == b.tag && sp_poly_eq(a, b);
+    case SP_TAG_CLASS: return sp_poly_equal(a, b);   /* (not its own ==) */
     case SP_TAG_OBJ: return sp_eql_strict_obj_inner(a, b, hash_key);
     default: return FALSE;
   }
@@ -9492,7 +9503,12 @@ sp_int sp_poly_count_val(sp_RbVal v, sp_RbVal x) { v = sp_arr_res(v);
   }
   if (!sp_poly_is_array_kind(v.cls_id)) return 0;
   sp_int n = sp_poly_length(v), cnt = 0;
-  for (sp_int i = 0; i < n; i++) if (sp_poly_rb_equal(sp_poly_arr_get(v, i), x)) cnt++;
+  const int user = x.tag == SP_TAG_OBJ || x.tag == SP_TAG_CLASS;   /* (a number asks it) */
+  for (sp_int i = 0; i < n; i++) {
+    const sp_RbVal e = sp_poly_arr_get(v, i);
+    if (sp_poly_rb_equal(e, x)) cnt++;
+    if (user || e.tag == SP_TAG_OBJ || e.tag == SP_TAG_CLASS) n = sp_poly_length(v);   /* (its own == can change the Array) */
+  }
   return cnt;
 }
 
@@ -21554,7 +21570,12 @@ sp_ofloat sp_FloatArray_delete_any(sp_FloatArray *a, sp_RbVal v) {
    or shrink the array, as CRuby's rb_ary_index does) */
 sp_oint sp_poly_arr_index_val(sp_RbVal a, sp_RbVal v, int rev) {
   sp_int n = sp_poly_arr_len(a);
-  if (rev) { for (sp_int i = n - 1; i >= 0; i--) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
+  if (rev) {
+    for (sp_int i = n - 1; i >= 0; i--) {
+      if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i);
+      if (i > sp_poly_arr_len(a)) break;   /* (an == made the Array shorter: CRuby stops) */
+    }
+  }
   else     { for (sp_int i = 0; i < sp_poly_arr_len(a); i++) if (sp_poly_rb_equal(sp_poly_arr_get(a, i), v)) return sp_oint_of(i); }
   return sp_oint_nil();
 }

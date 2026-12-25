@@ -55482,6 +55482,17 @@ static void scg_add_def_body(NodeTable *nt, int cls, const char *cname, int like
     nt_node_set_ref(nt, dn, "value", cr);
     nt_node_set_arr(nt, db, "body", &dn, 1);
   }
+  else if (raising == 5) {
+    /* const_missing(:X), on the class the lookup ran on */
+    int cm = fwd_new_node_like(nt, like, "CallNode");
+    int ra = fwd_new_node_like(nt, like, "ArgumentsNode");
+    int sym = fwd_new_node_like(nt, like, "SymbolNode");
+    nt_node_set_str(nt, sym, "value", cname);
+    nt_node_set_arr(nt, ra, "arguments", &sym, 1);
+    nt_node_set_str(nt, cm, "name", "const_missing");
+    nt_node_set_ref(nt, cm, "arguments", ra);
+    nt_node_set_arr(nt, db, "body", &cm, 1);
+  }
   else if (raising == 4) {
     /* raise NameError, "private constant K::X referenced"; nil -- K the
        class or module that holds it, as CRuby names it */
@@ -56041,12 +56052,110 @@ static int scg_const_set_names(Compiler *c, const char *cname) {
   }
   return 0;
 }
+/* Is a `def self.const_missing` written on group `g` or a superclass? */
+static int scg_calls_const_missing(const NodeTable *nt, const int *parent, const ScgQual *q, int g) {
+  for (int i = 0; g >= 0 && i < 64; i++, g = scg_qual_super(nt, parent, q, g))
+    for (int x = q->head[g]; x >= 0; x = q->next[x]) {
+      int body = class_def_body(nt, x), n = 0;
+      const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+      for (int k = 0; k < n; k++) {
+        if (nt_kind(nt, st[k]) != NK_DefNode || !nt_str(nt, st[k], "name") ||
+            !sp_streq(nt_str(nt, st[k], "name"), "const_missing")) continue;
+        int r = nt_ref(nt, st[k], "receiver");
+        if (r >= 0 && nt_kind(nt, r) == NK_SelfNode) return 1;
+      }
+    }
+  return 0;
+}
+/* The class or module body, or the program, that node id is a statement of;
+   -1 for any other place: a block, a def, a condition */
+static int scg_statement_of(const NodeTable *nt, const int *parent, int id) {
+  int p = parent[id];
+  if (p < 0 || nt_kind(nt, p) != NK_StatementsNode) return -1;
+  p = parent[p];
+  if (p < 0) return -1;
+  NodeKind k = nt_kind(nt, p);
+  return k == NK_ProgramNode || k == NK_ClassNode || k == NK_ModuleNode ? p : -1;
+}
+/* The constant names whose classes' own constants the lookups above may not
+   read in full, so a miss of theirs is not one for const_missing to take.
+   A name is listed where each binding is a plain write or a class or module
+   statement of a body or of the program, a module holding it is named nowhere
+   else (no include, prepend or alias of it), and a class holding it has no
+   alias. 0 when no name is listed: no const_missing, or a const_set, an
+   autoload, an eval of a String or a computed include anywhere. Read once for the program. */
+static int scg_unlisted_names(const NodeTable *nt, const int *parent, int n0, SpStrSet *bad) {
+  SpStrSet named = {0}, aliased = {0};
+  int hooked = 0, all = 0;
+  for (int id = 0; id < n0 && !all; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *ty = nt_type(nt, id), *nm = nt_str(nt, id, "name");
+    if (k == NK_DefNode) hooked |= nm && sp_streq(nm, "const_missing");
+    else if (k == NK_CallNode && nm) {
+      int an = 0;
+      const int *av = nt_call_args(nt, id, &an);
+      /* (nor after an eval of a String, whose writes are read later) */
+      int evals = sp_streq(nm, "eval") || sp_streq(nm, "class_eval") || sp_streq(nm, "module_eval") ||
+                  sp_streq(nm, "instance_eval");
+      all = sp_streq(nm, "const_set") || sp_streq(nm, "autoload") || (evals && an);
+      if (sp_streq(nm, "include") || sp_streq(nm, "prepend"))
+        for (int i = 0; i < an; i++)
+          all |= nt_kind(nt, av[i]) != NK_ConstantReadNode && nt_kind(nt, av[i]) != NK_ConstantPathNode;
+      if (is_send_family(nm) && an) {
+        const char *lit = sym_or_str_literal(nt, av[0]);
+        all |= lit && (sp_streq(lit, "include") || sp_streq(lit, "prepend") || sp_streq(lit, "const_set") ||
+                       strstr(lit, "eval"));
+      }
+    }
+    else if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+      int p = parent[id];
+      if (p >= 0 && (nt_kind(nt, p) == NK_ClassNode || nt_kind(nt, p) == NK_ModuleNode) &&
+          nt_ref(nt, p, "constant_path") == id) continue;
+      sp_strset_add_ref(&named, scg_const_name(nt, id), 64);
+    }
+    else if (ty && strncmp(ty, "Constant", 8) == 0 && strstr(ty, "WriteNode")) {
+      int v = nt_ref(nt, id, "value");
+      if (v >= 0) sp_strset_add_ref(&aliased, scg_const_name(nt, v), 64);
+    }
+  }
+  int listed = hooked && !all;
+  for (int id = 0; listed && id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *ty = nt_type(nt, id), *nm = nt_str(nt, id, "name");
+    int body = -1;
+    if (k == NK_ClassNode || k == NK_ModuleNode) {
+      int cp = nt_ref(nt, id, "constant_path");
+      nm = scg_const_name(nt, cp);
+      if (nm && nt_kind(nt, cp) == NK_ConstantReadNode) body = scg_statement_of(nt, parent, id);
+    }
+    else if (!ty || strncmp(ty, "Constant", 8) != 0 || k == NK_ConstantReadNode || k == NK_ConstantPathNode) continue;
+    else if (strncmp(ty, "ConstantPath", 12) == 0) {   /* (a write by path: never listed) */
+      int tgt = nt_ref(nt, id, "target");
+      if (tgt >= 0) nm = nt_str(nt, tgt, "name");
+    }
+    /* (the lookups read `X =` and `X ||=`; a target of a multiple assignment,
+       a `for` or a rescue, and `&&=` or `+=`, are not listed) */
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantOrWriteNode) body = scg_statement_of(nt, parent, id);
+    if (!nm) continue;
+    if (body >= 0 && nt_kind(nt, body) != NK_ProgramNode) {
+      const char *hn = scg_const_name(nt, nt_ref(nt, body, "constant_path"));
+      if (!hn || sp_streq(hn, "Kernel") ||
+          sp_strset_has(nt_kind(nt, body) == NK_ModuleNode ? &named : &aliased, hn)) body = -1;
+    }
+    if (body < 0) sp_strset_add_ref(bad, nm, 64);
+  }
+  sp_strset_free_refs(&named);
+  sp_strset_free_refs(&aliased);
+  return listed;
+}
 int desugar_self_const_get(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count, changed = 0;
   int *parent = NULL;
   ScgQual q; memset(&q, 0, sizeof q);
   char *seen = NULL;
+  SpStrSet unlisted = {0};
+  int listing = -1;   /* (scg_unlisted_names's answer, once asked) */
   for (int id = 0; id < n0; id++) {
     /* `self::NAME` in a class method, `self.class::NAME` in an instance
        method: the same lookup */
@@ -56123,6 +56232,13 @@ int desugar_self_const_get(Compiler *c) {
       snprintf(mname, sizeof mname, "__spinel_cgn_%s", cname);
       snprintf(dname, sizeof dname, "__spinel_cdn_%s", cname);
     }
+    /* (where a `self::` miss may call const_missing, its getters are apart
+       from const_get's, which does reach the top level) */
+    const char *bo[1]; TyKind bt[1], brt;
+    if (listing < 0) listing = scg_unlisted_names(nt, parent, n0, &unlisted);
+    int listed = listing && cpath && !of_object && dnode < 0 && !sp_strset_has(&unlisted, cname) &&
+                 builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname);
+    if (listed) snprintf(mname, sizeof mname, "__spinel_cgm_%s", cname);
     /* every class body that defines the name */
     int others = 0;
     for (int m = 0; m < n0; m++) {
@@ -56165,8 +56281,8 @@ int desugar_self_const_get(Compiler *c) {
       }
       if (!in_module && r != 0) continue;
       memset(seen, 0, (size_t)q.names.n);
-      const char *cm = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
-      if (r == 0 && of_object ? cm && sp_streq(cm, "Object")
+      const char *mc = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+      if (r == 0 && of_object ? mc && sp_streq(mc, "Object")
           : r == 0 && (og < 0 || !scg_qual_reaches(nt, parent, &q, q.grp[m], og, seen))) continue;
       /* (a const_set of the name, run on a class its text does not say --
          a hook's `base.const_set(:LABEL, x)`: the class's own constant,
@@ -56176,7 +56292,8 @@ int desugar_self_const_get(Compiler *c) {
         scg_add_def_body(nt, m, cname, id, 0, q.qn[m], mname);
         continue;
       }
-      scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : 1, NULL, dnode >= 0 ? dname : mname);
+      int miss = r == 0 && dnode < 0 && cpath && listed && scg_calls_const_missing(nt, parent, &q, q.grp[m]);
+      scg_add_def_body(nt, m, cname, id, dnode >= 0 ? 3 : miss ? 5 : 1, NULL, dnode >= 0 ? dname : mname);
     }
     if (dnode >= 0) {
       int found = scg_ancestor_lookup(nt, owner, cname, n0, 1);
@@ -56215,8 +56332,10 @@ int desugar_self_const_get(Compiler *c) {
        reach: the reader reads it by the class's own path, `::Pipe::T`, which raises where the lexical read
        would find the top-level one -- where no builtin holds the name, which a builtin ancestor, Math's PI,
        could answer. The reader has a name of its own: const_get does reach the top level, by the other) */
-    const char *bo[1]; TyKind bt[1], brt;
-    if (cpath && !others && found == 0 && q.qn[owner] && scg_bound_only_toplevel(nt, parent, cname, n0) &&
+    /* (a `self::` miss goes to the class's const_missing) */
+    if (listed && found == 0 && scg_calls_const_missing(nt, parent, &q, q.grp[owner]))
+      scg_add_def_body(nt, owner, cname, id, 5, NULL, mname);
+    else if (cpath && !others && found == 0 && q.qn[owner] && scg_bound_only_toplevel(nt, parent, cname, n0) &&
         builtin_owners_of_const(c, cname, bo, bt, 1, &brt) == 0 && !is_builtin_toplevel_const(cname)) {
       snprintf(mname, sizeof mname, "__spinel_cgt_%s", cname);
       scg_add_def_body(nt, owner, cname, id, 0, q.qn[owner], mname);
@@ -56236,6 +56355,7 @@ int desugar_self_const_get(Compiler *c) {
     changed = 1;
   }
   if (parent) scg_qual_free(&q, n0);
+  sp_strset_free_refs(&unlisted);
   free(seen);
   free(parent);
   if (changed) comp_grow_node_arrays(c);

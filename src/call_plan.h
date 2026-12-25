@@ -3546,6 +3546,10 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* ...of class cls's class method name, where a mixin that may not have run brings it: the cells a reader with no site
+   tests (the switch a respond_to? of a run-time name takes, emit_class_value_responds_helper), for the visibilities
+   mask counts; 0 where none are to be read, and the table answers */
+int cplan_class_guarded_cells(Compiler *c, int cls, const char *name, int mask, CplanCells *out);
 /* A send by a computed name, a Method capture, or its fused call.
    Only an ordinary send can fall back to the runtime dispatch table
    or to the synthesized method_missing arm. */

@@ -18065,11 +18065,27 @@ static void class_value_name_once(Buf *b, Buf *seen, const char *nm) {
   buf_putn(seen, nm, n + 1);
   buf_puts(b, "\""); emit_c_escaped(b, nm); buf_puts(b, "\", ");
 }
-typedef struct { Compiler *c; Buf *b, *priv, *seen; } ClassValueNames;
+typedef struct { Compiler *c; Buf *b, *priv, *seen, *guard; int cls; } ClassValueNames;
 /* one class-side name of the call plan's list that a respond_to? answers, and not the compiler's own: a public one
-   goes in b, a private or protected one in priv (the helper's include_all list) */
+   goes in b, a private or protected one in priv (the helper's include_all list), and one a mixin that may not have
+   run brings in guard, a term of its own that tests the mixin's cells */
 static void class_value_name(void *ud, const char *name, int vis) {
   const ClassValueNames *o = ud;
+  CplanCells cs, all;
+  if (!name_is_synth_method(o->c, name) && cplan_class_guarded_cells(o->c, o->cls, name, 1, &cs) &&
+      cplan_class_guarded_cells(o->c, o->cls, name, 7, &all)) {
+    Buf one; memset(&one, 0, sizeof one);
+    class_value_name_once(&one, o->seen, name);
+    if (one.len) {
+      buf_printf(o->guard, "(sp_str_in_list(n, (const char *const[]){%sNULL}) && (", one.p);
+      emit_class_cells_answer(o->c, &cs, cs.els, o->guard);
+      buf_puts(o->guard, " || (a && ");
+      emit_class_cells_answer(o->c, &all, all.els, o->guard);
+      buf_puts(o->guard, "))) || ");
+    }
+    free(one.p);
+    return;
+  }
   if (!name_is_synth_method(o->c, name)) class_value_name_once(vis == SP_VIS_PUBLIC ? o->b : o->priv, o->seen, name);
 }
 void class_value_responds_runtime(int tv, Buf *b) {
@@ -18133,17 +18149,19 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
   for (int k = 0; k < c->nclasses; k++) {
     if (k == comp_core_class(c, CORE_CLASS_REOPEN)) continue;
     int is_module = comp_class_is_module(c, &c->classes[k]);
-    Buf nb, pb;
+    Buf nb, pb, gb;
     memset(&nb, 0, sizeof nb);
     memset(&pb, 0, sizeof pb);
+    memset(&gb, 0, sizeof gb);
     memset(&seen, 0, sizeof seen);
-    ClassValueNames cvn = { c, &nb, &pb, &seen };
+    ClassValueNames cvn = { c, &nb, &pb, &seen, &gb, k };
     cplan_list_candidates(c, k, CT_CMETHOD, class_value_name, &cvn);
     free(seen.p);
     /* a class with no names of its own answers by the default's; a module
        answers neither Class's own methods nor the reopening's */
-    if (!nb.len && !pb.len && !is_module) continue;
+    if (!nb.len && !pb.len && !gb.len && !is_module) continue;
     buf_printf(b, " case %d: r = ", k);
+    if (gb.len) buf_puts(b, gb.p);
     if (nb.len) buf_printf(b, "sp_str_in_list(n, (const char *const[]){%sNULL}) || ", nb.p);
     /* (a private or protected class method: for a true include_all) */
     if (pb.len) buf_printf(b, "(a && sp_str_in_list(n, (const char *const[]){%sNULL})) || ", pb.p);
@@ -18154,6 +18172,7 @@ void emit_class_value_responds_helper(Compiler *c, const char *const *texts, int
     buf_puts(b, "0; break;");
     free(nb.p);
     free(pb.p);
+    free(gb.p);
   }
   /* a core module value: none of Class's own, and Kernel its module
      functions (`Kernel.respond_to?(:puts)`: the private instance methods

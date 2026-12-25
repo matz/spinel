@@ -852,19 +852,32 @@ static void walk_scope_in(Compiler *c, int id, WalkCtx w);
 
 /* Make call node rc `raise <cls>, msg`, its nodes at line ln of file fl
    (0: none given); 0 when a node could not be made */
-static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, long long ln, long long fl) {
+static int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,
+                          long long ln, long long fl) {
   int ra = nt_new_node(nt, "ArgumentsNode");
   int ne = nt_new_node(nt, "ConstantReadNode"), sn = nt_new_node(nt, "StringNode");
   if (ra < 0 || ne < 0 || sn < 0) return 0;
   nt_node_set_str(nt, ne, "name", cls);
   nt_node_set_str(nt, sn, "content", msg);
   nt_node_set_str(nt, sn, "unescaped", msg);
-  int av[2] = { ne, sn };
-  nt_node_set_arr(nt, ra, "arguments", av, 2);
+  int av[2] = { ne, sn }, ac = 2, na = -1, nn = -1, nsym = -1;
+  if (name) {   /* (raise NameError.new(msg, :name), which #name reads) */
+    nn = nt_new_node(nt, "CallNode"), na = nt_new_node(nt, "ArgumentsNode"), nsym = nt_new_node(nt, "SymbolNode");
+    if (nn < 0 || na < 0 || nsym < 0) return 0;
+    nt_node_set_str(nt, nsym, "value", name);
+    int nv[2] = { sn, nsym };
+    nt_node_set_arr(nt, na, "arguments", nv, 2);
+    nt_node_set_str(nt, nn, "name", "new");
+    nt_node_set_ref(nt, nn, "receiver", ne);
+    nt_node_set_ref(nt, nn, "arguments", na);
+    nt_mark_builtin_call(nt, nn);   /* (CRuby calls no `new` of the program's here) */
+    av[0] = nn, ac = 1;
+  }
+  nt_node_set_arr(nt, ra, "arguments", av, ac);
   nt_node_set_str(nt, rc, "name", "raise");
   nt_node_set_ref(nt, rc, "arguments", ra);
-  int all[4] = { rc, ra, ne, sn };
-  for (int k = 0; k < 4; k++) {
+  int all[7] = { rc, ra, ne, sn, nn, na, nsym };
+  for (int k = 0; k < (name ? 7 : 4); k++) {
     if (ln) nt_node_set_int(nt, all[k], "node_line", ln);
     if (fl) nt_node_set_int(nt, all[k], "node_file", fl);
   }
@@ -949,14 +962,15 @@ void refine_literal_target_raises(Compiler *c) {
     nt_subtree_blank(nt, blk);
     nt_node_set_ref(nt, id, "block", -1);
     nt_subtree_blank(nt, nt_ref(nt, id, "arguments"));
-    exc_raise_node(nt, id, "TypeError", msg, ln, fl);
+    exc_raise_node(nt, id, "TypeError", msg, NULL, ln, fl);
     comp_grow_node_arrays(c);
     par = comp_parent_map(c);
   }
 }
 
-static int name_error_raise(NodeTable *nt, int rc, const char *msg, long long ln, long long fl) {
-  return exc_raise_node(nt, rc, "NameError", msg, ln, fl);
+static int name_error_raise(NodeTable *nt, int rc, const char *msg, const char *name,
+                            long long ln, long long fl) {
+  return exc_raise_node(nt, rc, "NameError", msg, name, ln, fl);
 }
 
 /* A child the walk enters at w.pos: a statement of the load phase when
@@ -2715,7 +2729,7 @@ static int header_becomes_raise(Compiler *c, int id, const char *cls, const char
   if (nt_kind(nt, id) == NK_ClassNode) nt_subtree_blank(nt, class_def_super(nt, id));
   nt_subtree_blank(nt, nt_ref(nt, id, "body"));
   nt_node_reset_keep_loc(nt, id, "CallNode");
-  int made = exc_raise_node(nt, id, cls, msg, ln, fl);
+  int made = exc_raise_node(nt, id, cls, msg, NULL, ln, fl);
   comp_grow_node_arrays(c);
   return made;
 }
@@ -2814,7 +2828,7 @@ static int class_superclass_missing(Compiler *c, int id) {
     nt_subtree_blank(nt, nt_ref(nt, id, "body"));
   }
   nt_node_reset_keep_loc(nt, id, "CallNode");
-  int made = name_error_raise(nt, id, msg, ln, fl);
+  int made = name_error_raise(nt, id, msg, miss, ln, fl);
   comp_grow_node_arrays(c);
   return made;
 }
@@ -15041,8 +15055,9 @@ typedef struct {
    exact load execution order (elab_sort_key), deduplicated against ci's own
    bodies and expanded with module_prepend_list. */
 /* Is statement stmt reached from the class body list `body` only through the arms of conditions (if, unless, a
-   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and plain `begin`: no block,
-   rescue or other construct between? */
+   ternary, `&&`, `||`, parentheses), loops of the body's own (while, until, for) and the clauses of a begin: no
+   block or other construct between? (The cell is set after the extend in its own list, so an extend a rescue skips
+   sets none.) */
 static int ext_under_branches(Compiler *c, int stmt, int body) {
   const int *par = comp_parent_map(c);
   if (!par || body < 0) return 0;
@@ -15050,15 +15065,11 @@ static int ext_under_branches(Compiler *c, int stmt, int body) {
     if (n == body) return 1;
     switch (nt_kind(c->nt, n)) {
       case NK_StatementsNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode: case NK_ParenthesesNode:
-      case NK_AndNode: case NK_OrNode: break;
+      case NK_AndNode: case NK_OrNode:
+      case NK_BeginNode: case NK_RescueNode: case NK_EnsureNode: break;
       /* (a loop of the body's own: an extend run once or more mixes the module in once, one never run not at all,
          as one under a condition) */
       case NK_WhileNode: case NK_UntilNode: case NK_ForNode: break;
-      /* (a plain `begin ... end`, the body of `begin ... end while c`) */
-      case NK_BeginNode:
-        if (nt_ref(c->nt, n, "rescue_clause") >= 0 || nt_ref(c->nt, n, "ensure_clause") >= 0 ||
-            nt_ref(c->nt, n, "else_clause") >= 0) return 0;
-        break;
       default: return 0;
     }
   }
@@ -15087,6 +15098,22 @@ static void sg_mixin_raise_in_place(Compiler *c, int node, int mod, int cls) {
   nt_node_set_arr(nt, list, "body", nb, bn);
   free(nb);
   nt_node_set_int(nt, node, "sg_mixin_may_not_run", 0);
+}
+/* Is extend stmt of ci in a begin with a rescue, an else or an ensure, where the program removes a method of its
+   module mod or of ci's class side? (The record then follows no removal past the begin: the extend is left out, as
+   any under a construct it does not read.) */
+static int ext_begin_removed(Compiler *c, int stmt, int body, int ci, int mod) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  int in = 0;
+  for (int n = par ? par[stmt] : -1; n >= 0 && n != body && !in; n = par[n])
+    in = nt_kind(nt, n) == NK_BeginNode && (nt_ref(nt, n, "rescue_clause") >= 0 || nt_ref(nt, n, "else_clause") >= 0 ||
+                                            nt_ref(nt, n, "ensure_clause") >= 0);
+  if (!in) return 0;
+  if (mod < 0 || elab_class_removes(c, ci, 1) || elab_class_removes(c, mod, 0)) return 1;
+  for (int i = 0; i < c->classes[mod].nincluded_mods; i++)
+    if (elab_class_removes(c, c->classes[mod].included_mods[i], 0)) return 1;
+  return 0;
 }
 static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb, int *n) {
   int nmx = 0;
@@ -15117,6 +15144,7 @@ static ExtMix *class_extend_mixins(Compiler *c, int ci, const LrOpen *ob, int nb
         unsupported_feature(c, mx[i].node, "extend in a block given to a method of the class; write it as a statement of "
                                            "the class body (see docs/limitations.md)");
       if (mx[i].body <= 0 && (mx[i].kind != LR_EXTEND || !ext_under_branches(c, mx[i].node, fbody))) continue;
+      if (mx[i].body <= 0 && ext_begin_removed(c, mx[i].node, fbody, ci, elab_mixin_module(c, &mx[i]))) continue;
       list = elab_conditional_mixin_list(c, &mx[i]);
       if (list < 0 || ci == comp_core_class(c, CORE_STRING)) continue;
     }
@@ -21780,7 +21808,7 @@ static void bc_check(Bc *b, int id, int in_defined) {
     else snprintf(nmsg, sizeof nmsg, "uninitialized constant %s", n);
     long long ln = nt_int(nt, id, "node_line", 0), fl = nt_int(nt, id, "node_file", 0);
     int rc = nt_new_node(wnt, "CallNode");
-    if (rc < 0 || !name_error_raise(wnt, rc, nmsg, ln, fl)) return;
+    if (rc < 0 || !name_error_raise(wnt, rc, nmsg, n, ln, fl)) return;
     int nl = nt_new_node(wnt, "NilNode"), st = nt_new_node(wnt, "StatementsNode");
     if (nl < 0 || st < 0) return;
     int body[2] = { rc, nl };

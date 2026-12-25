@@ -24965,7 +24965,7 @@ static CycleSize cycle_size_arm(Compiler *c, int k) {
   int attr = h.mi < 0 && call_attr_target(c, -1, k, "size", CT_ATTR | CT_SHARED, &rl);
   if (cycle_size_moves(c, k, h.mi >= 0 ? h.def_class : attr ? rl.def_class : -1)) return CYSZ_REFUSED;
   if (h.mi >= 0) return CYSZ_METHOD;
-  if (comp_method_in_chain(c, k, "size", NULL) >= 0) return CYSZ_REFUSED;
+  if (call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) >= 0) return CYSZ_REFUSED;
   if (attr) {
     int ivx = rl.def_class >= 0 ? comp_ivar_index(&c->classes[rl.def_class], "@size") : -1;
     TyKind t = ivx >= 0 ? c->classes[rl.def_class].ivar_types[ivx] : TY_UNKNOWN;

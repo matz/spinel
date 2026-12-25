@@ -50448,28 +50448,22 @@ static int propagate_ivars_up(Compiler *c) {
    NULL. Made inline-only for its block_given?, the stored `blk` named a local
    the splice never declared (Benchmark::Job#item: `@list << [label, blk]`). */
 static int scope_has_yield_node(Compiler *c, Scope *ms) {
-  for (int id = 0; id < c->nt->count; id++)
-    if (nt_kind(c->nt, id) == NK_YieldNode && comp_scope_of(c, id) == ms) return 1;
+  NT_FOREACH_KIND(c->nt, NK_YieldNode, id) if (comp_scope_of(c, id) == ms) return 1;
   return 0;
 }
 
 static int blk_param_escapes(Compiler *c, Scope *ms) {
   const NodeTable *nt = c->nt;
   if (!ms || !ms->blk_param || !ms->blk_param[0] || ms->def_node < 0) return 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (nt_kind(nt, id) == NK_YieldNode && comp_scope_of(c, id) == ms) return 0;
-  }
+  if (scope_has_yield_node(c, ms)) return 0;
   NT_FOREACH_KIND(nt, NK_LocalVariableReadNode, id) {
     if (comp_scope_of(c, id) != ms) continue;
     const char *n = nt_str(nt, id, "name");
     if (!n || !sp_streq(n, ms->blk_param)) continue;
-    int used = 0;
-    for (int k = 0; k < nt->count && !used; k++) {
-      NodeKind kk = nt_kind(nt, k);
-      if (kk == NK_CallNode && nt_ref(nt, k, "receiver") == id) used = 1;
-      else if (kk == NK_BlockArgumentNode && nt_ref(nt, k, "expression") == id) used = 1;
-    }
-    if (!used) return 1;
+    int up = nt_parents((NodeTable *)nt)[id];
+    NodeKind uk = up >= 0 ? nt_kind(nt, up) : NK_NONE;
+    if (!(uk == NK_CallNode && nt_ref(nt, up, "receiver") == id) &&
+        !(uk == NK_BlockArgumentNode && nt_ref(nt, up, "expression") == id)) return 1;
   }
   return 0;
 }

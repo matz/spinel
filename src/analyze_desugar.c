@@ -10992,7 +10992,7 @@ static int cvb_redo_raises(Compiler *c) {
 /* Do the facts rs say the value may be any class at all: every program
    class's Class object and a builtin's (a value Marshal.load answers)? No
    class value of one family is seen to reach it then. */
-static int cvb_set_any_class(const Compiler *c, const ClsSet *rs) {
+static int cvb_set_any_class(Compiler *c, const ClsSet *rs) {
   if (!rs || !rs->bc) return 0;
   for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];

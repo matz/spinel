@@ -20454,7 +20454,9 @@ static void emit_poly_str_transform_answer(Compiler *c, int id, int recv, int ar
   Buf text = {0};
   emit_poly_str_transform(c, recv, argc, argv, name, fn, 0, &text);
   Repr ir = repr_of(c, id);
-  emit_text_conversion(c, id, repr_rendered(c, TY_STRING, 0), repr_rendered(c, ir.as_ty, native_handle_wanted(c, id)), CO_HOLD, text.p, "a boxed receiver's String transform", b);
+  /* (a call typed nil has no String to hold: its receiver is nil wherever it is read) */
+  if (ir.as_ty == TY_NIL) buf_printf(b, "((void)(%s), 0)", text.p);
+  else emit_text_conversion(c, id, repr_rendered(c, TY_STRING, 0), repr_rendered(c, ir.as_ty, native_handle_wanted(c, id)), CO_HOLD, text.p, "a boxed receiver's String transform", b);
   free(text.p);
 }
 

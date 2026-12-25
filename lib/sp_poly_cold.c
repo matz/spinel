@@ -5426,8 +5426,7 @@ sp_PolyArray *sp_poly_product(sp_RbVal *arrs, sp_int n) {
   for (sp_int i = 1; i < n; i++) {
     sp_RbVal v = arrs[i];
     if (v.tag == SP_TAG_OBJ && v.v.p && sp_poly_is_array_kind(v.cls_id)) continue;
-    if (sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn &&
-        sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = v.cls_id }).tag == SP_TAG_BOOL) {
+    if (sp_poly_cls_has_to_ary(sp_poly_to_ary_cls(v))) {
       got = sp_obj_to_ary_fn(v);
       if (!(got.tag == SP_TAG_OBJ && got.v.p && sp_poly_is_array_kind(got.cls_id))) {
         const char *cn = sp_poly_class_name(v);
@@ -8755,7 +8754,7 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
 sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
   if (!a || !sp_obj_to_ary_fn) return a;
   sp_int n = a->len, i = 0;
-  for (; i < n; i++) if (sp_poly_is_user_obj(a->data[i]) && a->data[i].v.p) break;
+  for (; i < n; i++) if (sp_poly_to_ary_cls(a->data[i]) >= 0) break;
   if (i == n) return a;
   SP_GC_ROOT(a);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
@@ -8763,12 +8762,13 @@ sp_PolyArray *sp_poly_transpose_rows(sp_PolyArray *a) {
   for (sp_int j = 0; j < n; j++) {
     sp_RbVal e = j < a->len ? a->data[j] : sp_box_nil();
     SP_GC_ROOT_RBVAL(e);  /* The converted row lives through the snapshot allocation. */
-    if (sp_poly_is_user_obj(e) && e.v.p) {
+    int ecls = sp_poly_to_ary_cls(e);
+    if (ecls >= 0) {
       sp_RbVal got = sp_obj_to_ary_fn(e); SP_GC_ROOT_RBVAL(got);
       const char *cn = sp_poly_class_name(e);
       if (got.tag == SP_TAG_NIL) {
         /* the class probe answers a Bool where the class has a to_ary */
-        if (sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = e.cls_id }).tag == SP_TAG_BOOL)
+        if (sp_poly_cls_has_to_ary(ecls))
           sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
         sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Array", cn));
       }
@@ -12203,8 +12203,8 @@ void sp_PolyArray_flatten_into(sp_PolyArray *dst, sp_RbVal v) { v = sp_arr_res(v
   }
   /* A user object answering #to_ary is spliced in as that array, as
      CRuby's flatten does for any element that converts (#5057) */
-  if (v.cls_id >= 0 && v.v.p && sp_obj_to_ary_fn) {
-    sp_RbVal a = sp_obj_to_ary_fn(v);
+  if (sp_poly_to_ary_cls(v) >= 0) {
+    sp_RbVal a = sp_poly_ary_answer(v, sp_obj_to_ary_fn(v));
     if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) {
       SP_GC_ROOT_RBVAL(a);
       sp_PolyArray_flatten_into(dst, a);
@@ -12216,13 +12216,18 @@ void sp_PolyArray_flatten_into(sp_PolyArray *dst, sp_RbVal v) { v = sp_arr_res(v
   sp_PolyArray_push(dst, v);
 }
 
+/* Did the walk below expand an Array? flatten! answers nil where none was. */
+static SP_TLS int sp_flatten_expanded;
 void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth) { v = sp_arr_res(v);
   /* an element answering #to_ary unwraps as that array (#5057) */
-  if (depth != 0 && v.tag == SP_TAG_OBJ && v.cls_id >= 0 && v.v.p && sp_obj_to_ary_fn) {
-    sp_RbVal a = sp_obj_to_ary_fn(v);
+  if (depth != 0 && sp_poly_to_ary_cls(v) >= 0) {
+    int expanded = sp_flatten_expanded;   /* (the method may flatten another Array) */
+    sp_RbVal a = sp_poly_ary_answer(v, sp_obj_to_ary_fn(v));
+    sp_flatten_expanded = expanded;
     if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) { SP_GC_ROOT_RBVAL(a); v = a; }
   }
   if (depth != 0 && v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
+    sp_flatten_expanded = 1;
     /* Only the unlimited walk (a negative depth) can be trapped by a cycle. A
        counted one ends by counting down, and CRuby prints [[[...]]] for it
        rather than raising, so it carries no path. */
@@ -12241,10 +12246,11 @@ void sp_PolyArray_flatten_into_d(sp_PolyArray *out, sp_RbVal v, sp_int depth) { 
 
 void sp_PolyArray_flatten_into_n(sp_PolyArray *dst, sp_RbVal v, sp_int depth) { v = sp_arr_res(v);
   if (depth == 0 || v.tag != SP_TAG_OBJ) { sp_PolyArray_push(dst, v); return; }
+  SP_GC_ROOT_RBVAL(v);   /* (the Array a to_ary made, held while its elements convert) */
   /* an element answering #to_ary unwraps as that array (#5057) */
-  if (v.cls_id >= 0 && v.v.p && sp_obj_to_ary_fn) {
-    sp_RbVal a = sp_obj_to_ary_fn(v);
-    if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) { SP_GC_ROOT_RBVAL(a); v = a; }
+  if (sp_poly_to_ary_cls(v) >= 0) {
+    sp_RbVal a = sp_poly_ary_answer(v, sp_obj_to_ary_fn(v));
+    if (a.tag == SP_TAG_OBJ && a.v.p && sp_poly_is_array_kind(a.cls_id)) v = a;
   }
   if (v.cls_id == SP_BUILTIN_INT_ARRAY) { sp_IntArray *ia = (sp_IntArray *)v.v.p; for (sp_int i = 0; i < ia->len; i++) sp_PolyArray_push(dst, sp_IntArray_box_elem(ia, i)); return; }
   if (v.cls_id == SP_BUILTIN_STR_ARRAY) { sp_StrArray *sa = (sp_StrArray *)v.v.p; for (sp_int i = 0; i < sa->len; i++) sp_PolyArray_push(dst, SP_SEBOX(sa->data[i])); return; }
@@ -15497,8 +15503,8 @@ sp_RbVal sp_poly_class_try_convert(sp_RbVal k, sp_RbVal x) { x = sp_arr_res(x);
     ok = x.tag == SP_TAG_INT || x.tag == SP_TAG_BIGINT;
   }
   else return sp_raise_nomethod(sp_nomethod_msg("try_convert", k));
+  if (!ok && strcmp(n, "Array") == 0 && sp_poly_to_ary_cls(x) >= 0) return sp_poly_try_convert_obj(x, n, "to_ary", -1);
   if (!ok && sp_poly_is_user_obj(x) && x.v.p) {
-    if (strcmp(n, "Array") == 0) return sp_poly_try_convert_obj(x, n, "to_ary", -1);
     if (strcmp(n, "Hash") == 0) return sp_poly_try_convert_obj(x, n, "to_hash", 5);
     if (strcmp(n, "Regexp") == 0) return sp_poly_try_convert_obj(x, n, "to_regexp", 7);
   }
@@ -17601,7 +17607,7 @@ sp_RbVal sp_enum_with_index_copy(int mode, sp_RbVal v) { v = sp_arr_res(v);
   /* a program's object is converted here, at its block's return, as
      CRuby's flat_map converts each value before the next call: its to_ary
      Array is copied, a nil keeps the object, another answer raises */
-  if (v.tag == SP_TAG_OBJ && v.v.p && v.cls_id >= 0 && !sp_poly_is_array_kind(v.cls_id) && sp_obj_to_ary_fn) {
+  if (sp_poly_to_ary_cls(v) >= 0) {
     SP_GC_ROOT_RBVAL(v);
     sp_RbVal a = sp_obj_to_ary_fn(v);
     if (a.tag == SP_TAG_NIL) return v;
@@ -20404,16 +20410,28 @@ sp_PolyArray *sp_PolyArray_sort_by_first_ck(sp_PolyArray *a) {
   return sp_PolyArray_by_keys_ck(vals, keys);
 }
 
+/* What flatten! has to do: 1 an element is an Array, 2 none is and one has a
+   to_ary, whose answer says whether anything changes (sp_flatten_expanded), 0 nothing */
+static int sp_flatten_changes(sp_PolyArray *a) {
+  int ch = 0;
+  for (sp_int i = 0; i < a->len; i++) {
+    sp_RbVal e = sp_arr_res(a->data[i]);
+    if (e.tag != SP_TAG_OBJ) continue;
+    if (sp_poly_is_array_kind(e.cls_id)) return 1;
+    if (!ch && sp_poly_cls_has_to_ary(sp_poly_to_ary_cls(e))) ch = 2;
+  }
+  return ch;
+}
 sp_RbVal sp_PolyArray_flatten_bangq_depth(sp_PolyArray *a, sp_int d) {sp_gc_wb((void*)a); 
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
   sp_flatten_level(d);
   SP_GC_ROOT(a);
-  int ch = 0;
-  for (sp_int i = 0; i < a->len && !ch; i++)
-    if (a->data[i].tag == SP_TAG_OBJ && sp_poly_is_array_kind(a->data[i].cls_id)) ch = 1;
+  int ch = sp_flatten_changes(a);
   if (!ch || d == 0) return sp_box_nil();
+  sp_flatten_expanded = 0;
   sp_PolyArray *f = sp_PolyArray_flatten_depth(a, d); SP_GC_ROOT(f);
+  if (!sp_flatten_expanded) return sp_box_nil();
   if (a->frozen) sp_raise_frozen_array_at(a, SP_BUILTIN_POLY_ARRAY);
   if (a->head > 0) { a->len = 0; SP_ARR_REBASE(a); }
   if (f->len > a->cap) sp_PolyArray_grow_to(a, f->len);
@@ -22006,12 +22024,12 @@ SP_COLD SP_NOINLINE void sp_raise_to_ary_nil(sp_RbVal v, int zip) {
                                 : sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
 }
 sp_RbVal sp_poly_ary_operand_strict(sp_RbVal v) {
-  if (!(sp_poly_is_user_obj(v) && v.v.p && sp_obj_to_ary_fn)) return v;
+  int cls = sp_poly_to_ary_cls(v);
+  if (cls < 0) return v;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal a = sp_obj_to_ary_fn(v);
   /* (nil from a #to_ary the class defines, which its probe answers true) */
-  if (sp_arr_res(a).tag == SP_TAG_NIL &&
-      sp_obj_to_ary_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = v.cls_id }).tag == SP_TAG_BOOL) {
+  if (sp_arr_res(a).tag == SP_TAG_NIL && sp_poly_cls_has_to_ary(cls)) {
     const char *cn = sp_poly_class_name(v);
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s to Array (%s#to_ary gives NilClass)", cn, cn));
   }
@@ -22149,10 +22167,38 @@ sp_RbVal sp_kernel_array_v(sp_RbVal x) {
   return sp_box_poly_array(sp_kernel_array(x));
 }
 int sp_md_array_own, sp_io_array_own;
+/* Whether the program gives v's class a to_a: the hook's answer to a value with no payload */
+static int sp_poly_cls_has_to_a(sp_RbVal v) {
+  int cls = v.cls_id >= 0 ? (int)v.cls_id : sp_bsub_cls_fn ? sp_bsub_cls_fn(v) : -1;
+  return cls >= 0 && sp_obj_to_a_fn && sp_obj_to_a_fn((sp_RbVal){ .tag = SP_TAG_OBJ, .cls_id = cls }).tag == SP_TAG_BOOL;
+}
+/* Kernel#Array of an instance of a builtin's subclass by the class's own to_ary, then its own to_a, whose nil
+   makes [x]: NULL where neither answers, for the builtin's conversion */
+static sp_PolyArray *sp_kernel_array_own(sp_RbVal x) {
+  SP_GC_ROOT_RBVAL(x);
+  sp_RbVal a = sp_poly_to_ary_cls(x) >= 0 ? sp_obj_to_ary_fn(x) : sp_box_nil();
+  const char *m = "to_ary";
+  if (a.tag == SP_TAG_NIL) {
+    if (!sp_poly_cls_has_to_a(x)) return NULL;
+    m = "to_a";
+    a = sp_obj_to_a_fn(x);
+    if (a.tag == SP_TAG_NIL) {
+      sp_PolyArray *r = sp_PolyArray_new(); SP_GC_ROOT(r);
+      sp_PolyArray_push(r, x);
+      return r;
+    }
+  }
+  if (!(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, m);
+  return sp_poly_to_poly_array(a);
+}
 sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
   if (x.tag == SP_TAG_NIL) return sp_PolyArray_new();
   if (x.tag == SP_TAG_OBJ) {
-    if (x.cls_id == SP_BUILTIN_TIME && x.v.p) return sp_poly_to_poly_array(sp_splat_to_array(x));   /* Time#to_a */
+    if (x.cls_id == SP_BUILTIN_TIME && x.v.p) {
+      SP_GC_ROOT_RBVAL(x);
+      sp_PolyArray *own = sp_kernel_array_own(x);
+      return own ? own : sp_poly_to_poly_array(sp_splat_to_array(x));
+    }
     if (sp_io_array_own && x.v.p &&
         ((x.cls_id == SP_BUILTIN_DIR && (sp_io_array_own & 4)) ||
          (sp_poly_io_lines_p(x) && ((sp_io_array_own & 2) || ((sp_io_array_own & 1) && sp_poly_io_owns(x))))))
@@ -22179,17 +22225,10 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
        was wrapped whole instead (#4187). */
     if (sp_poly_is_hash_kind(x.cls_id) ||
         x.cls_id == SP_BUILTIN_RANGE || x.cls_id == SP_BUILTIN_STR_RANGE) {
-      /* (a Hash subclass's own to_ary or to_a answers first: the hooks key
-         its instance by its class, and answer nil for a plain Hash) */
-      if (x.v.p && sp_poly_is_hash_kind(x.cls_id) && (sp_obj_to_ary_fn || sp_obj_to_a_fn)) {
-        sp_RbVal a = sp_box_nil();
-        if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
-        if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_ary");
-        if (a.tag == SP_TAG_NIL && sp_obj_to_a_fn) {
-          a = sp_obj_to_a_fn(x);
-          if (a.tag != SP_TAG_NIL && !(a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id))) sp_kernel_array_bad(x, a, "to_a");
-        }
-        if (a.tag == SP_TAG_OBJ && sp_poly_is_array_kind(a.cls_id)) return sp_poly_to_poly_array(a);
+      if (x.v.p) {
+        SP_GC_ROOT_RBVAL(x);
+        sp_PolyArray *own = sp_kernel_array_own(x);
+        if (own) return own;
       }
       return sp_enum_items_from(x);
     }
@@ -22201,7 +22240,7 @@ sp_PolyArray *sp_kernel_array(sp_RbVal x) { x = sp_arr_res(x);
      one object answered two different arrays depending on the route (#4187).
      A poly-array answer is returned as itself (identity, as CRuby returns
      to_ary's array); a typed one materializes, as the array cases above do. */
-  if (x.tag == SP_TAG_OBJ && x.cls_id >= 0 && x.v.p) {
+  if (x.tag == SP_TAG_OBJ && x.v.p && (x.cls_id >= 0 || sp_poly_to_ary_cls(x) >= 0)) {
     sp_RbVal a = sp_box_nil();
     if (sp_obj_to_ary_fn) a = sp_obj_to_ary_fn(x);
     /* an answer that is no Array and not nil is the conversion's TypeError,
@@ -23003,10 +23042,10 @@ sp_RbVal sp_PolyArray_compact_bangq(sp_PolyArray *a) {
 }
 sp_RbVal sp_PolyArray_flatten_bangq(sp_PolyArray *a) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("flatten!");
-  int ch = 0;
-  for (sp_int i = 0; i < a->len && !ch; i++)
-    if (a->data[i].tag == SP_TAG_OBJ && sp_poly_is_array_kind(a->data[i].cls_id)) ch = 1;
+  int ch = sp_flatten_changes(a);
   if (!ch) return sp_box_nil();
+  /* (a to_ary may change the Array during the walk, which then tells) */
+  if (sp_obj_to_ary_fn) return sp_PolyArray_flatten_bangq_depth(a, -1);
   sp_PolyArray_flatten_bang(a);
   return sp_box_poly_array(a);
 }

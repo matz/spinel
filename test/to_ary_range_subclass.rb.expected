@@ -1,0 +1,60 @@
+[0, 3, 3, 4]
+[0]
+[3]
+[0, 3, 3, 4]
+[[0, 3], [0, 4], [3, 3], [3, 4]]
+3
+2
+[[5, 3], [6, 4]]
+{5 => 6, 3 => 4}
+[Integer, Integer]
+[3, 4]
+[3, 4]
+[0, 3, 3, 4]
+[0]
+[3]
+[0, 3, 3, 4]
+[[0, 3], [0, 4], [3, 3], [3, 4]]
+3
+2
+[[5, 3], [6, 4]]
+{5 => 6, 3 => 4}
+[Integer, Integer]
+[3, 4]
+[3, 4]
+TypeError: can't convert N to Array (N#to_ary gives
+TypeError: can't convert N to Array (N#to_ary gives
+TypeError: can't convert N to Array (N#to_ary gives
+TypeError: can't convert N to Array (N#to_ary gives
+TypeError: can't convert N to Array (N#to_ary gives
+2
+1
+TypeError: can't convert N to Array (N#to_ary gives
+TypeError: wrong element type N at 1 (expected arra
+[N, NilClass]
+nil
+[1, 2]
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: can't convert B to Array (B#to_ary gives
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+TypeError: no implicit conversion of P into Array
+2
+1
+TypeError: no implicit conversion of P into Array
+TypeError: wrong element type P at 1 (expected arra
+[P, NilClass]
+nil
+[1, 2]

@@ -3526,6 +3526,17 @@ static int arysub_bind(Compiler *c, int n, TyKind k, int keep, int *held) {
     free(rb.p);
     return view_bind_temp(n, bx);
   }
+  /* a Time or Hash subclass instance the call takes boxed, for the to_ary its class may have */
+  if (k == TY_POLY && (comp_ary_is_time(c, cid) || comp_ary_is_hash(c, cid))) {
+    int bx = ++g_tmp;
+    Buf ib; memset(&ib, 0, sizeof ib);
+    arysub_box_id(c, repr_as_ty(c, n), &ib);
+    emit_indent(g_pre, g_indent);
+    emit_root_rbvalf(g_pre, bx, "\n", "sp_box_nullable_obj((void *)(%s), %s)", rb.p ? rb.p : "NULL", ib.p);
+    free(ib.p);
+    free(rb.p);
+    return view_bind_temp(n, bx);
+  }
   /* a variable is read through the cast where the call reads it; one whose
      cast is longer than a bound text holds (a long name: a fixed buffer cut
      the cast and bound what was left) goes through a temp, as any other
@@ -3643,7 +3654,9 @@ static int arysub_view_open(Compiler *c, int id, ArysubView *v) {
         }
         continue;
       }
-      TyKind ak = ary_args ? comp_ary_kind(c, ty_object_class(at)) : TY_POLY;
+      /* (Array#product converts an operand that is no Array through the to_ary its class may have: boxed, for the runtime to ask) */
+      int conv = ary_args && ty_is_array(rt) && !comp_ary_is_array_proper(c, ty_object_class(at)) && sp_streq(view_call_name(c, id), "product");
+      TyKind ak = ary_args && !conv ? comp_ary_kind(c, ty_object_class(at)) : TY_POLY;
       int slot = arysub_bind(c, av[i], ak, 0, NULL);
       if (v->bound < 0) v->bound = slot;
       v->views[v->nv++] = view_push(c, av[i], ak);

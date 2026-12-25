@@ -25681,6 +25681,12 @@ int desugar_kernel_array_conv(Compiler *c) {
     const char *conv = class_answers_own(c, id, arg, cid, "to_ary") ? "to_ary"
                      : class_answers_own(c, id, arg, cid, "to_a") ? "to_a" : NULL;
     if (!conv) continue;
+    /* a to_ary that may answer nil leaves the turn to to_a, or to the builtin's
+       items: the run time asks both (sp_kernel_array) */
+    if (sp_streq(conv, "to_ary")) {
+      int mi = call_target(c, id, cid, "to_ary", CT_IMPLIED, NULL);
+      if (mi >= 0 && !ty_is_array((TyKind)c->scopes[mi].ret)) continue;
+    }
     int base = nt->count;
     int call = nt_new_node(nt, "CallNode");
     if (call < 0) continue;

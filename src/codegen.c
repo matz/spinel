@@ -17740,6 +17740,9 @@ static int obj_to_a_builtin_reopen(Compiler *c, int i) {
    no to_a of its own, in a shape the hook calls with the name alone
    (cplan_to_a_method_missing); -1 for none. */
 static int obj_to_a_mm(Compiler *c, int cid) {
+  /* (a Hash, Range or Time subclass has the builtin's to_a, so its method_missing is not asked unless it undefines to_a) */
+  const ClassInfo *ci = &c->classes[cid];
+  if ((ci->ary_hash || ci->ary_range || ci->ary_time) && !cplan_undefined(c, cid, 0, "to_a")) return -1;
   return cplan_to_a_method_missing(c, cid);
 }
 /* The boxed call of that method_missing (obj_to_a_mm) with :to_a on the
@@ -17801,12 +17804,11 @@ static void emit_basicobject_singleton_to_a_wrappers(Compiler *c, Buf *b) {
 static unsigned char program_bsub_flags(Compiler *c);
 static void emit_hook_cls_switch(Compiler *c, Buf *b) {
   int f = program_has_arysub(c) ? program_bsub_flags(c) : 0;
-  const char *hash = (f & 1) ? "sp_poly_is_hash_kind(v.cls_id)" : NULL, *time = (f & 4) ? "v.cls_id == SP_BUILTIN_TIME" : NULL;
-  if (hash || time)
-    buf_printf(b, "  switch ((v.tag == SP_TAG_OBJ && (%s%s%s)) ? sp_bsub_cls_of(v) : v.cls_id) {\n",
-               hash ? hash : "", hash && time ? " || " : "", time ? time : "");
+  if (f)
+    buf_puts(b, "  switch ((v.tag == SP_TAG_OBJ && v.cls_id < 0 && !sp_poly_is_array_kind(v.cls_id)) ? sp_bsub_cls_of(v) : v.cls_id) {\n");
   else buf_puts(b, "  switch (v.cls_id) {\n");
 }
+/* (a value with no payload asks whether its class has an arm: sp_poly_cls_has_to_a) */
 static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
   if (obj_to_a_any(c, -1, -1)) {
     /* (the guarded bodies of the method_missing arms below) */
@@ -17839,7 +17841,7 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
              and a NoMethodError out of it (its `super`) is no to_a at all,
              as CRuby's rb_check_funcall swallows it: the value spreads as
              itself */
-          buf_printf(b, "    case %d: {\n      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
+          buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n      sp_RbVal _r = v; SP_GC_ROOT_RBVAL(_r); sp_exc_guard_state _st;\n"
                         "      if (sp_exc_call_guarded(sp_obj_to_a_mm_%d, &_r, &_st)) {\n"
                         "        if (!_st.stack_overflow && _st.uw_kind == SP_UNWIND_NONE && _st.cls && sp_exc_cls_matches(_st.cls, \"NoMethodError\")) return sp_box_nil();\n"
                         "        sp_exc_replay(&_st);\n      }\n      return _r;\n    }\n", i, i);
@@ -17855,11 +17857,11 @@ static void emit_obj_to_a_dispatch(Compiler *c, Buf *b) {
         snprintf(fld, sizeof fld, "((sp_%s *)v.v.p)->iv_%s", ci->c_name, iv_c(ci->ivars[j] + 1));
         Buf bx; memset(&bx, 0, sizeof bx);
         emit_boxed_repr(c, repr_storage(c, ci->ivar_types[j]), fld, &bx);
-        buf_printf(b, "    case %d: return %s;\n", i, bx.p ? bx.p : "sp_box_nil()");
+        buf_printf(b, "    case %d: if (!v.v.p) return sp_box_bool(1); return %s;\n", i, bx.p ? bx.p : "sp_box_nil()");
         free(bx.p);
         continue;
       }
-      buf_printf(b, "    case %d: {\n", i);
+      buf_printf(b, "    case %d: {\n      if (!v.v.p) return sp_box_bool(1);\n", i);
       char callx[1024];
       /* a value-type class is passed by value, not behind a pointer */
       int vobj = comp_ty_value_obj(c, ty_object(defc));
@@ -18024,7 +18026,7 @@ static void emit_obj_to_ary_entry_dispatch(Compiler *c, Buf *protos, Buf *defs) 
   buf_puts(protos, "static sp_RbVal sp_obj_to_ary_entry(sp_RbVal v);\n");
   buf_puts(defs, "static sp_RbVal sp_obj_to_ary_entry(sp_RbVal v) {\n");
   emit_hook_object_root(defs, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(defs, "  switch (v.cls_id) {\n");
+  emit_hook_cls_switch(c, defs);
   const CplanToAryEntries *es = cplan_to_ary_entries(c);
   for (int j = 0; j < es->n; j++) {
     buf_printf(defs, "    case %d: return ", es->cls[j]);

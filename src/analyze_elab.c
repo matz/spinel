@@ -357,6 +357,7 @@ struct LoadRecord {
   const LrDef **cand; int ncand, ccand, cand_bad; unsigned char collect;   /* elab_class_candidates: the writes lr_last_before passes */
   long opened;               /* LrHist.open is of this many entries (lr_open_make), -1 for none made */
   long lated;                /* LrVers.late is of this many entries (lr_late_make), -1 for none made */
+  long parted;               /* LrHist.parted is of this many entries (lr_part_make), -1 for none made */
   int *late_refl, nlate_refl, clate_refl;   /* (history, node) pairs: a method list or a presence reader that may meet the history before its first version runs (lr_late_make), which a late accessor asks of (lr_hist_late_accessor) */
   struct LrSettle *set; int nset, cset;   /* the answers recorded ahead of a later region, to recompute (lr_settle_regions) */
   unsigned char unseen;      /* elab_runs_unseen's memo: 1 no, 2 yes */
@@ -2058,10 +2059,11 @@ static int lr_form_answer(Compiler *c, int node, int cls, int sg);
    may be a later one than the last the load phase surely applies
    (elab_history_open); late: lr_late_make's late bit of the history, 1
    no, 2 yes, 3 not asked;
+   parted: lr_part_make's bit of the history;
    low, low_ask: the least the memo answer of a def (LR_KEY_DEFINES) can
    come to, found in the outermost ask low_ask (LoadRecord.ask_no), which
    an answer taken back leaves */
-typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef; unsigned low_ask; } LrHist;
+typedef struct LrHist { int a, b; unsigned hash; char *name; LrDef *v; int n, cap, next, nlink, forward_owner; unsigned char open, late, low, forwarding, ordered_remove, capture_undef, parted; unsigned low_ask; } LrHist;
 /* sup: the superclass the first header naming one names, as resolved
    there (has_sup); LR_UNKNOWN_CLASS when it is not a class the record knows */
 typedef struct LrClass { LrOpen *open; int nopen, copen; LrMixin *mix; int nmix, cmix, sup, sup_ref; unsigned char has_sup, unheld, vconst;
@@ -10474,7 +10476,7 @@ static void lr_record_drop(LoadRecord *r) {
   memset(&r->undef_names, 0, sizeof r->undef_names);
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
-  r->nentries = 0; r->indexed = r->opened = r->lated = -1;   /* the by-name index and the open and late bits are of the dropped histories */
+  r->nentries = 0; r->indexed = r->opened = r->lated = -1; r->parted = -1;   /* the by-name index and the open and late bits are of the dropped histories */
   r->hgen++;
   lr_chain_bump_gen(r);
   r->anc.ready = 0;   /* (the mixins' duplicate answers are dropped with them) */
@@ -13409,10 +13411,19 @@ static int lr_code_ahead_of(Compiler *c, int cls, const LrDef *d) {
   lr_run_points(c);
   return lr_runs_in(c->lrec, p.seq, q.seq) > 0;
 }
+/* Does a class answer `name` on itself with no argument, as an entry's else arm calls it (ver_named_kind's VK_BUILTIN):
+   a class operation, or superclass, which has no row there and no module answers? */
+static int lr_class_reader(const char *name, int mod) {
+  return bop_class_answers(name, 0, 0) || (!mod && sp_streq(name, "superclass"));
+}
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
   int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name));
+  /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
+  /* (nor Module's def of a method Class has, superclass, which no class reaches) */
+  int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));
+  int of_classes = of_class && lr_class_reader(x->name, 0);
   const LrDef *fv = lr_first_version(h);
   if (!fv) return 0;
   /* (a class side's body word: a reader of the name reads its cells or bars the word, lr_cside_unfollowed, so a
@@ -13430,7 +13441,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
      presence answers (cplan_presence), reads the cells as the call does: only the readers that answer from the table
      (refl_fixed) keep it off, and a Method's maker leaves it to the makers, *maker) */
   /* (a class side's: a reader that reports the class side, not a method_defined? of the instance side's) */
-  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name) || lr_refl_has(r->refl_maker, r->nrefl_maker, x->name)
+  int table_read = cside ? lr_refl_has(r->refl_table[1], r->nrefl_table[1], x->name)
                          : lr_refl_has(r->refl_fixed[0], r->nrefl_fixed[0], x->name);
   /* (none on a reopened builtin's class side whose own singleton method answers the name ahead of the def,
      lr_builtin_singleton_ends: a reader finds the name there before the def as after it, so its answer and the
@@ -13439,7 +13450,7 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   if (!extent && !beside && !held_builtin &&
       ((cside ? lr_refl_wide(r) : r->refl_any || r->refl_inst_value || ((r->refl_sg_any || r->refl_sg_cells) && lr_singleton_mixed(r))) || table_read || lr_refl_cell_table(c, x->name, cside)))
     return 0;
-  *maker = !extent && !beside && !cside && !str_reader && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
+  *maker = !extent && !beside && !cside && !str_reader && !of_class && (lr_refl_has(r->refl_maker, r->nrefl_maker, x->name) || lr_refl_has(r->refl_capt, r->nrefl_capt, x->name));
   /* A direct accessor capture uses the definition at the bind (ct_accessor_met).
      A Method of an override can ask for its parent before that accessor
      runs. Let the maker's window reach the usual late-accessor check. */
@@ -13449,9 +13460,9 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
   }
   /* (whatever a builtin's method of the name: the else arm's kind asks the
      chain's own, ver_named_kind) */
-  if (str_reader || beside || lr_body_word_of(h)) return 1;
+  if (str_reader || of_classes || beside || lr_body_word_of(h)) return 1;
   if (cside)
-    return bop_class_answers(x->name, 0, 0) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
+    return lr_class_reader(x->name, comp_class_is_module(c, &c->classes[h->a])) || elab_record_cmethod(c, h->a, x->name) || is_definition_hook_name(x->name) ||
            (is_new_name(x->name) && !comp_class_is_module(c, &c->classes[h->a]) && (lr_hist_unsure_version(h) || lr_code_ahead_of(c, h->a, fv))) ||
            !(builtin_object_method_known(x->name) || core_class_value_answers("Module#", x->name) ||
              (!comp_class_is_module(c, &c->classes[h->a]) &&
@@ -13650,7 +13661,8 @@ static void lr_late_make(Compiler *c) {
     const int *pav = call_args(c->nt, id, &pac);
     int mk = -1;   /* (and a Method's maker of a literal name, which a history the makers alone ask meets, lr_late_asked) */
     if (pq && is_method_presence_query(pq) == 1 && pa < pac) {
-      const char *qn = vis_arg_name(c->nt, pav[pa]);
+      const char *qn = vis_arg_name(c->nt, pav[pa]), *bn = bam_wrapper_symbol(c->nt, pav[pa]) ? nt_str(c->nt, pav[pa], "bam_sym") : NULL;
+      if (bn) qn = bn;   /* (a maker retargeted at a wrapper: the name the program captured) */
       if (qn && !is_method_object_maker(pq)) pk = nn, nm[nn++] = qn;
       else if (qn) mk = nn, nm[nn++] = qn;
     }
@@ -20446,6 +20458,41 @@ static int lr_ancestry_owners(Compiler *c, int cls, int *out, int cap, int mod) 
   return n;
 }
 
+/* May a mixin that does not stand before p for certain bring a method of name to cls's instances: one into cls or a
+   class above it of a module that holds a version of the name, itself or by a mixin of its own (a def there may stand
+   before p, which elab_method_recorded_after does not count), or one of a module the record does not know? stop: the
+   removal in force at p; an undef in a class's body hides what is behind that class, so there only a prepend to it
+   counts, and a mixin into a class below it */
+int elab_mixin_brings_after(Compiler *c, int cls, const char *name, const LrDef *stop, LoadPoint p) {
+  int owners[64];
+  int n = lr_ancestry_owners(c, cls, owners, 64, comp_class_is_module(c, &c->classes[cls]));
+  if (n < 0) return 1;
+  int chain = 0, at = stop->kind == LR_UNDEF && !stop->unplaced ? elab_self_at(c, stop->node) : LR_UNKNOWN_CLASS, hid = n;
+  while (chain < n && owners[chain++] != LR_MAIN) {}   /* (the superclasses come first, the modules after them) */
+  for (int i = 0; i < chain; i++) if (at >= 0 && owners[i] == at) hid = i;
+  for (int i = 0; i < n; i++) {
+    if (i > hid && i < chain) continue;
+    LrClass *k = lr_class(c->lrec, owners[i]);
+    for (int j = 0; k && j < k->nmix; j++) {
+      LrMixin *m = &k->mix[j];
+      if (elab_mix_on_singleton(m->kind) || (i == hid && m->kind != LR_PREPEND)) continue;
+      if (!m->unplaced && lr_mixed_before(c, m, p, 0, elab_mixin_may(c, m)) == ELAB_YES) continue;
+      int mod = lr_mixin_class(c, m), mods[64];
+      if (mod < LR_MAIN) {
+        if (!lr_mixin_lacks(c, m, name)) return 1;
+        continue;
+      }
+      int nm = lr_ancestry_owners(c, mod, mods, 64, 1);
+      if (nm < 0) return 1;
+      for (int q = 0; q < nm; q++) {
+        const LrHist *h = mods[q] >= 0 ? lr_hist(c->lrec, mods[q], 0, name, 0) : NULL;
+        if (h && h->n) return 1;
+      }
+    }
+  }
+  return 0;
+}
+
 /* A class body in a value (including a block argument) can restore
    the name either by writing a table or by changing the ancestry. */
 int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site) {
@@ -21007,6 +21054,14 @@ static int lr_span_live(Compiler *c, int cls, const char *name, int sg, int on_c
         const LrHist *h = lr_hist(r, owners[i], side, name, 0);
         if (h) lr_span_take(c, h, cls, sg, p0, p1, w->post, &acc);
       }
+    /* (and a class method's lookup goes on into the reopened Class's and Module's instance methods, lr_sg_tail_of) */
+    int tail[LR_TAIL_N];
+    for (int i = sg && cls >= 0 ? lr_sg_tail_of(c, cls, tail) : 2; i < 2; i++) {
+      int own = tail[i] < 0 || (i == 1 && class_only_method(name) && !comp_class_is_module(c, &c->classes[cls]));
+      for (int k = 0; k < no && !own; k++) own = owners[k] == tail[i];
+      const LrHist *h = own ? NULL : lr_hist(r, tail[i], 0, name, 0);
+      if (h) lr_span_take(c, h, cls, sg, p0, p1, w->post, &acc);
+    }
   }
   else
     for (int i = x ? x->first : -1; i >= 0; i = r->hist[i].nlink) lr_span_take(c, &r->hist[i], cls, sg, p0, p1, w->post, &acc);
@@ -31106,10 +31161,42 @@ static int lr_cond_accessor(Compiler *c, const LrHist *h, const LrDef *d) {
   const LrStmt *s = lr_stmt_of(c->lrec, d->node);
   return s && s->blk && (s->unsure || s->skip);
 }
+/* May code of the program run between statements a and b of one region? */
+static int lr_code_between(Compiler *c, int a, int b) {
+  LoadPoint p = elab_point_of(c, a), q = elab_point_of(c, b);
+  return p.region >= 0 && p.region == q.region && lr_runs_in(c->lrec, p.seq, q.seq) > 0;
+}
+/* The histories of a class's instance side that hold an accessor and a later undef or removal of it with code of the
+   program's between them (LrHist.parted), asked of the run points once. An exception class's, or a module's one may
+   include, is left out: a rescued value's writers and its respond_to? are read from the attributes. */
+static void lr_part_make(Compiler *c) {
+  LoadRecord *r = c->lrec;
+  if (r->parted == r->nentries) return;
+  r->parted = r->nentries;
+  int asked = 0;
+  for (int i = 0; i < r->nhist; i++) {
+    LrHist *h = &r->hist[i];
+    int from = -1;
+    h->parted = 0;
+    if (h->b || h->a < 0 || h->a >= c->nclasses || comp_class_is_module(c, &c->classes[h->a]) || class_is_exc_subclass(c, h->a)) continue;
+    for (int j = 0; j < h->n && !h->parted; j++) {
+      const LrDef *d = &h->v[j];
+      if (from >= 0 && (d->kind == LR_UNDEF || d->kind == LR_REMOVE)) {
+        if (!asked++) lr_run_points(c);
+        h->parted = lr_code_between(c, from, d->node);
+      }
+      if (lr_is_version(d)) from = d->kind == LR_READER || d->kind == LR_WRITER ? d->node : -1;
+    }
+  }
+}
 /* An unconditional accessor also needs a version cell if a later
-   guarded undef may leave it live. Presence and calls must agree. */
+   guarded undef may leave it live, or a method body may call it on
+   both sides of an undef or a removal (lr_part_make). Presence and
+   calls must agree. */
 static int lr_hist_cond_accessor(Compiler *c, const LrHist *h) {
   int accessor = 0;
+  lr_part_make(c);
+  if (h->parted) return 1;
   for (int j = 0; j < h->n; j++) {
     const LrDef *d = &h->v[j];
     if (accessor && d->kind == LR_UNDEF && d->may == LR_MAY_IN) return 1;

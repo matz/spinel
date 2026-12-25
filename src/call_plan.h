@@ -1820,6 +1820,19 @@ CplanIOResult cplan_io_result(Compiler *c, int id, const char *name);
 typedef struct CplanExcArm { int cls, mi; } CplanExcArm;
 typedef enum { EXC_CALL, EXC_SUPER, EXC_INIT, EXC_TEXT } CplanExcUse;
 CplanExcArm *cplan_exc_arms(Compiler *c, int id, const char *name, CplanExcUse use, int skip, int *n);
+/* Does call `id` on a receiver typed rt, an exception or an instance of a program's exception class, run a
+   reopened builtin exception's method of the name (or raise NoMethodError)? */
+int cplan_exc_recv_reopened(Compiler *c, int id, TyKind rt, const char *name);
+/* The method such a call runs on an instance of class k, where it is the program's exception class's own, else -1 */
+int cplan_exc_override(Compiler *c, int id, TyKind rt, const char *name, int k);
+/* ... and may that method take the call's block? *pf is the scope whose yields the block sees, a yielding method's
+   proc form, or -1 where several methods may run, an override (cplan_exc_override) among them. */
+int cplan_exc_block_arms(Compiler *c, int id, TyKind rt, const char *name, int *pf);
+/* The methods whose yields the block of such a call, or of a self-call in a reopened exception, may see (the caller
+   frees); NULL where the call is neither, or is a self-call that no class of the program overrides */
+int *cplan_exc_block_targets(Compiler *c, int id, const char *name, int *n);
+/* May the super of s, a method of an exception class, reach a reopened builtin exception's method that takes a block? */
+int cplan_exc_super_takes_block(Compiler *c, const Scope *s);
 int cplan_exc_reopened(Compiler *c, const char *name, int skip);
 int exc_subclass_defines(Compiler *c, const char *name);
 int exc_subclass_writes(Compiler *c, const char *name);
@@ -2683,6 +2696,9 @@ int cplan_nil_closed_method(Compiler *c, int call, const char *name, int *vis);
    (attr_*, a Struct member), a visibility the chain declares below Object
    (`public :top`), or a method_missing? 0 for Object itself. */
 int cplan_class_answers_ahead_of_object(Compiler *c, int call, int k, const char *name);
+/* May call id of name on a value of type rt run a program's method of Numeric: on an Integer or a Float, and on a
+   Rational or a Complex whose class neither defines nor undefines the name, where the method is open to the call? */
+int cplan_numeric_reach(Compiler *c, int id, TyKind rt, const char *name);
 /* The method an explicit-receiver call id reaches, when it is the
    program's method at the roots (cplan_root_method, from the receiver's
    builtin class) and it, or a builtin's own method found ahead of it, is
@@ -3326,6 +3342,9 @@ int cplan_missing_instance_class(Compiler *c, int id);
 /* Is capture id a `method` / `public_method` of a name no object has
    (an_name_never_made): CRuby's NameError whatever the receiver is? */
 int cplan_capture_never_made(Compiler *c, int id);
+/* Is the method that `obj.method(:m)` id names gone where it runs, obj an object of class cls that nothing
+   inherits from (an undef or a removal ahead of it leaves the chain none)? */
+int cplan_missing_method(Compiler *c, int id, int cls);
 int cplan_bind_attr_target(Compiler *c, int ci, const char *sym, int mi, MethodLookup *ml);
 /* Shared by capture and immediate bind_call. The latter also handles
    attribute helpers and has its own policy for version entries. */

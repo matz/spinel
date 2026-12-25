@@ -523,7 +523,8 @@ static int fx_array_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv,
    NULL: the runtime asks whether the class has the method. */
 static FxMethod *fx_hook_method(sp_RbVal v, const char *name) {
   if (v.tag != SP_TAG_OBJ || v.cls_id < FX_CLS_BASE) return NULL;
-  FxClass *k = fx_class_by_id(v.cls_id);
+  FxClass *k = fx_singletons ? fx_singleton_of(v, 0) : NULL;
+  if (!k) k = fx_class_by_id(v.cls_id);
   return k ? fx_find_method(k, sp_sym_intern(name)) : NULL;
 }
 
@@ -736,6 +737,7 @@ static sp_RbVal fx_hook_class_cmp(sp_RbVal a, sp_RbVal b) {
   return r;
 }
 
+static const char *fx_conv_name(sp_RbVal v);   /* iter.c */
 /* to_path, for a path argument (sp_poly_arg_path): NULL for a class with
    no to_path, which then takes to_str. */
 static const char *fx_hook_to_path_u(int cls_id, void *p) {
@@ -744,11 +746,7 @@ static const char *fx_hook_to_path_u(int cls_id, void *p) {
   if (!m) return NULL;
   SP_GC_ROOT_RBVAL(v);
   sp_RbVal s = fx_invoke(m, v, 0, NULL);
-  if (!fx_is_string(s)) {
-    const char *cn = sp_poly_class_name(v);
-    sp_raise_cls("TypeError", sp_sprintf("can't convert %s to String (%s#to_path gives %s)", cn, cn,
-                                         sp_poly_class_name(s)));
-  }
+  if (!fx_is_string(s)) sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", fx_conv_name(s)));
   return sp_poly_recv_s(s, "to_path");
 }
 

@@ -735,6 +735,50 @@ static void arm_arity_fn(Compiler *c, const CplanClassArm *a, int mi, Buf *b, vo
   if (scope_dmp_gread(c, mi) >= 0) { buf_puts(b, "sp_proc_lambda_arity("); emit_dmp_proc(c, scope_dmp_gread(c, mi), b); buf_puts(b, ")"); return; }
   buf_printf(b, "(sp_int)%d", mi >= 0 && method_scope_arity(c, mi, &ar) ? ar : (int)(intptr_t)ud);
 }
+/* Class's or Module's own method sym as its Method answers: the arity, -2 for none the facts have, and the parameter
+   list into ps. CRuby writes each in C, so its accepted counts tell both: unnamed ones, or a rest. */
+static int class_own_builtin_arity(int mod, const char *sym, Buf *ps) {
+  const SpAritySpec *r = builtin_arity_spec_find(mod ? "Module" : "Class", sym, 0, 0);
+  if (!r) return -2;
+  int n = r->min == r->max && r->min >= 0 ? r->min : -1;
+  buf_puts(ps, n < 0 ? "rest" : "");
+  for (int i = 0; i < n; i++) buf_puts(ps, i ? " req" : "req");
+  return n;
+}
+/* The arms a class value in _t<tbr> takes of a boxed receiver's Method of sym made at node site, for its parameters or,
+   with params 0, its arity: each class of the program with a class method of the name by that method's, any other by
+   Class's own. fb is what the wrapper answers. */
+static void emit_class_recv_arms(Compiler *c, int site, const char *sym, int tbr, int params, void *fb, Buf *b) {
+  if (site < 0) return;
+  int n = 0, ar[2];
+  const PolyCand *cs = comp_cmethod_candidates_at(c, site, sym, &n);
+  Buf ps[2]; memset(ps, 0, sizeof ps);
+  for (int i = 0; i < 2; i++) ar[i] = class_own_builtin_arity(i, sym, &ps[i]);
+  char tn[24], key[64];
+  snprintf(tn, sizeof tn, "_t%d", tbr);
+  class_value_key(c, -1, tn, key, sizeof key);
+  for (int i = 0; i < n; i++) {
+    MethodLookup ml = { .def_class = -1 };
+    int k = cs[i].cls, m = comp_class_is_module(c, &c->classes[k]), mi = call_target(c, site, k, sym, CT_CMETHOD | CT_CAPTURE, &ml);
+    if (mi < 0) continue;
+    CplanClassArm a = { .kind = ml.kind == ML_ENTRY ? CP_CARM_ENTRY : CP_CARM_METHOD, .mi = mi, .cls = k };
+    void *none = ar[m] < -1 ? fb : params ? (void *)(ps[m].p ? ps[m].p : "") : (void *)(intptr_t)ar[m];
+    buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && %s == %d) ? ", tbr, key, k);
+    emit_arm_value(c, site, &a, params ? arm_params_fn : arm_arity_fn, none, b);
+    buf_puts(b, " : ");
+  }
+  if (ar[0] >= -1) {
+    buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr);
+    if (params) emit_str_literal(b, ps[0].p ? ps[0].p : "");
+    else buf_printf(b, "%d", ar[0]);
+    buf_puts(b, " : ");
+  }
+  else if (params) {   /* (one of Kernel's, hash) */
+    const char *own = builtin_method_owner("Class", sym), *kp = own ? builtin_method_params(own, sym, NULL) : NULL;
+    if (kp) { buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr); emit_str_literal(b, kp); buf_puts(b, " : "); }
+  }
+  free(ps[0].p); free(ps[1].p);
+}
 /* Method#parameters of a boxed receiver's wrapper mi (bam_poly_wrapper) for method
    sym, by the class the receiver _t<tbr> has at run time, as its arity is
    read: a program class's def of sym, its accessor's list (a reader's
@@ -758,6 +802,7 @@ static void emit_method_params_by_recv(Compiler *c, int mi, const char *sym, int
     buf_puts(b, " : ");
   }
   emit_priv_recv_arms(c, site, sym, PRA_PARAMS, tbr, b);
+  emit_class_recv_arms(c, site, sym, tbr, 1, (void *)fb, b);
   int na;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
   for (int i = 0; i < na; i++) {
@@ -815,6 +860,9 @@ static void emit_method_owner_class(Compiler *c, int mn, int mi, int unbound, Bu
   const char *bn;
   int sg, ci = cplan_method_owner(c, mn, mi, unbound, &sg, &bn);
   if (ci < 0 && !bn && bam_builtin_sym(c, mi, NULL)) buf_puts(b, "SP_CLASS_NIL");
+  /* (a class a def in the reopened Class or Module prints: by its id, as a boxed one's inspect finds that def) */
+  else if (bn && (comp_core_class(c, CORE_CLASS_REOPEN) >= 0 || module_reopen_class(c) >= 0) && cv_builtin_class_index(c, bn) < 0 && builtin_class_val_id(bn) < -1)
+    buf_printf(b, "((sp_Class){%d, NULL})", builtin_class_val_id(bn));
   else if (bn || ci < 0) emit_builtin_class_value(c, bn ? bn : "Object", b);
   else if (sg) buf_printf(b, "((sp_Class){sp_sclass_id(%d), NULL})", ci);
   else buf_printf(b, "((sp_Class){%d, NULL})", ci);
@@ -5294,6 +5342,7 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
           buf_puts(b, "("); emit_bam_recv_tst(c, q, tbr, disp, b); buf_printf(b, ") ? %d : ", ba);
         }
         emit_priv_recv_arms(c, site, disp, PRA_ARITY, tbr, b);
+        emit_class_recv_arms(c, site, disp, tbr, 0, (void *)(intptr_t)fallback, b);
         int na;
         CplanClassArm *arms = cplan_capture_class_arms(c, id, disp, &na);
         for (int i = 0; i < na; i++) {

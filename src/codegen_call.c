@@ -1968,7 +1968,7 @@ static char *emit_io_builtin_call(Compiler *c, int id, int recv, int tv, int wan
 }
 /* The block's answer can be boxed in the proc form and narrower at
    the call site. Apply the same conversion to each runtime arm. */
-static void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
+void emit_reopen_pf_result(Compiler *c, int id, int pf, const char *call, Buf *b) {
   Repr wr = repr_of(c, id);
   int nh = native_handle_wanted(c, id);
   TyKind want = nh ? TY_STRING : wr.as_ty, pr = (TyKind)c->scopes[pf].ret;
@@ -13689,6 +13689,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         char an[32]; snprintf(an, sizeof an, "_t%d", wr_src);
         buf_printf(b, "_t%d = ", tr);
         if (wr_ty == TY_POLY && ret != TY_POLY && oint_kind(ret)) buf_printf(b, "%s(%s)", oint_unbox(ret), an);
+        else if (trn_o && wr_ty != TY_POLY) buf_printf(b, "%s(%s)", oint_of(ret), an);
         else if (wr_ty == TY_POLY || ret != TY_POLY) buf_puts(b, an);
         else emit_boxed_repr(c, repr_rendered(c, wr_ty, wr_h), an, b);
         buf_puts(b, "; ");
@@ -33671,6 +33672,25 @@ static int emit_arms_recv_checked(Compiler *c, int id, Buf *b, const NodeTable *
   free(mb.p);
   return 1;
 }
+/* `3&.zz?`: a receiver that is never nil has no guard, and a method of the program's whose value has no C nil (true,
+   a Symbol, a Rational) is called under its own type and boxed for the call's slot */
+static int emit_never_nil_safe_nav(Compiler *c, int id, Buf *b) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  if (recv < 0 || !nt_safe_nav(c->nt, id) || g_cg.arm.sn_skip == id || repr_of(c, id).kind != RK_BOXED ||
+      repr_of(c, recv).kind == RK_BOXED || sn_guard_pending(c, id)) return 0;
+  int mi = cplan_user(c, id).mi;
+  TyKind nat = mi >= 0 ? repr_method_ret_ty(&c->scopes[mi]) : TY_UNKNOWN;
+  if (ty_is_untyped(nat) || ty_is_nil_or_void(nat) || an_ty_holds_nil(nat)) return 0;
+  int sv_skip = g_cg.arm.sn_skip; g_cg.arm.sn_skip = id;
+  int vw = view_push(c, id, nat);
+  Buf val; memset(&val, 0, sizeof val);
+  emit_expr(c, id, &val);
+  view_pop(c, vw);
+  g_cg.arm.sn_skip = sv_skip;
+  emit_boxed_text(c, nat, val.p ? val.p : "", b);
+  free(val.p);
+  return 1;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -33743,6 +33763,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     }
   }
   if (emit_private_enum_index(c, id, b)) return;
+  if (emit_never_nil_safe_nav(c, id, b)) return;
   /* A reopening owns the name ahead of the builtin arms. */
   CplanReopenArm arm = cplan_reopen_arm(c, id);
   /* (under a boxed dispatch's handle face the receiver is typed for the builtin's own arm) */

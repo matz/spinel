@@ -522,11 +522,11 @@ static void emit_p_one(Compiler *c, int call_id, int arg, Buf *b, int indent) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_puts_line(sp_poly_inspect(_t%d)); }\n", tb, tb);
     return;
   }
-  /* a Regexp, Rational or Complex where the program reopens its inspect
+  /* a Regexp, Rational, Complex or Proc where the program reopens its inspect
      (Object's method under the class's guard): printed boxed, which runs it
      through the display hook, rooted for the call */
-  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX) &&
-      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : "Complex", 1)) {
+  if ((t == TY_REGEX || t == TY_RATIONAL || t == TY_COMPLEX || t == TY_PROC || t == TY_CURRY) &&
+      builtin_display_has(c, t == TY_REGEX ? "Regexp" : t == TY_RATIONAL ? "Rational" : t == TY_COMPLEX ? "Complex" : "Proc", 1)) {
     int tb = ++g_tmp;
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = ", tb); emit_boxed(c, arg, b);
@@ -18236,7 +18236,7 @@ static int masgn_store_h(Compiler *c, int id, const MasgnTmps *mt, int tgt, cons
         else buf_puts(b, "sp_box_nil()");
       }
       else buf_puts(b, val);
-      buf_puts(b, "; "); emit_poly_vis_precheck(c, tgt, tv, b);
+      buf_puts(b, "; "); emit_setter_vis_precheck(c, tgt, tv, at, at_h, tval, b);
       buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
       char src[32]; snprintf(src, sizeof src, "_t%d", tval);
       char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -18726,11 +18726,11 @@ static void emit_class_body_stmts(Compiler *c, int ci, int body, Buf *b, int ind
         emit_stmt_or_defer(c, stmts[k], b, indent);
         continue;
       }
-      /* a mixin naming a class (`include K`, the load record's mark):
+      /* a mixin naming no module (`include K`, the load record's mark):
          CRuby's TypeError where the statement runs, not a declaration;
          one naming a constant the program defines only further down:
          NameError there */
-      if (nt_int(nt, stmts[k], "mixin_class_arg", 0) || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
+      if (nt_str(nt, stmts[k], "mixin_bad_arg") || nt_int(nt, stmts[k], "mixin_const_later", 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* an alias_method of a method nothing answers: NameError where it runs */
       if (nt_str(nt, stmts[k], "alias_absent") || emit_dedit_alias_copy(c, stmts[k], NULL, 0)) { emit_stmt_or_defer(c, stmts[k], b, indent); continue; }
       /* a const_set on self the load stage left as written (the lowering
@@ -20652,15 +20652,19 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
       /* These are class-body declarations handled at analysis time; skip.
          Exception: a visibility call naming a method the class does not
          define raises NameError when the body executes, per CRuby, and a
-         mixin of a class (`include K`) raises TypeError there (the load
+         mixin of what is no module (`include K`, `include 3`) raises TypeError there (the load
          record marks it, and mixes nothing in). */
+      int fan = 0; const int *fav = nt_call_args(nt, id, &fan);
+      int fq = nt_int(nt, id, "mixin_fail_arg", 0);
+      for (int q = 0; q < fq && q < fan; q++)
+        if (!order_operand_inert(c, id, fav[q], 0)) emit_effect_stmt(c, fav[q], b, indent);
       /* a mixin of a constant the program defines nowhere raises its
          NameError here, as CRuby's lookup does (the load record marks it) */
       if (nt_int(nt, id, "mixin_undefined_const", 0)) {
         int an = nt_ref(nt, id, "arguments"), ac = 0;
         const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &ac) : NULL;
-        int r = ac > 0 ? av[0] : -1;
-        for (int q = 0; q < ac; q++) {   /* the first argument the lookup fails on */
+        int r = fq < ac ? av[fq] : -1;
+        for (int q = fq; q < ac; q++) {   /* the first argument the lookup fails on */
           int x = av[q];
           while (x >= 0 && nt_kind(nt, x) == NK_ConstantPathNode && nt_ref(nt, x, "parent") >= 0) x = nt_ref(nt, x, "parent");
           const char *xn = x >= 0 ? nt_str(nt, x, "name") : NULL;
@@ -20686,9 +20690,16 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                    own ? own : "", own ? "::" : "", sn ? sn : "");
         return 1;
       }
-      if (nt_int(nt, id, "mixin_class_arg", 0)) {
+      if (nt_str(nt, id, "mixin_bad_arg") && !(is_prepend_name(nt_str(nt, id, "name")) && an_user_defines_method(c, "prepend"))) {
+        emit_args_for_effect(c, id, b, indent);   /* (every argument is read ahead of the check) */
+        int mbk = nt_ref(nt, id, "block"), mbx = mbk >= 0 && nt_kind(nt, mbk) == NK_BlockArgumentNode ? nt_ref(nt, mbk, "expression") : -1;
+        if (mbx >= 0) {
+          emit_indent(b, indent); buf_puts(b, "(void)sp_poly_blk_conv("); emit_boxed(c, mbx, b);
+          buf_printf(b, ", %d);\n", kw_splat_user_may_convert(c));
+        }
         emit_indent(b, indent);
-        buf_puts(b, "sp_raise_cls(\"TypeError\", \"wrong argument type Class (expected Module)\");\n");
+        if (is_prepend_name(nt_str(nt, id, "name")) && nt_int(nt, id, "mixin_on_main", 0)) buf_puts(b, "sp_raise_cls(\"NoMethodError\", \"undefined method 'prepend' for main\");\n");
+        else buf_printf(b, "sp_raise_cls(\"TypeError\", \"wrong argument type %s (expected Module)\");\n", nt_str(nt, id, "mixin_bad_arg"));
         return 1;
       }
       /* (a module a header may not have made yet, `if c then module L .. end end; include L`: the mixin's read of it
@@ -21126,7 +21137,7 @@ static int emit_call_stmt_fast_path(Compiler *c, int id, Buf *b, int indent, con
                switching on the field alone let a nil receiver take class 0's
                arm and write through its NULL pointer (#4048). Ask the tag,
                as every other cls_id dispatch does. */
-            buf_puts(b, " "); emit_poly_vis_precheck(c, id, tv, b);
+            buf_puts(b, " "); emit_setter_vis_precheck(c, id, tv, at_eff, at_eff_h, tval, b);
             buf_puts(b, "switch ("); emit_attr_switch_key(c, tv, base, 1, b); buf_puts(b, ") {");
             char src[32]; snprintf(src, sizeof src, "_t%d", tval);
             char objp[32]; snprintf(objp, sizeof objp, "_t%d.v.p", tv);
@@ -23607,7 +23618,7 @@ static void emit_class_stmt(Compiler *c, int id, Buf *b, int indent, NodeKind ty
           int bare_call = sk == NK_CallNode &&
                           (nt_ref(nt, stmts[k], "receiver") < 0 || nt_self_receiver_made(nt, stmts[k]));
           if (bare_call && !nt_str(nt, stmts[k], "alias_absent") &&
-              !body_rm && !prog_sclass_call_executable(c, stmts[k])) {
+              !body_rm && !(nt_str(nt, stmts[k], "mixin_bad_arg") && !nt_int(nt, stmts[k], "mixin_early", 0)) && !prog_sclass_call_executable(c, stmts[k])) {
             /* a declaration the scope analysis read (including a block class_eval/module_eval) is skipped. A Kernel
                function that reads no self runs where it stands. Another call is the singleton class's (a method of
                the program run with that self, a builtin of Module's, or CRuby's NameError), and no object stands for

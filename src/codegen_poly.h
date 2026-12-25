@@ -169,7 +169,7 @@ void emit_poly_prearms0(Compiler *c, int id, const char *name, const PolySpecial
                         int tv, int tr, Buf *b);
 void emit_poly_prearms0_blk(Compiler *c, int id, const char *name, const PolySpecials0 *ps, TyKind ret,
                             int tv, int tr, int blk_tmp0, Buf *b);
-int  emit_poly_callable_prearm(Compiler *c, const char *name, int argc,
+int  emit_poly_callable_prearm(Compiler *c, int id, const char *name, int argc,
                                const int *atmp, const TyKind *atmp_ty, const unsigned char *atmp_h, const char *guard,
                                int tv, int tr, TyKind ret, int kwpos, int tblk, Buf *b);
 int  emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,

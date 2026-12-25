@@ -3888,19 +3888,20 @@ static int strbuf_slot_into(Compiler *c, int recv, Buf *b) {
     if (b) buf_puts(b, g_cg.self.self);
     return 1;
   }
+  /* (a value route over a handle, `(+s)`, whose handle
+     already ran into a temp (emit_bang_self_handle): that temp holds it,
+     as a variable's slot does; a native reader a nil test ran ahead too,
+     `io.string << x`) */
+  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
+    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
+    return 1;
+  }
   /* a native method answering the String its object keeps: its handle
      form's call */
   if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_ref(c->nt, recv, "block") < 0 &&
       repr_native_string_reader(c, recv) && repr_native_call_handle(c, recv)) {
     if (!b) return 1;
     emit_native_string_handle(c, recv, b);
-    return 1;
-  }
-  /* (a value route over a handle, `(+s)`, whose handle
-     already ran into a temp (emit_bang_self_handle): that temp holds it,
-     as a variable's slot does) */
-  if (recv >= 0 && ran_first_read_handle(recv) >= 0) {
-    if (b) buf_printf(b, "_t%d", ran_first_read_handle(recv));
     return 1;
   }
   /* (an Object method's `@x` through its boxed self: the handle the box
@@ -4401,7 +4402,11 @@ void emit_boxed_path_parent(Compiler *c, int par, Buf *b) {
   int t = ++g_tmp;
   buf_printf(b, "({ sp_RbVal _rc%d = ", t);
   emit_boxed(c, par, b);
-  buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
+  /* (the receiver of `v.const_get(:X)`: a value that is no class does not have the method) */
+  if (nt_int(c->nt, par, "held_get", 0))
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) { sp_exc_stage_recv(_rc%d); sp_raise_nomethod(sp_sprintf(\"undefined method 'const_get' for %%s\", sp_nomethod_recv_desc(_rc%d))); } sp_unbox_class(_rc%d); })", t, t, t, t);
+  else
+    buf_printf(b, "; if (_rc%d.tag != SP_TAG_CLASS) sp_raise_cls(\"TypeError\", sp_sprintf(\"%%s is not a class/module\", sp_poly_inspect(_rc%d))); sp_unbox_class(_rc%d); })", t, t, t);
 }
 /* The effects of a statically resolved path, outermost parent first. The
    opening comma expression lets a caller retain the folded value or call. */

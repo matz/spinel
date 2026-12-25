@@ -15251,6 +15251,11 @@ static int arm_self_class(Compiler *c, int kd, int kmi) {
   if (own >= 0 && own != kd && is_descendant(c, kd, own) && !comp_class_is_module(c, &c->classes[own])) return own;
   return kd;
 }
+/* The C struct an arm's self is cast to: a reopened builtin exception's
+   methods take the sp_Exception. */
+static const char *arm_self_cname(Compiler *c, int k) {
+  return class_is_exc_reopen(c, k) ? "Exception" : c->classes[k].c_name;
+}
 static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *selfptr,
                                    int argsNode, int blk_tmp, Buf *apre, Buf *call) {
   Scope *s = &c->scopes[kmi];
@@ -15270,7 +15275,7 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
     buf_puts(call, ")");
     return;
   }
-  const char *cn = c->classes[arm_self_class(c, kd, kmi)].c_name;
+  const char *cn = arm_self_cname(c, arm_self_class(c, kd, kmi));
   char arm_self[SP_NAMES_BUF];
   snprintf(arm_self, sizeof arm_self, "((sp_%s *)%s)", cn, selfptr);
   CgPre sv_pre = cg_pre_enter(apre, 0);
@@ -15388,7 +15393,8 @@ static int emit_arm_args_text_r(Compiler *c, int mi, const char *armself, const 
 
 /* See codegen_internal.h. */
 void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b) {
-  if (cid >= 0 && class_is_exc_subclass(c, cid)) buf_printf(b, "sp_box_obj((void *)(%s), SP_BUILTIN_EXCEPTION)", selfptr);
+  if (cid >= 0 && (class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid)))
+    buf_printf(b, "sp_box_obj((void *)(%s), SP_BUILTIN_EXCEPTION)", selfptr);
   else buf_printf(b, "sp_box_obj((void *)(%s), (%s)->cls_id)", selfptr, selfptr);
 }
 
@@ -15396,7 +15402,7 @@ void emit_obj_self_box(Compiler *c, int cid, const char *selfptr, Buf *b) {
    sp_Exception, whose header carries no cls_id, so it keys by its class
    name through sp_exc_user_cls_id. */
 void emit_obj_dispatch_key(Compiler *c, int cid, const char *selfptr, Buf *b) {
-  if (cid >= 0 && class_is_exc_subclass(c, cid)) {
+  if (cid >= 0 && (class_is_exc_subclass(c, cid) || class_is_exc_reopen(c, cid))) {
     buf_puts(b, "sp_exc_user_cls_id(");
     emit_obj_self_box(c, cid, selfptr, b);
     buf_puts(b, ")");
@@ -15886,7 +15892,7 @@ static void disp_uniform_arms(Compiler *c, int cid, const char *name, const unsi
     if (!scope_has_callable_symbol(c, kmi)) continue;
     nd_callee(c, g_nd.call_id, kmi, ml.def_class, 1);
     Buf _ac; memset(&_ac, 0, sizeof _ac);
-    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), c->classes[arm_self_class(c, ml.def_class, kmi)].c_name, selfptr);
+    buf_printf(&_ac, "%s((sp_%s *)%s", mc_method(c, &c->scopes[kmi]), arm_self_cname(c, arm_self_class(c, ml.def_class, kmi)), selfptr);
     for (int a = 0; a < np; a++) emit_arm_arg(c, &c->scopes[kmi], a, atmp[a], atmp_ty[a], atmp_h[a], atmp_o[a], &_ac);
     buf_puts(&_ac, ")");
     *at = arm_text_next(*at, nat, cat, k);
@@ -15924,7 +15930,7 @@ static void disp_uniform_default(Compiler *c, int cid, int miss_id, const char *
     return;
   }
   Buf _dc; memset(&_dc, 0, sizeof _dc);
-  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), c->classes[defcls].c_name, selfptr);
+  buf_printf(&_dc, "%s((sp_%s *)%s", mc_method(c, m), arm_self_cname(c, defcls), selfptr);
   for (int a = 0; a < np; a++) buf_printf(&_dc, ", _t%d", atmp[a]);
   buf_puts(&_dc, ")");
   buf_puts(b, " default: { ");
@@ -16567,7 +16573,7 @@ else {
       else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
     }
     else
-      buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), c->classes[defcls].c_name, selfptr);
+      buf_printf(b, "%s((sp_%s *)%s", mc_method(c, callee), arm_self_cname(c, defcls), selfptr);
     for (int k = 0; k < np; k++) {
       /* a temp the call ran first keeps its own form: the parameter's */
       if (pf_d >= 0) emit_arm_arg(c, callee, k, atmp[k], atmp_ty[k], atmp_h[k], atmp_o[k], b);
@@ -16624,7 +16630,7 @@ else {
        switch too small to be worth a call, a value object's or an
        exception's (whose receiver is no plain pointer to its class) stays
        in place. */
-    if (pass && nat && !comp_ty_value_obj(c, ty_object(cid)) && !class_is_exc_subclass(c, cid)) {
+    if (pass && nat && !comp_ty_value_obj(c, ty_object(cid)) && !class_is_exc_subclass(c, cid) && !class_is_exc_reopen(c, cid)) {
       int sv_tmp = g_tmp;
       int stmp = ++g_tmp, ctmp = ++g_tmp;
       char sname[32]; snprintf(sname, sizeof sname, "_t%d", stmp);

@@ -1647,7 +1647,8 @@ static void split_push_slice(sp_StrArray *arr, const char *str, int64_t from, in
   sp_StrArray_push_e(arr, sp_String_new_shared(sp_str_bin_like(str, m)));
 }
 
-sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int limit) {SP_GC_ROOT_STR(str);if(!str)sp_nil_recv("split");sp_split_limit_chk(limit);
+/* marks: where each field's search began (sp_re_split_marked), or NULL: the last search's match is then `$~`, with SET */
+static sp_StrArray *re_split(mrb_regexp_pattern *pat, const char *str, sp_int limit, sp_IntArray *marks, int set) {SP_GC_ROOT_STR(str);SP_GC_ROOT(marks);if(!str)sp_nil_recv("split");sp_split_limit_chk(limit);
   /* a nil pattern (a Regexp slot holding nil) splits as split(nil) does: at
      whitespace, the awk split of a " " separator */
   if (!pat) return sp_str_split_limit(str, NULL, limit);   /* (NULL: the whitespace split, no separator read) */
@@ -1669,13 +1670,22 @@ sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int 
   int64_t field_start = 0, search_pos = 0, count = 0;
   int nc = sp_re_ncaps(pat);
   SP_RE_CAPS(caps, nc);
+  SP_RE_CAPS(lastcaps, nc); int lastn = 0;
+  /* (an empty pattern splits into characters and one space splits as a String, with no search) */
+  uint32_t srclen = sp_re_source_len(pat);
+  int track = (set || marks) && srclen > 0 && !(srclen == 1 && sp_re_source(pat)[0] == ' ');
+  sp_int mark = -2;
   while (search_pos <= slen) {
     if (limit > 0 && count >= limit - 1) {
       split_push_slice(arr, str, field_start, slen);
-      return arr;
+      goto done;
     }
     int n = sp_re_exec_ck(pat, str, slen, search_pos, caps, nc, sp_str_is_binary(str));
     if (n <= 0 || caps[0] < 0) break;
+    if (track) {
+      mark = (sp_int)search_pos;
+      if (!marks) { lastn = n > nc ? nc : n; memcpy(lastcaps, caps, sizeof(int) * (size_t)lastn); }
+    }
     int64_t match_start = caps[0], match_end = caps[1];
 
     if (match_start == match_end) {
@@ -1691,6 +1701,7 @@ sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int 
     }
 
     split_push_slice(arr, str, field_start, match_start);
+    if (marks) sp_IntArray_push(marks, mark);
     count++;
     field_start = match_end;
     if (match_start != match_end) search_pos = match_end;
@@ -1700,10 +1711,12 @@ sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int 
     for (int gi = 1; (gi * 2) + 1 < n; gi++) {
       if (caps[gi*2] >= 0 && caps[(gi*2)+1] >= 0) {
         split_push_slice(arr, str, caps[gi*2], caps[(gi*2)+1]);
+        if (marks) sp_IntArray_push(marks, mark);
       }
     }
   }
 
+  if (track && !(limit > 0 && count >= limit - 1)) mark = -1, lastn = 0;
   /* Trailing field (omitted for an empty subject, or when stripped below). */
   if (slen > 0 && field_start <= slen && (field_start < slen || limit != 0)) {
     split_push_slice(arr, str, field_start, slen);
@@ -1712,8 +1725,39 @@ sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int 
   /* Default limit strips empty fields, not fields that start with a NUL. */
   if (limit == 0) {
     while (arr->len > 0 && sp_str_byte_len(SP_SEB(arr->data[arr->len - 1])) == 0) arr->len--;
+    /* (an empty field is yielded only once one that isn't follows) */
+    while (marks && marks->len < arr->len) sp_IntArray_push(marks, mark);
+    for (sp_int i = (sp_int)arr->len - 2; marks && i >= 0; i--)
+      if (sp_str_byte_len(SP_SEB(arr->data[i])) == 0) marks->data[marks->start + i] = marks->data[marks->start + i + 1];
   }
+done:
+  if (marks) {
+    while (marks->len < arr->len) sp_IntArray_push(marks, mark);
+    marks->len = arr->len;
+    sp_IntArray_push(marks, mark);
+    sp_IntArray_push(marks, -2);
+  }
+  else if (track) sp_re_set_last_match(pat, str, lastcaps, lastn);
   return arr;
+}
+sp_StrArray *sp_re_split_limit(mrb_regexp_pattern *pat, const char *str, sp_int limit) { return re_split(pat, str, limit, NULL, sp_re_track_last); }
+sp_StrArray *sp_re_split_untracked(mrb_regexp_pattern *pat, const char *str, sp_int limit) { return re_split(pat, str, limit, NULL, 0); }
+sp_StrArray *sp_re_split_marked(mrb_regexp_pattern *pat, const char *str, sp_int limit, sp_IntArray *marks) { return re_split(pat, str, limit, marks, 1); }
+static void split_mark_set(mrb_regexp_pattern *pat, const char *str, sp_IntArray *marks, sp_int m) {
+  sp_int *now = &marks->data[marks->start + marks->len - 1];
+  if (m == -2 || m == *now) return;
+  *now = m;
+  int nc = sp_re_ncaps(pat);
+  SP_RE_CAPS(caps, nc);
+  int n = m < 0 ? 0 : sp_re_exec_ck(pat, str, (int64_t)sp_str_byte_len(str), m, caps, nc, sp_str_is_binary(str));
+  sp_re_set_last_match(pat, str, caps, n);
+}
+void sp_re_split_turn(mrb_regexp_pattern *pat, const char *str, sp_IntArray *marks, sp_int i) {
+  if (i + 2 < marks->len) split_mark_set(pat, str, marks, marks->data[marks->start + i]);
+}
+int sp_re_split_end(mrb_regexp_pattern *pat, const char *str, sp_IntArray *marks) {
+  if (marks->len > 1) split_mark_set(pat, str, marks, marks->data[marks->start + marks->len - 2]);
+  return 0;
 }
 
 sp_StrArray *sp_re_split(mrb_regexp_pattern *pat, const char *str) {SP_GC_ROOT_STR(str);if(!str)sp_nil_recv("split");
@@ -1891,7 +1935,7 @@ const char *sp_re_escape(const char *src) {SP_GC_ROOT_STR(src);
    regexp-escaped, a Regexp contributes its #to_s form `(?on-off:src)` so its
    options survive. An empty array yields the never-matching /(?!)/. */
 mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
-  if (!a || a->len == 0) return re_compile("(?!)", 4, 0);
+  if (!a || a->len == 0) return sp_re_unfrozen(re_compile("(?!)", 4, 0));
   /* a lone Regexp is the answer itself, its source and flags as they are */
   if (a->len == 1) {
     sp_RbVal v0 = sp_PolyArray_get(a, 0);
@@ -1916,7 +1960,7 @@ mrb_regexp_pattern *sp_re_union_array(sp_PolyArray *a) {SP_GC_ROOT(a);
     }
     else { sp_raise_cls("TypeError", "no implicit conversion of element into String or Regexp"); return NULL; }
   }
-  return re_compile(b->data, b->len, flags);
+  return sp_re_unfrozen(re_compile(b->data, b->len, flags));
 }
 sp_PolyArray *sp_re_scan_poly(mrb_regexp_pattern *pat, const char *str) {
   sp_re_check_subject(str);

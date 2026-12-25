@@ -542,6 +542,7 @@ typedef struct {
   TyKind ctr_join;  /* (#10930) the kind the group's join gave the slot last
                        round: a round that re-derives the slot and joins it
                        to the same kind again is no change */
+  int gets_default_proc;  /* the program writes default_proc= on this local (demr_note_default_procs) */
 } LocalVar;
 
 /* Record a binding's type. */
@@ -1987,6 +1988,8 @@ typedef struct {
 
   CextStub *cext_stubs;
   int n_cext_stubs;
+  int cext_to_int_edits;   /* 1 Rational, 2 Complex: its to_int is changed in a form no call on it follows */
+  int cext_to_int_own, cext_to_int_undef;   /* 1 Rational, 2 Complex, 4 Numeric: its body defines / undefines to_int */
   CextExtension *cext_extensions;
   int n_cext_extensions;
   int parsed_nodes;     /* the node count analyze_program starts with: a node below it is the program's own text */
@@ -2022,6 +2025,7 @@ typedef struct {
   int uses_to_hash_eq;   /* a program with to_hash that calls ==, != or eql?: Hash#== calls the operand's (row 10) */
   /* the program converts a `&` operand ahead of its call (__blk_conv): the bridge carries the #to_proc row. */
   int uses_blk_conv;
+  int chain_own_size;   /* a chain(*ops) in a program with a #size of its own */
   /* the program calls try_convert and defines #to_regexp: the bridge carries the #to_regexp row (Regexp.try_convert). */
   int uses_re_conv;
   /* cplan_capture_never_made: the names the program gives, sorted; capt_state 0 unread, 1 closed, 2 open */

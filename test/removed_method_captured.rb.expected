@@ -1,0 +1,39 @@
+5
+5
+:x
+NameError
+"undefined method 'x' for class 'Reader'"
+[NameError, :x, "undefined method 'x' for class 'Reader'"]
+3
+4
+4
+[NoMethodError, :x=, "undefined method 'x=' for an instance of Writer"]
+[NoMethodError, :x=, "undefined method 'x=' for an instance of Writer"]
+[NoMethodError, :x=, "undefined method 'x=' for an instance of Writer"]
+[NoMethodError, :x=, "undefined method 'x=' for an instance of Writer"]
+4
+1
+[NameError, :x, "undefined method 'x' for class 'Defined'"]
+[NoMethodError, :x, "undefined method 'x' for an instance of Defined"]
+1
+[NoMethodError, :x, "undefined method 'x' for an instance of Dropped"]
+[NameError, :x, "undefined method 'x' for class 'Dropped'"]
+base 3
+3
+3
+[:missing, :x=, [4]]
+4
+3
+:pre
+:inc
+[NameError, :x, "undefined method 'x' for class 'Extended'"]
+[NameError, :x, "undefined method 'x' for class 'Hidden'"]
+:again
+:ear
+:sup
+nil
+[true, "method", true]
+[true, "method", false]
+true
+false
+true

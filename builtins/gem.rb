@@ -372,8 +372,15 @@ module Gem
     end
     def self.slice_when(&blk) = all.slice_when(&blk)
 
-    attr_reader :name, :version, :gem_dir, :require_paths
+    attr_accessor :name
+    attr_reader :version, :gem_dir, :require_paths
     alias full_gem_path gem_dir
+
+    def version=(version)
+      @version = version.nil? ? nil : (version.is_a?(Version) ? version : Version.new(version))
+    end
+
+    def full_name = "#{@name}-#{@version}"
 
     def initialize(name = nil, version = nil)
       @name = name

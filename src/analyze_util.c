@@ -2400,7 +2400,7 @@ static void cn_insert_sorted(int id, int k) {
   int cur;
   if (id - first <= last - id) {
     cur = first;
-    while (cur >= 0 && cur < id) cur = g_cn_next[cur];
+    while (cur >= 0 && cur < id) { NT_WORK(); cur = g_cn_next[cur]; }
     /* insert before cur */
     int p = g_cn_prev[cur];
     g_cn_prev[id] = p; g_cn_next[id] = cur;
@@ -2409,7 +2409,7 @@ static void cn_insert_sorted(int id, int k) {
   }
   else {
     cur = last;
-    while (cur >= 0 && cur > id) cur = g_cn_prev[cur];
+    while (cur >= 0 && cur > id) { NT_WORK(); cur = g_cn_prev[cur]; }
     /* insert after cur */
     int nx = g_cn_next[cur];
     g_cn_prev[id] = cur; g_cn_next[id] = nx;
@@ -2445,12 +2445,13 @@ int an_calls_named_first(Compiler *c, const char *name) {
   }
   if (watched && g_cn_built_clean && nt->count >= g_cn_cnt &&
       (edited == NT_LOW_UNCHANGED || (edited >= 0 && g_cn_napplied == 0 && nt->nstr_swaps == 0))) {
-    if (edited >= 0) {
-      const char *nm = nt_kind(nt, edited) == NK_CallNode ? nt_str(nt, edited, "name") : NULL;
+    for (int i = 0; edited >= 0 && i < nt->nlow_ids; i++) {
+      int e = nt->low_ids[i];
+      const char *nm = nt_kind(nt, e) == NK_CallNode ? nt_str(nt, e, "name") : NULL;
       int k = nm ? cn_bucket_get(nm) : -1;
-      if (k != g_cn_bucket[edited]) {
-        cn_unlink(edited);
-        cn_insert_sorted(edited, k);
+      if (k != g_cn_bucket[e]) {
+        cn_unlink(e);
+        cn_insert_sorted(e, k);
       }
     }
     if (g_cn_napplied > 0 && (g_cn_swap_ver != nt->str_swap_ver || nt->count > g_cn_cnt))
@@ -2496,7 +2497,9 @@ int an_calls_named_first(Compiler *c, const char *name) {
     g_cn_prev = sp_xmalloc(sizeof(int) * (size_t)nn);
     g_cn_bucket = sp_xmalloc(sizeof(int) * (size_t)nn);
     for (int id = 0; id < nn; id++) g_cn_next[id] = g_cn_prev[id] = g_cn_bucket[id] = -1;
-    for (int id = comp_kind_first(c, NK_CallNode); id >= 0; id = comp_kind_next(c, id)) cn_add(nt, id);
+    int ncall = 0;
+    const int *calls = nt_nodes_of_kind(nt, NK_CallNode, &ncall);
+    for (int i = 0; i < ncall; i++) cn_add(nt, calls[i]);
     g_cn_nt = nt; g_cn_ver = nt->version; g_cn_swap_ver = nt->str_swap_ver;
     g_cn_cnt = nt->count; g_cn_built_clean = nt->nstr_swaps == 0; g_cn_napplied = 0;
     nt_low_watch((NodeTable *)nt);
@@ -8443,7 +8446,11 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     if (ss && ss->is_cmethod && ss->class_id >= 0) { k = ss->class_id, side = 1; goto found; }
   }
   TyKind rt = infer_type(c, recv);
-  if (ty_is_object(rt)) { k = ty_object_class(rt); goto found; }
+  if (ty_is_object(rt)) {
+    k = ty_object_class(rt);
+    if (cplan_missing_method(c, node, k)) return -1;
+    goto found;
+  }
   /* (a boxed value's capture behind its instance_of? test: the class's method_missing wrapper,
      desugar_missing_method_obj) */
   if (rt == TY_POLY && nt_int(nt, node, "mm_target", 0) > 0) {
@@ -10760,7 +10767,7 @@ int respond_to_literal_shape(const NodeTable *nt, int id) {
   const int *av = nt_kind(nt, id) == NK_CallNode && is_respond_to_name(nt_str(nt, id, "name")) &&
                   (blk < 0 || nt_kind(nt, blk) == NK_BlockNode) ? call_args(nt, id, &ac) : NULL;
   NodeKind ak = ac == 2 ? nt_kind(nt, av[1]) : NK_FalseNode;
-  return av && (ac == 1 || ac == 2) && nt_kind(nt, av[0]) == NK_SymbolNode && (ak == NK_TrueNode || ak == NK_FalseNode);
+  return av && (ac == 1 || ac == 2) && (nt_kind(nt, av[0]) == NK_SymbolNode || nt_kind(nt, av[0]) == NK_StringNode) && (ak == NK_TrueNode || ak == NK_FalseNode);
 }
 /* See analyze_internal.h. */
 int respond_to_cells_shape(const NodeTable *nt, int id) {
@@ -13657,6 +13664,13 @@ static int dedit_vis_values(Compiler *c, int v) {
 /* See analyze.h. */
 int dedit_vis_any(Compiler *c) {
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (dedit_edit_call(c, id) == DEDIT_VIS) return 1;
+  return 0;
+}
+int dedit_undef_any(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
+    int kind = dedit_edit_call(c, id);
+    if (kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) return 1;
+  }
   return 0;
 }
 int dedit_edit_used(Compiler *c) {

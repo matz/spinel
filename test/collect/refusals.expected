@@ -2154,6 +2154,30 @@ spinel: 1 refusal, nothing written
 == test/reject/class_method_super_into_reflection_builtin.rb [promote] rc=1
 spinel: test/reject/class_method_super_into_reflection_builtin.rb:6: super from class method `instance_methods` into the builtin Module#instance_methods is not supported: the class's list is not known ahead of time
 spinel: 1 refusal, nothing written
+== test/reject/class_new_bad_mixin_attr_ahead.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_attr_ahead.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_attr_ahead.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_attr_ahead.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_block_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_block_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_block_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_block_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_list_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_list_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_list_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_list_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_module_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_module_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_module_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_module_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_range_arg.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_range_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_range_arg.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_range_arg.rb:2: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_superclass_alias.rb [default] rc=1
+spinel: test/reject/class_new_bad_mixin_superclass_alias.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/class_new_bad_mixin_superclass_alias.rb [promote] rc=1
+spinel: test/reject/class_new_bad_mixin_superclass_alias.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/class_new_basicsocket_builder.rb [default] rc=1
 spinel: test/reject/class_new_basicsocket_builder.rb:4: class Socket < BasicSocket: subclassing BasicSocket is not supported yet (a subclass would answer differently from CRuby); wrap a BasicSocket in an instance variable instead
 == test/reject/class_new_basicsocket_builder.rb [promote] rc=1
@@ -3948,6 +3972,10 @@ spinel: 1 refusal, nothing written
 == test/reject/method_of_package_native_func.rb [promote] rc=1
 spinel: test/reject/method_of_package_native_func.rb:17: Hasher.method(:hexdigest) is not supported: a Method object of a package's native function has no compiled function to bind. Call Hasher.hexdigest directly, or wrap it in a lambda
 spinel: 1 refusal, nothing written
+== test/reject/mixin_bad_argument_behind_unknown.rb [default] rc=1
+spinel: test/reject/mixin_bad_argument_behind_unknown.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/mixin_bad_argument_behind_unknown.rb [promote] rc=1
+spinel: test/reject/mixin_bad_argument_behind_unknown.rb:3: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/mixin_block_extend_run.rb [default] rc=1
 spinel: test/reject/mixin_block_extend_run.rb:10: extend in a block given to a method of the class; write it as a statement of the class body (see docs/limitations.md)
 == test/reject/mixin_block_extend_run.rb [promote] rc=1

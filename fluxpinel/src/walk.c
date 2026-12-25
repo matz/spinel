@@ -86,26 +86,16 @@ static int fx_line(const pm_node_t *n) {
 }
 
 static void fx_unsupported(const pm_node_t *n, const char *what) {
-  if (fx_gap_raises)
-    sp_raise_cls("NotImplementedError",
-                 sp_sprintf("fluxpinel: unsupported %s (%s)", what, pm_node_type_to_str(PM_NODE_TYPE(n))));
-  fprintf(stderr, "fluxpinel: %s:%d: unsupported %s (%s)\n", fx_source_of(n)->path, fx_line(n), what,
-          pm_node_type_to_str(PM_NODE_TYPE(n)));
-  exit(2);
+  sp_raise_cls("NotImplementedError",
+               sp_sprintf("fluxpinel: unsupported %s (%s)", what, pm_node_type_to_str(PM_NODE_TYPE(n))));
 }
 
 /* A semantics that Fluxpinel does not model yet, met at run time with no node
-   at hand. It stops as fx_unsupported does, so the oracle counts the
-   test as a gap of Fluxpinel, not as a wrong answer. With a session of a
-   user (fx_gap_raises), both raise NotImplementedError. */
+   at hand. It raises NotImplementedError as fx_unsupported does, which the
+   program can rescue. The oracle reads the message of one that ends the
+   program, and counts the test as a gap of Fluxpinel. */
 static void fx_gap(const char *what) {
-  if (fx_gap_raises) sp_raise_cls("NotImplementedError", sp_sprintf("fluxpinel: unsupported %s", what));
-  fprintf(stderr, "fluxpinel: %s: unsupported %s (runtime)\n", L.path, what);
-  /* a gap can come on a green thread: end at once, without the exit
-     handlers of the runtime, which expect the main thread */
-  fflush(stdout);
-  fflush(stderr);
-  _exit(2);
+  sp_raise_cls("NotImplementedError", sp_sprintf("fluxpinel: unsupported %s", what));
 }
 
 /* The Symbol of each constant id of L.pool, plus 1 (0: not interned yet).
@@ -1942,7 +1932,7 @@ static int fx_call_cached(FxFrame *f, const pm_call_node_t *c, FxCallCache *cc, 
    it; "(eval)" for a frame with no call yet. */
 static const char *fx_eval_source_name(const FxFrame *f) {
   const pm_node_t *at = f->fs->tr[f->depth].at;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 
@@ -1951,7 +1941,7 @@ static const char *fx_eval_source_name(const FxFrame *f) {
 static const char *fx_eval_source_name_top(void) {
   FxFrameStack *s = fx_fs();
   const pm_node_t *at = s->depth > 0 ? s->tr[s->depth - 1].at : NULL;
-  if (!at) return "(eval)";
+  if (!at) return SPL("(eval)");
   return sp_sprintf("(eval at %s:%d)", fx_source_of(at)->path, fx_line(at));
 }
 
@@ -4176,10 +4166,11 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
   } else if (scope == L.object) {
     k = fx_builtin_in(scope, name);   /* reopen a builtin class */
     if (!k && !fx_fill && fx_unknown_builtin(cname)) fx_gap(sp_sprintf("reopening of the builtin %s", cname));
-  } else if (fx_kernel_cls(scope->cls_id)) {
-    /* A class of the kernel nested in another one is no constant of
-       scope: the kernel names it by its full name, as a read of the
-       constant finds it (fx_const_read). The body reopens that class. */
+  } else if (scope->cls_id < 0 || fx_kernel_cls(scope->cls_id)) {
+    /* A builtin class nested in another one (Process::Status), or a class
+       of the kernel, is no constant of scope: it is found by its full name,
+       as a read of the constant finds it (fx_const_read). The body reopens
+       that class. */
     k = fx_builtin_in(scope, name);
   }
   /* (a builtin reopened with the other keyword: `class Math`, `module String`) */
@@ -4190,20 +4181,18 @@ static sp_RbVal fx_class_def(FxFrame *f, const pm_node_t *path, const pm_node_t 
      kernel names a nested class by its full name. */
   if (fx_fill && !k && scope != L.object) k = fx_builtin(sp_sprintf("%s::%s", scope->name, cname));
   if (fx_fill && (!k || !fx_kernel_cls(k->cls_id))) return sp_box_nil();
+  /* the superclass is evaluated for a class that is there as well; one that does not match is not refused then */
+  FxClass *super = is_module ? NULL : L.object;
+  if (super_node && !is_module && (!fx_fill || !k)) {
+    sp_RbVal sv = fx_eval(f, super_node);
+    if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+    super = fx_class_value(sv);
+    if (!super || super->is_module)
+      sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
+                                           super ? "Module" : fx_class_of(sv)->name));
+  }
   if (!k) {
-    FxClass *super = NULL;
-    if (!is_module) {
-      super = L.object;
-      if (super_node) {
-        sp_RbVal sv = fx_eval(f, super_node);
-        if (L.ctl != FX_CTL_NONE) return sp_box_nil();
-        super = fx_class_value(sv);
-        if (!super || super->is_module)
-          sp_raise_cls("TypeError", sp_sprintf("superclass must be an instance of Class (given an instance of %s)",
-                                               super ? "Module" : fx_class_of(sv)->name));
-        fx_check_super(super);
-      }
-    }
+    if (super_node && !is_module) fx_check_super(super);
     const char *full = scope == L.object ? cname : sp_sprintf("%s::%s", scope->name, cname);
     k = fx_class_new(fx_name_dup(full), is_module, super, scope);
     fx_const_set(scope, name, fx_class_box(k));
@@ -4908,7 +4897,18 @@ static sp_RbVal fx_begin(FxFrame *f, const pm_begin_node_t *b) {
   } else {
     FX_TRY_LANDED(depth);
     if (sp_unwind_kind != SP_UNWIND_NONE) {
+      /* the throw waits while the clause runs, which can catch, throw, rescue
+         and switch threads itself; a jump out of the clause replaces it */
+      const int kind = sp_unwind_kind, target = sp_unwind_target, exc_top = sp_unwind_exc_top;
+      __typeof__(sp_unwind_home) const home = sp_unwind_home;
+      sp_unwind_kind = SP_UNWIND_NONE;
+      L.ctl = FX_CTL_NONE;
       fx_eval_stmts(f, b->ensure_clause->statements);
+      if (L.ctl != FX_CTL_NONE) return sp_box_nil();
+      sp_unwind_kind = kind;
+      sp_unwind_target = target;
+      sp_unwind_exc_top = exc_top;
+      sp_unwind_home = home;
       sp_unwind_resume();
     }
     c = fx_caught();

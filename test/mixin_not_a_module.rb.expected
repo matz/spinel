@@ -1,0 +1,28 @@
+body
+wrong argument type Integer (expected Module)
+wrong argument type nil (expected Module)
+wrong argument type String (expected Module)
+wrong argument type Integer (expected Module)
+wrong argument type Class (expected Module)
+wrong argument type Float (expected Module)
+wrong argument type Integer (expected Module)
+wrong argument type Integer (expected Module)
+wrong argument type Symbol (expected Module)
+wrong argument type Integer (expected Module)
+false
+wrong argument type Class (expected Module)
+uninitialized constant B3::Missing
+TypeError: wrong argument type Integer (expected Module)
+TypeError: wrong argument type Class (expected Module)
+TypeError: wrong argument type Integer (expected Module)
+wrong argument type Integer (expected Module)
+nil
+rescued: wrong argument type Integer (expected Module)
+1
+nil
+:c
+set again
+:late
+:late
+:late
+undefined method 'prepend' for main

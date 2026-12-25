@@ -68,8 +68,11 @@ typedef struct sp_Fiber{sp_fiber_ctx ctx;sp_fiber_ctx caller_ctx;char*stack;size
      same thread runs it, else in those of the fiber that first enters it,
      as two threads do not share one slot. */
   void *re_slot;
+  void *tls;                        /* Thread.current[:x] in this fiber; a thread's home fiber uses the thread's */
   struct sp_Fiber *re_owner;
   unsigned char re_shared;
+  struct sp_Fiber *slots_in;             /* the fiber whose tls it uses, set at each entry: itself, or that of its resumer for a walk; NULL for the thread's */
+  unsigned char walk;               /* an Enumerator's: a walk (each, map, find) runs in the slots of its caller, and #next in its own */
 #ifdef SP_TSAN
   void *tsan_fiber;                 /* __tsan fiber handle for this coroutine */
   struct sp_Fiber *caller_fiber;    /* who switched into us (the swap-out target) */
@@ -112,6 +115,7 @@ sp_Fiber *sp_Fiber_new(void (*body)(sp_Fiber *));
 static inline unsigned long long sp_fiber_current_uid(void) { return sp_fiber_current ? sp_fiber_current->uid : 0; }
 sp_RbVal sp_Fiber_resume(sp_Fiber *f, sp_RbVal val);
 sp_RbVal sp_Fiber_yield(sp_RbVal val);
+void sp_thread_slots_publish(sp_Fiber *f);   /* lib/sp_sched.c */
 unsigned sp_thread_owner_id(void);   /* lib/sp_sched.c */
 unsigned sp_thread_cur_id(void);     /* lib/sp_sched.c */
 sp_Fiber *sp_thread_main_fiber(void);   /* lib/sp_sched.c */

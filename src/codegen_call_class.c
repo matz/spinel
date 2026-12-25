@@ -7142,6 +7142,31 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       emit_class_frozen_call(c, id, recv, -1, is_freeze_name(name), b);
       return 1;
     }
+    /* `k.const_defined?(:NAME, false)` on a class held in a value: the classes whose own constant it is */
+    if (sp_streq(name, "const_defined?") && argc == 2 && nt_kind(nt, argv[1]) == NK_FalseNode &&
+        nt_kind(nt, argv[0]) == NK_SymbolNode && !nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+        nt_kind(nt, recv) != NK_SelfNode && view_class_is(c, recv, ELAB_GAIN_CONSTS) < 0 &&
+        class_recv_user_cmethod(c, id, recv, name) < 0) {
+      const char *own0 = nt_str(nt, argv[0], "value");
+      if (own0 && !const_name_is_wrong(own0) && !strstr(own0, "::")) {
+        int tc = ++g_tmp, obj = comp_core_class(c, CORE_OBJECT);
+        char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
+        class_value_key(c, -1, tcn, key, sizeof key);
+        buf_printf(b, "({ sp_Class _t%d = ", tc); emit_expr(c, recv, b);
+        buf_puts(b, "; (0");
+        for (int k = 0; k < c->nclasses; k++) {
+          if (k == obj || !const_defined_own(c, k, own0)) continue;
+          ConstDefinedPresence cdp = const_defined_presence(c, k, own0, 1);
+          if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+          else buf_printf(b, " || %s == %d", key, k);
+          const_defined_presence_free(&cdp);
+        }
+        if (const_defined_own(c, CG_OBJECT, own0))
+          buf_printf(b, " || %s == %d", key, builtin_class_id("Object"));
+        buf_puts(b, "); })");
+        return 1;
+      }
+    }
     /* const_defined?(:NAME) with a literal name answers at compile time from
        the (flat) constant and class tables -- constants carry no class
        qualifier in the registry, so this is the same namespace a read
@@ -7657,6 +7682,16 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
       int *arm_k9 = NULL, *arm_mi9 = NULL;
       unsigned low9 = 0;
       int narm9 = ncand9 > 0 || nwrong9 > 0 ? cplan_cls_value_arms(c, id, name, argc, &arm_k9, &arm_mi9, &low9) : 0;
+      /* (an entry no reached call takes is not compiled: no value here is of its class, and an arm would name a
+         function that is not there) */
+      int kept9 = 0;
+      for (int i = 0; i < narm9; i++) {
+        if (c->scopes[arm_mi9[i]].entry != ENTRY_NONE && !comp_scope_may_run(c, arm_mi9[i]) &&
+            cplan_cls_arm_takes(c, id, arm_mi9[i], argc, splat9)) continue;
+        arm_k9[kept9] = arm_k9[i];
+        arm_mi9[kept9++] = arm_mi9[i];
+      }
+      narm9 = kept9;
       if (ncand9 > 0 || nwrong9 > 0) {
         /* Every candidate must accept exactly this call's positional args (no
            block/yield). Different candidates may declare different param
@@ -7750,6 +7785,8 @@ int emit_call_class_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
             int k = arm_k9[ai9], kmi = arm_mi9[ai9];
             /* (a module no value in the program holds: its method is pruned) */
             if (!c->scopes[kmi].reachable) continue;
+            /* (nor an include's copy no call reaches) */
+            if (comp_name_is_shadow_copy(c, c->scopes[kmi].name, SHADOW_INC) && !comp_scope_may_run(c, kmi)) continue;
             int rarm9 = emit_reopen_arm_test(c, kmi, name, rcls9, rraise9, b);
             if (!rarm9) buf_printf(b, " case %d: ", k);
             rdef9 |= rarm9 == 1;
@@ -8886,7 +8923,7 @@ int emit_call_reopen_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
     /* NilClass methods on a receiver known to be nil, and Numeric's on an
        Integer / Float receiver whose own reopen (above) did not answer (the
        inference twin has typed it) */
-    if (rt == TY_NIL || rt == TY_INT || rt == TY_FLOAT || rt == TY_BIGINT) {
+    if (rt == TY_NIL || cplan_numeric_reach(c, id, rt, name)) {
       int rc_ci = comp_core_class(c, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC);
       int rc_mi = cplan_core_method(c, id, rt == TY_NIL ? CORE_NILCLASS : CORE_NUMERIC, name);
       if (rc_mi >= 0) return emit_root_reopen_call(c, id, b, nt, recv, rc_ci, rc_mi);

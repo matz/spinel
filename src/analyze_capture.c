@@ -331,6 +331,8 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
     CplanIOBlock io = cplan_io_block(c, id, name);
     if (io.present) return io.takes;
   }
+  int xpf;
+  if (cplan_exc_block_arms(c, id, rt, name, &xpf)) return 1;
   int own = core_of_type(rt), oci = own >= 0 ? comp_core_class(c, own) : -1;
   int omi = oci >= 0 ? call_target(c, id, oci, name, 0, NULL) : -1;
   if (omi >= 0 && core_reopen_calls_proc_form(own)) return a_scope_takes_block(&c->scopes[omi]);
@@ -345,7 +347,7 @@ static int a_reopen_yielder_takes_block(Compiler *c, int id, TyKind rt, const ch
   int cores[2], n = 0;
   if (ty_is_hash(rt)) cores[n++] = CORE_HASH;
   else if (rt == TY_NIL) cores[n++] = CORE_NILCLASS;
-  else if (ty_is_numeric(rt)) cores[n++] = CORE_NUMERIC;
+  else if (cplan_numeric_reach(c, id, rt, name)) cores[n++] = CORE_NUMERIC;
   else if (ty_is_array(rt)) cores[n++] = CORE_ARRAY;
   /* (Object's only for a name the builtin itself has no method of: the
      builtin arms take `[x].each { }` ahead of the fallback) */
@@ -473,7 +475,9 @@ int a_block_is_lifted(Compiler *c, int id) {
     int blk = nt_ref(nt, id, "block"), s = c->nscope[id], to[VER_MAX_ARMS], lifted = 0;
     if (nt_kind(nt, blk) != NK_BlockNode || s < 0 || s >= c->nscopes || c->scopes[s].class_id < 0) return 0;
     /* (any method the super may run: cplan_super_runs) */
-    for (int k = 0, n = cplan_super_runs(c, &c->scopes[s], to); k < n; k++)
+    int n = cplan_super_runs(c, &c->scopes[s], to);
+    if (!n) return cplan_exc_super_takes_block(c, &c->scopes[s]);
+    for (int k = 0; k < n; k++)
       lifted |= c->scopes[to[k]].blk_param && c->scopes[to[k]].blk_param[0] && !c->scopes[to[k]].yields;
     return lifted;
   }
@@ -1157,7 +1161,9 @@ int a_block_forwarded_to_proc(Compiler *c, int id) {
     Scope *s = comp_scope_of(c, id);
     if (!s || !s->is_proc_form || s->class_id < 0 || !s->name) return 0;
     int tmi = cplan_super_target(c, id, s, NULL);
-    return tmi >= 0 && c->scopes[tmi].is_proc_form;
+    /* (a reopened builtin exception's yielding method is called through its clone too) */
+    return tmi >= 0 && (c->scopes[tmi].is_proc_form ||
+                        (c->scopes[tmi].yields && c->scopes[tmi].class_id >= 0 && class_is_exc_reopen(c, c->scopes[tmi].class_id)));
   }
   if (k != NK_CallNode) return 0;
   int blk = nt_ref(nt, id, "block");

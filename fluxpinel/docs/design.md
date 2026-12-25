@@ -2056,7 +2056,7 @@ Fluxpinel gives walker classes their own object kind (`src/object.c`):
   a node see the refinement, as in CRuby. `Symbol#to_proc` does not. A
   refinement is a Class, not a Refinement; `Module#refinements` and
   `import_methods` are not defined.
-- **Gaps.** A semantics that Fluxpinel does not model stops the program as an
+- **Gaps.** A semantics that Fluxpinel does not model raises as an
   unsupported node does (`fx_gap`): an instance of a subclass of a
   builtin class other than Object, Exception, Struct, Data, Array, Hash
   and Numeric, an ivar on a builtin value that the runtime keeps no
@@ -2493,11 +2493,11 @@ Classes beyond the table above: `fx_only` (spinel refuses the program,
 Fluxpinel gives the CRuby answer), `fx_unsupported`, `fx_missing` and
 `fx_crash`.
 
-A syntax or a call that Fluxpinel does not have stops the program with
-status 2 (`fx_unsupported`, `fx_gap`), which the oracle reads. A process
-with a session of a user is different: `--irb`, `--irb-port` and
-`Fluxpinel::Session` make both raise `NotImplementedError`. A line of the
-session then shows the error, and the program runs on.
+A syntax or a call that Fluxpinel does not have raises
+`NotImplementedError` (`fx_unsupported`, `fx_gap`), which the program can
+rescue. An uncaught one ends the program with status 1, and the oracle
+reads its message. A line of a session shows the error, and the program
+runs on.
 
 Most of the time of the oracle goes to the compile of each test by spinel
 and the C compiler. `make agree` and `make regress` skip this part:

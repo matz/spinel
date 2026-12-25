@@ -6037,6 +6037,7 @@ static void cg_armfn_add(int arm0, int narm, int def, const char *miss, const ch
   g_cg_armfn[g_cg_narmfn++] = (CgArmFn){ arm0, narm, def, sp_xstrdup(miss), strndup(f + 2, (size_t)(e - f - 2)) };
 }
 
+int g_cget_cls = -1;
 static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   int narm = 0; const int *arms = nt_arr(nt, id, "dyn_cget_arms", &narm);
@@ -6137,9 +6138,12 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
   if (rvk == NK_SelfNode && rk >= 0 && repr_as_ty(c, recv) == TY_CLASS) emit_expr(c, recv, &sv);
   /* (a Class value too: the miss names the class it holds) */
   else if (kval) buf_printf(&sv, "_k%d", kv);
+  /* (arms that calls on other classes share: the messages name the class of this one) */
+  int plain = !sv.p && cm <= 0 && rk >= 0 && nt_int(nt, id, "dyn_cg_plain", 0) > 0;
+  if (plain && !def) buf_printf(&sv, "((sp_Class){%d})", rk);
   int ts = -1;
   if (sv.p) { ts = ++g_tmp; buf_printf(b, "sp_Class _t%d = %s; ", ts, sv.p); }
-  const char *memo = sv.p ? "\001self" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
+  const char *memo = sv.p ? "\001self" : plain ? "\004" : rvk == NK_SelfNode ? NULL : (rnm ? rnm : "");
   /* NameError#name of the "wrong constant name" miss is the argument: the
      Symbol or the String it is (none for a name typed only at run time);
      the arms' function is shared only between sites that stage it alike */
@@ -6178,8 +6182,10 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     Buf pre = {0, 0, 0}, body = {0, 0, 0};
     ArmProbe ap; arm_probe_begin(c, &ap, &pre);
     volatile int ok;
+    g_cget_cls = plain ? ts : -1;
     if (setjmp(g_unsup.recover) == 0) { emit_expr(c, arm, &body); ok = 1; }
     else { ok = 0; arm_probe_dropped(&ap); }
+    g_cget_cls = -1;
     arm_probe_end(c, &ap, ok);
     if (ok) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");

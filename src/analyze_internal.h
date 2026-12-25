@@ -213,6 +213,7 @@ int desugar_instance_method_mixins(Compiler *c);
 int desugar_self_extend_stmts(Compiler *c);
 int desugar_builtin_reopen_self_cmethods(Compiler *c);
 const char *class_ruby_name(Compiler *c, int ci); /* codegen.c */
+const char *class_builtin_superclass_name(Compiler *c, int i);   /* codegen.c */
 int builtin_object_method_known(const char *m);
 int core_method_name(const char *n);   /* analyze_desugar.c: a core class's public method */
 int object_public_method_name(const char *n); /* analyze_desugar.c: one of Object's public instance methods */

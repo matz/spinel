@@ -3976,6 +3976,12 @@ DESUGAR_REGISTER_REOPENS_LIMIT ?= 2.27
 # asked for every name of every class; 2.40x where a class is asked only
 # for the names its chain may answer (#14182). The limit sits between them.
 REFL_METHOD_TABLE_LIMIT ?= 3.0
+# N classes without constants, each asked by const_get and const_defined?
+# with a computed name (test/scale/const_get_classes.sh), compiled to C at
+# N=100: the whole compile's counted work over that of the same calls on one
+# class. 7.73x where each class's calls had arms of their own, 1.00x where
+# the classes share one set.
+CONST_GET_CLASSES_LIMIT ?= 1.3
 # K layers of two class methods calling both of the next layer bare, the
 # last calling the first (test/scale/cmethod_cycles.sh), compiled to C at
 # K=20 and K=40: the whole compile's counted work, 1.98x where each group
@@ -4430,6 +4436,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	lkb=$$(sws desugar_missing_method_calls -c -o "$$tmp/lk8.c" "$$tmp/lk8.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	drga=$$(sws an_desugar_register -c -o "$$tmp/lk4.c" "$$tmp/lk4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	drgb=$$(sws an_desugar_register -c -o "$$tmp/lk8.c" "$$tmp/lk8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen const_get_classes "100 one" cgo.rb; gen const_get_classes 100 cgk.rb; \
+	cgo=$$(sw -c -o "$$tmp/cgo.c" "$$tmp/cgo.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	cgk=$$(sw -c -o "$$tmp/cgk.c" "$$tmp/cgk.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen refl_method_table 200 rt2.rb; gen refl_method_table 400 rt4.rb; \
 	rta=$$(sws cg_refl_method_defined -c -o "$$tmp/rt2.c" "$$tmp/rt2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	rtb=$$(sws cg_refl_method_defined -c -o "$$tmp/rt4.c" "$$tmp/rt4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4714,6 +4723,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$rta" -v b="$$rtb" -v lim="$(REFL_METHOD_TABLE_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: method_defined? table work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (emit_refl_method_defined asked every class for every name of the table: see md_chain_class)"; exit 1; }; \
+	awk -v a="$$cgo" -v b="$$cgk" -v lim="$(CONST_GET_CLASSES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: computed const_get work on N classes is %.2fx that on one class (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (computed const_get calls on classes without constants had arms of their own: see cg_plain)"; exit 1; }; \
 	awk -v a="$$maa" -v b="$$mab" -v lim="$(MUTATOR_ARG_METHODS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: mutator receiver rebind work at 2x the classes of one body is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \

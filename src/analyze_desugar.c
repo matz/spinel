@@ -5965,15 +5965,71 @@ static void cg_cands_free(CgCands *cs) {
    class method is keyed apart (SELF): it reaches the constants of the
    classes below its own too, and its arms read `self` in a class method of
    the same class, which every such site, and every copy specialization made
-   of one, has. */
-typedef struct { const char *nm; int rk, vis, self, recv, bi; int *arms; int narm; } CgShared;
+   of one, has. The classes and modules whose own lookup holds no constant of the
+   program (cg_plain) are one key, CG_PLAIN: each reaches the top-level
+   constants alone, so K classes asked by K calls have one set. Such calls are
+   marked (dyn_cg_plain: the class the arms name, plus one), and codegen hands
+   the arms the class for their messages. */
+enum { CG_PLAIN = -1000000 };
+typedef struct { const char *nm; int rk, vis, self, recv, bi; int *arms; int narm, id, cls; } CgShared;
 typedef struct { CgShared *v; int n, cap; } CgShares;
+
+/* What cg_plain asks, once for the pass: which classes hold a constant of the
+   program themselves, and whether something may give a class one, or answer
+   for one, that the table of the candidates doesn't show (off). */
+typedef struct { unsigned char *holds; int off; } CgPlain;
+static void cg_plain_init(Compiler *c, const CgCands *cs, int n0, CgPlain *p) {
+  p->holds = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  p->off = 0;
+  for (int i = 0; i < cs->n && !p->off; i++) {
+    if (cs->v[i].path) continue;
+    for (int j = 0; j < cs->v[i].nown; j++) {
+      int o = cs->v[i].own[j];
+      if (o >= 0 && o < c->nclasses) p->holds[o] = 1;
+      else if (o != -1) p->off = 1;
+    }
+  }
+  for (int s = 0; s < c->nscopes && !p->off; s++) p->off = c->scopes[s].name && sp_streq(c->scopes[s].name, "const_missing");
+  static const char *const edits[] = { "const_set", "remove_const", "autoload", NULL };
+  int *calls, n = p->off ? 0 : an_calls_named_any(c, edits, n0, &calls);
+  /* (a computed send's own arm of one argument sets none) */
+  for (int i = 0; i < n && !p->off; i++) {
+    int ac = 0;
+    nt_call_args(c->nt, calls[i], &ac);
+    p->off = !nt_int(c->nt, calls[i], "dyn_arm", 0) || ac > 1;
+  }
+  if (n > 0) free(calls);
+}
+static int cg_plain_chain(Compiler *c, const CgPlain *p, int k, int depth) {
+  int oc = comp_core_class(c, CORE_OBJECT);
+  for (int n = 0; k >= 0 && k != oc; k = c->classes[k].parent, n++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (n >= 64 || depth >= 16 || p->holds[k] || ci->is_builtin_const || ci->is_native_class ||
+        class_builtin_superclass_name(c, k)) return 0;
+    for (int i = 0; i < ci->nincluded_mods; i++) if (!cg_plain_chain(c, p, ci->included_mods[i], depth + 1)) return 0;
+    for (int i = 0; i < ci->nprepended_mods; i++) if (!cg_plain_chain(c, p, ci->prepended_mods[i], depth + 1)) return 0;
+    /* (an include that may not run is in the record alone) */
+    int nmx = 0;
+    const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+    for (int i = 0; i < nmx; i++) {
+      if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
+      int m = elab_mixin_module(c, &mx[i]);
+      if (m < 0 || !cg_plain_chain(c, p, m, depth + 1)) return 0;
+    }
+  }
+  return 1;
+}
+/* Does class or module k's lookup reach the top-level constants alone? */
+static int cg_plain(Compiler *c, const CgPlain *p, int k) {
+  return !p->off && k >= 0 && k < c->nclasses && class_ruby_name(c, k) && !class_below_object(c, k) &&
+         k != comp_core_class(c, CORE_OBJECT) && cg_plain_chain(c, p, k, 0);
+}
 
 /* The key of call ID on RECV when its arms can be shared, else 0: a constant
    receiver whose class is known here, or `self` in a class method (not a
    module_function's, whose self is an includer's object too), and no
    argument past the name. */
-static int cg_share_key(Compiler *c, int id, int recv, int nrest, const char *nm, CgShared *key) {
+static int cg_share_key(Compiler *c, const CgPlain *pl, int id, int recv, int nrest, const char *nm, CgShared *key) {
   NodeKind rvk = nt_kind(c->nt, recv);
   if (nrest != 0) return 0;
   int self = rvk == NK_SelfNode;
@@ -5988,7 +6044,7 @@ static int cg_share_key(Compiler *c, int id, int recv, int nrest, const char *nm
      `Object` in the program's own files, as the const_get branch below
      requires), so it shares its arms with such calls alone */
   int bi = rvk == NK_ConstantReadNode && nt_file_tier(c->nt, (int)nt_int(c->nt, id, "node_file", -1)) == SP_LIB_NONE;
-  *key = (CgShared){ nm, rk, nt_ignore_visibility(c->nt, id) ? 1 : 0, self, recv, bi, NULL, 0 };
+  *key = (CgShared){ nm, !self && cg_plain(c, pl, rk) ? CG_PLAIN : rk, nt_ignore_visibility(c->nt, id) ? 1 : 0, self, recv, bi, NULL, 0, id, rk };
   return 1;
 }
 
@@ -6186,7 +6242,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (!nm || nt_ref(nt, id, "receiver") < 0) continue;
     const char *stash = dyn_const_arms_stash(nm, user_get, user_def);
     if (!stash) continue;
-    { int dn = 0; nt_arr(nt, id, stash, &dn); if (dn > 0) continue; }
+    { int dn = 0; nt_arr(nt, id, stash, &dn); if (dn > 0 && !nt_int(nt, id, "dyn_cg_plain", 0)) continue; }
     int a = nt_ref(nt, id, "arguments"); if (a < 0) continue;
     int ac = 0; const int *av = nt_arr(nt, a, "arguments", &ac);
     if (ac < 1 || !av) continue;
@@ -6197,6 +6253,8 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   if (!any) { free(calls); return 0; }
   CgCands cs = {0};
   cg_cands_collect(c, n0, &cs);
+  CgPlain pl;
+  cg_plain_init(c, &cs, n0, &pl);
   CgShares sh = {0};
   char **cand = NULL;
   int *bstart = NULL, *bk = NULL;
@@ -6219,9 +6277,17 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     if (argc < 1 || !argv) continue;
     int nrest = argc - 1;
     CgShared key;
-    int shareable = cg_share_key(c, id, recv, nrest, nm, &key);
+    int shareable = cg_share_key(c, &pl, id, recv, nrest, nm, &key);
     /* a call given its arms in an earlier round offers them to the others */
     { int dn = 0; const int *da = nt_arr(nt, id, stash, &dn);
+      int of = (int)nt_int(nt, id, "dyn_cg_plain", 0) - 1;
+      /* (a class that has got a constant since then has arms of its own again) */
+      if (dn > 0 && of >= 0 && !(shareable && key.rk == CG_PLAIN && cg_plain(c, &pl, of))) {
+        nt_node_set_int(nt, id, "dyn_cg_plain", 0);
+        dn = 0;
+        changed = 1;
+      }
+      if (of >= 0) key.cls = of;
       if (dn > 0) { if (shareable) cg_share_add(&sh, &key, da, dn); continue; } }
     NodeKind k0 = nt_kind(nt, argv[0]);
     if (nt_is_str_or_sym_kind(k0)) continue;
@@ -6250,6 +6316,10 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
     CgShared *got = shareable ? cg_share_find(&sh, &key) : NULL;
     if (got) {
       nt_node_set_arr(nt, id, stash, got->arms, got->narm);
+      if (key.rk == CG_PLAIN && key.cls != got->cls) {
+        nt_node_set_int(nt, got->id, "dyn_cg_plain", got->cls + 1);
+        nt_node_set_int(nt, id, "dyn_cg_plain", got->cls + 1);
+      }
       changed = 1;
       continue;
     }
@@ -6411,6 +6481,7 @@ int desugar_dynamic_const_get_arms(Compiler *c) {
   free(cand);
   free(bstart); free(bk); free(atrk);
   for (int i = 0; i < sh.n; i++) free(sh.v[i].arms);
+  free(pl.holds);
   free(sh.v);
   cg_cands_free(&cs);
   free(calls);

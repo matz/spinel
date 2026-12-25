@@ -75650,6 +75650,7 @@ static int bvw_find(const NodeTable *nt, int n, int par, int *wpar, int depth) {
 /* So is one in the body of a reopened builtin module (`module Comparable; begin def m = 1 end; end`), whose
    defs the classes mixing it in take from the body's statements. */
 static int plain_begin_unwrap(NodeTable *nt, int body);
+static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_last);
 static int plain_begin_unwrap_decls(NodeTable *nt, int body, int dropped);
 static int sclass_cond_includes_out(NodeTable *nt, int body, int dropped);
 /* A call with no receiver (or `self.`) in a `class << self` body is made on the singleton class, which has Module's,
@@ -76205,6 +76206,8 @@ int desugar_sclass_plain_begin(Compiler *c) {
     if (is_mixin_hook_def_name(nt_str(nt, d, "name")))
       for (int g = 0; g < 16 && hook_paren_recv_hoist(nt, d); g++) changed = 1;
   NT_FOREACH_KIND(nt, NK_SingletonClassNode, d) changed |= plain_begin_unwrap(nt, nt_ref(nt, d, "body"));
+  /* (a begin whose ensure does nothing at the top level, `begin; module Enumerable; ...; end; ensure; nil; end`) */
+  NT_FOREACH_KIND(nt, NK_ProgramNode, d) changed |= plain_begin_unwrap_ex(nt, nt_ref(nt, d, "statements"), 2, 0);
   /* (a class's or a module's too, `begin attr_reader :label end`, whose statements declare as bare ones do; a begin
      last in the body only where nothing reads the definition's value (an_node_dropped): the body's value is the
      begin's) */
@@ -76403,8 +76406,32 @@ static int pbu_has_mixin(const NodeTable *nt, int n) {
   { int ch; for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); ) if (pbu_has_mixin(nt, ch)) return 1; }
   return 0;
 }
+/* Is begin st's ensure clause one that does nothing, `ensure nil` or one of literals alone (an empty one too), around
+   definitions alone? Then the begin runs as its statements do: the clause neither changes the value nor stops a
+   raise or a jump. */
+static int pbu_ensure_quiet(const NodeTable *nt, int st) {
+  int en = nt_ref(nt, st, "ensure_clause");
+  if (en < 0) return 1;
+  /* (and a begin of definitions alone, defs, aliases and class or module bodies: one that may raise in its body keeps
+     the begin, where the record reads the statements after the raise as ones that do not run) */
+  int bs = nt_ref(nt, st, "statements"), bn = 0;
+  const int *bv = bs >= 0 ? nt_arr(nt, bs, "body", &bn) : NULL;
+  for (int i = 0; i < bn; i++) {
+    NodeKind k = nt_kind(nt, bv[i]);
+    if (k != NK_DefNode && k != NK_AliasMethodNode && !nt_is_class_or_mod_kind(k)) return 0;
+  }
+  int es = nt_ref(nt, en, "statements"), n = 0;
+  const int *v = es >= 0 ? nt_arr(nt, es, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    NodeKind k = nt_kind(nt, v[i]);
+    if (k != NK_NilNode && k != NK_TrueNode && k != NK_FalseNode && k != NK_IntegerNode && k != NK_FloatNode &&
+        k != NK_SymbolNode && k != NK_StringNode) return 0;
+  }
+  return 1;
+}
 /* mode 0: every plain begin; 1: not one with a mixin (which the record stages where the begin runs), nor the last
-   statement where keep_last */
+   statement where keep_last; 2: only one whose ensure does nothing (pbu_ensure_quiet), at the top level, where a
+   plain begin is read as it stands */
 static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_last) {
   int changed = 0;
   {
@@ -76413,7 +76440,8 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
     for (int i = 0; i < bn; i++) {
       int st = bb[i];
       if (nt_kind(nt, st) != NK_BeginNode || nt_ref(nt, st, "rescue_clause") >= 0 ||
-          nt_ref(nt, st, "else_clause") >= 0 || nt_ref(nt, st, "ensure_clause") >= 0)
+          nt_ref(nt, st, "else_clause") >= 0 || !pbu_ensure_quiet(nt, st) ||
+          (mode == 2 && nt_ref(nt, st, "ensure_clause") < 0))
         continue;
       if (mode == 1 && (pbu_has_mixin(nt, st) || (keep_last && i == bn - 1))) continue;
       int s = nt_ref(nt, st, "statements"), sn = 0;
@@ -76431,6 +76459,7 @@ static int plain_begin_unwrap_ex(NodeTable *nt, int body, int mode, int keep_las
          body they stand in now, not the begin's list) */
       if (s >= 0) nt_node_set_arr(nt, s, "body", NULL, 0);
       nt_node_set_ref(nt, st, "statements", -1);
+      nt_node_set_ref(nt, st, "ensure_clause", -1);
       bb = nt_arr(nt, body, "body", &bn);
       /* (the spliced statements are looked at again: a begin among them, `begin begin ... end end`, is unwrapped
          too; each splice takes one begin out, so this ends) */

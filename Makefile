@@ -3881,6 +3881,11 @@ CLASS_MACRO_LEFT_CALLS_LIMIT ?= 2.2
 # (qualify_colliding_reads): each of those was N^2, and each is an index or a
 # rename after the questions.
 CONST_COLLISIONS_LIMIT ?= 2.2
+# N methods that each read a constant an inner module writes under a condition
+# (test/scale/const_fall_out.sh), compiled to C at N=200 and N=400. Each read
+# rewritten before the next was asked rebuilt the load record per read; all
+# asked first, the whole compile's work is 2.00x (desugar_const_fall_out).
+CONST_FALL_OUT_LIMIT ?= 2.25
 # Module functions (test/scale/module_functions.sh), compiled to C at N=100
 # and N=200, in both load models: N modules of ten functions after a bare
 # `module_function`, N of ten copied by name, a class per pair that extends
@@ -4367,6 +4372,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	ccs="prepare_class_headers elab_prov_apply elab_header_owner qualify_colliding_reads elab_const_keys"; \
 	cca=$$(sws "$$ccs" -c -o "$$tmp/cc4.c" "$$tmp/cc4.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ccb=$$(sws "$$ccs" -c -o "$$tmp/cc8.c" "$$tmp/cc8.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen const_fall_out 200 cfo1.rb; gen const_fall_out 400 cfo2.rb; \
+	cfoa=$$(sw -c -o "$$tmp/cfo1.c" "$$tmp/cfo1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	cfob=$$(sw -c -o "$$tmp/cfo2.c" "$$tmp/cfo2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	gen class_macro_state 200 cs2.rb; gen class_macro_state 400 cs4.rb; \
 	csa=$$(sw -c -o "$$tmp/cs2.c" "$$tmp/cs2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	csb=$$(sw -c -o "$$tmp/cs4.c" "$$tmp/cs4.rb") || { rm -rf "$$tmp"; exit 1; }; \
@@ -4569,6 +4577,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$jia" ] || [ -z "$$jib" ] || [ -z "$$uea" ] || [ -z "$$ueb" ] || \
 	   [ -z "$$jra" ] || [ -z "$$jrb" ] || [ -z "$$cnha" ] || [ -z "$$cnhb" ] || \
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
+	   [ -z "$$cfoa" ] || [ -z "$$cfob" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
 	   [ -z "$$ysa" ] || [ -z "$$ysb" ] || \
@@ -4658,6 +4667,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$cca" -v b="$$ccb" -v lim="$(CONST_COLLISIONS_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: colliding constant work at 2x the classes is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the colliding constants' steps grew superlinearly: see prepare_class_headers, elab_prov_apply, elab_header_owner, qualify_colliding_reads and elab_const_keys)"; exit 1; }; \
+	awk -v a="$$cfoa" -v b="$$cfob" -v lim="$(CONST_FALL_OUT_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
+	  printf "scale-test: constant fall-out work at 2x the reads is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_const_fall_out rebuilt the load record for each read it rewrote)"; exit 1; }; \
 	awk -v a="$$csa" -v b="$$csb" -v lim="$(CLASS_MACRO_STATE_LIMIT)" 'BEGIN { r = b / a; \
 	  printf "scale-test: class-body macro state work at 2x the calls is %.2fx (%d, %d units; limit %.2f)\n", r, a, b, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a macro call followed the class's state from the body's start: see ct_class_state)"; exit 1; }; \

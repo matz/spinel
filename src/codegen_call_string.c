@@ -48,12 +48,31 @@ static void emit_re_subject_at(Compiler *c, const char *fn, const char *pat, int
 /* The receiver of match(re) as the subject: a boxed one may be a Symbol,
    whose match reads its name (sp_poly_match_subject); a typed one goes
    into the String slot as it is */
-static void emit_match_recv_subject(Compiler *c, int recv, Buf *b) {
+/* (an argument the miss may read again: a literal or a local) */
+static int match_arg_rereadable(const NodeTable *nt, int a) {
+  NodeKind k = nt_kind(nt, a);
+  return k == NK_RegularExpressionNode || k == NK_IntegerNode || k == NK_LocalVariableReadNode || k == NK_StringNode;
+}
+static void emit_match_recv_subject(Compiler *c, int id, int recv, Buf *b) {
   if (yield_site_type(c, recv) != TY_POLY) { emit_str_expr(c, recv, b); return; }
+  int argc = 0; const int *argv = id >= 0 ? call_args(c->nt, id, &argc) : NULL;
+  int staged = argc > 0 && argc <= 2 && !nt_argv_has(c->nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  for (int k = 0; staged && k < argc; k++) staged = match_arg_rereadable(c->nt, argv[k]);
   int tmp; Buf *hb = conv_hold_begin(b, &tmp);
   Buf *ob = hb ? hb : b;
-  buf_puts(ob, "sp_poly_match_subject(");
-  emit_expr(c, recv, ob); buf_puts(ob, ")");
+  if (staged) {
+    /* (any other value's NoMethodError carries the call's arguments, CRuby's #args) */
+    int tv = ++g_tmp;
+    buf_printf(ob, "({ sp_RbVal _t%d = ", tv);
+    emit_expr(c, recv, ob);
+    buf_printf(ob, "; SP_GC_ROOT_RBVAL(_t%d); (sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM) ? sp_poly_match_subject(_t%d) : "
+                   "sp_poly_match_miss_args(_t%d, %d, (sp_RbVal[]){", tv, tv, tv, tv, tv, argc);
+    for (int k = 0; k < argc; k++) { if (k) buf_puts(ob, ", "); emit_boxed(c, argv[k], ob); }
+    buf_puts(ob, "}); })");
+  } else {
+    buf_puts(ob, "sp_poly_match_subject(");
+    emit_expr(c, recv, ob); buf_puts(ob, ")");
+  }
   if (hb) conv_hold_end(tmp);
 }
 
@@ -350,9 +369,9 @@ static void emit_str_re_matchdata(Compiler *c, int id, const char *pat, int recv
   if (argc == 1) {
     /* recv is the subject string; emit_match_recv_subject coerces a poly/nilable
        receiver (`@message.subject.match(/re/)`) to the const char* slot */
-    buf_printf(&mb, "sp_re_matchdata(%s, ", pat); emit_match_recv_subject(c, recv, &mb); buf_puts(&mb, ")");
+    buf_printf(&mb, "sp_re_matchdata(%s, ", pat); emit_match_recv_subject(c, id, recv, &mb); buf_puts(&mb, ")");
   } else {
-    buf_printf(&mb, "sp_re_matchdata_at(%s, ", pat); emit_match_recv_subject(c, recv, &mb);
+    buf_printf(&mb, "sp_re_matchdata_at(%s, ", pat); emit_match_recv_subject(c, id, recv, &mb);
     buf_puts(&mb, ", "); emit_int_expr(c, argv[1], &mb); buf_puts(&mb, ")");
   }
   emit_matchdata_as_call(c, id, mb.p, b);
@@ -733,7 +752,7 @@ no_gsub_enum:
              block's value; nil (block not run) on a miss */
           int tm = ++g_tmp, tr2 = ++g_tmp;
           buf_printf(b, "({ sp_MatchData *_t%d = sp_re_matchdata(%s, ", tm, re_pat_name(are));
-          emit_match_recv_subject(c, recv, b);
+          emit_match_recv_subject(c, id, recv, b);
           emit_match_block_tail(c, id, tm, tr2, b);
           return 1;
         }

@@ -1816,10 +1816,22 @@ static int class_is_prim_reopen_raw(Compiler *c, int k) {
          sp_streq(n, "Array") || sp_streq(n, "Hash") ||
          sp_streq(n, "Thread") || sp_streq(n, "Fiber") ||
          sp_streq(n, "MatchData") ||
+         /* (not one with an attribute reader: the runtime's struct has no field for it) */
+         ((sp_streq(n, "Enumerator") || sp_streq(n, "Random")) && !c->classes[k].nreaders) ||
          /* an IO or socket reopening: its instances are the runtime's handles */
          io_family_class(c, k) ||
          /* a builtin exception's reopening: its instances are the runtime's */
          class_has_exc_name(c, k);
+}
+
+/* Enumerator::ArithmeticSequence.instance_methods(false): a reopened
+   Enumerator's method of one of these names is not an arithmetic sequence's */
+static int aseq_own_name(const char *name) {
+  static const char *const own[] = {
+    "==", "===", "begin", "each", "end", "eql?", "exclude_end?", "first", "hash", "inspect", "last", "size",
+    "step", NULL };
+  for (int i = 0; name && own[i]; i++) if (sp_streq(own[i], name)) return 1;
+  return 0;
 }
 
 /* Whether a user exception class answers `name`: the dispatch key then has
@@ -1835,6 +1847,140 @@ int poly_exc_cand(Compiler *c, const char *name) {
   for (int i = 0; i < nxs; i++)
     if (call_answers(c, -1, xs[i], name, 0, NULL)) return 1;
   return 0;
+}
+
+static int included_behind_builtin(Compiler *c, int ci, const char *cls, const char *name) {
+  int mi = call_target(c, -1, ci, name, 0, NULL);
+  if (mi < 0 || (!builtin_method_known(cls, name) && !core_method_vis(cls, name, 1, NULL))) return 0;
+  const Scope *m = &c->scopes[mi];
+  return m->is_include_copy || (m->class_id != ci && !m->is_prepend_copy);
+}
+
+/* The names a reopened Enumerator's or Random's method may be reached by
+   though no call writes them: a construction, a conversion, a comparison. */
+static int run_without_a_call(const char *name) {
+  static const char *const own[] = {
+    "initialize", "to_s", "inspect", "to_str", "to_a", "to_ary", "to_proc", "to_h", "to_hash", "hash", "eql?",
+    "==", "===", "<=>", "coerce", "each", NULL };
+  for (int i = 0; own[i]; i++) if (sp_streq(own[i], name)) return 1;
+  return 0;
+}
+
+/* Does node `root` hold a call of one of the `n` names, or a send or method
+   of a computed one? A def's body runs only when its name is called. */
+static int holds_call_of(const NodeTable *nt, int root, const char **names, int n) {
+  if (root < 0 || nt_kind(nt, root) == NK_DefNode) return 0;
+  if (nt_kind(nt, root) == NK_LoadNode) return 1;   /* (a require not of the top level: what it runs is unknown) */
+  if (nt_kind(nt, root) == NK_CallNode) {
+    const char *m = nt_str(nt, root, "name");
+    if (m && is_send_or_method(m)) {
+      int an = 0; const int *av = nt_call_args(nt, root, &an);
+      if (an < 1 || nt_kind(nt, av[0]) != NK_SymbolNode) return 1;
+      m = nt_str(nt, av[0], "value");
+    }
+    for (int i = 0; m && i < n; i++) if (sp_streq(names[i], m)) return 1;
+  }
+  int nr = nt_num_refs(nt, root);
+  for (int i = 0; i < nr; i++)
+    if (holds_call_of(nt, nt_ref_at(nt, root, i), names, n)) return 1;
+  int na = nt_num_arrs(nt, root);
+  for (int i = 0; i < na; i++) {
+    int m = 0; const int *el = nt_arr_at(nt, root, i, &m);
+    for (int k = 0; k < m; k++) if (holds_call_of(nt, el[k], names, n)) return 1;
+  }
+  return 0;
+}
+
+/* The statements of the program's file `root` in the order they run, a
+   top-level require giving its file's in its place. */
+static void add_load_order(const NodeTable *nt, int root, char *seen, int **st, int *n, int *cap) {
+  int body = nt_ref(nt, nt_root(nt, root), "statements"), m = 0;
+  const int *v = body >= 0 ? nt_arr(nt, body, "body", &m) : NULL;
+  seen[root] = 1;
+  for (int i = 0; i < m; i++) {
+    int f = nt_kind(nt, v[i]) == NK_LoadNode ? (int)nt_int(nt, v[i], "target_file", -1) : -1;
+    if (f >= 0 && f < nt_nroots(nt)) {
+      if (!seen[f]) add_load_order(nt, f, seen, st, n, cap);
+      continue;
+    }
+    SP_VEC_ENSURE(*st, *cap, *n + 1, 64);
+    (*st)[(*n)++] = v[i];
+  }
+}
+
+/* Is class ci given `name` ahead of each call of it that can run, its
+   reopenings plain statements of the program's top level with nothing
+   conditional in them? Its boxed values have no record of when a method
+   arrives, so the program's runs only where that is never asked. */
+static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *st, int ns, int all) {
+  const NodeTable *nt = c->nt;
+  const char *cn = c->classes[ci].name;
+  int last = -1, here = 0;
+  for (int i = 0; i < ns; i++) {
+    if (nt_kind(nt, st[i]) != NK_ClassNode || ext_def_in_builtins(nt, st[i])) continue;
+    int cp = nt_ref(nt, st[i], "constant_path");
+    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (!kn || !sp_streq(kn, cn)) continue;
+    int body = nt_ref(nt, st[i], "body"), nb = 0;
+    const int *bs = body >= 0 ? nt_arr(nt, body, "body", &nb) : NULL;
+    int brings = 0;
+    for (int j = 0; j < nb; j++) {
+      NodeKind bk = nt_kind(nt, bs[j]);
+      if (bk == NK_DefNode) {
+        const char *dn = nt_str(nt, bs[j], "name");
+        brings |= dn && (!name || sp_streq(dn, name));
+      }
+      else if (bk == NK_CallNode || bk == NK_AliasMethodNode) brings = 1;   /* (include, define_method) */
+      else return 0;
+    }
+    here++;
+    if (brings && last < 0) last = i;
+  }
+  if (last < 0 || here != all) return 0;
+  /* (nothing but definitions ahead of it can ask at all) */
+  int inert = 1;
+  for (int i = 0; inert && i < last; i++) {
+    NodeKind k = nt_kind(nt, st[i]);
+    inert = k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || sp_streq(nt_type(nt, st[i]), "LoadNode") ||
+            ext_def_in_builtins(nt, st[i]);
+  }
+  if (inert) return 1;
+  if (name && run_without_a_call(name)) return 0;
+  /* the names whose calls reach one of `name`, through the defs holding it */
+  const char *reach[64];
+  int n = 1;
+  reach[0] = name ? name : "respond_to?";   /* (none: a respond_to?'s key) */
+  for (int grew = 1; grew;) {
+    grew = 0;
+    NT_FOREACH_KIND(nt, NK_DefNode, d) {
+      const char *dn = nt_str(nt, d, "name");
+      int known = !dn;
+      for (int i = 0; !known && i < n; i++) known = sp_streq(reach[i], dn);
+      if (known || !holds_call_of(nt, nt_ref(nt, d, "body"), reach, n)) continue;
+      if (run_without_a_call(dn) || n >= 64) return 0;
+      reach[n++] = dn;
+      grew = 1;
+    }
+  }
+  for (int i = 0; i < last; i++)
+    if (!ext_def_in_builtins(nt, st[i]) && holds_call_of(nt, st[i], reach, n)) return 0;
+  return 1;
+}
+
+static int reopened_ahead_of_calls(Compiler *c, int ci, const char *name) {
+  const NodeTable *nt = c->nt;
+  int all = 0, ns = 0, cap = 0, *st = NULL;
+  NT_FOREACH_KIND(nt, NK_ClassNode, k) {
+    int cp = nt_ref(nt, k, "constant_path");
+    const char *kn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+    if (kn && sp_streq(kn, c->classes[ci].name) && !ext_def_in_builtins(nt, k)) all++;
+  }
+  char *seen = sp_xcalloc((size_t)nt_nroots(nt), 1);
+  add_load_order(nt, 0, seen, &st, &ns, &cap);
+  free(seen);
+  int ahead = reopened_ahead_in(c, ci, name, st, ns, all);
+  free(st);
+  return ahead;
 }
 
 static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int prim_cand, int exc_cand,
@@ -2282,7 +2428,22 @@ static void emit_poly_dispatch_key_pick(Compiler *c, int tv, int key_guard, int 
       int mdi = poly_key_reopen(c, CORE_MATCHDATA, pick_name);
       if (thi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_THREAD) ? %d : ", tv, tv, thi); }
       if (fbi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FIBER) ? %d : ", tv, tv, fbi); }
-      if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); } }
+      if (mdi >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA) ? %d : ", tv, tv, mdi); }
+      int eni = poly_key_reopen(c, CORE_ENUMERATOR, pick_name), rni = poly_key_reopen(c, CORE_RANDOM, pick_name);
+      if (eni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_ENUMERATOR), pick_name)) eni = -1;
+      if (rni >= 0 && !reopened_ahead_of_calls(c, comp_core_class(c, CORE_RANDOM), pick_name)) rni = -1;
+      /* (an included module's stands behind the class's own method) */
+      if (eni >= 0 && pick_name && included_behind_builtin(c, eni, "Enumerator", pick_name)) eni = -1;
+      if (rni >= 0 && pick_name && included_behind_builtin(c, rni, "Random", pick_name)) rni = -1;
+      /* (an arithmetic sequence is an Enumerator too, and keeps the names
+         Enumerator::ArithmeticSequence defines itself) */
+      if (eni >= 0) {
+        opened++;
+        buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR", tv, tv);
+        if (aseq_own_name(pick_name)) buf_printf(b, " && !((sp_Enumerator *)_t%d.v.p)->is_aseq", tv);
+        buf_printf(b, ") ? %d : ", eni);
+      }
+      if (rni >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANDOM) ? %d : ", tv, tv, rni); } }
     /* a boxed array / hash of any element kind is its reopen's; the box's
        cls_id names the container kind, which the runtime's predicates read */
     if (ai >= 0) { opened++; buf_printf(b, "((_t%d.tag == SP_TAG_OBJ && sp_poly_is_array_kind(_t%d.cls_id)) ? %d : ", tv, tv, ai); }
@@ -5024,6 +5185,30 @@ static void emit_dsend_miss_args(Compiler *c, int call, const int *av, int ac, B
   }
 }
 
+static void emit_dsend_kernel_too_few(Compiler *c, const int *args, int nargs, int t, Buf *b);
+/* The NoMethodError of a computed send whose lookup fails, naming its arguments (NoMethodError#args) where they are
+   plain positionals, each boxed once in order; else the operands that act or raise (emit_dsend_miss_args) and the
+   error with no list. trv holds the boxed receiver. With kernel, Kernel's too-few check between them. */
+static void emit_dsend_miss_raise(Compiler *c, int call, const int *av, int ac, int t, int trv, int args, int kernel, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int plain = args && ac > 0 && !nt_argv_has(nt, av, ac, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING);
+  for (int k = 0; plain && k < ac; k++) plain = !nt_is_nonpos_arg_kind(nt_kind(nt, av[k]));
+  int t0 = g_tmp + 1;
+  if (plain) {
+    g_tmp += ac;
+    for (int k = 0; k < ac; k++) emit_root_boxed_node(c, av[k], t0 + k, " ", b);
+  }
+  else if (args) emit_dsend_miss_args(c, call, av, ac, b);
+  if (kernel) emit_dsend_kernel_too_few(c, av, ac, t, b);
+  if (!plain) {
+    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); ", t, trv);
+    return;
+  }
+  buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg_args(sp_sym_to_s(_t%d), _t%d, %d, (sp_RbVal[]){", t, trv, ac);
+  for (int k = 0; k < ac; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
+  buf_puts(b, "})); ");
+}
+
 /* Kernel's `binding` as an arm of a send by a run-time name: a Binding has no
    compiled form, so the arm raises where the run picks it. (Given arguments,
    the arm is CRuby's ArgumentError, as any call of a wrong count.) */
@@ -5887,8 +6072,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       /* the receiver runs ahead of the arguments, as Ruby evaluates them: one that raises is the error */
       int trv = ++g_tmp;
       emit_root_boxed_node(c, recv, trv, " ", b);
-      emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-      buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); break; }\n", t, trv, t);
+      emit_dsend_miss_raise(c, id, argv + 1, argc - 1, t, trv, 1, 0, b);
+      buf_printf(b, "_r%d = sp_box_nil(); break; }\n", t);
       dflt_label = 1;
     }
     else {
@@ -5949,9 +6134,8 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
     /* (the receiver first, then the arguments: a receiver that raises is the error, as in Ruby) */
     int trv = ++g_tmp;
     emit_root_boxed_node(c, recv, trv, " ", b);
-    if (miss_args) emit_dsend_miss_args(c, id, argv + 1, argc - 1, b);
-    if (!nt_name_is(nt, id, SYM_PUBLIC_SEND)) emit_dsend_kernel_too_few(c, argv + 1, argc - 1, t, b);
-    buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(sp_sym_to_s(_t%d), _t%d)); _r%d = sp_box_nil(); } } _r%d; })", t, trv, t, t);
+    emit_dsend_miss_raise(c, id, argv + 1, argc - 1, t, trv, miss_args, !nt_name_is(nt, id, SYM_PUBLIC_SEND), b);
+    buf_printf(b, "_r%d = sp_box_nil(); } } _r%d; })", t, t);
   }
   else {
     buf_puts(b, "{ ");
@@ -6615,6 +6799,8 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                 "const char *_%cm%d = (&(\"\\xff\")[1]); void *_%co%d = NULL; "
                 "SP_GC_ROOT_STR(_%cm%d); SP_GC_ROOT(_%co%d); ",
              ctype, pfx, t, rtext, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
+  /* no operand: a RuntimeError with an empty message, as CRuby's (not the class's name) */
+  if (argc == 0) buf_printf(b, "_%cm%d = sp_exc_msg_given(sp_str_empty); ", pfx, t);
   if (argc >= 1 && arg0_exc) {
     buf_printf(b, "sp_Exception *_%ce%d = (sp_Exception *)(", pfx, t); emit_expr(c, argv[0], b);
     int ctor = nt_kind(nt, nt_paren_single(c->nt, argv[0])) == NK_CallNode &&
@@ -6626,12 +6812,17 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
                pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t);
   }
   else if (argc >= 1 && !arg0_const && a0tr.kind == RK_BOXED) {
+    /* a String is a message where it is the only operand; any other value is no exception */
+    char lone_str[48] = "";
+    if (argc < 2) snprintf(lone_str, sizeof lone_str, " && !sp_rbval_is_string(_ca%d)", t);
     buf_printf(b, "sp_RbVal _ca%d = ", t); emit_boxed(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_ca%d); int _cc%d = _ca%d.tag == SP_TAG_CLASS; ", t, t, t);
     buf_printf(b, "if (_ca%d.tag == SP_TAG_OBJ && _ca%d.v.p && (_ca%d.cls_id == SP_BUILTIN_EXCEPTION || sp_is_exc_subclass_cls(_ca%d.cls_id))) { "
                   "sp_Exception *_%ce%d = (sp_Exception *)_ca%d.v.p; _%co%d = _%ce%d; _%cc%d = sp_exc_class_name(_%ce%d); _%cm%d = sp_exc_message(_%ce%d); } "
-                  "else { _%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
-               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, t, t, pfx, t, t);
+                  "else { if (!_cc%d%s) sp_raise_cls(\"TypeError\", \"exception class/object expected\"); "
+                  "_%cc%d = _cc%d ? sp_class_to_s(sp_unbox_class(_ca%d)) : \"RuntimeError\"; _%cm%d = _cc%d ? ",
+               t, t, t, t, pfx, t, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t, pfx, t,
+               t, lone_str, pfx, t, t, t, pfx, t, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_printf(b, " : sp_poly_to_s(_ca%d); } ", t);
   }
@@ -6656,6 +6847,12 @@ void emit_concurrency_raise(Compiler *c, const char *rtext, int argc, const int 
     buf_printf(b, "); _%cm%d = ", pfx, t);
     if (argc >= 2) emit_exc_msg_arg(c, argv[1], b); else buf_puts(b, "(&(\"\\xff\")[1])");
     buf_puts(b, "; ");
+  }
+  else if (argc >= 1 && (argc > 1 || a0t != TY_STRING)) {
+    /* a value that is no exception, nor a String alone: Kernel#raise's TypeError, once the operands ran */
+    for (int k = 0; k < argc; k++) { buf_puts(b, "(void)("); emit_boxed(c, argv[k], b); buf_puts(b, "); "); }
+    if (cause_node >= 0) { buf_puts(b, "(void)("); emit_boxed(c, cause_node, b); buf_puts(b, "); "); }
+    buf_puts(b, "sp_raise_cls(\"TypeError\", \"exception class/object expected\"); ");
   }
   else if (argc >= 1) {
     buf_printf(b, "_%cm%d = ", pfx, t);
@@ -24569,6 +24766,13 @@ int runs_before_each_def(Compiler *c, int id, int ci, const char *name) {
   return 1;
 }
 
+/* Does the program's reopening of Enumerator define `name`? A typed call
+   left unresolved for one runs before the reopening. */
+static int enum_reopen_later(Compiler *c, const char *name) {
+  int ei = comp_core_class(c, CORE_ENUMERATOR);
+  return ei >= 0 && call_target(c, -1, ei, name, 0, NULL) >= 0;
+}
+
 /* The builtin class CRuby gives a value of type t, for the gap test of an unresolved call: NULL where the type
    names no one builtin class (a program object, true or false, a boxed value, a Method of either kind) */
 static const char *gap_builtin_class(TyKind t) {
@@ -24874,9 +25078,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
         grt == TY_SYMBOL || grt == TY_RANGE || grt == TY_FLOAT_RANGE || grt == TY_STR_RANGE ||
         ty_is_array(grt) || ty_is_hash(grt) || ty_is_object(grt) ||
         /* (an Enumerator, for a name neither it nor Object has: `e.each_index { }`.
-           One CRuby's Enumerator answers is a gap of the compiler's, left to the refusal) */
+           One CRuby's Enumerator answers is a gap of the compiler's, left to the refusal.
+           A name its reopening adds later is not one the receiver has here) */
         (grt == TY_ENUMERATOR && nt_str(nt, id, "name") && !builtin_method_known("Enumerator", nt_str(nt, id, "name")) &&
-         !builtin_object_method_known(nt_str(nt, id, "name")) && !user_defines_or_reads(c, nt_str(nt, id, "name")))) {
+         !builtin_object_method_known(nt_str(nt, id, "name")) &&
+         (enum_reopen_later(c, nt_str(nt, id, "name")) || !user_defines_or_reads(c, nt_str(nt, id, "name"))))) {
       Repr rr = repr_of(c, id);
       TyKind ret = rr.as_ty;
       /* An unresolved call raises NoMethodError by default, matching CRuby
@@ -33356,6 +33562,25 @@ int emit_method_obj_on_constant(Compiler *c, int id, int recv, const char *sym, 
   int recv_only = 0;
   for (int k = 0; RECV_ONLY[k]; k++) recv_only |= sp_streq(rcn, RECV_ONLY[k]);
   builtin |= recv_only;
+  /* A constant CRuby holds under a builtin class or module, `IO::WaitWritable`, which no class of the program is,
+     is a builtin module's as well: its Method (`IO::WaitWritable.method(:===)`) has no compiled function to bind,
+     and raises NotImplementedError where the capture runs, the rest of the program going on. It was taken as a
+     capture on nothing, a nil whose call raised NoMethodError. */
+  if (!builtin && rci < 0 && nt_kind(nt, recv) == NK_ConstantPathNode && is_cruby_scoped_const(rcn)) {
+    int par = nt_ref(nt, recv, "parent");
+    const char *pn = par >= 0 && nt_kind(nt, par) == NK_ConstantReadNode ? nt_str(nt, par, "name") : NULL;
+    if (pn && (is_builtin_class_name(pn) || is_builtin_module_name(pn)) && const_node_class_index(c, par) < 0) {
+      Buf msg = {0};
+      buf_printf(&msg, "spinel: %s::%s.method(:%s), a Method of a builtin module's %s, is not supported: "
+                       "call %s::%s.%s directly, or wrap it in a lambda", pn, rcn, sym ? sym : "?",
+                 sym && sp_streq(sym, "===") ? "Module#===" : "method", pn, rcn, sym ? sym : "?");
+      buf_puts(b, "({ sp_raise_cls(\"NotImplementedError\", ");
+      emit_str_literal(b, msg.p);
+      free(msg.p);
+      buf_puts(b, "); (sp_BoundMethod *)0; })");
+      return 1;
+    }
+  }
   /* A builtin class answers no class method of a name no builtin's or library's class method row holds, no
      Object, Kernel, Module or Class method is, and the program defines no method of, nor answers by
      respond_to_missing?: the capture raises CRuby's NameError where it runs (`String.method(:minmax)`) */

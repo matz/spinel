@@ -25146,6 +25146,16 @@ static void emit_user_coerce_dispatch(Compiler *c, Buf *b) {
   buf_puts(b, "  *handled = TRUE;\n  return _rv;\n}\n");
 }
 
+/* Can a hash table's call run this #hash: it answers a kind the table reads,
+   or it needs an argument (a parameter or a keyword with no default), where
+   the call raises whatever it answers? */
+static int hash_method_emits(const Scope *s) {
+  if (s->ret == TY_INT || s->ret == TY_POLY || s->nrequired > 0) return 1;
+  for (int i = 0; i < s->nparams; i++)
+    if (i != s->rest_idx && i != s->kwrest_idx && (!s->pdefault || s->pdefault[i] < 0)) return 1;
+  return 0;
+}
+
 /* 1 if instantiated class k defines both #hash and #eql? with emittable shapes --
    the Ruby idiom for a custom Hash key. Validates BOTH signatures here so the two
    hooks are generated all-or-nothing: a class that passes gets both a hash arm and
@@ -25156,18 +25166,23 @@ static int class_is_hashkey(Compiler *c, int k) {
   if (!c->classes[k].instantiated) return 0;
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   int e_mi = cplan_op_hook(c, k, "eql?", 1).mi;
-  if (e_mi < 0 || (h_mi < 0 && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
+  /* (a Struct or Data class with no #hash of its own hashes by its members) */
+  ClassInfo *ci = &c->classes[k];
+  if (e_mi < 0 || (h_mi < 0 && !ci->is_struct && !ci->is_data && cplan_hash_reader_ivar(c, k, NULL) < 0)) return 0;
 
   Scope *h_m = h_mi >= 0 ? &c->scopes[h_mi] : NULL;
   /* (a #hash whose parameters all have defaults, and an #eql? that takes
      more than the other key, are called as CRuby calls them, the defaults
-     filled by emit_arm_args_text) */
-  if (h_m && (!conv_takes_no_args(c, h_mi) || (h_m->ret != TY_INT && h_m->ret != TY_POLY))) return 0;
+     filled by emit_arm_args_text; one that cannot take the call raises there,
+     whatever it answers) */
+  if (h_m && !hash_method_emits(h_m)) return 0;
 
   Scope *e_m = &c->scopes[e_mi];
   /* (an eql? answering another kind of value is judged by its truth, as CRuby's rb_eql is: `[value]` is
      true, so the key is the same) */
-  if (e_m->nparams < 1 || e_m->rest_idx == 0 || e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->nparams < 1) return 1;
+  if (e_m->ret == TY_UNKNOWN) return 0;
+  if (e_m->rest_idx == 0) return 1;   /* (the other key goes into the rest Array) */
   LocalVar *pp = scope_local(e_m, e_m->pnames[0]);
   TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
   if (ty_is_object(pt)) { if (ty_object_class(pt) != k) return 0; }
@@ -25187,7 +25202,7 @@ static int class_is_hashonly_key(Compiler *c, int k) {
   int h_mi = cplan_op_hook(c, k, "hash", 0).mi;
   if (h_mi < 0 || cplan_op_hook(c, k, "eql?", 1).mi >= 0) return 0;
   Scope *h_m = &c->scopes[h_mi];
-  return conv_takes_no_args(c, h_mi) && (h_m->ret == TY_INT || h_m->ret == TY_POLY);
+  return hash_method_emits(h_m);
 }
 
 /* 1 if instantiated class k is a pure Struct/Data (no user ==/eql?/hash), so
@@ -25323,6 +25338,12 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     /* hash is a reader: its ivar is the hash, an Integer as it is, and
        anything else -- nil, or a boxed non-Integer -- CRuby's TypeError */
     int rd = -1, ivx = cplan_hash_reader_ivar(c, k, &rd);
+    if (ivx < 0) {   /* a Struct's or Data's member-wise hash */
+      buf_printf(b, "    case %d: { ", label);
+      emit_struct_hash_body(c, &c->classes[k], b);
+      buf_puts(b, " }\n");
+      return;
+    }
     const char *rcn = c->classes[rd].c_name;
     const char *rn = comp_resolve_alias(c, k, "hash");
     char fld[600];
@@ -25349,7 +25370,7 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
   /* (the defaults of a #hash whose parameters all have them) */
   Buf hpre = {0}, hargs = {0};
   char hraise[640] = {0};
-  emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
+  int hbound = emit_arm_args_text(c, mi, self, NULL, 0, &hpre, &hargs, NULL, hraise, sizeof hraise);
   const char *ha = hargs.p ? hargs.p : "";
   CplanCells h_live;
   int h_guarded = cplan_hook_live_cells(c, k, "hash", 0, &h_live);
@@ -25360,7 +25381,9 @@ static void emit_obj_hash_arm(Compiler *c, int k, int label, Buf *b) {
     buf_puts(b, ") { ");   /* (the defaults run where the method does) */
   }
   buf_drain_to(&hpre, b);
-  if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
+  if (!hbound)   /* a #hash that needs an argument: CRuby's ArgumentError */
+    buf_printf(b, "{ %s return 0; }", hraise);
+  else if (m->ret == TY_INT && method_ret_is_oint(m))   /* a nil hash: TypeError */
     buf_printf(b, "return sp_oint_arg(%s(%s%s));", mc_method(c, m), self, ha);
   else if (m->ret == TY_INT)
     buf_printf(b, "return (sp_int)%s(%s%s);", mc_method(c, m), self, ha);
@@ -25443,7 +25466,7 @@ static void emit_obj_hashkey_dispatch(Compiler *c, Buf *b) {
     mi = scope_unspliced_fn(c, mi);
     if (mi < 0) continue;
     Scope *m = &c->scopes[mi];   /* signature validated in class_is_hashkey */
-    LocalVar *pp = scope_local(m, m->pnames[0]);
+    LocalVar *pp = m->nparams > 0 ? scope_local(m, m->pnames[0]) : NULL;
     TyKind pt = (pp && pp->type != TY_UNKNOWN) ? pp->type : TY_POLY;
     char argbuf[160];
     if (ty_is_object(pt)) {

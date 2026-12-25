@@ -1877,6 +1877,8 @@ ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc);
    when the call writes into a holder of another hash variant; sets *fresh_out = 1
    and returns the holder's hash TyKind in that case, else sets *fresh_out = 0
    and returns rt. */
+/* Why Hash#compare_by_identity call id on recv (of hash type rt, argc arguments) is not followed, or NULL */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc);
 TyKind cplan_cbi_hash_target(Compiler *c, int id, int recv, TyKind rt, int *fresh_out);
 
 typedef enum {
@@ -2738,6 +2740,8 @@ int cplan_root_word_closed_cells(Compiler *c, int id, const LocalVar **ver, cons
    SP_VIS_PRIVATE in *vis, as cplan_root_closed answers a call closed to its receiver; -1 for any
    other call. The refusal the guard raises where the cell says private is the closed call's */
 int cplan_guard_closed(Compiler *c, int id, int *vis);
+/* Does call id's slot take what nil's method mi (NilClass's or Object's) answers, as its arm writes it? */
+int cplan_nil_object_answer_fits(Compiler *c, int id, int mi);
 int cplan_nil_program_served(Compiler *c, int id);  /* codegen_call.c: nil's method's answer has the call's type */
 /* Is a nil fact's source `why` (nil_fact_why) a nil the program writes --
    a literal, a missing else, a safe navigation, a slot read before its

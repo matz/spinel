@@ -1,0 +1,8 @@
+"exception class/object expected"
+nil
+[E1, "e", nil]
+{data: 42}
+mark
+init
+[E2, "x", nil]
+"no implicit conversion of Integer into Proc"

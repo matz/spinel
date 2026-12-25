@@ -3867,12 +3867,14 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
   }
   /* a retargeted `x.send(:m)` reaching a top-level def the receiver does
      not own itself */
-  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && nt_ref(nt, id, "block") < 0) {
+  /* (with a literal block the def leaves unread: it neither yields nor names a block parameter) */
+  int sblk = nt_ref(nt, id, "block");
+  if (recv >= 0 && (nt->nodes[id].cflags & NT_CF_SEND_BLIND) && (sblk < 0 || nt_kind(nt, sblk) == NK_BlockNode)) {
     int smi = call_target(c, id, -1, name, CT_TOP, NULL);
     /* (main's singleton method, `def self.m` at the top level, is main's
        alone: another receiver's send of the name raises NoMethodError) */
     if (smi >= 0 && c->scopes[smi].is_cmethod && nt_kind(nt, recv) != NK_SelfNode) smi = -1;
-    if (smi >= 0 && !c->scopes[smi].yields) {
+    if (smi >= 0 && !c->scopes[smi].yields && !(sblk >= 0 && c->scopes[smi].blk_param)) {
       if (!send_blind_recv_owns(c, id, recv, comp_ntype(c, recv), name)) {
         cplan_set(p, smi, -1, UC_SEND_BLIND, CP_DIRECT);
         return;
@@ -15909,6 +15911,13 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
     *bname = "Kernel";
     return -1;
   }
+  /* (a Struct's or a Data class's new and [], the wrapper of bam_class_new: singleton methods the class's making
+     defines, owned by its singleton class, not Class) */
+  int kc = m->def_node >= 0 ? (int)nt_int(c->nt, m->def_node, "bam_ctor", 0) - 1 : -1;
+  if (kc >= 0 && kc < c->nclasses && (c->classes[kc].is_struct || c->classes[kc].is_data)) {
+    *sg = !unbound;
+    return kc;
+  }
   if ((h = bam_owner(c, mi, bname)) >= 0 || *bname) return h;
   /* (the method behind a guard's copies where a builtin's answers: the builtin's, cplan_arm_builtin) */
   if (cplan_arm_builtin(c, mi, bname, NULL)) return -1;
@@ -22401,7 +22410,7 @@ static const char *cplan_runtime_send_what(Compiler *c, int id) {
      computed name on a receiver of no known class is the one shape it
      does not cover. */
   { int dn = 0; nt_arr(nt, id, "dyn_send_arms", &dn);
-    if (dn > 0 && (!an_send_name_is_computed(c, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
+    if (dn > 0 && (!an_send_computes_name(c, id, av[0]) || nt_int(nt, id, "dyn_send_complete", 0) > 0)) return NULL; }
   if (!cplan_written_out(c, id)) return NULL;
   /* user-defined: leave to normal dispatch */
   if (cplan_user_names(c, "send") || cplan_user_names(c, "__send__") || cplan_user_names(c, "public_send"))
@@ -22726,6 +22735,17 @@ static const char *cbi_identity_refusal(Compiler *c, int id, int recv, TyKind rt
     why = "the variable holding it is also given another value";
   }
   return why;
+}
+/* See call_plan.h. */
+const char *cplan_cbi_why(Compiler *c, int id, int recv, TyKind rt, int argc) {
+  int fresh = 0;
+  TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
+  if (fresh) {
+    int fa = 0; (void)call_args(c->nt, recv, &fa);
+    const char *why = cbi_identity_refusal(c, id, recv, ht);
+    return !why && fa > 1 ? "Hash.new takes one default here" : why;
+  }
+  return argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
 }
 
 ChrEncKind cplan_chr_enc_kind(const NodeTable *nt, int enc) {
@@ -23056,17 +23076,10 @@ static const char *cplan_call_shape_why(Compiler *c, int id, char *buf, size_t c
   case CRCS_COMPARE_BY_ID: {
     TyKind rt = comp_recv_type(c, recv);
     if (ty_is_hash(rt) && cplan_reopen_arm(c, id).kind == REOPEN_NONE) {
-      int fresh = 0;
-      TyKind ht = cplan_cbi_hash_target(c, id, recv, rt, &fresh);
-      const char *cbi_why = NULL;
-      if (fresh) {
-        int fa = 0; (void)call_args(nt, recv, &fa);
-        cbi_why = cbi_identity_refusal(c, id, recv, ht);
-        if (!cbi_why && fa > 1) cbi_why = "Hash.new takes one default here";
-      } else {
-        cbi_why = argc ? "it takes no argument" : cbi_identity_refusal(c, id, recv, rt);
-      }
-      if (cbi_why) {
+      const char *cbi_why = cplan_cbi_why(c, id, recv, rt, argc);
+      /* (an arm of a run-time name's dispatch raises NotImplementedError where it runs, emit_hash_compare_by_identity:
+         the rest of the program goes on) */
+      if (cbi_why && !nt_int(nt, id, "dyn_arm", 0)) {
         snprintf(buf, cap, "Hash#compare_by_identity (identity-keyed hashing): %s", cbi_why);
         why = buf;
       }
@@ -28083,6 +28096,29 @@ static int cplan_nil_arg_converts(Compiler *c, int id) {
   return 0;
 }
 
+/* Is receiver r an object read through a reader, or a local, out of an ivar
+   that may be unset: one no initialize sets first, or that
+   instance_variable_set may write? The object's method would run on the nil,
+   so call `nm` is tested, except where only nil has a method of the name, or
+   the call's slot does not take what nil's method answers. */
+static int cplan_nil_unset_object(Compiler *c, int id, int r, TyKind rt, const char *nm) {
+  if (!ty_is_object(rt)) return 0;
+  int why = nil_fact_why(c, r);
+  if (why != NFW_IVAR && why != NFW_OPAQUE) return 0;
+  /* (any other call's answer, `K.new`'s, is no ivar's) */
+  int in = nt_paren_single(c->nt, r), rr = nt_kind(c->nt, in) == NK_CallNode ? nt_ref(c->nt, in, "receiver") : -1;
+  if (nt_kind(c->nt, in) == NK_CallNode) {
+    TyKind ot = rr >= 0 ? comp_ntype(c, rr) : TY_UNKNOWN;
+    if (rr >= 0 && ty_is_object(ot) && !call_attr_target(c, in, ty_object_class(ot), nt_str(c->nt, in, "name"), 0, NULL)) return 0;
+    if (rr >= 0 && ot == TY_CLASS) return 0;
+  }
+  CplanNilLookup nl = cplan_nil_lookup(c, id, nm);
+  if ((nl.owner == CNL_OBJECT || nl.owner == CNL_NILCLASS) && !cplan_nil_object_answer_fits(c, id, nl.mi)) return 0;
+  /* (nor where a method_missing of Object's answers for nil) */
+  if (nl.mi < 0 && (cplan_object_method_named(c, "method_missing") || cplan_nil_lookup(c, id, "method_missing").mi >= 0)) return 0;
+  return nl.owner != CNL_NILCLASS || cplan_class_answers_name(c, id, ty_object_class(rt), nm);
+}
+
 /* An ivar read the plan tests, where the release build's policy leaves
    the others to their arms: an Array in one that no class's initialize
    sets first (NFW_IVAR), or a String there that call `nm` changes. The
@@ -28355,7 +28391,8 @@ int cplan_nil(Compiler *c, int id) {
     rl = in;
   }
   NodeKind rlk = nt_kind(nt, rl);
-  int reader_tested = (rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt));
+  int reader_tested = ((rlk == NK_CallNode || rlk == NK_LocalVariableReadNode) && why == NFW_IVAR && (ty_is_array(rt) || ty_is_obj_array(rt))) ||
+                      cplan_nil_unset_object(c, id, r, rt, nm);
   if (!cplan_nil_written(why) && !conv && !ivar_tested && !reader_tested) return CN_NONE;
   /* an element read the facts keep within its array reads an element: it is
      nil only where the array holds one (NFW_ELEM_NIL), not past the end */
@@ -31968,8 +32005,11 @@ static int cmethod_name_may_reach(Compiler *c, int k, int owner, const char *nm,
     if (!c->scopes[mi].is_extend_copy || c->scopes[mi].origin_module_ci <= 0) return 1;
     int mod = c->scopes[mi].origin_module_ci - 1, nmx = 0, settled = 0;
     const LrMixin *mx = elab_class_mixins(c, def_cls, &nmx);
+    /* (settled takes an extend that adds the module, ELAB_NO: one of a module a superclass extends already changes
+       nothing in CRuby, the copy the tables hold for it answers no call, and k runs what its superclass does) */
     for (int j = 0; j < nmx && !settled; j++)
-      if (mx[j].kind == LR_EXTEND && mx[j].mod == mod && !elab_mixin_may_not_run(&mx[j]))
+      if (mx[j].kind == LR_EXTEND && mx[j].mod == mod && !elab_mixin_may_not_run(&mx[j]) &&
+          elab_class_mixin_repeats(c, def_cls, j) == ELAB_NO)
         settled = 1;
     if (!settled) return 1;
     nv = elab_history_versions(c, mod, 0, nm, vs, VER_MAX_ARMS);

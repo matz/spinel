@@ -327,14 +327,18 @@ static void bn_trait_init(void) {
     "prepended", "private", "protected", "public", "remove_const", "using");
   BN_ADD(BN_CLASS_OBJ_PRIV_MODULE,
     "append_features", "extend_object", "module_function", "prepend_features", "refine");
-  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "==", "!=", "!");
+  BN_ADD(BN_OBJ_OWNER_BASIC, "equal?", "__send__", "__id__", "==", "!=", "!");
   BN_ADD(BN_OBJ_OWNER_KERN,
     "class", "clone", "dup", "display", "enum_for", "eql?",
     "extend", "freeze", "frozen?", "hash", "inspect", "instance_of?",
     "instance_variable_get", "instance_variable_set", "instance_variables",
     "is_a?", "itself", "kind_of?", "method", "methods", "nil?",
     "object_id", "public_send", "respond_to?", "send",
-    "tap", "then", "to_s", "yield_self", "===");
+    "tap", "then", "to_s", "yield_self", "===",
+    /* (and Kernel's other public ones every object answers, CRuby's Kernel.public_instance_methods(false), but
+       those spinel refuses: define_singleton_method, singleton_class, singleton_method, remove_instance_variable) */
+    "!~", "<=>", "to_enum", "instance_variable_defined?", "public_method", "public_methods", "private_methods",
+    "protected_methods", "singleton_methods");
   BN_ADD(BN_OBJECT_METHOD_NAME,
     "!", "!=", "!~", "<=>", "==", "===", "__callee__", "__dir__", "__id__", "__method__",
     "__send__", "`", "class", "clone", "define_singleton_method", "display", "dup", "enum_for",

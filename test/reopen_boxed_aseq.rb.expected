@@ -1,0 +1,50 @@
+4
+1
+[1, 4]
+"(1.step(10, 3))"
+"my to_s"
+:zz
+4
+:zz
+true
+true
+:zz
+4
+3
+1
+[1, 3]
+"((1..5).%(2))"
+"my to_s"
+:zz
+3
+:zz
+true
+true
+:zz
+3
+3
+1
+[1, 4]
+"((1..9).step(3))"
+"my to_s"
+:zz
+3
+:zz
+true
+true
+:zz
+3
+99
+:mine
+:mine
+"mine"
+"my to_s"
+:zz
+99
+:zz
+true
+true
+:zz
+99
+4
+NoMethodError

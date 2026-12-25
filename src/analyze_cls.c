@@ -58,6 +58,7 @@
 #define CF_UNIFIED_MAX 16   /* the unified walk's bound on a set (cf_pool) */
 #define CF_YARGS 8      /* yield positions a method's blocks are bound by */
 #define CF_ROUNDS 64
+#define CF_SUPER_BEHIND 16  /* the hidden copies a super reaches (cf_super_behind) */
 #define CF_SUPER_CHAIN 64   /* the classes a super's chain holds where it is narrowed to them (cf_super_chain) */
 #define CF_WHY_CAP (-1)
 
@@ -1582,6 +1583,17 @@ static int cf_super_reaches(CF *f, int t, const int *ch, int n) {
   if (k < 0 || k >= c->nclasses || c->classes[k].is_builtin_const || f->mod[k]) return 1;
   for (int i = 0; i < n; i++) if (ch[i] == k) return 1;
   return 0;
+}
+/* The hidden copies a super of method s reaches (comp_super_shadow): the one behind s, and past a copy that a cell
+   guards, the one a call reaches while it is unset (Scope.guard_behind). Into out, their count. */
+static int cf_super_behind(Compiler *c, const Scope *s, int *out) {
+  int n = 0;
+  if (!comp_super_shadow(c, s)) return 0;
+  for (int t = cplan_super_target(c, -1, s, NULL); t >= 0 && n < CF_SUPER_BEHIND; ) {
+    out[n++] = t;
+    t = c->scopes[t].mixin_guarded ? c->scopes[t].guard_behind : -1;
+  }
+  return n;
 }
 static int cf_is_dyn(CF *f, const char *name) {
   if (f->dyn_all || f->ndsend) return 1;
@@ -6798,11 +6810,13 @@ static void cf_node(CF *f, int v) {
     if (mi < 0) { cf_all(f, v); return; }
     Scope *s = &c->scopes[mi];
     if (!s->name) { cf_all(f, v); return; }
+    /* (a copy behind a class's own method, `__inc 0 m`, answers a super by its method's name) */
+    const char *name = comp_scope_user_name(s);
     int blk = nt_ref(nt, v, "block");
-    if (s->is_cmethod && sp_streq(s->name, "new") && s->class_id >= 0) cf_add_set(f, v, f->desc[s->class_id]);
+    if (s->is_cmethod && sp_streq(name, "new") && s->class_id >= 0) cf_add_set(f, v, f->desc[s->class_id]);
     /* the ancestors' methods of the name: by name, which is a superset, narrowed to the chain of a class's own
        method (cf_super_chain): n classes' supers of a name, a guarded mixin's arms, bound n * n methods */
-    CFByName *b = cf_byname(f, s->name);
+    CFByName *b = cf_byname(f, name);
     int ch[CF_SUPER_CHAIN], nch = s->is_cmethod ? 0 : cf_super_chain(f, s->class_id, ch, CF_SUPER_CHAIN);
     int argv2[256], argc2 = 0;
     if (k == NK_SuperNode) {
@@ -6812,9 +6826,14 @@ static void cf_node(CF *f, int v) {
     }
     const int *mis = s->is_cmethod ? b->cmi : b->mi;
     int nmis = s->is_cmethod ? b->ncm : b->n;
-    for (int i = 0; i < nmis; i++) {
-      int t = mis[i];
-      if (t == mi || (nch && !cf_super_reaches(f, t, ch, nch))) continue;
+    /* A mixin's method behind the class's own is a copy under a hidden name, which no list of the name's methods
+       holds: the super reaches it (cf_super_behind), and the one behind that where its extend or include may not
+       have run. Passed over, the super answered no class, and a call on its value had no arm for the one it held:
+       NoMethodError. */
+    int hid[CF_SUPER_BEHIND], nhid = cf_super_behind(c, s, hid);
+    for (int i = -nhid; i < nmis; i++) {
+      int t = i < 0 ? hid[-i - 1] : mis[i];
+      if (t == mi || (i >= 0 && nch && !cf_super_reaches(f, t, ch, nch))) continue;
       cf_flow(f, f->ret_el[t], v);
       if (k == NK_SuperNode) cf_bind_args(f, t, argv2, argc2);
       else {
@@ -6838,15 +6857,15 @@ static void cf_node(CF *f, int v) {
        Struct's): its value is its own, built from the arguments, and self
        is its receiver, as for a bare builtin call (Object#freeze answers
        it). A native class's binding answers as its declaration says. */
-    int anc_user = 0;
+    int anc_user = nhid > 0;
     if (s->class_id >= 0 && s->class_id < c->nclasses) {
       ClassInfo *ci = &c->classes[s->class_id];
       int par = ci->parent;
-      if (par >= 0 && par < c->nclasses)
-        anc_user = (s->is_cmethod ? comp_cmethod_in_chain(c, par, s->name, NULL) : comp_method_in_chain(c, par, s->name, NULL)) >= 0;
+      if (!anc_user && par >= 0 && par < c->nclasses)
+        anc_user = (s->is_cmethod ? comp_cmethod_in_chain(c, par, name, NULL) : comp_method_in_chain(c, par, name, NULL)) >= 0;
       for (int m = 0; m < ci->nincluded_mods && !anc_user && !s->is_cmethod; m++) {
         int md = ci->included_mods[m];
-        if (md >= 0 && md < c->nclasses && comp_method_in_chain(c, md, s->name, NULL) >= 0) anc_user = 1;
+        if (md >= 0 && md < c->nclasses && comp_method_in_chain(c, md, name, NULL) >= 0) anc_user = 1;
       }
     }
     /* a super in a class's own `exception` that reaches Exception's builds
@@ -6871,31 +6890,31 @@ static void cf_node(CF *f, int v) {
        of the program's that no class value reached: the dispatch had no
        class-side arm, and raised NoMethodError for the first subclass. */
     if (!anc_user && s->is_cmethod && argc2 == 0 && blk < 0 &&
-        (sp_streq(s->name, "subclasses") || sp_streq(s->name, "superclass") ||
-         sp_streq(s->name, "ancestors") || sp_streq(s->name, "included_modules"))) {
+        (sp_streq(name, "subclasses") || sp_streq(name, "superclass") ||
+         sp_streq(name, "ancestors") || sp_streq(name, "included_modules"))) {
       cf_class_reflection_answer(f, v, cf_every_class(f));
       return;
     }
-    if (!anc_user && !(s->is_cmethod && sp_streq(s->name, "new"))) {
+    if (!anc_user && !(s->is_cmethod && sp_streq(name, "new"))) {
       int ik = s->is_cmethod ? -1 : cf_inst_class(f, mi);
       /* Object#freeze and #itself answer self, which a reopened Array, Hash or String does not hold as an object of
          the program: the value was typed as one (no sp_Array to cast to, a String that prints as nil) */
       if (ik >= 0 && (sp_streq(c->classes[ik].name, "Array") || sp_streq(c->classes[ik].name, "Hash") ||
                       sp_streq(c->classes[ik].name, "String")) &&
-          (sp_streq(s->name, "freeze") || (sp_streq(s->name, "itself") && sp_streq(c->classes[ik].name, "String"))))
-        unsupported_feature(c, v, sp_streq(s->name, "freeze")
+          (sp_streq(name, "freeze") || (sp_streq(name, "itself") && sp_streq(c->classes[ik].name, "String"))))
+        unsupported_feature(c, v, sp_streq(name, "freeze")
                                       ? "`super` in a `freeze` method of a reopened Array, Hash or String is unsupported"
                                       : "`super` in an `itself` method of a reopened String is unsupported");
-      int recv_el = ik >= 0 && !cf_selfless_fn(s->name) ? f->self_el[ik] : -1;
+      int recv_el = ik >= 0 && !cf_selfless_fn(name) ? f->self_el[ik] : -1;
       /* (a bare super hands on the method's own parameters: a parent's
          method_missing takes them) */
       if (f->rvis >= 0 && k == NK_ForwardingSuperNode)
         for (int p = 0; p < s->nparams; p++) cf_edge(f, cf_param_el(f, mi, p), f->rvis);
-      int nk = ik >= 0 ? comp_native_answer_class(c, ik, s->name) : -1;
-      if (nk >= 0 && nk != ik) cf_native_answer(f, v, recv_el, nk, s->name, argc2);
-      else cf_builtin_rule(f, v, recv_el, argv2, argc2, blk, s->name);
+      int nk = ik >= 0 ? comp_native_answer_class(c, ik, name) : -1;
+      if (nk >= 0 && nk != ik) cf_native_answer(f, v, recv_el, nk, name, argc2);
+      else cf_builtin_rule(f, v, recv_el, argv2, argc2, blk, name);
       /* a Struct's or Data's own initialize stores into the members */
-      if (ik >= 0 && sp_streq(s->name, "initialize") && (c->classes[ik].is_struct || c->classes[ik].is_data)) {
+      if (ik >= 0 && sp_streq(name, "initialize") && (c->classes[ik].is_struct || c->classes[ik].is_data)) {
         if (k == NK_SuperNode) cf_member_args(f, ik, argv2, argc2);
         else cf_member_params(f, ik, mi);
       }
@@ -8165,6 +8184,9 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
       for (int mi = 1; mi < c->nscopes; mi++) {
         Scope *s = &c->scopes[mi];
         if (s->body >= 0 && !f.dead[mi]) cf_flow(&f, cf_tail(&f, s->body), f.ret_el[mi]);
+        /* (a copy's defaults are clones no parameter node holds, so the walk of the parameters passes them over) */
+        if (s->pdefault && !f.dead[mi])
+          for (int p = 0; p < s->nparams; p++) if (s->pdefault[p] >= 0) cf_flow(&f, s->pdefault[p], cf_param_el(&f, mi, p));
       }
     }
     if (f.nproto_pend && cf_proto_wake(&f)) f.changed = 1;

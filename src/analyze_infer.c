@@ -14222,7 +14222,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
      (nil_only), and typed by m's builtin arm the call then answered an
      Integer, which an argument converted as one for a parameter the
      fixpoint had settled on nil */
-  if (recv >= 0 && nt_safe_nav(nt, id) && nt_ref(nt, id, "block") < 0 &&
+  if (recv >= 0 && nt_safe_nav(nt, id) &&
       (rt == TY_NIL || (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode))) {
     if (rt == TY_NIL) return TY_NIL;
     const char *rn = nt_str(nt, recv, "name");

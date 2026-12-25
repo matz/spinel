@@ -13985,7 +13985,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
         buf_puts(b, "; ");
       }
       ptemps.kwh_tmp = emit_poly_callable_kwh_decl(c, name, &ps, &ptemps, &kw, b);
-      emit_poly_prearms_n(c, name, &ps, &ptemps, b);
+      emit_poly_prearms_n(c, name, &ps, &ptemps, &kw, b);
       int sv_csd2 = g_cg.fn.cls_tag_skip;
       emit_poly_prearms_n_blk(c, id, name, &ps, &ptemps, atmp, atmp_ty, &kw, htmp,
                               is_setter_val, splat_a, splat_last, stk, blk_tmp2, b);

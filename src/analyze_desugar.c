@@ -52450,7 +52450,9 @@ static int core_init_recv_copy(Compiler *c, int recv, int at) {
    the class keeps the call, as does a form with keywords, a splat, a block
    argument or an operand of another type, and an Array's block with a break
    (fill sizes the Array before the block runs; initialize grows it as the
-   block answers). With none of these the call raised NoMethodError. */
+   block answers). With none of these the call raised NoMethodError. Each
+   call these forms make binds the builtin's own method, so a program's own
+   clear, replace, fill or default= of the class is not run. */
 static int core_init_plain_args(const NodeTable *nt, const int *av, int ac) {
   for (int k = 0; k < ac; k++) {
     NodeKind ak = nt_kind(nt, av[k]);
@@ -52503,7 +52505,10 @@ int desugar_core_initialize_calls(Compiler *c) {
     int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
     int sub = -1;   /* the class of a subclass receiver of an Array, a Hash or a String */
     if (core < 0 && ty_is_object(rt) && nt_str(nt, id, "send_blind") && sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {
-      const char *bn = builtin_class_name_of_id(class_builtin_parent(c, ty_object_class(rt)));
+      /* (a reopened Array, Hash or String at the top of the chain is that builtin, `class H < Hash` after `class Hash`) */
+      int root = class_chain_root(c, ty_object_class(rt));
+      const char *bn = root >= 0 && class_is_builtin_reopen(c, root) ? c->classes[root].name
+                     : builtin_class_name_of_id(class_builtin_parent(c, ty_object_class(rt)));
       core = !bn ? -1 : sp_streq(bn, "Array") ? CORE_ARRAY : sp_streq(bn, "Hash") ? CORE_HASH : sp_streq(bn, "String") ? CORE_STRING : -1;
       sub = ty_object_class(rt);
     }
@@ -52521,6 +52526,7 @@ int desugar_core_initialize_calls(Compiler *c) {
         if (!ty_is_hash(x) && !ty_is_object(x) && x != TY_POLY) continue;
       }
       nt_node_set_str(nt, id, "name", "replace");
+      nt_mark_builtin_call(nt, id);
       changed = 1;
       continue;
     }
@@ -52534,11 +52540,12 @@ int desugar_core_initialize_calls(Compiler *c) {
     TyKind a0 = ac >= 1 ? infer_type(c, av[0]) : TY_UNKNOWN;
     int base = nt->count, line = nt_int(nt, id, "node_line", 0);
     if (core == CORE_ARRAY) {
-      if (ac == 0 && blk < 0) nt_node_set_str(nt, id, "name", "clear");
-      else if (ac == 1 && blk < 0 && ty_is_array(a0)) nt_node_set_str(nt, id, "name", "replace");
+      if (ac == 0 && blk < 0) { nt_node_set_str(nt, id, "name", "clear"); nt_mark_builtin_call(nt, id); }
+      else if (ac == 1 && blk < 0 && ty_is_array(a0)) { nt_node_set_str(nt, id, "name", "replace"); nt_mark_builtin_call(nt, id); }
       else if (a0 == TY_INT && ((ac == 1 && (blk < 0 || vp_first_jump(nt, nt_ref(nt, blk, "body"), VJ_BREAK) < 0)) ||
                                 (ac == 2 && blk < 0))) {
         int clr = ast_call(nt, recv, "clear", -1);
+        nt_mark_builtin_call(nt, clr);
         int fa[3], fn = 0;
         if (blk >= 0) { fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
         else { fa[fn++] = ac == 2 ? av[1] : nt_new_node(nt, "NilNode"); fa[fn++] = ast_int(nt, 0); fa[fn++] = av[0]; }
@@ -52549,6 +52556,7 @@ int desugar_core_initialize_calls(Compiler *c) {
         int again = blk >= 0 ? core_init_recv_copy(c, recv, id) : -1;
         if (again >= 0) {
           int fc = ast_call(nt, again, "fill", fargs);
+          nt_mark_builtin_call(nt, fc);
           nt_node_set_ref(nt, fc, "block", blk);
           nt_node_set_int(nt, fc, "node_line", line);
           int body[2] = { clr, fc };
@@ -52560,6 +52568,7 @@ int desugar_core_initialize_calls(Compiler *c) {
           nt_node_set_ref(nt, id, "receiver", clr);
           nt_node_set_ref(nt, id, "arguments", fargs);
           nt_node_set_str(nt, id, "name", "fill");
+          nt_mark_builtin_call(nt, id);
         }
       }
       else continue;
@@ -52568,6 +52577,7 @@ int desugar_core_initialize_calls(Compiler *c) {
       if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
       else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
       else continue;
+      nt_mark_builtin_call(nt, id);
       /* (String's own initialize runs no block) */
       nt_node_set_ref(nt, id, "block", -1);
     }
@@ -52583,6 +52593,7 @@ int desugar_core_initialize_calls(Compiler *c) {
       }
       else val = ac == 1 ? av[0] : nt_new_node(nt, "NilNode");
       int set = ast_call_args(nt, recv, blk >= 0 ? "default_proc=" : "default=", &val, 1);
+      nt_mark_builtin_call(nt, set);
       nt_node_set_int(nt, set, "node_line", line);
       int body[2] = { set, tail };
       int st = ast_stmts(nt, body, 2);

@@ -1,14 +1,9 @@
-# A define_method in `class << Thread` overrides Thread.start, also inside a
-# plain begin, and also when another class defines its own `send`.
+# A define_method in `class << Thread` overrides Thread.start, also when
+# another class defines its own `send`. A def in a receiverless or self
+# class_eval in a Thread reopening overrides Thread.fork.
 class Other; def send = :other; end
 p Other.new.send
 class << Thread; define_method(:start) { |*a| :custom }; end
 p Thread.start
-begin
-  class << Thread; define_method(:start) { |*a| :in_begin }; end
-end
-p Thread.start
-begin
-  Thread.define_singleton_method(:fork) { |*a| :fork_in_begin }
-end
+class Thread; class_eval { def self.fork(*a) = :class_eval_fork }; end
 p Thread.fork

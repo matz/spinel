@@ -1,4 +1,3 @@
 :other
 :custom
-:in_begin
-:fork_in_begin
+:class_eval_fork

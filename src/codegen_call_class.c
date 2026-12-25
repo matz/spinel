@@ -11148,6 +11148,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   /* (a visibility word answers its argument, or an Array of its arguments
      for several: each held boxed, and its name read from the box) */
   int vis_arg = kind == DEDIT_VIS && !send && an >= 1 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
+  int send_arg = send && an == 2 && (rr.kind == RK_BOXED || rr.as_ty == TY_POLY);
   if (vis_arg && an > 1) buf_printf(b, "sp_PolyArray *_dva%d = sp_PolyArray_new(); SP_GC_ROOT(_dva%d); ", t, t);
   /* (each name into its temp first, in the order the arguments run) */
   int vis_splat = vis_list && an == 1 && nt_kind(nt, av[0]) == NK_SplatNode;
@@ -11188,6 +11189,13 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d_%d); ", t, i);
       continue;
     }
+    /* (`send(word, name)` answers the name, as the word does) */
+    if (send_arg && i == 1) {
+      buf_printf(b, "sp_RbVal _dv%d_1 = ", t);
+      emit_boxed(c, av[i], b);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_dv%d_1); const char *_dn%d_1 = sp_sym_to_s_frozen(sp_thread_local_key(_dv%d_1)); ", t, t, t);
+      continue;
+    }
     buf_printf(b, "const char *_dn%d_%d = ", t, i);
     dedit_emit_name_arg(c, av[i], b);
     buf_puts(b, "; ");
@@ -11215,6 +11223,7 @@ int emit_dedit_undef(Compiler *c, int id, Buf *b) {
   /* undef_method and remove_method answer the class, a visibility word its argument */
   if (vis_arg && an > 1) buf_printf(b, "sp_box_poly_array(_dva%d); })", t);
   else if (vis_arg) buf_printf(b, "_dv%d_0; })", t);
+  else if (send_arg) buf_printf(b, "_dv%d_1; })", t);
   else if ((kind == DEDIT_UNDEF || kind == DEDIT_REMOVE) && rr.as_ty == TY_CLASS)
   {
     if (rr.kind == RK_BOXED) buf_printf(b, "%s(_dk%d); })", ty_box_fn(TY_CLASS), t);

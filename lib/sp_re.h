@@ -217,6 +217,7 @@ static inline void sp_re_scan_begin(sp_re_scan_it *it, struct sp_String_s *h) {
 }
 const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it);
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it);
+int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out);
 /* gsub and scan with a block leave `$~` at their own last match, whatever
    the block matched. sp_re_keep_match copies the match in the registers, if
    any, and sp_re_put_back_match writes it back unless it is the one still

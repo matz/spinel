@@ -1,0 +1,5 @@
+Module#send attr_accessor
+Module#public_send attr_reader
+false
+false
+true

@@ -44429,6 +44429,31 @@ static const char *spl_alias_fwd_class(Compiler *c, int k, const char *nm) {
   if (!cls && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) cls = "Array";
   return cls;
 }
+/* `Time.new(*six, "+09:00")`, `Time.new(2001, *rest)`: a splat beside other arguments is the one splat of the list
+   they make, `Time.new(*[*six, "+09:00"])`, which the count then lays out. The keywords stay after it. 1 when made. */
+static int spl_time_new_one_list(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments"), an = 0;
+  const char *kn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
+  if (!kn || !sp_streq(kn, "Time") || nt_ref(nt, id, "block") >= 0) return 0;
+  int core = comp_core_class(c, CORE_TIME);
+  if (core >= 0 && cplan_user_new(c, id, core) >= 0) return 0;
+  const int *av = nt_arr(nt, args, "arguments", &an);
+  if (an < 2 || !nt_argv_has(nt, av, an, NT_ARG_SPLAT)) return 0;
+  int kw = nt_kind(nt, av[an - 1]) == NK_KeywordHashNode ? av[an - 1] : -1, n = kw >= 0 ? an - 1 : an;
+  if (n < 2) return 0;
+  int base = nt->count, one[2] = { -1, kw };
+  int *els = sp_xmalloc(sizeof(int) * (size_t)n);
+  memcpy(els, av, sizeof(int) * (size_t)n);
+  int list = nt_new_node(nt, "ArrayNode");
+  nt_node_set_arr(nt, list, "elements", els, n);
+  free(els);
+  one[0] = nt_new_node(nt, "SplatNode");
+  nt_node_set_ref(nt, one[0], "expression", list);
+  nt_node_set_arr(nt, args, "arguments", one, kw >= 0 ? 2 : 1);
+  comp_stamp_nodes_from(c, base, id);
+  return 1;
+}
 int desugar_builtin_splat_forward(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -44442,6 +44467,7 @@ int desugar_builtin_splat_forward(Compiler *c) {
        after the lowering ran (`Time.public_send(:new, *a, **h)`): split
        first, the arms taken in the next round */
     if (an_time_kwsplat_split(c, id)) { changed = 1; continue; }
+    if (sp_streq(nm, "new") && spl_time_new_one_list(c, id)) changed = 1;
     int an = 0; const int *av = nt_arr(nt, args, "arguments", &an);
     /* (Time.new's keywords after the splat, `Time.new(*fields, in: z)`: the
        arm desugar_builtin_kwsplat makes of `Time.new(*fields, **h)`) */

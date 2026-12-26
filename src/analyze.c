@@ -18063,6 +18063,11 @@ static int desugar_enum_named_call_rest(Compiler *c, int id, NodeTable *nt, cons
                     (cplan_method_vis(c, id, scid, nm, 0, NULL) == SP_VIS_PUBLIC ||
                      nt_kind(nt, hrc) == NK_SelfNode))) &&
                   comp_builtin_kind_reopen_mi(c, id, TY_POLY_POLY_HASH, "[]=") < 0;
+        /* (where a class of the program has a store of its own, a receiver
+           typed a Hash now may be widened by a later round to hold that
+           class too, and its method is no []=: the rename waits for the
+           settled types, the pass after the fixpoint) */
+        if (ty_is_hash(hrt) && !sub && an_user_defines_or_reads(c, "store")) return 1;
         if (ty_is_hash(hrt) || sub) {
           int own_aset = ty_is_hash(hrt) && comp_builtin_kind_reopen_mi(c, id, hrt, "[]=") >= 0;
           if (!nt_str(nt, id, "written_name")) nt_node_set_str(nt, id, "written_name", "store");   /* (cplan_call_name) */

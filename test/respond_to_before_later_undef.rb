@@ -110,3 +110,10 @@ p xs.map { |o| o.respond_to?(:foo) }
 p xs.map { |o| o.respond_to?(:to_s) }
 class X; undef_method :foo; end
 p xs.map { |o| o.respond_to?(:foo) }
+
+# an included module that defines and then undefs the name hides the
+# superclass's method: the undef has run before the query
+class SA; def puts = 1; def foo = 1; end
+module SN; def puts = 2; undef_method :puts; def foo = 2; undef_method :foo; end
+class SB < SA; include SN; end
+p [SB.new.respond_to?(:puts, true), SB.new.respond_to?(:foo), SB.method_defined?(:foo)]

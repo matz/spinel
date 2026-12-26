@@ -14025,17 +14025,21 @@ int cplan_runs_once(Compiler *c, int node) {
    asks, rebuilt it once per String call site (#12542). */
 /* The record's instance method name of cls where call id runs (elab_method_at; *d the version found), ELAB_UNKNOWN
    where the call has no point or may run more than once */
-static int method_at_call(Compiler *c, int id, int cls, const char *name, const LrDef **d) {
+static int method_at_call(Compiler *c, int id, int cls, const char *name, const LrDef **d, int *stop) {
   int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
   *d = NULL;
-  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, d);
+  if (p.region >= 0 && cplan_runs_once(c, id)) {
+    o = elab_method_at(c, cls, name, 0, p, d);
+    /* (*stop: ...and the lookup there stops at an undef, a mixin's one too, which elab_method_at passes over) */
+    if (stop) *stop = elab_undef_stop_at(c, cls, name, p);
+  }
   if (framed) elab_plan_leave(c);
   return o;
 }
 int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
   const LrDef *d;
-  int o = method_at_call(c, id, cls, name, &d);
+  int o = method_at_call(c, id, cls, name, &d, NULL);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
@@ -14144,11 +14148,13 @@ int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, 
 /* Where the final tables hold an undef_method of name on program class cls's chain: does the record place call id
    before it runs? 2 where a version of the program's is live there (the def the later undef takes away), 1 where
    none is and no undef has run (a builtin method may answer: a remove_method left Object's to_s), 0 where an undef
-   is live there or the record cannot tell (a call in a method body, in a loop, under a block that runs later). */
+   is live there (an included module's too) or the record cannot tell (a call in a method body, in a loop, under a block that runs later). */
 static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   if (cls < 0 || cls >= c->nclasses || !elab_name_has_undef(c, name)) return 0;
   const LrDef *d;
-  int o = method_at_call(c, id, cls, name, &d);
+  int stop = 1, o = method_at_call(c, id, cls, name, &d, &stop);
+  /* (an undef that has run, an included module's too: the final table's answer stands) */
+  if (stop) return 0;
   if (o == ELAB_YES && d) return 2;
   return o == ELAB_NO && (!d || (d->kind != LR_UNDEF && !d->body)) ? 1 : 0;
 }

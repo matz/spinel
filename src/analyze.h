@@ -564,6 +564,9 @@ int elab_mod_prepended(Compiler *c, int m);
 /* The undef or removal leaving no method of the program at p, including
    mixins. Only an undef stops lookup before a builtin ancestor. */
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does lookup of cls's instance method name stop at an undef at p, a mixin's one included (an included module that
+   defines and then undefs the name hides the superclass's method)? 1 too where the record cannot tell. */
+int elab_undef_stop_at(Compiler *c, int cls, const char *name, LoadPoint p);
 /* Is instance lookup absent at the capture even through builtin ancestors and unplaced edits? */
 int elab_instance_missing_at(Compiler *c, int cls, const char *name, int site);
 /* the version of cls's method `name` (singleton when sg) live at p, through

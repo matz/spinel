@@ -24114,6 +24114,30 @@ sp_RbVal sp_enum_own_size(sp_Enumerator *e) {
   sp_RbVal s = sp_obj_size_hook ? sp_obj_size_hook(e->source, &ok) : sp_box_nil();
   return ok ? sp_enum_cycle_size(s, e->size) : sp_box_nil();
 }
+/* The size of a walk of v (sp_enum_own): what v's class answers, asked now, or the Range's; of its windows where v is
+   the Array [v, n, cons] */
+sp_RbVal sp_enum_owner_size(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_POLY_ARRAY) {
+    sp_PolyArray *w = (sp_PolyArray *)v.v.p;
+    sp_RbVal z = sp_enum_owner_size(w->data[0]);
+    return sp_enum_window_count(z, w->data[1].v.i, w->data[2].v.i != 0);
+  }
+  sp_bool ok = FALSE;
+  sp_RbVal s = sp_obj_size_hook ? sp_obj_size_hook(v, &ok) : sp_box_nil();
+  if (ok) return s;
+  return sp_poly_is_user_obj(v) ? sp_box_nil() : sp_poly_size_v(v);
+}
+sp_Enumerator *sp_enum_own_windows(sp_Enumerator *e, sp_RbVal v, sp_int n, sp_bool cons) {
+  SP_GC_ROOT(e); SP_GC_ROOT_RBVAL(v);
+  sp_PolyArray *w = sp_PolyArray_new(); SP_GC_ROOT(w);
+  sp_PolyArray_push(w, v);
+  sp_PolyArray_push(w, sp_box_int(n));
+  sp_PolyArray_push(w, sp_box_int(cons));
+  sp_gc_wb((void *)e);
+  e->size_own = 3; e->size_nil = FALSE; e->size = sp_box_poly_array(w);
+  return e;
+}
 sp_bool sp_range_cover_val(sp_Range *r, sp_RbVal x) {
   if (x.tag == SP_TAG_OBJ && x.v.p && x.cls_id == SP_BUILTIN_RANGE) return sp_range_cover_rng(*r, *(sp_Range *)x.v.p);
   if (x.tag == SP_TAG_OBJ && x.v.p && x.cls_id == SP_BUILTIN_FLOAT_RANGE) return sp_range_cover_frange(*r, *(sp_FloatRange *)x.v.p);
@@ -24132,7 +24156,8 @@ sp_Enumerator *sp_Enumerator_regroup(sp_Enumerator *e, sp_int n, sp_bool cons) {
   if (e && (e->gen || e->endless)) return sp_Enumerator_regroup_gen(e, n, cons);
   SP_GC_ROOT(e);
   sp_RbVal a = sp_box_poly_array(sp_Enumerator_to_a(e));
-  return sp_enum_inherit_size(cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n), e);
+  sp_Enumerator *r = sp_enum_inherit_size(cons ? sp_Enumerator_new_cons(a, n) : sp_Enumerator_new_slices(a, n), e);
+  return r && r->size_own == 3 ? sp_enum_own_windows(r, e->size, n, cons) : r;
 }
 /* A bounded String Range's members, laid out at each walk's start from its
    ends as they are then: CRuby's Enumerator calls #each again at each walk,

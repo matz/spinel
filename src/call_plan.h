@@ -3633,6 +3633,9 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    only where the mixin has run. Answers are visibility masks (public 1,
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
+/* Is method mi an instance method's version entry that ver_late_make builds again after the class facts, its
+   else arm then the absent fallback (Object's builtin, where no version has run)? */
+int cplan_entry_remade_late(const Compiler *c, int mi);
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
 /* The module of a conditional include of class k's, one that may not run, whose def of sym is the copy the class
    has of it (`class String; include M if c`); -1 where there is none, or a prepend that may not run defines it too */

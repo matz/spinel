@@ -36874,6 +36874,15 @@ static int ver_late_make(Compiler *c) {
   c->nver_late = 0;
   return made;
 }
+/* See call_plan.h. */
+int cplan_entry_remade_late(const Compiler *c, int mi) {
+  const Scope *s = mi >= 0 && mi < c->nscopes && c->nver_late ? &c->scopes[mi] : NULL;
+  if (!s || s->entry == ENTRY_NONE || s->is_cmethod || s->class_id < 0) return 0;
+  const char *un = comp_scope_user_name(s);
+  for (int i = 0; un && i < c->nver_late; i++)
+    if (!c->ver_late[i].sg && c->ver_late[i].cls == s->class_id && sp_streq(c->ver_late[i].name, un)) return 1;
+  return 0;
+}
 /* What the kept versions (Compiler.ver_memo) were answered from of the
    entries: how many, and each one's scope, absence, cells and finds */
 static unsigned long ver_entries_sum(const Compiler *c) {

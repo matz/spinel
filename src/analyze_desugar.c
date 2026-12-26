@@ -11204,8 +11204,6 @@ int desugar_called_class_lambda(Compiler *c) {
   }
   return changed;
 }
-/* A called visibility literal inside the statement n, reached through nodes that evaluate every operand once and in
-   order (a literal, a write, a call's receiver and arguments, parentheses): the call, with its parent in *par; else -1. */
 /* Is the body statement s of a literal a bare visibility word with no argument (`private`)? */
 static int cvb_bare_word_stmt(const NodeTable *nt, int s) {
   if (nt_kind(nt, s) != NK_CallNode || nt_ref(nt, s, "receiver") >= 0 || nt_ref(nt, s, "block") >= 0 ||
@@ -11221,10 +11219,26 @@ static int cvb_body_words(const NodeTable *nt, int blk, int *words) {
   for (int k = 0; k < sn; k++) *words += cvb_bare_word_stmt(nt, ss[k]);
   return sn;
 }
+/* Count the calls named call, [] or yield in a subtree: each may run a literal or a stored lambda that sets a word. */
+static NtWalkAction cvb_count_runs_cb(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  if (nt_kind(nt, id) == NK_CallNode) {
+    const char *cn = nt_str(nt, id, "name");
+    if (cn && (sp_streq(cn, "call") || sp_streq(cn, "[]") || sp_streq(cn, "yield"))) (*(int *)ud)++;
+  }
+  return NT_WALK_CONTINUE;
+}
+static int cvb_count_runs(const NodeTable *nt, int root) {
+  int n = 0;
+  nt_walk_preorder(nt, root, cvb_count_runs_cb, &n);
+  return n;
+}
 /* The class-body statement cvb_find_nested searches from */
 static int g_cvb_top = -1;
-/* Set when cvb_find_nested went past a kept `[]` or `.yield` literal */
+/* How many kept `[]` or `.yield` literals cvb_find_nested went past */
 static int g_cvb_kept = 0;
+/* A called visibility literal inside the statement n, reached through nodes that evaluate every operand once and in
+   order (a literal, a write, a call's receiver and arguments, parentheses): the call, with its parent in *par; else -1. */
 static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (n < 0) return -1;
   int lam, blk;
@@ -11241,7 +11255,7 @@ static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
        statement stays as written: -2) */
     int words = 0, sn = cvb_body_words(nt, blk, &words);
     if (sn == 0 || words != sn) return -2;
-    g_cvb_kept = 1;
+    g_cvb_kept++;
     return -1;
   }
   switch (nt_kind(nt, n)) {
@@ -11593,11 +11607,13 @@ int desugar_called_visibility_block(Compiler *c) {
       g_cvb_kept = 0;
       int call = cvb_find_nested(nt, st, -1, &par);
       if (nt_subtree_has_kind(nt, st, NK_DefNode) || call == -2) continue;
-      /* (after a kept literal, only a later `.call` whose body surely runs a bare word sets the word again; else the
-         kept literal's word may be the last one, and the statement stays as written: `[l.call, -> { public }[]]`) */
+      /* (after a kept literal, only a later `.call` whose body surely runs a bare word sets the word again, and only
+         where nothing else in the statement may run a literal or a stored lambda; else the kept literal's word, or a
+         later one, may be the last one, and the statement stays as written: `[l.call, -> { public }[]]`,
+         `[-> { private }[], -> { private }.call, -> { public }[]]`) */
       if (g_cvb_kept) {
         int words = 0, klam;
-        if (call < 0) continue;
+        if (call < 0 || cvb_count_runs(nt, st) != g_cvb_kept + 1) continue;
         cvb_body_words(nt, cvb_called_block(nt, call, &klam), &words);
         if (!words) continue;
       }

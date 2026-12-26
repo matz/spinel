@@ -27,3 +27,9 @@ class E
   def f = 1
 end
 p E.public_method_defined?(:f)
+# A later literal's word after the moved .call is the last word.
+class F
+  x = [-> { private }[], -> { private }.call, -> { public }[]]
+  def f = 1
+end
+p F.public_method_defined?(:f)

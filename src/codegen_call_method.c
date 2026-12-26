@@ -5360,6 +5360,11 @@ static int emit_method_obj_target(Compiler *c, int id, Buf *b, const NodeTable *
        receiverless Kernel wrapper. Persisted on the Method (#4395) because the
        raw `self != NULL` test cannot recover it later. */
     int recv_bound = recv >= 0 ? (repr_as_ty(c, recv) != TY_CLASS || boxed_wrapper) : (self_bound ? 1 : 0);
+    /* (a top-level def a builtin value captures, `1.method(:fmt)`, method_obj_lookup: its function takes no self) */
+    if (recv_bound && recv >= 0 && mi >= 0 && c->scopes[mi].class_id < 0 && !c->scopes[mi].is_cmethod && !boxed_wrapper &&
+        !(c->scopes[mi].name && strncmp(c->scopes[mi].name, "__", 2) == 0) &&
+        repr_of(c, recv).kind != RK_BOXED)
+      recv_bound = 0;
     int mi_legacy = 0;
     char mi_sig[8 * 64 + 1]; mi_sig[0] = 0;
     int mi_fixed = 0, mi_rest = 0, mi_ret = 0, mi_poly = 0, mi_pfixed = 0, mi_pret = 0;

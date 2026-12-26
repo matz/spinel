@@ -6262,10 +6262,29 @@ static int mixin_answers_first(Compiler *c, int id, int cid, const char *name, i
   return tbl;
 }
 
+/* See compiler.h: is call id one of `name` that the visibility of an instance of class cid refuses (`private :sort`, then
+   `bag.sort`), by a word no call runs ahead of (elab_closed_early) or that stands where the call runs? The call is left as
+   it was written, whose raise the call plan answers. */
+int comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name) {
+  if (id < 0 || nt_kind(c->nt, id) != NK_CallNode || !sp_streq(call_node_own_name(c->nt, id), name)) return 0;
+  if (core_method_vis("Enumerable", name, 0, NULL) <= 0 && core_method_vis("Comparable", name, 0, NULL) <= 0) return 0;
+  int at = -1;
+  mtab_enter(c);
+  int vis = comp_method_vis_declared(c, cid, name, &at);
+  mtab_leave(c);
+  if (vis == SP_VIS_PUBLIC || at < 0) return 0;
+  if (!elab_closed_early(c, at, name) &&
+      (elab_runs_later(c, id) || elab_method_vis_at(c, at, name, 0, elab_point_of(c, id)) != vis)) return 0;
+  CplanVisRefusal vr;
+  cplan_call_vis(c, id, 0, &vr);
+  return vr.kind == CVR_INSTANCE;
+}
 int comp_enum_answers_first(Compiler *c, int id, int cid, const char *name) {
+  if (comp_mixin_call_refused(c, id, cid, name)) return 0;
   return mixin_answers_first(c, id, cid, name, 0);
 }
 int comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name) {
+  if (comp_mixin_call_refused(c, id, cid, name)) return 0;
   return mixin_answers_first(c, id, cid, name, 1);
 }
 /* Is class a a superclass of class k, k itself left out? */

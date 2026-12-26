@@ -3754,6 +3754,9 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
 /* id: the call whose name is asked of cid (-1: none) */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
+/* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that
+   makes it private or protected there? */
+int        comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name);
 /* Is `name` one of Comparable's methods that class cid's lookup finds in Comparable ahead of the program's method
    (`Kid < Base`, Kid includes Comparable, Base defines `<`)? By the include order alone, with no question of
    call_target, which asks it. 0 where a method of the class or of a module it includes later comes first, where the

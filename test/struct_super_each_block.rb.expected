@@ -1,0 +1,43 @@
+2
+4
+:own
+1
+"x"
+true
+[:a, 1]
+[:b, "x"]
+3
+nil
+pairs
+[:a, 3]
+[:b, nil]
+true
+2
+1
+20
+2
+:c
+1
+2
+11
+12
+[1, 1]
+[1, 2]
+[2, 1]
+[2, 2]
+[:each]
+true
+[4]
+10
+12
+7
+no block given (yield)
+[1, 2]
+[7, true]
+1
+2
+[:a, 1]
+[:b, 2]
+wrong number of arguments (given 1, expected 0)
+wrong number of arguments (given 2, expected 0)
+wrong number of arguments (given 1, expected 0)

@@ -21,3 +21,5 @@ own each, each_pair enum: [[:a, 1], [:b, 2]]
 [:a, 1]
 [:b, 2]
 super each, each_pair: #<struct Sup a=1, b=2>
+reader: :read
+reader each_with_index: [1, :index]

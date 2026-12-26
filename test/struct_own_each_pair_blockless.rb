@@ -70,3 +70,13 @@ o = Own.new(1, 2)
 t("own each, each_pair") { o.each_pair { |k, v| p [k, v] }.equal?(o) }
 t("own each, each_pair enum") { o.each_pair.to_a }
 t("super each, each_pair") { Sup.new(1, 2).each_pair { |k, v| p [k, v] } }
+class Read < Struct.new(:a)
+  attr_reader :each_pair, :each_with_index
+  def initialize(a)
+    super
+    @each_pair = :read
+    @each_with_index = [a, :index]
+  end
+end
+t("reader") { Read.new(1).each_pair }
+t("reader each_with_index") { Read.new(1).each_with_index }

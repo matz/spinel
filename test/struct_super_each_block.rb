@@ -109,3 +109,62 @@ Takes = Struct.new(:a) do
 end
 refused { Takes.new(1).each(2) { |x| p x } }
 refused { Takes.new(1).each_pair { |x| p x } }
+
+# a Struct with no members yields nothing
+class None < Struct.new
+  def each = super { |x| yield x }
+  def each_pair = super() { |k, v| yield k, v }
+end
+none = None.new
+p none.each { |x| p x }.equal?(none), none.each_pair { |k, v| p k }.equal?(none)
+
+# a method of the program's by the hidden one's name
+Named = Struct.new(:a) do
+  define_method(:"__struct each") { :mine }
+  def each = super { |x| yield x }
+end
+Named.new(1).each { |x| p x }
+p Named.new(1).send(:"__struct each")
+
+# a super reaches the iterator a class above writes
+class Top0 < Struct.new
+  def each_pair
+    yield :top0, 0
+    :done
+  end
+end
+class Low0 < Top0
+  def each_pair = super { |k, v| yield k, v }
+  def each = super { |x| yield x }
+end
+p Low0.new.each_pair { |k, v| p [k, v] }
+low = Low0.new
+p low.each { |x| p x }.equal?(low)
+class Top1 < Struct.new(:a)
+  def each_pair
+    yield :top1, a
+    :done
+  end
+end
+class Low1 < Top1
+  def each_pair = super { |k, v| yield k, v }
+end
+p Low1.new(1).each_pair { |k, v| p [k, v] }
+
+# ...or an included module
+module Walk
+  def each_pair
+    yield :mod, 0
+    :done
+  end
+end
+class Mod0 < Struct.new
+  include Walk
+  def each_pair = super { |k, v| yield k, v }
+end
+class Mod1 < Struct.new(:a)
+  include Walk
+  def each_pair = super { |k, v| yield k, v }
+end
+[Mod0.new, Mod1.new(1)].each { |m| p m.each_pair { |k, v| p [k, v] } }
+p Mod1.new(1).each_pair { |k, v| p [k, v] }

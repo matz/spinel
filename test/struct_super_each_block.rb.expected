@@ -41,3 +41,18 @@ no block given (yield)
 wrong number of arguments (given 1, expected 0)
 wrong number of arguments (given 2, expected 0)
 wrong number of arguments (given 1, expected 0)
+true
+true
+1
+:mine
+[:top0, 0]
+:done
+true
+[:top1, 1]
+:done
+[:mod, 0]
+:done
+[:mod, 0]
+:done
+[:mod, 0]
+:done

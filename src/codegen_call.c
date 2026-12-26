@@ -17366,6 +17366,8 @@ int brk_wrapper_light(Compiler *c, int id) {
   /* a builtin class's reopened yielding method is called through its proc
      form with the block as a proc, whose break is a throw */
   if (call_reaches_reopen_pf(c, id)) return 0;
+  /* (and so does a switch between Object's method or a top-level def and its overrides, cplan_self_root_override) */
+  if (cplan_user(c, id).dispatch == CP_PER_ARM) return 0;
   if (call_user_yield_mi(c, id) >= 0) {
     /* an inlined yielding method splices this block at its yields; the proc
        and lowered forms call it as a proc, whose break is a throw */
@@ -17425,7 +17427,8 @@ void emit_brk_wrapped_call(Compiler *c, int id, Buf *b) {
   /* A switch between reopened methods also produces the selected
      method's value, even when their return types differ. */
   int user_result = wp.mi >= 0 && (wp.dispatch == CP_DIRECT ||
-                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH));
+                                   (wp.via == UC_REOPEN && wp.dispatch == CP_SWITCH) ||
+                                   cplan_plan_root_switch(c, &wp, wp.owner_ci));
   int self_ret = wrecv >= 0 && !user_result && !an_lazy_each_fuses(c, id) &&
                  (brk_iter_returns_self(wname) ||
                   /* a Float range's step answers the range too */
@@ -30517,6 +30520,18 @@ int implicit_self_is_field_read(Compiler *c, int id) {
   return h.r.as_ty != TY_UNKNOWN && !h.r.handle && !reader_override_arms(c, id, cid, name, h.r.as_ty);
 }
 
+/* The class bare call id of scope self dispatches from: an instance_eval's
+   receiver class, else the class the body is emitted for. A switch between a
+   root method and its overrides (cplan_self_root_override) is typed for the
+   class the body is written in, and dispatches from it. */
+int implicit_self_dispatch_cid(Compiler *c, int id, const Scope *self) {
+  if (g_cg.self.ie_class_id >= 0) return g_cg.self.ie_class_id;
+  int emitted = g_cg.self.emitting_class_id;
+  if (emitted < 0 || emitted == self->class_id) return self->class_id;
+  return !self->is_cmethod && self->class_id >= 0 && is_descendant(c, emitted, self->class_id) && cplan_root_switch(c, id, self->class_id)
+         ? self->class_id : emitted;
+}
+
 /* The plan for a bare call with self of class dispatch_cid, including its
    descendant dispatch form when the class's own chain has no method. */
 CallPlan implicit_self_plan(Compiler *c, int id, int dispatch_cid) {
@@ -30618,8 +30633,7 @@ static int emit_implicit_self_call(Compiler *c, int id, Buf *b) {
   if (!name || nt_ref(nt, id, "receiver") >= 0) return 0;
   Scope *self = comp_scope_of(c, id);
   if (!self) return 0;
-  int dispatch_cid = (g_cg.self.ie_class_id >= 0) ? g_cg.self.ie_class_id
-                   : (g_cg.self.emitting_class_id >= 0) ? g_cg.self.emitting_class_id : self->class_id;
+  int dispatch_cid = implicit_self_dispatch_cid(c, id, self);
   if (dispatch_cid < 0) return 0;
   if (implicit_self_reader_cid(c, id) >= 0) {
     const char *rn = comp_resolve_alias(c, dispatch_cid, name);
@@ -34966,6 +34980,32 @@ static int emit_main_object_entry_call(Compiler *c, int id, Buf *b) {
   return emit_root_reopen_call(c, id, b, nt, -1, oc, p.mi);
 }
 
+/* A method of a root class (Object, Numeric, NilClass) the plan binds answers
+   every receiver the lookup reaches it for, ahead of the arms below that know
+   the name (Kernel's tap, then, frozen?); and the same method where a
+   descendant of the receiver's class overrides it (cplan_self_root_override,
+   cplan_recv_root_override) dispatches on the class ahead of those arms too. */
+static int emit_root_plan_call(Compiler *c, int id, Buf *b, const NodeTable *nt) {
+  int rrecv = nt_ref(nt, id, "receiver");
+  if (rrecv < 0) return 0;
+  CallPlan rp = cplan_user(c, id);
+  /* (a block that breaks is wrapped first, below: the wrapper's own pass,
+     with the call as g_brk_skip_id, comes back here; so is a `&.` whose
+     nil guard is still ahead, by emit_call_safe_nav_arms, which re-enters
+     with the call as g_sn_skip) */
+  if ((id != g_cg.loop.brk_skip_id && call_breaks(c, id)) || sn_guard_pending(c, id)) return 0;
+  if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT) {
+    if (g_plan_check) cplan_served("root-reopen");
+    return emit_root_reopen_call(c, id, b, nt, rrecv, rp.owner_ci, rp.mi);
+  }
+  if (cplan_plan_root_switch(c, &rp, rp.owner_ci)) {
+    const char *rname = view_call_name(c, id);
+    TyKind rrt = comp_recv_type(c, rrecv);
+    if (rname && ty_is_object(rrt) && ty_object_class(rrt) == rp.owner_ci)
+      return emit_object_dispatch_call(c, id, b, rp.owner_ci, rp.mi, rname, rrecv, rrt);
+  }
+  return 0;
+}
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -35203,20 +35243,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
     }
   }
   if (emit_or_take_back(c, id, b, emit_vis_refusal)) return;
-  /* a method of a root class (Object, Numeric, NilClass) the plan binds
-     answers every receiver the lookup reaches it for, ahead of the arms
-     below that know the name (Kernel's tap, then, frozen?) */
-  if (nt_ref(nt, id, "receiver") >= 0) {
-    CallPlan rp = cplan_user(c, id);
-    /* (a block that breaks is wrapped first, below: the wrapper's own pass,
-       with the call as g_brk_skip_id, comes back here; so is a `&.` whose
-       nil guard is still ahead, by emit_call_safe_nav_arms, which re-enters
-       with the call as g_sn_skip) */
-    if (cplan_root_reopen_call(c, id, &rp) && rp.dispatch == CP_DIRECT && (id == g_cg.loop.brk_skip_id || !call_breaks(c, id)) && !sn_guard_pending(c, id)) {
-      if (g_plan_check) cplan_served("root-reopen");
-      if (emit_root_reopen_call(c, id, b, nt, nt_ref(nt, id, "receiver"), rp.owner_ci, rp.mi)) return;
-    }
-  }
+  if (emit_root_plan_call(c, id, b, nt)) return;
   if (emit_main_object_entry_call(c, id, b)) return;
   if (emit_anon_struct_value(c, id, b)) return;
   /* push/append/<< on an empty array literal in value position: the literal

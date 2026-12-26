@@ -15260,11 +15260,12 @@ static void emit_dispatch_arm_text(Compiler *c, int kd, int kmi, const char *sel
   buf_puts(call, ")");
 }
 static void emit_dispatch_arm_call(Compiler *c, int kd, int kmi, const char *selfptr,
-                                   int argsNode, int blk_tmp, Repr slot, int rtmp, Buf *b) {
+                                   int argsNode, int blk_tmp, const char *blk_text, Repr slot, int rtmp, Buf *b) {
   Scope *s = &c->scopes[kmi];
   Buf apre = {0}, call = {0};
   emit_dispatch_arm_text(c, kd, kmi, selfptr, argsNode, blk_tmp, &apre, &call);
   buf_puts(b, "{ ");
+  if (blk_text && arm_takes_blk(s)) buf_puts(b, blk_text);
   if (apre.p) buf_puts(b, apre.p);
   emit_disp_arm_assign(c, s, call.p, slot, rtmp, b);
   buf_puts(b, "break; }");
@@ -15391,11 +15392,9 @@ void emit_obj_dispatch_key(Compiler *c, int cid, const char *selfptr, Buf *b) {
    with a Kernel row (cplan_dispatch_row) takes the row's answer in the
    placeholder's place; a dispatch that ran its arguments ahead passes their
    temps (atmp). */
-static void emit_dispatch_miss_default(Compiler *c, int cid, int miss_id, const char *name, const char *selfptr,
-                                       int argsNode, const int *atmp, int natmp, int rtmp, Repr slot, Buf *b) {
+static void emit_dispatch_miss_as(Compiler *c, int cid, int miss_id, int miss, int row, const char *name, const char *selfptr,
+                                  int argsNode, const int *atmp, int natmp, int rtmp, Repr slot, Buf *b) {
   TyKind ret = slot.ty, disp_ret = slot.as_ty;
-  int miss = miss_id >= 0 ? cplan_dispatch_miss(c, miss_id, cid) : CM_NONE;
-  int row = miss_id >= 0 && cplan_dispatch_row(c, miss_id);   /* Kernel's row answers, not a raise */
   Buf rv; memset(&rv, 0, sizeof rv);
   int in_block = 0;   /* the row answer is assigned inside the operands' block */
   if (miss != CM_NONE || (row && argsNode >= 0)) {
@@ -15445,6 +15444,12 @@ static void emit_dispatch_miss_default(Compiler *c, int cid, int miss_id, const 
              ret == TY_POLY ? "sp_box_nil()" : slot.kind == RK_OPT ? oint_nil(disp_ret) : default_value_from_compiler(c, disp_ret));
   free(rv.p);
 }
+static void emit_dispatch_miss_default(Compiler *c, int cid, int miss_id, const char *name, const char *selfptr,
+                                       int argsNode, const int *atmp, int natmp, int rtmp, Repr slot, Buf *b) {
+  int miss = miss_id >= 0 ? cplan_dispatch_miss(c, miss_id, cid) : CM_NONE;
+  int row = miss_id >= 0 && cplan_dispatch_row(c, miss_id);   /* Kernel's row answers, not a raise */
+  emit_dispatch_miss_as(c, cid, miss_id, miss, row, name, selfptr, argsNode, atmp, natmp, rtmp, slot, b);
+}
 
 /* The dispatch switch for arms that disagree on their parameters: each arm
    binds the call's arguments by its own method's list, the way a direct call
@@ -15471,7 +15476,7 @@ static unsigned char *disp_held_new(Compiler *c, int id, int cid, const char *na
 static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char *name, const char *selfptr,
                                   int argsNode, int blk_node, int mi, int defcls,
                                   Repr slot, const unsigned char *held, Buf *b) {
-  int want_blk = 0;
+  int bmi = dispatch_arm_scope(c, mi), want_blk = bmi >= 0 && arm_takes_blk(&c->scopes[bmi]);
   for (int k = 0; k < c->nclasses && !want_blk; k++) {
     if (!is_descendant(c, k, cid) || disp_no_self(c, k)) continue;
     MethodLookup ml = { .def_class = -1 };
@@ -15480,8 +15485,28 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   }
   int blk_tmp = -1;
   if (want_blk) blk_node = resolve_forwarded_block(c, blk_node);
-  if (want_blk && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
   int rtmp = ++g_tmp;
+  /* A top-level def that yields is spliced into the default arm, and the
+     arms that take a literal block make its proc themselves, so the call
+     makes none where no override runs. Each such switch writes the block
+     twice: past two of them nested the def runs in its proc form. */
+  Buf splice = {0}, hoist = {0};
+  const char *blk_text = NULL;
+  int spliced = 0;
+  static int nested = 0;
+  if (nested < 2 && blk_node >= 0 && nt_kind(c->nt, blk_node) == NK_BlockNode && g_nd.call_id >= 0 && mi >= 0 &&
+      c->scopes[mi].class_id < 0 && c->scopes[mi].yields) {
+    nested++;
+    spliced = emit_root_arm_splice(c, g_nd.call_id, mi, slot, rtmp, &splice);
+    if (spliced && want_blk) {
+      CgPre sv_pre = cg_pre_enter(&hoist, 0);
+      blk_tmp = hoist_block_proc(c, blk_node);
+      cg_pre_leave(sv_pre);
+      blk_text = hoist.p;
+    }
+    nested--;
+  }
+  if (!spliced && want_blk && blk_node >= 0) blk_tmp = hoist_block_proc(c, blk_node);
   buf_puts(b, "({ ");
   emit_result_ctype(c, slot, b);
   buf_printf(b, " _t%d; switch (", rtmp);
@@ -15493,20 +15518,31 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
      is cold (sp_cold_path), so the C compiler keeps it off the hot path,
      and an object the facts miss still runs its own method. */
   int cold = 0;
+  /* (an undef a descendant's chain has run before the call: root_override_arms) */
+  int undefs = g_nd.call_id >= 0 && mi >= 0 && (c->scopes[mi].class_id < 0 || c->scopes[mi].class_id == comp_core_class(c, CORE_OBJECT));
   for (int pass = 0; pass < (held ? 2 : 1); pass++) {
     ArmText *at = NULL;
     int nat = 0, cat = 0;
     for (int k = 0; k < c->nclasses; k++) {
       if (!is_descendant(c, k, cid) || disp_no_self(c, k) || (held && (pass ? held[k] : !held[k]))) continue;
       MethodLookup ml = { .def_class = -1 };
+      if (undefs && cplan_undef_first(c, g_nd.call_id, k, name)) {
+        int vcall = nt_vcall(c->nt, g_nd.call_id);
+        at = arm_text_next(at, &nat, &cat, k);
+        buf_printf(&at[nat - 1].t, " case %d: ", k);
+        emit_dispatch_miss_as(c, cid, -1, vcall ? CM_NAMEERROR : CM_NOMETHOD, 0, name, selfptr, argsNode, NULL, 0, rtmp, slot, &at[nat - 1].t);
+        continue;
+      }
       int kmi0 = cplan_method_target(c, g_nd.call_id, k, name, 0, &ml);
       int kmi = dispatch_arm_scope(c, kmi0);
       if (kmi < 0) continue;
+      /* (a clone of a class never built is not written: no object takes the arm) */
+      if (c->classes[k].no_instance && !scope_written(c, &c->scopes[kmi])) continue;
       nd_callee(c, g_nd.call_id, kmi0, ml.def_class, 1);
       at = arm_text_next(at, &nat, &cat, k);
       Buf *ab = &at[nat - 1].t;
       buf_printf(ab, " case %d: ", k);
-      emit_dispatch_arm_call(c, ml.def_class, kmi, selfptr, argsNode, blk_tmp, slot, rtmp, ab);
+      emit_dispatch_arm_call(c, ml.def_class, kmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, ab);
     }
     /* (no cold switch where no class is left for it) */
     if (pass && nat) {
@@ -15526,18 +15562,20 @@ static void emit_dispatch_per_arm(Compiler *c, int cid, int miss_id, const char 
   if (dmi >= 0 && !scope_is_emitted(c, dmi)) dmi = -1;
   int oci = comp_core_class(c, CORE_OBJECT);
   int root = dmi >= 0 && cid != oci && (c->scopes[dmi].class_id < 0 || c->scopes[dmi].class_id == oci);
-  if (root) {
+  if (spliced) buf_puts(b, splice.p);
+  else if (root) {
     nd_callee(c, g_nd.call_id, dmi, c->scopes[dmi].class_id, 1);
     int vr = view_push_root_arm(cid);
-    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, slot, rtmp, b);
+    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
     view_pop(c, vr);
   }
   else if (dmi >= 0)
-    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, slot, rtmp, b);
+    emit_dispatch_arm_call(c, defcls, dmi, selfptr, argsNode, blk_tmp, blk_text, slot, rtmp, b);
   else
     emit_dispatch_miss_default(c, cid, miss_id, name, selfptr, argsNode, NULL, 0, rtmp, slot, b);
   if (cold) buf_puts(b, " }");
   buf_printf(b, " } _t%d; })", rtmp);
+  free(splice.p); free(hoist.p);
 }
 
 /* Will a call `id` of `name` on a `cid` whose chain answers it with an attr
@@ -15635,7 +15673,7 @@ int emit_reader_override_dispatch(Compiler *c, int id, int cid, const char *name
     int k = arm.cls, kmi0 = arm.mi, kd = arm.def_class;
     nd_callee(c, g_nd.call_id, kmi0, kd, 1);
     buf_printf(b, " case %d: ", k);
-    emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp,
+    emit_dispatch_arm_call(c, kd, dispatch_arm_scope(c, kmi0), selfptr, argsNode, blk_tmp, NULL,
                            slot, rtmp, b);
   }
   free(arms.arm);

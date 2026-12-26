@@ -18071,14 +18071,40 @@ static int lr_may_restore(Compiler *c, const LrHist *h, LoadPoint p) {
 
 /* A prepend can hide the removed entry, and an alias's target can
    survive it. Look only at the named slot, including later words. */
-int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+static int lr_own_gone_at(Compiler *c, int cls, const char *name, LoadPoint p, int kind) {
   if (p.region < 0 || !lr_ready(c, p) || !name) return 0;
   const LrDef *d = NULL;
   int unsure = 0;
   int o = lr_search_own(c, cls, 0, name, p, 0, 1, &d, &unsure, 0);
-  if (unsure || o != ELAB_NO || !d || d->kind != LR_REMOVE || lr_may_not_have_run(c, d, p)) return 0;
+  /* (an undef's search answers ELAB_STOP: the lookup ends there) */
+  if (unsure || (o != ELAB_NO && !(kind == LR_UNDEF && o == ELAB_STOP)) || !d || d->kind != kind || lr_may_not_have_run(c, d, p)) return 0;
   const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
   return h && !lr_may_restore(c, h, p) && !lr_may_restore(c, lr_table_twin(c, h), p);
+}
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return lr_own_gone_at(c, cls, name, p, LR_REMOVE);
+}
+int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return lr_own_gone_at(c, cls, name, p, LR_UNDEF);
+}
+int elab_own_has_undef(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  for (int i = 0; h && i < h->n; i++) if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 1;
+  return 0;
+}
+
+int elab_own_undef_in_call(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  const int *parent = comp_parent_map(c);
+  for (int i = 0; h && i < h->n; i++) {
+    if (h->v[i].kind != LR_UNDEF && h->v[i].kind != LR_REMOVE) continue;
+    if (h->v[i].node < 0 || h->v[i].unplaced) return 1;
+    for (int k = parent[h->v[i].node]; k >= 0; k = parent[k])
+      if (nt_kind(c->nt, k) == NK_CallNode) return 1;
+  }
+  return 0;
 }
 
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
@@ -32044,6 +32070,9 @@ static int lr_mod_prepended(Compiler *c, int m) {
         if (r->cls[x].mix[i].kind == LR_PREPEND) lr_mark_prepended(c, elab_mixin_module(c, &r->cls[x].mix[i]), 0);
   }
   return m >= 0 && m < r->nprepended && r->prepended[m];
+}
+int elab_mod_prepended(Compiler *c, int m) {
+  return c->lrec ? lr_mod_prepended(c, m) : 1;
 }
 
 /* See analyze.h. */

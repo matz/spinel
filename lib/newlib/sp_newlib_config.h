@@ -45,6 +45,9 @@
 #ifndef SP_DYN_SYMS_MAX
 #define SP_DYN_SYMS_MAX 64
 #endif
+#ifndef SP_IO_RBUF_MIN
+#define SP_IO_RBUF_MIN 4096
+#endif
 #ifndef SP_STR_CHAR_CACHE
 #define SP_STR_CHAR_CACHE 0
 #endif

@@ -941,8 +941,12 @@ static int sp_io_park_named_fifo(sp_File *f, int fd) {
    bytes read from the descriptor and not yet taken. It starts at
    SP_IO_RBUF_MIN bytes, grows only for an ungetc in front of a full one, and
    shrinks back once it empties above SP_IO_RBUF_KEEP. */
+#ifndef SP_IO_RBUF_MIN
 #define SP_IO_RBUF_MIN  16384
+#endif
+#ifndef SP_IO_RBUF_KEEP
 #define SP_IO_RBUF_KEEP 65536
+#endif
 
 /* Two threads can read one handle at once, on two OS workers, as stdio let
    them: it locked the FILE for each call. rbuf's fields and bytes change only

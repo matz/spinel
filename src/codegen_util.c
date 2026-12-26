@@ -3298,9 +3298,22 @@ void emit_block_locals_reset(Compiler *c, int blk, Buf *b, int indent) {
    _ixk the position in the walk (0 for the first). obj is the object. */
 void emit_ivar_order_open(Compiler *c, int cid, const char *obj, Buf *b) {
   ClassInfo *ci = &c->classes[cid];
+  /* (a class no object of which can exist has no such functions: its listing walks nothing) */
+  if (!ivar_order_fns_emitted(c, cid)) {
+    buf_printf(b, "{ int _ixv[1] = { 0 }; int _ixn = 0; (void)(%s); "
+                  "for (int _ixk = 0; _ixk < _ixn; _ixk++) switch (_ixv[_ixk]) { ", obj);
+    return;
+  }
   buf_printf(b, "{ int _ixv[%d]; int _ixn = sp_%s_ivar_order(%s, _ixv); "
                 "for (int _ixk = 0; _ixk < _ixn; _ixk++) switch (_ixv[_ixk]) { ",
              ci->nivars > 0 ? ci->nivars : 1, ci->c_name, obj);
+}
+/* A ranked class's order and renumbering functions are emitted only where an
+   object of it may exist: of its own (class_has_ctor), or of a descendant,
+   which the methods it inherits read through the class's own type. */
+int ivar_order_fns_emitted(Compiler *c, int cid) {
+  const ClassInfo *ci = &c->classes[cid];
+  return ivar_order(c, cid) == IVAR_ORD_RANKS && (class_has_ctor(ci) || ci->inst_below);
 }
 void emit_ivar_order_close(Buf *b) {
   buf_puts(b, "} }");

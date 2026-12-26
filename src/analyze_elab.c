@@ -22215,6 +22215,16 @@ int elab_instance_has(Compiler *c, int cls, const char *name) {
   LoadRecord *r = c->lrec;
   if (!r || !r->recorded || cls < 0) return 0;
   int unsure = 0, from = lr_live_from(c, cls, 0, 0);
+  const LrClass *kc = lr_class(r, cls);
+  int head = kc && kc->nopen ? kc->open[0].node : -1;
+  /* (from the header, where a class only the run knows is made an instance of: no instance is made in the declarations
+     its first body starts with. lr_rta_past_decls says so for the whole program, or for no class of it) */
+  if (head >= 0 && nt_kind(c->nt, head) == NK_ClassNode && elab_point_of(c, head).region == 0 && elab_point_of(c, head).seq == from &&
+      !lr_class_hook(c, "inherited", 1)) {
+    int bn = nt_ref(c->nt, head, "body"), n = 0;
+    const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
+    for (int i = 0; i < n && lr_plain_decl(c, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
+  }
   if (from >= r->rend[0]) from = r->rend[0] - 1;
   return from >= 0 && lr_search_found(c, cls, 0, name, -1, (LoadPoint){ 0, from, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;
 }

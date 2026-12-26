@@ -31,3 +31,19 @@ goes on, take_while: [2, 3]
 rescued at 1
 again: StopIteration: at 2
 turned: ArgumentError: turned
+rescued one
+map: 3
+rescued one
+each_entry: 3
+rescued one
+find.find: 3
+rescued one
+find_index: 3
+rescued one
+with_index.find: [3, 2]
+rescued one
+map.with_index: [3, 2]
+loop.map: nil
+loop.find: nil
+rescued one
+each_entry.take_while: [2, 3]

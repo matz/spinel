@@ -193,6 +193,7 @@ static inline sp_Fiber *sp_enum_run_fiber(sp_Enumerator *source) {
 sp_EnumRunStep sp_enum_run_resume(sp_Enumerator *source, sp_Fiber **fiber, sp_RbVal feed, sp_RbVal *out);
 void sp_enum_run_close(sp_Enumerator *source, sp_Fiber *fiber);
 sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e);
+sp_Enumerator *sp_enum_collector_src(sp_Enumerator *e);
 int sp_enum_walk_stopped(sp_Enumerator *walk, int pulling, const char *cls, const char *msg, void *obj);
 
 /* Advance an independent run through a generator or a snapshot. The caller

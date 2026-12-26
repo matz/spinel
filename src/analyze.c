@@ -19851,6 +19851,8 @@ static int desugar_enum_method_recv(Compiler *c) {
          reverse raise NoMethodError on it, as in CRuby) */
       int enum_terminal = blk < 0 && demr_is_enum_terminal_name(nm) &&
                           !(sp_streq(nm, "join") || sp_streq(nm, "index") || sp_streq(nm, "reverse"));
+      /* (a blockless find_index is an Enumerator over the receiver, which nothing walks yet: its builtin row) */
+      if (enum_terminal && nt_ref(nt, id, "arguments") < 0 && sp_streq(nm, "find_index")) enum_terminal = 0;
       if (blk < 0) {
         /* bare `first` returns the single first element, which the materialized
            enumerator does not lower natively (only the counted first(n) does),
@@ -19959,7 +19961,7 @@ static int desugar_enum_method_recv(Compiler *c) {
       /* the blockless grouping/cycling Enumerables answer an Enumerator of their
          own; delegating through to_a gives the Array forms, which are wired
          (#3604) */
-      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) &&
+      int enum_regroup = blk < 0 && demr_is_enum_regroup_name(nm) && !sp_streq(nm, "each_entry") &&
                          (nm[0] != 's' || (demr_finite_enum_source(c, nt, recv) &&
                           (demr_slice_args_pure(nt, id) || demr_slice_arg_holdable(nt, id))));
       /* (a blockless window of a window, `a.each_slice(2).each_cons(2)`,

@@ -7697,6 +7697,10 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
   int tk = ++g_tmp;
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "int _t%d = sp_enum_with_index_copies(_t%d);\n", tk, te);
+  /* (a break, a return or a raise in the block closes the generator, as each's does) */
+  int region = !g_exc_abort && g_cg.fn.ensure_depth < MAX_ENSURE_DEPTH;
+  int eid = region ? ++g_tmp : 0;
+  if (region) emit_walk_ensure_open(c, eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d.e ? sp_enum_gsub_walk_next(&_t%d, _t%d) :"
                     " _t%d ? sp_enum_with_index_gen_pull(_t%d, &_t%d, &_t%d, _t%d, &_t%d, &_t%d) : _t%d < sp_PolyArray_length(_t%d); _t%d++) {\n",
@@ -7748,8 +7752,11 @@ int emit_enum_with_index_expr(Compiler *c, int id, Buf *b) {
     }
   }
   emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  EnsureCtx completed;
+  if (region) completed = emit_walk_ensure_cleanup(eid, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "if (_t%d) sp_enum_run_close(_t%d, _t%d);\n", ts, tr, tf);
+  if (region) emit_walk_ensure_finish(c, &completed, g_pre, g_indent);
   /* The kept answer is boxed, whatever the enumerator's method. The
      consumer takes the node's own type: a dispatch arm declares its slot
      by it (an sp_StrArray * for a map over Strings, through a boxed

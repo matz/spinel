@@ -1,0 +1,28 @@
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Range
+NoMethodError: undefined method '[]' for an instance of Time
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+"own 0 1"
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for an instance of Range
+NoMethodError: undefined method '[]' for an instance of Time
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1]
+own 0 1 5
+stored
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of Plain
+NoMethodError: undefined method '[]=' for an instance of Float
+NoMethodError: undefined method '[]=' for nil
+NoMethodError: undefined method '[]=' for an instance of Range
+NoMethodError: undefined method '[]=' for an instance of Time
+ArgumentError: wrong number of arguments (given 3, expected 2)
+stored

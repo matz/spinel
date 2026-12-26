@@ -1,0 +1,30 @@
+own 0..1 z
+0
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"
+own 0 z
+1
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"
+own :q z
+2
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"
+own "q" z
+3
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"
+own 4 z
+4
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"
+own 1 z
+5
+"undefined method '[]=' for an instance of E1"
+"undefined method '[]=' for an instance of Pl"
+"undefined method '[]=' for nil"

@@ -6666,6 +6666,8 @@ int emit_call_poly_callable_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_puts(b, ") ? ");
         snprintf(yield_else, sizeof yield_else,
                  " : (sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), sp_box_nil()))", name, t);
+        /* (a Struct's and a Thread's [] miss an argument) */
+        if (is_aref0) snprintf(yield_else, sizeof yield_else, " : (sp_poly_aref_none(_t%d), sp_box_nil()))", t);
       }
       /* the poly callable may be a Proc or a bound Method (different ABIs).
          Under promote the bound method is poly-signatured, so call it through

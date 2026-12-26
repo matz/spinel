@@ -1944,7 +1944,12 @@ sp_RbVal sp_poly_slice(sp_RbVal a, sp_int start, sp_int len)
     /* a slice of a pointer array is a fresh general Array of the same rows or
        objects, by reference (#4486) */
     case SP_BUILTIN_PTR_ARRAY:  return sp_box_poly_array(sp_PolyArray_slice(sp_PtrArray_to_poly((sp_PtrArray*)a.v.p), start, len));
-    default: return sp_box_nil();
+    /* (a program object with a [] of its own is dispatched before this) */
+    default:
+      if (sp_poly_is_array_kind(a.cls_id)) return sp_box_nil();
+      if (a.cls_id == SP_BUILTIN_OPENSTRUCT) sp_raise_arity(2, 1, 1, NULL);
+      sp_raise_nomethod(sp_nomethod_msg_args("[]", a, 2, (sp_RbVal[]){sp_box_int(start), sp_box_int(len)}));
+      return sp_box_nil();
   }
 }
 
@@ -8462,6 +8467,26 @@ SP_NORETURN SP_COLD void sp_raise_no_str_conversion(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into String", sp_poly_class_name(v)));
 }
 
+/* a kind the call's own count checks do not know, whose `[]` takes one key and `[]=` one key and the value */
+static int sp_poly_one_key_kind(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_THREAD || v.cls_id == SP_BUILTIN_OPENSTRUCT || sp_poly_struct_size(v) >= 0);
+}
+/* `v[]` where v is no kind the call's own count checks know (a builtin with a range for `[]`) and no Proc: a Struct
+   and a Thread take one key, any other value has no `[]`. */
+SP_COLD void sp_poly_aref_none(sp_RbVal v) {
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_poly_one_key_kind(v)) sp_raise_arity(0, 1, 1, NULL);
+  sp_raise_nomethod(sp_nomethod_msg("[]", v));
+}
+/* `v[a, b] = x` where v is no String nor Array: a Hash's, a Struct's and a Thread's `[]=` take one key and the
+   value, and any other value has none. The store left all of them as they were and said nothing. */
+SP_COLD static void sp_poly_splice_chk(sp_RbVal v, sp_RbVal key, sp_RbVal n, sp_RbVal src) {
+  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) return;
+  if (sp_poly_root_defines("[]=")) return;
+  SP_GC_ROOT_RBVAL(v);
+  if (sp_poly_one_key_kind(v) || (v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id))) sp_raise_arity(3, 2, 2, NULL);
+  sp_raise_nomethod(sp_nomethod_msg_args("[]=", v, 3, (sp_RbVal[]){key, n, src}));
+}
 /* recv[key, n] = src with a key whose class is known only at run time: a
    String picks the form by the key's class (sp_str_aset_box_key3, a
    Regexp's group among them); anything else takes a start and a length */
@@ -8471,6 +8496,7 @@ sp_RbVal sp_poly_splice_key(sp_RbVal recv, sp_RbVal key, sp_RbVal n, sp_RbVal sr
     (void)sp_str_aset_box_key3((sp_String *)recv.v.p, key, n, src);
     return recv;
   }
+  sp_poly_splice_chk(recv, key, n, src);
   /* a frozen Array raises before the start and length convert */
   if (recv.tag == SP_TAG_OBJ && recv.v.p && sp_poly_is_array_kind(recv.cls_id) && sp_poly_frozen(recv))
     sp_raise_frozen_array_v(recv);
@@ -8487,6 +8513,7 @@ sp_RbVal sp_poly_splice(sp_RbVal recv, sp_int start, sp_int len, sp_RbVal src) {
     sp_String_splice_chars(s, start, len, rep, single_byte, 0);
     return recv;
   }
+  sp_poly_splice_chk(recv, sp_box_int(start), sp_box_int(len), src);
   if (recv.tag != SP_TAG_OBJ) return recv;
   sp_int alen = sp_poly_arr_len(recv);
   sp_int s = start < 0 ? start + alen : start;
@@ -20879,8 +20906,11 @@ sp_RbVal sp_poly_arr_set(sp_RbVal v, sp_int idx, sp_RbVal val) {
        a user object's own []=, or the NoMethodError of one with none */
     default:
       if (sp_poly_is_hash_kind(v.cls_id)) sp_poly_set_poly(v, sp_box_int(idx), val);
-      else if (sp_poly_is_user_obj(v) && sp_user_aset_hook) { sp_bool h = FALSE; sp_user_aset_hook(v, sp_box_int(idx), val, &h); }
-      else sp_poly_aset_none_chk(v);
+      else {
+        sp_bool h = FALSE;
+        if (sp_poly_is_user_obj(v) && sp_user_aset_hook) sp_user_aset_hook(v, sp_box_int(idx), val, &h);
+        if (!h) sp_poly_aset_none_chk(v);
+      }
       break;
   }
   return val;

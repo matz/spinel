@@ -2050,7 +2050,7 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   if (recv < 0 || argc != 0 || nt_ref(nt, id, "block") >= 0 || !name || !name[0]) return 0;
   if (ostruct_keeps_method(name)) return 0;
   char last = name[strlen(name) - 1];
-  if (last == '!' || last == '=') return 0;
+  if (last == '!' || last == '=' || last == ']') return 0;   /* (`os[]` is a call of its [] with no key) */
   /* (nor a lazy chain: its `force` is fused into an Array, where the member's read typed the call boxed) */
   if (recv_is_lazy_chain(c, recv)) return 0;
   return cls_fact_may_ostruct(c, recv);

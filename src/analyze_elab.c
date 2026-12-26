@@ -29697,15 +29697,32 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
+/* Is receiver node rv of a definer call one that may be a class or module:
+   none, self, a local (the hook's `base`), or a call on one of those
+   (`base.singleton_class`)? A constant, a literal or a `new` call
+   (`Recorder.new.alias_method(:event)`) is another object's method of the
+   name, which defines nothing in the base. */
+static int lr_definer_recv_may_be_base(const NodeTable *nt, int rv) {
+  for (int k = 0; k < 64; k++) {
+    if (rv < 0) return 1;
+    NodeKind rk = nt_kind(nt, rv);
+    if (rk == NK_SelfNode || rk == NK_LocalVariableReadNode) return 1;
+    if (rk != NK_CallNode || nt_name_is(nt, rv, SYM_NEW)) return 0;
+    rv = nt_ref(nt, rv, "receiver");
+  }
+  return 1;
+}
 /* Does node, a statement a mixin hook's copy makes, define a method: a
-   def, or a definer call (`define_method`, `attr_*`, `alias_method`)? */
+   def, or a definer call (`define_method`, `attr_*`, `alias_method`) on a
+   receiver that may be the base? */
 static int lr_splice_defines(const NodeTable *nt, int node) {
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   if (k == NK_DefNode || k == NK_AliasMethodNode) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
-    if (nm && (is_define_method_name(nm) || is_attr_name(nm) || is_alias_method_name(nm)))
+    if (nm && (is_define_method_name(nm) || is_attr_name(nm) || is_alias_method_name(nm)) &&
+        lr_definer_recv_may_be_base(nt, nt_ref(nt, node, "receiver")))
       return 1;
   }
   int ch;
@@ -29715,12 +29732,10 @@ static int lr_splice_defines(const NodeTable *nt, int node) {
 }
 /* A mixin hook's copy goes where the mixin is. Where the mixin's statement
    may not run, the walk gives the copy's defs version cells, so a reader
-   asks whether the mixin ran. Two places miss that, and a def the copy holds
+   asks whether the mixin ran. One place misses that, and a def the copy holds
    answers as if the mixin had run: an iterator's block (`3.times { |i|
    include M if i == 5 }`, whose copy's def is taken as the block's, which
-   runs), and an include or prepend into a reopened builtin class (`class
-   String; include M if c; end`, where a respond_to? in a condition answers
-   from the builtin's row). A feature hook's copy (`append_features` that
+   runs). A feature hook's copy (`append_features` that
    calls super, then defines) gets no cells at all, and neither does a copy
    under any other construct than `if`/`unless` (a case arm, a loop, a begin
    body with a rescue) or a copy made inside another hook's copy. Such a
@@ -29742,22 +29757,16 @@ static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
   }
   return 1;
 }
-static void lr_splice_defs_need_run(Compiler *c, int node, int target_cls, int inst, int feat,
-                                    const int *ids, int n) {
+static void lr_splice_defs_need_run(Compiler *c, int node, int feat, const int *ids, int n) {
   const LrStmt *st = lr_stmt_of(c->lrec, node);
   if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
-  int builtin = inst && target_cls >= 0 && target_cls < c->nclasses && c->classes[target_cls].name &&
-                is_builtin_reopen(c->classes[target_cls].name);
-  if (!st->blk && !builtin && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+  if (!st->blk && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
       lr_mixin_under_ifs_only(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
   for (int q = 0; q < n; q++)
     if (lr_splice_defines(c->nt, ids[q]))
       unsupported_feature(c, node, st->blk
         ? "a mixin hook that defines a method, for a mixin in a block that may not run it: the method "
           "would be there whether the mixin ran or not"
-        : builtin
-        ? "a mixin hook that defines a method, for a mixin into a builtin class under a condition only "
-          "the run time decides: the method would be there whether the mixin ran or not"
         : feat
         ? "an append_features or prepend_features hook that defines a method, for a mixin under a "
           "condition only the run time decides: the method would be there whether the mixin ran or not"
@@ -30074,7 +30083,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
-  lr_splice_defs_need_run(c, node, target_cls, v->mix - 1 == LR_INCLUDE || v->mix - 1 == LR_PREPEND, feat, ids, n);
+  lr_splice_defs_need_run(c, node, feat, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);

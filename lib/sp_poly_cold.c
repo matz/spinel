@@ -26191,6 +26191,10 @@ sp_bool sp_poly_lacks_builtin_method(sp_RbVal v, const char *m) {
      that its class does not define */
   if (m && v.tag == SP_TAG_OBJ && v.v.p && v.cls_id == SP_BUILTIN_EXCEPTION && sp_exc_acc_gated_name(m))
     return !sp_poly_responds_builtin(v, m);
+  /* a boxed exception, and a plain Object (Object.new), whose surfaces hold
+     every name of CRuby's too (Exception's and Kernel's, public and private) */
+  if (m && v.tag == SP_TAG_OBJ && v.v.p && (v.cls_id == SP_BUILTIN_EXCEPTION || v.cls_id == SP_BUILTIN_OBJECT))
+    return !sp_poly_responds_builtin(v, m);
   const char *cn = sp_poly_class_name(v);
   if (!m || !cn || !sp_str_in_list(cn, known)) return 0;
   return !sp_poly_responds_builtin(v, m);

@@ -35236,6 +35236,15 @@ static int narrow_params_from_arrays(Compiler *c) {
      scope answers it below. */
   if (an_calls_named_first(c, "initialize") >= 0 && !anh_has(&supern, "initialize")) anh_add(&supern, "initialize");
 
+  /* So is a Method's call: `a.method(:feed).call(ctx, 2.5)` hands feed a Float
+     no CallNode named feed shows, and narrowing the parameter to the Integer
+     the written calls pass truncated it. */
+  for (int k = 0; method_object_maker_names[k]; k++)
+    for (int u = an_calls_named_first(c, method_object_maker_names[k]); u >= 0; u = an_calls_named_next(u)) {
+      const char *sn = method_sym_arg(c, u);
+      if (sn && !anh_has(&supern, sn)) anh_add(&supern, sn);
+    }
+
   /* The unique scope of each method name, hashed once: resolving it per call
      site scanned every scope, and a pass over every call site grew
      quadratically with the program (scale-test). */

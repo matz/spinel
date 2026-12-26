@@ -6645,6 +6645,9 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
   if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
+  /* (Array's own take_while, drop_while and cycle have no lowering for such a receiver yet: they keep the Enumerable
+     copy, which is right where the subclass's #each yields the stored elements) */
+  if (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")) return 0;
   const char *root = comp_super_builtin_root(c, ci, NULL);
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && !sp_streq(owner, "Enumerable");

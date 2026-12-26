@@ -66,3 +66,16 @@ class PreHash < Hash
 end
 p PreTen[1, 2, 3].count, PreTenSub[1, 2, 3].count, PreMod[1, 2, 3].count { |x| x > 5 }
 p PreHash[a: 1, b: 2].count, PreHash[a: 1].any? { |k, v| k == :k }
+
+# a nested prepend reaches Enumerable too; take_while, drop_while and cycle keep Enumerable's copy
+module PreInner; prepend Enumerable; end
+module PreOuter; prepend PreInner; end
+class PreNested < Array
+  prepend PreOuter
+  def each; super { |x| yield x * 10 }; end
+end
+p PreNested[1, 2, 3].count { |x| x > 5 }
+class SameEach < Array; def each; super; end; end
+se = SameEach[1, 2]
+cyc = []
+p se.take_while { |x| x < 2 }, se.drop_while { |x| x < 2 }, se.cycle(1) { |x| cyc << x }, cyc

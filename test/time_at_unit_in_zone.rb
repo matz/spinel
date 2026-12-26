@@ -1,3 +1,4 @@
+# spinel: int64
 # Time.at(sec, n, unit, in: zone) counts n in the unit named
 def try
   t = yield

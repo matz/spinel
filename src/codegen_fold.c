@@ -15798,11 +15798,10 @@ static int reopen_takes_boxed_self(Compiler *c, int cid) {
   return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Array") ||
                 sp_streq(cn, "Hash") || sp_streq(cn, "Numeric"));
 }
-/* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->"), where method m takes the
-   value: only an initialize does (a version entry's arm of one: scope_takes_self_by_value) */
-static int arm_self_vptr(Compiler *c, int cid, const Scope *m, const char *selfptr) {
+/* Is selfptr the pointer a value type's initialize holds self through (g_self_deref "->")? */
+int self_is_vptr(Compiler *c, int cid, const char *selfptr) {
   return comp_ty_value_obj(c, ty_object(cid)) && g_cg.self.self && sp_streq(selfptr, g_cg.self.self) &&
-         g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->") && scope_takes_self_by_value(c, m);
+         g_cg.self.self_deref && sp_streq(g_cg.self.self_deref, "->");
 }
 /* Self of class cid, boxed for a method of class defcls that takes it so (Object's, Numeric's, Array's or Hash's
    reopening), into b; 0 where defcls's take no boxed self, or selfptr holds it boxed already. An Array or Hash
@@ -16130,7 +16129,7 @@ static void disp_eval_param_slot(Compiler *c, const DispParamCtx *P, int k, Disp
     }
   }
   /* (a method that takes self boxed reads it so in its defaults too) */
-  if (pm && emit_arm_self_boxed(c, P->cid, pm->class_id, P->selfptr, arm_self_vptr(c, P->cid, pm, P->selfptr), &dself_b)) dself = dself_b.p;
+  if (pm && emit_arm_self_boxed(c, P->cid, pm->class_id, P->selfptr, self_is_vptr(c, P->cid, P->selfptr), &dself_b)) dself = dself_b.p;
   if (pm && pm->kwrest_idx >= 0 && k == pm->kwrest_idx) {
     RenHide kr_h;
     ren_hide(&kr_h, P->pd_ren_base);
@@ -16318,9 +16317,9 @@ static void disp_emit_direct(Compiler *c, int cid, Scope *m, int mi, int defcls,
                (TyKind)m->ret == ret && g_nd.call_id >= 0 && repr_opt_producer(c, g_nd.call_id);
   if (lift_o) buf_printf(b, "%s(", oint_of(ret));
   if (comp_ty_value_obj(c, ty_object(cid)) || reopen_takes_boxed_self(c, defcls)) {
-    int vptr = arm_self_vptr(c, cid, callee, selfptr);
+    int held = self_is_vptr(c, cid, selfptr), vptr = held && scope_takes_self_by_value(c, callee);
     Buf xself = {0};
-    if (emit_arm_self_boxed(c, cid, defcls, selfptr, vptr, &xself)) buf_printf(b, "%s(%s", mc_method(c, callee), xself.p);
+    if (emit_arm_self_boxed(c, cid, defcls, selfptr, held, &xself)) buf_printf(b, "%s(%s", mc_method(c, callee), xself.p);
     else buf_printf(b, vptr ? "%s((*%s)" : "%s(%s", mc_method(c, callee), selfptr);
     free(xself.p);
   } else {

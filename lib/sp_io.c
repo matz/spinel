@@ -216,7 +216,7 @@ static double sp_io_deadline(sp_File *f) {
    autoclose:false path wraps a dup(2) instead and never pays it (#4208). */
 static void sp_File_fin(void *p) {
   sp_File *f = (sp_File *)p;
-  free(f->rbuf); f->rbuf = NULL;   /* freed here only: a reader takes rbuf without a use (sp_io_use) */
+  free(f->rbuf); f->rbuf = NULL;   /* still there only on a handle never closed (sp_io_rbuf_release) */
   if (!f->fp || f->closed) return;   /* closed: the FILE is the shared sentinel */
   if (f->no_autoclose && !f->fno_plus1) { fflush(f->fp); f->fp = NULL; return; }
   fclose(f->fp); f->fp = NULL;
@@ -659,10 +659,12 @@ static FILE *sp_io_use(sp_File *f) {
   if (!fp) sp_raise_cls("IOError", "stream closed in another thread");
   return fp;
 }
+static void sp_io_rbuf_release(sp_File *f);
 /* Release the FILE of a closed handle: from here on the handle carries the
    /dev/null sentinel (see sp_File.closed). */
 static int sp_io_retire(sp_File *f) {
   FILE *fp = SP_ATOMIC_LOAD(&f->fp, __ATOMIC_RELAXED);
+  sp_io_rbuf_release(f);
   /* a handle whose stream a failed freopen took already carries the
      sentinel (sp_File_reopen), released last by an accept parked on it:
      there is nothing left to release */
@@ -960,6 +962,19 @@ static inline void sp_io_runlock(sp_File *f) { SP_ATOMIC_STORE(&f->rlock, 0, __A
 static inline void sp_io_rlock(sp_File *f) { (void)f; }
 static inline void sp_io_runlock(sp_File *f) { (void)f; }
 #endif
+
+/* Free rbuf with the handle's stream: the collector does not count it, so
+   left to the finalizer the buffers of closed handles pile up between
+   collections. Under rlock, and with nothing held: a reader takes rbuf
+   without a use (sp_io_use), but only when rpos and rlen say it has bytes. */
+static void sp_io_rbuf_release(sp_File *f) {
+  sp_io_rlock(f);
+  char *rb = f->rbuf;
+  f->rbuf = NULL;
+  f->rpos = f->rlen = f->rcap = 0;
+  sp_io_runlock(f);
+  free(rb);
+}
 
 /* Room for one more byte in front of the bytes held, for an ungetc on a full
    rbuf: under rlock. On failure the lock is let go before the raise. */

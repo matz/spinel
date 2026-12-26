@@ -10037,6 +10037,38 @@ static int lr_nested_edit(ElabRec *x, int node, int frame, LrKind kind, const ch
 }
 
 static int lr_in_kept_block(Compiler *c, int node, int cls, LoadPoint p);
+/* The names define_method call node `dm` makes, where its name argument v is the block parameter of a loop over an
+   Array literal of Symbols and Strings whose block holds that call alone (`[:a, :b].each { |n| define_method(n) { } }`,
+   the shape the walk unrolls, collect_dm_each_unroll), written in a value: each element's, at most cap into out, their count; 0 for any
+   other. The loop surely runs the call once for each, as the statements it unrolls to do */
+static int lr_dm_loop_names(Compiler *c, int dm, int v, const char **out, int cap) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || v < 0 || nt_kind(nt, v) != NK_LocalVariableReadNode || dm >= nt->count) return 0;
+  int body = par[dm], blk = body >= 0 ? par[body] : -1, call = blk >= 0 ? par[blk] : -1;
+  if (call < 0 || nt_kind(nt, blk) != NK_BlockNode || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk ||
+      nt_ref(nt, blk, "body") != body || !nt_str(nt, call, "name") || !sp_streq(nt_str(nt, call, "name"), "each"))
+    return 0;
+  int recv = nt_ref(nt, call, "receiver"), bn = 0, b0 = 0;
+  const int *bb = nt_arr(nt, body, "body", &bn);
+  while (b0 < bn - 1 && nt_int(nt, bb[b0], "dmp_write", 0)) b0++;
+  if (recv < 0 || nt_kind(nt, recv) != NK_ArrayNode || bn - b0 != 1 || bb[b0] != dm) return 0;
+  if (par[call] >= 0 && nt_kind(nt, par[call]) == NK_StatementsNode) return 0;   /* (a statement: the walk unrolls it) */
+  int pn = nt_ref(nt, blk, "parameters"), inner = pn >= 0 ? nt_ref(nt, pn, "parameters") : -1, rn = 0;
+  const int *reqs = (inner >= 0 ? inner : pn) >= 0 ? nt_arr(nt, inner >= 0 ? inner : pn, "requireds", &rn) : NULL;
+  const char *bv = rn >= 1 ? nt_str(nt, reqs[0], "name") : NULL, *vn = nt_str(nt, v, "name");
+  if (!bv || !vn || !sp_streq(bv, vn)) return 0;
+  int en = 0;
+  const int *ev = nt_arr(nt, recv, "elements", &en);
+  if (en < 1 || en > cap) return 0;
+  for (int i = 0; i < en; i++) {
+    NodeKind ek = nt_kind(nt, ev[i]);
+    const char *s = ek == NK_SymbolNode ? nt_str(nt, ev[i], "value") : ek == NK_StringNode ? nt_str(nt, ev[i], "content") : NULL;
+    if (!s) return 0;
+    out[i] = s;
+  }
+  return en;
+}
 static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int fnode, int may, int nested) {
   const NodeTable *nt = x->c->nt;
   const char *nm = nt_str(nt, node, "name");
@@ -10166,6 +10198,10 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
   }
   if (lr_attr_runs_own(x, node, cls, sg)) { attr_r = attr_w = 0; naming = 0; }
   int foreign_all = mix && ac > 0, foreign_ok = 0;
+  /* (a define_method of a loop's literal names in a value, lr_dm_loop_names: one of each, at the call. A statement's
+     loop is the walk's to unroll into statements, ct_macro_form) */
+  const char *loopn[16];
+  int nloop = dm && ac > 0 && !vis_arg_name(nt, av[0]) ? lr_dm_loop_names(x->c, node, av[0], loopn, 16) : 0;
   LrClass *mix_k0 = mix ? lr_class(x->r, cls) : NULL;
   int mix0 = mix_k0 ? mix_k0->nmix : 0;
   for (int j = 0; j < ac; j++) {
@@ -10182,7 +10218,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     }
     for (int k = 0; (bvis || cvis) && ak == NK_ArrayNode && k < en; k++)
       if (!vis_arg_name(nt, ev[k])) opaque = LR_OPAQUE_DEFINES;
-    if (!an_ && ak != NK_DefNode && (ak != NK_ArrayNode || !(bvis || cvis)) && naming && (!dm || i == 0)) opaque = LR_OPAQUE_DEFINES;   /* a computed name */
+    if (!an_ && ak != NK_DefNode && (ak != NK_ArrayNode || !(bvis || cvis)) && naming && (!dm || i == 0) && !(dm && i == 0 && nloop))
+      opaque = LR_OPAQUE_DEFINES;   /* a computed name */
     if ((bvis || cvis) && ak == NK_DefNode) {
       /* private def m, private_class_method def self.m */
       /* (a def counts among the word's names as lr_word_reach counts it: past the reach it is made, an argument runs first,
@@ -10388,8 +10425,8 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
     }
   }
   /* (main's own define_method defines a public method whatever the section's visibility, as in CRuby) */
-  if (dm && ac > 0)
-    lr_method(x, cls, sg || is_define_singleton_method_name(nm), vis_arg_name(nt, av[0]), node, LR_DEFINE_METHOD,
+  for (int i = 0; dm && ac > 0 && i < (nloop ? nloop : 1); i++)
+    lr_method(x, cls, sg || is_define_singleton_method_name(nm), nloop ? loopn[i] : vis_arg_name(nt, av[0]), node, LR_DEFINE_METHOD,
               is_define_singleton_method_name(nm) || (cls == LR_MAIN && !sg) ? BVIS_PUBLIC : st, may, NULL);
   if (is_alias_method_name(nm) && ac == 2)
     lr_method(x, cls, sg, vis_arg_name(nt, av[0]), node, LR_ALIAS, *vs, may, vis_arg_name(nt, av[1]));

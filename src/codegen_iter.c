@@ -5095,11 +5095,23 @@ void emit_walk_ensure_finish(Compiler *c, const EnsureCtx *completed, Buf *b, in
   emit_ensure_exit(c, completed, b, indent);
 }
 
+/* May boxed receiver recv's walk be a generator's (sp_poly_iter_walk): an Enumerator's own, or the one a Dir's
+   or an IO's walk wraps it in? Only those walks have a fiber to close (sp_poly_walk_close); a Hash's or an
+   Array's walks its elements. */
+static int poly_walk_may_be_generator(Compiler *c, int recv) {
+  static int dir = -2, io = -2;
+  if (dir == -2) { dir = builtin_core_class_slot("Dir"); io = builtin_core_class_slot("IO"); }
+  return recv < 0 || dir < 0 || io < 0 || cls_fact_may_hold_builtin(c, recv, CORE_ENUMERATOR) ||
+         cls_fact_may_hold_builtin(c, recv, dir) || cls_fact_may_hold_builtin(c, recv, io);
+}
 /* The region of a boxed receiver's walk, whose generator is closed however the block leaves it. The
-   region and the close are emitted only where the program can tell. */
-PolyWalkRegion emit_poly_walk_open(Compiler *c, Buf *b, int indent) {
+   region and the close are emitted only where the program can tell, and only around a receiver whose walk may
+   be a generator's (poly_walk_may_be_generator): a setjmp region around a Hash's each made the closures of its
+   method allocate their captured locals' cells on entry. */
+PolyWalkRegion emit_poly_walk_open(Compiler *c, int recv, Buf *b, int indent) {
   PolyWalkRegion r = { .loop = g_cg.loop };
   if (g_exc_abort || g_cg.fn.ensure_depth >= MAX_ENSURE_DEPTH || !an_program_sees_close(c)) return r;
+  if (!poly_walk_may_be_generator(c, recv)) return r;
   r.eid = ++g_tmp;
   emit_walk_ensure_open(c, r.eid, b, indent);
   /* (an ensure in the block ends its own jumps there, not in this region) */
@@ -7928,7 +7940,7 @@ static int iter_emit_poly_each_walk(Compiler *c, int id, Buf *b, int indent, con
   else
     buf_printf(b, "_t%d = sp_poly_iter_walk(_t%d);\n", ta, ta);
   PolyWalkRegion region = { 0 };
-  if (!is_rev) region = emit_poly_walk_open(c, b, indent);
+  if (!is_rev) region = emit_poly_walk_open(c, recv, b, indent);
   emit_indent(b, indent); buf_printf(b, "sp_int _t%d = sp_poly_arr_len_ex(_t%d);\n", tn, ta);
   int npp_poly = 0; while (block_param_name(c, block, npp_poly)) npp_poly++;
   int thash = 0, titer = 0, walk_key = 0;

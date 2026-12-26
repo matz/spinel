@@ -6134,7 +6134,7 @@ static int emit_poly_array_find(Compiler *c, int id, Buf *b, const NodeTable *nt
   free(rb.p);
   emit_indent(g_pre, g_indent);
   emit_root_rbval(g_pre, tres, NULL, "\n");
-  PolyWalkRegion region = emit_poly_walk_open(c, g_pre, g_indent);
+  PolyWalkRegion region = emit_poly_walk_open(c, recv, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < sp_poly_arr_len_ex(_t%d); _t%d++) {\n", ti, ti, trecv, ti);
   char es[64]; snprintf(es, sizeof es, "sp_poly_each_elem(_t%d, _t%d)", trecv, ti);
@@ -6189,7 +6189,7 @@ static int emit_poly_array_filter(Compiler *c, int id, Buf *b, const NodeTable *
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "int _t%d = sp_poly_yields_pair(_t%d);\n", tpair, tbox);
   }
-  PolyWalkRegion region = emit_poly_walk_open(c, g_pre, g_indent);
+  PolyWalkRegion region = emit_poly_walk_open(c, recv, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (_t%d.tag != SP_TAG_NIL ? sp_poly_arr_len_ex(_t%d) : _t%d->len); _t%d++) {\n",
              ti, ti, twalk, twalk, trecv, ti);

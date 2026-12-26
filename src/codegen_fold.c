@@ -6512,7 +6512,7 @@ static int emit_collect_poly_expr(Compiler *c, int id, int recv, int block, cons
   else emit_root_new_kind(g_pre, rk2, "Array", tres2, "\n");
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "const sp_int *_t%d = sp_poly_arr_len_ref(_t%d, &_t%d);\n", tarr2, trecv2, tn2);
-  PolyWalkRegion region2 = emit_poly_walk_open(c, g_pre, g_indent);
+  PolyWalkRegion region2 = emit_poly_walk_open(c, recv, g_pre, g_indent);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < (sp_enum_is_walker(_t%d) ? sp_poly_arr_len_ex(_t%d) : *_t%d); _t%d++) {\n",
              ti2, ti2, trecv2, trecv2, tarr2, ti2);

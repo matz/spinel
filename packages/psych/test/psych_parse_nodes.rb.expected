@@ -1,0 +1,59 @@
+  map 4
+    "name" plain=true "name"
+    "my-skill" plain=true "my-skill"
+    "description" plain=true "description"
+    "Does a thing" plain=false 
+    "metadata" plain=true "metadata"
+    map 2
+      "version" plain=true "version"
+      "1.0" plain=true 1.0
+      "tags" plain=true "tags"
+      seq 2
+        "a" plain=true "a"
+        "b" plain=false 
+    "license" plain=true "license"
+    "MIT" plain=true "MIT"
+--
+documents: 2
+--
+not a plain mapping document
+--
+not a plain mapping document
+--
+  map 3
+    "a" plain=true "a"
+tag tag:yaml.org,2002:str
+    "3" plain=false 
+    "b" plain=true "b"
+    "yes" plain=true true
+    "c" plain=true "c"
+    "~" plain=true nil
+--
+too deep
+--
+parse error: Psych::SyntaxError
+--
+  map 2
+    "k" plain=true "k"
+    "1" plain=true 1
+    "l" plain=true "l"
+    Psych::Nodes::Alias
+--
+Psych::Nodes::Document
+Psych::Nodes::Mapping
+[Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Scalar, Psych::Nodes::Sequence]
+[nil, nil, nil, nil]
+[[0, 0, 0, 1], [0, 3, 0, 4], [1, 0, 1, 1], [1, 3, 1, 9]]
+false
+false
+["a", "b"]
+["x", true, true]
+["y", false, false]
+[["q", 2, false, true], ["w", 3, false, true], ["r", 1, true, false], ["lit\n", 4, false, true], ["s", 1, true, false], ["fold", 5, false, true]]
+3
+2
+1
+["a", 2, true]
+[["k", nil, true], ["v", "!t", false]]
+Psych::SyntaxError
+1

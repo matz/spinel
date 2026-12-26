@@ -26,7 +26,7 @@
 # ordered map (!!omap), dumping a value Psych would tag (a Date, Time, Range,
 # a program's own object), and a collection as a mapping key in a dump.
 # Psych.parse and the event and node APIs (Psych::Nodes, Psych::Handler) are
-# not provided.
+# in psych_nodes.rb, which a program that names them gets beside this file.
 
 module Psych
   VERSION = "5.3.1"
@@ -222,6 +222,13 @@ module Psych
   # One document, read straight into Ruby values. The scanner works on bytes;
   # `@ls` is the offset where the current line starts, so a column is
   # `@i - @ls`, and lines are counted for Psych::SyntaxError's position.
+  # The grammar calls hooks where a node begins and ends (seq_open,
+  # seq_push, seq_end, map_open, store, map_end, resolve_plain, quoted_scalar,
+  # alias_node, finish_node, finish_document, and node_start and the others
+  # that say where a node is): a load builds its values in them, and a
+  # subclass may answer them its own way. A collection is built here as an
+  # Array or a Hash whatever the hooks answer, so the load's types do not
+  # depend on them.
   class SpParser
     # What libyaml's reader refuses anywhere in a document.
     CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/
@@ -229,37 +236,6 @@ module Psych
     # libyaml's reader validates the input one 16384-byte read at a time:
     # bytes past that window are checked when the parser reaches them.
     READ_AHEAD = 16384
-
-    def initialize(src, file, resolver, aliases, symbolize_names)
-      @kept = nil
-      @file = file
-      @raw = src
-      @raw_n = src.bytesize
-      @bom = src.bytesize >= 3 && src.getbyte(0) == 0xEF && src.getbyte(1) == 0xBB && src.getbyte(2) == 0xBF ? 3 : 0
-      @chunk_norm_ends = nil
-      @raw_chunk_end = @raw_n < READ_AHEAD ? @raw_n : READ_AHEAD
-      @raw_checked = check_utf8_from(0, @raw_chunk_end)
-      base = @bom > 0 ? src.byteslice(@bom, @raw_n - @bom) : src.dup
-      base = base.force_encoding(Encoding::UTF_8)
-      src = normalize_breaks(base)
-      @n = src.bytesize
-      @norm_valid_limit = @raw_n <= READ_AHEAD ? @n : norm_offset_at_raw(@raw_chunk_end)
-      if src.valid_encoding? && src.match?(CONTROL_RE)
-        raise SyntaxError.new(@file, 1, 1, 0, "control characters are not allowed", nil)
-      end
-      @s = src
-      @i = 0
-      @ls = 0
-      @line = 0
-      @res = resolver
-      @aliases = aliases
-      @symbolize_names = symbolize_names
-      @anchors = {}
-      @early_sequence = false
-      @claimed = {}   # the object_id of a collection that has its anchor from its start
-      @early_anchor = nil
-      @doc_count = 0
-    end
 
     # libyaml's reader accepts only UTF-8 input (a binary string included),
     # before the scanner runs: the first malformed sequence is a SyntaxError
@@ -563,15 +539,19 @@ module Psych
 
     def parse_stream
       skip_to_content
+      doc_start(@line, col)
       directives = false
       while byte == 37 && col == 0  # %YAML / %TAG directives
         start = @i
         @i += 1 until eof? || byte == 10 || byte == 13
-        check_directive(slice_at(start, @i - start))
+        text = slice_at(start, @i - start)
+        check_directive(text)
+        note_directive(text)
         directives = true
         skip_to_content
       end
       if col == 0 && slice_at(@i, 3) == "---" && blank_at?(3)
+        doc_marker_at(@line)
         @i += 3
         skip_space
         if eol?
@@ -580,12 +560,12 @@ module Psych
         else
           value = parse_inline_value(-1)
         end
-        return [true, finish_document(value)]
+        return [true, finish_document(value, true)]
       end
       error("did not find expected <document start>", nil, 0, 0) if directives
       return [false, nil] if eof?
       error("did not find expected node content", "while parsing a block node") if doc_marker?
-      [true, finish_document(parse_block_node(-1))]
+      [true, finish_document(parse_block_node(-1), false)]
     end
 
     def check_directive(text)
@@ -616,12 +596,6 @@ module Psych
       end
       @anchors = {}
       parse_stream
-    end
-
-    # Psych.load takes the first document and reads no further, so what
-    # follows its value is not looked at.
-    def finish_document(value)
-      value
     end
 
     # ---- block nodes ----
@@ -668,10 +642,10 @@ module Psych
         return v
       end
       if b == 124 || b == 62  # | >
-        return parse_block_scalar(parent)
+        return quoted_scalar(parse_block_scalar(parent))
       end
       if b == 34 || b == 39
-        v = parse_quoted(parent)
+        v = quoted_scalar(parse_quoted(parent))
         if byte == 58 && blank_at?(1)
           error("mapping values are not allowed in this context") if inline
         end
@@ -695,6 +669,7 @@ module Psych
     def parse_properties(parent, block, indentless = !block, outer_anchor = nil, outer_tag = nil)
       pstart = @i
       pcol = col
+      pline = @line
       anchor = nil
       tag = nil
       tag_first = false
@@ -768,7 +743,7 @@ module Psych
         else
           parse_tagged(tag, parent, true)
         end
-      finish_node(value, anchor, tag)
+      mark_props(finish_node(value, anchor, tag), pline, pcol)
     end
 
     # Does the tag leave the collection it is on as it is (none, !!seq or
@@ -863,32 +838,6 @@ module Psych
       error("did not find expected node content", "while parsing a block node")
     end
 
-    # A node with its tag, under its anchor.
-    def finish_node(value, anchor, tag)
-      @early_anchor = nil
-      value = apply_tag(tag, value) if tag
-      set_anchor(anchor, value)
-      value
-    end
-
-    # The node that an anchor means from its end on. An untagged collection
-    # has it from its start (claim_anchor), and an anchor of the same name
-    # inside is the newer one.
-    def set_anchor(anchor, value)
-      return unless anchor
-      return if @claimed[value.object_id] == anchor
-      @anchors[anchor] = value
-    end
-
-    def claim_anchor(v)
-      a = @early_anchor
-      return unless a
-      @early_anchor = nil
-      return if @early_sequence && !v.is_a?(Array)
-      @anchors[a] = v
-      @claimed[v.object_id] = a
-    end
-
     # `indentless`: the node is a key's value, which a sequence at the key's
     # own column may be; under a `-` that column holds the next entry.
     def block_node_or_nil(parent, indentless)
@@ -902,37 +851,12 @@ module Psych
       return parse_scalar_or_flow(parent, inline) unless tag
       b = byte
       if b == 34 || b == 39
-        v = parse_quoted(parent)
+        v = tagged_scalar(tag, parse_quoted(parent), true)
         expect_line_end
-        return tagged_scalar(tag, v, true)
+        return v
       end
       return parse_scalar_or_flow(parent, inline) if b == 91 || b == 123 || b == 124 || b == 62
       tagged_scalar(tag, parse_plain(parent, inline), false)
-    end
-
-    # A tagged scalar's value. A scalar with a tag is not "quoted" for Psych
-    # (libyaml reports quoted_implicit only for an untagged one), so the tag
-    # alone decides, quoted or plain: `! '3'` is 3, `! ''` is nil.
-    def tagged_scalar(tag, text, quoted)
-      [:sp_tagged_text, text]
-    end
-
-    # Psych::Visitors::ToRuby's reading of a tagged node: #deserialize for a
-    # scalar, visit_Psych_Nodes_Sequence and _Mapping for a collection. Where
-    # Psych would build an object of a class (a Regexp, a Struct, a program's
-    # own class), the class loader decides first: an unpermitted class raises
-    # DisallowedClass as in Psych, and a permitted one, which this package
-    # cannot build, raises NotImplementedError.
-    def apply_tag(tag, value)
-      tag = expand_tag(tag)
-      if value.is_a?(Hash)
-        return tagged_mapping(tag, value)
-      end
-      if value.is_a?(Array) && !(value.size == 2 && value[0] == :sp_tagged_text)
-        return tagged_sequence(tag, value)
-      end
-      text = value.is_a?(Array) ? value[1] : value.is_a?(String) ? value : ""
-      tagged_text(tag, text)
     end
 
     # libyaml's tag handles: `!!x` is the YAML tag tag:yaml.org,2002:x and
@@ -941,101 +865,6 @@ module Psych
       return "tag:yaml.org,2002:#{tag[2..]}" if tag.start_with?("!!")
       return tag[2, tag.length - 3] if tag.start_with?("!<") && tag.end_with?(">")
       tag
-    end
-
-    def tagged_text(tag, text)
-      case tag
-      when "!binary", "tag:yaml.org,2002:binary"
-        text.unpack1("m")
-      when "tag:yaml.org,2002:str", "!str", "!ruby/string"
-        text
-      when "!ruby/object:BigDecimal"
-        @res.build_class("BigDecimal")
-      when "!ruby/object:DateTime"
-        @res.build_class("DateTime")
-      when "!ruby/encoding"
-        raise NotImplementedError, "YAML tag !ruby/encoding (an Encoding) is not supported in Spinel's psych"
-      when "!ruby/object:Complex"
-        @res.build_class("Complex")
-      when "!ruby/object:Rational"
-        @res.build_class("Rational")
-      when "!ruby/class", "!ruby/module"
-        @res.build_class(text)
-      when "tag:yaml.org,2002:float", "!float"
-        to_float(@res.tokenize(text))
-      when "!ruby/regexp"
-        @res.build_class("Regexp")
-      when "!ruby/range"
-        @res.build_class("Range")
-      else
-        if tag =~ /\A!(?:str|ruby\/string):(.+)\z/
-          @res.build_class($1)
-        elsif tag.match?(/\A!ruby\/sym(bol)?:?/)
-          @res.symbolize(text)
-        else
-          @res.tokenize(text)
-        end
-      end
-    end
-
-    # Kernel#Float on what the scalar resolved to, with its errors.
-    def to_float(v)
-      if v.is_a?(Integer)
-        v.to_f
-      elsif v.is_a?(Float)
-        v
-      elsif v.is_a?(String)
-        Float(v)
-      else
-        raise TypeError, "can't convert #{v.inspect} into Float"
-      end
-    end
-
-    def tagged_sequence(tag, list)
-      if tag == "!omap" || tag == "tag:yaml.org,2002:omap"
-        raise NotImplementedError, "YAML tag !!omap (a Psych::Omap) is not supported in Spinel's psych"
-      end
-      @res.build_class($1) if tag =~ /\A!(?:seq|ruby\/array):(.*)\z/
-      list
-    end
-
-    def tagged_mapping(tag, h)
-      if tag =~ /\A!ruby\/struct:?(.*)\z/
-        @res.build_class($1.empty? ? "Struct" : $1)
-      elsif tag =~ /\A!ruby\/data(?:-with-ivars)?(?::(.*))?\z/
-        @res.build_class($1.nil? || $1.empty? ? "Data" : $1)
-      elsif tag =~ /\A!ruby\/object:?(.*)\z/
-        name = $1.empty? ? "Object" : $1
-        return h if name == "Hash"
-        @res.build_class(name)
-      elsif tag =~ /\A!(?:str|ruby\/string)(?::(.*))?\z/ || tag == "tag:yaml.org,2002:str"
-        @res.build_class($1) if $1 && !$1.empty?
-        return nil if h.empty?
-        # Psych sets the other keys as instance variables of the String, or
-        # of nil when there is no "str" key
-        raise FrozenError, "can't modify frozen NilClass: nil" unless h.key?("str")
-        raise NotImplementedError, "a tagged String with instance variables is not supported in Spinel's psych" unless h.size == 1
-        h["str"]
-      elsif tag =~ /\A!ruby\/array:(.*)\z/
-        @res.build_class($1)
-      elsif tag == "!ruby/range"
-        @res.build_class("Range")
-      elsif tag =~ /\A!ruby\/exception:?(.*)\z/
-        @res.build_class($1.empty? ? "Exception" : $1)
-      elsif tag == "!set" || tag == "tag:yaml.org,2002:set"
-        @res.build_class("Psych::Set")
-      elsif tag =~ /\A!ruby\/hash-with-ivars(?::(.*))?\z/
-        @res.build_class($1) if $1 && !$1.empty?
-        raise NotImplementedError, "YAML tag !ruby/hash-with-ivars is not supported in Spinel's psych"
-      elsif tag =~ /\A!(?:map|ruby\/hash):(.*)\z/
-        @res.build_class($1)
-      elsif tag == "!omap" || tag == "tag:yaml.org,2002:omap"
-        @res.build_class("Psych::Omap")
-      elsif tag =~ /\A!ruby\/marshalable:(.*)\z/
-        @res.build_class($1)
-      else
-        h
-      end
     end
 
     # One `&anchor` or `!tag` property: a verbatim `!<...>` tag runs to its
@@ -1052,10 +881,8 @@ module Psych
     end
 
     def parse_alias
-      name = anchor_name("an alias")
-      raise AliasesNotEnabled.new unless @aliases
-      raise AnchorNotDefined.new(name) unless @anchors.key?(name)
-      @anchors[name]
+      node_start(@line, col, 0)
+      alias_node(anchor_name("an alias"))
     end
 
     # Is the content at the cursor a mapping key (`key:` then a blank)?
@@ -1111,10 +938,11 @@ module Psych
 
     # `keyed`: the first key, a flow collection, is `first_key`, already read.
     def parse_block_mapping(indent, keyed = false, first_key = nil)
-      h = {}
-      claim_anchor(h)
       start_line = @line
       start_col = keyed ? indent : col
+      map_open(false, start_line, start_col)
+      h = {}
+      claim_anchor(h)
       loop do
         if !keyed && byte == 58 && blank_at?(1)
           error("did not find expected key", "while parsing a block mapping", start_line, start_col)
@@ -1138,6 +966,8 @@ module Psych
         else
           key_tag = nil
           key_anchor = nil
+          prop_line = @line
+          prop_col = col
           while byte == 33 || byte == 38
             start = @i
             skip_property(false)
@@ -1165,7 +995,7 @@ module Psych
               first_key = apply_tag(key_tag, first_key) if key_tag
             end
           else
-            if !h.empty? && (byte == 44 || byte == 93 || byte == 125)
+            if !map_empty?(h) && (byte == 44 || byte == 93 || byte == 125)
               error("did not find expected key", "while parsing a block mapping", start_line, start_col)
             end
             key_text = key_is_text ? parse_quoted(indent) : parse_plain_key
@@ -1176,13 +1006,14 @@ module Psych
             elsif key_tag
               apply_tag(key_tag, tagged_scalar(key_tag, key_text, key_is_text))
             elsif key_is_text
-              key_text
+              quoted_scalar(key_text)
             else
               resolve_plain(key_text)
             end
           keyed = false
           key_is_text ||= !key_tag.nil?
           set_anchor(key_anchor, key)
+          mark_props(key, prop_line, prop_col) if key_tag || key_anchor
           skip_space
           error("could not find expected ':'", "while scanning a simple key", key_line, key_col) unless byte == 58
           @i += 1
@@ -1201,11 +1032,12 @@ module Psych
           error("did not find expected key", "while parsing a block mapping", start_line, start_col)
         end
       end
-      h
+      map_end(h)
     end
 
     def mapping_value(indent)
       if eol?
+        node_start(@line, col, 0)
         skip_to_content
         return nil if eof? || doc_marker?
         return parse_block_sequence(indent, true) if col == indent && seq_entry?
@@ -1214,62 +1046,23 @@ module Psych
       parse_inline_value(indent)
     end
 
-    # A merge key (`<<: *defaults`) folds a mapping, or each of a list of
-    # them, into this one, as Psych's ToRuby does; any other key is set.
-    def store(h, key, value, plain_key)
-      if plain_key && key == "<<"
-        if value.is_a?(Hash)
-          merge_into(h, value)
-          return
-        end
-        if value.is_a?(Array) && value.all? { |x| x.is_a?(Hash) }
-          value.reverse_each { |x| merge_into(h, x) }
-          return
-        end
-      end
-      key = key.to_sym if @symbolize_names && key.is_a?(String)
-      h[key] = value
-    end
-
-    # A mapping merged into itself keeps its entries. One that is in a key of its
-    # own is not found again, so the merge adds to it while it walks it.
-    def merge_into(h, other)
-      return h.merge!(other) unless other.equal?(h)
-
-      # (a key read when the mapping was in itself already is found)
-      inside = false
-      h.each do |k, v|
-        in_key = holds?(k, h, {})
-        raise "can't add a new key into hash during iteration" if in_key && !inside
-        inside ||= in_key || holds?(v, h, {})
-      end
-    end
-
-    # Whether the node v is h or has h in it.
-    def holds?(v, h, seen)
-      return true if v.equal?(h)
-      return false unless (v.is_a?(Array) || v.is_a?(Hash)) && !seen[v.object_id]
-      seen[v.object_id] = true
-      return v.any? { |x| holds?(x, h, seen) } if v.is_a?(Array)
-
-      v.any? { |k, x| holds?(k, h, seen) || holds?(x, h, seen) }
-    end
-
     # `indentless`: the value of a key at the key's own column (`a:\n- 1`),
     # which the next key ends; any other sequence ends only by dedenting.
     def parse_block_sequence(indent, indentless = false)
-      a = []
-      claim_anchor(a)
       start_line = @line
       start_col = col
+      seq_open(false, start_line, start_col)
+      a = []
+      seq_indentless if indentless
+      claim_anchor(a)
       loop do
         @i += 1  # the `-`
         indicator_space
         if eol?
           skip_to_content
-          a << ((eof? || doc_marker? || col <= indent) ? nil : parse_block_node(indent))
+          seq_push(a, (eof? || doc_marker? || col <= indent) ? nil : parse_block_node(indent))
         else
-          a << parse_block_node(indent)
+          seq_push(a, parse_block_node(indent))
         end
         skip_to_content
         break if eof? || doc_marker?
@@ -1281,7 +1074,7 @@ module Psych
         end
         error("did not find expected '-' indicator", "while parsing a block collection", start_line, start_col)
       end
-      a
+      seq_end(a)
     end
 
     # ---- plain scalars ----
@@ -1289,6 +1082,7 @@ module Psych
     # A key's text: up to the `:` that ends it.
     def parse_plain_key
       check_plain_start(false)
+      node_start(@line, col, 0)
       start = @i
       loop do
         b = byte
@@ -1306,6 +1100,7 @@ module Psych
       check_plain_start(false)
       start_line = @line
       start_col = col
+      node_start(start_line, start_col, 0)
       text = plain_line(inline)
       loop do
         save_i = @i
@@ -1371,16 +1166,13 @@ module Psych
       slice_at(start, @i - start).rstrip
     end
 
-    def resolve_plain(text)
-      @res.tokenize(text)
-    end
-
     # ---- quoted scalars ----
 
     def parse_quoted(parent)
       q = byte
       start_line = @line
       start_col = col
+      node_start(start_line, start_col, q)
       @i += 1
       out = +""
       loop do
@@ -1473,6 +1265,7 @@ module Psych
       folded = byte == 62
       start_line = @line
       start_col = col
+      node_start(start_line, start_col, byte)
       @i += 1
       chomp = 0
       explicit = 0
@@ -1596,6 +1389,8 @@ module Psych
       if b == 38 || b == 33
         anchor = nil
         tag = nil
+        prop_line = @line
+        prop_col = col
         while byte == 38 || byte == 33
           start = @i
           skip_property(true)
@@ -1616,20 +1411,22 @@ module Psych
           elsif byte == 91 || byte == 123 || byte == 34 || byte == 39
             apply_tag(tag, parse_flow_node(depth))
           else
-            apply_tag(tag, [:sp_tagged_text, flow_scalar_text])
+            apply_tag(tag, tagged_scalar(tag, flow_scalar_text, false))
           end
         @early_anchor = nil
         set_anchor(anchor, v)
+        mark_props(v, prop_line, prop_col)
         return v
       end
       return parse_alias if b == 42
-      return parse_quoted(0) if b == 34 || b == 39
+      return quoted_scalar(parse_quoted(0)) if b == 34 || b == 39
       resolve_plain(flow_scalar_text)
     end
 
     # A plain scalar in a flow collection, folded over its lines.
     def flow_scalar_text
       check_plain_start(true)
+      node_start(@line, col, 0)
       text = flow_plain_line
       loop do
         break unless byte == 10 || byte == 13
@@ -1683,13 +1480,14 @@ module Psych
       line = @line
       c = col
       @i += 1
+      seq_open(true, line, c)
       a = []
       claim_anchor(a)
       loop do
         flow_space
         if byte == 93
           @i += 1
-          return a
+          return seq_end(a)
         end
         node_content_error if eof?
         explicit = byte == 63 && blank_at?(1)
@@ -1698,6 +1496,7 @@ module Psych
           flow_space
         end
         key_line = @line
+        key_col = col
         item = parse_flow_node(depth + 1)
         flow_space
         # (a key without `? ` is on one line, with its `:`)
@@ -1709,12 +1508,13 @@ module Psych
             flow_space
             v = parse_flow_node(depth + 1) unless byte == 44 || byte == 93
           end
+          map_open(nil, key_line, key_col)   # (a pair: nil)
           pair = {}
           store(pair, item, v, true)
-          item = pair
+          item = map_end(pair)
           flow_space
         end
-        a << item
+        seq_push(a, item)
         if byte == 44
           @i += 1
         elsif byte != 93
@@ -1727,13 +1527,14 @@ module Psych
       line = @line
       c = col
       @i += 1
+      map_open(true, line, c)
       h = {}
       claim_anchor(h)
       loop do
         flow_space
         if byte == 125
           @i += 1
-          return h
+          return map_end(h)
         end
         node_content_error if eof?
         explicit = byte == 63 && blank_at?(1)
@@ -1757,6 +1558,256 @@ module Psych
           error("did not find expected ',' or '}'", "while parsing a flow mapping", line, c)
         end
       end
+    end
+
+    def initialize(src, file, resolver, aliases, symbolize_names)
+      @kept = nil
+      @file = file
+      @raw = src
+      @raw_n = src.bytesize
+      @bom = src.bytesize >= 3 && src.getbyte(0) == 0xEF && src.getbyte(1) == 0xBB && src.getbyte(2) == 0xBF ? 3 : 0
+      @chunk_norm_ends = nil
+      @raw_chunk_end = @raw_n < READ_AHEAD ? @raw_n : READ_AHEAD
+      @raw_checked = check_utf8_from(0, @raw_chunk_end)
+      base = @bom > 0 ? src.byteslice(@bom, @raw_n - @bom) : src.dup
+      base = base.force_encoding(Encoding::UTF_8)
+      src = normalize_breaks(base)
+      @n = src.bytesize
+      @norm_valid_limit = @raw_n <= READ_AHEAD ? @n : norm_offset_at_raw(@raw_chunk_end)
+      if src.valid_encoding? && src.match?(CONTROL_RE)
+        raise SyntaxError.new(@file, 1, 1, 0, "control characters are not allowed", nil)
+      end
+      @s = src
+      @i = 0
+      @ls = 0
+      @line = 0
+      @anchors = {}
+      @early_sequence = false
+      @early_anchor = nil
+      @doc_count = 0
+      @res = resolver
+      @aliases = aliases
+      @symbolize_names = symbolize_names
+      @claimed = {}   # the object_id of a collection that has its anchor from its start
+    end
+
+    # Psych.load takes the first document and reads no further, so what
+    # follows its value is not looked at.
+    def finish_document(value, explicit)
+      value
+    end
+
+    # The hooks of the grammar where a node begins and ends: a load builds the
+    # value at once.
+    def note_directive(text) = nil
+    def doc_start(line, column) = nil
+    def doc_marker_at(line) = nil
+    def node_start(line, column, indicator) = nil
+    def seq_open(flow, line, column) = nil
+    def seq_indentless = nil
+    def seq_push(a, v) = a << v
+    def seq_end(a) = a
+    def map_open(flow, line, column) = nil
+    def map_empty?(h) = h.empty?
+    def map_end(h) = h
+    def quoted_scalar(text) = text
+    def mark_props(v, line, column) = v
+
+    def alias_node(name)
+      raise AliasesNotEnabled.new unless @aliases
+      raise AnchorNotDefined.new(name) unless @anchors.key?(name)
+      @anchors[name]
+    end
+
+    # A node with its tag, under its anchor.
+    def finish_node(value, anchor, tag)
+      @early_anchor = nil
+      value = apply_tag(tag, value) if tag
+      set_anchor(anchor, value)
+      value
+    end
+
+    # The node that an anchor means from its end on. An untagged collection
+    # has it from its start (claim_anchor), and an anchor of the same name
+    # inside is the newer one.
+    def set_anchor(anchor, value)
+      return unless anchor
+      return if @claimed[value.object_id] == anchor
+      @anchors[anchor] = value
+    end
+
+    def claim_anchor(v)
+      a = @early_anchor
+      return unless a
+      @early_anchor = nil
+      return if @early_sequence && !v.is_a?(Array)
+      @anchors[a] = v
+      @claimed[v.object_id] = a
+    end
+
+    # A tagged scalar's value. A scalar with a tag is not "quoted" for Psych
+    # (libyaml reports quoted_implicit only for an untagged one), so the tag
+    # alone decides, quoted or plain: `! '3'` is 3, `! ''` is nil.
+    def tagged_scalar(tag, text, quoted)
+      [:sp_tagged_text, text]
+    end
+
+    # Psych::Visitors::ToRuby's reading of a tagged node: #deserialize for a
+    # scalar, visit_Psych_Nodes_Sequence and _Mapping for a collection. Where
+    # Psych would build an object of a class (a Regexp, a Struct, a program's
+    # own class), the class loader decides first: an unpermitted class raises
+    # DisallowedClass as in Psych, and a permitted one, which this package
+    # cannot build, raises NotImplementedError.
+    def apply_tag(tag, value)
+      tag = expand_tag(tag)
+      if value.is_a?(Hash)
+        return tagged_mapping(tag, value)
+      end
+      if value.is_a?(Array) && !(value.size == 2 && value[0] == :sp_tagged_text)
+        return tagged_sequence(tag, value)
+      end
+      text = value.is_a?(Array) ? value[1] : value.is_a?(String) ? value : ""
+      tagged_text(tag, text)
+    end
+
+    def tagged_text(tag, text)
+      case tag
+      when "!binary", "tag:yaml.org,2002:binary"
+        text.unpack1("m")
+      when "tag:yaml.org,2002:str", "!str", "!ruby/string"
+        text
+      when "!ruby/object:BigDecimal"
+        @res.build_class("BigDecimal")
+      when "!ruby/object:DateTime"
+        @res.build_class("DateTime")
+      when "!ruby/encoding"
+        raise NotImplementedError, "YAML tag !ruby/encoding (an Encoding) is not supported in Spinel's psych"
+      when "!ruby/object:Complex"
+        @res.build_class("Complex")
+      when "!ruby/object:Rational"
+        @res.build_class("Rational")
+      when "!ruby/class", "!ruby/module"
+        @res.build_class(text)
+      when "tag:yaml.org,2002:float", "!float"
+        to_float(@res.tokenize(text))
+      when "!ruby/regexp"
+        @res.build_class("Regexp")
+      when "!ruby/range"
+        @res.build_class("Range")
+      else
+        if tag =~ /\A!(?:str|ruby\/string):(.+)\z/
+          @res.build_class($1)
+        elsif tag.match?(/\A!ruby\/sym(bol)?:?/)
+          @res.symbolize(text)
+        else
+          @res.tokenize(text)
+        end
+      end
+    end
+
+    # Kernel#Float on what the scalar resolved to, with its errors.
+    def to_float(v)
+      if v.is_a?(Integer)
+        v.to_f
+      elsif v.is_a?(Float)
+        v
+      elsif v.is_a?(String)
+        Float(v)
+      else
+        raise TypeError, "can't convert #{v.inspect} into Float"
+      end
+    end
+
+    def tagged_sequence(tag, list)
+      if tag == "!omap" || tag == "tag:yaml.org,2002:omap"
+        raise NotImplementedError, "YAML tag !!omap (a Psych::Omap) is not supported in Spinel's psych"
+      end
+      @res.build_class($1) if tag =~ /\A!(?:seq|ruby\/array):(.*)\z/
+      list
+    end
+
+    def tagged_mapping(tag, h)
+      if tag =~ /\A!ruby\/struct:?(.*)\z/
+        @res.build_class($1.empty? ? "Struct" : $1)
+      elsif tag =~ /\A!ruby\/data(?:-with-ivars)?(?::(.*))?\z/
+        @res.build_class($1.nil? || $1.empty? ? "Data" : $1)
+      elsif tag =~ /\A!ruby\/object:?(.*)\z/
+        name = $1.empty? ? "Object" : $1
+        return h if name == "Hash"
+        @res.build_class(name)
+      elsif tag =~ /\A!(?:str|ruby\/string)(?::(.*))?\z/ || tag == "tag:yaml.org,2002:str"
+        @res.build_class($1) if $1 && !$1.empty?
+        return nil if h.empty?
+        # Psych sets the other keys as instance variables of the String, or
+        # of nil when there is no "str" key
+        raise FrozenError, "can't modify frozen NilClass: nil" unless h.key?("str")
+        raise NotImplementedError, "a tagged String with instance variables is not supported in Spinel's psych" unless h.size == 1
+        h["str"]
+      elsif tag =~ /\A!ruby\/array:(.*)\z/
+        @res.build_class($1)
+      elsif tag == "!ruby/range"
+        @res.build_class("Range")
+      elsif tag =~ /\A!ruby\/exception:?(.*)\z/
+        @res.build_class($1.empty? ? "Exception" : $1)
+      elsif tag == "!set" || tag == "tag:yaml.org,2002:set"
+        @res.build_class("Psych::Set")
+      elsif tag =~ /\A!ruby\/hash-with-ivars(?::(.*))?\z/
+        @res.build_class($1) if $1 && !$1.empty?
+        raise NotImplementedError, "YAML tag !ruby/hash-with-ivars is not supported in Spinel's psych"
+      elsif tag =~ /\A!(?:map|ruby\/hash):(.*)\z/
+        @res.build_class($1)
+      elsif tag == "!omap" || tag == "tag:yaml.org,2002:omap"
+        @res.build_class("Psych::Omap")
+      elsif tag =~ /\A!ruby\/marshalable:(.*)\z/
+        @res.build_class($1)
+      else
+        h
+      end
+    end
+
+    # A merge key (`<<: *defaults`) folds a mapping, or each of a list of
+    # them, into this one, as Psych's ToRuby does; any other key is set.
+    def store(h, key, value, plain_key)
+      if plain_key && key == "<<"
+        if value.is_a?(Hash)
+          merge_into(h, value)
+          return
+        end
+        if value.is_a?(Array) && value.all? { |x| x.is_a?(Hash) }
+          value.reverse_each { |x| merge_into(h, x) }
+          return
+        end
+      end
+      key = key.to_sym if @symbolize_names && key.is_a?(String)
+      h[key] = value
+    end
+
+    # A mapping merged into itself keeps its entries. One that is in a key of its
+    # own is not found again, so the merge adds to it while it walks it.
+    def merge_into(h, other)
+      return h.merge!(other) unless other.equal?(h)
+
+      # (a key read when the mapping was in itself already is found)
+      inside = false
+      h.each do |k, v|
+        in_key = holds?(k, h, {})
+        raise "can't add a new key into hash during iteration" if in_key && !inside
+        inside ||= in_key || holds?(v, h, {})
+      end
+    end
+
+    # Whether the node v is h or has h in it.
+    def holds?(v, h, seen)
+      return true if v.equal?(h)
+      return false unless (v.is_a?(Array) || v.is_a?(Hash)) && !seen[v.object_id]
+      seen[v.object_id] = true
+      return v.any? { |x| holds?(x, h, seen) } if v.is_a?(Array)
+
+      v.any? { |k, x| holds?(k, h, seen) || holds?(x, h, seen) }
+    end
+
+    def resolve_plain(text)
+      @res.tokenize(text)
     end
   end
 

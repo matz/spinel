@@ -1867,6 +1867,45 @@ static int cc_has_debug_or_san_flag(const char *cc_cmd) {
   return 0;
 }
 
+/* The --link inputs that are objects (archives 0) or archives (archives 1),
+   in the order given, with the -L directories among the objects. An archive
+   gives ld only the members an input before it asks for, so the archives go
+   after the package objects as well as the TU. */
+static void add_link_extra(const CliOpts *o, int uses_threads, int archives, Str *cmd, Str *bi) {
+  for (int li = 0; li < o->n_link_extra; li++) {
+    const char *in = o->link_extra[li];
+    if (strncmp(in, "-l", 2) == 0) continue;
+    /* --link -L<dir>: where a --link -l library is searched for. It is a
+       fact about this host, so the build report does not carry it: a pack
+       made from the report holds no host path. */
+    if (strncmp(in, "-L", 2) == 0) { if (!archives) s_add_arg(cmd, in); continue; }
+    size_t n = strlen(in);
+    if ((n > 2 && strcmp(in + n - 2, ".a") == 0) != archives) continue;
+    /* A threaded program needs the package's threaded object for the same
+       reason the runtime archive has one: an object built without
+       -DSP_THREADS reads the runtime's per-worker globals as non-TLS and the
+       link fails. A package that carries both variants names the threaded one
+       `<stem>_mt.<ext>`; take it when it is there, and the plain one when it
+       is not. Without this only the bundled packages -- whose objects arrive
+       through native_obj, where the same rule already applied -- could be
+       linked into a threaded program (#4032). */
+    char mtv[4096]; mtv[0] = 0;
+    if (uses_threads) {
+      const char *dot = strrchr(in, '.');
+      const char *slash = strrchr(in, '/');
+      if (dot && (!slash || dot > slash) &&
+          (strcmp(dot, ".o") == 0 || strcmp(dot, ".a") == 0)) {
+        size_t stem = (size_t)(dot - in);
+        if (stem < 6 || strncmp(dot - 3, "_mt", 3) != 0)
+          snprintf(mtv, sizeof mtv, "%.*s_mt%s", (int)stem, in, dot);
+      }
+    }
+    const char *chosen = (mtv[0] && access(mtv, F_OK) == 0) ? mtv : in;
+    s_add_arg(cmd, chosen);
+    bi_put(bi, "link", chosen);
+  }
+}
+
 static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *rt_lib,
                              const char *ov_define, const char *cc_width_flag, int target_i386,
                              int target_apple, int cc_newlib,
@@ -2080,39 +2119,12 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
   text_marks = 0;
 #endif
   link_text_mark(cmd, lib_dir, "sp_fiber_ext_begin", text_marks);
-  /* --link objects/archives sit between the generated TU and the runtime
-     archive: they reference sp_ runtime symbols, and ld resolves left to
-     right. --link -l flags go after -lm below, where DSOs belong. */
-  for (int li = 0; li < o->n_link_extra; li++) {
-    if (strncmp(o->link_extra[li], "-l", 2) == 0) continue;
-    /* --link -L<dir>: where a --link -l library is searched for. It is a
-       fact about this host, so the build report does not carry it: a pack
-       made from the report holds no host path. */
-    if (strncmp(o->link_extra[li], "-L", 2) == 0) { s_add_arg(cmd, o->link_extra[li]); continue; }
-    /* A threaded program needs the package's threaded object for the same
-       reason the runtime archive has one: an object built without
-       -DSP_THREADS reads the runtime's per-worker globals as non-TLS and the
-       link fails. A package that carries both variants names the threaded one
-       `<stem>_mt.<ext>`; take it when it is there, and the plain one when it
-       is not. Without this only the bundled packages -- whose objects arrive
-       through native_obj, where the same rule already applied -- could be
-       linked into a threaded program (#4032). */
-    const char *in = o->link_extra[li];
-    char mtv[4096]; mtv[0] = 0;
-    if (uses_threads) {
-      const char *dot = strrchr(in, '.');
-      const char *slash = strrchr(in, '/');
-      if (dot && (!slash || dot > slash) &&
-          (strcmp(dot, ".o") == 0 || strcmp(dot, ".a") == 0)) {
-        size_t stem = (size_t)(dot - in);
-        if (stem < 6 || strncmp(dot - 3, "_mt", 3) != 0)
-          snprintf(mtv, sizeof mtv, "%.*s_mt%s", (int)stem, in, dot);
-      }
-    }
-    { const char *chosen = (mtv[0] && access(mtv, F_OK) == 0) ? mtv : in;
-      s_add_arg(cmd, chosen);
-      bi_put(bi, "link", chosen); }
-  }
+  /* --link objects sit between the generated TU and the runtime archive:
+     they reference sp_ runtime symbols, and ld resolves left to right. --link
+     archives follow the package objects below, which may call into them (a
+     static libcrypto.a for the openssl package's object). --link -l flags go
+     after -lm below, where DSOs belong. */
+  add_link_extra(o, uses_threads, 0, cmd, bi);
   /* native_obj carried-C objects: resolve each root-relative path against the
      base dir (lib_dir minus its trailing "/lib", where packages/ also lives)
      and add as a link input, before the runtime archive. Try the dev-tree
@@ -2174,6 +2186,7 @@ static void build_cc_command(const CliOpts *o, const char *lib_dir, const char *
     }
     free(toks);
   }
+  add_link_extra(o, uses_threads, 1, cmd, bi);
   link_text_mark(cmd, lib_dir, "sp_fiber_ext_end", text_marks);
   /* --no-bigint: the bigint entry points, each raising, ahead of the archive,
      so its sp_bigint.o (the arbitrary-precision code the runtime's Bignum

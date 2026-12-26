@@ -717,7 +717,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test link-order-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -1684,6 +1684,24 @@ ifeq ($(OPENSSL_AVAILABLE),yes)
 else
 	@echo "openssl-link-test: skipped (no OpenSSL)"
 endif
+
+# A --link archive goes after every object of the link, the --link objects
+# given after it and the package objects, which may call into it (a static
+# libcrypto.a for the openssl package's object): test/link-order/use.o calls
+# into libdemo.a, named first.
+.PHONY: link-order-test
+link-order-test: $(SPINEL) $(SP_RT_LIB) packages/json/sp_json.o
+	@ok=1; tmp=$$(mktemp -d /tmp/spinel-link-order.XXXXXX); t=test/link-order/archive_after_objects.rb; \
+	$(CC) -c test/link-order/use.c -o "$$tmp/use.o" && $(CC) -c test/link-order/demo.c -o "$$tmp/demo.o" && \
+	  ar rcs "$$tmp/libdemo.a" "$$tmp/demo.o" || ok=0; \
+	order=$$($(SPINEL) "$$t" --link "$$tmp/libdemo.a" --link "$$tmp/use.o" --print-build 2>/dev/null | sed -n 's/^link //p' | sed 's|.*/||' | tr '\n' ' '); \
+	case "$$order" in "use.o sp_json.o libdemo.a "|"use.o sp_json_mt.o libdemo.a ") ;; \
+	  *) echo "link-order-test: FAIL (link order: $$order)"; ok=0;; esac; \
+	if $(SPINEL) "$$t" --link "$$tmp/libdemo.a" --link "$$tmp/use.o" -o "$$tmp/p" >"$$tmp/b.out" 2>&1 && \
+	   "$$tmp/p" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then :; \
+	else echo "link-order-test: FAIL (the program did not link or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
+	rm -rf "$$tmp"; \
+	[ $$ok = 1 ] && echo "link-order-test: pass" || exit 1
 
 .PHONY: string-minus-reject-test
 string-minus-reject-test: $(SPINEL)

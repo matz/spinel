@@ -20605,12 +20605,12 @@ static int widen_boxed_local_sources(Compiler *c, Scope *sc, const char *nm, Loc
     if (lv->type != TY_POLY) return 0;
     ch |= fold_store_kind(&lv->boxed_push_elem, elem);
     ch |= fold_store_kind(&lv->boxed_known_elem, elem);
-    return ch;
+    /* (the marks widen the callers' arrays; the ones the method itself writes to it are followed below) */
   }
   /* every value it is written, each followed on its own; where one the
      store cannot fit can only be converted at the slot, and all of them
      are arrays, the local is pinned to the general Array */
-  int wl[32], nl = 0, all = 1;
+  int wl[32], nl = 0, all = !lv->is_param;
   for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
     NodeKind wk = nt_kind(nt, w);
     if (wk != NK_LocalVariableWriteNode && wk != NK_LocalVariableOrWriteNode) { all = 0; continue; }
@@ -28010,6 +28010,20 @@ static int box_nil_method_params(Compiler *c) {
   return changed;
 }
 
+/* A store through a boxed parameter of an element its Array may not hold widens the callers' Arrays where they are
+   bound. The Arrays the method itself writes to the parameter (`def f(r = nil); r = [1]; r << "s"`), and its
+   default's, take the store as well. */
+static int widen_param_own_arrays(Compiler *c, int m) {
+  Scope *sc = &c->scopes[m];
+  int ch = 0;
+  for (int i = 0; i < sc->nparams; i++) {
+    LocalVar *p = sc->pnames[i] ? scope_local(sc, sc->pnames[i]) : NULL;
+    if (!p || p->type != TY_POLY || p->rbs_seeded || p->boxed_known_elem == TY_UNKNOWN) continue;
+    if (sc->pdefault && sc->pdefault[i] >= 0) ch |= widen_boxed_array_sources(c, sc->pdefault[i], p->boxed_known_elem, 0);
+    ch |= widen_boxed_local_sources(c, sc, sc->pnames[i], p, p->boxed_known_elem, 0);
+  }
+  return ch;
+}
 static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before) {
   const NodeTable *nt = c->nt;
   int changed = 0, any = 0;
@@ -28253,6 +28267,10 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
   free(targets.seen);
   free(caps); free(ctmi);
   free(unbound);
+  for (int m = 0; m < c->nscopes; m++) {
+    wbas_share_step(&changed, &any);
+    changed |= widen_param_own_arrays(c, m);
+  }
   wbas_share_end();
   return changed | any;
 }

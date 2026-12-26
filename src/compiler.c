@@ -5183,18 +5183,27 @@ int socket_table_path(Compiler *c, int v) {
 }
 
 /* See compiler.h. */
+int io_const_mixed_bit(const char *nm) {
+  return !nm ? 0 : sp_streq(nm, "SEEK_DATA") ? 1 : sp_streq(nm, "SEEK_HOLE") ? 2 : sp_streq(nm, "Separator") ? 4 : 0;
+}
+int io_const_mixed(const Compiler *c, const char *own, const char *nm) {
+  return ((c->an.io_consts_mixed >> (sp_streq(own, "File") ? IO_MIXED_FILE : 0)) & io_const_mixed_bit(nm)) != 0;
+}
 int process_platform_path(Compiler *c, int v) {
   const NodeTable *nt = c->nt;
   int par = nt_ref(nt, v, "parent");
   NodeKind pk = nt_kind(nt, par);
   const char *nm = nt_str(nt, v, "name");
   if (!(pk == NK_ConstantReadNode || (pk == NK_ConstantPathNode && nt_ref(nt, par, "parent") < 0)) ||
-      !sp_streq(nt_str(nt, par, "name"), "Process") || !nm)
+      !nt_str(nt, par, "name") || !nm)
     return SP_PPATH_NONE;
-  int k = process_clock_const(nm) ? SP_PPATH_CLOCK : process_rlimit_const(nm) ? SP_PPATH_RLIMIT :
+  int io = sp_streq(nt_str(nt, par, "name"), "IO") || sp_streq(nt_str(nt, par, "name"), "File");
+  if (!io && !sp_streq(nt_str(nt, par, "name"), "Process")) return SP_PPATH_NONE;
+  int k = io ? (sp_streq(nm, "SEEK_DATA") || sp_streq(nm, "SEEK_HOLE") ? SP_PPATH_SEEK : SP_PPATH_NONE) :
+          process_clock_const(nm) ? SP_PPATH_CLOCK : process_rlimit_const(nm) ? SP_PPATH_RLIMIT :
           sp_streq(nm, "RLIM_SAVED_MAX") ? SP_PPATH_RLIM_SAVED_MAX : sp_streq(nm, "RLIM_SAVED_CUR") ? SP_PPATH_RLIM_SAVED_CUR :
           SP_PPATH_NONE;
-  if (k == SP_PPATH_NONE || (comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v))) return SP_PPATH_NONE;
+  if (k == SP_PPATH_NONE || (io && io_const_mixed(c, nt_str(nt, par, "name"), nm)) || (comp_const(c, const_key_at(c, v)) && const_path_reaches_leaf_const(c, v))) return SP_PPATH_NONE;
   return k;
 }
 

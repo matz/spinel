@@ -35958,6 +35958,7 @@ void elab_const_keys(Compiler *c) {
         ra[nra++] = id;
       }
       if (id >= r->n || r->at[id] < 0) continue;   /* (no point: the name as written) */
+      if (k == NK_ConstantPathNode && io_const_path_kept(c, id)) continue;
       if (ppar) {
         const LrDef *pd = NULL;
         if (lr_const_at(c, id, nm, elab_point_of(c, id), &pd, LR_KEY_CONST) == ELAB_YES && pd) continue;

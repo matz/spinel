@@ -4340,6 +4340,7 @@ LocalVar *const_get_literal_const(Compiler *c, int id, int *cls) {
   NodeKind k = nt_kind(nt, argv[0]);
   const char *cgn = k == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
   if (!cgn) return NULL;
+  if (const_get_io_const(c, recv, argv, argc, cgn)) return NULL;
   int rk = const_get_recv_class_for(c, id, recv, cgn);
   /* const_get(name, false) searches only the receiver's own constants, so an
      inherited one is a NameError, not that constant (#3762) */

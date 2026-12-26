@@ -12,3 +12,25 @@ Errno::ENOENT
 71
 [71, 75, 78]
 :inner
+:nofile
+:nice
+:held
+:held
+:held
+:found
+:none
+:none
+true
+false
+true
+true
+true
+true
+true
+true
+3
+" "
+true
+Errno::EACCES
+Mine
+false

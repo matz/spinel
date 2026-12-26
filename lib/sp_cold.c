@@ -2149,6 +2149,23 @@ sp_RbVal sp_process_rlim_const(int k) {
 #endif
   return sp_rlimit_box(RLIM_INFINITY);
 }
+/* IO::SEEK_DATA (0) and SEEK_HOLE (1), and whether this system has them */
+int sp_File_seek_defined(int hole) {
+  (void)hole;
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+  return 1;
+#else
+  return 0;
+#endif
+}
+sp_int sp_File_seek_const(int hole) {
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+  return hole ? SEEK_HOLE : SEEK_DATA;
+#else
+  sp_raise_cls("NameError", hole ? "uninitialized constant IO::SEEK_HOLE" : "uninitialized constant IO::SEEK_DATA");
+  return 0;
+#endif
+}
 int sp_process_rlim_defined(int k) {
 #ifdef RLIM_SAVED_MAX
   (void)k;
@@ -4325,11 +4342,18 @@ sp_RbVal sp_File_ungetc(sp_File *f, sp_RbVal v) {
 }
 sp_int sp_File_sysseek(sp_File *f, sp_int off, sp_int whence) {
   SP_IO_OPEN(f);
-  int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END :
-#ifdef SEEK_DATA
-          (whence == 3) ? SEEK_DATA : (whence == 4) ? SEEK_HOLE :
+  int w = (whence == 0) ? SEEK_SET : (whence == 1) ? SEEK_CUR : (whence == 2) ? SEEK_END : -1;
+#if defined(SEEK_DATA) && defined(SEEK_HOLE)
+  if (whence == SEEK_DATA || whence == SEEK_HOLE) {
+    sp_io_write_settle(f);
+    int fd = sp_io_fd_use(f);
+    off_t at = lseek(fd, (off_t)off, (int)whence);
+    sp_io_fd_unuse(f);
+    if (at < 0) sp_io_raise_path_errno(f, "rb_io_sysseek");
+    off = (sp_int)at;
+    w = SEEK_SET;
+  }
 #endif
-          -1;
   if (w == -1) { errno = EINVAL; sp_io_raise_path_errno(f, "rb_io_sysseek"); }
   if (sp_io_seek(f, (off_t)off, w) != 0) sp_io_raise_path_errno(f, "rb_io_sysseek");
   return sp_File_tell(f);   /* (with a use of the stream) */

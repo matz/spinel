@@ -1929,7 +1929,7 @@ static int emit_kind_query_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
   if (ty_is_object(rt) && !is_instance_of_query(name)) {
     const char *acn = nt_kind(nt, argv[0]) == NK_ConstantReadNode
                         ? key_name(c, argv[0]) : NULL;
-    if (acn && is_object_root(acn)) {
+    if (acn && is_object_root(acn) && !(sp_streq(acn, "Object") && class_is_blank_slate(c, ty_object_class(rt)))) {
       buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), 1)");
       return 1;
     }

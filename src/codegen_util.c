@@ -9750,7 +9750,13 @@ void emit_oint_expr(Compiler *c, int node, TyKind t, Buf *b) {
     free(pb.p);
     return;
   }
-  buf_printf(b, "%s(", oint_of(t)); emit_expr(c, node, b); buf_puts(b, ")");
+  Buf pv = {0};
+  emit_expr(c, node, &pv);
+  /* (a block that reads a constant defined nowhere raises there, and the C value of the raise is a Class) */
+  const char *pt = pv.p ? pv.p : "0";
+  if (k == NK_YieldNode && text_diverges(pt)) buf_printf(b, "((void)(%s), %s)", pt, oint_nil(t));
+  else buf_printf(b, "%s(%s)", oint_of(t), pt);
+  free(pv.p);
 }
 
 /* The statements of parentheses `id` stands for, the last of them the

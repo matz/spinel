@@ -7407,6 +7407,15 @@ static const NodeTable *g_yso_nt;
 static unsigned long g_yso_edits;
 static unsigned g_yso_ver, g_yso_gen, g_yso_sedit, g_yso_rewrites;
 static int *g_yso_list, g_yso_nlist, g_yso_lcap;   /* the scopes with a bit set, ascending */
+/* a bit for each (scope, name) that a block of the calls tap_param_recv looks through takes as one of its first 32
+   parameters. Not the answer: two pairs can share a bit, so only a clear one says anything */
+#define BPN_BITS (1u << 15)
+static unsigned char g_bpn[BPN_BITS / 8];
+static unsigned block_param_bit(int si, const char *nm) {
+  unsigned h = 2166136261u ^ (unsigned)si * 2654435761u;
+  for (; *nm; nm++) h = (h ^ (unsigned char)*nm) * 16777619u;
+  return (h ^ h >> 15) & (BPN_BITS - 1);
+}
 /* whether node is a read of the `&blk` parameter of the def of scope s */
 static int reads_own_blk_param(const NodeTable *nt, const Scope *s, int node) {
   if (!s->blk_param || !s->blk_param[0] || node < 0 || nt_kind(nt, node) != NK_LocalVariableReadNode) return 0;
@@ -7443,6 +7452,21 @@ static void yields_self_through_blk(Compiler *c) {
     }
   }
 }
+static void block_params_of_calls(Compiler *c, const char *name) {
+  const NodeTable *nt = c->nt;
+  for (int q = an_calls_named_first(c, name); q >= 0; q = an_calls_named_next(q)) {
+    int blk = nt_ref(nt, q, "block");
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode) continue;
+    Scope *bs = comp_scope_of(c, blk);
+    if (!bs) continue;
+    for (int i = 0; i < 32; i++) {
+      const char *pn = block_param_name(c, blk, i);
+      if (!pn) continue;
+      unsigned bit = block_param_bit((int)(bs - c->scopes), pn);
+      g_bpn[bit >> 3] |= (unsigned char)(1u << (bit & 7));
+    }
+  }
+}
 static void yields_self_index(Compiler *c) {
   const NodeTable *nt = c->nt;
   if (g_yso_nt == nt && g_yso_ver == nt->version && g_yso_edits == nt->edits && g_yso_count == nt->count &&
@@ -7470,6 +7494,11 @@ static void yields_self_index(Compiler *c) {
       SP_VEC_ENSURE(g_yso_list, g_yso_lcap, g_yso_nlist + 1, 64);
       g_yso_list[g_yso_nlist++] = q;
     }
+  memset(g_bpn, 0, sizeof g_bpn);
+  static const char *const names[] = { "tap", "then", "yield_self", "send", "public_send", "__send__" };
+  for (int i = 0; i < 6; i++) block_params_of_calls(c, names[i]);
+  for (int i = 0; i < g_yso_nlist; i++)
+    if (c->scopes[g_yso_list[i]].name) block_params_of_calls(c, c->scopes[g_yso_list[i]].name);
 }
 static unsigned yields_self_mask(Compiler *c, int q) {
   yields_self_index(c);
@@ -7485,6 +7514,11 @@ static int tap_param_recv(Compiler *c, int recv) {
   if (!nm || !sc) return -1;
   /* A write rules out the alias before we search for a block that binds it. */
   if (comp_lvw_first_valued(c, (int)(sc - c->scopes), nm) >= 0) return -1;
+  /* Not the walks below for a name no block of the scope takes: they visit every tap, then, send and public_send of the
+     program, and most reads asked about are of plain locals. */
+  yields_self_index(c);
+  unsigned bit = block_param_bit((int)(sc - c->scopes), nm);
+  if (!(g_bpn[bit >> 3] >> (bit & 7) & 1)) return -1;
   static const char *const names[] = { "tap", "then", "yield_self" };
   int found = -1;
   for (int i = 0; i < 3 && found != -2; i++)
@@ -7497,7 +7531,6 @@ static int tap_param_recv(Compiler *c, int recv) {
       if (found >= 0 && cplan_object_method_named(c, names[i])) found = -2;
     }
   /* a program's method that yields its self: the block parameter at a position a yield passes self is the receiver the same way */
-  yields_self_index(c);
   for (int qi = 0; qi < g_yso_nlist && found != -2; qi++) {
     int q = g_yso_list[qi];
     const char *dn = c->scopes[q].name;
@@ -18574,7 +18607,7 @@ static int const_get_literal_write(Compiler *c, int v) {
   if (!nm || !sp_streq(nm, "const_get") || recv < 0 || argc < 1 || nt_ref(nt, v, "block") >= 0) return -1;
   NodeKind ak = nt_kind(nt, argv[0]);
   const char *cgn = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
-  if (!cgn) return -1;
+  if (!cgn || const_get_io_const(c, recv, argv, argc, cgn)) return -1;
   int rk = const_get_recv_class_for(c, v, recv, cgn);
   if (const_get_own_arg(c, recv, argv, argc, cgn, rk) && (rk == CG_NONE || !const_owned_by_class(c, rk, cgn))) return -1;
   int cls = -1;

@@ -15436,6 +15436,30 @@ static int rescue_is_catchall_name(const char *n) {
   return n && sp_streq(n, "Exception");
 }
 
+/* Does the program give some receiver a `===` of its own, which a rescue
+   clause calls? */
+static int rescue_program_defines_eqq(Compiler *c) {
+  if (an_scopes_named_first(c, "===") >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int a = 0; a < c->classes[k].naliases; a++)
+      if (c->classes[k].alias_new[a] && sp_streq(c->classes[k].alias_new[a], "===")) return 1;
+  static const char *const definers[] = { "define_method", "define_singleton_method", "alias_method" };
+  for (int i = 0; i < 3; i++)
+    for (int id = an_calls_named_first(c, definers[i]); id >= 0; id = an_calls_named_next(id)) {
+      int ac = 0; const int *av = nt_call_args(c->nt, id, &ac);
+      NodeKind k = ac > 0 ? nt_kind(c->nt, av[0]) : NK_NONE;
+      const char *nm = k == NK_SymbolNode ? nt_str(c->nt, av[0], "value") : k == NK_StringNode ? nt_str(c->nt, av[0], "content") : NULL;
+      if (nm && sp_streq(nm, "===")) return 1;
+    }
+  return 0;
+}
+/* Each exception is a Kernel, an Object and a BasicObject */
+static int rescue_is_root_name(Compiler *c, int ci, const char *n) {
+  /* (the class the clause resolves to, where it names one) */
+  if (ci >= 0) n = class_ruby_name(c, ci);
+  return n && (sp_streq(n, "Kernel") || sp_streq(n, "Object") || sp_streq(n, "BasicObject"));
+}
+
 /* Whether rescue operand `op` is matched by the class's name. A constant is a
    value like any other operand when the program itself defines it as no class
    (`XN = nil`, `XI = 5`, an alias `XA = ArgumentError`, `Config::NONE`): it is
@@ -15470,6 +15494,13 @@ static int rescue_operand_is_class_name(Compiler *c, int op) {
      that was actually stored once its write has run. */
   if (an_const_read_effect(c, op).presence) return 0;
   const char *n = key_name(c, op);
+  /* (a constant the program writes under a root class's name is a value:
+     `Object = ArgumentError` in a module takes ArgumentError alone) */
+  const char *leaf = nt_str(c->nt, op, "name");
+  if (leaf && rescue_is_root_name(c, -1, leaf) && !rescue_is_root_name(c, const_node_class_index(c, op), NULL)) {
+    const char *key = const_key_at(c, op);
+    if (key && holder_const(c, -1, key, NULL)) return 0;
+  }
   if (!n || !holder_const(c, -1, n, NULL)) return 1;
   /* (a class alias no read reaches before its assignment names its class) */
   return const_node_class_index(c, op) >= 0 || is_builtin_class_name(n) || is_builtin_module_name(n) ||
@@ -15786,6 +15817,11 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
         if (qn) ename = qn;
       }
       else if (class_is_exc_reopen(c, rci)) ename = c->classes[rci].name;   /* (`X = KeyError; rescue X`) */
+      if (rescue_is_root_name(c, rci, ename) && !rescue_program_defines_eqq(c)) {
+        buf_puts(b, "1");
+        if (effect) buf_puts(b, ")");
+        continue;
+      }
       /* use hierarchy-aware check for exception classes */
       int is_exc_cls = (ename && is_exc_name(ename)) ||
                        (uci >= 0 && class_is_exc_subclass(c, uci));

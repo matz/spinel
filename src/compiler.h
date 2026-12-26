@@ -2583,6 +2583,7 @@ typedef struct {
     int pivs_hold;
     int ie_own_procs;   /* a split call's block is handed on as a Proc reading its self at run time (ie_own_split_blocks) */
     int pivs_hold_ready;
+    int io_consts_mixed;   /* bit k: the program writes IO_NEW_CONSTS[k] into the class or a module it mixes in (io_const_mixed) */
     int inc_did_clone;
     LocalVar *infer_self_write;
     int infer_getter_write_pending;
@@ -2987,8 +2988,13 @@ int comp_defined_reads(Compiler *c, int pred, int *reads, int cap);
    RLIM_SAVED_CUR) where the program defines no constant of that name in
    Process: defined? checks the platform's <time.h> or sys/resource.h at run
    time. Returns the kind, SP_PPATH_NONE for another path. */
-enum { SP_PPATH_NONE, SP_PPATH_CLOCK, SP_PPATH_RLIMIT, SP_PPATH_RLIM_SAVED_MAX, SP_PPATH_RLIM_SAVED_CUR };
+enum { SP_PPATH_NONE, SP_PPATH_CLOCK, SP_PPATH_RLIMIT, SP_PPATH_RLIM_SAVED_MAX, SP_PPATH_RLIM_SAVED_CUR, SP_PPATH_SEEK };
 int process_platform_path(Compiler *c, int v);
+/* Is NM one of the constants (SEEK_DATA, SEEK_HOLE, Separator) of OWN, IO or File, that the program writes into OWN, or
+   File's into IO, or a module it mixes in ahead of it writes too? A read of it by path is not the builtin's then. */
+int io_const_mixed(const Compiler *c, const char *own, const char *nm);
+int io_const_mixed_bit(const char *nm);
+enum { IO_MIXED_FILE = 3 };   /* File's bits of io_consts_mixed stand above IO's */
 /* Is constant path v `Socket::NAME` with socket required, NAME no constant
    the program defines there? Its constants are the system's: a read and
    defined? ask the run time's table (sp_sock_const). */
@@ -3769,6 +3775,10 @@ TyKind     builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm
 const char *builtin_const_owner_at(int i);   /* analyze_infer.c: the builtins builtin_owners_of_const asks; NULL past the last */
 int        builtin_owner_named(const char *n);   /* is n one of builtin_const_owner_at's */
 int        builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm);   /* builtin_io_const_own by the receiver's name */
+/* Does path ID read the builtin's IO::SEEK_DATA, SEEK_HOLE or File::Separator, whatever constant of the name an included
+   module or the top level has? */
+int        io_const_path_kept(Compiler *c, int id);
+const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc, const char *nm);   /* the class whose own constant it reads */
 int        builtin_owners_of_const(Compiler *c, const char *nm, const char **owners, TyKind *tys, int max, TyKind *rt);   /* analyze_infer.c: the builtins whose own constant nm a Class value reads */
 const char *local_static_builtin(Compiler *c, int node);   /* analyze_util.c: the builtin every write of a local assigns (`x = Float`), or NULL */
 const char *builtin_scoped_const_name_at(int i);   /* the i-th name builtin_scoped_const_type knows, of any builtin; NULL past the last */

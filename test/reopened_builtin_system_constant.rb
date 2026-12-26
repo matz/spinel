@@ -62,3 +62,76 @@ module Process
   end
 end
 p Process::Inner.one
+# in a pattern, with and without a guard, in a branch's or a rescue's body, and of a name the system lacks
+module Process
+  def self.guarded(x)
+    case x
+    in RLIMIT_NOFILE if x then :nofile
+    in RLIMIT_NICE unless x.nil? then :nice
+    in [CLOCK_UPTIME_RAW, *] | { k: RLIMIT_NOFILE | 5 } then :held
+    in [*, (CLOCK_MONOTONIC), *] then :found
+    else :none
+    end
+  end
+  def self.matches(x) = (x in RLIMIT_NICE)
+  def self.body(x)
+    case x
+    in 1 then RLIMIT_NOFILE
+    else raise "none"
+    end
+  rescue RuntimeError
+    CLOCK_MONOTONIC
+  end
+end
+nofile = Process::RLIMIT_NOFILE
+nice = defined?(Process::RLIMIT_NICE) ? Process::RLIMIT_NICE : 74
+uptime = defined?(Process::CLOCK_UPTIME_RAW) ? Process::CLOCK_UPTIME_RAW : 72
+p Process.guarded(nofile), Process.guarded(nice), Process.guarded([uptime, 1]), Process.guarded({ k: nofile })
+p Process.guarded({ k: 5 }), Process.guarded(["a", Process::CLOCK_MONOTONIC]), Process.guarded(73), Process.guarded({ k: 73 })
+p Process.matches(nice), Process.matches(nice + 100)
+p Process.body(1) == nofile, Process.body(2) == Process::CLOCK_MONOTONIC
+# the constants a socket has as an IO, and those of the system's other families
+SEEK_DATA = 82
+SEEK_HOLE = nil
+SOMAXCONN = "own"
+IFF_UP = 83
+SCM_RIGHTS = 84
+Separator = "own"
+class IO
+  def self.whence = [SEEK_DATA, SEEK_HOLE]
+end
+class File
+  def self.seps = [Separator, SEEK_HOLE]
+end
+class Socket
+  def self.more = [SOMAXCONN, IFF_UP, SCM_RIGHTS, LOCK_EX, SEEK_END]
+end
+class TCPSocket
+  def self.more = [LOCK_EX, SEEK_END]
+end
+p IO.whence == [IO::SEEK_DATA, IO::SEEK_HOLE], File.seps == ["/", IO::SEEK_HOLE]
+p Socket.more == [Socket::SOMAXCONN, Socket::IFF_UP, Socket::SCM_RIGHTS, File::LOCK_EX, 2]
+p TCPSocket.more == [File::LOCK_EX, 2]
+File.open(__FILE__) do |f|
+  f.seek(3, IO::SEEK_DATA)
+  p f.pos, f.getc
+  f.seek(0, IO::SEEK_HOLE)
+  p f.pos == f.size
+end
+# a class to rescue and one in a pattern
+class Mine < StandardError; end
+EACCES = Mine
+module Errno
+  def self.sys
+    raise Errno::EACCES, "x"
+  rescue ArgumentError, EACCES => e
+    e.class
+  end
+  def self.own
+    raise Mine, "x"
+  rescue EACCES
+    :caught
+  end
+  def self.kind(x) = (x in EACCES)
+end
+p Errno.sys, (Errno.own rescue $!.class), Errno.kind(Mine.new)

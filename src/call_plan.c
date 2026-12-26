@@ -11924,12 +11924,15 @@ static int pres_main_cells(Compiler *c, int id, const char *qm, int mask, CplanC
   return sg >= 0 && presence_cells_of(c, -1 /* main */, sg, qm, mask, 1, VER_FINDS_NONE, 0, out) && out->n > 0;
 }
 /* ...and an object's of class k, which reaches main's top-level def of qm from Object (no class or module of its
-   chain before Object has the name): the same cells, every visibility counted */
+   chain before Object has the name, by a def, an accessor or a Struct's member, nor an undef of it; a module has no
+   Object above it): the same cells, every visibility counted */
+static int omit_class_answers(Compiler *c, int k, const char *name, unsigned side);
 static int pres_object_top_cells(Compiler *c, int id, int k, const char *qm, int mask, CplanCells *out) {
   int at = -1;
   cplan_method_vis(c, -1, k, qm, 0, &at);
   return (at < 0 || at == comp_core_class(c, CORE_OBJECT)) &&
-         !is_initialize_name(qm) && !class_is_blank_slate(c, k) &&
+         !is_initialize_name(qm) && !class_is_blank_slate(c, k) && !comp_class_is_module(c, &c->classes[k]) &&
+         !cplan_undefined(c, k, 0, qm) && !omit_class_answers(c, k, qm, 0) &&
          main_unsure_hist(c, id, qm, NULL) == 0 && pres_main_cells(c, id, qm, mask, out);
 }
 /* See call_plan.h. */
@@ -36263,17 +36266,24 @@ static void ver_vis_read_add(Compiler *c, int call, const char *name, int cell, 
 }
 /* ...a presence reader at call id (the bare call a defined? asks) of main's def qm whose liveness only the run tells
    there (main_unsure_hist): its history's cell is written and read (pres_main_cells) */
-static void ver_main_presence_read(Compiler *c, int id, const char *qm) {
+static void ver_main_presence_read(Compiler *c, int id, const char *qm, int dm) {
   int cell = -1;
-  /* (an object's respond_to? counting the private ones reads them too, pres_object_top_cells, and a method_defined?
-     kin that counts them, of a class value's chain, pres_list_class_cb) */
+  /* (an object's respond_to? counting the private ones reads them too, pres_object_top_cells, self's among them, a
+     defined? (dm) in an instance method, and a method_defined? kin that counts them, of a class value's chain or of
+     self's, pres_list_class_cb) */
   const char *rn = nt_kind(c->nt, id) == NK_CallNode ? nt_str(c->nt, id, "name") : NULL;
-  int obj = rn && nt_ref(c->nt, id, "receiver") >= 0 && nt_kind(c->nt, nt_ref(c->nt, id, "receiver")) != NK_SelfNode &&
-            (respond_to_vis_mask(c->nt, id) == 7 || (method_defined_vis_mask(rn) & 4));
+  int obj = dm || (rn && (respond_to_vis_mask(c->nt, id) == 7 || (method_defined_vis_mask(rn) & 4)));
   int sg = qm ? main_unsure_hist(c, id, qm, &cell) : -1;
   if (sg < 0 || !(ct_runs_on_main(c, id) || (obj && sg == 0))) return;
   ver_vis_read_add(c, -1, qm, cell, 1);
   ver_vis_read_add(c, id, qm, cell, 1);
+}
+/* ...and a private_method_defined? at call id of a name only the run knows: those of each name it asks its classes
+   of (presence_asks), one an alias made among them */
+static void ver_main_runtime_reads(Compiler *c, int id) {
+  const char *nm;
+  for (int i = 0; (nm = elab_version_name(c, i)); i++)
+    if (ct_version_read(c, nm)) ver_main_presence_read(c, id, nm, 0);
 }
 /* The histories a call on an explicit receiver may be guarded by (cplan_root_top_def), made
    before the calls' plans are asked: each top-level def of one version, with no twin, whose
@@ -36344,7 +36354,7 @@ static void ver_vis_guard_hists(Compiler *c) {
   /* (and a reader of main's own presence of a private top-level def the run may or may not have made: a receiverless
      respond_to? of a literal name and flag, a defined? of a bare call, cplan_presence_list's PRL_MAIN) */
   for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id)) {
-    ver_main_presence_read(c, id, nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL);
+    ver_main_presence_read(c, id, nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL, 0);
     /* (one of a name only the run knows reads them of each top-level def it may meet before the def runs:
        cplan_respond_runtime_main_cells) */
     if (!respond_to_runtime_name(c, id)) continue;
@@ -36360,12 +36370,16 @@ static void ver_vis_guard_hists(Compiler *c) {
   }
   NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
     int v = nt_ref(nt, d, "value");
-    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0) ver_main_presence_read(c, v, nt_str(nt, v, "name"));
+    if (v >= 0 && nt_kind(nt, v) == NK_CallNode && nt_ref(nt, v, "receiver") < 0) ver_main_presence_read(c, v, nt_str(nt, v, "name"), 1);
   }
   /* (and a private_method_defined? of a class value, which reads them where Object holds the def:
      class_presence_answer, cplan_method_defined) */
   for (int id = an_calls_named_first(c, "private_method_defined?"); id >= 0; id = an_calls_named_next(id))
-    if (nt_kind(nt, id) == NK_CallNode) ver_main_presence_read(c, id, method_sym_arg(c, id));
+    if (nt_kind(nt, id) == NK_CallNode) {
+      const char *qm = method_sym_arg(c, id);
+      if (qm) ver_main_presence_read(c, id, qm, 0);
+      else ver_main_runtime_reads(c, id);   /* (of a name only the run knows: cplan_method_query_cells) */
+    }
   /* (and a respond_to? of such a name, which reads the cell for its answer, cplan_top_def_cell) */
   for (int id = an_calls_named_first(c, RESPOND_TO_NAME); id >= 0; id = an_calls_named_next(id)) {
     const char *qm = nt_kind(nt, id) == NK_CallNode ? method_sym_arg(c, id) : NULL;

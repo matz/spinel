@@ -15483,8 +15483,8 @@ int builtin_io_const_own(Compiler *c, int recv, const char *nm) {
 }
 /* ...by the receiver's name, IO or File */
 int builtin_io_const_own_name(Compiler *c, const char *rn, const char *nm) {
-  if (!rn || !nm || builtin_scoped_const_type(c, -1, "File", nm) == TY_UNKNOWN) return 0;
-  if (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "PATH_SEPARATOR") || sp_streq(nm, "ALT_SEPARATOR"))
+  if (!rn || !nm || builtin_scoped_const_type(c, -1, sp_streq(rn, "IO") ? "IO" : "File", nm) == TY_UNKNOWN) return 0;
+  if (sp_streq(nm, "SEPARATOR") || sp_streq(nm, "Separator") || sp_streq(nm, "PATH_SEPARATOR") || sp_streq(nm, "ALT_SEPARATOR"))
     return sp_streq(rn, "File");
   return sp_streq(rn, "IO") && (strncmp(nm, "SEEK_", 5) == 0 || sp_streq(nm, "READABLE") ||
                                 sp_streq(nm, "PRIORITY") || sp_streq(nm, "WRITABLE"));
@@ -15497,6 +15497,29 @@ int const_get_own_arg(Compiler *c, int recv, const int *argv, int argc, const ch
   if (k != NK_NilNode) return k == NK_FalseNode;
   if (!nm || strstr(nm, "::")) return 0;
   return (rk >= 0 && !c->classes[rk].is_builtin_const) || io_const_recv_name(c, recv) != NULL;
+}
+/* Has the builtin class RN, IO or File, its SEEK_DATA, SEEK_HOLE or Separator NM as CRuby gives it: the program neither
+   writes it into the class nor mixes it in ahead */
+static int io_const_kept(Compiler *c, const char *rn, const char *nm) {
+  /* (File finds its own Separator ahead of one the program writes into IO) */
+  return builtin_scoped_const_type(c, -1, rn, nm) != TY_UNKNOWN && !program_writes_const_in(c, rn, nm) &&
+         (sp_streq(nm, "Separator") || !program_writes_const_in(c, "IO", nm));
+}
+/* See compiler.h. */
+int io_const_path_kept(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name"), *rn = io_const_mixed_bit(nm) ? io_const_recv_name(c, nt_ref(c->nt, id, "parent")) : NULL;
+  return rn && io_const_kept(c, rn, nm);
+}
+/* Does the literal `RECV.const_get(:NM)` read the builtin IO's or File's own SEEK_DATA, SEEK_HOLE or Separator, ahead of
+   a top-level constant of the name: its class name, NULL for another call. Not where the program writes the constant
+   into the class or mixes it in ahead. */
+const char *const_get_io_const(Compiler *c, int recv, const int *argv, int argc, const char *nm) {
+  if (!io_const_mixed_bit(nm) || argc < 1 || argc > 2) return NULL;
+  const char *rn = io_const_recv_name(c, recv);
+  NodeKind k = argc == 2 ? nt_kind(c->nt, argv[1]) : NK_TrueNode;
+  if (!rn || !(k == NK_TrueNode || k == NK_FalseNode || k == NK_NilNode)) return NULL;
+  if (!builtin_io_const_own_name(c, rn, nm) && !(k == NK_TrueNode && !sp_streq(nm, "Separator"))) return NULL;
+  return io_const_kept(c, rn, nm) ? rn : NULL;
 }
 enum { SC_FLOAT = 1, SC_MATH, SC_REGEXP, SC_FILE, SC_IO, SC_PROCESS, SC_COMPLEX, SC_MARSHAL };
 static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPED_CONSTS[] = {
@@ -15511,7 +15534,7 @@ static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPE
   { SC_REGEXP, "IGNORECASE", TY_INT }, { SC_REGEXP, "EXTENDED", TY_INT },
   { SC_REGEXP, "MULTILINE", TY_INT }, { SC_REGEXP, "FIXEDENCODING", TY_INT },
   { SC_REGEXP, "NOENCODING", TY_INT },
-  { SC_FILE, "SEPARATOR", TY_STRING }, { SC_FILE, "PATH_SEPARATOR", TY_STRING },
+  { SC_FILE, "SEPARATOR", TY_STRING }, { SC_FILE, "Separator", TY_STRING }, { SC_FILE, "PATH_SEPARATOR", TY_STRING },
   { SC_FILE, "ALT_SEPARATOR", TY_STRING },
   /* File::Constants / IO flags, whence, event masks, NULL */
   { SC_IO, "RDONLY", TY_INT }, { SC_IO, "WRONLY", TY_INT }, { SC_IO, "RDWR", TY_INT },
@@ -15525,6 +15548,7 @@ static const struct { unsigned char grp; const char *name; TyKind ty; } AN_SCOPE
   { SC_IO, "FNM_CASEFOLD", TY_INT }, { SC_IO, "FNM_EXTGLOB", TY_INT },
   { SC_IO, "FNM_SYSCASE", TY_INT }, { SC_IO, "FNM_SHORTNAME", TY_INT },
   { SC_IO, "SEEK_SET", TY_INT }, { SC_IO, "SEEK_CUR", TY_INT }, { SC_IO, "SEEK_END", TY_INT },
+  { SC_IO, "SEEK_DATA", TY_INT }, { SC_IO, "SEEK_HOLE", TY_INT },
   { SC_IO, "READABLE", TY_INT }, { SC_IO, "PRIORITY", TY_INT }, { SC_IO, "WRITABLE", TY_INT },
   { SC_IO, "NULL", TY_STRING },
   { SC_PROCESS, "CLOCK_MONOTONIC", TY_INT }, { SC_PROCESS, "CLOCK_REALTIME", TY_INT },
@@ -15585,7 +15609,7 @@ TyKind builtin_scoped_const_type(Compiler *c, int par_id, const char *par_nm, co
     if (process_rlimit_const(nm) || process_clock_const(nm)) return TY_INT;
     grp = SC_PROCESS;
   }
-  if (!grp) return TY_UNKNOWN;
+  if (!grp || ((grp == SC_FILE || grp == SC_IO) && io_const_mixed(c, grp == SC_FILE ? "File" : "IO", nm))) return TY_UNKNOWN;
   for (int i = 0; AN_SCOPED_CONSTS[i].name; i++) {
     unsigned char rg = AN_SCOPED_CONSTS[i].grp;
     if ((rg == grp || (grp == SC_FILE && rg == SC_IO)) && sp_streq(nm, AN_SCOPED_CONSTS[i].name))

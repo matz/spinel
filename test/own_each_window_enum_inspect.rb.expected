@@ -1,0 +1,12 @@
+#<Enumerator: 1..3:each_slice(2)>
+[[10, 20], [30]]
+#<Enumerator: 1..3:each_cons(2)>
+[[10, 20], [20, 30]]
+#<Enumerator: 1..3:each_with_index>
+#<Enumerator: #<Bag>:each_slice(2)>
+[[1, 2], [3]]
+[[1, 2], [2, 3]]
+#<Enumerator: #<Bag>:each_cons(2)>
+#<Enumerator: #<Bag>:each_slice(2)>
+#<Enumerator: #<Bag>:each_slice(3)>
+[10, 20]

@@ -4565,13 +4565,9 @@ static void emit_poly_cases_arr_index_intersect(Compiler *c, int id, int cop, co
   }
   if (ps->intersect) {
     poly_obs_builtin(PB_INTERSECT);
-    Repr ar2 = repr_of(c, T->argv[0]);
+    /* (as the temp holds it, not as the argument is typed: an arm of a method of the program's may box it) */
     Buf ab2 = {0};
-    if (ar2.kind == RK_BOXED) buf_printf(&ab2, "_t%d", T->atmp[0]);
-    else {
-      char tn2[32]; snprintf(tn2, sizeof tn2, "_t%d", T->atmp[0]);
-      emit_boxed_repr(c, repr_rendered(c, ar2.as_ty, T->atmp_h && T->atmp_h[0]), tn2, &ab2);
-    }
+    poly_emit_boxed_temp_buf(c, T, 0, &ab2);
     buf_puts(b, k_poly_arr6_cases);
     buf_printf(b, " _t%d = %ssp_poly_intersect_p_eql(_t%d, %s)%s; break;",
                T->tr, T->ret == TY_POLY ? "sp_box_bool(" : "", T->tv, ab2.p ? ab2.p : "sp_box_nil()", T->ret == TY_POLY ? ")" : "");

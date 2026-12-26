@@ -36982,6 +36982,8 @@ int cplan_object_reopen_builtin_owns(Compiler *c, int id, int own, const char *v
   for (int k = 0; k < c->nclasses; k++) {
     /* (BasicObject's comes behind any other root's) */
     if (k == own || !c->classes[k].name || k == comp_core_class(c, CORE_BASIC_OBJECT)) continue;
+    /* (nor Kernel's behind Object's own: a def of a reopened Kernel that stays the module's, a conditional one) */
+    if (own == comp_core_class(c, CORE_OBJECT) && k == comp_core_class(c, CORE_KERNEL)) continue;
     if (!class_is_builtin_reopen(c, k) && builtin_class_id(c->classes[k].name) == 0) continue;
     int ks = slot >= 0 ? builtin_core_class_slot(c->classes[k].name) : -1;
     if (ks >= 0 && !builtin_core_is_a(slot, ks)) continue;

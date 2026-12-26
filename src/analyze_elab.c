@@ -10277,9 +10277,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         continue;
       }
       /* (but `include Kernel` in Object's body or at the top level: Kernel is among Object's ancestors already,
-         where CRuby's include changes nothing) */
-      const char *bmix = mod < 0 && !sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))
-                         ? lr_unreopened_builtin_mixin_ref(x->c, av[i]) : NULL;
+         where CRuby's include changes nothing; and so is a body's own `extend Kernel`, of a class, a module or
+         main, each an Object, whose singleton's ancestry holds Kernel already) */
+      int kern_held = (!sg && sp_streq(nm, "include") && (cls == LR_MAIN || cls == lr_core(x->r, CORE_OBJECT))) ||
+                      (sp_streq(nm, "extend") && (recv < 0 || nt_kind(nt, recv) == NK_SelfNode));
+      const char *bmix = mod < 0 && kern_held ? lr_unreopened_builtin_mixin_ref(x->c, av[i]) : NULL;
       if (bmix && sp_streq(bmix, "Kernel")) { foreign_all = 0; continue; }
       if (mod < 0 && mod != LR_LATER) opaque = LR_OPAQUE_DEFINES;
       /* `include M unless include?(M)` (desugar_guarded_include): an ancestor

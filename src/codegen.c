@@ -18339,7 +18339,10 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
        Pt read out of a mixed array) */
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
     if (dmi >= 0) {
-      buf_printf(b, "    case %d: return ", i);
+      /* (nil, which no array pattern matches, where its def has not run yet: no method is found) */
+      buf_printf(b, "    case %d: ", i);
+      emit_conv_row_live(c, i, "deconstruct", "return sp_box_nil();", b);
+      buf_puts(b, "return ");
       emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
       buf_puts(b, ";\n");
       continue;
@@ -18366,7 +18369,9 @@ static void emit_obj_deconstruct_dispatch(Compiler *c, Buf *b) {
   for (int i = 0; i < c->nclasses; i++) {
     int dcls = -1, dmi = user_deconstruct_scope(c, i, &dcls);
     if (dmi < 0) continue;
-    buf_printf(b, "    case %d: return sp_pm_deconstructed_chk(", i);
+    buf_printf(b, "    case %d: ", i);
+    emit_conv_row_live(c, i, "deconstruct", "return sp_box_nil();", b);
+    buf_puts(b, "return sp_pm_deconstructed_chk(");
     emit_obj_deconstruct_call(c, dmi, dcls, "v", b);
     buf_puts(b, ");\n");
   }

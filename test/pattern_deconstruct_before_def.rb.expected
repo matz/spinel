@@ -1,0 +1,3 @@
+[:no, 30, 30]
+[:no, :no, [:nest, 1, 2], false, false, [:arr, 5, 6], [:hash, 9], [:nest, 1, 2], true, true]
+[:no, 30, :no]

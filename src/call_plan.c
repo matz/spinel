@@ -8357,6 +8357,12 @@ static int ct_made_after_record(Compiler *c, int n, int cls, int id, const char 
   *vi = mi;
   return 1;
 }
+/* Does an implied call of name answer for an object with no method of the name, not raise: a conversion (its
+   answer for none, nt_implied_conversion), or a pattern's deconstruct and deconstruct_keys (the pattern does not
+   match, as CRuby's respond_to? check finds none)? */
+static int ct_absent_answers(const char *name) {
+  return nt_implied_conversion(name) || is_pattern_protocol_name(name);
+}
 /* ct_implied_at's entry where the record cannot order the versions the call's window meets (ELAB_SPAN_ANY: a class
    body in a loop or a block reopens the class), as the explicit call of the name takes it (call_target, its flags
    cf): only where no call of the name may run before its first version (the late bit, 2) and no method body makes
@@ -8438,10 +8444,10 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
      explicit call the lowering makes binds as call_target answers it, so a
      method it proves there is the version) */
   else if (!sg && ct_made_after_record(c, n, cls, id, name, m, &vi)) {}
-  /* (a conversion whose window holds none at every state, before the first version or after an undef or a
-     removal: the record proves it finds no method, and makes none; not where a method_missing of the program's
-     answers it, which the conversion calls then) */
-  else if (!sg && some == 2 && nt_implied_conversion(name) && cplan_mm_owner(c, id, cls, 0).hook < 0)
+  /* (a conversion or a pattern's deconstruct whose window holds none at every state, before the first version or
+     after an undef or a removal: the record proves it finds no method, and makes none, nor matches; not where a
+     method_missing of the program's answers it, which the conversion calls then) */
+  else if (!sg && some == 2 && ct_absent_answers(name) && cplan_mm_owner(c, id, cls, 0).hook < 0)
     *m = (MethodLookup){ .kind = ML_NONE, .why = MLW_RECORD, .def_class = -1 };
   else {
     vi = -1;
@@ -11593,7 +11599,8 @@ static int conv_vis_cell(Compiler *c, const char *name, const ElabVersion *v) {
          elab_physical_version_vis(c, v) < 0;
 }
 /* The implicit conversions' names, whose cells a bridge row reads (cplan_conv_live_cells) */
-static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c", NULL };
+static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c",
+                                                "deconstruct", "deconstruct_keys", NULL };
 static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
   *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);
   if (*nv < 1 || *nv > VER_MAX_ARMS) return 0;
@@ -11602,6 +11609,8 @@ static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion
      guard if it precedes every possible instance, subclasses included. */
   if (sp_streq(name, "to_str"))
     return *nv != 1 || !elab_version_at_creation(c, ci, vs) || conv_vis_cell(c, name, vs);
+  /* (...and so can a pattern's deconstruct, which finds no method and does not match before its def has run) */
+  if (is_pattern_protocol_name(name)) return *nv != 1 || !elab_version_at_creation(c, ci, vs);
   for (int j = 0; j < *nv; j++)
     if (vs[j].v->kind == LR_UNDEF || vs[j].v->kind == LR_REMOVE) return 1;
   return 0;

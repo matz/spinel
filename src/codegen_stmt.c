@@ -4992,7 +4992,11 @@ static void pm_deconstructed(Compiler *c, int pat, const char *v, int may_md, Bu
     /* (a version that yields runs its proc-form clone with no block, scope_unspliced_fn) */
     int fn = scope_unspliced_fn(c, mis[i]);
     if (!k->instantiated || k->is_native_class || fn < 0 || !comp_deconstruct_callable(c, fn)) continue;
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) _t%d = ", t, t, ks[i], t, t);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
+    /* (where its def may not have run yet: the dispatcher's answer, which finds none there) */
+    CplanCells dc;
+    if (cplan_conv_live_cells(c, ks[i], "deconstruct", &dc)) { buf_puts(b, " && "); emit_cells_answer(c, &dc, b); }
+    buf_printf(b, ") _t%d = ", t);
     buf_puts(b, "sp_pm_deconstructed_chk(");
     emit_obj_deconstruct_call(c, fn, c->scopes[fn].class_id, tv, b);
     buf_puts(b, "); else ");
@@ -5172,7 +5176,11 @@ static void pm_keyed(Compiler *c, int pat, const char *v, Buf *b) {
       t = ++g_tmp;
       buf_puts(b, "({ "); emit_root_rbval(b, t, v, " ");
     }
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p) ", t, t, ks[i], t);
+    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && _t%d.v.p", t, t, ks[i], t);
+    /* (where its def may not have run yet: the object as one with none, sp_poly_pat_keyed's) */
+    CplanCells kc;
+    if (cplan_conv_live_cells(c, ks[i], "deconstruct_keys", &kc)) { buf_puts(b, " && "); emit_cells_answer(c, &kc, b); }
+    buf_puts(b, ") ");
     if (bad) {
       emit_pm_keys_raise(msg, b);
       buf_puts(b, "; else ");
@@ -5888,8 +5896,20 @@ static TyKind pm_array_type(Compiler *c, int dm) {
   return ty_is_array(rt) && repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY ? rt : TY_POLY_ARRAY;
 }
 
+/* The guard of a pattern's call of `name` (deconstruct, deconstruct_keys) on an instance of class k where its def may
+   not have run yet (cplan_conv_live_cells): `(!cells ? none : `, closed by pm_live_close; 0 where none is needed. The
+   pattern finds no method there and does not match, as CRuby's respond_to? check answers. */
+static int pm_live_open(Compiler *c, int k, const char *name, const char *none, Buf *b) {
+  CplanCells cells;
+  if (k < 0 || !cplan_conv_live_cells(c, k, name, &cells)) return 0;
+  buf_puts(b, "(!");
+  emit_cells_answer(c, &cells, b);
+  buf_printf(b, " ? %s : ", none);
+  return 1;
+}
 static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, Buf *b) {
   Scope *m = &c->scopes[dm];
+  int live = pm_live_open(c, ty_object_class(pt), "deconstruct", "NULL", b);
   Buf call = {0};
   char self[160];
   if (repr_self_boxed(c, dm)) snprintf(self, sizeof self, "sp_box_obj((void *)_t%d, _t%d->cls_id)", t, t);
@@ -5913,6 +5933,7 @@ static void emit_pm_array_call(Compiler *c, TyKind pt, int t, int dm, int ddef, 
     else emit_boxed_ret_call(c, m, call.p, b);
     buf_puts(b, ")");
   }
+  if (live) buf_puts(b, ")");
   free(call.p);
 }
 
@@ -6716,10 +6737,12 @@ static int emit_pm_cond_value(Compiler *c, PmCx *px, int pat, int t, TyKind pt, 
         emit_indent(ds, di);
         emit_ctype(c, drt, ds);
         buf_printf(ds, " _t%d = ", dt);
+        int live = pm_live_open(c, ty_object_class(pt), "deconstruct_keys", drt == TY_POLY ? "sp_box_nil()" : "NULL", ds);
         emit_obj_deconstruct_open(c, pt, drt, t, ds);
         buf_puts(ds, call.p);
         free(call.p);
         emit_obj_deconstruct_close(c, pt, drt, ds);
+        if (live) buf_puts(ds, ")");
         buf_puts(ds, ";\n");
         if (needs_root(drt)) { emit_indent(ds, di); emit_gc_root_tmp(c, drt, dt, ds); buf_puts(ds, "\n"); }
         /* the answer, boxed, kept for a failed match's message walk, which
@@ -8112,6 +8135,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         arm_t = ++g_tmp;
         emit_indent(b, indent + 1); emit_ctype(c, drt, b);
         buf_printf(b, " _t%d = ", arm_t);
+        int live = pm_live_open(c, ty_object_class(pt), "deconstruct_keys", drt == TY_POLY ? "sp_box_nil()" : "NULL", b);
         emit_obj_deconstruct_open(c, pt, drt, t, b);
         if (not_hash)
           buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
@@ -8120,6 +8144,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
         else buf_puts(b, dkc.p);
         free(dkc.p);
         emit_obj_deconstruct_close(c, pt, drt, b);
+        if (live) buf_puts(b, ")");
         buf_puts(b, ";\n");
         if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm_t, b); buf_puts(b, "\n"); }
         /* the answer, boxed, kept for a failed match's message walk, which

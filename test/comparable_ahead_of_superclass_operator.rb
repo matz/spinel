@@ -147,3 +147,16 @@ class Closing
   private :<
   undef_method :>
 end
+
+# nor does a word behind a class nested in the body, whose own body calls
+class Outer
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def <=>(o) = @n <=> o.n
+  class Inner
+    %i[< >].each { |op| p [Outer.new(1), Outer.new(2)].inject(op) }
+  end
+  private :<
+  undef_method :>
+end

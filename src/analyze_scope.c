@@ -13484,11 +13484,15 @@ static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
     if (mod_defines_object_name(c, c->classes[mod_id].included_mods[k], depth + 1)) return 1;
   return 0;
 }
-/* Does a statement of `list` ahead of `stmt` run a call? */
+/* Does a statement of `list` ahead of `stmt` run a call, in the body of a class or module opened there too? */
 static int body_calls_before(const NodeTable *nt, int list, int stmt) {
   int n = 0;
   const int *b = list >= 0 ? nt_arr(nt, list, "body", &n) : NULL;
-  for (int i = 0; i < n && b[i] != stmt; i++) if (body_stmt_calls(nt, b[i])) return 1;
+  for (int i = 0; i < n && b[i] != stmt; i++) {
+    NodeKind k = nt_kind(nt, b[i]);
+    int nested = k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode;
+    if (nested ? body_calls_before(nt, nt_ref(nt, b[i], "body"), -1) : body_stmt_calls(nt, b[i])) return 1;
+  }
   return 0;
 }
 /* See analyze.h. */

@@ -29598,9 +29598,15 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
   int lo, hi;
-  return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
+  /* (...or the reopened core class itself, String's tap where String has no method of its own: Object's on self, as
+     the value the reopening's self is answers it) */
+  const ClassInfo *ci = cls >= 0 ? &c->classes[cls] : NULL;
+  int core = ci && ci->is_builtin_const && root && !is_object_base_name(root) && ci->name && sp_streq(ci->name, root) &&
+             !comp_class_is_module(c, ci) && !sp_streq(root, "Module") && !sp_streq(root, "Class") &&
+             !builtin_method_known(root, name) && object_self_only_method(name);
+  return root && (is_object_base_name(root) || core) && !bop_kernel_answers(name, -1, 0) && (core || elab_class_kernel(c, cls) == KERN_HAS) &&
          builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
-         (blk || !object_method_reads_block(name) || is_tap_alias(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
+         (blk || !object_method_reads_block(name) || is_tap_alias(name)) && (core || cplan_object_self_path(c, cls, 0, name, NULL));
 }
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
@@ -29804,6 +29810,9 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      has: with no version run, the builtin's own, #11819) */
   else if (late && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
   else if (late && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
+  /* (...and one of Object's the core class has none of its own for, String's tap: Object's on self) */
+  else if (late && nd && vis && !sg && rcls >= 0 && c->classes[rcls].is_builtin_const && ar >= 0 &&
+           ver_object_builtin_answers(c, rcls, name, ar, blk)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name the converting builtin. */
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))

@@ -13572,8 +13572,16 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        again changes nothing, so the copies the earlier one made stand
        (`include M, then include Base` where M includes Base keeps M#g in
        front; `include M` twice runs M#g once) */
-    int brought = mixin_already_brought(c, ci, mod_id, LR_INCLUDE, c->classes[ci].included_mods,
-                                        c->classes[ci].nincluded_mods, NULL, -1);
+    /* (a conditional prepend of an included module's, `prepend R if c` in module P, brought as an include
+       (body_mixins): R goes in front of P where it runs, whatever P or the class included before, so only the
+       class's own prepends bring it already) */
+    int mod_prepend = mx[j].ref < 0 && mx[j].conditional && mx[j].stmt >= 0 && mx[j].stmt < c->node_cap &&
+                      c->node_cbody[mx[j].stmt] != ci && nt_kind(nt, mx[j].stmt) == NK_CallNode &&
+                      sp_streq(nt_str(nt, mx[j].stmt, "name"), "prepend");
+    int brought = mod_prepend ? mixin_already_brought(c, ci, mod_id, LR_PREPEND, c->classes[ci].prepended_mods,
+                                                      c->classes[ci].nprepended_mods, NULL, -1)
+                              : mixin_already_brought(c, ci, mod_id, LR_INCLUDE, c->classes[ci].included_mods,
+                                                      c->classes[ci].nincluded_mods, NULL, -1);
     /* (one only an earlier conditional include brought, whose copies the
        list leaves out: brought where this include can set their cells, in
        its list, a first body's too; else it makes copies of its own) */

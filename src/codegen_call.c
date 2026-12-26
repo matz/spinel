@@ -7904,6 +7904,13 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
   if (recv < 0 && sp_streq(name, "__enum_named") && argc == 2) {
     const char *lab = nt_str(nt, id, "enum_label");
     if (repr_as_ty(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    /* (a builtin collection's own steps, walked as an Enumerator's are, with the consumer's answers) */
+    TyKind st = repr_as_ty(c, argv[1]);
+    if ((sp_streq(lab, "take_while") || sp_streq(lab, "drop_while")) && (ty_is_array(st) || ty_is_hash(st) || st == TY_RANGE)) {
+      buf_puts(b, "sp_poly_enum_named("); emit_boxed(c, argv[1], b);
+      buf_printf(b, ", SPL(\"%s\"))", lab);
+      return 1;
+    }
     int te = ++g_tmp;
     buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_enum_with_src(_t%d, ", te, te); emit_boxed(c, argv[1], b);

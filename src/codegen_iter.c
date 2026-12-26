@@ -8913,8 +8913,7 @@ int is_enum_stream_walk(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), block = nt_ref(nt, id, "block");
   if (!name || !is_each_or_index(name) || recv < 0 || block < 0 ||
       nt_kind(nt, block) != NK_BlockNode) return 0;
-  if (nt_kind(nt, recv) != NK_CallNode || !nt_str(nt, recv, "enum_each_wrap")) return 0;
-  int er = nt_ref(nt, recv, "receiver");
+  int er = an_enum_each_source(c, recv);
   return er >= 0 && repr_as_ty(c, er) == TY_ENUMERATOR;
 }
 
@@ -8991,7 +8990,7 @@ static void emit_stream_block(Compiler *c, int id, int recv, int block, int ewi_
    one at a time instead, from a walk of its own (the Enumerator's #next
    cursor is not touched), so a `break` in the block ends it. */
 static int emit_enum_stream_walk(Compiler *c, int id, int recv, int block, int ewi_walk, Buf *b, int indent) {
-  int er = nt_ref(c->nt, recv, "receiver");
+  int er = an_enum_each_source(c, recv);
   int tres = g_enum_walk_res; g_enum_walk_res = 0;
   int te = ++g_tmp, tf = ++g_tmp, ti = ++g_tmp, tv = ++g_tmp, ti2 = ++g_tmp, tbv = ++g_tmp;
   Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, er, &rb);

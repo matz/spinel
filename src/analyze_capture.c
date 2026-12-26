@@ -956,7 +956,8 @@ int an_program_makes_collector_enum(Compiler *c) {
   static const char *const names[] = { "map", "collect", "select", "filter", "find_all", "reject",
                                        "sort_by", "index", "find_index", "rindex", "find", "detect",
                                        "min_by", "max_by", "minmax_by", "flat_map", "collect_concat",
-                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk", NULL };
+                                       "filter_map", "group_by", "partition", "bsearch_index", "chunk",
+                                       "take_while", "drop_while", NULL };
   const NodeTable *nt = c->nt;
   if (memo_nt == nt && memo_n == nt->count) return memo;
   memo = 0;
@@ -1100,6 +1101,15 @@ const char *enum_walk_name(Compiler *c, int id, int recv, const char *name) {
   if (cut) *cut = 0;
   return o[0] ? o : name;
 }
+/* The Enumerator that `e.each { }` on receiver recv walks: the one behind the to_a hop (enum_each_wrap), or recv itself
+   where it is a Ruby-written builtin's own receiver (`__self`), whose type settled on an Enumerator after the pass that
+   makes the hop; -1 for none */
+int an_enum_each_source(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap")) return nt_ref(nt, recv, "receiver");
+  return nt_kind(nt, recv) == NK_LocalVariableReadNode && nt_name_is(nt, recv, SYM_U_SELF) &&
+         infer_type(c, recv) == TY_ENUMERATOR ? recv : -1;
+}
 /* A collector reads the result of its each block. Enumerable's internal
    walks normally only consume elements, but each_with_object passes the
    user's block result back to each and returns the memo separately. */
@@ -1161,8 +1171,8 @@ int an_block_in_collector_arm(Compiler *c, int id) {
   if (!an_each_collector_arm(c, id)) return 0;
   int recv = nt_ref(nt, id, "receiver");
   if (infer_type(c, recv) == TY_POLY) return 1;
-  return nt_kind(nt, recv) == NK_CallNode && nt_str(nt, recv, "enum_each_wrap") &&
-         nt_ref(nt, recv, "receiver") >= 0 && infer_type(c, nt_ref(nt, recv, "receiver")) == TY_ENUMERATOR;
+  int er = an_enum_each_source(c, recv);
+  return er >= 0 && infer_type(c, er) == TY_ENUMERATOR;
 }
 
 /* Does Ruby throw away every value the literal block of call id answers:

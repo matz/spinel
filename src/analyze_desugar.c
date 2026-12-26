@@ -79676,7 +79676,30 @@ static int vwa_runtime_arg(const NodeTable *nt, int x) {
   return !cn || !(is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn) ||
                   is_define_singleton_method_name(cn) || nt_ref(nt, x, "block") >= 0);
 }
-static int vwa_runtime_case(Compiler *c, const int *bb, int i, int word, int x) {
+/* A `when` of the case vwa_runtime_case builds for the name of def d, written to src */
+static void vwa_when_def(const NodeTable *nt, int d, const char *w, Buf *src) {
+  const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+  if (nm && !strchr(nm, '"') && !strchr(nm, '\\'))
+    buf_printf(src, "when :\"%s\", \"%s\" then %s :\"%s\"\n", nm, nm, w, nm);
+}
+/* The def that argument x runs first, through the first argument of calls on self (`private memoize def m`,
+   `private deco(def m)`, `public private def m`), or -1; *holder: the node whose list holds it */
+static int vwa_first_def(const NodeTable *nt, int x, int *holder) {
+  *holder = -1;
+  for (int n = x, up = -1; n >= 0; ) {
+    NodeKind k = nt_kind(nt, n);
+    if (k == NK_DefNode) { *holder = up; return nt_ref(nt, n, "receiver") < 0 ? n : -1; }
+    int an = 0;
+    const int *av = k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_ref(nt, n, "block") < 0 ? nt_call_args(nt, n, &an) : NULL;
+    if (an > 0) { up = nt_ref(nt, n, "arguments"); n = av[0]; continue; }
+    int pb = k == NK_ParenthesesNode ? nt_ref(nt, n, "body") : -1, pn = 0;
+    const int *ps = pb >= 0 && nt_kind(nt, pb) == NK_StatementsNode ? nt_arr(nt, pb, "body", &pn) : NULL;
+    if (pn == 1) { up = pb; n = ps[0]; continue; }
+    return -1;
+  }
+  return -1;
+}
+static int vwa_runtime_case(Compiler *c, const int *bb, int i, int word, int x, int held) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *w = nt_str(nt, word, "name");
   Buf src = {0};
@@ -79685,11 +79708,10 @@ static int vwa_runtime_case(Compiler *c, const int *bb, int i, int word, int x) 
     int d = bb[j], dn = 0;
     const int *dv = nt_kind(nt, d) == NK_CallNode && visibility_of_name(nt_str(nt, d, "name")) ? nt_call_args(nt, d, &dn) : NULL;
     if (dn == 1) d = dv[0];   /* (`private def m`) */
-    const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
-    if (nm && !strchr(nm, '"') && !strchr(nm, '\\'))
-      buf_printf(&src, "when :\"%s\", \"%s\" then %s :\"%s\"\n", nm, nm, w, nm);
+    vwa_when_def(nt, d, w, &src);
   }
-  buf_printf(&src, "else Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
+  if (held) buf_printf(&src, "else nil\nend\n");
+  else buf_printf(&src, "else Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
                    "(use a literal Symbol or String)\")\nend\n", w);
   SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
   NodeTable *tmp = sp_parse_snippet_in(src.p, &sf);
@@ -79759,7 +79781,27 @@ int desugar_vis_word_args(Compiler *c) {
       const char *w = nt_str(nt, st, "name");
       if (an == 1 && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected")) &&
           vwa_runtime_arg(nt, av[0])) {
-        int cs = vwa_runtime_case(c, bb, i, st, av[0]);
+        /* (a def the argument runs first, `private memoize def m`, runs ahead of the statement, its place holding
+           the name it answers: the case's candidates then name it, and a name none of them is, a decorator's own
+           answer, leaves the visibility as it was, not to stop the program) */
+        int holder = -1, hd = vwa_first_def(nt, av[0], &holder), held = 0;
+        if (hd >= 0 && holder >= 0 && nt_str(nt, hd, "name")) {
+          int sym = fwd_new_node_like(nt, hd, "SymbolNode");
+          nt_node_set_str(nt, sym, "value", nt_str(nt, hd, "name"));
+          if (hd == av[0]) nt_replace_child(nt, a, hd, sym);
+          else nt_replace_child(nt, holder, hd, sym);
+          int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 1));
+          memcpy(nb, bb, sizeof(int) * (size_t)i);
+          nb[i] = hd;
+          memcpy(nb + i + 1, bb + i, sizeof(int) * (size_t)(bn - i));
+          nt_node_set_arr(nt, body, "body", nb, bn + 1);
+          free(nb);
+          bb = nt_arr(nt, body, "body", &bn);
+          i++;
+          av = nt_arr(nt, a, "arguments", &an);
+          held = 1;
+        }
+        int cs = vwa_runtime_case(c, bb, i, st, av[0], held);
         if (cs < 0) continue;
         int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
         memcpy(nb, bb, sizeof(int) * (size_t)bn);

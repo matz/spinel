@@ -74,3 +74,14 @@ t("goes on") { rescues.find { |x| x == 1 ? raise(StopIteration, "one") : x == 3 
 t("goes on, take_while") { rescues.take_while { |x| x == 1 ? raise(StopIteration, "one") : true } }
 t("again") { rescues.find { |x| raise StopIteration, "at #{x}" } }
 t("turned") { turns.find { ended } }
+# ... behind the blockless walks and the Enumerators that pass its items on, too
+def past_one(e) = e.find { |x, _| x == 1 ? raise(StopIteration, "one") : x == 3 }
+t("map") { past_one(rescues.map) }
+t("each_entry") { past_one(rescues.each_entry) }
+t("find.find") { past_one(rescues.find) }
+t("find_index") { past_one(rescues.find_index) }
+t("with_index.find") { past_one(rescues.with_index) }
+t("map.with_index") { past_one(rescues.map.with_index) }
+t("loop.map") { loop.map.find { ended } }
+t("loop.find") { loop.find.find { ended } }
+t("each_entry.take_while") { rescues.each_entry.take_while { |x| x == 1 ? raise(StopIteration, "one") : true } }

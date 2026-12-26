@@ -7883,10 +7883,27 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
     else emit_expr(c, argv[0], b);
     return 1;
   }
+  /* e.detect with no block: find's row, under the name the call was written with */
+  if (recv >= 0 && argc == 0 && nt_ref(nt, id, "block") < 0 && sp_streq(name, "find") &&
+      nt_str(nt, id, "orig_name") && repr_as_ty(c, recv) == TY_ENUMERATOR && repr_as_ty(c, id) == TY_ENUMERATOR) {
+    buf_puts(b, "sp_enum_reenum_named("); emit_expr(c, recv, b);
+    buf_printf(b, ", SPL(\"%s\"))", nt_str(nt, id, "orig_name"));
+    return 1;
+  }
   /* __enum_named(each): a blockless Enumerable method's Enumerator over its
      receiver's each, labeled with the method the call names (enum_label,
      which desugar_builtin_enum_calls sets in the method's copy for the
      call), as CRuby's #inspect shows it and with_index answers by it */
+  /* (__enum_named(e, self): a generator the definition made, over the receiver) */
+  if (recv < 0 && sp_streq(name, "__enum_named") && argc == 2) {
+    const char *lab = nt_str(nt, id, "enum_label");
+    if (repr_as_ty(c, argv[0]) != TY_ENUMERATOR || !lab) { emit_expr(c, argv[0], b); return 1; }
+    int te = ++g_tmp;
+    buf_printf(b, "({ sp_Enumerator *_t%d = ", te); emit_expr(c, argv[0], b);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_enum_with_src(_t%d, ", te, te); emit_boxed(c, argv[1], b);
+    buf_printf(b, ", SPL(\"%s\")); _t%d; })", lab, te);
+    return 1;
+  }
   if (recv < 0 && sp_streq(name, "__enum_named") && argc == 1) {
     const char *lab = nt_str(nt, id, "enum_label");
     /* (a receiver's own each, a user class's, answers what it answers) */
@@ -7907,9 +7924,16 @@ static int emit_complex_rational_call(Compiler *c, int id, Buf *b) {
       int ec = 0; (void)nt_call_args(nt, ea, &ec);
       if (er >= 0 && ec == 0 && nt_ref(nt, ea, "block") < 0 && sp_streq(nt_str(nt, ea, "name"), "each") &&
           repr_of(c, er).kind == RK_BOXED) {
-        buf_puts(b, "sp_enum_named(sp_poly_each_enum(");
+        buf_puts(b, "sp_poly_enum_named(");
         emit_boxed(c, er, b);
-        buf_printf(b, ", \"%s\"), SPL(\"%s\"))", lab, lab);
+        buf_printf(b, ", SPL(\"%s\"))", lab);
+        return 1;
+      }
+      /* (an Enumerator's each is itself: the call's is a new one over it) */
+      TyKind et = er >= 0 ? repr_as_ty(c, er) : TY_UNKNOWN;
+      if (et == TY_ENUMERATOR && ec == 0 && nt_ref(nt, ea, "block") < 0 && sp_streq(nt_str(nt, ea, "name"), "each")) {
+        buf_puts(b, "sp_enum_reenum_named("); emit_expr(c, er, b);
+        buf_printf(b, ", SPL(\"%s\"))", lab);
         return 1;
       } }
     buf_puts(b, "sp_enum_named("); emit_expr(c, argv[0], b);
@@ -21475,8 +21499,8 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     int te = ++g_tmp, tv = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", tv);
     emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_enum_named(sp_poly_each_enum(_t%d, \"%s\"), SPL(\"%s\")); ",
-               tv, te, tv, name, name);
+    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_enum_named(_t%d, SPL(\"%s\")); ",
+               tv, te, tv, name);
     emit_user_nosize_mark(c, id, tv, te, 0, b);
     buf_printf(b, "_t%d; })", te);
     return 1;

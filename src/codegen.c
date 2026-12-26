@@ -16252,6 +16252,8 @@ static void emit_struct_display_decls(Compiler *c, int cid, Buf *b) {
     buf_printf(b, "static sp_String *sp_%s__struct_inspect(sp_%s *self);\n", cn, cn);
 }
 
+/* to_s of a nil slot of a Struct or Data class: nil.to_s, a frozen "" */
+#define STRUCT_NIL_TO_S "sp_String_freeze(sp_String_new(\"\"))"
 /* The default Struct/Data representation, `#<struct Name m=v, ...>` (Data
    shows `data`), as sp_<C name>_<fn>. It is #inspect unless a member or the
    program owns inspect, and it is #to_s then too: CRuby's Struct#to_s and
@@ -16259,7 +16261,7 @@ static void emit_struct_display_decls(Compiler *c, int cid, Buf *b) {
 static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, const char *fn, Buf *b) {
   const char *rn = class_ruby_name(c, cid); if (!rn) rn = ci->name;
   buf_printf(b, "static sp_String *sp_%s_%s(sp_%s *self) {\n", ci->c_name, fn, ci->c_name);
-  buf_puts(b, "  if (!self) return sp_String_new(\"nil\");\n");
+  buf_printf(b, "  if (!self) return %s;\n", sp_streq(fn, "to_s") ? STRUCT_NIL_TO_S : "sp_String_new(\"nil\")");
   /* the String built below allocates while the members are still to be
      read, and the caller may hold the object only in an unrooted temp
      (`p D.make(1)`): swept at the first allocation, the members read
@@ -16560,8 +16562,8 @@ void emit_class_new(Compiler *c, ClassInfo *ci, Buf *b) {
       else if (struct_display_owned(c, cid, "inspect"))
         emit_struct_default_inspect(c, ci, cid, "to_s", b);
       else
-        buf_printf(b, "static sp_String *sp_%s_to_s(sp_%s *self) { return sp_%s_inspect(self); }\n",
-                   ci->c_name, ci->c_name, ci->c_name);
+        buf_printf(b, "static sp_String *sp_%s_to_s(sp_%s *self) { return self ? sp_%s_inspect(self) : %s; }\n",
+                   ci->c_name, ci->c_name, ci->c_name, STRUCT_NIL_TO_S);
     }
     /* with both owned, the default text a super in either reaches
        (CallPlan.bsuper BSUP_STRUCT_TEXT) is a function of its own */
@@ -29632,9 +29634,11 @@ static void scan_prologue_features(Compiler *c) {
       /* any dig: a Struct's, typed or not, can reach the runtime walk, whose
          receiver check asks this dispatch (sp_poly_dig_recv_ok) */
       if (nm && rv >= 0 && sp_streq(nm, "dig")) reached = 1;
-      /* a two-argument [], which a Struct refuses (sp_poly_slice) */
+      /* a [] of none or two arguments and a []= of two keys, which a Struct
+         refuses (sp_poly_aref_none, sp_poly_slice, sp_poly_splice_chk) */
       { int argc = 0; call_args(c->nt, id, &argc);
-        if (nm && rv >= 0 && argc == 2 && sp_streq(nm, "[]") && repr_of(c, rv).kind == RK_BOXED) reached = 1; }
+        if (nm && rv >= 0 && (((argc == 0 || argc == 2) && sp_streq(nm, "[]")) || (argc == 3 && sp_streq(nm, "[]="))) &&
+            repr_of(c, rv).kind == RK_BOXED) reached = 1; }
       /* a block walk a class of the program's takes by name too, a Struct's over its members */
       if (nm && rv >= 0 && nt_ref(c->nt, id, "block") >= 0 && repr_of(c, rv).kind == RK_BOXED)
         for (int k = 0, walks = 0, user = 0; k < c->nclasses && !reached; k++) {

@@ -1988,7 +1988,8 @@ int poly_blockless_walk_enum_name(const char *name) {
   return sp_streq(name, "sort_by") || sp_streq(name, "group_by") || sp_streq(name, "min_by") ||
          sp_streq(name, "max_by") || sp_streq(name, "minmax_by") || sp_streq(name, "partition") ||
          sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") || sp_streq(name, "filter_map") ||
-         sp_streq(name, "find_index") || sp_streq(name, "bsearch_index");
+         sp_streq(name, "find_index") || sp_streq(name, "bsearch_index") || sp_streq(name, "find") ||
+         sp_streq(name, "detect") || sp_streq(name, "take_while") || sp_streq(name, "drop_while");
 }
 
 /* Boxed (poly) receivers: the run of poly-face arms of infer_call */
@@ -2049,7 +2050,7 @@ int ostruct_member_read(Compiler *c, int id, TyKind rt) {
   if (recv < 0 || argc != 0 || nt_ref(nt, id, "block") >= 0 || !name || !name[0]) return 0;
   if (ostruct_keeps_method(name)) return 0;
   char last = name[strlen(name) - 1];
-  if (last == '!' || last == '=') return 0;
+  if (last == '!' || last == '=' || last == ']') return 0;   /* (`os[]` is a call of its [] with no key) */
   /* (nor a lazy chain: its `force` is fused into an Array, where the member's read typed the call boxed) */
   if (recv_is_lazy_chain(c, recv)) return 0;
   return cls_fact_may_ostruct(c, recv);

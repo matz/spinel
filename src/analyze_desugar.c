@@ -38377,8 +38377,7 @@ static int num_eq_asks_operand(const char *cls, int op, const char *nm) {
 }
 /* Integer#== and Float#== hand an operand that is no number to its own ==.
    Refuse a compare of a number (or of a numeric Array's or Hash's elements)
-   with a value of a builtin class, or an exception, whose == the program
-   defines: the compare would answer without asking it. */
+   with a value of a builtin class whose == the program defines: the compare would answer without asking it. */
 static void refuse_num_eq_operands(Compiler *c) {
   int any = an_user_defines_method(c, "=="), dcnt = 0;
   const int *ds = nt_nodes_of_kind(c->nt, NK_DefNode, &dcnt);
@@ -38409,12 +38408,8 @@ static void refuse_num_eq_operands(Compiler *c) {
     if (!sp_streq(nm, "===") && chk_defines_eq(c, id, et == TY_FLOAT ? "Float" : "Integer", 0)) continue;
     TyKind t = chk_type(c, v1[0]);
     const char *cls = NULL;
-    if (t == TY_EXCEPTION) {
-      /* (a compare written with the number asks the exception's own ==: emit_case_eq_call; a search does not) */
-      for (int k = 0; k < c->nclasses && !cls && !op; k++)
-        if ((class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, id, k, "==")) cls = "Exception";
-    }
-    else if (!ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
+    /* (an exception is asked at run time) */
+    if (t != TY_EXCEPTION && !ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {
       cls = t == TY_PROC ? "Proc" : t == TY_METHOD ? "Method" : chk_class_of(t);
       NodeKind vk = nt_kind(nt, v1[0]);
       if (t == TY_BOOL && (vk == NK_FalseNode || (vk != NK_TrueNode && !chk_defines_eq(c, id, "TrueClass", 1)))) cls = "FalseClass";
@@ -41118,6 +41113,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     if (bi >= x->nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
     if (enum_site_gdef_flag(x, bi, NT_PF_ENUM_PROG_DEF)) nt_pass_flag_set(nt, copy, NT_PF_ENUM_PROG_DEF);
     nt_node_set_int(nt, id, "enum_copy", copy);
+    nt_node_set_int(nt, copy, "enum_copy_end", nt->count);   /* (the clone's nodes end here: enum_copy_walks_elements) */
     /* the calls in the copy are its sites, the walk reaches them below */
     nt_node_set_int(nt, copy, "enum_bi", bi);
     nt_node_set_int(nt, copy, "enum_in_copy", in_copy);
@@ -44942,6 +44938,22 @@ static int enum_op_sym_block(Compiler *c, int id, int def) {
   }
   return 1;
 }
+/* The copy serves a call on a Hash or Array subclass with its own #each, for a name the builtin defines itself
+   (an_builtin_sub_own_each): CRuby's Array#find or Hash#any? walks the stored elements, not the subclass's #each.
+   So each `each` in the copy on self or on a value it holds (`recv = self`, a local Array) is the builtin's own each
+   (nt_mark_builtin_call). An `each` on a call's result (`to_a.reverse.each`) is left as it is. */
+static void enum_copy_walks_elements(NodeTable *nt, int copy, int site) {
+  /* (only a builtin copy made for this call: not an enclosing copy that a nested call reuses, and not a body the
+     program wrote, a reopened Enumerable's method, whose other calls keep their own receivers' each) */
+  if (copy < 0 || nt_int(nt, copy, "enum_site", -1) != site || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return;
+  int end = (int)nt_int(nt, copy, "enum_copy_end", -1);
+  for (int j = copy; j >= 0 && j < end && j < nt->count; j++) {
+    if (nt_kind(nt, j) != NK_CallNode || !sp_streq(nt_str(nt, j, "name"), "each")) continue;
+    int r = nt_ref(nt, j, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode) nt_mark_builtin_call(nt, j);
+  }
+}
+
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -45346,6 +45358,11 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
             ((nt_int(nt, id, "enum_stream_walk", 0) || nt_int(nt, id, "enum_in_copy", -1) >= 0 ||
               (sp_streq(name, "each_with_index") && nca == 0)) && comp_enum_reaches(c, ci))) &&
            comp_enum_answers_first(c, id, ci, qn);
+      /* (a Hash or Array subclass with its own #each walks that #each only for a name the builtin has from
+         Enumerable: one Hash or Array defines itself walks the elements) */
+      /* (Array#minmax with a block hands the call to Enumerable's: that one walks the subclass's #each) */
+      if (ok && an_builtin_sub_own_each(c, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
+        enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */
       if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&

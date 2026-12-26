@@ -1,0 +1,140 @@
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method '[]' for an instance of D
+NoMethodError: undefined method '[]' for an instance of Plain
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for true
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+NoMethodError: undefined method '[]' for an instance of Range
+NoMethodError: undefined method '[]' for an instance of Rational
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+NoMethodError: undefined method '[]' for an instance of Time
+NoMethodError: undefined method '[]' for an instance of Regexp
+NoMethodError: undefined method '[]' for an instance of IO
+ArgumentError: wrong number of arguments (given 0, expected 1)
+NoMethodError: undefined method '[]' for an instance of Random
+NoMethodError: undefined method '[]' for an instance of Enumerator
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 0, expected 1..2)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: undefined method '[]' for an instance of D
+NoMethodError: undefined method '[]' for an instance of Plain
+NoMethodError: undefined method '[]' for an instance of Float
+NoMethodError: undefined method '[]' for nil
+NoMethodError: undefined method '[]' for true
+"s"
+NoMethodError: undefined method '[]' for an instance of Range
+NoMethodError: undefined method '[]' for an instance of Rational
+["a"]
+NoMethodError: undefined method '[]' for an instance of Time
+NoMethodError: undefined method '[]' for an instance of Regexp
+NoMethodError: undefined method '[]' for an instance of IO
+ArgumentError: wrong number of arguments (given 2, expected 1)
+NoMethodError: undefined method '[]' for an instance of Random
+NoMethodError: undefined method '[]' for an instance of Enumerator
+ArgumentError: wrong number of arguments (given 2, expected 1)
+ArgumentError: wrong number of arguments (given 2, expected 1)
+[1]
+["a"]
+[1.5]
+[:a]
+"s"
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of D
+NoMethodError: undefined method '[]=' for an instance of Plain
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Float
+NoMethodError: undefined method '[]=' for nil
+NoMethodError: undefined method '[]=' for true
+NoMethodError: undefined method '[]=' for an instance of Symbol
+NoMethodError: undefined method '[]=' for an instance of Range
+NoMethodError: undefined method '[]=' for an instance of Rational
+NoMethodError: undefined method '[]=' for an instance of MatchData
+NoMethodError: undefined method '[]=' for an instance of Time
+NoMethodError: undefined method '[]=' for an instance of Regexp
+NoMethodError: undefined method '[]=' for an instance of IO
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of Random
+NoMethodError: undefined method '[]=' for an instance of Enumerator
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of D
+NoMethodError: undefined method '[]=' for an instance of Plain
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Float
+NoMethodError: undefined method '[]=' for nil
+NoMethodError: undefined method '[]=' for true
+NoMethodError: undefined method '[]=' for an instance of Symbol
+NoMethodError: undefined method '[]=' for an instance of Range
+NoMethodError: undefined method '[]=' for an instance of Rational
+NoMethodError: undefined method '[]=' for an instance of MatchData
+NoMethodError: undefined method '[]=' for an instance of Time
+NoMethodError: undefined method '[]=' for an instance of Regexp
+NoMethodError: undefined method '[]=' for an instance of IO
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of Random
+NoMethodError: undefined method '[]=' for an instance of Enumerator
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of D
+NoMethodError: undefined method '[]=' for an instance of Plain
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Float
+NoMethodError: undefined method '[]=' for nil
+NoMethodError: undefined method '[]=' for true
+NoMethodError: undefined method '[]=' for an instance of Symbol
+NoMethodError: undefined method '[]=' for an instance of Range
+NoMethodError: undefined method '[]=' for an instance of Rational
+NoMethodError: undefined method '[]=' for an instance of MatchData
+NoMethodError: undefined method '[]=' for an instance of Time
+NoMethodError: undefined method '[]=' for an instance of Regexp
+NoMethodError: undefined method '[]=' for an instance of IO
+ArgumentError: wrong number of arguments (given 3, expected 2)
+NoMethodError: undefined method '[]=' for an instance of Random
+NoMethodError: undefined method '[]=' for an instance of Enumerator
+ArgumentError: wrong number of arguments (given 3, expected 2)
+ArgumentError: wrong number of arguments (given 3, expected 2)
+TypeError: no implicit conversion of Range into Integer
+TypeError: no implicit conversion of Range into Integer
+NoMethodError: undefined method '[]=' for an instance of D
+NoMethodError: undefined method '[]=' for an instance of Plain
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Integer
+NoMethodError: undefined method '[]=' for an instance of Float
+NoMethodError: undefined method '[]=' for nil
+NoMethodError: undefined method '[]=' for true
+NoMethodError: undefined method '[]=' for an instance of Symbol
+NoMethodError: undefined method '[]=' for an instance of Range
+NoMethodError: undefined method '[]=' for an instance of Rational
+NoMethodError: undefined method '[]=' for an instance of MatchData
+NoMethodError: undefined method '[]=' for an instance of Time
+NoMethodError: undefined method '[]=' for an instance of Regexp
+NoMethodError: undefined method '[]=' for an instance of IO
+TypeError: 0..1 is not a symbol nor a string
+NoMethodError: undefined method '[]=' for an instance of Random
+NoMethodError: undefined method '[]=' for an instance of Enumerator
+[2, 2, 3]
+["b", "b"]
+[2.5, 2.5]
+[1, 1]
+"ttr"
+[7, 8, 2]
+NoMethodError: undefined method '[]=' for nil
+ArgumentError: wrong number of arguments (given 3, expected 2)

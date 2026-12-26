@@ -532,6 +532,22 @@ enum { EMC_NONE, EMC_STOP, EMC_MAIN, EMC_CORE, EMC_EXTEND, EMC_PREPEND, EMC_OWN,
 int elab_main_chain_at(Compiler *c, const char *name, LoadPoint p, int from_object, const LrDef **out, int *step);
 /* Did a removal clear this exact instance table entry by p? */
 int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Has an undef on cls's own slot of name run by p, with no version of the name since (elab_own_removed_at's ask,
+   for an undef)? */
+int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p);
+/* Does cls's own instance history of name hold an undef or a removal, at any point (1 where the record is not made
+   yet)? */
+int elab_own_has_undef(Compiler *c, int cls, const char *name);
+/* May any class's or module's own history of name hold an undef or a removal (elab_own_has_undef of some class; 1
+   where the record is not made yet)? */
+int elab_name_may_be_gone(Compiler *c, const char *name);
+/* Does cls's own instance history of name hold an undef or a removal that runs inside a call (a receiver, an
+   argument or a block: `"x".upcase((class String; undef upcase; end; 1))`), or one the record does not place? A
+   query at a point may not order it. */
+int elab_own_undef_in_call(Compiler *c, int cls, const char *name);
+/* Does some class or module prepend module m, itself or through one that brings it (1 where the record is not made
+   yet)? */
+int elab_mod_prepended(Compiler *c, int m);
 /* The undef or removal leaving no method of the program at p, including
    mixins. Only an undef stops lookup before a builtin ancestor. */
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p);

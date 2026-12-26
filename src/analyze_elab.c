@@ -218,6 +218,7 @@ struct LoadRecord {
   int nedit_hooks, cedit_hooks;
   struct LrHist *hist; int nhist, chist, *hhead, nhbuckets;   /* nhbuckets: hhead's heads, grown with the histories (lr_hist) */
   ANameHash undef_names;   /* method names with at least one LR_UNDEF in hist (keys borrowed from hist[].name) */
+  ANameHash gone_names;    /* ...and with at least one LR_UNDEF or LR_REMOVE, of any class (elab_name_may_be_gone) */
   /* [ncls] main's history (Object's) and each class the walk made, a
      record class's among them (elab_rec_open). One registration makes
      after the walk (an object's singleton class, which its extends and
@@ -2234,6 +2235,8 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   x->v[x->n++] = d;
   if (d.kind == LR_UNDEF && a >= LR_MAIN && x->name && !anh_has(&r->undef_names, x->name))
     anh_add(&r->undef_names, x->name);
+  if ((d.kind == LR_UNDEF || d.kind == LR_REMOVE) && x->name && !anh_has(&r->gone_names, x->name))
+    anh_add(&r->gone_names, x->name);
   if ((r->anon_busy || r->sc_busy || r->hc_busy || r->ap_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines', lr_held_code_defines' and lr_body_defines' journal) */
     r->anon_jr = lr_grow(r->anon_jr, &r->canon_jr, r->nanon_jr, sizeof *r->anon_jr);
     r->anon_jr[r->nanon_jr].a = a; r->anon_jr[r->nanon_jr].b = b; r->anon_jr[r->nanon_jr].name = name;
@@ -10834,6 +10837,8 @@ static void lr_record_drop(LoadRecord *r) {
   lr_nix_drop(r);
   anh_free(&r->undef_names);
   memset(&r->undef_names, 0, sizeof r->undef_names);
+  anh_free(&r->gone_names);
+  memset(&r->gone_names, 0, sizeof r->gone_names);
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
   r->nentries = 0; r->indexed = r->opened = r->lated = -1; r->parted = -1;   /* the by-name index and the open and late bits are of the dropped histories */
@@ -18283,14 +18288,43 @@ static int lr_may_restore(Compiler *c, const LrHist *h, LoadPoint p) {
 
 /* A prepend can hide the removed entry, and an alias's target can
    survive it. Look only at the named slot, including later words. */
-int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+static int lr_own_gone_at(Compiler *c, int cls, const char *name, LoadPoint p, int kind) {
   if (p.region < 0 || !lr_ready(c, p) || !name) return 0;
   const LrDef *d = NULL;
   int unsure = 0;
   int o = lr_search_own(c, cls, 0, name, p, 0, 1, &d, &unsure, 0);
-  if (unsure || o != ELAB_NO || !d || d->kind != LR_REMOVE || lr_may_not_have_run(c, d, p)) return 0;
+  /* (an undef's search answers ELAB_STOP: the lookup ends there) */
+  if (unsure || (o != ELAB_NO && !(kind == LR_UNDEF && o == ELAB_STOP)) || !d || d->kind != kind || lr_may_not_have_run(c, d, p)) return 0;
   const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
   return h && !lr_may_restore(c, h, p) && !lr_may_restore(c, lr_table_twin(c, h), p);
+}
+int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return lr_own_gone_at(c, cls, name, p, LR_REMOVE);
+}
+int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  return lr_own_gone_at(c, cls, name, p, LR_UNDEF);
+}
+int elab_name_may_be_gone(Compiler *c, const char *name) {
+  return !c->lrec || !name || anh_has(&c->lrec->gone_names, name);
+}
+int elab_own_has_undef(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  for (int i = 0; h && i < h->n; i++) if (h->v[i].kind == LR_UNDEF || h->v[i].kind == LR_REMOVE) return 1;
+  return 0;
+}
+
+int elab_own_undef_in_call(Compiler *c, int cls, const char *name) {
+  if (!c->lrec || !name) return 1;
+  const LrHist *h = lr_hist(c->lrec, cls, 0, name, 0);
+  const int *parent = comp_parent_map(c);
+  for (int i = 0; h && i < h->n; i++) {
+    if (h->v[i].kind != LR_UNDEF && h->v[i].kind != LR_REMOVE) continue;
+    if (h->v[i].node < 0 || h->v[i].unplaced) return 1;
+    for (int k = parent[h->v[i].node]; k >= 0; k = parent[k])
+      if (nt_kind(c->nt, k) == NK_CallNode) return 1;
+  }
+  return 0;
 }
 
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
@@ -32495,6 +32529,9 @@ static int lr_mod_prepended(Compiler *c, int m) {
         if (r->cls[x].mix[i].kind == LR_PREPEND) lr_mark_prepended(c, elab_mixin_module(c, &r->cls[x].mix[i]), 0);
   }
   return m >= 0 && m < r->nprepended && r->prepended[m];
+}
+int elab_mod_prepended(Compiler *c, int m) {
+  return c->lrec ? lr_mod_prepended(c, m) : 1;
 }
 
 /* See analyze.h. */

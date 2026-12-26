@@ -7553,10 +7553,45 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
   return ver_chain_undef(c, cls, 0, name) != 0;
 }
 /* See call_plan.h. */
+/* Is method name builtin class ci's own (String#upcase, not Kernel's frozen?)? An undef in Object, Kernel or
+   BasicObject stands behind it on the chain and takes nothing away. An undef or a removal on ci's own level, or in
+   any module of the program (one ci may prepend; Kernel only where something prepends it), keeps the chain's answer. */
+static int builtin_own_method(Compiler *c, int ci, const char *name) {
+  return builtin_owns_instance_method(c->classes[ci].name, name);
+}
+/* (asked of each builtin call, the walk over every class grew with the program's square: first whether any class's
+   history of the name holds an undef or a removal at all, then the answers by name, kept while the classes and the
+   histories and mixins are the same (their count and elab_hgen); the keys are copies) */
+static struct { const Compiler *c; const LoadRecord *lrec; int ncls; unsigned long hgen; ANameHash yes, no; } g_bmu;
+static void bmu_names_free(ANameHash *h) {
+  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
+  anh_free(h); memset(h, 0, sizeof *h);
+}
+static int builtin_module_undef(Compiler *c, const char *name) {
+  if (!elab_name_may_be_gone(c, name)) return 0;
+  if (g_bmu.c != c || g_bmu.lrec != c->lrec || g_bmu.ncls != c->nclasses || g_bmu.hgen != elab_hgen(c)) {
+    bmu_names_free(&g_bmu.yes); bmu_names_free(&g_bmu.no);
+    g_bmu.c = c; g_bmu.lrec = c->lrec; g_bmu.ncls = c->nclasses; g_bmu.hgen = elab_hgen(c);
+  }
+  if (anh_has(&g_bmu.yes, name)) return 1;
+  if (anh_has(&g_bmu.no, name)) return 0;
+  int r = 0;
+  for (int k = 0; k < c->nclasses && !r; k++)
+    if (comp_class_is_module(c, &c->classes[k]) && (c->classes[k].core_slot != CORE_KERNEL || elab_mod_prepended(c, k)) &&
+        elab_own_has_undef(c, k, name))
+      r = 1;
+  /* (elab_mod_prepended may make its marks, which leaves hgen as it is) */
+  anh_add(r ? &g_bmu.yes : &g_bmu.no, sp_xstrdup(name));
+  return r;
+}
+static int builtin_level_undef(Compiler *c, int ci, const char *name) {
+  return elab_own_has_undef(c, ci, name) || builtin_module_undef(c, name);
+}
 int cplan_builtin_may_undef(Compiler *c, int core, const char *name) {
   int ci = comp_core_class(c, core);
   return ci >= 0 && ci < c->nclasses && elab_method_versions(c, name) &&
-         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name);
+         builtin_instance_method_known(c->classes[ci].name, name) && cplan_chain_undef(c, ci, name) &&
+         (!builtin_own_method(c, ci, name) || builtin_level_undef(c, ci, name));
 }
 int cplan_string_may_undef(Compiler *c, const char *name) {
   return cplan_builtin_may_undef(c, CORE_STRING, name);
@@ -27393,6 +27428,34 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
   if (cplan_builtin_call(c, id) || !cplan_builtin_may_undef(c, core, name)) return 0;
   int ci = comp_core_class(c, core);
   *undef = cplan_undef_before(c, id, ci, name) ? 1 : cplan_undef_at(c, id, ci, name);
+  /* (the builtin's own method: the undef the chain stops at may be Object's, behind it. Only one on ci's own level
+     proves the miss; where none is proved, the run's cells tell. A module's undef or removal, which ci may prepend,
+     keeps the chain's answer) */
+  if (*undef == 1 && builtin_own_method(c, ci, name) && !builtin_module_undef(c, name)) {
+    int framed = elab_plan_enter(c, id);
+    LoadPoint p = elab_point_of(c, id);
+    int own = 0;
+    /* (a removal there takes the builtin's method away too, a def that replaced it and then remove_method: the chain's
+       undef behind it then stops the call) */
+    /* (a block or a lambda with no point of its own runs no earlier than the statement that makes it, as
+       instance_removal_before asks; no version of the name may come after that statement) */
+    int made = p.region < 0 && !elab_in_method_body(c, id);
+    if (made) p = elab_point_from(c, id);
+    if (p.region >= 0) own = (elab_own_undef_at(c, ci, name, p) || elab_own_removed_at(c, ci, name, p)) &&
+                             !(made && elab_method_recorded_after(c, ci, name, p));
+    /* (in a method body, as instance_removal_before asks: the undef has run where the def does, and no version of
+       the name comes after it) */
+    else if (elab_in_method_body(c, id)) {
+      int def = cplan_enclosing_def(c, id);
+      LoadPoint dp = def >= 0 ? elab_point_of(c, def) : (LoadPoint){ -1, -1, -1 };
+      own = dp.region >= 0 && (elab_own_undef_at(c, ci, name, dp) || elab_own_removed_at(c, ci, name, dp)) &&
+            !elab_method_recorded_after(c, ci, name, dp);
+    }
+    if (framed) elab_plan_leave(c);
+    /* (an own undef or removal that a call's argument or block runs, which the point query may not order, keeps
+       the chain's answer) */
+    if (!own && !elab_own_undef_in_call(c, ci, name)) *undef = -1;
+  }
   if (!*undef) return 0;
   *hook = cplan_mm_owner(c, id, ci, 0).hook;
   return 1;

@@ -6239,6 +6239,34 @@ int comp_enum_reaches(Compiler *c, int cid) {
   }
   return 0;
 }
+/* Does module m stand for Enumerable, or reach it through the modules it includes or prepends, at any depth? */
+static int comp_mod_reaches_enum(Compiler *c, int m, unsigned char *seen) {
+  if (m < 0 || m >= c->nclasses || seen[m]) return 0;
+  seen[m] = 1;
+  const ClassInfo *ci = &c->classes[m];
+  /* (this module's own flags: the walk below follows its includes with the same seen, so each module is asked once) */
+  if (ci->enum_inc_at || ci->enum_prepended) return 1;
+  for (int j = 0; j < ci->nprepended_mods + ci->nincluded_mods; j++) {
+    int n = j < ci->nprepended_mods ? ci->prepended_mods[j] : ci->included_mods[j - ci->nprepended_mods];
+    if (comp_mod_reaches_enum(c, n, seen)) return 1;
+  }
+  return 0;
+}
+/* Does class cid or a superclass prepend Enumerable, itself or through a prepended module that reaches it (by an
+   include or a prepend, at any depth)? Its methods then answer ahead of the class and of the builtin it stands on
+   (Array#count). */
+int comp_enum_prepended(Compiler *c, int cid) {
+  int n = 0, found = 0;
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses + 1, 1);
+  for (int k = cid; !found && k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (ci->enum_prepended) found = 1;
+    for (int j = 0; !found && j < ci->nprepended_mods; j++) found = comp_mod_reaches_enum(c, ci->prepended_mods[j], seen);
+    if (k == ci->parent) break;
+  }
+  free(seen);
+  return found;
+}
 /* Does a builtin module that class cid or a superclass includes (Comparable, Enumerable, one named by path such as
    Math), at any depth, answer the name ahead of Object (whose place a top-level def takes in the ancestors)? Those
    modules' methods are then what a super past the program's defs reaches. */

@@ -13781,11 +13781,20 @@ static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, 
     int plain = lr_class_plain_for(c, h->a, x->name);
     if (plain) {
       if (!is_object_method_name(x->name)) return 1;
-      if (!method_name_implicitly_invoked(x->name) && builtin_object_method_known(x->name) &&
+      /* (not ==: the runtime calls it with the operands turned around, `1 == obj` asks `obj == 1`, a call the version
+         entry, typed by the program's own calls, does not take. Nor to_s and inspect, which the rule above decides. Nor a
+         writer of an ivar by its name, instance_variable_set and remove_instance_variable: the entry's else arm writes
+         the ivar with no presence flag, ivs_dyn_set_user. Nor respond_to? where the program defines a
+         respond_to_missing?, which the else arm does not ask) */
+      int ivar_writer = is_ivar_reflection_name(x->name) && !sp_streq(x->name, "instance_variables") &&
+                        !sp_streq(x->name, "instance_variable_get") && !sp_streq(x->name, "instance_variable_defined?");
+      int asks_missing = is_method_presence_query(x->name) && an_user_defines_method(c, RESPOND_TO_MISSING_NAME);
+      int implied_kept = method_name_implicitly_invoked(x->name) && (is_eq_op(x->name) || is_to_s_name(x->name) || is_inspect_name(x->name));
+      if (!implied_kept && !ivar_writer && !asks_missing &&
+          builtin_object_method_known(x->name) &&
           object_public_method_name(x->name) && !object_self_call_unanswered(x->name) &&
           !bop_kernel_answers(x->name, -1, 0) && !is_send_family(x->name) &&
           !is_instance_eval_family(x->name) && !is_enumerator_maker(x->name) &&
-          !is_method_presence_query(x->name) && !is_ivar_reflection_name(x->name) &&
           !sp_streq(x->name, "singleton_class") && !class_is_blank_slate(c, h->a)) {
         for (int j = 0; j < h->n; j++)
           if (h->v[j].body || h->v[j].may || h->v[j].unplaced) return 1;

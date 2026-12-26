@@ -222,6 +222,11 @@ typedef struct {
      it (mdx_touched) */
   int mdx_mark;
   unsigned char mdx_touched;
+  /* The count the feature-hook scan (analyze_elab.c, lr_feat_scan_sync) last
+     covered (feat_mark, set by nt_feat_watch), and whether a mutation below
+     it touched any node kind the scan reads (excluding feat_ck tags). */
+  int feat_mark;
+  unsigned char feat_touched;
   unsigned char has_nul_str;      /* 1 if any string/symbol value with an embedded NUL was stored */
   int sof_lit[16];
   int nsof_lit;
@@ -904,6 +909,8 @@ void nt_low_watch(NodeTable *nt);
 void nt_sof_watch(NodeTable *nt);
 /* ...and for the index of the names the program may define (mdx_mark). */
 void nt_mdx_watch(NodeTable *nt);
+/* ...and for the feature-hook scan (feat_mark). */
+void nt_feat_watch(NodeTable *nt, int mark);
 /* Start watching the nodes below the count for the load record (elab_mark). */
 void nt_elab_watch(NodeTable *nt);
 /* Reset elab_low_edit after an incremental lr_points_extend. */

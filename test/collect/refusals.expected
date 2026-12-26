@@ -2860,10 +2860,6 @@ spinel: test/reject/concern_unexpanded_hook_block_aliased_catch.rb:41: a mixin h
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_aliased_loop.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_aliased_loop.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_defines.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_defines.rb:41: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_do_while.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_do_while.rb [promote] rc=1
@@ -2876,26 +2872,14 @@ spinel: test/reject/concern_unexpanded_hook_block_looped.rb:35: a mixin hook tha
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_nested.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_nested.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_block_reopened.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_block_reopened.rb:42: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_block_sent_tap.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_block_sent_tap.rb:40: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_dependency.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_dependency.rb:23: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [default] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/concern_unexpanded_hook_fifth_eval.rb [promote] rc=1
 spinel: test/reject/concern_unexpanded_hook_fifth_eval.rb:44: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [default] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
-== test/reject/concern_unexpanded_hook_include_on_its_line.rb [promote] rc=1
-spinel: test/reject/concern_unexpanded_hook_include_on_its_line.rb:20: a mixin hook that runs a stored block defining a method, and cannot be expanded where the module is mixed in
 == test/reject/cond_builtin_reopen_block_def.rb [default] rc=1
 spinel: test/reject/cond_builtin_reopen_block_def.rb:6: a def under a condition only the run time decides, of a name another method answers (a builtin's, another def's or an accessor's), is not supported: which one answers when the branch did not run is not known at compile time; see docs/limitations.md
 spinel: 1 refusal, nothing written

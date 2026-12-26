@@ -1,0 +1,57 @@
+"named tag of Person"
+:first
+3
+1
+3
+"Dummy"
+5
+:ok
+11
+21
+:dummy
+6
+7
+ivar_set @_dependencies: raised
+send extended: raised
+method extended: raised
+forward extended: raised
+forward_to extended: raised
+simple concern included: raised
+simple concern ivar_set: raised
+barred-for-extended included: raised
+helper_a extended: raised
+helper_b extended: raised
+sneak extended: raised
+cloned hook single expansion: raised
+cloned hook first expansion: raised
+cloned hook second expansion: raised
+to_str send included: raised
+private to_str send included: raised
+to_str ivar_set @_dependencies: raised
+to_str forward included: raised
+[:harmless_to_str, "SimpleMod"]
+[:counter_send, "SimpleMod", 1]
+[:counter_ivar, 9, 9, 1]
+[:counter_method, "SimpleMod", 1]
+[:counter_fwd, "SimpleMod", 1]
+[:counter_splat, "SimpleMod", 1, true]
+[:counter_frozen_splat, "SimpleMod", 1]
+[:flip_send, "SimpleMod", 1]
+[:flip_ivar, [], 1]
+[:flip_fwd, "SimpleMod", 1]
+[:flip_splat, "SimpleMod", 1, true]
+flip first=included send: raised
+flip first=included splat: raised
+send integer: TypeError
+send object: TypeError
+ivar_set integer: TypeError
+ivar_set object: TypeError
+send bad to_str: TypeError
+send nil to_str: TypeError
+[:splat_once, "SimpleMod", 1]
+[:type_error, "s not a symbol nor a string"]
+1
+1
+7
+subclass send included: raised
+subclass ivar_set @_dependencies: raised

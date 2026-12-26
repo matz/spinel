@@ -2045,7 +2045,10 @@ int ct_exec(const NodeTable *nt, CtEnv *e, int stmts) {
     if (ct_raises(nt, e, b[i])) { e->raised = b[i] + 1; e->raise_at = b[i]; e->raise_unsure = 0; break; }
     ct_residual_forgets(nt, e, b[i], nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode);
     ct_cvars_forget(e);
-    if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
+    if (nt_kind(nt, b[i]) == NK_InstanceVariableWriteNode &&
+        nt_kind(nt, nt_ref(nt, b[i], "value")) == NK_LocalVariableReadNode)
+      ; /* ct_exec_one already updated e->ivar and ct_residual_forgets handled escapes; no calls to scan */
+    else if (e->self_sends_computed && e->self_sends_computed(e->host, b[i])) ct_residual_opaque(e);
     else ct_residual_touches(e, b[i]);
   }
   return 1;

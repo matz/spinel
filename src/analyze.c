@@ -13296,6 +13296,9 @@ static int desugar_conv_method_missing(Compiler *c) {
       comp_sym_intern(c, x);
       comp_sym_intern(c, "__mmc_none");
       int call = disp_method_missing_call(nt, x, 0, 0, MM_WHY_NONE), none = nt_new_node(nt, "SymbolNode");
+      /* (called, not spliced: one helper for each conversion, each a copy of the whole method_missing, made a
+         class with one cost seven times its method_missing in C. It passes no block, so the proc form runs it) */
+      nt_node_set_int(nt, call, "no_splice", 1);
       nt_node_set_str(nt, none, "value", "__mmc_none");
       int body;
       if (rtm) {
@@ -36062,6 +36065,8 @@ static int pf_wanted(Compiler *c, const char *name, const Scope *asker) {
   /* (an implied to_ary, a block's splatted parameters or a multiple assignment, calls the function with no block
      spliced in, emit_obj_to_ary_call) */
   if (sp_streq(name, "to_ary")) return 1;
+  /* (a conversion's helper calls method_missing so, no_splice: desugar_conv_method_missing) */
+  if (c->has_conv_mm && sp_streq(name, METHOD_MISSING_NAME)) return 1;
   if (asker && asker->class_id >= 0 && is_string_class_name(c->classes[asker->class_id].name) &&
       is_shovel_name(name)) return 1;
   if (asker && asker->class_id >= 0 && asker->class_id == comp_core_class(c, CORE_MATCHDATA) &&
@@ -37129,6 +37134,9 @@ static void pf_settle_blk_cell_clones(Compiler *c) {
     int si = proc_form_source(c, s);
     const Scope *src = si >= 0 ? &c->scopes[si] : NULL;
     if (!src || !pf_calls_direct(c, src) || !pf_splice_holds(c, src)) d->pf_unrun = 0;
+    /* (...and a call that is not spliced, no_splice: it runs the clone) */
+    for (int id = src ? an_calls_named_first(c, src->name) : -1; id >= 0 && d->pf_unrun; id = an_calls_named_next(id))
+      if (nt_int(c->nt, id, "no_splice", 0)) d->pf_unrun = 0;
   }
   for (int s = 1; s < c->nscopes; s++)
     if (c->scopes[s].pf_unrun) comp_touch_scope(s);

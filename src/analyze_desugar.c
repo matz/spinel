@@ -65078,6 +65078,12 @@ static int mm_class_value_misses(Compiler *c, int id, int r, const char *nm, int
   if (rt != TY_CLASS && !ty_is_untyped(rt)) return 0;
   const ClsSet *rs = cls_fact_node(c, r);
   if (!rs || rs->all) return 0;
+  /* (the hooks are not asked for first: the split needs a class with a class method of the name, `own` below, and most
+     names have none, while a local may hold any of an app's classes. Not so for a name an instance method has:
+     mm_class_call_missing may refuse the call there, split or not) */
+  int nown = -1;
+  comp_name_responders_nodep(c, nm, 1, &nown);
+  if (nown == 0 && !ct_version_named(c, nm) && !an_user_defines_method(c, nm)) return 0;
   int n = 0, ncls = c->cls_fact_ncls;
   for (int k = 0; k < ncls && k < c->nclasses; k++) {
     if (!cls_set_has(rs, k + ncls)) continue;

@@ -1,6 +1,6 @@
 [package]
 name = "openssl"
-sources = ["sp_openssl.c"]   # carried C is declared, not discovered (#4362)
+sources = ["sp_openssl.c", "sp_openssl_ssl.c"]   # carried C is declared, not discovered (#4362)
 
 [native]
 pkg_config = ["openssl"]
@@ -13,4 +13,7 @@ pkg_config = ["openssl"]
 #
 # -lssl / -lcrypto reach the link line only through this file's `ffi_lib`,
 # which is parsed only when `require "openssl"` splices it. A program that
-# does not require openssl links exactly what it did before.
+# does not require openssl links exactly what it did before. The libssl
+# half (sp_openssl_ssl.c, OpenSSL::NativeTLS) and -lssl are linked only when
+# the program calls into it: a program that hashes, signs or encrypts and
+# opens no TLS connection links libcrypto alone.

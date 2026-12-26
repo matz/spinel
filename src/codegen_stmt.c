@@ -10439,6 +10439,24 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
   }
 }
 
+/* Has lambda lam one required parameter with a name and no other? Only that
+   one is bound where the body is inlined; a call binds the others, or raises
+   for a lambda that takes none. */
+static int lambda_takes_one(const NodeTable *nt, int lam) {
+  int pn = nt_ref(nt, lam, "parameters");
+  if (pn >= 0 && nt_kind(nt, pn) == NK_BlockParametersNode) pn = nt_ref(nt, pn, "parameters");
+  if (pn < 0 || nt_kind(nt, pn) != NK_ParametersNode) return 0;
+  static const char *const lists[] = { "optionals", "keywords", "posts" }, *const refs[] = { "rest", "keyword_rest", "block" };
+  int n = 0;
+  const int *reqs = nt_arr(nt, pn, "requireds", &n);
+  if (n != 1 || nt_kind(nt, reqs[0]) != NK_RequiredParameterNode) return 0;
+  for (int i = 0; i < 3; i++) {
+    int m = 0;
+    nt_arr(nt, pn, lists[i], &m);
+    if (m || nt_ref(nt, pn, refs[i]) >= 0) return 0;
+  }
+  return 1;
+}
 /* `when ->(v) { ... }` with a literal lambda: Proc#=== calls the lambda
    with the scrutinee. Inline the body -- bind the param to the scrutinee
    temp `_tN` and evaluate the last expression as the condition -- so a
@@ -10459,6 +10477,7 @@ static int emit_when_lambda_inline(Compiler *c, int cond, int t, int th, TyKind 
   if (lbn < 1) return 0;
   /* spliced here, a jump of the lambda's own would leave the code around the case */
   if (vp_first_jump(nt, lbody, VJ_LOOP | elab_return_jumps(c)) >= 0) return 0;
+  if (!lambda_takes_one(nt, cond)) return 0;
   int lbp = nt_ref(nt, cond, "parameters");
   int lbi = lbp >= 0 ? nt_ref(nt, lbp, "parameters") : -1;
   int lpn = lbi >= 0 ? lbi : lbp;

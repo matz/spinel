@@ -25820,8 +25820,6 @@ static const char *cplan_call_version_unread_in(Compiler *c, int id, int host, i
        extending class) */
     for (int ti = 0; ti < nts && !super_why; ti++) {
       if (m->is_prepend_copy && m->class_id == ts[ti]) super_why = "a prepended module's method of the name calls super";
-      for (int a = c->classes[m->class_id].parent; a >= 0 && !super_why; a = c->classes[a].parent)
-        if (a == ts[ti]) super_why = "a subclass's method of the name calls super";
     }
   }
   free(named);

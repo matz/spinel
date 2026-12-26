@@ -7,3 +7,14 @@
 [:hooked, :glow, []]
 :glow
 [:range_hook, :glow]
+[:hooked, :peek, [1]]
+[:peek, [1]]
+[:hm, :peek]
+[:peek, [1]]
+[:range_hook, :peek]
+[:peek, [1]]
+ArgumentError
+[:peek, [1]]
+[:hooked, :peek, []]
+[:range_hook, :peek]
+[NoMethodError, :peek]

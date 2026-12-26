@@ -65006,6 +65006,20 @@ static int mm_split_covered(const char *list, int k) {
     if (atoi(q) == k) return 1;
   return 0;
 }
+/* Does a Class or Module value answer nm by a method every one has (Object's, Kernel's, a reopened Class's or
+   Module's) or by one a builtin class's reopening adds, or reach a class-side hook of a builtin's reopening? */
+static int mm_class_value_answers(Compiler *c, int id, const char *nm) {
+  if (builtin_object_method_known(nm) || builtin_method_known("Kernel", nm) || is_kernel_module_function(nm) ||
+      cplan_object_method_named(c, nm)) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const char *kn = c->classes[k].name;
+    if (kn && (sp_streq(kn, "Class") || sp_streq(kn, "Module")) && call_target(c, id, k, nm, 0, NULL) >= 0) return 1;
+    if ((c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0) &&
+        (call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0 || call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0))
+      return 1;
+  }
+  return 0;
+}
 int desugar_missing_method_calls(Compiler *c) {
   int renamed = enum_name_alias_checks(c);   /* (method_missing is given the name the program called) */
   NodeTable *nt = (NodeTable *)c->nt;
@@ -65143,7 +65157,7 @@ int desugar_missing_method_calls(Compiler *c) {
     int ansg[64], nansg = 0;   /* (16 but for a rebound literal's split) */
     int vsite = vis_rt && r >= 0 && nt_kind(nt, r) != NK_SelfNode && !is_send_family(nm) && !dedit_call_vis_exempt(nt, id) &&
                 !nt_safe_nav(nt, id) && !nt_int(nt, id, "attr_write", 0);
-    int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0;
+    int own_vis = 0, typed_builtin = 0, non_nil_lit = 0, root_split = 0, nil_arm = 0, cls_arm = 0;
     int str_arm = 0, str_guard = -1, hook_guard = -1;
     /* (the builtin class an undef may take the name from: String, for a String or a box that may hold one, or the
        class of a receiver typed as another builtin value, `[1].first` after `class Array; undef_method :first`) */
@@ -65358,6 +65372,19 @@ int desugar_missing_method_calls(Compiler *c) {
           rest = w != 0;
         }
         if (rest) others = 1;
+        /* (a Class object of a class with a class-side method_missing, where no class or module answers the name as a
+           class method: no instance_of? tells it, so a Module test sends every class value to the hook's dispatch,
+           whose default raises for a class without one, cls_arm) */
+        for (int m = cls_set_next(set, c->cls_fact_ncls - 1); m >= 0 && !cls_arm; m = cls_set_next(set, m)) {
+          int k = m - c->cls_fact_ncls;
+          cls_arm = k >= 0 && k < c->nclasses && cplan_has_method_missing(c, id, k, 1);
+        }
+        if (cls_arm) {
+          int ncm = 0;
+          (void)comp_cmethod_candidates(c, nm, &ncm);
+          if (ncm > 0 || builtin_cmethod_name_any(nm) || builtin_method_answers("Module", nm, 0) ||
+              builtin_method_answers("Class", nm, 0) || mm_class_value_answers(c, id, nm)) cls_arm = 0;
+        }
         for (int k = mm_set_next_bit(set, mm_bits, mm_nwords, -1); k >= 0; k = mm_set_next_bit(set, mm_bits, mm_nwords, k)) {
           if (str_arm && k == str_class) continue;
           if (k >= c->nclasses) { others = 1; continue; }
@@ -65469,8 +65496,10 @@ int desugar_missing_method_calls(Compiler *c) {
       nmiss = keep;
     }
     if (revisit && nil_arm && mm_split_covered(covered, -1)) nil_arm = 0;
+    if (revisit && cls_arm && mm_split_covered(covered, -2)) cls_arm = 0;
+    if (cls_arm && (nvmiss || own_vis || top_closed || root_split || dyn || rself || ie_self || str_arm || bk_only)) cls_arm = 0;
     if (revisit && (nvmiss || own_vis || top_closed || root_split || dyn)) continue;
-    if (nmiss < 0 || (nmiss == 0 && !nil_arm && !nvmiss)) continue;
+    if (nmiss < 0 || (nmiss == 0 && !nil_arm && !nvmiss && !cls_arm)) continue;
     /* (a builtin part in bk alone, on a call the split declines: rewritten whole, as a set of the program's classes is) */
     if (bk_only && mm_split_declines(c, id, r, blk, reread, 0, 0, typed_builtin, 0, parent, miss, nmiss)) others = bk_only = 0;
     if (dyn && r >= 0 && others && nmiss > 0 && !nvmiss && !nil_arm && !str_arm && !bk_only && !own_vis && !top_closed &&
@@ -65623,7 +65652,7 @@ int desugar_missing_method_calls(Compiler *c) {
       nt_node_set_ref(nt, hold, "value", r);
       if (r < n0) parent[r] = hold;
     }
-    int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + sizeof vmiss / sizeof vmiss[0] + 8], ncl = 0;
+    int pred = -1, str_pred = -1, clones[sizeof miss / sizeof miss[0] + sizeof vmiss / sizeof vmiss[0] + 10], ncl = 0;
     for (int i = 0; i < nmiss; i++) {
       const char *cn = c->classes[miss[i]].name;
       /* (`instance_of?`, not `===`: a subclass that answers the name is no miss) */
@@ -65726,6 +65755,23 @@ int desugar_missing_method_calls(Compiler *c) {
          Object includes has a self of the module's, which neither arm answers) */
       if (top_closed || root_split) nt_node_set_int(nt, replacement, "mm_if", 1);
     }
+    if (cls_arm) {
+      int q = fwd_new_node_like(nt, id, "CallNode"), qa = fwd_new_node_like(nt, id, "ArgumentsNode");
+      int rr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
+      clones[ncl++] = rr;
+      int kp = mm_path_node(nt, id, "Module");
+      nt_node_set_arr(nt, qa, "arguments", &kp, 1);
+      nt_node_set_str(nt, q, "name", "is_a?");
+      nt_node_set_ref(nt, q, "receiver", rr);
+      nt_node_set_ref(nt, q, "arguments", qa);
+      nt_mark_builtin_call(nt, q);
+      int mr = hold >= 0 ? local_read_like(nt, id, held) : nt_clone_subtree(nt, r);
+      clones[ncl++] = mr;
+      int mm = mm_call(c, nt, id, mr, nm, mm_copy(nt, a), mm_copy(nt, blk), why);
+      /* (a class with no hook raises for the call as written, cls_value_raise_name, as mm_retarget_class_call's) */
+      nt_node_set_int(nt, mm, "mm_split", 1);
+      replacement = mm_if_call(nt, id, q, mm, replacement, es < 0 ? &es : NULL);
+    }
     if (str_pred >= 0) {
       int dispatch = -1;
       if (str_mi >= 0) {
@@ -65755,6 +65801,7 @@ int desugar_missing_method_calls(Compiler *c) {
       if (covered && *covered) buf_puts(&cl, covered);
       for (int i = 0; i < nmiss; i++) { char b[16]; snprintf(b, sizeof b, "%d,", miss[i]); buf_puts(&cl, b); }
       if (nil_arm) buf_puts(&cl, "-1,");
+      if (cls_arm) buf_puts(&cl, "-2,");
       nt_node_set_str(nt, id, "mm_split_cls", cl.p ? cl.p : "");
       nt_node_set_int(nt, id, "mm_split_rt", (long long)infer_type(c, r) + 1);
       free(cl.p);

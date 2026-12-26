@@ -7523,12 +7523,30 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
 static int builtin_own_method(Compiler *c, int ci, const char *name) {
   return builtin_owns_instance_method(c->classes[ci].name, name);
 }
+/* (asked of each builtin call, the walk over every class grew with the program's square: first whether any class's
+   history of the name holds an undef or a removal at all, then the answers by name, kept while the classes and the
+   histories and mixins are the same (their count and elab_hgen); the keys are copies) */
+static struct { const Compiler *c; const LoadRecord *lrec; int ncls; unsigned long hgen; ANameHash yes, no; } g_bmu;
+static void bmu_names_free(ANameHash *h) {
+  for (int i = 0; i < h->n; i++) free((char *)h->key[i]);
+  anh_free(h); memset(h, 0, sizeof *h);
+}
 static int builtin_module_undef(Compiler *c, const char *name) {
-  for (int k = 0; k < c->nclasses; k++)
+  if (!elab_name_may_be_gone(c, name)) return 0;
+  if (g_bmu.c != c || g_bmu.lrec != c->lrec || g_bmu.ncls != c->nclasses || g_bmu.hgen != elab_hgen(c)) {
+    bmu_names_free(&g_bmu.yes); bmu_names_free(&g_bmu.no);
+    g_bmu.c = c; g_bmu.lrec = c->lrec; g_bmu.ncls = c->nclasses; g_bmu.hgen = elab_hgen(c);
+  }
+  if (anh_has(&g_bmu.yes, name)) return 1;
+  if (anh_has(&g_bmu.no, name)) return 0;
+  int r = 0;
+  for (int k = 0; k < c->nclasses && !r; k++)
     if (comp_class_is_module(c, &c->classes[k]) && (c->classes[k].core_slot != CORE_KERNEL || elab_mod_prepended(c, k)) &&
         elab_own_has_undef(c, k, name))
-      return 1;
-  return 0;
+      r = 1;
+  /* (elab_mod_prepended may make its marks, which leaves hgen as it is) */
+  anh_add(r ? &g_bmu.yes : &g_bmu.no, sp_xstrdup(name));
+  return r;
 }
 static int builtin_level_undef(Compiler *c, int ci, const char *name) {
   return elab_own_has_undef(c, ci, name) || builtin_module_undef(c, name);

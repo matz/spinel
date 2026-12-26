@@ -218,6 +218,7 @@ struct LoadRecord {
   int nedit_hooks, cedit_hooks;
   struct LrHist *hist; int nhist, chist, *hhead, nhbuckets;   /* nhbuckets: hhead's heads, grown with the histories (lr_hist) */
   ANameHash undef_names;   /* method names with at least one LR_UNDEF in hist (keys borrowed from hist[].name) */
+  ANameHash gone_names;    /* ...and with at least one LR_UNDEF or LR_REMOVE, of any class (elab_name_may_be_gone) */
   /* [ncls] main's history (Object's) and each class the walk made, a
      record class's among them (elab_rec_open). One registration makes
      after the walk (an object's singleton class, which its extends and
@@ -2229,6 +2230,8 @@ static void lr_version(LoadRecord *r, int a, int b, const char *name, LrDef d) {
   x->v[x->n++] = d;
   if (d.kind == LR_UNDEF && a >= LR_MAIN && x->name && !anh_has(&r->undef_names, x->name))
     anh_add(&r->undef_names, x->name);
+  if ((d.kind == LR_UNDEF || d.kind == LR_REMOVE) && x->name && !anh_has(&r->gone_names, x->name))
+    anh_add(&r->gone_names, x->name);
   if ((r->anon_busy || r->sc_busy || r->hc_busy || r->ap_busy || r->ndask) && lr_key_memo(a)) {   /* (lr_anon_defines', lr_stored_code_defines', lr_held_code_defines' and lr_body_defines' journal) */
     r->anon_jr = lr_grow(r->anon_jr, &r->canon_jr, r->nanon_jr, sizeof *r->anon_jr);
     r->anon_jr[r->nanon_jr].a = a; r->anon_jr[r->nanon_jr].b = b; r->anon_jr[r->nanon_jr].name = name;
@@ -10767,6 +10770,8 @@ static void lr_record_drop(LoadRecord *r) {
   lr_nix_drop(r);
   anh_free(&r->undef_names);
   memset(&r->undef_names, 0, sizeof r->undef_names);
+  anh_free(&r->gone_names);
+  memset(&r->gone_names, 0, sizeof r->gone_names);
   r->nhist = 0; r->frontier = 0; r->nset = 0;
   r->slot_builds = -1;
   r->nentries = 0; r->indexed = r->opened = r->lated = -1; r->parted = -1;   /* the by-name index and the open and late bits are of the dropped histories */
@@ -18086,6 +18091,9 @@ int elab_own_removed_at(Compiler *c, int cls, const char *name, LoadPoint p) {
 }
 int elab_own_undef_at(Compiler *c, int cls, const char *name, LoadPoint p) {
   return lr_own_gone_at(c, cls, name, p, LR_UNDEF);
+}
+int elab_name_may_be_gone(Compiler *c, const char *name) {
+  return !c->lrec || !name || anh_has(&c->lrec->gone_names, name);
 }
 int elab_own_has_undef(Compiler *c, int cls, const char *name) {
   if (!c->lrec || !name) return 1;

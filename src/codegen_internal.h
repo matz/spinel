@@ -2629,6 +2629,11 @@ int eq_family(TyKind t);
    -1 not determinable here. `exact` is instance_of? (no ancestor match). */
 int ty_matches_class(Compiler *c, TyKind t, const char *cn, int mod, int exact);
 int builtin_reopen_includes_module(Compiler *c, int mod);
+/* Does program module mod stand on a class object's lookup path, as a builtin reopening mixes it in: into Class,
+   Module, Object, Kernel or BasicObject, directly or through another module? With object_own (Object's own def
+   answers first), only Class's, Module's and Object's prepends count; for a module receiver (module_recv), not
+   Class's. 1 also where the record cannot place a mixin; 2 where only a mixin into Class under a condition places it. */
+int module_on_class_object_path(Compiler *c, int mod, int object_own, int module_recv);
 int module_has_guarded_mixin(Compiler *c, int mod);
 int class_is_builtin_module_reopen(Compiler *c, int cid);
 int class_is_builtin_class_reopen(Compiler *c, int cid);

@@ -64131,28 +64131,53 @@ static int mm_class_call_missing(Compiler *c, int id, int r, int k, const char *
        missing to the caller. An undef_method in a Kernel reopening takes Kernel's method away from every
        object, a class too) */
     int oc = comp_core_class(c, CORE_OBJECT), kc = comp_core_class(c, CORE_KERNEL);
+    LoadPoint cp = elab_point_of(c, id);
+    /* (Object's own def, one the record proves ran, comes ahead of the modules Object includes: only Class,
+       Module and Object's prepends stand in front of it. The record folds a reopened Kernel's defs into Object's
+       own, so a name Kernel's reopening defines too is no proof, and an undef_method there still keeps the call
+       at the hook) */
+    int ownd = oc >= 0 && oc < c->nclasses && elab_object_own_version_at(c, nm, cp) == ELAB_YES;
+    for (int s = an_scopes_named_first(c, nm); ownd && s >= 0; s = an_scopes_named_next(c, nm, s))
+      if (c->scopes[s].def_node >= 0 && nt_int(nt, c->scopes[s].def_node, "kernel_def", 0)) ownd = 0;
     int stop = kc >= 0 && kc < c->nclasses && cplan_undef_before(c, id, kc, nm);
     /* (an undef_method in a Class or Module reopening stops the lookup there, ahead of Object; a module is no
        instance of Class, so only Module's stands on its path) */
-    for (int s = comp_class_is_module(c, &c->classes[k]) ? 1 : 0; s < 2 && !stop; s++) {
+    int first = comp_class_is_module(c, &c->classes[k]) ? 1 : 0;
+    for (int s = first; s < 2 && !stop; s++) {
       int mc = comp_core_class(c, s ? CORE_MODULE : CORE_CLASS);
       if (mc >= 0 && mc < c->nclasses && cplan_undef_before(c, id, mc, nm)) stop = 1;
     }
-    /* (a private or protected method of a module, one included in Object, hides a public one behind it, Kernel's,
-       so the call stays missing: where a module that a builtin reopening mixes in holds the name so, the hook
-       keeps the call, as before) */
-    LoadPoint cp = elab_point_of(c, id);
+    /* (a private or protected method of a module on the class object's lookup path, one that Class, Module,
+       Object or Kernel mixes in, hides a public one behind it, Kernel's, so the call stays missing: where such a
+       module holds the name so, the hook keeps the call, as before. A module only another builtin mixes in,
+       String's, stands on no class object's path) */
+    int maybe = -1;
     for (int m = 0; m < c->nclasses && !stop; m++) {
-      if (!comp_class_is_module(c, &c->classes[m]) || !builtin_reopen_includes_module(c, m)) continue;
+      int on = comp_class_is_module(c, &c->classes[m]) ? module_on_class_object_path(c, m, ownd, first) : 0;
+      if (!on) continue;
       int mv = elab_method_vis_at(c, m, nm, 0, cp);
-      if (mv == SP_VIS_PRIVATE || mv == SP_VIS_PROTECTED) stop = 1;
+      if (mv != SP_VIS_PRIVATE && mv != SP_VIS_PROTECTED) continue;
+      if (on == 1) stop = 1;
+      else if (maybe < 0) maybe = m;
     }
     /* (a def that may not run, one under an `if`, leaves the call missing on the run where it did not: the
        rewritten call has no class-side hook to fall back to, so only a def the record proves ran answers first) */
     if (!stop && oc >= 0 && oc < c->nclasses &&
         mm_answers(c, id, oc, nm, 0) && !mm_kernel_closed(c, id, oc, nm) &&
-        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES)
+        elab_method_at(c, oc, nm, 0, cp, NULL) == ELAB_YES) {
+      /* (a private module that only a mixin into Class under a condition places on the path, `class Class; include
+         Q if ...; end`, hides the public method on the runs where the include ran and not on the others: the rewrite
+         cannot follow both, so the call is refused) */
+      if (maybe >= 0) {
+        char msg[320];
+        snprintf(msg, sizeof msg, "a class-side call of `%s` with a class-side method_missing, where a private `%s` of "
+                 "module %s, mixed into Class under a condition, may hide the public method", nm, nm,
+                 c->classes[maybe].name ? c->classes[maybe].name : "?");
+        unsupported_feature_collect(c, id, msg);
+        return 1;
+      }
       return 0;
+    }
   }
   return 1;
 }

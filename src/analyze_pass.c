@@ -33733,6 +33733,15 @@ static int proc_literal_escapes_as_arg(Compiler *c, int lit) {
   LocalVar *lv = scope_local(comp_scope_of(c, up.parent), nt_str(nt, up.parent, "name"));
   return lv && lv->type != TY_PROC && lv->type != TY_UNKNOWN;
 }
+/* The type of a proc literal's required parameter that no call site typed:
+   the arithmetic Integer default (#1372), unless the literal is called out of
+   sight (it escapes as an argument) or never called at all. A proc that never
+   runs has no argument to guess from, and an Integer guess typed the calls in
+   its body: the method it calls took an Integer parameter, and an inline RBS
+   signature of that method was contradicted by a call that never runs. */
+static TyKind proc_literal_param_default(Compiler *c, int lit) {
+  return proc_literal_escapes_as_arg(c, lit) || proc_literal_uncalled(c, lit) ? TY_POLY : TY_INT;
+}
 
 /* Type a proc literal's required params from one `.call` site, unless the
    literal also escapes (passed as an argument, stored in a container,
@@ -35512,7 +35521,7 @@ static int infer_block_params_call_arms(Compiler *c, const NodeTable *nt, int id
      by any stronger inference that runs first. */
   if (is_proc_literal(c, id)) {
     Scope *bs = comp_scope_of(c, block);
-    TyKind deflt = proc_literal_escapes_as_arg(c, id) ? TY_POLY : TY_INT;
+    TyKind deflt = proc_literal_param_default(c, id);
     for (int k = 0; ; k++) {
       const char *bp = block_param_name(c, block, k);
       if (!bp) break;
@@ -36649,7 +36658,7 @@ int infer_block_params(Compiler *c) {
     if (nt_int(nt, id, "cap_iife", 0)) continue;
     int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
     Scope *bs = comp_scope_of(c, id);
-    TyKind deflt = proc_literal_escapes_as_arg(c, id) ? TY_POLY : TY_INT;
+    TyKind deflt = proc_literal_param_default(c, id);
     for (int k = 0; k < rn; k++) {
       const char *p = nt_str(nt, reqs[k], "name");
       if (!p) continue;

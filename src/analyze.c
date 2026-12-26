@@ -34621,6 +34621,20 @@ static int so_own_class(Compiler *c, int ci) {
   const char *cn = c->classes[ci].name;
   return !(is_loaded_stdlib_class(cn) || is_builtin_reopen(cn) || is_builtin_class_name(cn) || is_builtin_toplevel_const(cn));
 }
+/* Is call u inside a proc or lambda literal nothing calls (proc_literal_uncalled)? Its
+   body never runs, so the call is no caller, however wide the receiver a parameter
+   no call site typed leaves it. */
+static int so_in_uncalled_proc(Compiler *c, int u) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  if (!par || u < 0 || u >= nt->count) return 0;
+  for (int p = par[u], d = 0; p >= 0 && p < nt->count && d < nt->count; p = par[p], d++) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k)) return 0;
+    if ((k == NK_LambdaNode || is_proc_literal(c, p)) && proc_literal_uncalled(c, p)) return 1;
+  }
+  return 0;
+}
 /* May a `super` inside `sup_sc` dispatch to `s` (whose user name is `nm`)? */
 static int so_super_may_reach(Compiler *c, const Scope *sup_sc, const Scope *s, const char *nm) {
   const char *sn = sup_sc->shadow && sup_sc->shadow_user ? sup_sc->shadow_user : sup_sc->name;
@@ -34765,7 +34779,7 @@ int an_scope_send_only(Compiler *c, int mi) {
       for (int i = 0; i < n && only; i++) {
         int u = v[i];
         if (pass) { only = 0; break; }
-        if (!an_call_may_target_scope(c, u, work[j])) continue;
+        if (so_in_uncalled_proc(c, u) || !an_call_may_target_scope(c, u, work[j])) continue;
         if (s->shadow) { only = 0; break; }
         int owner = u < c->node_cap ? c->nscope[u] : -1;
         Scope *caller = owner > 0 && owner < c->nscopes ? &c->scopes[owner] : NULL;

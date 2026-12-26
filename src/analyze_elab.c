@@ -29728,11 +29728,12 @@ static int lr_value_is_new_object(const NodeTable *nt, int v) {
    `new` calls? It must have at least one write, every write must have a
    value that lr_value_is_new_object accepts, and no other node (a block
    parameter, a multiple assignment, an operator write) may give it a value.
-   Any node other than a read that has the name nm counts as such a node. */
+   Any node that has the name nm counts as such a node, except a read, a
+   method call (`r.r`) and a def, which bind no local. */
 static int lr_local_holds_new_object(const NodeTable *nt, int node, const char *nm, int *writes) {
   if (node < 0) return 1;
   NodeKind k = nt_kind(nt, node);
-  if (k != NK_LocalVariableReadNode) {
+  if (k != NK_LocalVariableReadNode && k != NK_CallNode && k != NK_DefNode) {
     const char *nn = nt_str(nt, node, "name");
     if (nn && sp_streq(nn, nm)) {
       if (k != NK_LocalVariableWriteNode || !lr_value_is_new_object(nt, nt_ref(nt, node, "value")))

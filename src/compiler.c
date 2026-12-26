@@ -6108,7 +6108,8 @@ static int comp_mod_reaches_enum(Compiler *c, int m, unsigned char *seen) {
   if (m < 0 || m >= c->nclasses || seen[m]) return 0;
   seen[m] = 1;
   const ClassInfo *ci = &c->classes[m];
-  if (ci->enum_prepended || mixin_reaches(c, m, 0, NULL)) return 1;
+  /* (this module's own flags: the walk below follows its includes with the same seen, so each module is asked once) */
+  if (ci->enum_inc_at || ci->enum_prepended) return 1;
   for (int j = 0; j < ci->nprepended_mods + ci->nincluded_mods; j++) {
     int n = j < ci->nprepended_mods ? ci->prepended_mods[j] : ci->included_mods[j - ci->nprepended_mods];
     if (comp_mod_reaches_enum(c, n, seen)) return 1;

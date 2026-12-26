@@ -79,3 +79,7 @@ class SameEach < Array; def each; super; end; end
 se = SameEach[1, 2]
 cyc = []
 p se.take_while { |x| x < 2 }, se.drop_while { |x| x < 2 }, se.cycle(1) { |x| cyc << x }, cyc
+# find and detect with a nil fallback take the builtin's method too
+p SameEach[1, 2].find(nil) { |x| x == 2 }, SameEach[1, 2].detect(nil) { |x| x == 2 }
+class OwnFindNil < Array; def each; super; end; def find(x = :none); [:own, x]; end; end
+p OwnFindNil[1].find(nil)

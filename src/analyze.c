@@ -16988,7 +16988,12 @@ static int demr_rewrite_find_nil(Compiler *c, NodeTable *nt, int id, DemrRecvTy 
   const int *fav = fa >= 0 ? nt_arr(nt, fa, "arguments", &fac) : NULL;
   if (fac == 1 && nt_kind(nt, fav[0]) == NK_NilNode && fr >= 0) {
     TyKind frt = demr_recv_ty(c, rty);
-    if (ty_is_array(frt) || ty_is_hash(frt) || frt == TY_RANGE || frt == TY_ENUMERATOR) {
+    /* (a Hash or Array subclass with its own #each whose call goes to the builtin's method, an_builtin_sub_own_each,
+       and that no method of the program's answers first) */
+    int fci = ty_is_object(frt) ? ty_object_class(frt) : -1;
+    int sub = fci >= 0 && an_builtin_sub_own_each(c, fci, nt_str(nt, id, "name")) &&
+              comp_method_in_chain(c, fci, nt_str(nt, id, "name"), NULL) < 0;
+    if (ty_is_array(frt) || ty_is_hash(frt) || frt == TY_RANGE || frt == TY_ENUMERATOR || sub) {
       nt_node_set_ref(nt, id, "arguments", -1);
       *changed = 1;
       return 1;

@@ -8311,7 +8311,17 @@ int comp_self_call_mi(Compiler *c, int id, const char *name) {
      the top-level defs: the receiver class's method first) */
   else if (mi < 0 && (iec = ie_class_of(c, id)) >= 0) mi = call_target(c, id, iec, name, 0, NULL);
   else if (mi >= 0 && c->scopes[mi].class_id >= 0 && ie_rebound_node(c, id)) mi = -1;
-  if (mi < 0) mi = call_target(c, id, -1, name, CT_TOP, NULL);
+  if (mi < 0) {
+    MethodLookup tl = { .def_class = -1 };
+    mi = call_target(c, id, -1, name, CT_TOP, &tl);
+    /* (Object's method answers the call on main, ML_OBJECT: Object's entry of the name, where the top-level def and
+       an undef in Object are its versions, binds it with main as self) */
+    int oc = comp_core_class(c, CORE_OBJECT);
+    if (mi < 0 && tl.kind == ML_OBJECT && oc >= 0 && (!self || self->class_id < 0) && !(self && self->is_cmethod)) {
+      int om = call_target(c, id, oc, name, 0, NULL);
+      if (om >= 0 && ((c->scopes[om].entry && c->scopes[om].class_id == oc) || c->scopes[om].class_id < 0)) mi = om;
+    }
+  }
   return mi;
 }
 

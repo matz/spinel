@@ -4248,6 +4248,11 @@ static void cplan_resolve_call(Compiler *c, int id, CallPlan *p, int flags) {
         }
         return;
       }
+      /* (Object's entry a bare call on main meets, comp_self_call_mi: the entry with main as self) */
+      if (m->entry && m->class_id == comp_core_class(c, CORE_OBJECT) && !m->is_cmethod && (!self || self->class_id < 0)) {
+        cplan_set(p, mi, m->class_id, UC_REOPEN, CP_DIRECT);
+        return;
+      }
       int scls = self ? self->class_id : m->class_id;
       int form = (flags & CPX_BOUND) || scls < 0 ? CP_DIRECT
                : m->is_cmethod ? (cplan_overridden(c, scls, name, 1) ? CP_SWITCH : CP_DIRECT)
@@ -12449,11 +12454,16 @@ static int ct_on_main(Compiler *c, int id, const char *name) {
 /* May self of an instance method of class k find its own method of `name`, ahead of Object's: k or a class below it
    holds one by any road the tables know (a def, an accessor, an alias, a mixin), or a method of the name stands in
    any class or module of the program but Object (a singleton def on one object too)? */
+static int ct_below_answers_in(Compiler *c, int k, const char *name, int object_too);
 static int ct_below_answers(Compiler *c, int k, const char *name) {
+  return ct_below_answers_in(c, k, name, 0);
+}
+/* (object_too: k may be Object, whose classes below are every class of the program's) */
+static int ct_below_answers_in(Compiler *c, int k, const char *name, int object_too) {
   int oc = comp_core_class(c, CORE_OBJECT);
   /* (a builtin mixin's method, Comparable#between?, answers ahead of Object's undef too: such a name is left
      to the tables, as an object's own builtin is below) */
-  if (k == oc || builtin_object_method_known(name) || core_method_vis("Comparable", name, 1, NULL) > 0 ||
+  if ((k == oc && !object_too) || builtin_object_method_known(name) || core_method_vis("Comparable", name, 1, NULL) > 0 ||
       core_method_vis("Enumerable", name, 1, NULL) > 0 || core_method_vis("Kernel", name, 1, NULL) > 0)
     return 1;
   /* (a method_missing anywhere, a singleton's or an extended module's among them, may answer the call) */
@@ -12465,12 +12475,14 @@ static int ct_below_answers(Compiler *c, int k, const char *name) {
   mtab_enter(c);   /* (the plan's own read: the tables of k and of each class below it) */
   int found = 0;
   for (int a = 0; a < c->nclasses && !found; a++) {
-    if (a != k && !is_descendant(c, a, k)) continue;
+    /* (every class of the program's is below Object, a class with no superclass of its own too) */
+    int below = k == oc && object_too ? a != oc && !comp_class_is_module(c, &c->classes[a]) : a == k || is_descendant(c, a, k);
+    if (!below) continue;
     /* (a class below a builtin, Stack < Array, or a reopened builtin, answers by the builtin's own methods) */
     const char *root = comp_super_builtin_root(c, a, NULL);
     if (!root || !sp_streq(root, "Object") || c->classes[a].is_builtin_const) { found = 1; break; }
     MethodLookup ml = { .def_class = -1 };
-    found = call_target(c, -1, a, name, 0, &ml) >= 0 || ml.kind == ML_ATTR;
+    found = call_target(c, -1, a, name, 0, &ml) >= 0 || ml.kind == ML_ATTR || comp_reader_in_chain(c, a, name, NULL);
   }
   mtab_leave(c);
   return found;
@@ -13027,9 +13039,17 @@ static int ct_vis(Compiler *c, int cls, const char *name, unsigned flags) {
    record then chooses (the def hides the module's copy in the tables) */
 static int ct_lookup_object_top(Compiler *c, int id, int cls, const char *name, unsigned *flags, MethodLookup *ml) {
   int mi = ct_lookup(c, id, cls, name, flags, ml);
-  if (mi >= 0 || id < 0 || cls < 0 || cls != comp_core_class(c, CORE_OBJECT) || (*flags & ~(unsigned)(CT_PUBLIC | CT_PROTECTED | CT_NOFACE)) ||
-      ml->kind == ML_SINGLETON || ml->kind == ML_ATTR || !elab_method_versions(c, name) ||
-      elab_main_object_one_entry(c, name) || !ct_top_chain_has_extra(c, cls, name)) return mi;
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (mi >= 0 || id < 0 || cls < 0 || oc < 0 || (*flags & ~(unsigned)(CT_PUBLIC | CT_PROTECTED | CT_NOFACE)) ||
+      ml->kind == ML_SINGLETON || ml->kind == ML_ATTR || !elab_method_versions(c, name)) return mi;
+  /* (main's history and Object's are one entry, an undef in Object's among its versions: the tables give no method
+     to a call asked on Object's chain, Object's or a class's below it, where the undef took the top-level def out of
+     Object's table. The def stays a version of the entry, which the record chooses where the call runs) */
+  int one = elab_main_object_one_entry(c, name);
+  /* (not where self may find a method of its own of the name first, a subclass's accessor or def, or where a
+     method_missing may answer: ct_below_answers. The tables' none stays, as before) */
+  if (one ? (cls != oc && !is_descendant(c, cls, oc)) || ct_below_answers_in(c, cls, name, 1)
+          : cls != oc || !ct_top_chain_has_extra(c, cls, name)) return mi;
   unsigned tf = CT_TOP;
   MethodLookup tl = { .def_class = -1 };
   int ti = ct_lookup(c, id, -1, name, &tf, &tl);

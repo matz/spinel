@@ -10826,6 +10826,15 @@ static int infer_receiverless_call(Compiler *c, int id, const NodeTable *nt, con
     { int iec = ie_class_of(c, id);
       if (mi >= 0 && iec >= 0 && iec < c->nclasses && call_target(c, id, iec, name, 0, NULL) >= 0) mi = -1; }
     if (mi < 0) { mi = call_target(c, id, -1, name, CT_INCLUDED, NULL); fvia = UC_INCLUDED; }
+    /* (Object's method answers the call on main, ML_OBJECT, where the top-level def and an undef in Object are
+       versions of Object's entry: the entry, or the def before it is built, comp_self_call_mi) */
+    if (mi < 0) {
+      int om = comp_self_call_mi(c, id, name), oc = comp_core_class(c, CORE_OBJECT);
+      if (om >= 0 && oc >= 0 && !c->scopes[om].is_cmethod && (c->scopes[om].class_id < 0 || (c->scopes[om].entry && c->scopes[om].class_id == oc))) {
+        mi = om;
+        fvia = c->scopes[om].class_id < 0 ? UC_TOP : UC_REOPEN;
+      }
+    }
     if (mi >= 0) { *out = an_user_call(c, id, mi, fvia, fvia == UC_TOP ? -1 : c->scopes[mi].class_id); return 1; }
     if (infer_kernel_bare(c, id, nt, name, argc, argv, out)) return 1;
   }

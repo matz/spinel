@@ -35764,16 +35764,19 @@ static int narrow_params_from_arrays(Compiler *c) {
   return any;
 }
 
-/* Can Ruby code run inside a method at a point where the method makes no
-   call? Another thread's body can, while the method sleeps or waits on IO;
-   so can the code that resumed a fiber the method yields, a Signal.trap
-   handler (run inside the C signal handler, at any instruction) and an
-   ffi_callback, which a C function may call back from one it was handed
-   earlier (finalizers run through one). Any of them can grow a String the
-   method holds the live buffer of, and the buffer is freed under it: a
-   quiet method then reads freed memory. The program-wide answer is
-   deliberately coarse: such programs keep the copy. */
-static int an_ruby_runs_unseen(Compiler *c) {
+/* Can Ruby code run while a C function the program binds reads an
+   argument? Another thread's body can, while the call waits; so can a
+   Signal.trap handler (run inside the C signal handler, at any instruction)
+   and an ffi_callback, which a C function may call back from one it was
+   handed earlier (finalizers run through one). Any of them can grow a String
+   the call holds the live buffer of, and the buffer is freed under it. The
+   program-wide answer is deliberately coarse: such programs keep the copy.
+   A fiber is not one of them: it runs only where Ruby code resumes or
+   transfers to it, never inside a C call, so a Fiber.new counts only where
+   the call itself lets other code run (an offloaded one: *fibers, for the
+   caller to ask of each call). */
+static int an_ruby_runs_unseen(Compiler *c, int *fibers) {
+  *fibers = 0;
   if (c->has_active_ffi_callback) return 1;
   const NodeTable *nt = c->nt;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
@@ -35784,7 +35787,10 @@ static int an_ruby_runs_unseen(Compiler *c) {
       if (!nt_is_const_ref_kind(rk)) continue;
       if (!(rn = key_name(c, recv))) continue;
     }
-    if (is_async_code_entry(rn, nt_str(nt, n, "name"))) return 1;
+    const char *nm = nt_str(nt, n, "name");
+    if (!is_async_code_entry(rn, nm)) continue;
+    if (rn && sp_streq(rn, "Fiber")) *fibers = 1;
+    else return 1;
   }
   return 0;
 }
@@ -65126,7 +65132,8 @@ static void vt_nil_fact_classes(Compiler *c, unsigned char *fact) {
    the copy is never observed. It can run Ruby code only through an
    ffi_callback, a signal handler or another thread, so a program with any
    of them keeps the copy (an_ruby_runs_unseen): `LibC.strlen(s)` copied all of a 1 MB `s` at
-   every call. The call's other operands have to be plain reads or literals,
+   every call. A program with fibers keeps it only at an offloaded call (`offload: true`),
+   whose caller waits as on I/O while other code may run. The call's other operands have to be plain reads or literals,
    so nothing runs between the borrow and the call either. Nothing becomes
    shared that was not; only the FFI argument stops copying. */
 static int native_str_operand_plain(Compiler *c, int a) {
@@ -65157,7 +65164,8 @@ static int native_str_handle_read(Compiler *c, int a) {
 
 static void mark_native_str_operands(Compiler *c) {
   const NodeTable *nt = c->nt;
-  if (an_ruby_runs_unseen(c)) return;
+  int fibers;
+  if (an_ruby_runs_unseen(c, &fibers)) return;
   NT_FOREACH_KIND(nt, NK_CallNode, n) {
     int recv = nt_ref(nt, n, "receiver");
     const char *name = nt_str(nt, n, "name");
@@ -65165,7 +65173,9 @@ static void mark_native_str_operands(Compiler *c) {
     NodeKind rk = nt_kind(nt, recv);
     if (!nt_is_const_ref_kind(rk)) continue;
     const char *mod = key_name(c, recv);
-    if (!mod || (ffi_find_func(c, mod, name) < 0 && comp_native_find(c, mod, name) < 0)) continue;
+    int fi = mod ? ffi_find_func(c, mod, name) : -1;
+    if (!mod || (fi < 0 && comp_native_find(c, mod, name) < 0)) continue;
+    if (fibers && fi >= 0 && c->ffi_funcs[fi].offload) continue;
     int argc; const int *argv = nt_call_args(nt, n, &argc);
     int plain = 1, any = 0;
     for (int i = 0; i < argc && plain; i++) {

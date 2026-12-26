@@ -9325,6 +9325,50 @@ static void enum_chain_node(Compiler *c, LowerCtx *lc, int id) {
         nt_node_set_ref(nt, fin, "block", -1);
         nt_set_ignore_visibility(nt, fin, nt_ignore_visibility(nt, id));
         if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, fin, 1);
+        /* An open Range is refused by its open side before the count is
+           judged, comparator or not, so the negative check above stands
+           down for one and the members hop raises the RangeError. */
+        {
+          int rrecv = rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
+          int rng = ast_const_read(nt, "Range");
+          int isa = ast_call_args(nt, rrecv, "is_a?", &rng, 1);
+          int rrecv2 = rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
+          int begnil = ast_call(nt, ast_call(nt, rrecv2, "begin", -1), "nil?", -1);
+          int rrecv3 = rhold >= 0 ? ast_lvar_read(nt, rn) : nt_clone_subtree(nt, rr);
+          int endnil = ast_call(nt, ast_call(nt, rrecv3, "end", -1), "nil?", -1);
+          int either = nt_new_node(nt, "OrNode");
+          nt_node_set_ref(nt, either, "left", begnil);
+          nt_node_set_ref(nt, either, "right", endnil);
+          int open = nt_new_node(nt, "AndNode");
+          nt_node_set_ref(nt, open, "left", isa);
+          nt_node_set_ref(nt, open, "right", ast_paren(nt, ast_stmts(nt, &either, 1)));
+          int notopen = ast_call(nt, ast_paren(nt, ast_stmts(nt, &open, 1)), "!", -1);
+          int both = nt_new_node(nt, "AndNode");
+          nt_node_set_ref(nt, both, "left", notopen);
+          nt_node_set_ref(nt, both, "right", nt_ref(nt, negchk, "predicate"));
+          nt_node_set_ref(nt, negchk, "predicate", both);
+        }
+        /* A forwarded block (`max(*a, &b)`, the arms a Method capture makes)
+           may be nil at run time, and then the call is the blockless one:
+           the sort form materializes the receiver, where an open Range's
+           max(n) walks down from its bounded end and never materializes.
+           Ask the block value and call the name itself when it is nil; the
+           negative-count check is the comparator form's too (a Range's own
+           is "negative array size"), so it waits for a block as well. */
+        if (mek == NK_LocalVariableReadNode || mek == NK_ConstantReadNode) {
+          int blkexpr = nt_ref(nt, mblk, "expression");
+          int ks2 = nt_new_node(nt, "SplatNode");
+          nt_node_set_ref(nt, ks2, "expression", ast_lvar_read(nt, kn));
+          int direct = ast_call_args(nt, rhold >= 0 ? ast_lvar_read(nt, rn)
+                                                    : nt_clone_subtree(nt, rr),
+                                     nm, &ks2, 1);
+          nt_set_ignore_visibility(nt, direct, nt_ignore_visibility(nt, id));
+          if (nt_safe_nav(nt, id)) nt_set_safe_nav(nt, direct, 1);
+          fin = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkexpr), "nil?", -1),
+                          direct, fin);
+          negchk = minmax_if(nt, ast_call(nt, nt_clone_subtree(nt, blkexpr), "nil?", -1),
+                             nt_new_node(nt, "NilNode"), negchk);
+        }
         int body[5];
         int nb = 0;
         if (isnil < 0 && rhold >= 0) body[nb++] = rhold;

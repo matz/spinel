@@ -25925,7 +25925,8 @@ static int splat_ask_call(Compiler *c, const char *tn, const char *name, int nar
 static int splat_has_to_a(Compiler *c, int id, int val, int cid) {
   for (int k = cid; k >= 0; k = c->classes[k].parent)
     if (c->classes[k].is_struct) return 1;
-  return class_answers_own(c, id, val, cid, "to_a") || an_enum_reaches(c, cid) == 1;
+  return class_answers_own(c, id, val, cid, "to_a") ||
+         (an_enum_reaches(c, cid) == 1 && !comp_mixin_name_missing(c, id, cid, "to_a"));
 }
 
 static int splat_sequence(NodeTable *nt, int bind, int result) {
@@ -26023,6 +26024,25 @@ static int splat_conv_via_missing(Compiler *c, int id, int val, int cid, int sou
   comp_stamp_scope_from(c, base, id);
   lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty_object(cid));
   cls_fact_same(c, crecv, source);
+  return par;
+}
+
+/* `[*x]` ahead of the include that gives x's class its to_a: x itself, `(t = x; t.nil? ? [] : [t])` */
+static int splat_conv_itself(Compiler *c, int id, int val, int cid) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count;
+  char tn[64];
+  snprintf(tn, sizeof tn, "__si_%s", comp_node_tag(c, id));
+  int bind = ast_lvar_write(nt, tn, val), one = nt_new_node(nt, "ArrayNode"), elt = ast_lvar_read(nt, tn);
+  nt_node_set_arr(nt, one, "elements", &elt, 1);
+  int els = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, els, "statements", cdef_stmts(nt, one));
+  nt_node_set_ref(nt, ifn, "predicate", fwd_nil_test(nt, ast_lvar_read(nt, tn)));
+  nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, nt_new_node(nt, "ArrayNode")));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int par = splat_sequence(nt, bind, ifn);
+  comp_stamp_scope_from(c, base, id);
+  lv_set_type(scope_local_intern(comp_scope_of(c, id), tn), ty_object(cid));
   return par;
 }
 
@@ -26134,6 +26154,7 @@ int desugar_splat_to_a(Compiler *c) {
       if (cid < 0) continue;
       if (!splat_has_to_a(c, id, val, cid)) {
         int conv = splat_conv_via_missing(c, id, val, cid, val);
+        if (conv < 0 && comp_mixin_name_missing(c, id, cid, "to_a")) conv = splat_conv_itself(c, id, val, cid);
         if (conv >= 0) {
           nt_node_set_ref(nt, id, "expression", conv);
           changed = 1;
@@ -63230,7 +63251,7 @@ int mm_answers(Compiler *c, int id, int k, const char *nm, int roots_none) {
   if (call_target(c, id, k, nm, 0, &ml) >= 0 || ml.kind == ML_ATTR) return vis == SP_VIS_PUBLIC;
   /* (a core module's method of a class that includes it, Comparable's >, or Enumerable's, public ahead of Kernel's
      private one of the name, select) */
-  if (mm_core_mixin_answers(c, k, nm)) return 1;
+  if (mm_core_mixin_answers(c, k, nm)) return !comp_mixin_call_refused(c, id, k, nm);
   /* (a writer of an attr_writer or attr_accessor on the chain, at the same visibility) */
   const char *base = NULL;
   if ((base = setter_base(nm)) != NULL && call_attr_target(c, id, k, base, CT_ATTR | CT_WRITER, NULL) &&

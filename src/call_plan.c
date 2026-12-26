@@ -11739,6 +11739,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
      one raises for the missing each or <=>). Each answers by the class's
      visibility word where the call runs (`private :map`, and a later
      reopening's `public :map`). */
+  if (!found && comp_mixin_call_missing(c, id, cid, qm)) return -1;
   if (!found && pr.implied) {
     int mv = mixin_name_vis(c, id, cid, qm);
     return mv >= 0 ? mv : SP_VIS_PUBLIC;
@@ -14076,6 +14077,7 @@ static int method_at_call(Compiler *c, int id, int cls, const char *name, const 
   return o;
 }
 int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
+  if (comp_mixin_call_missing(c, id, cls, name) && sp_streq(call_node_own_name(c->nt, id), name)) return 1;
   const LrDef *d;
   int o = method_at_call(c, id, cls, name, &d, NULL);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
@@ -16484,6 +16486,8 @@ int cplan_missing(Compiler *c, int id, char *self_text, size_t cap, int *anon) {
 /* See call_plan.h. */
 int cplan_undef_stops(Compiler *c, int id, int cls, const char *name) {
   MethodLookup ml = { .def_class = -1 };
+  /* (a call ahead of the include that gives the name finds none either) */
+  if (comp_mixin_call_missing(c, id, cls, name) && sp_streq(call_node_own_name(c->nt, id), name)) return 1;
   mtab_enter(c);   /* (the plan's own read: whether an undef on the chain takes the name away, before its answer is asked) */
   int undef = comp_is_undeffed_in_chain(c, cls, name);
   mtab_leave(c);

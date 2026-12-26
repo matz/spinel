@@ -3757,6 +3757,11 @@ int        comp_comparable_answers_first(Compiler *c, int id, int cid, const cha
 /* Does call id of `name`, a method an instance of class cid has from Enumerable or Comparable, raise by the word that
    makes it private or protected there? */
 int        comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name);
+/* Does call id, of any name, run before the class includes the Enumerable or Comparable that would give an instance of
+   class cid its `name`, and nothing else gives it one there? */
+int        comp_mixin_call_missing(Compiler *c, int id, int cid, const char *name);
+/* ...asked at node id, of any kind (a splat, which calls to_a) */
+int        comp_mixin_name_missing(Compiler *c, int id, int cid, const char *name);
 /* Is `name` one of Comparable's methods that class cid's lookup finds in Comparable ahead of the program's method
    (`Kid < Base`, Kid includes Comparable, Base defines `<`)? By the include order alone, with no question of
    call_target, which asks it. 0 where a method of the class or of a module it includes later comes first, where the

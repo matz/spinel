@@ -6262,12 +6262,26 @@ static int mixin_answers_first(Compiler *c, int id, int cid, const char *name, i
   return tbl;
 }
 
+static int mixin_method_name(const char *name) {
+  return core_method_vis("Enumerable", name, 0, NULL) > 0 || core_method_vis("Comparable", name, 0, NULL) > 0;
+}
+/* See compiler.h: a call on another receiver, which stands in no method body, ahead of the include for sure. */
+int comp_mixin_call_missing(Compiler *c, int id, int cid, const char *name) {
+  return id >= 0 && nt_kind(c->nt, id) == NK_CallNode && nt_ref(c->nt, id, "receiver") >= 0 && comp_mixin_name_missing(c, id, cid, name);
+}
+/* See compiler.h. */
+int comp_mixin_name_missing(Compiler *c, int id, int cid, const char *name) {
+  /* (a module the program reopens is a class of its own here, whose tables hold the program's methods alone) */
+  return id >= 0 && cid >= 0 && mixin_method_name(name) && elab_module_named(c, "Enumerable") < 0 && elab_module_named(c, "Comparable") < 0 && (comp_enum_reaches(c, cid) || comp_comparable_reaches(c, cid)) &&
+         cplan_runs_at_once(c, id) && elab_instance_missing_at(c, cid, name, id);
+}
 /* See compiler.h: is call id one of `name` that the visibility of an instance of class cid refuses (`private :sort`, then
    `bag.sort`), by a word no call runs ahead of (elab_closed_early) or that stands where the call runs? The call is left as
    it was written, whose raise the call plan answers. */
 int comp_mixin_call_refused(Compiler *c, int id, int cid, const char *name) {
   if (id < 0 || nt_kind(c->nt, id) != NK_CallNode || !sp_streq(call_node_own_name(c->nt, id), name)) return 0;
-  if (core_method_vis("Enumerable", name, 0, NULL) <= 0 && core_method_vis("Comparable", name, 0, NULL) <= 0) return 0;
+  if (comp_mixin_call_missing(c, id, cid, name)) return 1;
+  if (!mixin_method_name(name)) return 0;
   int at = -1;
   mtab_enter(c);
   int vis = comp_method_vis_declared(c, cid, name, &at);

@@ -1725,7 +1725,7 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     }
     /* (a subclass's own operator may answer: the value was typed as what the run's dispatch gives) */
     if (repr_of(c, id).kind == RK_BOXED && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
-    if (class_is_comparable(c, cid)) {
+    if (class_is_comparable(c, cid) && !comp_mixin_call_missing(c, id, cid, name)) {
       if (cplan_implied_target(c, id, recv, cid, "<=>", 0, NULL) >= 0) {
         if (user_cmp_invalid_ret(c, id, recv, cid) != TY_UNKNOWN)
           unsupported_feature(c, id, "Comparable operator on an object whose #<=> returns a non-Integer (protocol requires Integer or nil)");
@@ -1749,7 +1749,8 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     int tv = hoist_boxed_rooted(c, recv);
     buf_puts(b, "({ (void)(");
     emit_expr_for_effect(c, argv[0], b);
-    buf_printf(b, "); (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
+    if (repr_of(c, id).kind == RK_BOXED) buf_printf(b, "); sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); })", name, tv);
+    else buf_printf(b, "); (sp_bool)(sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)), 0); })", name, tv);
     return 1;
   }
   /* Hash subset/superset: < <= > >= over any hash-variant pairing. An empty

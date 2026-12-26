@@ -9046,6 +9046,51 @@ int method_recv_node(Compiler *c, int recv) {
   static int depth;
   static const char *active_vn[32];
   static Scope *active_sc[32];
+  static const char *active_ckey[32];
+  /* A constant holding an UnboundMethod or Method: the same rules as a
+     local, over every write of the constant entity (const_key_at). A
+     conditional or computed write, or writes that name different methods,
+     decline so the run's Method value dispatches. */
+  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && depth < 32) {
+    const char *key = const_key_at(c, recv);
+    if (!key) return -1;
+    for (int d = 0; d < depth; d++)
+      if (active_ckey[d] && sp_streq(active_ckey[d], key)) return -2;
+    int found = -1, seen = 0;
+    for (int w = const_writes_head(c, key); w >= 0; w = const_writes_next(c, w)) {
+      if (nt_kind(nt, w) != NK_ConstantWriteNode) return -1;
+      int val = nt_ref(nt, w, "value");
+      active_ckey[depth] = key;
+      depth++;
+      int inner = val >= 0 ? method_recv_node(c, val) : -1;
+      depth--;
+      active_ckey[depth] = NULL;
+      if (inner < 0) return -1;
+      if (found < 0) found = inner;
+      else if (inner != found && !method_nodes_same_target(c, found, inner)) return -1;
+      seen = 1;
+    }
+    static const NodeKind pw[4] = { NK_ConstantPathWriteNode, NK_ConstantPathOrWriteNode,
+                                    NK_ConstantPathAndWriteNode, NK_ConstantPathOperatorWriteNode };
+    for (int pi = 0; pi < 4; pi++)
+      NT_FOREACH_KIND(nt, pw[pi], w) {
+        int t = nt_ref(nt, w, "target");
+        const char *wk = const_key_at(c, w), *tk = t >= 0 ? const_key_at(c, t) : NULL;
+        if ((!wk || !sp_streq(wk, key)) && (!tk || !sp_streq(tk, key))) continue;
+        if (pw[pi] != NK_ConstantPathWriteNode) return -1;
+        int val = nt_ref(nt, w, "value");
+        active_ckey[depth] = key;
+        depth++;
+        int inner = val >= 0 ? method_recv_node(c, val) : -1;
+        depth--;
+        active_ckey[depth] = NULL;
+        if (inner < 0) return -1;
+        if (found < 0) found = inner;
+        else if (inner != found && !method_nodes_same_target(c, found, inner)) return -1;
+        seen = 1;
+      }
+    return seen ? found : -1;
+  }
   if (rk == NK_LocalVariableReadNode && depth < 32) {
     const char *vn = nt_str(nt, recv, "name");
     Scope *sc = comp_scope_of(c, recv);

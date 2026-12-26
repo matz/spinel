@@ -476,6 +476,12 @@ expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
   FLAGS=$("$SPIN" flags)
   case "$FLAGS" in *--rbs*) ;; *) fail "sigdump: spin flags lost sig/build/kept.rbs" ;; esac
   "$COMPILER" bin/sigdump.rb $FLAGS -o "$WORK/typed" >/dev/null 2>&1 || fail "sigdump: build/ reached through --rbs"
+  mkdir -p vendor/private
+  chmod 000 vendor/private
+  flags_status=0
+  "$SPIN" flags >/dev/null || flags_status=$?
+  chmod 700 vendor/private
+  [ "$flags_status" = 0 ] || fail "sigdump: an unreadable vendor directory stopped discovery"
   # The extractor follows nested directory links. It must still see authored
   # signatures there, without picking up dumps or looping back to build/.
   mkdir -p vendor/pkg "$WORK/linked-sigs"

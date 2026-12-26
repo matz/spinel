@@ -1566,12 +1566,18 @@ class Project
   # symlinks. Track ancestors along this path so a link back up cannot loop.
   # If we prune part of the tree, pass individual files to the extractor.
   def collect_rbs(dir, ancestors, files)
-    real = File.realpath(dir)
-    build = File.join(ancestors[0], "build")
-    return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+    begin
+      real = File.realpath(dir)
+      build = File.join(ancestors[0], "build")
+      return false if ancestors.include?(real) || real == build || real.start_with?(build + "/")
+      entries = Dir.children(dir)
+    rescue SystemCallError
+      # Like the extractor, skip directories we cannot open.
+      return false
+    end
     ancestors.push(real)
     whole = true
-    Dir.children(dir).sort.each do |name|
+    entries.sort.each do |name|
       next if name.start_with?(".")
       path = File.join(dir, name)
       if File.directory?(path)

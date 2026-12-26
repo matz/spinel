@@ -2548,6 +2548,9 @@ int cplan_nil_scalar_boxed(Compiler *c, int id, const char *name, int recv, TyKi
    call `id` when the receiver is nil at runtime (same eligibility as
    cplan_nil_scalar_reach, without checking receiver nullability), or -1. */
 int cplan_nil_scalar_target(Compiler *c, int id, const char *name, TyKind rt);
+/* ...and the same for an == on an object (type rt) where NilClass's public == of the program has another type than
+   the object's own: both answers are boxed */
+int cplan_nil_object_eq_boxed(Compiler *c, int id, const char *name, TyKind rt);
 /* the most splats the boxed default arm spreads into Object's method */
 #define POLY_OBJ_SPREAD_MAX 8
 int cplan_nil_scalar_form_ok(Compiler *c, int id, const char *name);

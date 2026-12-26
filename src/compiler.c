@@ -148,6 +148,7 @@ static void comp_node_pbases_walk(Compiler *c, int *stack, int sp, int *capp, in
   X(hash_want,            TyKind) \
   X(arr_want,             TyKind) \
   X(poly_builtin_ty,      TyKind) \
+  X(nonnil_str_ty,        TyKind) \
   X(lw_joined,            TyKind) \
   X(bop_inf,              const struct BuiltinOp *) \
   X(ucall_inf,            UCallInf)

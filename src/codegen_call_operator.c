@@ -89,6 +89,12 @@ static const PolyBinOp *find_poly_binop(const char *op) {
   return NULL;
 }
 
+/* Does the arithmetic operator op on a boxed receiver answer a box (sp_poly_add and its kin)? */
+int poly_binop_answers_boxed(const char *op) {
+  const PolyBinOp *bo = find_poly_binop(op);
+  return bo && (bo->flags & PBO_REOPEN);
+}
+
 /* ---- nil out of band: an emitter whose C result is an sp_oint / sp_ofloat
    leaves it bare when the node is one (node_is_oint: the dispatcher's
    consumer takes the oint) and otherwise reads it as the plain scalar through
@@ -283,7 +289,7 @@ static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv
   if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
   if (!oint_kind(rt)) return 0;
   /* (a `!=` whose receiver's class the program gives an == is that ==, negated: emit_case_eq_call's arm) */
-  if (name[0] == '!' && prim_reopened_eq(c, rt, id)) return 0;
+  if (name[0] == '!' && ne_negates_reopened_eq(c, id, recv, rt)) return 0;
   Repr ar = repr_of(c, argv[0]);
   TyKind at = ar.as_ty;
   int a_num = oint_kind(at), a_poly = ar.kind == RK_BOXED || at == TY_UNKNOWN;

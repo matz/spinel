@@ -26373,6 +26373,18 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
    (widen_boxed_array_sources). Without this `when M` with
    `def self.===(x) = x << "s"` left the subject an Array[Integer], and the
    store raised TypeError where CRuby appends. */
+/* For a `===` mi whose rest takes the case subject (def ===(*r), called with the one value): its element writes
+   through r[0] reach the subject, as a written call's do (widen_rest_arg_arrays), so the arrays that the
+   subject pred may hold are widened for them. 1 if one changed. */
+static int widen_eqq_rest_subject(Compiler *c, int mi, int pred) {
+  if (mi >= 0 && c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  if (mi < 0 || c->scopes[mi].rest_idx != 0) return 0;
+  Scope *m = &c->scopes[mi];
+  LocalVar *rp = m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  if (!rp || rp->rbs_seeded || g_infer_optimistic) return 0;
+  TyKind need = rest_elem_need(rp, 0, 1);
+  return need == TY_UNKNOWN ? 0 : widen_boxed_array_sources(c, pred, need, 0);
+}
 static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   const NodeTable *nt = c->nt;
   int ch = 0;
@@ -26392,14 +26404,44 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
       for (int j = 0; j < nc; j++) {
         NodeKind ck = nt_kind(nt, conds[j]);
         LocalVar *p = NULL;
-        if (nt_kind(nt, arms[w]) == NK_WhenNode)
+        int rmi = -1;   /* (a === whose rest takes the subject) */
+        if (nt_kind(nt, arms[w]) == NK_WhenNode) {
           p = when_eqq_param(c, arms[w], conds[j]);
+          TyKind wt = p ? TY_UNKNOWN : infer_type(c, conds[j]);
+          if (ty_is_object(wt)) rmi = cplan_eqq_method(c, arms[w], conds[j], ty_object_class(wt), NULL);
+        }
         if (!p && nt_is_const_ref_kind(ck)) {
           int ci = const_node_class_index(c, conds[j]);
           int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
           if (mi >= 0) p = cmethod_eqq_value_local(c, mi);
+          if (mi >= 0 && !p) rmi = mi;
         }
-        if (!p) continue;
+        if (!p && rmi < 0 && !nt_is_const_ref_kind(ck)) {
+          /* (a pattern that may hold one of several classes or objects: a class value in a local or a call, a
+             union of objects; any program's === whose rest takes the subject may run) */
+          int pv = conds[j];
+          if (ck == NK_PinnedVariableNode || ck == NK_PinnedExpressionNode) pv = nt_ref(nt, pv, "expression");
+          TyKind wt = pv >= 0 ? infer_type(c, pv) : TY_UNKNOWN;
+          if (wt == TY_CLASS || wt == TY_POLY) {
+            int n = 0, *xs = comp_scopes_user_named(c, "===", &n);
+            for (int i = 0; i < n; i++) {
+              if (c->scopes[xs[i]].rest_idx != 0) continue;
+              *changed |= ch; ch = 0;
+              wbas_share_step(changed, any);
+              ch |= widen_eqq_rest_subject(c, xs[i], pred);
+            }
+            free(xs);
+          }
+          continue;
+        }
+        if (!p) {
+          if (rmi >= 0) {
+            *changed |= ch; ch = 0;
+            wbas_share_step(changed, any);
+            ch |= widen_eqq_rest_subject(c, rmi, pred);
+          }
+          continue;
+        }
         ch |= widen_seeded_array_arg(c, p, pred);
         if (p->type != TY_POLY) continue;
         if (at != TY_POLY) {

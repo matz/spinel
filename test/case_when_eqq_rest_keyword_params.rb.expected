@@ -34,3 +34,5 @@ called 2 :d
 [:pin_kw, :y]
 [:cls_opt_first, :y]
 [:cls_grep_yields, [1]]
+[1, "s"]
+:other

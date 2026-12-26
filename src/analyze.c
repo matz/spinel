@@ -67128,6 +67128,18 @@ static void reconcile_hash_store_calls(Compiler *c) {
       if (sdrop) nt_node_set_ref((NodeTable *)c->nt, sid, "block", -1);
     }
   }
+  /* The other way round: a receiver typed a Hash in an early round had its
+     `store` renamed there, and a later round boxed it. Under the name []= a
+     Struct, an OpenStruct or a Thread took the store, where it has no
+     `store`: the call takes back the name it was written with. */
+  NT_FOREACH_KIND(c->nt, NK_CallNode, sid) {
+    const char *wn = nt_str(c->nt, sid, "written_name");
+    int src = nt_ref(c->nt, sid, "receiver"), sac = 0;
+    if (!wn || !sp_streq(wn, "store") || !is_index_assign(nt_str(c->nt, sid, "name")) || src < 0 ||
+        cplan_builtin_call(c, sid) || comp_ntype(c, src) != TY_POLY) continue;
+    const int *sav = nt_call_args(c->nt, sid, &sac);
+    if (sac == 2 && !nt_argv_has_splat(c->nt, sav, sac)) nt_node_set_str((NodeTable *)c->nt, sid, "name", "store");
+  }
 }
 
 /* The final reconciliation and checks: hash literals and locals against their variables, operators on poly receivers, the rounds over the ivars' final types, lifted proc captures, array-or-nil slots, late poly arrays, then the seed contradictions and the late refusals (analyze_program's steps, in their order) */

@@ -1613,6 +1613,14 @@ else {
             if (!known) unsupported(c, elems[e], "warn with an unknown or a repeated keyword while $stderr can hold an object whose class has its own write");
           }
           if (kname && sp_streq(kname, "uplevel")) {
+            /* (of a repeated keyword the last value counts, whose frame
+               mark_warn_uplevel looked for) */
+            int later = 0;
+            for (int q = e + 1; q < en && !later; q++) {
+              const char *qk = nt_kind(c->nt, elems[q]) == NK_AssocNode ? warn_plain_category(c->nt, nt_ref(c->nt, elems[q], "key")) : NULL;
+              later = qk && sp_streq(qk, "uplevel");
+            }
+            if (later && val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode) continue;
             if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, val, "value", -1) == 0)
               up0 = 1;
             else if (val >= 0 && nt_kind(c->nt, val) == NK_IntegerNode && nt_int(c->nt, id, "warn_upl", 0) > 0)

@@ -1165,6 +1165,9 @@ void sp_gc_collect_request(void) {
   /* GC.start is a call of the program's, a safe point: what it freed is
      finalized before it returns, after the barrier has lifted */
   sp_fin_run_pending();
+#ifdef SP_BIG_MAP_MIN
+  sp_big_release_all();   /* and the large blocks it freed leave the footprint now */
+#endif
 }
 
 static void sp_stw_collect_impl(int force) {

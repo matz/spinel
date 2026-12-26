@@ -51,6 +51,22 @@ static inline sp_String*sp_String_freeze(sp_String*s){if(s){if(s->temporarily_lo
 #define SP_FD_HDR (sizeof(sp_str_hdr)+1)   /* header + marker byte */
 #define SP_FD_OVH (sizeof(sp_str_hdr)+2)   /* header + marker + NUL terminator */
 static inline char *sp_fd_base(const char *data){return (char*)data-SP_FD_HDR;}
+/* A payload block, `bytes` long (cap + SP_FD_OVH), and its release; a large
+   one is a mapping on macOS (sp_big_map, lib/sp_gc.h). */
+static inline char *sp_fd_alloc(size_t bytes){
+#ifdef SP_BIG_MAP_MIN
+  if (bytes >= SP_BIG_MAP_MIN) { char *m = (char *)sp_big_map(bytes, 0); if (m) return m; }
+#endif
+  return (char *)malloc(bytes);
+}
+static inline void sp_fd_free(char *raw, size_t bytes){
+#ifdef SP_BIG_MAP_MIN
+  if (bytes >= SP_BIG_MAP_MIN && sp_big_unmap(raw)) return;
+#else
+  (void)bytes;
+#endif
+  free(raw);
+}
 /* The payload's `next` field points to the owning sp_String. A container
    holding the escaped `const char *` uses this link to mark the handle. Without it the mark reaches the bytes and
    stops, the handle goes unreferenced, and sp_String_fin frees the bytes the
@@ -142,7 +158,7 @@ void sp_String_fin(void *p);
    this stack frame is the only anchor for (roots are explicit -- the C stack is
    not scanned), so `s` may be dangling by the time it comes back. */
 static inline sp_String*sp_String_new_len_cap(const char*s,int64_t len,int64_t cap){
-  char*raw=(char*)malloc(SP_FD_OVH+cap);
+  char*raw=sp_fd_alloc(SP_FD_OVH+cap);
   char*data=sp_fd_setup(raw);
   memcpy(data,s,len);data[len]=0;
   sp_String*r=(sp_String*)sp_gc_alloc(sizeof(sp_String),sp_String_fin,NULL);

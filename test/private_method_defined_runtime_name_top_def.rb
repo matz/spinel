@@ -85,3 +85,21 @@ class X
   undef_method :by_alias
 end
 W.runtime([:by_alias, :zz][ARGV.size])
+
+# A defined? of a bare call in an instance method, before the def and after it.
+class Y
+  def ask = p(defined?(dq))
+end
+class Z
+  def self.dq = 3
+end
+Y.new.ask
+def dq = puts(Z.dq)
+Y.new.ask
+dq
+class Z
+  class << self
+    remove_method :dq
+  end
+end
+Y.new.ask

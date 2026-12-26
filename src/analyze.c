@@ -21486,6 +21486,82 @@ static void desugar_gem_requires(Compiler *c) {
   comp_node_class_invalidate(c);
 }
 
+/* Does feature `feat` match glob `pre*suf` (".rb" off both), the `*` taking no '/'? */
+static int gem_glob_names(const char *pre, size_t pl, const char *suf, const char *feat, size_t fl) {
+  size_t sl = strlen(suf);
+  if (fl < pl + sl || strncmp(feat, pre, pl) || strncmp(feat + fl - sl, suf, sl)) return 0;
+  for (size_t i = pl; i < fl - sl; i++) if (feat[i] == '/') return 0;
+  return 1;
+}
+/* Gem.find_files("minitest/*_plugin.rb") (find_latest_files) -> ["/.../minitest/pride_plugin.rb", ...]: the files of
+   the program the glob names from a directory of the load path (its path past some '/' matches it), as RubyGems
+   finds a plugin: a compiled program finds the files it loads, and the parser narrows the loader's require to them
+   (sp_gem_glob_pattern). A glob of one `*`, in its last segment; builtins/gem.rb answers any other call with none.
+   Left alone in a program with a Gem of its own. */
+static void desugar_gem_find_files(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, nr = nt_nroots(nt), any = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if ((k == NK_ClassNode || k == NK_ModuleNode) && !nt_int(nt, id, "node_bi", 0)) {
+      int cp = nt_ref(nt, id, "constant_path");
+      const char *cn = cp >= 0 ? nt_str(nt, cp, "name") : NULL;
+      if (cn && sp_streq(cn, "Gem")) return;
+    }
+  }
+  for (int id = 0; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "block") >= 0) continue;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "find_files") || sp_streq(nm, "find_latest_files"))) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NilNode;
+    const char *rn = rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0) ? nt_str(nt, recv, "name") : NULL;
+    if (!rn || !sp_streq(rn, "Gem")) continue;
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    if (ac < 1 || ac > 2 || nt_kind(nt, av[0]) != NK_StringNode ||
+        (ac == 2 && nt_kind(nt, av[1]) != NK_TrueNode && nt_kind(nt, av[1]) != NK_FalseNode)) continue;
+    const char *glob = nt_str(nt, av[0], "content");
+    char g[512];
+    if (!glob || strlen(glob) >= sizeof g) continue;
+    snprintf(g, sizeof g, "%s", glob);
+    size_t gl = strlen(g);
+    if (gl > 3 && !strcmp(g + gl - 3, ".rb")) g[gl -= 3] = 0;
+    char *star = strchr(g, '*'), *seg = strrchr(g, '/');
+    if (!star || strchr(star + 1, '*') || strpbrk(g, "?[{\\") || (seg && seg > star) || g[0] == '/' || g[0] == '.') continue;
+    size_t pl = (size_t)(star - g);
+    int *els = sp_xmalloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1)), ne = 0;
+    for (int f = 1; f < nr; f++) {
+      int root = nt_root(nt, f);
+      const char *path = root >= 0 ? nt_str(nt, root, "file_path") : NULL;
+      /* (not a builtins/ file, by the tier the parser gives the file: the files it leaves out of the loader's
+         require, SP_FILE_BUILTIN) */
+      if (!path || nt_file_tier(nt, f) == SP_LIB_BUILTIN) continue;
+      /* (a feature of the file is its path past a directory of the load path: past some '/') */
+      size_t fl = strlen(path);
+      if (fl > 3 && !strcmp(path + fl - 3, ".rb")) fl -= 3;
+      int hit = 0;
+      for (size_t i = 0; i < fl && !hit; i++)
+        if (path[i] == '/') hit = gem_glob_names(g, pl, star + 1, path + i + 1, fl - i - 1);
+      if (!hit) continue;
+      int s = nt_new_node(nt, "StringNode");
+      nt_node_set_str(nt, s, "content", path);
+      nt_node_set_int(nt, s, "node_line", nt_int(nt, id, "node_line", 0));
+      nt_node_set_int(nt, s, "node_file", nt_int(nt, id, "node_file", 0));
+      els[ne++] = s;
+    }
+    nt_node_set_type(nt, id, "ArrayNode");
+    nt_node_set_ref(nt, id, "receiver", -1);
+    nt_node_set_ref(nt, id, "arguments", -1);
+    nt_node_set_arr(nt, id, "elements", els, ne);
+    free(els);
+    any = 1;
+  }
+  if (!any) return;
+  comp_grow_node_arrays(c);
+  comp_node_class_invalidate(c);
+}
+
 /* e.backtrace_locations -> __sp_backtrace_locations(e): the Locations of
    the frames e.backtrace answers, made when they are read
    (packages/backtrace_locations, which the parser loads for the call).
@@ -58940,7 +59016,8 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_RANDOM_DRAWS);               /* sample(random: g) -> builtins/random_draws.rb */
   lower_run(c, &lc, LW_KERNEL_GEM);                 /* gem "name" -> builtins/kernel_gem.rb */
   desugar_gem_requires(c);
-  lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
+  desugar_gem_find_files(c);                        /* Gem.find_files("x/*_plugin.rb") -> the program's files it names */
+  lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);       /* e.backtrace_locations -> __sp_backtrace_locations(e) */
   lower_run(c, &lc, LW_IO_POPEN_BLOCK);             /* IO.popen(cmd) { } -> pipe + spawn + wait */
   lower_run(c, &lc, LW_USER_BACKTICK);              /* `cmd` -> `("cmd") beside a def of ` */
   lower_run(c, &lc, LW_LITERAL_UNDEF_METHOD);       /* undef_method :a in a body -> undef a */

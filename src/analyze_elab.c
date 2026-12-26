@@ -34394,6 +34394,10 @@ int elab_mixin_anc_late(Compiler *c, int cls, const LrMixin *m) {
   /* (one in a reopening of Object that may not run, `class Object; include M; end if c`: it is made where the
      reopening runs, as process_include_body guards its copies) */
   if (m->kind == LR_INCLUDE && cls >= 0 && cls == comp_core_class(c, CORE_OBJECT) && elab_point_may(c, m->node)) return 1;
+  /* (a builtin class's include in a reopening that may not run: the class is there either way) */
+  if (m->kind == LR_INCLUDE && cls >= 0 && c->classes[cls].name && is_builtin_reopen_name(c->classes[cls].name) &&
+      cls != comp_core_class(c, CORE_OBJECT) && elab_point_may(c, m->node))
+    return 1;
   if ((m->kind != LR_INCLUDE && m->kind != LR_PREPEND) || made < 0 || m->open < 0) return 0;
   if (m->open != made) return 1;
   /* The first opening can also read a superclass constant, then

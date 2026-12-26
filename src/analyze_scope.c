@@ -13532,6 +13532,11 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        body, as a conditional include is: Object has the module only where the reopening ran) */
     if (obj && !mx[j].conditional && jlate < 0 && !mod_defines_object_name(c, mod_id, 0) && reopening_may_not_run(c, mx[j].stmt))
       jlate = mixin_body_late_stmt(c, ci, body_node);
+    /* (a builtin class's reopening that may not run, `if c; class String; include M; end; end`: its include is
+       guarded from the body, and taken as a conditional one from here on, core_cond_include_guarded) */
+    if (core && !obj && !mx[j].conditional && mx[j].kind == LR_INCLUDE && jlate < 0 && core_cond_include_guarded(c, ci, mod_id) &&
+        reopening_may_not_run(c, mx[j].stmt))
+      jlate = mixin_body_late_stmt(c, ci, body_node), mx[j].conditional = 1;
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;

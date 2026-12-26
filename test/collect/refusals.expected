@@ -934,6 +934,76 @@ spinel: test/reject/class_basicsocket_io_no_socket.rb:3: class BasicSocket < IO:
 spinel: test/reject/class_body_block_next.rb:7: next in a block that is a class body (the block of Class.new, Module.new, Struct.new or Data.define): the definitions after it would be made or not at run time
 == test/reject/class_body_block_next.rb [promote] rc=1
 spinel: test/reject/class_body_block_next.rb:7: next in a block that is a class body (the block of Class.new, Module.new, Struct.new or Data.define): the definitions after it would be made or not at run time
+== test/reject/class_body_macro_anon_builder_cvar_set.rb [default] rc=1
+spinel: test/reject/class_body_macro_anon_builder_cvar_set.rb:5: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_anon_builder_cvar_set.rb [promote] rc=1
+spinel: test/reject/class_body_macro_anon_builder_cvar_set.rb:5: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_builder_cvar_set.rb [default] rc=1
+spinel: test/reject/class_body_macro_builder_cvar_set.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_builder_cvar_set.rb [promote] rc=1
+spinel: test/reject/class_body_macro_builder_cvar_set.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_exposed_cvar_name.rb [default] rc=1
+spinel: test/reject/class_body_macro_exposed_cvar_name.rb:7: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_exposed_cvar_name.rb [promote] rc=1
+spinel: test/reject/class_body_macro_exposed_cvar_name.rb:7: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_exposed_splat_cvar_name.rb [default] rc=1
+spinel: test/reject/class_body_macro_exposed_splat_cvar_name.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/class_body_macro_exposed_splat_cvar_name.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_exposed_splat_cvar_name.rb [promote] rc=1
+spinel: test/reject/class_body_macro_exposed_splat_cvar_name.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: test/reject/class_body_macro_exposed_splat_cvar_name.rb:4: unsupported call: node N (CallNode `class_variable_set`) recv=-/ty-1 argc=2 arg0ty6
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_budget.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_budget.rb:19: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_budget.rb:26: undefined method 'done' for a Class: no class in the program defines a class method 'done' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_budget.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_budget.rb:19: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_budget.rb:26: undefined method 'done' for a Class: no class in the program defines a class method 'done' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_own_each.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_own_each.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_own_each.rb:22: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_own_each.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_own_each.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_own_each.rb:22: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_raises.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_raises.rb:15: undefined method 'ok' for a Class: no class in the program defines a class method 'ok' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_raises.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_raises.rb:15: undefined method 'ok' for a Class: no class in the program defines a class method 'ok' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_unknown_name.rb [default] rc=1
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_loop_unknown_name.rb [promote] rc=1
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: 2 refusals, nothing written
+== test/reject/class_body_macro_object_singleton.rb [default] rc=1
+spinel: test/reject/class_body_macro_object_singleton.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_object_singleton.rb [promote] rc=1
+spinel: test/reject/class_body_macro_object_singleton.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_uplus_shared_cvar.rb [default] rc=1
+spinel: test/reject/class_body_macro_uplus_shared_cvar.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
+== test/reject/class_body_macro_uplus_shared_cvar.rb [promote] rc=1
+spinel: test/reject/class_body_macro_uplus_shared_cvar.rb:9: unsupported call: node N (CallNode `class_eval`) recv=-/ty-1 argc=1 arg0ty6
+spinel: 1 refusal, nothing written
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [default] rc=1
 spinel: test/reject/class_eval_block_forwarded_shared_ivar.rb:13: an instance variable the class's own code in a class_eval block also uses, in a block given there to a method that may run it with instance_exec: which object's variable it is is not known when the program is compiled
 == test/reject/class_eval_block_forwarded_shared_ivar.rb [promote] rc=1

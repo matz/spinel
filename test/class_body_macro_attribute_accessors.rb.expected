@@ -1,0 +1,27 @@
+[:body, 3, :between, [], [], :last]
+3
+[]
+nil
+7
+false
+[1]
+[]
+[1, 2]
+true
+"set"
+nil
+4
+4
+1
+2
+3
+4
+5
+[false, true, false, true, true]
+[true, false, false, true, false]
+6
+10
+2
+11
+11
+12

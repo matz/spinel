@@ -2796,41 +2796,54 @@ static int cvar_surely_set(Compiler *c, const char *nm) {
    `class_variable_get(:@@x)`, which raises while it is not? Only such a
    cvar carries a cvar_<C>_<x>__set flag, so every other program's writes
    stay plain stores. */
+static int probed_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
+static const char cvar_probed_any[] = "";
+/* the name node k asks about, cvar_probed_any for a computed one, or NULL */
+static const char *cvar_probed_at(const NodeTable *nt, int k) {
+  NodeKind kk = nt_kind(nt, k);
+  if (kk == NK_ClassVariableOperatorWriteNode || kk == NK_ClassVariableAndWriteNode || kk == NK_ClassVariableOrWriteNode)
+    return nt_str(nt, k, "name");
+  /* an access two holders may overtake asks both holders' flags */
+  if (nt_is_cvar_kind(kk)) return nt_int(nt, k, "cvo_front", 0) ? nt_str(nt, k, "name") : NULL;
+  if (kk == NK_DefinedNode) {
+    int v = nt_ref(nt, k, "value");
+    return nt_kind(nt, v) == NK_ClassVariableReadNode ? nt_str(nt, v, "name") : NULL;
+  }
+  if (kk != NK_CallNode || !is_cvar_reflection_name(nt_str(nt, k, "name")) || is_cvar_set_name(nt_str(nt, k, "name"))) return NULL;
+  int an = 0; int aa = nt_ref(nt, k, "arguments");
+  const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
+  if (an < 1) return NULL;
+  NodeKind ak = nt_kind(nt, av[0]);
+  return ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : ak == NK_StringNode ? nt_str(nt, av[0], "content") : cvar_probed_any;
+}
 int cvar_defined_probed(Compiler *c, const char *nm) {
+  /* the names asked about, sorted: read once, until the table changes */
+  static const char **names;
+  static int n, cap, k_count, any;
+  static const NodeTable *k_nt;
+  static NtStamp k_st;
+  static unsigned long k_edits;
   const NodeTable *nt = c->nt;
   if (!nm) return 0;
-  if (cvar_may_be_unset(c, nm)) return 1;
+  if (cvar_may_be_missing(c, nm)) return 1;   /* (one updated in place is among the names asked about) */
   /* (class_variables lists the ones set) */
   if (an_calls_named_first(c, "class_variables") >= 0) return 1;
-  for (int k = 0; k < nt->count; k++) {
-    NodeKind kk = nt_kind(nt, k);
-    if (kk == NK_NONE) continue;
-    /* an access two holders may overtake asks both holders' flags */
-    if (nt_is_cvar_kind(kk)) {
-      if (nt_int(nt, k, "cvo_front", 0) && sp_streq(nt_str(nt, k, "name"), nm)) return 1;
-      continue;
+  if (k_nt != nt || k_count != nt->count || k_edits != nt->edits || !nt_stamp_holds(nt, k_st, 0)) {
+    n = any = 0;
+    for (int k = 0; k < nt->count; k++) {
+      const char *s = cvar_probed_at(nt, k);
+      if (!s) continue;
+      if (s == cvar_probed_any) any = 1;
+      if (n == cap) {
+        cap = cap ? cap * 2 : 16;
+        names = sp_xrealloc(names, sizeof *names * (size_t)cap);
+      }
+      names[n++] = s;
     }
-    if (kk == NK_DefinedNode) {
-      int v = nt_ref(nt, k, "value");
-      NodeKind vk = nt_kind(nt, v);
-      if (vk == NK_ClassVariableReadNode && nt_str(nt, v, "name") &&
-          sp_streq(nt_str(nt, v, "name"), nm)) return 1;
-    }
-    else if (kk == NK_CallNode && is_cvar_reflection_name(nt_str(nt, k, "name")) &&
-             !is_cvar_set_name(nt_str(nt, k, "name"))) {
-      int an = 0; int aa = nt_ref(nt, k, "arguments");
-      const int *av = aa >= 0 ? nt_arr(nt, aa, "arguments", &an) : NULL;
-      if (an < 1) continue;
-      /* (a computed name may be any of them) */
-      if (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode) return 1;
-      const char *at = nt_type(nt, av[0]);
-      NodeKind ak = nt_kind(nt, av[0]);
-      const char *s = !at ? NULL : ak == NK_SymbolNode ? nt_str(nt, av[0], "value")
-                    : ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
-      if (s && sp_streq(s, nm)) return 1;
-    }
+    if (n > 1) qsort(names, (size_t)n, sizeof *names, probed_name_cmp);
+    k_nt = nt; k_count = nt->count; k_edits = nt->edits; k_st = nt_stamp(nt);
   }
-  return 0;
+  return any || (n > 0 && bsearch(&nm, names, (size_t)n, sizeof *names, probed_name_cmp) != NULL);
 }
 
 /* May a read of `nm` find it unset: no class body surely assigns it, or a

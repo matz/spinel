@@ -6241,48 +6241,73 @@ static void synth_hash_default(Compiler *c) {
   free(at);
 }
 
-/* A bare `super` (or `super()`) with no block of its own, in Struct class
-   ci's own each or each_pair, written as Struct's method: the members
-   yielded (each_pair the [name, value] pairs) and self, or without a block
-   to_enum of the method, which CRuby's Struct#each answers and which calls
-   the receiver's method again */
-static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
+/* Struct's own iterator `name` (each, each_pair) over the members of class ci: they are yielded (each_pair the
+   [name, value] pairs) and self is the answer, or without a block to_enum of the method, which CRuby's Struct#each
+   answers and which calls the receiver's method again. An IfNode. */
+static int struct_iter_body(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   ClassInfo *cls = &c->classes[ci];
+  int pair = sp_streq(name, "each_pair");
+  int *st = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), n = 0;
+  for (int j = 0; j < cls->nmembers; j++) {
+    int v = ast_ivar_read(nt, cls->ivars[j]);
+    if (pair) { int ya[2] = { ast_sym(nt, cls->ivars[j] + 1), v }; v = ast_array(nt, ya, 2); }
+    int yn = nt_new_node(nt, "YieldNode");
+    nt_node_set_ref(nt, yn, "arguments", ast_args(nt, &v, 1));
+    st[n++] = yn;
+  }
+  st[n++] = nt_new_node(nt, "SelfNode");
+  int ys = ast_stmts(nt, st, n);
+  free(st);
+  int nm = ast_sym(nt, name);
+  /* (sized by the member count, as Struct's own is: the size argument desugar_to_enum_size_blocks,
+     which has run, makes of a size block) */
+  int ea[2] = { nm, nt_new_int(nt, cls->nmembers) };
+  int en = ast_call(nt, -1, "to_enum", ast_args(nt, ea, 2));
+  nt_node_set_int(nt, en, "te_size", 1);
+  int ns = ast_stmts(nt, &en, 1);
+  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, -1, "block_given?", -1));
+  nt_node_set_ref(nt, ifn, "statements", ys);
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ifn;
+}
+
+static int super_zsuper_args(Compiler *c, int at, Scope *s, const int *par, int strict);
+/* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
+   on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
+   block and its arguments, of which it takes none, under a name no program can write. */
+static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
+  NodeTable *nt = (NodeTable *)c->nt;
   int mi = call_target(c, -1, ci, name, CT_OWN, NULL);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || c->scopes[mi].body < 0) return;
-  int pair = sp_streq(name, "each_pair");
-  int nids = 0, root = c->scopes[mi].body;
+  const char *own = sp_streq(name, "each_pair") ? "__struct each_pair" : "__struct each";
+  int nids = 0, root = c->scopes[mi].body, made = 0;
   int *ids = nt_subtree_ids(nt, &root, 1, &nids);
   for (int q = 0; q < nids; q++) {
     int id = ids[q];
     NodeKind k = nt_kind(nt, id);
     if (k != NK_SuperNode && k != NK_ForwardingSuperNode) continue;
-    if (nt_ref(nt, id, "block") >= 0) continue;
-    if (k == NK_SuperNode) { int an = 0; nt_call_args(nt, id, &an); if (an) continue; }
     if (comp_scope_of(c, id) != &c->scopes[mi]) continue;
-    int st[66]; int n = 0;
-    for (int j = 0; j < cls->nmembers && n < 64; j++) {
-      int v = ast_ivar_read(nt, cls->ivars[j]);
-      if (pair) { int ya[2] = { ast_sym(nt, cls->ivars[j] + 1), v }; v = ast_array(nt, ya, 2); }
-      int yn = nt_new_node(nt, "YieldNode");
-      nt_node_set_ref(nt, yn, "arguments", ast_args(nt, &v, 1));
-      st[n++] = yn;
+    if (nt_ref(nt, id, "block") >= 0) {
+      int first = nt->count, sc = id < c->node_cap ? c->nscope[id] : mi, args = nt_ref(nt, id, "arguments");
+      if (k == NK_ForwardingSuperNode) {   /* (a bare one passes the method's own parameters on) */
+        args = c->scopes[mi].nparams > 0 ? super_zsuper_args(c, id, &c->scopes[mi], NULL, 1) : -1;
+        if (args < 0 && c->scopes[mi].nparams > 0) continue;
+      }
+      int self = nt_new_node(nt, "SelfNode");
+      nt_put_kind(nt, id, NK_CallNode);
+      nt_node_set_str(nt, id, "name", own);
+      nt_node_set_ref(nt, id, "receiver", self);
+      nt_node_set_ref(nt, id, "arguments", args);
+      comp_stamp_new_scope(c, first, sc);
+      comp_touch_scope(mi);
+      made = 1;
+      continue;
     }
-    st[n++] = nt_new_node(nt, "SelfNode");
-    int ys = ast_stmts(nt, st, n);
-    int nm = ast_sym(nt, name);
-    /* (sized by the member count, as Struct's own is: the size argument desugar_to_enum_size_blocks,
-       which has run, makes of a size block) */
-    int ea[2] = { nm, nt_new_int(nt, cls->nmembers) };
-    int en = ast_call(nt, -1, "to_enum", ast_args(nt, ea, 2));
-    nt_node_set_int(nt, en, "te_size", 1);
-    int ns = ast_stmts(nt, &en, 1);
-    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, ifn, "predicate", ast_call(nt, -1, "block_given?", -1));
-    nt_node_set_ref(nt, ifn, "statements", ys);
-    nt_node_set_ref(nt, ifn, "subsequent", el);
+    if (k == NK_SuperNode) { int an = 0; nt_call_args(nt, id, &an); if (an) continue; }
+    int ifn = struct_iter_body(c, ci, name);
     nt_put_kind(nt, id, NK_ParenthesesNode);
     nt_node_set_ref(nt, id, "body", ast_stmts(nt, &ifn, 1));
     nt_node_set_ref(nt, id, "arguments", -1);
@@ -6292,6 +6317,13 @@ static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
     walk_scope(c, ifn, mi, ci);
   }
   free(ids);
+  if (!made) return;
+  int ifn = struct_iter_body(c, ci, name), def = nt_new_node(nt, "DefNode");
+  nt_node_set_str(nt, def, "name", own);
+  nt_node_set_str(nt, def, "synth", "struct");
+  nt_node_set_ref(nt, def, "body", ast_stmts(nt, &ifn, 1));
+  int hi = synth_def_scope(c, ci, own, def, 0);
+  c->scopes[hi].yields = 1;
 }
 
 /* Does Struct class ci answer iterator `name` with a method of the program's:
@@ -6429,8 +6461,8 @@ static void synth_struct_each(Compiler *c) {
     /* a member of an iterator's name is read by its accessor, which the
        struct defines over the one it inherits (#8203) */
     if (!own_each && !struct_has_member(cls, "each")) {
-    int stmts[65]; int nst = 0;
-    for (int j = 0; j < cls->nmembers && nst < 64; j++) {
+    int *stmts = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), nst = 0;
+    for (int j = 0; j < cls->nmembers; j++) {
       int ivr = ast_ivar_read(nt, cls->ivars[j]);
       int yargs = ast_args(nt, &ivr, 1);
       int yn = nt_new_node(nt, "YieldNode");
@@ -6439,6 +6471,7 @@ static void synth_struct_each(Compiler *c) {
     }
     stmts[nst++] = nt_new_node(nt, "SelfNode");
     int body = ast_stmts(nt, stmts, nst);
+    free(stmts);
     int def = nt_new_node(nt, "DefNode");
     nt_node_set_str(nt, def, "name", "each");
     /* marked for the boxed-receiver dispatch, which answers a blockless call
@@ -6456,8 +6489,8 @@ static void synth_struct_each(Compiler *c) {
     }
     /* def each_pair; yield :m1, @m1; ...; self; end */
     if (!struct_iter_written(c, ci, "each_pair") && !struct_has_member(cls, "each_pair")) {
-      int pst[65]; int pn = 0;
-      for (int j = 0; j < cls->nmembers && pn < 64; j++) {
+      int *pst = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), pn = 0;
+      for (int j = 0; j < cls->nmembers; j++) {
         int sy = ast_sym(nt, cls->ivars[j] + 1);
         int ivr = ast_ivar_read(nt, cls->ivars[j]);
         /* ONE argument, the [name, value] pair: CRuby's each_pair yields the
@@ -6473,6 +6506,7 @@ static void synth_struct_each(Compiler *c) {
       }
       pst[pn++] = nt_new_node(nt, "SelfNode");
       int pbody = ast_stmts(nt, pst, pn);
+      free(pst);
       int pdef = nt_new_node(nt, "DefNode");
       nt_node_set_str(nt, pdef, "name", "each_pair");
       nt_node_set_str(nt, pdef, "synth", "struct");
@@ -6503,8 +6537,8 @@ static void synth_struct_each(Compiler *c) {
        (returns the receiver, unlike the __enum_to_a redirect which would
        return the flat member array). The index is a literal per member. */
     if (!struct_iter_written(c, ci, "each_with_index") && !struct_each_hand_written(c, ci) && !struct_has_member(cls, "each_with_index")) {
-      int wst[65]; int wn = 0;
-      for (int j = 0; j < cls->nmembers && wn < 64; j++) {
+      int *wst = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), wn = 0;
+      for (int j = 0; j < cls->nmembers; j++) {
         int ivr = ast_ivar_read(nt, cls->ivars[j]);
         int ixn = nt_new_node(nt, "IntegerNode");
         nt_node_set_int(nt, ixn, "value", j);
@@ -6516,6 +6550,7 @@ static void synth_struct_each(Compiler *c) {
       }
       wst[wn++] = nt_new_node(nt, "SelfNode");
       int wbody = ast_stmts(nt, wst, wn);
+      free(wst);
       int wdef = nt_new_node(nt, "DefNode");
       nt_node_set_str(nt, wdef, "name", "each_with_index");
       nt_node_set_str(nt, wdef, "synth", "struct");

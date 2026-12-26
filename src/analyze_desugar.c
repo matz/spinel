@@ -41215,6 +41215,7 @@ static int enum_site_one(Compiler *c, const EnumSiteCtx *x, int id, int **nbp, i
     if (bi >= x->nbuiltin) nt_node_set_int(nt, copy, "enum_own_def", 1);   /* a reopening's method (desugar_builtin_enum_calls) */
     if (enum_site_gdef_flag(x, bi, NT_PF_ENUM_PROG_DEF)) nt_pass_flag_set(nt, copy, NT_PF_ENUM_PROG_DEF);
     nt_node_set_int(nt, id, "enum_copy", copy);
+    nt_node_set_int(nt, copy, "enum_copy_end", nt->count);   /* (the clone's nodes end here: enum_copy_walks_elements) */
     /* the calls in the copy are its sites, the walk reaches them below */
     nt_node_set_int(nt, copy, "enum_bi", bi);
     nt_node_set_int(nt, copy, "enum_in_copy", in_copy);
@@ -45037,6 +45038,19 @@ static int enum_op_sym_block(Compiler *c, int id, int def) {
   }
   return 1;
 }
+/* The copy serves a call on a Hash or Array subclass with its own #each, for a name the builtin defines itself
+   (an_builtin_sub_own_each): CRuby's Array#find or Hash#any? walks the stored elements, not the subclass's #each.
+   So each `each` in the copy on self or on a value it holds (`recv = self`, a local Array) is the builtin's own each
+   (nt_mark_builtin_call). An `each` on a call's result (`to_a.reverse.each`) is left as it is. */
+static void enum_copy_walks_elements(NodeTable *nt, int copy) {
+  int end = copy >= 0 ? (int)nt_int(nt, copy, "enum_copy_end", -1) : -1;
+  for (int j = copy; j >= 0 && j < end && j < nt->count; j++) {
+    if (nt_kind(nt, j) != NK_CallNode || !sp_streq(nt_str(nt, j, "name"), "each")) continue;
+    int r = nt_ref(nt, j, "receiver");
+    if (r < 0 || nt_kind(nt, r) != NK_CallNode) nt_mark_builtin_call(nt, j);
+  }
+}
+
 static int desugar_builtin_enum_calls_held(Compiler *c) {
   if (sp_builtin_enum_names_n == 0) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -45443,7 +45457,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            comp_enum_answers_first(c, id, ci, qn);
       /* (a Hash or Array subclass with its own #each walks that #each only for a name the builtin has from
          Enumerable: one Hash or Array defines itself walks the elements) */
-      if (ok && an_builtin_sub_own_each(c, ci, qn)) ok = 0;
+      if (ok && an_builtin_sub_own_each(c, ci, qn)) enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1));
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */
       if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&

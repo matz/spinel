@@ -6645,9 +6645,6 @@ int an_builtin_root_enum_each(Compiler *c, int ci, const char *name) {
 int an_builtin_sub_own_each(Compiler *c, int ci, const char *name) {
   /* (a prepended Enumerable answers ahead of the builtin: its method walks the subclass's #each) */
   if (!an_builtin_sub_each(c, ci) || comp_enum_prepended(c, ci)) return 0;
-  /* (Array's own take_while, drop_while and cycle have no lowering for such a receiver yet: they keep the Enumerable
-     copy, which is right where the subclass's #each yields the stored elements) */
-  if (sp_streq(name, "take_while") || sp_streq(name, "drop_while") || sp_streq(name, "cycle")) return 0;
   const char *root = comp_super_builtin_root(c, ci, NULL);
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
   return owner && !sp_streq(owner, "Enumerable");
@@ -16988,12 +16985,7 @@ static int demr_rewrite_find_nil(Compiler *c, NodeTable *nt, int id, DemrRecvTy 
   const int *fav = fa >= 0 ? nt_arr(nt, fa, "arguments", &fac) : NULL;
   if (fac == 1 && nt_kind(nt, fav[0]) == NK_NilNode && fr >= 0) {
     TyKind frt = demr_recv_ty(c, rty);
-    /* (a Hash or Array subclass with its own #each whose call goes to the builtin's method, an_builtin_sub_own_each,
-       and that no method of the program's answers first) */
-    int fci = ty_is_object(frt) ? ty_object_class(frt) : -1;
-    int sub = fci >= 0 && an_builtin_sub_own_each(c, fci, nt_str(nt, id, "name")) &&
-              comp_method_in_chain(c, fci, nt_str(nt, id, "name"), NULL) < 0;
-    if (ty_is_array(frt) || ty_is_hash(frt) || frt == TY_RANGE || frt == TY_ENUMERATOR || sub) {
+    if (ty_is_array(frt) || ty_is_hash(frt) || frt == TY_RANGE || frt == TY_ENUMERATOR) {
       nt_node_set_ref(nt, id, "arguments", -1);
       *changed = 1;
       return 1;

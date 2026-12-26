@@ -67,7 +67,7 @@ end
 p PreTen[1, 2, 3].count, PreTenSub[1, 2, 3].count, PreMod[1, 2, 3].count { |x| x > 5 }
 p PreHash[a: 1, b: 2].count, PreHash[a: 1].any? { |k, v| k == :k }
 
-# a nested prepend reaches Enumerable too; take_while, drop_while and cycle keep Enumerable's copy
+# a nested prepend reaches Enumerable too; take_while, drop_while and cycle walk the elements
 module PreInner; prepend Enumerable; end
 module PreOuter; prepend PreInner; end
 class PreNested < Array
@@ -83,3 +83,10 @@ p se.take_while { |x| x < 2 }, se.drop_while { |x| x < 2 }, se.cycle(1) { |x| cy
 p SameEach[1, 2].find(nil) { |x| x == 2 }, SameEach[1, 2].detect(nil) { |x| x == 2 }
 class OwnFindNil < Array; def each; super; end; def find(x = :none); [:own, x]; end; end
 p OwnFindNil[1].find(nil)
+# a mixed-type subclass, an empty one, and a block that changes the array
+p SameEach[1, "x"].find_index { |v| v == "x" }, SameEach.new.find_index { |v| v == 1 }
+se = SameEach[1, 2]; p se.find { se[0] = 9; true }
+class OwnDetect < Array; def each; super; end; def detect(x = :default); x; end; end
+p OwnDetect[1].detect(nil)
+tc = []; l.cycle(1) { |x| tc << x }
+p l.take_while { |x| x < 3 }, l.drop_while { |x| x < 2 }, tc

@@ -39,7 +39,7 @@ NUM	src/codegen_call_recv.c	emit_kind_array_call	sp_%sArray_delete	1	an Int or F
 ROW	src/codegen_call_recv.c	emit_kind_array_call	sp_%sArray_insert	1	the suffix is the container row's (typed_elem_store_sfx, nil_store_sfx, or a variable assigned from them) in the same statement, formatted here and not routed through emit_elem_entry
 ROW	src/codegen_call_recv.c	emit_kind_array_call	sp_StrArray_insert	1	the suffix is the container row's (typed_elem_store_sfx, nil_store_sfx, or a variable assigned from them) in the same statement, formatted here and not routed through emit_elem_entry
 POLY	src/codegen_call_recv.c	emit_poly_array_call	sp_%sHash_set	1	the container holds boxed (Poly) values
-READ	src/codegen_call_recv.c	emit_struct_recv_call	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
+READ	src/codegen_call_recv.c	emit_struct_dig	sp_%sHash_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 READ	src/codegen_call_recv.c	emit_op_array_fetch_values	sp_%sArray_	1	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 READ	src/codegen_call_recv.c	emit_op_array_values_at	sp_%sArray_	2	the operation is a read or an aggregate chosen at the site (get, oget, vget, entries, to_a, min, max, a set operation, a length), not a store or a search
 NUM	src/codegen_call_recv.c	emit_typed_index_query	sp_%sArray_	1	an Int or Float container: the entry named (_o, _nilable, _nil, oset, _on, _key, a cached-header store) has no String form

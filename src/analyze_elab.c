@@ -20532,35 +20532,64 @@ static int lr_is_plain_decl_word(const char *nm) {
   return vis && vis != BVIS_MODULE_FUNCTION;
 }
 
-/* Can `nm` define, remove, alias, load, or indirectly invoke a hook or plain-decl word? */
+static int lr_is_const_mut_op(const char *nm) {
+  return nm && (is_const_set_name(nm) || is_remove_const_name(nm) ||
+                is_autoload_name(nm) || is_const_visibility_name(nm));
+}
+
+/* Can `nm` define, remove, alias, or indirectly invoke a hook or plain-decl word? */
 static int lr_is_meta_decl_op(const char *nm) {
   return nm && (is_method_naming_call(nm) || is_code_eval_name(nm) || is_send_family(nm) ||
                 is_method_object_maker(nm) || is_enumerator_maker(nm) || is_to_proc_name(nm) ||
-                is_reduce_alias(nm) || is_file_load_name(nm) || is_const_set_name(nm) ||
-                is_remove_const_name(nm) || is_autoload_name(nm) || is_const_visibility_name(nm));
+                is_reduce_alias(nm) || lr_is_const_mut_op(nm));
 }
 
-/* Fail closed unless `id` is a plain SymbolNode whose name is not a meta-decl op. */
-static int lr_sym_is_meta_op(const NodeTable *nt, int id) {
-  const char *nm = id >= 0 && nt_kind(nt, id) == NK_SymbolNode ? vis_arg_name(nt, id) : NULL;
-  return !nm || lr_is_meta_decl_op(nm);
+/* Does a Symbol or String literal of the program spell a word that gives, takes or renames a method,
+   mutates/autoloads constants, or runs a text? A name the program computes can be such a word only
+   where one does: a call by a name put together at run time answers none of them. */
+static int lr_meta_word_spelled(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) {
+    const char *v = nt_str(nt, s, "value");
+    if (is_method_naming_call(v) || is_code_eval_name(v) || lr_is_const_mut_op(v)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_StringNode, s) {
+    const char *v = nt_str(nt, s, "content");
+    if (is_method_naming_call(v) || is_code_eval_name(v) || lr_is_const_mut_op(v)) return 1;
+  }
+  return 0;
+}
+
+/* May the name node `id` gives be a meta-decl op: by what a literal spells, for any other by `spelled`
+   (lr_meta_word_spelled)? */
+static int lr_arg_is_meta_op(const NodeTable *nt, int id, int spelled) {
+  const char *nm = id >= 0 ? vis_arg_name(nt, id) : NULL;
+  return nm ? lr_is_meta_decl_op(nm) : spelled;
+}
+
+/* May super call `id` reach a builtin meta-decl op? It calls the name of the def it stands in; one in no def (a
+   define_method block's) may stand in any. */
+static int lr_super_is_meta_op(Compiler *c, int id) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  int d = lr_body_enclosing_def(c->nt, par, n, id);
+  return d < 0 || lr_is_meta_decl_op(nt_str(c->nt, d, "name"));
 }
 
 /* Can any AST-level undef/remove/alias/eval/send/method-object/to_proc/reduce/super
    form alter or remove a plain-decl word or define a hook dynamically without
    showing up in r->names / r->defs_computed? Follows the pattern of lr_own_def_stays. */
-static int lr_decl_words_unstable(const NodeTable *nt, const LoadRecord *r) {
-  int has_super = 0;
-  NT_FOREACH_KIND(nt, NK_SuperNode, s) { (void)s; has_super = 1; break; }
-  if (!has_super)
-    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, s) { (void)s; has_super = 1; break; }
-  if (has_super) {
-    for (int i = 0; i < r->nnames; i++)
-      if (lr_is_meta_decl_op(r->names[i])) return 1;
+static int lr_decl_words_unstable(Compiler *c, const LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  int meta = 0;
+  for (int i = 0; i < r->nnames && !meta; i++) meta = lr_is_meta_decl_op(r->names[i]);
+  if (meta) {
+    NT_FOREACH_KIND(nt, NK_SuperNode, s) if (lr_super_is_meta_op(c, s)) return 1;
+    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, s) if (lr_super_is_meta_op(c, s)) return 1;
   }
+  int spelled = lr_meta_word_spelled(nt);
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
     int ex = nt_ref(nt, ba, "expression");
-    if (ex >= 0 && lr_sym_is_meta_op(nt, ex)) return 1;
+    if (ex >= 0 && lr_arg_is_meta_op(nt, ex, spelled)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name"), on = nt_ref(nt, a, "old_name");
@@ -20582,37 +20611,29 @@ static int lr_decl_words_unstable(const NodeTable *nt, const LoadRecord *r) {
     const int *av = nt_call_args(nt, b, &ac);
     if (!m) {
       const char *cm = nt_str(nt, b, "name");
-      if (cm && is_send_family(cm)) return 1;
+      if (spelled && cm && is_send_family(cm)) return 1;
       continue;
     }
-    if (u > 0 && is_file_load_name(m)) return 1;
-    if (is_const_set_name(m) || is_remove_const_name(m) || is_autoload_name(m) || is_const_visibility_name(m)) return 1;
+    if (lr_is_const_mut_op(m)) return 1;
     if (is_to_proc_name(m)) {
-      if (lr_sym_is_meta_op(nt, nt_ref(nt, b, "receiver"))) return 1;
+      if (lr_arg_is_meta_op(nt, nt_ref(nt, b, "receiver"), spelled)) return 1;
       continue;
     }
     if (is_reduce_alias(m) && ac > u) {
       int blk = nt_ref(nt, b, "block");
       if (ac > u + 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
           nt_kind(nt, av[u]) == NK_SplatNode || nt_kind(nt, av[u]) == NK_ForwardingArgumentsNode) {
-        if (lr_sym_is_meta_op(nt, av[ac - 1])) return 1;
+        if (lr_arg_is_meta_op(nt, av[ac - 1], spelled)) return 1;
       }
       continue;
     }
     if (is_enumerator_maker(m)) {
-      if (ac > u) {
-        const char *a = vis_arg_name(nt, av[u]);
-        if (!a || lr_is_meta_decl_op(a)) return 1;
-      }
+      if (ac > u && lr_arg_is_meta_op(nt, av[u], spelled)) return 1;
       continue;
     }
     if (is_code_eval_name(m) && ac > u) return 1;
     if (is_method_object_maker(m)) {
-      if (ac <= u) return 1;
-      for (int i = u; i < ac; i++) {
-        const char *a = vis_arg_name(nt, av[i]);
-        if (!a || lr_is_meta_decl_op(a)) return 1;
-      }
+      for (int i = u; i < ac; i++) if (lr_arg_is_meta_op(nt, av[i], spelled)) return 1;
       continue;
     }
     if (!is_method_naming_call(m)) continue;
@@ -20691,6 +20712,13 @@ static int lr_plain_decl(Compiler *c, int cls, int n) {
     if (!(nt_kind(nt, av[i]) == NK_DefNode && nt_ref(nt, av[i], "receiver") < 0)) return 0;
   return 1;
 }
+/* Does the program call autoload? A constant an include names may then run a file. No other load runs one inside a
+   statement lr_plain_decl takes, and one of a file the compiler did not read runs nothing: the program stops there. */
+static int lr_autoloads(Compiler *c) {
+  int u;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (is_autoload_name(call_sent_name(c->nt, id, &u))) return 1;
+  return 0;
+}
 /* The record's first instance of each class (rinst), moved past the
    declarations its first body starts with: they run no code, so no object
    of the class is made ahead of the first statement after them, whatever
@@ -20700,9 +20728,9 @@ static int lr_plain_decl(Compiler *c, int cls, int n) {
 static void lr_rta_past_decls(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (r->names_any || r->names_def_any || r->nanon || r->defs_computed ||
-      g_require_unread || elab_runs_unseen(c) || c->nt->has_cext_decls || c->n_cext_extensions ||
+      lr_autoloads(c) || c->nt->has_cext_decls || c->n_cext_extensions ||
       lr_defines(r, "inherited") || lr_defines(r, "const_added") || lr_defines(r, "warn") ||
-      lr_decl_words_unstable(c->nt, r)) return;
+      lr_decl_words_unstable(c, r)) return;
   for (int k = 0; k < c->nclasses; k++) {
     const LrClass *kc = lr_class(r, k);
     int head = kc && kc->nopen ? kc->open[0].node : -1, n = 0;

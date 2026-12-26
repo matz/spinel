@@ -106,6 +106,19 @@ static inline int sp_bytes_all_ascii7_small(const char *t, size_t tl){
    payload out (sp_fd_grow_inline, lib/sp_string.c), off the inlined path. */
 static inline int sp_fd_is_inline(sp_String *s){return sp_fd_base(s->data)==(char*)(s+1);}
 SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
+/* The room a growth gives: twice what it needs, so a String built by
+   appending is copied O(log n) times. An empty String's first growth by
+   SP_FD_EXACT_MIN bytes or more is a copy of a known size (`+"" << s`, a
+   buffer filled once), and gets what it needs and a little over: doubling
+   there gave a 9.1 KB copy an 18.2 KB block, where dup and
+   String.new(s) give it its size. A String that goes on growing doubles from
+   its second growth. A smaller first append keeps the doubling: it is how a
+   builder starts, and the extra growth cost a 100-piece builder 17% more
+   CPU for a few hundred bytes. */
+#define SP_FD_EXACT_MIN 1024
+static inline int64_t sp_fd_grow_cap(const sp_String *s, int64_t need){
+  return (s->len == 0 && need >= SP_FD_EXACT_MIN) ? need + 16 : (need * 2) + 16;
+}
 /* An outside payload a growth moved is not freed there: a view of its bytes
    may still be held (a root, a Hash key, a box), and the mark reads the
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
@@ -126,8 +139,7 @@ void sp_String_fin(void *p);
    ahead of sp_gc_alloc precisely because a collection there frees an `s` that
    this stack frame is the only anchor for (roots are explicit -- the C stack is
    not scanned), so `s` may be dangling by the time it comes back. */
-static inline sp_String*sp_String_new_len(const char*s,int64_t len){
-  int64_t cap=(len*2)+16;
+static inline sp_String*sp_String_new_len_cap(const char*s,int64_t len,int64_t cap){
   char*raw=(char*)malloc(SP_FD_OVH+cap);
   char*data=sp_fd_setup(raw);
   memcpy(data,s,len);data[len]=0;
@@ -138,6 +150,8 @@ static inline sp_String*sp_String_new_len(const char*s,int64_t len){
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
 }
+/* A new String is born with room to grow: twice its bytes. */
+static inline sp_String*sp_String_new_len(const char*s,int64_t len){return sp_String_new_len_cap(s,len,(len*2)+16);}
 static inline sp_String*sp_String_new(const char*s){return sp_String_new_len(s,(int64_t)strlen(s));}
 /* The empty String a String subclass instance starts with, inside the
    instance (a GC object whose finalizer is sp_String_fin): the handle's
@@ -169,6 +183,13 @@ static inline sp_String*sp_String_new_inline_len(const char*s,int64_t len){
   ((sp_str_hdr *)sp_fd_base(data))->len = (uint32_t)len;
   if(len==0)((sp_str_hdr *)sp_fd_base(data))->size = SP_STR_SIZE_ASCII7;
   return r;
+}
+/* A copy of a known size (String#b): the bytes and their NUL, rounded to a
+   word, as sp_str_dup sizes dup's copy; a small one still goes inside its
+   handle. Its first growth doubles. */
+static inline sp_String*sp_String_new_exact_len(const char*s,int64_t len){
+  if(sizeof(sp_String)+SP_FD_OVH+(size_t)((len*2)+16)<=SP_FD_INLINE_MAX)return sp_String_new_inline_len(s,len);
+  return sp_String_new_len_cap(s,len,(len+8)&~(int64_t)7);
 }
 /* Foreign code can lend static bytes or a pointer into a managed String.
    The inline constructor copies the bytes before allocating in either case. */

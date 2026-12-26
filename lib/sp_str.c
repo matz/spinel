@@ -829,7 +829,8 @@ sp_String *sp_String_binary_copy(const char *s) {
   SP_GC_ROOT_STR(s);
   if (!s) sp_nil_recv("b");
   int a7 = sp_str_is_ascii7(s);
-  sp_String *copy = sp_String_new_inline_len(s, (int64_t)sp_str_byte_len(s));
+  /* (a copy of a known size: its size, as dup gives it, not twice it) */
+  sp_String *copy = sp_String_new_exact_len(s, (int64_t)sp_str_byte_len(s));
   sp_String_force_encoding(copy, 1);
   if (a7) sp_fd_mark_ascii7(copy);
   return copy;

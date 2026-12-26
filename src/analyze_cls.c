@@ -5637,6 +5637,16 @@ static const char *cf_send_literal(const NodeTable *nt, const char *nm, const in
   NodeKind k0 = nt_kind(nt, argv[0]);
   return k0 == NK_SymbolNode ? nt_str(nt, argv[0], "value") : k0 == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
 }
+/* a builtin class's new that holds what it is handed (its BOP_CLASS_NEW
+   row): Hash.new(x)'s default and Array.new(n, x)'s fill value are elements
+   of the new value v (`Hash.new(B.new)[:k]` is a B) */
+static void cf_new_holds(CF *f, int v, const char *cls, const int *argv, int argc) {
+  if (v < 0) return;
+  int sh = bop_share_named(BOP_CLASS_NEW, cls);
+  int at = sh == BSH_NEW_DEFAULT ? 0 : sh == BSH_NEW_FILL ? 1 : -1;
+  NodeKind ak = at >= 0 && at < argc ? nt_kind(f->nt, argv[at]) : NK_SplatNode;
+  if (!nt_is_nonpos_arg_kind(ak)) cf_store(f, v, argv[at]);
+}
 /* Returns 1 if call node v may produce new edges on a later round (and must
    remain in cf_solve's dynamic worklist), or 0 once all of its edges are
    permanently wired. */
@@ -6030,7 +6040,13 @@ static int cf_call(CF *f, int v) {
     ClassInfo *k = &c->classes[x];
     if (is_new_name(nm) || is_allocate_name(nm) || (comp_class_builds_by_aref(c, x) && is_aref_name(nm))) {
       cf_construct(f, v, x, argv, argc, blk, nm);
-      return args_dyn;
+      /* (a builtin class the program only reopens is still built by its own
+         new, which keeps what it is handed: `Array.new(n) { Cell.new }`) */
+      const int *ms = NULL;
+      if (!is_new_name(nm) || !is_builtin_reopen_name(k->name) || cf_new_cm_cached(f, x) >= 0 || cf_inits_cached(f, x, &ms) > 0) return args_dyn;
+      cf_new_holds(f, v, k->name, argv, argc);
+      cf_builtin_rule(f, v, -1, argv, argc, blk, nm);
+      return 1;
     }
     int cm = call_target(c, v, x, nm, CT_CMETHOD, NULL);
     if (cm >= 0 && cf_user_target(f, v, cm, argv, argc, blk)) return args_dyn;
@@ -6093,15 +6109,7 @@ static int cf_call(CF *f, int v) {
        a call on a value it reaches has the member read beside the classes'
        methods */
     if (v >= 0 && key && sp_streq(key, "OpenStruct") && is_new_name(nm)) cf_add_set(f, v, cf_os_set(f));
-    /* a builtin class's new that holds what it is handed (its
-       BOP_CLASS_NEW row): Hash.new(x)'s default and Array.new(n, x)'s fill
-       value are elements of the new value (`Hash.new(B.new)[:k]` is a B) */
-    if (v >= 0 && key && is_new_name(nm)) {
-      int sh = bop_share_named(BOP_CLASS_NEW, key);
-      int at = sh == BSH_NEW_DEFAULT ? 0 : sh == BSH_NEW_FILL ? 1 : -1;
-      NodeKind ak = at >= 0 && at < argc ? nt_kind(nt, argv[at]) : NK_SplatNode;
-      if (!nt_is_nonpos_arg_kind(ak)) cf_store(f, v, argv[at]);
-    }
+    if (key && is_new_name(nm)) cf_new_holds(f, v, key, argv, argc);
     cf_builtin_rule(f, v, ce, argv, argc, blk, nm);
     return 1;
   }

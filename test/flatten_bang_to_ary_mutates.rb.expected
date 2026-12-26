@@ -1,0 +1,19 @@
+true
+"after"
+2
+[1]
+[1]
+true
+2
+true
+"no"
+2
+nil
+[1, 2]
+[1, [2]]
+[1]
+true
+true
+3
+[2, 3]
+tried to flatten recursive array

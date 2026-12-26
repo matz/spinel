@@ -16049,13 +16049,19 @@ int emit_boxed_to_ary(Compiler *c, int id, int op, int src, Buf *b, int indent) 
   free(vs);
   return t;
 }
+/* The test that boxed v is of class k: an instance of a subclass of a builtin
+   is boxed as that builtin, and its box is asked for its class */
+static void emit_to_ary_cls_test(Compiler *c, const char *v, int k, Buf *b) {
+  if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(%s) == %d", v, k);
+  else buf_printf(b, "%s.cls_id == %d", v, k);
+}
 /* The test opening the conversion of the classes ks[i] whose vs[i] is
    the table's */
-static void emit_boxed_to_ary_table_test(const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, Buf *b, int indent) {
+static void emit_boxed_to_ary_table_test(Compiler *c, const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, Buf *b, int indent) {
   emit_indent(b, indent);
   buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && (", guard, v);
   for (int i = 0, q = 0; i < n; i++)
-    if (vs[i].how == CTA_TABLE) buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, ks[i]);
+    if (vs[i].how == CTA_TABLE) { if (q++) buf_puts(b, " || "); emit_to_ary_cls_test(c, v, ks[i], b); }
   buf_puts(b, ")");
 }
 /* The test opening the conversion of the nentry classes ks[i] whose vs[i]
@@ -16074,7 +16080,7 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
   if (nother >= nentry) {
     buf_puts(b, "(");
     for (int i = 0, q = 0; i < n; i++)
-      if (vs[i].how == CTA_ENTRY) buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, ks[i]);
+      if (vs[i].how == CTA_ENTRY) { if (q++) buf_puts(b, " || "); emit_to_ary_cls_test(c, v, ks[i], b); }
     buf_puts(b, ") && ");
   }
   else if (nother > 0) {
@@ -16082,7 +16088,8 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
     for (int j = 0, i = 0, q = 0; j < es->n; j++) {
       while (i < n && ks[i] < es->cls[j]) i++;
       if (i < n && ks[i] == es->cls[j] && vs[i].how == CTA_ENTRY) continue;
-      buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, es->cls[j]);
+      if (q++) buf_puts(b, " || ");
+      emit_to_ary_cls_test(c, v, es->cls[j], b);
     }
     buf_puts(b, ") && ");
   }
@@ -16104,7 +16111,7 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
   /* (an unrooted v holds the answer through a rooted temp) */
   const char *open = rooted ? "" : "{ sp_RbVal _sp_ta = ", *close = rooted ? ";" : "; SP_GC_ROOT_RBVAL(_sp_ta); ";
   if (count[CTA_TABLE] > 0) {
-    emit_boxed_to_ary_table_test(ks, vs, n, guard, v, b, indent);
+    emit_boxed_to_ary_table_test(c, ks, vs, n, guard, v, b, indent);
     if (rooted) buf_printf(b, ") %s = sp_poly_ary_operand(%s);\n", v, v);
     else buf_printf(b, ") %ssp_poly_ary_operand(%s)%s%s = _sp_ta; }\n", open, v, close, v);
   }
@@ -16126,7 +16133,9 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
     }
     else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "if (%ssp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d) ", guard, v, v, ks[i]);
     else {
-      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p", guard, v, v, ks[i], v);
+      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && ", guard, v);
+      emit_to_ary_cls_test(c, v, ks[i], b);
+      buf_printf(b, " && %s.v.p", v);
       /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
       if (vs[i].live) {
         buf_puts(b, " && ");

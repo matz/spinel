@@ -24054,7 +24054,6 @@ static int lr_class_had(Compiler *c, int into, int mc, LoadPoint at) {
   if (!g_lr_had.has || g_lr_had.rec != r || g_lr_had.hgen != r->hgen || g_lr_had.shape != shape || g_lr_had.pgen != pgen ||
       g_lr_had.ncls != r->ncls || g_lr_had.nodes != c->nt->count || g_lr_had.par != (int)c->nt->par_ver ||
       g_lr_had.n != c->nclasses || g_lr_had.into != into || g_lr_had.region != at.region || g_lr_had.seq != at.seq) {
-    free(g_lr_had.has);
     int n = c->nclasses;
     unsigned char *has = sp_xcalloc((size_t)n + 1, 1);
     int *stk = sp_xmalloc(sizeof(int) * (2 * (size_t)n + 2)), ns = 0;
@@ -24067,6 +24066,7 @@ static int lr_class_had(Compiler *c, int into, int mc, LoadPoint at) {
       lr_had_add(c, has, stk, &ns, lr_class(r, mod), at, has[mod] == 2, 0);
     }
     free(stk);
+    free(g_lr_had.has);   /* (not ahead of the walk, which may come back here and put its own table there) */
     g_lr_had.has = has, g_lr_had.rec = r, g_lr_had.hgen = r->hgen, g_lr_had.shape = shape, g_lr_had.pgen = pgen;
     g_lr_had.ncls = r->ncls, g_lr_had.nodes = c->nt->count, g_lr_had.par = (int)c->nt->par_ver, g_lr_had.n = n;
     g_lr_had.into = into, g_lr_had.region = at.region, g_lr_had.seq = at.seq;

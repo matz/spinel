@@ -1160,7 +1160,8 @@ class Date
 
   def hash
     days, seconds, fraction = utc_parts
-    [days * 86400 + seconds, fraction.numerator, fraction.denominator].hash
+    # (the days in seconds do not fit a 32-bit Integer)
+    [days, seconds, fraction.numerator, fraction.denominator].hash
   end
 
   # call-seq:

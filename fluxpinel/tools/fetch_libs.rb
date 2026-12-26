@@ -21,6 +21,10 @@ require "digest"
 require "fileutils"
 require "tmpdir"
 
+# The Makefile of spinel has UTF-8 text: read it so under any locale (a
+# shell with no LANG reads files as US-ASCII).
+Encoding.default_external = Encoding::UTF_8
+
 list, out, spinel, patch = ARGV
 abort "usage: ruby tools/fetch_libs.rb LIST OUT SPINEL PATCH" unless patch
 

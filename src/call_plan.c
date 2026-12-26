@@ -14134,6 +14134,20 @@ int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, 
   return respond_to_runtime_name(c, id) && (ct_version_read(c, name) || ver_guard_named(c, name, c->nver_entries)) &&
          reader_name_reaches(c, id, cls, name) && cplan_presence_cells(c, id, cls, 0, name, all ? 7 : 1, out) && out->n > 0;
 }
+/* Where the final tables hold an undef_method of name on program class cls's chain: does the record place call id
+   before it runs? 2 where a version of the program's is live there (the def the later undef takes away), 1 where
+   none is and no undef has run (a builtin method may answer: a remove_method left Object's to_s), 0 where an undef
+   is live there or the record cannot tell (a call in a method body, in a loop, under a block that runs later). */
+static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
+  if (cls < 0 || cls >= c->nclasses || !elab_name_has_undef(c, name)) return 0;
+  int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN;
+  LoadPoint p = elab_point_of(c, id);
+  const LrDef *d = NULL;
+  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
+  if (framed) elab_plan_leave(c);
+  if (o == ELAB_YES && d) return 2;
+  return o == ELAB_NO && (!d || (d->kind != LR_UNDEF && !d->body)) ? 1 : 0;
+}
 /* See call_plan.h. */
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out) {
   MethodLookup ml = { .def_class = -1 };
@@ -14144,6 +14158,13 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
       c->classes[cls].core_slot >= 0 && c->classes[cls].enclosing_class < 0 && builtin_class_id(c->classes[cls].name) &&
       name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, name))
     out->undef = cplan_undef_at(c, id, cls, name) != 0;   /* (where the record cannot tell, the table's) */
+  /* (...and a program class's, where the record places the call before the undef: `def to_s` asked by respond_to?
+     before a later `undef_method :to_s`) */
+  else if (out->undef && id >= 0 && !(side & (CT_CMETHOD | CT_TOP | CT_OWN))) {
+    int ny = pr_undef_not_yet(c, id, cls, name);
+    if (ny) out->undef = 0;
+    if (ny == 2) out->table = 1;
+  }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);

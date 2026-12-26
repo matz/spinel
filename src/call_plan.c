@@ -14023,12 +14023,23 @@ int cplan_runs_once(Compiler *c, int node) {
 /* See call_plan.h. Asked in the plan frame, as cplan_undef_before is: outside it, each ask after a pass changed
    the table rebuilt the record's map (#12194), and desugar_missing_method_calls, which splits a call between its
    asks, rebuilt it once per String call site (#12542). */
-int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
+/* The record's instance method name of cls where call id runs (elab_method_at; *d the version found), ELAB_UNKNOWN
+   where the call has no point or may run more than once */
+static int method_at_call(Compiler *c, int id, int cls, const char *name, const LrDef **d, int *stop) {
   int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
-  const LrDef *d = NULL;
-  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
+  *d = NULL;
+  if (p.region >= 0 && cplan_runs_once(c, id)) {
+    o = elab_method_at(c, cls, name, 0, p, d);
+    /* (*stop: ...and the lookup there stops at an undef, a mixin's one too, which elab_method_at passes over) */
+    if (stop) *stop = elab_undef_stop_at(c, cls, name, p);
+  }
   if (framed) elab_plan_leave(c);
+  return o;
+}
+int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
+  const LrDef *d;
+  int o = method_at_call(c, id, cls, name, &d, NULL);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
@@ -14134,6 +14145,27 @@ int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, 
   return respond_to_runtime_name(c, id) && (ct_version_read(c, name) || ver_guard_named(c, name, c->nver_entries)) &&
          reader_name_reaches(c, id, cls, name) && cplan_presence_cells(c, id, cls, 0, name, all ? 7 : 1, out) && out->n > 0;
 }
+/* Where the final tables hold an undef_method of name on program class cls's chain: does the record place call id
+   before it runs? 2 where a version of the program's is live there (the def the later undef takes away), 1 where
+   none is and no undef has run (a builtin method may answer: a remove_method left Object's to_s), 0 where an undef
+   is live there (an included module's too) or the record cannot tell (a call in a method body, in a loop, under a block that runs later). */
+static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
+  if (cls < 0 || cls >= c->nclasses || !elab_name_has_undef(c, name)) return 0;
+  const LrDef *d;
+  int stop = 1, o = method_at_call(c, id, cls, name, &d, &stop);
+  /* (an undef that has run, an included module's too: the final table's answer stands) */
+  if (stop) return 0;
+  if (o == ELAB_YES && d) return 2;
+  if (o != ELAB_NO || (d && (d->kind == LR_UNDEF || d->body))) return 0;
+  /* (no program method there, so a builtin one answers: not where Object, Kernel or BasicObject undefs the name, which
+     the record may not place, `module Kernel; undef_method :then; end`) */
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  for (int r = 0; r < 3; r++) {
+    int rc = comp_core_class(c, roots[r]);
+    if (rc >= 0 && (cplan_undefined(c, rc, 0, name) || elab_own_has_undef(c, rc, name))) return 0;
+  }
+  return 1;
+}
 /* See call_plan.h. */
 PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const char *name, CplanPresence *out) {
   MethodLookup ml = { .def_class = -1 };
@@ -14144,6 +14176,13 @@ PresenceKind cplan_presence(Compiler *c, int id, int cls, unsigned side, const c
       c->classes[cls].core_slot >= 0 && c->classes[cls].enclosing_class < 0 && builtin_class_id(c->classes[cls].name) &&
       name_list_has(c->classes[cls].undefs, c->classes[cls].nundefs, name))
     out->undef = cplan_undef_at(c, id, cls, name) != 0;   /* (where the record cannot tell, the table's) */
+  /* (...and a program class's, where the record places the call before the undef: `def to_s` asked by respond_to?
+     before a later `undef_method :to_s`) */
+  else if (out->undef && id >= 0 && !(side & (CT_CMETHOD | CT_TOP | CT_OWN))) {
+    int ny = pr_undef_not_yet(c, id, cls, name);
+    if (ny) out->undef = 0;
+    if (ny == 2) out->table = 1;
+  }
   if (pr_in_untyped_block(c, id)) return PR_TABLE;
   unsigned qside = (side & CT_OWN) && !(side & (CT_CMETHOD | CT_TOP)) && elab_has_multi_own(c, cls, 0, name) ? (side & ~CT_OWN) : side;
   int e = call_target(c, id, cls, name, qside | CT_REACH, &ml);

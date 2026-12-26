@@ -18632,11 +18632,22 @@ int elab_own_undef_in_call(Compiler *c, int cls, const char *name) {
   return 0;
 }
 
+/* The lookup of cls's instance method name at p with a mixin's undef kept as a stop: the search's answer, *d the
+   version found, *unsure where a mixin or def may not have run. ELAB_UNKNOWN where the record is not made yet. */
+static int lr_instance_stop_search(Compiler *c, int cls, const char *name, LoadPoint p, const LrDef **d, int *unsure) {
+  *d = NULL;
+  *unsure = 0;
+  if (!lr_ready(c, p) || !name) return ELAB_UNKNOWN;
+  return lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, d, 0, unsure, LR_MIXIN_STOPS);
+}
+int elab_undef_stop_at(Compiler *c, int cls, const char *name, LoadPoint p) {
+  const LrDef *d;
+  int unsure, o = lr_instance_stop_search(c, cls, name, p, &d, &unsure);
+  return unsure || o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->kind == LR_UNDEF);
+}
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p) {
-  if (!lr_ready(c, p) || !name) return NULL;
-  const LrDef *d = NULL;
-  int unsure = 0;
-  int o = lr_search_found(c, cls, 0, name, -1, p, p.region < 0, 0, &d, 0, &unsure, LR_MIXIN_STOPS);
+  const LrDef *d;
+  int unsure, o = lr_instance_stop_search(c, cls, name, p, &d, &unsure);
   return !unsure && o == ELAB_NO && d && (d->kind == LR_UNDEF || d->kind == LR_REMOVE) ? d : NULL;
 }
 

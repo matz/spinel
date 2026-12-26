@@ -21443,7 +21443,10 @@ int desugar_method_call_runtime_name(Compiler *c) {
     int cac; const int *cav = nt_call_args(nt, id, &cac);
     int *nv = (int *)malloc(sizeof(int) * (size_t)(cac + 1));
     if (!nv) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
-    nv[0] = mav[0];
+    /* (the send's own name: the capture left behind is still a capture the builtin's Method desugar sees, which
+       retargets its Symbol at the wrapper it makes, and the send then called the wrapper by name with the receiver
+       as its self; a name the run time makes is no Symbol that desugar retargets) */
+    nv[0] = nt_kind(nt, mav[0]) == NK_SymbolNode ? nt_clone_subtree(nt, mav[0]) : mav[0];
     for (int i = 0; i < cac; i++) nv[i + 1] = cav[i];
     int na = ast_args(nt, nv, cac + 1);
     free(nv);

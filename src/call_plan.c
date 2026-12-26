@@ -4898,6 +4898,7 @@ static int ver_named_raising_layer(Compiler *c, int d, int *t, int *ar);
 static int cplan_capture_closed(Compiler *c, int id, int mi, int sg, short *cls);
 static int cplan_main_capture_absent(Compiler *c, int id);
 static int cm_capture_class(Compiler *c, int id, const char **name);
+static int cm_capture_family_class(Compiler *c, int id, const char **name);
 static int cplan_capture_gap(Compiler *c, int id, const CallPlan *mp);
 static int cplan_capture_ctor_unbound(Compiler *c, int id);
 static int capture_absent_hooked(Compiler *c, int cls, int sg);
@@ -4957,6 +4958,7 @@ CallPlan cplan_method_target_plan(Compiler *c, int id, int mn, int mi) {
   }
   p.absent = missing >= 0 ? CP_ABSENT_INST : mk >= 0 ? (unsigned char)cplan_capture_absent(c, mk, mi) : 0;
   if (p.absent && mi < 0) p.owner_ci = (short)(missing >= 0 ? missing : cm_capture_class(c, mk, NULL));
+  if (p.absent && mi < 0 && p.owner_ci < 0) p.owner_ci = (short)cm_capture_family_class(c, mk, NULL);
   if (mk >= 0 && mi < 0 && !p.absent && cplan_main_capture_absent(c, mk)) p.absent = CP_ABSENT_MAIN;
   /* (and a reader on the capture itself, as for absent: where the capture raises, or tests at the run) */
   int ck = capture ? id : mn >= 0 && mn == recv && nt_name_has(c->nt, mn, BN_METHOD_OBJECT_MAKER) ? mn : -1;
@@ -17977,10 +17979,32 @@ static int ver_entry_is_guard(const Compiler *c, int e) {
     if (c->ver_entries[i].scope == e) return c->ver_entries[i].guard == VER_ENTRY_GUARD;
   return 0;
 }
+/* The class of the class method a receiverless (or self) capture of a method of the class side stands in, where
+   neither the class nor any class under it, which self may be, defines the name on its class side; -1 otherwise */
+static int cm_capture_family_class(Compiler *c, int id, const char **name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  const char *sym = method_sym_arg(c, id);
+  if (!sym || !is_method_obj_call(c, id) || nt_name_is2(nt, id, SYM_INSTANCE_METHOD, SYM_PUBLIC_INSTANCE_METHOD) ||
+      (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode)) return -1;
+  const Scope *sc = comp_scope_of(c, id);
+  int k = sc && sc->is_cmethod && !sc->is_cmethod_copy ? sc->class_id : -1;
+  if (k < 0 || k >= c->nclasses || comp_class_is_module(c, &c->classes[k]) || c->classes[k].is_builtin_const) return -1;
+  int nd = 0;
+  const int *ds = comp_descendants(c, k, &nd);
+  for (int j = 0; j < nd; j++)
+    if (ds[j] != k && call_target(c, id, ds[j], sym, CT_CMETHOD, NULL) >= 0) return -1;
+  if (call_target(c, id, k, sym, CT_CMETHOD, NULL) >= 0) return -1;
+  if (name) *name = sym;
+  return k;
+}
 static int cplan_capture_absent(Compiler *c, int id, int mi) {
   const char *name = NULL;
   const Scope *m = mi >= 0 ? &c->scopes[mi] : NULL;
   int cls = m ? m->class_id : cm_capture_class(c, id, &name), sg = m ? m->is_cmethod : 1;
+  /* (a receiverless capture in a class method, whose self is the class or a subclass of it: absent from all of them,
+     the class's NameError, though another class of the program defines the name) */
+  int family = !m && cls < 0 && (cls = cm_capture_family_class(c, id, &name)) >= 0;
   if (capture_absent_hooked(c, cls, sg)) return 0;
   if (m) {
     name = method_sym_arg(c, id);
@@ -18000,7 +18024,7 @@ static int cplan_capture_absent(Compiler *c, int id, int mi) {
       if (!cplan_guarded_presence(c, cls, name, 0, &cs) || cs.els) return 0;
     } else if ((m->entry == ENTRY_TABLE ? cplan_entry_finds(c, mi) : entry_end_finds(c, mi)) != VER_FINDS_NONE) return 0;
   }
-  else if (cls < 0 || !(ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1) || cm_capture_never_made(c, id, cls, name)) ||
+  else if (cls < 0 || !(family || ct_undefined_at(c, id, cls, name, CT_CMETHOD, -1) || cm_capture_never_made(c, id, cls, name)) ||
            cm_builtin_answers(c, cls, name)) return 0;
   return cplan_capture_names(c, id, cls, sg, name, m != NULL);
 }

@@ -8420,15 +8420,15 @@ const char *method_sym_arg(Compiler *c, int node) {
    instance method, whose self is an object of its class. */
 int method_user_override_recv(Compiler *c, int node) {
   const NodeTable *nt = c->nt;
-  int recv = nt_ref(nt, node, "receiver"), k;
+  int recv = nt_ref(nt, node, "receiver"), k, cm = 0;
   /* the arm a boxed receiver's split gives the program's method
      (bam_split_user_method) */
   if (nt_int(nt, node, "user_method_call", 0)) return 1;
   if (recv < 0) {
-    int s = c->nscope && node < c->node_cap ? c->nscope[node] : -1, cm = 0;
+    int s = c->nscope && node < c->node_cap ? c->nscope[node] : -1;
     if (s <= 0 || s >= c->nscopes) return 0;
     k = comp_scope_own_class(c, s, &cm);
-    if (cm || c->scopes[s].is_module_function) return 0;
+    if (c->scopes[s].is_module_function) return 0;
   }
   else {
     TyKind rt = comp_ntype(c, recv);
@@ -8436,7 +8436,8 @@ int method_user_override_recv(Compiler *c, int node) {
     k = ty_object_class(rt);
   }
   if (k < 0 || k >= c->nclasses) return 0;
-  int mi = call_target(c, node, k, "method", 0, NULL);
+  /* (in a class method self is the class: a `def self.method` on its chain is what the call meets) */
+  int mi = call_target(c, node, k, "method", cm ? CT_CMETHOD : 0, NULL);
   return mi >= 0 && mi < c->nscopes && c->scopes[mi].def_node >= 0 && !comp_scope_is_prelude(c, mi);
 }
 

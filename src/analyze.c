@@ -57721,11 +57721,6 @@ static int send_decl_name(const char *mn) {
   for (int i = 0; names[i]; i++) if (sp_streq(mn, names[i])) return 1;
   return 0;
 }
-/* Does the class or module of body owner, or a class above it the program
-   writes, define a class method `nm` (`def self.send`, or a def of its
-   `class << self`)? A module it extends may too, which the plain names do
-   not tell: any module of the program that defines an instance method `nm`
-   counts for every class. */
 /* How many places in the program may bind a method named nm: a def, an alias, or a define_method, alias_method,
    define_singleton_method or attribute word that names it (one with a name it can't read counts for every name)? */
 static int send_decl_bindings(const NodeTable *nt, const char *nm) {
@@ -57754,30 +57749,65 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
   }
   return n;
 }
-/* May the method body n hand the call on to Kernel's send, or run a declaration itself? It may when it holds a
-   super, a call to any method the program defines or aliases (a helper that hands on), or a call that can reach a
-   method by name: a send-family call, method objects, to_proc, the eval and exec forms, declarations, and the
-   calls that run a Proc or a Method held in a value (`F[self, *a]`, `F === a`). */
-static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
-  static const char *const hand_on[] = {
-    "send", "public_send", "__send__", "method", "public_method", "instance_method", "public_instance_method",
-    "singleton_method", "super_method", "to_proc", "call", "yield", "eval", "instance_eval", "instance_exec",
-    "class_eval", "class_exec", "module_eval", "module_exec", "define_method", "alias_method", "attr", "attr_reader",
-    "attr_writer", "attr_accessor", "method_missing", "tap", "then", "yield_self", "[]", "===", NULL };
-  if (n < 0) return 0;
-  if (depth > 64) return 1;
-  NodeKind k = nt_kind(nt, n);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode || k == NK_BlockArgumentNode) return 1;
-  if (k == NK_CallNode) {
-    const char *cn = nt_str(nt, n, "name");
-    if (!cn) return 1;
-    for (int i = 0; hand_on[i]; i++) if (sp_streq(cn, hand_on[i])) return 1;
-    if (send_decl_bindings(nt, cn)) return 1;
+/* Is the send-family name cn one of Kernel's own? */
+static int send_decl_send_family(const char *cn) {
+  return cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__"));
+}
+/* Is the method body or parameter list n (of a def or block whose rest parameter is named rest) surely quiet: it
+   can't hand the call on to Kernel's send or run a declaration? Only a short list of shapes counts, since Ruby also
+   calls methods that are not written out (`===` for a when, `to_s` for an interpolation, `each` for a for loop,
+   `initialize` for new): literals, locals, self, ivars, if/unless/and/or, an interpolated string, and calls to
+   puts, print, p, inspect, to_s, ==, !=, !, nil?, and first, last, size, length or [] on the rest parameter. A
+   name such a call runs (its own name, and to_s, inspect, == as it reaches them) must have no binding in the
+   program. */
+static int send_decl_quiet(const NodeTable *nt, int n, const char *rest, int depth) {
+  static const struct { const char *name, *runs[3]; int on_rest; } calls[] = {
+    { "puts", { "to_s", "inspect", "to_ary" }, 0 }, { "print", { "to_s", NULL, NULL }, 0 },
+    { "p", { "inspect", NULL, NULL }, 0 }, { "inspect", { "inspect", NULL, NULL }, 0 },
+    { "to_s", { "to_s", "inspect", NULL }, 0 }, { "==", { "==", NULL, NULL }, 0 }, { "!=", { "!=", "==", NULL }, 0 },
+    { "!", { "!", NULL, NULL }, 0 }, { "nil?", { "nil?", NULL, NULL }, 0 }, { "first", { NULL, NULL, NULL }, 1 },
+    { "last", { NULL, NULL, NULL }, 1 }, { "size", { NULL, NULL, NULL }, 1 }, { "length", { NULL, NULL, NULL }, 1 },
+    { "[]", { NULL, NULL, NULL }, 1 }, { NULL, { NULL, NULL, NULL }, 0 } };
+  if (n < 0) return 1;
+  if (depth > 64) return 0;
+  switch (nt_kind(nt, n)) {
+    case NK_StatementsNode: case NK_ParenthesesNode: case NK_ParametersNode: case NK_RequiredParameterNode:
+    case NK_OptionalParameterNode: case NK_RestParameterNode: case NK_LocalVariableReadNode: case NK_NilNode:
+    case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_SymbolNode: case NK_StringNode:
+    case NK_ArrayNode: case NK_ArgumentsNode: case NK_SelfNode: case NK_IfNode: case NK_UnlessNode: case NK_ElseNode:
+    case NK_AndNode: case NK_OrNode: case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
+      break;
+    case NK_LocalVariableWriteNode:
+      if (rest && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), rest)) return 0;
+      break;
+    case NK_InterpolatedStringNode: case NK_EmbeddedStatementsNode:
+      if (send_decl_bindings(nt, "to_s")) return 0;
+      break;
+    case NK_CallNode: {
+      const char *cn = nt_str(nt, n, "name");
+      int i = 0;
+      while (cn && calls[i].name && !sp_streq(cn, calls[i].name)) i++;
+      if (!cn || !calls[i].name || nt_ref(nt, n, "block") >= 0 || send_decl_bindings(nt, cn)) return 0;
+      for (int j = 0; j < 3; j++) if (calls[i].runs[j] && send_decl_bindings(nt, calls[i].runs[j])) return 0;
+      int rv = nt_ref(nt, n, "receiver");
+      if (calls[i].on_rest && (!rest || rv < 0 || nt_kind(nt, rv) != NK_LocalVariableReadNode ||
+                               !nt_str(nt, rv, "name") || !sp_streq(nt_str(nt, rv, "name"), rest))) return 0;
+      if (!calls[i].on_rest && rv >= 0 && (sp_streq(cn, "puts") || sp_streq(cn, "print") || sp_streq(cn, "p"))) return 0;
+      break;
+    }
+    default:
+      return 0;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (send_decl_may_hand_on(nt, ch, depth + 1)) return 1;
-  return 0;
+    if (!send_decl_quiet(nt, ch, rest, depth + 1)) return 0;
+  return 1;
+}
+/* Is the def or block with parameters ps and body bd surely quiet (send_decl_quiet)? */
+static int send_decl_quiet_body(const NodeTable *nt, int ps, int bd) {
+  int r = ps >= 0 ? nt_ref(nt, ps, "rest") : -1;
+  const char *rest = r >= 0 && nt_kind(nt, r) == NK_RestParameterNode ? nt_str(nt, r, "name") : NULL;
+  return send_decl_quiet(nt, ps, rest, 0) && send_decl_quiet(nt, bd, rest, 0);
 }
 /* Does the statement x surely give its self a method nm, written before the class body's call at: a plain def
    (also as `private def`)? Only a statement that runs
@@ -57794,8 +57824,16 @@ static int send_decl_gives(const NodeTable *nt, int x, const char *nm, int at) {
   }
   if (k == NK_DefNode)
     return nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), nm) &&
-           !send_decl_may_hand_on(nt, nt_ref(nt, x, "body"), 0) && !send_decl_may_hand_on(nt, nt_ref(nt, x, "parameters"), 0);
+           send_decl_quiet_body(nt, nt_ref(nt, x, "parameters"), nt_ref(nt, x, "body"));
   return 0;   /* (an alias counts never: its target may be Kernel's send under another name) */
+}
+/* Is the block bl surely quiet (send_decl_quiet)? Its `|*a|` list sits in a BlockParametersNode; any other kind of
+   parameter list (numbered, `it`) does not count. */
+static int send_decl_quiet_block(const NodeTable *nt, int bl) {
+  int bp = nt_ref(nt, bl, "parameters");
+  if (bp < 0) return send_decl_quiet_body(nt, -1, nt_ref(nt, bl, "body"));
+  if (nt_kind(nt, bp) != NK_BlockParametersNode) return 0;
+  return send_decl_quiet_body(nt, nt_ref(nt, bp, "parameters"), nt_ref(nt, bl, "body"));
 }
 /* Does the call x define nm with a block that does not hand on (`Object.define_method(:send) { |*a| ... }`)? */
 static int send_decl_define_method_gives(const NodeTable *nt, int x, const char *nm) {
@@ -57804,7 +57842,7 @@ static int send_decl_define_method_gives(const NodeTable *nt, int x, const char 
   NodeKind ak = an == 1 ? nt_kind(nt, av[0]) : NK_NilNode;
   return bl >= 0 && nt_kind(nt, bl) == NK_BlockNode && (ak == NK_SymbolNode || ak == NK_StringNode) &&
          sp_streq(nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"), nm) &&
-         !send_decl_may_hand_on(nt, nt_ref(nt, bl, "body"), 0) && !send_decl_may_hand_on(nt, nt_ref(nt, bl, "parameters"), 0);
+         send_decl_quiet_block(nt, bl);
 }
 /* Is n the top-level constant cn (`::cn` too)? */
 static int send_decl_root_const(const NodeTable *nt, int n, const char *cn) {
@@ -57838,8 +57876,7 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
     const char *cn = nt_str(nt, cl, "name");
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
-    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) &&
-        (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
+    if (send_decl_send_family(cn) && (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
     if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
@@ -57879,6 +57916,11 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
   }
   return 0;
 }
+/* Does the class or module of body owner, or a class above it the program
+   writes, define a class method `nm` (`def self.send`, or a def of its
+   `class << self`)? A module it extends may too, which the plain names do
+   not tell: any module of the program that defines an instance method `nm`
+   counts for every class. */
 static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm, int at) {
   if (send_decl_root_has(nt, nm, at, nt_kind(nt, owner) == NK_ModuleNode)) return 1;
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {

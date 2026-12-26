@@ -16676,6 +16676,8 @@ int cplan_word_elem_presence(Compiler *c, int id, int k, int vcid, const char *m
   out->cls = vcid;
   out->ans = found ? PRA_YES : PRA_NO;
   if (!mfw && mf < 0 && elab_undef_met_at(c, vcid, cm, mn, elab_point_of(c, id))) return out->ans = PRA_NO;
+  /* (the table finds a def a method's body makes though that body runs after the word, or never) */
+  if (found && !mfw && mf < 0 && elab_word_elem_missing(c, id, vcid, cm, k)) return out->ans = PRA_NO;
   /* (a word that stands as a declaration of a class's body tests none of the names the table does not find that some code makes: the
      record cannot place the mixin or attribute, one under a condition or in a block, that may provide it) */
   if (decl && !found && elab_names_method(c, mn)) out->ans = PRA_YES;

@@ -19335,15 +19335,37 @@ int desugar_kind_query_nonclass(Compiler *c) {
   }
   return changed;
 }
+/* May the class method `name` that class cid answers run the block of call id, which hands it argc arguments? One that
+   only calls super does where it takes other arguments (the call raises), or a module its class extends has the name:
+   super hands that one the block. Past it, the class above is asked. */
+static int dsend_vis_own(Compiler *c, int id, int cid, const char *name, int argc) {
+  while (cid >= 0) {
+    MethodLookup ml = { .def_class = -1 };
+    int mi = call_target(c, id, cid, name, CT_CMETHOD, &ml);
+    if (mi < 0) return 0;
+    if (!send_def_just_supers(c, mi) || !cplan_def_takes_argc(c, mi, argc) || ml.def_class < 0) return 1;
+    const ClassInfo *k = &c->classes[ml.def_class];
+    for (int i = 0; i < k->nextended_mods; i++)
+      if (call_target(c, id, k->extended_mods[i], name, 0, NULL) >= 0) return 1;
+    cid = k->parent;
+  }
+  return 0;
+}
 /* Has class ci, a class above it or one below, a method of its own that send(word, name) { } in ci's class method may
-   run: a send, or one named as a visibility word? The call's self may be a class below. */
+   run: a send, or one named as a visibility word that `word` may hold? The call's self may be a class below. */
 static int dsend_vis_block_reader(Compiler *c, int id, int ci, const char *send) {
-  const char *const names[] = { send, "private", "public", "protected" };
-  int n;
+  static const struct { int vis; const char *name; } words[] = {
+    { BVIS_PRIVATE, "private" }, { BVIS_PUBLIC, "public" }, { BVIS_PROTECTED, "protected" } };
+  int an, n;
+  const int *av = nt_call_args(c->nt, id, &an);
+  int held = dedit_vis_values(c, av[0]);
   const int *below = comp_descendants(c, ci, &n);
-  for (int i = -1; i < n; i++)
-    for (int j = 0; j < 4; j++)
-      if (send_own_in_chain(c, id, i < 0 ? ci : below[i], names[j], 1)) return 1;
+  for (int i = -1; i < n; i++) {
+    int k = i < 0 ? ci : below[i];
+    if (dsend_vis_own(c, id, k, send, 2)) return 1;
+    for (int j = 0; j < 3; j++)
+      if ((held >> words[j].vis & 1) && dsend_vis_own(c, id, k, words[j].name, 1)) return 1;
+  }
   return 0;
 }
 /* `send(v, name) { }` where v holds one of the visibility words: they run no block, and the send without it is the
@@ -52575,10 +52597,10 @@ int desugar_core_initialize_calls(Compiler *c) {
       else continue;
     }
     else if (core == CORE_STRING) {
-      if (ac == 0) nt_node_set_str(nt, id, "name", "itself");
-      else if (ac == 1 && a0 == TY_STRING) nt_node_set_str(nt, id, "name", "replace");
-      else continue;
-      nt_mark_builtin_call(nt, id);
+      const char *as = ac == 0 ? "itself" : ac == 1 && a0 == TY_STRING ? "replace" : NULL;
+      if (!as) continue;
+      nt_node_set_str(nt, id, "name", as);
+      nt_mark_builtin_call(nt, id);   /* (a program's own `replace` or `itself` is not asked) */
       /* (String's own initialize runs no block) */
       nt_node_set_ref(nt, id, "block", -1);
     }

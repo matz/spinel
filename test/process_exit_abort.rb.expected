@@ -1,0 +1,11 @@
+exit0:0
+exit3:3
+exit_true:0
+exit_false:1
+abort_msg:1:boom
+stderr:boom
+abort0:1
+exit_bang:7
+held_exit:5
+pair:3
+held_ae:ArgumentError

@@ -6423,9 +6423,8 @@ static void synth_struct_each(Compiler *c) {
     struct_iter_super_rewrite(c, ci, "each");
     struct_iter_super_rewrite(c, ci, "each_pair");
     int own_each = struct_iter_written(c, ci, "each");
-    /* (a written each that yields other than the members has Struct's
-       each_pair beside it, and no each_with_index made here) */
-    if (own_each && struct_each_hand_written(c, ci)) continue;
+    /* (a written each has Struct's each_pair beside it; one that yields other than the members no each_with_index
+       made here) */
     /* a member of an iterator's name is read by its accessor, which the
        struct defines over the one it inherits (#8203) */
     if (!own_each && !struct_has_member(cls, "each")) {
@@ -17050,12 +17049,12 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
       (wix && nt_ref(nt, id, "arguments") >= 0)) return 0;
   TyKind prt = demr_recv_ty(c, rty);
   int pcid = ty_is_object(prt) ? ty_object_class(prt) : -1;
-  /* each_with_index only over the generated iterator and the member
-     array: a Struct that defines its own each_with_index or to_a answers
-     through its own methods */
+  /* only over the generated iterator (and for each_with_index the member
+     array): a Struct that defines its own each_pair, each_with_index or to_a
+     answers through its own methods */
   int okc = pcid >= 0 && pcid < c->nclasses;
   if (!okc || !c->classes[pcid].is_struct || c->classes[pcid].is_data) return 0;
-  int smi = wix ? call_target(c, id, pcid, nm, 0, NULL) : -1;
+  int smi = call_target(c, id, pcid, nm, 0, NULL);
   int cmi = wix ? call_target(c, id, pcid, "to_a", CT_METHODS, NULL) : -1;
   int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || cmi >= 0 ||
             struct_has_member(&c->classes[pcid], nm);

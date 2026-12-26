@@ -1427,6 +1427,7 @@ static __attribute__((noinline)) const char *sp_re_gsub_wide(mrb_regexp_pattern 
   return sp_re_gsub_in(pat, str, rep, caps, lastcaps, nc);
 }
 const char *sp_re_gsub(mrb_regexp_pattern *pat, const char *str, const char *rep) {SP_GC_ROOT_STR(str);SP_GC_ROOT_STR(rep);if(!str)sp_nil_recv("gsub");
+  if(!rep)sp_raise_cls("TypeError","no implicit conversion of nil into String");
   if (SP_UNLIKELY(sp_re_ncaps(pat) > SP_RE_INLINE_CAPS)) return sp_re_gsub_wide(pat, str, rep);
   int caps[SP_RE_INLINE_CAPS], lastcaps[SP_RE_INLINE_CAPS];
   return sp_re_gsub_in(pat, str, rep, caps, lastcaps, SP_RE_INLINE_CAPS);
@@ -1475,6 +1476,7 @@ static __attribute__((noinline)) const char *sp_re_sub_wide(mrb_regexp_pattern *
   return sp_re_sub_in(pat, str, rep, caps, nc);
 }
 const char *sp_re_sub(mrb_regexp_pattern *pat, const char *str, const char *rep) {SP_GC_ROOT_STR(str);SP_GC_ROOT_STR(rep);if(!str)sp_nil_recv("sub");
+  if(!rep)sp_raise_cls("TypeError","no implicit conversion of nil into String");
   if (SP_UNLIKELY(sp_re_ncaps(pat) > SP_RE_INLINE_CAPS)) return sp_re_sub_wide(pat, str, rep);
   int caps[SP_RE_INLINE_CAPS];
   return sp_re_sub_in(pat, str, rep, caps, SP_RE_INLINE_CAPS);

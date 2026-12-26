@@ -52759,6 +52759,49 @@ static TyKind core_init_fresh_recv(Compiler *c, int recv) {
   }
   return !saw ? TY_UNKNOWN : ary ? TY_POLY_ARRAY : hsh ? TY_POLY_POLY_HASH : TY_UNKNOWN;
 }
+/* ...and a local the program writes values of other classes to elsewhere (`h = [h].first`, a boxed local) is one
+   where the value it holds at recv is a fresh Array or Hash a statement ahead wrote: recv runs once in its method,
+   in no loop, block or rescued begin, and every other write of the local is in a statement before that write or
+   after recv's, in the same statement list */
+static TyKind core_init_prior_recv(Compiler *c, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  Scope *sc = recv >= 0 && nt_kind(nt, recv) == NK_LocalVariableReadNode ? comp_scope_of(c, recv) : NULL;
+  const char *nm = sc ? nt_str(nt, recv, "name") : NULL;
+  if (!nm) return TY_UNKNOWN;
+  const int *par = comp_parent_map(c);
+  for (int a = par[recv]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_DefNode || k == NK_ProgramNode) break;
+    if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_BlockNode || k == NK_LambdaNode ||
+        k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
+        (k == NK_BeginNode && nt_ref(nt, a, "rescue_clause") >= 0)) return TY_UNKNOWN;
+  }
+  /* the statement of the list holding the write that recv is in, and the write's */
+  int si = (int)(sc - c->scopes), list = -1, at = -1, wi = -1, w0 = -1;
+  for (int a = recv; a >= 0 && list < 0; a = par[a]) {
+    int l = par[a];
+    if (l < 0 || nt_kind(nt, l) != NK_StatementsNode) continue;
+    int n = 0; const int *body = nt_arr(nt, l, "body", &n);
+    int ix = -1;
+    for (int i = 0; i < n; i++) if (body[i] == a) ix = i;
+    for (int i = ix - 1; i >= 0 && w0 < 0; i--)
+      if (nt_kind(nt, body[i]) == NK_LocalVariableWriteNode && sp_streq(nt_str(nt, body[i], "name"), nm)) { w0 = body[i]; wi = i; }
+    if (w0 >= 0) { list = l; at = ix; }
+  }
+  if (w0 < 0) return TY_UNKNOWN;
+  for (int w = comp_lvw_first_valued(c, si, nm); w >= 0; w = comp_lvw_next_valued(c, w, si, nm)) {
+    if (w == w0) continue;
+    int a = w;
+    while (a >= 0 && par[a] != list) a = par[a];
+    if (a < 0) return TY_UNKNOWN;
+    int n = 0; const int *body = nt_arr(nt, list, "body", &n);
+    int ix = -1;
+    for (int i = 0; i < n; i++) if (body[i] == a) ix = i;
+    if (ix >= wi && ix <= at) return TY_UNKNOWN;
+  }
+  int v = nt_ref(nt, w0, "value");
+  return an_is_fresh_array_value(c, v) ? TY_POLY_ARRAY : an_is_fresh_hash_value(c, v) ? TY_POLY_POLY_HASH : TY_UNKNOWN;
+}
 int desugar_core_initialize_calls(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   static const char *const calls_of[] = { "initialize", "initialize_copy", NULL };
@@ -52771,6 +52814,7 @@ int desugar_core_initialize_calls(Compiler *c) {
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
     if (rt == TY_UNKNOWN) rt = core_init_fresh_recv(c, recv);
+    else if (rt == TY_POLY && nt_str(nt, id, "send_blind")) rt = core_init_prior_recv(c, recv);
     int core = ty_is_array(rt) ? CORE_ARRAY : ty_is_hash(rt) ? CORE_HASH : rt == TY_STRING ? CORE_STRING : -1;
     int sub = -1;   /* the class of a subclass receiver of an Array, a Hash or a String */
     if (core < 0 && ty_is_object(rt) && nt_str(nt, id, "send_blind") && sp_streq(nt_str(nt, id, "name"), "initialize_copy")) {

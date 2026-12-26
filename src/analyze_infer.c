@@ -7899,6 +7899,21 @@ int an_program_makes_bigint(Compiler *c) {
   for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
   return mb;
 }
+/* Is sc's method a `name=`? (`[]=` is not: an index write calls it) */
+static int an_is_attribute_writer(const Scope *sc) {
+  const char *n = comp_scope_user_name(sc);
+  if (!n) n = sc->name;
+  return is_writer_name(n) && !sp_streq(n, "[]=");
+}
+/* May recv hold an instance of class k or of one under it? A module's includers are not looked for: it may. */
+static int an_recv_may_be_under(Compiler *c, int recv, int k) {
+  if (comp_class_is_module(c, &c->classes[k]) || !cls_fact_excludes(c, recv, k)) return 1;
+  int n = 0;
+  const int *ds = comp_descendants(c, k, &n);
+  for (int i = 0; i < n; i++)
+    if (!cls_fact_excludes(c, recv, ds[i])) return 1;
+  return 0;
+}
 /* Does some code but the def itself name the method of scope sc: a call of the name, one a send was turned into too, a
    write through the attribute it sets (`x.n = 1` in a multiple assignment, `x.n += 1`), a Symbol or String that spells
    it, or a Method taken by a run-time name off a receiver that may be of its class? Asked where the sends are calls by
@@ -7927,12 +7942,13 @@ static int an_method_is_named(Compiler *c, const Scope *sc) {
       int n = 0, recv = nt_ref(nt, id, "receiver");
       const int *av = nt_call_args(nt, id, &n);
       if (n >= 1 && an_literal_name(nt, av[0])) continue;
-      if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || !cls_fact_excludes(c, recv, sc->class_id)) return 1;
+      if (k > 2 || recv < 0 || sc->is_cmethod || sc->class_id < 0 || an_recv_may_be_under(c, recv, sc->class_id)) return 1;
     }
   return 0;
 }
-/* The same, of code that may run: a method nothing names runs none. openssl.rb adds 2**64 in SSLContext#options=, which
-   few programs that load it call. */
+/* The same, of code that may run: an attribute's writer nothing names runs none. openssl.rb adds 2**64 in
+   SSLContext#options=, which few programs that load it call. Only of a writer: Ruby calls other methods with no call
+   of the name, `initialize`, `to_s`, `<=>`, `method_missing`. */
 int an_named_code_makes_bigint(Compiler *c) {
   static const Compiler *nb_c; static int nb_round = -1, nb;
   if (nb_c == c && nb_round == g_infer_round) return nb;
@@ -7947,7 +7963,7 @@ int an_named_code_makes_bigint(Compiler *c) {
       if (k ? comp_ntype(c, ids[i]) != TY_BIGINT : nt_str(nt, ids[i], "bigval") == NULL) continue;
       int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
       const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-      if (sc && sc->def_node >= 0 && sc->name && (si == unnamed || !an_method_is_named(c, sc))) { unnamed = si; continue; }
+      if (sc && sc->def_node >= 0 && sc->name && (si == unnamed || (an_is_attribute_writer(sc) && !an_method_is_named(c, sc)))) { unnamed = si; continue; }
       nb = 1;
     }
   }

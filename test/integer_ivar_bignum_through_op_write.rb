@@ -5,6 +5,7 @@ id("s") if ARGV.size > 99
 
 class Acc
   # @rbs @t: Integer
+
   attr_accessor :t
   def initialize(v) = @t = id(v)
 end

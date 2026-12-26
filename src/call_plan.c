@@ -5229,7 +5229,7 @@ static int args_to_str(Compiler *c, int id, const int **av) {
   int argc = 0, hit = 0;
   if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0) return 0;
   int s = an_scopes_named_first(c, "to_str");
-  if (s < 0 || an_scopes_named_next(c, "to_str", s) < 0) return 0;
+  if ((s < 0 || an_scopes_named_next(c, "to_str", s) < 0) && !elab_name_has_multi(c, "to_str")) return 0;
   const BopCallback *cb;
   int n = bop_name_callbacks(nt_str(nt, id, "name"), &cb);
   for (int i = 0; i < n && !hit; i++) hit = (cb[i].roles & BCR_ARG) && sp_streq(cb[i].name, "to_str");
@@ -39088,18 +39088,99 @@ int cplan_range_each_source(Compiler *c, int mi) {
   return name && sp_streq(name, s->name);
 }
 
+static int range_each_class_has_name(Compiler *c, int k, const char *name) {
+  ElabVersion mv[1];
+  if (k < 0) return 0;
+  if (call_target(c, -1, k, name, 0, NULL) >= 0) return 1;
+  if (call_attr_target(c, -1, k, name, CT_ATTR, NULL)) return 1;
+  const char *ra = comp_resolve_alias(c, k, name);
+  if (ra && !sp_streq(ra, name)) return 1;
+  if (elab_chain_versions(c, k, 0, name, mv, 1) != 0) return 1;
+  if (elab_chain_has_unplaced(c, k, name)) return 1;
+  return 0;
+}
+
+static int range_each_roots_have_name(Compiler *c, int cid, const char *name, int include_self) {
+  static const int roots[] = { CORE_OBJECT, CORE_KERNEL, CORE_BASIC_OBJECT };
+  int checks[5] = { include_self ? cid : -1, -1, -1, -1, c->toplevel_class };
+  for (int i = 0; i < 3; i++) checks[i + 1] = comp_core_class(c, roots[i]);
+  for (int i = 0; i < 5; i++)
+    if (checks[i] >= 0 && (include_self || checks[i] != cid) && range_each_class_has_name(c, checks[i], name))
+      return 1;
+  ElabVersion mv[1];
+  return elab_chain_versions(c, -1, 0, name, mv, 1) != 0 || elab_chain_has_unplaced(c, -1, name);
+}
+
+static int range_each_has_mm(Compiler *c, int cid) {
+  return cplan_mm_owner(c, -1, cid, 0).kind != MM_NONE ||
+         range_each_roots_have_name(c, cid, METHOD_MISSING_NAME, 1);
+}
+
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   *out = (RangeEachVersions){0};
+  if (ci < 0 || ci >= c->nclasses) return;
   int range = ci == comp_core_class(c, CORE_RANGE);
-  if (!range && (ci < 0 || is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_builtin_const)) return;
+  /* For non-Range classes, gate strictly on plain Object-rooted user classes so
+     inherited builtin #each / reopened builtin ancestor chains never interfere. */
+  if (!range) {
+    const ClassInfo *kc = &c->classes[ci];
+    if (comp_class_is_module(c, kc) || kc->parent >= 0 || kc->core_slot >= 0 ||
+        kc->is_builtin_const || kc->is_struct || kc->is_data || kc->def_node < 0 ||
+        is_builtin_reopen(kc->name) || elab_class_has_explicit_super(c, ci))
+      return;
+  }
   ElabVersion *vs;
   int nv = range_each_chain(c, ci, &vs);
   if (nv < 2) { free(vs); return; }
   out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
+  if (elab_chain_has_unplaced(c, ci, "each")) goto done;
   int n = 0, from = nv - 1;
   /* (a version ahead of one made before any object of the class exists runs for none) */
   while (!range && from > 0 && !vs[from].v->early) from--;
   if (!range && from == nv - 1) goto done;
+  int need_lacks = !range && !from && !vs[0].v->early;
+  if (need_lacks && (range_each_has_mm(c, ci) || range_each_roots_have_name(c, ci, "each", 0))) goto done;
+  /* Bail out if any class has an unresolved or divergent superclass that could
+     inherit from ci outside comp_descendants(c, ci). */
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *kc = &c->classes[k];
+    if (comp_class_is_module(c, kc)) continue;
+    int lsup = elab_class_super_resolved(c, k);
+    if (lsup >= 0 && lsup != kc->parent) goto done;
+    if (kc->parent < 0 && !kc->is_builtin_const && !kc->is_struct && !kc->is_data &&
+        elab_class_has_explicit_super(c, k) && !elab_super_is_unreopened_core(c, k))
+      goto done;
+  }
+  /* Leave a class whose descendant answers, removes, or intercepts each on its own. */
+  {
+    int nd = 0;
+    const int *ds = comp_descendants(c, ci, &nd);
+    if (nd > 0) {
+      const char *ca = comp_resolve_alias(c, ci, "each");
+      int any_undef = elab_name_has_undef(c, "each");
+      ElabVersion *dvs = sp_xmalloc((size_t)nv * sizeof *dvs);
+      int sub_diff = 0;
+      for (int i = 0; i < nd && !sub_diff; i++) {
+        int d = ds[i];
+        const char *da = comp_resolve_alias(c, d, "each");
+        int es = call_target(c, -1, d, "each", CT_METHODS, NULL);
+        if ((es >= 0 && (c->scopes[es].class_id != ci ||
+                         (!sp_streq(c->scopes[es].name, "each") && !(ca && sp_streq(c->scopes[es].name, ca))))) ||
+            (da == NULL) != (ca == NULL) || (da && ca && !sp_streq(da, ca)) ||
+            call_attr_target(c, -1, d, "each", CT_ATTR, NULL) ||
+            cplan_undefined(c, d, 0, "each") ||
+            (any_undef && (c->classes[d].nincluded_mods > 0 || c->classes[d].nprepended_mods > 0)) ||
+            (need_lacks && range_each_has_mm(c, d)) ||
+            elab_chain_has_unplaced(c, d, "each") ||
+            elab_chain_versions(c, d, 0, "each", dvs, nv) != nv)
+          sub_diff = 1;
+        for (int j = 0; j < nv && !sub_diff; j++)
+          if (dvs[j].hist != vs[j].hist || dvs[j].v != vs[j].v) sub_diff = 1;
+      }
+      free(dvs);
+      if (sub_diff) goto done;
+    }
+  }
   for (int i = range ? 0 : from; i < nv; i++) {
     const LrDef *v = vs[i].v;
     if (vs[i].hist != vs[0].hist || v->body) goto done;
@@ -39119,9 +39200,10 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   if (!n) goto done;
   out->cell = vs[0].cell;
   out->n = n;
-  out->lacks = !range && !from && !vs[0].v->early && call_target(c, -1, ci, "method_missing", 0, NULL) < 0 ? ci + 1 : 0;
+  out->lacks = need_lacks ? ci + 1 : 0;
   ver_need_history_guard(c, ci, 0, "each");
 done:
+  if (!out->n) { free(out->arms); out->arms = NULL; }
   free(vs);
 }
 
@@ -39133,7 +39215,7 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   char cell[32];
   ver_cell_name(plan->cell, cell);
   int result = call;
-  ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
+  if (!plan->lacks) ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
   if (plan->lacks) {
     int args = -1, an = nt_ref(nt, call, "arguments"), argc = 0;
     const int *argv = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;

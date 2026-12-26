@@ -578,6 +578,11 @@ int elab_word_meets_builtin(Compiler *c, int cls, const char *name, int node, in
 /* Has the load record recorded any LR_UNDEF entry for method `name`? O(1) presence filter so undef-only
    queries skip LoadPoint / chain work when `name` is never undefined in the program. */
 int elab_name_has_undef(const Compiler *c, const char *name);
+int elab_name_has_multi(const Compiler *c, const char *name);
+int elab_chain_has_unplaced(Compiler *c, int cls, const char *name);
+int elab_class_has_explicit_super(const Compiler *c, int cls);
+int elab_class_super_resolved(Compiler *c, int cls);
+int elab_super_is_unreopened_core(Compiler *c, int cls);
 typedef struct { char **v; int n, cap; char **cb; int ncb, ccb; } ElabMade;   /* the names class-body macros made, sorted */
 void elab_made_add(ElabMade *m, const char *name);
 int elab_made_has(const ElabMade *m, const char *name);

@@ -73,3 +73,18 @@ class S
   def step = 10
 end
 p s.map { |v| v }, s.any? { |v| v > 5 }
+
+# a subclass overriding each via alias_method keeps its own each
+class BaseAlias
+  include Enumerable
+  def each; yield :b1; end
+end
+class SubAlias < BaseAlias
+  def my_each; yield :sub; end
+  alias_method :each, :my_each
+end
+p SubAlias.new.to_a, SubAlias.new.map { |v| v }
+class BaseAlias
+  def each; yield :b2; end
+end
+p SubAlias.new.to_a, BaseAlias.new.to_a

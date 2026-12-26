@@ -29697,6 +29697,148 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
+/* Does the program define a method named `new` anywhere (`def self.new`,
+   `def new` in a `class << self` body)? Such a `new` can return any
+   object, the base too. */
+static int lr_program_defines_new(const NodeTable *nt) {
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_ans;
+  if (memo_nt == nt && memo_count == nt->count) return memo_ans;
+  int ans = 0;
+  for (int i = 0; i < nt->count && !ans; i++)
+    if (nt_kind(nt, i) == NK_DefNode && nt_name_is(nt, i, SYM_NEW)) ans = 1;
+  memo_nt = nt, memo_count = nt->count, memo_ans = ans;
+  return ans;
+}
+/* Is node v a bare `Const.new(...)` call with no block (`Recorder.new`),
+   in a program that defines no method named `new`? Its value is a new
+   object, another object than the base. A call on that value
+   (`Recorder.new.class`, `Recorder.new.then { base }`) may return the base,
+   so it is not accepted. */
+static int lr_value_is_new_object(const NodeTable *nt, int v) {
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
+  if (nt_ref(nt, v, "block") >= 0) return 0;
+  int r = nt_ref(nt, v, "receiver");
+  if (r < 0) return 0;
+  NodeKind rk = nt_kind(nt, r);
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  return !lr_program_defines_new(nt);
+}
+/* In the copy's statements ids[0..n), does local nm get only values from
+   `new` calls? It must have at least one write, every write must have a
+   value that lr_value_is_new_object accepts, and no other node (a block
+   parameter, a multiple assignment, an operator write) may give it a value.
+   Any node that has the name nm counts as such a node, except a read, a
+   method call (`r.r`) and a def, which bind no local. */
+static int lr_local_holds_new_object(const NodeTable *nt, int node, const char *nm, int *writes) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k != NK_LocalVariableReadNode && k != NK_CallNode && k != NK_DefNode) {
+    const char *nn = nt_str(nt, node, "name");
+    if (nn && sp_streq(nn, nm)) {
+      if (k != NK_LocalVariableWriteNode || !lr_value_is_new_object(nt, nt_ref(nt, node, "value")))
+        return 0;
+      (*writes)++;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!lr_local_holds_new_object(nt, ch, nm, writes)) return 0;
+  return 1;
+}
+/* Is receiver node rv of a definer call one that may be a class or module?
+   Only a receiver that lr_value_is_new_object accepts
+   (`Recorder.new.alias_method(:event)`), or a local that only gets values
+   it accepts (`r = Recorder.new; r.alias_method(:event)`), is another
+   object, whose method of the name defines nothing in the base.
+   Any other receiver may be the base: the hook's `base` reads are already
+   the class's constant here (incl_subst), and a constant may name the
+   class. */
+static int lr_definer_recv_may_be_base(const NodeTable *nt, int rv, const int *ids, int n) {
+  for (int k = 0; k < 64 && rv >= 0; k++) {
+    NodeKind rk = nt_kind(nt, rv);
+    if (rk == NK_LocalVariableReadNode) {
+      const char *nm = nt_str(nt, rv, "name");
+      int writes = 0;
+      if (!nm) return 1;
+      for (int q = 0; q < n; q++)
+        if (!lr_local_holds_new_object(nt, ids[q], nm, &writes)) return 1;
+      return writes == 0;
+    }
+    if (rk == NK_ParenthesesNode) {
+      int b = nt_ref(nt, rv, "body");
+      int bn = 0;
+      const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      if (!bb || bn != 1) return 1;
+      rv = bb[0];
+      continue;
+    }
+    return !lr_value_is_new_object(nt, rv);
+  }
+  return 1;
+}
+/* Does node, a statement of a mixin hook's copy ids[0..n), define a
+   method: a def, or a definer call (`define_method`, `attr_*`,
+   `alias_method`) on a receiver that may be the base? */
+static int lr_splice_defines(const NodeTable *nt, int node, const int *ids, int n) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (is_define_method_name(nm) || is_attr_name(nm) || is_alias_method_name(nm)) &&
+        lr_definer_recv_may_be_base(nt, nt_ref(nt, node, "receiver"), ids, n))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_splice_defines(nt, ch, ids, n)) return 1;
+  return 0;
+}
+/* A mixin hook's copy goes where the mixin is. Where the mixin's statement
+   may not run, the walk gives the copy's defs version cells, so a reader
+   asks whether the mixin ran. One place misses that, and a def the copy holds
+   answers as if the mixin had run: an iterator's block (`3.times { |i|
+   include M if i == 5 }`, whose copy's def is taken as the block's, which
+   runs). A feature hook's copy (`append_features` that
+   calls super, then defines) gets no cells at all, and neither does a copy
+   under any other construct than `if`/`unless` (a case arm, a loop, a begin
+   body with a rescue) or a copy made inside another hook's copy. Such a
+   copy is refused there. */
+/* Does the path from mixin statement node up to its frame's body (or the
+   file's top level) pass only
+   through statement lists, `if`/`unless` arms and `begin` bodies with no
+   rescue? Those are the conditions whose copies get cells. */
+static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[node]; p >= 0 && p != frame; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
+        k == NK_ParenthesesNode)
+      continue;
+    if (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0) continue;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
+    return 0;
+  }
+  return 1;
+}
+static void lr_splice_defs_need_run(Compiler *c, int node, int feat, const int *ids, int n) {
+  const LrStmt *st = lr_stmt_of(c->lrec, node);
+  if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
+  if (!st->blk && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+      lr_mixin_under_ifs_only(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
+  for (int q = 0; q < n; q++)
+    if (lr_splice_defines(c->nt, ids[q], ids, n))
+      unsupported_feature(c, node, st->blk
+        ? "a mixin hook that defines a method, for a mixin in a block that may not run it: the method "
+          "would be there whether the mixin ran or not"
+        : feat
+        ? "an append_features or prepend_features hook that defines a method, for a mixin under a "
+          "condition only the run time decides: the method would be there whether the mixin ran or not"
+        : "a mixin hook that defines a method, for a mixin that may not run, other than one under a plain "
+          "`if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a "
+          "rescue, a value, or another hook): the method would be there whether the mixin ran or not");
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30006,6 +30148,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
+  lr_splice_defs_need_run(c, node, feat, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);

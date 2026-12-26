@@ -11969,12 +11969,12 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 static int ts_arg_may_nil(Compiler *c, int a);
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
-  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now, where a store
-     through its Method widened it: an_bam_repin_capture) */
+  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now: a store through
+     its Method widened it, or the receiver settled since, `items.flat_map { |i| i.tags }` an Array of
+     Strings once the reader is typed: an_bam_repin_capture) */
   for (int s = 0; s < c->nscopes; s++) {
     int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
-    if (site > 0 && bam_recv_wrapper(c, s) && an_store_call_name(nt_str(c->nt, dn, "bam_sym")))
-      rebound |= an_bam_repin_capture(c, site - 1);
+    if (site > 0 && bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
@@ -12568,7 +12568,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
     }
     char wname[48];
-    snprintf(wname, sizeof wname, "__bam_%s", comp_node_tag(c, id));
+    /* (one made again for a receiver that settled as another kind, an_bam_repin_capture, takes a name of its own) */
+    snprintf(wname, sizeof wname, "__bam_%s%s", comp_node_tag(c, id), nt_int(nt, id, "bam_remade", 0) ? "_k" : "");
     if (call_target(c, -1, -1, wname, CT_TOP | CT_SHARED, NULL) >= 0) continue;   /* synthesized on a prior pass */
     /* def __bam_<id>(__bam_r) = __bam_r.<sym>; for a binary operator
        def __bam_<id>(__bam_r, __bam_a) = __bam_r <op> __bam_a; and for a
@@ -35392,6 +35393,15 @@ static int narrow_params_from_arrays(Compiler *c) {
      lowered to the call): more than one class defines one, so no unique
      scope answers it below. */
   if (an_calls_named_first(c, "initialize") >= 0 && !anh_has(&supern, "initialize")) anh_add(&supern, "initialize");
+
+  /* So is a Method's call: `a.method(:feed).call(ctx, 2.5)` hands feed a Float
+     no CallNode named feed shows, and narrowing the parameter to the Integer
+     the written calls pass truncated it. */
+  for (int k = 0; method_object_maker_names[k]; k++)
+    for (int u = an_calls_named_first(c, method_object_maker_names[k]); u >= 0; u = an_calls_named_next(u)) {
+      const char *sn = method_sym_arg(c, u);
+      if (sn && !anh_has(&supern, sn)) anh_add(&supern, sn);
+    }
 
   /* The unique scope of each method name, hashed once: resolving it per call
      site scanned every scope, and a pass over every call site grew

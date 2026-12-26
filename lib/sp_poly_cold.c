@@ -5275,6 +5275,8 @@ sp_bool sp_poly_eq_slow(sp_RbVal a, sp_RbVal b) { a = sp_arr_res(a); b = sp_arr_
     sp_poly_recur_pop(mark);
     return _u.tag == SP_TAG_INT && _u.v.i == 0;
   }
+  /* (and to a rescued exception, whose class has an == of the program's) */
+  { sp_RbVal _u; if (b.tag == SP_TAG_OBJ && b.cls_id == SP_BUILTIN_EXCEPTION && sp_poly_tower_p(a) && sp_poly_user_cmp("==", b, a, &_u)) return sp_poly_truthy(_u); }
   /* so does an Integer, a Float or a Rational to a Rational or a Complex of another class, whose == a reopening
      may define (num_equal, nurat_eqeq_p); a Complex compares a real itself */
   { sp_RbVal _u; if (SP_UNLIKELY(sp_user_binop_hook != NULL) && sp_poly_tower_p(a) && !(a.tag == SP_TAG_OBJ && a.cls_id == SP_BUILTIN_COMPLEX) &&

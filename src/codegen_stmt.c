@@ -8721,6 +8721,7 @@ static int when_obj_arm_dispatches(Compiler *c, int cond, TyKind pt, int subj_ni
 static int case_subject_needs_root(Compiler *c, TyKind pt, const int *whens, int nw, int subj_nil) {
   const NodeTable *nt = c->nt;
   if (!ty_gc_holds_refs(c, pt)) return 0;   /* (a String Range's ends and a value object's Strings too) */
+  if (pt == TY_EXCEPTION && nw > 0 && exc_own_eq_name(c, "==")) return 1;   /* (a number `when` asks its own ==) */
   for (int w = 0; w < nw; w++) {
     int wc = 0; const int *conds = nt_arr(nt, whens[w], "conditions", &wc);
     for (int k = 0; k < wc; k++) {

@@ -38242,7 +38242,8 @@ static void refuse_num_eq_operands(Compiler *c) {
     TyKind t = chk_type(c, v1[0]);
     const char *cls = NULL;
     if (t == TY_EXCEPTION) {
-      for (int k = 0; k < c->nclasses && !cls; k++)
+      /* (a compare written with the number asks the exception's own ==: emit_case_eq_call; a search does not) */
+      for (int k = 0; k < c->nclasses && !cls && !op; k++)
         if ((class_is_exc_subclass(c, k) || class_is_exc_reopen(c, k)) && chk_exc_def(c, id, k, "==")) cls = "Exception";
     }
     else if (!ty_is_int_or_float(t) && t != TY_BIGINT && t != TY_RATIONAL && t != TY_COMPLEX) {

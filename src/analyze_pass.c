@@ -30724,6 +30724,8 @@ int desugar_instance_eval_builtin(Compiler *c) {
          binds them at run time. */
       int kwh = is_exec ? nt_argv_kwh(nt, av2, ac2) : -1;
       int pac = kwh >= 0 ? ac2 - 1 : ac2;
+      /* (a splat hands over as many arguments as its Array holds: the codegen path spreads it) */
+      if (is_exec && nt_argv_has_splat(nt, av2, pac)) continue;
       int restp = params >= 0 ? nt_ref(nt, params, "rest") : -1;
       if (restp >= 0 && nt_kind(nt, restp) != NK_RestParameterNode) restp = -1;
       int kwrp = params >= 0 ? nt_ref(nt, params, "keyword_rest") : -1;

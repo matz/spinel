@@ -676,6 +676,56 @@ spinel: 2 refusals, nothing written
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
 spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
 spinel: 2 refusals, nothing written
+== test/reject/body_include_builtin_comparable.rb [default] rc=1
+spinel: test/reject/body_include_builtin_comparable.rb:5: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_comparable.rb [promote] rc=1
+spinel: test/reject/body_include_builtin_comparable.rb:5: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_enumerable.rb [default] rc=1
+spinel: test/reject/body_include_builtin_enumerable.rb:3: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_enumerable.rb [promote] rc=1
+spinel: test/reject/body_include_builtin_enumerable.rb:3: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_method_class_eval_block.rb [default] rc=1
+spinel: test/reject/body_include_builtin_method_class_eval_block.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_method_class_eval_block.rb [promote] rc=1
+spinel: test/reject/body_include_builtin_method_class_eval_block.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_method_instance_eval_proc.rb [default] rc=1
+spinel: test/reject/body_include_builtin_method_instance_eval_proc.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_method_instance_eval_proc.rb [promote] rc=1
+spinel: test/reject/body_include_builtin_method_instance_eval_proc.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_through_alias.rb [default] rc=1
+spinel: test/reject/body_include_builtin_through_alias.rb:4: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_builtin_through_alias.rb [promote] rc=1
+spinel: test/reject/body_include_builtin_through_alias.rb:4: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_constants_module.rb [default] rc=1
+spinel: test/reject/body_include_computed_constants_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/body_include_computed_constants_module.rb:9: warning: uninitialized constant K::X: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_constants_module.rb [promote] rc=1
+spinel: test/reject/body_include_computed_constants_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/body_include_computed_constants_module.rb:9: warning: uninitialized constant K::X: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_module.rb [default] rc=1
+spinel: test/reject/body_include_computed_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_module.rb [promote] rc=1
+spinel: test/reject/body_include_computed_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_hook_module.rb [default] rc=1
+spinel: test/reject/body_include_hook_module.rb:7: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_hook_module.rb [promote] rc=1
+spinel: test/reject/body_include_hook_module.rb:7: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/body_mixin_each_alias_element.rb [default] rc=1
 spinel: test/reject/body_mixin_each_alias_element.rb:6: a mixin of a module a block parameter holds, in a class body, is not supported unless the list is an Array literal of constants, or a constant the program writes once (the mixin is resolved at compile time)
 == test/reject/body_mixin_each_alias_element.rb [promote] rc=1
@@ -804,6 +854,18 @@ spinel: test/reject/body_mixin_each_unseen_list.rb:4: a mixin of a module a bloc
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/body_mixin_splat_unfrozen_list.rb [promote] rc=1
 spinel: test/reject/body_mixin_splat_unfrozen_list.rb:5: `include` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
+== test/reject/body_prepend_computed_module.rb [default] rc=1
+spinel: test/reject/body_prepend_computed_module.rb:4: prepend in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`prepended` or `prepend_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `prepend M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_prepend_computed_module.rb [promote] rc=1
+spinel: test/reject/body_prepend_computed_module.rb:4: prepend in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`prepended` or `prepend_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `prepend M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_prepend_hook_module.rb [default] rc=1
+spinel: test/reject/body_prepend_hook_module.rb:6: prepend in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`prepended` or `prepend_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `prepend M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/body_prepend_hook_module.rb [promote] rc=1
+spinel: test/reject/body_prepend_hook_module.rb:6: prepend in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`prepended` or `prepend_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `prepend M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/body_sg_prepend_module_undefs_own_name.rb [default] rc=1
 spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
 spinel: 1 refusal, nothing written

@@ -4069,6 +4069,7 @@ typedef struct {
                              `each` or `each_with_index` block over a literal Array of
                              Strings the call stands in directly, every word naming one
                              (SpPaths.per_word) */
+  int gem_glob;           /* the require of a plugin RubyGems finds (sp_gem_glob_pattern) */
 } SpLoadEdge;
 
 /* a require of a file's tree: its edge, the call node it
@@ -6689,6 +6690,7 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
       g->edge[e].open = 1;
       g->edge[e].pat_pre = pe.pat_pre;
       g->edge[e].pat_suf = pe.pat_suf;
+      g->edge[e].gem_glob = 1;
       return e;
     }
   }
@@ -6770,9 +6772,20 @@ static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
   w->stack[w->depth++] = node;
 }
 
+/* Does a file of the program, not builtins/, open a class or module Gem of its own? Its find_files
+   is then the program's, which may name any file: a plugin loader's require stays open. */
+static int sp_gem_own;
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
   if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
+  if (!w->builtin && (PM_NODE_TYPE(node) == PM_MODULE_NODE || PM_NODE_TYPE(node) == PM_CLASS_NODE)) {
+    const pm_node_t *cp = PM_NODE_TYPE(node) == PM_MODULE_NODE ? ((const pm_module_node_t *)node)->constant_path
+                                                               : ((const pm_class_node_t *)node)->constant_path;
+    pm_constant_id_t cn = !cp ? 0 : PM_NODE_TYPE(cp) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)cp)->name
+                        : PM_NODE_TYPE(cp) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)cp)->parent
+                          ? ((const pm_constant_path_node_t *)cp)->name : 0;
+    if (cn && sp_pm_name_is(g_parser, cn, "Gem")) sp_gem_own = 1;
+  }
   if (PM_NODE_TYPE(node) == PM_CLASS_NODE) {
     const pm_class_node_t *n = (const pm_class_node_t *)node;
     sp_site_walk_push(w, node);
@@ -7166,14 +7179,17 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
         PM_NODE_TYPE(((const pm_call_node_t *)call)->arguments->arguments.nodes[auto_load ? 1 : 0]) != PM_STRING_NODE)
       emit_str(id, "path", e->name);
     /* a set: the files it may name (prog_load_cand), or any (open) */
-    if (e->how == SP_LOAD_SET && e->open && e->pat_pre) {
+    /* (a plugin loader's: not with a Gem of the program's own, and never the entry or a builtins/ file, which
+       Gem.find_files does not answer: desugar_gem_find_files) */
+    if (e->how == SP_LOAD_SET && e->open && e->pat_pre && !(e->gem_glob && sp_gem_own)) {
       SpLoadGraph *g = g_flat_sites.g;
       free(e->cand);
       e->cand = malloc(sizeof(int) * (size_t)(g->nfile + 1));
       if (!e->cand) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
       e->ncand = 0;
       for (int f = 0; f < g->nfile; f++)
-        if (sp_req_pattern_names(e->pat_pre, e->pat_suf, g->file[f])) e->cand[e->ncand++] = f;
+        if ((!e->gem_glob || (f > 0 && !(*sp_load_flags(g, f) & SP_FILE_BUILTIN))) &&
+            sp_req_pattern_names(e->pat_pre, e->pat_suf, g->file[f])) e->cand[e->ncand++] = f;
       e->open = 0;
     }
     if (e->how == SP_LOAD_SET) {

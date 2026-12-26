@@ -19279,9 +19279,7 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
     /* (a Range subclass's first with no count is its begin, and an Enumerator one makes is sized and shown by the
        Range) */
     if (!an_builtin_root_enum_each(c, k, qn) ||
-        (blk < 0 && an_range_sub_own_each(c, k) &&
-         ((an == 0 && sp_streq(qn, "first")) || srange_blockless_enum_name(qn) || is_each_window(qn) ||
-          sp_streq(qn, "each_with_index") || sp_streq(qn, "each_entry"))) ||
+        (blk < 0 && an_range_sub_own_each(c, k) && an == 0 && sp_streq(qn, "first")) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;

@@ -21393,6 +21393,20 @@ void emit_string_line_enum(Compiler *c, int id, int recv, int argc, const int *a
 /* A blockless Enumerable walk on a boxed receiver: the Enumerator's size is the receiver's own size, so an
    instance of a class of the program that has no size answers nil (Enumerable#map and the others call
    size only where it exists). may: a class that may have one is left with the size of the walk */
+/* An Enumerator a blockless call makes on the member Array (__enum_to_a) of an object whose #each made it, held in
+   _t<te>: it shows the object, `#<Enumerator: #<K>:map>`, as CRuby's does, not the Array. The object is read again,
+   so only one no read of which runs anything (a local, an ivar, self). */
+static void emit_enum_hop_insp(Compiler *c, int recv, int te, const char *name, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *hn = recv >= 0 && nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "arguments") < 0 &&
+                   nt_ref(nt, recv, "block") < 0 ? nt_str(nt, recv, "name") : NULL;
+  int hr = hn && sp_streq(hn, "__enum_to_a") ? nt_ref(nt, recv, "receiver") : -1;
+  NodeKind hk = hr >= 0 ? nt_kind(nt, hr) : NK_NONE;
+  if (hk != NK_LocalVariableReadNode && hk != NK_InstanceVariableReadNode && hk != NK_SelfNode) return;
+  int ts = ++g_tmp;
+  buf_puts(b, "{ "); emit_root_boxed_node(c, hr, ts, " ", b);
+  buf_printf(b, "sp_enum_set_insp(_t%d, _t%d, SPL(\"%s\"), 0, sp_box_nil()); } ", te, ts, name);
+}
 static void emit_user_nosize_mark(Compiler *c, int id, int tv, int te, int may, Buf *b) {
   buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
   for (int k = 0; k < c->nclasses; k++)
@@ -21494,6 +21508,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Enumerator *_t%d = sp_poly_blockless_enum(_t%d, \"%s\", %d); _t%d->meth = SPL(\"%s\"); ",
                tv, te, tv, name, is_select_reject(name), te, name);
     emit_user_nosize_mark(c, id, tv, te, 0, b);
+    emit_enum_hop_insp(c, recv, te, name, b);
     buf_printf(b, "_t%d; })", te);
     return 1;
   }
@@ -21547,6 +21562,7 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
                  search ? "\"bsearch_index\"" : sp_streq(name, "rindex") ? "1" : "0", te, lab ? lab : name);
       /* (the member Array of an object of a class with no size: Enumerable's blockless walk has no size) */
       if (enum_over_sizeless_obj(c, id)) buf_printf(b, "_t%d->size_nil = TRUE; ", te);
+      if (!lab) emit_enum_hop_insp(c, recv, te, name, b);
       buf_printf(b, "_t%d; })", te);
       return 1;
     }

@@ -100,7 +100,7 @@ toproc_kw_no_opt: no raise
 toproc_rest_kw: no raise
 toproc_req_kw: no raise
 toproc_req_nokw: ArgumentError: missing keyword: :c
-class_value_call: NoMethodError
-class_value_toproc: NoMethodError
-class_value_poly: NoMethodError
-class_value_polyproc: NoMethodError
+class_value_call: no raise
+class_value_toproc: no raise
+class_value_poly: no raise
+class_value_polyproc: no raise

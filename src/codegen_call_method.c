@@ -1546,6 +1546,16 @@ static void emit_poly_owner_by_recv(Compiler *c, int mi, int site, const char *s
   /* (an Object's owner is the last arm's, and an arm of the same owner is left to it) */
   const char *fb = poly_owner_of("Object", sym);
   buf_puts(b, "(");
+  /* (a Class value's own class method is its class's, as emit_wrapper_cmethod_desc names it) */
+  int nk = 0;
+  const PolyCand *ks = site >= 0 ? wrapper_cmethod_classes(c, sym, &nk) : NULL;
+  for (int i = 0; i < nk; i++) {
+    int k = ks ? ks[i].cls : i, cm = cplan_cmethod_target(c, site, k, sym, CT_CAPTURE);
+    if (cm < 0) continue;
+    buf_printf(b, "(_t%d.tag == SP_TAG_CLASS && _t%d.cls_id == %d) ? ", tbr, tbr, k);
+    emit_method_owner_class(c, -1, cm, 0, b);
+    buf_puts(b, " : ");
+  }
   const char *cown = class_value_builtin_owner(c, mi, sym);
   if (cown && !(fb && sp_streq(cown, fb))) {
     buf_printf(b, "_t%d.tag == SP_TAG_CLASS ? ", tbr);

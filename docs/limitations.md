@@ -2171,7 +2171,9 @@ constant of the program. A path that starts at a constant the receiver holds
 (`Outer.const_get("Inner::MAX")`) answers it, as in CRuby. A path that names
 nothing is named whole in the message (`uninitialized constant Inner::NOPE`,
 where CRuby names it from the receiver, `Outer::Inner::NOPE`, or names the
-first segment it misses). The call needs a class or module receiver, explicit
+first segment it misses). A path that starts with `::` is read on `Object`
+(`Object.const_get("::Outer::Inner")`); on another receiver it raises
+`NameError`, `wrong constant name`. The call needs a class or module receiver, explicit
 or the implicit self of a class method or class body; in an instance method
 an instance has no `const_get`, and the call is refused where it is written.
 

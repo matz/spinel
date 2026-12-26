@@ -6401,8 +6401,15 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
     buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
   }
   buf_printf(b, "const char *_t%d = ", t);
-  if (st == TY_STRING) emit_expr(c, sym, b);
+  int top = recv >= 0 && st != TY_SYMBOL && (rk0 == CG_OBJECT || rk0 == comp_core_class(c, CORE_OBJECT));
+  if (st == TY_STRING) { if (top) buf_puts(b, "sp_const_path_top("); emit_expr(c, sym, b); if (top) buf_puts(b, ")"); }
   else if (st == TY_SYMBOL) { buf_puts(b, "sp_sym_to_s("); emit_expr(c, sym, b); buf_puts(b, ")"); }
+  /* (a path from the top, "::A::B", is one from Object; a Symbol is a name, never a path) */
+  else if (top) {
+    int tn = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = ", tn); emit_boxed(c, sym, b);
+    buf_printf(b, "; const char *_s%d = sp_poly_to_s(_t%d); _t%d.tag == SP_TAG_SYM ? _s%d : sp_const_path_top(_s%d); })", tn, tn, tn, tn, tn);
+  }
   else { buf_puts(b, "sp_poly_to_s("); emit_boxed(c, sym, b); buf_puts(b, ")"); }
   /* the arms are a flat run of `if (...) { ...; break; }` in one switch,
      not an else-if chain: thousands of candidates nest that chain as deep,

@@ -7974,9 +7974,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
   /* poly_val.each { |v| ... }: runtime-dispatch over a boxed array or hash.
      Not where the program defines the name on Array or Hash (`class Array;
      def each`): the walk never reaches that method, and the dispatch picks
-     it or the builtin by the value's class. */
+     it or the builtin by the value's class. Nor where it defines #each on Range: a boxed Range walks it. */
   if (row && (row->flags & ITF_POLY_EACH_WALK) &&
-      rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0) {
+      rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0 &&
+      !(is_each_name(name) && an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0)) {
     /* each/each_pair walk the elements (sp_poly_each_elem renders a hash
        entry as a boxed [k, v] pair); each_value/each_key bind one half of
        that pair (the receiver is a hash when these names dispatch);

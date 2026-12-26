@@ -5914,7 +5914,8 @@ static void emit_iter_recv(Compiler *c, int k, int mi, int tv, Buf *b) {
   /* a method of Object reached from outside the class's own chain */
   const char *dn = c->classes[c->scopes[mi].class_id].c_name;
   if (sp_streq(dn, "Object")) cn = dn;
-  if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric"))
+  /* (and a method that takes its self boxed: a reopened Range's, where Range has a subclass, repr_self_boxed) */
+  if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric") || repr_self_boxed(c, mi))
     buf_printf(b, "_t%d", tv);
   /* (a method of a class laid out by value takes its self as the struct) */
   else if (repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ)

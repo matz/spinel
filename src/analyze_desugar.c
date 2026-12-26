@@ -11815,6 +11815,34 @@ static int arm_after_args(Compiler *c, int args, int arm) {
   free(pre);
   return arm;
 }
+/* Is builtin bn a class with instances that the dispatch of a Class value's `new` does not build
+   (sp_builtin_class_new, sp_class_value_new_fallback): File, Dir, IO, a socket's? */
+static int cvb_new_undispatched(const char *bn) {
+  static const char *const built[] = {
+    "Array", "BasicObject", "Class", "ConditionVariable", "Enumerator", "Fiber", "Hash", "Module", "Mutex", "Object",
+    "Proc", "Queue", "Random", "Range", "Regexp", "SizedQueue", "String", "Struct", "Thread", "Time", NULL };
+  return builtin_cmethod_known(bn, "new") && strncmp(bn, "Thread::", 8) != 0 && !str_in(bn, built) && !is_exc_name(bn);
+}
+/* Does native class k (a package's native_struct: StringIO, StringScanner) take an arm of cvb_split for call id's
+   `new`? No dispatch of a value has one: the binding converts the arguments as they are written. */
+static int cvb_native_takes(Compiler *c, int id, const ClsSet *rs, int k) {
+  const ClassInfo *ki = &c->classes[k];
+  /* (a class below one, unless its initialize is the program's, which the dispatch runs) */
+  if (!ki->is_native_class && (ki->nsub_root <= 0 || call_target(c, id, k, "initialize", CT_METHODS, NULL) >= 0)) return 0;
+  if (!ki->name || ki->is_singleton_of || !comp_class_may_be_value(c, k)) return 0;
+  if (rs && !rs->bc && k < c->cls_fact_ncls && !cls_set_has(rs, k + c->cls_fact_ncls)) return 0;
+  return call_target(c, id, k, "new", CT_CMETHOD, NULL) < 0;
+}
+static int cvb_native_value(Compiler *c) {
+  for (int k = 0; k < c->nclasses; k++) if (c->classes[k].is_native_class && comp_class_may_be_value(c, k)) return 1;
+  return 0;
+}
+/* Is recv `self.class`, which names the program's class the call stands in or one below it? */
+static int cvb_self_class(const NodeTable *nt, int recv) {
+  int r = nt_kind(nt, recv) == NK_CallNode ? nt_ref(nt, recv, "receiver") : -1;
+  return nt_kind(nt, recv) == NK_CallNode && (r < 0 || nt_kind(nt, r) == NK_SelfNode) &&
+         sp_streq(nt_str(nt, recv, "name"), "class");
+}
 static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int nb) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver");
@@ -11857,6 +11885,11 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   /* (a program class has the class method too: its dispatch is the last arm, past the builtin the value may hold) */
   int beside = cls_typed && !carg && !reflect && !prv && !is_new_name(nm) && !is_time_ctor_name(nm) &&
                isalpha((unsigned char)nm[0]) && cvb_program_cmethod(c, recv, nm);
+  /* (`new` on a Class value: an arm for each builtin the dispatch does not build, which is the last arm; not where the
+     call is known to build one class, `Struct.new(:a).new(1)`, whose object an arm would box, nor on `self.class`) */
+  int makes = cls_typed && !carg && !reflect && is_new_name(nm) && nt_ref(nt, id, "block") < 0 && !cvb_self_class(nt, recv) &&
+              infer_type(c, id) == TY_POLY;
+  beside |= makes;
   if (rty != TY_POLY && !(cls_typed && (carg || reflect || tryc || prv || beside || (cvb_class_unanswered(c, nm) && !is_time_ctor_name(nm))))) return 0;
   /* not a keyword hash with a `**h` on a boxed value: that one the boxed dispatch already counts as the run time's
      arguments; plain pairs (`k.new(capacity: 4)`) go to each arm as written, as on the constant */
@@ -11884,6 +11917,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
   for (int i = 0; i < nb; i++) {
     const BuiltinClass *row = builtin_class_at(bval[i]);
     const char *bn = row ? row->name : NULL;
+    if (makes && bn && !cvb_new_undispatched(bn)) continue;
     /* not Kernel.gets or Kernel.readline where none of Kernel's is compiled
        (one with a separator or a limit never is): the arm refused the
        program for an IO's gets */
@@ -11933,7 +11967,9 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      each subclass at each one only grew the C and joined the maker's value to what the index answers) */
   if (rs0 && sp_streq(nm, "[]") && cvb_set_any_class(c, rs0)) rs0 = NULL;
   for (int k = 0; rs0 && !reflect && k < c->nclasses; k++) nsub += cvb_builtin_sub_takes(c, id, rs0, k, nm);
-  if (na == 0 && ((!reflect && !nsub && !tryc) || cvb_bam_block(nt, id))) { free(arms); free(armk); return 0; }
+  int nnat = 0, native = is_new_name(nm) && !reflect && !splat && nt_ref(nt, id, "block") < 0 && nt_int(nt, id, "cvb_split", 0) != 2;
+  for (int k = 0; native && k < c->nclasses; k++) nnat += cvb_native_takes(c, id, rs0, k);
+  if (na == 0 && ((!reflect && !nsub && !nnat && !tryc) || cvb_bam_block(nt, id))) { free(arms); free(armk); return 0; }
   int nbarm = na;
   /* nor a value whose class set lists no builtin Class object (`bc`), nor
      the Class object of a builtin an arm names that the program reopens:
@@ -11950,7 +11986,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
          c->nclasses past it) */
       held = k >= 0 && k < c->cls_fact_ncls && cls_set_has(rs, k + c->cls_fact_ncls);
     }
-    if (!held && !reflect && !nsub && !tryc) { free(arms); free(armk); return 0; }
+    if (!held && !reflect && !nsub && !nnat && !tryc) { free(arms); free(armk); return 0; }
     if (!held) na = nbarm = time_arm = 0;
   }
   /* (a literal block with parameters goes to one arm: every copy's parameters are the locals of the scope around,
@@ -11995,15 +12031,15 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     }
     armk[at] = -2;
   }
-  if (na == 0 && !nsub && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
+  if (na == 0 && !nsub && !nnat && !(was_cls_split && const_own && !cvb_name_written(nt, nm))) {
     if (was_cls_split) nt_node_set_int(nt, id, "cvb_split", 1);
     free(arms); free(armk); return 0;
   }
   int ntime0 = na;
   /* a Time subclass is no program class with the maker either, nor one below another builtin
      (cvb_builtin_sub_takes): carry its class id on the synthetic read */
-  for (int k = 0; (time_arm || nsub) && k < c->nclasses; k++) {
-    int sub = nsub && cvb_builtin_sub_takes(c, id, rs0, k, nm);
+  for (int k = 0; (time_arm || nsub || nnat) && k < c->nclasses; k++) {
+    int sub = (nsub && cvb_builtin_sub_takes(c, id, rs0, k, nm)) || (nnat && cvb_native_takes(c, id, rs0, k));
     if (!sub && (!time_arm || !comp_ary_is_time(c, k) || !c->classes[k].name || sp_streq(c->classes[k].name, "Time"))) continue;
     if (!sub && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0) continue;
     if (na >= cap) {
@@ -12356,7 +12392,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     signed char pm_may[PMCAP];
     memset(pm_nm, 0, sizeof pm_nm);
     const char *bnames[CORE_N];
-    int nb = -1;
+    int nb = -1, native = cvb_native_value(c);
     cvb_cache.ncalls = 0;
     cvb_cache.ncvr = 0;
     cvb_cache.ndef = 0;
@@ -12397,7 +12433,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
           for (int bi = 0; !may && bi < nb; bi++)
             may = bnames[bi] && (cvb_builtin_takes(bnames[bi], nm) || cvb_class_value_cmethod(c, bnames[bi], nm));
         }
-        if (!may) may = sp_streq(nm, "try_convert");
+        if (!may) may = sp_streq(nm, "try_convert") || (native && is_new_name(nm));
         if (empty_slot >= 0) {
           pm_nm[empty_slot] = nm;
           pm_may[empty_slot] = (signed char)may;
@@ -12450,7 +12486,7 @@ int desugar_class_value_builtin_cmethod(Compiler *c) {
     if (rty != TY_POLY && rty != TY_CLASS) continue;
     if (sp == 2 && rty != TY_POLY) continue;
     int cnb = sp == 2 ? 0 : nb;
-    if (cnb == 0 && !cvb_reflect_name(nm, 0) && !cvb_try_convert_value(c, id, nm)) {
+    if (cnb == 0 && !cvb_reflect_name(nm, 0) && !(sp != 2 && is_new_name(nm)) && !cvb_try_convert_value(c, id, nm)) {
       int argc; const int *argv = nt_call_args(nt, id, &argc);
       if (!cvb_const_own(nt, nm, argc, argv, rty == TY_POLY)) continue;
     }

@@ -7980,10 +7980,595 @@ static int emit_pm_array_cache(Compiler *c, TyKind pt, const int *conds, int cn,
   return t;
 }
 
+typedef struct {
+  int arm_t, reject_arm, poly_class_guard, live_subject;
+  TyKind arm_pt;
+  Buf qual_buf, find_subject;
+  char qual_ref[24];
+  const char *qual;
+} PmArm;
+
+static int pm_hash_key_mismatches(const NodeTable *nt, int key, TyKind hkt) {
+  NodeKind k = nt_kind(nt, key);
+  return (k == NK_SymbolNode && hkt == TY_STRING) ||
+         (k == NK_StringNode && (hkt == TY_SYMBOL || hkt == TY_INT)) ||
+         (k == NK_IntegerNode && (hkt == TY_STRING || hkt == TY_SYMBOL));
+}
+
+static void emit_pm_arm_stmts(Compiler *c, int stmts, TyKind rt, int res_oint,
+                              int value_cr, int tail, int lbl, Buf *b, int indent) {
+  if (value_cr >= 0) emit_pm_body_value(c, stmts, rt, res_oint, value_cr, b, indent);
+  else if (tail) emit_stmts_tail(c, stmts, b, indent);
+  else emit_stmts(c, stmts, b, indent);
+  if (lbl >= 0) { emit_indent(b, indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
+}
+
+/* Synthesize inline Struct/Data #deconstruct (PolyArray) or #deconstruct_keys (SymPolyHash). */
+static void emit_pm_struct_inline_deconstruct(Compiler *c, TyKind pt, int t, int is_hash,
+                                              int indent, PmArm *arm, Buf *b) {
+  ClassInfo *sc = &c->classes[ty_object_class(pt)];
+  int isv = sc->is_value_type;
+  arm->arm_t = ++g_tmp;
+  emit_indent(b, indent + 1);
+  buf_printf(b, "sp_%s *_t%d = ", is_hash ? "SymPolyHash" : "PolyArray", arm->arm_t);
+  emit_obj_deconstruct_open(c, pt, TY_UNKNOWN, t, b);
+  buf_printf(b, "sp_%s_new()", is_hash ? "SymPolyHash" : "PolyArray");
+  emit_obj_deconstruct_close(c, pt, TY_UNKNOWN, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d);\n", arm->arm_t);
+  if (obj_subject_nilable(c, pt) || g_pm_qual) {
+    arm->live_subject = t;
+    emit_indent(b, indent + 1);
+    if (g_pm_qual) buf_printf(b, "if (%s) {\n", g_pm_qual);
+    else buf_printf(b, "if (_t%d) {\n", t);
+  }
+  for (int i = 0; i < sc->nmembers; i++) {
+    char fb[300];
+    if (isv) snprintf(fb, sizeof fb, "(_t%d).iv_%s", t, iv_c(sc->ivars[i] + 1));
+    else     snprintf(fb, sizeof fb, "((sp_%s *)_t%d)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
+    emit_indent(b, indent + 1 + (arm->live_subject >= 0));
+    if (is_hash) {
+      buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm->arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
+      emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
+    } else {
+      buf_printf(b, "sp_PolyArray_push(_t%d, ", arm->arm_t);
+      char opfx[300];
+      if (isv) snprintf(opfx, sizeof opfx, "(_t%d).", t);
+      else     snprintf(opfx, sizeof opfx, "((sp_%s *)_t%d)->", sc->c_name, t);
+      emit_member_boxed_text(c, sc, i, opfx, fb, b);
+    }
+    buf_puts(b, ");\n");
+  }
+  if (arm->live_subject >= 0) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
+  arm->arm_pt = is_hash ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
+}
+
+/* Materialize any qualifier guard and deconstructed subject for an `in` arm. */
+static void emit_pm_deconstruct_subject(Compiler *c, PmCx *px, int pat, NodeKind pk,
+                                        int t, TyKind pt, int array_cache, int indent,
+                                        PmArm *arm, Buf *b) {
+  const NodeTable *nt = c->nt;
+  g_pm_qual = NULL;
+  if ((ty_is_object(pt) || pt == TY_MATCHDATA || pt == TY_TIME) &&
+      (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
+    int qn = nt_ref(nt, pat, "constant");
+    if (qn >= 0 && emit_pm_cond(c, px, qn, t, pt, &arm->qual_buf) && arm->qual_buf.p) {
+      if (sp_streq(arm->qual_buf.p, "1")) { free(arm->qual_buf.p); arm->qual_buf.p = NULL; }
+      else {
+        snprintf(arm->qual_ref, sizeof arm->qual_ref, "_t%d", ++g_tmp);
+        emit_indent(b, indent + 1);
+        buf_printf(b, "sp_bool %s = (%s);\n", arm->qual_ref, arm->qual_buf.p);
+        g_pm_qual = arm->qual_ref;
+      }
+    }
+  }
+  if (pt == TY_MATCHDATA && pk == NK_HashPatternNode) {
+    char md[24]; snprintf(md, sizeof md, "_t%d", t);
+    arm->arm_t = emit_md_deconstruct_keys(b, indent + 1, md);
+    arm->arm_pt = TY_SYM_POLY_HASH;
+    arm->live_subject = t;
+  } else if (pt == TY_TIME && pk == NK_HashPatternNode) {
+    arm->arm_t = ++g_tmp;
+    emit_indent(b, indent + 1);
+    emit_root_ptrf(b, "sp_SymPolyHash", arm->arm_t, "\n", "sp_time_deconstruct_all(_t%d)", t);
+    arm->arm_pt = TY_SYM_POLY_HASH;
+  } else if (pt == TY_MATCHDATA && pk == NK_ArrayPatternNode) {
+    arm->arm_t = ++g_tmp;
+    emit_indent(b, indent + 1);
+    emit_root_ptrf(b, "sp_PolyArray", arm->arm_t, "\n", "sp_MatchData_captures(_t%d)", t);
+    arm->arm_pt = TY_POLY_ARRAY;
+    arm->live_subject = t;
+  } else if (ty_is_object(pt) && pk == NK_ArrayPatternNode) {
+    int ddef = -1;
+    int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
+    if (dm >= 0) {
+      TyKind drt = pm_array_type(c, dm);
+      arm->arm_t = array_cache >= 0 ? array_cache : ++g_tmp;
+      emit_indent(b, indent + 1);
+      if (array_cache >= 0) {
+        buf_printf(b, "if (!_pm_array_ready%d && ", array_cache);
+        if (g_pm_qual) buf_printf(b, "(%s)", g_pm_qual);
+        else emit_obj_live(c, pt, t, b);
+        buf_puts(b, ") { ");
+      } else { emit_ctype(c, drt, b); buf_puts(b, " "); }
+      buf_printf(b, "_t%d = ", arm->arm_t);
+      if (array_cache < 0) emit_obj_deconstruct_open(c, pt, drt, t, b);
+      emit_pm_array_call(c, pt, t, dm, ddef, b);
+      if (array_cache < 0) emit_obj_deconstruct_close(c, pt, drt, b);
+      if (array_cache >= 0) buf_printf(b, "; _pm_array_ready%d = 1; }\n", array_cache);
+      else {
+        buf_puts(b, ";\n");
+        if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm->arm_t, b); buf_puts(b, "\n"); }
+      }
+      arm->arm_pt = drt;
+      if (obj_deconstruct_guarded(c, pt, drt)) arm->live_subject = t;
+    } else if (c->classes[ty_object_class(pt)].is_struct) {
+      emit_pm_struct_inline_deconstruct(c, pt, t, 0, indent, arm, b);
+    }
+  } else if (ty_is_object(pt) && pk == NK_HashPatternNode) {
+    int isv = c->classes[ty_object_class(pt)].is_value_type;
+    int ddef = -1;
+    int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
+    if (dm >= 0) {
+      Buf dkc = {0};
+      int ok = emit_pm_typed_keys_call(c, pat, dm, ddef, t, isv, &dkc);
+      TyKind rrt = ok ? (TyKind)c->scopes[dm].ret : TY_SYM_POLY_HASH;
+      int boxed = ok && repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY;
+      TyKind drt = boxed ? TY_POLY : ty_is_hash(rrt) ? rrt : TY_SYM_POLY_HASH;
+      int not_hash = !ty_is_hash(rrt) && rrt != TY_POLY && rrt != TY_UNKNOWN &&
+                     repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY;
+      if (not_hash) rrt = TY_UNKNOWN;
+      arm->arm_t = ++g_tmp;
+      emit_indent(b, indent + 1); emit_ctype(c, drt, b);
+      buf_printf(b, " _t%d = ", arm->arm_t);
+      int live = pm_live_open(c, ty_object_class(pt), "deconstruct_keys", drt == TY_POLY ? "sp_box_nil()" : "NULL", b);
+      emit_obj_deconstruct_open(c, pt, drt, t, b);
+      if (not_hash)
+        buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
+                   dkc.p, c_type_name(drt));
+      else if (boxed) buf_printf(b, "sp_pm_check_deconstruct_keys(%s)", dkc.p);
+      else buf_puts(b, dkc.p);
+      free(dkc.p);
+      emit_obj_deconstruct_close(c, pt, drt, b);
+      if (live) buf_puts(b, ")");
+      buf_puts(b, ";\n");
+      if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm->arm_t, b); buf_puts(b, "\n"); }
+      if (!not_hash) {
+        PmCheck kept = pm_check_tmp_new(c, px, pat, PM_SAVE_SHAPE);
+        if (kept.array) {
+          char dn[24]; snprintf(dn, sizeof dn, "_t%d", arm->arm_t);
+          Buf bx = {0};
+          if (drt == TY_POLY) buf_puts(&bx, dn);
+          else emit_boxed_text(c, drt, dn, &bx);
+          emit_indent(b, indent + 1);
+          if (drt == TY_POLY) buf_printf(b, "_t%d = %s;\n", kept.array, bx.p);
+          else buf_printf(b, "if (_t%d) _t%d = %s;\n", arm->arm_t, kept.array, bx.p ? bx.p : "sp_box_nil()");
+          free(bx.p);
+        }
+      }
+      arm->arm_pt = drt;
+      if (obj_deconstruct_guarded(c, pt, drt)) arm->live_subject = t;
+    } else if (c->classes[ty_object_class(pt)].is_struct) {
+      emit_pm_struct_inline_deconstruct(c, pt, t, 1, indent, arm, b);
+    }
+  } else if (pt == TY_POLY && (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
+    int cnode = nt_ref(nt, pat, "constant");
+    int ccid = -1;
+    if (cnode >= 0 && nt_type(nt, cnode) && nt_is_const_ref_kind(nt_kind(nt, cnode))) {
+      const char *ccn = nt_str(nt, cnode, "name");
+      if (ccn) ccid = const_node_class_index(c, cnode);
+    }
+    if (ccid >= 0 && c->classes[ccid].is_struct) {
+      ClassInfo *sc = &c->classes[ccid];
+      char subj[24]; snprintf(subj, sizeof subj, "_t%d", t);
+      arm->poly_class_guard = ++g_tmp;
+      emit_indent(b, indent + 1);
+      buf_printf(b, "int _t%d = (", arm->poly_class_guard);
+      Buf gb = {0};
+      if (!emit_poly_class_when(c, cnode, subj, &gb)) buf_puts(&gb, "0");
+      buf_puts(b, gb.p ? gb.p : "0"); free(gb.p);
+      buf_puts(b, ");\n");
+      int is_hash = pk == NK_HashPatternNode;
+      arm->arm_t = ++g_tmp;
+      emit_indent(b, indent + 1);
+      if (is_hash) emit_root_new(b, "sp_SymPolyHash", arm->arm_t, "\n");
+      else         emit_root_new(b, "sp_PolyArray", arm->arm_t, "\n");
+      emit_indent(b, indent + 1);
+      buf_printf(b, "if (_t%d) {\n", arm->poly_class_guard);
+      for (int i = 0; i < sc->nmembers; i++) {
+        char fb[320];
+        snprintf(fb, sizeof fb, "((sp_%s *)_t%d.v.p)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
+        emit_indent(b, indent + 2);
+        if (is_hash) buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm->arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
+        else         buf_printf(b, "sp_PolyArray_push(_t%d, ", arm->arm_t);
+        emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
+        buf_puts(b, ");\n");
+      }
+      emit_indent(b, indent + 1); buf_puts(b, "}\n");
+      arm->arm_pt = is_hash ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
+    }
+  }
+  if (pk == NK_ArrayPatternNode && !ty_is_array(arm->arm_pt) && arm->arm_pt != TY_POLY)
+    arm->reject_arm = 1;
+  arm->qual = g_pm_qual;
+  g_pm_qual = NULL;
+  if (arm->qual && arm->live_subject < 0) arm->live_subject = t;
+}
+
+/* Compute the match condition for a HashPatternNode into a bool temp and write its name to cond_buf. */
+static void emit_pm_hash_cond(Compiler *c, PmCx *px, int pat, int pred, int t, TyKind pt,
+                              const PmArm *arm, int indent, Buf *b, Buf *cond_buf) {
+  const NodeTable *nt = c->nt;
+  int hcond = ++g_tmp;
+  const char *hn = ty_is_hash(arm->arm_pt) ? ty_hash_cname(arm->arm_pt) : NULL;
+  Buf hq = {0};
+  int hqn = hn && arm->arm_t == t && arm->arm_pt == pt ? nt_ref(nt, pat, "constant") : -1;
+  if (hqn >= 0 && !emit_pm_cond_subj(c, px, hqn, t, pt, pred, &hq)) hqn = -1;
+  emit_indent(b, indent + 1);
+  if (hn) buf_printf(b, "int _t%d = (_t%d != NULL)%s%s%s;\n", hcond, arm->arm_t,
+                     hqn >= 0 || arm->qual ? " && (" : "", hqn >= 0 ? (hq.p ? hq.p : "1") : arm->qual ? arm->qual : "",
+                     hqn >= 0 || arm->qual ? ")" : "");
+  else    buf_printf(b, "int _t%d = 0;\n", hcond);
+  if (hn) {
+    TyKind hvt = ty_hash_val(arm->arm_pt);
+    TyKind hkt = ty_hash_key(arm->arm_pt);
+    int en = 0;
+    const int *elms = nt_arr(nt, pat, "elements", &en);
+    for (int i = 0; i < en; i++) {
+      if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
+      int key = nt_ref(nt, elms[i], "key");
+      int vpat = nt_ref(nt, elms[i], "value");
+      if (key < 0) continue;
+      if (pm_hash_key_mismatches(nt, key, hkt)) {
+        emit_indent(b, indent + 1);
+        buf_printf(b, "_t%d = 0;\n", hcond);
+        continue;
+      }
+      emit_indent(b, indent + 1);
+      buf_printf(b, "_t%d = _t%d && sp_%sHash_has_key(_t%d, ", hcond, hcond, hn, arm->arm_t);
+      emit_hash_key(c, key, hkt, b); buf_puts(b, ");\n");
+      int vchk = vpat;
+      int early = vchk >= 0 && pm_early_name(c, vchk) != NULL;
+      if (!early && vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
+        vchk = nt_ref(nt, vchk, "value");
+      if (vchk >= 0 && nt_type(nt, vchk) &&
+          (early || (nt_kind(nt, vchk) != NK_LocalVariableTargetNode &&
+                     nt_kind(nt, vchk) != NK_ImplicitNode))) {
+        int vtmp = ++g_tmp;
+        emit_indent(b, indent + 1);
+        emit_ctype(c, hvt, b);
+        buf_printf(b, " _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, arm->arm_t);
+        emit_hash_key(c, key, hkt, b); buf_puts(b, ");\n");
+        Buf vcb = {0};
+        if (!emit_pm_cond(c, px, vchk, vtmp, hvt, &vcb)) unsupported(c, vchk, "hash-pattern value sub-form");
+        emit_indent(b, indent + 1);
+        buf_printf(b, "_t%d = _t%d && (%s);\n", hcond, hcond, vcb.p ? vcb.p : "1");
+        free(vcb.p);
+      }
+    }
+  } else if (arm->arm_pt == TY_POLY) {
+    char es[24]; snprintf(es, sizeof es, "_t%d", arm->arm_t);
+    Buf pc = {0};
+    emit_pm_hash_cond_poly(c, px, pat, es, arm->arm_t != t, &pc);
+    emit_indent(b, indent + 1);
+    buf_printf(b, "_t%d = (%s);\n", hcond, pc.p ? pc.p : "0");
+    free(pc.p);
+  }
+  if (hn && hash_pat_closed(nt, pat)) {
+    int en2 = 0, listed = 0;
+    const int *elms2 = nt_arr(nt, pat, "elements", &en2);
+    for (int i = 0; i < en2; i++)
+      if (nt_kind(nt, elms2[i]) == NK_AssocNode) listed++;
+    emit_indent(b, indent + 1);
+    buf_printf(b, "_t%d = _t%d && (_t%d->len == %dLL);\n", hcond, hcond, arm->arm_t, listed);
+  }
+  free(hq.p);
+  buf_printf(cond_buf, "_t%d", hcond);
+}
+
+/* Bind all hash-pattern value targets, nested container sub-patterns, and `**rest`. */
+static void emit_pm_bind_hash_arm(Compiler *c, PmCx *px, int id, int pat,
+                                  const PmArm *arm, int body_indent, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *hn = ty_is_hash(arm->arm_pt) ? ty_hash_cname(arm->arm_pt) : NULL;
+  Scope *hsc = comp_scope_of(c, id);
+  if (!hn) {
+    if (arm->arm_pt == TY_POLY) {
+      char es[24]; snprintf(es, sizeof es, "_t%d", arm->arm_t);
+      emit_pm_bind_hash_poly(c, px, pat, es, body_indent, b, hsc);
+    }
+    return;
+  }
+  TyKind hvt = ty_hash_val(arm->arm_pt);
+  TyKind hkt = ty_hash_key(arm->arm_pt);
+  int en = 0;
+  const int *elms = nt_arr(nt, pat, "elements", &en);
+  for (int i = 0; i < en; i++) {
+    if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
+    int key = nt_ref(nt, elms[i], "key");
+    int vpat = nt_ref(nt, elms[i], "value");
+    if (key < 0) continue;
+    for (int vp = vpat, one = 1; one || vp >= 0; one = 0,
+         vp = hvt != TY_POLY && vp >= 0 && nt_kind(nt, vp) == NK_CapturePatternNode &&
+              pm_target_name(nt, nt_ref(nt, vp, "value")) ? nt_ref(nt, vp, "value") : -1) {
+      const char *lnm = NULL;
+      int vsub = -1;
+      if (vp < 0 || nt_kind(nt, vp) == NK_ImplicitNode) {
+        if (nt_kind(nt, key) == NK_SymbolNode) lnm = nt_str(nt, key, "value");
+      } else if (nt_kind(nt, vp) == NK_LocalVariableTargetNode) {
+        lnm = nt_str(nt, vp, "name");
+      } else if (nt_kind(nt, vp) == NK_CapturePatternNode) {
+        int tgt = nt_ref(nt, vp, "target");
+        if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
+          lnm = nt_str(nt, tgt, "name");
+        vsub = nt_ref(nt, vp, "value");
+      } else vsub = vp;
+      if (vsub >= 0 && hvt == TY_POLY && nt_type(nt, vsub) &&
+          (nt_kind(nt, vsub) == NK_HashPatternNode || nt_kind(nt, vsub) == NK_ArrayPatternNode ||
+           nt_kind(nt, vsub) == NK_FindPatternNode || nt_kind(nt, vsub) == NK_CapturePatternNode ||
+           nt_kind(nt, vsub) == NK_LocalVariableTargetNode)) {
+        Buf vg = {0};
+        buf_printf(&vg, "sp_%sHash_get(_t%d, ", hn, arm->arm_t);
+        emit_hash_key(c, key, hkt, &vg); buf_puts(&vg, ")");
+        emit_indent(b, body_indent); buf_puts(b, "{\n");
+        emit_pm_bind_pattern(c, px, vsub, vg.p, body_indent + 1, b, hsc);
+        emit_indent(b, body_indent); buf_puts(b, "}\n");
+        free(vg.p);
+      }
+      if (!lnm || pm_hash_key_mismatches(nt, key, hkt)) continue;
+      LocalVar *hlv = hsc ? scope_local(hsc, lnm) : NULL;
+      TyKind ltype = hlv ? hlv->type : TY_UNKNOWN;
+      if (hvt == TY_POLY && !ty_is_untyped(ltype)) {
+        int vtmp = ++g_tmp;
+        emit_indent(b, body_indent); buf_puts(b, "{\n");
+        emit_indent(b, body_indent + 1);
+        buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, arm->arm_t);
+        emit_hash_key(c, key, hkt, b); buf_puts(b, ");\n");
+        char vn[24]; snprintf(vn, sizeof vn, "_t%d", vtmp);
+        emit_pm_typed_assign(c, hsc, lnm, vn, b, body_indent + 1);
+        emit_indent(b, body_indent); buf_puts(b, "}\n");
+      } else {
+        emit_indent(b, body_indent);
+        pm_bind_lhs(c, id, lnm, b); buf_printf(b, "sp_%sHash_get(_t%d, ", hn, arm->arm_t);
+        emit_hash_key(c, key, hkt, b); buf_puts(b, ");\n");
+      }
+    }
+  }
+  int hp_rest = nt_ref(nt, pat, "rest");
+  if (hp_rest >= 0 && nt_kind(nt, hp_rest) == NK_AssocSplatNode) {
+    int rin = nt_ref(nt, hp_rest, "value");
+    const char *rnm = (rin >= 0 && nt_kind(nt, rin) == NK_LocalVariableTargetNode) ? nt_str(nt, rin, "name") : NULL;
+    if (rnm) {
+      int tr = ++g_tmp, ti2 = ++g_tmp, tk2 = ++g_tmp;
+      emit_indent(b, body_indent);
+      buf_printf(b, "{ sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", hn, tr, hn, tr);
+      emit_indent(b, body_indent + 1);
+      buf_printf(b, "for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {\n", ti2, ti2, arm->arm_t, ti2);
+      emit_indent(b, body_indent + 2);
+      emit_ctype(c, hkt, b);
+      if (arm->arm_pt == TY_POLY_POLY_HASH)
+        buf_printf(b, " _t%d = _t%d->keys[_t%d->order[_t%d]];\n", tk2, arm->arm_t, arm->arm_t, ti2);
+      else
+        buf_printf(b, " _t%d = _t%d->order[_t%d];\n", tk2, arm->arm_t, ti2);
+      for (int i = 0; i < en; i++) {
+        if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
+        int key = nt_ref(nt, elms[i], "key");
+        if (key < 0 || pm_hash_key_mismatches(nt, key, hkt)) continue;
+        emit_indent(b, body_indent + 2);
+        if (hkt == TY_POLY) { buf_printf(b, "if (sp_poly_eq(_t%d, ", tk2); emit_boxed(c, key, b); }
+        else if (hkt == TY_STRING) { buf_printf(b, "if (_t%d && strcmp(_t%d, ", tk2, tk2); emit_expr(c, key, b); buf_puts(b, ") == 0"); }
+        else { buf_printf(b, "if (_t%d == (", tk2); emit_expr(c, key, b); }
+        buf_puts(b, ")) continue;\n");
+      }
+      emit_indent(b, body_indent + 2);
+      emit_elem_entry(b, 1, arm->arm_pt, hn, "set", "");
+      buf_printf(b, "(_t%d, _t%d, sp_%sHash_get%s(_t%d, _t%d));\n", tr, tk2, hn, typed_elem_store_sfx(arm->arm_pt), arm->arm_t, tk2);
+      emit_indent(b, body_indent + 1); buf_puts(b, "}\n");
+      emit_indent(b, body_indent + 1);
+      LocalVar *rlv2 = hsc ? scope_local(hsc, rnm) : NULL;
+      if (rlv2 && rlv2->type == TY_POLY) {
+        char rv[24]; snprintf(rv, sizeof rv, "_t%d", tr);
+        Buf bx = {0};
+        emit_boxed_text(c, arm->arm_pt, rv, &bx);
+        pm_bind_lhs(c, id, rnm, b); buf_printf(b, "%s;\n", bx.p ? bx.p : rv);
+        free(bx.p);
+      } else { pm_bind_lhs(c, id, rnm, b); buf_printf(b, "_t%d;\n", tr); }
+      emit_indent(b, body_indent); buf_puts(b, "}\n");
+    }
+  }
+}
+
+/* Bind all ArrayPatternNode requireds, `*rest`, and posts targets. */
+static void emit_pm_bind_array_arm(Compiler *c, PmCx *px, int id, int array_pat,
+                                   const PmArm *arm, int body_indent, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *k = (ty_is_array(arm->arm_pt) && arm->arm_pt != TY_POLY_ARRAY) ? array_kind(arm->arm_pt) : NULL;
+  if (!k) {
+    char te[48];
+    if (arm->arm_pt == TY_POLY_ARRAY) snprintf(te, sizeof te, "sp_box_poly_array(_t%d)", arm->arm_t);
+    else                              snprintf(te, sizeof te, "_t%d", arm->arm_t);
+    emit_pm_bind_poly(c, px, array_pat, te, arm->arm_pt != TY_POLY_ARRAY, body_indent, b, comp_scope_of(c, id));
+    return;
+  }
+  TyKind arr_t = arm->arm_pt;
+  int apn = 0, npost = 0;
+  const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
+  int rest_nid = nt_ref(nt, array_pat, "rest");
+  const int *posts = nt_arr(nt, array_pat, "posts", &npost);
+  for (int i = 0; i < apn; i++) {
+    for (int el = reqs[i]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+      const char *lnm = pm_target_name(nt, el);
+      if (!lnm) break;
+      emit_indent(b, body_indent);
+      pm_bind_lhs(c, id, lnm, b);
+      LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
+      char gx[64]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, %dLL", arm->arm_t, i);
+      emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
+      buf_puts(b, ";\n");
+    }
+  }
+  if (rest_nid >= 0 && nt_kind(nt, rest_nid) == NK_SplatNode) {
+    int inner = nt_ref(nt, rest_nid, "expression");
+    if (inner >= 0 && nt_kind(nt, inner) == NK_LocalVariableTargetNode) {
+      const char *rnm = nt_str(nt, inner, "name");
+      if (rnm) {
+        LocalVar *rlv = scope_local(comp_scope_of(c, id), rnm);
+        char sx[96];
+        snprintf(sx, sizeof sx, "sp_%sArray_slice(_t%d, %dLL, _t%d->len - %dLL)",
+                 k, arm->arm_t, apn, arm->arm_t, apn + npost);
+        emit_indent(b, body_indent);
+        pm_bind_lhs(c, id, rnm, b);
+        if (rlv && rlv->type == TY_POLY && !sp_streq(k, "Poly")) emit_boxed_src_h(c, arr_t, 0, sx, b);
+        else buf_puts(b, sx);
+        buf_puts(b, ";\n");
+      }
+    }
+  }
+  for (int j = 0; j < npost; j++) {
+    for (int el = posts[j]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
+      const char *lnm = pm_target_name(nt, el);
+      if (!lnm) break;
+      emit_indent(b, body_indent);
+      pm_bind_lhs(c, id, lnm, b);
+      LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
+      char gx[80]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, _t%d->len - %lldLL", arm->arm_t, arm->arm_t, (long long)(npost - j));
+      emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
+      buf_puts(b, ";\n");
+    }
+  }
+}
+
+/* Emit a single `in` arm of a `case/in` statement. */
+static void emit_pm_arm(Compiler *c, PmCx *px, int id, int pred, int cond_node,
+                        int t, int th, TyKind pt, int array_cache,
+                        TyKind rt, int res_oint, int value_cr, int tail, int lbl,
+                        int indent, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, cond_node) != NK_InNode) return;
+  int pat = nt_ref(nt, cond_node, "pattern");
+  int stmts = nt_ref(nt, cond_node, "statements");
+  if (pat < 0 || nt_kind(nt, pat) == NK_NONE) return;
+  int arm_guard = -1, arm_guard_negate = 0;
+  pat = pm_unwrap_guard(nt, pat, &arm_guard, &arm_guard_negate);
+  NodeKind pk = nt_kind(nt, pat);
+  int caps = pat;
+  while (pk == NK_CapturePatternNode) {
+    pat = nt_ref(nt, pat, "value");
+    pk = nt_kind(nt, pat);
+  }
+  if (pk == NK_NONE) return;
+
+  emit_indent(b, indent); buf_puts(b, "{\n");
+  PmArm arm = { .arm_t = t, .poly_class_guard = -1, .live_subject = -1, .arm_pt = pt };
+  emit_pm_deconstruct_subject(c, px, pat, pk, t, pt, array_cache, indent, &arm, b);
+
+  Buf cond_buf = {0};
+  int has_cond;
+  if (pk == NK_FindPatternNode) {
+    if (ty_is_array(pt) || pt == TY_POLY || ty_is_object(pt)) {
+      char src[24]; snprintf(src, sizeof src, "_t%d", t);
+      if (pt == TY_POLY) buf_puts(&arm.find_subject, src);
+      else emit_boxed_text(c, pt, src, &arm.find_subject);
+      emit_pm_find_cond_poly(c, px, pat, arm.find_subject.p, pt == TY_POLY ? array_cache : -1, &cond_buf);
+    } else buf_puts(&cond_buf, "0");
+    has_cond = 1;
+  } else if (pk == NK_HashPatternNode) {
+    emit_pm_hash_cond(c, px, pat, pred, t, pt, &arm, indent, b, &cond_buf);
+    has_cond = 1;
+  } else if (arm.reject_arm) {
+    buf_puts(&cond_buf, "0");
+    has_cond = 1;
+  } else if (case_in_lambda_param(c, pat) >= 0 && pm_lambda_binds(c, pat, arm.arm_t, arm.arm_pt)) {
+    int sso = g_case_scrut_oint;
+    if (g_pm_sentinel_t == arm.arm_t) g_case_scrut_oint = arm.arm_t;
+    has_cond = emit_when_lambda_inline(c, pat, arm.arm_t, arm.arm_t == t && arm.arm_pt == pt ? th : -1, arm.arm_pt,
+                                       arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
+    g_case_scrut_oint = sso;
+  } else {
+    Buf *saved_sink = g_pm_hash_sink;
+    int saved_sink_indent = g_pm_hash_sink_indent;
+    g_pm_hash_sink = b;
+    g_pm_hash_sink_indent = indent + 1;
+    has_cond = emit_pm_cond_subj(c, px, pat, arm.arm_t, arm.arm_pt,
+                                 arm.arm_t == t && arm.arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
+    g_pm_hash_sink = saved_sink;
+    g_pm_hash_sink_indent = saved_sink_indent;
+  }
+  if (pk == NK_IfNode) has_cond = 0;
+
+  int body_indent = indent + 1;
+  if (arm.poly_class_guard >= 0) {
+    emit_indent(b, indent + 1);
+    if (has_cond) buf_printf(b, "if (_t%d && (%s)) {\n", arm.poly_class_guard, cond_buf.p ? cond_buf.p : "1");
+    else buf_printf(b, "if (_t%d) {\n", arm.poly_class_guard);
+    body_indent = indent + 2;
+  } else if (arm.live_subject >= 0) {
+    emit_indent(b, indent + 1);
+    char lv[32]; snprintf(lv, sizeof lv, "_t%d != NULL", arm.live_subject);
+    const char *pre = arm.qual ? arm.qual : lv;
+    if (has_cond) buf_printf(b, "if ((%s) && (%s)) {\n", pre, cond_buf.p ? cond_buf.p : "1");
+    else buf_printf(b, "if (%s) {\n", pre);
+    body_indent = indent + 2;
+  } else if (has_cond) {
+    emit_indent(b, indent + 1);
+    buf_printf(b, "if (%s) {\n", cond_buf.p ? cond_buf.p : "1");
+    body_indent = indent + 2;
+  }
+  free(cond_buf.p);
+  free(arm.qual_buf.p);
+
+  int guard = arm_guard;
+  int array_pat = -1;
+  for (int cp = caps; cp >= 0 && nt_kind(nt, cp) == NK_CapturePatternNode; cp = nt_ref(nt, cp, "value")) {
+    int tgt = nt_ref(nt, cp, "target");
+    if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
+      emit_pattern_bind(c, id, pred, nt_str(nt, tgt, "name"), pt, t, body_indent, b);
+  }
+  if (pk == NK_LocalVariableTargetNode) {
+    emit_pattern_bind(c, id, pred, nt_str(nt, pat, "name"), pt, t, body_indent, b);
+  } else if (pk == NK_IfNode) {
+    guard = nt_ref(nt, pat, "predicate");
+    int bs = nt_ref(nt, pat, "statements");
+    if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) {
+      int bn = 0;
+      const int *body = nt_arr(nt, bs, "body", &bn);
+      for (int k = 0; k < bn; k++)
+        if (nt_kind(nt, body[k]) == NK_LocalVariableTargetNode)
+          emit_pattern_bind(c, id, pred, nt_str(nt, body[k], "name"), pt, t, body_indent, b);
+    }
+  } else if (pk == NK_ArrayPatternNode) {
+    array_pat = pat;
+  } else if (pk == NK_HashPatternNode) {
+    emit_pm_bind_hash_arm(c, px, id, pat, &arm, body_indent, b);
+  }
+  if (!arm.reject_arm && array_pat >= 0)
+    emit_pm_bind_array_arm(c, px, id, array_pat, &arm, body_indent, b);
+  if (arm.find_subject.p) {
+    emit_pm_bind_find_poly(c, px, pat, arm.find_subject.p, body_indent, b, comp_scope_of(c, id));
+    free(arm.find_subject.p);
+  }
+
+  if (guard >= 0) {
+    Buf gpre = {0}, gcond = {0};
+    CgPre sv_pre = cg_pre_enter(&gpre, body_indent);
+    emit_cond(c, guard, &gcond);
+    cg_pre_leave(sv_pre);
+    if (gpre.p) buf_puts(b, gpre.p);
+    emit_indent(b, body_indent); buf_puts(b, arm_guard_negate ? "if (!(" : "if (");
+    buf_puts(b, gcond.p ? gcond.p : "0");
+    buf_puts(b, arm_guard_negate ? ")) {\n" : ") {\n");
+    free(gpre.p); free(gcond.p);
+    emit_pm_arm_stmts(c, stmts, rt, res_oint, value_cr, tail, lbl, b, body_indent + 1);
+    emit_indent(b, body_indent); buf_puts(b, "}\n");
+  } else {
+    emit_pm_arm_stmts(c, stmts, rt, res_oint, value_cr, tail, lbl, b, body_indent);
+  }
+  if (has_cond) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
+  emit_indent(b, indent); buf_puts(b, "}\n");
+}
+
 void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int value_cr) {
   const NodeTable *nt = c->nt;
-  /* its pattern checks' temps (pm_check_tmp_new), declared ahead of it; they end with it */
-  Buf decl; memset(&decl, 0, sizeof decl);
+  Buf decl = {0};
   size_t at = b->len;
   int pred = nt_ref(nt, id, "predicate");
   int cn = 0;
@@ -7993,40 +8578,26 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
   int res_oint = value_cr >= 0 && cond_res_oint(c, id, rt);
   PmCx pmx = { .elem_ty = TY_UNKNOWN, .stmt = b, .decl = &decl, .indent = indent }, *px = &pmx;
 
-  int t = ++g_tmp;
-  int lbl = ++g_tmp;
-  int th = -1;
+  int t = ++g_tmp, lbl = ++g_tmp, th = -1;
   Repr pr = repr_of(c, pred);
-  /* (a subject held as nil, a literal or a value typed nil -- an ivar
-     nothing sets, a method answering nil -- has no C storage of its own:
-     it is held boxed, as an unknown one is; `void _tN` did not build) */
   TyKind pt = pred < 0 || pr.kind == RK_NONE || pr.kind == RK_BOXED || pr.as_ty == TY_NIL ? TY_POLY : pr.as_ty;
-  /* Evaluate the scrutinee first so its own prelude is flushed to g_pre before
-     the `_tN =` initializer. In value position b IS g_pre, so emitting the
-     scrutinee inline would splice its prelude into the middle of this line. */
-  /* an Integer or Float subject that can be nil: its oint `_oN` beside the
-     value `_tN`, which the arms testing nil, a class or a range ask */
   if (case_subject_boxes_sentinel(c, pred, pt)) {
-    Buf ob; memset(&ob, 0, sizeof ob);
-    emit_oint_expr(c, pred, pt, &ob);   /* its prelude lands ahead of this line */
+    Buf ob = {0};
+    emit_oint_expr(c, pred, pt, &ob);
     emit_indent(b, indent);
     buf_printf(b, "%s _o%d = %s; %s _t%d = _o%d.v;\n", oint_ctype(pt), t, ob.p ? ob.p : oint_nil(pt), c_type_name(pt), t, t);
     free(ob.p);
-  }
-  else {
-  if (else_clause < 0) th = pm_subject_handle(c, pred, pt, indent, b);
-  Buf sb; memset(&sb, 0, sizeof sb);
-  if (pred >= 0) sb = expr_buf(c, pred);
-  emit_indent(b, indent); emit_ctype(c, pt, b);
-  buf_printf(b, " _t%d = ", t);
-  if (pred >= 0 && !store_fits(c, store_value_kind(c, pred), pt)) {
-    /* the subject is rendered already; a value of another C type than the
-       temp (an empty `[]` the temp holds boxed) converts into it */
-    emit_coerce_text(c, pred, store_value_kind(c, pred), pt, CO_HOLD, sb.p ? sb.p : "", "a case/in subject", b);
-  }
-  else buf_puts(b, sb.p ? sb.p : default_value_from_compiler(c, pt));
-  free(sb.p);
-  buf_puts(b, ";\n");
+  } else {
+    if (else_clause < 0) th = pm_subject_handle(c, pred, pt, indent, b);
+    Buf sb = {0};
+    if (pred >= 0) sb = expr_buf(c, pred);
+    emit_indent(b, indent); emit_ctype(c, pt, b);
+    buf_printf(b, " _t%d = ", t);
+    if (pred >= 0 && !store_fits(c, store_value_kind(c, pred), pt))
+      emit_coerce_text(c, pred, store_value_kind(c, pred), pt, CO_HOLD, sb.p ? sb.p : "", "a case/in subject", b);
+    else buf_puts(b, sb.p ? sb.p : default_value_from_compiler(c, pt));
+    free(sb.p);
+    buf_puts(b, ";\n");
   }
   if (needs_root(pt)) {
     emit_indent(b, indent);
@@ -8039,770 +8610,18 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
   px->array_subject = t;
   px->array_cache = array_cache;
 
-  for (int w = 0; w < cn; w++) {
-    NodeKind ck = nt_kind(nt, conds[w]);
-    if (ck != NK_InNode) continue;
-    int pat = nt_ref(nt, conds[w], "pattern");
-    int stmts = nt_ref(nt, conds[w], "statements");
-    if (pat < 0) continue;
-    NodeKind pk = nt_kind(nt, pat);
-    if (pk == NK_NONE) continue;
-
-    /* `in PATTERN if GUARD` (or `unless GUARD`) is parsed as an If/UnlessNode
-       wrapping the real pattern. Unwrap it so the pattern flows through the
-       normal match/bind logic, and apply the guard after the bindings are in
-       scope (a guard can reference them). */
-    int arm_guard = -1, arm_guard_negate = 0;
-    pat = pm_unwrap_guard(nt, pat, &arm_guard, &arm_guard_negate);
-    pk = nt_kind(nt, pat);
-    /* `P => a => b` matches as P alone; the names are bound once it has */
-    int caps = pat;
-    while (pk == NK_CapturePatternNode) {
-      pat = nt_ref(nt, pat, "value");
-      pk = nt_kind(nt, pat);
-    }
-    if (pk == NK_NONE) continue;
-
-    emit_indent(b, indent); buf_puts(b, "{\n");
-
-    /* A hash pattern against a MatchData scrutinee matches via
-       MatchData#deconstruct_keys: materialize the named captures into a
-       symbol-keyed hash, then run the ordinary hash-pattern match/bind against
-       it. arm_t/arm_pt shadow the scrutinee for just this arm. */
-    int arm_t = t;
-    TyKind arm_pt = pt;
-    int reject_arm = 0;
-    int poly_class_guard = -1;   /* `_tN` bool: the poly subject is the pattern's class */
-    int live_subject = -1;       /* `_tN` object pointer a deconstruct below read: NULL is nil */
-    /* `in Sub(x:)` / `in Sub[a, b]` on an object subject: the class first,
-       decided as a bare `in Sub` is. The deconstruct then only runs, and the
-       arm only matches, where it holds; a class the subject can never be
-       fails the arm. The qualifier was dropped, and a Shape matched
-       `in Sub(x:)` whenever its fields did. */
-    Buf qual_buf = {NULL, 0, 0};
-    char qual_ref[24];
-    g_pm_qual = NULL;
-    if ((ty_is_object(pt) || pt == TY_MATCHDATA || pt == TY_TIME) &&
-        (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
-      int qn = nt_ref(nt, pat, "constant");
-      if (qn >= 0 && emit_pm_cond(c, px, qn, t, pt, &qual_buf) && qual_buf.p) {
-        if (sp_streq(qual_buf.p, "1")) { free(qual_buf.p); qual_buf.p = NULL; }
-        else {
-          /* The class test can run Ruby code. Both guards use this attempt's answer. */
-          snprintf(qual_ref, sizeof qual_ref, "_t%d", ++g_tmp);
-          emit_indent(b, indent + 1);
-          buf_printf(b, "sp_bool %s = (%s);\n", qual_ref, qual_buf.p);
-          g_pm_qual = qual_ref;
-        }
-      }
-    }
-    if (pt == TY_MATCHDATA && pk == NK_HashPatternNode) {
-      char md[24]; snprintf(md, sizeof md, "_t%d", t);
-      arm_t = emit_md_deconstruct_keys(b, indent + 1, md);
-      arm_pt = TY_SYM_POLY_HASH;
-      live_subject = t;   /* a no-match MatchData is NULL: nil, which no pattern deconstructs */
-    }
-    /* a hash pattern asks a Time for #deconstruct_keys: its fields (#3702) */
-    else if (pt == TY_TIME && pk == NK_HashPatternNode) {
-      arm_t = ++g_tmp;
-      emit_indent(b, indent + 1);
-      emit_root_ptrf(b, "sp_SymPolyHash", arm_t, "\n", "sp_time_deconstruct_all(_t%d)", t);
-      arm_pt = TY_SYM_POLY_HASH;
-    }
-    /* an array pattern asks a MatchData for #deconstruct: its captures (#3675) */
-    else if (pt == TY_MATCHDATA && pk == NK_ArrayPatternNode) {
-      arm_t = ++g_tmp;
-      emit_indent(b, indent + 1);
-      emit_root_ptrf(b, "sp_PolyArray", arm_t, "\n", "sp_MatchData_captures(_t%d)", t);
-      arm_pt = TY_POLY_ARRAY;
-      live_subject = t;   /* ...and nil has no captures: the arm asks for the subject first */
-    }
-    /* A user object scrutinee is asked to deconstruct itself: #deconstruct for an
-       array pattern, #deconstruct_keys for a hash pattern. Materialize the result
-       into a temp and match/bind against that (mirrors the MatchData path). A
-       value-type object is passed to #deconstruct by value; a heap object by
-       pointer. */
-    else if (ty_is_object(pt) && pk == NK_ArrayPatternNode) {
-      int isv = c->classes[ty_object_class(pt)].is_value_type;
-      int ddef = -1;
-      int dm = comp_deconstruct_method(c, pat, ty_object_class(pt), &ddef);
-      if (dm >= 0) {
-        TyKind drt = pm_array_type(c, dm);
-        arm_t = array_cache >= 0 ? array_cache : ++g_tmp;
-        emit_indent(b, indent + 1);
-        if (array_cache >= 0) {
-          /* the guard the call's own open/close would write (the class
-             qualifier, else a live subject), written once for the fill */
-          buf_printf(b, "if (!_pm_array_ready%d && ", array_cache);
-          if (g_pm_qual) buf_printf(b, "(%s)", g_pm_qual);
-          else emit_obj_live(c, pt, t, b);
-          buf_puts(b, ") { ");
-        }
-        else { emit_ctype(c, drt, b); buf_puts(b, " "); }
-        buf_printf(b, "_t%d = ", arm_t);
-        /* (guarded on the Array it is read as: a boxed answer is checked into drt) */
-        if (array_cache < 0) emit_obj_deconstruct_open(c, pt, drt, t, b);
-        emit_pm_array_call(c, pt, t, dm, ddef, b);
-        if (array_cache < 0) emit_obj_deconstruct_close(c, pt, drt, b);
-        if (array_cache >= 0) buf_printf(b, "; _pm_array_ready%d = 1; }\n", array_cache);
-        else {
-          buf_puts(b, ";\n");
-          if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm_t, b); buf_puts(b, "\n"); }
-        }
-        arm_pt = drt;
-        if (obj_deconstruct_guarded(c, pt, drt)) live_subject = t;
-      }
-      else if (c->classes[ty_object_class(pt)].is_struct) {
-        /* Struct/Data classes have no explicit #deconstruct method, but pattern
-           matching still requires one. Synthesize it inline: the members boxed
-           into a PolyArray, in declaration order (same shape as Struct#to_a). */
-        ClassInfo *sc = &c->classes[ty_object_class(pt)];
-        arm_t = ++g_tmp;
-        emit_indent(b, indent + 1);
-        buf_printf(b, "sp_PolyArray *_t%d = ", arm_t);
-        emit_obj_deconstruct_open(c, pt, TY_UNKNOWN, t, b);
-        buf_puts(b, "sp_PolyArray_new()");
-        emit_obj_deconstruct_close(c, pt, TY_UNKNOWN, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d);\n", arm_t);
-        if (obj_subject_nilable(c, pt) || g_pm_qual) {
-          live_subject = t;
-          emit_indent(b, indent + 1);
-          if (g_pm_qual) buf_printf(b, "if (%s) {\n", g_pm_qual);
-          else buf_printf(b, "if (_t%d) {\n", t);
-        }
-        for (int i = 0; i < sc->nmembers; i++) {
-          char fb[300];
-          if (isv) snprintf(fb, sizeof fb, "(_t%d).iv_%s", t, iv_c(sc->ivars[i] + 1));
-          else     snprintf(fb, sizeof fb, "((sp_%s *)_t%d)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
-          emit_indent(b, indent + 1 + (live_subject >= 0));
-          buf_printf(b, "sp_PolyArray_push(_t%d, ", arm_t);
-          /* a member with a nil bit boxes as nil when the bit is set */
-          char opfx[300];
-          if (isv) snprintf(opfx, sizeof opfx, "(_t%d).", t); else snprintf(opfx, sizeof opfx, "((sp_%s *)_t%d)->", sc->c_name, t);
-          emit_member_boxed_text(c, sc, i, opfx, fb, b);
-          buf_puts(b, ");\n");
-        }
-        if (live_subject >= 0) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
-        arm_pt = TY_POLY_ARRAY;
-      }
-    }
-    else if (ty_is_object(pt) && pk == NK_HashPatternNode) {
-      int isv = c->classes[ty_object_class(pt)].is_value_type;
-      int ddef = -1;
-      int dm = comp_deconstruct_keys_method(c, pat, ty_object_class(pt), &ddef);
-      if (dm >= 0) {
-        Buf dkc = {0};
-        int ok = emit_pm_typed_keys_call(c, pat, dm, ddef, t, isv, &dkc);
-        TyKind rrt = ok ? (TyKind)c->scopes[dm].ret : TY_SYM_POLY_HASH;
-        int boxed = ok && repr_of_ret(c, &c->scopes[dm]).as_ty == TY_POLY;
-        TyKind drt = boxed ? TY_POLY : ty_is_hash(rrt) ? rrt : TY_SYM_POLY_HASH;
-        /* a #deconstruct_keys that answers no Hash at all (a String, an
-           Integer, nil): CRuby's TypeError once it has answered */
-        int not_hash = !ty_is_hash(rrt) && rrt != TY_POLY && rrt != TY_UNKNOWN &&
-                       repr_of_ret(c, &c->scopes[dm]).as_ty != TY_POLY;
-        if (not_hash) rrt = TY_UNKNOWN;   /* (guarded as a container answer is) */
-        arm_t = ++g_tmp;
-        emit_indent(b, indent + 1); emit_ctype(c, drt, b);
-        buf_printf(b, " _t%d = ", arm_t);
-        int live = pm_live_open(c, ty_object_class(pt), "deconstruct_keys", drt == TY_POLY ? "sp_box_nil()" : "NULL", b);
-        emit_obj_deconstruct_open(c, pt, drt, t, b);
-        if (not_hash)
-          buf_printf(b, "({ (void)(%s); sp_raise_cls(\"TypeError\", \"deconstruct_keys must return Hash\"); (%s)0; })",
-                     dkc.p, c_type_name(drt));
-        else if (boxed) buf_printf(b, "sp_pm_check_deconstruct_keys(%s)", dkc.p);
-        else buf_puts(b, dkc.p);
-        free(dkc.p);
-        emit_obj_deconstruct_close(c, pt, drt, b);
-        if (live) buf_puts(b, ")");
-        buf_puts(b, ";\n");
-        if (needs_root(drt)) { emit_indent(b, indent + 1); emit_gc_root_tmp(c, drt, arm_t, b); buf_puts(b, "\n"); }
-        /* the answer, boxed, kept for a failed match's message walk, which
-           names the key it lacks from it without calling #deconstruct_keys
-           again (NoMatchingPatternKeyError) */
-        if (!not_hash) {
-          PmCheck kept = pm_check_tmp_new(c, px, pat, PM_SAVE_SHAPE);
-          if (kept.array) {
-            char dn[24]; snprintf(dn, sizeof dn, "_t%d", arm_t);
-            Buf bx = {0};
-            if (drt == TY_POLY) buf_puts(&bx, dn);
-            else emit_boxed_text(c, drt, dn, &bx);
-            emit_indent(b, indent + 1);
-            if (drt == TY_POLY) buf_printf(b, "_t%d = %s;\n", kept.array, bx.p);
-            else buf_printf(b, "if (_t%d) _t%d = %s;\n", arm_t, kept.array, bx.p ? bx.p : "sp_box_nil()");
-            free(bx.p);
-          }
-        }
-        arm_pt = drt;
-        if (obj_deconstruct_guarded(c, pt, drt)) live_subject = t;
-      }
-      else if (c->classes[ty_object_class(pt)].is_struct) {
-        /* Struct/Data #deconstruct_keys synthesized inline: members keyed by
-           their symbol names into a SymPolyHash (same shape as Struct#to_h). */
-        ClassInfo *sc = &c->classes[ty_object_class(pt)];
-        arm_t = ++g_tmp;
-        emit_indent(b, indent + 1);
-        buf_printf(b, "sp_SymPolyHash *_t%d = ", arm_t);
-        emit_obj_deconstruct_open(c, pt, TY_UNKNOWN, t, b);
-        buf_puts(b, "sp_SymPolyHash_new()");
-        emit_obj_deconstruct_close(c, pt, TY_UNKNOWN, b);
-        buf_printf(b, "; SP_GC_ROOT(_t%d);\n", arm_t);
-        if (obj_subject_nilable(c, pt) || g_pm_qual) {
-          live_subject = t;
-          emit_indent(b, indent + 1);
-          if (g_pm_qual) buf_printf(b, "if (%s) {\n", g_pm_qual);
-          else buf_printf(b, "if (_t%d) {\n", t);
-        }
-        for (int i = 0; i < sc->nmembers; i++) {
-          char fb[300];
-          if (isv) snprintf(fb, sizeof fb, "(_t%d).iv_%s", t, iv_c(sc->ivars[i] + 1));
-          else     snprintf(fb, sizeof fb, "((sp_%s *)_t%d)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
-          emit_indent(b, indent + 1 + (live_subject >= 0));
-          buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
-          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
-          buf_puts(b, ");\n");
-        }
-        if (live_subject >= 0) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
-        arm_pt = TY_SYM_POLY_HASH;
-      }
-    }
-    /* A poly subject with a class-qualified pattern (`A[x]` / `User[name:]`,
-       common when a case subject unifies several Struct/Data classes): check
-       the runtime class, then deconstruct AS that class. Without this the
-       constant is dropped and the arm is compiled as a bare array/hash pattern
-       -- an is-Array check that a Struct instance never satisfies (#3179/#3180). */
-    else if (pt == TY_POLY &&
-             (pk == NK_ArrayPatternNode || pk == NK_HashPatternNode)) {
-      int cnode = nt_ref(nt, pat, "constant");
-      int ccid = -1;
-      if (cnode >= 0 && nt_type(nt, cnode) &&
-          (nt_is_const_ref_kind(nt_kind(nt, cnode)))) {
-        const char *ccn = nt_str(nt, cnode, "name");
-        if (ccn) ccid = const_node_class_index(c, cnode);   /* (an alias's class too) */
-      }
-      if (ccid >= 0 && c->classes[ccid].is_struct) {
-        ClassInfo *sc = &c->classes[ccid];
-        char subj[24]; snprintf(subj, sizeof subj, "_t%d", t);
-        poly_class_guard = ++g_tmp;
-        emit_indent(b, indent + 1);
-        buf_printf(b, "int _t%d = (", poly_class_guard);
-        Buf gb; memset(&gb, 0, sizeof gb);
-        if (!emit_poly_class_when(c, cnode, subj, &gb)) buf_puts(&gb, "0");
-        buf_puts(b, gb.p ? gb.p : "0"); free(gb.p);
-        buf_puts(b, ");\n");
-        int is_hash = pk == NK_HashPatternNode;
-        arm_t = ++g_tmp;
-        emit_indent(b, indent + 1);
-        if (is_hash) emit_root_new(b, "sp_SymPolyHash", arm_t, "\n");
-        else         emit_root_new(b, "sp_PolyArray", arm_t, "\n");
-        emit_indent(b, indent + 1);
-        buf_printf(b, "if (_t%d) {\n", poly_class_guard);
-        for (int i = 0; i < sc->nmembers; i++) {
-          char fb[320];
-          snprintf(fb, sizeof fb, "((sp_%s *)_t%d.v.p)->iv_%s", sc->c_name, t, iv_c(sc->ivars[i] + 1));
-          emit_indent(b, indent + 2);
-          if (is_hash) buf_printf(b, "sp_SymPolyHash_set(_t%d, (sp_sym)%d, ", arm_t, comp_sym_intern(c, sc->ivars[i] + 1));
-          else         buf_printf(b, "sp_PolyArray_push(_t%d, ", arm_t);
-          emit_boxed_repr(c, repr_storage(c, sc->ivar_types[i]), fb, b);
-          buf_puts(b, ");\n");
-        }
-        emit_indent(b, indent + 1); buf_puts(b, "}\n");
-        arm_pt = is_hash ? TY_SYM_POLY_HASH : TY_POLY_ARRAY;
-      }
-    }
-    /* An array pattern needs an array scrutinee. After the deconstruct dispatch
-       above, arm_pt is an array type when #deconstruct matched; otherwise a
-       non-array, non-poly scrutinee (a value-type object, an object without
-       #deconstruct, or a scalar) can never match -- fail the arm closed rather
-       than emit `->len` / array accessors on a non-array pointer. (A hash
-       pattern already fails closed below via a null hash cname.) */
-    if (pk == NK_ArrayPatternNode && !ty_is_array(arm_pt) && arm_pt != TY_POLY)
-      reject_arm = 1;
-
-    /* the qualifier guards this arm's own deconstruct only: a nested object
-       pattern below asks its own class */
-    const char *qual = g_pm_qual;
-    g_pm_qual = NULL;
-    if (qual && live_subject < 0) live_subject = t;
-
-    /* --- compute match condition --- */
-    Buf cond_buf = {NULL, 0, 0};
-    int has_cond;
-    Buf find_subject = {0};
-    if (pk == NK_FindPatternNode) {
-      if (ty_is_array(pt) || pt == TY_POLY || ty_is_object(pt)) {
-        char src[24]; snprintf(src, sizeof src, "_t%d", t);
-        if (pt == TY_POLY) buf_puts(&find_subject, src);
-        else emit_boxed_text(c, pt, src, &find_subject);
-        emit_pm_find_cond_poly(c, px, pat, find_subject.p, pt == TY_POLY ? array_cache : -1, &cond_buf);
-      }
-      else buf_puts(&cond_buf, "0");
-      has_cond = 1;
-    }
-    else if (pk == NK_HashPatternNode) {
-      /* hash pattern `in {k: subpat, ...}`: matches when the scrutinee is a hash
-         that has every key and each value matches its sub-pattern. Compute the
-         result into a bool temp (like the find pattern), then bind below. */
-      int hcond = ++g_tmp;
-      const char *hn = ty_is_hash(arm_pt) ? ty_hash_cname(arm_pt) : NULL;
-      /* `in Const[k: ...]` over the Hash subject itself: the constant is
-         asked about it first (a projection's class was asked above: qual) */
-      Buf hq = {0};
-      int hqn = hn && arm_t == t && arm_pt == pt ? nt_ref(nt, pat, "constant") : -1;
-      if (hqn >= 0 && !emit_pm_cond_subj(c, px, hqn, t, pt, pred, &hq)) hqn = -1;
-      emit_indent(b, indent + 1);
-      /* the lookups below read the hash: a NULL one (a nil subject's
-         deconstruct temp) holds no key */
-      if (hn) buf_printf(b, "int _t%d = (_t%d != NULL)%s%s%s;\n", hcond, arm_t,
-                         hqn >= 0 || qual ? " && (" : "", hqn >= 0 ? (hq.p ? hq.p : "1") : qual ? qual : "",
-                         hqn >= 0 || qual ? ")" : "");
-      else    buf_printf(b, "int _t%d = 0;\n", hcond);
-      if (hn) {
-        TyKind hvt = ty_hash_val(arm_pt);
-        int en = 0;
-        const int *elms = nt_arr(nt, pat, "elements", &en);
-        for (int i = 0; i < en; i++) {
-          if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
-          int key = nt_ref(nt, elms[i], "key");
-          int vpat = nt_ref(nt, elms[i], "value");
-          if (key < 0) continue;
-          /* a symbol pattern key can never be present in a string-keyed hash
-             (and vice versa): the arm statically fails, and emitting the
-             lookup would type-clash in C. */
-          {
-            NodeKind kty2_k = nt_kind(nt, key);
-            TyKind hkt2 = ty_hash_key(arm_pt);
-            int mism = (kty2_k == NK_SymbolNode && (hkt2 == TY_STRING)) ||
-                       (kty2_k == NK_StringNode && (hkt2 == TY_SYMBOL || hkt2 == TY_INT)) ||
-                       (kty2_k == NK_IntegerNode && (hkt2 == TY_STRING || hkt2 == TY_SYMBOL));
-            if (mism) {
-              emit_indent(b, indent + 1);
-              buf_printf(b, "_t%d = 0;\n", hcond);
-              continue;
-            }
-          }
-          emit_indent(b, indent + 1);
-          buf_printf(b, "_t%d = _t%d && sp_%sHash_has_key(_t%d, ", hcond, hcond, hn, arm_t);
-          emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
-          /* value sub-pattern: `k: 0`, `k: Class`, `k: 1 | 2`, `k: PAT => v`,
-             a nested container pattern... -- fetch the value and recurse into
-             the general matcher. A bare LV target is a pure binding (bound
-             below), so only presence gates it. */
-          int vchk = vpat;
-          int early = vchk >= 0 && pm_early_name(c, vchk) != NULL;
-          if (!early && vchk >= 0 && nt_kind(nt, vchk) == NK_CapturePatternNode)
-            vchk = nt_ref(nt, vchk, "value");
-          if (vchk >= 0 && nt_type(nt, vchk) &&
-              (early || (nt_kind(nt, vchk) != NK_LocalVariableTargetNode &&
-                         nt_kind(nt, vchk) != NK_ImplicitNode))) {
-            int vtmp = ++g_tmp;
-            emit_indent(b, indent + 1);
-            emit_ctype(c, hvt, b);
-            buf_printf(b, " _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, arm_t);
-            emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
-            Buf vcb = {NULL, 0, 0};
-            int hv = emit_pm_cond(c, px, vchk, vtmp, hvt, &vcb);
-            if (!hv) unsupported(c, vchk, "hash-pattern value sub-form");
-            emit_indent(b, indent + 1);
-            buf_printf(b, "_t%d = _t%d && (%s);\n", hcond, hcond,
-                       vcb.p ? vcb.p : "1");
-            free(vcb.p);
-          }
-        }
-      }
-      else if (arm_pt == TY_POLY) {
-        /* poly scrutinee: match at runtime via the boxed-value hash walk (it
-           checks the tag is a hash, every key is present, and each value
-           sub-pattern matches) instead of failing closed on a null cname. */
-        char es[24]; snprintf(es, sizeof es, "_t%d", arm_t);
-        Buf pc = {NULL, 0, 0};
-        emit_pm_hash_cond_poly(c, px, pat, es, arm_t != t, &pc);
-        emit_indent(b, indent + 1);
-        buf_printf(b, "_t%d = (%s);\n", hcond, pc.p ? pc.p : "0");
-        free(pc.p);
-      }
-      /* `**nil`, or no pattern keys at all: no keys beyond the listed ones */
-      if (hn && hash_pat_closed(nt, pat)) {
-        int en2 = 0, listed = 0;
-        const int *elms2 = nt_arr(nt, pat, "elements", &en2);
-        for (int i = 0; i < en2; i++)
-          if (nt_kind(nt, elms2[i]) == NK_AssocNode) listed++;
-        emit_indent(b, indent + 1);
-        buf_printf(b, "_t%d = _t%d && (_t%d->len == %dLL);\n", hcond, hcond, arm_t, listed);
-      }
-      free(hq.p);
-      buf_printf(&cond_buf, "_t%d", hcond);
-      has_cond = 1;
-    }
-    else if (reject_arm) {
-      buf_puts(&cond_buf, "0");
-      has_cond = 1;
-    }
-    else if (case_in_lambda_param(c, pat) >= 0 && pm_lambda_binds(c, pat, arm_t, arm_pt)) {
-      /* `in ->(x) { ... }`: Proc#=== calls the lambda with the subject, inlined
-         as a `when` lambda is; a subject that can be nil hands on its oint */
-      int sso = g_case_scrut_oint;
-      if (g_pm_sentinel_t == arm_t) g_case_scrut_oint = arm_t;
-      has_cond = emit_when_lambda_inline(c, pat, arm_t, arm_t == t && arm_pt == pt ? th : -1, arm_pt,
-                                         arm_t == t && arm_pt == pt ? pred : PM_SUBJ_FRESH, &cond_buf);
-      g_case_scrut_oint = sso;
-    }
-    else {
-      /* A hash pattern reached here (e.g. inside an alternation `{a:} | {b:}`)
-         emits statement-form helpers that reference the subject `_t`; route
-         them into this arm's block, after the subject, not the g_pre prologue
-         (#3185). */
-      Buf *saved_sink = g_pm_hash_sink;
-      int saved_sink_indent = g_pm_hash_sink_indent;
-      g_pm_hash_sink = b;
-      g_pm_hash_sink_indent = indent + 1;
-      has_cond = emit_pm_cond_subj(c, px, pat, arm_t, arm_pt, arm_t == t && arm_pt == pt ? pred : PM_SUBJ_FRESH,
-                                   &cond_buf);
-      g_pm_hash_sink = saved_sink;
-      g_pm_hash_sink_indent = saved_sink_indent;
-    }
-    /* For IfNode the pattern is always a binding (LV), guard is separate */
-    if (pk == NK_IfNode) has_cond = 0;
-
-    int body_indent = indent + 1;
-    if (poly_class_guard >= 0) {
-      /* the deconstruct above only populated arm_t when the runtime class
-         matched: the arm matches only when the guard AND the element/value
-         pattern hold (#3179/#3180). */
-      emit_indent(b, indent + 1);
-      if (has_cond) buf_printf(b, "if (_t%d && (%s)) {\n", poly_class_guard, cond_buf.p ? cond_buf.p : "1");
-      else buf_printf(b, "if (_t%d) {\n", poly_class_guard);
-      body_indent = indent + 2;
-    }
-    else if (live_subject >= 0) {
-      /* the deconstruct above made the temp NULL for a nil subject: the
-         array walk boxes that NULL before it looks at it, so the arm asks
-         for the subject first (the hash walk starts from the temp itself,
-         so there the prefix repeats what it already knows) */
-      emit_indent(b, indent + 1);
-      char lv[32]; snprintf(lv, sizeof lv, "_t%d != NULL", live_subject);
-      const char *pre = qual ? qual : lv;
-      if (has_cond) buf_printf(b, "if ((%s) && (%s)) {\n", pre, cond_buf.p ? cond_buf.p : "1");
-      else buf_printf(b, "if (%s) {\n", pre);
-      body_indent = indent + 2;
-    }
-    else if (has_cond) {
-      emit_indent(b, indent + 1);
-      buf_printf(b, "if (%s) {\n", cond_buf.p ? cond_buf.p : "1");
-      body_indent = indent + 2;
-    }
-    free(cond_buf.p);
-    free(qual_buf.p);
-
-    /* --- bindings --- */
-    int guard = arm_guard;
-    int array_pat = -1;
-
-    for (int cp = caps; cp >= 0 && nt_kind(nt, cp) == NK_CapturePatternNode; cp = nt_ref(nt, cp, "value")) {
-      int tgt = nt_ref(nt, cp, "target");
-      if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
-        emit_pattern_bind(c, id, pred, nt_str(nt, tgt, "name"), pt, t, body_indent, b);
-    }
-
-    if (pk == NK_LocalVariableTargetNode) {
-      const char *lnm = nt_str(nt, pat, "name");
-      emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
-    }
-    else if (pk == NK_IfNode) {
-      guard = nt_ref(nt, pat, "predicate");
-      int bs = nt_ref(nt, pat, "statements");
-      if (bs >= 0 && nt_kind(nt, bs) == NK_StatementsNode) {
-        int bn = 0;
-        const int *body = nt_arr(nt, bs, "body", &bn);
-        for (int k = 0; k < bn; k++) {
-          NodeKind bk = nt_kind(nt, body[k]);
-          if (bk == NK_LocalVariableTargetNode) {
-            const char *lnm = nt_str(nt, body[k], "name");
-            emit_pattern_bind(c, id, pred, lnm, pt, t, body_indent, b);
-          }
-        }
-      }
-    }
-    else if (pk == NK_ArrayPatternNode) {
-      array_pat = pat;
-    }
-    else if (pk == NK_HashPatternNode) {
-      /* bind each value target from the hash: `{k:}` (shorthand) and `{k: v}`
-         bind the value to a local; `{k: Class => v}` binds the capture target.
-         The value is assigned through the local's declared C type. */
-      const char *hn = ty_is_hash(arm_pt) ? ty_hash_cname(arm_pt) : NULL;
-      if (hn) {
-        TyKind hvt = ty_hash_val(arm_pt);
-        Scope *hsc = comp_scope_of(c, id);
-        int en = 0;
-        const int *elms = nt_arr(nt, pat, "elements", &en);
-        for (int i = 0; i < en; i++) {
-          if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
-          int key = nt_ref(nt, elms[i], "key");
-          int vpat = nt_ref(nt, elms[i], "value");
-          if (key < 0) continue;
-          /* a typed value's `=> a => b` binds each name in turn (a boxed one's chain is walked below) */
-          for (int vp = vpat, one = 1; one || vp >= 0; one = 0,
-               vp = hvt != TY_POLY && vp >= 0 && nt_kind(nt, vp) == NK_CapturePatternNode &&
-                    pm_target_name(nt, nt_ref(nt, vp, "value")) ? nt_ref(nt, vp, "value") : -1) {
-          /* resolve the bound local name: shorthand uses the key symbol */
-          const char *lnm = NULL;
-          int vsub = -1;   /* nested container value pattern to descend into */
-          if (vp < 0 || (nt_kind(nt, vp) == NK_ImplicitNode)) {
-            if (nt_kind(nt, key) == NK_SymbolNode) lnm = nt_str(nt, key, "value");
-          }
-          else if (nt_kind(nt, vp) == NK_LocalVariableTargetNode) {
-            lnm = nt_str(nt, vp, "name");
-          }
-          else if (nt_kind(nt, vp) == NK_CapturePatternNode) {
-            int tgt = nt_ref(nt, vp, "target");
-            if (tgt >= 0 && nt_kind(nt, tgt) == NK_LocalVariableTargetNode)
-              lnm = nt_str(nt, tgt, "name");
-            vsub = nt_ref(nt, vp, "value");
-          }
-          else vsub = vp;
-          /* a nested container value ({a: {b:}}, {data: [*, y, *]}) binds its
-             inner names from the fetched value through the poly binders */
-          if (vsub >= 0 && hvt == TY_POLY && nt_type(nt, vsub) &&
-              (nt_kind(nt, vsub) == NK_HashPatternNode ||
-               nt_kind(nt, vsub) == NK_ArrayPatternNode ||
-               nt_kind(nt, vsub) == NK_FindPatternNode || nt_kind(nt, vsub) == NK_CapturePatternNode ||
-               nt_kind(nt, vsub) == NK_LocalVariableTargetNode)) {
-            Buf vg; memset(&vg, 0, sizeof vg);
-            buf_printf(&vg, "sp_%sHash_get(_t%d, ", hn, arm_t);
-            emit_hash_key(c, key, ty_hash_key(arm_pt), &vg); buf_puts(&vg, ")");
-            emit_indent(b, body_indent); buf_puts(b, "{\n");
-            emit_pm_bind_pattern(c, px, vsub, vg.p, body_indent + 1, b, hsc);
-            emit_indent(b, body_indent); buf_puts(b, "}\n");
-            free(vg.p);
-          }
-          if (!lnm) continue;
-          {
-            NodeKind kty2_k = nt_kind(nt, key);
-            TyKind hkt2 = ty_hash_key(arm_pt);
-            if ((kty2_k == NK_SymbolNode && (hkt2 == TY_STRING)) ||
-                (kty2_k == NK_StringNode && (hkt2 == TY_SYMBOL || hkt2 == TY_INT)) ||
-                (kty2_k == NK_IntegerNode && (hkt2 == TY_STRING || hkt2 == TY_SYMBOL)))
-              continue;  /* arm statically failed; nothing to bind */
-          }
-          LocalVar *hlv = hsc ? scope_local(hsc, lnm) : NULL;
-          TyKind ltype = hlv ? hlv->type : TY_UNKNOWN;
-          if (hvt == TY_POLY && !ty_is_untyped(ltype)) {
-            /* unbox the poly hash value into the concrete local type via the
-               shared typed-assign helper, which coerces arrays / string / scalars
-               correctly (the old inline chain fell through to assigning an
-               sp_RbVal into a pointer-typed local such as an array). */
-            int vtmp = ++g_tmp;
-            emit_indent(b, body_indent); buf_puts(b, "{\n");
-            emit_indent(b, body_indent + 1);
-            buf_printf(b, "sp_RbVal _t%d = sp_%sHash_get(_t%d, ", vtmp, hn, arm_t);
-            emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
-            char vn[24]; snprintf(vn, sizeof vn, "_t%d", vtmp);
-            emit_pm_typed_assign(c, hsc, lnm, vn, b, body_indent + 1);
-            emit_indent(b, body_indent); buf_puts(b, "}\n");
-          }
-          else {
-            emit_indent(b, body_indent);
-            pm_bind_lhs(c, id, lnm, b); buf_printf(b, "sp_%sHash_get(_t%d, ", hn, arm_t);
-            emit_hash_key(c, key, ty_hash_key(arm_pt), b); buf_puts(b, ");\n");
-          }
-          }
-        }
-        /* `**rest`: copy every pair whose key is not among the listed ones */
-        int hp_rest = nt_ref(nt, pat, "rest");
-        if (hp_rest >= 0 &&
-            nt_kind(nt, hp_rest) == NK_AssocSplatNode) {
-          int rin = nt_ref(nt, hp_rest, "value");
-          const char *rnm = (rin >= 0 &&
-                             nt_kind(nt, rin) == NK_LocalVariableTargetNode)
-                            ? nt_str(nt, rin, "name") : NULL;
-          if (rnm) {
-            TyKind hkt = ty_hash_key(arm_pt);
-            int tr = ++g_tmp, ti2 = ++g_tmp, tk2 = ++g_tmp;
-            emit_indent(b, body_indent);
-            buf_printf(b, "{ sp_%sHash *_t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", hn, tr, hn, tr);
-            emit_indent(b, body_indent + 1);
-            buf_printf(b, "for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {\n", ti2, ti2, arm_t, ti2);
-            emit_indent(b, body_indent + 2);
-            emit_ctype(c, hkt, b);
-            if (arm_pt == TY_POLY_POLY_HASH)
-              buf_printf(b, " _t%d = _t%d->keys[_t%d->order[_t%d]];\n", tk2, arm_t, arm_t, ti2);
-            else
-              buf_printf(b, " _t%d = _t%d->order[_t%d];\n", tk2, arm_t, ti2);
-            for (int i = 0; i < en; i++) {
-              if (nt_kind(nt, elms[i]) != NK_AssocNode) continue;
-              int key = nt_ref(nt, elms[i], "key");
-              if (key < 0) continue;
-              {
-                NodeKind kty2_k = nt_kind(nt, key);
-                if ((kty2_k == NK_SymbolNode && (hkt == TY_STRING)) ||
-                    (kty2_k == NK_StringNode && (hkt == TY_SYMBOL || hkt == TY_INT)) ||
-                    (kty2_k == NK_IntegerNode && (hkt == TY_STRING || hkt == TY_SYMBOL)))
-                  continue;  /* can't be present: no exclusion needed */
-              }
-              emit_indent(b, body_indent + 2);
-              if (hkt == TY_POLY) {
-                buf_printf(b, "if (sp_poly_eq(_t%d, ", tk2); emit_boxed(c, key, b);
-              }
-              else if (hkt == TY_STRING) {
-                buf_printf(b, "if (_t%d && strcmp(_t%d, ", tk2, tk2); emit_expr(c, key, b); buf_puts(b, ") == 0");
-              }
-              else {
-                buf_printf(b, "if (_t%d == (", tk2); emit_expr(c, key, b);
-              }
-              buf_puts(b, ")) continue;\n");
-            }
-            emit_indent(b, body_indent + 2);
-            emit_elem_entry(b, 1, arm_pt, hn, "set", "");
-            buf_printf(b, "(_t%d, _t%d, sp_%sHash_get%s(_t%d, _t%d));\n", tr, tk2, hn, typed_elem_store_sfx(arm_pt), arm_t, tk2);
-            emit_indent(b, body_indent + 1); buf_puts(b, "}\n");
-            emit_indent(b, body_indent + 1);
-            {
-              LocalVar *rlv2 = hsc ? scope_local(hsc, rnm) : NULL;
-              if (rlv2 && rlv2->type == TY_POLY) {
-                char rv[24]; snprintf(rv, sizeof rv, "_t%d", tr);
-                Buf bx; memset(&bx, 0, sizeof bx);
-                emit_boxed_text(c, arm_pt, rv, &bx);
-                pm_bind_lhs(c, id, rnm, b); buf_printf(b, "%s;\n", bx.p ? bx.p : rv);
-                free(bx.p);
-              }
-              else { pm_bind_lhs(c, id, rnm, b); buf_printf(b, "_t%d;\n", tr); }
-            }
-            emit_indent(b, body_indent); buf_puts(b, "}\n");
-          }
-        }
-      }
-      else if (arm_pt == TY_POLY) {
-        /* poly scrutinee: bind the value targets through the boxed-value hash
-           binder (the condition above already confirmed a matching hash). */
-        Scope *hsc = comp_scope_of(c, id);
-        char es[24]; snprintf(es, sizeof es, "_t%d", arm_t);
-        emit_pm_bind_hash_poly(c, px, pat, es, body_indent, b, hsc);
-      }
-    }
-    /* IntegerNode/StringNode/SymbolNode/ConstantReadNode: value-only, no binding */
-
-    /* --- ArrayPatternNode destructuring --- */
-    if (!reject_arm && array_pat >= 0) {
-      /* A poly scrutinee -- a bare sp_RbVal (TY_POLY) or a poly-array pointer
-         (TY_POLY_ARRAY) -- binds (possibly nested) targets through the poly-safe
-         recursive path, indexing the boxed receiver so nested typed sub-arrays
-         read correctly. A bare value is already an sp_RbVal; a poly array is
-         boxed. Typed int/float/str arrays keep the direct accessor path. */
-      const char *k = (ty_is_array(arm_pt) && arm_pt != TY_POLY_ARRAY) ? array_kind(arm_pt) : NULL;
-      if (!k) {
-        char te[48];
-        if (arm_pt == TY_POLY_ARRAY) snprintf(te, sizeof te, "sp_box_poly_array(_t%d)", arm_t);
-        else                         snprintf(te, sizeof te, "_t%d", arm_t);
-        emit_pm_bind_poly(c, px, array_pat, te, arm_pt != TY_POLY_ARRAY, body_indent, b, comp_scope_of(c, id));
-      }
-      else {
-      TyKind arr_t = arm_pt;
-      int apn = 0;
-      const int *reqs = nt_arr(nt, array_pat, "requireds", &apn);
-      int rest_nid = nt_ref(nt, array_pat, "rest");
-      int npost = 0;
-      const int *posts = nt_arr(nt, array_pat, "posts", &npost);
-      for (int i = 0; i < apn; i++) {
-        /* `Class => x`: the class check ran in the arm condition; bind x */
-        for (int el = reqs[i]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
-        const char *lnm = pm_target_name(nt, el);
-        if (!lnm) break;
-        emit_indent(b, body_indent);
-        pm_bind_lhs(c, id, lnm, b);
-        LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
-        char gx[64]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, %dLL", arm_t, i);
-        emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
-        buf_puts(b, ";\n");
-        }
-      }
-      if (rest_nid >= 0 &&
-          nt_kind(nt, rest_nid) == NK_SplatNode) {
-        int inner = nt_ref(nt, rest_nid, "expression");
-        if (inner >= 0 &&
-            nt_kind(nt, inner) == NK_LocalVariableTargetNode) {
-          const char *rnm = nt_str(nt, inner, "name");
-          if (rnm) {
-            /* the rest is the middle: skip apn leading, drop npost trailing. */
-            LocalVar *rlv = scope_local(comp_scope_of(c, id), rnm);
-            char sx[96];
-            snprintf(sx, sizeof sx, "sp_%sArray_slice(_t%d, %dLL, _t%d->len - %dLL)",
-                     k, arm_t, apn, arm_t, apn + npost);
-            emit_indent(b, body_indent);
-            pm_bind_lhs(c, id, rnm, b);
-            /* a local shared with another arm of a different array kind holds
-               the slice boxed, as the required bindings above already do */
-            if (rlv && rlv->type == TY_POLY && !sp_streq(k, "Poly")) emit_boxed_src_h(c, arr_t, 0, sx, b);
-            else buf_puts(b, sx);
-            buf_puts(b, ";\n");
-          }
-        }
-      }
-      /* posts bind from the tail: post j is at index len - (npost - j). */
-      for (int j = 0; j < npost; j++) {
-        for (int el = posts[j]; el >= 0; el = nt_kind(nt, el) == NK_CapturePatternNode ? nt_ref(nt, el, "value") : -1) {
-        const char *lnm = pm_target_name(nt, el);
-        if (!lnm) break;
-        emit_indent(b, body_indent);
-        pm_bind_lhs(c, id, lnm, b);
-        LocalVar *plv = scope_local(comp_scope_of(c, id), lnm);
-        char gx[80]; typed_elem_getf(gx, sizeof gx, arr_t, k, "_t%d, _t%d->len - %lldLL", arm_t, arm_t, (long long)(npost - j));
-        emit_pm_elem_bind(c, plv, k, ty_array_elem(arr_t), gx, b);
-        buf_puts(b, ";\n");
-        }
-      }
-      }
-    }
-
-    if (find_subject.p) {
-      emit_pm_bind_find_poly(c, px, pat, find_subject.p, body_indent, b, comp_scope_of(c, id));
-      free(find_subject.p);
-    }
-
-    /* --- body with optional guard --- */
-    if (guard >= 0) {
-      /* The guard's preludes (an operand kept in a temp across a call that
-         allocates) run here, after the bindings they read. Routed through
-         g_pre they ran ahead of the whole case, before any arm had bound. */
-      Buf gpre;  memset(&gpre, 0, sizeof gpre);
-      Buf gcond; memset(&gcond, 0, sizeof gcond);
-      CgPre sv_pre = cg_pre_enter(&gpre, body_indent);
-      emit_cond(c, guard, &gcond);  /* Ruby truthiness for every guard type (0/"" are truthy) */
-      cg_pre_leave(sv_pre);
-      if (gpre.p) buf_puts(b, gpre.p);
-      emit_indent(b, body_indent); buf_puts(b, arm_guard_negate ? "if (!(" : "if (");
-      buf_puts(b, gcond.p ? gcond.p : "0");
-      buf_puts(b, arm_guard_negate ? ")) {\n" : ") {\n");
-      free(gpre.p); free(gcond.p);
-      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, res_oint, value_cr, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
-      else if (tail) { emit_stmts_tail(c, stmts, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
-      else { emit_stmts(c, stmts, b, body_indent + 1); emit_indent(b, body_indent + 1); buf_printf(b, "goto _pm_%d;\n", lbl); }
-      emit_indent(b, body_indent); buf_puts(b, "}\n");
-    }
-    else {
-      if (value_cr >= 0) { emit_pm_body_value(c, stmts, rt, res_oint, value_cr, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
-      else if (tail) { emit_stmts_tail(c, stmts, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
-      else { emit_stmts(c, stmts, b, body_indent); emit_indent(b, body_indent); buf_printf(b, "goto _pm_%d;\n", lbl); }
-    }
-
-    if (has_cond) { emit_indent(b, indent + 1); buf_puts(b, "}\n"); }
-    emit_indent(b, indent); buf_puts(b, "}\n");
-  }
+  for (int w = 0; w < cn; w++)
+    emit_pm_arm(c, px, id, pred, conds[w], t, th, pt, array_cache, rt, res_oint, value_cr, tail, lbl, indent, b);
   g_pm_sentinel_t = saved_sentinel_t;
 
   if (else_clause >= 0) {
     emit_indent(b, indent); buf_puts(b, "{\n");
-    if (value_cr >= 0) emit_pm_body_value(c, nt_ref(nt, else_clause, "statements"), rt, res_oint, value_cr, b, indent + 1);
-    else if (tail) emit_stmts_tail(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
-    else emit_stmts(c, nt_ref(nt, else_clause, "statements"), b, indent + 1);
+    emit_pm_arm_stmts(c, nt_ref(nt, else_clause, "statements"), rt, res_oint, value_cr, tail, -1, b, indent + 1);
     emit_indent(b, indent); buf_puts(b, "}\n");
-  }
-  else {
-    /* No matching arm and no else: raise NoMatchingPatternError, saying
-       why when the case has one arm */
+  } else {
     int one_pat = -1, one_guard = 0, arms = 0;
     for (int w = 0; w < cn; w++) {
-      NodeKind ck = nt_kind(nt, conds[w]);
-      if (ck != NK_InNode) continue;
+      if (nt_kind(nt, conds[w]) != NK_InNode) continue;
       arms++;
       int g = -1, neg = 0;
       one_pat = pm_unwrap_guard(nt, nt_ref(nt, conds[w], "pattern"), &g, &neg);
@@ -8811,13 +8630,7 @@ void emit_case_match(Compiler *c, int id, Buf *b, int indent, int tail, int valu
     if (arms != 1) one_pat = -1;
     emit_pm_nomatch_raise(c, px, pred, one_pat, one_guard, t, th, pt, indent, b);
   }
-
-  /* The matched arm jumps here, past the no-match raise. In TAIL mode the arm
-     usually ends in a `return`, which made the jump look redundant -- but a
-     tail that ASSIGNS (a `begin` block in value position) falls through
-     instead, and every such case/in raised NoMatchingPatternError however well
-     it had just matched (#4016). The goto after a return is dead, and free. */
-  { emit_indent(b, indent); buf_printf(b, "_pm_%d:;\n", lbl); }
+  emit_indent(b, indent); buf_printf(b, "_pm_%d:;\n", lbl);
   if (decl.p) buf_insert_at(b, at, decl.p);
   free(decl.p);
   free(pmx.checks.v);

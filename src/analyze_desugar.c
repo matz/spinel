@@ -26198,7 +26198,7 @@ static int frange_blockless_form(const char *name) {
     "min", "max", "minmax", "first", "each", "map", "collect", "flat_map", "collect_concat", "select", "filter",
     "filter_map", "find_all", "reject", "find", "detect", "find_index", "group_by", "partition", "min_by",
     "max_by", "minmax_by", "sort_by", "each_with_index", "each_entry", "reverse_each", "cycle", "chunk_while",
-    "slice_when", NULL };
+    "slice_when", "bsearch", NULL };
   return str_in(name, names);
 }
 
@@ -29446,7 +29446,8 @@ static int fwd_yield_arity_and_types(Compiler *c, NodeTable *nt, int id, int blk
   if (arity < 1) {
     const char *exn = nt_kind(nt, ex) == NK_LocalVariableReadNode ? nt_str(nt, ex, "name") : NULL;
     int tproc = exn && (strncmp(exn, "__tproc_", 8) == 0 || strncmp(exn, "__tpconv_", 9) == 0);
-    if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE) && an_range_fwd_branch(c, id)) {
+    if ((rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE || (rt == TY_RANGE && sp_streq(nt_str(nt, id, "name"), "bsearch"))) &&
+            an_range_fwd_branch(c, id)) {
       *changed_io = 1;
       return -1;
     }

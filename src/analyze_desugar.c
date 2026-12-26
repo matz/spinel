@@ -11101,14 +11101,14 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
-/* Does the program define or alias a method named proc or lambda anywhere? */
-static int cvb_own_maker(const NodeTable *nt) {
+/* Does the program define or alias a method named mk (the literal's `proc` or `lambda`) anywhere? */
+static int cvb_own_maker(const NodeTable *nt, const char *mk) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
-    if (nt_name_is2(nt, d, SYM_PROC_M, SYM_LAMBDA)) return 1;
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), mk)) return 1;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name");
     const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!v || sp_streq(v, "proc") || sp_streq(v, "lambda")) return 1;
+    if (!v || sp_streq(v, mk)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
@@ -11118,7 +11118,7 @@ static int cvb_own_maker(const NodeTable *nt) {
     NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
     if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
     const char *v = nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content");
-    if (!v || sp_streq(v, "proc") || sp_streq(v, "lambda")) return 1;
+    if (!v || sp_streq(v, mk)) return 1;
   }
   return 0;
 }
@@ -11145,7 +11145,7 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   if (!sp_streq(cn, "call") && cvb_proc_may_define(nt, cn)) return -1;
   /* (...and where the program has its own proc or lambda, which `proc { private }[]` may call instead of
      Kernel's: `def self.proc`) */
-  if (!sp_streq(cn, "call") && blk != r && cvb_own_maker(nt)) return -1;
+  if (!sp_streq(cn, "call") && blk != r && cvb_own_maker(nt, nt_str(nt, r, "name"))) return -1;
   return blk;
 }
 /* Rewrite the called literal st (cvb_called_block answered blk) as `tap { ... }` in place. */
@@ -11206,10 +11206,21 @@ int desugar_called_class_lambda(Compiler *c) {
 }
 /* A called visibility literal inside the statement n, reached through nodes that evaluate every operand once and in
    order (a literal, a write, a call's receiver and arguments, parentheses): the call, with its parent in *par; else -1. */
+/* The class-body statement cvb_find_nested searches from */
+static int g_cvb_top = -1;
 static int cvb_find_nested(const NodeTable *nt, int n, int par, int *call_par) {
   if (n < 0) return -1;
   int lam;
-  if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) { *call_par = par; return n; }
+  if (par >= 0 && cvb_called_block(nt, n, &lam) >= 0) {
+    /* (a nested `[]` or `.yield` counts only as a plain write's whole value; any other one stays as written and the
+       search goes on to the operands after it, `[-> { private }[], -> { private }.call]`) */
+    NodeKind pk = nt_kind(nt, par);
+    if (sp_streq(nt_str(nt, n, "name"), "call") ||
+        (par == g_cvb_top && (pk == NK_LocalVariableWriteNode || pk == NK_InstanceVariableWriteNode ||
+                              pk == NK_GlobalVariableWriteNode || pk == NK_ClassVariableWriteNode ||
+                              pk == NK_ConstantWriteNode))) { *call_par = par; return n; }
+    return -1;
+  }
   switch (nt_kind(nt, n)) {
     case NK_CallNode:
       /* (`nil&.foo(-> { private }.call)` runs no argument) */
@@ -11555,6 +11566,7 @@ int desugar_called_visibility_block(Compiler *c) {
       NodeKind stk = nt_kind(nt, st);
       if (i < bn - 1 && (stk == NK_IfNode || stk == NK_UnlessNode) && cvb_branch_taps(nt, st, 0)) { changed = 1; continue; }
       int par = -1;
+      g_cvb_top = st;
       int call = cvb_find_nested(nt, st, -1, &par);
       if (nt_subtree_has_kind(nt, st, NK_DefNode)) continue;
       if (call < 0) {
@@ -11590,6 +11602,9 @@ int desugar_called_visibility_block(Compiler *c) {
       if (!sp_streq(nt_str(nt, call, "name"), "call") && !plain_write) continue;
       int lit = !attr && sn > 1 && plain_write && (lk == NK_IntegerNode || lk == NK_FloatNode || lk == NK_SymbolNode ||
                                     lk == NK_NilNode || lk == NK_TrueNode || lk == NK_FalseNode);
+      /* (...and only where the program gives Proc no method of the called name, which would run instead and give
+         its own value: `class Proc; def call = :own; end`) */
+      if (lit && cvb_proc_may_define(nt, nt_str(nt, call, "name"))) lit = 0;
       if (!attr && !lit && (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
           nt_ref(nt, last, "arguments") >= 0 || nt_ref(nt, last, "block") >= 0 ||
           !visibility_of_name(nt_str(nt, last, "name")) || visibility_of_name(nt_str(nt, last, "name")) == BVIS_MODULE_FUNCTION))

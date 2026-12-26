@@ -15637,13 +15637,15 @@ static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
     if (sh->v[j].kind == LR_COPY) return 1;
   return 0;
 }
-/* Does mixin m name Kernel (`include Kernel`, `prepend ::Kernel`), or a module of the program's that includes it, at
-   any depth? seen holds a mark for each module of the program's: 1 for one the walk has entered, 2 for one that
+/* Does mixin m name Kernel (`include Kernel`, `prepend ::Kernel`, a constant that holds it), or a module of the
+   program's that includes it, at any depth? seen holds a mark for each module of the program's: 1 for one the walk has entered, 2 for one that
    reaches Kernel. The walk enters each module once. */
 static int lr_mix_reaches_kernel(Compiler *c, LrMixin *m, unsigned char *seen) {
   const char *kn = m->ref >= 0 ? key_name(c, m->ref) : NULL;
   if (kn && (sp_streq(kn, "Kernel") || sp_streq(kn, "::Kernel"))) return 1;
   int mod = lr_mixin_class(c, m);
+  /* (the module the name resolves to: a constant that holds Kernel, `K = Kernel; include K`) */
+  if ((mod >= 0 && mod == lr_core(c->lrec, CORE_KERNEL)) || (mod < LR_MAIN && mod == builtin_mixin_module_id("Kernel"))) return 1;
   if (mod < 0 || mod >= c->nclasses) return 0;
   if (seen[mod]) return seen[mod] == 2;
   seen[mod] = 1;

@@ -1388,6 +1388,14 @@ static inline unsigned nt_arg_shape(NodeKind k) {
   default: return 0;
   }
 }
+/* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
+static inline int nt_kwh_spreads(const NodeTable *nt, int kwh) {
+  int en = 0;
+  const int *el = nt_arr(nt, kwh, "elements", &en);
+  if (en == 0) return 1;
+  for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
+  return 0;
+}
 /* Is any of argv[0..argc) one of the shapes (a mask of NT_ARG_*)? The single
    shapes below name the common questions; a caller that asks for several
    at once ("no splat, keyword or block argument") passes the mask. */

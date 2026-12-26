@@ -11520,14 +11520,6 @@ static int cvb_bam_redefined(Compiler *c, int recv, const char *bn, const char *
   int k = comp_builtin_class_named(c, bn);
   return k >= 0 && call_target(c, -1, k, nm, CT_CMETHOD, NULL) >= 0;
 }
-/* Does keyword hash kwh hold a `**` (or anything but plain pairs, or none: a `**{}` folded away)? */
-static int cvb_kwh_spreads(const NodeTable *nt, int kwh) {
-  int en = 0;
-  const int *el = nt_arr(nt, kwh, "elements", &en);
-  if (en == 0) return 1;
-  for (int j = 0; j < en; j++) if (nt_kind(nt, el[j]) != NK_AssocNode) return 1;
-  return 0;
-}
 /* the raises cvb_split held with their calls, for the node table they stand in */
 static struct { const NodeTable *nt; int *v, n, cap; } cvb_redo;
 /* A held raise (cvb_split's, of a local typed a Class only then) whose local has widened to a boxed value since:
@@ -11898,7 +11890,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
      of the name, which the constant's call, `Math.sqrt(*a)`, checks as CRuby does) */
   int splat = nt_argv_has_splat(nt, argv, argc);
   if (splat && (rty != TY_POLY || kwh >= 0 || reflect || carg)) return 0;
-  if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && cvb_kwh_spreads(nt, kwh) &&
+  if (argc > 16 || (kwh >= 0 && !cvb_mask_call(nt, id) && nt_kwh_spreads(nt, kwh) &&
                     (!cls_typed || reflect || carg || is_new_name(nm))) ||
       (!splat && bop_class_answers(nm, argc, 0))) return 0;
   int npos = argc - (kwh >= 0 && is_time_ctor_name(nm));

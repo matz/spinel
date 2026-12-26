@@ -23408,13 +23408,19 @@ int emit_self_undef_raise(Compiler *c, int id, Buf *b) {
   emit_missing_raise(c, id, nt_vcall(c->nt, id) ? CM_NAMEERROR : CM_NOMETHOD_SELF, NULL, NULL, -1, -1, NULL, id, b);
   return 1;
 }
+/* The self text cplan_missing gave, for emit_missing_raise: NULL for a NameError with none, in an instance method,
+   whose self the run time describes */
+static const char *missing_self_text(int kind, int anon, const char *self) {
+  return kind == CM_NAMEERROR && anon < 0 && !self[0] ? NULL : self;
+}
 /* A call that finds no method where it runs (cplan_missing): its raise
    (emit_missing_raise) */
 static int emit_missing_call(Compiler *c, int id, Buf *b) {
   char self[160];
+  self[0] = '\0';
   int anon = -1, kind = cplan_missing(c, id, self, sizeof self, &anon);
   if (kind == CM_NONE) return 0;
-  emit_missing_raise(c, id, kind, NULL, self, -1, anon, NULL, id, b);
+  emit_missing_raise(c, id, kind, NULL, missing_self_text(kind, anon, self), -1, anon, NULL, id, b);
   return 1;
 }
 /* A constructor rejected at lookup still evaluates its operands. Its
@@ -23436,10 +23442,11 @@ static int emit_missing_in_operand(Compiler *c, int id, Buf *b) {
   int m = missing_call_raised(c, id);
   if (m < 0 || m == id) return 0;
   char self[160];
+  self[0] = '\0';
   int anon = -1, kind = cplan_missing(c, m, self, sizeof self, &anon);
   OrderRun run = { NULL, 0, 0 };
   missing_call_in_order(c, id, &run);
-  emit_missing_raise(c, m, kind, NULL, self, -1, anon, &run, id, b);
+  emit_missing_raise(c, m, kind, NULL, missing_self_text(kind, anon, self), -1, anon, &run, id, b);
   free(run.ids);
   return 1;
 }

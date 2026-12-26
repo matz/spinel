@@ -128,6 +128,8 @@ typedef struct {
      it (define_method with a block) */
   const char *self_name;
   int (*self_core)(void *host, const char *meth);
+  /* does self answer respond_to?(meth) before the call: 1, 0, or -1 where that is not known */
+  int (*self_responds)(void *host, const char *meth);
   /* the def a call of meth on self finds when it is a macro the frame may
      run (one of the program's), or -1 */
   int (*self_macro)(void *host, const char *meth);

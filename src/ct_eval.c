@@ -423,6 +423,20 @@ static int ct_eval_call(const NodeTable *nt, CtEnv *e, int call, CtVal *out) {
     int k = ct_more_value(nt, e, call, name, rv, argc, av, out);
     if (k >= 0) return k;
   }
+  /* respond_to?(:name) of self, asked before a definition (`unless respond_to?(:registry)`): what the run has
+     defined so far, and what the class answered before the call. Code left as written, or a text, may define it */
+  if (name && argc == 1 && !strcmp(name, "respond_to?") && e->self_responds && nt_ref(nt, call, "block") < 0 &&
+      ct_self_core(nt, e, call, name)) {
+    Mv m;
+    if (!ct_value(nt, e, av[0], &m) || (m.k != MV_SYM && m.k != MV_STR)) return 0;
+    for (int i = e->nfx - 1; i >= 0; i--) {
+      const CtFx *f = &e->fx[i];
+      if (f->k == CT_FX_DEFINE_METHOD && f->sg && !strcmp(f->name, m.s)) return ct_truth(out, 1);
+      if (f->k == CT_FX_RESIDUAL || f->k == CT_FX_EVAL || f->k == CT_FX_CODE || (f->k == CT_FX_ATTR && f->sg)) return 0;
+    }
+    int r = e->self_responds(e->host, m.s);
+    return r >= 0 && ct_truth(out, r);
+  }
   /* the frame's class's name, which Module#name answers frozen */
   if (name && argc == 0 && nt_ref(nt, call, "block") < 0 && is_name_reader(name) && ct_self_core(nt, e, call, name)) {
     memset(out, 0, sizeof *out);
@@ -1274,8 +1288,12 @@ static int ct_exec_call(const NodeTable *nt, CtEnv *e, int call) {
   /* `define_method(name, -> { })`: the lambda is the body, as a block is */
   int lam = name && argc == 2 && blk < 0 && nt_kind(nt, av[1]) == NK_LambdaNode;
   if (lam) { blk = av[1]; argc = 1; }
+  /* `singleton_class.define_method(name) { }`: the singleton class's own, a Class's */
+  int on_sclass = e->self_name && argc == 1 && blk >= 0 && rv >= 0 && nt_kind(nt, rv) == NK_CallNode && is_define_method_name(name) &&
+                  ct_self_singleton(nt, e, rv);
+  if (on_sclass) { sg = 1; ct_env_ran(e, "Class", name); }
   if (name && argc == 1 && blk >= 0 && (nt_kind(nt, blk) == NK_BlockNode || lam) && (is_define_method_name(name) || sg) &&
-      ct_self_core(nt, e, call, name)) {
+      (on_sclass || ct_self_core(nt, e, call, name))) {
     Mv mn;
     if (!ct_value(nt, e, av[0], &mn) || (mn.k != MV_SYM && mn.k != MV_STR) || !mn.s[0]) return 0;
     CtFx *f = ct_fx(e, CT_FX_DEFINE_METHOD, call);

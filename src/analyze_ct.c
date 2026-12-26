@@ -2251,6 +2251,37 @@ static int ct_macro_core(void *host, const char *meth) {
   return elab_method_at(m->c, m->cls, meth, 1, m->p, NULL) == ELAB_NO && !elab_name_body_held(m->c, meth, m->cls);
 }
 
+/* May a visibility word (`private :m`, `private_class_method :m`) name method meth, or one the source does not tell? */
+static int ct_vis_word_may_name(const NodeTable *nt, const char *meth) {
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(visibility_of_name(nm) || class_method_vis_of_name(nm))) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++) {
+      const char *w = nt_kind(nt, av[i]) == NK_DefNode ? nt_str(nt, av[i], "name") : an_literal_name(nt, av[i]);
+      if (!w || sp_streq(w, meth)) return 1;
+    }
+  }
+  return 0;
+}
+/* Does the class whose body the macro runs in answer respond_to?(meth) at the call: a public method the record
+   places there, or one of Module's or Class's; -1 where the record does not tell */
+static int ct_macro_responds(void *host, const char *meth) {
+  CtMacroHost *m = host;
+  const LrDef *d = NULL;
+  if (elab_method_at(m->c, m->cls, "respond_to_missing?", 1, m->p, NULL) != ELAB_NO || elab_name_body_held(m->c, meth, m->cls)) return -1;
+  int o = elab_method_at(m->c, m->cls, meth, 1, m->p, &d);
+  if (o == ELAB_NO) {
+    int v = core_method_vis(comp_class_is_module(m->c, &m->c->classes[m->cls]) ? "Module" : "Class", meth, 1, NULL);
+    return v < 0 ? -1 : v == 1;
+  }
+  if (o != ELAB_YES || !d || d->may || d->node < 0 || d->owner < 0 || d->owner == comp_core_class(m->c, CORE_OBJECT) ||
+      ct_vis_word_may_name(m->c->nt, meth) || elab_body_visibility_at(m->c, d->node) != BVIS_PUBLIC)
+    return -1;
+  return 1;
+}
+
 /* the side of class own that alias d of name, found at p, is a method of: 1
    its singleton class's, 0 its instances', -1 not known. (Object's instance
    methods answer on its singleton side too.) */
@@ -3343,7 +3374,10 @@ static int ct_bind(CtBind *b, int id, int lv, int par, int gpar) {
     }
     break;
   case NK_ConstantReadNode:
-    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id, lv))) return 0;
+    /* (a builtin class the program writes no constant of the name of is that class from any scope, whenever the
+       code runs: a define_method's block that calls Hash.new) */
+    if (!b->lexical && !(b->residual && ct_const_reads_alike(b, id, lv)) &&
+        !(!b->fx && b->c && elab_builtin_class_stays(b->c, nt_str(nt, id, "name")))) return 0;
     break;
   case NK_ConstantWriteNode: case NK_ConstantOperatorWriteNode: case NK_ConstantOrWriteNode:
   case NK_ConstantAndWriteNode: case NK_ConstantTargetNode:
@@ -3762,7 +3796,8 @@ static int ct_fx_stmt(CtBind *b, Compiler *c, int list, int call, const CtFx *f)
     return sc;
   }
   int site = f->site, blk = nt_clone_subtree(nt, f->block);
-  nt_node_set_str(nt, dm, "name", nt_str(nt, site, nt_int(nt, site, "define_method_name", 0) ? "dm_name" : "name"));
+  if (f->sg) nt_node_set_str(nt, dm, "name", "define_singleton_method");   /* (singleton_class.define_method, too) */
+  else nt_node_set_str(nt, dm, "name", nt_str(nt, site, nt_int(nt, site, "define_method_name", 0) ? "dm_name" : "name"));
   if (f->lam) {   /* `define_method(:name, -> { })`: the lambda stays the argument */
     int av2[2] = { syms0_of(nt, da), blk };
     nt_node_set_arr(nt, da, "arguments", av2, 2);
@@ -5178,7 +5213,7 @@ static int ct_macro_form_as(Compiler *c, int call, int list, int j, int raise_pl
   CtMacroHost mh = { c, cls, p, h, 0, more };
   CtEnv e; memset(&e, 0, sizeof e);
   e.more = more;
-  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_const = ct_macro_const;
+  e.self_name = class_ruby_name(c, cls); e.self_core = ct_macro_core; e.self_macro = ct_macro_def; e.self_responds = ct_macro_responds; e.self_const = ct_macro_const;
   e.self_sends_computed = ct_macro_sends_computed; e.self_touches = ct_macro_touches;
   e.host = &mh;
   e.raise_plain = raise_plain;

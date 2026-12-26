@@ -28506,7 +28506,7 @@ static void cpoly_cls_value_trials(Compiler *c, int id, const char *name, int ar
 CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc, const int *argv) {
   CMethodArms arms = {0};
   int sg_ok = cls_sg_args_ok(c->nt, name, argc, argv);
-  int cap = 0;
+  int cap = 0, recv = nt_ref(c->nt, id, "receiver");
   for (int k = 0; k < c->nclasses; k++) {
     if (sg_ok && cls_sg_accessor_owns(c, id, k, name)) {
       arms.has_accessor = 1;
@@ -28516,6 +28516,15 @@ CMethodArms cplan_boxed_cmethods(Compiler *c, int id, const char *name, int argc
     int pf = -1, vis = SP_VIS_PUBLIC;
     int mi = cplan_cmethod_arm(c, id, k, name, &ml, &pf, &vis);
     if (mi < 0) continue;
+    /* (a class whose Class object the receiver never holds has no arm: the call's arguments did not type its method's
+       parameters, which may not take them. A reopened builtin's method, or a module's mixed into one, answers for
+       classes the facts do not name) */
+    const Scope *ms = &c->scopes[mi];
+    if (!ms->origin_module_ci && ms->class_id >= 0 && !is_builtin_reopen(c->classes[ms->class_id].name) &&
+        !is_builtin_reopen(c->classes[k].name) && cls_fact_excludes_class_value(c, recv, k)) {
+      arms.left_out = 1;
+      continue;
+    }
     if (arms.n == cap) {
       cap = cap ? cap * 2 : 4;
       arms.arm = sp_xrealloc(arms.arm, (size_t)cap * sizeof *arms.arm);

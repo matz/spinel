@@ -15061,7 +15061,9 @@ sp_int sp_poly_object_id(sp_RbVal v) {
     /* (a class value's identity is its id or its name's bytes, not an
        object's address: taken whole, as the typed arm takes it, so that
        two classes stay apart on a 32-bit word) */
-    case SP_TAG_CLASS: return (sp_int)(uintptr_t)sp_poly_identity_ptr(v);
+    /* (one known by its name: the name's text, not where it lies. Two literals of one name are one only where the C
+       compiler merges them, which -O0 does not) */
+    case SP_TAG_CLASS: return v.cls_id == SP_CLASS_BY_NAME ? (sp_int)((uintptr_t)sp_rbval_hash_key(v) >> 1) : (sp_int)(uintptr_t)sp_poly_identity_ptr(v);
     default: return sp_identity_object_id(sp_poly_identity_ptr(v));
   }
 }

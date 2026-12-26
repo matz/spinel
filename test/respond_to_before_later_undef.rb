@@ -117,3 +117,13 @@ class SA; def puts = 1; def foo = 1; end
 module SN; def puts = 2; undef_method :puts; def foo = 2; undef_method :foo; end
 class SB < SA; include SN; end
 p [SB.new.respond_to?(:puts, true), SB.new.respond_to?(:foo), SB.method_defined?(:foo)]
+
+# a reopened Kernel undefs the name before the query: a later def and undef
+# in the class do not give it back
+module Kernel; undef_method :then; end
+class SK; end
+p [SK.method_defined?(:then), SK.public_method_defined?(:then)]
+class SK
+  def then = 1
+  undef_method :then
+end

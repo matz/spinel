@@ -38,3 +38,4 @@ undefined method 'foo' for an instance of R
 [true, true, true]
 [false, true, false]
 [false, false, false]
+[false, false]

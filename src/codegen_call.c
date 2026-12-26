@@ -14440,6 +14440,12 @@ int emit_reopen_recv_in_order(Compiler *c, int id, int mi, int recv, int boxed, 
   Scope *m = &c->scopes[mi];
   /* (a reopened Range's method that takes self boxed, as a Range of another kind reaches it too) */
   if (!boxed && !box_fn && repr_self_boxed(c, mi)) boxed = 1;
+  /* (no receiver: a bare call on main of Object's entry, emit_main_object_entry_call, whose self is main) */
+  if (recv < 0) {
+    buf_puts(b, "sp_main_self()");
+    emit_args_filled(c, mi, nt_ref(nt, id, "arguments"), ", ", b);
+    return 0;
+  }
   int args = nt_ref(nt, id, "arguments"), argc = 0;
   const int *argv = args >= 0 ? nt_arr(nt, args, "arguments", &argc) : NULL;
   int n = nt_argv_has_splat(nt, argv, argc) ? 0
@@ -34879,6 +34885,23 @@ static int emit_never_nil_safe_nav(Compiler *c, int id, Buf *b) {
   free(val.p);
   return 1;
 }
+/* A bare call on main, in a top-level def's body or in a block written at the top level, that the plan binds to
+   Object's entry of the name (cplan_root_reopen: the top-level def and an undef in Object are the entry's versions,
+   whose cells tell at run time which one the call meets): the entry, with main as its self */
+static int emit_main_object_entry_call(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || g_cg.self.ie_class_id >= 0) return 0;
+  CallPlan p = cplan_user(c, id);
+  int oc = comp_core_class(c, CORE_OBJECT);
+  if (p.mi < 0 || oc < 0 || p.via != UC_REOPEN || p.dispatch != CP_DIRECT || p.owner_ci != oc) return 0;
+  const Scope *m = &c->scopes[p.mi];
+  if (!m->entry || m->class_id != oc || m->is_cmethod || m->yields || (m->blk_param && m->blk_param[0]) ||
+      !repr_self_boxed(c, p.mi) || !self_is_main_raw(c, id) ||
+      !cplan_root_reopen_call(c, id, &p)) return 0;
+  if (g_plan_check) cplan_served("root-reopen");
+  return emit_root_reopen_call(c, id, b, nt, -1, oc, p.mi);
+}
+
 static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
   /* the class's own method in a builtin's receiver test (`__r.is_a?(K) ?
      __r.m { } : __enum_m(__r) { }`): the test has decided the receiver is
@@ -35130,6 +35153,7 @@ static void emit_call_body_ordinary(Compiler *c, int id, Buf *b) {
       if (emit_root_reopen_call(c, id, b, nt, nt_ref(nt, id, "receiver"), rp.owner_ci, rp.mi)) return;
     }
   }
+  if (emit_main_object_entry_call(c, id, b)) return;
   if (emit_anon_struct_value(c, id, b)) return;
   /* push/append/<< on an empty array literal in value position: the literal
      has no storage to mutate and returns self, so `[].push(1, 2)` is just the

@@ -24998,7 +24998,9 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (eq_undef) buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
     for (int u = 0; u < 4; u++) {
       if (closed[u] == 1 + SP_VIS_PRIVATE)
-        buf_printf(b, "      if (strcmp(op, \"%s\") == 0) sp_raise_private_call(\"%s\", a, NULL);\n", cmp_lack_ops[u], cmp_lack_ops[u]);
+        buf_printf(b, "      if (strcmp(op, \"%s\") == 0) {\n        SP_GC_ROOT_RBVAL(a); SP_GC_ROOT_RBVAL(b);\n"
+                      "        sp_PolyArray *args = sp_PolyArray_new(); SP_GC_ROOT(args); sp_PolyArray_push(args, b);\n"
+                      "        sp_raise_private_call(\"%s\", a, args);\n      }\n", cmp_lack_ops[u], cmp_lack_ops[u]);
       else if (closed[u])
         buf_printf(b, "      if (strcmp(op, \"%s\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", a, 1, (sp_RbVal[]){b}));\n",
                    cmp_lack_ops[u], cmp_lack_ops[u]);

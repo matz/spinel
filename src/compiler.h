@@ -3731,8 +3731,9 @@ int        comp_comparable_answers_first(Compiler *c, int id, int cid, const cha
    the name itself (`private :clamp`), and for a receiverless call, whose Comparable method (`clamp(a, b)` in the
    class's own method) no route of the compiler answers. */
 int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *name);
-/* Does class cid, or one between it and the class that brings Comparable, close Comparable's method `name`? 0: no;
-   else 1 + the visibility its word gives it, 1 + SP_VIS_PUBLIC for an undef */
+/* Does class cid, or one between it and the class that brings Comparable, close Comparable's method `name`? 0: no, or
+   by a word that a call may run ahead of (a reopening's); else 1 + the visibility its word gives it,
+   1 + SP_VIS_PUBLIC for an undef */
 int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */

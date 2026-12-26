@@ -1323,6 +1323,11 @@ int elab_history_first_unsure(Compiler *c, int cls, int sg, const char *name);
 /* class id (>= 0) whose cell write for version ev must be guarded by self's
    class (LrDef.multi), or -1 for an unconditional write */
 int elab_version_by_class(Compiler *c, const ElabVersion *ev);
+/* Does class cls undefine method name or give it a visibility in words of its own, each of which surely runs ahead of
+   every call on an object of cls? */
+int elab_closed_early(Compiler *c, int cls, const char *name);
+/* Is stmt a statement of the body that made class cls, with none ahead of it there that runs a call? */
+int class_body_starts_to(Compiler *c, int cls, int stmt);
 /* A direct definition in the class's original body, before the header
    or any earlier statement can run program code. */
 int elab_version_at_creation(Compiler *c, int cls, const ElabVersion *ev);

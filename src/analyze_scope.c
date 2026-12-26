@@ -13491,6 +13491,14 @@ static int body_calls_before(const NodeTable *nt, int list, int stmt) {
   for (int i = 0; i < n && b[i] != stmt; i++) if (body_stmt_calls(nt, b[i])) return 1;
   return 0;
 }
+/* See analyze.h. */
+int class_body_starts_to(Compiler *c, int cls, int stmt) {
+  const NodeTable *nt = c->nt;
+  int d = c->classes[cls].def_node, list = d >= 0 && nt_kind(nt, d) == NK_ClassNode ? nt_ref(nt, d, "body") : -1, n = 0;
+  const int *b = list >= 0 ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n; i++) if (b[i] == stmt) return !body_calls_before(nt, list, stmt);
+  return 0;
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:

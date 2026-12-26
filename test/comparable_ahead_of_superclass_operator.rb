@@ -128,3 +128,22 @@ end
 rescue NoMethodError => e
   puts e.message
 end
+two = Shut.new(2)
+begin
+  [Shut.new(1), two].inject(%i[> <].first)
+rescue NoMethodError => e
+  p e.args.size, e.args[0].equal?(two)
+end
+
+# a word that runs later leaves the calls ahead of it alone
+class Closing
+  include Comparable
+  attr_reader :n
+  def initialize(n) = @n = n
+  def <=>(o) = @n <=> o.n
+end
+%i[< >].each { |op| p [Closing.new(1), Closing.new(2)].inject(op) }
+class Closing
+  private :<
+  undef_method :>
+end

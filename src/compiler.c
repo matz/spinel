@@ -6280,8 +6280,9 @@ int comp_comparable_closed(Compiler *c, int cid, const char *name) {
   vis = comp_method_vis_declared(c, cid, name, &word);
   mtab_leave(c);
   for (int k = cid, n = 0; k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
-    if (name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name)) return SP_VIS_PUBLIC + 1;
-    if (vis != SP_VIS_PUBLIC && k == word) return vis + 1;
+    int undef = name_list_has(c->classes[k].undefs, c->classes[k].nundefs, name);
+    if (undef || (vis != SP_VIS_PUBLIC && k == word))
+      return !elab_closed_early(c, k, name) ? 0 : undef ? SP_VIS_PUBLIC + 1 : vis + 1;
     if (k == top || k == c->classes[k].parent) break;
   }
   return 0;

@@ -3669,6 +3669,7 @@ static int cmc_slot(Compiler *c, const char *name, int is_cm) {
    at an alias of it) in the scopes of the classes of the asked class's parent chain, and a scope answers for the
    class it is a method of (sm_owns_side), on the sides cmc_def_populate noted for it: so the classes that may
    answer are the classes of those scopes and their descendants. */
+static int core_above_classes(Compiler *c, int from, int root, int *out, int cap);
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
   *out = NULL; *n = 0;
   if (is_cm < 0 || is_cm > 2) return 0;
@@ -3685,6 +3686,19 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
     SP_VEC_ENSURE(v, cap, cnt + 1 + nd, 8);
     v[cnt++] = k;
     for (int i = 0; i < nd; i++) v[cnt++] = ds[i];
+    /* (a reopened builtin class answers too for the program classes below a builtin under it, which no parent link
+       joins to it: `class Exception; def m` for `class E < RuntimeError`, chain_lookup_core_above) */
+    if (c->classes[k].core_slot >= 0 && !comp_class_is_module(c, &c->classes[k]))
+      for (int q = 0; q < c->nclasses; q++) {
+        if (q == k || comp_class_is_module(c, &c->classes[q])) continue;
+        int root = q, g = 0;
+        while (c->classes[root].parent >= 0 && g++ <= c->nclasses) root = c->classes[root].parent;
+        int ks[32], nk = core_above_classes(c, q, root, ks, 32), hit = 0;
+        for (int i = 0; i < nk && !hit; i++) hit = ks[i] == k;
+        if (!hit) continue;
+        SP_VEC_ENSURE(v, cap, cnt + 1, 8);
+        v[cnt++] = q;
+      }
   }
   if (cnt > 1) {
     qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
@@ -4762,6 +4776,23 @@ static int vis_declared_in_chain(Compiler *c, int class_id, const char *name, in
   return -1;
 }
 
+/* Whether class k comes before class d in class_id's lookup order where d is a reopening above the chain's builtin
+   superclass (core_above_classes): k of the chain itself, or a reopening ahead of d there. */
+static int core_above_precedes(Compiler *c, int class_id, int k, int d) {
+  int root = -1;
+  for (int cid = class_id, g = 0; cid >= 0 && g <= c->nclasses; cid = c->classes[cid].parent, g++) {
+    if (cid == d) return 0;
+    if (cid == k) return 1;
+    root = cid;
+  }
+  int ks[32], n = core_above_classes(c, class_id, root, ks, 32);
+  for (int j = 0; j < n; j++) {
+    if (ks[j] == d) return 0;
+    if (ks[j] == k) return 1;
+  }
+  return 0;
+}
+
 /* The module (its class index + 1) the versions a named entry e chooses among were copied from, 0 where one of them
    is the class's own or they are of several modules. */
 static int entry_origin_module(const Compiler *c, int e) {
@@ -4799,9 +4830,15 @@ int comp_method_vis_declared(Compiler *c, int class_id, const char *name, int *a
   /* a module's method the class (or one above it, below the class that declared the name) includes comes before the
      declaring class in the ancestors: the visibility is the module's own (`private def m` in A; `include Pub` in B < A) */
   if (v >= 0 && dc >= 0 && dc != class_id) {
-    int mi0 = comp_method_in_chain(c, class_id, alias, NULL);
+    int mdc = -1, mi0 = comp_method_in_chain(c, class_id, alias, &mdc);
     if (mi0 >= 0 && mi0 < c->nscopes && c->scopes[mi0].origin_module_ci > 0 && c->scopes[mi0].class_id != dc &&
         is_descendant(c, c->scopes[mi0].class_id, dc))
+      v = -1;
+    /* (the same past a builtin superclass: the method a class or reopening ahead of the declaring reopening answers
+       with, its own or a module's, which declared nothing there (vis_declared_in_chain asked it first), is public:
+       `include Pub` in E < RuntimeError, or in a reopened StandardError, over `private def m` in a reopened
+       Exception) */
+    else if (mi0 >= 0 && mdc >= 0 && mdc != dc && c->classes[dc].core_slot >= 0 && core_above_precedes(c, class_id, mdc, dc))
       v = -1;
   }
   if (v < 0) {

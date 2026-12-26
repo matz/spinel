@@ -61,3 +61,24 @@ class Q3 < Hash; end
 q = Q3.new
 q[:a] = 1
 p q.cnt
+
+# A public method of a nearer mixin wins over a private one of a reopened Exception.
+class Exception; private def vork = "x"; end
+module Pub5; def vork = "pub"; end
+class E5 < RuntimeError; include Pub5; end
+module Pub6; def vork2 = "pub2"; end
+class StandardError; include Pub6; end
+class Exception; private def vork2 = "x"; end
+class E6 < RuntimeError; end
+puts E5.new.vork, E6.new.vork2
+p E5.public_method_defined?(:vork), E6.public_method_defined?(:vork2), E6.private_method_defined?(:vork2)
+p E5.new.respond_to?(:vork)
+
+# A reopened Exception's method answers a value that may be several classes.
+class Exception; def yap7 = "exc"; end
+class E7 < RuntimeError; end
+class F7; def yap7 = "f"; end
+class G7 < StandardError; def yap7 = "g"; end
+xs = [E7.new("a"), F7.new, G7.new("b")]
+xs.each { |x| puts x.yap7 }
+p xs.map { |x| x.respond_to?(:yap7) }

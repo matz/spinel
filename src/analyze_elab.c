@@ -13511,13 +13511,18 @@ static int lr_refl_wide(const LoadRecord *r) {
 }
 /* Does a respond_to? the cells may answer (refl_cell) answer `name` from
    the table after all: where the side is not a class's own class side
-   (cside 0), or where one of the name's versions removes it
-   (cplan_cmethod_presence declines a remove; an undef's cell says the
-   method is gone while it is live)? */
+   (cside 0), or, for a class-side list alone, where one of the name's
+   versions removes it (cplan_cmethod_presence declines a remove; an undef's
+   cell says the method is gone while it is live). (A respond_to? of the name
+   reads the cells across a remove: its history's cell holds no version once
+   the remove has run, and the cells farther up the chain answer,
+   presence_cells_of; the table answered the removed def there.) */
 static int lr_refl_cell_table(Compiler *c, const char *name, int cside) {
   LoadRecord *r = c->lrec;
-  if (!lr_refl_has(r->refl_cell, r->nrefl_cell, name) && !(cside && (r->refl_cell_list & 1))) return 0;
+  int named = lr_refl_has(r->refl_cell, r->nrefl_cell, name);
+  if (!named && !(cside && (r->refl_cell_list & 1))) return 0;
   if (!cside) return 1;
+  if (named) return 0;
   const LrVers *x = lr_vers(r, name);
   for (int h = x ? x->first : -1; h >= 0; h = r->hist[h].nlink)
     for (int j = 0; j < r->hist[h].n; j++)

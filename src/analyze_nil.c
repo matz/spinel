@@ -2363,6 +2363,20 @@ static void nf_free_lists(Compiler *c, int **v, int *n) {
   free(v); free(n);
 }
 
+/* Is read `r` left outside the program's tree: its parents end at neither a
+   file's root nor its own scope's def or body, as the arguments of a call a
+   lowering rewrote do (`c.delete(n) if c`)? Such a read never runs, and the
+   definite-assignment walk, which finds no statement around it, would answer
+   that it may run before any write. */
+static int nf_read_orphaned(Compiler *c, const int *par, int r) {
+  if (!par || r < 0 || r >= c->nt->count) return 0;
+  int q = r;
+  for (int d = 0; par[q] >= 0 && d < c->nt->count; d++) q = par[q];
+  if (nt_kind(c->nt, q) == NK_ProgramNode) return 0;
+  Scope *s = comp_scope_of(c, r);
+  return !s || (q != s->def_node && q != s->body);
+}
+
 void an_nil_facts(Compiler *c) {
   const NodeTable *nt = c->nt;
   NF f;
@@ -2484,6 +2498,7 @@ void an_nil_facts(Compiler *c) {
         const char *nm = nt_str(nt, r, "name");
         LocalVar *lv = nf_local_of(&f, r, nm);
         if (!lv || lv->is_param || lv->is_block_param || !nf_open(lv->obj_may_nil) || !nf_tracked(c, lv->type)) continue;
+        if (nf_read_orphaned(c, comp_parent_map(c), r)) continue;
         if (du_read_maybe_unset(c, r, nm)) nf_set(&f, &lv->obj_may_nil, NFW_UNSET);
       }
   }

@@ -1354,6 +1354,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  $(SPINEL) "$$f" -o "$$tmp/ibin" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: the emitted C does not compile)"; ok=0; continue; }; \
 	  "$$tmp/ibin" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$f: the program does not run)"; ok=0; }; \
 	done; \
+	$(SPINEL) test/infer/nil_fact_detached_read.rb --emit-types -o "$$tmp/nfdr.json" >/dev/null 2>&1; \
+	grep -q '"line":10,"col":8,[^}]*"name":"n",[^}]*"nullable":false' "$$tmp/nfdr.json" || { echo "infer-test: FAIL (a read of a local in arguments a lowering left outside the tree made the local nil: the definite-assignment walk found no statement around it)"; ok=0; }; \
 	if [ -f "$(RBS_INC)/rbs/parser.h" ]; then \
 	$(SPINEL) test/getter_pending_receiver.rb -c --no-line-map -o "$$tmp/gpr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (getter_pending_receiver: -c)"; ok=0; }; \
 	for cls in Response Entry; do \

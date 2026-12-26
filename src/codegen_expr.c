@@ -2165,7 +2165,9 @@ static void emit_jump_expr(Compiler *c, int id, NodeKind kind, Buf *b) {
   if (kind == NK_NextNode && next_is_block_value(c, id)) {
     int n;
     const int *args = nt_call_args(c->nt, id, &n);
-    if (n == 1) emit_expr(c, args[0], b);
+    /* (a yield under a boxed next answers each call site's own kind: boxed here) */
+    if (n == 1 && repr_of(c, id).kind == RK_BOXED && nt_subtree_yields(c->nt, args[0], 0)) emit_boxed(c, args[0], b);
+    else if (n == 1) emit_expr(c, args[0], b);
     else if (!n) buf_puts(b, "sp_box_nil()");
     else unsupported(c, id, "expression");
     return;

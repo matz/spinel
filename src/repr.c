@@ -335,7 +335,9 @@ static int node_is_oint_ctx(Compiler *c, int node, ReprQueryCtx ctx) {
     if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* so do `x.itself` (a desugar wraps a splat call's arms in one) and
        freeze / dup / clone, which answer an Integer or a Float and nil
-       alike as themselves */
+       alike as themselves (a yield is typed nil where this site's block
+       answers nil) */
+    if (kernel && is_self_copy(nm) && an2 == 0 && blk < 0 && r >= 0 && repr_as_ty(c, r) == TY_NIL) return 1;
     if (kernel && is_self_copy(nm) && an2 == 0 && blk < 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);
     /* unary `+` hands an Integer / Float its operand: the operand's form */
     if (sp_streq(nm, "+@") && an2 == 0 && r >= 0 && oint_kind(rt)) return node_is_oint_ctx(c, r, ctx);

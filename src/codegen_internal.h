@@ -921,6 +921,8 @@ int brk_recv_is_read(Compiler *c, int recv);   /* codegen_call.c */
    that was active in the CALLER's context so nested `yield`s inside the
    passed block can chain back to the outermost caller's block. */
 int yield_block_out(int k);   /* codegen_iter.c */
+int yield_target_kept(int block, int saved_block);   /* codegen_iter.c */
+int yield_answering_block(const Compiler *c, TyKind *next, int *carried);   /* codegen_util.c */
 int yield_target_push(int block, int saved_block, const char *owner, int nren,
                       const char *brk, int brk_ebase);   /* codegen_iter.c */
 void yield_target_pop(int pushed, int saved_cur);
@@ -3081,6 +3083,7 @@ int block_given_tail_then_last(Compiler *c, int last);
 int call_forwards_own_block(Compiler *c, int cid);
 int is_blk_param_call(Compiler *c, int node, int mi);
 int is_yield_or_blk_param_call(Compiler *c, int node);
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 int ie_block_body(Compiler *c, int blk);
 int sclass_value_call(Compiler *c, int id);
 void refuse_sclass_reflect_call(Compiler *c, int id);

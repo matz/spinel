@@ -39310,8 +39310,11 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   int recv = mutated_array(c, v);
   if (recv < 0) return r;
   if (nt_kind(nt, recv) == NK_YieldNode) {
+    YieldAsk ask;
+    if (!yield_ask_enter(&ask, c->nscope[recv], YA_ELEMS)) return r;
     int n, *tails = yield_value_tails(c, recv, &n);
     for (int k = 0; k < n; k++) r |= elem_slots_d(c, tails[k], 1, depth + 1, fn, ud);
+    yield_ask_leave(&ask);
     free(tails);
     return r;
   }
@@ -39412,13 +39415,17 @@ static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR) return 0;
   /* a `yield` boxes what its blocks answer (`def each = (@got = yield)`);
      past the depth limit, every array counts as one a nil can reach */
-  if (nt_kind(m->c->nt, leaf->node) == NK_YieldNode && m->depth >= 8) {
-    if (!nie_gave_up) { nie_gave_up = 1; m->changed = 1; }
-    return 0;
-  }
   if (nt_kind(m->c->nt, leaf->node) == NK_YieldNode) {
+    YieldAsk ask;
+    if (!yield_ask_enter(&ask, m->c->nscope[leaf->node], YA_BOXED)) return 0;
+    if (m->depth >= 8) {
+      if (!nie_gave_up) { nie_gave_up = 1; m->changed = 1; }
+      yield_ask_leave(&ask);
+      return 0;
+    }
     int n, *tails = yield_value_tails(m->c, leaf->node, &n);
     for (int k = 0; k < n; k++) m->changed |= mark_boxed_value_d(m->c, tails[k], m->depth + 1);
+    yield_ask_leave(&ask);
     free(tails);
     return 0;
   }
@@ -42907,7 +42914,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   if (nt_kind(nt, v) == NK_YieldNode) {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
-    if (ymi < 0) return 0;
+    YieldAsk ask;
+    if (ymi < 0 || !yield_ask_enter(&ask, ymi, YA_NIL)) return 0;
     int few[64], *tails = few, null = 0;
     /* a block's `next v` is one of its values too */
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
@@ -42916,6 +42924,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
     for (int i = 0; i < n && !null; i++) null = nullable_int_value(c, tails[i]);
+    yield_ask_leave(&ask);
     if (tails != few) free(tails);
     return null;
   }
@@ -43100,17 +43109,20 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
       if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && block_jumps_nil(c, lb)) return 1;
       /* the method's own block passed on (`&b`): the blocks its callers wrote */
       Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
-      if (fs) {
-        int tails[64];
+      YieldAsk ask;
+      if (fs && yield_ask_enter(&ask, (int)(fs - c->scopes), YA_NIL)) {
+        int tails[64], null = 0;
         /* (their `break`s too: the splice is left with the value) */
         int sv_ybn = yield_block_tails_next; yield_block_tails_next = is_instance_eval_family(cn) ? 2 : 1;
         int n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
         yield_block_tails_next = sv_ybn;
         /* (a full buffer may have left a caller's block out: its nil is kept) */
-        if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
-        for (int i = 0; i < n; i++)
-          if (nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
-                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i])) return 1;
+        if (n >= (int)(sizeof tails / sizeof tails[0])) null = 1;
+        for (int i = 0; i < n && !null; i++)
+          null = nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
+                : nt_kind(nt, tails[i]) == NK_NilNode || nullable_int_value(c, tails[i]);
+        yield_ask_leave(&ask);
+        if (null) return 1;
       }
     }
     if (rcv0 >= 0 && cn && (is_find_alias(cn)) &&
@@ -63720,8 +63732,10 @@ static void an_phase_post_fixpoint(Compiler *c) {
 /* The yielding methods that can call themselves through other yielding
    methods (`a` calls `b`, `b` calls `a`, each on implicit self): spliced,
    each copy splices the next without end, as a call to itself does. Marked
-   in the returned array (ns entries, caller frees) from the calls cand
-   methods make on implicit or explicit self. */
+   in the returned array (ns entries, caller frees) from the calls the cand
+   methods make on implicit or explicit self, and from supers: a method
+   between two cand ones can hand its block on by one alone
+   (`def self.m(&b) = super`). */
 static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *cand) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
@@ -63731,9 +63745,23 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
   typedef struct { int to, next; } Edge;
   Edge *e = NULL;
   int ne = 0, ce = 0;
+  /* on a path: the cand methods, and those between that hand their block to a super */
+  unsigned char *on = sp_xmalloc((size_t)ns);
+  memcpy(on, cand, (size_t)ns);
+  static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, supers[k], id) {
+    int si = id < c->node_cap ? c->nscope[id] : -1;
+    if (si < 1 || si >= ns || c->scopes[si].class_id < 0 || !c->scopes[si].yields || !c->scopes[si].reachable) continue;
+    int to = cplan_super_target(c, id, &c->scopes[si], NULL);
+    if (to < 1 || to >= ns || !c->scopes[to].yields) continue;
+    on[si] = 1;
+    SP_VEC_ENSURE(e, ce, ne + 1, 16);
+    e[ne] = (Edge){ to, ehead[si] };
+    ehead[si] = ne++;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
-    if (si < 1 || si >= ns || !cand[si]) continue;
+    if (si < 1 || si >= ns || !on[si]) continue;
     const Scope *m = &c->scopes[si];
     int recv = nt_ref(nt, id, "receiver");
     const char *nm = nt_str(nt, id, "name");
@@ -63741,11 +63769,12 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
     int to = m->class_id < 0 ? call_target(c, id, -1, nm, CT_TOP, NULL)
            : m->is_cmethod   ? call_target(c, id, m->class_id, nm, CT_CMETHOD, NULL)
                              : call_target(c, id, m->class_id, nm, CT_METHODS, NULL);
-    if (to < 1 || to >= ns || !cand[to]) continue;
+    if (to < 1 || to >= ns || !on[to]) continue;
     SP_VEC_ENSURE(e, ce, ne + 1, 16);
     e[ne] = (Edge){ to, ehead[si] };
     ehead[si] = ne++;
   }
+  free(on);
   int *stack = sp_xmalloc(sizeof(int) * (size_t)ns);
   unsigned char *seen = sp_xmalloc((size_t)ns);
   for (int mi = 1; mi < ns; mi++) {

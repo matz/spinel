@@ -22673,6 +22673,60 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
       return 1;
   return 0;
 }
+/* Does module k of the program, or a module it includes or prepends,
+   define one of the hooks a mixin of kind is_prepend calls on it
+   (`self.included` / `self.append_features`, or the prepend pair)? */
+static int module_has_mixin_hook(Compiler *c, int k, int is_prepend) {
+  if (k < 0 || k >= c->nclasses) return 0;
+  const char *h1 = is_prepend ? "prepended" : "included";
+  const char *h2 = is_prepend ? "prepend_features" : "append_features";
+  unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
+  int *work = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
+  int top = 0, found = 0;
+  seen[k] = 1; work[top++] = k;
+  while (top > 0 && !found) {
+    int cur = work[--top];
+    for (int s = 0; s < c->nscopes; s++)
+      if (c->scopes[s].class_id == cur && c->scopes[s].is_cmethod && c->scopes[s].name &&
+          (sp_streq(c->scopes[s].name, h1) || sp_streq(c->scopes[s].name, h2))) { found = 1; break; }
+    const ClassInfo *ki = &c->classes[cur];
+    for (int i = 0; !found && i < ki->nincluded_mods; i++) {
+      int m = ki->included_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
+    }
+    for (int i = 0; !found && i < ki->nprepended_mods; i++) {
+      int m = ki->prepended_mods[i];
+      if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
+    }
+  }
+  free(seen);
+  free(work);
+  return found;
+}
+/* Would a method-body mixin call id do something the class table cannot
+   hold, where no module of the program it names brings a method
+   (mixin_args_bring_methods)? That is so for an argument that is not a
+   constant (`def self.setup(m) = include(m)`: the run picks the module),
+   for a builtin module other than Kernel (`include Comparable` brings ==,
+   `include Enumerable` brings map), and for a module of the program with a
+   hook the mixin calls (`def self.included(base)`). Each of these was
+   skipped without a word, so the program ran on as if the call had never
+   been made. */
+static int mixin_args_untracked(Compiler *c, int id) {
+  int an = 0;
+  const int *av = nt_call_args(c->nt, id, &an);
+  int pre = is_prepend_name(nt_str(c->nt, id, "name"));
+  for (int i = 0; i < an; i++) {
+    NodeKind k = nt_kind(c->nt, av[i]);
+    if (!nt_is_const_ref_kind(k)) return 1;
+    int ci = const_node_class_index(c, av[i]);
+    const char *cn = k == NK_ConstantReadNode ? nt_str(c->nt, av[i], "name") : NULL;
+    if (ci >= 0 && ci < c->nclasses && c->classes[ci].name) cn = c->classes[ci].name;
+    if (cn && is_builtin_module_name(cn) && !sp_streq(cn, "Kernel")) return 1;
+    if (module_has_mixin_hook(c, ci, pre)) return 1;
+  }
+  return 0;
+}
 /* See call_plan.h. */
 int call_in_def_body(const NodeTable *nt, int id) {
   const int *par = nt_parents((NodeTable *)nt);
@@ -23159,13 +23213,22 @@ static const char *feature_limit(Compiler *c, int id, int *stop, int *lx, char *
   if (!why && mixin > 0 &&
       (recv < 0 || (nt_kind(nt, recv) == NK_SelfNode && !ty_is_object(comp_ntype(c, recv)))) &&
       call_in_def_body(nt, id) &&
-      (((mixin_args_bring_methods(c, id) || nt_int(nt, id, "body_mixin_declined", 0)) && !elab_body_mixin_guarded(c, id)) ||
+      (((mixin_args_bring_methods(c, id) || mixin_args_untracked(c, id) ||
+         nt_int(nt, id, "body_mixin_declined", 0)) && !elab_body_mixin_guarded(c, id)) ||
        (elab_body_mixin_guarded(c, id) && cplan_definer_value_used(c, id))) &&
       cplan_reachable(c, id)) {
-    snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
-             "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "
-             "class's ancestry has no version for it yet. Write `%s M` inside `class K ... end` instead "
-             "(see docs/limitations.md)", name, name);
+    if (!mixin_args_bring_methods(c, id) && mixin_args_untracked(c, id))
+      snprintf(buf, cap, "%s in a method body of a module the run computes, a builtin module, or a module "
+               "with a mixin hook (`%s` or `%s`) is not supported: the mixin takes effect only when the method "
+               "runs, and the class's ancestry has no version for it. Write `%s M` with a constant "
+               "inside `class K ... end` instead (see docs/limitations.md)", name,
+               is_prepend_name(name) ? "prepended" : "included",
+               is_prepend_name(name) ? "prepend_features" : "append_features", name);
+    else
+      snprintf(buf, cap, "%s of a module that defines methods, in a method body, is not supported yet "
+               "(until link cells, #10866 step 7): the mixin takes effect only when the method runs, and the "
+               "class's ancestry has no version for it yet. Write `%s M` inside `class K ... end` instead "
+               "(see docs/limitations.md)", name, name);
     why = buf;
     *lx = LX_NAME;
   }

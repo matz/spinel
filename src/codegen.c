@@ -814,7 +814,8 @@ static void poll_pure_split(Compiler *c, int si, Buf *body, size_t at) {
       int hit = 0;
       if (e < end && *e == '(' && e - r > 3 && strncmp(r, "sp_", 3) == 0) {
         for (int t = 0; t < g_pure_n && !hit; t++) {
-          if (!g_pure_cand[t] || !poll_pure_wrapped(c, t)) continue;
+          /* (a replaced version no call reaches has no function, nor a name to ask for) */
+          if (!g_pure_cand[t] || mc_version_unkept(&c->scopes[t]) || !poll_pure_wrapped(c, t)) continue;
           const char *tn = mc_method(c, &c->scopes[t]);
           if (strlen(tn) == (size_t)(e - r) && strncmp(tn, r, (size_t)(e - r)) == 0) hit = 1;
         }

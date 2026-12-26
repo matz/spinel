@@ -78206,24 +78206,29 @@ static int bsv_const_calls(Compiler *c, int x) {
     }
   return 0;
 }
-/* The part call v picks out of the Array or Hash literal lit by a literal index or key, or -1 */
+static int cpv_target_of(Compiler *c, int v);
+/* The part call v picks out of the Array or Hash literal lit by a literal index or key, or by one picked so itself
+   (`[a, b][[0, nil][0]]`), or -1 */
 static int cpv_pick_from(Compiler *c, int v, int lit) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, v, "name");
   int en = 0; const int *ev = nt_arr(nt, lit, "elements", &en);
   int an = 0; const int *av = nt_call_args(nt, v, &an);
   int keyed = nm && an == 1 && (sp_streq(nm, "[]") || sp_streq(nm, "fetch")), at = -1, pick = -1;
+  int key = an == 1 ? av[0] : -1, kp = key >= 0 ? cpv_target_of(c, key) : -1;
+  if (kp >= 0 && (nt_kind(nt, kp) == NK_IntegerNode || nt_kind(nt, kp) == NK_SymbolNode || nt_kind(nt, kp) == NK_StringNode))
+    key = kp;
   if (nt_kind(nt, lit) == NK_HashNode) {
     if (!keyed) return -1;
-    NodeKind kk = nt_kind(nt, av[0]);
+    NodeKind kk = nt_kind(nt, key);
     if (kk != NK_SymbolNode && kk != NK_StringNode && kk != NK_IntegerNode) return -1;
     for (int i = 0; i < en; i++) {
       int ek = nt_kind(nt, ev[i]) == NK_AssocNode ? nt_ref(nt, ev[i], "key") : -1, val = nt_ref(nt, ev[i], "value");
       NodeKind k = ek >= 0 ? nt_kind(nt, ek) : NK_NONE;
       if ((k != NK_SymbolNode && k != NK_StringNode && k != NK_IntegerNode) || val < 0) return -1;
       if (k != kk) continue;
-      const char *a = k == NK_IntegerNode ? NULL : sym_or_str_literal(nt, ek), *b = a ? sym_or_str_literal(nt, av[0]) : NULL;
-      if (k == NK_IntegerNode ? cpv_same_int(nt, ek, av[0]) : a && b && sp_streq(a, b)) { at = i; pick = val; }
+      const char *a = k == NK_IntegerNode ? NULL : sym_or_str_literal(nt, ek), *b = a ? sym_or_str_literal(nt, key) : NULL;
+      if (k == NK_IntegerNode ? cpv_same_int(nt, ek, key) : a && b && sp_streq(a, b)) { at = i; pick = val; }
     }
     if (at < 0) return -1;
     for (int i = 0; i < en; i++) if (i != at && cpv_elem_runs(c, nt_ref(nt, ev[i], "value"))) return -1;
@@ -78231,7 +78236,7 @@ static int cpv_pick_from(Compiler *c, int v, int lit) {
   else {
     long long ix;
     if (!nm) return -1;
-    if ((keyed || (an == 1 && sp_streq(nm, "at"))) && nt_kind(nt, av[0]) == NK_IntegerNode) ix = nt_int(nt, av[0], "value", 0);
+    if ((keyed || (an == 1 && sp_streq(nm, "at"))) && nt_kind(nt, key) == NK_IntegerNode) ix = nt_int(nt, key, "value", 0);
     else if (sp_streq(nm, "first") && an == 0) ix = 0;
     else if (sp_streq(nm, "last") && an == 0) ix = -1;
     else return -1;

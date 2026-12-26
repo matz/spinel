@@ -25067,17 +25067,37 @@ static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const
   else buf_printf(b, "\"spinel: %s#%s is not supported on a value of any class\"; }))", cls, nm);
   if (!boxed) emit_raise_placeholder(c, id, b);
 }
+/* Is call id's self the receiver of a class_eval or instance_eval block (or an _exec one) it stands in, the call's
+   nearest scope that block's? A self call there is a call on that receiver, a Class or Module the run may give */
+static int gap_self_of_eval_block(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_BlockNode) {
+      int call = par[p];
+      return call >= 0 && nt_kind(nt, call) == NK_CallNode && is_eval_exec_family(nt_str(nt, call, "name"));
+    }
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode ||
+        k == NK_ProgramNode) return 0;
+  }
+  return 0;
+}
 /* A call no emitter wrote, of a name CRuby's class of the value has (builtin_method_tables): a gap of the compiler,
    not the program's NoMethodError. Where the run-time value is of such a class it raises NotImplementedError naming
    the class and the method; any other value takes the miss `miss` as before. A name every object has (Object's or
-   Kernel's) is a gap on any value. 0 where no class the value can be has the name. */
+   Kernel's) is a gap on any value. 0 where no class the value can be has the name. A self call is one only in an
+   eval block whose receiver is boxed (gap_self_of_eval_block). */
 static int emit_gap_not_implemented(Compiler *c, int id, int recv, TyKind grt, const char *nm, const char *dflt,
                                     void (*miss)(Compiler *, int, Buf *, void *), void *ctx, Buf *b) {
   /* (nor an arm of a send by a run-time name: the arm stands in a form, a String's in-place one among them, that
      takes the call's own value, and the run-time name's miss is the send's) */
   /* (and only a call the program wrote, as emit_unrouted_gap's: an arm a rewrite builds is guarded by a test that
-     may never pass, a count the method does not take among them) */
-  if (!nm || recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode || g_arm.dsend || !an_written_call(c, id)) return 0;
+     may never pass, a count the method does not take among them; a self call of an eval block is the block's
+     statement, also where a hook's body was copied to the includer) */
+  int eval_self = recv >= 0 && nt_kind(c->nt, recv) == NK_SelfNode && grt == TY_POLY && gap_self_of_eval_block(c, id);
+  if (!nm || recv < 0 || (nt_kind(c->nt, recv) == NK_SelfNode && !eval_self) || g_arm.dsend ||
+      !(eval_self || an_written_call(c, id))) return 0;
   /* (an rfind walked as a find keeps the miss: with an ifnone no emitter writes, it is CRuby's NoMethodError) */
   if (nt_int(c->nt, id, "rfind", 0)) return 0;
   /* (a name every object has, Object's or BasicObject's, is left to the miss: the sites that build such a call from

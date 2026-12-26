@@ -26221,7 +26221,24 @@ static int numeric_scalar_key(Compiler *c, int own, int numeric, const char *cls
 static int numeric_object_key(Compiler *c, int numeric, int mi, const char *cls, const char *name) {
   if (builtin_method_known(cls, name) || core_method_undefined(cls, name)) return -1;
   int k = comp_builtin_class_named(c, cls);
-  if (k >= 0 && k != numeric && call_target(c, -1, k, name, CT_METHODS, NULL) != mi) return -1;
+  if (k >= 0 && k != numeric) {
+    int t = call_target(c, -1, k, name, CT_METHODS, NULL);
+    /* (none on the class's chain in the program's tables: the builtin is a Numeric, and Numeric's answers, unless an
+       undef there leaves it none) */
+    CplanPresence pr = {0};
+    if (t < 0) cplan_table_presence(c, k, 0, name, &pr);
+    if ((t >= 0 && t != mi) || pr.undef) return -1;
+  }
+  /* (the class's own method of the name answers ahead of Numeric's: in a class of its name, or moved onto Object
+     behind a guard of the class, desugar_builtin_reopen_methods) */
+  int n = 0, obj = comp_core_class(c, CORE_OBJECT);
+  const PolyCand *p = comp_poly_candidates(c, name, &n);
+  for (int i = 0; i < n; i++) {
+    if (p[i].mi < 0 && p[i].rdcls < 0) continue;
+    const char *cn = c->classes[p[i].cls].name;
+    if ((cn && sp_streq(cn, cls)) ||
+        (p[i].cls == obj && root_guard_marked(c, name) && root_guard_admits(c, obj, name, cls))) return -1;
+  }
   return numeric;
 }
 

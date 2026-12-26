@@ -13444,12 +13444,32 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
   }
   if (repr_as_ty(c, argv[0]) == TY_CLASS ||
       (repr_as_ty(c, argv[0]) == TY_POLY && nt_kind(nt, argv[0]) != NK_ConstantReadNode)) {
+    int exc_sub = class_is_exc_subclass(c, cid);
+    int rtf = is_iof && !exc_sub && cid >= 0 && cid < c->nclasses && cplan_rt_family(c, cid);
+    int dyn_iof = is_iof && !exc_sub && cid >= 0 && cid < c->nclasses &&
+                  !c->classes[cid].is_value_type && (class_has_descendants(c, cid) || rtf);
+    int leaf_iof = is_iof && !exc_sub && !dyn_iof;
     int k = ++g_tmp;
+    if (leaf_iof) {
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+      Buf apre = {0}, aexpr = {0};
+      Buf *saved_pre = g_pre;
+      g_pre = &apre;
+      if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(&aexpr, "sp_isa_class_arg("); emit_expr(c, argv[0], &aexpr); buf_puts(&aexpr, ")"); }
+      else emit_expr(c, argv[0], &aexpr);
+      g_pre = saved_pre;
+      if (apre.p) buf_puts(b, apre.p);
+      buf_printf(b, "sp_Class _t%d = %s; ((sp_Class){%d}).cls_id == _t%d.cls_id; })",
+                 k, aexpr.p ? aexpr.p : "SP_CLASS_NIL", visible_cls_id(c, cid), k);
+      free(apre.p);
+      free(aexpr.p);
+      return 1;
+    }
     buf_printf(b, "({ sp_Class _t%d = ", k);
     if (repr_of(c, argv[0]).kind == RK_BOXED) { buf_puts(b, "sp_isa_class_arg("); emit_expr(c, argv[0], b); buf_puts(b, ")"); }
     else emit_expr(c, argv[0], b);
     buf_printf(b, "; ");
-    if (class_is_exc_subclass(c, cid)) {
+    if (exc_sub) {
       if (is_iof) {
         buf_puts(b, "strcmp(((sp_Exception *)("); emit_expr(c, recv, b);
         buf_printf(b, "))->cls_name, sp_class_to_s(_t%d)) == 0; })", k);
@@ -13460,20 +13480,15 @@ static int emit_object_isa_query(Compiler *c, int id, Buf *b, const NodeTable *n
       return 1;
     }
     if (is_iof) {
-      int rtf = cid >= 0 && cid < c->nclasses && cplan_rt_family(c, cid);
-      if (cid >= 0 && cid < c->nclasses && !c->classes[cid].is_value_type && (class_has_descendants(c, cid) || rtf)) {
-        int o9 = ++g_tmp, o8 = rtf ? ++g_tmp : -1;
-        char ov[24], on[24]; snprintf(ov, sizeof ov, "_t%d", o9); snprintf(on, sizeof on, "_t%d", o8);
-        if (rtf) buf_printf(b, "%s *%s = (", class_ctype(c, cid), on);
-        else buf_printf(b, "sp_int _t%d = (", o9);
-        emit_expr(c, recv, b);
-        if (rtf) buf_printf(b, "); sp_int _t%d = %s->cls_id; (", o9, on);
-        else buf_puts(b, ")->cls_id; (");
-        emit_visible_cls_id(c, cid, rtf ? on : NULL, ov, 1, b);
-        buf_printf(b, ") == _t%d.cls_id; })", k);
-      } else {
-        buf_printf(b, "((sp_Class){%d}).cls_id == _t%d.cls_id; })", visible_cls_id(c, cid), k);
-      }
+      int o9 = ++g_tmp, o8 = rtf ? ++g_tmp : -1;
+      char ov[24], on[24]; snprintf(ov, sizeof ov, "_t%d", o9); snprintf(on, sizeof on, "_t%d", o8);
+      if (rtf) buf_printf(b, "%s *%s = (", class_ctype(c, cid), on);
+      else buf_printf(b, "sp_int _t%d = (", o9);
+      emit_expr(c, recv, b);
+      if (rtf) buf_printf(b, "); sp_int _t%d = %s->cls_id; (", o9, on);
+      else buf_puts(b, ")->cls_id; (");
+      emit_visible_cls_id(c, cid, rtf ? on : NULL, ov, 1, b);
+      buf_printf(b, ") == _t%d.cls_id; })", k);
     } else {
       buf_puts(b, "sp_class_le(");
       emit_isa_self_class(c, recv, cid, b);

@@ -39,3 +39,12 @@ class G
   public
 end
 p G.public_method_defined?(:a)
+# An interpolation after the moved .call may run a stored lambda.
+class H
+  L = -> { public }
+  O = Object.new
+  def O.to_s = (L.call; "o")
+  x = [-> { private }[], -> { private }.call, "#{O}"]
+  def f = 1
+end
+p H.public_method_defined?(:f)

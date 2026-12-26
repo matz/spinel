@@ -1101,6 +1101,7 @@ const PackageFact *package_fact_at(int i);   /* the i-th row, NULL past the last
 typedef struct { const char *name; int id; unsigned flags; } BuiltinClass;
 const BuiltinClass *builtin_class_at(int i);   /* the i-th row, NULL past the last */
 int is_native_class_name(const char *n);       /* any row: a class Spinel has without a library */
+int builtin_class_id_has(int id, const char *m);   /* has the builtin class of cls_id `id` a method m? */
 int is_plain_builtin_superclass(int id);       /* BC_PLAIN or an exception: gives a program's subclass no method of an Enumerable walk */
 int builtin_singleton_at_boot(int slot);      /* BC_SG_BOOT of row slot (CORE_*): the module's singleton class exists before the program runs */
 int builtin_empty_new(const char *name);       /* BC_EMPTY_NEW of the class named name */

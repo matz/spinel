@@ -3875,6 +3875,12 @@ int is_plain_builtin_superclass(int id) {
   return r && (r->flags & (BC_PLAIN | BC_EXCEPTION)) != 0;
 }
 
+/* Has the builtin class of cls_id `id` a method m of its own? */
+int builtin_class_id_has(int id, const char *m) {
+  const BuiltinClass *r = builtin_class_by_id(id);
+  return r && builtin_method_known(r->name, m);
+}
+
 /* The reflection calls (is_method_name_reflection) whose name argument is
    a method they call (the send family) or hand on to be called later, with
    any block or none (Kernel#method and its kin, alias_method): all but the

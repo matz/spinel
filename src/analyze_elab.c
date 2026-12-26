@@ -29697,16 +29697,32 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
-/* Is the chain of receivers from node v rooted at a `new` call
-   (`Recorder.new`, `Recorder.new.log`)? Such a value is another object
-   than the base. */
+/* Does the program define a method named `new` anywhere (`def self.new`,
+   `def new` in a `class << self` body)? Such a `new` can return any
+   object, the base too. */
+static int lr_program_defines_new(const NodeTable *nt) {
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_ans;
+  if (memo_nt == nt && memo_count == nt->count) return memo_ans;
+  int ans = 0;
+  for (int i = 0; i < nt->count && !ans; i++)
+    if (nt_kind(nt, i) == NK_DefNode && nt_name_is(nt, i, SYM_NEW)) ans = 1;
+  memo_nt = nt, memo_count = nt->count, memo_ans = ans;
+  return ans;
+}
+/* Is node v a bare `Const.new(...)` call with no block (`Recorder.new`),
+   in a program that defines no method named `new`? Its value is a new
+   object, another object than the base. A call on that value
+   (`Recorder.new.class`, `Recorder.new.then { base }`) may return the base,
+   so it is not accepted. */
 static int lr_value_is_new_object(const NodeTable *nt, int v) {
-  for (int k = 0; k < 64 && v >= 0; k++) {
-    if (nt_kind(nt, v) != NK_CallNode) return 0;
-    if (nt_name_is(nt, v, SYM_NEW)) return 1;
-    v = nt_ref(nt, v, "receiver");
-  }
-  return 0;
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
+  if (nt_ref(nt, v, "block") >= 0) return 0;
+  int r = nt_ref(nt, v, "receiver");
+  if (r < 0) return 0;
+  NodeKind rk = nt_kind(nt, r);
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  return !lr_program_defines_new(nt);
 }
 /* In the copy's statements ids[0..n), does local nm get only values from
    `new` calls? It must have at least one write, every write must have a
@@ -29730,17 +29746,16 @@ static int lr_local_holds_new_object(const NodeTable *nt, int node, const char *
   return 1;
 }
 /* Is receiver node rv of a definer call one that may be a class or module?
-   Only a receiver chain rooted at a `new` call
-   (`Recorder.new.alias_method(:event)`), or at a local that only gets
-   values from such calls (`r = Recorder.new; r.alias_method(:event)`), is
-   another object, whose method of the name defines nothing in the base.
+   Only a receiver that lr_value_is_new_object accepts
+   (`Recorder.new.alias_method(:event)`), or a local that only gets values
+   it accepts (`r = Recorder.new; r.alias_method(:event)`), is another
+   object, whose method of the name defines nothing in the base.
    Any other receiver may be the base: the hook's `base` reads are already
    the class's constant here (incl_subst), and a constant may name the
    class. */
 static int lr_definer_recv_may_be_base(const NodeTable *nt, int rv, const int *ids, int n) {
   for (int k = 0; k < 64 && rv >= 0; k++) {
     NodeKind rk = nt_kind(nt, rv);
-    if (rk == NK_CallNode && nt_name_is(nt, rv, SYM_NEW)) return 0;
     if (rk == NK_LocalVariableReadNode) {
       const char *nm = nt_str(nt, rv, "name");
       int writes = 0;
@@ -29757,8 +29772,7 @@ static int lr_definer_recv_may_be_base(const NodeTable *nt, int rv, const int *i
       rv = bb[0];
       continue;
     }
-    if (rk != NK_CallNode) return 1;
-    rv = nt_ref(nt, rv, "receiver");
+    return !lr_value_is_new_object(nt, rv);
   }
   return 1;
 }

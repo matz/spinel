@@ -12050,7 +12050,310 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
   return 0;
 }
 
-static int ts_arg_may_nil(Compiler *c, int a);
+typedef struct {
+  TyKind rt;
+  int imcap, poly_self, int_nil;
+  int binop, unop, own_def, aset;
+  int accessor, attr_decl, owner_ci, native_ci;
+  int main_sg, bown, cmp_only, num_only;
+  int sym_arity, have_arity;
+  int reopen_def, reopen_scope;
+  int priv_wrap;
+  int passed, sites, sites_kw, unb_cand, unreached, slice_recv, nfwd;
+  const char *sym;
+  const char *alias_nm;
+  const char *sub_bcls;
+  const char *owner_name;
+  const char *bclasses;
+  const char *priv_owner;
+  const char *priv_cls;
+} BamPlan;
+
+/* Dispatch a single-splat rest argument on `call_node` by its runtime length. */
+static void bam_dispatch_rest_splat(Compiler *c, int call_node, int only_if_args) {
+  const NodeTable *nt = c->nt;
+  int args = nt_ref(nt, call_node, "arguments");
+  if (args < 0 || (only_if_args >= 0 && args != only_if_args)) return;
+  int n = 0;
+  const int *av = nt_arr(nt, args, "arguments", &n);
+  int sp = n == 1 ? av[0] : -1;
+  if (sp >= 0) splat_dispatch_on_length(c, call_node, &sp, 1, 0, nt_ref(nt, sp, "expression"), NULL);
+}
+
+/* Pre-compute receiver type and class-value reflection reader id for capture `id`
+   before wrapper synthesis adds scopes/nodes. */
+static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out) {
+  const NodeTable *nt = c->nt;
+  if (r < 0) return TY_UNKNOWN;
+  TyKind rt = infer_type(c, r);
+  if (bam_local_mixes_containers(c, r, rt)) rt = TY_POLY;
+  if (rt != TY_POLY && !ty_is_nil_void_or_unknown(rt) && !ty_is_object(rt) && bam_local_partly_typed(c, r))
+    rt = TY_POLY;
+  /* (a proc literal's parameter a capture stores through, `->(s) { s.method(:<<).call("!") }`: the store makes
+     its slot the boxed one, as a written `s << "!"` does, which holds what each call hands it) */
+  if ((ty_is_array(rt) || ty_is_hash(rt)) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
+      an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
+      local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
+    rt = TY_POLY;
+  if (bam_block_param_rewritten(c, r)) rt = TY_POLY;
+  if (ty_is_array(rt) && bam_enum_yielder_read(c, r)) rt = TY_POLY;
+  if (rt == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method")) {
+    if ((*reader_out = bam_class_value_reflects(c, id, r))) rt = TY_POLY;
+    /* (a Class value only the run time names, `y(P) { |v| v }.method(:read)`, of a class method the program defines,
+       or an Object method every class and module answers where the program defines none: boxed receiver wrapper) */
+    else if (bam_dyn_class_cmethod(c, id, r)) rt = TY_POLY;
+    else if (bam_class_value_object_method(c, id)) rt = TY_POLY;
+  }
+  /* (an empty `[]` literal, `[].method(:push)`, has no type yet: keep it boxed; a variable holding `[]` may type later) */
+  int ren = -1;
+  if (rt == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
+  if (ren == 0) rt = TY_POLY_ARRAY;
+  if (rt == TY_UNKNOWN && bam_local_empty_hash_only(c, r)) rt = TY_POLY;
+  /* (converged and still untyped, `[][0].method(:hash)` or an untyped parameter: codegen reads it boxed) */
+  if (rt == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt = TY_POLY;
+  return rt;
+}
+
+/* Receiverless `method(:sym)` capture: Kernel builtin forwarding wrappers, class-method
+   `const_get`/`const_defined?`, or attaching an implicit `SelfNode` for Object/Module readers. */
+static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst_pre) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *ksym = method_sym_arg(c, id);
+  if (!ksym || !ksym[0] || ksym[0] == '_') return 0;
+  if (bam_class_new(c, id, -1, ksym)) return 1;
+  int kknown = bam_kernel_fn_known(ksym);
+  /* in a class method, self is the class: `method(:const_get)` binds Module#const_get to it
+     where self can be no other class (`constants.grep(re).flat_map(&method(:const_get))`). */
+  int kcls = -1;
+  if (!kknown && (sp_streq(ksym, "const_get") || sp_streq(ksym, "const_defined?"))) {
+    int ks = c->nscope[id];
+    int kd = 0;
+    if (ks >= 0 && ks < c->nscopes && c->scopes[ks].is_cmethod && c->scopes[ks].class_id >= 0 &&
+        call_target(c, id, c->scopes[ks].class_id, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 &&
+        (comp_descendants(c, c->scopes[ks].class_id, &kd), kd == 0))
+      kcls = c->scopes[ks].class_id;
+    if (kcls < 0) return 0;
+  } else if (!kknown) {
+    /* Object's own builtin method or a Module reader on implicit self: attach SelfNode so
+       the receiver capture path resolves it along self's chain. */
+    Scope *es = comp_scope_of(c, id);
+    int cside = es && (es->def_node >= 0 ? es->is_cmethod : id < c->node_cap && c->node_cbody[id] >= 0);
+    int creader = cside && builtin_id_has_instance_method(builtin_class_id("Module"), ksym) &&
+                  !cplan_any_cmethod_at(c, -1, ksym) && !an_user_defines_method(c, ksym);
+    if ((creader || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
+        call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
+      int sn = nt_new_node(nt, "SelfNode");
+      if (sn < 0) return 0;
+      comp_grow_node_arrays(c);
+      c->nscope[sn] = c->nscope[id];
+      c->node_cbody[sn] = c->node_cbody[id];
+      nt_set_self_receiver(nt, id, sn);
+      return 1;
+    }
+    return 0;
+  }
+  /* a user def wins where main has it at the capture; one defined only later binds Kernel's */
+  int kst = kcls < 0 ? kst_pre : -1;
+  if (kst == EMC_PREPEND) kst = -1;
+  if (kst == EMC_MAIN || kst == EMC_STOP || kst > EMC_CORE) return 0;
+  int tbl = call_target(c, -1, -1, ksym, CT_TOP | CT_SHARED, NULL) >= 0;
+  if (kst < 0 && (kcls >= 0 ? call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) >= 0 : tbl)) return 0;
+  return bam_make_kernel_wrapper(c, id, ksym, kcls, kst == EMC_NONE && tbl);
+}
+
+/* Classify non-letter symbols (binary/unary operators, `[]=`, `===`/`!~`/`!`).
+   Returns 1 if the symbol has a supported wrapper shape, 0 to skip. */
+static int bam_classify_sym(Compiler *c, int id, int recv, TyKind rt_pre, BamPlan *p) {
+  static const char *const BAM_BINOPS[] = { "+", "-", "*", "/", "%", "**",
+                                            "&", "|", "^", "<<", ">>", "<=>",
+                                            "==", "!=", "<", "<=", ">", ">=",
+                                            "=~", "[]", NULL };
+  static const char *const BAM_UNOPS[] = { "+@", "-@", "~", NULL };
+  const char *sym = p->sym;
+  p->aset = sp_streq(sym, "[]=") && !p->imcap && rt_pre != TY_INT_ARRAY && rt_pre != TY_STR_ARRAY;
+  if ((sym[0] >= 'a' && sym[0] <= 'z') || p->aset) return 1;
+  for (int k = 0; BAM_BINOPS[k]; k++) if (sp_streq(sym, BAM_BINOPS[k])) { p->binop = 1; break; }
+  for (int k = 0; !p->binop && BAM_UNOPS[k]; k++) if (sp_streq(sym, BAM_UNOPS[k])) { p->unop = 1; break; }
+  /* (===, !~ and ! only where the class takes them from Object or BasicObject) */
+  const char *icls = rt_pre == TY_INT ? "Integer" : rt_pre == TY_FLOAT ? "Float"
+                   : rt_pre == TY_RANGE || rt_pre == TY_STR_RANGE || rt_pre == TY_FLOAT_RANGE ? "Range" : NULL;
+  if (icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!"))) {
+    p->own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
+    if (!p->own_def) { if (sp_streq(sym, "!")) p->unop = 1; else p->binop = 1; }
+  } else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
+             ((!an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) ||
+              (!p->imcap && nt_is_const_ref_kind(nt_kind(c->nt, recv)) && infer_type(c, recv) == TY_CLASS))) {
+    if (sp_streq(sym, "!")) p->unop = 1; else p->binop = 1;
+  }
+  return p->binop || p->unop || p->own_def;
+}
+
+/* Resolve `Klass.instance_method(:sym)` target receiver type into `p->rt` / `p->sub_bcls`.
+   Returns 1 if a wrapper should be synthesized, 0 to skip. */
+static int bam_resolve_imcap(Compiler *c, int id, int recv, BamPlan *p) {
+  const NodeTable *nt = c->nt;
+  const char *sym = p->sym;
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
+  int k = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? class_recv_static_ci(c, recv) : -1;
+  /* A top-level builtin class no other reference made a class of yet: create it only
+     when `sym` is one it answers so absent-name proofs stay sound. */
+  if (k < 0) {
+    const char *kn = rk == NK_ConstantReadNode ||
+                     (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)
+                     ? key_name(c, recv) : NULL;
+    int kb = kn && (is_builtin_class_name(kn) || is_builtin_module_const_name(kn))
+             ? builtin_class_id(kn) : 0;
+    if (kb && builtin_id_has_instance_method(kb, sym)) {
+      comp_class_new(c, kn, -1);
+      k = c->nclasses - 1;
+    }
+  }
+  if (bam_user_attr_capture(c, id, k, sym)) { p->rt = ty_object(k); return 1; }
+  if (k >= 0 && k < c->nclasses && !c->classes[k].is_builtin_const && call_target(c, -1, k, sym, 0, NULL) < 0 &&
+      comp_native_answer_class(c, k, sym) >= 0 && bam_native_arity(c, comp_native_answer_class(c, k, sym), sym, NULL)) {
+    p->rt = ty_object(k);
+    return 1;
+  }
+  if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) return 0;
+  if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) return 0;
+  int bid = builtin_class_id(c->classes[k].name);
+  if (!bid || !builtin_id_has_instance_method(bid, sym)) return 0;
+  p->rt = infer_builtin_self(c, k);
+  if (p->rt == ty_object(k)) p->rt = sp_streq(c->classes[k].name, "Regexp") ? TY_REGEX : TY_POLY;
+  if (is_builtin_module_name(c->classes[k].name)) p->rt = TY_POLY;
+  p->sub_bcls = c->classes[k].name;
+  return 1;
+}
+
+/* Reuse the enclosing `__bam_` wrapper when a capture of the same name and receiver
+   kind appears inside its own body (avoiding unbounded wrapper self-replication). */
+static int bam_reuse_enclosing_wrapper(Compiler *c, int id, const BamPlan *p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int es = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
+  const Scope *ess = es > 0 && es < c->nscopes ? &c->scopes[es] : NULL;
+  const char *esym = ess && ess->def_node >= 0 && ess->name ? nt_str(nt, ess->def_node, "bam_sym") : NULL;
+  const LocalVar *er = esym ? scope_local((Scope *)ess, "__bam_r") : NULL;
+  int an0 = 0; const int *av0 = esym ? nt_call_args(nt, id, &an0) : NULL;
+  if (!p->imcap && esym && sp_streq(esym, p->sym) && er &&
+      (er->type == p->rt || (p->rt == TY_POLY && er->type == TY_POLY_ARRAY)) && an0 == 1 && av0) {
+    if (nt_kind(nt, av0[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av0[0], "SymbolNode");
+    nt_node_set_str(nt, av0[0], "bam_sym", p->sym);
+    nt_node_set_str(nt, av0[0], "value", ess->name);
+    return 1;
+  }
+  return 0;
+}
+
+/* Resolve a user-object receiver (`ty_is_object(p->rt)`): attr/struct accessors,
+   builtin subclass methods, Object builtins (and aliases), and native package bindings.
+   Returns 1 if a wrapper should be synthesized, 0 if handled elsewhere. */
+static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan *p) {
+  int ocid = ty_object_class(p->rt);
+  int obj_accessor = 0;
+  if (ocid >= 0) {
+    char *base = setter_base_of(p->sym, NULL, 0);
+    MethodLookup aml = { .def_class = -1 };
+    if (call_attr_target(c, id, ocid, base ? base : p->sym, base ? CT_WRITER : 0, &aml)) {
+      obj_accessor = 1;
+      p->owner_ci = aml.def_class;
+      if (base) p->binop = 1;
+    }
+    free(base);
+  }
+  if (bsm) obj_accessor = 0, p->sub_bcls = bsm;
+  else if (!obj_accessor && ocid >= 0 && call_target(c, id, ocid, p->sym, CT_CAPTURE, NULL) < 0) {
+    int bp = class_builtin_parent(c, ocid);
+    for (int i = 0; bp != -116 && builtin_class_at(i); i++)
+      if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, p->sym)) {
+        p->sub_bcls = builtin_class_at(i)->name;
+        break;
+      }
+    if (!p->sub_bcls && builtin_object_method_known(p->sym) && cplan_root_method(c, id, "Object", p->sym, NULL) < 0)
+      p->sub_bcls = "Object";
+    if (!p->sub_bcls) {
+      const char *rn = comp_resolve_alias(c, ocid, p->sym);
+      if (rn && !sp_streq(rn, p->sym) && builtin_object_method_known(rn) &&
+          call_target(c, id, ocid, rn, CT_CAPTURE, NULL) < 0 && cplan_root_method(c, id, "Object", rn, NULL) < 0) {
+        p->sub_bcls = "Object";
+        p->alias_nm = p->sym;
+        p->sym = rn;
+      }
+    }
+  }
+  if (!obj_accessor && !p->sub_bcls && ocid >= 0 && call_target(c, id, ocid, p->sym, CT_CAPTURE, NULL) < 0) {
+    int nk = comp_native_answer_class(c, ocid, p->sym);
+    if (nk >= 0 && bam_native_arity(c, nk, p->sym, NULL)) p->native_ci = nk;
+  }
+  if (!obj_accessor && !p->sub_bcls && p->native_ci < 0) return 0;
+  if (obj_accessor) {
+    CplanAccessor acc;
+    cplan_accessor_met(c, id, ocid, p->sym, &acc);
+    p->accessor = 1;
+    p->owner_ci = acc.owner;
+    p->attr_decl = acc.pos == 1 ? acc.node : -1;
+  }
+  return 1;
+}
+
+/* Split a boxed-local `x.method(:sym)` across classes whose `sym` has multiple
+   versions so each arm captures the version live at the call site. */
+static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bam_use = 0;
+  if (rt != TY_POLY || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, id, "bam_split_done", 0) ||
+      nt_ref(nt, id, "block") >= 0 || !(bam_use = bam_value_only_called(c, id)))
+    return 0;
+  int nk = 0, any_prepend = -1;
+  const int *ks = poly_recv_classes(c, id, &nk);
+  int vk[16], nvk = 0;
+  for (int i = 0; ks && i < nk && nvk < 16; i++) {
+    int k = ks[i];
+    if (k < 0 || k >= c->nclasses || !c->classes[k].name || comp_class_is_module(c, &c->classes[k])) continue;
+    if (any_prepend < 0) any_prepend = bam_program_prepends(nt);
+    if (bam_versions_of(c, k, sym, any_prepend)) vk[nvk++] = k;
+  }
+  if (nvk == 0) return 0;
+  int base = nt->count;
+  const char *rn = nt_str(nt, recv, "name");
+  int fb = bo_shallow_copy(nt, id);
+  if (fb < 0) return -1;
+  nt_node_set_int(nt, fb, "bam_split_done", 1);
+  char selv[96], capv[17][96];
+  if (bam_use == 2) {
+    snprintf(selv, sizeof selv, "__bms_%s", comp_node_tag(c, id));
+    for (int i = 0; i <= nvk; i++) snprintf(capv[i], sizeof capv[i], "__bmv%d_%s", i, comp_node_tag(c, id));
+    bam_split_reflect(c, id, nvk, selv, capv);
+  }
+  int tail = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, tail, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, 0, capv[0], fb) : te_stmts1(nt, fb));
+  for (int i = nvk - 1; i >= 0; i--) {
+    int rd = ast_lvar_read(nt, rn);
+    int rd2 = ast_lvar_read(nt, rn);
+    int sy = ast_sym(nt, sym);
+    nt_node_set_str(nt, sy, "unescaped", sym);
+    int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
+    nt_node_set_int(nt, arm, "bam_typed_arm", 1);
+    int ifn = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_class_test(nt, c->classes[vk[i]].name)), -1));
+    nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));
+    nt_node_set_ref(nt, ifn, "subsequent", tail);
+    if (i > 0) {
+      int els = nt_new_node(nt, "ElseNode");
+      nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
+      tail = els;
+    } else tail = ifn;
+  }
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", te_stmts1(nt, tail));
+  comp_stamp_scope_from(c, base, id);
+  if (bam_use == 2) {
+    Scope *ss = comp_scope_of(c, id);
+    if (ss) lv_set_type(scope_local_intern(ss, selv), TY_INT);
+    for (int i = 0; ss && i <= nvk; i++) scope_local_intern(ss, capv[i]);
+  }
+  return 1;
+}
+
 /* The module of a guarded include's copy rd of sym in a builtin class (cplan_guarded_include_module); -1 where rd
    is no such copy */
 static int bam_guarded_copy_module(Compiler *c, int rd, const char *sym) {
@@ -12084,19 +12387,347 @@ static int bam_guarded_copy_capture(Compiler *c, int id, int rd, const char *sym
   comp_stamp_scope_from(c, base, id);
   return 1;
 }
+
+/* Resolve builtin class/owner/arity/reopen/private metadata for `p`.
+   Returns 1 if the capture resolves to a wrappable method, -1 if rewritten in place (guarded include), 0 to skip. */
+static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *bsm, BamPlan *p) {
+  const NodeTable *nt = c->nt;
+  const char *sym = p->sym;
+  TyKind rt = p->rt;
+  p->main_sg = cplan_main_singleton_call(c, id);
+  if (rt == TY_NIL && !p->sub_bcls)
+    for (int i = 0; builtin_class_at(i); i++)
+      if (sp_streq(builtin_class_at(i)->name, "NilClass")) {
+        if (builtin_id_has_instance_method(builtin_class_at(i)->id, sym)) p->sub_bcls = "NilClass";
+        break;
+      }
+  const char *bcls = rt == TY_STRING ? "String" : rt == TY_INT ? "Integer"
+                   : rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol"
+                   : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
+                   : rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ? "Range" : rt == TY_TIME ? "Time"
+                   : rt == TY_BOOL ? "Object" : rt == TY_NIL ? "NilClass" : p->sub_bcls;
+  const char *bool_cls = rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
+  if (rt == TY_BOOL && !bool_cls && !bam_bool_builtin_name(sym))
+    bool_cls = bool_value_class(nt, local_sole_write(c, recv));
+  p->bclasses = rt == TY_BOOL ? (bool_cls ? bool_cls : "TrueClass FalseClass") : bcls;
+  int bool_op = rt == TY_BOOL && is_bit_op(sym);
+  const char *op_owner = !bcls || bool_op || builtin_method_known(bcls, sym) ||
+                         cplan_builtin_reopen_def(c, id, bcls, sym, NULL) >= 0 ? NULL : bam_inherited_op_owner(bcls, sym);
+  p->bown = bsm || op_owner || (bcls && !bool_op && (builtin_method_known(bcls, sym) || p->sub_bcls ||
+            builtin_comparable_owns(bcls, sym) || builtin_numeric_owns(bcls, sym) ||
+            builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) || json_core_to_json(sym)));
+  if (p->own_def) p->bown = 0;
+  if (p->native_ci >= 0) {
+    p->bown = 1;
+    p->owner_name = class_ruby_name(c, p->native_ci);
+    p->have_arity = bam_native_arity(c, p->native_ci, sym, &p->sym_arity);
+  }
+  MethodLookup rml = { .def_class = -1 };
+  int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
+  if (rt != TY_POLY && !p->main_sg && !p->bown && !bpriv && !p->own_def &&
+      (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT))
+    return 0;
+  if (bcls && !bool_op && !p->bown) {
+    int rd = cplan_builtin_reopen_def(c, id, rt != TY_BOOL ? bcls : bool_cls ? bool_cls : "TrueClass", sym, NULL);
+    if (rt == TY_BOOL && !bool_cls && rd != cplan_builtin_reopen_def(c, id, "FalseClass", sym, NULL)) rd = -1;
+    if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) {
+      /* (a guarded include's copy, which the class may not have there: public where its module's is) */
+      int gm = bam_guarded_copy_module(c, rd, sym);
+      if (gm < 0 || cplan_method_vis(c, id, gm, sym, 0, NULL) != SP_VIS_PUBLIC) rd = -1;
+    }
+    if (rd >= 0 && rt == TY_BOOL && bam_bool_def_unfit(c, recv, sym, rd)) rd = -1;
+    if (rd < 0 && !bpriv) return 0;
+    /* (a guarded include's copy, `class String; include M if c`: the capture raises CRuby's NameError where the
+       include has not run, bam_guarded_copy_capture) */
+    if (rd >= 0 && bam_guarded_copy_capture(c, id, rd, sym)) return -1;
+    if (rd >= 0) { p->reopen_def = 1; p->reopen_scope = rd; }
+  }
+  p->cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
+  p->num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
+  if (p->native_ci < 0)
+    p->owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
+  if (p->native_ci < 0 && !bsm && p->sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
+    const char *so = builtin_super_owner(bcls, sym, 0);
+    if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) p->owner_name = so;
+  }
+  if (op_owner) {
+    p->owner_name = op_owner;
+    p->sym_arity = sp_streq(sym, "!") ? 0 : 1;
+    p->have_arity = 1;
+  }
+  if (rt == TY_NIL && p->sub_bcls) p->owner_name = "NilClass";
+  if (rt == TY_BOOL && p->reopen_def && !p->owner_name)
+    p->owner_name = c->classes[c->scopes[p->reopen_scope].class_id].name;
+  /* (a guarded include's copy is its module's) */
+  if (p->reopen_def && p->owner_ci < 0) p->owner_ci = bam_guarded_copy_module(c, p->reopen_scope, sym);
+  if (!p->owner_name && p->sub_bcls) p->owner_name = builtin_super_owner(bcls, sym, 0);
+  const char *pcls = bcls ? bcls : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? bam_exc_new_class(nt, recv) : NULL;
+  if (!pcls && rt == TY_EXCEPTION && recv >= 0) {
+    pcls = bam_exc_new_class(nt, local_sole_write(c, recv));
+    if (!pcls && !an_user_defines_method(c, sym)) pcls = "Exception";
+  }
+  const BuiltinPrivMethod *pv = pcls && !p->reopen_def && !builtin_method_known(pcls, sym)
+                              ? builtin_private_method(pcls, sym) : NULL;
+  if (pv) {
+    p->priv_wrap = 1;
+    p->priv_owner = pv->owner;
+    p->priv_cls = pcls;
+    p->owner_name = pv->owner;
+    p->sym_arity = pv->arity;
+    p->have_arity = 1;
+    if (!p->bclasses) p->bclasses = pcls;
+  }
+  if (p->native_ci >= 0) ;
+  else if (op_owner || pv || (bcls && builtin_method_arity(bcls, sym, &p->sym_arity))) p->have_arity = 1;
+  else if (p->sub_bcls) {
+    int mn = -1, mx = -1;
+    const char *le = NULL, *he = NULL;
+    builtin_class_arity_spec(io_family_name(bcls) ? "File" : bcls, sym, &mn, &mx, &le, &he);
+    if (mn >= 0) { p->sym_arity = mx >= 0 && mn == mx ? mn : -1; p->have_arity = 1; }
+  } else if (p->cmp_only) { p->sym_arity = builtin_comparable_arity(sym); p->have_arity = 1; }
+  else if (p->num_only && builtin_numeric_arity(sym, &p->sym_arity)) p->have_arity = 1;
+  else if (bcls && builtin_enumerable_owns(bcls, sym) && builtin_enumerable_arity(sym, &p->sym_arity)) p->have_arity = 1;
+  if (!p->have_arity && is_gated_exception_accessor(sym) && (rt == TY_EXCEPTION || rt == TY_POLY || rt == TY_UNKNOWN)) {
+    p->sym_arity = 0;
+    p->have_arity = 1;
+  }
+  if (!p->have_arity) {
+    int mn = -1, mx = -1;
+    const char *le = NULL, *he = NULL;
+    const char *acls = p->owner_name ? p->owner_name : io_family_name(bcls) ? "File" : bcls;
+    if (acls) builtin_class_arity_spec(acls, sym, &mn, &mx, &le, &he);
+    if (mn < 0 && acls && sp_streq(acls, "Kernel")) builtin_class_arity_spec("Object", sym, &mn, &mx, &le, &he);
+    if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
+    if (mn >= 0) { p->sym_arity = mx >= 0 && mn == mx ? mn : -1; p->have_arity = 1; }
+  }
+  return 1;
+}
+
+/* Compute wrapper forwarding arity (`nfwd`), keyword forwarding (`sites_kw`),
+   block-passed status (`passed`), and unreached-unbound status. Returns 0 to skip. */
+static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
+  const NodeTable *nt = c->nt;
+  const char *sym = p->sym;
+  p->passed = 0;
+  p->sites = bam_call_argc(c, id, &p->passed);
+  p->unb_cand = p->imcap && p->sites == -1 && !p->passed && nt_int(nt, id, "dyn_of", -1) < 0;
+  p->unreached = p->unb_cand && bam_unbound_unreached(c, id, 0);
+  p->sites_kw = bam_sites_kw && !p->binop;
+  if (p->rt == TY_BOOL && p->reopen_def && p->sites >= 0 && p->sites != BAM_VARIADIC) {
+    const Scope *bs = &c->scopes[p->reopen_scope];
+    if (bs->rest_idx < 0 && bs->nrequired == bs->nparams && p->sites > bs->nparams) return 0;
+  }
+  if (p->passed == 2 && !p->reopen_def) p->passed = 0;
+  p->slice_recv = ty_is_array(p->rt) || p->rt == TY_STRING ||
+                  (p->sub_bcls && (sp_streq(p->sub_bcls, "Array") || sp_streq(p->sub_bcls, "String")));
+  int nfwd = p->sites;
+  if (p->binop) nfwd = 1;
+  if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv &&
+      (p->sites == 2 || p->sites == BAM_VARIADIC))
+    nfwd = p->sites;
+  if (p->passed && !p->binop) {
+    int f = p->have_arity && p->sym_arity >= 0 ? p->sym_arity : reader_id ? 0 : BAM_VARIADIC;
+    nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
+  }
+  int own_size = p->imcap || nt_int(nt, id, "dyn_of", -1) < 0;
+  if (p->passed && p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv)
+    nfwd = BAM_VARIADIC;
+  else if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv && !p->passed && p->sites == -1 && own_size)
+    nfwd = BAM_VARIADIC;
+  if (p->poly_self && !p->binop && !p->passed && p->sites == -1 && own_size) {
+    nfwd = BAM_VARIADIC;
+    for (int s2 = 0; s2 < c->nscopes && !p->sites_kw; s2++) {
+      const Scope *ks = &c->scopes[s2];
+      if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
+      if (c->classes[ks->class_id].name && builtin_table_known(c->classes[ks->class_id].name)) continue;
+      int kpn = ks->def_node >= 0 ? nt_ref(nt, ks->def_node, "parameters") : -1, kkn = 0;
+      if (kpn >= 0) nt_arr(nt, kpn, "keywords", &kkn);
+      const char *krn = ks->kwrest_idx >= 0 ? ks->pnames[ks->kwrest_idx] : NULL;
+      if (kkn > 0 || (krn && strncmp(krn, "__", 2) != 0)) p->sites_kw = 1;
+    }
+  } else if (!p->poly_self && !p->binop && !p->passed && p->sites == -1 && p->have_arity && p->sym_arity != 0 && own_size)
+    nfwd = p->sym_arity > 0 ? p->sym_arity : BAM_VARIADIC;
+  if (p->reopen_scope >= 0 && p->reopen_scope < c->nscopes && !p->binop) {
+    const Scope *rs = &c->scopes[p->reopen_scope];
+    int rpn = rs->def_node >= 0 ? nt_ref(nt, rs->def_node, "parameters") : -1, rkn = 0;
+    if (rpn >= 0) nt_arr(nt, rpn, "keywords", &rkn);
+    if (rkn == 0 && rs->kwrest_idx < 0)
+      nfwd = rs->rest_idx < 0 && rs->nrequired == rs->nparams ? rs->nrequired : BAM_VARIADIC;
+    else { nfwd = BAM_VARIADIC; p->sites_kw = 1; }
+  }
+  if (p->aset) nfwd = p->sites == 2 || p->sites == 3 ? p->sites : p->slice_recv && p->sites == BAM_VARIADIC ? BAM_VARIADIC : 2;
+  if (nfwd > 8 || p->sites_kw) nfwd = BAM_VARIADIC;
+  if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
+  if (reader_id) nfwd = p->sites_kw = 0;
+  p->nfwd = nfwd;
+  return 1;
+}
+
+/* Build the Kernel-function boxed-receiver dispatch body (`__bam_r[0].is_a?(...) ? ... : sym(...)`),
+   or return -1 when not applicable. */
+static int bam_build_kfn_body(Compiler *c, int id, const char *bsm, const BamPlan *p,
+                              int cargs, int call, int *kfn_else_out, int *kfn_arm_out) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *sym = p->sym;
+  const char *kg[4], *kc[BAM_KFN_CLASSES];
+  int nk = -1, nkc = -1;
+  if (!(p->poly_self && p->rt == TY_POLY && !bsm && !p->main_sg && !nt_int(nt, id, "public_capture", 0) &&
+        nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
+        call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 &&
+        (nk = bam_kfn_owners(c, sym, kg)) >= 0 && (nkc = bam_kfn_class_owners(c, sym, kc)) >= 0))
+    return -1;
+  int kfn_else;
+  const char *kexp = p->nfwd != BAM_VARIADIC ? kernel_fn_too_few(sym, p->nfwd) : NULL;
+  if (kexp) {
+    char msg[96];
+    snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", p->nfwd, kexp);
+    int ra[2] = { te_const(nt, "ArgumentError"), nt_new_str_like(nt, -1, msg) };
+    int rargs = nt_new_node(nt, "ArgumentsNode");
+    nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+    kfn_else = te_call(nt, -1, "raise", rargs, -1);
+  } else {
+    kfn_else = ast_call(nt, -1, sym, cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1);
+    nt_node_set_int(nt, kfn_else, "kernel_recv", 1);
+    nt_mark_builtin_call(nt, kfn_else);
+  }
+  *kfn_else_out = kfn_else;
+  int guard = -1;
+  for (int g = 0; g < nk + nkc; g++) {
+    int self0 = bam_recv_read(nt, 1);
+    int t = te_call(nt, self0, g < nk ? "is_a?" : "equal?", te_args1(nt, te_const(nt, g < nk ? kg[g] : kc[g - nk])), -1);
+    nt_mark_builtin_call(nt, t);
+    if (guard < 0) { guard = t; continue; }
+    int or_n = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, or_n, "left", guard);
+    nt_node_set_ref(nt, or_n, "right", t);
+    guard = or_n;
+  }
+  if (guard < 0) {
+    *kfn_arm_out = 0;
+    return ast_stmts(nt, &kfn_else, 1);
+  }
+  int el = nt_new_node(nt, "ElseNode");
+  nt_node_set_ref(nt, el, "statements", te_stmts1(nt, kfn_else));
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", guard);
+  int own = nkc > 0 || an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
+  nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
+  nt_node_set_ref(nt, ifn, "subsequent", el);
+  return ast_stmts(nt, &ifn, 1);
+}
+
+/* Synthesize the `__bam_<id>` wrapper `DefNode`, register and walk its scope,
+   pin its reopen target / class arms, and expand splats. Returns the `DefNode` id. */
+static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *wname, int reader_id, BamPlan *p) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *sym = p->sym;
+  int params, cargs, wbase = nt->count;
+  bam_wrapper_params_kw(nt, "__bam_r", p->nfwd, !reader_id, p->sites_kw, &params, &cargs);
+  int rread = bam_recv_read(nt, p->poly_self);
+  int call = nt_new_node(nt, "CallNode");
+  int slice_alias = p->nfwd == BAM_VARIADIC && sp_streq(sym, "slice") && !p->poly_self && p->slice_recv;
+  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : sym);
+  nt_node_set_ref(nt, call, "receiver", rread);
+  if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);
+  nt_set_ignore_visibility(nt, call, 1);
+  if (p->main_sg || bsm) nt_mark_builtin_call(nt, call);
+  if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
+  if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
+  if (p->poly_self && core_method_vis("Enumerable", sym, 0, NULL) == 1) nt_node_set_int(nt, call, "stands_written", 1);
+  if (!p->priv_wrap && p->poly_self && p->rt == TY_POLY && !p->binop && builtin_private_method("Object", sym) &&
+      !an_user_defines_method(c, sym))
+    p->priv_wrap = 1;
+  int body = -1, kfn_else = -1, kfn_arm = 1;
+  if (p->priv_wrap) body = bam_priv_body(nt, p->priv_owner, p->priv_cls, sym, p->poly_self, cargs);
+  int kbody = bam_build_kfn_body(c, id, bsm, p, cargs, call, &kfn_else, &kfn_arm);
+  if (kbody >= 0) body = kbody;
+  if (p->unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
+  int bcall = body < 0 && !reader_id && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
+  if (bcall >= 0) {
+    int lanes = bam_block_lanes(c, sym, bcall, call);
+    body = ast_stmts(nt, &lanes, 1);
+  }
+  if (body < 0) body = ast_stmts(nt, &call, 1);
+  int def = nt_new_node(nt, "DefNode");
+  nt_node_set_str(nt, def, "name", wname);
+  nt_node_set_ref(nt, def, "parameters", params);
+  nt_node_set_ref(nt, def, "body", body);
+  nt_node_set_int(nt, def, "bam_kind", p->poly_self ? BAM_KIND_POLY : BAM_KIND_RECV);
+  if (p->main_sg) nt_node_set_int(nt, def, "bam_main_sg", 1);
+  if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
+  if (p->poly_self && (p->rt == TY_POLY || p->rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym, 0))
+    nt_node_set_int(nt, def, "bam_may_lack", 1);
+  else if (p->poly_self && (p->rt == TY_POLY || p->rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym))
+    nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
+  if (p->poly_self && p->rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);
+  nt_node_set_str(nt, def, "bam_sym", sym);
+  if (p->alias_nm) nt_node_set_str(nt, def, "bam_alias", p->alias_nm);
+  if (p->accessor) nt_node_set_int(nt, def, "bam_accessor", 1);
+  if (p->attr_decl >= 0) nt_node_set_int(nt, def, "bam_src", p->attr_decl);
+  if (p->owner_ci >= 0) nt_node_set_int(nt, def, "bam_owner_ci", p->owner_ci + 1);
+  else if (p->owner_name) nt_node_set_str(nt, def, "bam_owner", p->owner_name);
+  if (reader_id) nt_node_set_int(nt, def, "bam_reader", 1);
+  else if (p->have_arity) nt_node_set_int(nt, def, "bam_arity", p->sym_arity);
+  if (p->bclasses) nt_node_set_str(nt, def, "bam_classes", p->bclasses);
+  nt_node_set_int(nt, def, "bam_site", id + 1);
+  if (p->unb_cand && !p->unreached) nt_node_set_int(nt, def, "bam_unb_late", 1);
+  if (p->cmp_only) nt_node_set_int(nt, def, "bam_cmp", 1);
+  if (p->int_nil && p->rt == TY_INT) nt_node_set_int(nt, def, "bam_int_nil", 1);
+  if (p->num_only) nt_node_set_int(nt, def, "bam_num", 1);
+  if ((p->passed || reader_id) && p->nfwd != BAM_VARIADIC) nt_node_set_int(nt, def, "bam_lambda", 1);
+  Scope *ws = comp_scope_new(c, wname, def);
+  elab_names_add(c, wname);
+  { ws->class_id = -1; comp_touch_scope_shape(c, ws->idx); }
+  { ws->body = body; comp_touch_scope(ws->idx); }
+  int ws_idx = c->nscopes - 1;
+  collect_def_params(c, def, ws);
+  LocalVar *plv = scope_local(ws, "__bam_r");
+  if (plv) { lv_set_type(plv, p->poly_self ? TY_POLY_ARRAY : p->rt); plv->rbs_seeded = 1; }
+  if (plv && p->rt == TY_STRING) plv->rbs_type = TY_STRING;
+  int brt = cplan_bam_reopen_target(c, ws_idx);
+  if (brt >= 0) {
+    int bci = c->scopes[brt].class_id;
+    if (bci >= 0 && !comp_class_is_module(c, &c->classes[bci])) {
+      cplan_ver_pin(c, call, brt);
+      if (bcall >= 0) cplan_ver_pin(c, bcall, brt);
+    }
+  } else if (brt == -1 && !p->accessor && nt_str(nt, def, "bam_classes")) {
+    nt_mark_builtin_call(nt, call);
+    if (bcall >= 0) nt_mark_builtin_call(nt, bcall);
+  }
+  if (p->poly_self && brt == -1 && !p->accessor) bam_pin_class_arms(c, id, sym, call, bcall);
+  comp_grow_node_arrays(c);
+  walk_scope(c, body, ws_idx, -1);
+  if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
+    int lbase = nt->count;
+    lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, bcall);
+    expand_static_splat_args(c, lbase, nt->count);
+  }
+  if (p->nfwd == BAM_VARIADIC && p->sites_kw) {
+    int sbase = nt->count;
+    split_kwsplat_calls(c, wbase);
+    comp_stamp_new_scope(c, sbase, ws_idx);
+    expand_static_splat_args(c, wbase, nt->count);
+  } else if (p->nfwd == BAM_VARIADIC && kfn_arm) {
+    bam_dispatch_rest_splat(c, call, cargs);
+    if (bcall >= 0) bam_dispatch_rest_splat(c, bcall, -1);
+  }
+  if (p->nfwd == BAM_VARIADIC && !p->sites_kw && kfn_else >= 0) expand_static_splat_args(c, kfn_else, kfn_else + 1);
+  return def;
+}
+
+static int ts_arg_may_nil(Compiler *c, int a);
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
-  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now: a store through
-     its Method widened it, or the receiver settled since, `items.flat_map { |i| i.tags }` an Array of
-     Strings once the reader is typed: an_bam_repin_capture) */
+  /* (repin wrappers made in an earlier round whose receiver type settled since) */
   for (int s = 0; s < c->nscopes; s++) {
     int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
     if (site > 0 && bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
-  for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
-    if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
-  for (int id = an_calls_named_first(c, "bind_call"); id >= 0; id = an_calls_named_next(id))
-    if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
+  static const char *const bnames[] = { "bind", "bind_call" };
+  for (int b = 0; b < 2; b++)
+    for (int id = an_calls_named_first(c, bnames[b]); id >= 0; id = an_calls_named_next(id))
+      if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = rebound;
   int n0 = nt->count;
@@ -12104,8 +12735,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
   int *mcalls, nmcalls = an_calls_named_any(c, mnames, n0, &mcalls);
   if (nmcalls == 0) { free(mcalls); return rebound; }
   elab_hold(c, 1);
-  /* (the main-chain fact of every receiverless capture, asked before the rewrites below add nodes: an ask after one
-     would re-walk the program's points per capture) */
+  /* Pre-scan main-chain facts and receiver types before rewrites add scopes/nodes. */
   int *kst_of = sp_xmalloc((size_t)nmcalls * sizeof *kst_of);
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
@@ -12114,953 +12744,69 @@ static int desugar_builtin_method_obj(Compiler *c) {
     const char *ks = is_bound_method_maker(nt_str(nt, id, "name")) ? method_sym_arg(c, id) : NULL;
     if (ks && ks[0] && ks[0] != '_') kst_of[q] = cplan_main_chain_step(c, id, ks);
   }
-  /* (each receiver's type too: a wrapper below adds a scope and nodes, after which the next ask re-reads the whole
-     program's self-only and escaping-class facts, once per wrapper) */
   TyKind *rt_of = sp_xmalloc((size_t)nmcalls * sizeof *rt_of);
-  int *reader_of = sp_xcalloc((size_t)nmcalls, sizeof *reader_of);   /* bam_class_value_reflects, by capture */
-  const char *reader_wrapper[BAM_NREADERS][2] = {0};   /* one a reader, lambda or not */
+  int *reader_of = sp_xcalloc((size_t)nmcalls, sizeof *reader_of);
+  const char *reader_wrapper[BAM_NREADERS][2] = {0};
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
-    rt_of[q] = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
-    if (r >= 0 && bam_local_mixes_containers(c, r, rt_of[q])) rt_of[q] = TY_POLY;
-    if (r >= 0 && rt_of[q] != TY_POLY && !ty_is_nil_void_or_unknown(rt_of[q]) && !ty_is_object(rt_of[q]) && bam_local_partly_typed(c, r)) rt_of[q] = TY_POLY;
-    /* (a proc literal's parameter a capture stores through, `->(s) { s.method(:<<).call("!") }`: the store makes
-       its slot the boxed one, as a written `s << "!"` does, which holds what each call hands it) */
-    if (r >= 0 && (ty_is_array(rt_of[q]) || ty_is_hash(rt_of[q])) && nt_kind(nt, r) == NK_LocalVariableReadNode &&
-        an_store_call_name(method_sym_arg(c, id)) && comp_scope_of(c, r) &&
-        local_proc_literal_param_of(c, comp_scope_of(c, r), nt_str(nt, r, "name")) >= 0)
-      rt_of[q] = TY_POLY;
-    if (r >= 0 && bam_block_param_rewritten(c, r)) rt_of[q] = TY_POLY;
-    if (r >= 0 && ty_is_array(rt_of[q]) && bam_enum_yielder_read(c, r)) rt_of[q] = TY_POLY;
-    if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") &&
-        (reader_of[q] = bam_class_value_reflects(c, id, r)))
-      rt_of[q] = TY_POLY;
-    /* (a Class value only the run time names, `y(P) { |v| v }.method(:read)`, of a class method the program defines:
-       the capture binds no target of its own, and takes the boxed receiver's wrapper, which dispatches on the class) */
-    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_dyn_class_cmethod(c, id, r))
-      rt_of[q] = TY_POLY;
-    /* (and one of Object's own methods every class and module answers, `M.method(:equal?)`, where the program
-       defines no method of the name: the boxed receiver's wrapper, which takes the sites' arguments) */
-    else if (r >= 0 && rt_of[q] == TY_CLASS && sp_streq(nt_str(nt, id, "name"), "method") && bam_class_value_object_method(c, id))
-      rt_of[q] = TY_POLY;
-    /* (an empty `[]` literal, `[].method(:push)`, has no type yet, and its
-       Method would bind no function at all. Nothing but the Method holds
-       the literal, so what it holds arrives through the wrapper: it stays
-       the boxed Array codegen makes of it. A variable holding `[]` is not
-       taken so: a write through it, or through another name for its Array,
-       may type it later, and a Method made for a boxed Array would then
-       see a converted copy) */
-    int ren = -1;
-    if (r >= 0 && rt_of[q] == TY_UNKNOWN && nt_kind(nt, r) == NK_ArrayNode) nt_arr(nt, r, "elements", &ren);
-    if (ren == 0) rt_of[q] = TY_POLY_ARRAY;
-    if (r >= 0 && rt_of[q] == TY_UNKNOWN && bam_local_empty_hash_only(c, r)) rt_of[q] = TY_POLY;
-    /* (converged and still untyped, `[][0].method(:hash)` or a parameter no call types: codegen reads the receiver
-       as the boxed value, and without a wrapper the capture raised NameError for a method its value has) */
-    if (r >= 0 && rt_of[q] == TY_UNKNOWN && c->an.bam_open_recv_boxed) rt_of[q] = TY_POLY;
+    rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
-    NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k != NK_CallNode) continue;
+    if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
-    /* Module#instance_method(:sym) on a class constant captures the same
-       builtin the class's instances' `method` would, unbound */
     int imcap = nm && sp_streq(nm, "instance_method");
     if (!nm || !(sp_streq(nm, "method") || imcap)) continue;
-    if (nt_int(nt, id, "bam_typed_arm", 0)) continue;   /* (a split's arm: a capture on its narrowed receiver) */
-    if (nt_int(nt, id, "mm_target", 0)) continue;   /* (a class's method_missing wrapper's, desugar_missing_method_obj) */
+    if (nt_int(nt, id, "bam_typed_arm", 0) || nt_int(nt, id, "mm_target", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 && !imcap) {
-      /* receiverless method(:Integer) etc.: a Kernel builtin has no C target
-         for the bound-method fn slot, so synthesize a forwarding top-level
-         def and retarget the symbol at it (`def __bam_N(__bam_r) = Integer(__bam_r)`).
-         The wrapper's param types from the Method's call sites like any def. */
-      const char *ksym = method_sym_arg(c, id);
-      if (!ksym || !ksym[0] || ksym[0] == '_') continue;
-      if (bam_class_new(c, id, -1, ksym)) { changed = 1; continue; }
-      int kknown = bam_kernel_fn_known(ksym);
-      /* in a class method, self is the class: `method(:const_get)` binds
-         Module#const_get to it, which regexp_parser hands on as a block
-         (`constants.grep(re).flat_map(&method(:const_get))`). The wrapper
-         names the class: `def __bam_N(__bam_r) = K.const_get(__bam_r)`. */
-      int kcls = -1;
-      if (!kknown && (sp_streq(ksym, "const_get") || sp_streq(ksym, "const_defined?"))) {
-        int ks = c->nscope[id];
-        /* only where self can be no other class: a subclass calling the
-           inherited class method is its own self */
-        int kd = 0;
-        if (ks >= 0 && ks < c->nscopes && c->scopes[ks].is_cmethod && c->scopes[ks].class_id >= 0 &&
-            call_target(c, id, c->scopes[ks].class_id, ksym, CT_CMETHOD | CT_CAPTURE, NULL) < 0 &&
-            (comp_descendants(c, c->scopes[ks].class_id, &kd), kd == 0))
-          kcls = c->scopes[ks].class_id;
-        if (kcls < 0) continue;
-      }
-      else if (!kknown) {
-        /* Object's own builtin method captured on an implicit self that is not main's top level (a lambda's, a
-           def's: `-> { method(:inspect) }`) is self's: the capture is given its receiver, whose class's chain
-           the receiver's capture then reads (where a def of the program's answers the name, that def) */
-        /* (and a class's or a module's own reader where self is the class, in a class method or a class body:
-           `method(:name)`, the capture a class value's receiver takes) */
-        Scope *es = comp_scope_of(c, id);
-        int cside = es && (es->def_node >= 0 ? es->is_cmethod : id < c->node_cap && c->node_cbody[id] >= 0);
-        int creader = cside && builtin_id_has_instance_method(builtin_class_id("Module"), ksym) && !cplan_any_cmethod_at(c, -1, ksym) &&
-                      !an_user_defines_method(c, ksym);
-        if ((creader || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
-            call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
-          int sn = nt_new_node(nt, "SelfNode");
-          if (sn < 0) continue;
-          comp_grow_node_arrays(c);
-          c->nscope[sn] = c->nscope[id];
-          c->node_cbody[sn] = c->node_cbody[id];
-          nt_set_self_receiver(nt, id, sn);
-          changed = 1;
-        }
-        continue;
-      }
-      /* a user def wins where main has it at the capture; one that main defines only later (or removed) is not the
-         Method's: it binds Kernel's, whose wrapper calls it through Kernel, not through main (CRuby's lookup at the
-         capture) */
-      int kst = kcls < 0 ? kst_of[q] : -1;
-      if (kst == EMC_PREPEND) kst = -1;   /* (an Object prepend: the table's, as before) */
-      if (kst == EMC_MAIN || kst == EMC_STOP || kst > EMC_CORE) continue;   /* (an undef stops the lookup: the plan's NameError) */
-      int tbl = call_target(c, -1, -1, ksym, CT_TOP | CT_SHARED, NULL) >= 0;
-      /* (where the fact cannot say, the table's, and for a class method's const_get the call's own ask) */
-      if (kst < 0 && (kcls >= 0 ? call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) >= 0 : tbl)) continue;
-      int kern = kst == EMC_NONE && tbl;
-      if (bam_make_kernel_wrapper(c, id, ksym, kcls, kern)) changed = 1;
+      if (bam_desugar_receiverless(c, id, nm, kst_of[q])) changed = 1;
       continue;
     }
-    const char *sym = method_sym_arg(c, id), *alias_nm = NULL;   /* (alias_nm: the alias of the builtin's sym captured) */
-    if (!sym || !sym[0] || sym[0] == '_') continue;   /* already rewritten / internal */
+    const char *sym = method_sym_arg(c, id);
+    if (!sym || !sym[0] || sym[0] == '_') continue;
     if (!imcap && bam_class_new(c, id, recv, sym)) { changed = 1; continue; }
     if (!imcap && bam_public_auto_private(c, id, recv, sym)) { changed = 1; continue; }
-    /* the builtin's method behind a program method (desugar_builtin_super_method) */
     const char *bsm = nt_str(nt, id, "bsm_owner");
-    if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;   /* the program's own method: no wrapper */
+    if (!bsm && nt_int(nt, id, "user_method_call", 0)) continue;
     if (!bsm && !imcap && bam_split_user_method(c, id, recv, sym, rt_of[q])) { changed = 1; continue; }
     int kfn = !bsm && !imcap ? bam_recv_kernel_fn(c, id, recv, sym) : 0;
     if (kfn) { changed |= kfn > 0; continue; }
-    /* a binary operator method (5.method(:+)) gets a 2-param wrapper below,
-       a unary one (5.method(:-@)) the 1-param wrapper of a method that takes
-       no argument; other non-letter syms have no wrapper shape */
-    static const char *const BAM_BINOPS[] = { "+", "-", "*", "/", "%", "**",
-                                              "&", "|", "^", "<<", ">>", "<=>",
-                                              "==", "!=", "<", "<=", ">", ">=",
-                                              "=~", "[]", NULL };
-    static const char *const BAM_UNOPS[] = { "+@", "-@", "~", NULL };
-    int binop = 0, unop = 0;
-    int own_def = 0;   /* an operator of the program's definition: its wrapper takes the arguments the sites pass, as a name's does */
-    /* `[]=` takes an index and a value (an Array's also a start, a length
-       and a value): a wrapper of the count its sites pass. A typed Integer
-       or String array's has the adapter (the bind site's) */
-    int aset = sp_streq(sym, "[]=") && !imcap && rt_of[q] != TY_INT_ARRAY && rt_of[q] != TY_STR_ARRAY;
-    if (!(sym[0] >= 'a' && sym[0] <= 'z') && !aset) {
-      for (int k = 0; BAM_BINOPS[k]; k++) if (sp_streq(sym, BAM_BINOPS[k])) { binop = 1; break; }
-      for (int k = 0; !binop && BAM_UNOPS[k]; k++) if (sp_streq(sym, BAM_UNOPS[k])) { unop = 1; break; }
-      /* (===, !~ and ! only where the class takes them from Object or BasicObject) */
-      const char *icls = rt_of[q] == TY_INT ? "Integer" : rt_of[q] == TY_FLOAT ? "Float"
-                       : rt_of[q] == TY_RANGE || rt_of[q] == TY_STR_RANGE || rt_of[q] == TY_FLOAT_RANGE ? "Range" : NULL;
-      if (icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!"))) {
-        own_def = cplan_builtin_reopen_def(c, id, icls, sym, NULL) >= 0;
-        if (!own_def) { if (sp_streq(sym, "!")) unop = 1; else binop = 1; }
-      }
-      /* (and on any other receiver, `true.method(:!)`, where no class of the program defines the name) */
-      else if (!icls && (sp_streq(sym, "===") || sp_streq(sym, "!~") || sp_streq(sym, "!")) &&
-               ((!an_user_defines_method(c, sym) && !cplan_any_cmethod_at(c, -1, sym)) ||
-                (!imcap && nt_is_const_ref_kind(nt_kind(nt, recv)) && infer_type(c, recv) == TY_CLASS))) {
-        if (sp_streq(sym, "!")) unop = 1; else binop = 1;
-      }
-      if (!binop && !unop && !own_def) continue;
-    }
-    int accessor = 0;     /* the wrapper stands for an accessor */
-    int attr_decl = -1;   /* the attr_* call an accessor's wrapper stands for */
-    int owner_ci = -1;    /* the class declaring it, its Method's #owner */
-    const char *sub_bcls = NULL;   /* a builtin subclass's instance: the builtin whose method the name is */
-    int native_ci = -1;   /* a package's native class whose binding answers the name (bam_native_arity) */
-    TyKind rt;
-    if (imcap) {
-      /* Klass.instance_method(:sym): the receiver names the class whose
-         INSTANCE method sym is, so the wrapper's __bam_r is one of its
-         instances (infer_builtin_self's self kind), not the class value. A
-         def of the name the class's chain has at the capture is the
-         capture's by the resolved path; a name no builtin answers keeps
-         the capture's gap and NameError */
-      NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_NONE;
-      int k = (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) ? class_recv_static_ci(c, recv) : -1;
-      /* a top-level builtin class no other reference made a class of yet:
-         make it, as a singleton reopen of one does (singleton_const_class) --
-         only where sym is one it answers: a class made for a name it does not
-         have stays in the record as one the record never walked, and the
-         absent-name proof the capture's NameError wants (cu_name_absent) can
-         then say UNKNOWN of it */
-      if (k < 0) {
-        const char *kn = rk == NK_ConstantReadNode ||
-                         (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0)
-                         ? key_name(c, recv) : NULL;
-        int kb = kn && (is_builtin_class_name(kn) || is_builtin_module_const_name(kn))
-                 ? builtin_class_id(kn) : 0;
-        if (kb && builtin_id_has_instance_method(kb, sym)) {
-          comp_class_new(c, kn, -1);
-          k = c->nclasses - 1;
-        }
-      }
-      /* an accessor of a user class with no def of the name takes the
-         wrapper an instance's Method of it takes (bam_user_attr_capture) */
-      if (bam_user_attr_capture(c, id, k, sym)) rt = ty_object(k);
-      /* (a package's native class, or a class of the program a native class's binding answers the name for: its
-         instances' Method of the binding, unbound, as the object branch below makes it) */
-      else if (k >= 0 && k < c->nclasses && !c->classes[k].is_builtin_const && call_target(c, -1, k, sym, 0, NULL) < 0 &&
-               comp_native_answer_class(c, k, sym) >= 0 && bam_native_arity(c, comp_native_answer_class(c, k, sym), sym, NULL))
-        rt = ty_object(k);
-      else {
-        /* a user class keeps the capture's own resolution: an accessor of it
-           binds at the bind site the way `Klass.instance_method(:m).bind_call`
-           lowers, where a __bam_ wrapper cannot reach. Asked first: the
-           capture's lookup below is the capture's own ask, which a name a
-           mixin's def gives only later has to make where the record places
-           it (its NameError), not here */
-        if (k < 0 || k >= c->nclasses || !c->classes[k].is_builtin_const) continue;
-        if (call_target(c, id, k, sym, CT_CAPTURE, NULL) >= 0) continue;
-        int bid = builtin_class_id(c->classes[k].name);
-        if (!bid || !builtin_id_has_instance_method(bid, sym)) continue;
-        rt = infer_builtin_self(c, k);
-        /* a builtin class with no value of its own kind keeps none in an object struct of its name either (no
-           sp_Struct, no sp_Regexp): a Regexp's receiver is the regex value, and a Struct's an instance of a class
-           Struct.new made, whatever its class -- boxed. `Struct.instance_method(:size)` declared its wrapper's
-           receiver an sp_Struct * and the C did not compile. */
-        if (rt == ty_object(k)) rt = sp_streq(c->classes[k].name, "Regexp") ? TY_REGEX : TY_POLY;
-        /* a module's instance method binds any object, its receiver kept as
-           the object it is (a facade type like sp_Kernel* would lose its
-           class: Kernel.instance_method(:is_a?).bind(3) ran the builtin on a
-           Kernel of no class) -- the boxed self every object takes, as an
-           Object or Numeric reopen's */
-        if (is_builtin_module_name(c->classes[k].name)) rt = TY_POLY;
-        sub_bcls = c->classes[k].name;
-      }
-    }
-    else rt = rt_of[q];
-    /* (bsm_poly_recv's capture of an Object, Kernel or BasicObject method on a receiver an is_a? around it
-       narrows to its class: that class's, as a typed receiver's capture) */
-    if (bsm && rt == TY_POLY && nt_int(nt, id, "bsm_cls", 0) > 0) rt = ty_object((int)nt_int(nt, id, "bsm_cls", 0) - 1);
-    /* A capture of the name in the body of the name's own wrapper, of a
-       receiver of its kind (a `method` wrapper's body asks for a name only the
-       run time knows, and the capture arms that makes for each name include
-       `method` again): that wrapper, not a copy of it, whose body would make
-       another set of wrappers, round after round. A boxed receiver is the kind
-       a wrapper that takes any receiver holds as its rest (poly_self). */
-    {
-      int es = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
-      const Scope *ess = es > 0 && es < c->nscopes ? &c->scopes[es] : NULL;
-      const char *esym = ess && ess->def_node >= 0 && ess->name ? nt_str(nt, ess->def_node, "bam_sym") : NULL;
-      const LocalVar *er = esym ? scope_local((Scope *)ess, "__bam_r") : NULL;
-      int an0 = 0; const int *av0 = esym ? nt_call_args(nt, id, &an0) : NULL;
-      if (!imcap && esym && sp_streq(esym, sym) && er && (er->type == rt || (rt == TY_POLY && er->type == TY_POLY_ARRAY)) &&
-          an0 == 1 && av0) {
-        if (nt_kind(nt, av0[0]) == NK_StringNode) nt_node_reset_keep_loc(nt, av0[0], "SymbolNode");
-        nt_node_set_str(nt, av0[0], "bam_sym", sym);
-        nt_node_set_str(nt, av0[0], "value", ess->name);
-        changed = 1;
-        continue;
-      }
-    }
-    /* A user-object receiver whose sym is an attr/struct accessor with NO real
-       def has no callable target (accessors inline at the call site), so
-       method(:attr) / method(:attr=) would fail. Synthesize the same __bam_
-       wrapper whose body `__bam_r.attr` (or `__bam_r.attr = __bam_a`) inlines
-       the accessor -- a writer takes the binop-style 2-param shape. A real def
-       is already handled via the resolved-target path (#3110 follow-up). */
-    if (ty_is_object(rt)) {
-      int ocid = ty_object_class(rt);
-      int obj_accessor = 0;
-      if (ocid >= 0) {
-        char *base = setter_base_of(sym, NULL, 0);
-        MethodLookup aml = { .def_class = -1 };
-        if (call_attr_target(c, id, ocid, base ? base : sym, base ? CT_WRITER : 0, &aml)) {
-          obj_accessor = 1;
-          owner_ci = aml.def_class;
-          if (base) binop = 1;
-        }
-        free(base);
-      }
-      /* an instance of a builtin's subclass (`class S < String`) captures the
-         builtin's own method where its chain defines none of the name: the
-         wrapper below, whose body call dispatches on the receiver as a direct
-         call does, with the builtin's owner and arity */
-      if (bsm) obj_accessor = 0, sub_bcls = bsm;
-      else if (!obj_accessor && ocid >= 0 && call_target(c, id, ocid, sym, CT_CAPTURE, NULL) < 0) {
-        int bp = class_builtin_parent(c, ocid);
-        for (int i = 0; bp != -116 && builtin_class_at(i); i++)
-          if (builtin_class_at(i)->id == bp && builtin_id_has_instance_method(bp, sym)) { sub_bcls = builtin_class_at(i)->name; break; }
-        /* (Object's own builtin method, `Foo.new.method(:inspect)`, where no def of the program's answers it) */
-        if (!sub_bcls && builtin_object_method_known(sym) && cplan_root_method(c, id, "Object", sym, NULL) < 0)
-          sub_bcls = "Object";
-        /* (and an alias of one, `alias fresh to_s`: the builtin's Method, which goes by the alias's name) */
-        if (!sub_bcls) {
-          const char *rn = comp_resolve_alias(c, ocid, sym);
-          if (rn && !sp_streq(rn, sym) && builtin_object_method_known(rn) &&
-              call_target(c, id, ocid, rn, CT_CAPTURE, NULL) < 0 && cplan_root_method(c, id, "Object", rn, NULL) < 0) {
-            sub_bcls = "Object";
-            alias_nm = sym;
-            sym = rn;
-          }
-        }
-      }
-      /* (a binding a package's native class declares, StringIO#read: the wrapper's body call is the direct call,
-         which the binding serves) */
-      if (!obj_accessor && !sub_bcls && ocid >= 0 && call_target(c, id, ocid, sym, CT_CAPTURE, NULL) < 0) {
-        int nk = comp_native_answer_class(c, ocid, sym);
-        if (nk >= 0 && bam_native_arity(c, nk, sym, NULL)) native_ci = nk;
-      }
-      if (!obj_accessor && !sub_bcls && native_ci < 0) continue;       /* real def / non-accessor: handled elsewhere */
-      if (obj_accessor) {
-        /* the owner and the position of the accessor the bind site meets, as
-           of the bind (cplan_accessor_met): a subclass's accessor lists hold
-           its ancestors' too, and a later reopening's attr_* the Method does
-           not see; where the record cannot tell which one the bind meets,
-           the last one sure to run */
-        CplanAccessor acc;
-        cplan_accessor_met(c, id, ocid, sym, &acc);
-        accessor = 1;
-        owner_ci = acc.owner;
-        attr_decl = acc.pos == 1 ? acc.node : -1;
-      }
-    }
-    /* (ENV's methods have no compiled function a wrapper could name: its
-       Method is refused at the call, emit_method_obj_on_constant) */
-    else if ((ty_is_nil_void_or_unknown(rt) && rt != TY_NIL) ||
-             rt == TY_CLASS || rt == TY_METHOD || rt == TY_PROC || rt == TY_ENV)
+    BamPlan p = { .imcap = imcap, .attr_decl = -1, .owner_ci = -1, .native_ci = -1, .reopen_scope = -1, .sym = sym };
+    if (!bam_classify_sym(c, id, recv, rt_of[q], &p)) continue;
+    if (imcap) { if (!bam_resolve_imcap(c, id, recv, &p)) continue; }
+    else p.rt = rt_of[q];
+    if (bsm && p.rt == TY_POLY && nt_int(nt, id, "bsm_cls", 0) > 0)
+      p.rt = ty_object((int)nt_int(nt, id, "bsm_cls", 0) - 1);
+    if (bam_reuse_enclosing_wrapper(c, id, &p)) { changed = 1; continue; }
+    if (ty_is_object(p.rt)) {
+      if (!bam_resolve_object_recv(c, id, bsm, &p)) continue;
+    } else if ((ty_is_nil_void_or_unknown(p.rt) && p.rt != TY_NIL) ||
+               p.rt == TY_CLASS || p.rt == TY_METHOD || p.rt == TY_PROC || p.rt == TY_ENV) {
       continue;
-    /* A boxed receiver is not a C pointer the Method's self slot can carry:
-       the wrapper takes it inside a one-element array instead,
-       `def __bam_<id>(__bam_r, ...) = __bam_r[0].<sym>(...)`, and the call
-       goes through the poly dispatch (codegen boxes the self, BAM_KIND_POLY).
-       Under promote an Integer, a Bignum's too, may be boxed though it
-       infers as Integer here: a plain wrapper had no self slot for it, and
-       binding raised NoMethodError naming the wrapper. A Float takes the
-       same shape: the self slot is a pointer, and a double cast to one did
-       not compile. So does a Range of Integers, which is a value too (an
-       sp_Range): `(1..3).method(:size)` cast the struct to the pointer and
-       the C did not compile, for any name. A Range of Strings or of Floats
-       is one too (sp_StrRange, sp_FloatRange): a String Range's Method
-       read the pointer as the struct and crashed, a Float Range's did not
-       compile. So does a Complex or a Rational. */
-    /* (nil is no pointer the self slot carries either: its box rides in the array) */
-    /* (an Integer that may be nil at run time, `v = "a".rindex("/")`: the Integer a self slot holds has no nil, so the
-       bind raised a TypeError for a method nil answers. Its wrapper takes it boxed, and the bind stamps nil's own facts
-       where it is nil; a name only nil answers, to_a, is a boxed receiver's) */
-    int int_nil = rt == TY_INT && !imcap && nt_kind(nt, recv) != NK_SelfNode && ts_arg_may_nil(c, recv);
-    if (int_nil && !builtin_method_known("Integer", sym) && builtin_instance_method_known("NilClass", sym) &&
-        !builtin_object_method_known(sym)) rt = TY_POLY;
-    int poly_self = rt == TY_POLY || int_nil || rt == TY_FLOAT || rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ||
-                    rt == TY_COMPLEX || rt == TY_RATIONAL || rt == TY_NIL || (g_promote_mode && (rt == TY_INT || rt == TY_BIGINT)) ||
-                    (rt == TY_EXCEPTION && is_gated_exception_accessor(sym));   /* (a class-gated accessor its class may lack) */
-    /* A boxed local that may hold an instance of a class whose sym has
-       versions (bam_versions_of), its Method only called or asked about
-       itself (bam_value_only_called): `(if x.is_a?(K) then x.method(:sym) ...
-       else x.method(:sym) end)`, each arm a capture on x narrowed to K,
-       which holds the version in effect where it stands, and the else the
-       wrapper below for every other value. */
-    int bam_use = 0;
-    if (rt == TY_POLY && nt_kind(nt, recv) == NK_LocalVariableReadNode && !nt_int(nt, id, "bam_split_done", 0) &&
-        nt_ref(nt, id, "block") < 0 && (bam_use = bam_value_only_called(c, id))) {
-      int nk = 0, any_prepend = -1;
-      const int *ks = poly_recv_classes(c, id, &nk);
-      int vk[16], nvk = 0;
-      for (int i = 0; ks && i < nk && nvk < 16; i++) {
-        int k = ks[i];
-        if (k < 0 || k >= c->nclasses || !c->classes[k].name || comp_class_is_module(c, &c->classes[k])) continue;
-        if (any_prepend < 0) any_prepend = bam_program_prepends(nt);
-        if (bam_versions_of(c, k, sym, any_prepend)) vk[nvk++] = k;
-      }
-      if (nvk > 0) {
-        int base = nt->count;
-        const char *rn = nt_str(nt, recv, "name");
-        int fb = bo_shallow_copy(nt, id);
-        if (fb < 0) continue;
-        nt_node_set_int(nt, fb, "bam_split_done", 1);
-        /* (a Method also asked about itself: each arm notes its number and
-           keeps its capture, which those reads read, bam_split_reflect) */
-        char selv[96], capv[17][96];
-        if (bam_use == 2) {
-          snprintf(selv, sizeof selv, "__bms_%s", comp_node_tag(c, id));
-          for (int i = 0; i <= nvk; i++) snprintf(capv[i], sizeof capv[i], "__bmv%d_%s", i, comp_node_tag(c, id));
-          bam_split_reflect(c, id, nvk, selv, capv);
-        }
-        int tail = nt_new_node(nt, "ElseNode");
-        nt_node_set_ref(nt, tail, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, 0, capv[0], fb) : te_stmts1(nt, fb));
-        for (int i = nvk - 1; i >= 0; i--) {
-          int rd = ast_lvar_read(nt, rn);
-          int rd2 = ast_lvar_read(nt, rn);
-          int sy = ast_sym(nt, sym);
-          nt_node_set_str(nt, sy, "unescaped", sym);
-          int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
-          nt_node_set_int(nt, arm, "bam_typed_arm", 1);
-          int ifn = nt_new_node(nt, "IfNode");
-          nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_class_test(nt, c->classes[vk[i]].name)), -1));
-          nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));
-          nt_node_set_ref(nt, ifn, "subsequent", tail);
-          if (i > 0) {
-            int els = nt_new_node(nt, "ElseNode");
-            nt_node_set_ref(nt, els, "statements", te_stmts1(nt, ifn));
-            tail = els;
-          }
-          else tail = ifn;
-        }
-        nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-        nt_node_set_ref(nt, id, "body", te_stmts1(nt, tail));
-        comp_stamp_scope_from(c, base, id);
-        if (bam_use == 2) {
-          Scope *ss = comp_scope_of(c, id);
-          if (ss) lv_set_type(scope_local_intern(ss, selv), TY_INT);
-          for (int i = 0; ss && i <= nvk; i++) scope_local_intern(ss, capv[i]);
-        }
-        changed = 1;
-        continue;
-      }
     }
-    /* the typed-array (kind, op) trampoline path owns these */
-    if ((rt == TY_INT_ARRAY || rt == TY_STR_ARRAY) && sp_streq(sym, "push")) continue;
-    /* main's own `to_s` (cplan_main_singleton_call) comes ahead of a
-       same-named top-level def, which otherwise wins */
-    int main_sg = cplan_main_singleton_call(c, id);
-    int bown = 0;   /* the receiver's builtin class answers the name itself, ahead of Object's private top-level defs */
-    int cmp_only = 0;   /* a Comparable method the class does not define itself */
-    int num_only = 0;   /* a Numeric method Integer or Float inherits */
-    int sym_arity = 0, have_arity = 0;   /* the builtin's Method#arity */
-    const char *owner_name = NULL;   /* the builtin's class or module, its Method's #owner */
-    const char *bclasses = NULL;   /* the builtin classes the receiver may be of */
-    /* (NilClass's own methods are in its method table, not the arity column) */
-    if (rt == TY_NIL && !sub_bcls)
-      for (int i = 0; builtin_class_at(i); i++)
-        if (sp_streq(builtin_class_at(i)->name, "NilClass")) {
-          if (builtin_id_has_instance_method(builtin_class_at(i)->id, sym)) sub_bcls = "NilClass";
-          break;
-        }
-    int reopen_def = 0;   /* the method is a def the program adds to the builtin (cplan_builtin_reopen_def) */
-    int reopen_scope = -1;   /* ...that def's scope */
-    int priv_wrap = 0;       /* a builtin's private method (builtin_private_method), its call the body bam_priv_body builds */
-    const char *priv_owner = NULL, *priv_cls = NULL;
-    /* an undefined name must reach codegen's immediate NameError, not become
-       a wrapper whose body call aborts the build (#2752). A name the builtin
-       tables lack is defined all the same where the program's reopening of
-       the receiver's class, or of an ancestor, gives it a def live at the
-       Method's maker (cplan_builtin_reopen_def): the wrapper's body call is
-       that def's call. public_method takes a public def only. */
-    {
-      const char *bcls = rt == TY_STRING ? "String" : rt == TY_INT ? "Integer"
-                       : rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol"
-                       : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
-                       : rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ? "Range" : rt == TY_TIME ? "Time"
-                       : rt == TY_BOOL ? "Object" : rt == TY_NIL ? "NilClass" : sub_bcls;
-      /* (a true's or false's own method is TrueClass's or FalseClass's: a
-         receiver of either class, where nothing tells which, has both) */
-      const char *bool_cls = rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
-      /* (a local's one write, for a name of the program's: a builtin's keeps its answers) */
-      if (rt == TY_BOOL && !bool_cls && !bam_bool_builtin_name(sym)) bool_cls = bool_value_class(nt, local_sole_write(c, recv));
-      bclasses = rt == TY_BOOL ? (bool_cls ? bool_cls : "TrueClass FalseClass") : bcls;
-      /* TrueClass/FalseClass define the logical operators (#2835) */
-      int bool_op = rt == TY_BOOL &&
-                    is_bit_op(sym);
-      /* the Method captured on a receiver is the receiver's class's own where its builtin has the name; a top-level def
-         of the name is Object's private method, behind it (`5.method(:succ)` beside a `def succ`), and wins only where
-         nothing in front answers */
-      /* an operator the class takes from Object or BasicObject: its table leaves it out */
-      const char *op_owner = !bcls || bool_op || builtin_method_known(bcls, sym) ||
-                             cplan_builtin_reopen_def(c, id, bcls, sym, NULL) >= 0 ? NULL : bam_inherited_op_owner(bcls, sym);
-      /* (the arity facts `builtin_method_known` reads list only some classes --
-         IO's instance methods are under File's call-count rows, not the
-         Method#arity column -- so a builtin class the method tables prove
-         answers sym (sub_bcls) counts on its own) */
-      bown = bsm || op_owner || (bcls && !bool_op && (builtin_method_known(bcls, sym) || sub_bcls ||
-             builtin_comparable_owns(bcls, sym) ||
-             builtin_numeric_owns(bcls, sym) || builtin_enumerable_owns(bcls, sym) || builtin_object_method_known(sym) ||
-             json_core_to_json(sym)));
-      if (own_def) bown = 0;
-      if (native_ci >= 0) {
-        bown = 1;
-        owner_name = class_ruby_name(c, native_ci);
-        have_arity = bam_native_arity(c, native_ci, sym, &sym_arity);
-      }
-      MethodLookup rml = { .def_class = -1 };
-      /* (a builtin's private method, initialize and its kin, takes the builtin's wrapper, bam_priv_body) */
-      int bpriv = bcls && !bool_op && !builtin_method_known(bcls, sym) && builtin_private_method(bcls, sym);
-      /* A top-level lookup can serve a bare capture. A boxed receiver
-         needs its forwarding wrapper even when main has the name. */
-      if (rt != TY_POLY && !main_sg && !bown && !bpriv && !own_def &&
-          (call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, &rml) >= 0 || rml.kind == ML_OBJECT)) continue;
-      /* Comparable's methods (between?, clamp) and Numeric's (abs2, quo,
-         positive?) are the class's through the module or the superclass,
-         which the class's own table leaves out */
-      if (bcls && !bool_op && !bown) {
-        /* (a true-or-false receiver may be of either class: the def both of them meet) */
-        int rd = cplan_builtin_reopen_def(c, id, rt != TY_BOOL ? bcls : bool_cls ? bool_cls : "TrueClass", sym, NULL);
-        if (rt == TY_BOOL && !bool_cls && rd != cplan_builtin_reopen_def(c, id, "FalseClass", sym, NULL)) rd = -1;
-        if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) {
-          /* (a guarded include's copy, which the class may not have there: public where its module's is) */
-          int gm = bam_guarded_copy_module(c, rd, sym);
-          if (gm < 0 || cplan_method_vis(c, id, gm, sym, 0, NULL) != SP_VIS_PUBLIC) rd = -1;
-        }
-        if (rd >= 0 && rt == TY_BOOL && bam_bool_def_unfit(c, recv, sym, rd)) rd = -1;
-        if (rd < 0 && !bpriv) continue;
-        /* (a guarded include's copy, `class String; include M if c`: the capture raises CRuby's NameError where the
-           include has not run, bam_guarded_copy_capture) */
-        if (rd >= 0 && bam_guarded_copy_capture(c, id, rd, sym)) { changed = 1; continue; }
-        if (rd >= 0) {
-          reopen_def = 1;
-          reopen_scope = rd;
-        }
-      }
-      cmp_only = bcls && !builtin_method_known(bcls, sym) && builtin_comparable_owns(bcls, sym);
-      num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
-      if (native_ci < 0)
-        owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
-      /* (an instance of a Data or a Struct class of the program's: the builtin's method tables name the owner,
-         Data#== ahead of BasicObject's, where the arity facts list the name under no class of the chain) */
-      if (native_ci < 0 && !bsm && sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
-        const char *so = builtin_super_owner(bcls, sym, 0);
-        if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) owner_name = so;
-      }
-      /* the arity column names no IO family method (they are File's
-         call-count rows): the method tables still name sym's owner and the
-         accepted-count row its arity */
-      if (op_owner) {
-        owner_name = op_owner;
-        sym_arity = sp_streq(sym, "!") ? 0 : 1;
-        have_arity = 1;
-      }
-      if (rt == TY_NIL && sub_bcls) owner_name = "NilClass";
-      /* (a def the program gave TrueClass or FalseClass is that class's) */
-      if (rt == TY_BOOL && reopen_def && !owner_name) owner_name = c->classes[c->scopes[reopen_scope].class_id].name;
-      /* (a guarded include's copy is its module's) */
-      if (reopen_def && owner_ci < 0) owner_ci = bam_guarded_copy_module(c, reopen_scope, sym);
-      if (!owner_name && sub_bcls) owner_name = builtin_super_owner(bcls, sym, 0);
-      /* (a private one, `Array.instance_method(:initialize)`: the class or module the private method facts
-         name, and its arity) */
-      const char *pcls = bcls ? bcls : rt == TY_REGEX ? "Regexp" : rt == TY_EXCEPTION ? bam_exc_new_class(nt, recv) : NULL;
-      /* (an exception a local holds: its one write's class, else Exception's where no class of the
-         program's defines the name) */
-      if (!pcls && rt == TY_EXCEPTION && recv >= 0) {
-        pcls = bam_exc_new_class(nt, local_sole_write(c, recv));
-        if (!pcls && !an_user_defines_method(c, sym)) pcls = "Exception";
-      }
-      const BuiltinPrivMethod *pv = pcls && !reopen_def && !builtin_method_known(pcls, sym) ? builtin_private_method(pcls, sym) : NULL;
-      if (pv) {
-        priv_wrap = 1;
-        priv_owner = pv->owner;
-        priv_cls = pcls;
-        owner_name = pv->owner;
-        sym_arity = pv->arity;
-        have_arity = 1;
-        if (!bclasses) bclasses = pcls;
-      }
-      if (native_ci >= 0) ;
-      else if (op_owner || pv || (bcls && builtin_method_arity(bcls, sym, &sym_arity))) have_arity = 1;
-      else if (sub_bcls) {
-        int mn = -1, mx = -1;
-        const char *le = NULL, *he = NULL;
-        builtin_class_arity_spec(io_family_name(bcls) ? "File" : bcls, sym, &mn, &mx, &le, &he);
-        if (mn >= 0) { sym_arity = mx >= 0 && mn == mx ? mn : -1; have_arity = 1; }
-      }
-      else if (cmp_only) { sym_arity = builtin_comparable_arity(sym); have_arity = 1; }
-      else if (num_only && builtin_numeric_arity(sym, &sym_arity)) have_arity = 1;
-      else if (bcls && builtin_enumerable_owns(bcls, sym) && builtin_enumerable_arity(sym, &sym_arity)) have_arity = 1;
-      /* a class-gated exception accessor (KeyError#key, LoadError#path) takes no argument, where the name-level
-         span below reads Hash#key's */
-      if (!have_arity && is_gated_exception_accessor(sym) && (rt == TY_EXCEPTION || rt == TY_POLY || rt == TY_UNKNOWN)) {
-        sym_arity = 0;
-        have_arity = 1;
-      }
-      if (!have_arity) {
-        /* the receiver class's own spec row answers first -- TrueClass's
-           to_s is zero-arg where the name-level span below reads
-           Integer's (0..1) row too. A name no per-class row answers keeps
-           the builtin's shared accepted count (is_a? on an IO-family
-           receiver has no File row): without it a wrapper of no call
-           sites forwarded zero arguments and the body's `m()` could not
-           compile */
-        int mn = -1, mx = -1;
-        const char *le = NULL, *he = NULL;
-        const char *acls = owner_name ? owner_name
-                       : io_family_name(bcls) ? "File" : bcls;
-        if (acls) builtin_class_arity_spec(acls, sym, &mn, &mx, &le, &he);
-        /* (Kernel's instance methods have their rows under Object: Kernel#to_s
-           takes none, where the name-level span reads Integer's to_s(base)) */
-        if (mn < 0 && acls && sp_streq(acls, "Kernel")) builtin_class_arity_spec("Object", sym, &mn, &mx, &le, &he);
-        if (mn < 0) builtin_recv_arity_span(sym, &mn, &mx);
-        if (mn >= 0) {
-          sym_arity = mx >= 0 && mn == mx ? mn : -1;
-          have_arity = 1;
-        }
-      }
-    }
+    p.int_nil = p.rt == TY_INT && !imcap && nt_kind(nt, recv) != NK_SelfNode && ts_arg_may_nil(c, recv);
+    if (p.int_nil && !builtin_method_known("Integer", p.sym) && builtin_instance_method_known("NilClass", p.sym) &&
+        !builtin_object_method_known(p.sym))
+      p.rt = TY_POLY;
+    p.poly_self = p.rt == TY_POLY || p.int_nil || p.rt == TY_FLOAT || p.rt == TY_RANGE || p.rt == TY_STR_RANGE ||
+                  p.rt == TY_FLOAT_RANGE || p.rt == TY_COMPLEX || p.rt == TY_RATIONAL || p.rt == TY_NIL ||
+                  (g_promote_mode && (p.rt == TY_INT || p.rt == TY_BIGINT)) ||
+                  (p.rt == TY_EXCEPTION && is_gated_exception_accessor(p.sym));
+    int split = bam_split_poly_versions(c, id, recv, p.sym, p.rt);
+    if (split < 0) continue;
+    if (split > 0) { changed = 1; continue; }
+    if ((p.rt == TY_INT_ARRAY || p.rt == TY_STR_ARRAY) && sp_streq(p.sym, "push")) continue;
+    int meta = bam_resolve_builtin_meta(c, id, recv, bsm, &p);
+    if (meta <= 0) { if (meta < 0) changed = 1; continue; }
     char wname[48];
-    /* (one made again for a receiver that settled as another kind, an_bam_repin_capture, takes a name of its own) */
     snprintf(wname, sizeof wname, "__bam_%s%s", comp_node_tag(c, id), nt_int(nt, id, "bam_remade", 0) ? "_k" : "");
-    if (call_target(c, -1, -1, wname, CT_TOP | CT_SHARED, NULL) >= 0) continue;   /* synthesized on a prior pass */
-    /* def __bam_<id>(__bam_r) = __bam_r.<sym>; for a binary operator
-       def __bam_<id>(__bam_r, __bam_a) = __bam_r <op> __bam_a; and for a
-       method whose call sites pass N arguments
-       def __bam_<id>(__bam_r, __bam_a, __bam_a1, ...) = __bam_r.<sym>(__bam_a, ...),
-       or when they disagree def __bam_<id>(__bam_r, *__bam_a) = __bam_r.<sym>(*__bam_a) */
-    int passed = 0;
-    int sites = bam_call_argc(c, id, &passed);
-    /* (an UnboundMethod nothing binds or defines a method of: its wrapper keeps the value its name and arity but
-       calls nothing, bam_unbound_unreached) */
-    /* (a value this round has not typed yet may be one: such a wrapper is asked again on the settled types,
-       bam_unbound_settle) */
-    int unb_cand = imcap && sites == -1 && !passed && nt_int(nt, id, "dyn_of", -1) < 0;
-    int unreached = unb_cand && bam_unbound_unreached(c, id, 0);
-    /* (a site passing keywords: the wrapper takes any count and the keywords, and hands both on) */
-    int sites_kw = bam_sites_kw && !binop;
-    /* (more arguments than a true or false receiver's fixed count, which its wrapper would drop: the NameError it
-       was) */
-    if (rt == TY_BOOL && reopen_def && sites >= 0 && sites != BAM_VARIADIC) {
-      const Scope *bs = &c->scopes[reopen_scope];
-      if (bs->rest_idx < 0 && bs->nrequired == bs->nparams && sites > bs->nparams) continue;
-    }
-    if (passed == 2 && !reopen_def) passed = 0;
-    /* an Array or a String, or an instance of a subclass of either, whose [] takes a start and a length too */
-    int slice_recv = ty_is_array(rt) || rt == TY_STRING || (sub_bcls && (sp_streq(sub_bcls, "Array") || sp_streq(sub_bcls, "String")));
-    int nfwd = sites;
-    if (binop) nfwd = 1;
-    /* an Array's or a String's [] also takes a start and a length: its
-       wrapper forwards the two when its call sites pass them */
-    if (binop && sp_streq(sym, "[]") && !poly_self && slice_recv &&
-        (sites == 2 || sites == BAM_VARIADIC))
-      nfwd = sites;
-    /* A Method passed as a block is called by the block's yield, which no
-       site above counts, so a wrapper of the sites' count (none: no
-       argument) dropped what the yield passed and the builtin raised
-       ArgumentError. Such a Method is a lambda of the builtin's arity: it
-       takes that many, or any number for a negative arity. */
-    if (passed && !binop) {
-      int f = have_arity && sym_arity >= 0 ? sym_arity : reader_of[q] ? 0 : BAM_VARIADIC;
-      nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
-    }
-    /* (a runtime name's arm is sized by its call's sites, but an instance_method's, which no direct call sizes) */
-    int own_size = imcap || nt_int(nt, id, "dyn_of", -1) < 0;
-    /* An Array's or a String's [] takes an index or a start and a length
-       (arity -1): passed as a block, it takes the two values a yield like
-       each_with_index's hands it, where the operand wrapper dropped the
-       second. A Hash's takes its one key. */
-    if (passed && binop && sp_streq(sym, "[]") && !poly_self && slice_recv)
-      nfwd = BAM_VARIADIC;
-    /* ... and one no site above calls (stored in an Array, called boxed)
-       takes what Array's or String's [] takes, as the builtin's own count
-       does below: `[a.method(:[])][0].call(0, 2)` and `.call(1..2)` read
-       one Integer index and refused the rest */
-    else if (binop && sp_streq(sym, "[]") && !poly_self && slice_recv && !passed && sites == -1 &&
-             own_size)
-      nfwd = BAM_VARIADIC;
-    /* A boxed receiver's Method that no site above calls (held in an
-       ivar, or merged with another value as the arm a split on the
-       program's `method` leaves it, #10719) is called through the thunk a
-       boxed Method carries, which binds only a wrapper taking a rest: a
-       wrapper of no argument raised NoMethodError for the call. It takes
-       any count, and the builtin takes the rest by its length. (A runtime
-       name's arm, dyn_of, is sized as before.) */
-    if (poly_self && !binop && !passed && sites == -1 && own_size) {
-      nfwd = BAM_VARIADIC;
-      /* (a program method of the name that takes keywords, which a call through the thunk, a to_proc's, hands
-         on as keywords) */
-      for (int s2 = 0; s2 < c->nscopes && !sites_kw; s2++) {
-        const Scope *ks = &c->scopes[s2];
-        if (!ks->name || ks->is_cmethod || ks->class_id < 0 || !sp_streq(ks->name, sym)) continue;
-        if (c->classes[ks->class_id].name && builtin_table_known(c->classes[ks->class_id].name)) continue;   /* (a reopened builtin's: as before) */
-        int kpn = ks->def_node >= 0 ? nt_ref(nt, ks->def_node, "parameters") : -1, kkn = 0;
-        if (kpn >= 0) nt_arr(nt, kpn, "keywords", &kkn);
-        /* (a keyword rest the program wrote: a reopened builtin's def is given one of its own, `**__kwk...`) */
-        const char *krn = ks->kwrest_idx >= 0 ? ks->pnames[ks->kwrest_idx] : NULL;
-        if (kkn > 0 || (krn && strncmp(krn, "__", 2) != 0)) sites_kw = 1;
-      }
-    }
-    /* ... and a typed receiver's Method no site calls (stored in an Array,
-       then called boxed or matched by a `when`) takes the builtin's own
-       fixed count, where a wrapper of none raised NoMethodError */
-    else if (!poly_self && !binop && !passed && sites == -1 && have_arity && sym_arity != 0 &&
-             own_size)
-      nfwd = sym_arity > 0 ? sym_arity : BAM_VARIADIC;
-    /* A def the program adds to the builtin has its own parameters, which the
-       wrapper takes: a fixed count where it has only required ones, any
-       count (the def checks it) where it has more. Sized from the sites, a
-       Method that reaches its call through a parameter, an Array element or
-       `(f; m)`, which no site counts, took none and raised ArgumentError
-       for the arguments it was given. */
-    if (reopen_scope >= 0 && reopen_scope < c->nscopes && !binop) {
-      const Scope *rs = &c->scopes[reopen_scope];
-      int rpn = rs->def_node >= 0 ? nt_ref(nt, rs->def_node, "parameters") : -1, rkn = 0;
-      if (rpn >= 0) nt_arr(nt, rpn, "keywords", &rkn);
-      if (rkn == 0 && rs->kwrest_idx < 0)
-        nfwd = rs->rest_idx < 0 && rs->nrequired == rs->nparams ? rs->nrequired : BAM_VARIADIC;
-      /* (one with keywords takes any count and the keywords, and hands both on) */
-      else { nfwd = BAM_VARIADIC; sites_kw = 1; }
-    }
-    if (aset) nfwd = sites == 2 || sites == 3 ? sites : slice_recv && sites == BAM_VARIADIC ? BAM_VARIADIC : 2;
-    if (nfwd > 8 || sites_kw) nfwd = BAM_VARIADIC;
-    if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
-    if (reader_of[q]) nfwd = sites_kw = 0;   /* (each reader takes none, whatever a site passes: its count check refuses) */
-    const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][passed != 0] : NULL;
-    if (shared && *shared) {
-      bam_retarget(nt, id, sym, *shared);
-      changed = 1;
-      continue;
-    }
-    int params, cargs, wbase = nt->count;
-    /* the wrapper always takes `&__bam_b`: a Method that escapes the sites
-       bam_call_argc can trace (kept in an Array, read back boxed) is called
-       through the boxed lanes, which carry the call's block where a
-       wrapper without the parameter dropped it */
-    bam_wrapper_params_kw(nt, "__bam_r", nfwd, !reader_of[q], sites_kw, &params, &cargs);
-    int rread = ast_lvar_read(nt, "__bam_r");
-    if (poly_self) {
-      int zero = nt_new_node(nt, "IntegerNode");
-      nt_node_set_int(nt, zero, "value", 0);
-      int zargs = ast_args(nt, &zero, 1);
-      int elem = ast_call(nt, rread, "[]", zargs);
-      rread = elem;
-    }
-    int call = nt_new_node(nt, "CallNode");
-    /* An Array's or String's slice is its [] (the one method under two
-       names), which the splat of a run-time length reaches by that count
-       (splat_dispatch_on_length); the table leaves slice out for Hash#slice,
-       whose keys are any number, so `a.method(:slice)` called with one and
-       with two arguments put the splatted array in the index slot. */
-    int slice_alias = nfwd == BAM_VARIADIC && sp_streq(sym, "slice") && !poly_self && slice_recv;
-    nt_node_set_str(nt, call, "name", slice_alias ? "[]" : sym);
-    nt_node_set_ref(nt, call, "receiver", rread);
-    if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);   /* `__bam_r.attr = __bam_a` */
-    /* a Method calls its method whatever its visibility, as send does */
-    nt_set_ignore_visibility(nt, call, 1);
-    if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
-    if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
-    if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
-    /* (a boxed receiver's Enumerable call is the call the program made through the Method, whose each the
-       program may define after it, `r.method(:each_slice).call(2)` before a `class Range; def each`: the
-       rewrites that walk a written call's each live take it as written) */
-    if (poly_self && core_method_vis("Enumerable", sym, 0, NULL) == 1) nt_node_set_int(nt, call, "stands_written", 1);
-    /* (a boxed receiver's too, where no class of the program's defines the name) */
-    if (!priv_wrap && poly_self && rt == TY_POLY && !binop && builtin_private_method("Object", sym) &&
-        !an_user_defines_method(c, sym)) priv_wrap = 1;
-    int body = -1;
-    /* (a builtin's private method, initialize and its kin: what CRuby's does to the value it is bound to,
-       bam_priv_body) */
-    if (priv_wrap) body = bam_priv_body(nt, priv_owner, priv_cls, sym, poly_self, cargs);
-    /* A Kernel function's name on a boxed receiver is Kernel's private method on every object whose class has none
-       of its own: the body chooses by the receiver's class, `__bam_r[0].is_a?(Random) ? __bam_r[0].rand(*__bam_a)
-       : rand(*__bam_a)` over the classes that answer it (bam_kfn_owners), Kernel's function alone where none does.
-       The call on the receiver alone raised NoMethodError for a private method on an Object. */
-    int kfn_else = -1, kfn_arm = 1;
-    {
-      const char *kg[4], *kc[BAM_KFN_CLASSES];
-      int nk = -1, nkc = -1;
-      if (poly_self && rt == TY_POLY && !bsm && !main_sg && !nt_int(nt, id, "public_capture", 0) &&
-          nt_int(nt, id, "dyn_of", -1) < 0 && bam_kernel_fn_known(sym) &&
-          call_target(c, id, -1, sym, CT_TOP | CT_CAPTURE, NULL) < 0 && (nk = bam_kfn_owners(c, sym, kg)) >= 0 &&
-          (nkc = bam_kfn_class_owners(c, sym, kc)) >= 0) {
-        /* (a fixed count fewer than the function takes, `m.call` of `x.method(:putc)`: CRuby's ArgumentError, as
-           the bare call it stands for has no lowering of that count) */
-        const char *kexp = nfwd != BAM_VARIADIC ? kernel_fn_too_few(sym, nfwd) : NULL;
-        if (kexp) {
-          char msg[96];
-          snprintf(msg, sizeof msg, "wrong number of arguments (given %d, expected %s)", nfwd, kexp);
-          int ra[2] = { te_const(nt, "ArgumentError"), nt_new_str_like(nt, -1, msg) };
-          int rargs = nt_new_node(nt, "ArgumentsNode");
-          nt_node_set_arr(nt, rargs, "arguments", ra, 2);
-          kfn_else = te_call(nt, -1, "raise", rargs, -1);
-        }
-        else {
-          kfn_else = ast_call(nt, -1, sym, cargs >= 0 ? nt_clone_subtree(nt, cargs) : -1);
-          nt_node_set_int(nt, kfn_else, "kernel_recv", 1);
-          nt_mark_builtin_call(nt, kfn_else);
-        }
-        int guard = -1;
-        for (int g = 0; g < nk + nkc; g++) {
-          int zero = nt_new_node(nt, "IntegerNode");
-          nt_node_set_int(nt, zero, "value", 0);
-          int self0 = ast_call(nt, ast_lvar_read(nt, "__bam_r"), "[]", ast_args(nt, &zero, 1));
-          int t = te_call(nt, self0, g < nk ? "is_a?" : "equal?", te_args1(nt, te_const(nt, g < nk ? kg[g] : kc[g - nk])), -1);
-          nt_mark_builtin_call(nt, t);
-          if (guard < 0) { guard = t; continue; }
-          int or = nt_new_node(nt, "OrNode");
-          nt_node_set_ref(nt, or, "left", guard);
-          nt_node_set_ref(nt, or, "right", t);
-          guard = or;
-        }
-        if (guard < 0) {
-          kfn_arm = 0;
-          body = ast_stmts(nt, &kfn_else, 1);
-        }
-        else {
-          int el = nt_new_node(nt, "ElseNode");
-          nt_node_set_ref(nt, el, "statements", te_stmts1(nt, kfn_else));
-          int ifn = nt_new_node(nt, "IfNode");
-          nt_node_set_ref(nt, ifn, "predicate", guard);
-          /* (a program's method of the name takes the call's block, as a wrapper with no such name hands it on
-             below; the builtins' of these names read none) */
-          int own = nkc > 0 || an_user_defines_method(c, sym) ? bam_block_lanes(c, sym, nt_clone_subtree(nt, call), call) : call;
-          nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, own));
-          nt_node_set_ref(nt, ifn, "subsequent", el);
-          body = ast_stmts(nt, &ifn, 1);
-        }
-      }
-    }
-    /* the wrapper's `&__bam_b` hands the call's block to the builtin, and
-       is NULL where the call passed none: CRuby's `m.call` and
-       `m.call(&nil)` are block-less calls (each answers its Enumerator),
-       not calls whose block is nil, and a `&` argument of nil crashes a
-       builtin's yield lane. The body branches on it,
-       `__bam_b ? __bam_r.m(..., &__bam_b) : __bam_r.m(...)`, so the
-       no-block lane stays the plain call it always was. A Kernel
-       function's body above (kfn_else) keeps its own shape. A Method
-       capture's builtin (`method`, `instance_method`, ...) takes no block
-       and ignores one, so its body is the one call (bam_blockless_capture): the two lanes were the
-       same run-time-name capture of every method twice (a large program's
-       `Kernel.instance_method(:method)` wrapper kept 135 MB of C). */
-    if (unreached) { int nl = nt_new_node(nt, "NilNode"); body = ast_stmts(nt, &nl, 1); }
-    int bcall = body < 0 && !reader_of[q] && !bam_blockless_capture(c, sym) ? nt_clone_subtree(nt, call) : -1;
-    if (bcall >= 0) {
-      int lanes = bam_block_lanes(c, sym, bcall, call);
-      body = ast_stmts(nt, &lanes, 1);
-    }
-    if (body < 0) body = ast_stmts(nt, &call, 1);
-    int def = nt_new_node(nt, "DefNode");
-    nt_node_set_str(nt, def, "name", wname);
-    nt_node_set_ref(nt, def, "parameters", params);
-    nt_node_set_ref(nt, def, "body", body);
-    nt_node_set_int(nt, def, "bam_kind", poly_self ? BAM_KIND_POLY : BAM_KIND_RECV);
-    if (main_sg) nt_node_set_int(nt, def, "bam_main_sg", 1);   /* (bam_main_singleton) */
-    /* a super_method's: CRuby renders it with its owner alone (bam_super) */
-    if (bsm) nt_node_set_int(nt, def, "bam_super", 1);
-    /* a boxed value's class may lack sym: the bind asks it (codegen) */
-    if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_poly_may_lack(c, sym, 0)) nt_node_set_int(nt, def, "bam_may_lack", 1);
-    /* ...and an object of a class of the program's may (bam_obj_may_lack) */
-    else if (poly_self && (rt == TY_POLY || rt == TY_EXCEPTION) && bam_obj_may_lack(c, sym)) nt_node_set_int(nt, def, "bam_obj_may_lack", 1);
-    /* ...and where no object has it (an_name_never_made), a plain Object
-       lacks it too: the bind's test takes it in (sp_poly_lacks_never_made) */
-    if (poly_self && rt == TY_POLY && an_name_never_made(c, sym)) nt_node_set_int(nt, def, "bam_never_made", 1);
-    /* the builtin's own name, for Method#name, #arity and #inspect: the body
-       call is renamed ([] for slice) or rewritten (a splat dispatched on its
-       length) */
-    nt_node_set_str(nt, def, "bam_sym", sym);
-    /* (the alias the program captured it by: the Method's #name, and its rendering's `fresh(to_s)`) */
-    if (alias_nm) nt_node_set_str(nt, def, "bam_alias", alias_nm);
-    /* an accessor's #source_location is its attr_* call's, a Struct
-       member's none (nil); a builtin's no fact gives: CRuby writes some in
-       C (nil) and some in Ruby (an `<internal:...>` pair, method_source_pos) */
-    if (accessor) nt_node_set_int(nt, def, "bam_accessor", 1);
-    if (attr_decl >= 0) nt_node_set_int(nt, def, "bam_src", attr_decl);
-    /* its #owner: the accessor's class, or the builtin's (bam_owner) */
-    if (owner_ci >= 0) nt_node_set_int(nt, def, "bam_owner_ci", owner_ci + 1);
-    else if (owner_name) nt_node_set_str(nt, def, "bam_owner", owner_name);
-    /* its Method#arity, where the fact resolved it: the wrapper's own
-       parameter list is call plumbing (a receiver and what the sites pass),
-       which under-reports where the sites ask for no argument
-       (method_scope_arity) */
-    if (reader_of[q]) nt_node_set_int(nt, def, "bam_reader", 1);   /* (arity 0, no parameter) */
-    else if (have_arity) nt_node_set_int(nt, def, "bam_arity", sym_arity);
-    /* the receiver's builtin classes and the Method's maker, which a
-       reopen's def of the name answers for where it is live
-       (cplan_bam_reopen_target) */
-    if (bclasses) nt_node_set_str(nt, def, "bam_classes", bclasses);
-    nt_node_set_int(nt, def, "bam_site", id + 1);
-    if (unb_cand && !unreached) nt_node_set_int(nt, def, "bam_unb_late", 1);
-    /* its Method#arity is Comparable's, which a boxed self reads off the
-       Method at run time (method_scope_arity) */
-    if (cmp_only) nt_node_set_int(nt, def, "bam_cmp", 1);
-    if (int_nil && rt == TY_INT) nt_node_set_int(nt, def, "bam_int_nil", 1);   /* (int_nil_facts) */
-    if (num_only) nt_node_set_int(nt, def, "bam_num", 1);
-    /* passed as a block, it is a lambda of the count it takes: a yield of
-       another count raises (fwd_bam_lambda_count) */
-    if ((passed || reader_of[q]) && nfwd != BAM_VARIADIC) nt_node_set_int(nt, def, "bam_lambda", 1);
-    Scope *ws = comp_scope_new(c, wname, def);
-    elab_names_add(c, wname);   /* the Method's Symbol names it below: a call of the Method runs it */
-    { ws->class_id = -1; comp_touch_scope_shape(c, ws->idx); }
-    { ws->body = body; comp_touch_scope(ws->idx); }
-    int ws_idx = c->nscopes - 1;
-    collect_def_params(c, def, ws);
-    LocalVar *plv = scope_local(ws, "__bam_r");
-    if (plv) { lv_set_type(plv, poly_self ? TY_POLY_ARRAY : rt); plv->rbs_seeded = 1; }  /* pin: no call sites exist */
-    /* A bound String keeps its Ruby type when sharing chooses its handle. */
-    if (plv && rt == TY_STRING) plv->rbs_type = TY_STRING;
-    /* the Method keeps the impl its maker's site meets, not the version a
-       reopen after it gives the name (UnboundMethod pins at capture):
-       the def a reopen of the receiver's classes gives it is that def's
-       version (ver_pin's arm), and where none is live the builtin's own --
-       -2 the record cannot tell, and the body call dispatches as before.
-       An accessor's wrapper stands for no def and no builtin. */
-    int brt = cplan_bam_reopen_target(c, ws_idx);
-    if (brt >= 0) {
-      /* pinning keeps the def the maker's site meets where a scope target
-         names it whole: a class's own def emits under that scope. A module's
-         def is realized per receiver class (`sp_TrueClass__amp` for Amp's `&`
-         under a prepend, and one arm per class of a bool receiver), which a
-         scope pin names without keeping the realization -- the call's own
-         resolution already answers the capture's def for it, so it is left
-         unpinned */
-      int bci = c->scopes[brt].class_id;
-      if (bci >= 0 && !comp_class_is_module(c, &c->classes[bci])) {
-        cplan_ver_pin(c, call, brt);
-        if (bcall >= 0) cplan_ver_pin(c, bcall, brt);
-      }
-    }
-    else if (brt == -1 && !accessor && nt_str(nt, def, "bam_classes")) {
-      nt_mark_builtin_call(nt, call);
-      if (bcall >= 0) nt_mark_builtin_call(nt, bcall);
-    }
-    /* ...and so does a boxed receiver of a class of the program: each class's arm runs the def its capture meets
-       (cplan_capture_class_arms), not the version a later def or prepend gives the name */
-    if (poly_self && brt == -1 && !accessor) bam_pin_class_arms(c, id, sym, call, bcall);
-    comp_grow_node_arrays(c);
-    walk_scope(c, body, ws_idx, -1);
-    /* the block lane's min(n) { } or max(n) { }: the comparator's sort the enum-chain row lowers it to, as for a
-       call written so (a wrapper is made after the lowerings ran; desugar_public_send_recv asks the row the same way) */
-    if (bcall >= 0 && is_minmax_query(sym) && nt_ref(nt, bcall, "arguments") >= 0) {
-      /* (its `first(*__minmax_n)` takes the count the rest holds, split by its length: the splats of the
-         program were split before the wrapper existed) */
-      int lbase = nt->count;
-      lower_row_visit_at(c, LW_ENUM_CHAIN_SHAPES, bcall);
-      expand_static_splat_args(c, lbase, nt->count);
-    }
-    /* the builtin takes the rest by its run-time length, as any
-       `recv.m(*a)` of a range of counts does (the splat expansion ran
-       before this wrapper existed) */
-    if (nfwd == BAM_VARIADIC && sites_kw) {
-      /* (with the keywords: the call without them where none were given and
-         with them where some were, as a written `r.m(*a, **k)` is split, each
-         taking the rest by its length; the block lane's clone among them) */
-      int sbase = nt->count;
-      split_kwsplat_calls(c, wbase);
-      comp_stamp_new_scope(c, sbase, ws_idx);   /* (its holds and the lanes it builds are the wrapper body, as the walk stamped the rest) */
-      expand_static_splat_args(c, wbase, nt->count);
-    }
-    else if (nfwd == BAM_VARIADIC && kfn_arm) {
-      /* the scope walk's own splat pass may already have dispatched the
-         call (its arguments are -1 then): dispatching it a second time
-         treats the first pass's dispatch expression as the receiver */
-      if (nt_ref(nt, call, "arguments") == cargs) {
-        int wn = 0;
-        const int *wav = nt_arr(nt, cargs, "arguments", &wn);
-        int wsp = wn == 1 ? wav[0] : -1;
-        if (wsp >= 0) splat_dispatch_on_length(c, call, &wsp, 1, 0, nt_ref(nt, wsp, "expression"), NULL);
-      }
-      /* the block lane's clone splats the same rest array */
-      if (bcall >= 0) {
-        int bargs = nt_ref(nt, bcall, "arguments");
-        int bn = 0;
-        const int *bav = bargs >= 0 ? nt_arr(nt, bargs, "arguments", &bn) : NULL;
-        int bsp = bn == 1 ? bav[0] : -1;
-        if (bsp >= 0) splat_dispatch_on_length(c, bcall, &bsp, 1, 0, nt_ref(nt, bsp, "expression"), NULL);
-      }
-    }
-    /* (Kernel's arm, as a receiverless capture's wrapper call takes the rest;
-       with keywords, the split above took it in, made after wbase) */
-    if (nfwd == BAM_VARIADIC && !sites_kw && kfn_else >= 0) expand_static_splat_args(c, kfn_else, kfn_else + 1);
-    /* the `&__bam_b` arm and the no-block arm may answer different value
-       types (an Enumerator beside each's iterated answer): the body's
-       if-expression already joins them, so the wrapper keeps the inferred
-       type rather than a forced TY_POLY, which callers then refuse or
-       re-box */
-    bam_retarget(nt, id, sym, wname);
+    if (call_target(c, -1, -1, wname, CT_TOP | CT_SHARED, NULL) >= 0) continue;
+    if (!bam_compute_arity(c, id, reader_of[q], &p)) continue;
+    const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][p.passed != 0] : NULL;
+    if (shared && *shared) { bam_retarget(nt, id, p.sym, *shared); changed = 1; continue; }
+    int def = bam_synth_wrapper(c, id, bsm, wname, reader_of[q], &p);
+    bam_retarget(nt, id, p.sym, wname);
     if (shared) *shared = nt_str(nt, def, "name");
     changed = 1;
   }

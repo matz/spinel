@@ -36223,116 +36223,17 @@ static int when_eqq_params_widen(Compiler *c, int wn, int cond, int pred) {
   return changed;
 }
 
-int infer_block_params(Compiler *c) {
-  nn_inference_round(c);
-  const NodeTable *nt = c->nt;
-  int changed = 0;
-  block_sites_index(c);
-  bsn_n = 0;
-  fblk_n = -1;   /* the fetch blocks are listed again when first asked for */
-  if (c->n_cext_extensions) {
-    NT_FOREACH_KIND(nt, NK_CallNode, id) {
-      int block = nt_ref(nt, id, "block");
-      if (block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
-      int targets[CPT_MAX], count = cplan_entries(c, id, targets, CPT_MAX), reaches = 0;
-      for (int t = 0; t < count; t++) reaches |= cext_scope(c, targets[t]);
-      if (!reaches) continue;
-      int pn = a_proc_params_node(c, id);
-      Scope *bs = comp_scope_of(c, block);
-      if (pn >= 0 && bs) {
-        changed |= proc_params_poly(nt, bs, pn, "requireds");
-        changed |= proc_params_poly(nt, bs, pn, "optionals");
-        changed |= proc_params_poly(nt, bs, pn, "posts");
-        changed |= proc_params_poly(nt, bs, pn, "keywords");
-      }
-    }
-  }
+/* Cached list of block-bearing CallNode IDs (ascending) for infer_block_params. */
+static struct {
+  const NodeTable *nt;
+  NtStamp st;
+  int count;
+  unsigned long edits;
+  int *ids;
+  int n, cap;
+} ibp_bcalls;
 
-
-  /* Splat-rest / trailing-post params of proc literals: register them on the
-     proc's scope so they are locals, not "uncaptured outer variables". The
-     rest binds as a PolyArray built from the boxed arg side-channel; posts
-     bind as boxed values -- both permanently poly (the callee cannot see its
-     call sites' element types through a first-class proc). */
-  NT_FOREACH_KIND(nt, NK_LambdaNode, id)
-    changed |= seed_proc_params(c, id, 0);
-  static const char *const proc_names[] = { "proc", "lambda", NULL };
-  for (int pi = 0; proc_names[pi]; pi++) {
-    for (int id = an_calls_named_first(c, proc_names[pi]); id >= 0; id = an_calls_named_next(id)) {
-      if (nt_kind(nt, id) != NK_CallNode) continue;
-      if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") < 0) continue;
-      changed |= seed_proc_params(c, id, 1);
-    }
-  }
-
-  /* `->(x, ...) {}` (LambdaNode): its params live in the enclosing scope (no
-     separate scope), like block params. Register them here; the int default is
-     applied later, AFTER the call-site arg-type seeding below, so a `->(t){...}`
-     later called as `f.call("x")` types `t` from the call (string) instead of
-     unifying a premature int default with it into poly (#1372). */
-  NT_FOREACH_KIND(nt, NK_LambdaNode, id) {
-    int pn = nt_ref(nt, id, "parameters");      /* ParametersNode (1 level, unlike blocks) */
-    if (pn < 0) continue;
-    int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
-    Scope *bs = comp_scope_of(c, id);
-    for (int k = 0; k < rn; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
-      if (!p) continue;
-      LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
-    }
-  }
-
-  /* find / detect / take_while with a literal block on an Enumerator: the walk pulls each value boxed
-     (emit_enum_find_expr), whatever the source yields, so the parameters hold that box. Left to the late
-     widening, a write of another class in an inner block (`ARGV.each { i = Foo.new }`) typed the parameter
-     the written class alone, and the pulled Integer raised TypeError when it was unboxed into it. */
-  static const char *const pull_names[] = { "find", "detect", "take_while", NULL };
-  for (int pi = 0; pull_names[pi]; pi++)
-    for (int id = an_calls_named_first(c, pull_names[pi]); id >= 0; id = an_calls_named_next(id)) {
-      int block = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1, recv = nt_ref(nt, id, "receiver");
-      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
-      Scope *bs = comp_scope_of(c, block);
-      if (!bs) continue;
-      for (int k = 0; k < 2; k++) {
-        const char *pn = block_param_name(c, block, k);
-        if (!pn) break;
-        if (bp_widen(bs, pn, TY_POLY)) changed = 1;
-      }
-    }
-
-  /* Hash.new { |hash, key| } : hash is the StrPolyHash, key the string key. */
-  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
-    const char *rn = key_name(c, recv);
-    if (!rn || !sp_streq(rn, "Hash")) continue;
-    int blk = nt_ref(nt, id, "block");
-    if (blk < 0) continue;
-    /* by block_param_name, which names `_1, _2` too: read off the
-       requireds, a numbered block's hash went untyped while the default
-       proc declared it the hash */
-    Scope *bs = comp_scope_of(c, blk);
-    for (int k = 0; ; k++) {
-      const char *p = block_param_name(c, blk, k);
-      if (!p) break;
-      TyKind want = (k == 0) ? TY_POLY_POLY_HASH : TY_POLY;
-      LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
-      TyKind next = lv->type == TY_UNKNOWN ? want : ty_unify(lv->type, want);
-      if (lv->type != next) { lv_set_type(lv, next); changed = 1; }
-    }
-  }
-
-  /* Cache CallNodes that carry a block (sorted ascending), so block-param
-     loops below visit only block-bearing calls instead of all CallNodes. */
-  static struct {
-    const NodeTable *nt;
-    NtStamp st;
-    int count;
-    unsigned long edits;
-    int *ids;
-    int n, cap;
-  } ibp_bcalls;
+static void ibp_bcalls_sync(const NodeTable *nt) {
   if (ibp_bcalls.nt != nt || !nt_stamp_holds(nt, ibp_bcalls.st, 0) ||
       nt->count < ibp_bcalls.count ||
       (nt->edits - ibp_bcalls.edits) != 2u * (unsigned)(nt->count - ibp_bcalls.count)) {
@@ -36346,33 +36247,101 @@ int infer_block_params(Compiler *c) {
     ibp_bcalls.st = nt_stamp(nt);
     ibp_bcalls.count = nt->count;
     ibp_bcalls.edits = nt->edits;
-  }
-  else if (nt->count > ibp_bcalls.count) {
+  } else if (nt->count > ibp_bcalls.count) {
     ibp_bcalls.st = nt_stamp(nt);
     ibp_bcalls.count = nt->count;
     ibp_bcalls.edits = nt->edits;
   }
+}
 
-  /* Check whether any scope is an instance_eval (kind 1) or instance_exec
-     (kind 2) trampoline so non-matching block calls skip infer_type/call_target. */
-  int has_tramp1 = 0, has_tramp2 = 0;
-  int any_ieval = an_calls_named_first(c, "instance_eval") >= 0;
-  int any_iexec = an_calls_named_first(c, "instance_exec") >= 0;
-  if (any_ieval || any_iexec) {
-    for (int si = 0; si < c->nscopes && (!has_tramp1 || !has_tramp2); si++) {
-      if (!c->scopes[si].blk_param || !c->scopes[si].blk_param[0]) continue;
-      int tk = comp_trampoline_kind(c, si);
-      if (tk == 1) has_tramp1 = 1;
-      else if (tk == 2) has_tramp2 = 1;
+/* Mark block parameters poly for calls that may enter a C-extension target. */
+static int ibp_cext_blocks(Compiler *c, const NodeTable *nt) {
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    int block = nt_ref(nt, id, "block");
+    if (block < 0 || nt_kind(nt, block) != NK_BlockNode) continue;
+    int targets[CPT_MAX], count = cplan_entries(c, id, targets, CPT_MAX), reaches = 0;
+    for (int t = 0; t < count; t++) reaches |= cext_scope(c, targets[t]);
+    if (!reaches) continue;
+    int pn = a_proc_params_node(c, id);
+    Scope *bs = comp_scope_of(c, block);
+    if (pn >= 0 && bs) {
+      changed |= proc_params_poly(nt, bs, pn, "requireds");
+      changed |= proc_params_poly(nt, bs, pn, "optionals");
+      changed |= proc_params_poly(nt, bs, pn, "posts");
+      changed |= proc_params_poly(nt, bs, pn, "keywords");
     }
   }
+  return changed;
+}
 
-  /* recv.instance_eval { |me| } : the block params all receive the receiver
-     (Ruby yields self), typed as the receiver's object type. tap/then/
-     yield_self also yield self to the block param (they do not rebind self, so
-     only the param is typed here, not implicit-self calls) -- without this a
-     `list.tap { |x| .. }` left x UNKNOWN, so a push of x into a typed array
-     could not widen the array's element type (#3144). */
+/* Seed rest/post params of proc/lambda literals and intern LambdaNode required params. */
+static int ibp_seed_proc_and_lambda_params(Compiler *c, const NodeTable *nt) {
+  int changed = 0;
+  NT_FOREACH_KIND(nt, NK_LambdaNode, id)
+    changed |= seed_proc_params(c, id, 0);
+  static const char *const proc_names[] = { "proc", "lambda", NULL };
+  for (int pi = 0; proc_names[pi]; pi++) {
+    for (int id = an_calls_named_first(c, proc_names[pi]); id >= 0; id = an_calls_named_next(id)) {
+      if (nt_kind(nt, id) != NK_CallNode) continue;
+      if (nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") < 0) continue;
+      changed |= seed_proc_params(c, id, 1);
+    }
+  }
+  NT_FOREACH_KIND(nt, NK_LambdaNode, id) {
+    int pn = nt_ref(nt, id, "parameters");
+    if (pn < 0) continue;
+    int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
+    Scope *bs = comp_scope_of(c, id);
+    for (int k = 0; k < rn; k++) {
+      const char *p = nt_str(nt, reqs[k], "name");
+      if (!p) continue;
+      LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
+    }
+  }
+  return changed;
+}
+
+/* Box block params of lazy Enumerator pull methods (find/detect/take_while) and Hash.new. */
+static int ibp_enum_pull_and_hash_new(Compiler *c, const NodeTable *nt) {
+  int changed = 0;
+  static const char *const pull_names[] = { "find", "detect", "take_while", NULL };
+  for (int pi = 0; pull_names[pi]; pi++)
+    for (int id = an_calls_named_first(c, pull_names[pi]); id >= 0; id = an_calls_named_next(id)) {
+      int block = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1, recv = nt_ref(nt, id, "receiver");
+      if (block < 0 || nt_kind(nt, block) != NK_BlockNode || recv < 0 || infer_type(c, recv) != TY_ENUMERATOR) continue;
+      Scope *bs = comp_scope_of(c, block);
+      if (!bs) continue;
+      for (int k = 0; k < 2; k++) {
+        const char *pn = block_param_name(c, block, k);
+        if (!pn) break;
+        if (bp_widen(bs, pn, TY_POLY)) changed = 1;
+      }
+    }
+  for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode) continue;
+    const char *rn = key_name(c, recv);
+    if (!rn || !sp_streq(rn, "Hash")) continue;
+    int blk = nt_ref(nt, id, "block");
+    if (blk < 0) continue;
+    Scope *bs = comp_scope_of(c, blk);
+    for (int k = 0; ; k++) {
+      const char *p = block_param_name(c, blk, k);
+      if (!p) break;
+      TyKind want = (k == 0) ? TY_POLY_POLY_HASH : TY_POLY;
+      LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
+      TyKind next = lv->type == TY_UNKNOWN ? want : ty_unify(lv->type, want);
+      if (lv->type != next) { lv_set_type(lv, next); changed = 1; }
+    }
+  }
+  return changed;
+}
+
+/* Type block params of instance_eval / kind-1 trampolines and tap/then/yield_self. */
+static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int has_tramp1) {
+  int changed = 0;
   MtabMark mt_pass = mtab_mark(c);
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
@@ -36387,7 +36356,7 @@ int infer_block_params(Compiler *c) {
     if (recv < 0) continue;
     int yields_self = is_tap_alias(cname);
     if (!yields_self && !has_tramp1 && !sp_streq(cname, "instance_eval")) continue;
-    mtab_push_in(c, id);   /* (the call's own trampoline question) */
+    mtab_push_in(c, id);
     TyKind rt = infer_type(c, recv);
     int ver_tap_entry = 0;
     if (yields_self) {
@@ -36395,54 +36364,29 @@ int infer_block_params(Compiler *c) {
       if (user_tap_plan(c, id, &p)) continue;
       if (p.mi >= 0 && c->scopes[p.mi].entry) ver_tap_entry = 1;
     }
-    /* An untyped receiver leaves the param untyped too -- body usage is what
-       types it there (`[].tap { |a| a << 1 }` gets its array kind from the
-       push). The SLOT still has to exist: codegen binds the param whether or
-       not anything reads it, and an unread param nobody interned named an
-       undeclared identifier (#3979). Intern without claiming a type. */
     int intern_only = 0;
     if (yields_self) {
-      /* tap/then/yield_self yield self to the block param for ANY receiver
-         type (a string, an int, an object), so type the param as rt. */
       if (rt == TY_UNKNOWN) intern_only = 1;
-      /* A nil receiver yields nil, and TY_NIL is not a slot type -- it has no
-         storage and the body still reads the parameter. Poly holds it. The
-         `then` / `yield_self` arm further down already says this; without it
-         here the two arms typed the same parameter differently on every round
-         and the fixpoint ran to its cap (#4116). A receiver with no value
-         (void: a method answering nothing usable, or one that always raises)
-         yields nil the same way. */
       if (ty_is_nil_or_void(rt)) rt = TY_POLY;
-    }
-    else {
+    } else {
       if (!ty_is_object(rt)) continue;
       if (!sp_streq(cname, "instance_eval") &&
           comp_trampoline_kind(c, call_target(c, id, ty_object_class(rt), cname, 0, NULL)) != 1) continue;
     }
     Scope *bs = comp_scope_of(c, blk);
-    NodeKind pnk = nt_kind(nt, pn);
-    if (pnk == NK_NumberedParametersNode) {
-      /* `{ _1.method }` : _1.._N all receive self (the receiver). */
-      int maxn = (int)nt_int(nt, pn, "maximum", 0);
-      for (int k = 1; k <= maxn; k++) {
-        const char *nm = numbered_param_name(c, pn, k - 1);
-        if (!nm) continue;
-        LocalVar *lv = scope_local_intern(bs, nm); lv->is_block_param = 1;
-        if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
-          if (ver_tap_entry) { if (bp_widen(bs, nm, rt)) changed = 1; }
-          else if (lv->type != rt) { lv_set_type(lv, rt); changed = 1; }
-        }
-      }
-      continue;
+    int numbered = nt_kind(nt, pn) == NK_NumberedParametersNode;
+    int rnp = 0;
+    const int *reqs = NULL;
+    if (numbered) {
+      rnp = (int)nt_int(nt, pn, "maximum", 0);
+    } else {
+      int inner = nt_ref(nt, pn, "parameters");
+      int pnode = inner >= 0 ? inner : pn;
+      reqs = nt_arr(nt, pnode, "requireds", &rnp);
+      if (yields_self && rnp >= 2) intern_only = 1;
     }
-    int inner = nt_ref(nt, pn, "parameters");
-    int pnode = inner >= 0 ? inner : pn;
-    int rnp = 0; const int *reqs = nt_arr(nt, pnode, "requireds", &rnp);
-    /* (a block of more than one parameter takes self apart, as a yield of one value to it does: `[1, 2].then
-       { |a, b| }` binds 1 and 2, not self each) */
-    if (yields_self && rnp >= 2) intern_only = 1;
     for (int k = 0; k < rnp; k++) {
-      const char *p = nt_str(nt, reqs[k], "name");
+      const char *p = numbered ? numbered_param_name(c, pn, k) : nt_str(nt, reqs[k], "name");
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (!intern_only && !lv_is_handle_of(c, lv, rt)) {
@@ -36451,12 +36395,14 @@ int infer_block_params(Compiler *c) {
       }
     }
   }
-
-  /* recv.instance_exec(args) { |params| } : the block binds the call's
-     arguments as a yield of them does (emit_block_binds), so the binding
-     plan types its parameters (block_site_types). */
   mtab_pop(c, mt_pass);
-  if (any_iexec) {
+  return changed;
+}
+
+/* Type block params of instance_exec and kind-2 trampolines from call-site arguments. */
+static int ibp_instance_exec_blocks(Compiler *c, const NodeTable *nt, int has_tramp2) {
+  int changed = 0;
+  MtabMark mt_pass = mtab_mark(c);
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
     mtab_pop(c, mt_pass);
@@ -36470,24 +36416,15 @@ int infer_block_params(Compiler *c) {
     mtab_push_in(c, id);
     int xrecv = nt_ref(nt, id, "receiver");
     if (xrecv < 0) {
-      /* receiverless instance_exec inside an instance method: params still
-         take the call-site arg types; the receiver (self) is irrelevant here. */
       if (!sp_streq(cname, "instance_exec") || ie_implicit_self_class(c, id) < 0) continue;
-    }
-    else if (!sp_streq(cname, "instance_exec")) {
+    } else if (!sp_streq(cname, "instance_exec")) {
       TyKind xrt = infer_type(c, xrecv);
       if (!ty_is_object(xrt) ||
           comp_trampoline_kind(c, call_target(c, id, ty_object_class(xrt), cname, 0, NULL)) != 2) continue;
     }
     int iargs = nt_ref(nt, id, "arguments");
     int iac = 0; const int *iav = iargs >= 0 ? nt_arr(nt, iargs, "arguments", &iac) : NULL;
-    /* mixed-args trampoline (`instance_exec(x, @base, 7, &b)`): the block
-       binds the trampoline body's arguments, a read of one of the
-       trampoline's own params standing for the caller's argument */
     int tramp_argc = !sp_streq(cname, "instance_exec") ? ie_tramp_effective_argc(c, id) : -1;
-    /* ...unless the body hands on the trampoline's own parameters whole
-       (`def run(**kw, &b) = instance_exec(**kw, &b)`): then the block binds
-       the caller's arguments themselves (block_site_args) */
     if (tramp_argc >= 0) {
       int tmi = call_target(c, id, ty_object_class(infer_type(c, xrecv)), cname, 0, NULL);
       int tb = tmi >= 0 ? c->scopes[tmi].body : -1;
@@ -36505,11 +36442,13 @@ int infer_block_params(Compiler *c) {
     changed |= block_settle_types(c, blk, &s, pos, absent, pos + np);
     free(pos); free(absent); free(tav);
   }
-  }
-
-  /* Fiber.new { |first| ... }: the block param receives the resume value,
-     which is always a poly (boxed) value at the runtime ABI boundary. */
   mtab_pop(c, mt_pass);
+  return changed;
+}
+
+/* Type block params of Fiber.new (always boxed) and Thread.new (unboxed int/float or boxed). */
+static int ibp_fiber_and_thread_new_blocks(Compiler *c, const NodeTable *nt) {
+  int changed = 0;
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver");
@@ -36535,20 +36474,9 @@ int infer_block_params(Compiler *c) {
       if (!p) continue;
       LocalVar *lv = scope_local_intern(bs, p); lv->is_block_param = 1;
       if (lv->type == TY_UNKNOWN) { lv_set_type(lv, TY_POLY); changed = 1; }
-      /* (and boxed where a write typed it first, `[1].each { v = 2 }` in the body: the body binds it boxed) */
       else if (lv->type != TY_POLY && lv_widen(lv, TY_POLY)) changed = 1;
     }
   }
-
-  /* Thread.new(w) { |wid| ... }: the block takes Thread.new's arguments,
-     the first for a lone parameter and one each for several. They cross the
-     runtime boundary boxed, as a Fiber's resume value does, and the body
-     unboxes an Integer or a Float parameter on entry (emit_fiber_new_here);
-     any other kind, an argument missing or spread, or a parameter of
-     another form leaves them all boxed, as --int-overflow=promote, which
-     boxes every Integer, does. A worker loop over its index
-     (`i = wid; while i < n; ...; i += nt`) ran on boxed values. The nil
-     an argument can be is the parameter's too (the nil marking pass). */
   for (int id = an_calls_named_first(c, "new"); id >= 0; id = an_calls_named_next(id)) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
@@ -36579,14 +36507,12 @@ int infer_block_params(Compiler *c) {
       if (merged != lv->type) { lv_set_type(lv, merged); changed = 1; }
     }
   }
+  return changed;
+}
 
-  /* Proc/lambda call-site param inference: `f.call(:a)` propagates arg types
-     to the proc's params (e.g. `t` gets TY_SYMBOL instead of the default TY_INT).
-     Proc#yield and Proc#=== are calls too: left out, `pr === "four"` handed
-     a String to the Integer default and `t.size` answered 8 (the Method arm
-     in infer_param_types fixed the same for Method#===). */
-  /* Merge-walk the five ascending call-name chains so proc call sites are
-     visited in exact ascending node-id order across all invocation spellings. */
+/* Propagate argument types from proc call sites and case/when clauses, then apply lambda defaults. */
+static int ibp_proc_call_and_case_sites(Compiler *c, const NodeTable *nt) {
+  int changed = 0;
   static const char *const proc_call_names[5] = { "call", "()", "[]", "yield", "===" };
   int pc_cur[5];
   for (int pci = 0; pci < 5; pci++) pc_cur[pci] = an_calls_named_first(c, proc_call_names[pci]);
@@ -36597,13 +36523,10 @@ int infer_block_params(Compiler *c) {
     }
     if (best < 0) break;
     pc_cur[best] = an_calls_named_next(id);
-    if (nt_kind(nt, id) != NK_CallNode) continue;
-    if (nt_int(nt, id, "rt_probe", 0)) continue;  /* analysis-only respond_to? probe */
+    if (nt_kind(nt, id) != NK_CallNode || nt_int(nt, id, "rt_probe", 0)) continue;
     int recv = nt_ref(nt, id, "receiver");
-    /* (a boxed receiver may be a proc too: `#: untyped` on the attribute that holds it) */
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    /* (not a boxed `[]`: that is nearly always a Hash or an Array, and following every one stalled a Rails app's analysis) */
     if (rt != TY_PROC && (rt != TY_POLY || best == 2)) continue;
     int call_args = nt_ref(nt, id, "arguments");
     int argc = 0; const int *argv = NULL;
@@ -36611,9 +36534,6 @@ int infer_block_params(Compiler *c) {
     if (argc == 0) continue;
     if (cs_type_proc_name(c, recv, argv, argc, 0)) changed = 1;
   }
-  /* `case v when pr` is `pr === v`: a Proc condition's parameter takes the
-     case subject's type. Left out, `case "seven" when ->(s) { s.length }`
-     ran the lambda on its Integer default and raised NoMethodError. */
   NT_FOREACH_KIND(nt, NK_CaseNode, id) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0) continue;
@@ -36624,29 +36544,17 @@ int infer_block_params(Compiler *c) {
         TyKind wt = infer_type(c, wconds[j]);
         if (wt == TY_PROC && cs_type_proc_name(c, wconds[j], &pred, 1, 0))
           changed = 1;
-        /* an object whose class defines === takes the subject as that
-           method's argument, as a call would */
         LocalVar *plv = when_eqq_param(c, whens[k], wconds[j]);
         TyKind st = plv ? infer_type(c, pred) : TY_UNKNOWN;
         if (plv && !plv->rbs_seeded && !ty_is_unknown_or_void(st) && lv_widen(plv, st))
           changed = 1;
-        /* ...and a boxed one, each class's === it may be: the arm hands it the subject the same */
         if (!plv && wt == TY_POLY) changed |= when_eqq_params_widen(c, whens[k], wconds[j], pred);
       }
     }
   }
-
-  /* Lambda param int default, applied AFTER the call-site seeding above so it
-     only fills params no call site typed -- the arithmetic-proc fallback,
-     matching the proc-literal default loop below (#1372). */
   NT_FOREACH_KIND(nt, NK_LambdaNode, id) {
     int pn = nt_ref(nt, id, "parameters");
-    if (pn < 0) continue;
-    /* A capture wrapper is called where it is made, with the block's own
-       parameter, which a later arm of this pass may not have typed yet (a
-       boxed receiver's scan or each_char block): its parameter takes that
-       type from the call, never the arithmetic default */
-    if (nt_int(nt, id, "cap_iife", 0)) continue;
+    if (pn < 0 || nt_int(nt, id, "cap_iife", 0)) continue;
     int rn = 0; const int *reqs = nt_arr(nt, pn, "requireds", &rn);
     Scope *bs = comp_scope_of(c, id);
     TyKind deflt = proc_literal_escapes_as_arg(c, id) ? TY_POLY : TY_INT;
@@ -36657,6 +36565,233 @@ int infer_block_params(Compiler *c) {
       if (lv && lv->type == TY_UNKNOWN) { lv_set_type(lv, deflt); changed = 1; }
     }
   }
+  return changed;
+}
+
+/* Widen keyword parameters of `block` from their default expressions. */
+static int ibp_widen_kw_defaults(Compiler *c, Scope *bs, int block) {
+  int changed = 0;
+  const char *kw;
+  for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
+    int dv = block_keyword_default(c, block, k);
+    if (dv < 0) continue;
+    TyKind dt = infer_type(c, dv);
+    if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
+    changed |= bp_widen(bs, kw, dt);
+  }
+  return changed;
+}
+
+static int ibp_is_range_iter(const char *name) {
+  return sp_streq(name, "each") || ty_iter_shape(name) == TY_ITER_MAP ||
+         is_select_reject(name) || is_quantifier_or_count(name) ||
+         sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "each_with_index") ||
+         sp_streq(name, "sort_by") || sp_streq(name, "find_all") ||
+         sp_streq(name, "sum") || sp_streq(name, "min_by") || sp_streq(name, "max_by") ||
+         sp_streq(name, "bsearch") || sp_streq(name, "flat_map") || sp_streq(name, "collect_concat");
+}
+
+static int ibp_is_common_iter(const char *name) {
+  return ibp_is_range_iter(name) || is_index_query(name) || is_map_bang_alias(name) ||
+         is_select_reject_bang(name) ||
+         sp_streq(name, "uniq") || sp_streq(name, "uniq!") ||
+         sp_streq(name, "take_while") || sp_streq(name, "drop_while") ||
+         sp_streq(name, "reverse_each") || sp_streq(name, "each_entry") ||
+         sp_streq(name, "keep_if") || sp_streq(name, "delete_if") ||
+         sp_streq(name, "chunk") || sp_streq(name, "group_by") ||
+         sp_streq(name, "slice_before") || sp_streq(name, "slice_after") ||
+         sp_streq(name, "filter_map") || sp_streq(name, "partition");
+}
+
+static int ibp_is_array_iter(const char *name) {
+  return ibp_is_common_iter(name) ||
+         sp_streq(name, "sort_by!") || sp_streq(name, "each_with_object") ||
+         sp_streq(name, "tally_by") || sp_streq(name, "min_by_all") ||
+         sp_streq(name, "count_by") || sp_streq(name, "each_slice") ||
+         sp_streq(name, "minmax_by") || sp_streq(name, "bsearch_index") ||
+         sp_streq(name, "each_cons") || sp_streq(name, "cycle") ||
+         sp_streq(name, "grep") || sp_streq(name, "grep_v") || sp_streq(name, "to_h");
+}
+
+static int ibp_is_poly_iter(const char *name) {
+  return ibp_is_common_iter(name) ||
+         sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") ||
+         sp_streq(name, "transform_keys") || sp_streq(name, "transform_values") ||
+         sp_streq(name, "each_key") || sp_streq(name, "each_value") ||
+         sp_streq(name, "each_pair") || sp_streq(name, "__to_h_blk") ||
+         sp_streq(name, "with_index");
+}
+
+static int ibp_float_range_float_step(Compiler *c, const NodeTable *nt, int id) {
+  int fsc;
+  const int *fsv = nt_call_args(nt, id, &fsc);
+  return fsc == 1 && infer_type(c, fsv[0]) == TY_FLOAT;
+}
+
+/* Infer the yielded element type `pt` for built-in iteration calls.
+   Sets `*done_out = 1` when multi-param `String#scan` already typed all params. */
+static TyKind ibp_iter_elem_type(Compiler *c, const NodeTable *nt, int id, int block,
+                                 const char *name, int recv, TyKind rt, const char *p0,
+                                 int *changed, int *done_out) {
+  if (sp_streq(name, "step") && rt == TY_POLY && p0) return TY_POLY;
+  if (sp_streq(name, "step") && rt == TY_INT && an_int_step_boxed(c, id, 1)) return TY_POLY;
+  if (sp_streq(name, "step") && ty_is_int_or_float(rt)) {
+    int args = nt_ref(nt, id, "arguments");
+    int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
+    int isf = (rt == TY_FLOAT) || (sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT) ||
+              (sc >= 2 && infer_type(c, sv[1]) == TY_FLOAT);
+    return isf ? TY_FLOAT : TY_INT;
+  }
+  if (sp_streq(name, "step") && rt == TY_RANGE && an_range_step_rat(c, id, 1)) return TY_POLY;
+  if (sp_streq(name, "step") && rt == TY_RANGE) {
+    int sc; const int *sv = nt_call_args(nt, id, &sc);
+    int isf = sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT;
+    int rnn = nt_paren_single(nt, recv);
+    if (rnn >= 0 && nt_kind(nt, rnn) == NK_RangeNode) {
+      int lo = nt_ref(nt, rnn, "left"), hi = nt_ref(nt, rnn, "right");
+      if ((lo >= 0 && infer_type(c, lo) == TY_FLOAT) ||
+          (hi >= 0 && infer_type(c, hi) == TY_FLOAT)) isf = 1;
+    }
+    if (range_lit_steps_floats(c, recv)) isf = 1;
+    return isf ? TY_FLOAT : TY_INT;
+  }
+  if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE && ibp_float_range_float_step(c, nt, id))
+    return TY_FLOAT;
+  if (rt == TY_STR_RANGE && is_range_member_walk(name)) return TY_STRING;
+  if (rt == TY_OBJ_RANGE && is_range_member_walk(name)) return TY_POLY;
+  if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
+                                 (rt == TY_POLY && an_rat_value(c, recv))))
+    return TY_POLY;
+  if (is_int_step(name) && rt == TY_INT) return TY_INT;
+  if (is_integer_iteration(name) && rt == TY_POLY) return TY_POLY;
+  if (rt == TY_POLY && sp_streq(name, "each_line")) return TY_STRING;
+  if ((rt == TY_IO || rt == TY_ARGF) &&
+      (sp_streq(name, "each_line") || sp_streq(name, "each") ||
+       (rt == TY_IO && sp_streq(name, "each_char")) || (rt == TY_ARGF && sp_streq(name, "each_string"))))
+    return TY_STRING;
+  if (rt == TY_IO && is_byte_codepoint_each(name)) return TY_INT;
+  if (rt == TY_POLY && sp_streq(name, "each_byte")) return TY_INT;
+  if (rt == TY_STRING && is_str_string_yield(name)) return TY_STRING;
+  if ((rt == TY_STRING || rt == TY_POLY) &&
+      (sp_streq(name, "gsub") || sp_streq(name, "sub") ||
+       sp_streq(name, "gsub!") || sp_streq(name, "sub!")))
+    return TY_STRING;
+  if (rt == TY_STRING && (sp_streq(name, "each_byte") || sp_streq(name, "bytes") || sp_streq(name, "codepoints")))
+    return TY_INT;
+  if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id)) return TY_POLY;
+  if (rt == TY_STRING && sp_streq(name, "scan")) {
+    TyKind scan_pt = scan_block_param_type(c, id);
+    if (scan_pt == TY_POLY_ARRAY && block_param_name(c, block, 1)) {
+      Scope *scs = comp_scope_of(c, block);
+      for (int pk = 0; ; pk++) {
+        const char *pn2 = block_param_name(c, block, pk);
+        if (!pn2) break;
+        if (bp_widen(scs, pn2, TY_STRING)) *changed = 1;
+      }
+      *done_out = 1;
+      return TY_UNKNOWN;
+    }
+    return scan_pt;
+  }
+  if (ibp_is_range_iter(name) && (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
+    if (rt == TY_FLOAT_RANGE) return TY_FLOAT;
+    int frn = nt_paren_single(nt, recv);
+    int fl9 = frn >= 0 && nt_kind(nt, frn) == NK_RangeNode;
+    int fb = fl9 ? nt_ref(nt, frn, "left") : -1, fe = fl9 ? nt_ref(nt, frn, "right") : -1;
+    TyKind fbt = fb >= 0 ? infer_type(c, fb) : TY_NIL;
+    TyKind fet = fe >= 0 ? infer_type(c, fe) : TY_NIL;
+    if (sp_streq(name, "bsearch") && fl9 &&
+        ty_is_int_or_float(fbt) && ty_is_int_or_float(fet) &&
+        (fbt == TY_FLOAT || fet == TY_FLOAT))
+      return TY_FLOAT;
+    if (fl9 && fbt == TY_STRING && fet == TY_STRING) return TY_STRING;
+    return TY_INT;
+  }
+  if (is_select_reject(name) && rt == TY_UNKNOWN && recv >= 0 &&
+      nt_kind(nt, recv) == NK_CallNode && nt_name_is(nt, recv, SYM_LAZY)) {
+    int lsrc = nt_ref(nt, recv, "receiver");
+    if (lsrc >= 0 && infer_type(c, lsrc) == TY_RANGE) return TY_INT;
+    if (lsrc >= 0 && nt_kind(nt, lsrc) == NK_ArrayNode) return TY_POLY;
+    return TY_UNKNOWN;
+  }
+  if (ibp_is_array_iter(name) && ty_is_array(rt))
+    return block_elem_ty(c, id, block, name, recv, rt);
+  if ((sp_streq(name, "each_index") || sp_streq(name, "fill")) && ty_is_array(rt)) return TY_INT;
+  if (sp_streq(name, "fetch_values") && ty_is_hash(rt)) return TY_POLY;
+  if (sp_streq(name, "fetch_values") && ty_is_array(rt)) {
+    int nkeys;
+    const int *keys = nt_call_args(nt, id, &nkeys);
+    for (int k = 0; k < nkeys; k++)
+      if (nt_kind(nt, keys[k]) == NK_SplatNode || infer_type(c, keys[k]) != TY_INT)
+        return TY_POLY;
+    return TY_INT;
+  }
+  if (rt == TY_POLY && ibp_is_poly_iter(name)) return TY_POLY;
+  return TY_UNKNOWN;
+}
+
+/* Bind resolved element type `pt` onto `block`'s parameter slot(s). */
+static int ibp_bind_block_elem(Compiler *c, int block, const char *name, TyKind rt,
+                               const char *p0, TyKind pt) {
+  if (pt == TY_UNKNOWN) return 0;
+  int changed = 0;
+  Scope *s = comp_scope_of(c, block);
+  int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
+  if (pt == TY_POLY) {
+    int npp2 = 0; while (block_param_name(c, block, npp2)) npp2++;
+    if (npp2 >= 2) {
+      for (int pj2 = 0; pj2 < npp2; pj2++) {
+        const char *pnj2 = block_param_name(c, block, pj2);
+        if (!pnj2) continue;
+        LocalVar *lp2 = scope_local_intern(s, pnj2); lp2->is_block_param = 1;
+        if (!boxed_key && ty_is_array(lp2->type)) {
+          if (!block_param_is_programs(c, block, pj2) || !pure_block_param(c, s, pnj2)) continue;
+          lv_set_type(lp2, TY_POLY); changed = 1;
+          continue;
+        }
+        if (lv_widen(lp2, TY_POLY)) changed = 1;
+      }
+      return changed;
+    }
+  }
+  if (!p0) return 0;
+  LocalVar *lv = scope_local_intern(s, p0); lv->is_block_param = 1;
+  if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
+    if (pure_block_param(c, s, p0)) { lv_set_type(lv, pt); return 1; }
+    if (!block_param_is_programs(c, block, 0)) return 0;
+  }
+  if (bp_keeps_oa_pin(lv, pt)) return 0;
+  if (lv_widen(lv, pt)) changed = 1;
+  return changed;
+}
+
+int infer_block_params(Compiler *c) {
+  nn_inference_round(c);
+  const NodeTable *nt = c->nt;
+  int changed = 0;
+  block_sites_index(c);
+  bsn_n = 0;
+  fblk_n = -1;
+  if (c->n_cext_extensions) changed |= ibp_cext_blocks(c, nt);
+  changed |= ibp_seed_proc_and_lambda_params(c, nt);
+  changed |= ibp_enum_pull_and_hash_new(c, nt);
+  ibp_bcalls_sync(nt);
+
+  int has_tramp1 = 0, has_tramp2 = 0;
+  int any_ieval = an_calls_named_first(c, "instance_eval") >= 0;
+  int any_iexec = an_calls_named_first(c, "instance_exec") >= 0;
+  if (any_ieval || any_iexec) {
+    for (int si = 0; si < c->nscopes && (!has_tramp1 || !has_tramp2); si++) {
+      if (!c->scopes[si].blk_param || !c->scopes[si].blk_param[0]) continue;
+      int tk = comp_trampoline_kind(c, si);
+      if (tk == 1) has_tramp1 = 1;
+      else if (tk == 2) has_tramp2 = 1;
+    }
+  }
+  changed |= ibp_instance_eval_tap_blocks(c, nt, has_tramp1);
+  if (any_iexec) changed |= ibp_instance_exec_blocks(c, nt, has_tramp2);
+  changed |= ibp_fiber_and_thread_new_blocks(c, nt);
+  changed |= ibp_proc_call_and_case_sites(c, nt);
 
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
@@ -36665,71 +36800,25 @@ int infer_block_params(Compiler *c) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!name) continue;
-
     { int r = infer_block_params_call_arms(c, nt, id, block, name, recv); changed |= r & 1; if (r & 2) continue; }
-
     if (recv < 0) continue;
     TyKind rt = infer_type(c, recv);
-    { TyKind ak; if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }   /* an Array subclass walks its Array (#7449) */
-    /* an Integer Range binds Integers, but one whose literal's ends are not
-       typed yet may come out a Range of objects: its block's parameters
-       wait for them, where bound an Integer they stayed one (step, and the
-       Enumerable calls desugar_builtin_enum_calls leaves for that Range) */
+    { TyKind ak; if (comp_arysub_call(c, id, rt, &ak)) rt = ak; }
     if (rt == TY_RANGE && g_infer_optimistic && range_lit_ends_pending(c, recv)) continue;
-    /* A Range Enumerable served by materializing to an int array (each_slice/
-       each_cons block forms, ...): type the block params as the array version,
-       matching infer_call's redispatch and the codegen mirrors. */
     if (rt == TY_RANGE && range_enum_redispatch(c, id)) rt = TY_INT_ARRAY;
     if (ty_is_hash(rt) && hash_enum_redispatch(c, id)) rt = TY_POLY_ARRAY;
-    /* A narrowed object array's walk binds its element boxed into a boxed
-       parameter (the emitters' box_to_poly), as the array's elements were
-       before it narrowed: the parameter keeps the element type a poly array
-       gives it. Left untyped, the block's own uses typed it -- `r[k] = v`
-       made it a hash, and an sp_X * element was bound into it (#4879).
-       A parameter narrow_walk_block_params pinned to the element class
-       keeps it (bp_keeps_oa_pin), and the emitters bind it unboxed. */
     if (ty_is_obj_array(rt)) rt = TY_POLY_ARRAY;
-    /* Numeric and Range member walks supply no keywords. A boxed
-       walk (including a Symbol Range) uses the same gathered binder.
-       The default writes the slot before any body assignment. */
     if (((ty_is_range(rt) || rt == TY_POLY) && is_range_member_walk(name)) ||
         (is_integer_iteration(name) && (ty_is_numeric(rt) || rt == TY_RATIONAL))) {
       Scope *bs = comp_scope_of(c, block);
-      /* The gathered binder writes every post, even an unread one.
-         A missing position supplies nil instead of the member. */
-      const char *post, *kw;
+      const char *post;
       for (int k = 0; (post = block_post_name(c, block, k)); k++) changed |= bp_widen(bs, post, TY_POLY);
-      for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
-        int dv = block_keyword_default(c, block, k);
-        if (dv < 0) continue;
-        TyKind dt = infer_type(c, dv);
-        /* An empty literal still writes a container, even before its
-           element types are known. A scalar body write cannot type it. */
-        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
-        changed |= bp_widen(bs, kw, dt);
-      }
+      changed |= ibp_widen_kw_defaults(c, bs, block);
+    } else if (sp_streq(name, "fetch_values") && (ty_is_hash(rt) || ty_is_array(rt))) {
+      changed |= ibp_widen_kw_defaults(c, comp_scope_of(c, block), block);
     }
-    /* (and fetch_values's, whose binder takes the missing key the same way: a keyword the yield names
-       nothing for holds its default, which a write in the body joins) */
-    else if (sp_streq(name, "fetch_values") && (ty_is_hash(rt) || ty_is_array(rt))) {
-      Scope *bs = comp_scope_of(c, block);
-      const char *kw;
-      for (int k = 0; (kw = block_keyword_name(c, block, k)); k++) {
-        int dv = block_keyword_default(c, block, k);
-        if (dv < 0) continue;
-        TyKind dt = infer_type(c, dv);
-        if (dt == TY_UNKNOWN && node_is_empty_container(c, dv)) dt = TY_POLY;
-        changed |= bp_widen(bs, kw, dt);
-      }
-    }
-    /* the walk of a String Array of handles binds each String
-       as a typed String Array's does. Left untyped until the receiver was
-       known (a call's value, a parameter), the block's own uses typed the
-       parameter first: `x << "."` made it an Array, and a String's handle was
-       bound into it. */
     const char *p0 = block_param_name(c, block, 0);
     if (!p0 && !block_param_is_multi(c, block, 0)) continue;
-
     if (rt == TY_POLY_ARRAY && p0 && !c->range_unheld && strbuf_elem_first_iterator(name)) {
       LocalVar *lv = scope_local(comp_scope_of(c, block), p0);
       if (lv && !lv->range_held && array_may_yield_range(c, recv)) {
@@ -36737,12 +36826,8 @@ int infer_block_params(Compiler *c) {
         changed = 1;
       }
     }
-
-    /* then / yield_self: block param receives the receiver value */
-    if ((is_then_alias(name)) && p0) {
-      /* (a block of two parameters or more takes the value apart, as the tap rule above leaves it) */
+    if (is_then_alias(name) && p0) {
       if (block_param_name(c, block, 1)) continue;
-      /* (a program's method the plan binds yields it: its yield types it) */
       const CallPlan rp = cplan_user_fresh(c, id);
       if (user_tap_plan(c, id, &rp)) continue;
       Scope *bs = comp_scope_of(c, block);
@@ -36751,357 +36836,24 @@ int infer_block_params(Compiler *c) {
       if (bp_widen(bs, p0, ty_is_nil_or_void(rt) ? TY_POLY : rt)) changed = 1;
       continue;
     }
-
-    TyKind pt = TY_UNKNOWN;
-    /* a BOXED receiver's step is an Integer's or a Float's only at run time
-       (the two-owner face row, #4763): the param takes the box, so the body
-       is typed once and both arms bind it boxed */
-    if (sp_streq(name, "step") && rt == TY_POLY && p0) pt = TY_POLY;
-    /* an Integer's Rational limit or step yields boxed Rational/Integer
-       values, as a Rational receiver's walk does */
-    else if (sp_streq(name, "step") && rt == TY_INT && an_int_step_boxed(c, id, 1)) pt = TY_POLY;
-    else if (sp_streq(name, "step") && (ty_is_int_or_float(rt))) {
-      /* a float receiver or float limit/step yields floats */
-      int args = nt_ref(nt, id, "arguments");
-      int sc = 0; const int *sv = args >= 0 ? nt_arr(nt, args, "arguments", &sc) : NULL;
-      int isf = (rt == TY_FLOAT) || (sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT) ||
-                (sc >= 2 && infer_type(c, sv[1]) == TY_FLOAT);
-      pt = isf ? TY_FLOAT : TY_INT;
-    }
-    else if (sp_streq(name, "step") && rt == TY_RANGE && an_range_step_rat(c, id, 1)) pt = TY_POLY;
-    else if (sp_streq(name, "step") && rt == TY_RANGE) {
-      /* (range).step(k) { |x| }: float when the step or a literal range bound
-         is float; mirrors emit_range_step_array's element type. */
-      int sc; const int *sv = nt_call_args(nt, id, &sc);
-      int isf = sc >= 1 && infer_type(c, sv[0]) == TY_FLOAT;
-      int rnn = nt_paren_single(nt, recv);
-      if (rnn >= 0 && nt_kind(nt, rnn) == NK_RangeNode) {
-        int lo = nt_ref(nt, rnn, "left"), hi = nt_ref(nt, rnn, "right");
-        if ((lo >= 0 && infer_type(c, lo) == TY_FLOAT) ||
-            (hi >= 0 && infer_type(c, hi) == TY_FLOAT)) isf = 1;
-      }
-      /* ...or held by a local whose only assignment it is (the walk's, in
-         emit_iteration_stmt_body) */
-      if (range_lit_steps_floats(c, recv)) isf = 1;
-      pt = isf ? TY_FLOAT : TY_INT;
-    }
-    /* a Float Range's step by a Float yields Floats (sp_frange_step_at):
-       typed here, so a method the member is passed to takes a Float beside
-       its other callers' kinds */
-    else if (sp_streq(name, "step") && rt == TY_FLOAT_RANGE &&
-             ({ int fsc; const int *fsv = nt_call_args(nt, id, &fsc); fsc == 1 && infer_type(c, fsv[0]) == TY_FLOAT; }))
-      pt = TY_FLOAT;
-    /* a String Range's each and step bind each member as a String, whatever
-       its begin was when the walk was first typed (a parameter, a call) */
-    else if (rt == TY_STR_RANGE && is_range_member_walk(name))
-      pt = TY_STRING;
-    /* a Range of the program's objects walks its members boxed (sp_orange_walk_succ):
-       a use of the member in the block does not type it */
-    else if (rt == TY_OBJ_RANGE && is_range_member_walk(name))
-      pt = TY_POLY;
-    else if (sp_streq(name, "step") && (rt == TY_RATIONAL || rt == TY_BIGINT ||
-                                         (rt == TY_POLY && an_rat_value(c, recv))))
-      pt = TY_POLY;  /* yields boxed Rational/Integer values (#2566); a Bignum receiver walks boxed too (#4779) */
-    else if (is_int_step(name) && rt == TY_INT)
-      pt = TY_INT;
-    /* on a boxed receiver the block runs through the dispatch with its
-       argument boxed; typed during inference, not only when emitted, so what
-       the block computes from it is typed too (left unknown, `v = i * 10`
-       contributed nothing and `v` came out a String beside `v = "s"`) */
-    else if ((is_integer_iteration(name)) && rt == TY_POLY)
-      pt = TY_POLY;
-    else if (rt == TY_POLY && sp_streq(name, "each_line"))
-      pt = TY_STRING;  /* File/IO object yielding lines */
-    /* a typed File/IO (or ARGF) yields lines and chars as Strings, bytes and
-       codepoints as Integers -- typed here, with the other block params, so
-       the body is inferred against it: set only where infer_type reaches the
-       call, `h << line` had already made `h = []` a PolyArray */
-    else if ((rt == TY_IO || rt == TY_ARGF) &&
-             (sp_streq(name, "each_line") || sp_streq(name, "each") ||
-              (rt == TY_IO && sp_streq(name, "each_char")) || (rt == TY_ARGF && sp_streq(name, "each_string"))))
-      pt = TY_STRING;
-    else if (rt == TY_IO && (is_byte_codepoint_each(name)))
-      pt = TY_INT;
-    else if (rt == TY_POLY && sp_streq(name, "each_byte"))
-      pt = TY_INT;
-    else if (rt == TY_STRING && is_str_string_yield(name))
-      pt = TY_STRING;  /* split { |piece| } yields each substring, scrub each invalid sequence */
-    else if ((rt == TY_STRING || rt == TY_POLY) &&
-             (sp_streq(name, "gsub") || sp_streq(name, "sub") ||
-              sp_streq(name, "gsub!") || sp_streq(name, "sub!")))   /* the bang forms are rewritten to these */
-      /* block receives the matched substring -- a String whatever the
-         receiver's static type is, so a BOXED receiver yields one too. Left at
-         TY_STRING for the typed receiver only, the poly form declared the
-         param sp_RbVal while the emitter assigned it the raw substring. */
-      pt = TY_STRING;
-    else if (rt == TY_STRING && (sp_streq(name, "each_byte") || sp_streq(name, "bytes") || sp_streq(name, "codepoints")))
-      pt = TY_INT;
-    /* A boxed receiver's scan block binds each match boxed, and the call
-       answers its checked receiver. */
-    else if (rt == TY_POLY && is_scan_name(name) && an_poly_scan_block_builtin(c, id))
-      pt = TY_POLY;
-    else if (rt == TY_STRING && sp_streq(name, "scan")) {
-      TyKind scan_pt = scan_block_param_type(c, id);
-      int has_cap = scan_pt == TY_POLY_ARRAY;
-      /* a capturing scan yields each captures ROW (a boxed-element array);
-         multiple params destructure it into strings */
-      if (has_cap && block_param_name(c, block, 1)) {
-        Scope *scs = comp_scope_of(c, block);
-        for (int pk = 0; ; pk++) {
-          const char *pn2 = block_param_name(c, block, pk);
-          if (!pn2) break;
-          if (bp_widen(scs, pn2, TY_STRING)) changed = 1;
-        }
-        continue;
-      }
-      pt = scan_pt;
-    }
-    else if ((sp_streq(name, "each") || ty_iter_shape(name) == TY_ITER_MAP ||
-              sp_streq(name, "select") || sp_streq(name, "reject") || sp_streq(name, "filter") ||
-              sp_streq(name, "find") || sp_streq(name, "detect") || sp_streq(name, "each_with_index") ||
-              sp_streq(name, "sort_by") || sp_streq(name, "find_all") || sp_streq(name, "count") ||
-              sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") ||
-              sp_streq(name, "one?") || sp_streq(name, "sum") || sp_streq(name, "min_by") ||
-              sp_streq(name, "max_by") || sp_streq(name, "bsearch") ||
-              sp_streq(name, "flat_map") || sp_streq(name, "collect_concat")) &&
-             (rt == TY_RANGE || rt == TY_FLOAT_RANGE)) {
-      /* a distinct float range binds a FLOAT block element (its bsearch
-         bisects the reals; the enumerating forms raise but still bind). */
-      if (rt == TY_FLOAT_RANGE) { pt = TY_FLOAT; }
-      else {
-      /* a float-bounded int range binds a FLOAT element (bsearch bisects the reals) */
-      int frn = nt_paren_single(nt, recv);
-      int fl9 = frn >= 0 && nt_kind(nt, frn) == NK_RangeNode;
-      int fb = fl9 ? nt_ref(nt, frn, "left") : -1, fe = fl9 ? nt_ref(nt, frn, "right") : -1;
-      TyKind fbt = fb >= 0 ? infer_type(c, fb) : TY_NIL;
-      TyKind fet = fe >= 0 ? infer_type(c, fe) : TY_NIL;
-      if (sp_streq(name, "bsearch") && fl9 &&
-          (ty_is_int_or_float(fbt)) && (ty_is_int_or_float(fet)) &&
-          (fbt == TY_FLOAT || fet == TY_FLOAT))
-        pt = TY_FLOAT;
-      /* a string-endpoint range ("a".."c") yields String elements (#3103) */
-      else if (fl9 && fbt == TY_STRING && fet == TY_STRING)
-        pt = TY_STRING;
-      else
-        pt = TY_INT;
-      }
-    }
-    /* (range).lazy.select/reject/filter { |x| } : x is an integer range element */
-    else if ((is_select_reject(name)) &&
-             rt == TY_UNKNOWN && recv >= 0 &&
-             nt_kind(nt, recv) == NK_CallNode &&
-             nt_name_is(nt, recv, SYM_LAZY)) {
-      int lsrc = nt_ref(nt, recv, "receiver");
-      if (lsrc >= 0 && infer_type(c, lsrc) == TY_RANGE) pt = TY_INT;
-      /* an empty `[]` literal source has no element type; the pipeline still
-         binds (and assigns) the parameter, so it needs a boxed slot (#3128) */
-      else if (lsrc >= 0 &&
-               nt_kind(nt, lsrc) == NK_ArrayNode) pt = TY_POLY;
-    }
-    else if ((sp_streq(name, "each") || ty_iter_shape(name) == TY_ITER_MAP ||
-              sp_streq(name, "select") || sp_streq(name, "reject") || sp_streq(name, "filter") ||
-              sp_streq(name, "find") || sp_streq(name, "detect") ||
-              sp_streq(name, "max_by") || sp_streq(name, "min_by") || sp_streq(name, "sort_by") ||
-              sp_streq(name, "sort_by!") ||
-              sp_streq(name, "take_while") || sp_streq(name, "drop_while") ||
-              sp_streq(name, "reverse_each") || sp_streq(name, "each_entry") ||
-              sp_streq(name, "sum") || sp_streq(name, "count") ||
-              sp_streq(name, "any?") || sp_streq(name, "all?") || sp_streq(name, "none?") ||
-              sp_streq(name, "one?") || sp_streq(name, "each_with_index") ||
-              sp_streq(name, "find_all") ||
-              sp_streq(name, "bsearch") || sp_streq(name, "find_index") ||
-              sp_streq(name, "index") || sp_streq(name, "rindex") ||
-              sp_streq(name, "map!") || sp_streq(name, "collect!") ||
-              sp_streq(name, "select!") || sp_streq(name, "filter!") || sp_streq(name, "reject!") ||
-              sp_streq(name, "uniq") || sp_streq(name, "uniq!") ||
-              sp_streq(name, "keep_if") || sp_streq(name, "delete_if") ||
-              sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") ||
-              sp_streq(name, "each_with_object") ||
-              sp_streq(name, "chunk") || sp_streq(name, "group_by") ||
-              sp_streq(name, "slice_before") || sp_streq(name, "slice_after") ||
-              sp_streq(name, "tally_by") || sp_streq(name, "min_by_all") ||
-              sp_streq(name, "filter_map") || sp_streq(name, "count_by") ||
-              sp_streq(name, "partition") || sp_streq(name, "each_slice") ||
-              sp_streq(name, "minmax_by") || sp_streq(name, "bsearch_index") ||
-              sp_streq(name, "each_cons") || sp_streq(name, "cycle") ||
-              sp_streq(name, "grep") || sp_streq(name, "grep_v") ||
-              sp_streq(name, "to_h")) &&
-             ty_is_array(rt))
-      pt = block_elem_ty(c, id, block, name, recv, rt);
-    /* each_index { |i| } / fill { |i| } bind the index, not the element: always
-       int (fill's block form takes the index and returns the value to store). */
-    else if ((sp_streq(name, "each_index") || sp_streq(name, "fill")) && ty_is_array(rt))
-      pt = TY_INT;
-    /* A Hash yields each missing key unchanged, including keys the
-       table cannot hold. A use such as k << 1 cannot infer an Array. */
-    else if (sp_streq(name, "fetch_values") && ty_is_hash(rt))
-      pt = TY_POLY;
-    /* fetch_values yields the missing key as supplied. Conversion to
-       an integer is only for the lookup. */
-    else if (sp_streq(name, "fetch_values") && ty_is_array(rt)) {
-      int nkeys;
-      const int *keys = nt_call_args(nt, id, &nkeys);
-      pt = TY_INT;
-      for (int k = 0; k < nkeys; k++)
-        if (nt_kind(nt, keys[k]) == NK_SplatNode || infer_type(c, keys[k]) != TY_INT) {
-          pt = TY_POLY;
-          break;
-        }
-    }
-    /* TY_POLY receiver with iteration methods: element type is TY_POLY */
-    else if (rt == TY_POLY &&
-             (sp_streq(name, "each") || ty_iter_shape(name) == TY_ITER_MAP ||
-              sp_streq(name, "select") || sp_streq(name, "reject") || sp_streq(name, "find") ||
-              sp_streq(name, "detect") || sp_streq(name, "any?") || sp_streq(name, "all?") ||
-              sp_streq(name, "uniq") || sp_streq(name, "uniq!") || sp_streq(name, "sort_by") ||
-              sp_streq(name, "min_by") || sp_streq(name, "max_by") ||
-              /* the index-finding family binds the element exactly as its
-                 siblings do; it was left off, so a block param that no other
-                 site typed stayed unknown and got no declaration (#3409) */
-              is_index_query(name) ||
-              /* Same binding, same omission: every remaining sibling that
-                 yields one element (or, for the pairwise ones, two). A param
-                 no other site typed stayed unknown and got no declaration, so
-                 the emitted body referenced an undeclared local and the C
-                 compile failed outright (#3448). */
-              sp_streq(name, "filter") || sp_streq(name, "find_all") ||
-              sp_streq(name, "flat_map") || sp_streq(name, "collect_concat") ||
-              sp_streq(name, "filter_map") || sp_streq(name, "partition") ||
-              sp_streq(name, "group_by") || sp_streq(name, "none?") ||
-              sp_streq(name, "one?") || sp_streq(name, "count") ||
-              sp_streq(name, "sum") || sp_streq(name, "take_while") ||
-              sp_streq(name, "drop_while") || sp_streq(name, "each_entry") ||
-              /* reverse_each walks the same elements as each, from the other
-                 end: its block binds them the same way (#3987) */
-              sp_streq(name, "reverse_each") ||
-              sp_streq(name, "bsearch") ||
-              sp_streq(name, "chunk_while") || sp_streq(name, "slice_when") ||
-              /* chunk and the slicers by a block: a round that still read the receiver as the Integer Array
-                 its first write makes left the param an Integer, and once a store past the end widened the
-                 receiver to a boxed value, the nil in the gap raised TypeError where it was bound */
-              sp_streq(name, "chunk") || sp_streq(name, "slice_before") || sp_streq(name, "slice_after") ||
-              /* a Hash's own walks: a boxed receiver runs them on the
-                 PolyPolyHash it is taken as (or dispatches them at run time)
-                 and binds every key and value boxed. Left off, a param typed
-                 in a round that still read the receiver as its `{}` arm's
-                 StrPolyHash stayed a String, and the boxed key was assigned
-                 to a const char * */
-              sp_streq(name, "transform_keys") || sp_streq(name, "transform_values") ||
-              sp_streq(name, "each_key") || sp_streq(name, "each_value") ||
-              /* each_pair is each's alias: left off, its key param kept the
-                 Symbol a round typed it with while one site's Symbol-keyed
-                 Hash was all the receiver held, and once another site widened
-                 the receiver to a boxed value a String key read as a Symbol */
-              sp_streq(name, "each_pair") ||
-              sp_streq(name, "delete_if") || sp_streq(name, "keep_if") ||
-              sp_streq(name, "select!") || sp_streq(name, "filter!") ||
-              sp_streq(name, "reject!") ||
-              /* the block of a boxed value's to_h, which the runtime walks as a proc (__to_h_blk,
-                 sp_poly_to_h_blk): an Array's element, a Hash's key and value, boxed. Left off, a param no other
-                 site typed took the Array its body's `e << x` reads it as, and the Integer the walk handed it was
-                 read as an Array pointer */
-              sp_streq(name, "__to_h_blk") ||
-              /* map! as well: a round that read the receiver as the String
-                 array its block's value makes it left the param a String, and
-                 a Symbol element read through it was an empty String */
-              is_map_bang_alias(name) ||
-              /* an Enumerator held boxed, walked with its counter: the
-                 element is boxed as each's is (left off, the parameter took
-                 a type from what its block did with it, `q << "!"` an Array
-                 of Strings, and the String it was handed read as nil) */
-              sp_streq(name, "with_index") || sp_streq(name, "each_with_index")))
-      pt = TY_POLY;
-
-    /* desugar's `{ |__spa| x = __spa[0]; ... }` over an Enumerator that
-       yields several values (enum_hop_yield_view, the hop's enum_yield_view
-       "args"): the lone parameter is the Array the hop packs each step's
-       values into, read at run time. Typed from the Enumerator's element as
-       the arms below type a parameter, the map fold bound it to the boxed
-       element and `__spa[0]` fell to the NoMethodError gate (#9643). */
+    int done = 0;
+    TyKind pt = ibp_iter_elem_type(c, nt, id, block, name, recv, rt, p0, &changed, &done);
+    if (done) continue;
     { const char *view = recv >= 0 ? nt_str(nt, recv, "enum_yield_view") : NULL;
       if (view && sp_streq(view, "args") && p0) {
         if (bp_widen(comp_scope_of(c, block), p0, TY_POLY_ARRAY)) changed = 1;
         continue;
       } }
-    /* A program's method of the name in a reopened Hash or Array, or in
-       another builtin's class, that takes the block as its `&b`: the block is
-       that method's proc, and its parameters are what the method's calls pass
-       (the builtin's own walk, a Hash's key and value, does not run). */
     { int own = ty_is_hash(rt) ? CORE_HASH : ty_is_array(rt) ? CORE_ARRAY : core_of_type(rt);
       int oci = own >= 0 ? comp_core_class(c, own) : -1;
       int omi = oci >= 0 && name ? call_target(c, id, oci, name, 0, NULL) : -1;
       if (omi >= 0 && c->scopes[omi].blk_param && c->scopes[omi].blk_param[0] && !c->scopes[omi].yields) continue; }
     { int r = infer_block_params_enum_arms(c, nt, id, block, name, recv, rt, p0); changed |= r & 1; if (r & 2) continue; }
-
     { int r = infer_block_params_container_arms(c, nt, id, block, name, recv, rt, p0, pt); changed |= r & 1; if (r & 2) continue; }
-
-    /* A stage of a lazy chain (`[s].lazy.map { |x| }`) binds each element
-       boxed, as the pipeline reads it out of sp_enum_items_from. Left
-       untyped, the usage pass typed the parameter from its body instead:
-       `x << "!"` made it an Array, the String element was read as one, and
-       the program crashed. A stage with several parameters destructures
-       boxed elements already. */
     if (pt == TY_UNKNOWN && rt == TY_UNKNOWN && recv >= 0 && p0 &&
         !block_param_name(c, block, 1) && chain_is_lazy_valued(c, recv))
       pt = TY_POLY;
-
-    if (pt == TY_UNKNOWN) continue;
-    Scope *s = comp_scope_of(c, block);
-    /* A missing Hash key enters the parameter itself before any writes
-       in the block. The same slot must hold both it and a later Array. */
-    int boxed_key = ty_is_hash(rt) && sp_streq(name, "fetch_values") && pt == TY_POLY;
-    /* When iterating a poly receiver (TY_POLY) with 2+ block params, all params
-       are poly (auto-splat from the poly element). Assign TY_POLY to all. */
-    if (pt == TY_POLY) {
-      int npp2 = 0; while (block_param_name(c, block, npp2)) npp2++;
-      if (npp2 >= 2) {
-        for (int pj2 = 0; pj2 < npp2; pj2++) {
-          const char *pnj2 = block_param_name(c, block, pj2);
-          if (!pnj2) continue;
-          LocalVar *lp2 = scope_local_intern(s, pnj2); lp2->is_block_param = 1;
-          /* Don't widen a param already typed as a concrete array (e.g. a
-             desugared destructure temp bound to an each_cons/each_slice window)
-             down to a poly scalar; that mismatches the array the codegen binds. */
-          if (!boxed_key && ty_is_array(lp2->type)) {
-            /* ...but the program's own parameter, one no write site in the
-               scope assigns, took its array type only from a push in the
-               body (`e.map { |x, i| x << i.to_s }`) read in a round before
-               the receiver had a type, as the lone parameter's case below
-               says: the element it is bound to is boxed */
-            if (!block_param_is_programs(c, block, pj2) || !pure_block_param(c, s, pnj2)) continue;
-            lv_set_type(lp2, TY_POLY); changed = 1;
-            continue;
-          }
-          if (lv_widen(lp2, TY_POLY)) changed = 1;
-        }
-        continue;
-      }
-    }
-    if (!p0) continue;
-    LocalVar *lv = scope_local_intern(s, p0); lv->is_block_param = 1;
-    /* Don't widen an array-typed variable to a scalar via block-param
-       inference.  When the variable already holds an array (set by a write
-       site in the same iteration, before infer_block_params runs), widening
-       it to the element scalar type collapses the outer array type to TY_POLY.
-       Codegen emits a scoped shadow for the block param instead. */
-    if (!boxed_key && ty_is_array(lv->type) && !ty_is_array(pt)) {
-      /* ...unless the variable is a PURE block parameter, one no write site
-         in the scope assigns: its array type can only have come from the
-         usage pass reading a push inside the block (`@rows.each { |r| r <<
-         1.5 }`) ahead of this binding, in the round before the receiver had
-         a type. The push says what the element holds, not what the element
-         is; the receiver does, and it says poly. Keeping the array type
-         assigned the loop's sp_RbVal element to an sp_FloatArray * and the
-         program did not compile. */
-      if (pt == TY_UNKNOWN) continue;
-      if (pure_block_param(c, s, p0)) { lv_set_type(lv, pt); changed = 1; continue; }
-      /* ...and the program's own parameter its body assigns an Array, one a nested block captures (the body's
-         write did not split it from its slot, desugar_reassigned_block_params): the slot holds the element
-         and the Array both, as CRuby's does (`|n| n = nil.to_a if c; [1].each { p n }`) */
-      if (!block_param_is_programs(c, block, 0)) continue;
-    }
-    if (bp_keeps_oa_pin(lv, pt)) continue;
-    if (lv_widen(lv, pt)) changed = 1;
+    changed |= ibp_bind_block_elem(c, block, name, rt, p0, pt);
   }
   return changed;
 }

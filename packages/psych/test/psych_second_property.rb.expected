@@ -1,0 +1,233 @@
+"&a &b x" nil
+"!a !b x" nil
+"&a !b x" "x"
+"!a &b x" "x"
+"&a\n&b x" nil
+"&a !t &b k: v" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a\n&b k: v" {"k" => "v"}
+"&a &b" nil
+"&a &b {" nil
+"- &a &b x" (<unknown>): did not find expected '-' indicator while parsing a block collection at line 1 column 1
+"- &a &b x\n- z" (<unknown>): did not find expected '-' indicator while parsing a block collection at line 1 column 1
+"- &a\n  &b k: v" [{"k" => "v"}]
+"k: &a &b x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"k: &a &b x\nj: z" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"k: &a !t x\nj: *a" {"k" => "x", "j" => "x"}
+"[&a &b x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[!a !b x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[&a\n&b x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[&a !b x, *a]" ["x", "x"]
+"{k: &a &b x}" (<unknown>): did not find expected ',' or '}' while parsing a flow mapping at line 1 column 1
+"{k: !a !b x}" (<unknown>): did not find expected ',' or '}' while parsing a flow mapping at line 1 column 1
+"!! x" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 1
+"!!" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 1
+"!e! x" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 1
+"[!! x]" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 2
+"k: !! x" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 4
+"&a\n&b !! {" (<unknown>): did not find expected tag URI while parsing a tag at line 2 column 4
+"! x" "x"
+"!!str 1" "1"
+"[!!str 1]" ["1"]
+"!<t> x" "x"
+"&a &b: }z\n" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"!!seq !!map \": ?y\n" (<unknown>): found unexpected end of stream while scanning a quoted scalar at line 1 column 13
+"!!seq !t:\n  `b\n" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 3
+"&a &b: x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b x: y" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b x\n`b" nil
+"&a &b `" (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 7
+"&a &b x `" nil
+"&a &b \"x\" y" nil
+"&a &b \"x" (<unknown>): found unexpected end of stream while scanning a quoted scalar at line 1 column 7
+"&a &b [x: y]" nil
+"&a &b [x]: y" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b {`" (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 8
+"&a &b |x" (<unknown>): did not find expected comment or line break while scanning a block scalar at line 1 column 7
+"&a &b |\n  x\n`" nil
+"&a &b # `" nil
+"&a &b # x\n\n`b" (<unknown>): found character that cannot start any token while scanning for the next token at line 3 column 1
+"&a &b - x" (<unknown>): block sequence entries are not allowed in this context at line 1 column 7
+"&a &b ? x" (<unknown>): mapping keys are not allowed in this context at line 1 column 7
+"&a &b *c" nil
+"&a &b *c: x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b *c `" (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 10
+"&a &b &" (<unknown>): did not find expected alphabetic or numeric character while scanning an anchor at line 1 column 7
+"&a &b !<x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 7
+"&a\n&b `" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 4
+"&a\n&b x\n`" nil
+"&a\n\n&b # c\n`" (<unknown>): found character that cannot start any token while scanning for the next token at line 4 column 1
+"&a &b\n@" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 1
+"&a &b\n%x" (<unknown>): found unknown directive name while scanning a directive at line 2 column 1
+"&a &b\n---\n`" nil
+"--- &a &b `" nil
+"--- &a &b: x" nil
+"&a &b\n'x" (<unknown>): found unexpected end of stream while scanning a quoted scalar at line 2 column 1
+"&a &b x #\n`" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 1
+"&a &b ::" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b :x" nil
+"!a !b x: y" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"- &a &b `" (<unknown>): found character that cannot start any token while scanning for the next token at line 1 column 9
+"- &a &b: x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 3
+"k: &a &b: x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"k: &a &b `" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a - x" (<unknown>): block sequence entries are not allowed in this context at line 1 column 4
+"! - x" (<unknown>): block sequence entries are not allowed in this context at line 1 column 3
+"k: &a - x" (<unknown>): block sequence entries are not allowed in this context at line 1 column 7
+"[! - x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"&a\n- x" ["x"]
+"- &a\n  - x\n- *a" [["x"], ["x"]]
+"a: 1\n&b &c d: 2" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"a: 1\n!t1 !t2 d: 2" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"a: 1\n&b &c: 2" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"a: 1\n!t%zz d: 2" (<unknown>): did not find URI escaped octet while parsing a tag at line 2 column 1
+"a: 1\n&b - x" (<unknown>): block sequence entries are not allowed in this context at line 2 column 4
+"[!a !b, 2]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[!a !b]" (<unknown>): did not find expected whitespace or line break while scanning a tag at line 1 column 5
+"&a &b |+-" (<unknown>): did not find expected comment or line break while scanning a block scalar at line 1 column 7
+"[&b 1, &a *b]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[&b 1, !a *b]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[&a &]" (<unknown>): did not find expected alphabetic or numeric character while scanning an anchor at line 1 column 5
+"[!a !!]" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 5
+"[&a !<x]" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 5
+"[&a *b]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[&a *]" (<unknown>): did not find expected alphabetic or numeric character while scanning an alias at line 1 column 5
+"k: !t%zz x" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 4
+"k: &a !<x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 7
+"k: !t, x" (<unknown>): did not find expected whitespace or line break while scanning a tag at line 1 column 4
+"k: !t] x" (<unknown>): did not find expected whitespace or line break while scanning a tag at line 1 column 4
+"!<foo" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 1
+"- &a !<x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 6
+"[!<foo]" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 2
+"!<foo bar> x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 1
+"!<> x" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 1
+"[!<foo>[1]]" (<unknown>): did not find expected whitespace or line break while scanning a tag at line 1 column 2
+"[!t%zz x]" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 2
+"[!t[1]]" (<unknown>): did not find expected whitespace or line break while scanning a tag at line 1 column 2
+"[!t, x]" [nil, "x"]
+"- &a\n  &b x" (<unknown>): did not find expected '-' indicator while parsing a block collection at line 1 column 1
+"k: &a\n  &b x" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a !e!x &b\n# %TAG" (<unknown>): found undefined tag handle while parsing a node at line 1 column 1
+"%TAG !f! tag:example.com,2000:\n---\n!e!x &a &b" (<unknown>): found undefined tag handle while parsing a node at line 3 column 1
+"!e!x\n&a &b" (<unknown>): found undefined tag handle while parsing a node at line 1 column 1
+"!e!x\n!e!y" (<unknown>): found undefined tag handle while parsing a node at line 1 column 1
+"&a\n!e!x &b" (<unknown>): found undefined tag handle while parsing a node at line 1 column 1
+"%TAG !e! tag:example.com,2000:\n---\n!e!x &a &b" nil
+"&a &b |0\n  x" (<unknown>): found an indentation indicator equal to 0 while scanning a block scalar at line 1 column 7
+"&a &b >0\n  x" (<unknown>): found an indentation indicator equal to 0 while scanning a block scalar at line 1 column 7
+"&a &b |\n\tx" (<unknown>): found a tab character where an indentation space is expected while scanning a block scalar at line 1 column 7
+"&a &b [x:, `]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"&a\n&b !!str !t2" nil
+"&a\n&b !!str &c" nil
+"&a\n!!str &b !t2" ""
+"&a\n&b !e!x" nil
+"&a\n&b !e!x &c" nil
+"!<foo\"bar> x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 1
+"!<foo`bar> x" (<unknown>): did not find the expected '>' while scanning a tag at line 1 column 1
+"!<\"foo> x" (<unknown>): did not find expected tag URI while parsing a tag at line 1 column 1
+"!<tag:example.com,2000:[foo]> x" "x"
+"&a\n!e!x k: v" (<unknown>): found undefined tag handle while parsing a node at line 2 column 1
+"- &a\n  !e!x k: v" (<unknown>): found undefined tag handle while parsing a node at line 2 column 3
+"a: 1\n&b &c" (<unknown>): could not find expected ':' while scanning a simple key at line 2 column 1
+"a: 1\n&b &c `" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 7
+"a: 1\n!t !u\nx: 2" (<unknown>): could not find expected ':' while scanning a simple key at line 2 column 1
+stream "%TAG !e! tag:example.com,2000:\n---\n!e!x 1\n---\n!e!x 2" (<unknown>): found undefined tag handle while parsing a node at line 5 column 1
+stream "&a &b\n---\n1" (<unknown>): did not find expected <document start> at line 1 column 1
+stream "&a &b\n" (<unknown>): did not find expected <document start> at line 1 column 1
+stream "&a\n&b" (<unknown>): did not find expected <document start> at line 1 column 1
+stream "!a !b\n" (<unknown>): did not find expected <document start> at line 1 column 1
+stream "&a\n---\n1" [nil, 1]
+"&a &b \"x\"#: y" nil
+"&a &b [x]#: y" nil
+"&a &b {x: y}#: y" nil
+"&a &b x#: y" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"!%FF x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"[&a !%FF x]" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 5
+"!<foo%80> x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"!%C3 x" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 1
+"!%C3%28 x" (<unknown>): found an incorrect trailing UTF-8 octet while parsing a tag at line 1 column 1
+"!%E2%82 x" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 1
+"!%F0%9F%98%80 x" "x"
+"!%C3%A9 x" "x"
+"!%E2%82%AC x" "x"
+"!%21 x" "x"
+"[!!float - x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"[!ruby/regexp - x]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"{x: !!float - x}" (<unknown>): did not find expected ',' or '}' while parsing a flow mapping at line 1 column 1
+a * 600 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+a * 1018 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+a * 1019 nil
+é * 600 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+é * 1018 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+é * 1019 nil
+😀 * 600 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+😀 * 1018 (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+😀 * 1019 nil
+"!a%C0%80 x" invalid byte sequence in UTF-8
+"!!str%C0%80 [1]" invalid byte sequence in UTF-8
+"!<a%C0%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%C0%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[33, 97, 192, 128]]
+1
+"!a%C1%BF x" invalid byte sequence in UTF-8
+"!!str%C1%BF [1]" invalid byte sequence in UTF-8
+"!<a%C1%BF> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%C1%BF\n--- !e!b x" invalid byte sequence in UTF-8
+[[33, 97, 193, 191]]
+1
+"!a%E0%80%80 x" invalid byte sequence in UTF-8
+"!!str%E0%80%80 [1]" invalid byte sequence in UTF-8
+"!<a%E0%80%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%E0%80%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[97, 224, 128, 128]]
+1
+"!a%ED%A0%80 x" invalid byte sequence in UTF-8
+"!!str%ED%A0%80 [1]" invalid byte sequence in UTF-8
+"!<a%ED%A0%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%ED%A0%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[97, 237, 160, 128]]
+1
+"!a%F0%80%80%80 x" invalid byte sequence in UTF-8
+"!!str%F0%80%80%80 [1]" invalid byte sequence in UTF-8
+"!<a%F0%80%80%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%F0%80%80%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[240, 128, 128, 128]]
+1
+"!a%F4%90%80%80 x" invalid byte sequence in UTF-8
+"!!str%F4%90%80%80 [1]" invalid byte sequence in UTF-8
+"!<a%F4%90%80%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%F4%90%80%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[244, 144, 128, 128]]
+1
+"!a%F7%80%80%80 x" invalid byte sequence in UTF-8
+"!!str%F7%80%80%80 [1]" invalid byte sequence in UTF-8
+"!<a%F7%80%80%80> x" invalid byte sequence in UTF-8
+"%TAG !e! a:%F7%80%80%80\n--- !e!b x" invalid byte sequence in UTF-8
+[[247, 128, 128, 128]]
+1
+"!a%F8%80%80%80 x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"!<a%F8%80%80%80> x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"%TAG !e! a:%F8%80%80%80\n--- 1" (<unknown>): found an incorrect leading UTF-8 octet while parsing a %TAG directive at line 1 column 1
+"!a%BF x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"!<a%BF> x" (<unknown>): found an incorrect leading UTF-8 octet while parsing a tag at line 1 column 1
+"%TAG !e! a:%BF\n--- 1" (<unknown>): found an incorrect leading UTF-8 octet while parsing a %TAG directive at line 1 column 1
+"!a%E3%81 x" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 1
+"!<a%E3%81> x" (<unknown>): did not find URI escaped octet while parsing a tag at line 1 column 1
+"%TAG !e! a:%E3%81\n--- 1" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"!a%C3%C3 x" (<unknown>): found an incorrect trailing UTF-8 octet while parsing a tag at line 1 column 1
+"!<a%C3%C3> x" (<unknown>): found an incorrect trailing UTF-8 octet while parsing a tag at line 1 column 1
+"%TAG !e! a:%C3%C3\n--- 1" (<unknown>): found an incorrect trailing UTF-8 octet while parsing a %TAG directive at line 1 column 1
+"k: !!float !!str 1" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"- !!float\n  !!str 1" (<unknown>): did not find expected '-' indicator while parsing a block collection at line 1 column 1
+"[!!float &a &b 1]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"{k: !!float !!str 1}" (<unknown>): did not find expected ',' or '}' while parsing a flow mapping at line 1 column 1
+"[!!float *a]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"k: !!float\n  &a &b 1" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"k: !ruby/regexp !!str 1" (<unknown>): did not find expected key while parsing a block mapping at line 1 column 1
+"&a &b [x\n@y]" nil
+"&a &b [x\ny\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"- !!float &a &b [x\ny\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 18
+"&a &b [x # c\n@y]" (<unknown>): found character that cannot start any token while scanning for the next token at line 2 column 1
+"&a &b [x\n # c\n@y]" nil
+"&a &b [x,\ny\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 2 column 1
+"&a &b [x\ny:?]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"[x\ny:?]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 2

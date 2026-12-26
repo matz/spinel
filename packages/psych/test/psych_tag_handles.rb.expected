@@ -1,0 +1,78 @@
+"%TAG !e! tag:yaml.org,2002:\n---\n!e!str 12" "12"
+"%TAG !e! tag:yaml.org,2002:\n---\n!e!int '12'" 12
+"%TAG !e! tag:yaml.org,2002:\n---\n[!e!str 12, !e!str true]" ["12", "true"]
+"%TAG !e! tag:yaml.org,2002:\n---\n{!e!str 1: !e!str null}" {"1" => "null"}
+"%TAG !e! tag:yaml.org,2002:\n---\n&a !e!str |\n  12" "12"
+"%TAG !e! tag:yaml.org,2002:\n---\n!e!seq [1]" [1]
+"%TAG !! tag:yaml.org,2002:\n---\n!!str 12" "12"
+"%TAG !! tag:yaml.org,2002:\n---\n!!int '12'" 12
+"%TAG !! tag:yaml.org,2002:\n---\n[!!str 12, !!str true]" ["12", "true"]
+"%TAG !! tag:yaml.org,2002:\n---\n{!!str 1: !!str null}" {"1" => "null"}
+"%TAG !! tag:yaml.org,2002:\n---\n&a !!str |\n  12" "12"
+"%TAG !! tag:yaml.org,2002:\n---\n!!seq [1]" [1]
+"%TAG ! tag:yaml.org,2002:\n---\n!str 12" "12"
+"%TAG ! tag:yaml.org,2002:\n---\n!int '12'" 12
+"%TAG ! tag:yaml.org,2002:\n---\n[!str 12, !str true]" ["12", "true"]
+"%TAG ! tag:yaml.org,2002:\n---\n{!str 1: !str null}" {"1" => "null"}
+"%TAG ! tag:yaml.org,2002:\n---\n&a !str |\n  12" "12"
+"%TAG ! tag:yaml.org,2002:\n---\n!seq [1]" [1]
+"%TAG ! !\n--- !str 12" "12"
+"%TAG !y! tag:yaml.org,2002:\n%TAG !z! !\n---\n[!y!str 1, !z!str 2]" ["1", "2"]
+"%TAG !r! !ruby/\n--- !r!sym x" :x
+"%TAG !e! tag:example.com,2000:\n--- !e!x 12" 12
+"%TAG !e! tag:yaml.org,2002:s\n--- !e!tr 12" "12"
+"%TAG !e! tag:yaml.org,2002:\n--- !<!e!str> 12" 12
+"%TAG !e! tag:yaml.org,2002:\n--- !f!str 12" (<unknown>): found undefined tag handle while parsing a node at line 2 column 5
+"--- !e!str 12" (<unknown>): found undefined tag handle while parsing a node at line 1 column 5
+"%TAG !e! tag:yaml.org%2C2002:\n--- !e!str 1" "1"
+"!!%73tr 1" "1"
+"%TAG !e! a:\n%TAG !e! b:\n--- 1" (<unknown>): found duplicate %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002: # c\n--- !e!str 1" "1"
+"&a &b [x\n---\nz:,]" nil
+"!a !b [x\n---\nz:,]" nil
+"&a &b [x\r\n---\r\nz:,]" nil
+"&a &b x\n---\nz:," nil
+"[x\n---\n]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"&a &b [x\n...\nz:,]" nil
+"!a !b [x\n...\nz:,]" nil
+"&a &b [x\r\n...\r\nz:,]" nil
+"&a &b x\n...\nz:," nil
+"[x\n...\n]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"&a &b [x\n----\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"!a !b [x\n----\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"&a &b [x\r\n----\r\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"&a &b x\n----\nz:," nil
+"[x\n----\n]" ["x ----"]
+"&a &b [x\n---x\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"!a !b [x\n---x\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"&a &b [x\r\n---x\r\nz:,]" (<unknown>): found unexpected ':' while scanning a plain scalar at line 1 column 8
+"&a &b x\n---x\nz:," nil
+"[x\n---x\n]" ["x ---x"]
+"&a &b [x\n--- # c\nz:,]" nil
+"!a !b [x\n--- # c\nz:,]" nil
+"&a &b [x\r\n--- # c\r\nz:,]" nil
+"&a &b x\n--- # c\nz:," nil
+"[x\n--- # c\n]" (<unknown>): did not find expected ',' or ']' while parsing a flow sequence at line 1 column 1
+"\"a\n---\"" "a ---"
+"'a\n...'" "a ..."
+"\"a\n --- b\"" "a --- b"
+"\"a\n---x\"" "a ---x"
+"&a &b \"x\n---\ny\"" (<unknown>): found unexpected document indicator while scanning a quoted scalar at line 1 column 7
+stream "%TAG !e! tag:yaml.org,2002:\n--- !e!str 1\n...\n%TAG !e! !\n--- !e!str 2" ["1", "2"]
+stream "%TAG !e! tag:yaml.org,2002:\n--- !e!str 12\n--- !e!str 13" (<unknown>): found undefined tag handle while parsing a node at line 3 column 5
+"%TAG !e! tag:yaml.org,2002:%7\n--- !e!3tr 12" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%\n--- !e!73tr 12" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%73\n--- !e!tr 12" "12"
+"%TAG !e! tag:yaml.org,2002:%7g\n--- !e!str 1" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%C3\n--- !e!%A9 1" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%C3\n--- !e!x 1" (<unknown>): did not find URI escaped octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%A9\n--- !e!x 1" (<unknown>): found an incorrect leading UTF-8 octet while parsing a %TAG directive at line 1 column 1
+"%TAG !e! tag:yaml.org,2002:%C3%A9\n--- !e!x 1" 1
+"%TAG !e! tag:yaml.org,2002:%73%74\n--- !e!r 1" "1"
+"%TAG !e! tag:yaml.org,2002:\n--- !e!s%7 1" (<unknown>): did not find URI escaped octet while parsing a tag at line 2 column 5
+"%TAG !e! tag:yaml.org,2002:\n--- !e!str%00x 1" "1"
+"%TAG !e! tag:yaml.org,2002:str%00\n--- !e!x 1" 1
+"&a &b\n%TAG !e! %7" Psych::SyntaxError
+"&a &b\n%TAG !e!" Psych::SyntaxError
+"%TAG !e! tag:yaml.org,2002:%7\n--- 1" Psych::SyntaxError
+"%TAG !e!  # c\n--- 1" Psych::SyntaxError

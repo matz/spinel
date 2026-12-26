@@ -215,6 +215,8 @@ int is_deferred_block_call(const char *recv, const char *n); /* proc, Proc.new, 
 static inline int is_name_reader(const char *n) { return bn_has(n, BN_P_IS_NAME_READER); }    /* name to_s inspect: a Class's or Module's name */
 static inline int is_plain_builtin_reader(const char *n) { return n && sp_streq(n, "name"); } /* name: every builtin with it reads a value */
 static inline int is_tap_alias(const char *n) { return bn_has(n, BN_P_IS_TAP_ALIAS); }      /* tap then yield_self */
+/* Object's methods that answer from self alone, calling no other method of the receiver's */
+static inline int object_self_only_method(const char *n) { return is_tap_alias(n) || (n && sp_streq(n, "itself")); }
 static inline int is_tap_name(const char *n) { return n && sp_streq(n, "tap"); }       /* tap */
 static inline int is_quantifier(const char *n) { return bn_has(n, BN_QUANTIFIER); }     /* all? any? none? one? */
 static inline int is_name_error_class(const char *n) { return n && (sp_streq(n, "NameError") || sp_streq(n, "NoMethodError")); }   /* NameError NoMethodError: .new(msg, name, ...) */

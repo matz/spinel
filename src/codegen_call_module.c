@@ -1324,6 +1324,11 @@ static int emit_dir_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
 }
 
 /* Time class constructors */
+/* Is a subsecond count one sp_timev_add_sub_unit converts: a Float, a Rational, a Bignum or a boxed value */
+static int time_num_exact(Compiler *c, int v) {
+  TyKind t = repr_as_ty(c, v);
+  return t == TY_FLOAT || t == TY_RATIONAL || t == TY_BIGINT || time_num_boxed(c, v);
+}
 static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, const char *name, int argc, const int *argv) {
   enum { TOP_MLOAD = MOD_OP_BASE, TOP_NOW_IN, TOP_AT, TOP_CIVIL };
   static const ModArm k_time_arms[] = {
@@ -1483,7 +1488,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           emit_time_at_sec(c, argv[0], argc >= 3, b);
           buf_puts(b, ";");
           /* a second positional argument is microseconds */
-          if (argc >= 3 && time_num_boxed(c, argv[1])) {
+          if (argc >= 3 && time_num_exact(c, argv[1])) {
             buf_printf(b, " _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
             emit_time_num_boxed(c, argv[1], b);
             buf_puts(b, ", 1000000LL);");
@@ -1516,9 +1521,8 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             int ts = ++g_tmp;
             buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
             emit_time_at_sec(c, argv[0], 1, b);
-            TyKind ut = repr_as_ty(c, argv[1]);
-            if (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[1])) {
-              /* a Float, Rational or boxed count of the unit, exactly (sp_timev_add_sub_unit) */
+            if (time_num_exact(c, argv[1])) {
+              /* a count of the unit that is no plain Integer, exactly (sp_timev_add_sub_unit) */
               buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
               emit_time_num_boxed(c, argv[1], b);
               buf_printf(b, ", %ldLL); _t%d; })", 1000000000L / mult, ts);
@@ -1540,7 +1544,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
             !nt_argv_has_splat(nt, argv, argc)) {
           Repr ur = repr_of(c, argv[1]);
           int ts = ++g_tmp, tn = ++g_tmp, tm = ++g_tmp, tv = ++g_tmp;
-          int num_f = ur.as_ty == TY_FLOAT || ur.as_ty == TY_RATIONAL || ur.kind == RK_BOXED || ur.as_ty == TY_UNKNOWN;
+          int num_f = ur.as_ty == TY_FLOAT || ur.as_ty == TY_RATIONAL || ur.as_ty == TY_BIGINT || ur.kind == RK_BOXED || ur.as_ty == TY_UNKNOWN;
           /* (the unit is checked ahead of the seconds, which are converted last) */
           buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
           buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", tv);
@@ -1550,7 +1554,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "; int64_t _t%d = sp_time_unit_nsec(", tm);
           emit_boxed(c, argv[2], b);
           buf_printf(b, c->uses_time_conv ? "); SP_TIME_TMP(_t%d) = sp_time_at_num(sp_time_num_v(_t%d))" : "); SP_TIME_TMP(_t%d) = sp_time_at_num(_t%d)", ts, tv);
-          if (num_f)   /* (a Float, Rational or boxed count of the unit, exactly: sp_timev_add_sub_unit) */
+          if (num_f)   /* (a count of the unit that is no plain Integer, exactly: sp_timev_add_sub_unit) */
             buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, %s(_t%d), 1000000000LL / _t%d); _t%d; })",
                        ts, ts, c->uses_time_conv ? "sp_time_num_v" : "", tn, tm, ts);
           else
@@ -1563,8 +1567,7 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           int ts = ++g_tmp;
           buf_printf(b, "({ SP_TIME_TMP(_t%d) = ", ts);
           emit_time_at_sec(c, argv[0], 1, b);
-          TyKind ut = repr_as_ty(c, argv[1]);
-          if (ut == TY_FLOAT || ut == TY_RATIONAL || time_num_boxed(c, argv[1])) {
+          if (time_num_exact(c, argv[1])) {
             buf_printf(b, "; _t%d = sp_time_add_sub_unit(_t%d, ", ts, ts);
             emit_time_num_boxed(c, argv[1], b);
             buf_printf(b, ", 1000000LL); _t%d; })", ts);

@@ -71,12 +71,22 @@ sp_Time sp_timev_add_nsec(sp_Time t, int64_t ns) {
   t.tv_nsec = (int32_t)((int64_t)t.tv_nsec + ns % 1000000000LL);
   return sp_timev_norm(t);
 }
+/* t + sec seconds and ns nanoseconds, less than a second of either sign: the
+   carry goes in first, so that only a second past the word raises */
+sp_Time sp_timev_add_split(sp_Time t, int64_t sec, int64_t ns) {
+  t.lfix = 0;   /* (another Time: its zone is resolved again, sp_time.h) */
+  ns += t.tv_nsec;
+  int64_t carry = ns < 0 ? -1 : ns >= 1000000000LL ? 1 : 0;
+  if (__builtin_add_overflow(sec, carry, &sec) || __builtin_add_overflow(t.tv_sec, sec, &t.tv_sec))
+    sp_raise_cls("RangeError", "time out of range");
+  t.tv_nsec = (int32_t)(ns - carry * 1000000000LL);
+  return t;
+}
 /* t + n units of ns nanoseconds each (a divisor of a second): the whole
    seconds apart, as a count that fits the word may not in nanoseconds */
 sp_Time sp_timev_add_units(sp_Time t, int64_t n, int64_t ns) {
   int64_t per = 1000000000LL / ns;
-  if (__builtin_add_overflow(t.tv_sec, n / per, &t.tv_sec)) sp_raise_cls("RangeError", "time out of range");
-  return sp_timev_add_nsec(t, n % per * ns);
+  return sp_timev_add_split(t, n / per, n % per * ns);
 }
 sp_Time sp_timev_at_int(int64_t sec) {
   return (sp_Time){ sec, 0, 0 };

@@ -12929,12 +12929,21 @@ sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
      rest's bits below the nanosecond are dropped) */
   double f = sp_poly_to_d_with_rational(sub);
   if (SP_UNLIKELY(!isfinite(f))) sp_raise_cls("FloatDomainError", isnan(f) ? "NaN" : f > 0 ? "Infinity" : "-Infinity");
+  /* a Bignum, or a Float too large to have a fraction: divided as an Integer */
+  if (sub.tag == SP_TAG_BIGINT || (sub.tag == SP_TAG_FLT && fabs(f) >= 4503599627370496.0)) {
+    sp_Bigint *n = sub.tag == SP_TAG_BIGINT ? (sp_Bigint *)sub.v.p : sp_bigint_new_double(f);
+    SP_GC_ROOT(n);
+    sp_Bigint *d = sp_bigint_new_int(per);
+    SP_GC_ROOT(d);
+    int64_t rest = sp_bigint_to_int(sp_bigint_mod(n, d));
+    sp_Bigint *sec = sp_bigint_div(n, d);
+    if (sp_bigint_bit_length(sec) > 63) sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
+    return sp_timev_add_split(t, sp_bigint_to_int(sec), rest * (1000000000 / per));
+  }
   double m = fmod(f, (double)per), q = (f - m) / (double)per;
   if (SP_UNLIKELY(q >= 9223372036854775808.0 || q < -9223372036854775808.0))
     sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  if (SP_UNLIKELY(__builtin_add_overflow(t.tv_sec, (int64_t)q, &t.tv_sec)))
-    sp_raise_cls("RangeError", "bignum too big to convert into 'long'");
-  return sp_timev_add_nsec(t, (int64_t)floor(m * (double)(1000000000 / per)));
+  return sp_timev_add_split(t, (int64_t)q, (int64_t)floor(m * (double)(1000000000 / per)));
 }
 /* Time.utc / Time.local's seventh argument, a count of microseconds of any
    real kind: an Integer as it is, a Float or a Rational exactly */

@@ -605,7 +605,7 @@ static int kind_query_overridden(Compiler *c, int id, const char *name) {
    the dispatch's arms reach it, and answer every other value with the
    builtin test -- by emitting this same call again as its builtin arm
    (g_pd_skip), which the tests below are then for. */
-static int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt) {
+int kind_query_to_dispatch(Compiler *c, int id, const char *name, TyKind rt) {
   return rt == TY_POLY && g_arm.pd_skip != id && kind_query_overridden(c, id, name);
 }
 

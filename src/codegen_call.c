@@ -25368,6 +25368,102 @@ int emit_guard_kind_test(const char *cn, const char *v, Buf *b) {
   }
   return 0;
 }
+
+/* Is emit_poly_isa_test's test for class cid no more than a comparison of the
+   value's cls_id with the ids of classes of the program? Marks them in ids,
+   one byte a class. 0, with none marked, where the test asks anything else: a
+   module, a reopened builtin, an exception, a subclass of Array or Hash. */
+int poly_isa_ids(Compiler *c, int cid, int exact, unsigned char *ids) {
+  if (cid < 0 || cid >= c->nclasses || class_is_builtin_class_reopen(c, cid) || comp_class_is_module(c, &c->classes[cid])) return 0;
+  int first = 1;
+  Buf exc = {0};
+  emit_exc_box_isa_arms(c, cid, "", exact, &first, &exc);
+  free(exc.p);
+  if (!first) return 0;
+  for (int pass = 0; pass < 2; pass++)
+    for (int k = 0; k < c->nclasses; k++) {
+      if (k != cid && !(exact ? visible_as_target(c, k, cid) : class_isa_user(c, k, cid))) continue;
+      if (c->classes[k].ary_root > 0) return 0;
+      if (pass) ids[k] = 1;
+    }
+  return 1;
+}
+
+/* `v.instance_of?(A) || v.is_a?(B) || ...` on one boxed local, as a dispatch
+   the compiler wrote asks it (enum_is_a_chain): a test of the value's class
+   against a set, where one `||` a class nested as deep as the program has
+   classes, and overflowed the C compiler's stack. A few runs of ids are
+   compared, more are looked up in a table. A test that asks more than the
+   class's id is or-ed after it. 0: id is no such chain, or a short one. */
+int emit_class_tests_or(Compiler *c, int id, Buf *b) {
+  enum { MIN_TESTS = 8, MAX_RUNS = 4 };
+  const NodeTable *nt = c->nt;
+  const char *var = NULL;
+  int n = 0, at = id, recv = -1;
+  for (;;) {
+    int more = nt_kind(nt, at) == NK_OrNode;
+    int t = more ? nt_ref(nt, at, "right") : at;
+    const char *nm = nt_kind(nt, t) == NK_CallNode ? nt_str(nt, t, "name") : NULL;
+    if (!nm || !is_kind_query(nm) || !nt_pass_flag(nt, t, NT_PF_BUILTIN_ONLY) || nt_int(nt, t, "iof_rebound", 0) ||
+        nt_ref(nt, t, "block") >= 0 || repr_of(c, t).kind == RK_BOXED || repr_as_ty(c, t) != TY_BOOL) return 0;
+    int argc; const int *argv = call_args(nt, t, &argc);
+    int rv = nt_ref(nt, t, "receiver");
+    const char *vn = rv >= 0 && nt_kind(nt, rv) == NK_LocalVariableReadNode ? nt_str(nt, rv, "name") : NULL;
+    if (argc != 1 || nt_kind(nt, argv[0]) != NK_ConstantReadNode || !nt_int(nt, argv[0], "class_test", 0) ||
+        !vn || (var && !sp_streq(var, vn)) || repr_of(c, rv).kind != RK_BOXED || repr_as_ty(c, rv) != TY_POLY ||
+        kind_query_to_dispatch(c, t, nm, TY_POLY)) return 0;
+    var = vn; recv = rv; n++;
+    if (!more) break;
+    at = nt_ref(nt, at, "left");
+  }
+  if (n < MIN_TESTS) return 0;
+  unsigned char *ids = calloc((size_t)c->nclasses + 1, 1);
+  if (!ids) return 0;
+  Buf rest = {0}, pre = {0};
+  at = id;
+  for (int k = 0; k < n; k++) {
+    int t = k < n - 1 ? nt_ref(nt, at, "right") : at;
+    if (k < n - 1) at = nt_ref(nt, at, "left");
+    int argc, cid = -1; const int *argv = call_args(nt, t, &argc);
+    char q[192];
+    if (isa_match_class(c, argv[0], q, sizeof q, &cid) &&
+        poly_isa_ids(c, cid, is_instance_of_query(nt_str(nt, t, "name")), ids)) continue;
+    buf_puts(&rest, " || ");
+    Buf *sv = g_pre; g_pre = &pre; emit_expr(c, t, &rest); g_pre = sv;
+  }
+  int runs = 0;
+  for (int k = 0; k < c->nclasses; k++) if (ids[k] && !(k && ids[k - 1])) runs++;
+  if (runs == 0 || (pre.p && pre.p[0])) { free(ids); free(rest.p); free(pre.p); return 0; }
+  int tv = ++g_tmp;
+  buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_expr(c, recv, b); buf_puts(b, "; ");
+  if (runs > MAX_RUNS) {
+    buf_printf(b, "static const unsigned char _cs%d[] = {", tv);
+    for (int k = 0; k < c->nclasses; k += 8) {
+      int bits = 0;
+      for (int j = 0; j < 8 && k + j < c->nclasses; j++) bits |= ids[k + j] << j;
+      buf_printf(b, "%s%d", k ? "," : "", bits);
+    }
+    buf_puts(b, "}; ");
+  }
+  buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && ", tv);
+  if (runs > MAX_RUNS)
+    buf_printf(b, "(unsigned)_t%d.cls_id < %du && (_cs%d[_t%d.cls_id >> 3] >> (_t%d.cls_id & 7) & 1)", tv, c->nclasses, tv, tv, tv);
+  else {
+    const char *sep = "(";
+    for (int k = 0; k < c->nclasses; k++) {
+      if (!ids[k] || (k && ids[k - 1])) continue;
+      int e = k; while (e + 1 < c->nclasses && ids[e + 1]) e++;
+      if (e == k) buf_printf(b, "%s_t%d.cls_id == %d", sep, tv, k);
+      else buf_printf(b, "%s(_t%d.cls_id >= %d && _t%d.cls_id <= %d)", sep, tv, k, tv, e);
+      sep = " || ";
+    }
+    buf_puts(b, ")");
+  }
+  buf_printf(b, ")%s; })", rest.p ? rest.p : "");
+  free(ids); free(rest.p); free(pre.p);
+  return 1;
+}
+
 /* The runtime test for `<poly value v> is_a? <class named cn>` (exact: the
    instance_of? form, no ancestry). Shared by is_a?/kind_of?/instance_of? and by
    `Klass === poly`, which used to carry its own shorter copy of the table and

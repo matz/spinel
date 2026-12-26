@@ -6525,6 +6525,7 @@ static int emit_and_or_begin_expr(Compiler *c, int id, Buf *b, const NodeTable *
     /* (both operands Booleans at this site and the chain's own type is a Boolean too: another site's block
        value, which the cached type unifies, makes it boxed, and the flat C `&&` answers an int) */
     if (lt == TY_BOOL && repr_as_ty(c, right) == TY_BOOL && res == TY_BOOL) {
+      if (!is_and && emit_class_tests_or(c, id, b)) return 1;
       /* Capture the right operand's prelude: an object subexpression there
          (`a && b.c == x`) hoists a GC-rooted temp that must run inside the
          short-circuit, not above the whole chain (issue #1773). No prelude ->

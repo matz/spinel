@@ -75028,6 +75028,46 @@ static int pdl_needs_frame(const NodeTable *nt, int def, int node, int depth) {
     if (pdl_needs_frame(nt, def, child, inner)) return 1;
   return 0;
 }
+/* What a default spelled at the call site cannot do, which the method's frame does: a `return` (out of the method,
+   or out of a lambda the default builds: either runs as well in the frame), `yield` and `block_given?` (the block
+   the call passes, not the caller's) */
+static int pdl_needs_callee(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (nt_is_scope_owner_kind(k)) return 0;
+  if (k == NK_ReturnNode || k == NK_YieldNode) return 1;
+  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (sp_streq(nm, "block_given?") || sp_streq(nm, "iterator?"))) return 1;
+  }
+  int child;
+  for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
+    if (pdl_needs_callee(nt, child)) return 1;
+  return 0;
+}
+/* Does a default read a local an earlier default writes, one no parameter binds (`def n(a = (y = 10), b = y)`)?
+   Each default spelled at the call site declares its own locals, so b read nil there. */
+static int pdl_reads_earlier_default_local(const NodeTable *nt, const int *ps, int np) {
+  const char *names[64]; int nn = 0;
+  for (int i = 0; i < np; i++) {
+    NodeKind k = nt_kind(nt, ps[i]);
+    if (k != NK_OptionalParameterNode && k != NK_OptionalKeywordParameterNode) continue;
+    int v = nt_ref(nt, ps[i], "value");
+    if (v < 0) continue;
+    if (nn && pdl_body_reads(nt, v, names, nn)) return 1;
+    int n0 = nn;
+    pdl_collect_writes(nt, v, names, 64, &nn);
+    for (int j = n0; j < nn; ) {
+      int is_param = 0;
+      for (int q = 0; q < np && !is_param; q++) {
+        const char *pq = nt_str(nt, ps[q], "name");
+        is_param = pq && sp_streq(pq, names[j]);
+      }
+      if (is_param) names[j] = names[--nn]; else j++;
+    }
+  }
+  return 0;
+}
 int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int def = id;
@@ -75035,9 +75075,10 @@ int desugar_param_default_assigns_local_at(Compiler *c, LowerCtx *lc, int id) {
   for (int i = 0; i < np; i++) {
     NodeKind k = nt_kind(nt, ps[i]);
     if ((k == NK_OptionalParameterNode || k == NK_OptionalKeywordParameterNode) &&
-        pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0))
+        (pdl_needs_frame(nt, def, nt_ref(nt, ps[i], "value"), 0) || pdl_needs_callee(nt, nt_ref(nt, ps[i], "value"))))
       return pdl_move_defaults(nt, def, NULL);
   }
+  if (pdl_reads_earlier_default_local(nt, ps, np)) return pdl_move_defaults(nt, def, NULL);
   int pro[64]; int npro = 0;
   for (int i = 0; i < np && npro < 60; i++) {
     if (nt_kind(nt, ps[i]) != NK_OptionalParameterNode &&

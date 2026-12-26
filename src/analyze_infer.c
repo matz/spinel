@@ -6506,7 +6506,7 @@ const AnPolyRule *an_poly_rule_find_h(Compiler *c, AnPolyRuleTable *tbl, const c
   for (int i = tbl->head[name_hash & (AN_POLY_TBL_CAP - 1)]; i >= 0; i = tbl->next[i]) {
     const AnPolyRule *r = &tbl->rules[i];
     if (!sp_streq(name, r->name)) continue;
-    if (argc < r->min_ac || argc > r->max_ac) continue;
+    if (argc < r->min_ac || (r->max_ac != APR_AC_ANY && argc > r->max_ac)) continue;
     unsigned f = r->flags;
     if ((f & APR_NO_BLOCK) && has_blk) continue;
     if ((f & APR_REQ_BLOCK) && !has_blk) continue;

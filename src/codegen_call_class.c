@@ -6983,6 +6983,72 @@ static int some_class_own_cmethod_eqq(Compiler *c, int row) {
   return 0;
 }
 
+/* May the class value row hold class k? A constant names its one class (-1 for a builtin class the program does
+   not reopen, which holds no class of the program). Another value holds what cls_value_reaches answers: that set
+   also holds Class, Module and the other classes above every class, and the ancestors of each class. */
+static int class_value_holds(Compiler *c, int row, int k) {
+  if (row >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, row))) {
+    int ci = class_recv_static_ci(c, row);
+    if (ci >= 0) return ci == k;
+    /* (a builtin class's name holds no class of the program; another constant, one the program
+       computes, may hold any of them) */
+    const char *nm = nt_kind(c->nt, row) == NK_ConstantReadNode ? nt_str(c->nt, row, "name") : NULL;
+    if (nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm))) return 0;
+  }
+  return row < 0 || cls_value_reaches(c, row, k);
+}
+/* See codegen_internal.h. */
+int class_value_may_own_eqq(Compiler *c, int row) {
+  int host = row >= 0 ? ic_operand_host(c, row) : -1;
+  for (int k = 0; k < c->nclasses; k++)
+    if (class_value_holds(c, row, k) && class_own_cmethod_eqq(c, host, row, k) >= 0) return 1;
+  return 0;
+}
+/* Has self.=== mi a second self.=== in its class (a version it replaces) or in a class above it? The dispatcher
+   calls mi, the last one, and a call that runs before mi's def must reach the other one. */
+static int cmethod_eqq_has_other(Compiler *c, int mi) {
+  int n = 0, r = 0, *xs = comp_scopes_user_named(c, "===", &n), owner = c->scopes[mi].class_id;
+  for (int i = 0; i < n && !r; i++) {
+    const Scope *s = &c->scopes[xs[i]];
+    /* (a copy the compiler made of mi for a subclass, or a clone, is the same def) */
+    if (xs[i] == mi || !s->is_cmethod || s->def_node < 0 || s->class_id < 0 || s->is_cmethod_copy ||
+        s->is_proc_form || s->def_node == c->scopes[mi].def_node) continue;
+    r = s->class_id == owner ? s->replaced : is_descendant(c, owner, s->class_id);
+  }
+  free(xs);
+  return r;
+}
+/* Does class k, or a class above it, define a self.=== of the program that calls super? class_any_cmethod_eqq
+   answers none for it, and is_a? must not answer in its place. */
+static int cmethod_eqq_super_on_chain(Compiler *c, int k) {
+  int n = 0, r = 0, *xs = comp_scopes_user_named(c, "===", &n);
+  for (int i = 0; i < n && !r; i++) {
+    const Scope *s = &c->scopes[xs[i]];
+    if (!s->is_cmethod || s->def_node < 0 || s->class_id < 0 || nt_int(c->nt, s->def_node, "node_bi", 0)) continue;
+    r = (s->class_id == k || is_descendant(c, k, s->class_id)) && scope_calls_super(c, xs[i]);
+  }
+  free(xs);
+  return r;
+}
+/* See codegen_internal.h. */
+int class_value_eqq_uncalled(Compiler *c, int row, int call) {
+  int host = row >= 0 ? ic_operand_host(c, row) : -1;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!class_value_holds(c, row, k)) continue;
+    int mi = class_any_cmethod_eqq(c, host, row, k);
+    if (mi < 0) {
+      if (cmethod_eqq_super_on_chain(c, k)) return 1;
+      continue;
+    }
+    if (class_own_cmethod_eqq(c, host, row, k) < 0) return 1;
+    /* (the dispatcher calls mi, the last self.===: the call must meet mi for sure where it runs, not an earlier
+       one, nor none yet) */
+    if (call >= 0 && (cmethod_eqq_has_other(c, mi) || cplan_cmethod_met_def(c, call, k, "===") != c->scopes[mi].def_node))
+      return 1;
+  }
+  return 0;
+}
+
 /* `<class value> === subject` where a class has its own class method `===`: a switch on the class value clv (the
    node recv) whose arm for each such class calls the method with sref (of type at, oref its sp_oint when it may
    be nil), into `_r<r>`, and dflt for the other classes. pre comes before the switch. row: the operand of the

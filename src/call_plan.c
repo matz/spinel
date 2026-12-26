@@ -7008,6 +7008,18 @@ static const LrDef *ct_met_version(Compiler *c, int id, int cls, const char *nam
   if (m.at == ELAB_YES) return m.d;
   return m.at == ELAB_UNKNOWN && m.win == ELAB_YES && m.n == 1 ? ds[0] : NULL;
 }
+/* See call_plan.h. */
+int cplan_cmethod_met_def(Compiler *c, int id, int cls, const char *name) {
+  int none;
+  if (id < 0 || cls < 0 || !name) return -1;
+  int framed = elab_plan_enter(c, id);
+  const LrDef *d = ct_met_version(c, id, cls, name, 1, &none);
+  /* (an alias, a reader or a copy answers with the def it runs, as ct_def_version maps it) */
+  int dc = -1, v = d ? ct_def_version(c, cls, name, 1, d, &dc) : -1;
+  int r = v >= 0 ? c->scopes[v].def_node : none ? -2 : -1;
+  if (framed) elab_plan_leave(c);
+  return r;
+}
 /* The class an alias that node id meets as cls's `name` (singleton when
    sg) was made in, as Method#owner names it: the class or module whose body
    holds the alias statement, the version the record answers at id's point

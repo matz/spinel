@@ -2402,6 +2402,10 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
   if (!qa) return 0;
   int argc;
   const int *argv = call_args(c->nt, x->id, &argc);
+  /* (a class's own self.=== this call cannot run is refused, never answered by is_a?) */
+  if (class_value_eqq_uncalled(c, argv[0], x->id))
+    unsupported_feature(c, x->id, "a quantifier given a class whose own self.=== it cannot call (a yielding one, "
+                                  "parameters one value does not bind, or one the call may run before, or after another self.===)");
   int ta = ++g_tmp, tc2 = ++g_tmp, tn = ++g_tmp, tcnt = ++g_tmp, ti = ++g_tmp;
   buf_puts(b, "({ "); ta = hold_operand(c, x->recv, TY_POLY, 1, ta, 1, " ", b);
   buf_printf(b, "sp_Class _t%d = ", tc2); emit_expr(c, argv[0], b);
@@ -2416,10 +2420,16 @@ int emit_op_array_pred_class(Compiler *c, const BopCtx *x, Buf *b) {
   char go[64];
   if (qa->kind == QK_ALL) snprintf(go, sizeof go, "_t%d == _t%d", tcnt, tn);
   else snprintf(go, sizeof go, "_t%d < %d", tcnt, qa->str_limit);
+  /* `Klass === element`: a class's own class method `===` answers first (sp_poly_case_eq asks
+     sp_cmeth_eqq_hook), as a `when Klass` and grep ask it; else the is_a? test */
+  const char *test = class_value_may_own_eqq(c, argv[0]) ? "sp_poly_case_eq(sp_box_class(_t%d), sp_poly_each_elem(_t%d, _t%d))"
+                                                       : NULL;
   buf_printf(b, "sp_int _t%d = 0; sp_int _t%d = 0;"
-                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d)"
-                " if (sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)) _t%d++; ",
-             tn, tcnt, ti, go, ti, ta, ti, tn, ta, ti, tc2, tcnt);
+                " for (sp_int _t%d = 0; %s && _t%d < sp_poly_arr_len_ex(_t%d); _t%d = ++_t%d) if (",
+             tn, tcnt, ti, go, ti, ta, ti, tn);
+  if (test) buf_printf(b, test, tc2, ta, ti);
+  else buf_printf(b, "sp_poly_is_a(sp_poly_each_elem(_t%d, _t%d), _t%d)", ta, ti, tc2);
+  buf_printf(b, ") _t%d++; ", tcnt);
   if (an_program_sees_close(c)) buf_printf(b, "sp_poly_walk_close(_t%d); ", ta);
   if (qa->kind == QK_ALL) buf_printf(b, "_t%d == _t%d; })", tcnt, tn);
   else buf_printf(b, "_t%d %s; })", tcnt, qa->cmp_op);

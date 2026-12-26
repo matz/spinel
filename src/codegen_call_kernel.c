@@ -1679,6 +1679,8 @@ int emit_op_kernel_flow(Compiler *c, const BopCtx *x, Buf *b) {
       g_cg.loop.break_var = lb_buf;
       g_cg.loop.break_ty = bt;
       int lbody = kernel_loop_body(c, id, blk);
+      /* (it may run for good, as the statement form's: another thread, a signal and the exit wait on its polls) */
+      emit_loop_polls(c, lbody, g_pre, ind + 1, 1, g_loop_poll.poll_nest + 1, 0);
       emit_stmts(c, lbody, g_pre, ind + 1);
       if (frame) g_cg.fn.exc_frame_depth--;
       cg_loop_leave(sv_loop);

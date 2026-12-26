@@ -12312,12 +12312,12 @@ static int infer_block_kernel_call(Compiler *c, int id, const NodeTable *nt, con
       if (body >= 0) {
         TyKind bt = scan_break_type(c, body);
         /* (beside a break's value, the result of a StopIteration, below) */
-        if (bt != TY_UNKNOWN) { *out = an_subtree_calls_enum_next(c, body) ? TY_POLY : bt; return 1; }
+        if (bt != TY_UNKNOWN) { *out = nt_int(nt, id, "loop_stops", 0) || an_subtree_calls_enum_next(c, body) ? TY_POLY : bt; return 1; }
       }
       /* A loop ended by StopIteration answers that exception's #result -- the
          exhausted enumerator. Only a body that pulls from one can end that
          way; every other break-less loop keeps its nil. */
-      if (body >= 0 && an_subtree_calls_enum_next(c, body)) { *out = TY_POLY; return 1; }
+      if (nt_int(nt, id, "loop_stops", 0) || (body >= 0 && an_subtree_calls_enum_next(c, body))) { *out = TY_POLY; return 1; }
       { *out = TY_NIL; return 1; }
     }
     /* blockless `loop` is an infinite Enumerator yielding nil (#3236) */

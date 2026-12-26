@@ -265,7 +265,7 @@ struct LoadRecord {
   unsigned char refl_method_query;      /* runtime-name method_defined? and its visibility variants */
   unsigned char refl_respond_query;     /* a runtime-name respond_to? on a value (lr_dynamic_respond_query): the
                                            instance side's cells, the class side's table as refl_any */
-  unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
+  unsigned char refl_cell_list;         /* ...a method list the version cells may answer, of any name (list_cells_shape's sides: 1 a class's class-side list, 2 its own instance methods'; 8 those of a class the run gives, list_own_class_value; 4 a chain's list, list_chain_shape: it answers a body's versions by their cells and the rest by the tables) */
   unsigned char names_any;              /* ...and one it defines by a name the record cannot read */
   /* ...split by its cause: a definition's (a define_method, alias_method or
      attr_* of a computed name, an eval of a String, a send of one of those),
@@ -3100,6 +3100,22 @@ static int lr_native_decl_class(Compiler *c, int node, const char *ns) {
    the class that reference names at the write's point, along a chain of
    aliases up to a cap; else none known. *core (when asked): the core
    class slot the chain ends in, as lr_class_ref_at gives it. */
+static int lr_entity_own_at(Compiler *c, int owner, const char *leaf, LoadPoint p, const LrDef **d);
+/* Does an exception a statement at node raises leave the program's load: only statement lists and class and module
+   bodies around it, no `begin`, block or method that may rescue it */
+static int lr_raise_ends_load(Compiler *c, int node) {
+  const NodeTable *nt = c->nt;
+  const int *par = comp_parent_map(c);
+  for (int a = par ? par[node] : -1; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k == NK_ProgramNode) return 1;
+    if (k != NK_StatementsNode && !nt_is_class_or_mod_kind(k)) return 0;
+  }
+  return 0;
+}
+static int lr_class_by_written_path_at(Compiler *c, ElabNames *nx, int p, int read);
+static int lr_anchor(Compiler *c, int node);
+static int elab_unplaced_header_reopened(Compiler *c, int owner, const char *leaf, int node);
 static int lr_class_of(Compiler *c, const LrDef *d, int *core) {
   if (core) *core = -1;
   NodeKind k = d ? nt_kind(c->nt, d->node) : NK_NilNode;
@@ -3124,6 +3140,20 @@ static int lr_class_of(Compiler *c, const LrDef *d, int *core) {
   if ((!nt_is_const_ref_kind(vk)) || r->follow >= 16) return LR_UNKNOWN_CLASS;
   r->follow++;
   int ci = lr_class_ref_at(c, v, core);
+  /* (the class a header in a body the walk does not place opened, `Goods = Shop::Item` after `run(-> { module Shop;
+     class Item; end; end })`: the write raises NameError where that body has not run, and what stands after it does
+     not run, so there the constant holds that class) */
+  if (ci == LR_UNKNOWN_CLASS && vk == NK_ConstantPathNode && nt_ref(c->nt, v, "parent") >= 0 && !(core && *core >= 0) &&
+      lr_raise_ends_load(c, d->node)) {
+    int own = lr_class_ref_at(c, nt_ref(c->nt, v, "parent"), NULL);
+    if (own == LR_UNKNOWN_CLASS) own = lr_class_by_written_path_at(c, NULL, nt_ref(c->nt, v, "parent"), -1);
+    const LrDef *od = NULL;
+    const char *leaf = lr_written_name(c->nt, v);
+    if (own >= 0 && leaf && lr_entity_own_at(c, own, leaf, elab_point_of(c, lr_anchor(c, v)), &od) == ELAB_NO) {
+      int u = elab_unplaced_header_reopened(c, own, leaf, -1);
+      if (u >= 0) ci = u;
+    }
+  }
   r->follow--;
   return ci == LR_LATER ? LR_UNKNOWN_CLASS : ci;   /* a later reference keeps the name it is written with, not the alias's */
 }
@@ -5070,7 +5100,8 @@ static int lr_refl_sides(const NodeTable *nt, int n, const char *rn) {
 }
 /* Is call n an instance-method list on a class the run gives (`k.instance_methods`, `k.instance_methods(false)`,
    their public, private and protected kin: a receiver that is no constant and no self)? Its arm for each class
-   the value may hold answers as of the load's end, by the table. */
+   the value may hold reads that class's cells in the own form (list_own_class_value) and the chain's
+   (list_chain_shape); in any other, one with a flag the run decides, it answers as of the load's end, by the table. */
 static int lr_list_class_value_shape(const NodeTable *nt, int n) {
   int recv = nt_kind(nt, n) == NK_CallNode ? nt_ref(nt, n, "receiver") : -1;
   const char *nm = recv >= 0 ? nt_str(nt, n, "name") : NULL;
@@ -5205,7 +5236,11 @@ static void lr_refl_take(Compiler *c) {
       r->refl_cell_list |= (unsigned char)ls;
       continue;
     }
-    if (lr_list_class_value_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) r->refl_inst_value = 1;
+    if (list_own_class_value(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) {
+      r->refl_cell_list |= 8;
+      continue;
+    }
+    if (lr_list_class_value_shape(nt, n) && !list_chain_shape(nt, n) && sp_streq(rn, nt_str(nt, n, "name"))) r->refl_inst_value = 1;
     if ((list_chain_shape(nt, n) || list_own_object_shape(nt, n)) && sp_streq(rn, nt_str(nt, n, "name"))) {   /* (a chain's list reads the cells of a body's versions, the tables for the rest) */
       r->refl_cell_list |= 4;
       continue;
@@ -9910,6 +9945,8 @@ static int lr_record_capture_cond(Compiler *c, const LrDef *v) {
       continue;
     }
     if (k == NK_IfNode || k == NK_UnlessNode) { conds++; continue; }
+    /* (...or in a block an iterator may run no time, `a.each do class << R; alias saved []; end end`) */
+    if (sclass && (k == NK_BlockNode || k == NK_CallNode)) { conds += k == NK_BlockNode; continue; }
     if (k == NK_ProgramNode) return sclass && conds > 0;
     if (k != NK_StatementsNode) return 0;
   }
@@ -10039,7 +10076,7 @@ static int lr_builtin_cmethod_at(Compiler *c, int cls, const char *name, LoadPoi
 static int lr_record_capture(Compiler *c, int cls, const LrDef *v) {
   return cls >= 0 && v && v->kind == LR_ALIAS && v->target && is_aref_name(v->target) &&
          !v->unplaced && !v->body && (lr_record_capture_cond(c, v) || (!v->may && !elab_point_may(c, v->node))) &&
-         !elab_point_partial(c, v->node) &&
+         (lr_record_capture_cond(c, v) || !elab_point_partial(c, v->node)) &&
          elab_record_class_of(c, cls) == cls && lr_builtin_cmethod_at(c, cls, v->target, elab_point_of(c, v->node));
 }
 
@@ -14178,6 +14215,7 @@ static void lr_late_make(Compiler *c) {
     int ls = r->refl_cell_list ? list_cells_shape(c, id) : 0;
     if (!ls && (r->refl_cell_list & 1) && lr_value_sg_list(c->nt, id)) ls = 1;
     int ch = (r->refl_cell_list & 4) && (list_chain_shape(c->nt, id) || list_own_object_shape(c->nt, id));
+    if ((r->refl_cell_list & 8) && list_own_class_value(c->nt, id)) ch = 1;   /* (of any class: lk is unknown below) */
     int rq = !pa && r->refl_respond_query && lr_dynamic_respond_query(c->nt, id, pq, pac, pav);
     int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) || rq);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
@@ -15859,11 +15897,26 @@ static int lr_runs_again(Compiler *c, int node, LoadPoint p) {
         q.seq <= r->st[e].last) return 1;
   return 0;
 }
+/* Is class cls a Struct or Data class that each run of the repeated block around p makes anew ahead of p
+   (`a.each do Row = Struct.new(:x); class << Row; alias saved []; ... end end`): the write is a statement of the
+   block's own list, so nothing a run before put in the class is there at p */
+static int lr_made_each_run(Compiler *c, int cls, LoadPoint p) {
+  const NodeTable *nt = c->nt;
+  LoadRecord *r = c->lrec;
+  int w = cls >= 0 && cls < c->nclasses ? c->classes[cls].def_node : -1, e = r->st[p.seq].rep;
+  if (w < 0 || e < 0 || nt_kind(nt, w) != NK_ConstantWriteNode || !class_def_is_record_call(nt, nt_ref(nt, w, "value"))) return 0;
+  int blk = nt_kind(nt, r->st[e].node) == NK_CallNode ? nt_ref(nt, r->st[e].node, "block") : -1, n = 0;
+  int list = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1;
+  const int *st = list >= 0 && nt_kind(nt, list) == NK_StatementsNode ? nt_arr(nt, list, "body", &n) : NULL;
+  int in = 0;
+  for (int i = 0; i < n && !in; i++) in = st[i] == w;
+  return in && elab_cmp(elab_point_of(c, w), p) == PROG_BEFORE;
+}
 /* ...for an entry of history h (past its visibility versions with
    skip_vis) */
 static int lr_hist_runs_again(Compiler *c, const LrHist *h, LoadPoint p, int skip_vis) {
   for (int i = h ? h->n - 1 : -1; i >= 0; i--)
-    if (!(skip_vis && h->v[i].kind == LR_VIS) && lr_runs_again(c, h->v[i].node, p)) return 1;
+    if (!(skip_vis && h->v[i].kind == LR_VIS) && lr_runs_again(c, h->v[i].node, p)) return !lr_made_each_run(c, h->a, p);
   return 0;
 }
 
@@ -24764,7 +24817,7 @@ static int header_in_called_lambda(const NodeTable *nt, const int *par, int node
   }
   return 0;
 }
-void elab_lambda_hdrs_reset(void) { g_lambda_hdrs.r = NULL; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0; }
+void elab_lambda_hdrs_reset(void);
 static void lambda_hdrs_update(const LoadRecord *r, const NodeTable *nt) {
   if (g_lambda_hdrs.r != r || g_lambda_hdrs.scanned > r->nhdr) { g_lambda_hdrs.r = r; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0; }
   if (g_lambda_hdrs.scanned == r->nhdr) return;
@@ -24806,6 +24859,48 @@ int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
     return o->cls;
   }
   return -1;
+}
+/* The class an earlier header in a lambda's or a block's body the walk does not place opened as owner's constant leaf,
+   for another header of that entity (`class Shop::Item` after `run(-> { module Shop; class Item; end; end })`): where
+   both run they open the one class, whichever ran first and whatever calls the body; or with node -1 for a value that
+   is that entity where there is one. -1 for none. The headers that
+   stand in such a body are kept as the record adds headers, as g_lambda_hdrs. */
+static struct { const LoadRecord *r; int scanned, n, cap, *idx; } g_body_hdrs;
+/* Do class headers a and b write the same superclass, a constant's bare name, or none? */
+static int elab_same_superclass(const NodeTable *nt, int a, int b) {
+  int x = nt_ref(nt, a, "superclass"), y = nt_ref(nt, b, "superclass");
+  if (x < 0 || y < 0) return x < 0 && y < 0;
+  return nt_kind(nt, x) == NK_ConstantReadNode && nt_kind(nt, y) == NK_ConstantReadNode && sp_streq(nt_str(nt, x, "name"), nt_str(nt, y, "name"));
+}
+static int elab_unplaced_header_reopened(Compiler *c, int owner, const char *leaf, int node) {
+  const LoadRecord *r = c->lrec;
+  const NodeTable *nt = c->nt;
+  if (g_body_hdrs.r != r || g_body_hdrs.scanned > r->nhdr) { g_body_hdrs.r = r; g_body_hdrs.scanned = g_body_hdrs.n = 0; }
+  const int *par = g_body_hdrs.scanned < r->nhdr ? nt_parents((NodeTable *)nt) : NULL;
+  for (int i = g_body_hdrs.scanned; i < r->nhdr; i++) {
+    int a = r->hdr[i].node >= 0 && r->hdr[i].node < nt->count ? par[r->hdr[i].node] : -1;
+    while (a >= 0 && nt_kind(nt, a) != NK_LambdaNode && nt_kind(nt, a) != NK_BlockNode) a = par[a];
+    if (a < 0) continue;
+    if (g_body_hdrs.n == g_body_hdrs.cap) {
+      g_body_hdrs.cap = g_body_hdrs.cap ? g_body_hdrs.cap * 2 : 16;
+      g_body_hdrs.idx = sp_xrealloc(g_body_hdrs.idx, sizeof(int) * (size_t)g_body_hdrs.cap);
+    }
+    g_body_hdrs.idx[g_body_hdrs.n++] = i;
+  }
+  g_body_hdrs.scanned = r->nhdr;
+  for (int q = 0; q < g_body_hdrs.n; q++) {
+    const LrHeader *o = &r->hdr[g_body_hdrs.idx[q]];
+    if (o->owner == owner && o->node != node && o->cls >= 0 && o->cls < c->nclasses && o->leaf && sp_streq(o->leaf, leaf) &&
+        (node < 0 || nt_kind(nt, o->node) == nt_kind(nt, node)) && o->node < r->n && r->at[o->node] >= 0 &&
+        r->st[r->at[o->node]].node != o->node && (node < 0 || elab_same_superclass(nt, o->node, node)))
+      return o->cls;
+  }
+  /* (one that writes another superclass: only what a literal lambda's own call opened) */
+  return node >= 0 ? elab_unplaced_header_class(c, owner, leaf) : -1;
+}
+void elab_lambda_hdrs_reset(void) {
+  g_lambda_hdrs.r = NULL; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0;
+  g_body_hdrs.r = NULL; g_body_hdrs.scanned = g_body_hdrs.n = 0;
 }
 static int lr_entity_own_at(Compiler *c, int owner, const char *leaf, LoadPoint p, const LrDef **d);
 /* Is statement st a call of a literal lambda or proc whose body holds node: `-> { ... }.call`, `lambda { ... }.()`,
@@ -24931,10 +25026,10 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
   h->want = d ? lr_class_of(c, d, NULL) : h->verdict == ELAB_NO ? LR_NEW : LR_UNKNOWN_CLASS;
   /* (a nested header of the name an opening at no point of its own made in the same
      owner, `class Shop::Item` after `-> { module Shop; class Item; end; end }.call`:
-     the record cannot tell that the opening ran, and it reopens that class, as a
+     the record cannot tell that the opening ran, and it is that class's header, as a
      top-level header reopens the class of its name such an opening made) */
   if (h->want == LR_NEW && h->owner >= 0 && h->leaf) {
-    int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    int u = elab_unplaced_header_reopened(c, h->owner, h->leaf, node);
     if (u < 0) u = lr_walked_header_class(c, h->owner, h->leaf, node);
     if (u >= 0) h->want = u;
   }
@@ -24944,7 +25039,7 @@ int elab_header_entity(Compiler *c, int node, const ElabPos *pos) {
      class or a new one, never a top-level Options its name finds) */
   if (h->want == LR_UNKNOWN_CLASS && !d && h->owner >= 0 && h->owner < c->nclasses &&
       h->owner != comp_core_class(c, CORE_OBJECT) && h->leaf && r->at[node] >= 0 && r->st[r->at[node]].node != node) {
-    int u = elab_unplaced_header_class(c, h->owner, h->leaf);
+    int u = elab_unplaced_header_reopened(c, h->owner, h->leaf, node);
     h->want = u >= 0 ? u : LR_NEW;
   }
   /* Object's constant of a builtin's name the program has not written yet

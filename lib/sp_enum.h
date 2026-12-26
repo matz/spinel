@@ -153,6 +153,10 @@ typedef struct {
                                             (sp_enum_set_insp); NULL otherwise */
   sp_RbVal insp_src, insp_arg;
   sp_int insp_nargs;
+  sp_bool has_ifnone;                    /* find(ifnone)'s: each with a block answers the element
+                                            the block picks, else what ifnone's call answers
+                                            (SP_ENUM_FIND_IFNONE_OP) */
+  sp_RbVal ifnone;
 } sp_Enumerator;
 
 /* A fresh generator fiber with the Enumerator's captures, or NULL for an
@@ -359,7 +363,7 @@ static inline sp_Enumerator *sp_enum_size_nil(sp_Enumerator *e) {
   return e;
 }
 
-sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e);
+sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* What a cycle over a program object is long, made of the size s of the object (lib/sp_poly_cold.c) */
 sp_RbVal sp_enum_own_size(sp_Enumerator *e);

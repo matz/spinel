@@ -1,0 +1,17 @@
+#<struct Row x=2>
+#<struct Row x=1>
+#<struct Row x=1>
+#<struct Row x=7>
+#<struct Row x=5>
+true
+#<struct Row x=8>
+[#<struct Row x=2>, #<struct Row x=3>]
+#<struct Pair l=2, r=1>
+#<struct Pair l=1, r=2>
+uninitialized constant Gone
+#<struct Plain x=1>
+false
+undefined method 'saved' for class Plain
+#<struct Other x=1>
+false
+undefined method 'saved' for class Other

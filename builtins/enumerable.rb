@@ -453,7 +453,7 @@ module Enumerable
       end
       found
     else
-      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each)
+      nil.equal?(ifnone) ? __enum_named(each) : __enum_sizeless(each, -> { ifnone.call })
     end
   end
 

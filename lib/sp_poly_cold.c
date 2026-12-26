@@ -11069,6 +11069,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   sp_RbVal feed = sp_box_nil(), out = sp_box_nil(), r = sp_box_nil();
   SP_GC_ROOT_RBVAL(feed); SP_GC_ROOT_RBVAL(out); SP_GC_ROOT_RBVAL(r);
   sp_int cursor = 0;
+  volatile sp_bool hit = FALSE;   /* find(ifnone)'s: the block picked an element */
   const char *ecls = NULL, *emsg = NULL; void *eobj = NULL; int excf = 0;
   SP_GC_ROOT_STR(emsg); SP_GC_ROOT(eobj);
   sp_exc_check_depth();
@@ -11086,6 +11087,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
         feed = _sp_proc_poly_ret;
       }
       else feed = sp_penum_call1(blk, sp_yielded_first(pair, out));
+      if (e->has_ifnone && sp_poly_truthy(feed)) { hit = TRUE; r = out; break; }
     }
     sp_exc_top--;
   }
@@ -11105,6 +11107,7 @@ sp_RbVal sp_enum_gen_each(sp_Enumerator *e, sp_Proc *blk) {
   sp_enum_run_close(run, fiber);
   if (sp_unwind_kind != SP_UNWIND_NONE) sp_unwind_resume();
   if (excf) { sp_pending_exc_obj = eobj; sp_raise_cls(ecls, emsg); }
+  if (e->has_ifnone) return hit ? r : sp_poly_callable_call(e->ifnone, 0, NULL);
   if (!run || !run->gen) r = sp_enum_walk_result(run);
   return r;
 }
@@ -19230,6 +19233,7 @@ void sp_big_step_cap_scan(void *p) {
 
 sp_RbVal sp_enum_walk_result(sp_Enumerator *e) {
   if (!e) return sp_box_nil();
+  if (e->has_ifnone) sp_raise_cls("NotImplementedError", "the value of a walk over a stored find enumerator");
   /* an enumerator of a method that answers by the block's values (a stored
      `a.reject`, `h.map`) does not answer its collection: the walk here
      keeps no block values, so say so rather than hand back the source */
@@ -19378,6 +19382,7 @@ int sp_enum_collector_op(sp_RbVal v) {
   if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_ENUMERATOR && v.v.p)) return -1;
   const sp_Enumerator *e = (const sp_Enumerator *)v.v.p;
   const char *m = e->meth;
+  if (e->has_ifnone) return SP_ENUM_FIND_IFNONE_OP;
   /* a generator (`Enumerator.new { |y| y.yield(v) }`, a blockless
      take_while): y.yield answers what the block answers for v, and each
      the body's value, which the inline walk feeding y.yield nil does not
@@ -25438,7 +25443,8 @@ sp_RbVal sp_poly_enum_proc_add(sp_RbVal recv, int op, sp_Proc *blk, sp_RbVal (*a
   int pair = sp_poly_yields_pair(recv);
   if (recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_ENUMERATOR) {
     /* a generator's each hands the block's value back to its y.yield */
-    if (op == SP_PENUM_EACH && blk && sp_enum_collector_op(recv) == SP_ENUM_GEN_OP)
+    int each_op = op == SP_PENUM_EACH && blk ? sp_enum_collector_op(recv) : -1;
+    if (each_op == SP_ENUM_GEN_OP || each_op == SP_ENUM_FIND_IFNONE_OP)
       return sp_enum_gen_each((sp_Enumerator *)recv.v.p, blk);
     first_of_pair = sp_poly_yields_pair(recv) && blk && blk->arity == 1 &&
       (op == SP_PENUM_MAP || op == SP_PENUM_FIND_INDEX || op == SP_PENUM_COUNT ||

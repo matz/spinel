@@ -53007,8 +53007,11 @@ static void rewrite_builtin_cm_alias_calls(Compiler *c) {
         }
         if (!cm_alias_mark_record(c, after, par, &record, flag, &entry)) continue;
         nt_node_set_int(nt, an, "record_index_alias", 1);
-        for (int q = par[an]; q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)) && nt_kind(nt, q) != NK_SingletonClassNode; q = par[q])
-          if (nt_kind(nt, q) == NK_IfNode || nt_kind(nt, q) == NK_UnlessNode) { nt_node_set_int(nt, an, "record_alias_may", 1); break; }
+        for (int q = par[an]; q >= 0 && !nt_is_class_or_mod_kind(nt_kind(nt, q)); q = par[q])
+          if (nt_kind(nt, q) == NK_IfNode || nt_kind(nt, q) == NK_UnlessNode || (nt_kind(nt, q) == NK_BlockNode && elab_point_may(c, an))) {
+            nt_node_set_int(nt, an, "record_alias_may", 1);
+            break;
+          }
       }
       g_cm_alias_flagged[g_ncm_alias_flagged++] = entry;
     }
@@ -56372,17 +56375,56 @@ int desugar_own_methods_list_at(Compiler *c, LowerCtx *lc, int id) {
    the class it makes have run, so `P = Data.send(:define, :x)` left P
    undefined and its first use raised NameError. Retarget these here, as
    the later pass would. So is `TCPSocket.send(:open, h, p)`, which has to be
-   the call LW_SOCKET_OPEN reads (it runs again after this). */
+   the call LW_SOCKET_OPEN reads (it runs again after this). And a method list or a method_defined? on any receiver
+   (`K.public_send(:instance_methods)`, `x.send(:methods)`): the load record reads which of them the program holds, and
+   where each runs, from the calls themselves, so one retargeted after it answered as of the load's end. Not where the
+   program defines either name, or names one in a word that may define it or make it private (`alias send mine`,
+   `class Object; private :methods; end`): the later pass, which knows the receiver, answers those. */
+static int method_word_names(const NodeTable *nt, const char *mn) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *nw = nt_str(nt, nt_ref(nt, a, "new_name"), "value");
+    if (!nw || sp_streq(nw, mn)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *w = nt_str(nt, q, "name");
+    if (!w) continue;
+    int sent = is_send_family(w);   /* (`send(:alias_method, :send, :mine)`: what follows the sent name) */
+    if (!sent && !is_attr_name(w) && !(sp_streq(w, "private") || sp_streq(w, "protected") || sp_streq(w, "private_class_method") ||
+                sp_streq(w, "module_function") || sp_streq(w, "define_method") || sp_streq(w, "define_singleton_method") ||
+                sp_streq(w, "alias_method"))) continue;
+    int n, en;
+    const int *av = nt_call_args(nt, q, &n);
+    for (int i = sent; i < n; i++) {
+      const int *ev = nt_kind(nt, av[i]) == NK_ArrayNode ? nt_arr(nt, av[i], "elements", &en) : (en = 1, av + i);
+      for (int j = 0; j < en; j++) {
+        const char *lit = vis_arg_name(nt, ev[j]);
+        if (lit ? sp_streq(lit, mn) : !sent && i == 0 && nt_kind(nt, ev[j]) != NK_DefNode) return 1;
+      }
+    }
+  }
+  return 0;
+}
+static int send_method_list(const NodeTable *nt, int id, const char *mn) {
+  if (!is_method_list(mn) && !is_method_defined_query(mn)) return 0;
+  const char *sn = nt_str(nt, id, "name");
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (sp_streq(dn, sn) || sp_streq(dn, mn)) return 0;
+  }
+  return !method_word_names(nt, sn) && !method_word_names(nt, mn);
+}
 int desugar_send_class_makers_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *ntm = c->nt;
   const char *nm = nt_str(ntm, id, "name");
   if (!nm || !(is_send_family(nm))) return 0;
   int rv = nt_ref(ntm, id, "receiver");
-  if (rv < 0 || nt_kind(ntm, rv) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, rv);
+  if (rv < 0) return 0;
+  const char *rn = nt_kind(ntm, rv) == NK_ConstantReadNode ? key_name(c, rv) : NULL;
   int sac; const int *sav = nt_call_args(ntm, id, &sac);
-  if (sac < 1 || sac - 1 > 64 || nt_kind(ntm, sav[0]) != NK_SymbolNode) return 0;
-  const char *mn = nt_str(ntm, sav[0], "value");
+  if (sac < 1 || sac - 1 > 64) return 0;
+  const char *mn = vis_arg_name(ntm, sav[0]);
+  if (mn && send_method_list(ntm, id, mn)) return 1;
+  if (nt_kind(ntm, sav[0]) != NK_SymbolNode) return 0;
   if (!rn || !mn) return 0;
   return (sp_streq(mn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class"))) ||
          (sp_streq(mn, "define") && sp_streq(rn, "Data")) ||
@@ -56393,7 +56435,7 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *ntm = (NodeTable *)c->nt;
   if (!desugar_send_class_makers_left(c, lc, id)) return 0;
   int sac; const int *sav = nt_call_args(ntm, id, &sac);
-  const char *mn = nt_str(ntm, sav[0], "value");
+  const char *mn = vis_arg_name(ntm, sav[0]);
   int rest[64], nrest = sac - 1;
   for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
   int na = nt_new_node(ntm, "ArgumentsNode");
@@ -56401,7 +56443,7 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
   comp_grow_node_arrays(c);
   c->nscope[na] = c->nscope[id];
   nt_node_set_arr(ntm, na, "arguments", rest, nrest);
-  char mbuf[16]; snprintf(mbuf, sizeof mbuf, "%s", mn);
+  char mbuf[64]; snprintf(mbuf, sizeof mbuf, "%s", mn);
   nt_node_set_str(ntm, id, "name", mbuf);
   nt_node_set_ref(ntm, id, "arguments", nrest > 0 ? na : -1);
   return 1;

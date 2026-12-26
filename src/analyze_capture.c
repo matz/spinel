@@ -975,8 +975,8 @@ int an_program_makes_collector_enum(Compiler *c) {
     if (!send_copy && (sblk >= 0 || nt_int(nt, id, "dyn_arm", 0))) continue;
     if (send_copy && sblk >= 0 && !fwd_blk) continue;
     int argc = 0; call_args(nt, id, &argc);
-    /* (gsub and gsub! take their pattern) */
-    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!"))) { memo = 1; break; }
+    /* (gsub and gsub! take their pattern, find its ifnone) */
+    if (nm && argc == 1 && (sp_streq(nm, "gsub") || sp_streq(nm, "gsub!") || sp_streq(nm, "find") || sp_streq(nm, "detect"))) { memo = 1; break; }
     /* (a call of an Enumerable method builtins/ defines is renamed to its
        copy, `__enum_flat_map__0(recv)`, which takes the receiver first) */
     char base[64];
@@ -988,7 +988,7 @@ int an_program_makes_collector_enum(Compiler *c) {
       nm = base; argc--;
     }
     /* (each_with_object takes its memo) */
-    if (nm && argc == 1 && sp_streq(nm, "each_with_object")) { memo = 1; break; }
+    if (nm && argc == 1 && (sp_streq(nm, "each_with_object") || sp_streq(nm, "find"))) { memo = 1; break; }
     if (argc) continue;
     if (an_blockless_bang_enum_name(nm)) { memo = 1; break; }
     for (int i = 0; nm && names[i]; i++)

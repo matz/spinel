@@ -22419,7 +22419,7 @@ int elab_instance_has(Compiler *c, int cls, const char *name) {
       !lr_class_hook(c, "inherited", 1)) {
     int bn = nt_ref(c->nt, head, "body"), n = 0;
     const int *st = bn >= 0 ? nt_arr(c->nt, bn, "body", &n) : NULL;
-    for (int i = 0; i < n && lr_plain_decl(c, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
+    for (int i = 0; i < n && lr_plain_decl(c, cls, st[i]) && elab_point_of(c, st[i]).region == 0; i++) from = elab_point_of(c, st[i]).seq + 1;
   }
   if (from >= r->rend[0]) from = r->rend[0] - 1;
   return from >= 0 && lr_search_found(c, cls, 0, name, -1, (LoadPoint){ 0, from, -1 }, 0, 0, NULL, 0, &unsure, 0) == ELAB_YES && !unsure;

@@ -23293,6 +23293,14 @@ int desugar_enum_no_each_call(Compiler *c) {
           (an_range_uses_each(c, id, nm) || (sp_streq(nm, "sum") && blk < 0 && an_range_sum_route(c, id) == RS_GUARD)) &&
           core_method_vis("Enumerable", nm, 0, NULL) == 1 && an_reopen_owner(c, id, CORE_RANGE) < 0)
         { q[nq++] = (EneArm){ range_cls, 1 }; range_arm = 1; }
+      /* (a Range whose each the program defines, for an Enumerator made with no block, which walks later: its
+         instances take the walk a Range local's Enumerator takes, the each live when it runs, ene_range_resume) */
+      else if (range_cls >= 0 && nq < 8 && lazy_enum && (form == ENE_NONE || form == ENE_GEN) &&
+               an_range_uses_each(c, id, nm) && an_reopen_owner(c, id, CORE_RANGE) < 0 &&
+               !cplan_has_method_missing(c, id, range_cls, 0)) {
+        resume = cplan_range_each_guards(c, id, 1, &native, &live);
+        if (resume >= 0 || native >= 0) { q[nq++] = (EneArm){ range_cls, 1 }; range_arm = 1; deferred = 1; }
+      }
       if (nq == 0) continue;
       }
     }
@@ -23494,7 +23502,7 @@ int desugar_enum_no_each_call(Compiler *c) {
       int ek = nt_new_node(nt, "ConstantReadNode");
       nt_node_set_str(nt, ek, "name", "Enumerator");
       int size_arg = -1;
-      if (range && is_map_alias(nm)) size_arg = an_range_size_args(nt, ast_lvar_read(nt, tn));
+      if ((range || range_arm) && is_map_alias(nm)) size_arg = an_range_size_args(nt, ast_lvar_read(nt, tn));
       each = ast_call(nt, ek, "new", size_arg);
       nt_node_set_ref(nt, each, "block", eblk);
       /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a

@@ -8224,7 +8224,10 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
    or an ivar that holds Arrays already, boxed or typed as one: there it
    widens the arrays the slot can hold, as the direct call does, and an Array
    of Integers that may take a String through the send is built as the
-   general Array (a method_missing's `@a.__send__(n, *args)` too). Elsewhere
+   general Array (a method_missing's `@a.__send__(n, *args)` too). A typed
+   Hash's arm of a name the program spells is one too (`g.send(m, other)`
+   with m :replace: the keys other brings widen g as `g.replace(other)`
+   does). Elsewhere
    an arm would type its receiver from a name the run may never pick
    (dynamic_send_push_arm_receiver). */
 /* Does the program's own code (not lib/, builtins or a package) call `name`
@@ -8261,14 +8264,14 @@ static int dyn_arm_boxed_local(Compiler *c, int id) {
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_InstanceVariableReadNode) {
     TyKind t = infer_type(c, recv);
-    return (t == TY_POLY || ty_is_array(t)) && dyn_arm_name_called(c, nt_str(nt, id, "name"));
+    return (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) && dyn_arm_name_called(c, nt_str(nt, id, "name"));
   }
   if (rk != NK_LocalVariableReadNode) return 0;
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv) return 0;
-  return lv->type == TY_POLY || (ty_is_array(lv->type) && dyn_arm_name_called(c, nt_str(nt, id, "name")));
+  return lv->type == TY_POLY || ((ty_is_array(lv->type) || ty_is_hash(lv->type)) && dyn_arm_name_called(c, nt_str(nt, id, "name")));
 }
 
 typedef struct {

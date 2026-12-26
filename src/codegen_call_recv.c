@@ -15054,6 +15054,15 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
   return emit_builtin_op_tmp(c, id, recv, rt, name, tr, b);
 }
 
+static void emit_range_endless_step_enum(Compiler *c, int recv, int is_float, int argc, const int *argv, Buf *b) {
+  int te = ++g_tmp;
+  buf_printf(b, "({ %s _t%d = ", is_float ? "sp_FloatRange" : "sp_Range", te);
+  emit_expr(c, recv, b);
+  buf_printf(b, "; sp_range_endless_step(%s(_t%d.first), ", is_float ? "sp_box_float" : "sp_box_int", te);
+  if (argc) emit_boxed(c, argv[0], b); else buf_puts(b, "sp_box_int(1)");
+  buf_puts(b, "); })");
+}
+
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
@@ -15095,10 +15104,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
     case FR_STEP:
       /* a blockless step over an endless one: an Enumerator walks it */
       if (nt_ref(nt, id, "block") < 0 && range_lit_endless(c, recv)) {
-        buf_printf(b, "({ sp_FloatRange _t%d = ", tr); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_range_endless_step(sp_box_float(_t%d.first), ", tr);
-        if (argc) emit_boxed(c, argv[0], b); else buf_puts(b, "sp_box_int(1)");
-        buf_puts(b, "); })");
+        emit_range_endless_step_enum(c, recv, 1, argc, argv, b);
         return 1;
       }
       break;
@@ -15215,28 +15221,572 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
   return emit_builtin_op_tmp(c, id, recv, rt, name, tr, b);
 }
 
+enum {
+  RNG_TO_A = 1, RNG_MEMB, RNG_SUM, RNG_MIN, RNG_MAX, RNG_MINMAX,
+  RNG_FIRST, RNG_LAST, RNG_BEGIN, RNG_END, RNG_SIZE, RNG_COUNT,
+  RNG_EXCL_END, RNG_EQL, RNG_OVERLAP, RNG_TAKE,
+  RNG_FIND, RNG_REV_EACH, RNG_STEP, RNG_EACH, RNG_TEXT
+};
+
+static int emit_range_pre(Compiler *c, int recv) {
+  int tr = ++g_tmp;
+  Buf rb = expr_buf(c, recv);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr, rb.p ? rb.p : "");
+  free(rb.p);
+  return tr;
+}
+
+static void emit_range_loop_bind(Compiler *c, int block, const char *bp, int ti) {
+  Scope *bsc = comp_scope_of(c, block);
+  LocalVar *lv = bsc ? scope_local(bsc, bp) : NULL;
+  const char *bpr = rename_local(bp);
+  emit_indent(g_pre, g_indent + 1);
+  if (lv && lv->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", bpr, ti);
+  else buf_printf(g_pre, "lv_%s = _t%d;\n", bpr, ti);
+}
+
+static int is_plain_ident_str(const char *s) {
+  if (!s) return 0;
+  for (; *s; s++)
+    if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
+          (*s >= '0' && *s <= '9') || *s == '_')) return 0;
+  return 1;
+}
+
+/* (1..5.5): the end readers answer the literal Float, which the sp_int
+   fields cannot hold; #to_s renders it too (#3896). */
+static int emit_range_float_end(Compiler *c, int id, int recv, int op, Buf *b) {
+  if (range_lit_float_end(c, recv) < 0) return 0;
+  if (op != RNG_MAX) {
+    /* a bound reader's consumer may take the oint form (node_is_oint) */
+    oint_lift_open(c, id, TY_FLOAT, b);
+    /* Construct the receiver once, including effects of its begin. */
+    buf_puts(b, "sp_range_end_num("); emit_expr(c, recv, b); buf_puts(b, ")");
+    oint_lift_close(c, id, b);
+    return 1;
+  }
+  /* max is nil for an empty one and CRuby's TypeError for an excluded end */
+  int trm = ++g_tmp;
+  oint_open(c, id, TY_FLOAT, b);
+  buf_printf(b, "({ sp_Range _t%d = ", trm); emit_expr(c, recv, b);
+  buf_printf(b, "; sp_range_max_f(_t%d); })", trm);
+  oint_close(c, id, b);
+  return 1;
+}
+
+/* find / detect / take_while over an ENDLESS Range: there is no array to
+   materialize, so walk up from the bounded end the way `each` does. A
+   search that never succeeds does not terminate in CRuby either (#3863). */
+static int emit_range_endless_find(Compiler *c, int id, const NodeTable *nt,
+                                   int recv, int block, int want_take, Buf *b) {
+  if (nt_kind(nt, block) != NK_BlockNode || !range_lit_endless(c, recv)) return 0;
+  const char *bp = block_param_name(c, block, 0);
+  int body = nt_ref(nt, block, "body");
+  int bn = 0;
+  const int *bb = body >= 0 ? nt_arr(nt, body, "body", &bn) : NULL;
+  if (!bp || bn < 1) return 0;
+  int tr = emit_range_pre(c, recv), ti = ++g_tmp, to = ++g_tmp;
+  emit_indent(g_pre, g_indent);
+  if (want_take) emit_root_new(g_pre, "sp_IntArray", to, "\n");
+  else buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", to);
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "for (sp_int _t%d = _t%d.first; ; _t%d++) {\n", ti, tr, ti);
+  emit_range_loop_bind(c, block, bp, ti);
+  emit_iter_step_lead(c, body, bn - 1, g_pre, g_indent + 1);
+  Buf cb = {0};
+  { int sv = g_indent; g_indent += 1; emit_cond(c, bb[bn - 1], &cb); g_indent = sv; }
+  emit_indent(g_pre, g_indent + 1);
+  if (want_take)
+    buf_printf(g_pre, "if (!(%s)) break; sp_IntArray_push(_t%d, _t%d);\n", cb.p ? cb.p : "0", to, ti);
+  else
+    buf_printf(g_pre, "if (%s) { _t%d = sp_oint_of(_t%d); break; }\n", cb.p ? cb.p : "0", to, ti);
+  free(cb.p);
+  emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+  if (want_take) buf_printf(b, "_t%d", to);
+  else { oint_open(c, id, TY_INT, b); buf_printf(b, "_t%d", to); oint_close(c, id, b); }
+  return 1;
+}
+
+/* reverse_each { } over a BEGINLESS Range counts down from the bounded end
+   (#3914); an ENDLESS one has no end to start from and raises TypeError. */
+static int emit_range_rev_each_blk(Compiler *c, const NodeTable *nt, int recv, int block, Buf *b) {
+  if (nt_kind(nt, block) == NK_BlockNode && range_lit_beginless(c, recv)) {
+    const char *bp = block_param_name(c, block, 0);
+    int body = nt_ref(nt, block, "body");
+    int bn = 0;
+    if (body >= 0) nt_arr(nt, body, "body", &bn);
+    if (bp && bn >= 1) {
+      int tr = emit_range_pre(c, recv), ti = ++g_tmp;
+      emit_indent(g_pre, g_indent);
+      buf_printf(g_pre, "for (sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0); ; _t%d--) {\n",
+                 ti, tr, tr, ti);
+      emit_range_loop_bind(c, block, bp, ti);
+      /* a real C loop, so a `break` in the body lowers to a C break */
+      CgLoopState sv_loop = cg_loop_enter();
+      emit_iter_step_lead(c, body, bn, g_pre, g_indent + 1);
+      cg_loop_leave(sv_loop);
+      emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
+      /* #reverse_each answers its receiver */
+      buf_printf(b, "_t%d", tr);
+      return 1;
+    }
+  }
+  int re = range_lit_node(c, recv);
+  if (re >= 0 && nt_ref(nt, re, "left") >= 0 && nt_ref(nt, re, "right") < 0) {
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, recv, b);
+    buf_printf(b, "; sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); _t%d; })", tr);
+    return 1;
+  }
+  return 0;
+}
+
+/* Range literal special cases: beginless/endless bounds, Float begin raises,
+   and String-endpoint range accessors. */
+static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int recv,
+                                   int argc, const int *argv, int block, const RecvArm *arm, Buf *b) {
+  int rn = range_lit_node(c, recv);
+  if (rn < 0) return 0;
+  int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
+  if (lo < 0 && arm->op == RNG_SIZE && argc == 0) {
+    /* beginless: CRuby cannot iterate from nil */
+    buf_puts(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); (sp_int)0; })");
+    return 1;
+  }
+  /* a Float begin cannot iterate: the enumerating forms raise like
+     CRuby (int begin + float end iterates fine; first/last/minmax read
+     endpoints without iterating and stay served below) */
+  if (lo >= 0 && repr_as_ty(c, lo) == TY_FLOAT &&
+      ((argc == 0 && (arm->op == RNG_SIZE || arm->op == RNG_SUM ||
+                      arm->op == RNG_COUNT || (arm->op == RNG_TO_A && arm->flag))) ||
+       (argc == 1 && (arm->op == RNG_FIRST || arm->op == RNG_LAST)))) {
+    const char *dflt = (arm->op == RNG_TO_A || argc == 1) ? "(sp_IntArray*)0" : "(sp_int)0";
+    buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from Float\"); %s; })", dflt);
+    return 1;
+  }
+  /* String-endpoint range accessors: the int-backed sp_Range stores the
+     endpoint string POINTERS in its first/last fields, so begin/end/first/
+     last/min/max must read them back as strings, not raw ints (#2467). */
+  if (lo >= 0 && hi >= 0 && repr_as_ty(c, lo) == TY_STRING && repr_as_ty(c, hi) == TY_STRING) {
+    int excl = nt_range_excl(nt, rn);
+    if (argc == 0 && (arm->op == RNG_BEGIN || arm->op == RNG_FIRST || arm->op == RNG_MIN)) {
+      emit_expr(c, lo, b); return 1;
+    }
+    if (argc == 0 && (arm->op == RNG_END || arm->op == RNG_LAST || (arm->op == RNG_MAX && !excl))) {
+      emit_expr(c, hi, b); return 1;
+    }
+    /* blockless count (#3070) and first(n)/last(n) share the succ-sequence build */
+    int want_cnt = argc == 0 && block < 0 && arm->op == RNG_COUNT;
+    int want_fl = argc == 1 && (arm->op == RNG_FIRST || arm->op == RNG_LAST);
+    if (want_cnt || want_fl) {
+      int ta = ++g_tmp;
+      buf_printf(b, "({ sp_StrArray *_t%d = sp_StrArray_from_string_range(", ta);
+      emit_expr(c, lo, b); buf_puts(b, ", "); emit_expr(c, hi, b);
+      buf_printf(b, ", %d); ", excl);
+      if (want_cnt) buf_printf(b, "(sp_int)_t%d->len; })", ta);
+      else {
+        int tn = ++g_tmp;
+        buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
+        if (arm->op == RNG_FIRST) buf_printf(b, "; sp_StrArray_slice(_t%d, 0, _t%d); })", ta, tn);
+        else buf_printf(b, "; sp_int _s9 = _t%d->len - _t%d; if (_s9 < 0) _s9 = 0;"
+                           " sp_StrArray_slice(_t%d, _s9, _t%d); })", ta, tn, ta, tn);
+      }
+      return 1;
+    }
+  }
+  /* an unbounded end has no maximum and an unbounded begin has no minimum
+     -- CRuby raises RangeError rather than reading the infinity sentinel
+     stored in the endpoint (#3065) */
+  if (argc == 0) {
+    /* (Float::INFINITY is no endless end: its max is that Float) */
+    int endless = (hi < 0 || (lazy_endpoint_is_infinite(c, hi) && nt_kind(nt, hi) != NK_ConstantPathNode));
+    if (endless && lo >= 0 && arm->op == RNG_MAX) {
+      buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the maximum of endless range\"); (sp_int)0; })");
+      return 1;
+    }
+    if (lo < 0 && arm->op == RNG_MIN) {
+      buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the minimum of beginless range\"); (sp_int)0; })");
+      return 1;
+    }
+  }
+  /* a beginless one's #count is Infinity as well, as CRuby 4.0 counts it */
+  if ((lo < 0 || nt_kind(nt, lo) == NK_NilNode) && arm->op == RNG_COUNT && argc == 0 && block < 0) {
+    buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
+    return 1;
+  }
+  if ((hi < 0 || lazy_endpoint_is_infinite(c, hi)) && lo >= 0) {
+    /* #count enumerates forever on an endless range, so like #size it answers Infinity (#3668) */
+    if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0 && block < 0) {
+      buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
+      return 1;
+    }
+    if ((arm->op == RNG_FIRST || arm->op == RNG_TAKE) && argc == 1) {
+      int ts = ++g_tmp, tn = ++g_tmp;
+      buf_printf(b, "({ sp_int _t%d = ", ts); emit_int_expr(c, lo, b);
+      buf_printf(b, "; sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
+      /* the count is checked before the walk; walked as a Range's first(n) */
+      buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"%s\");"
+                    " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();"
+                    " %s(sp_range_new_o(sp_oint_of(_t%d), sp_oint_nil(), 0), _t%d); })",
+                 tn, arm->op == RNG_FIRST ? "negative array size (or size too big)" : "attempt to take negative size",
+                 tn, repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", ts, tn);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* to_s / inspect render the range itself ("1..3"); a string-endpoint literal
+   renders statically (int-backed sp_Range cannot). */
+static int emit_range_text(Compiler *c, const NodeTable *nt, int recv, int quoted, Buf *b) {
+  int rq = range_lit_node(c, recv);
+  int lo = rq >= 0 ? nt_ref(nt, rq, "left") : -1;
+  int hi = lo >= 0 ? nt_ref(nt, rq, "right") : -1;
+  int str_ends = lo >= 0 && hi >= 0 && repr_as_ty(c, lo) == TY_STRING && repr_as_ty(c, hi) == TY_STRING;
+  if (str_ends && nt_kind(nt, lo) == NK_StringNode && nt_kind(nt, hi) == NK_StringNode) {
+    const char *lv = nt_str(nt, lo, "unescaped"), *hv = nt_str(nt, hi, "unescaped");
+    if (!lv) lv = nt_str(nt, lo, "content");
+    if (!hv) hv = nt_str(nt, hi, "content");
+    if (is_plain_ident_str(lv) && is_plain_ident_str(hv)) {
+      const char *q = quoted ? "\\\"" : "";
+      buf_printf(b, "SPL(\"%s%s%s%s%s%s%s\")", q, lv, q, nt_range_excl(nt, rq) ? "..." : "..", q, hv, q);
+      return 1;
+    }
+  }
+  /* string endpoints without a static rendering: leave to other arms
+     (the int-backed sp_Range cannot render them) */
+  if (str_ends) return 0;
+  /* `x..Float::INFINITY`: the int range records only "unbounded", so the
+     rendering comes from the literal that named the bound (#3670) */
+  int tq = ++g_tmp;
+  buf_printf(b, "({ sp_Range _t%d = ", tq); emit_expr(c, recv, b);
+  if (lo >= 0 && hi >= 0 && nt_kind(nt, hi) == NK_ConstantPathNode &&
+      nt_str(nt, hi, "name") && sp_streq(nt_str(nt, hi, "name"), "INFINITY")) {
+    buf_printf(b, "; sp_sprintf(\"%%lld%%sInfinity\", (long long)_t%d.first, _t%d.excl ? \"...\" : \"..\"); })", tq, tq);
+  } else {
+    /* #inspect names the absent bounds of a fully-unbounded range
+       ("nil..nil"), where #to_s prints only the dots (#3670) */
+    buf_printf(b, "; %s(_t%d); })", quoted ? "sp_range_inspect" : "sp_range_str", tq);
+  }
+  return 1;
+}
+
+/* min(n) / max(n): the n smallest or largest members, walked from the
+   endpoint the count starts at, so a one-sided Range answers without
+   materializing (and raises from the side it has no end on) (#3665). */
+static void emit_range_minmax_n(Compiler *c, int recv, int arg, int want_min, Buf *b) {
+  int tr = ++g_tmp, tn = ++g_tmp, to = ++g_tmp, thi = ++g_tmp, ti = ++g_tmp;
+  buf_printf(b, "({ sp_Range _t%d = ", tr); emit_expr(c, recv, b);
+  buf_printf(b, "; sp_int _t%d = ", tn); emit_int_expr(c, arg, b);
+  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tn);
+  if (!want_min)
+    buf_printf(b, " if (_t%d.fe && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", tr, tr);
+  buf_printf(b, " if (_t%d.%s) sp_raise_cls(\"RangeError\", \"cannot get the %s of %s range\");",
+             tr, want_min ? "nobeg" : "noend", want_min ? "minimum" : "maximum", want_min ? "beginless" : "endless");
+  buf_printf(b, " sp_int _t%d = sp_range_walk_lim(_t%d, 1); ", thi, tr);
+  emit_root_new(b, "sp_IntArray", to, "");
+  buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {", tr, ti, ti, tn, ti);
+  if (want_min)
+    buf_printf(b, " sp_int _v = _t%d.first + _t%d; if (!_t%d.noend && _v > _t%d) break;", tr, ti, tr, thi);
+  else
+    buf_printf(b, " sp_int _v = _t%d - _t%d; if (!_t%d.nobeg && _v < _t%d.first) break;", thi, ti, tr, tr);
+  buf_printf(b, " sp_IntArray_push(_t%d, _v); } _t%d; })", to, to);
+}
+
+static void emit_range_known_op(Compiler *c, int id, const NodeTable *nt, int recv,
+                                int argc, const int *argv, const RecvArm *arm, Buf *b) {
+  /* size/count on a string-literal range: no integer size -> nil, skip creating sp_Range */
+  if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0) {
+    int rn = nt_paren_single(c->nt, recv);
+    if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
+      int lo = nt_ref(nt, rn, "left");
+      if (lo >= 0 && repr_as_ty(c, lo) == TY_STRING) {
+        oint_open(c, id, TY_INT, b); buf_puts(b, "sp_oint_nil()"); oint_close(c, id, b); return;
+      }
+    }
+  }
+  int t = emit_range_pre(c, recv);
+  if (nt_int(nt, id, "to_set", 0)) {
+    buf_printf(b, "(_t%d.noend ? (sp_raise_cls(\"RangeError\", \"cannot convert endless"
+                  " range to a set\"), (sp_IntArray *)0) : sp_range_to_ia(_t%d))", t, t);
+    return;
+  }
+  switch (arm->op) {
+  case RNG_TO_A:
+    buf_printf(b, "sp_range_to_ia(_t%d)", t);
+    break;
+  case RNG_MEMB:
+    /* ===(range) / include?(range): CRuby compares endpoints against the
+       value via <=>, and Integer <=> Range is nil, so these are always
+       false. Only cover?(range) does endpoint containment. */
+    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_RANGE && arm->flag != 2) {
+      buf_puts(b, "0");
+    } else if (arm->flag == 2 && argc == 1 && repr_as_ty(c, argv[0]) == TY_RANGE) {
+      /* cover?(range) checks that both endpoints of the arg fit inside self */
+      int t2 = ++g_tmp;
+      buf_printf(b, "({ sp_Range _t%d = ", t2); emit_expr(c, argv[0], b);
+      buf_printf(b, "; sp_range_cover_rng(_t%d, _t%d); })", t, t2);
+    } else {
+      Repr at0r = repr_of(c, argv[0]);
+      TyKind at0 = at0r.as_ty;
+      int arg_is_float = at0 == TY_FLOAT, arg_is_poly = at0r.kind == RK_BOXED;
+      /* include? and member? of (nil..nil) raise for a value that is not
+         linear, where cover? and === answer true (sp_range_include_poly) */
+      int incl = (arm->flag == 1);
+      if (at0 == TY_RATIONAL || at0r.big || (!incl && ty_is_object(at0))) {
+        buf_printf(b, "sp_range_cover_poly(&_t%d, ", t); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      } else if (incl && !arg_is_float && !arg_is_poly && at0 != TY_INT) {
+        buf_printf(b, "sp_range_include_poly(&_t%d, ", t); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      } else if (value_kind_misses(c, argv[0], TY_INT)) {
+        /* an Integer compares with nothing of this class: not covered */
+        buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
+      } else {
+        buf_printf(b, "sp_range_%s(&_t%d, ",
+                   arg_is_float ? "cover_f" : arg_is_poly ? (incl ? "include_poly" : "cover_poly") : "include", t);
+        emit_expr(c, argv[0], b); buf_puts(b, ")");
+      }
+    }
+    break;
+  case RNG_MIN:
+    oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_min_v(_t%d)", t); oint_close(c, id, b);
+    break;
+  case RNG_TAKE: {
+    /* Enumerable#take checks the count first, makes its Array of n before it
+       walks (enum_take), and take(0) never iterates (a beginless one included) */
+    int tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tc = ++g_tmp;
+    buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
+    buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
+                  " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();"
+                  " if (_t%d > 0 && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); ",
+               tn, tn, tn, t);
+    emit_root_new(b, "sp_IntArray", tf, "");
+    buf_printf(b, " sp_int _t%d = _t%d > 0 ? sp_range_count(_t%d) : 0; sp_int _t%d = sp_range_step(_t%d);"
+                  " for (sp_int _i%d = 0; _i%d < _t%d && _i%d < _t%d; _i%d++)"
+                  " sp_IntArray_push(_t%d, _t%d.first + _i%d * _t%d); _t%d; })",
+               tc, tn, t, ti, t, tf, tf, tn, tf, tc, tf, tf, t, tf, ti, tf);
+    break;
+  }
+  case RNG_FIRST:
+  case RNG_BEGIN:
+    /* #first enumerates, so a beginless range has none (#3668) */
+    if (argc == 0 && arm->op == RNG_FIRST) {
+      oint_lift_open(c, id, TY_INT, b);
+      buf_printf(b, "({ if (_t%d.nobeg) sp_raise_cls(\"RangeError\","
+                    " \"cannot get the first element of beginless range\"); _t%d.first; })", t, t);
+      oint_lift_close(c, id, b);
+    } else if (argc == 1) {
+      int tn = ++g_tmp;
+      buf_printf(b, "({ sp_range_first_check(_t%d); sp_int _t%d = sp_range_first_count(", t, tn);
+      emit_int_expr(c, argv[0], b);
+      buf_printf(b, "); %s(_t%d, _t%d); })",
+                 repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", t, tn);
+    } else if (repr_of(c, id).kind == RK_BOXED) {
+      buf_printf(b, "sp_box_oint(sp_range_begin_o(_t%d))", t);
+    } else {
+      oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_begin_o(_t%d)", t); oint_close(c, id, b);
+    }
+    break;
+  case RNG_MAX:
+    if (repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_max_box(_t%d)", t); break; }
+    oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_max_v(_t%d)", t); oint_close(c, id, b);
+    break;
+  case RNG_END:
+    if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_end_box(_t%d)", t); break; }
+    if (argc == 0 && repr_as_ty(c, id) == TY_FLOAT) {
+      oint_lift_open(c, id, TY_FLOAT, b); buf_printf(b, "sp_range_end_num(_t%d)", t); oint_lift_close(c, id, b);
+    } else if (argc == 0) {
+      /* #end of an endless range is nil, including `1..nil` (#3670). */
+      oint_open(c, id, TY_INT, b);
+      buf_printf(b, "(_t%d.noend && !_t%d.fe ? sp_oint_nil() : sp_oint_of(sp_range_end_i(_t%d)))", t, t, t);
+      oint_close(c, id, b);
+    } else {
+      buf_printf(b, "(_t%d.last)", t);
+    }
+    break;
+  case RNG_LAST:
+    if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_last_box(_t%d)", t); break; }
+    if (argc == 0) {
+      /* #last raises on an endless range (#3668). */
+      oint_lift_open(c, id, TY_INT, b); buf_printf(b, "sp_range_last_i(_t%d)", t); oint_lift_close(c, id, b);
+    } else if (argc == 1) {
+      buf_printf(b, "sp_range_last_n(_t%d, ", t); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
+    } else {
+      buf_printf(b, "(_t%d.last)", t);
+    }
+    break;
+  case RNG_SIZE:
+  case RNG_COUNT:
+    buf_printf(b, "%s(_t%d, %d)",
+               repr_of(c, id).kind == RK_BOXED ? "sp_range_count_v" : "sp_range_count_open", t, (int)arm->flag);
+    break;
+  case RNG_SUM: {
+    /* promote, boxed int sum, or non-Integer seed: use sp_range_sum_seed
+       (closed form, preserving the seed untouched on empty ranges) */
+    int is_flt_arg = argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT;
+    int boxed_int = argc <= 1 && repr_of(c, id).kind == RK_BOXED &&
+                    (argc == 0 || repr_as_ty(c, argv[0]) == TY_INT);
+    if (g_promote_mode || boxed_int ||
+        (!is_flt_arg && argc == 1 && !fold_seed_typed(fold_seed_ntype(c, argv[0]), TY_INT))) {
+      int wrap_f = g_promote_mode && repr_of(c, id).ty == TY_FLOAT;
+      if (wrap_f) buf_puts(b, "sp_poly_Float(");
+      buf_printf(b, "sp_range_sum_seed(_t%d, ", t);
+      if (argc == 1) emit_boxed(c, argv[0], b); else buf_puts(b, "sp_box_int(0)");
+      buf_puts(b, wrap_f ? "))" : ")");
+    } else if (is_flt_arg) {
+      buf_puts(b, "(("); emit_expr(c, argv[0], b); buf_printf(b, ") + sp_range_sum_f(_t%d))", t);
+    } else {
+      buf_printf(b, "sp_range_sum_i(_t%d, ", t);
+      if (argc == 1) emit_int_expr(c, argv[0], b); else buf_puts(b, "0");
+      buf_puts(b, ")");
+    }
+    break;
+  }
+  case RNG_EXCL_END:
+    buf_printf(b, "sp_range_excl_end(_t%d)", t);
+    break;
+  case RNG_EQL:
+    /* the unboxed sp_Range has no object identity: equal? compares components */
+    if (argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT_RANGE) {
+      buf_printf(b, "sp_range_frange_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE && repr_as_ty(c, argv[0]) != TY_POLY &&
+               !repr_of(c, argv[0]).untyped) {
+      buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
+    } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE) {
+      int tv = ++g_tmp;
+      buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
+      buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
+                    "(_t%d.cls_id == SP_BUILTIN_RANGE ? sp_range_eql(_t%d, *(sp_Range *)_t%d.v.p) : "
+                    "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && sp_range_frange_eql(_t%d, *(sp_FloatRange *)_t%d.v.p)); })",
+                 tv, tv, tv, t, tv, tv, t, tv);
+    } else {
+      buf_printf(b, "sp_range_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
+    }
+    break;
+  case RNG_OVERLAP: {
+    int to = ++g_tmp;
+    buf_printf(b, "({ sp_RbVal _t%d = sp_box_range(_t%d); SP_GC_ROOT_RBVAL(_t%d); sp_range_overlap_v(_t%d, ",
+               to, t, to, to);
+    emit_boxed(c, argv[0], b); buf_puts(b, "); })");
+    break;
+  }
+  case RNG_MINMAX:
+    buf_printf(b, "sp_range_minmax_poly(_t%d)", t);
+    break;
+  }
+}
+
+/* A Hash Enumerable served by the pair-array redispatch: materialize the
+   [k, v] pairs once and re-dispatch as a poly array. */
+static int emit_hash_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
+                                     const char *name, int recv, Buf *b) {
+  int ta = ++g_tmp;
+  Buf rb = {0}; emit_boxed(c, recv, &rb);
+  emit_indent(g_pre, g_indent);
+  emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
+  free(rb.p);
+  /* (what the call answers at this yield site is the Hash's, not asked again of the pairs) */
+  TyKind site = yield_site_type(c, id);
+  ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
+  if (site != comp_ntype(c, id)) view_push(c, id, site);
+  /* The pairs are storage for Enumerable's loop. Looking up the method again
+     could select Array's own find_all or select. */
+  if (is_find_all_name(name)) {
+    int ok = emit_collect_expr(c, id, b);
+    view_unwind(v);
+    return ok;
+  }
+  if (nt_name_is(nt, id, SYM_EACH_WITH_INDEX) && nt_ref(nt, id, "block") >= 0) {
+    Buf db = {0};
+    emit_call(c, id, &db);
+    buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
+    free(db.p);
+    view_unwind(v);
+    emit_expr(c, recv, b);   /* each_with_index returns the original Hash */
+    buf_puts(b, "; })");
+  } else {
+    emit_call(c, id, b);
+    view_unwind(v);
+  }
+  return 1;
+}
+
+/* Enumerable method on a Range that arrays support but Range does not handle
+   natively: return a lazy Enumerator for blockless forms or materialize once
+   and re-dispatch as an int array. */
+static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
+                                      int recv, int argc, const int *argv, Buf *b) {
+  if (nt_ref(nt, id, "block") < 0) {
+    enum { RE_CYCLE = 1, RE_EACH_ENTRY, RE_REV_EACH };
+    static const RecvArm range_enum_arms[] = {
+      { "cycle",        RE_CYCLE,      1, 1, NULL, 0 },
+      { "each_entry",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "select",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "filter",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "find_all",     RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "reject",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "sort_by",      RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
+      { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
+    };
+    const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(nt, id, "name"), argc);
+    if (earm) {
+      switch (earm->op) {
+      case RE_CYCLE: {
+        int tr = ++g_tmp;
+        buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
+        buf_printf(b, "sp_Enumerator_new_cycle(_t%d, ", tr);
+        emit_int_expr(c, argv[0], b);
+        buf_puts(b, "); })");
+        return 1;
+      }
+      case RE_EACH_ENTRY:
+        if (nt_ref(nt, id, "arguments") < 0) {
+          int te = ++g_tmp;
+          buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
+          emit_boxed(c, recv, b);
+          const char *lab = nt_str(nt, id, "enum_label");
+          buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : earm->method, te);
+          return 1;
+        }
+        break;
+      case RE_REV_EACH:
+        if (nt_ref(nt, id, "arguments") < 0) {
+          buf_puts(b, "sp_Enumerator_new_from_rev("); emit_boxed(c, recv, b); buf_puts(b, ")");
+          return 1;
+        }
+        break;
+      }
+    }
+  }
+  if (g_argov.n < MAX_ARG_OVERRIDE) {
+    int ta = ++g_tmp, tr = ++g_tmp;
+    Buf rb = expr_buf(c, recv);
+    emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
+               ta, tr, rb.p ? rb.p : "", tr, ta);
+    free(rb.p);
+    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
+    emit_call(c, id, b);
+    view_unwind(v);
+    return 1;
+  }
+  return 0;
+}
+
 int emit_range_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return 0;
   int argc;
   const int *argv = call_args(nt, id, &argc);
   TyKind rt = comp_recv_type(c, recv);
-  /* String range ("a".."e"): a distinct sp_StrRange receiver. The endpoints
-     answer natively; every traversal materializes the element array (#3064). */
-  if (recv >= 0 && rt == TY_STR_RANGE && emit_str_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
-  /* Float range (1.0..3.0): a distinct sp_FloatRange receiver. It is not
-     iterable, so its face is endpoint reads, membership tests, step, and
-     bsearch (the fold handles bsearch; the iteration forms raise earlier). */
-  if (recv >= 0 && rt == TY_FLOAT_RANGE && emit_float_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
-  /* range value methods (evaluate the range once into a temp) */
-  if (recv >= 0 && rt == TY_RANGE) {
-    enum {
-      RNG_TO_A = 1, RNG_MEMB, RNG_SUM, RNG_MIN, RNG_MAX, RNG_MINMAX,
-      RNG_FIRST, RNG_LAST, RNG_BEGIN, RNG_END, RNG_SIZE, RNG_COUNT,
-      RNG_EXCL_END, RNG_EQL, RNG_OVERLAP, RNG_TAKE,
-      RNG_FIND, RNG_REV_EACH, RNG_STEP, RNG_EACH, RNG_TEXT
-    };
+  /* String range ("a".."e") and Float range (1.0..3.0) */
+  if (rt == TY_STR_RANGE && emit_str_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
+  if (rt == TY_FLOAT_RANGE && emit_float_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
+  /* Integer Range methods (evaluate the range once into a temp) */
+  if (rt == TY_RANGE) {
     static const RecvArm range_arms[] = {
       { "to_a",         RNG_TO_A,     0, -1, NULL, 1 },
       { "entries",      RNG_TO_A,     0, -1, NULL, 0 },
@@ -15271,715 +15821,60 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
     const RecvArm *arm = RECV_ARM_FIND(range_arms, name, argc);
     if (arm) {
       int block = nt_ref(nt, id, "block");
-      /* (1..5.5): the end readers answer the literal Float, which the sp_int
-         fields cannot hold; #to_s renders it too (#3896). */
       if (argc == 0 && block < 0 &&
-          (arm->op == RNG_END || arm->op == RNG_LAST || arm->op == RNG_MAX)) {
-        int fe = range_lit_float_end(c, recv);
-        if (fe >= 0 && arm->op != RNG_MAX) {
-          /* a bound reader's consumer may take the oint form (node_is_oint) */
-          oint_lift_open(c, id, TY_FLOAT, b);
-          /* Construct the receiver once, including effects of its begin. */
-          buf_puts(b, "sp_range_end_num("); emit_expr(c, recv, b); buf_puts(b, ")");
-          oint_lift_close(c, id, b);
-          return 1;
-        }
-        /* max is nil for an empty one and CRuby's TypeError for an excluded end */
-        if (fe >= 0 && arm->op == RNG_MAX) {
-          int trm = ++g_tmp;
-          oint_open(c, id, TY_FLOAT, b);
-          buf_printf(b, "({ sp_Range _t%d = ", trm); emit_expr(c, recv, b);
-          buf_printf(b, "; sp_range_max_f(_t%d); })", trm);
-          oint_close(c, id, b);
-          return 1;
-        }
-      }
-      /* find / detect / take_while over an ENDLESS Range: there is no array to
-         materialize, so walk up from the bounded end the way `each` does. A
-         search that never succeeds does not terminate in CRuby either (#3863). */
-      if (arm->op == RNG_FIND && block >= 0 && nt_kind(nt, block) == NK_BlockNode) {
-        int endless = range_lit_endless(c, recv);
-        const char *bp8 = block_param_name(c, block, 0);
-        int body8 = nt_ref(nt, block, "body");
-        int bn8 = 0; const int *bb8 = body8 >= 0 ? nt_arr(nt, body8, "body", &bn8) : NULL;
-        if (endless && bp8 && bn8 >= 1) {
-          int want_take = arm->flag;
-          Scope *bsc8 = comp_scope_of(c, block);
-          LocalVar *lv8 = bsc8 ? scope_local(bsc8, bp8) : NULL;
-          const char *bpr = rename_local(bp8);
-          int tr8 = ++g_tmp, ti8 = ++g_tmp, to8 = ++g_tmp;
-          emit_indent(g_pre, g_indent);
-          Buf rb8 = expr_buf(c, recv);
-          buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr8, rb8.p ? rb8.p : "");
-          free(rb8.p);
-          emit_indent(g_pre, g_indent);
-          if (want_take)
-            emit_root_new(g_pre, "sp_IntArray", to8, "\n");
-          else
-            buf_printf(g_pre, "sp_oint _t%d = sp_oint_nil();\n", to8);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "for (sp_int _t%d = _t%d.first; ; _t%d++) {\n", ti8, tr8, ti8);
-          emit_indent(g_pre, g_indent + 1);
-          if (lv8 && lv8->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", bpr, ti8);
-          else buf_printf(g_pre, "lv_%s = _t%d;\n", bpr, ti8);
-          emit_iter_step_lead(c, body8, bn8 - 1, g_pre, g_indent + 1);
-          Buf cb8; memset(&cb8, 0, sizeof cb8);
-          { int sv8 = g_indent; g_indent += 1; emit_cond(c, bb8[bn8 - 1], &cb8); g_indent = sv8; }
-          emit_indent(g_pre, g_indent + 1);
-          if (want_take)
-            buf_printf(g_pre, "if (!(%s)) break; sp_IntArray_push(_t%d, _t%d);\n",
-                       cb8.p ? cb8.p : "0", to8, ti8);
-          else
-            buf_printf(g_pre, "if (%s) { _t%d = sp_oint_of(_t%d); break; }\n", cb8.p ? cb8.p : "0", to8, ti8);
-          free(cb8.p);
-          emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-          if (want_take) buf_printf(b, "_t%d", to8);
-          else { oint_open(c, id, TY_INT, b); buf_printf(b, "_t%d", to8); oint_close(c, id, b); }
-          return 1;
-        }
-      }
-      /* reverse_each { } over a BEGINLESS Range: there is no array to
-         materialize and no lower bound to stop at, so count down from the
-         bounded end the way CRuby does -- a `break` in the block is what ends
-         it (#3914). */
-      if (arm->op == RNG_REV_EACH && block >= 0 && nt_kind(nt, block) == NK_BlockNode) {
-        int beginless = range_lit_beginless(c, recv);
-        const char *bp7 = block_param_name(c, block, 0);
-        int body7 = nt_ref(nt, block, "body");
-        int bn7 = 0; if (body7 >= 0) nt_arr(nt, body7, "body", &bn7);
-        if (beginless && bp7 && bn7 >= 1) {
-          Scope *bsc7 = comp_scope_of(c, block);
-          LocalVar *lv7 = bsc7 ? scope_local(bsc7, bp7) : NULL;
-          const char *bpr7 = rename_local(bp7);
-          int tr7 = ++g_tmp, ti7 = ++g_tmp;
-          emit_indent(g_pre, g_indent);
-          Buf rb7 = expr_buf(c, recv);
-          buf_printf(g_pre, "sp_Range _t%d = %s;\n", tr7, rb7.p ? rb7.p : "");
-          free(rb7.p);
-          emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "for (sp_int _t%d = _t%d.last - (_t%d.excl ? 1 : 0); ; _t%d--) {\n",
-                     ti7, tr7, tr7, ti7);
-          emit_indent(g_pre, g_indent + 1);
-          if (lv7 && lv7->type == TY_POLY) buf_printf(g_pre, "lv_%s = sp_box_int(_t%d);\n", bpr7, ti7);
-          else buf_printf(g_pre, "lv_%s = _t%d;\n", bpr7, ti7);
-          /* a real C loop, so a `break` in the body lowers to a C break */
-          CgLoopState sv_loop = cg_loop_enter();
-          emit_iter_step_lead(c, body7, bn7, g_pre, g_indent + 1);
-          cg_loop_leave(sv_loop);
-          emit_indent(g_pre, g_indent); buf_puts(g_pre, "}\n");
-          /* #reverse_each answers its receiver */
-          buf_printf(b, "_t%d", tr7);
-          return 1;
-        }
-      }
-      /* ...and an ENDLESS one has no end to start from */
-      if (arm->op == RNG_REV_EACH && block >= 0) {
-        int re9 = range_lit_node(c, recv);
-        if (re9 >= 0 && nt_ref(nt, re9, "left") >= 0 && nt_ref(nt, re9, "right") < 0) {
-          int tr9 = ++g_tmp;
-          buf_printf(b, "({ sp_Range _t%d = ", tr9); emit_expr(c, recv, b);
-          buf_printf(b, "; sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); _t%d; })", tr9);
-          return 1;
-        }
-      }
-      /* endless literal: size is infinite; take/first(n) count from the start
-         (an endless range cannot materialize) */
-      {
-        int rn9 = range_lit_node(c, recv);
-        if (rn9 >= 0) {
-          int lo9 = nt_ref(nt, rn9, "left"), hi9 = nt_ref(nt, rn9, "right");
-          if (lo9 < 0 && arm->op == RNG_SIZE && argc == 0) {
-            /* beginless: CRuby cannot iterate from nil */
-            buf_puts(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\"); (sp_int)0; })");
-            return 1;
-          }
-          /* a Float begin cannot iterate: the enumerating forms raise like
-             CRuby (int begin + float end iterates fine; first/last/minmax read
-             endpoints without iterating and stay served below) */
-          if (lo9 >= 0 && repr_as_ty(c, lo9) == TY_FLOAT &&
-              ((argc == 0 && (arm->op == RNG_SIZE || arm->op == RNG_SUM ||
-                              arm->op == RNG_COUNT || (arm->op == RNG_TO_A && arm->flag))) ||
-               (argc == 1 && (arm->op == RNG_FIRST || arm->op == RNG_LAST)))) {
-            const char *dflt9 = (arm->op == RNG_TO_A || argc == 1)
-                                  ? "(sp_IntArray*)0" : "(sp_int)0";
-            buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from Float\"); %s; })", dflt9);
-            return 1;
-          }
-          /* String-endpoint range accessors: the int-backed sp_Range stores the
-             endpoint string POINTERS in its first/last fields, so begin/end/first/
-             last/min/max must read them back as strings, not raw ints (#2467). */
-          if (lo9 >= 0 && hi9 >= 0 &&
-              repr_as_ty(c, lo9) == TY_STRING && repr_as_ty(c, hi9) == TY_STRING) {
-            int excl9 = nt_range_excl(nt, rn9);
-            if (argc == 0 && (arm->op == RNG_BEGIN || arm->op == RNG_FIRST || arm->op == RNG_MIN)) {
-              emit_expr(c, lo9, b); return 1;
-            }
-            if (argc == 0 && (arm->op == RNG_END || arm->op == RNG_LAST)) {
-              emit_expr(c, hi9, b); return 1;
-            }
-            if (argc == 0 && arm->op == RNG_MAX && !excl9) { emit_expr(c, hi9, b); return 1; }
-            /* blockless count: the succ-sequence length (#3070). Range#size is
-               nil for a non-numeric range, so it is not served here. */
-            if (argc == 0 && block < 0 && arm->op == RNG_COUNT) {
-              int ta9 = ++g_tmp;
-              buf_printf(b, "({ sp_StrArray *_t%d = sp_StrArray_from_string_range(", ta9);
-              emit_expr(c, lo9, b); buf_puts(b, ", "); emit_expr(c, hi9, b);
-              buf_printf(b, ", %d); (sp_int)_t%d->len; })", excl9, ta9);
-              return 1;
-            }
-            if (argc == 1 && (arm->op == RNG_FIRST || arm->op == RNG_LAST)) {
-              int ta9 = ++g_tmp, tn9 = ++g_tmp;
-              buf_printf(b, "({ sp_StrArray *_t%d = sp_StrArray_from_string_range(", ta9);
-              emit_expr(c, lo9, b); buf_puts(b, ", "); emit_expr(c, hi9, b);
-              buf_printf(b, ", %d); sp_int _t%d = ", excl9, tn9); emit_int_expr(c, argv[0], b);
-              if (arm->op == RNG_FIRST)
-                buf_printf(b, "; sp_StrArray_slice(_t%d, 0, _t%d); })", ta9, tn9);
-              else
-                buf_printf(b, "; sp_int _s9 = _t%d->len - _t%d; if (_s9 < 0) _s9 = 0;"
-                              " sp_StrArray_slice(_t%d, _s9, _t%d); })", ta9, tn9, ta9, tn9);
-              return 1;
-            }
-          }
-          /* an unbounded end has no maximum and an unbounded begin has no minimum
-             -- CRuby raises RangeError rather than reading the infinity sentinel
-             stored in the endpoint (#3065) */
-          if (argc == 0) {
-            /* (Float::INFINITY is no endless end: its max is that Float) */
-            int endless9 = (hi9 < 0 || (lazy_endpoint_is_infinite(c, hi9) && nt_kind(nt, hi9) != NK_ConstantPathNode));
-            if (endless9 && lo9 >= 0 && arm->op == RNG_MAX) {
-              buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the maximum of endless range\"); (sp_int)0; })");
-              return 1;
-            }
-            if (lo9 < 0 && arm->op == RNG_MIN) {
-              buf_puts(b, "({ sp_raise_cls(\"RangeError\", \"cannot get the minimum of beginless range\"); (sp_int)0; })");
-              return 1;
-            }
-          }
-          /* a beginless one's #count is Infinity as well, as CRuby 4.0 counts it */
-          if ((lo9 < 0 || nt_kind(nt, lo9) == NK_NilNode) &&
-              arm->op == RNG_COUNT && argc == 0 && block < 0) {
-            buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
-            return 1;
-          }
-          if ((hi9 < 0 || lazy_endpoint_is_infinite(c, hi9)) && lo9 >= 0) {
-            /* #count enumerates forever on an endless range, so like #size it
-               answers Infinity (#3668) */
-            if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0 && block < 0) {
-              buf_puts(b, repr_of(c, id).kind == RK_BOXED ? "sp_box_float(HUGE_VAL)" : "(HUGE_VAL)");
-              return 1;
-            }
-            if ((arm->op == RNG_FIRST || arm->op == RNG_TAKE) && argc == 1) {
-              int ts9 = ++g_tmp, tn9 = ++g_tmp, ti9 = ++g_tmp, to9 = ++g_tmp;
-              buf_printf(b, "({ sp_int _t%d = ", ts9); emit_int_expr(c, lo9, b);
-              buf_printf(b, "; sp_int _t%d = ", tn9); emit_int_expr(c, argv[0], b);
-              /* the count is checked before the walk; walked as a Range's
-                 first(n): past 2**63 - 1 a RangeError, or the Bignums of a call
-                 promote typed an Array of any Integer */
-              if (arm->op == RNG_FIRST)
-                buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size (or size too big)\");"
-                              " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big()", tn9, tn9);
-              /* (Enumerable#take makes its Array of n before it walks too, enum_take) */
-              else buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
-                                 " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big()", tn9, tn9);
-              buf_printf(b, "; %s(sp_range_new_o(sp_oint_of(_t%d), sp_oint_nil(), 0), _t%d); })",
-                         repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", ts9, tn9);
-              (void)ti9; (void)to9;
-              return 1;
-            }
-          }
-        }
-      }
+          (arm->op == RNG_END || arm->op == RNG_LAST || arm->op == RNG_MAX) &&
+          emit_range_float_end(c, id, recv, arm->op, b))
+        return 1;
+      if (arm->op == RNG_FIND && block >= 0 &&
+          emit_range_endless_find(c, id, nt, recv, block, arm->flag, b))
+        return 1;
+      if (arm->op == RNG_REV_EACH && block >= 0 &&
+          emit_range_rev_each_blk(c, nt, recv, block, b))
+        return 1;
+      if (emit_range_lit_specials(c, id, nt, recv, argc, argv, block, arm, b))
+        return 1;
       if (arm->op == RNG_STEP && block < 0) {
-        /* an endless range cannot materialize: an Enumerator walks it */
-        if (range_lit_endless(c, recv)) {
-          int te = ++g_tmp;
-          buf_printf(b, "({ sp_Range _t%d = ", te); emit_expr(c, recv, b);
-          buf_printf(b, "; sp_range_endless_step(sp_box_int(_t%d.first), ", te);
-          if (argc) emit_boxed(c, argv[0], b); else buf_puts(b, "sp_box_int(1)");
-          buf_puts(b, "); })");
-          return 1;
-        }
-        emit_range_step_array(c, id, b);
+        if (range_lit_endless(c, recv)) emit_range_endless_step_enum(c, recv, 0, argc, argv, b);
+        else emit_range_step_array(c, id, b);
         return 1;
       }
       if (arm->op == RNG_EACH && block < 0) {  /* external enumerator, or to_a materialize */
-        int t = ++g_tmp;
-        /* an endless range is walked as it is read: the step-1 Enumerator */
         if (repr_as_ty(c, id) == TY_ENUMERATOR && range_lit_endless_each(c, recv)) {
-          buf_printf(b, "({ sp_Range _t%d = ", t); emit_expr(c, recv, b);
-          buf_printf(b, "; sp_range_endless_step(sp_box_int(_t%d.first), sp_box_int(1)); })", t);
+          emit_range_endless_step_enum(c, recv, 0, 0, NULL, b);
           return 1;
         }
         Buf rb = expr_buf(c, recv);
         if (repr_as_ty(c, id) == TY_ENUMERATOR) {
-          /* pass the boxed range itself: sp_enum_items_from expands the members
-             and #inspect keeps the range printable as the source */
           buf_printf(b, "sp_Enumerator_new_from(sp_box_range(%s))", rb.p ? rb.p : "");
         } else {
-          buf_printf(b, "({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); })",
-                     t, rb.p ? rb.p : "", t);
+          int t = ++g_tmp;
+          buf_printf(b, "({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); })", t, rb.p ? rb.p : "", t);
         }
         free(rb.p);
         return 1;
       }
-      /* to_s / inspect render the range itself ("1..3"); a string-endpoint
-         literal renders statically (int-backed sp_Range cannot). */
-      if (arm->op == RNG_TEXT && block < 0) {
-        int rq = range_lit_node(c, recv);
-        int lo_q = rq >= 0 ? nt_ref(nt, rq, "left") : -1;
-        int hi_q = lo_q >= 0 ? nt_ref(nt, rq, "right") : -1;
-        int str_ends = lo_q >= 0 && hi_q >= 0 &&
-                       repr_as_ty(c, lo_q) == TY_STRING && repr_as_ty(c, hi_q) == TY_STRING;
-        if (str_ends && nt_kind(nt, lo_q) == NK_StringNode && nt_kind(nt, hi_q) == NK_StringNode) {
-          const char *lv2 = nt_str(nt, lo_q, "unescaped");
-          if (!lv2) lv2 = nt_str(nt, lo_q, "content");
-          const char *hv2 = nt_str(nt, hi_q, "unescaped");
-          if (!hv2) hv2 = nt_str(nt, hi_q, "content");
-          int plain = lv2 && hv2;
-          for (const char *q2 = lv2; plain && q2 && *q2; q2++)
-            if (!((*q2 >= 'a' && *q2 <= 'z') || (*q2 >= 'A' && *q2 <= 'Z') ||
-                  (*q2 >= '0' && *q2 <= '9') || *q2 == '_')) plain = 0;
-          for (const char *q2 = hv2; plain && q2 && *q2; q2++)
-            if (!((*q2 >= 'a' && *q2 <= 'z') || (*q2 >= 'A' && *q2 <= 'Z') ||
-                  (*q2 >= '0' && *q2 <= '9') || *q2 == '_')) plain = 0;
-          if (plain) {
-            int exq = nt_range_excl(nt, rq);
-            int quoted = arm->flag;
-            buf_puts(b, "SPL(\"");
-            if (quoted) buf_puts(b, "\\\"");
-            buf_puts(b, lv2);
-            if (quoted) buf_puts(b, "\\\"");
-            buf_puts(b, exq ? "..." : "..");
-            if (quoted) buf_puts(b, "\\\"");
-            buf_puts(b, hv2);
-            if (quoted) buf_puts(b, "\\\"");
-            buf_puts(b, "\")");
-            return 1;
-          }
-        }
-        /* string endpoints without a static rendering: leave to other arms
-           (the int-backed sp_Range cannot render them) */
-        /* `x..Float::INFINITY`: the int range records only "unbounded", so the
-           rendering comes from the literal that named the bound (#3670) */
-        int hi_is_inf = hi_q >= 0 && nt_kind(nt, hi_q) == NK_ConstantPathNode &&
-                        nt_str(nt, hi_q, "name") && sp_streq(nt_str(nt, hi_q, "name"), "INFINITY");
-        if (!str_ends && lo_q >= 0 && hi_is_inf) {
-          int tq2 = ++g_tmp;
-          buf_printf(b, "({ sp_Range _t%d = ", tq2);
-          emit_expr(c, recv, b);
-          buf_printf(b, "; sp_sprintf(\"%%lld%%sInfinity\", (long long)_t%d.first,"
-                        " _t%d.excl ? \"...\" : \"..\"); })", tq2, tq2);
-          return 1;
-        }
-        if (!str_ends) {
-          int tq = ++g_tmp;
-          buf_printf(b, "({ sp_Range _t%d = ", tq);
-          emit_expr(c, recv, b);
-          /* #inspect names the absent bounds of a fully-unbounded range
-             ("nil..nil"), where #to_s prints only the dots (#3670) */
-          buf_printf(b, "; %s(_t%d); })",
-                     arm->flag ? "sp_range_inspect" : "sp_range_str", tq);
-          return 1;
-        }
-      }
-      /* min(n) / max(n): the n smallest or largest members, walked from the
-         endpoint the count starts at, so a one-sided Range answers without
-         materializing (and raises from the side it has no end on) (#3665). */
+      if (arm->op == RNG_TEXT && block < 0 && emit_range_text(c, nt, recv, arm->flag, b))
+        return 1;
       if (argc == 1 && (arm->op == RNG_MIN || arm->op == RNG_MAX) && block < 0) {
-        int trr = ++g_tmp, tnn = ++g_tmp, too = ++g_tmp, thi = ++g_tmp, tii = ++g_tmp;
-        int want_min = arm->flag;
-        buf_printf(b, "({ sp_Range _t%d = ", trr); emit_expr(c, recv, b);
-        buf_printf(b, "; sp_int _t%d = ", tnn); emit_int_expr(c, argv[0], b);
-        buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"negative array size\");", tnn);
-        if (!want_min)
-          buf_printf(b, " if (_t%d.fe && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", trr, trr);
-        if (want_min)
-          buf_printf(b, " if (_t%d.nobeg) sp_raise_cls(\"RangeError\","
-                        " \"cannot get the minimum of beginless range\");", trr);
-        else
-          buf_printf(b, " if (_t%d.noend) sp_raise_cls(\"RangeError\","
-                        " \"cannot get the maximum of endless range\");", trr);
-        buf_printf(b, " sp_int _t%d = sp_range_walk_lim(_t%d, 1);", thi, trr);
-        buf_puts(b, " "); emit_root_new(b, "sp_IntArray", too, "");
-        if (want_min)
-          buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
-                        " sp_int _v = _t%d.first + _t%d;"
-                        " if (!_t%d.noend && _v > _t%d) break;"
-                        " sp_IntArray_push(_t%d, _v); }",
-                     trr, tii, tii, tnn, tii, trr, tii, trr, thi, too);
-        else
-          buf_printf(b, " if (!sp_range_none(_t%d, 1)) for (sp_int _t%d = 0; _t%d < _t%d; _t%d++) {"
-                        " sp_int _v = _t%d - _t%d;"
-                        " if (!_t%d.nobeg && _v < _t%d.first) break;"
-                        " sp_IntArray_push(_t%d, _v); }",
-                     trr, tii, tii, tnn, tii, thi, tii, trr, trr, too);
-        buf_printf(b, " _t%d; })", too);
+        emit_range_minmax_n(c, recv, argv[0], arm->flag, b);
         return 1;
       }
       int known = arm->op <= RNG_TAKE;
-      /* take requires 1 arg and no block; count with a block or argument and
-         sum with a block are Enumerable forms; min/max with args or any extrema
-         with a comparator block fall through to the int-array redispatch. */
       if (arm->op == RNG_TAKE && (argc != 1 || block >= 0)) known = 0;
       if (arm->op == RNG_COUNT && (block >= 0 || argc >= 1)) known = 0;
       if (arm->op == RNG_SUM && block >= 0) known = 0;
       if ((arm->op == RNG_MIN || arm->op == RNG_MAX) && argc >= 1) known = 0;
       if ((arm->op == RNG_MIN || arm->op == RNG_MAX || arm->op == RNG_MINMAX) && block >= 0) known = 0;
       if (known) {
-        /* size/count on a string-literal range: no integer size -> nil, skip creating sp_Range */
-        if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0) {
-          int rn = nt_paren_single(c->nt, recv);
-          if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
-            int lo = nt_ref(nt, rn, "left");
-            if (lo >= 0 && repr_as_ty(c, lo) == TY_STRING) {
-              oint_open(c, id, TY_INT, b); buf_puts(b, "sp_oint_nil()"); oint_close(c, id, b); return 1;
-            }
-          }
-        }
-        int t = ++g_tmp;
-        Buf rb = expr_buf(c, recv);
-        emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_Range _t%d = ", t);
-        buf_puts(g_pre, rb.p ? rb.p : ""); buf_puts(g_pre, ";\n"); free(rb.p);
-        /* a Range that may keep a Float end (an_range_may_fend): its end
-           readers boxed, the Float end as written or the Integer one */
-        if (argc == 0 && block < 0 && repr_of(c, id).kind == RK_BOXED && an_range_may_fend(c, recv) &&
-            (arm->op == RNG_END || arm->op == RNG_LAST || arm->op == RNG_MAX)) {
-          buf_printf(b, "%s(_t%d)", arm->op == RNG_END ? "sp_range_end_box" : arm->op == RNG_LAST ? "sp_range_last_box"
-                                    : "sp_range_max_box", t);
-          return 1;
-        }
-        if (nt_int(nt, id, "to_set", 0)) {
-          buf_printf(b, "(_t%d.noend ? (sp_raise_cls(\"RangeError\", \"cannot convert endless"
-                        " range to a set\"), (sp_IntArray *)0) : sp_range_to_ia(_t%d))", t, t);
-          return 1;
-        }
-        switch (arm->op) {
-        case RNG_TO_A:
-          buf_printf(b, "sp_range_to_ia(_t%d)", t);
-          break;
-        case RNG_MEMB:
-          /* ===(range) / include?(range): CRuby compares endpoints against the
-             value via <=>, and Integer <=> Range is nil, so these are always
-             false. Only cover?(range) does endpoint containment. */
-          if (argc == 1 && repr_as_ty(c, argv[0]) == TY_RANGE && arm->flag != 2) {
-            buf_puts(b, "0");
-          }
-          /* cover?(range) checks that both endpoints of the arg fit inside self */
-          else if (arm->flag == 2 && argc == 1 && repr_as_ty(c, argv[0]) == TY_RANGE) {
-            int t2 = ++g_tmp;
-            buf_printf(b, "({ sp_Range _t%d = ", t2); emit_expr(c, argv[0], b);
-            buf_printf(b, "; sp_range_cover_rng(_t%d, _t%d); })", t, t2);
-          } else {
-            /* sp_range_include takes sp_int; a float arg (`(1..).include?(2.4)`)
-               compares against the bounds as a Float instead, and so does a poly
-               arg holding one (e.g. under --int-overflow=promote). */
-            Repr at0r = repr_of(c, argv[0]);
-            TyKind at0 = at0r.as_ty;
-            int arg_is_float = at0 == TY_FLOAT;
-            int arg_is_poly = at0r.kind == RK_BOXED;
-            /* a Rational, a Bignum or an object compares against the bounds (an
-               end written as a Float as written): it answered false */
-            /* include? and member? of (nil..nil) raise for a value that is not
-               linear, where cover? and === answer true (sp_range_include_poly) */
-            int incl = (arm->flag == 1);
-            const char *polyf = incl ? "include_poly" : "cover_poly";
-            int int_arg = at0 == TY_INT;
-            if (at0 == TY_RATIONAL || at0r.big || (!incl && ty_is_object(at0))) {
-              buf_printf(b, "sp_range_cover_poly(&_t%d, ", t);
-              emit_boxed(c, argv[0], b);
-              buf_puts(b, ")");
-            } else if (incl && !arg_is_float && !arg_is_poly && !int_arg) {
-              buf_printf(b, "sp_range_include_poly(&_t%d, ", t);
-              emit_boxed(c, argv[0], b);
-              buf_puts(b, ")");
-            } else if (value_kind_misses(c, argv[0], TY_INT)) {
-              /* an Integer compares with nothing of this class: not covered */
-              buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
-            } else {
-              buf_printf(b, "sp_range_%s(&_t%d, ", arg_is_float ? "cover_f" : arg_is_poly ? polyf : "include", t);
-              emit_expr(c, argv[0], b);
-              buf_puts(b, ")");
-            }
-          }
-          break;
-        case RNG_MIN:
-          /* smallest enumerated element (direction-aware), nil when empty */
-          oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_min_v(_t%d)", t); oint_close(c, id, b);
-          break;
-        case RNG_TAKE: {
-          /* Enumerable#take checks the count first, and makes its Array of n
-             before it walks (enum_take), and take(0) never iterates (a
-             beginless one included) */
-          int tf = ++g_tmp, tn = ++g_tmp, ti = ++g_tmp, tc = ++g_tmp;
-          buf_printf(b, "({ sp_int _t%d = ", tn);
-          emit_int_expr(c, argv[0], b);
-          buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
-                        " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big();"
-                        " if (_t%d > 0 && _t%d.nobeg) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");", tn, tn, tn, t);
-          buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tf, "");
-          buf_printf(b, " sp_int _t%d = _t%d > 0 ? sp_range_count(_t%d) : 0; sp_int _t%d = sp_range_step(_t%d);"
-                        " for (sp_int _i%d = 0; _i%d < _t%d && _i%d < _t%d; _i%d++)"
-                        " sp_IntArray_push(_t%d, _t%d.first + _i%d * _t%d); _t%d; })",
-                     tc, tn, t, ti, t, tf, tf, tn, tf, tc, tf, tf, t, tf, ti, tf);
-          break;
-        }
-        case RNG_FIRST:
-        case RNG_BEGIN:
-          /* #first enumerates, so a beginless range has none (#3668) */
-          if (argc == 0 && arm->op == RNG_FIRST) {
-            oint_lift_open(c, id, TY_INT, b);
-            buf_printf(b, "({ if (_t%d.nobeg) sp_raise_cls(\"RangeError\","
-                          " \"cannot get the first element of beginless range\"); _t%d.first; })", t, t);
-            oint_lift_close(c, id, b);
-          } else if (argc == 1) {
-            /* first(n): the first n elements from `first`, walking by step. */
-            int tn = ++g_tmp;
-            buf_printf(b, "({ sp_range_first_check(_t%d); sp_int _t%d = sp_range_first_count(", t, tn);
-            emit_int_expr(c, argv[0], b);
-            buf_printf(b, "); %s(_t%d, _t%d); })",
-                       repr_as_ty(c, id) == TY_POLY_ARRAY ? "sp_range_first_n_v" : "sp_range_first_n", t, tn);
-          } else {
-            /* #begin: nil for a beginless range, with its nil where the
-               consumer takes the oint (node_is_oint), boxed where the
-               call is (a beginless literal's begin, typed so) */
-            if (repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_box_oint(sp_range_begin_o(_t%d))", t); break; }
-            oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_begin_o(_t%d)", t); oint_close(c, id, b);
-          }
-          break;
-        case RNG_MAX:
-          if (repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_max_box(_t%d)", t); break; }
-          /* largest enumerated element (direction-aware), nil when empty */
-          oint_open(c, id, TY_INT, b); buf_printf(b, "sp_range_max_v(_t%d)", t); oint_close(c, id, b);
-          break;
-        case RNG_END:
-          if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_end_box(_t%d)", t); break; }
-          if (argc == 0 && repr_as_ty(c, id) == TY_FLOAT) {
-            oint_lift_open(c, id, TY_FLOAT, b);
-            buf_printf(b, "sp_range_end_num(_t%d)", t);
-            oint_lift_close(c, id, b);
-          } else if (argc == 0) {
-            /* #end of an endless range is nil, including `1..nil` (#3670). */
-            oint_open(c, id, TY_INT, b);
-            buf_printf(b, "(_t%d.noend && !_t%d.fe ? sp_oint_nil() : sp_oint_of(sp_range_end_i(_t%d)))", t, t, t);
-            oint_close(c, id, b);
-          } else {
-            buf_printf(b, "(_t%d.last)", t);
-          }
-          break;
-        case RNG_LAST:
-          if (argc == 0 && repr_of(c, id).kind == RK_BOXED) { buf_printf(b, "sp_range_last_box(_t%d)", t); break; }
-          /* #last raises on an endless range (#3668). */
-          if (argc == 0) {
-            oint_lift_open(c, id, TY_INT, b);
-            buf_printf(b, "sp_range_last_i(_t%d)", t);
-            oint_lift_close(c, id, b);
-          } else if (argc == 1) {
-            /* last(n): the last n members, made from the end
-               (sp_range_last_n): a walk up to the last one went round
-               forever for a Range to the word's end */
-            buf_printf(b, "sp_range_last_n(_t%d, ", t); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
-          } else {
-            buf_printf(b, "(_t%d.last)", t);
-          }
-          break;
-        case RNG_SIZE:
-        case RNG_COUNT:
-          if (repr_of(c, id).kind == RK_BOXED)   /* promote: past the word */
-            buf_printf(b, "sp_range_count_v(_t%d, %d)", t, (int)arm->flag);
-          else
-            buf_printf(b, "sp_range_count_open(_t%d, %d)", t, (int)arm->flag);
-          break;
-        case RNG_SUM:
-          if (g_promote_mode) {
-            if (repr_of(c, id).ty == TY_FLOAT) buf_puts(b, "sp_poly_Float(");
-            buf_printf(b, "sp_range_sum_seed(_t%d, ", t);
-            if (argc == 1) emit_boxed(c, argv[0], b);
-            else buf_puts(b, "sp_box_int(0)");
-            buf_puts(b, ")");
-            if (repr_of(c, id).ty == TY_FLOAT) buf_puts(b, ")");
-          }
-          /* promote typed the sum poly: the total can leave the word */
-          else if (argc <= 1 && repr_of(c, id).kind == RK_BOXED &&
-                   (argc == 0 || repr_as_ty(c, argv[0]) == TY_INT)) {
-            /* the closed form, not a walk: the Array a walk builds stops at
-               2**30 elements */
-            buf_printf(b, "sp_range_sum_seed(_t%d, ", t);
-            if (argc == 1) emit_boxed(c, argv[0], b); else buf_puts(b, "sp_box_int(0)");
-            buf_puts(b, ")");
-          } else if (argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT) {
-            buf_puts(b, "(("); emit_expr(c, argv[0], b);
-            buf_printf(b, ") + sp_range_sum_f(_t%d))", t);
-          }
-          /* Range#sum takes an INTEGER seed exactly and runs every other class
-             through Kernel#Float, answering a Float -- so a Bignum seed wrapped
-             into the sp_int slot here, a Rational one did not compile, and nil and
-             a String reported the wrong conversion. An empty range answers the
-             seed untouched, which is why the helper decides at run time. */
-          else if (argc == 1 && !fold_seed_typed(fold_seed_ntype(c, argv[0]), TY_INT)) {
-            buf_printf(b, "sp_range_sum_seed(_t%d, ", t);
-            emit_boxed(c, argv[0], b);
-            buf_puts(b, ")");
-          } else if (argc == 1) {
-            buf_printf(b, "sp_range_sum_i(_t%d, ", t);
-            emit_int_expr(c, argv[0], b);
-            buf_puts(b, ")");
-          } else {
-            buf_printf(b, "sp_range_sum_i(_t%d, 0)", t);
-          }
-          break;
-        case RNG_EXCL_END:
-          buf_printf(b, "sp_range_excl_end(_t%d)", t);
-          break;
-        case RNG_EQL:
-          /* the unboxed sp_Range has no object identity: equal? compares
-             components, like the Complex/Rational value arms */
-          if (argc == 1 && repr_as_ty(c, argv[0]) == TY_FLOAT_RANGE) {
-            buf_printf(b, "sp_range_frange_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
-          } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE && repr_as_ty(c, argv[0]) != TY_POLY &&
-              !repr_of(c, argv[0]).untyped) {
-            /* a value of another class is never eql? to a Range */
-            buf_puts(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "); 0; })");
-          } else if (argc == 1 && repr_as_ty(c, argv[0]) != TY_RANGE) {
-            /* a boxed value (a splat's element, `r.eql?(*a)`) may hold an
-               Integer Range or a beginless FloatRange */
-            int tv = ++g_tmp;
-            buf_printf(b, "({ sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-            buf_printf(b, "; _t%d.tag == SP_TAG_OBJ && _t%d.v.p && "
-                          "(_t%d.cls_id == SP_BUILTIN_RANGE ? sp_range_eql(_t%d, *(sp_Range *)_t%d.v.p) : "
-                          "_t%d.cls_id == SP_BUILTIN_FLOAT_RANGE && sp_range_frange_eql(_t%d, *(sp_FloatRange *)_t%d.v.p)); })",
-                       tv, tv, tv, t, tv, tv, t, tv);
-          } else {
-            buf_printf(b, "sp_range_eql(_t%d, ", t); emit_expr(c, argv[0], b); buf_puts(b, ")");
-          }
-          break;
-        case RNG_OVERLAP: {
-          /* CRuby's range_overlap at run time: an empty Range overlaps
-             nothing, and the argument may be a Float Range */
-          /* (the receiver's box is held: boxing the argument allocates too) */
-          int to = ++g_tmp;
-          buf_printf(b, "({ sp_RbVal _t%d = sp_box_range(_t%d); SP_GC_ROOT_RBVAL(_t%d); sp_range_overlap_v(_t%d, ",
-                     to, t, to, to);
-          emit_boxed(c, argv[0], b); buf_puts(b, "); })");
-          break;
-        }
-        case RNG_MINMAX:
-          /* a poly pair off the endpoints, max first: an empty (backwards)
-             range yields [nil, nil] (#2412), and a Float end answers itself */
-          buf_printf(b, "sp_range_minmax_poly(_t%d)", t);
-          break;
-        }
+        emit_range_known_op(c, id, nt, recv, argc, argv, arm, b);
         return 1;
       }
     }
   }
-  /* Enumerable method on a Range that arrays support but Range does not handle
-     natively (reduce(:sym), group_by, partition, flat_map, count(&block), ...):
-     materialize the range into an int array once, then re-dispatch the call as
-     an array by overriding the receiver's emission and type. Inference already
-     typed the call as the array version (range_enum_redispatch). */
-  /* A Hash Enumerable served by the pair-array redispatch (reduce/inject/
-     each_with_index block forms): materialize the [k, v] pairs once and
-     re-dispatch as a poly array, mirroring the range redispatch below. */
-  if (recv >= 0 && ty_is_hash(rt) && hash_enum_redispatch(c, id) &&
-      g_argov.n < MAX_ARG_OVERRIDE) {
-    int ta = ++g_tmp;
-    Buf rb; memset(&rb, 0, sizeof rb); emit_boxed(c, recv, &rb);
-    emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", ta, "\n", "sp_enum_items_from(%s)", rb.p ? rb.p : "sp_box_nil()");
-    free(rb.p);
-    /* (what the call answers at this yield site is the Hash's, not asked again of the pairs) */
-    TyKind site = yield_site_type(c, id);
-    ViewMark v = view_bind_typed_temp(c, recv, ta, TY_POLY_ARRAY);
-    if (site != comp_ntype(c, id)) view_push(c, id, site);
-    /* The pairs are storage for Enumerable's loop. Looking up the
-       method again could select Array's own find_all or select. */
-    if (is_find_all_name(name)) {
-      int ok = emit_collect_expr(c, id, b);
-      view_unwind(v);
-      return ok;
-    }
-    if (nt_name_is(nt, id, SYM_EACH_WITH_INDEX) && nt_ref(nt, id, "block") >= 0) {
-      Buf db; memset(&db, 0, sizeof db);
-      emit_call(c, id, &db);
-      buf_printf(b, "({ (void)(%s); ", db.p ? db.p : "0");
-      free(db.p);
-      view_unwind(v);
-      emit_expr(c, recv, b);   /* each_with_index returns the original Hash */
-      buf_puts(b, "; })");
-    } else {
-      emit_call(c, id, b);
-      view_unwind(v);
-    }
-    return 1;
-  }
-  if (recv >= 0 && rt == TY_RANGE && range_enum_redispatch(c, id)) {
-    if (nt_ref(c->nt, id, "block") < 0) {
-      enum { RE_CYCLE = 1, RE_EACH_ENTRY, RE_REV_EACH };
-      static const RecvArm range_enum_arms[] = {
-        { "cycle",        RE_CYCLE,      1, 1, NULL, 0 },
-        { "each_entry",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "select",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "filter",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "find_all",     RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "reject",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "sort_by",      RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
-        { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
-      };
-      const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(c->nt, id, "name"), argc);
-      if (earm) {
-        switch (earm->op) {
-        case RE_CYCLE: {
-          /* (a blockless cycle(n) is an Enumerator over the Range itself, which its
-             members repeat and its inspect names: `#<Enumerator: 1..3:cycle(2)>`) */
-          int tr = ++g_tmp;
-          buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tr, " ", b);
-          buf_printf(b, "sp_Enumerator_new_cycle(_t%d, ", tr);
-          emit_int_expr(c, argv[0], b);
-          buf_puts(b, "); })");
-          return 1;
-        }
-        case RE_EACH_ENTRY:
-          /* (...and so is a blockless each_entry, select, reject, sort_by or find_index:
-             `#<Enumerator: 1..3:each_entry>`, its members taken as it is walked) */
-          if (nt_ref(c->nt, id, "arguments") < 0) {
-            int te = ++g_tmp;
-            buf_printf(b, "({ sp_Enumerator *_t%d = sp_Enumerator_new_from(", te);
-            emit_boxed(c, recv, b);
-            /* (find_all, renamed select, keeps its name: enum_label) */
-            const char *lab = nt_str(c->nt, id, "enum_label");
-            buf_printf(b, "); _t%d->meth = SPL(\"%s\"); _t%d; })", te, lab ? lab : earm->method, te);
-            return 1;
-          }
-          break;
-        case RE_REV_EACH:
-          /* (...and a blockless reverse_each takes the members from the Range as
-             they are pulled, where listing them ran out of memory for a Range to
-             the word's end: sp_Enumerator_new_from_rev) */
-          if (nt_ref(c->nt, id, "arguments") < 0) {
-            buf_puts(b, "sp_Enumerator_new_from_rev(");
-            emit_boxed(c, recv, b);
-            buf_puts(b, ")");
-            return 1;
-          }
-          break;
-        }
-      }
-    }
-    if (g_argov.n < MAX_ARG_OVERRIDE) {
-      int ta = ++g_tmp, tr = ++g_tmp;
-      Buf rb; memset(&rb, 0, sizeof rb); emit_expr(c, recv, &rb);
-      emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "sp_IntArray *_t%d = ({ sp_Range _t%d = %s; sp_range_to_ia(_t%d); }); SP_GC_ROOT(_t%d);\n",
-                 ta, tr, rb.p ? rb.p : "", tr, ta);
-      free(rb.p);
-      ViewMark v = view_bind_typed_temp(c, recv, ta, TY_INT_ARRAY);
-      emit_call(c, id, b);
-      view_unwind(v);
-      return 1;
-    }
-  }
+  if (ty_is_hash(rt) && hash_enum_redispatch(c, id) && g_argov.n < MAX_ARG_OVERRIDE)
+    return emit_hash_enum_redispatch(c, id, nt, name, recv, b);
+  if (rt == TY_RANGE && range_enum_redispatch(c, id))
+    return emit_range_enum_redispatch(c, id, nt, recv, argc, argv, b);
   return 0;
 }
 

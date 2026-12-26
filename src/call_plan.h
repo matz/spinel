@@ -3431,6 +3431,7 @@ int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodL
 typedef enum { CP_IM_ABSENT, CP_IM_UNDEF, CP_IM_UNTOLD, CP_IM_ENTRY, CP_IM_COPIED, CP_IM_GUARD, CP_IM_BUILTIN, CP_IM_METHOD } CplanInstanceKind;
 /* In lookup order. A nonempty cell selects this arm at capture time.
    CP_IM_GUARD adds a required cell to the following builtin arm.
+   One without a cell ends the list: the method where no arm ahead of it was.
    An undef stops lookup, a remove falls through to the next owner.
    The first arm records whether falling off the chain reaches a builtin. */
 typedef struct {

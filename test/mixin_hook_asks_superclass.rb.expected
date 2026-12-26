@@ -1,0 +1,5 @@
+true
+[:outer, [:inner, [:asks, :end]]]
+[:inner, [:asks, :end]]
+[:makes, :end]
+[:makes, [:named, :end]]

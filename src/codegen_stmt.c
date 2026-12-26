@@ -4808,10 +4808,18 @@ static int emit_class_condition(Compiler *c, PmCx *px, int id, const char *tmp, 
 static int emit_poly_class_when(Compiler *c, int cond_id, const char *tmp, Buf *b) {
   return emit_class_condition(c, NULL, cond_id, tmp, 0, TY_UNKNOWN, -1, b);
 }
+struct WhenTest { int cond; const char *tmp; TyKind pt; const char *cn; int t; };
+static int poly_when_form(Compiler *c, void *ud, Buf *b) {
+  const struct WhenTest *w = ud;
+  return emit_poly_class_when_value(c, w->cond, w->tmp, b);
+}
 static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp, Buf *b) {
   const NodeTable *nt = c->nt;
   NodeKind ck = nt_kind(nt, cond_id);
   if (!nt_kind_is_constant(ck)) return 0;
+  struct WhenTest wt = { cond_id, tmp, TY_POLY, NULL, 0 };
+  int wrote;
+  if (emit_anc_forms(c, const_node_class_index(c, cond_id), poly_when_form, &wt, b, &wrote)) return wrote;
   const char *cn = key_name(c, cond_id);
   if (!cn) return 0;
   /* a qualified path naming a known builtin (exception) class matches by its
@@ -4887,9 +4895,9 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
         !comp_class_is_module(c, &c->classes[cid])) cid = -1;
     if (cid >= 0) {
       buf_printf(b, "(%s.tag == SP_TAG_OBJ && (", tmp);
-      int first = 1;
+      int first = 1, guarded = module_has_guarded_mixin(c, cid);
       for (int k = 0; k < c->nclasses; k++) {
-        if (class_isa_user(c, k, cid)) {
+        if (class_isa_user(c, k, cid) && !(guarded && class_module_guarded(c, k, cid))) {
           /* an Array subclass instance is boxed as its Array (#7449) */
           if (c->classes[k].ary_root > 0)
             buf_printf(b, "%ssp_bsub_cls_of(%s) == %d", first ? "" : " || ", tmp, k);
@@ -4903,7 +4911,7 @@ static int emit_poly_class_when_value(Compiler *c, int cond_id, const char *tmp,
       /* a module a builtin's reopening or a guarded (conditional/method-body)
          mixin includes: ask the ancestor walk, which reads those reopenings
          and link cells */
-      if (builtin_reopen_includes_module(c, cid) || module_has_guarded_mixin(c, cid))
+      if (builtin_reopen_includes_module(c, cid) || guarded)
         buf_printf(b, " || sp_poly_is_a(%s, (sp_Class){%d})", tmp, cid);
       /* a class value that extends the module (`class K; extend M; end`):
          `when M` matches K itself, as is_a?(M) does */
@@ -5785,6 +5793,11 @@ static int emit_io_kind_when(TyKind pt, const char *cn, int t, Buf *b) {
   buf_printf(b, "sp_io_is_a(_t%d, \"%s\")", t, cn);
   return 1;
 }
+static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, int t, Buf *b);
+static int obj_when_form(Compiler *c, void *ud, Buf *b) {
+  const struct WhenTest *w = ud;
+  return emit_obj_class_when(c, w->pt, w->cn, w->cond, w->t, b);
+}
 /* The class arm of a `when` (statement or value form) or an `in` on a
    statically typed object subject, decided from the class table: 1 when it
    wrote a condition, 0 when the pattern names neither a root the object
@@ -5794,6 +5807,9 @@ static int emit_io_kind_when(TyKind pt, const char *cn, int t, Buf *b) {
    pat is the pattern's constant node, cn its name (an alias's class's). */
 static int emit_obj_class_when(Compiler *c, TyKind pt, const char *cn, int pat, int t, Buf *b) {
   int cid = ty_object_class(pt);
+  struct WhenTest wt = { pat, NULL, pt, cn, t };
+  int wrote;
+  if (emit_anc_forms(c, const_node_class_index(c, pat), obj_when_form, &wt, b, &wrote)) return wrote;
   /* (the class the pattern's constant names, at its point: an alias's among them) */
   int pk = const_node_class_index(c, pat);
   /* a class-aliasing constant (Alias = SomeClass) tests the aliased class,

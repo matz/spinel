@@ -1970,6 +1970,9 @@ int an_indexed_each_source(const NodeTable *nt, int recv);
    File.expand_path("...", __dir__) (malloc'd), or NULL. */
 char *an_library_read_path(Compiler *c, int nid);
 void an_node_dir(const NodeTable *nt, int id, char *dir, size_t cap);
+/* The builtin answer t of the call id on a boxed receiver, or TY_POLY where a
+   method of the name the receiver may reach answers another type. */
+TyKind an_poly_concrete(Compiler *c, int id, const char *name, TyKind t);
 
 /* Infer (and cache) the type of node `id`. Used during analysis; codegen
    reads the cached results via comp_ntype. */

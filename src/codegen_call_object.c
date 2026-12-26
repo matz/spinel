@@ -2787,7 +2787,10 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
             view_pop(c, fv);
             /* a face that answers another hash boxes
                through a different entry point than emit_boxed_text picks */
-            if (ty_is_array(fac) || fac == TY_ENUMERATOR) natg = fac;
+            /* (not beside a class's own method of the name that answers
+               something else: the dispatch's one slot holds both answers) */
+            if ((ty_is_array(fac) || fac == TY_ENUMERATOR) &&
+                an_poly_concrete(c, id, nt_str(nt, id, "name"), fac) == fac) natg = fac;
           }
           /* a blockless map there makes the Enumerator a plain call does */
           if (ret2 == TY_POLY && natg == TY_POLY && nt_ref(nt, id, "block") < 0 && nt_ref(nt, id, "arguments") < 0 &&

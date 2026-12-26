@@ -266,13 +266,13 @@ void nil_recv_raise_text(Compiler *c, int id, char *out, size_t n) {
   }
   /* (with the call's plain arguments, NoMethodError#args, when the text fits) */
   Buf ab; memset(&ab, 0, sizeof ab);
-  if (emit_nil_recv_args_raise(c, id, nt_str(c->nt, id, "name"), &ab) && ab.p && strlen(ab.p) < n) {
+  if (emit_nil_recv_args_raise(c, id, cplan_call_name(c->nt, id), &ab) && ab.p && strlen(ab.p) < n) {
     snprintf(out, n, "%s", ab.p);
     free(ab.p);
     return;
   }
   free(ab.p);
-  snprintf(out, n, "sp_nil_recv_raise(\"%s\")", nt_str(c->nt, id, "name"));
+  snprintf(out, n, "sp_nil_recv_raise(\"%s\")", cplan_call_name(c->nt, id));
 }
 /* An Array call that always raises for its operand (the operand is no Array:
    emit_array_operand_type_error, emit_array_operand_misfit) still dispatches
@@ -1019,6 +1019,17 @@ static void nil_target_release(Compiler *c, int mark, int held) {
   view_unbind(mark);
 }
 
+/* Is call id the walk of an object's #each into an Array, or of a File's into an Enumerator, put ahead of the
+   Enumerable call the program wrote? */
+static int nil_enum_walk(const NodeTable *nt, int id) {
+  const char *nm = nt_str(nt, id, "name");
+  return nm && (strncmp(nm, "__enum_to_a", 11) == 0 || nt_str(nt, id, "io_enum_of"));
+}
+/* The name nil answers call id by. An Enumerable to_h reads that walk's elements, none for nil. */
+static const char *nil_answer_name(const NodeTable *nt, int id) {
+  const char *nm = cplan_call_name(nt, id);
+  return nm && sp_streq(nm, "to_h") && nil_enum_walk(nt, id) ? "to_a" : nm;
+}
 /* ---- nil's answer (CN_ANSWER, #7444) ----
    A method nil has of its own, called on a receiver that may be nil: the
    call runs on a non-nil receiver, and nil's answer stands for a nil one,
@@ -1031,7 +1042,7 @@ static void nil_target_release(Compiler *c, int mark, int held) {
    held. Answers a static text, or NULL for a name or a type not served. */
 static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   const NodeTable *nt = c->nt;
-  const char *nm = cplan_call_name(nt, id);
+  const char *nm = nil_answer_name(nt, id);
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
   int a = nt_ref(nt, id, "arguments"), an = 0;
@@ -1052,6 +1063,7 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
   if (is_to_f_name(nm) && tr.kind == RK_BOXED && an == 0) return "sp_box_float(SP_FLT(0.0))";
   /* nil.to_a is a fresh empty Array, of the call's kind */
   if (sp_streq(nm, "to_a") && an == 0) {
+    if (t == TY_ENUMERATOR && nil_enum_walk(nt, id)) return "sp_Enumerator_new_from_items(sp_PolyArray_new())";
     if (t == TY_POLY_ARRAY) return "sp_PolyArray_new()";
     if (tr.kind == RK_BOXED) return "sp_box_poly_array(sp_PolyArray_new())";
     if (!ty_is_array(t) || !array_kind(t)) return NULL;
@@ -1094,7 +1106,7 @@ static const char *nil_answer_text(Compiler *c, int id, char *buf, size_t cap) {
    operand text)? The plan's refusal asks before the emission does. */
 int cplan_nil_answer_served(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
-  const char *nm = cplan_call_name(nt, id);
+  const char *nm = nil_answer_name(nt, id);
   Repr tr = repr_of(c, id);
   TyKind t = tr.as_ty;
   int an; const int *av = nt_call_args(nt, id, &an);
@@ -1103,7 +1115,8 @@ int cplan_nil_answer_served(Compiler *c, int id) {
   if ((is_to_i_name(nm) || is_hash_name(nm)) && an == 0) return t == TY_INT || tr.kind == RK_BOXED;
   if (is_to_f_name(nm) && an == 0) return t == TY_FLOAT || tr.kind == RK_BOXED;
   if (sp_streq(nm, "to_a") && an == 0)
-    return t == TY_POLY_ARRAY || tr.kind == RK_BOXED || (ty_is_array(t) && array_kind(t) != NULL);
+    return t == TY_POLY_ARRAY || tr.kind == RK_BOXED || (ty_is_array(t) && array_kind(t) != NULL) ||
+           (t == TY_ENUMERATOR && nil_enum_walk(nt, id));
   if (sp_streq(nm, "to_h") && an == 0 && nt_ref(nt, id, "block") < 0)
     return tr.kind == RK_BOXED || (ty_is_hash(t) && ty_hash_cname(t) != NULL);
   if (is_respond_to_missing_method(nm) && an == 2) return tr.kind == RK_BOXED || t == TY_BOOL;
@@ -1148,11 +1161,13 @@ static int emit_nil_answer_call(Compiler *c, int id, Buf *b) {
     if (!cplan_has_method(c, id, sk, cplan_call_name(nt, id), 0) || !cplan_nil_answer_served(c, id)) return 0;
   }
   else {
-  if (!ty_is_object(rt) || class_is_exc_subclass(c, ty_object_class(rt)) || !cplan_nil_answer_served(c, id)) return 0;
+  int walk = nil_enum_walk(nt, id);
+  if (!(ty_is_object(rt) || (walk && rt == TY_IO)) || class_is_exc_subclass(c, ty_object_class(rt)) ||
+      !cplan_nil_answer_served(c, id)) return 0;
   /* only where the class answers the name itself: Object's own == (an
      identity), nil? and to_s take a NULL receiver as nil in their emitters
      already (`cur != nil` is the pointer test) */
-  if (!cplan_class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
+  if (!walk && !cplan_class_answers_name(c, id, ty_object_class(rt), cplan_call_name(nt, id))) return 0;
   }
   Buf hb; memset(&hb, 0, sizeof hb);
   int mark, held;

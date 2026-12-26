@@ -2552,6 +2552,14 @@ int an_name_reached(Compiler *c, const char *name, int except) {
   return elab_name_spelled(c, name, except, 1);
 }
 
+/* Call `call`, renamed onto a helper or put ahead of call `id`, is reported by the name `id` was written with
+   (cplan_call_name). */
+void an_keep_written_name(NodeTable *nt, int call, int id) {
+  const char *wn = nt_str(nt, id, "written_name");
+  if (!wn) wn = nt_str(nt, id, "orig_name");
+  if (!wn) wn = nt_str(nt, id, "name");
+  if (wn && strncmp(wn, "__", 2) != 0) nt_node_set_str(nt, call, "written_name", wn);
+}
 /* Interposes a call named `name` (with arguments args, -1 for none) between
    call id and its receiver (`r.m` becomes `r.name.m`): a desugar's
    materializing, converting or mapping step. The step is a call on the
@@ -2566,6 +2574,8 @@ int an_interpose_recv_call(Compiler *c, int id, const char *name, int args) {
   int wrap = nt_new_node(nt, "CallNode");
   if (wrap < 0) return -1;
   nt_node_set_str(nt, wrap, "name", name);
+  /* (a helper the program never names: nil answers, or raises for, the call as written) */
+  if (strncmp(name, "__enum_to_a", 11) == 0 || strncmp(name, "__to_enum#", 10) == 0) an_keep_written_name(nt, wrap, id);
   nt_node_set_ref(nt, wrap, "receiver", nt_ref(nt, id, "receiver"));
   nt_set_ignore_visibility(nt, wrap, nt_ignore_visibility(nt, id));
   nt_node_set_ref(nt, wrap, "arguments", args);
@@ -10788,6 +10798,7 @@ typedef struct {
   const Compiler *c; int nscopes, count;
   char *raises;              /* per scope: 1 may raise, 0 not (built), -1 not asked */
   ANameHash names; int *head, *next;   /* method scopes by name */
+  ANameHash alnames; int *alhead, *alnext, nal; const char **alold;   /* `alias new old`: the olds, by new name */
   int *reopen, nreopen;      /* the program's reopened builtin classes */
   signed char *loop_memo;    /* per node: a loop's answer, -1 until asked */
   char *capt;                /* per scope: keeps its block (a kept block of it yields) */
@@ -10807,10 +10818,18 @@ static void si_target(SiFacts *f, int from, int mi, int *hit) {
   SP_VEC_ENSURE(f->tg[from], f->ctg[from], f->ntg[from] + 1, 8);
   f->tg[from][f->ntg[from]++] = mi;
 }
-static void si_by_name(SiFacts *f, int from, const char *nm, int *hit) {
+/* the methods named nm, and those an `alias` gives the name */
+static void si_by_name_d(SiFacts *f, int from, const char *nm, int *hit, int depth) {
   int e = nm ? anh_find(&f->names, nm) : -1;
   for (int s = e >= 0 ? f->head[e] : -1; s >= 0 && !*hit; s = f->next[s]) si_target(f, from, s, hit);
+  int a = nm ? anh_find(&f->alnames, nm) : -1;
+  for (int x = a >= 0 ? f->alhead[a] : -1; x >= 0 && !*hit; x = f->alnext[x]) {
+    /* (two names swapped lead back here: taken to raise) */
+    if (depth > 6 || str_in(f->alold[x], si_iter_names)) *hit = 1;
+    else si_by_name_d(f, from, f->alold[x], hit, depth + 1);
+  }
 }
+static void si_by_name(SiFacts *f, int from, const char *nm, int *hit) { si_by_name_d(f, from, nm, hit, 0); }
 static void si_call_targets(Compiler *c, SiFacts *f, int from, int id, const char *nm, int r, TyKind rt, int *hit) {
   const NodeTable *nt = c->nt;
   if (r >= 0 && sp_streq(nm, "new") && (nt_is_const_ref_kind(nt_kind(nt, r)))) {
@@ -10823,7 +10842,10 @@ static void si_call_targets(Compiler *c, SiFacts *f, int from, int id, const cha
   }
   if (r < 0) {
     int mi = comp_self_call_mi(c, id, nm);
+    const Scope *sc = comp_scope_of(c, id);
+    /* (in a class, self may be a subclass's, whose own method or a module's it includes answers) */
     if (mi >= 0) si_target(f, from, mi, hit);
+    if (!*hit && (mi < 0 || (sc && sc->class_id >= 0))) si_by_name(f, from, nm, hit);
     return;
   }
   if (ty_is_object(rt)) {
@@ -10833,6 +10855,7 @@ static void si_call_targets(Compiler *c, SiFacts *f, int from, int id, const cha
     int k = ty_object_class(rt);
     int mi = call_target(c, id, k, nm, 0, NULL);
     if (mi >= 0) si_target(f, from, mi, hit);
+    if (!*hit && anh_find(&f->alnames, nm) >= 0) { si_by_name(f, from, nm, hit); return; }
     int e = anh_find(&f->names, nm);
     for (int s = e >= 0 ? f->head[e] : -1; s >= 0 && !*hit; s = f->next[s]) {
       int sk = c->scopes[s].class_id;
@@ -10931,7 +10954,8 @@ static void si_facts(Compiler *c) {
   if (f->c == c && f->nscopes == c->nscopes && f->count == nt->count) return;
   for (int s = 0; s < f->nscopes; s++) free(f->tg ? f->tg[s] : NULL);
   free(f->tg); free(f->ntg); free(f->ctg); free(f->raises); free(f->head); free(f->next); free(f->reopen); free(f->loop_memo); free(f->capt);
-  anh_free(&f->names);
+  free(f->alhead); free(f->alnext); free(f->alold);
+  anh_free(&f->names); anh_free(&f->alnames);
   memset(f, 0, sizeof *f);
   int ns = c->nscopes;
   f->c = c; f->nscopes = ns; f->count = nt->count;
@@ -10954,6 +10978,19 @@ static void si_facts(Compiler *c) {
     if (e < 0) { anh_add(&f->names, sc->name); e = anh_find(&f->names, sc->name); f->head[e] = -1; }
     f->next[s] = f->head[e]; f->head[e] = s;
   }
+  int nal = 0;
+  for (int k = 0; k < c->nclasses; k++) nal += c->classes[k].naliases;
+  f->alhead = (int *)sp_xmalloc(sizeof(int) * ((size_t)nal + 1));
+  f->alnext = (int *)sp_xmalloc(sizeof(int) * ((size_t)nal + 1));
+  f->alold = (const char **)sp_xmalloc(sizeof(char *) * ((size_t)nal + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++) {
+      const char *an = c->classes[k].alias_new[i], *ao = c->classes[k].alias_old[i];
+      if (!an || !ao) continue;
+      int e = anh_find(&f->alnames, an);
+      if (e < 0) { anh_add(&f->alnames, an); e = anh_find(&f->alnames, an); f->alhead[e] = -1; }
+      f->alold[f->nal] = ao; f->alnext[f->nal] = f->alhead[e]; f->alhead[e] = f->nal++;
+    }
   for (int k = 0; k < c->nclasses; k++)
     if (c->classes[k].name && c->classes[k].def_node >= 0 && is_builtin_class_name(c->classes[k].name)) f->reopen[f->nreopen++] = k;
   for (int id = 0; id < nt->count; id++) {
@@ -11036,6 +11073,48 @@ int loop_may_stop(Compiler *c, int loop_call) {
   g_si.in_loop = 0;
   if (loop_call < g_si.count) g_si.loop_memo[loop_call] = (signed char)r;
   return r;
+}
+
+/* Is id a statement whose value nothing reads? The last one of a body is what holds the body's to answer: a method's
+   or a block's is read, and an `if`, a `begin` or parentheses answer it in turn. */
+static int stmt_value_unread(const NodeTable *nt, const int *par, int id) {
+  for (int d = 0; d < 2000; d++) {
+    int up = par[id];
+    if (up < 0) return 1;
+    NodeKind k = nt_kind(nt, up);
+    if (k == NK_StatementsNode) {
+      int n = 0; const int *body = nt_arr(nt, up, "body", &n);
+      if (!(n > 0 && body[n - 1] == id)) return 1;
+    }
+    else if (k == NK_ProgramNode || k == NK_EnsureNode) return 1;
+    /* (their bodies' values go nowhere; a condition or a collection is read) */
+    else if (k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode) return nt_kind(nt, id) == NK_StatementsNode;
+    else if (k == NK_WhenNode || k == NK_RescueNode) {
+      if (nt_kind(nt, id) != NK_StatementsNode && nt_kind(nt, id) != NK_RescueNode) return 0;
+    }
+    else if (nt_is_cond_kind(k) || k == NK_CaseNode || k == NK_CaseMatchNode) {
+      if (nt_ref(nt, up, "predicate") == id) return 0;
+    }
+    else if (k != NK_ElseNode && k != NK_InNode && k != NK_BeginNode && k != NK_ParenthesesNode) return 0;
+    id = up;
+  }
+  return 0;
+}
+/* Is the call id Kernel's `loop` with a block? One written `Kernel.loop` too, whose receiver desugar_kernel_recv drops. */
+static int kernel_loop_written(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0) return cplan_kernel_loop(c, id);
+  const char *rn = nt_kind(nt, recv) == NK_ConstantReadNode ? key_name(c, recv) : NULL;
+  return rn && sp_streq(rn, "Kernel") && nt_ref(nt, id, "block") >= 0 && cplan_const_user(c, id, recv, 1).mi < 0;
+}
+/* See analyze.h. */
+void mark_stopped_loops(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  for (int id = an_calls_named_first(c, "loop"); id >= 0; id = an_calls_named_next(id))
+    if (kernel_loop_written(c, id) && !stmt_value_unread(nt, nt_parents(nt), id) && loop_may_stop(c, id))
+      nt_node_set_int(nt, id, "loop_stops", 1);
+  g_si.count = -1;   /* (asked again of the settled types, by the emitters) */
 }
 
 /* See analyze_internal.h. */

@@ -974,7 +974,8 @@ static int emit_file_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
          sp_poly_arg_str_chk and raised "no implicit conversion of Integer
          into String" for the flag word CRuby accepts (#4596). */
       fo.poly_mode = mnode >= 0 && !fo.int_mode && repr_of(c, mnode).kind == RK_BOXED;
-      if (block < 0) {
+      /* (File.new takes no block: one given is left unused) */
+      if (block < 0 || is_new_name(name)) {
         emit_file_open_enc(c, &fo, b);
         return 1;
       }
@@ -1452,6 +1453,25 @@ static int emit_time_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
           buf_printf(b, "sp_time_at_num(_t%d); })", tv);
           return 1;
         }
+        /* Time.at(sec, n, unit, in: zone): every argument runs, in order, and
+           then, as CRuby has it, the unit is checked, the seconds and the
+           count convert, and the zone is read */
+        if (at_kh >= 0 && at_pos == 3 && struct_kwarg_value(c, at_kh, "in") >= 0) {
+          int av[4] = { argv[0], argv[1], argv[2], struct_kwarg_value(c, at_kh, "in") }, t[4];
+          int ts = ++g_tmp, tm = ++g_tmp;
+          const char *num = c->uses_time_conv ? "sp_time_num_v" : "";
+          buf_puts(b, "({ ");
+          for (int i = 0; i < 4; i++) {
+            t[i] = ++g_tmp;
+            buf_printf(b, "sp_RbVal _t%d = ", t[i]); emit_boxed(c, av[i], b);
+            buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t[i]);
+          }
+          buf_printf(b, "int64_t _t%d = sp_time_unit_nsec(_t%d); SP_TIME_TMP(_t%d) = sp_time_at_num(%s(_t%d)); ",
+                     tm, t[2], ts, num, t[0]);
+          buf_printf(b, "_t%d = sp_time_add_sub_unit(_t%d, %s(_t%d), 1000000000LL / _t%d); sp_time_in_zone_v(_t%d, _t%d, 0); })",
+                     ts, ts, num, t[1], tm, ts, t[3]);
+          return 1;
+        }
         /* Time.at(sec, in: "+HH:MM") / Time.at(..., in: zone): build the time
            from the positional arguments, then re-read it in the zone the keyword
            names -- a name, an Integer offset or an offset string (#2681, #3696, #3698). */
@@ -1574,9 +1594,19 @@ int emit_call_file_dir_time_arms(Compiler *c, int id, Buf *b, const NodeTable *n
      would go unrun. One the method the program called ignores (Dir[]) is converted ahead of the call, as CRuby
      converts it after the arguments, where they run nothing) */
   int blk = nt_ref(nt, id, "block");
+  /* (a `&` argument leaves the count to the callee, emit_builtin_arity_guard: with no path it is the plain call's
+     ArgumentError) */
+  if (rcore == CORE_FILE && argc == 0 && is_new_name(name) && blk >= 0) {
+    Buf pb = {0};
+    emit_ignored_block_arg(c, id, &pb);
+    emit_wrong_count(c, id, "1..3", 0, 0, pb.p, b);
+    free(pb.p);
+    return 1;
+  }
   if ((rcore == CORE_FILE || rcore == CORE_DIR) && blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode) {
     Buf pb = {0}, ab = {0};
-    int ign = builtin_cmethod_block_use(core_class_name(rcore), cplan_call_name(nt, id), NULL, NULL) == BU_IGNORES;
+    int use = builtin_cmethod_block_use(core_class_name(rcore), cplan_call_name(nt, id), NULL, NULL);
+    int ign = use == BU_IGNORES || use == BU_IGNORES_WARNS;
     if (!ign ? builtin_cmethod_block_use(core_class_name(rcore), name, NULL, NULL) == BU_RUNS : !emit_ignored_block_arg(c, id, &pb))
       unsupported_feature(c, id, "a File or Dir class method given a `&` argument that is not a Proc, a Method or "
                                  "nil, or one Dir[] ignores after arguments that act");

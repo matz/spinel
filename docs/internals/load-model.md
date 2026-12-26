@@ -986,8 +986,9 @@ its list reads the cells of its chain's versions (`presence_module_cells`), also
 not have run there, whatever the late bit (`elab_history_first_unsure`). A
 list is not answered by `respond_to_missing?`, so it reads the cells in a
 program that defines it. The readers that still answer from the final
-tables are a list on a receiver that is neither a
-constant nor an object (a module value in a variable), and a `respond_to?` or `method_defined?` of a
+tables are a list of a class the run gives with a flag only the run knows (`k.instance_methods(false)` and
+`k.instance_methods` read, in the arm of each class the value may be, that class's cells: `list_own_class_value`,
+`reader_name_classes`), and a `respond_to?` or `method_defined?` of a
 program that defines `respond_to_missing?`, whose answers a body's
 version a reader names keeps from the start on either side (`lr_late_asked`:
 the instance side's presence readers; on the class side the table readers that

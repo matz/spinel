@@ -10284,10 +10284,11 @@ static void pres_ask_one(Compiler *c, int id, const char *nm, int k, unsigned fl
   if (!(flags & CT_CMETHOD)) { if (!a->rtm || !respond_to_missing_answers(c, a->id, k)) a->fn(c, a->id, nm, k, 0, a->arg); }
   else if (a->cside && cplan_presence_asks(c, a->id, k, nm)) a->fn(c, a->id, nm, k, CT_CMETHOD, a->arg);
 }
-/* Does list id, of a class's own instance methods on a constant (list_cells_shape 2), read the version cells of
+/* Does list id, of a class's own instance methods on a constant (list_cells_shape 2) or a class value, read the version cells of
    class cls's names: the class its receiver names, one of the program's or a builtin it reopens? The keep
    (presence_asks) and the read (cplan_list_cells) ask this alike */
 static int list_own_reads_cells(Compiler *c, int id, int cls) {
+  if (id >= 0 && cls >= 0 && list_own_class_value(c->nt, id)) return comp_class_may_be_value(c, cls);
   if (id < 0 || cls < 0 || list_cells_shape(c, id) != 2) return 0;
   int base = list_recv_static_ci(c, id), nd = 0;
   if (base >= 0) return cls == base;
@@ -10558,7 +10559,7 @@ static void reader_name_filter(Compiler *c, int id, const char *nm, int k, unsig
 /* The classes reader id, which names no one method (a chain's list, list_chain_shape, or a respond_to? of a name
    only the run knows), may ask name qm of, each handed to fn as a literal respond_to?'s are: a list of an
    object's methods (`x.methods`) or the respond_to?, the classes its receiver may hold; a list of a class's
-   instance methods, the class its receiver names or `x.class`'s instances */
+   instance methods, the class its receiver names, `x.class`'s instances or the classes the value may be */
 static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn fn, void *arg) {
   const NodeTable *nt = c->nt;
   int r = nt_ref(nt, id, "receiver");
@@ -10581,7 +10582,14 @@ static void reader_name_classes(Compiler *c, int id, const char *qm, CtClassFn f
     }
     ct_version_instance_classes(c, id, qm, pres_ask_one, &a);
   }
-  else if (!class_receiver_instances(c, id, r, qm, reader_name_filter, &f) && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) {
+  else if (class_receiver_instances(c, id, r, qm, reader_name_filter, &f)) return;
+  else if (r >= 0 && nt_kind(nt, r) != NK_SelfNode) {   /* (a class the run gives: each class with versions of the name that a value may be) */
+    int na = 0;
+    const struct VerActiveCls *ac = ver_reader_active(c, qm, &na);
+    for (int i = 0; i < na; i++)
+      if (comp_class_may_be_value(c, ac[i].cls)) reader_name_filter(c, id, qm, ac[i].cls, 0, &f);
+  }
+  else {
     const Scope *cm;
     int ci = cplan_self_list_class(c, id, r, ln, &cm);
     if (ci >= 0 && !(cplan_self_list_form(c, cm) & (CSL_DYN | CSL_SPLICE))) reader_name_filter(c, id, qm, ci, 0, &f);   /* (the one class: no walk of the program's) */
@@ -10759,6 +10767,13 @@ static void presence_asks(Compiler *c, int id, CtClassFn fn, void *arg) {
     for (int i = -1; cm >= 0 && i < nd; i++) {
       la.cls = i < 0 ? cm : ds[i];
       cplan_list_candidates(c, la.cls, CT_OWN, pres_list_one, &la);
+    }
+    return;
+  }
+  if (list_own_class_value(nt, id)) {
+    for (int k = 0; k < c->nclasses; k++) {
+      PresListAsk la = { c, id, k, fn, arg };
+      if (comp_class_may_be_value(c, k)) cplan_list_candidates(c, k, CT_OWN, pres_list_one, &la);
     }
     return;
   }

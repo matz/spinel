@@ -183,6 +183,16 @@ module FxKernel
   end
   Dot = Data.define(:x, :y)
 
+  # a Struct that holds itself
+  Ring = Struct.new(:v, :nxt)
+
+  #: (untyped) -> Ring
+  def self.record_ring(v)
+    r = Ring.new(v, nil)
+    r.nxt = r
+    r
+  end
+
   #: () -> Box
   def self.record_box = Box.new(3, "b")
 

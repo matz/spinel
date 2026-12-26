@@ -11919,11 +11919,31 @@ static void emit_struct_direct_member_read(Compiler *c, int id, ClassInfo *owner
 }
 
 /* Open a statement expression that evaluates `recv` for effect and each of
-   `argv[0..argc-1]` boxed for effect ahead of raising a runtime error. */
+   `argv[0..argc-1]` boxed for effect in source order (holding any prelude
+   statements such as splat lowering inside the block) ahead of raising. */
 static void emit_struct_raise_open(Compiler *c, int recv, int argc, const int *argv, Buf *b) {
-  buf_puts(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
+  buf_puts(b, "({ ");
+  Buf *sv = g_pre;
+  Buf pre = {0}, val = {0};
+  g_pre = &pre;
+  emit_expr_for_effect(c, recv, &val);
+  g_pre = sv;
+  buf_drain_to(&pre, b);
+  buf_printf(b, "(void)(%s); ", val.len ? val.p : "0");
+  free(val.p);
   for (int a = 0; a < argc; a++) {
-    buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
+    Buf ap = {0}, av = {0};
+    g_pre = &ap;
+    if (nt_kind(c->nt, argv[a]) == NK_KeywordHashNode) {
+      int tk = emit_merged_keyword_hash(c, argv[a]);
+      buf_printf(&av, "_t%d", tk);
+    } else {
+      emit_boxed(c, argv[a], &av);
+    }
+    g_pre = sv;
+    buf_drain_to(&ap, b);
+    buf_printf(b, "(void)(%s); ", av.len ? av.p : "0");
+    free(av.p);
   }
 }
 
@@ -12027,9 +12047,11 @@ static void emit_struct_values_at(Compiler *c, ClassInfo *sc, int recv,
       for (long long ix = lo4; ix <= hi4; ix++) {
         if (ix < 0) continue;
         if (ix >= sc->nmembers) { buf_printf(b4, " sp_PolyArray_push(_t%d, sp_box_nil());", to4); continue; }
-        char fb4[300]; snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
+        char pfx4[40], fb4[300];
+        snprintf(pfx4, sizeof pfx4, "_t%d->", tv4);
+        snprintf(fb4, sizeof fb4, "_t%d->iv_%s", tv4, iv_c(sc->ivars[(int)ix] + 1));
         buf_printf(b4, " sp_PolyArray_push(_t%d, ", to4);
-        emit_boxed_repr(c, repr_storage(c, sc->ivar_types[(int)ix]), fb4, b4);
+        emit_member_boxed_text(c, sc, (int)ix, pfx4, fb4, b4);
         buf_puts(b4, ");");
       }
     }
@@ -12310,7 +12332,7 @@ static int emit_struct_access_errors(Compiler *c, int id, ClassInfo *sc, const c
   /* Data defines neither #dig (#3919) nor #[] / #[]=. */
   if (sp_streq(name, "dig") && sc->is_data) {
     const char *dgv = default_value_from_compiler(c, rty);
-    emit_struct_raise_open(c, recv, 0, NULL, b);
+    emit_struct_raise_open(c, recv, argc, argv, b);
     buf_printf(b, "sp_raise_nomethod(sp_nomethod_msg(\"dig\", sp_box_obj((void *)0, %d))); %s; })",
                ty_object_class(rt), dgv ? dgv : "0");
     return 1;

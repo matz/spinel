@@ -5977,7 +5977,20 @@ static int emit_dynamic_send(Compiler *c, int id, Buf *b) {
       free(rv.p);
     }
     int was_seen = nseen;
-    emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, b);
+    if (kind == CP_SEND_CAPTURE_CALL && recv >= 0) {
+      /* (a `method(name).call`: a builtin arm's receiver that does not answer the name raises the capture's
+         NameError, as the default does, where the arm's own test raised NoMethodError) */
+      Buf ab = {0, 0, 0};
+      emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, &ab);
+      static const char from[] = "sp_raise_nomethod(sp_nomethod_msg(", to[] = "sp_raise_method_name_error(sp_nomethod_class_msg(";
+      for (const char *q = ab.p ? ab.p : "", *h; *q; q = h + sizeof from - 1) {
+        h = strstr(q, from);
+        if (!h) { buf_puts(b, q); break; }
+        buf_printf(b, "%.*s%s", (int)(h - q), q, to);
+      }
+      free(ab.p);
+    }
+    else emit_dynamic_send_arm(c, arms[k], t, mo, seen, &nseen, only.p ? only.p : miss, b);
     if (miss && nseen > was_seen) miss_used = 1;
     if ((miss || only.p) && nseen > was_seen) dflt_label = 1;
     free(only.p);

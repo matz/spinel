@@ -12939,12 +12939,11 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     int f = p->have_arity && p->sym_arity >= 0 ? p->sym_arity : reader_id ? 0 : BAM_VARIADIC;
     nfwd = nfwd == -1 || nfwd == f ? f : BAM_VARIADIC;
   }
-  int own_size = p->imcap || nt_int(nt, id, "dyn_of", -1) < 0;
   if (p->passed && p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv)
     nfwd = BAM_VARIADIC;
-  else if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv && !p->passed && p->sites == -1 && own_size)
+  else if (p->binop && sp_streq(sym, "[]") && !p->poly_self && p->slice_recv && !p->passed && p->sites == -1)
     nfwd = BAM_VARIADIC;
-  if (p->poly_self && !p->binop && !p->passed && p->sites == -1 && own_size) {
+  if (p->poly_self && !p->binop && !p->passed && p->sites == -1) {
     nfwd = BAM_VARIADIC;
     for (int s2 = 0; s2 < c->nscopes && !p->sites_kw; s2++) {
       const Scope *ks = &c->scopes[s2];
@@ -12955,7 +12954,7 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
       const char *krn = ks->kwrest_idx >= 0 ? ks->pnames[ks->kwrest_idx] : NULL;
       if (kkn > 0 || (krn && strncmp(krn, "__", 2) != 0)) p->sites_kw = 1;
     }
-  } else if (!p->poly_self && !p->binop && !p->passed && p->sites == -1 && p->have_arity && p->sym_arity != 0 && own_size)
+  } else if (!p->poly_self && !p->binop && !p->passed && p->sites == -1 && p->have_arity && p->sym_arity != 0)
     nfwd = p->sym_arity > 0 ? p->sym_arity : BAM_VARIADIC;
   if (p->reopen_scope >= 0 && p->reopen_scope < c->nscopes && !p->binop) {
     const Scope *rs = &c->scopes[p->reopen_scope];

@@ -29288,9 +29288,6 @@ static void lr_feat_param_span(const NodeTable *nt, int node, const char *param,
   int ch;
   for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); ) lr_feat_param_span(nt, ch, param, first_w, last_s);
 }
-/* Does the hook write its parameter only after every super it has (`super; base = x if c; base.class_eval(..)`)?
-   The supers then mix in where the parameter is still the includer, and what follows reads the local the splice
-   makes of it (incl_subst), as an included hook's body does. */
 /* Does a write of the parameter run ahead of a super in node, in the order Ruby runs them? A write's value and a
    super's arguments run before the write and the super themselves: `base = super` writes after its super, and
    `super(base = x)` before it. (wrote kept across the walk; a loop is read once) */
@@ -29306,6 +29303,9 @@ static int lr_feat_write_runs_before_super(const NodeTable *nt, int node, const 
       sp_streq(nt_str(nt, node, "name"), param) && !lr_feat_self_write(nt, node, param)) *wrote = 1;
   return 0;
 }
+/* Does the hook write its parameter only after every super it has (`super; base = x if c; base.class_eval(..)`)?
+   The supers then mix in where the parameter is still the includer, and what follows reads the local the splice
+   makes of it (incl_subst), as an included hook's body does. */
 static int lr_feat_writes_after_supers(const NodeTable *nt, int hb, const char *param) {
   /* (in the order Ruby runs them: `super(base = x)` writes ahead of its super) */
   int wrote = 0;

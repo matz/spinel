@@ -26177,6 +26177,8 @@ static void emit_regex_section(Compiler *c, Buf *b) {
     emit_c_escaped_n(b, g_re.src[i], slen);
     buf_printf(b, "\", %d, %d); }\n", (int)slen, g_re.flg[i]);
   }
+  for (int i = 0; i < g_re.once_count; i++)
+    buf_printf(b, "static mrb_regexp_pattern *sp_re_once_%d = NULL;\n", g_re.once_nid[i]);
   /* sp_tu_init wires the hooks below. When none apply (a trivial program uses
      no symbols, regex, class machinery, or heap globals) neither the function
      nor its main() call is emitted, so the symbol/regex runtime it would pin
@@ -35095,6 +35097,7 @@ static void reset_program_emission(void) {
   dnew_share_reset();
   for (int i = 0; i < g_re.count; i++) { free(g_re.name[i]); free(g_re.call[i]); }
   g_re.count = 0;
+  g_re.once_count = 0;
 }
 
 static void emit_program_defines(Compiler *c, Buf *b, ProgramHeader *header) {

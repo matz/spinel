@@ -309,6 +309,7 @@ int boxed_operand_allocates_beside(Compiler *c, int v);
 int string_slot_read(Compiler *c, int v);
 int sb_shadowed_reader(const Compiler *c, int node);
 int sb_shim_args_first(Compiler *c, int id, Buf *pre, int indent);
+int str_bang_args_staged(Compiler *c, int id);
 int str_bang_args_then_freeze(Compiler *c, int id, int tsb, int nil_due, Buf *pre, int indent);
 int strbuf_recv_handle_due(Compiler *c, int id, int recv, int *nil_due, Buf *out);
 int str_mut_var_recv(Compiler *c, int recv);
@@ -902,6 +903,10 @@ int scalar_op_over_numbers(Compiler *c, int id);   /* ...of Integers and Floats 
 int scalar_op_runs_no_code(Compiler *c, int id);   /* ...whose operands run no code of the program's */
 int scalar_op_may_raise(Compiler *c, int id);   /* ...that can raise (a zero divisor, an Integer power, a nil operand) */
 int operand_op_may_raise(Compiler *c, int id);   /* a subtree holding one (`f(1 / n)`, `[x % 0.0]`) */
+int sub_operand_may_raise(Compiler *c, int id);   /* ...as an argument of sub or gsub */
+/* The arguments of a sub or gsub a nil receiver runs before it raises, those that may raise among them */
+extern const int *g_nil_sub_argv;
+extern int g_nil_sub_argc;
 /* The operands a value runs before the call in it that finds no method
    where it runs (cplan_missing), each a whole subtree its caller runs for
    its effect; a growable list. */
@@ -1213,8 +1218,12 @@ const char *codegen_out_path(const char *path, char *buf, size_t sz);
 
 /* Static regex-literal table: each distinct (source, flags) pair compiles
    lazily on first use via a per-literal getter (`g_re.name[i]`), called at
-   use sites as `re_pat_name(i)`. */
-typedef struct { char **src; int *flg; char **name; char **call; int count, cap; } CgRegexTable;
+   use sites as `re_pat_name(i)`. `once_nid` lists each `/.../o` node whose
+   interpolated pattern shares one TU-scope cache slot (`sp_re_once_<nid>`). */
+typedef struct {
+  char **src; int *flg; char **name; char **call; int count, cap;
+  int *once_nid; int once_count, once_cap;
+} CgRegexTable;
 extern CgRegexTable g_re;
 
 

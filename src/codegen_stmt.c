@@ -2120,21 +2120,30 @@ void emit_route_recv_root(Compiler *c, int hr, int t, int argc, const int *argv,
 /* CRuby runs a call's arguments before a nil receiver raises: those that
    run code, for the nil branch of mutator `id`'s receiver read, which raises
    ahead of the arm that reads them. An interpolated pattern has run already,
-   in the prelude, where its Regexp is built. One nil branch does not open
-   another, so nested mutators do not emit their operands twice a level. */
+   in the prelude, where its Regexp is built, except for non-block gsub!
+   which stages its arguments ahead of its frozen check. One nil branch does
+   not open another, so nested mutators do not emit their operands twice a
+   level. */
 static void emit_nil_recv_operands(Compiler *c, int id, Buf *b) {
   static int inside;
   /* (a case mapping's options guard ran them ahead of this read) */
   if (inside || g_case_opts_node == id) return;
   int argc = 0, runs = 0;
   const int *argv = nt_call_args(c->nt, id, &argc);
-  if (argc > 0 && nt_kind(c->nt, argv[0]) == NK_InterpolatedRegularExpressionNode) argv++, argc--;
-  for (int i = 0; i < argc; i++) runs = runs || order_runs_code(c, argv[i]);
+  const char *name = nt_str(c->nt, id, "name");
+  if (argc > 0 && nt_kind(c->nt, argv[0]) == NK_InterpolatedRegularExpressionNode &&
+      !(name && sp_streq(name, "gsub!") && nt_ref(c->nt, id, "block") < 0 && repr_as_ty(c, id) != TY_ENUMERATOR))
+    argv++, argc--;
+  int sub = name && (sp_streq(name, "sub") || sp_streq(name, "gsub") || sp_streq(name, "sub!") || sp_streq(name, "gsub!"));
+  for (int i = 0; i < argc; i++) runs = runs || order_runs_code(c, argv[i]) || (sub && sub_operand_may_raise(c, argv[i]));
   if (!runs) return;
   int mark = g_argov.n;
   CgPre sv = cg_pre_enter(b, g_indent);
   inside = 1;
+  g_nil_sub_argv = argv;
+  g_nil_sub_argc = sub ? argc : 0;
   emit_args_run(c, argv, argc);
+  g_nil_sub_argc = 0;
   inside = 0;
   cg_pre_leave(sv);
   view_unbind(mark);
@@ -27383,10 +27392,18 @@ static int str_mutate_append_bang_arms(Compiler *c, int id, Buf *b, int indent, 
          delete! leaves it the receiver's) */
       int enc = (ty_str_typed_bang_flags(name) & PF_ENC) != 0;
       buf_printf(b, "{ sp_String *_t%d = %s; ", tbA, srefA.p);
+      if (str_bang_args_staged(c, id)) buf_printf(b, "SP_GC_ROOT(_t%d); ", tbA);
       int mark = str_bang_args_then_freeze(c, id, tbA, !recv_never_nil(c, recv), b, indent);
       free(srefA.p);
+      int recv_mark = g_argov.n;
+      int bind_recv = mark >= 0 && g_argov.n < MAX_ARG_OVERRIDE;
+      if (bind_recv) {
+        ran_first_bind_read(recv, tbA);
+        transform.nil_tested = 1;
+      }
       Buf tx = {0};
       emit_str_bang_transform(c, id, name, &transform, mark, b, indent, &tx);
+      if (bind_recv) view_unbind(recv_mark);
       if (mark >= 0) view_unbind(mark);
       buf_printf(b, "sp_String_set_bin%s(_t%d, %s", enc ? "_enc" : "", tbA, tx.p ? tx.p : "");
       free(tx.p);

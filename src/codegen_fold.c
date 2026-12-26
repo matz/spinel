@@ -11604,6 +11604,8 @@ static void emit_splat_copy(Compiler *c, int x, int start) {
   view_mark_copied(x, start);
 }
 /* rebound: 1 where a later argument may change what v reads, 2 where v may raise */
+const int *g_nil_sub_argv;
+int g_nil_sub_argc;
 static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
   const NodeTable *nt = c->nt;
   int x = nt_kind(nt, v) == NK_SplatNode ? nt_ref(nt, v, "expression") : v;
@@ -11624,6 +11626,7 @@ static void emit_arg_first(Compiler *c, int v, int rebound, Buf *b) {
     return;
   }
   int effect = subtree_has_side_effect(c, x);
+  for (int i = 0; !effect && i < g_nil_sub_argc; i++) effect = g_nil_sub_argv[i] == v && sub_operand_may_raise(c, x);
   if (!effect && !rebound) return;
   TyKind at = repr_as_ty(c, x);
   if (ty_is_object(at) || c_type_name(at)) {

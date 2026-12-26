@@ -90,3 +90,5 @@ class OwnDetect < Array; def each; super; end; def detect(x = :default); x; end;
 p OwnDetect[1].detect(nil)
 tc = []; l.cycle(1) { |x| tc << x }
 p l.take_while { |x| x < 3 }, l.drop_while { |x| x < 2 }, tc
+# minmax with a block goes on to Enumerable's, which walks the subclass's each
+p l.minmax { |a, b| b <=> a }

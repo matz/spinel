@@ -45457,7 +45457,9 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
            comp_enum_answers_first(c, id, ci, qn);
       /* (a Hash or Array subclass with its own #each walks that #each only for a name the builtin has from
          Enumerable: one Hash or Array defines itself walks the elements) */
-      if (ok && an_builtin_sub_own_each(c, ci, qn)) enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1));
+      /* (Array#minmax with a block hands the call to Enumerable's: that one walks the subclass's #each) */
+      if (ok && an_builtin_sub_own_each(c, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
+        enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1));
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */
       if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&

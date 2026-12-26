@@ -4332,6 +4332,26 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_and.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_and.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_and.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_and.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_begin.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_if_else.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_if_else.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_in_masgn.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_in_masgn.rb:14: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [default] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
+== test/reject/mixin_feature_hook_assigns_param_with_super.rb [promote] rc=1
+spinel: test/reject/mixin_feature_hook_assigns_param_with_super.rb:13: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_def_under_condition.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_def_under_condition.rb:10: an append_features or prepend_features hook that defines a method, for a mixin under a condition only the run time decides: the method would be there whether the mixin ran or not
 == test/reject/mixin_feature_hook_def_under_condition.rb [promote] rc=1

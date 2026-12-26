@@ -4490,6 +4490,15 @@ int comp_arysub_call(Compiler *c, int id, TyKind rt, TyKind *kind) {
   const char *n = nt_str(c->nt, id, "name");
   /* (is_a?, kind_of? and instance_of? ask the instance's own class) */
   if (!n || is_kind_query(n)) return 0;
+  /* (class and the instance variables ask about the instance itself, not
+     its embedded value: they answer as the subclass instance it is, even
+     where the call is the builtin's own -- a Method wrapper's body, or a
+     super into it -- so they take no Array view, as a direct call of the
+     name does not) */
+  if (is_class_query(n) || sp_streq(n, "instance_variable_get") || sp_streq(n, "instance_variable_set") ||
+      sp_streq(n, "instance_variable_defined?") || sp_streq(n, "instance_variables") ||
+      sp_streq(n, "remove_instance_variable"))
+    return 0;
   MtabMark mt_was = mtab_push_in(c, id);   /* (what the call's name asks of the subclass's chain is the call's) */
   /* (the identity a dispatch over a splat leaves, nt_set_itself_call, is no builtin method: its value is the instance) */
   /* (nor is a super into dup or clone of an Array or Hash subclass the embedded value's: the copy is of the class) */

@@ -3744,6 +3744,12 @@ static BsuperPath cplan_super_path(Compiler *c, int id, const Scope *s, const Sc
       (sp_streq(uname, "dup") || sp_streq(uname, "clone")) && cplan_super_argc(c, id, s) == 0 &&
       cplan_object_args_spelled(c, id, s, uname, bowner))
     return BSP_OBJECT;
+  /* a builtin subclass's class: Kernel's answers the instance's own class,
+     not the builtin's, so the call on self (builtin_only) is the super's,
+     not the Array path's view of the embedded value */
+  if (!self && !st->is_prepend_copy && comp_ary_root(c, st->class_id) >= 0 && is_class_query(uname) &&
+      cplan_super_argc(c, id, s) == 0 && cplan_object_args_spelled(c, id, s, uname, bowner))
+    return BSP_OBJECT;
   /* an exception class's method over Exception's own, a reopened builtin exception's too: the call on self, where
      no other reopening of a builtin exception has one of the name (BSUP_EXC_REOPEN); a reopened Exception's super
      is into Object, but for an alias's forwarder, whose super is the method it took (comp_scope_super_user_name) */

@@ -6465,7 +6465,8 @@ static int emit_recv_class_value(Compiler *c, int id, Buf *b, const NodeTable *n
     return 1;
   }
   TyKind rt0 = comp_recv_type(c, recv);  /* empty-literal receivers coerce */
-  if (!(ty_is_object(rt0) && ty_object_class(rt0) < c->nclasses && call_answers(c, id, ty_object_class(rt0), "class", 0, NULL))) {
+  if (!(ty_is_object(rt0) && ty_object_class(rt0) < c->nclasses && !cplan_builtin_call(c, id) &&
+        call_answers(c, id, ty_object_class(rt0), "class", 0, NULL))) {
     TyKind rt = rt0;
     /* When emitting a scope transplanted from a builtin-reopen class (Object/Array/
        Numeric), self is sp_RbVal even if the nscope-based type says otherwise.

@@ -56338,21 +56338,27 @@ int desugar_own_methods_list_at(Compiler *c, LowerCtx *lc, int id) {
    the call LW_SOCKET_OPEN reads (it runs again after this). And a method list or a method_defined? on any receiver
    (`K.public_send(:instance_methods)`, `x.send(:methods)`): the load record reads which of them the program holds, and
    where each runs, from the calls themselves, so one retargeted after it answered as of the load's end. Not where the
-   program defines a method of the send's name, nor a send or __send__ of a list's it defines or names in a word that
-   may make it private, which only the send reaches (`class Object; private :methods; end`). */
-static int may_name_private(const NodeTable *nt, const char *mn) {
+   program defines either name, or names one in a word that may define it or make it private (`alias send mine`,
+   `class Object; private :methods; end`): the later pass, which knows the receiver, answers those. */
+static int method_word_names(const NodeTable *nt, const char *mn) {
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    const char *nw = nt_str(nt, nt_ref(nt, a, "new_name"), "value");
+    if (!nw || sp_streq(nw, mn)) return 1;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, q) {
     const char *w = nt_str(nt, q, "name");
-    if (!w || !(sp_streq(w, "private") || sp_streq(w, "protected") || sp_streq(w, "private_class_method") ||
+    if (!w) continue;
+    int sent = is_send_family(w);   /* (`send(:alias_method, :send, :mine)`: what follows the sent name) */
+    if (!sent && !is_attr_name(w) && !(sp_streq(w, "private") || sp_streq(w, "protected") || sp_streq(w, "private_class_method") ||
                 sp_streq(w, "module_function") || sp_streq(w, "define_method") || sp_streq(w, "define_singleton_method") ||
                 sp_streq(w, "alias_method"))) continue;
     int n, en;
     const int *av = nt_call_args(nt, q, &n);
-    for (int i = 0; i < n; i++) {
+    for (int i = sent; i < n; i++) {
       const int *ev = nt_kind(nt, av[i]) == NK_ArrayNode ? nt_arr(nt, av[i], "elements", &en) : (en = 1, av + i);
       for (int j = 0; j < en; j++) {
         const char *lit = vis_arg_name(nt, ev[j]);
-        if (lit ? sp_streq(lit, mn) : nt_kind(nt, ev[j]) != NK_DefNode) return 1;
+        if (lit ? sp_streq(lit, mn) : !sent && i == 0 && nt_kind(nt, ev[j]) != NK_DefNode) return 1;
       }
     }
   }
@@ -56361,12 +56367,11 @@ static int may_name_private(const NodeTable *nt, const char *mn) {
 static int send_method_list(const NodeTable *nt, int id, const char *mn) {
   if (!is_method_list(mn) && !is_method_defined_query(mn)) return 0;
   const char *sn = nt_str(nt, id, "name");
-  int pub = sp_streq(sn, "public_send");
   NT_FOREACH_KIND(nt, NK_DefNode, d) {
     const char *dn = nt_str(nt, d, "name");
-    if (sp_streq(dn, sn) || (!pub && sp_streq(dn, mn))) return 0;
+    if (sp_streq(dn, sn) || sp_streq(dn, mn)) return 0;
   }
-  return pub || !may_name_private(nt, mn);
+  return !method_word_names(nt, sn) && !method_word_names(nt, mn);
 }
 int desugar_send_class_makers_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *ntm = c->nt;

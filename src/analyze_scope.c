@@ -16217,6 +16217,19 @@ static int cm_call_on_self(const NodeTable *nt, int id) {
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
 }
 
+/* Does call id take a method of the class method's own self as an object, by
+   its name (`method(:tag)`)? What the object runs is found from the calling
+   class, as a bare call of the name is, so the questions below read it as one.
+   cls: the class asked for, whose own def of `method` is none. */
+static int cm_call_takes_method(Compiler *c, int id, int cls) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || !(sp_streq(nm, "method") || sp_streq(nm, "public_method") || sp_streq(nm, "singleton_method"))) return 0;
+  int an = 0;
+  (void)nt_call_args(nt, id, &an);
+  return an == 1 && cm_call_on_self(nt, id) && call_target(c, id, cls, nm, CT_CMETHOD, NULL) < 0;
+}
+
 /* Does the inherited cls method `mi` (defined on def_cls), run as a class method
    of `ci`, reach a bare cmethod call that resolves to a DIFFERENT method for ci
    -- directly, or TRANSITIVELY through a non-overriding intermediate cmethod?
@@ -16348,11 +16361,14 @@ static int cmethod_reaches_override_walk1(Compiler *c, int mi, int ci, int def_c
     const char *nm = nt_str(nt, id, "name");
     if (!nm || sp_streq(nm, "new")) continue;          /* direct `new` is the caller's has_new path */
     /* a send on self calls the method its name names: a literal one's like a bare call of it, and a computed
-       one's may be any class method ci or a class between it and def_cls defines of its own */
-    if (is_send_family(nm)) {
+       one's may be any class method ci or a class between it and def_cls defines of its own. So does a method
+       taken as an object. */
+    int taken = cm_call_takes_method(c, id, def_cls);
+    if (taken || is_send_family(nm)) {
       int an = 0; const int *av = nt_call_args(nt, id, &an);
       NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
-      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") : NULL;
+      const char *lit = ak == NK_SymbolNode ? nt_str(nt, av[0], "value") :
+                        taken && ak == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
       if (an > 0 && !lit) {
         for (int k = ci, hops = 0; k >= 0 && k < c->nclasses && k != def_cls && hops < 64; k = c->classes[k].parent, hops++)
           for (int s = 1; s < c->nscopes; s++)
@@ -16499,6 +16515,7 @@ static int cmethod_calls_specialized_sibling(Compiler *c, int mi, int ci, int de
     if (nt_kind(nt, id) != NK_CallNode) continue;
     if (!cm_call_on_self(nt, id)) continue;
     const char *nm = nt_str(nt, id, "name");
+    if (cm_call_takes_method(c, id, def_cls)) nm = method_sym_arg(c, id);
     if (!nm || sp_streq(nm, "new")) continue;
     MethodLookup ml = { .def_class = -1 };
     int smi = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml);
@@ -16847,11 +16864,15 @@ static int cls_call_computed_send(Compiler *c, int id) {
 /* The next name call id may run as a class method of cls, from *it = 0:
    the call's own name (cls_call_name; with raw, the name as written, which
    is `send` for `send(:m)`, a method of the program's own when it defines
-   one), then for a computed send the name of each class method of cls and
-   its ancestors. NULL past the last. */
+   one, but the method's own for `method(:m)`), then for a computed send the
+   name of each class method of cls and its ancestors, and with raw for a
+   `method(name)` too. NULL past the last. */
 static const char *cm_call_next_name(Compiler *c, int id, int cls, int *it, int raw) {
   const char *own = raw ? nt_str(c->nt, id, "name") : cls_call_name(c, id);
-  if (!cls_call_computed_send(c, id)) return (*it)++ == 0 ? own : NULL;
+  int taken = raw && cm_call_takes_method(c, id, cls);
+  const char *lit = taken ? method_sym_arg(c, id) : NULL;
+  if (lit) own = lit;
+  if (lit || (!taken && !cls_call_computed_send(c, id))) return (*it)++ == 0 ? own : NULL;
   if (raw && *it == 0) { *it = -1; return own; }
   while (++*it < c->nscopes) {
     const Scope *s = &c->scopes[*it];

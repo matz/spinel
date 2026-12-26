@@ -17772,15 +17772,30 @@ int ivar_value_slots(Compiler *c, int v, const char **ivn, IvarSlots *sl) {
    a call other than a store (`r.dup`, `r.map`) is no such read either, nor
    an argument of any call. */
 /* Does the call to a method of the program answer its argument `arg` back and do nothing else with it (`def
-   id(v) = v`): the parameter it binds is read once, as a value the method answers? */
-static int call_only_answers_arg(Compiler *c, int call, int arg) {
+   id(v) = v`): the parameter it binds is read once, as a value the method answers? One of a def that may not have
+   run is the method that picks the def (cond_dispatch): each arm that runs one does the same with the parameter
+   it passes on, and the other arm only raises. */
+static int call_only_answers_arg(Compiler *c, int call, int arg, int depth) {
   const NodeTable *nt = c->nt;
-  int mi = backprop_call_target(c, call);
+  int mi = depth > 4 ? -1 : backprop_call_target(c, call);
   if (mi < 0 || method_has_other_body(c, mi)) return 0;
   Scope *m = &c->scopes[mi];
   if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield) return 0;
   int lv[16], n = method_value_leaves_or_nil(c, mi, lv, 16), argc;
   const int *argv = nt_call_args(nt, call, &argc);
+  if (m->def_node >= 0 && nt_int(nt, m->def_node, "cond_raise_els", 0)) {
+    int k = 0;
+    while (k < m->nparams && call_param_arg(c, m, argv, argc, k) != arg) k++;
+    if (k == m->nparams) return 0;
+    for (int i = 0; i < n; i++) {
+      if (nt_kind(nt, lv[i]) != NK_CallNode) return 0;
+      if (nt_name_is(nt, lv[i], SYM_RAISE)) continue;
+      int an = 0, on = 0; const int *av = nt_call_args(nt, lv[i], &an);
+      for (int j = 0; j < an; j++) if (unassigned_param_read(c, m, av[j]) == k) on = call_only_answers_arg(c, lv[i], av[j], depth + 1);
+      if (!on) return 0;
+    }
+    return n > 0;
+  }
   for (int i = 0; i < n; i++) {
     int k = unassigned_param_read(c, m, lv[i]);
     if (k < 0 || call_param_arg(c, m, argv, argc, k) != arg) continue;
@@ -17846,7 +17861,7 @@ static int local_rows_escape_ex(Compiler *c, int r, int stores_only) {
     int an; const int *av = nt_call_args(nt, call, &an);
     for (int k = 0; k < an; k++)
       if (nt_kind(nt, av[k]) == NK_LocalVariableReadNode && comp_scope_of(c, av[k]) == sc &&
-          sp_streq(nt_str(nt, av[k], "name"), nm) && (!handed || call_only_answers_arg(c, call, av[k]))) nok++;
+          sp_streq(nt_str(nt, av[k], "name"), nm) && (!handed || call_only_answers_arg(c, call, av[k], 0))) nok++;
   }
   return nok < nread;
 }
@@ -21388,26 +21403,41 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   return ch | widen_boxed_call_tail(c, v, &bk, depth);
 }
 
-/* The arrays that are elements of what the call `r` to a method of the program answers (`id(s)[0] << 1` over
-   `def id(v) = v`): those of each value the method answers, a parameter it reads unassigned being this call's
-   argument for it, as widen_method_value_sources follows them. The literals of a value the call answers are no
-   container_literals of the call. */
-static int widen_call_value_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth) {
+/* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
+   answers, a parameter it reads unassigned being this call's argument for it, and a value that is itself such a call
+   being what that one answers (each arm of the method that picks the def that ran, `id(v)` over a def under an `if`).
+   Answers the new count, -1 for no such call. */
+static int call_answer_nodes(Compiler *c, int r, int *out, int n, int cap, int depth) {
   const NodeTable *nt = c->nt;
   r = nt_paren_single(nt, r);
   if (depth > 6 || r < 0 || nt_kind(nt, r) != NK_CallNode || nt_ref(nt, r, "block") >= 0 || cplan_builtin_call(c, r))
-    return 0;
+    return -1;
   int mi = backprop_call_target(c, r);
-  if (mi < 0) return 0;
+  if (mi < 0) return -1;
   Scope *m = &c->scopes[mi];
-  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return 0;
-  int lv[16], n = method_value_leaves_or_nil(c, mi, lv, 16), ch = 0;
+  if (m->ret_rbs_seeded || m->cs_synth || m->is_lowered_yield || method_has_other_body(c, mi)) return -1;
+  int lv[16], nl = method_value_leaves_or_nil(c, mi, lv, 16);
   int aargc; const int *aargv = nt_call_args(nt, r, &aargc);
-  for (int i = 0; i < n; i++) {
-    int pk = unassigned_param_read(c, m, lv[i]);
-    int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
-    ch |= widen_boxed_elem_sources_at(c, arg >= 0 ? arg : lv[i], ix, elem, depth + 1);
+  for (int i = 0; i < nl && n < cap; i++) {
+    int from = n, got = call_answer_nodes(c, lv[i], out, n, cap, depth + 1);
+    if (got >= 0) n = got;
+    else if (n < cap) out[n++] = lv[i];
+    for (int k = from; k < n; k++) {
+      int pk = unassigned_param_read(c, m, out[k]);
+      int arg = pk >= 0 ? call_param_arg(c, m, aargv, aargc, pk) : -1;
+      if (arg >= 0) out[k] = arg;
+    }
   }
+  return n;
+}
+/* The arrays that are elements of what the call `r` to a method of the program answers (`id(s)[0] << 1` over
+   `def id(v) = v`): those of each value it answers (call_answer_nodes), as widen_method_value_sources follows them.
+   The literals of a value the call answers are no container_literals of the call. */
+static int widen_call_value_elem_sources(Compiler *c, int r, int ix, TyKind elem, int depth) {
+  int src[32], ch = 0;
+  if (depth > 6) return 0;
+  int n = call_answer_nodes(c, r, src, 0, 32, 0);
+  for (int i = 0; i < n; i++) ch |= widen_boxed_elem_sources_at(c, src[i], ix, elem, depth + 1);
   return ch;
 }
 /* The arrays method mi answers at the call v (widen_boxed_array_sources_1).

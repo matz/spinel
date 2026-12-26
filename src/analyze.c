@@ -59100,6 +59100,7 @@ static void an_phase_desugar_register(Compiler *c) {
   AN_STEP_V("desugar_iter_block_vis_words", desugar_iter_block_vis_words(c));  /* class C; 1.times { private :m } -> a flag, then `private :m if flag` */
   AN_STEP_V("desugar_kernel_reopen", desugar_kernel_reopen(c));              /* module Kernel; def m -> a top-level def m */
   AN_STEP_V("desugar_top_public_object", desugar_top_public_object(c));      /* public self-reading / subclass-widened top-level def -> Object */
+  AN_STEP_V("desugar_object_new_block_ivars", desugar_object_new_block_ivars(c));   /* o = Object.new; o.instance_eval { @x } -> its table's @x */
   AN_STEP_V("desugar_ffi_library_functions", desugar_ffi_library_functions(c));   /* attach_function :f -> def self.f (the ffi gem) */
   AN_STEP_V("desugar_native_func_defs", desugar_native_func_defs(c));          /* native_func :f -> def self.f = Mod.f (a module value finds it) */
   /* extend Enumerable -> an instance-side twin each Enumerable call on the class goes to */

@@ -1569,7 +1569,9 @@ static int bare_object_reopen_takes_self(Compiler *c, int id, const char *nm, in
   Scope *sc = comp_scope_of(c, id);
   int body = (!sc || !sc->name) ? c->node_cbody[id] : -1, cls = sc ? sc->class_id : -1;
   if (body >= 0 && cbody_class_side_answers(c, id, body, nm)) return 0;
-  if (sc && sc->is_cmethod) return 0;
+  /* (main's own `def self.m`: self is main) */
+  if (sc && sc->is_cmethod && (cls < 0 || cls == c->toplevel_class)) cls = -1;
+  else if (sc && sc->is_cmethod) return 0;
   if (cls >= 0) {
     if (cls == obj || comp_class_is_module(c, &c->classes[cls])) return 0;
     if (call_target(c, id, cls, nm, 0, NULL) >= 0) return 0;
@@ -4165,7 +4167,8 @@ int desugar_kernel_reopen(Compiler *c) {
 typedef struct {
   const char *name;
   unsigned char has_def, reads_self, is_public, is_private, def_public, sub_public, late_public, seen_def, blocked, ie_called, captured,
-                cmethod_named, inst_named, late_called, foreign_called, self_via;
+                cmethod_named, inst_named, late_called, foreign_called, self_via,
+                uses_ivar, sent;
 } TpoEntry;
 
 /* The entries by name, each at the index it was added at (desugar_top_public_object's one list, cleared as it
@@ -4196,9 +4199,9 @@ static int tpo_find(const TpoEntry *arr, int n, const char *name) {
   return at < n ? at : -1;
 }
 
-/* Object's instance methods receive boxed `sp_RbVal self` rather than a
-   class struct or Toplevel's `civ_Toplevel_*` globals, so a top-level def
-   that directly accesses an ivar cannot be promoted into Object. */
+/* Does the subtree touch an instance variable of its own self? A def that does is Object's only where it may run on
+   another self than main (tpo_should_promote): there its `@x` is the reflective read and write that Object's
+   methods have, on main the top level's slot, which a def left at the top level reads as it is. */
 static int tpo_subtree_uses_ivar(const NodeTable *nt, int id) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
@@ -4505,7 +4508,7 @@ static void tpo_mark_self_stmts(const NodeTable *nt, int stmts, int in_top_body,
       if (ei >= 0 && !ents[ei].blocked) {
         if (tpo_subtree_uses_ivar(nt, nt_ref(nt, d, "body")) ||
             tpo_subtree_uses_ivar(nt, nt_ref(nt, d, "parameters")))
-          ents[ei].blocked = 1;
+          ents[ei].uses_ivar = ents[ei].reads_self = 1;
         else if (tpo_subtree_reads_self(nt, nt_ref(nt, d, "body"), ents, nent) ||
                  tpo_subtree_reads_self(nt, nt_ref(nt, d, "parameters"), ents, nent))
           ents[ei].reads_self = 1;
@@ -4597,6 +4600,8 @@ static int tpo_wrap_in_object(NodeTable *nt, int st, int bare_def, int sect) {
 static int tpo_should_promote(const TpoEntry *e) {
   if (!e || !e->has_def || e->blocked) return 0;
   if (builtin_object_method_known(e->name) || is_kernel_module_function(e->name)) return 0;
+  if (e->uses_ivar)
+    return e->captured || e->late_called || e->sent || (e->self_via && e->foreign_called);
   return (e->is_public && (e->reads_self || e->late_public)) ||
          (e->reads_self && (e->ie_called || e->captured)) ||
          (e->self_via && e->foreign_called) ||
@@ -4669,7 +4674,8 @@ static int tpo_call_foreign(const NodeTable *nt, const int *par, int id, const T
 static int tpo_strict_reads_self(const NodeTable *nt, int id, const ANameHash *class_names, int ie, const TpoEntry *ents, int nent) {
   if (id < 0) return 0;
   NodeKind k = nt_kind(nt, id);
-  if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_SelfNode || k == NK_SuperNode || k == NK_ForwardingSuperNode || nt_is_ivar_assign_kind(k) ||
+      k == NK_InstanceVariableReadNode || k == NK_InstanceVariableTargetNode) return 1;
   if (k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return 0;
   if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0) {
     static const char *const reports[] = {
@@ -4724,7 +4730,14 @@ static int tpo_optional_block_def(const NodeTable *nt, int d) {
   nt_arr(nt, p, "keywords", &nkw);
   return !nreq && (nopt || nkw || nt_ref(nt, p, "rest") >= 0 || nt_ref(nt, p, "keyword_rest") >= 0);
 }
-static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent) {
+/* The method call id runs: the one it names, or that a send, or a `method`, on it names by a literal */
+static const char *tpo_called_name(Compiler *c, int id) {
+  const char *nm = nt_str(c->nt, id, "name");
+  const char *sent = is_bound_method_maker(nm) ? method_sym_arg(c, id) : is_send_family(nm) ? call_sent_name(c->nt, id, NULL) : NULL;
+  return sent ? sent : nm;
+}
+static void tpo_mark_foreign_calls(Compiler *c, TpoEntry *ents, int nent) {
+  const NodeTable *nt = c->nt;
   const int *par = nt_parents((NodeTable *)nt);
   /* (self_via: the def reads its self for what it answers, tpo_strict_reads_self, or calls a def that does, which
      runs on the same self) */
@@ -4778,7 +4791,7 @@ static void tpo_mark_foreign_calls(const NodeTable *nt, TpoEntry *ents, int nent
     NT_FOREACH_KIND(nt, NK_CallNode, id) {
       int recv = nt_ref(nt, id, "receiver");
       if (recv >= 0 && nt_kind(nt, recv) != NK_SelfNode) continue;
-      int ei = tpo_find(ents, nent, nt_str(nt, id, "name"));
+      int ei = tpo_find(ents, nent, tpo_called_name(c, id));
       if (ei < 0 || ents[ei].foreign_called || !ents[ei].self_via) continue;
       if (tpo_call_foreign(nt, par, id, ents, nent)) { ents[ei].foreign_called = 1; more = 1; }
     }
@@ -4816,8 +4829,9 @@ static int tpo_file_has_main_sclass(const NodeTable *nt, int file, int root, uns
   return 0;
 }
 
-static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_body,
+static int tpo_rewrite_stmts(Compiler *c, int stmts, int *sect, int in_top_body,
                              const TpoEntry *ents, int nent) {
+  NodeTable *nt = (NodeTable *)c->nt;
   if (stmts < 0 || nt_kind(nt, stmts) != NK_StatementsNode) return 0;
   int bn = 0; const int *bb0 = nt_arr(nt, stmts, "body", &bn);
   if (!bb0 || bn == 0) return 0;
@@ -4830,6 +4844,7 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
     if (k == NK_DefNode && nt_ref(nt, st, "receiver") < 0 && !nt_int(nt, st, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, st, "name"));
       if (ei >= 0 && tpo_should_promote(&ents[ei])) {
+        if (ents[ei].uses_ivar) desugar_builtin_ivars_def(c, core_class_name(CORE_OBJECT), st);
         bb[i] = tpo_wrap_in_object(nt, st, 1, *sect);
         changed = 1;
         if (i == bn - 1) last = st;
@@ -4840,6 +4855,7 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
     if (wd >= 0 && !nt_int(nt, wd, "kernel_def", 0)) {
       int ei = tpo_find(ents, nent, nt_str(nt, wd, "name"));
       if (ei >= 0 && tpo_should_promote(&ents[ei])) {
+        if (ents[ei].uses_ivar) desugar_builtin_ivars_def(c, core_class_name(CORE_OBJECT), wd);
         bb[i] = tpo_wrap_in_object(nt, st, 0, *sect);
         changed = 1;
         if (i == bn - 1) last = wd;
@@ -4854,17 +4870,17 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
     }
     if (k == NK_IfNode || k == NK_UnlessNode) {
       int saved = *sect;
-      changed |= tpo_rewrite_stmts(nt, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
+      changed |= tpo_rewrite_stmts(c, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
       for (int cur = nt_ref(nt, st, "subsequent"); cur >= 0; ) {
         NodeKind ck = nt_kind(nt, cur);
         if (ck == NK_IfNode || ck == NK_UnlessNode) {
           int s2 = saved;
-          changed |= tpo_rewrite_stmts(nt, nt_ref(nt, cur, "statements"), &s2, 0, ents, nent);
+          changed |= tpo_rewrite_stmts(c, nt_ref(nt, cur, "statements"), &s2, 0, ents, nent);
           cur = nt_ref(nt, cur, "subsequent");
         }
         else if (ck == NK_ElseNode) {
           int s2 = saved;
-          changed |= tpo_rewrite_stmts(nt, nt_ref(nt, cur, "statements"), &s2, 0, ents, nent);
+          changed |= tpo_rewrite_stmts(c, nt_ref(nt, cur, "statements"), &s2, 0, ents, nent);
           break;
         }
         else break;
@@ -4873,20 +4889,20 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
     }
     else if (k == NK_WhileNode || k == NK_UntilNode) {
       int saved = *sect;
-      changed |= tpo_rewrite_stmts(nt, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
+      changed |= tpo_rewrite_stmts(c, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
       *sect = saved;
     }
     else if (k == NK_BeginNode) {
       int saved = *sect;
-      changed |= tpo_rewrite_stmts(nt, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
+      changed |= tpo_rewrite_stmts(c, nt_ref(nt, st, "statements"), sect, 0, ents, nent);
       for (int rc = nt_ref(nt, st, "rescue_clause"); rc >= 0; rc = nt_ref(nt, rc, "subsequent")) {
         int s2 = saved;
-        changed |= tpo_rewrite_stmts(nt, nt_ref(nt, rc, "statements"), &s2, 0, ents, nent);
+        changed |= tpo_rewrite_stmts(c, nt_ref(nt, rc, "statements"), &s2, 0, ents, nent);
       }
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(nt, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
+      if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(c, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
       int en = nt_ref(nt, st, "ensure_clause");
-      if (en >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(nt, nt_ref(nt, en, "statements"), &s2, 0, ents, nent); }
+      if (en >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(c, nt_ref(nt, en, "statements"), &s2, 0, ents, nent); }
       *sect = saved;
     }
     else if (k == NK_CaseNode) {
@@ -4894,15 +4910,15 @@ static int tpo_rewrite_stmts(NodeTable *nt, int stmts, int *sect, int in_top_bod
       int cn = 0; const int *cc = nt_arr(nt, st, "conditions", &cn);
       for (int j = 0; j < cn; j++) {
         int s2 = saved;
-        changed |= tpo_rewrite_stmts(nt, nt_ref(nt, cc[j], "statements"), &s2, 0, ents, nent);
+        changed |= tpo_rewrite_stmts(c, nt_ref(nt, cc[j], "statements"), &s2, 0, ents, nent);
       }
       int ec = nt_ref(nt, st, "else_clause");
-      if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(nt, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
+      if (ec >= 0) { int s2 = saved; changed |= tpo_rewrite_stmts(c, nt_ref(nt, ec, "statements"), &s2, 0, ents, nent); }
       *sect = saved;
     }
     else {
       int inner = tpo_block_stmts(nt, st), s2 = BVIS_PRIVATE;
-      if (inner >= 0) changed |= tpo_rewrite_stmts(nt, inner, &s2, 0, ents, nent);
+      if (inner >= 0) changed |= tpo_rewrite_stmts(c, inner, &s2, 0, ents, nent);
     }
   }
   /* (a list's value is its last statement's, the def's name, which the reopening of Object around it does not answer
@@ -4937,9 +4953,13 @@ int desugar_top_public_object(Compiler *c) {
   /* A Method made on another receiver must run the body with that
      receiver as self. A self-free def can still use the top-level ABI. */
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    if (!is_bound_method_maker(nt_str(nt, id, "name"))) continue;
     int recv = nt_ref(nt, id, "receiver");
     if (recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (!is_bound_method_maker(nt_str(nt, id, "name"))) {
+      int si = tpo_find(ents, nent, tpo_called_name(c, id));
+      if (si >= 0 && (ents[si].is_public || ents[si].sub_public || is_send_family(nt_str(nt, id, "name")))) ents[si].sent = 1;
+      continue;
+    }
     int ei = tpo_find(ents, nent, method_sym_arg(c, id));
     if (ei >= 0) ents[ei].captured = 1;
   }
@@ -4994,14 +5014,14 @@ int desugar_top_public_object(Compiler *c) {
   }
   /* (a self-reading def a class body, a method or a block run on another self calls: self is that one, which a
      top-level def's lowering, taking main's, does not have) */
-  tpo_mark_foreign_calls(nt, ents, nent);
+  tpo_mark_foreign_calls(c, ents, nent);
   int any = 0;
   for (int i = 0; i < nent && !any; i++) any = tpo_should_promote(&ents[i]);
   if (!any) { free(ents); tpo_names_clear(); return 0; }
   int changed = 0;
   for (int r = 0; r < nt_nroots(nt); r++) {
     int sect = BVIS_PRIVATE;
-    changed |= tpo_rewrite_stmts(nt, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, ents, nent);
+    changed |= tpo_rewrite_stmts(c, nt_ref(nt, nt_root(nt, r), "statements"), &sect, 1, ents, nent);
   }
   free(ents); tpo_names_clear();
   if (changed) comp_grow_node_arrays(c);
@@ -71318,8 +71338,77 @@ static int biv_is_self_or_implicit(const NodeTable *nt, int call) {
   return r < 0 || nt_kind(nt, r) == NK_SelfNode;
 }
 
+/* The instance-variable targets of a multiple assignment, `@a, b = v`, each a local written after it:
+     (t = v; __bvm0, b = t; @a = __bvm0; t)
+   0, leaving the node, where another target is a call (`o.x`, `h[k]`), which would then run ahead of them. */
+static int biv_masgn_plain(const NodeTable *nt, int m, int *niv) {
+  int ch;
+  for (NtChildIter it = nt_children(nt, m); nt_child_next(nt, &it, &ch); ) {
+    if (ch == nt_ref(nt, m, "value")) continue;
+    NodeKind k = nt_kind(nt, ch);
+    if (k == NK_InstanceVariableTargetNode) { if (biv_takes(nt_str(nt, ch, "name"))) (*niv)++; }
+    else if (k == NK_MultiTargetNode || k == NK_SplatNode) { if (!biv_masgn_plain(nt, ch, niv)) return 0; }
+    else if (k != NK_LocalVariableTargetNode && k != NK_GlobalVariableTargetNode && k != NK_ClassVariableTargetNode &&
+             k != NK_ImplicitRestNode) return 0;
+  }
+  return 1;
+}
+static void biv_masgn_targets(NodeTable *nt, int m, int id, int *writes, int *n) {
+  int kids[256], nk = 0, ch;
+  for (NtChildIter it = nt_children(nt, m); nt_child_next(nt, &it, &ch); )
+    if (ch != nt_ref(nt, m, "value") && nk < 256) kids[nk++] = ch;
+  for (int i = 0; i < nk; i++) {
+    NodeKind k = nt_kind(nt, kids[i]);
+    if (k == NK_MultiTargetNode || k == NK_SplatNode) { biv_masgn_targets(nt, kids[i], id, writes, n); continue; }
+    if (k != NK_InstanceVariableTargetNode || !biv_takes(nt_str(nt, kids[i], "name"))) continue;
+    char iv[256], tn[64];
+    snprintf(iv, sizeof iv, "%s", nt_str(nt, kids[i], "name"));
+    snprintf(tn, sizeof tn, "__bvm%d_%d", id, *n);
+    int w = fwd_new_node_like(nt, kids[i], "InstanceVariableWriteNode");
+    nt_node_set_str(nt, w, "name", iv);
+    nt_node_set_ref(nt, w, "value", local_read_like(nt, kids[i], tn));
+    nt_node_reset_keep_loc(nt, kids[i], "LocalVariableTargetNode");
+    nt_node_set_str(nt, kids[i], "name", tn);
+    nt_node_set_int(nt, kids[i], "depth", 0);
+    writes[(*n)++] = w;
+  }
+}
+static void biv_masgn(NodeTable *nt, int id) {
+  int niv = 0, v = nt_ref(nt, id, "value"), n = 0;
+  if (v < 0 || !biv_masgn_plain(nt, id, &niv) || !niv || niv > 250) return;
+  int *st = sp_xmalloc(sizeof(int) * (size_t)(niv + 3));
+  char vn[64]; snprintf(vn, sizeof vn, "__bvm%d", id);
+  if (nt_kind(nt, v) == NK_SplatNode) {   /* (`@a, b = *x`: the Array it makes) */
+    int ar = fwd_new_node_like(nt, v, "ArrayNode");
+    nt_node_set_arr(nt, ar, "elements", &v, 1);
+    v = ar;
+  }
+  int vw = fwd_new_node_like(nt, id, "LocalVariableWriteNode");
+  nt_node_set_str(nt, vw, "name", vn);
+  nt_node_set_int(nt, vw, "depth", 0);
+  nt_node_set_ref(nt, vw, "value", v);
+  biv_masgn_targets(nt, id, id, st + 2, &n);
+  int mw = fwd_new_node_like(nt, id, "MultiWriteNode");
+  static const char *const arrs[] = { "lefts", "rights" };
+  for (int a = 0; a < 2; a++) {
+    int m = 0; const int *l = nt_arr(nt, id, arrs[a], &m);
+    int *cp = sp_xmalloc(sizeof(int) * (size_t)(m + 1));   /* (copied before the table grows) */
+    if (m) memcpy(cp, l, sizeof(int) * (size_t)m);
+    nt_node_set_arr(nt, mw, arrs[a], cp, m);
+    free(cp);
+  }
+  nt_node_set_ref(nt, mw, "rest", nt_ref(nt, id, "rest"));
+  nt_node_set_ref(nt, mw, "value", local_read_like(nt, id, vn));
+  st[0] = vw; st[1] = mw; st[2 + n] = local_read_like(nt, id, vn);
+  int body = fwd_new_node_like(nt, id, "StatementsNode");
+  nt_node_set_arr(nt, body, "body", st, n + 3);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  free(st);
+}
 static void biv_rewrite(Compiler *c, NodeTable *nt, int node, int mode) {
   if (node < 0) return;
+  if (nt_kind(nt, node) == NK_MultiWriteNode && !g_biv_struct) biv_masgn(nt, node);
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k))
     return;
@@ -72185,6 +72274,69 @@ static void biv_stmt_defs(Compiler *c, NodeTable *nt, int d, int mode) {
     biv_stmt_defs(c, nt, nt_ref(nt, d, "left"), mode);
     biv_stmt_defs(c, nt, nt_ref(nt, d, "right"), mode);
   }
+}
+static int plain_object_new(const NodeTable *nt, int v) {
+  int r = nt_kind(nt, v) == NK_CallNode ? nt_ref(nt, v, "receiver") : -1;
+  return r >= 0 && nt_kind(nt, r) == NK_ConstantReadNode && is_object_root(nt_str(nt, r, "name")) &&
+         sp_streq(nt_str(nt, v, "name"), "new") && nt_ref(nt, v, "arguments") < 0 && nt_ref(nt, v, "block") < 0;
+}
+/* The def, class body or file node id stands in */
+static int code_owner(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && par[p] >= 0 && !nt_is_scope_owner_kind(nt_kind(nt, p))) p = par[p];
+  return p;
+}
+/* Is receiver r an `Object.new`, or a local that holds nothing else and is given no singleton method or module? */
+static int recv_is_plain_object(const NodeTable *nt, const int *par, int r) {
+  if (plain_object_new(nt, r)) return 1;
+  if (nt_kind(nt, r) != NK_LocalVariableReadNode) return 0;
+  const char *nm = nt_str(nt, r, "name");
+  int owner = code_owner(nt, par, r), made = 0;
+  for (int i = 0; i < nt->count; i++) {
+    const char *in = nt_str(nt, i, "name");
+    if (!in || !sp_streq(in, nm) || i == r) continue;
+    NodeKind k = nt_kind(nt, i);
+    if (k == NK_CallNode || nt_is_scope_owner_kind(k) || par[i] < 0 || code_owner(nt, par, i) != owner) continue;
+    if (k == NK_LocalVariableWriteNode) {
+      if (!plain_object_new(nt, nt_ref(nt, i, "value"))) return 0;
+      made = 1;
+      continue;
+    }
+    if (k != NK_LocalVariableReadNode) return 0;   /* (a parameter, a target, an op-write) */
+    int p = par[i];
+    if (nt_kind(nt, p) == NK_DefNode || nt_kind(nt, p) == NK_SingletonClassNode) return 0;
+    if (nt_kind(nt, p) == NK_CallNode && nt_ref(nt, p, "receiver") == i) {
+      const char *cn = call_sent_name(nt, p, NULL);
+      if (!cn || (sp_streq(cn, "extend") || sp_streq(cn, "singleton_class") || sp_streq(cn, "define_singleton_method") ||
+                 is_send_family(cn))) return 0;
+    }
+  }
+  return made;
+}
+/* `o.instance_eval { @x }` where o is a plain Object: @x is in the object's own table, as a method of Object's reads
+   it. (On a receiver whose class is known only by its type, such a read answers nil.) */
+int desugar_object_new_block_ivars(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  const int *par = NULL;
+  int *hit = NULL, nhit = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_name_is2(nt, id, SYM_INSTANCE_EVAL, SYM_INSTANCE_EXEC)) continue;
+    int r = nt_ref(nt, id, "receiver"), bl = nt_ref(nt, id, "block");
+    if (r < 0 || bl < 0 || nt_kind(nt, bl) != NK_BlockNode || !tpo_subtree_uses_ivar(nt, bl)) continue;
+    if (!par) par = nt_parents(nt);
+    if (!recv_is_plain_object(nt, par, r)) continue;
+    SP_VEC_ENSURE(hit, cap, nhit + 1, 8);
+    hit[nhit++] = bl;
+  }
+  for (int i = 0; i < nhit; i++) {
+    cbi_lower_op_writes(nt, hit[i]);
+    biv_rewrite(c, nt, hit[i], BIV_OBJECT);
+  }
+  free(hit);
+  if (nt->count == n0) return 0;
+  comp_grow_node_arrays(c);
+  return 1;
 }
 int desugar_builtin_ivars_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;

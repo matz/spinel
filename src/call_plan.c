@@ -704,6 +704,15 @@ int cplan_class_value_answers(Compiler *c, int id, int recv, const char *name) {
   const char *bn = rk == NK_ConstantReadNode || (rk == NK_ConstantPathNode && nt_ref(nt, recv, "parent") < 0) ? key_name(c, recv) : NULL;
   int ci = named ? const_node_class_index(c, recv) : -1;
   int own = ci >= 0 && !(c->classes[ci].is_builtin_const && !comp_class_in_namespace(c, ci));
+  /* (a method the program gives Object, on the self of a class body or a class method: the class around it, or a
+     subclass of that one) */
+  int oc = rk == NK_SelfNode ? comp_core_class(c, CORE_OBJECT) : -1;
+  if (oc >= 0 && call_target(c, id, oc, name, CT_OWN, NULL) >= 0 && !nt_int(nt, recv, "ie_self", 0) && !nt_int(nt, recv, "ie_rself", 0)) {
+    const Scope *ss = comp_scope_of(c, id);
+    int si = ss && ss->is_cmethod && ss->class_id >= 0 ? ss->class_id : cplan_self_class(c, id);
+    const char *root = si >= 0 && si < c->nclasses ? comp_super_builtin_root(c, si, NULL) : NULL;
+    if (si >= 0 && si < c->nclasses && !c->classes[si].is_builtin_const && (!root || is_object_base_name(root))) ci = si, own = 1;
+  }
   /* a singleton reader or writer of the named class (`class << self; attr_reader`, singleton_class.attr_*, its
      ancestors' included, an alias of one resolved, one an alias shadows not): no scope the plan finds, and it
      answers ahead of the top level's def */

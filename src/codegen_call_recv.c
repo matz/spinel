@@ -19523,8 +19523,19 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         free(obj);
         buf_puts(b, " break;");
       }
-      /* a bare Object keeps its ivars in a table of its own */
-      buf_printf(b, " case SP_BUILTIN_OBJECT: sp_Object_ivar_set((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\"), _ivs%d); break;",
+      /* a bare Object keeps its ivars in a table of its own, and main in the statics its top-level reads use */
+      buf_puts(b, " case SP_BUILTIN_OBJECT: ");
+      HolderRef mh;
+      if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, &mh)) {
+        char val[48]; snprintf(val, sizeof val, "_ivs%d", tv);
+        TyKind mt = c->classes[c->toplevel_class].ivar_types[mh.idx];
+        char mb[320]; const char *mark = civ_set_mark(c, c->toplevel_class, sym, mb, sizeof mb);
+        buf_printf(b, "if (_t%d.v.p == sp_main_obj) { civ_toplevel_%s = ", tv, iv_c(sym + 1));
+        if (civ_is_oint(c, c->toplevel_class, mh.idx)) buf_printf(b, "%s(%s)", oint_unbox(mt), val);
+        else emit_ivar_slot_value(c, mt, val, b);
+        buf_printf(b, ";%s%s } else ", mark ? " " : "", mark ? mark : "");
+      }
+      buf_printf(b, "sp_Object_ivar_set((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\"), _ivs%d); break;",
                  tv, sym, tv);
       /* a builtin value: the runtime's map, or FrozenError (emit_bivar_arm) */
       SP_NAME(bstn);
@@ -19679,8 +19690,10 @@ static int emit_poly_ivar_call(Compiler *c, int id, Buf *b, const NodeTable *nt,
         const char *set = ivar_set_test(c, k, sym, ex, tb, sizeof tb);
         buf_printf(b, " case %d: _ivd%d = %s; break;", k, tv, set ? set : "TRUE");
       }
-      buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = sp_Object_ivar_defined((sp_Object *)_t%d.v.p, "
-                    "sp_sym_intern(\"%s\")); break;", tv, tv, sym);
+      buf_printf(b, " case SP_BUILTIN_OBJECT: _ivd%d = ", tv);
+      if (holder_ivar_named(c, c->toplevel_class, sym, IVS_CLASS, NULL) && civ_defined_probed(c, sym))
+        buf_printf(b, "_t%d.v.p == sp_main_obj ? civ_toplevel_%s__set : ", tv, iv_c(sym + 1));
+      buf_printf(b, "sp_Object_ivar_defined((sp_Object *)_t%d.v.p, sp_sym_intern(\"%s\")); break;", tv, sym);
       char bst[320];
       snprintf(bst, sizeof bst, "_ivd%d = sp_bivar_defined(_t%d, sp_sym_intern(\"%s\"))", tv, tv, sym);
       emit_bivar_arm(c, tv, bst, b);

@@ -20868,6 +20868,22 @@ static int infer_ivar_set_call(Compiler *c, int id, NilWrites *writes) {
              value's type reaches each of them (the dispatch writes it) */
           else if (rt == TY_POLY) {
             TyKind pvt = infer_type(c, sav[1]);
+            /* main, a plain Object, has its ivars in the top level's slots: a method of Object's, whose self it may
+               be, makes the slot, and any other boxed receiver's write is of the type of one there is */
+            int mk = c->toplevel_class;
+            if (nt_kind(nt, ivrecv) == NK_SelfNode && owner && !owner->is_cmethod && owner->class_id >= 0 &&
+                is_object_root(c->classes[owner->class_id].name) && !ie_pending_node(c, id)) {
+              mk = comp_toplevel_class_make(c);
+              int old_mn = c->classes[mk].nivars;
+              comp_ivar_intern(&c->classes[mk], sym, IVS_CLASS);
+              if (c->classes[mk].nivars != old_mn) changed = 1;
+            }
+            int miv = mk >= 0 ? comp_class_ivar_index(&c->classes[mk], sym) : -1;
+            if (miv >= 0 && pvt == TY_NIL) nil_write_note(writes, mk, sym);
+            else if (miv >= 0 && !class_ivar_pinned(&c->classes[mk], sym)) {
+              TyKind mm = ivar_merge_with_write(c->classes[mk].ivar_types[miv], pvt);
+              if (mm != c->classes[mk].ivar_types[miv]) { ivar_set_type(&c->classes[mk], miv, mm); changed = 1; }
+            }
             for (int k = 0; k < c->nclasses; k++) {
               ClassInfo *pk = &c->classes[k];
               /* a native class has no slot: a write rewritten from an instance_exec literal's `@x` goes in the

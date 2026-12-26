@@ -7137,14 +7137,54 @@ int desugar_compose_method_operand(Compiler *c) {
   return changed;
 }
 
+/* Is `op`, the operand of node id, an object whose class has a #to_ary, a method or a reader, that an Array
+   operator converts it through? */
+static int ary_operand_has_to_ary(Compiler *c, int id, int op) {
+  TyKind t = infer_type(c, op);
+  if (!ty_is_object(t) || comp_ary_is_array_proper(c, ty_object_class(t))) return 0;
+  return comp_implicit_to_ary_mi(c, id, op, ty_object_class(t)) >= 0 ||
+         call_attr_target(c, id, ty_object_class(t), "to_ary", 0, NULL);
+}
+/* `op` converted by the runtime: to an Array (`__ary_operand`), or boxed for a call which converts it once every
+   operand is evaluated (`__ary_operand_boxed`) */
+static int ary_operand_wrap(NodeTable *nt, int op, int boxed) {
+  int conv = ast_call_args(nt, -1, boxed ? "__ary_operand_boxed" : "__ary_operand", &op, 1);
+  if (conv >= 0) nt_mark_builtin_call(nt, conv);
+  return conv;
+}
+/* union, difference and intersection of several operands: each object one is boxed, and the set operation
+   converts it in its turn, as it does a boxed operand. */
+static int ary_setop_box_operands(Compiler *c, int id, int recv) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int an, hit = 0;
+  const int *av = nt_call_args(nt, id, &an);
+  if (an < 2 || nt_argv_has(nt, av, an, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
+  if (!cls_fact_may_hold_builtin(c, recv, CORE_ARRAY) || !ty_is_array(infer_type(c, recv))) return 0;
+  for (int j = 0; j < an && !hit; j++) hit = ary_operand_has_to_ary(c, id, av[j]);
+  if (!hit || cplan_user_fresh(c, id).dispatch != CP_NONE) return 0;
+  int base = nt->count, *nv = sp_xmalloc(sizeof *nv * (size_t)an);
+  memcpy(nv, av, sizeof *nv * (size_t)an);
+  for (int j = 0; j < an; j++) {
+    int w = ary_operand_has_to_ary(c, id, nv[j]) ? ary_operand_wrap(nt, nv[j], 1) : -1;
+    if (w >= 0) nv[j] = w;
+  }
+  int na = nt_new_node(nt, "ArgumentsNode");
+  if (na >= 0) {
+    nt_node_set_arr(nt, na, "arguments", nv, an);
+    nt_node_set_ref(nt, id, "arguments", na);
+  }
+  free(nv);
+  comp_stamp_scope_from(c, base, id);
+  return na >= 0;
+}
 /* Array#+ - | & concat <=> replace union difference intersection with a
    program object whose class answers #to_ary with an Array: CRuby converts
    such an operand through to_ary, so the call takes `w.to_ary` at the AST,
    where the object operand raised NoMethodError (#7407 converts a boxed one
    at run time). A to_ary known to answer an Array is called as it is; one
-   that may answer another value converts at run time (__ary_operand), which
-   checks the answer. An Array subclass instance is an Array already and
-   keeps its own elements. */
+   that may answer another value, and a reader, converts at run time
+   (__ary_operand), which checks the answer. An Array subclass instance is
+   an Array already and keeps its own elements. */
 int desugar_array_op_to_ary(Compiler *c) {
   int n_to_ary = -1;
   const int *resp = comp_name_responders(c, "to_ary", 0, &n_to_ary);
@@ -7168,6 +7208,10 @@ int desugar_array_op_to_ary(Compiler *c) {
                  sp_streq(nm, "concat") || sp_streq(nm, "<=>") || named)) continue;
     int recv = nt_ref(nt, id, "receiver");
     int an; const int *av = nt_call_args(nt, id, &an);
+    if (recv >= 0 && an > 1 && named && !sp_streq(nm, "replace") && nt_ref(nt, id, "block") < 0) {
+      changed |= ary_setop_box_operands(c, id, recv);
+      continue;
+    }
     if (recv < 0 || an != 1 || !av || nt_ref(nt, id, "block") >= 0) continue;
     NodeKind ak = nt_kind(nt, av[0]);
     if (ak == NK_StringNode || ak == NK_IntegerNode || ak == NK_FloatNode || ak == NK_SymbolNode ||
@@ -7203,18 +7247,20 @@ int desugar_array_op_to_ary(Compiler *c) {
         continue;
       }
     }
-    /* (CRuby calls to_ary with no argument: one whose parameters are all
-       optional takes the call as well, its defaults run) */
     int dn = mi >= 0 ? c->scopes[mi].def_node : -1;
-    if (mi < 0) continue;
-    if (c->scopes[mi].nparams != 0 &&
-        (dn < 0 || nt_kind(nt, dn) != NK_DefNode || !def_params_all_optional(nt, nt_ref(nt, dn, "parameters")))) continue;
+    int reader = mi < 0 && !comp_ary_is_array_proper(c, ty_object_class(at)) &&
+                 call_attr_target(c, id, ty_object_class(at), "to_ary", 0, NULL);
+    if (mi < 0 && !reader) continue;
+    /* (one with a required parameter raises at run time) */
+    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) &&
+                (c->scopes[mi].nparams == 0 ||
+                 (dn >= 0 && nt_kind(nt, dn) == NK_DefNode && def_params_all_optional(nt, nt_ref(nt, dn, "parameters"))));
     int base = nt->count;
-    if (!ty_is_array(c->scopes[mi].ret)) {
-      /* (concat converts its operands in codegen; an answer not typed yet waits) */
-      if (root || c->scopes[mi].ret == TY_UNKNOWN || sp_streq(nm, "concat")) continue;
-      int conv = ast_call_args(nt, -1, sp_streq(nm, "<=>") ? "__ary_operand_boxed" : "__ary_operand", &av[0], 1);
-      nt_mark_builtin_call(nt, conv);
+    if (!typed) {
+      /* (an answer not typed yet waits) */
+      if (root || (mi >= 0 && c->scopes[mi].ret == TY_UNKNOWN)) continue;
+      int conv = ary_operand_wrap(nt, av[0], sp_streq(nm, "<=>"));
+      if (conv < 0) continue;
       nt_node_set_ref(nt, id, "arguments", ast_args(nt, &conv, 1));
       comp_stamp_scope_from(c, base, id);
       changed = 1;
@@ -73568,6 +73614,52 @@ int desugar_reopened_op_write(Compiler *c) {
   free(rn);
   free(wn);
   if (changed) comp_grow_node_arrays(c);
+  return changed;
+}
+
+/* `x += obj` (and - | &) on a variable that holds an Array, obj an object with a #to_ary: written out as
+   `x = x + obj`, whose operand desugar_array_op_to_ary converts. The slot's type is asked of a read of the
+   variable, made once and kept with the node. */
+int desugar_array_op_write_to_ary(Compiler *c) {
+  static const struct { NodeKind k; const char *write, *read; } vars[] = {
+    { NK_LocalVariableOperatorWriteNode,    "LocalVariableWriteNode",    "LocalVariableReadNode" },
+    { NK_InstanceVariableOperatorWriteNode, "InstanceVariableWriteNode", "InstanceVariableReadNode" },
+    { NK_ClassVariableOperatorWriteNode,    "ClassVariableWriteNode",    "ClassVariableReadNode" },
+    { NK_GlobalVariableOperatorWriteNode,   "GlobalVariableWriteNode",   "GlobalVariableReadNode" },
+  };
+  int n_to_ary = -1, changed = 0;
+  (void)comp_name_responders(c, "to_ary", 0, &n_to_ary);
+  if (n_to_ary == 0) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count;
+  for (int f = 0; f < (int)(sizeof vars / sizeof vars[0]); f++)
+    NT_FOREACH_KIND(nt, vars[f].k, id) {
+      if (id >= n0) continue;
+      const char *bop = nt_str(nt, id, "binary_operator");
+      int v = nt_ref(nt, id, "value");
+      if (!bop || v < 0 || !(sp_streq(bop, "+") || sp_streq(bop, "-") || sp_streq(bop, "|") || sp_streq(bop, "&")) ||
+          !ary_operand_has_to_ary(c, id, v)) continue;
+      char op[4]; snprintf(op, sizeof op, "%s", bop);
+      int base = nt->count, rd = nt_int(nt, id, "ary_slot_read", -1);
+      if (rd < 0) {
+        if ((rd = nt_new_node(nt, vars[f].read)) < 0) continue;
+        nt_node_set_str(nt, rd, "name", nt_str(nt, id, "name"));
+        if (f == 0) {
+          nt_local_facts_from(nt, rd, id);
+          nt_node_set_int(nt, rd, "depth", nt_int(nt, id, "depth", 0));
+        }
+        nt_node_set_int(nt, id, "ary_slot_read", rd);
+        comp_stamp_scope_from(c, base, id);
+      }
+      if (!ty_is_array(infer_type(c, rd))) continue;
+      base = nt->count;
+      int call = ca_attr_call(nt, rd, op, v, 0);
+      if (call < 0) continue;
+      nt_node_set_type(nt, id, vars[f].write);
+      nt_node_set_ref(nt, id, "value", call);
+      comp_stamp_scope_from(c, base, id);
+      changed = 1;
+    }
   return changed;
 }
 

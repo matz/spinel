@@ -60470,6 +60470,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     ch |= AN_PASS("desugar_instance_eval_builtin", desugar_instance_eval_builtin(c));    /* "s".instance_eval { m } -> splice on a temp */
     ch |= AN_PASS("desugar_builtin_class_var_recv", desugar_builtin_class_var_recv(c));   /* k = Array; k.new(..) -> Array.new(..) */
     ch |= AN_PASS("desugar_compose_method_operand", desugar_compose_method_operand(c));   /* proc >> meth -> proc >> meth.to_proc */
+    ch |= AN_PASS("desugar_array_op_write_to_ary", desugar_array_op_write_to_ary(c));   /* a += w -> a = a + w (w answers to_ary) */
     ch |= AN_PASS("desugar_array_op_to_ary", desugar_array_op_to_ary(c));          /* [1] + w -> [1] + w.to_ary (w answers to_ary) */
     ch |= AN_PASS("desugar_masgn_to_ary", desugar_masgn_to_ary(c));             /* a, b = w -> a, b = w.to_ary (w answers to_ary) */
     ch |= AN_PASS("desugar_masgn_class_setters", desugar_masgn_class_setters(c)); /* a, K.x = v, w -> a, t = v, w; K.x = t */

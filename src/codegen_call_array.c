@@ -1020,6 +1020,14 @@ int emit_op_array_intersect_p(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* The operand inside the run-time conversion desugar_array_op_to_ary put around it, or `arg` itself */
+static int ary_operand_source(Compiler *c, int arg) {
+  const NodeTable *nt = c->nt;
+  int n = 0;
+  if (nt_kind(nt, arg) != NK_CallNode || nt_ref(nt, arg, "receiver") >= 0 || !cplan_builtin_call(c, arg) ||
+      !sp_streq(nt_str(nt, arg, "name"), "__ary_operand")) return arg;
+  return call_args(nt, arg, &n)[0];
+}
 /* Array#replace(other): in place, answering self */
 int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
   const NodeTable *nt = c->nt;
@@ -1034,10 +1042,7 @@ int emit_op_array_replace(Compiler *c, const BopCtx *x, Buf *b) {
   (void)name; (void)a0; (void)k; (void)block; (void)argv;
   if (!is_replace_name(name) || argc != 1) return 0;
   /* (an operand converted at run time, desugar_array_op_to_ary, is: after the frozen check) */
-  int operand = argv[0];
-  if (nt_kind(nt, operand) == NK_CallNode && nt_ref(nt, operand, "receiver") < 0 &&
-      cplan_builtin_call(c, operand) && sp_streq(nt_str(nt, operand, "name"), "__ary_operand"))
-    operand = call_args(nt, operand, &argc)[0];
+  int operand = ary_operand_source(c, argv[0]);
   if (rt == TY_POLY_ARRAY) {
     if (operand != argv[0]) {
       int t = ++g_tmp, ts = ++g_tmp;
@@ -2099,6 +2104,9 @@ int emit_builtin_array_concat(Compiler *c, int id, int recv, TyKind rt, const in
   if ((!k && !boxed_recv) || nt_argv_has_splat(c->nt, argv, argc)) return 0;
   ConcatOperand *op = (ConcatOperand *)sp_xcalloc(argc ? argc : 1, sizeof *op);
   if (!op) { perror("calloc"); exit(1); }
+  /* (converted below, after the frozen check) */
+  int source = argc == 1 ? ary_operand_source(c, argv[0]) : -1;
+  if (argc == 1) argv = &source;
   if (!prepare_concat_operands(c, argv, argc, op)) { free(op); return 0; }
   int int_bulk = bulk && argc == 1 && rt == TY_INT_ARRAY && !op[0].boxed && op[0].conv_mi < 0 &&
                  op[0].repr.as_ty == rt;

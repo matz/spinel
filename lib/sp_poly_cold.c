@@ -12498,14 +12498,11 @@ sp_PolyArray *sp_poly_zip_n(sp_RbVal a, sp_PolyArray *ops) {
 void sp_poly_warn_line(sp_RbVal v, sp_File *f) { v = sp_arr_res(v);
   SP_GC_ROOT(f);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
-    /* rooted while its elements render, as sp_poly_warn_text roots it */
-    SP_GC_ROOT_RBVAL(v);
-    /* an Array inside itself is "[...]", as in sp_File_puts_val */
-    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_File_write_bytes(f ? f : sp_io_stderr(), SPL("[...]\n"), 6); return; }
-    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
-    sp_int n = sp_poly_arr_len(v);
-    for (sp_int i = 0; i < n; i++) sp_poly_warn_line(sp_poly_each_elem(v, i), f);
-    sp_poly_recur_pop(pmark);
+    /* every element renders before any is written, and the lines are one
+       write, as CRuby's warn has them: a to_s that raises leaves nothing */
+    const char *t = sp_poly_warn_text(v); SP_GC_ROOT_STR(t);
+    size_t tn = sp_str_byte_len(t);
+    if (tn) sp_File_write_bytes(f ? f : sp_io_stderr(), t, tn);
     return;
   }
   const char *s = sp_poly_to_s(v);
@@ -12580,8 +12577,10 @@ const char *sp_upl_prefix(sp_int up) {
   sp_raise_cls("NotImplementedError", "warn(uplevel:) of a frame entered through a Method object or another call that records nothing");
 }
 
+/* (an empty text writes nothing, to a closed stream as well) */
 void sp_upl_warn_write(const char *t, sp_File *f) {
-  sp_File_write_bytes(f ? f : sp_io_stderr(), t, sp_str_byte_len(t));
+  size_t n = sp_str_byte_len(t);
+  if (n) sp_File_write_bytes(f ? f : sp_io_stderr(), t, n);
 }
 /* warn's prefix and messages, as one text; NULL for no messages, which
    writes nothing (an empty Array message writes the prefix alone) */
@@ -16186,18 +16185,28 @@ sp_PolyArray *sp_poly_zip_none(sp_RbVal a) {
   return r;
 }
 
+/* the lines of an Array message, nested ones in place, onto acc */
+static void sp_warn_text_into(sp_String *acc, sp_RbVal v) {
+  SP_GC_ROOT(acc);
+  v = sp_arr_res(v);
+  if (!(v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id))) {
+    sp_String_append_bin(acc, sp_poly_warn_text(v));
+    return;
+  }
+  SP_GC_ROOT_RBVAL(v);
+  /* an Array inside itself is "[...]", as in sp_File_puts_val */
+  if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) { sp_String_append_bin(acc, SPL("[...]\n")); return; }
+  int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
+  sp_int n = sp_poly_arr_len(v);
+  for (sp_int i = 0; i < n; i++) sp_warn_text_into(acc, sp_poly_each_elem(v, i));
+  sp_poly_recur_pop(pmark);
+}
 const char *sp_poly_warn_text(sp_RbVal v) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id)) {
     SP_GC_ROOT_RBVAL(v);
-    /* (as in sp_poly_warn_line) */
-    if (sp_poly_recur_seen(SP_POLY_RECUR_PUTS, v.v.p, NULL)) return SPL("[...]\n");
-    int pmark = sp_poly_recur_push(SP_POLY_RECUR_PUTS, v.v.p, NULL);
-    const char *acc = sp_str_empty;
-    SP_GC_ROOT_STR(acc);
-    sp_int n = sp_poly_arr_len(v);
-    for (sp_int i = 0; i < n; i++) acc = sp_str_concat(acc, sp_poly_warn_text(sp_poly_each_elem(v, i)));
-    sp_poly_recur_pop(pmark);
-    return acc;
+    sp_String *acc = sp_String_new(""); SP_GC_ROOT(acc);
+    sp_warn_text_into(acc, v);
+    return sp_strbuf_read_own(acc);
   }
   SP_GC_ROOT_RBVAL(v);
   const char *s = sp_poly_to_s(v);

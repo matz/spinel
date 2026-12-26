@@ -9627,6 +9627,7 @@ void register_ffi_decls(Compiler *c) {
         int ni = c->n_native_funcs++;
         c->native_funcs[ni].mod  = sp_xstrdup(mname);
         c->native_funcs[ni].name = sp_xstrdup(fname);
+        c->native_funcs[ni].called = 0;
         c->native_funcs[ni].runtime_ret = sp_streq(ret_spec, "runtime");
         c->native_funcs[ni].ret  = sp_xstrdup(c->native_funcs[ni].runtime_ret ? "any" : ret_spec);
         c->native_funcs[ni].csym = sp_xstrdup(csym);

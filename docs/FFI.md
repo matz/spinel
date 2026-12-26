@@ -540,6 +540,14 @@ appends them to the `cc` invocation. If you want to override (e.g. static
 linking or a custom lib path), use `-c` to stop at C and drive the linker
 yourself.
 
+A bundled package's C is linked as `SPINEL_LINK_OBJ` markers name it. A
+package whose C is in two objects links the first whenever it is required;
+the second, in a module that binds only `native_func`s, is linked with that
+module's `ffi_lib`s only when the program calls one of those functions. The
+openssl package is the one so split: a program that requires it and opens no
+TLS connection (digests, HMAC, KDFs, ciphers, keys, certificates) links
+`libcrypto` and not `libssl`.
+
 ## Limitations
 
 Scalars, strings, opaque pointers, integer constants, raw byte buffers,

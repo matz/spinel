@@ -32669,6 +32669,57 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
   }  /* if (g_needs_class_machinery) */
 }
 
+/* A package's first object is linked whenever the package is required: its
+   native classes, hooks and callbacks live there. A further object of the same
+   package, in a module that binds nothing but native_funcs, is reached only
+   through those functions, so it and the module's ffi_libs are linked when the
+   program calls one of them (openssl's libssl half: a program that only hashes
+   links libcrypto alone). 1 for such a module. */
+static int native_module_on_call(const Compiler *c, const char *mod) {
+  int obj = -1;
+  for (int k = 0; k < c->n_native_objs && obj < 0; k++)
+    if (sp_streq(c->native_objs[k].mod, mod)) obj = k;
+  if (obj < 0 || !c->native_objs[obj].feat[0]) return 0;
+  int first = 1;
+  for (int j = 0; j < obj && first; j++)
+    if (sp_streq(c->native_objs[j].feat, c->native_objs[obj].feat)) first = 0;
+  if (first) return 0;
+  for (int k = 0; k < c->n_ffi_funcs; k++) if (sp_streq(c->ffi_funcs[k].mod, mod)) return 0;
+  for (int k = 0; k < c->n_ffi_callbacks; k++) if (sp_streq(c->ffi_callbacks[k].mod, mod)) return 0;
+  for (int k = 0; k < c->n_ffi_structs; k++) if (sp_streq(c->ffi_structs[k].mod, mod)) return 0;
+  for (int k = 0; k < c->n_ffi_bufs; k++) if (sp_streq(c->ffi_bufs[k].mod, mod)) return 0;
+  for (int k = 0; k < c->n_ffi_sources; k++) if (sp_streq(c->ffi_sources[k].mod, mod)) return 0;
+  for (int k = 0; k < c->n_ffi_cflags; k++) if (sp_streq(c->ffi_cflags[k].mod, mod)) return 0;
+  return 1;
+}
+
+static void emit_ffi_lib_markers(Buf *b, const char *names) {
+  for (const char *s = names; ; ) {
+    const char *semi = strchr(s, ';');
+    int len = semi ? (int)(semi - s) : (int)strlen(s);
+    /* (a flag or a path as ffi_lib_flag made it; a bare name otherwise) */
+    if (len > 0) buf_printf(b, "/* SPINEL_LINK: %s%.*s */\n", s[0] == '-' || s[0] == '/' ? "" : "-l", len, s);
+    if (!semi) break;
+    s = semi + 1;
+  }
+}
+
+/* The link markers of the modules native_module_on_call holds back, once the
+   bodies are emitted and every call into C has set its function's `called`. */
+static void emit_on_call_link_markers(Compiler *c, Buf *b) {
+  for (int k = 0; k < c->n_native_objs; k++) {
+    const NativeObj *o = &c->native_objs[k];
+    if (!native_module_on_call(c, o->mod) || !sp_feature_enabled(o->feat)) continue;
+    int called = 0;
+    for (int f = 0; f < c->n_native_funcs && !called; f++)
+      called = c->native_funcs[f].called && sp_streq(c->native_funcs[f].mod, o->mod);
+    if (!called) continue;
+    buf_printf(b, "/* SPINEL_LINK_OBJ: %s */\n", o->path);
+    for (int li = 0; li < c->n_ffi_libs; li++)
+      if (sp_streq(c->ffi_libs[li].mod, o->mod)) emit_ffi_lib_markers(b, c->ffi_libs[li].names);
+  }
+}
+
 /* FFI extern declarations and buffer storage, with the link and cflag markers the driver reads (codegen_program's steps, in their order) */
 static void emit_ffi_decls(Compiler *c, Buf *b) {
   /* FFI extern declarations and buffer storage */
@@ -32677,16 +32728,8 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
     /* Link/cflag markers: the spinel driver greps these out of the
        generated C and appends them to the cc command line. One marker
        per ';'-separated token, matching the legacy emitter's format. */
-    for (int li = 0; li < cf->n_ffi_libs; li++) {
-      for (const char *s = cf->ffi_libs[li].names; ; ) {
-        const char *semi = strchr(s, ';');
-        int len = semi ? (int)(semi - s) : (int)strlen(s);
-        /* (a flag or a path as ffi_lib_flag made it; a bare name otherwise) */
-        if (len > 0) buf_printf(b, "/* SPINEL_LINK: %s%.*s */\n", s[0] == '-' || s[0] == '/' ? "" : "-l", len, s);
-        if (!semi) break;
-        s = semi + 1;
-      }
-    }
+    for (int li = 0; li < cf->n_ffi_libs; li++)
+      if (!native_module_on_call(cf, cf->ffi_libs[li].mod)) emit_ffi_lib_markers(b, cf->ffi_libs[li].names);
     for (int ci = 0; ci < cf->n_ffi_cflags; ci++) {
       for (const char *s = cf->ffi_cflags[ci].val; ; ) {
         const char *semi = strchr(s, ';');
@@ -32950,7 +32993,7 @@ static void emit_ffi_decls(Compiler *c, Buf *b) {
        its module's strict-require feature is enabled (i.e. the require appears). */
     for (int noi = 0; noi < cf->n_native_objs; noi++) {
       const char *feat = cf->native_objs[noi].feat;
-      if (!feat || !feat[0] || sp_feature_enabled(feat))
+      if ((!feat || !feat[0] || sp_feature_enabled(feat)) && !native_module_on_call(cf, cf->native_objs[noi].mod))
         buf_printf(b, "/* SPINEL_LINK_OBJ: %s */\n", cf->native_objs[noi].path);
     }
     for (int bi = 0; bi < cf->n_ffi_bufs; bi++) {
@@ -35468,6 +35511,14 @@ char *codegen_program(const NodeTable *nt) {
   gc_wb_insert(c, &b, 0);
   tcg = cg_phase(tcg, "cg_write_barriers");
   finish_program_text(&b, header.literals_at);
+  /* (ahead of the other modules' markers, as their declarations come: a
+     static link takes -lssl before the -lcrypto it calls into) */
+  {
+    Buf oc = {0};
+    emit_on_call_link_markers(c, &oc);
+    if (oc.p) buf_insert_at(&b, header.literals_at, oc.p);
+    free(oc.p);
+  }
   nil_probe_insert(&b);
 
   /* SPINEL_TAG_CHECK: the C is made, so every tag a name came from is

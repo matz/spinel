@@ -717,7 +717,7 @@ test: test-pch-flags-check lib/spinel_rt_responds_generated.h $(SPINEL_TIMEOUT) 
 # The actual run. rbs-test golden-checks the RBS extractor (cheap, C-only).
 # rbs-seed-test checks the seeds actually reach the analyzer (incl. nested
 # classes, #1417).
-test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
+test-run: int-min-test timing-test signal-default-test source-marker-test magic-comment-test rbs-test rbs-seed-test inline-rbs-test re-lit-test value-pos-test value-edges-check implied-calls-check implied-calls-test node-kinds-check package-facts-check reject-test cli-opts-test link-names-test openssl-link-test reach-test defer-refusals-test check-stores-test backtrace-test gc-minor-test gc-phases-test gc-stress-test gc-none-test no-bigint-test no-alloc-report-test gc-nogc-poll-test threaded-render-test gc-locality-test byref-capture-test thread-puts-test ext-test ext-cruby-test test-corpus-summary
 
 # The test/*.rb corpus (and the bundled packages') on its own, without the
 # C-side legs: what a 32-bit target runs (`make test-corpus CC='cc -m32'`),
@@ -1655,6 +1655,35 @@ link-names-test: $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_LIB)
 	else echo "link-names-test: FAIL (the program did not build next to mruby's names)"; sed -n 1,5p "$$tmp/b.out"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	[ $$ok = 1 ] && echo "link-names-test: pass" || exit 1
+
+# A program that requires openssl and calls nothing of its libssl half
+# (packages/openssl/sp_openssl_ssl.c, OpenSSL::NativeTLS) links neither that
+# object nor libssl; one that makes a TLS context links both. Read off the
+# markers of the C, then off the built program's own library list.
+.PHONY: openssl-link-test
+openssl-link-test: $(SPINEL) $(SP_RT_LIB) $(filter packages/openssl/%,$(BUNDLED_NATIVE_OBJS))
+ifeq ($(OPENSSL_AVAILABLE),yes)
+	@ok=1; tmp=$$(mktemp -d /tmp/spinel-openssl-link.XXXXXX); \
+	if command -v otool >/dev/null 2>&1; then libs="otool -L"; else libs="ldd"; fi; \
+	for n in digest_only tls_context; do \
+	  t=test/openssl-link/$$n.rb; \
+	  if ! $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/$$n.c" >"$$tmp/b.out" 2>&1; then \
+	    echo "openssl-link-test: FAIL ($$t: no C)"; sed -n 1,5p "$$tmp/b.out"; ok=0; continue; fi; \
+	  grep -q '^/\* SPINEL_LINK: -lcrypto \*/$$' "$$tmp/$$n.c" || { echo "openssl-link-test: FAIL ($$t: no -lcrypto)"; ok=0; }; \
+	  ssl=0; grep -q '^/\* SPINEL_LINK: -lssl \*/$$' "$$tmp/$$n.c" && ssl=1; \
+	  obj=0; grep -q '^/\* SPINEL_LINK_OBJ: packages/openssl/sp_openssl_ssl.o \*/$$' "$$tmp/$$n.c" && obj=1; \
+	  want=0; [ $$n = tls_context ] && want=1; \
+	  [ $$ssl = $$want ] && [ $$obj = $$want ] || { echo "openssl-link-test: FAIL ($$t: -lssl $$ssl, the libssl half $$obj, wanted $$want)"; ok=0; }; \
+	  if $(SPINEL) "$$t" -o "$$tmp/$$n" >"$$tmp/b.out" 2>&1 && "$$tmp/$$n" >"$$tmp/r.out" 2>&1 && cmp -s "$$tmp/r.out" "$$t.expected"; then \
+	    got=0; $$libs "$$tmp/$$n" | grep -q 'libssl' && got=1; \
+	    [ $$got = $$want ] || { echo "openssl-link-test: FAIL ($$t: the program's libraries have libssl $$got, wanted $$want)"; ok=0; }; \
+	  else echo "openssl-link-test: FAIL ($$t did not build or printed other output)"; sed -n 1,5p "$$tmp/b.out" "$$tmp/r.out"; ok=0; fi; \
+	done; \
+	rm -rf "$$tmp"; \
+	[ $$ok = 1 ] && echo "openssl-link-test: pass" || exit 1
+else
+	@echo "openssl-link-test: skipped (no OpenSSL)"
+endif
 
 .PHONY: string-minus-reject-test
 string-minus-reject-test: $(SPINEL)

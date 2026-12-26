@@ -1468,6 +1468,9 @@ typedef struct {
   /* ret was `:runtime`: what the runtime may hand back, an object of the
      program's among it (Fluxpinel.eval_with, .call); ret reads "any" */
   int runtime_ret;
+  /* codegen emitted a call into csym: a package's further object, which only
+     these functions reach, is linked then (native_obj_on_call) */
+  int called;
 } NativeFunc;
 
 /* One `native_obj` declaration: a carried C object the package links on demand

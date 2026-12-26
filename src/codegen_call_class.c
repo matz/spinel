@@ -3457,6 +3457,7 @@ int emit_call_cmethod_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, con
         /* Sequence the call before the sp_ffi_bin_len read: C leaves argument
            evaluation order unspecified, so bind the result to a temp first. */
         if (nv_bin_ret) buf_printf(b, "({ const char *_t%d = ", nv_bin_tmp);
+        nf->called = 1;
         buf_puts(b, nf->csym); buf_puts(b, "(");
         for (int ai = 0; ai < nf->nargs && ai < argc; ai++) {
           if (ai) buf_puts(b, ", ");

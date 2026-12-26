@@ -6618,17 +6618,35 @@ int an_enum_reaches(Compiler *c, int ci) {
 
 /* Does class ci have method name from Enumerable through the builtin class its chain stands on: a Hash subclass's
    map, not its select, which is Hash's own and walks the table whatever #each the subclass defines? */
+static int an_range_sub_own_each(Compiler *c, int k);
+/* (Range's to_a, entries and first(n) are Enumerable's on a subclass with an #each of its own: CRuby's call super,
+   which walks that #each) */
+static int range_sub_enum_name(Compiler *c, int ci, const char *name) {
+  return name && (sp_streq(name, "to_a") || sp_streq(name, "entries") || sp_streq(name, "first")) &&
+         an_range_sub_own_each(c, ci);
+}
 static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
   const char *root = comp_super_builtin_root(c, ci, NULL);
   const char *owner = root ? builtin_super_owner(root, name, 0) : NULL;
-  return owner && sp_streq(owner, "Enumerable");
+  return (owner && sp_streq(owner, "Enumerable")) || range_sub_enum_name(c, ci, name);
 }
-/* Is class k a subclass of Hash or Array (not a reopening of one)? */
+/* Is class k a subclass of Range (not a reopening of it) with an #each written below Range, which the Enumerable
+   methods it has from Range then walk? */
+static int an_range_sub_own_each(Compiler *c, int k) {
+  int self = 0;
+  const char *root = comp_super_builtin_root(c, k, &self);
+  if (!root || self || builtin_core_class_slot(root) != CORE_RANGE) return 0;
+  int es = call_target(c, -1, k, "each", CT_METHODS, NULL);
+  int rci = comp_core_class(c, CORE_RANGE);
+  return es >= 0 && c->scopes[es].class_id >= 0 && c->scopes[es].class_id != rci &&
+         !is_builtin_reopen(c->classes[c->scopes[es].class_id].name);
+}
+/* Is class k a subclass of Hash or Array (not a reopening of one), or of Range with an #each of its own? */
 static int an_hash_or_array_subclass(Compiler *c, int k) {
   int self = 0;
   const char *root = comp_super_builtin_root(c, k, &self);
   int slot = root && !self ? builtin_core_class_slot(root) : -1;
-  return slot == CORE_HASH || slot == CORE_ARRAY;
+  return slot == CORE_HASH || slot == CORE_ARRAY || an_range_sub_own_each(c, k);
 }
 /* Is ci such a subclass with method name from Enumerable (an_builtin_root_enum) and an #each of the program's, which
    that method then walks? */
@@ -18869,7 +18887,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -18879,7 +18897,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
         ClassInfo *ci = &c->classes[k];
         if (ci->is_native_class || ci->is_struct || comp_class_is_module(c, ci) ||
             !(ci->instantiated || ci->ctor_reachable)) continue;
-        if (!comp_enum_reaches(c, k) && !an_hash_or_array_subclass(c, k)) continue;
+        if (!comp_enum_reaches(c, k) && (!an_hash_or_array_subclass(c, k) || an_range_sub_own_each(c, k))) continue;
         SP_VEC_ENSURE(ctx->stream_kind_cids[kind], cap, ctx->stream_kind_n[kind] + 1, 16);
         ctx->stream_kind_cids[kind][ctx->stream_kind_n[kind]++] = k;
       }
@@ -19175,7 +19193,12 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
   int *arms = sp_xmalloc(sizeof(int) * (size_t)(ctx->root_n + 1)), narms = 0;
   for (int i = 0; subs && i < ctx->root_n; i++) {
     int k = ctx->root_cids[i];
+    /* (a Range subclass's first with no count is its begin, and an Enumerator one makes is sized and shown by the
+       Range) */
     if (!an_builtin_root_enum_each(c, k, qn) ||
+        (blk < 0 && an_range_sub_own_each(c, k) &&
+         ((an == 0 && sp_streq(qn, "first")) || srange_blockless_enum_name(qn) || is_each_window(qn) ||
+          sp_streq(qn, "each_with_index") || sp_streq(qn, "each_entry"))) ||
         call_target(c, id, k, to_each ? "__enum_to_a_args" : "__enum_to_a", CT_METHODS, NULL) < 0 ||
         !comp_enum_answers_first(c, id, k, qn) || !poly_recv_may_be(c, id, k)) continue;
     arms[narms++] = k;
@@ -20094,6 +20117,8 @@ static int desugar_enum_method_recv(Compiler *c) {
        or Array subclass has from it the names the builtin does not define itself) */
     if (!c->classes[cid].is_struct && !ewi_mm && !nt_int(nt, id, "enum_super", 0) && an_enum_reaches(c, cid) == 0 &&
         !comp_enum_reaches(c, cid) && !an_builtin_root_enum(c, cid, qn)) continue;
+    /* (a Range's first with no count is its begin, whatever #each yields) */
+    if (sp_streq(qn, "first") && qargc == 0 && an_range_sub_own_each(c, cid)) { changed |= enum_unrename(nt, id); continue; }
     /* A Struct's blockless #each returns an Enumerator over its members (CRuby),
        not the LocalJumpError the synthesized yielding #each would raise. Route
        it through the member array's blockless #each, which materializes the

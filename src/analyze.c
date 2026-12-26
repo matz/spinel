@@ -59333,7 +59333,7 @@ static void an_phase_class_structure(Compiler *c) {
   topup_forwarding_arity(c);
   AN_STEP_V("expand_struct_forwarding_super", expand_struct_forwarding_super(c));
   refuse_super_init_value(c);
-  refuse_readonly_global_write(c);
+  refuse_load_path_alias(c);
   inherit_members(c);
   reject_dynamic_mixin_args(c);
   register_alias_methods(c, 1);   /* ...a module's, before the includes copy its methods */

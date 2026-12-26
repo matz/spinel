@@ -450,39 +450,22 @@ static int node_value_used_in_body(Compiler *c, const int *par, int v) {
 }
 
 /* $LOAD_PATH ($:, $-I) and $LOADED_FEATURES ($") each name one Array the
-   runtime holds, which the program changes in place. CRuby raises NameError
-   for an assignment to one ("$: is a read-only variable"); here it would
-   bind an ordinary global that no read of the name sees, so it is refused.
-   So is an alias with one of them on either side: after `alias $LOAD_PATH
-   $mine` CRuby reads the program's own global through the name, and after
-   `alias $mine $LOAD_PATH` the new name reads the runtime's Array, where
-   here either would bind an ordinary global instead. */
-void refuse_readonly_global_write(Compiler *c) {
+   runtime holds, which the program changes in place (an assignment raises,
+   desugar_readonly_gvar_write). An alias with one of them on either side is
+   refused: after `alias $LOAD_PATH $mine` CRuby reads the program's own
+   global through the name, and after `alias $mine $LOAD_PATH` the new name
+   reads the runtime's Array, where here either would bind an ordinary
+   global instead. */
+void refuse_load_path_alias(Compiler *c) {
   const NodeTable *nt = c->nt;
-  static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,
-                                    NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode,
-                                    NK_GlobalVariableTargetNode, NK_AliasGlobalVariableNode };
-  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
-    int cnt = 0;
-    const int *ids = nt_nodes_of_kind(nt, kinds[k], &cnt);
-    for (int i = 0; i < cnt; i++) {
-      const char *nm = nt_str(nt, ids[i], "name");
-      if (kinds[k] == NK_AliasGlobalVariableNode) {
-        int nn = nt_ref(nt, ids[i], "new_name"), on = nt_ref(nt, ids[i], "old_name");
-        nm = nn >= 0 ? nt_str(nt, nn, "name") : NULL;
-        const char *old = on >= 0 ? nt_str(nt, on, "name") : NULL;
-        if (!is_load_path_global(nm) && !is_loaded_features_global(nm)) nm = old;
-      }
-      if (!is_load_path_global(nm) && !is_loaded_features_global(nm)) continue;
-      char msg[160];
-      if (kinds[k] == NK_AliasGlobalVariableNode)
-        snprintf(msg, sizeof msg, "unsupported alias of `%s` to another global: it names the runtime's own "
-                 "Array here", nm);
-      else
-        snprintf(msg, sizeof msg, "unsupported assignment to `%s`: it is a read-only variable "
-                 "(CRuby raises NameError); change its Array in place instead", nm);
-      unsupported_feature(c, ids[i], msg);
-    }
+  NT_FOREACH_KIND(nt, NK_AliasGlobalVariableNode, id) {
+    int nn = nt_ref(nt, id, "new_name"), on = nt_ref(nt, id, "old_name");
+    const char *nm = nn >= 0 ? nt_str(nt, nn, "name") : NULL, *old = on >= 0 ? nt_str(nt, on, "name") : NULL;
+    if (!is_load_path_global(nm) && !is_loaded_features_global(nm)) nm = old;
+    if (!is_load_path_global(nm) && !is_loaded_features_global(nm)) continue;
+    char msg[160];
+    snprintf(msg, sizeof msg, "unsupported alias of `%s` to another global: it names the runtime's own Array here", nm);
+    unsupported_feature(c, id, msg);
   }
 }
 
@@ -2745,6 +2728,72 @@ static int header_superclass_mismatch(Compiler *c, int id) {
   return sn && fn && !sp_streq(sn, fn);
 }
 
+/* Is the constant leaf named by nothing but its write w and the header h, and are constants not read by a name the
+   run gives or listed? */
+static int header_value_unread(const NodeTable *nt, int w, int h, const char *leaf) {
+  static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode, NK_ConstantTargetNode, NK_ConstantPathTargetNode,
+                                    NK_ConstantWriteNode, NK_ConstantOrWriteNode, NK_ConstantAndWriteNode,
+                                    NK_ConstantOperatorWriteNode };
+  static const char *const reflect[] = { "const_get", "constants", "const_defined?", "const_set", "remove_const", "const_source_location",
+                                         "const_missing", "autoload", "binding", "eval", "class_eval", "module_eval", "instance_eval", NULL };
+  for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++)
+    NT_FOREACH_KIND(nt, kinds[k], n) {
+      const char *nm = nt_str(nt, n, "name");
+      if (nm && sp_streq(nm, leaf) && n != w && n != nt_ref(nt, h, "constant_path")) return 0;
+    }
+  NT_FOREACH_KIND(nt, NK_CallNode, n) {
+    const char *nm = nt_str(nt, n, "name");
+    if (nm && str_in(nm, reflect)) return 0;
+  }
+  return 1;
+}
+/* A path header whose constant the write w before it may have given a value: the run says whether the header raises. A
+   hidden global set beside the write (`$__sp_cv = true; A = "Module"`) tells the header's body, which opens with the
+   raise. Only where nothing else names the constant, which one slot could not answer both ways, and where the write is a
+   statement whose value runs no code. 0 where it is not such a write. */
+static int header_value_checked(Compiler *c, int id, int w, const char *leaf, const char *msg) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int par = nt_parents(nt)[w], v = nt_ref(nt, w, "value"), n = 0;
+  if (par < 0 || nt_kind(nt, par) != NK_StatementsNode || (v >= 0 && nt_subtree_has_kind(nt, v, NK_CallNode)) ||
+      !header_value_unread(nt, w, id, leaf)) return 0;
+  long long wl = nt_int(nt, w, "node_line", 0), wf = nt_int(nt, w, "node_file", 0);
+  long long hl = nt_int(nt, id, "node_line", 0), hf = nt_int(nt, id, "node_file", 0);
+  char gv[48];
+  snprintf(gv, sizeof gv, "$__sp_const_value_%d", w);
+  int base = nt->count;
+  int set = ast_gvar_write(nt, gv, nt_new_node(nt, "TrueNode"));
+  comp_gvar_intern(c, gv + 1);
+  const int *st = nt_arr(nt, par, "body", &n);
+  int *ns = sp_xmalloc(sizeof(int) * (size_t)(n + 1)), m = 0;
+  for (int i = 0; i < n; i++) { if (st[i] == w) ns[m++] = set; ns[m++] = st[i]; }
+  nt_node_set_arr(nt, par, "body", ns, m);
+  free(ns);
+  for (int i = base; i < nt->count; i++) { nt_node_set_int(nt, i, "node_line", wl); nt_node_set_int(nt, i, "node_file", wf); }
+  comp_stamp_scope_from(c, base, w);
+  /* (walked with the header's body, below) */
+  base = nt->count;
+  int rs = nt_new_node(nt, "CallNode"), gate = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, gate, "predicate", ast_gvar_read(nt, gv));
+  nt_node_set_ref(nt, gate, "statements", ast_stmts(nt, &rs, 1));
+  exc_raise_node(nt, rs, "TypeError", msg, NULL, hl, hf);
+  int body = nt_ref(nt, id, "body");
+  if (body < 0 || nt_kind(nt, body) != NK_StatementsNode) {
+    int two[2] = { gate, body };
+    nt_node_set_ref(nt, id, "body", ast_stmts(nt, two, body < 0 ? 1 : 2));
+  }
+  else {
+    st = nt_arr(nt, body, "body", &n);
+    ns = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+    ns[0] = gate;
+    for (int i = 0; i < n; i++) ns[i + 1] = st[i];
+    nt_node_set_arr(nt, body, "body", ns, n + 1);
+    free(ns);
+  }
+  for (int i = base; i < nt->count; i++) { nt_node_set_int(nt, i, "node_line", hl); nt_node_set_int(nt, i, "node_file", hf); }
+  comp_grow_node_arrays(c);
+  return 1;
+}
+
 /* `module A::B` where B is a class, `class A::B` where it is a module, or
    either where B holds a value (elab_header_clash): CRuby raises TypeError
    there, "B is not a module" with the line of the earlier definition,
@@ -2776,11 +2825,15 @@ static int header_reopen_raises(Compiler *c, int id) {
   else if (header_superclass_mismatch(c, id))
     snprintf(msg, sizeof msg, "superclass mismatch for class %s", leaf);
   else {
-    /* (a value the constant may hold where the header stands: refused, as a bare header's is,
-       check_class_redeclarations) */
+    /* (a value the constant may hold where the header stands: the run says, header_value_checked; else refused, as a
+       bare header's is, check_class_redeclarations) */
     int mw = nt_kind(nt, cp) == NK_ConstantPathNode ? elab_header_value_may(c, id) : -1;
     if (mw >= 0) {
       const char *kw = nt_kind(nt, id) == NK_ModuleNode ? "module" : "class";
+      const char *fp = nt_file_path(nt, (int)nt_int(nt, mw, "node_file", 0));
+      snprintf(msg, sizeof msg, "%s is not a %s\n%s:%lld: previous definition of %s was here", leaf, kw,
+               fp && *fp ? fp : "source.rb", nt_int(nt, mw, "node_line", 0), leaf);
+      if (header_value_checked(c, id, mw, leaf, msg)) return 0;
       snprintf(msg, sizeof msg, "%s is not a %s: it is assigned a value on line %lld, and declared with %s on line %lld",
                leaf, kw, nt_int(nt, mw, "node_line", 0), kw, nt_int(nt, id, "node_line", 0));
       unsupported_feature(c, mw, msg);
@@ -22724,15 +22777,15 @@ static void bc_check(Bc *b, int id, int in_defined) {
     snprintf(where + wl, sizeof where - wl, "%s%s", wl ? ", " : "", d);
   }
   char msg[1400];
-  const char *cm = b->has_const_missing
-    ? "; CRuby then calls const_missing (or raises NameError), which spinel does not follow here" : "";
-  if (*top)
-    snprintf(msg, sizeof msg, "uninitialized constant %s::%s (NameError): the program defines it only as %s, "
-             "which CRuby's lookup from %s (its lexical scope, then its ancestors) does not reach%s",
-             top, n, where, top, cm);
+  char at[420];
+  if (*top) snprintf(at, sizeof at, "%s (its lexical scope, then its ancestors)", top);
+  else snprintf(at, sizeof at, "the top level");
+  if (b->has_const_missing)   /* (not CRuby's NameError: a const_missing may answer) */
+    snprintf(msg, sizeof msg, "a const_missing for the bare constant %s is not supported here: the program defines it only as %s, "
+             "which CRuby's lookup from %s does not reach", n, where, at);
   else
-    snprintf(msg, sizeof msg, "uninitialized constant %s (NameError): the program defines it only as %s, "
-             "which CRuby's lookup from the top level does not reach%s", n, where, cm);
+    snprintf(msg, sizeof msg, "uninitialized constant %s%s%s (NameError): the program defines it only as %s, "
+             "which CRuby's lookup from %s does not reach", top, *top ? "::" : "", n, where, at);
   unsupported_feature(b->c, id, msg);
 }
 

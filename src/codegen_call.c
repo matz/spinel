@@ -16541,8 +16541,8 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        ((rt == TY_INT || rt == TY_FLOAT || rt == TY_RATIONAL) && a0 == TY_COMPLEX && sp_streq(name, "%"))) &&
       emit_poly_tower_arith_call(c, name, recv, argv[0], rt, b))
     return 1;
-  if (rt == TY_STRING && sp_streq(name, "-") && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK) &&
-      (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode)) return 0;
+  /* (a String has no `-`: the missing-method gate raises, after the receiver, the arguments and the block argument) */
+  if (rt == TY_STRING && sp_streq(name, "-")) return 0;
   if (rt == TY_VOID) {
     const char *dv = default_value_from_compiler(c, res);
     buf_puts(b, "({ "); emit_expr_for_effect(c, recv, b);
@@ -24543,6 +24543,20 @@ static void emit_miss_after_block(Compiler *c, int id, int recv, const char *nam
   else buf_printf(b, "(sp_raise_cls(\"NoMethodError\", %s), %s); })", msg.p, dflt);
   free(msg.p);
 }
+/* The NoMethodError of a call no method answers whose block argument runs code: the receiver, the arguments and the
+   block argument (block, its text) run in CRuby's order, in the raise's own argument, so the text leads with the raise */
+static void emit_miss_after_block_arg(Compiler *c, int recv, const char *name, int argc, const int *argv,
+                                      const char *block, const char *dflt, Buf *b) {
+  int tr = ++g_tmp, t0 = g_tmp + 1, boxed = sp_streq(dflt, "sp_box_nil()");
+  g_tmp += argc;
+  buf_puts(b, boxed ? "sp_raise_nomethod(({ " : "(sp_raise_nomethod(({ ");
+  emit_root_boxed_node(c, recv, tr, " ", b);
+  for (int k = 0; k < argc; k++) emit_missing_operand(c, argv[k], t0 + k, b);
+  buf_printf(b, "%s sp_nomethod_msg_args(\"%s\", _t%d, %d, (sp_RbVal[]){", block, c_lit_text(name), tr, argc);
+  for (int k = 0; k < argc; k++) buf_printf(b, "%s_t%d", k ? ", " : "", t0 + k);
+  buf_puts(b, argc ? "}); }))" : "sp_box_nil()}); }))");
+  if (!boxed) buf_printf(b, ", %s)", dflt);
+}
 static void emit_gap_raise(Compiler *c, int id, int recv, const char *cls, const char *nm, Buf *b) {
   TyKind ret = repr_as_ty(c, id);
   int boxed = !(is_scalar_ret(ret) && ret != TY_UNKNOWN) || repr_of(c, id).kind == RK_BOXED;
@@ -24882,8 +24896,11 @@ int emit_unresolved_call(Compiler *c, int id, Buf *b) {
       if (g_gate_raise && !icopy && emit_gap_not_implemented(c, id, recv, grt, nm, dflt, gap_miss_fn, &gm, b)) ;
       else if (g_gate_raise) {
         Buf bo = {0};
-        if (random_later) gap_block_arg(c, id, &bo);
-        if (bo.p) emit_miss_after_block(c, id, recv, nm, argc, argv, bo.p, dflt, b);
+        /* (a block argument that runs code, `x.nothing(2, &made)`, runs ahead of the raise) */
+        if (random_later || (nm && recv >= 0 && !nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_KEYWORDS | NT_ARG_BLOCK | NT_ARG_FORWARDING)))
+          gap_block_arg(c, id, &bo);
+        if (bo.p && !random_later) emit_miss_after_block_arg(c, recv, nm, argc, argv, bo.p, dflt, b);
+        else if (bo.p) emit_miss_after_block(c, id, recv, nm, argc, argv, bo.p, dflt, b);
         else emit_receiver_miss(c, id, recv, grt, nm, value_gap, argc, argv, dflt, b);
         free(bo.p);
       }

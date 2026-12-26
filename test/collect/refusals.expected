@@ -427,9 +427,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/attr_table_tr_multibyte.rb:8: attr_accessor with a non-literal name is not supported; use literal Symbols or Strings (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/bare_const_unreachable_const_missing.rb [default] rc=1
-spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized constant B::X (NameError): the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach; CRuby then calls const_missing (or raises NameError), which spinel does not follow here
+spinel: test/reject/bare_const_unreachable_const_missing.rb:9: a const_missing for the bare constant X is not supported here: the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach
 == test/reject/bare_const_unreachable_const_missing.rb [promote] rc=1
-spinel: test/reject/bare_const_unreachable_const_missing.rb:9: uninitialized constant B::X (NameError): the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach; CRuby then calls const_missing (or raises NameError), which spinel does not follow here
+spinel: test/reject/bare_const_unreachable_const_missing.rb:9: a const_missing for the bare constant X is not supported here: the program defines it only as A::X, which CRuby's lookup from B (its lexical scope, then its ancestors) does not reach
 == test/reject/basic_object_method_missing_super.rb [default] rc=1
 spinel: test/reject/basic_object_method_missing_super.rb:13: a super in the program's own BasicObject#method_missing is not supported: no method stands above it, so CRuby calls method_missing again for the name and, where no hook answers it, recurses until SystemStackError
 == test/reject/basic_object_method_missing_super.rb [promote] rc=1
@@ -634,51 +634,51 @@ spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#d
 spinel: test/reject/body_definer_other_receiver_unrelated_definer.rb:8: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/body_extend_module_removes_own_over_included.rb [default] rc=1
 spinel: test/reject/body_extend_module_removes_own_over_included.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_removes_own_over_included.rb [promote] rc=1
 spinel: test/reject/body_extend_module_removes_own_over_included.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_removes_own_over_included.rb:14: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_included_alias.rb [default] rc=1
 spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: a call of the class method 'x' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_included_alias.rb [promote] rc=1
 spinel: test/reject/body_extend_module_undefs_included_alias.rb:16: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_included_alias.rb:22: a call of the class method 'x' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_included_method.rb [default] rc=1
 spinel: test/reject/body_extend_module_undefs_included_method.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_included_method.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_included_method.rb:14: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_included_method.rb [promote] rc=1
 spinel: test/reject/body_extend_module_undefs_included_method.rb:9: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_included_method.rb:14: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_included_method.rb:14: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_own_method.rb [default] rc=1
 spinel: test/reject/body_extend_module_undefs_own_method.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_own_method.rb:19: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_own_method.rb:19: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_module_undefs_own_method.rb [promote] rc=1
 spinel: test/reject/body_extend_module_undefs_own_method.rb:12: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_module_undefs_own_method.rb:19: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_module_undefs_own_method.rb:19: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_nested_module_undefs.rb [default] rc=1
 spinel: test/reject/body_extend_nested_module_undefs.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_nested_module_undefs.rb:26: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_nested_module_undefs.rb:26: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_nested_module_undefs.rb [promote] rc=1
 spinel: test/reject/body_extend_nested_module_undefs.rb:19: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_nested_module_undefs.rb:26: undefined method 'y' for a Class: no class in the program defines a class method 'y' (NoMethodError)
+spinel: test/reject/body_extend_nested_module_undefs.rb:26: a call of the class method 'y' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_removed_attr.rb [default] rc=1
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: test/reject/body_extend_removed_attr.rb:17: a call of the class method 'x' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_extend_removed_attr.rb [promote] rc=1
 spinel: test/reject/body_extend_removed_attr.rb:11: Object#extend is not supported by AOT compilation: mixing a module into a live object needs a per-object method table. Use `include`/`prepend` in the class body instead (see docs/limitations.md)
-spinel: test/reject/body_extend_removed_attr.rb:17: undefined method 'x' for a Class: no class in the program defines a class method 'x' (NoMethodError)
+spinel: test/reject/body_extend_removed_attr.rb:17: a call of the class method 'x' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/body_include_builtin_comparable.rb [default] rc=1
 spinel: test/reject/body_include_builtin_comparable.rb:5: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
@@ -877,10 +877,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/body_sg_prepend_module_undefs_own_name.rb:12: an include or prepend in a `class << self` inside a method is supported only in a class method of a class with no subclass or of a module, with modules the program defines that have no hook for it, and that nothing else extends the class with later or in a method; write it in the class body instead
 spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [default] rc=1
-spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
+spinel: test/reject/body_word_unrecorded_include_reach.rb:29: a call of the class method 'nm' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/body_word_unrecorded_include_reach.rb [promote] rc=1
-spinel: test/reject/body_word_unrecorded_include_reach.rb:29: undefined method 'nm' for a Class: no class in the program defines a class method 'nm' (NoMethodError)
+spinel: test/reject/body_word_unrecorded_include_reach.rb:29: a call of the class method 'nm' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/bool_reopen_block_return_in_lambda.rb [default] rc=1
 spinel: test/reject/bool_reopen_block_return_in_lambda.rb:8: a `return` in a block given to a TrueClass's or FalseClass's yielding method, inside a lambda, is not supported by AOT compilation
@@ -1028,35 +1028,35 @@ spinel: test/reject/class_body_macro_exposed_splat_cvar_name.rb:4: unsupported c
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_budget.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_budget.rb:19: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_budget.rb:26: undefined method 'done' for a Class: no class in the program defines a class method 'done' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_budget.rb:26: a call of the class method 'done' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_budget.rb [promote] rc=1
 spinel: test/reject/class_body_macro_loop_budget.rb:19: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_budget.rb:26: undefined method 'done' for a Class: no class in the program defines a class method 'done' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_budget.rb:26: a call of the class method 'done' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_own_each.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_own_each.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_own_each.rb:22: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_own_each.rb:22: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_own_each.rb [promote] rc=1
 spinel: test/reject/class_body_macro_loop_own_each.rb:13: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_own_each.rb:22: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_own_each.rb:22: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_raises.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_raises.rb:15: undefined method 'ok' for a Class: no class in the program defines a class method 'ok' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_raises.rb:15: a call of the class method 'ok' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_raises.rb [promote] rc=1
 spinel: test/reject/class_body_macro_loop_raises.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_raises.rb:15: undefined method 'ok' for a Class: no class in the program defines a class method 'ok' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_raises.rb:15: a call of the class method 'ok' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_unknown_name.rb [default] rc=1
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_loop_unknown_name.rb [promote] rc=1
 spinel: test/reject/class_body_macro_loop_unknown_name.rb:6: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_body_macro_loop_unknown_name.rb:15: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_body_macro_object_singleton.rb [default] rc=1
 spinel: test/reject/class_body_macro_object_singleton.rb:4: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
@@ -1420,11 +1420,11 @@ spinel: test/reject/class_eval_static_reads_local.rb:6: class_eval of a String i
 spinel: 1 refusal, nothing written
 == test/reject/class_eval_static_sclass_in_method.rb [default] rc=1
 spinel: test/reject/class_eval_static_sclass_in_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_eval_static_sclass_in_method.rb:14: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_eval_static_sclass_in_method.rb:14: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_eval_static_sclass_in_method.rb [promote] rc=1
 spinel: test/reject/class_eval_static_sclass_in_method.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
-spinel: test/reject/class_eval_static_sclass_in_method.rb:14: undefined method 'a' for a Class: no class in the program defines a class method 'a' (NoMethodError)
+spinel: test/reject/class_eval_static_sclass_in_method.rb:14: a call of the class method 'a' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/class_eval_static_sclass_method_added_hook.rb [default] rc=1
 spinel: test/reject/class_eval_static_sclass_method_added_hook.rb:7: class_eval of a String is supported only where the text and the body it runs in are known at compile time (see docs/limitations.md)
@@ -1957,83 +1957,83 @@ spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:10: Module#de
 == test/reject/class_macro_after_inject_of_a_defining_name.rb [promote] rc=1
 spinel: test/reject/class_macro_after_inject_of_a_defining_name.rb:10: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:21: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_core_class_method.rb:14: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:29: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_delegated_keyword.rb:22: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_macro_method_missing.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_made_method.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:24: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:24: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_made_method.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:24: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:24: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_made_method.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_queue.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:23: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_queue.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:23: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_queue.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:24: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:24: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:24: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:24: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_rest_keyword.rb:17: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:22: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:22: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:22: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:22: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_sent_parameters.rb:15: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:25: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_a_super_keyword.rb:18: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [default] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb [promote] rc=1
-spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: undefined method 'load' for a Class: no class in the program defines a class method 'load' (NoMethodError)
+spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:23: calling 'load' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_load_made_public_by_an_aliased_keyword.rb:16: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_load_on_a_constant_a_const_set_shadows.rb [default] rc=1
@@ -2101,27 +2101,27 @@ spinel: test/reject/class_macro_after_program_send.rb:9: Module#define_singleton
 == test/reject/class_macro_after_program_send.rb [promote] rc=1
 spinel: test/reject/class_macro_after_program_send.rb:9: Module#define_singleton_method on a class or module in a method body is supported only for a method the class does not answer otherwise, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/class_macro_after_public_require_relative.rb [default] rc=1
-spinel: test/reject/class_macro_after_public_require_relative.rb:17: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_public_require_relative.rb:17: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_public_require_relative.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_public_require_relative.rb [promote] rc=1
-spinel: test/reject/class_macro_after_public_require_relative.rb:17: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_public_require_relative.rb:17: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_public_require_relative.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb [default] rc=1
-spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb [promote] rc=1
-spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:19: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_require_relative_made_public_by_an_alias.rb:7: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb [default] rc=1
-spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb [promote] rc=1
-spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: undefined method 'require_relative' for a Class: no class in the program defines a class method 'require_relative' (NoMethodError)
+spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:16: calling 'require_relative' on a class is not supported in this form: CRuby's own method answers it
 spinel: test/reject/class_macro_after_send_of_require_relative_to_a_program_class.rb:8: Module#define_method with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md)
 spinel: 2 refusals, nothing written
 == test/reject/class_macro_after_sent_inject_of_a_defining_name.rb [default] rc=1
@@ -2469,16 +2469,16 @@ spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-s
 == test/reject/class_method_missing_class_include_under_if.rb [promote] rc=1
 spinel: test/reject/class_method_missing_class_include_under_if.rb:12: a class-side call of `x` with a class-side method_missing, where a private `x` of module Q, mixed into Class under a condition, may hide the public method
 == test/reject/class_method_self_direct_word_barred.rb [default] rc=1
-spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
+spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_direct_word_barred.rb [promote] rc=1
-spinel: test/reject/class_method_self_direct_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
+spinel: test/reject/class_method_self_direct_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_word_barred.rb [default] rc=1
-spinel: test/reject/class_method_self_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
+spinel: test/reject/class_method_self_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/class_method_self_word_barred.rb [promote] rc=1
-spinel: test/reject/class_method_self_word_barred.rb:8: undefined method 'private' for a Class: no class in the program defines a class method 'private' (NoMethodError)
+spinel: test/reject/class_method_self_word_barred.rb:8: calling 'private' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/class_method_send_of_a_parameter_name_miscalled.rb [default] rc=1
 spinel: test/reject/class_method_send_of_a_parameter_name_miscalled.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `send`) recv=SelfNode/ty48 argc=2 arg0ty49
@@ -3069,9 +3069,9 @@ spinel: test/reject/const_set_left_in_body.rb:9: Module#define_method with a non
 spinel: test/reject/const_set_left_in_body.rb:14: unsupported call: node N (CallNode `const_set`) recv=-/ty-1 argc=2 arg0ty6
 spinel: 2 refusals, nothing written
 == test/reject/const_value_maybe_not_a_module_path.rb [default] rc=1
-spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:7: A is not a module: it is assigned a value on line 7, and declared with module on line 9
 == test/reject/const_value_maybe_not_a_module_path.rb [promote] rc=1
-spinel: test/reject/const_value_maybe_not_a_module_path.rb:6: A is not a module: it is assigned a value on line 6, and declared with module on line 8
+spinel: test/reject/const_value_maybe_not_a_module_path.rb:7: A is not a module: it is assigned a value on line 7, and declared with module on line 9
 == test/reject/conversion_hook_array_to_hash.rb [default] rc=1
 spinel: test/reject/conversion_hook_array_to_hash.rb:9: an implicit conversion of a value of class Array through Array#to_hash, which the program redefines, is not supported: the conversion would not call it; call to_hash explicitly here (see docs/limitations.md)
 == test/reject/conversion_hook_array_to_hash.rb [promote] rc=1
@@ -3483,10 +3483,10 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/define_singleton_method_installs_definer_on_main.rb:6: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_override_calling_super.rb [default] rc=1
-spinel: test/reject/define_singleton_method_override_calling_super.rb:13: undefined method 'w' for a Class: no class in the program defines a class method 'w' (NoMethodError)
+spinel: test/reject/define_singleton_method_override_calling_super.rb:13: a call of the class method 'w' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_override_calling_super.rb [promote] rc=1
-spinel: test/reject/define_singleton_method_override_calling_super.rb:13: undefined method 'w' for a Class: no class in the program defines a class method 'w' (NoMethodError)
+spinel: test/reject/define_singleton_method_override_calling_super.rb:13: a call of the class method 'w' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/define_singleton_method_sent_eval_block.rb [default] rc=1
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:8: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
@@ -3499,16 +3499,16 @@ spinel: test/reject/define_singleton_method_sent_eval_block.rb:9: Object#define_
 spinel: test/reject/define_singleton_method_sent_eval_block.rb:10: Object#define_singleton_method is not supported by AOT compilation: a per-object method table would have to be consulted on every call, but each call site is a direct C call to a compiled body. Define the method in the class body instead (see docs/limitations.md)
 spinel: 3 refusals, nothing written
 == test/reject/defined_class_method_guard_else_arm.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/defined_class_method_guard_else_arm.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_else_arm.rb:14: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: test/reject/defined_class_method_guard_else_arm.rb:14: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/defined_class_method_guard_respond_to_override.rb [default] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/defined_class_method_guard_respond_to_override.rb [promote] rc=1
-spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: undefined method 'root' for a Class: no class in the program defines a class method 'root' (NoMethodError)
+spinel: test/reject/defined_class_method_guard_respond_to_override.rb:15: a call of the class method 'root' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/defined_super_builtin_singleton.rb [default] rc=1
 spinel: test/reject/defined_super_builtin_singleton.rb:6: unsupported defined?(super) where the method super reaches is not known at compile time: node N (DefinedNode)
@@ -4102,10 +4102,6 @@ spinel: test/reject/load_path_alias.rb:4: unsupported alias of `$LOAD_PATH` to a
 spinel: test/reject/load_path_alias_from.rb:3: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
 == test/reject/load_path_alias_from.rb [promote] rc=1
 spinel: test/reject/load_path_alias_from.rb:3: unsupported alias of `$LOAD_PATH` to another global: it names the runtime's own Array here
-== test/reject/load_path_assign.rb [default] rc=1
-spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH`: it is a read-only variable (CRuby raises NameError); change its Array in place instead
-== test/reject/load_path_assign.rb [promote] rc=1
-spinel: test/reject/load_path_assign.rb:3: unsupported assignment to `$LOAD_PATH`: it is a read-only variable (CRuby raises NameError); change its Array in place instead
 == test/reject/loop_include_builtin_module.rb [default] rc=1
 spinel: test/reject/loop_include_builtin_module.rb:9: include of the builtin module Comparable in code of a class or module body that may not run (a loop, an iterator's block, a `begin` with `rescue`) is not supported where the ancestry does not hold it already: the ancestry and Comparable's methods would answer as if it had run; include it unconditionally (see docs/limitations.md)
 == test/reject/loop_include_builtin_module.rb [promote] rc=1
@@ -4144,11 +4140,11 @@ spinel: test/reject/macro_hidden_define.rb:13: warning: uninitialized constant C
 spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [default] rc=1
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
-spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
+spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/macro_lambda_assign.rb [promote] rc=1
 spinel: test/reject/macro_lambda_assign.rb:5: warning: define_singleton_method with a name known only at run time, or through send, is not supported (raises NotImplementedError when reached)
-spinel: test/reject/macro_lambda_assign.rb:11: undefined method 'k' for a Class: no class in the program defines a class method 'k' (NoMethodError)
+spinel: test/reject/macro_lambda_assign.rb:11: a call of the class method 'k' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/macro_named_by_string.rb [default] rc=1
 spinel: test/reject/macro_named_by_string.rb:5: unsupported send with a runtime method name (AOT needs a compile-time-known name): node N (CallNode `public_send`) recv=SelfNode/ty48 argc=1 arg0ty6
@@ -4219,12 +4215,6 @@ spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with 
 spinel: 1 refusal, nothing written
 == test/reject/map_bang_with_index_untyped_proc.rb [promote] rc=1
 spinel: test/reject/map_bang_with_index_untyped_proc.rb:6: map!.with_index with a block whose value is untyped, on a typed Array
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_call.rb [default] rc=1
-spinel: test/reject/masgn_from_undefined_call.rb:7: undefined method 'popen2e' for a Class: no class in the program defines a class method 'popen2e' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/masgn_from_undefined_call.rb [promote] rc=1
-spinel: test/reject/masgn_from_undefined_call.rb:7: undefined method 'popen2e' for a Class: no class in the program defines a class method 'popen2e' (NoMethodError)
 spinel: 1 refusal, nothing written
 == test/reject/masgn_from_undefined_self_call.rb [default] rc=1
 spinel: test/reject/masgn_from_undefined_self_call.rb:3: unsupported call: node N (CallNode `expand_info`) recv=-/ty-1 argc=1 arg0ty6
@@ -4480,18 +4470,6 @@ spinel: test/reject/nested_definer_replaces_class_reader.rb:7: Module#define_sin
 spinel: test/reject/nested_definer_replaces_inherited_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
 == test/reject/nested_definer_replaces_inherited_reader.rb [promote] rc=1
 spinel: test/reject/nested_definer_replaces_inherited_reader.rb:8: Module#define_singleton_method in a method body is supported only for a method the class does not answer yet, where the load record does not order it against the calls: it is defined from the start, not when that method runs (see docs/limitations.md)
-== test/reject/new_receiver_class_chain_still_reached.rb [default] rc=1
-spinel: test/reject/new_receiver_class_chain_still_reached.rb:5: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/new_receiver_class_chain_still_reached.rb [promote] rc=1
-spinel: test/reject/new_receiver_class_chain_still_reached.rb:5: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/new_receiver_class_method_still_reached.rb [default] rc=1
-spinel: test/reject/new_receiver_class_method_still_reached.rb:6: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/new_receiver_class_method_still_reached.rb [promote] rc=1
-spinel: test/reject/new_receiver_class_method_still_reached.rb:6: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
 == test/reject/nilable_integer_aset_in_masgn.rb [default] rc=1
 spinel: test/reject/nilable_integer_aset_in_masgn.rb:4: unsupported multiple assignment index target non-array/hash: node N (MultiWriteNode)
 spinel: 1 refusal, nothing written
@@ -4663,9 +4641,9 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/rational_to_r_takes_block.rb:6: Kernel#Rational of an object whose #to_r takes a block (block_given? or yield): the conversion has no function of it to call
 spinel: 1 refusal, nothing written
 == test/reject/readonly_global_masgn.rb [default] rc=1
-spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported assignment to `$$` as the variable of a for or a rescue: it is a read-only variable (CRuby raises NameError)
 == test/reject/readonly_global_masgn.rb [promote] rc=1
-spinel: test/reject/readonly_global_masgn.rb:3: unsupported multiple assignment to `$$`: it is a read-only variable (CRuby raises NameError)
+spinel: test/reject/readonly_global_masgn.rb:3: unsupported assignment to `$$` as the variable of a for or a rescue: it is a read-only variable (CRuby raises NameError)
 == test/reject/record_alias_visibility_super.rb [default] rc=1
 spinel: test/reject/record_alias_visibility_super.rb:10: S.private_class_method: super into a builtin class-method visibility operation is not supported
 spinel: 1 refusal, nothing written
@@ -4829,40 +4807,40 @@ spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initia
 == test/reject/reinit_bound_subclass_initialize.rb [promote] rc=1
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/remove_const_computed_name.rb [default] rc=1
-spinel: test/reject/remove_const_computed_name.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_computed_name.rb:4: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_computed_name.rb [promote] rc=1
-spinel: test/reject/remove_const_computed_name.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_computed_name.rb:4: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_in_block.rb [default] rc=1
-spinel: test/reject/remove_const_in_block.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_in_block.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_in_block.rb [promote] rc=1
-spinel: test/reject/remove_const_in_block.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_in_block.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_inherited.rb [default] rc=1
-spinel: test/reject/remove_const_inherited.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_inherited.rb:4: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_inherited.rb [promote] rc=1
-spinel: test/reject/remove_const_inherited.rb:4: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_inherited.rb:4: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_module_keyword.rb [default] rc=1
-spinel: test/reject/remove_const_module_keyword.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_module_keyword.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_module_keyword.rb [promote] rc=1
-spinel: test/reject/remove_const_module_keyword.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_module_keyword.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_or_write.rb [default] rc=1
-spinel: test/reject/remove_const_or_write.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_or_write.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_or_write.rb [promote] rc=1
-spinel: test/reject/remove_const_or_write.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_or_write.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_shadowed_name.rb [default] rc=1
-spinel: test/reject/remove_const_shadowed_name.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_shadowed_name.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_const_shadowed_name.rb [promote] rc=1
-spinel: test/reject/remove_const_shadowed_name.rb:3: undefined method 'remove_const' for a Class: no class in the program defines a class method 'remove_const' (NoMethodError)
+spinel: test/reject/remove_const_shadowed_name.rb:3: calling 'remove_const' on a class is not supported in this form: CRuby's own method answers it
 spinel: 1 refusal, nothing written
 == test/reject/remove_runtime_name_builtin_behind.rb [default] rc=1
 spinel: test/reject/remove_runtime_name_builtin_behind.rb:4: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
@@ -5150,12 +5128,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
 == test/reject/sclass_prepend_module_new_nesting.rb [promote] rc=1
 spinel: test/reject/sclass_prepend_module_new_nesting.rb:8: `prepend` of a module named by an expression, not a constant, is not supported (the mixin is resolved at compile time)
-== test/reject/self_call_in_block_still_reaches_class_method.rb [default] rc=1
-spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/self_call_in_block_still_reaches_class_method.rb [promote] rc=1
-spinel: test/reject/self_call_in_block_still_reaches_class_method.rb:8: undefined method '[]=' for a Class: no class in the program defines a class method '[]=' (NoMethodError)
-spinel: 1 refusal, nothing written
 == test/reject/self_class_new_before_extend.rb [default] rc=1
 spinel: test/reject/self_class_new_before_extend.rb:5: self.class.new that may run before a module with another `new` is mixed into the class
 spinel: 1 refusal, nothing written
@@ -5200,11 +5172,11 @@ spinel: test/reject/singleton_class_body_non_def.rb:6: `class << obj` with a sta
 spinel: 1 refusal, nothing written
 == test/reject/singleton_class_declaration_in_method.rb [default] rc=1
 spinel: test/reject/singleton_class_declaration_in_method.rb:5: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
-spinel: test/reject/singleton_class_declaration_in_method.rb:8: undefined method 'x=' for a Class: no class in the program defines a class method 'x=' (NoMethodError)
+spinel: test/reject/singleton_class_declaration_in_method.rb:8: a call of the class method 'x=' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/singleton_class_declaration_in_method.rb [promote] rc=1
 spinel: test/reject/singleton_class_declaration_in_method.rb:5: Object#singleton_class is not supported by AOT compilation: it is the gateway to a per-object method table, which direct C calls have no room for -- the same limit as define_singleton_method. Define methods in the class body instead (see docs/limitations.md)
-spinel: test/reject/singleton_class_declaration_in_method.rb:8: undefined method 'x=' for a Class: no class in the program defines a class method 'x=' (NoMethodError)
+spinel: test/reject/singleton_class_declaration_in_method.rb:8: a call of the class method 'x=' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 2 refusals, nothing written
 == test/reject/singleton_class_self_in_instance_method.rb [default] rc=1
 spinel: test/reject/singleton_class_self_in_instance_method.rb:19: singleton method on self inside an instance method: self is whichever instance runs it, and a compiled class cannot give one object a method of its own
@@ -5342,16 +5314,6 @@ spinel: test/reject/string_eq_integer_to_str.rb:5: comparing a String with a val
 spinel: test/reject/string_eq_operand_exception_to_str.rb:13: comparing a String with a value of class Exception, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_eq_operand_exception_to_str.rb [promote] rc=1
 spinel: test/reject/string_eq_operand_exception_to_str.rb:13: comparing a String with a value of class Exception, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
-== test/reject/string_minus_block.rb [default] rc=1
-spinel: test/reject/string_minus_block.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_block.rb [promote] rc=1
-spinel: test/reject/string_minus_block.rb:7: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_local_block.rb [default] rc=1
-spinel: test/reject/string_minus_local_block.rb:9: undefined method '-' for an instance of String (NoMethodError)
-spinel: 1 refusal, nothing written
-== test/reject/string_minus_local_block.rb [promote] rc=0
 == test/reject/string_not_eq_operand_proc_to_str.rb [default] rc=1
 spinel: test/reject/string_not_eq_operand_proc_to_str.rb:8: comparing a String with a value of class Proc, for which the program defines to_str, is not supported: the compare would not ask that value for its == (see docs/limitations.md)
 == test/reject/string_not_eq_operand_proc_to_str.rb [promote] rc=1
@@ -6127,10 +6089,10 @@ spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condi
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
 spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
-spinel: test/reject/writer_hold_when_split_declines.rb:75: undefined method 'title' for a Class: no class in the program defines a class method 'title' (NoMethodError)
+spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [promote] rc=1
-spinel: test/reject/writer_hold_when_split_declines.rb:75: undefined method 'title' for a Class: no class in the program defines a class method 'title' (NoMethodError)
+spinel: test/reject/writer_hold_when_split_declines.rb:75: a call of the class method 'title' is not supported here: no class is seen to define it at compile time, and one the program makes while it runs cannot be ruled out
 spinel: 1 refusal, nothing written
 == test/reject/yield_method_only_in_subclass.rb [default] rc=1
 spinel: test/reject/yield_method_only_in_subclass.rb:11: `with_wrapping` takes a block and is defined only in subclasses of `Order`; define it in `Order` too (for example as `raise NotImplementedError`)

@@ -1,0 +1,14 @@
+block argument
+NoMethodError
+:-
+"payload"
+[2]
+block argument
+["payload", [2]]
+block argument
+[:nothing, "payload", [3]]
+block argument
+[:nothing, [1, 2], []]
+argument
+block argument
+"undefined method 'nothing' for an instance of String"

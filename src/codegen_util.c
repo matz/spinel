@@ -4177,10 +4177,11 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
           return CR_NOMETHOD;
         }
       }
-      /* A Class value no class answers: `searched_model.none` where the method
-         returns `Story` or `Comment` and neither defines `self.none`. CRuby
-         raises NoMethodError when it is reached; say that rather than the
-         node dump. A name Module/Class itself has is a spinel gap instead. */
+      /* A class method no class of the program is seen to define, which the
+         call layer could not prove missing (cplan_const_cmethod_unanswered
+         raises there): a builtin's (`remove_const`, `load`), or one the
+         program may make while it runs (`define_singleton_method(name)`).
+         The words name the gap, not a NoMethodError CRuby may not raise. */
       if (rvt == TY_CLASS) {
         static const char *const module_surface[] = {
           "new", "allocate", "superclass", "name", "to_s", "inspect", "ancestors",
@@ -4197,8 +4198,12 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
         int ncc = 0;
         comp_cmethod_candidates(c, mname, &ncc);
         if (ncc == 0 && !builtin_object_method_known(mname) && !str_in(mname, module_surface)) {
-          snprintf(msg, cap, "undefined method '%s' for a Class: no class in the program defines a class method '%s' (NoMethodError)", mname, mname);
-          return CR_NOMETHOD;
+          if (cplan_class_builtin_answers(mname))
+            snprintf(msg, cap, "calling '%s' on a class is not supported in this form: CRuby's own method answers it", mname);
+          else
+            snprintf(msg, cap, "a call of the class method '%s' is not supported here: no class is seen to define it at compile time, "
+                               "and one the program makes while it runs cannot be ruled out", mname);
+          return CR_NOMETHOD;   /* (a caller that can raise for the call does: arg_static_nomethod) */
         }
       }
       if (ty_is_object(rvt)) {

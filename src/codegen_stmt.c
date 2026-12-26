@@ -20021,8 +20021,21 @@ static int emit_multi_write_scalar(Compiler *c, int id, Buf *b, int indent, cons
     masgn_emit_poly_rhs(&M, st);
     return 1;
   }
-  int uv = nt_ref(nt, id, "value");
-  if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) unsupported(c, uv, "call");
+  /* a value that is a call nothing answers, whose type stayed unknown: its
+     NoMethodError where it runs, before any target is stored; one the call
+     layer has no raise for is refused by its own name, as a plain call of
+     it, not as the assignment it feeds */
+  { int uv = nt_ref(nt, id, "value");
+    if (uv >= 0 && nt_kind(nt, uv) == NK_CallNode && repr_of(c, uv).as_ty == TY_UNKNOWN) {
+      /* (only a call the tables prove no method answers, arg_static_nomethod: another of no type is a gap) */
+      Buf vb = {0};
+      if (arg_static_nomethod(c, uv)) emit_expr(c, uv, &vb);
+      if (!vb.p || !strstr(vb.p, "sp_raise_nomethod(")) unsupported(c, uv, "call");
+      emit_indent(b, indent);
+      buf_printf(b, "(void)(%s);\n", vb.p);
+      free(vb.p);
+      return 1;
+    } }
   unsupported(c, id, "multiple assignment");
   return 0;
 }

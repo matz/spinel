@@ -6709,8 +6709,10 @@ static int proc_value_may_rebind_self(Compiler *c) {
    receiver in a `def self.` of a program class whose name a class below
    defines as a class method (each class the method runs for has a copy of
    its own, specialize_cmethod_for, so the class is the copy's), and in
-   self_cls the C of that class value; -1 for any other call. */
-static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls, size_t cap) {
+   self_cls the C of that class value; -1 for any other call. any: the name
+   may be one no class below defines, for a caller that asks what else may
+   answer it (cplan_const_cmethod_unanswered). */
+static int cmethod_self_call_class(Compiler *c, int id, int recv, int any, char *self_cls, size_t cap) {
   const NodeTable *nt = c->nt;
   if (recv >= 0 && (nt_kind(nt, recv) != NK_SelfNode || nt_int(nt, recv, "ie_rself", 0) || nt_int(nt, recv, "ie_self", 0) ||
                     ie_class_of(c, recv) != -1)) return -1;
@@ -6718,8 +6720,7 @@ static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls
   if (ie_class_of(c, id) != -1 || ie_class_eval_target(c, id) != -2) return -1;
   Scope *s = comp_scope_of(c, id);
   if (!s || !s->is_cmethod || s->def_node < 0 || s->class_id < 0 || s->class_id >= c->nclasses) return -1;
-  /* (only where a class below defines the name: a call no class's class side
-     answers is the provable NoMethodError the build reports) */
+  /* (only where a class below defines the name) */
   const char *name = nt_str(nt, id, "name");
   int below = 0;
   for (int d = 0; name && d < c->nclasses && !below; d++)
@@ -6728,7 +6729,11 @@ static int cmethod_self_call_class(Compiler *c, int id, int recv, char *self_cls
      which runs only when it is called: the method's own run does not reach
      it, and a computed send can run the method. Unless a proc value can
      run with another self, which may answer the name) */
-  if (!below && (!cm_in_proc_literal(nt, nt_ref(nt, s->def_node, "body"), id) || proc_value_may_rebind_self(c))) return -1;
+  if (!below) {
+    int in_proc = cm_in_proc_literal(nt, nt_ref(nt, s->def_node, "body"), id);
+    /* (a conditional def's arm the module has no method of, `m#__condN`, is a gap: desugar_conditional_defs) */
+    if (in_proc ? proc_value_may_rebind_self(c) : !any || !name || strstr(name, "#__cond")) return -1;
+  }
   if (cmethod_takes_self_cls(c, s)) snprintf(self_cls, cap, "%s", cmethod_cls_token(c, s));
   else snprintf(self_cls, cap, "((sp_Class){%d})", s->class_id);
   return s->class_id;
@@ -6739,7 +6744,7 @@ int emit_cmethod_self_nomethod(Compiler *c, int id, Buf *b) {
   int recv = nt_ref(nt, id, "receiver");
   const char *name = nt_str(nt, id, "name");
   char self_cls[64];
-  if (!name || cmethod_self_call_class(c, id, recv, self_cls, sizeof self_cls) < 0) return 0;
+  if (!name || cmethod_self_call_class(c, id, recv, 0, self_cls, sizeof self_cls) < 0) return 0;
   emit_cls_value_nomethod(c, id, recv, self_cls, name, b);
   return 1;
 }
@@ -6751,7 +6756,7 @@ int emit_call_const_cmethod_unanswered(Compiler *c, int id, Buf *b) {
   /* (and a call on a class method's self, or with no receiver there: the
      method's copy for a class whose class side lacks the name, which only a
      subclass defines, raises when it runs) */
-  int sk = name ? cmethod_self_call_class(c, id, recv, self_cls, sizeof self_cls) : -1;
+  int sk = name ? cmethod_self_call_class(c, id, recv, 1, self_cls, sizeof self_cls) : -1;
   if (sk < 0 && (recv < 0 || !name || !nt_is_const_ref_kind(nt_kind(nt, recv)))) return 0;
   int k = sk >= 0 ? sk : const_node_class_index(c, recv);
   int argc = 0; nt_call_args(nt, id, &argc);

@@ -2089,7 +2089,7 @@ void expand_struct_forwarding_super(Compiler *c);
 void refuse_super_init_value(Compiler *c);
 void mark_captured_init_values(Compiler *c);
 void refuse_initialize_call_value(Compiler *c);
-void refuse_readonly_global_write(Compiler *c);
+void refuse_load_path_alias(Compiler *c);
 void mark_overtaken_class_vars(Compiler *c);
 void refine_literal_target_raises(Compiler *c);
 int exc_raise_node(NodeTable *nt, int rc, const char *cls, const char *msg, const char *name,

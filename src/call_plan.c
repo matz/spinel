@@ -21830,10 +21830,11 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
        the builtin arm are scanned separately for actual definitions. */
     if (is_send_family(cn) && (skip_sends || nt_int(nt, ids[i], "user_send_split", 0))) continue;
     if (cmr_mixin_of_fresh_modules_without(c, nt, ids[i], name)) continue;
-    /* an exec's arguments are the values its block is given, and the
-       definers in the block are scanned as calls of their own; a `def`
+    /* an exec's arguments are the values its block is given (an eval has
+       none beside a block), and the definers in the block are scanned as calls of their own; a `def`
        written there is not one of them */
-    if (is_class_exec_name(cn) || sp_streq(cn, "instance_exec")) {
+    if (is_class_exec_name(cn) || sp_streq(cn, "instance_exec") || sp_streq(cn, "instance_eval") || sp_streq(cn, "class_eval") ||
+        sp_streq(cn, "module_eval")) {
       int blk = nt_ref(nt, ids[i], "block");
       if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && !nt_subtree_has_kind(nt, blk, NK_DefNode)) continue;
     }
@@ -21862,10 +21863,15 @@ static int const_cmethod_may_be_made_at_run(Compiler *c, const char *name, int s
   return 0;
 }
 
-static int cls_builtin_answers(const char *name) {
+/* Does every class value answer name by a builtin: Object's, Class's, Module's or Kernel's? */
+static int cls_every_answers(const char *name) {
   return builtin_object_method_known(name) || builtin_method_answers("Class", name, 0) ||
-         builtin_method_answers("Module", name, 0) || builtin_cmethod_name_any(name) ||
+         builtin_method_answers("Module", name, 0) ||
          builtin_method_known("Kernel", name) || is_kernel_module_function(name);
+}
+int cplan_class_builtin_answers(const char *name) { return cls_every_answers(name); }
+static int cls_builtin_answers(const char *name) {
+  return cls_every_answers(name) || builtin_cmethod_name_any(name);
 }
 
 static int cls_reopen_answers(Compiler *c, int id, int k, const char *name) {
@@ -21954,7 +21960,9 @@ int cplan_const_cmethod_unanswered(Compiler *c, int id, int k, const char *name,
   /* A guarded constructor has a known owner. A builtin on an
      unrelated class (Math.sqrt, for example) cannot answer here. */
   int guarded = cls_guarded_miss(c, id, k, name);
-  if ((guarded ? cplan_other_answers(c, k, 1, name, 0) : cls_builtin_answers(name)) ||
+  /* (so has a class method of some builtin's, Hash.[] or ENV.[]=: only a builtin k stands on answers it) */
+  if (((guarded || builtin_cmethod_name_any(name)) && cplan_other_answers(c, k, 1, name, 0)) ||
+      (!guarded && cls_every_answers(name)) ||
       cplan_object_method_named(c, name) ||
       cplan_object_method_named(c, "method_missing")) return 0;
   if (cplan_has_method(c, id, k, name, CT_CMETHOD) || cplan_cls_own_sg_answers(c, id, k, name, argc) ||

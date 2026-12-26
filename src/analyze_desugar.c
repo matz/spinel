@@ -23052,8 +23052,8 @@ int desugar_argv_global(Compiler *c) {
 }
 /* A write of a global CRuby keeps read-only (`$$ = 5`, `$? ||= x`, `$! += 1`) runs its value, then raises
    NameError ("$$ is a read-only variable"): the node becomes `(value; raise NameError.new(msg, :$$))`, an `||=`
-   or `&&=` that writer behind the read's test. $LOAD_PATH and $LOADED_FEATURES and their short names stay
-   refused (refuse_readonly_global_write), and so does such a global as a multiple assignment's target. */
+   or `&&=` that writer behind the read's test. A multiple assignment's target keeps that raise beside it
+   (ro_raise), which stands for its store (masgn_late_write). A for's or a rescue's variable is refused. */
 /* An instance variable of a `class << self` body itself, outside its defs, is the singleton class's own, not the
    class's (`class << self; @v = 99; attr_reader :v; end` reads the class's @v, nil): it is named apart, a name of
    the hidden form (@__sp_sc_...) no reader of the class's reads. One inside a block is left as written. */
@@ -23083,8 +23083,15 @@ void desugar_sclass_body_ivars(Compiler *c) {
     }
   free(par);
 }
+/* Is target t a multiple assignment's, at any depth of its nested lists? */
+static int gvar_target_of_masgn(const int *par, const NodeTable *nt, int t) {
+  int p = par[t];
+  while (p >= 0 && (nt_kind(nt, p) == NK_MultiTargetNode || nt_kind(nt, p) == NK_SplatNode)) p = par[p];
+  return p >= 0 && nt_kind(nt, p) == NK_MultiWriteNode;
+}
 void desugar_readonly_gvar_write(Compiler *c) {
-  static const char *const ro[] = { "$$", "$?", "$!", "$*", "$<", "$FILENAME", "$-W", "$-a", "$-l", "$-p", NULL };
+  static const char *const ro[] = { "$$", "$?", "$!", "$*", "$<", "$FILENAME", "$-W", "$-a", "$-l", "$-p",
+                                    "$LOAD_PATH", "$:", "$-I", "$LOADED_FEATURES", "$\"", NULL };
   static const NodeKind kinds[] = { NK_GlobalVariableWriteNode, NK_GlobalVariableOperatorWriteNode,
                                     NK_GlobalVariableOrWriteNode, NK_GlobalVariableAndWriteNode, NK_GlobalVariableTargetNode };
   NodeTable *nt = (NodeTable *)c->nt;
@@ -23098,9 +23105,11 @@ void desugar_readonly_gvar_write(Compiler *c) {
       const char *nm = nt_str(nt, id, "name");
       for (int j = 0; nm && ro[j] && !hit; j++) hit = sp_streq(nm, ro[j]);
       if (!hit) continue;
-      if (kinds[k] == NK_GlobalVariableTargetNode) {
-        char msg[160];
-        snprintf(msg, sizeof msg, "unsupported multiple assignment to `%s`: it is a read-only variable (CRuby raises NameError)", nm);
+      if (kinds[k] == NK_GlobalVariableTargetNode && nt_ref(nt, id, "ro_raise") >= 0) continue;
+      if (kinds[k] == NK_GlobalVariableTargetNode && !gvar_target_of_masgn(nt_parents(nt), nt, id)) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "unsupported assignment to `%s` as the variable of a for or a rescue: it is a read-only variable "
+                 "(CRuby raises NameError)", nm);
         unsupported_feature(c, id, msg);
       }
       char name[32], text[64];
@@ -23114,8 +23123,9 @@ void desugar_readonly_gvar_write(Compiler *c) {
       int exc = ast_call_args(nt, ast_const_read(nt, "NameError"), "new", nargs, 2);
       int rs = ast_call_args(nt, -1, "raise", &exc, 1);
       int two[2] = { v, rs };
-      int body = ast_stmts(nt, two, 2);
-      if (kinds[k] == NK_GlobalVariableWriteNode || kinds[k] == NK_GlobalVariableOperatorWriteNode) {
+      int body = kinds[k] == NK_GlobalVariableTargetNode ? -1 : ast_stmts(nt, two, 2);
+      if (kinds[k] == NK_GlobalVariableTargetNode) nt_node_set_ref(nt, id, "ro_raise", rs);
+      else if (kinds[k] == NK_GlobalVariableWriteNode || kinds[k] == NK_GlobalVariableOperatorWriteNode) {
         nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
         nt_node_set_ref(nt, id, "body", body);
       }

@@ -694,6 +694,14 @@ spinel: 1 refusal, nothing written
 == test/reject/body_include_builtin_through_alias.rb [promote] rc=1
 spinel: test/reject/body_include_builtin_through_alias.rb:4: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_constants_module.rb [default] rc=1
+spinel: test/reject/body_include_computed_constants_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/body_include_computed_constants_module.rb:9: warning: uninitialized constant K::X: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
+== test/reject/body_include_computed_constants_module.rb [promote] rc=1
+spinel: test/reject/body_include_computed_constants_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
+spinel: test/reject/body_include_computed_constants_module.rb:9: warning: uninitialized constant K::X: defined nowhere in the program (raises NameError when reached)
+spinel: 1 refusal, nothing written
 == test/reject/body_include_computed_module.rb [default] rc=1
 spinel: test/reject/body_include_computed_module.rb:6: include in a method body of a module the run computes, a builtin module, or a module with a mixin hook (`included` or `append_features`) is not supported: the mixin takes effect only when the method runs, and the class's ancestry has no version for it. Write `include M` with a constant inside `class K ... end` instead (see docs/limitations.md)
 spinel: 1 refusal, nothing written

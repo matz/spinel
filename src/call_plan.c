@@ -22727,8 +22727,8 @@ static int module_has_mixin_hook(Compiler *c, int k, int is_prepend) {
    been made. */
 /* Could a module the run computes bring something the class table must
    hold: does some module of the program define an instance method or
-   answer the mixin's hook? A program whose modules hold only constants
-   reads those through the class as CRuby does (lr_* constant lookups). */
+   answer the mixin's hook? Where every module holds only constants, a
+   reopened builtin reads those through itself as CRuby does. */
 static int program_module_may_bring(Compiler *c, int is_prepend) {
   for (int k = 0; k < c->nclasses; k++) {
     const ClassInfo *ki = &c->classes[k];
@@ -22759,7 +22759,12 @@ static int mixin_args_untracked(Compiler *c, int id) {
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(c->nt, av[i]);
     if (!nt_is_const_ref_kind(k)) {
-      if (program_module_may_bring(c, pre)) return 1;
+      /* (a builtin's reopening reads a computed module's constants through
+         the builtin, as CRuby does; a class of the program does not) */
+      int sc = id < c->node_cap ? c->nscope[id] : -1;
+      int ki = sc > 0 && sc < c->nscopes ? c->scopes[sc].class_id : -1;
+      int reopen = ki >= 0 && ki < c->nclasses && is_builtin_reopen(c->classes[ki].name);
+      if (!reopen || program_module_may_bring(c, pre)) return 1;
       continue;
     }
     int ci = const_node_class_index(c, av[i]);

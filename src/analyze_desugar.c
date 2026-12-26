@@ -21495,6 +21495,9 @@ static int desugar_dynamic_method_inner(Compiler *c) {
     if (((rt == TY_POLY || tbcls) && class_recv < 0 && !own_method) || cls_builtin) {
       const char *held[16];
       int nheld = cls_builtin ? (held[0] = "Class", 1) : tbcls ? (held[0] = tbcls, 1) : dsend_poly_builtin_classes(c, held, 16), bcap = 0, nb = 0, cap = nown;
+      /* (a true or false receiver: the facts may hold FalseClass alone, `false.method(name)`, which TrueClass's
+         names, the same, were asked under) */
+      if (rt == TY_BOOL && tbcls && !cls_builtin) held[nheld++] = "FalseClass";
       char **bn = NULL;
       ANameHash bseen, seen; memset(&bseen, 0, sizeof bseen); memset(&seen, 0, sizeof seen);
       for (int k = 0; k < nheld; k++) {

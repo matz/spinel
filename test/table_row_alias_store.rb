@@ -96,3 +96,134 @@ def same
   p rows, rows[0].sum
 end
 same
+# through nine conditionals
+deep = [[1, 2], [3]]
+on = deep.size > 1
+from = deep[0]
+through = if on then if on then if on then if on then if on then if on then if on then if on then if on then from end end end end end end end end end
+through << "deep"
+p deep
+# through names written again and again
+many = [[1, 2], [3]]
+one = many[0]
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+two = one
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+three = two
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four = three
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+four.length
+p four.length
+p many

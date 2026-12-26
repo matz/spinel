@@ -1908,6 +1908,12 @@ static void add_load_order(const NodeTable *nt, int root, char *seen, int **st, 
   }
 }
 
+/* Is n the compiler's own write of a cell that tells which def of a name
+   made more than once is in effect (ver_cell_name)? It runs no method. */
+static int own_cell_write(const NodeTable *nt, int n) {
+  const char *gn = nt_kind(nt, n) == NK_GlobalVariableWriteNode ? nt_str(nt, n, "name") : NULL;
+  return gn && !strncmp(gn, "$__spinel_", 10);
+}
 /* Is class ci given `name` ahead of each call of it that can run, its
    reopenings plain statements of the program's top level with nothing
    conditional in them? Its boxed values have no record of when a method
@@ -1931,7 +1937,7 @@ static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *s
         brings |= dn && (!name || sp_streq(dn, name));
       }
       else if (bk == NK_CallNode || bk == NK_AliasMethodNode) brings = 1;   /* (include, define_method) */
-      else return 0;
+      else if (!own_cell_write(nt, bs[j])) return 0;
     }
     here++;
     if (brings && last < 0) last = i;
@@ -1942,7 +1948,7 @@ static int reopened_ahead_in(Compiler *c, int ci, const char *name, const int *s
   for (int i = 0; inert && i < last; i++) {
     NodeKind k = nt_kind(nt, st[i]);
     inert = k == NK_DefNode || k == NK_ClassNode || k == NK_ModuleNode || sp_streq(nt_type(nt, st[i]), "LoadNode") ||
-            ext_def_in_builtins(nt, st[i]);
+            ext_def_in_builtins(nt, st[i]) || own_cell_write(nt, st[i]);
   }
   if (inert) return 1;
   if (name && run_without_a_call(name)) return 0;

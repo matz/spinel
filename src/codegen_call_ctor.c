@@ -190,7 +190,9 @@ int emit_native_share_keeps(Compiler *c, int id, int recv, const NativeMethod *m
   buf_printf(&hb, "%s(", m->share_csym);
   emit_expr(c, recv, &hb);
   buf_puts(&hb, ", ");
-  emit_strbuf_handle_of(c, argv[0], &hb);
+  /* (a boxed argument: the handle its box holds, a TypeError for a value that is no String) */
+  if (ar.kind == RK_BOXED) emit_str_form_handle(c, argv[0], &hb);
+  else emit_strbuf_handle_of(c, argv[0], &hb);
   buf_puts(&hb, ")");
   if (shr) emit_native_assign_read(c, id, hb.p, b);
   else buf_printf(b, "sp_strbuf_read(%s)", hb.p);

@@ -53581,6 +53581,14 @@ int desugar_toplevel_cond_include(Compiler *c) {
     int cp = nt_ref(nt, m, "constant_path");
     const char *mn = cp >= 0 && nt_kind(nt, cp) == NK_ConstantReadNode ? nt_str(nt, cp, "name") : NULL;
     if (mn) sp_strset_add_ref(&mods[0], mn, 16);
+    /* (nor one that defines a method Object has from Kernel, puts: a bare call of it stays refused, as before) */
+    int b = mn ? nt_ref(nt, m, "body") : -1, nb = 0;
+    const int *bs = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &nb) : NULL;
+    for (int i = 0; i < nb; i++)
+      if (nt_kind(nt, bs[i]) == NK_DefNode && nt_ref(nt, bs[i], "receiver") < 0) {
+        const char *dn = nt_str(nt, bs[i], "name");
+        if (dn && (object_private_method_name(dn) || builtin_method_known("Object", dn))) sp_strset_add_ref(&mods[1], mn, 16);
+      }
   }
   /* (not a module another include anywhere names: a repeat include of one Object has is a no-op, which a guarded
      copy in front of the first would not be) */

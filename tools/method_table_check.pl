@@ -14,6 +14,8 @@
 #   MTC_HASHES   1: write the hash lines (and the C, to hash it)
 #   MTC_NAMES    the identifiers file (METHOD_TABLE_CHECK_NAMES), or empty
 #   MTC_SCRATCH  the directory for the C (one subdirectory per worker)
+#   MTC_TIMES    1: write each program's CPU seconds (its compiles' user and
+#                system time, the run without the flag included)
 #
 # Each worker writes, in <out dir>:
 #   diag.<k>   "<program>: <line>" for each method-table-check line of a
@@ -21,6 +23,7 @@
 #   hash.<k>   "<program> <exit status> <hash of its C> <hash of its output>"
 #   named.<k>  "<program> <identifiers>" for a program whose C names one
 #   count.<k>  the number of programs it compiled
+#   time.<k>   "<program> <CPU seconds>" (MTC_TIMES)
 # The only processes started for a program are spinel itself (and, when the
 # flag fails it, spinel once more without the flag). The CPU limit is set in
 # the child before it execs spinel, as build/spinel-timeout does: SIGXCPU at
@@ -45,6 +48,8 @@ my $wrapper = $ENV{MTC_WRAPPER} // '';
 my $hashes = ($ENV{MTC_HASHES} // '') eq '1';
 my $namesf = $ENV{MTC_NAMES} // '';
 my $scratch = $ENV{MTC_SCRATCH} or die "MTC_SCRATCH unset\n";
+my $times = ($ENV{MTC_TIMES} // '') eq '1';
+my $cpu_sum = 0;   # (the CPU seconds of the runs of the program at hand)
 use constant WALL_FACTOR => 6;
 
 # the programs, the largest first (the last ones to finish are then small)
@@ -123,6 +128,7 @@ sub run {
   my @t1 = POSIX::times();
   my $tick = POSIX::sysconf(POSIX::_SC_CLK_TCK()) || 100;
   my $cpu = (($t1[3] + $t1[4]) - ($t0[3] + $t0[4])) / $tick;
+  $cpu_sum += $cpu;
   if (!$reaped) {
     kill 'TERM', $pid;
     select(undef, undef, undef, 0.1);
@@ -159,6 +165,7 @@ sub one {
   my $mode = $path =~ m{^test/promote_[^/]*\.rb$} ? '--int-overflow=promote' : '--int-overflow=raise';
   my $outf = "$dir/out";
   my ($rc, $out);
+  $cpu_sum = 0;
   if ($hashes) {
     my $c = "$dir/c.c";
     unlink $c;
@@ -205,6 +212,7 @@ sub one {
     }
   }
   print { $fh->{diag} } "$path: $status\n" if $status ne 'ok';
+  printf { $fh->{time} } "%s %.2f\n", $path, $cpu_sum if $times;
   for my $l (split /\n/, $out) { print { $fh->{diag} } "$path: $l\n" if $l =~ /^method-table-check:/ }
 }
 
@@ -223,7 +231,7 @@ for my $k (1 .. $jobs) {
     my $dir = "$scratch/w$k";
     mkdir $dir or -d $dir or _exit(3);
     my %fh;
-    for my $f (qw(diag hash named)) { open($fh{$f}, '>', "$outdir/$f.$k") or _exit(3) }
+    for my $f (qw(diag hash named), $times ? ('time') : ()) { open($fh{$f}, '>', "$outdir/$f.$k") or _exit(3) }
     my $n = 0;
     while (1) {
       print $ask_w "$k\n";

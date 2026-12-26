@@ -60,12 +60,6 @@ static struct { CgSelfState outer; int blk, own, sc, flip_cm, flip_cls, cls; } i
 static int ie_nframes;
 int ie_frame_depth(void) { return ie_nframes; }
 void ie_frame_depth_reset(int d) { ie_nframes = d; }
-static int node_within(const NodeTable *nt, int root, int n) {
-  if (root < 0) return 0;
-  if (root == n) return 1;
-  int ch; for (NtChildIter ci = nt_children(nt, root); nt_child_next(nt, &ci, &ch); ) if (node_within(nt, ch, n)) return 1;
-  return 0;
-}
 /* the frame of the outermost block node is outside of, plus one, or 0; a
    frame of another scope than node's (a method inlined into the block, or
    the method around one) is skipped */
@@ -73,7 +67,7 @@ int ie_self_outside(Compiler *c, int node, CgSelfState *out) {
   int last = -1, own = comp_scope_of(c, node)->idx;
   for (int i = ie_nframes - 1; i >= 0; i--) {
     if (ie_frames[i].own != own) continue;
-    if (node_within(c->nt, ie_frames[i].blk, node)) break;
+    if (nt_subtree_contains(c->nt, ie_frames[i].blk, node)) break;
     last = i;
   }
   if (last < 0) return 0;

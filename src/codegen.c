@@ -29172,15 +29172,6 @@ static int scope_types_unseen(Compiler *c, int si) {
   if (strncmp(sc->name, "__enum_", 7) == 0) return 1;
   return !scope_written(c, &c->scopes[si]);
 }
-static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
-  m[root] = 1;
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) scan_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
-    for (int j = 0; j < _an; j++) scan_mark_subtree(nt, _ids[j], m, depth + 1);
-  }
-}
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor compile-time class-body declarations (`attr_reader :a`, `private :m`,
@@ -29235,8 +29226,8 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (nt_int(nt, id, "disp_nomethod", 0) && disp_nomethod_out_of_line(c, id)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, av[2], m, 0);
-      scan_mark_subtree(nt, av[3], m, 0);
+      nt_subtree_mark(nt, av[2], m);
+      nt_subtree_mark(nt, av[3], m);
     }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -29247,7 +29238,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
        (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
     if (hit && !an_user_method_kinds(c, nm)) {
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
+      nt_subtree_mark(nt, nt_ref(nt, id, "arguments"), m);
       continue;
     }
     /* A pure Ruby class-body declaration skipped by emit_class_body_stmts /
@@ -29306,7 +29297,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (args >= 0 && args < nt->count) m[args] = 1;
     for (int a = 0; a < ac; a++) {
       if (nt_kind(nt, av[a]) == NK_DefNode) continue;
-      scan_mark_subtree(nt, av[a], m, 0);
+      nt_subtree_mark(nt, av[a], m);
     }
   }
   return m;

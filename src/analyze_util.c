@@ -2515,6 +2515,48 @@ const char *an_literal_name(const NodeTable *nt, int node) {
   /* (a String literal as the parser gives it holds its text as content) */
   return v ? v : nt_str(nt, node, "content");
 }
+/* A bare visibility word (`private`, `module_function`, no receiver and no
+   argument): the visibility (BVIS_*) it gives the defs after it in its
+   statement list, a class or module body's, else 0. It defines nothing of its
+   own: in a method's body it only warns. */
+int an_visibility_word(const NodeTable *nt, int id) {
+  return nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+         nt_ref(nt, id, "block") < 0 ? visibility_of_name(nt_str(nt, id, "name")) : 0;
+}
+/* Does class or module node id reopen a builtin class or module at the top
+   level (`class Array`, no superclass), one that exists before any body
+   of the program's runs? */
+int an_reopens_builtin(const Compiler *c, int id) {
+  NodeKind k = nt_kind(c->nt, id);
+  if (!nt_is_class_or_mod_kind(k) || (k == NK_ClassNode && nt_ref(c->nt, id, "superclass") >= 0)) return 0;
+  const char *cn = class_def_key(c, id);
+  return cn && !strstr(cn, "__") && (is_builtin_class_name(cn) || is_builtin_module_name(cn)) && !is_object_base_name(cn);
+}
+/* Does a block in the subtree at root take a parameter of this name, which
+   hides the method's own from its body? */
+int an_subtree_param_named(const NodeTable *nt, int root, const char *name) {
+  if (nt_is_param_kind(nt_kind(nt, root))) {
+    const char *pn = nt_str(nt, root, "name");
+    if (pn && sp_streq(pn, name)) return 1;
+  }
+  int ch;
+  for (NtChildIter it = nt_children(nt, root); nt_child_next(nt, &it, &ch);) if (an_subtree_param_named(nt, ch, name)) return 1;
+  return 0;
+}
+/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
+int an_paren_tail(const NodeTable *nt, int n) {
+  while (nt_kind(nt, n) == NK_ParenthesesNode) {
+    int cnt = 0; const int *st = nt_arr(nt, nt_ref(nt, n, "body"), "body", &cnt);
+    if (cnt < 1) return -1;
+    n = st[cnt - 1];
+  }
+  return n;
+}
+void *an_grow(void *p, int n, int *cap, size_t sz) {
+  if (n < *cap) return p;
+  *cap = *cap ? *cap * 2 : 16;
+  return sp_xrealloc(p, sz * (size_t)*cap);
+}
 /* Does the program alias method `a` or `b` (NULL for none): an `alias` or an `alias_method` whose old name is one of
    them, or is no literal name (it may be)? The copy an alias makes keeps the method it found.
    The old names are read once per table state (g_al_names, and g_al_open where one is no literal): a call plan asks
@@ -5226,7 +5268,7 @@ static int scan_break_type_cb(const NodeTable *nt, int id, void *ud) {
   const int *args = nt_call_args(nt, id, &argc);
   TyKind t = TY_NIL;
   if (argc > 1 || (argc == 1 && nt_kind(nt, args[0]) == NK_SplatNode)) t = TY_POLY_ARRAY;
-  else if (argc) t = an_jump_value_ty(u->c, args[0]);
+  else if (argc) t = yield_node_diverges(u->c, args[0]) ? TY_POLY : an_jump_value_ty(u->c, args[0]);
   if (t == TY_NIL) u->nil = 1;
   u->result = ty_unify(u->result, t);
   return 0;
@@ -5259,7 +5301,7 @@ TyKind scan_throw_type(Compiler *c, const char *tag) {
     if (tk == NK_SymbolNode) tnm = nt_str(nt, vargs[0], "value");
     else if (tk == NK_StringNode) tnm = nt_str(nt, vargs[0], "unescaped");
     if (tag && tnm && !sp_streq(tnm, tag)) continue;
-    TyKind t = vargc >= 2 ? an_jump_value_ty(c, vargs[1]) : TY_NIL;
+    TyKind t = vargc < 2 ? TY_NIL : yield_node_diverges(c, vargs[1]) ? TY_POLY : an_jump_value_ty(c, vargs[1]);
     if (t != TY_UNKNOWN) result = ty_unify(result, t);
   }
   return result;
@@ -6489,6 +6531,22 @@ int yield_value_diverges(Compiler *c, int mi) {
     if (!ty_is_unknown_or_void(s) && yvt_join(t, s) == TY_POLY) return 1;
   }
   return 0;
+}
+/* Does the block of some call site of mi answer a boxed value, at its tail or by a `next`? */
+int yield_answer_boxed(Compiler *c, int mi) {
+  int sv = c->an.yvt_unify_all; c->an.yvt_unify_all = 1;
+  TyKind t = yield_value_type(c, mi);
+  c->an.yvt_unify_all = sv;
+  return t == TY_POLY;
+}
+/* Is node a yield (or its method's own `blk.call`) whose blocks answer
+   different kinds? One slot that takes its value from every site, a loop's
+   or a catch's, is then boxed. */
+int yield_node_diverges(Compiler *c, int node) {
+  node = nt_paren_single(c->nt, node);
+  if (!is_yield_or_blk_param_call(c, node)) return 0;
+  Scope *s = comp_scope_of(c, node);
+  return s && yield_value_diverges(c, (int)(s - c->scopes));
 }
 /* The value type `node` contributes to an accumulator, widened to poly when it
    is a `yield` whose enclosing method's block value type diverges across call
@@ -9677,16 +9735,6 @@ static int node_is_container_read(const NodeTable *nt, int n) {
    Only a computed name is rejected, so it fails loudly at build time rather than
    silently raising the wrong NoMethodError for a method the arms never built. */
 
-/* The value of n, the last statement of parentheses `(a; b)` it may be, or -1 for empty ones */
-static int name_paren_tail(const NodeTable *nt, int n) {
-  for (int d = 0; d < 8 && n >= 0 && nt_kind(nt, n) == NK_ParenthesesNode; d++) {
-    int body = nt_ref(nt, n, "body"), cnt = 0;
-    const int *st = body >= 0 ? nt_arr(nt, body, "body", &cnt) : NULL;
-    if (cnt < 1) return -1;
-    n = st[cnt - 1];
-  }
-  return n;
-}
 /* Does subtree n build a name no literal spells: an interpolated Symbol or
    String, or a to_sym / intern of something? */
 static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
@@ -9702,7 +9750,7 @@ static int subtree_builds_name(const NodeTable *nt, int n, int depth) {
       int r = nt_ref(nt, n, "receiver"), an = 0;
       const int *av = nt_call_args(nt, n, &an);
       /* (either side in parentheses is the value of its last statement: `s << (log; "x")`) */
-      int rv = r >= 0 ? name_paren_tail(nt, r) : -1, a0 = an == 1 && av ? name_paren_tail(nt, av[0]) : -1;
+      int rv = r >= 0 ? an_paren_tail(nt, r) : -1, a0 = an == 1 && av ? an_paren_tail(nt, av[0]) : -1;
       int rs = rv >= 0 && nt_kind(nt, rv) == NK_StringNode, as = a0 >= 0 && nt_kind(nt, a0) == NK_StringNode;
       if ((rs || as) && !(rs && as && sp_streq(cn, "+"))) return 1;
     }
@@ -10977,17 +11025,16 @@ static int si_walk(Compiler *c, SiFacts *f, int from, int id, int depth) {
   return 0;
 }
 
-/* Does subtree id hold a yield (not one of a def inside it)? */
-static int si_has_yield(const NodeTable *nt, int id, int depth) {
-  if (id < 0 || id >= nt->count || depth > 2000) return 0;
+/* Does subtree id hold a yield (not one of a def inside it)? A yield in a
+   block there calls the same method's block: in_blocks 0 leaves those out,
+   for a caller that asks of the value the subtree itself answers. */
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks) {
   NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) return 0;
   if (k == NK_YieldNode) return 1;
-  if (nt_is_scope_owner_kind(k)) return 0;
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) if (si_has_yield(nt, nt_ref_at(nt, id, j), depth + 1)) return 1;
-  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
-    for (int i = 0; i < _an; i++) if (si_has_yield(nt, _ids[i], depth + 1)) return 1;
-  }
+  if (nt_is_scope_owner_kind(k) || (!in_blocks && nt_is_block_kind(k))) return 0;
+  int ch;
+  for (NtChildIter it = nt_children(nt, id); nt_child_next(nt, &it, &ch);) if (nt_subtree_yields(nt, ch, in_blocks)) return 1;
   return 0;
 }
 /* The body of the block or lambda node id when it is kept to run later
@@ -11111,7 +11158,7 @@ static void si_facts(Compiler *c) {
     grew = 0;
     for (int id = 0; id < nt->count; id++) {
       int body = si_kept_body(c, f, id);
-      if (body < 0 || !si_has_yield(nt, body, 0)) continue;
+      if (body < 0 || !nt_subtree_yields(nt, body, 1)) continue;
       Scope *sc = comp_scope_of(c, id);
       int mi = sc ? (int)(sc - c->scopes) : -1;
       if (mi >= 0 && mi < ns && !f->capt[mi]) { f->capt[mi] = 1; grew = 1; }

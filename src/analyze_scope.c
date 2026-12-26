@@ -9077,14 +9077,6 @@ static int ffi_lib_flag(const char *name, char *out, size_t cap, int found) {
   return 1;
 }
 
-static const char *ffi_arg_str(const NodeTable *nt, int nid) {
-  if (nid < 0) return NULL;
-  NodeKind k = nt_kind(nt, nid);
-  if (k == NK_NONE) return NULL;
-  if (k == NK_SymbolNode) return nt_str(nt, nid, "value");
-  if (k == NK_StringNode) return nt_str(nt, nid, "content");
-  return NULL;
-}
 
 /* Resolve an ffi type-list argument to the ArrayNode it names, folding the
    compile-time forms a real adapter writes: `[:float].freeze`, a constant
@@ -9490,7 +9482,7 @@ void register_ffi_decls(Compiler *c) {
         int a = nt_ref(nt, s, "arguments");
         int na = 0;
         const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &na) : NULL;
-        if (na >= 1) mod_feat = ffi_arg_str(nt, av[0]);
+        if (na >= 1) mod_feat = an_literal_name(nt, av[0]);
         break;
       }
     }
@@ -9518,9 +9510,9 @@ void register_ffi_decls(Compiler *c) {
       int na = 0;
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &na) : NULL;
       if (na < 2) continue;
-      const char *clsname = ffi_arg_str(nt, av[0]);
-      const char *cstruct = ffi_arg_str(nt, av[1]);
-      const char *freesym = na >= 3 ? ffi_arg_str(nt, av[2]) : NULL;
+      const char *clsname = an_literal_name(nt, av[0]);
+      const char *cstruct = an_literal_name(nt, av[1]);
+      const char *freesym = na >= 3 ? an_literal_name(nt, av[2]) : NULL;
       if (!clsname || !cstruct) continue;
       /* A qualified declaration ("IO::Buffer") registers by its LEAF -- the
          constant-path lookups are leaf-keyed throughout -- and keeps the
@@ -9611,16 +9603,16 @@ void register_ffi_decls(Compiler *c) {
          builtin value (cf_native_class_answer). */
       if (sp_streq(dname, "native_func")) {
         if (an < 4) continue;
-        const char *fname = ffi_arg_str(nt, args[0]);
+        const char *fname = an_literal_name(nt, args[0]);
         NodeKind arr_k = nt_kind(nt, args[1]);
-        const char *ret_spec = ffi_arg_str(nt, args[2]);
-        const char *csym = ffi_arg_str(nt, args[3]);
+        const char *ret_spec = an_literal_name(nt, args[2]);
+        const char *csym = an_literal_name(nt, args[3]);
         if (!fname || !ret_spec || !csym || arr_k != NK_ArrayNode) continue;
         int en = 0;
         const int *elems = nt_arr(nt, args[1], "elements", &en);
         char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         for (int ei = 0; ei < en; ei++) {
-          const char *spec = ffi_arg_str(nt, elems[ei]);
+          const char *spec = an_literal_name(nt, elems[ei]);
           arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         c->native_funcs = ffi_grow(c->native_funcs, c->n_native_funcs, &c->c_native_funcs, 16, sizeof(NativeFunc));
@@ -9644,17 +9636,17 @@ void register_ffi_decls(Compiler *c) {
         int is_ctor = sp_streq(dname, "native_new");
         int need = is_ctor ? 2 : 4;
         if (an < need) continue;
-        const char *mname_m = is_ctor ? "new" : ffi_arg_str(nt, args[0]);
+        const char *mname_m = is_ctor ? "new" : an_literal_name(nt, args[0]);
         int arr_i = is_ctor ? 0 : 1;
         NodeKind arr_k = nt_kind(nt, args[arr_i]);
-        const char *ret_spec = is_ctor ? "" : ffi_arg_str(nt, args[2]);
-        const char *csym = ffi_arg_str(nt, args[is_ctor ? 1 : 3]);
+        const char *ret_spec = is_ctor ? "" : an_literal_name(nt, args[2]);
+        const char *csym = an_literal_name(nt, args[is_ctor ? 1 : 3]);
         if (!mname_m || !csym || !ret_spec || arr_k != NK_ArrayNode) continue;
         int en = 0;
         const int *elems = nt_arr(nt, args[arr_i], "elements", &en);
         char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         for (int ei = 0; ei < en; ei++) {
-          const char *spec = ffi_arg_str(nt, elems[ei]);
+          const char *spec = an_literal_name(nt, elems[ei]);
           arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         c->native_methods = ffi_grow(c->native_methods, c->n_native_methods, &c->c_native_methods, 16, sizeof(NativeMethod));
@@ -9678,11 +9670,11 @@ void register_ffi_decls(Compiler *c) {
          the form taking or answering that String as the shared handle.
          Strings, not Symbols: a Symbol in a binding joins the program's own. */
       if (is_native_share_decl(dname) && native_cid >= 0 && an >= 2) {
-        const char *sname = ffi_arg_str(nt, args[0]);
+        const char *sname = an_literal_name(nt, args[0]);
         int has_specs = nt_kind(nt, args[1]) == NK_ArrayNode;
         int ki = has_specs ? 2 : 1;
-        const char *kind = ki < an ? ffi_arg_str(nt, args[ki]) : NULL;
-        const char *hsym = ki + 1 < an ? ffi_arg_str(nt, args[ki + 1]) : NULL;
+        const char *kind = ki < an ? an_literal_name(nt, args[ki]) : NULL;
+        const char *hsym = ki + 1 < an ? an_literal_name(nt, args[ki + 1]) : NULL;
         unsigned bit = native_share_kind(kind);
         if (!sname || !bit) continue;
         int sn = 0;
@@ -9692,7 +9684,7 @@ void register_ffi_decls(Compiler *c) {
           if (m->class_id != native_cid || m->kind != is_new_name(sname) || !sp_streq(m->name, sname)) continue;
           int same = !has_specs || (m->nargs == sn && !m->rest);
           for (int ei = 0; same && has_specs && ei < sn; ei++) {
-            const char *spec = ffi_arg_str(nt, se[ei]);
+            const char *spec = an_literal_name(nt, se[ei]);
             same = spec && sp_streq(spec, m->args[ei]);
           }
           if (!same) continue;
@@ -9708,7 +9700,7 @@ void register_ffi_decls(Compiler *c) {
          pass takes from a `native_struct` is which class the declarations that
          follow it belong to. */
       if (sp_streq(dname, "native_struct")) {
-        const char *sname = an >= 1 ? ffi_arg_str(nt, args[0]) : NULL;
+        const char *sname = an >= 1 ? an_literal_name(nt, args[0]) : NULL;
         int scid = sname ? comp_class_at_ruby_path(c, sname) : -1;
         if (scid >= 0) native_cid = scid;
         continue;
@@ -9716,8 +9708,8 @@ void register_ffi_decls(Compiler *c) {
 
       /* native_subclass "header", "scan": the class may be subclassed (#9269) */
       if (sp_streq(dname, "native_subclass") && native_cid >= 0) {
-        const char *hdr = an >= 1 ? ffi_arg_str(nt, args[0]) : NULL;
-        const char *scan = an >= 2 ? ffi_arg_str(nt, args[1]) : NULL;
+        const char *hdr = an >= 1 ? an_literal_name(nt, args[0]) : NULL;
+        const char *scan = an >= 2 ? an_literal_name(nt, args[1]) : NULL;
         if (!hdr || !scan) continue;
         ClassInfo *nc = &c->classes[native_cid];
         free(nc->native_sub_header); nc->native_sub_header = sp_xstrdup(hdr);
@@ -9732,7 +9724,7 @@ void register_ffi_decls(Compiler *c) {
          when this module's strict-require feature is present (Path B). */
       if (sp_streq(dname, "native_obj")) {
         if (an < 1) continue;
-        const char *objp = ffi_arg_str(nt, args[0]);
+        const char *objp = an_literal_name(nt, args[0]);
         for (int k = 0; objp && k < c->n_native_objs; k++) if (sp_streq(c->native_objs[k].path, objp)) objp = NULL;
         if (!objp) continue;
         c->native_objs = ffi_grow(c->native_objs, c->n_native_objs, &c->c_native_objs, 8, sizeof(NativeObj));
@@ -9860,7 +9852,7 @@ void register_ffi_decls(Compiler *c) {
           int kn = 0; const int *kel = nt_arr(nt, args[an - 1], "elements", &kn);
           for (int ki = 0; ki < kn; ki++) {
             int kk = nt_ref(nt, kel[ki], "key"), kv = nt_ref(nt, kel[ki], "value");
-            const char *ks = kk >= 0 ? ffi_arg_str(nt, kk) : NULL;
+            const char *ks = kk >= 0 ? an_literal_name(nt, kk) : NULL;
             if (ks && sp_streq(ks, "blocking") && kv >= 0 && nt_kind(nt, kv) == NK_TrueNode)
               blocking = 1;
             /* spinel's own `offload: true`: the call runs on another OS thread */
@@ -9873,7 +9865,7 @@ void register_ffi_decls(Compiler *c) {
         if (sp_streq(dname, "attach_function") && an >= 4) {
           a_csym = args[1]; a_arr = args[2]; a_ret = args[3];
         }
-        const char *fname = ffi_arg_str(nt, args[0]);
+        const char *fname = an_literal_name(nt, args[0]);
         if (!fname) continue;  /* non-literal name: tolerate */
         /* arg type array: an array literal, or one of the constant-valued
            forms an adapter writes for a long list. Anything else used to be
@@ -9894,16 +9886,16 @@ void register_ffi_decls(Compiler *c) {
         char **arg_specs = sp_xmalloc(sizeof(char*) * (size_t)(en + 1));
         if (!arg_specs) { perror("malloc"); exit(1); }
         for (int ei = 0; ei < en; ei++) {
-          const char *spec = ffi_arg_str(nt, elems[ei % (base_n ? base_n : 1)]);
+          const char *spec = an_literal_name(nt, elems[ei % (base_n ? base_n : 1)]);
           arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
-        const char *ret_spec = ffi_arg_str(nt, a_ret);
+        const char *ret_spec = an_literal_name(nt, a_ret);
         if (!ret_spec) {
           for (int ei = 0; ei < en; ei++) free(arg_specs[ei]);
           free(arg_specs);
           continue;
         }
-        const char *csym = a_csym >= 0 ? ffi_arg_str(nt, a_csym) : NULL;
+        const char *csym = a_csym >= 0 ? an_literal_name(nt, a_csym) : NULL;
         /* grow array */
         c->ffi_funcs = ffi_grow(c->ffi_funcs, c->n_ffi_funcs, &c->c_ffi_funcs, 16, sizeof(FfiFunc));
         int fi = c->n_ffi_funcs++;
@@ -9928,7 +9920,7 @@ void register_ffi_decls(Compiler *c) {
 
       if (sp_streq(dname, "ffi_const")) {
         if (an < 2) ffi_decl_error(c, s, "`ffi_const` needs a name and an integer value");
-        const char *kname = ffi_arg_str(nt, args[0]);
+        const char *kname = an_literal_name(nt, args[0]);
         if (!kname) continue;  /* non-literal name: tolerate */
         int val = ffi_arg_int(nt, args[1]);
         c->ffi_consts = ffi_grow(c->ffi_consts, c->n_ffi_consts, &c->c_ffi_consts, 16, sizeof(FfiConst));
@@ -9941,7 +9933,7 @@ void register_ffi_decls(Compiler *c) {
 
       if (sp_streq(dname, "ffi_buffer")) {
         if (an < 2) ffi_decl_error(c, s, "`ffi_buffer` needs a name and a byte size");
-        const char *bname = ffi_arg_str(nt, args[0]);
+        const char *bname = an_literal_name(nt, args[0]);
         if (!bname) continue;  /* non-literal name: tolerate */
         int bsize = ffi_arg_int(nt, args[1]);
         if (bsize <= 0) continue;  /* non-literal or non-positive size: tolerate */
@@ -9955,7 +9947,7 @@ void register_ffi_decls(Compiler *c) {
 
       if (!strncmp(dname, "ffi_read_", 9)) {
         if (an < 2) ffi_decl_error(c, s, "`ffi_read_*` needs a name and a byte offset");
-        const char *rname = ffi_arg_str(nt, args[0]);
+        const char *rname = an_literal_name(nt, args[0]);
         if (!rname) continue;  /* non-literal name: tolerate */
         int roff = ffi_arg_int(nt, args[1]);
         if (roff < 0) roff = 0;  /* non-literal or negative offset: clamp (pre-existing) */
@@ -9982,21 +9974,21 @@ void register_ffi_decls(Compiler *c) {
           int kn = 0; const int *kel = nt_arr(nt, args[an - 1], "elements", &kn);
           for (int ki = 0; ki < kn; ki++) {
             int kk = nt_ref(nt, kel[ki], "key"), kv = nt_ref(nt, kel[ki], "value");
-            const char *ks = kk >= 0 ? ffi_arg_str(nt, kk) : NULL;
+            const char *ks = kk >= 0 ? an_literal_name(nt, kk) : NULL;
             if (ks && sp_streq(ks, "package_only") && kv >= 0 && nt_kind(nt, kv) == NK_TrueNode) package_only = 1;
           }
           an--;
         }
         if (an < 3) continue;
-        const char *cbname = ffi_arg_str(nt, args[0]);
+        const char *cbname = an_literal_name(nt, args[0]);
         NodeKind arr_k = nt_kind(nt, args[1]);
-        const char *ret_spec = ffi_arg_str(nt, args[2]);
+        const char *ret_spec = an_literal_name(nt, args[2]);
         if (!cbname || !ret_spec || arr_k != NK_ArrayNode) continue;
         int en = 0; const int *elems = nt_arr(nt, args[1], "elements", &en);
         char **arg_specs = sp_xmalloc(sizeof(char *) * (size_t)(en + 1));
         if (!arg_specs) { perror("malloc"); exit(1); }
         for (int ei = 0; ei < en; ei++) {
-          const char *spec = ffi_arg_str(nt, elems[ei]);
+          const char *spec = an_literal_name(nt, elems[ei]);
           arg_specs[ei] = sp_xstrdup(spec ? spec : "");
         }
         arg_specs[en] = NULL;  /* the allocated sentinel slot */
@@ -10017,7 +10009,7 @@ void register_ffi_decls(Compiler *c) {
          generated field accessors: Name_new / Name_get_<f> / Name_set_<f>. */
       if (sp_streq(dname, "ffi_struct")) {
         if (an < 2) continue;
-        const char *sname = ffi_arg_str(nt, args[0]);
+        const char *sname = an_literal_name(nt, args[0]);
         NodeKind arr_k = nt_kind(nt, args[1]);
         if (!sname || arr_k != NK_ArrayNode) continue;
         int en = 0; const int *elems = nt_arr(nt, args[1], "elements", &en);
@@ -10029,8 +10021,8 @@ void register_ffi_decls(Compiler *c) {
           if (pk != NK_ArrayNode) continue;
           int pn = 0; const int *pair = nt_arr(nt, elems[ei], "elements", &pn);
           if (pn < 2) continue;
-          const char *fn = ffi_arg_str(nt, pair[0]);
-          const char *fs = ffi_arg_str(nt, pair[1]);
+          const char *fn = an_literal_name(nt, pair[0]);
+          const char *fs = an_literal_name(nt, pair[1]);
           if (!fn || !fs) continue;
           /* a member's spec is an FFI type (ffi_spec.c); any other word had
              no C type and the member was emitted as `void` (#9092: :string?,
@@ -10051,7 +10043,7 @@ void register_ffi_decls(Compiler *c) {
         int sidx = c->n_ffi_structs++;
         c->ffi_structs[sidx].mod     = sp_xstrdup(mname);
         c->ffi_structs[sidx].name    = sp_xstrdup(sname);
-        const char *header = an == 3 ? ffi_arg_str(nt, args[2]) : NULL;
+        const char *header = an == 3 ? an_literal_name(nt, args[2]) : NULL;
         if (an > 2 && (!header || !*header || strstr(header, "..") || header[0] == '/' ||
                        header[strspn(header, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./-")]))
           ffi_decl_error(c, s, "ffi_struct expects a relative C header name as third argument");
@@ -10065,7 +10057,7 @@ void register_ffi_decls(Compiler *c) {
          Module.name(buf, val) stores val at `offset` bytes into buf. */
       if (!strncmp(dname, "ffi_write_", 10)) {
         if (an < 2) continue;
-        const char *wname = ffi_arg_str(nt, args[0]);
+        const char *wname = an_literal_name(nt, args[0]);
         if (!wname) continue;
         int woff = ffi_arg_int(nt, args[1]);
         if (woff < 0) woff = 0;

@@ -461,6 +461,9 @@ int method_may_lack_block(Compiler *c, int mi);   /* may some call enter mi with
 int call_forwards_own_block(Compiler *c, int cid);
 int yield_value_diverges(Compiler *c, int mi);
 int yield_boxed_site(Compiler *c, int mi);
+int yield_node_diverges(Compiler *c, int node);
+int yield_answer_boxed(Compiler *c, int mi);
+int nt_subtree_yields(const NodeTable *nt, int id, int in_blocks);
 /* Is node `id` the value scope `mi` returns by falling off its end? */
 int node_is_scope_tail(Compiler *c, int mi, int id);
 TyKind yield_aware_elem_ty(Compiler *c, int node);
@@ -548,6 +551,11 @@ void an_block_env(const NodeTable *nt, int block, ANameSet *names, int *yields);
 int an_const_set_call(const NodeTable *nt, int w, const char **name);
 int an_const_set_any(const NodeTable *nt, const int *parent, int n);
 const char *an_literal_name(const NodeTable *nt, int node);   /* a Symbol or String node's text, or NULL */
+int an_visibility_word(const NodeTable *nt, int id);   /* a bare `private`, `module_function`: its BVIS_*, else 0 */
+int an_reopens_builtin(const Compiler *c, int id);
+int an_subtree_param_named(const NodeTable *nt, int root, const char *name);
+int an_paren_tail(const NodeTable *nt, int n);
+void *an_grow(void *p, int n, int *cap, size_t sz);   /* room for one more after n entries of sz bytes */
 int an_aliases_name(Compiler *c, const char *a, const char *b);   /* does the program alias method a or b (b may be NULL), or an alias it cannot read */
 const char *an_block_env_gap(const NodeTable *nt, int block);   /* why a define_method block cannot close over the method around it (it yields to its block), or NULL */
 /* The return type of a call to method `mi`. A method whose body is just a

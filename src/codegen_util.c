@@ -9987,27 +9987,6 @@ static int cp_program_has_const_reflection(Compiler *c) {
 
 int cg_program_has_const_reflection(Compiler *c) { return cp_program_has_const_reflection(c); }
 
-/* Strictly an unconditional statement in a file top level or a class/module
-   body chain reaching a file's ProgramNode: never inside a branch, loop,
-   method, block, singleton class, or value-returning expression. */
-static int cp_write_in_dropped_top_or_body(const NodeTable *nt, const int *par, int w) {
-  int cur = w;
-  for (int depth = 0; depth < 64; depth++) {
-    int st = cur >= 0 && cur < nt->count ? par[cur] : -1;
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
-    int gp = par[st];
-    if (gp < 0) return 0;
-    NodeKind gk = nt_kind(nt, gp);
-    if (gk == NK_ProgramNode) return 1;
-    if ((gk == NK_ClassNode || gk == NK_ModuleNode) && nt_ref(nt, gp, "body") == st) {
-      cur = gp;
-      continue;
-    }
-    return 0;
-  }
-  return 0;
-}
-
 static int cp_const_index(const Compiler *c, const LocalVar *lv) {
   if (!lv || !c->consts || lv < c->consts || lv >= c->consts + c->nconsts) return -1;
   return (int)(lv - c->consts);
@@ -10335,17 +10314,6 @@ static int cp_expr_is_pure(Compiler *c, int id, int depth) {
   }
 }
 
-static void cp_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
-  m[root] = 1;
-  for (int i = 0, nr = nt_num_refs(nt, root); i < nr; i++)
-    cp_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0, na = nt_num_arrs(nt, root); i < na; i++) {
-    int an = 0; const int *ids = nt_arr_at(nt, root, i, &an);
-    for (int j = 0; j < an; j++) cp_mark_subtree(nt, ids[j], m, depth + 1);
-  }
-}
-
 typedef struct {
   const char **keys;
   int *head;
@@ -10542,7 +10510,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     if (lv->type == TY_UNKNOWN || lv->type == TY_CLASS || lv->type == TY_VOID || lv->init_guarded) continue;
     if (elab_builder_class(c, w) >= 0 || comp_class_of_def(c, w) >= 0 || comp_class_c_name_exists(c, lv->name)) continue;
     if (comp_is_wellknown_const(lv->name) || is_builtin_class_name(lv->name) || is_builtin_module_name(lv->name)) continue;
-    if (!cp_write_in_dropped_top_or_body(nt, par, w)) continue;
+    if (!nt_in_top_or_class_body(nt, par, w)) continue;
     if (nt_kind(nt, w) == NK_ConstantPathWriteNode) {
       int tgt = nt_ref(nt, w, "target");
       int crecv = tgt >= 0 ? nt_ref(nt, tgt, "parent") : -1;
@@ -10558,7 +10526,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     int *wl = sp_xmalloc(sizeof(int) * (size_t)nc);
     int wl_head = 0, wl_tail = 0;
     for (int i = 0; i < nc; i++)
-      if (pruned[i] && write_node[i] >= 0) cp_mark_subtree(nt, write_node[i], skip, 0);
+      if (pruned[i] && write_node[i] >= 0) nt_subtree_mark(nt, write_node[i], skip);
     for (int id = 0; id < nn; id++) {
       if (skip[id] || cp_scope_unemitted(c, id)) continue;
       cp_process_read_node(c, par, id, &lix, pruned, wl, &wl_tail);
@@ -10574,7 +10542,7 @@ void cg_prune_unread_pure_consts(Compiler *c) {
     memset(skip, 0, (size_t)nn);
     for (int i = 0; i < nc; i++)
       if (pruned[i] && write_node[i] >= 0) {
-        cp_mark_subtree(nt, write_node[i], skip, 0);
+        nt_subtree_mark(nt, write_node[i], skip);
         g_cgp.pruned_const_any = 1;
       }
     if (g_cgp.pruned_const_any) {

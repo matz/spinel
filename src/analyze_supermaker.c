@@ -71,10 +71,6 @@ static int sm_is(const char *s, const char *const *set) {
   for (int i = 0; s && set[i]; i++) if (sp_streq(s, set[i])) return 1;
   return 0;
 }
-static const char *sm_lit_name(const NodeTable *nt, int a) {
-  NodeKind k = nt_kind(nt, a);
-  return k == NK_SymbolNode ? nt_str(nt, a, "value") : k == NK_StringNode ? nt_str(nt, a, "content") : NULL;
-}
 static const char *sm_leaf(const char *path) {
   const char *l = strrchr(path, ':');
   return l ? l + 1 : path;
@@ -201,7 +197,7 @@ static void sm_index_scopes(const NodeTable *nt, SmIndex *ix) {
       if (class_def_super(nt, id) >= 0) sm_scope_add(nt, ix, id);
       continue;
     }
-    if ((k == NK_SymbolNode || k == NK_StringNode) && sm_is(sm_lit_name(nt, id), mixes)) ix->inherits_any = 1;
+    if ((k == NK_SymbolNode || k == NK_StringNode) && sm_is(an_literal_name(nt, id), mixes)) ix->inherits_any = 1;
     if (k != NK_CallNode || !sm_is(nt_str(nt, id, "name"), mixes)) continue;
     int rv = nt_ref(nt, id, "receiver");
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) {
@@ -261,7 +257,7 @@ static void sm_index_make(NodeTable *nt, SmIndex *ix) {
     if (k != NK_CallNode || !sm_is(name, sets)) continue;
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     for (int j = 0; j < an && j < 2; j++) {
-      const char *l = sm_lit_name(nt, av[j]);
+      const char *l = an_literal_name(nt, av[j]);
       if (l) sm_name_add(&ix->consts, l, id);
     }
   }
@@ -382,7 +378,7 @@ static int sm_vis_word(const Sm *s, int p, int id) {
   const NodeTable *nt = s->nt;
   const char *nm = nt_str(nt, id, "name");
   int an = 0; const int *av = nt_call_args(nt, id, &an);
-  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return sm_is(sm_lit_name(nt, av[0]), words);
+  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) return sm_is(an_literal_name(nt, av[0]), words);
   return !an && sm_is(nm, words) && (p != s->list || sp_streq(nm, "module_function"));
 }
 
@@ -395,7 +391,7 @@ static int sm_mix_word(const Sm *s, int p, int id) {
   const char *nm = nt_str(nt, id, "name");
   int an = 0, rv = nt_ref(nt, id, "receiver"); const int *av = nt_call_args(nt, id, &an);
   if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode) return 0;
-  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) nm = sm_lit_name(nt, av[0]);
+  if (an && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send"))) nm = an_literal_name(nt, av[0]);
   return sp_streq(nm, "using") || (p != s->list && sm_is(nm, words));
 }
 
@@ -413,7 +409,7 @@ static int sm_child(Sm *s, int p, int id, int lv, int in_def, int in_dm, int at)
   if (nt_is_class_or_mod_kind(k) || sm_const_write_kind(nt, id) || !strncmp(t, "ClassVariable", 13)) return 0;
   /* (Module.nesting names the scopes of the block's own place; const_get on the class does not look in Base first) */
   static const char *const scoped[] = { "nesting", "const_get", "const_defined?", "const_source_location", NULL };
-  if (sm_is(k == NK_CallNode ? nt_str(nt, id, "name") : sm_lit_name(nt, id), scoped)) return 0;
+  if (sm_is(k == NK_CallNode ? nt_str(nt, id, "name") : an_literal_name(nt, id), scoped)) return 0;
   /* (defined? of a local says so, which its value written out would not) */
   if (k == NK_DefinedNode && !in_def && sm_reads_bind(s, id, lv)) return 0;
   if (nt_is_const_ref_kind(k)) {
@@ -770,7 +766,7 @@ static unsigned char *sm_used(NodeTable *nt, const SmNames *makers) {
   unsigned char *used = sp_xcalloc((size_t)makers->n + 1, 1);
   for (int id = 0; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    const char *n = k == NK_CallNode ? nt_str(nt, id, "name") : sm_lit_name(nt, id);
+    const char *n = k == NK_CallNode ? nt_str(nt, id, "name") : an_literal_name(nt, id);
     int i = n && par[id] >= 0 ? sm_name_first(makers, n) : makers->n;
     if (!sm_name_at(makers, i, n) || used[i]) continue;
     int word = k != NK_CallNode && nt_kind(nt, par[id]) == NK_ArgumentsNode ? par[par[id]] : -1;

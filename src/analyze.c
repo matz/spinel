@@ -2062,20 +2062,6 @@ static int g_dead_init_n;
 int an_dead_init_node(int id) { return g_dead_init && id >= 0 && id < g_dead_init_n && g_dead_init[id]; }
 int an_dead_const_write(int id) { return g_dead_write && id >= 0 && id < g_dead_init_n && g_dead_write[id]; }
 
-static int di_in_top_or_body(const NodeTable *nt, const int *par, int w) {
-  int cur = w;
-  for (int depth = 0; depth < 64; depth++) {
-    int st = cur >= 0 && cur < nt->count ? par[cur] : -1;
-    if (st < 0 || nt_kind(nt, st) != NK_StatementsNode) return 0;
-    int gp = par[st];
-    if (gp < 0) return 0;
-    NodeKind gk = nt_kind(nt, gp);
-    if (gk == NK_ProgramNode) return 1;
-    if ((gk == NK_ClassNode || gk == NK_ModuleNode) && nt_ref(nt, gp, "body") == st) { cur = gp; continue; }
-    return 0;
-  }
-  return 0;
-}
 /* the constant slot a write or a read names, NULL where the holder does not say */
 static LocalVar *di_slot(Compiler *c, int id) {
   HolderRef h;
@@ -2186,7 +2172,7 @@ static int cr_dead_inits_update(Compiler *c) {
   }
   unsigned char *cand = sp_xcalloc((size_t)nc, 1), *dead = sp_xcalloc((size_t)nc, 1);
   for (int i = 0; i < nc; i++)
-    if (wcount[i] == 1 && wnode[i] >= 0 && wval[i] >= 0 && di_in_top_or_body(nt, par, wnode[i]) &&
+    if (wcount[i] == 1 && wnode[i] >= 0 && wval[i] >= 0 && nt_in_top_or_class_body(nt, par, wnode[i]) &&
         !c->consts[i].init_guarded && !comp_is_wellknown_const(c->consts[i].name) &&
         ((comp_class_of_def(c, wnode[i]) < 0 && elab_builder_class(c, wnode[i]) < 0) || di_plain_struct_new(c, wval[i])))
       cand[i] = 1;
@@ -11878,11 +11864,6 @@ static int bam_def_sees_block(const NodeTable *nt, int id, int depth) {
     if (bam_def_sees_block(nt, ch, depth + 1)) return 1;
   return 0;
 }
-/* a Symbol or String literal's text, or NULL */
-static const char *bam_name_lit(const NodeTable *nt, int id) {
-  NodeKind k = nt_kind(nt, id);
-  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
-}
 static int bam_capture_name(const char *n) {
   return n && (is_method_object_name(n) || is_instance_method_name(n) || sp_streq(n, "singleton_method"));
 }
@@ -11909,12 +11890,12 @@ static int bam_blockless_capture(Compiler *c, const char *sym) {
       if (!bam_capture_name(dn) || !bam_def_sees_block(nt, id, 0)) continue;
     } else if (k == NK_AliasMethodNode) {
       int nn = nt_ref(nt, id, "new_name");
-      dn = nn >= 0 ? bam_name_lit(nt, nn) : NULL;
+      dn = nn >= 0 ? an_literal_name(nt, nn) : NULL;
     } else if (k == NK_CallNode) {
       const char *cn = nt_str(nt, id, "name");
       if (!cn || !(sp_streq(cn, "define_method") || sp_streq(cn, "alias_method"))) continue;
       int an; const int *av = nt_call_args(nt, id, &an);
-      dn = an >= 1 ? bam_name_lit(nt, av[0]) : NULL;
+      dn = an >= 1 ? an_literal_name(nt, av[0]) : NULL;
     } else continue;
     if (!bam_capture_name(dn)) continue;
     int seen = 0;
@@ -26704,16 +26685,6 @@ static int oa_enum_copy_value(Compiler *c, int v) {
   return -1;
 }
 
-static void oa_mark_subtree(const NodeTable *nt, int id, unsigned char *dead) {
-  if (id < 0 || id >= nt->count || dead[id]) return;
-  dead[id] = 1;
-  for (int j = 0, _nr = nt_num_refs(nt, id); j < _nr; j++) oa_mark_subtree(nt, nt_ref_at(nt, id, j), dead);
-  for (int j = 0, _na = nt_num_arrs(nt, id); j < _na; j++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, id, j, &_an);
-    for (int k = 0; k < _an; k++) oa_mark_subtree(nt, _ids[k], dead);
-  }
-}
-
 /* Put back the pin this pass cleared on its way in, for a slot it did not
    narrow this round. A pin the element-narrowing wrote goes back as it was
    (#3781). This pass's OWN narrowing (a pointer-array kind) gets one round
@@ -27819,7 +27790,7 @@ static void oa_mark_dead_isa_arm(Compiler *c, int id, int pred, int nc, unsigned
   TyKind vt = infer_type(c, pr);
   if (!ty_is_array(vt) && !ty_is_obj_array(vt)) return;
   if (!*dead) *dead = (unsigned char *)sp_xcalloc((size_t)nc, 1);
-  oa_mark_subtree(nt, alt, *dead);
+  nt_subtree_mark(nt, alt, *dead);
 }
 static unsigned char *oa_dead_block_given_arms(Compiler *c, const int *par, int nc) {
   const NodeTable *nt = c->nt;
@@ -27840,7 +27811,7 @@ static unsigned char *oa_dead_block_given_arms(Compiler *c, const int *par, int 
                           : nt_ref(nt, id, "statements");
       if (arm >= 0) {
         if (!dead) dead = (unsigned char *)sp_xcalloc((size_t)nc, 1);
-        oa_mark_subtree(nt, arm, dead);
+        nt_subtree_mark(nt, arm, dead);
       }
     }
   }
@@ -27858,7 +27829,7 @@ static unsigned char *oa_dead_block_given_arms(Compiler *c, const int *par, int 
                           : nt_ref(nt, id, "statements");
       if (arm >= 0) {
         if (!dead) dead = (unsigned char *)sp_xcalloc((size_t)nc, 1);
-        oa_mark_subtree(nt, arm, dead);
+        nt_subtree_mark(nt, arm, dead);
       }
     }
   }
@@ -29784,8 +29755,8 @@ static const unsigned char *oa_block_nodes(const NodeTable *nt, int nc) {
       nt->count < ib_cache.count ||
       (nt->edits - ib_cache.edits) != 2u * (unsigned)(nt->count - ib_cache.count)) {
     memset(ib_cache.in_blk, 0, (size_t)nc);
-    NT_FOREACH_KIND(nt, NK_BlockNode, id) oa_mark_subtree(nt, id, ib_cache.in_blk);
-    NT_FOREACH_KIND(nt, NK_LambdaNode, id) oa_mark_subtree(nt, id, ib_cache.in_blk);
+    NT_FOREACH_KIND(nt, NK_BlockNode, id) nt_subtree_mark(nt, id, ib_cache.in_blk);
+    NT_FOREACH_KIND(nt, NK_LambdaNode, id) nt_subtree_mark(nt, id, ib_cache.in_blk);
   } else if (nt->count > ib_cache.count) {
     memset(ib_cache.in_blk + ib_cache.count, 0, (size_t)(nc - ib_cache.count));
   } else {
@@ -31388,12 +31359,6 @@ static void mark_empty_literal_tails(Compiler *c) {
   }
   #undef MARK_EMPTY_TAIL
   free(has_ret);
-}
-static void *an_grow(void *p, int n, int *cap, size_t sz) {
-  if (n < *cap) return p;
-  *cap = *cap ? *cap * 2 : 16;
-  p = sp_xrealloc(p, sz * (size_t)*cap);
-  return p;
 }
 /* An empty `{}` passed as an argument to a USER method (`m({})`) is an
    accumulator seed: the callee builds it up (a yield-wrapper's inject /
@@ -34855,14 +34820,6 @@ static void strh_reflect_add(StrhReflect *r, const char *nm) {
   SP_VEC_ENSURE(r->n, r->cap, r->cnt + 1, 16);
   r->n[r->cnt++] = nm;
 }
-/* the name a literal Symbol or String argument spells, or NULL */
-static const char *strh_lit_name(const NodeTable *nt, int a) {
-  if (a < 0) return NULL;
-  NodeKind k = nt_kind(nt, a);
-  if (k == NK_SymbolNode) return nt_str(nt, a, "value") ? nt_str(nt, a, "value") : nt_str(nt, a, "unescaped");
-  if (k == NK_StringNode) return nt_str(nt, a, "content");
-  return NULL;
-}
 /* every variable read, written or targeted in the subtree of node n */
 static void strh_reflect_vars(const NodeTable *nt, int n, StrhReflect *r, int depth) {
   if (n < 0 || depth > 200) return;
@@ -34901,7 +34858,7 @@ static void strh_reflect_scan(Compiler *c, StrhReflect *r) {
     if (is_reflective_access(nm)) {
       /* (a constant named by a path, `H::L` or `::L`, is no name this reads:
          every constant is reached) */
-      const char *rn = argc > first ? strh_lit_name(nt, av[first]) : NULL;
+      const char *rn = argc > first ? an_literal_name(nt, av[first]) : NULL;
       strh_reflect_add(r, rn && strstr(rn, "::") ? NULL : rn);
     }
     else if (is_reflective_listing(nm))
@@ -48726,20 +48683,16 @@ static void kwsplat_alias_pair(KwAliases *al, const char *nw, const char *od) {
   al->new_[al->n] = kwsplat_dup(nw);
   al->old_[al->n++] = kwsplat_dup(od);
 }
-static const char *kwsplat_lit_name(NodeTable *nt, int id) {
-  NodeKind k = id >= 0 ? nt_kind(nt, id) : NK_NilNode;
-  return k == NK_SymbolNode ? nt_str(nt, id, "value") : k == NK_StringNode ? nt_str(nt, id, "content") : NULL;
-}
 static void kwsplat_aliases_build(NodeTable *nt, KwAliases *al) {
   al->built = 1;
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, id)
-    kwsplat_alias_pair(al, kwsplat_lit_name(nt, nt_ref(nt, id, "new_name")), kwsplat_lit_name(nt, nt_ref(nt, id, "old_name")));
+    kwsplat_alias_pair(al, an_literal_name(nt, nt_ref(nt, id, "new_name")), an_literal_name(nt, nt_ref(nt, id, "old_name")));
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *nm = nt_str(nt, id, "name");
     int an = nt_ref(nt, id, "arguments"), n = 0;
     const int *av = an >= 0 ? nt_arr(nt, an, "arguments", &n) : NULL;
     if (nm && n == 2 && nt_ref(nt, id, "receiver") < 0 && is_alias_method_name(nm))
-      kwsplat_alias_pair(al, kwsplat_lit_name(nt, av[0]), kwsplat_lit_name(nt, av[1]));
+      kwsplat_alias_pair(al, an_literal_name(nt, av[0]), an_literal_name(nt, av[1]));
   }
   /* desugar_inherited_aliases renames the alias node of an alias of a
      builtin's method in a subclass beyond this scan (`name#inherited`) and
@@ -57340,11 +57293,6 @@ static int ml_definee(const NodeTable *nt, const int *par, int n) {
   }
   return -1;
 }
-/* The literal Symbol or String at `n` */
-static const char *ml_word(const NodeTable *nt, int n) {
-  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NONE;
-  return k == NK_SymbolNode ? nt_str(nt, n, "value") : k == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 /* Is the argument at `v` of call `call` a method name a `send` hands on? */
 static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   const char *nm = nt_str(nt, call, "name");
@@ -57352,7 +57300,7 @@ static const char *ml_call_name(const NodeTable *nt, int call, int *first) {
   *first = 0;
   if (nm && (sp_streq(nm, "send") || sp_streq(nm, "__send__") || sp_streq(nm, "public_send")) && an >= 1) {
     *first = 1;
-    return ml_word(nt, av[0]);
+    return an_literal_name(nt, av[0]);
   }
   return nm;
 }
@@ -57444,13 +57392,13 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     if (dn && sp_streq(dn, op) && ml_def_takes(nt, par, d, nt_ref(nt, d, "receiver"), op)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) {
-    const char *dn = ml_word(nt, nt_ref(nt, d, "new_name"));
+    const char *dn = an_literal_name(nt, nt_ref(nt, d, "new_name"));
     if ((!dn || sp_streq(dn, op)) && ml_def_takes(nt, par, d, -1, op)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
     int un = 0; const int *names = nt_arr(nt, u, "names", &un);
     for (int i = 0; i < un; i++) {
-      const char *w = ml_word(nt, names[i]);
+      const char *w = an_literal_name(nt, names[i]);
       if ((!w || sp_streq(w, op)) && ml_def_takes(nt, par, u, -1, op)) return 1;
     }
   }
@@ -57476,7 +57424,7 @@ static int ml_taken(const NodeTable *nt, const int *par, const char *op) {
     if (!definer && !is_attr_reader_family(nm) && !sp_streq(nm, "attr")) continue;
     int hit = 0;
     for (int i = first; i < an && !hit; i++) {
-      const char *w = ml_word(nt, av[i]);
+      const char *w = an_literal_name(nt, av[i]);
       hit = w ? sp_streq(w, op) : definer;
       if (definer && !sp_streq(nm, "undef_method") && !sp_streq(nm, "remove_method")) break;
     }
@@ -57491,10 +57439,10 @@ static int ml_mixin_name(const char *n) {
 }
 static int ml_redefined(const NodeTable *nt, const int *par) {
   NT_FOREACH_KIND(nt, NK_DefNode, d) if (ml_mixin_name(nt_str(nt, d, "name"))) return 1;
-  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) if (ml_mixin_name(ml_word(nt, nt_ref(nt, d, "new_name")))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, d) if (ml_mixin_name(an_literal_name(nt, nt_ref(nt, d, "new_name")))) return 1;
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
     int un = 0; const int *names = nt_arr(nt, u, "names", &un);
-    for (int i = 0; i < un; i++) if (ml_mixin_name(ml_word(nt, names[i]))) return 1;
+    for (int i = 0; i < un; i++) if (ml_mixin_name(an_literal_name(nt, names[i]))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, k) {
     int first;
@@ -57503,11 +57451,11 @@ static int ml_redefined(const NodeTable *nt, const int *par) {
                  sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method") || sp_streq(nm, "attr") ||
                  is_attr_reader_family(nm))) continue;
     int an = 0; const int *av = nt_call_args(nt, k, &an);
-    for (int i = first; i < an; i++) if (ml_mixin_name(ml_word(nt, av[i]))) return 1;
+    for (int i = first; i < an; i++) if (ml_mixin_name(an_literal_name(nt, av[i]))) return 1;
     /* (a name only the run tells, defined on Module or Class) */
     int r = nt_ref(nt, k, "receiver");
     const char *rn = r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r)) ? nt_str(nt, r, "name") : NULL;
-    if (an > first && !ml_word(nt, av[first]) && rn &&
+    if (an > first && !an_literal_name(nt, av[first]) && rn &&
         (sp_streq(rn, "Module") || sp_streq(rn, "Class") || sp_streq(rn, "Object") || sp_streq(rn, "Kernel"))) return 1;
   }
   return ml_taken(nt, par, "freeze");
@@ -62808,6 +62756,11 @@ static int an_lower_yielders(Compiler *c) {
   }
   if (!any_cand) { free(cand); return 0; }
   unsigned char *ycycle = an_yield_call_cycles(c, cand);
+  /* The methods whose call sites' blocks answer different types: asked before
+     any is lowered, as a yield of a lowered one answers boxed (cand 2). Where
+     the first site's value is a box already, the body was typed from it. */
+  for (int mi = 1; mi < ns; mi++)
+    if (cand[mi] && yield_value_type(c, mi) != TY_POLY && yield_value_diverges(c, mi)) cand[mi] = 2;
   /* Collect calls whose blocks use the enclosing block once per scope,
      rather than scanning all CallNodes for every candidate on every pass. */
   typedef struct { int id, next; } YcEntry;
@@ -62923,8 +62876,10 @@ static int an_lower_yielders(Compiler *c) {
        whose value comes out of a yield keeps its boxed carrier. */
     /* (a Hash value is typed before the lowering by the block's value the splice gave: its yield's answer is boxed
        once the method is one function, which widens the Hash the body builds past the type the return holds) */
-    if ((ret_untyped || ty_is_hash(m->ret)) && !m->lowered_carries_block_value && !m->lowered_ret_open)
-      m->lowered_ret_open = 1;
+    /* (so is a value the yield reaches another way, `1.then { yield }` or a local, where the sites' blocks answer
+       different types: the first one's typed it) */
+    if ((ret_untyped || cand[mi] == 2 || ty_is_hash(m->ret)) && !m->lowered_carries_block_value && !m->lowered_ret_open)
+      m->lowered_ret_open = cand[mi] == 2 ? 3 : 1;
     if (!m->blk_param) m->blk_param = sp_xstrdup("__yblk__");
     LocalVar *yblk = scope_local_intern(m, m->blk_param);
     if (yblk) {

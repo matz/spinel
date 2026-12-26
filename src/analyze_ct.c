@@ -129,13 +129,6 @@ static int ct_lexical_path(const NodeTable *nt, const int *parent, int node, cha
   return 1;
 }
 
-
-/* a literal Symbol or String argument's text, or NULL */
-static const char *ct_lit_name(const NodeTable *nt, int arg) {
-  NodeKind k = nt_kind(nt, arg);
-  return k == NK_SymbolNode ? nt_str(nt, arg, "value") : k == NK_StringNode ? nt_str(nt, arg, "content") : NULL;
-}
-
 /* the last name of a constant's full path */
 static const char *ct_leaf(const char *full) {
   const char *l = strrchr(full, ':');
@@ -199,7 +192,7 @@ static int ct_gives_const(const NodeTable *nt, const int *parent, int id, char *
       if (ct_lexical_path(nt, parent, id, at_path, sizeof at_path) && !sp_streq(at_path, own)) break;
     }
     const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
-    leaf = an ? ct_lit_name(nt, av[0]) : NULL;
+    leaf = an ? an_literal_name(nt, av[0]) : NULL;
     if (!leaf) return 1;
     /* on another receiver: any constant of that name */
     if (rv >= 0 && nt_kind(nt, rv) != NK_SelfNode)
@@ -323,7 +316,7 @@ int ct_loop_consts_given_elsewhere(const NodeTable *nt, const int *parent, int c
          (an options object's `opts.const_set`, reading an entry) is a
          method of the program's, which sets no constant */
       if (an < 2 && !splat) continue;
-      if ((an < 1 || !ct_lit_name(nt, av[0])) && ct_in_body_table_loop(nt, parent, id)) continue;
+      if ((an < 1 || !an_literal_name(nt, av[0])) && ct_in_body_table_loop(nt, parent, id)) continue;
     }
     r = 1;
   }
@@ -368,7 +361,7 @@ static int ct_same_name_node(const NodeTable *nt, int a, int b) {
   NodeKind ka = nt_kind(nt, a), kb = nt_kind(nt, b);
   if (ka != kb) return 0;
   if (ka == NK_LocalVariableReadNode) return ct_eq(nt_str(nt, a, "name"), nt_str(nt, b, "name"));
-  return ct_eq(ct_lit_name(nt, a), ct_lit_name(nt, b));
+  return ct_eq(an_literal_name(nt, a), an_literal_name(nt, b));
 }
 /* Does definer call `call` give or take a method `meth`: 1 when one of the
    names it spells is `meth` or one is not spelled (a variable). A send of a
@@ -388,7 +381,7 @@ static int ct_call_names(const NodeTable *nt, int call, const char *meth) {
   for (int i = from; i < an; i++) {
     NodeKind k = nt_kind(nt, av[i]);
     if (k == NK_TrueNode || k == NK_FalseNode) continue;   /* attr's writer flag names no method */
-    const char *lit = ct_lit_name(nt, av[i]);
+    const char *lit = an_literal_name(nt, av[i]);
     if (!lit || ct_eq(lit, meth)) return 1;
     if (!is_method_list_call(namer)) break;   /* define_method / alias_method: the first names the method */
   }
@@ -414,7 +407,7 @@ static int ct_call_spells(const NodeTable *nt, int call, const char *meth) {
   const char *namer = call_sent_name(nt, call, &from);
   if (!namer || !is_method_naming_call(namer)) return 0;
   for (int i = from; i < an; i++) {
-    const char *lit = ct_lit_name(nt, av[i]);
+    const char *lit = an_literal_name(nt, av[i]);
     if (lit && ct_eq(lit, meth)) return 1;
     if (!is_method_list_call(namer)) break;   /* define_method / alias_method: the first names the method */
   }
@@ -657,9 +650,9 @@ static int ct_param_can_be(const NodeTable *nt, const int *parent, int count, Ct
     const char *sent = call_sent_name(nt, id, &from);
     if (!sent) continue;
     /* a Method object of the name (`method(:m)`, through a send too) */
-    if (an > from && ct_eq(ct_lit_name(nt, av[from]), dn))
+    if (an > from && ct_eq(an_literal_name(nt, av[from]), dn))
       if (is_method_object_maker(sent)) return 1;
-    if (ct_eq(sent, "alias_method") && an - from == 2 && ct_eq(ct_lit_name(nt, av[from + 1]), dn)) return 1;
+    if (ct_eq(sent, "alias_method") && an - from == 2 && ct_eq(an_literal_name(nt, av[from + 1]), dn)) return 1;
     /* a `new` runs the built class's initialize with its arguments: any
        class's, as the scan does not place the receiver */
     if (!ct_eq(sent, dn) && !(is_new_name(sent) && ct_eq(dn, "initialize"))) continue;
@@ -701,11 +694,11 @@ static void ct_names_build(const NodeTable *nt, const int *parent, int count, Ct
       if (!sent) continue;
       ct_names_add(x, 'c', sent, 0, id);
       if (an > from && is_method_object_maker(sent)) {
-        const char *lit = ct_lit_name(nt, av[from]);
+        const char *lit = an_literal_name(nt, av[from]);
         if (lit && !ct_eq(lit, sent)) ct_names_add(x, 'c', lit, 0, id);
       }
       if (ct_eq(sent, "alias_method") && an - from == 2) {
-        const char *lit = ct_lit_name(nt, av[from + 1]);
+        const char *lit = an_literal_name(nt, av[from + 1]);
         if (lit && !ct_eq(lit, sent)) ct_names_add(x, 'c', lit, 0, id);
       }
       if (is_new_name(sent) && !ct_eq(sent, "initialize")) ct_names_add(x, 'c', "initialize", 0, id);
@@ -715,7 +708,7 @@ static void ct_names_build(const NodeTable *nt, const int *parent, int count, Ct
 static int ct_name_can_be(const NodeTable *nt, const int *parent, int count, CtNames *x, int node, const char *meth, int depth) {
   if (node < 0 || depth > 3) return 1;
   NodeKind k = nt_kind(nt, node);
-  const char *lit = ct_lit_name(nt, node);
+  const char *lit = an_literal_name(nt, node);
   if (lit) return ct_eq(lit, meth);
   if (k == NK_InterpolatedStringNode || k == NK_InterpolatedSymbolNode) return ct_interp_can_be(nt, node, meth);
   if (k != NK_LocalVariableReadNode) return 1;
@@ -816,7 +809,7 @@ static int ct_defined_for_class_values(const NodeTable *nt, const int *parent, C
         const int *av = call_args(nt, id, &an);
         (void)call_sent_name(nt, id, &from);
         int spelled = 0;
-        for (int i = from; i < an; i++) { const char *lit = ct_lit_name(nt, av[i]); if (lit && ct_eq(lit, meth)) spelled = 1; }
+        for (int i = from; i < an; i++) { const char *lit = an_literal_name(nt, av[i]); if (lit && ct_eq(lit, meth)) spelled = 1; }
         if (spelled) return 1;
         continue;
       }
@@ -1489,7 +1482,7 @@ static CtConstIdx *ct_const_idx(const NodeTable *nt, int count) {
       }
       if (!cn || !is_const_set_name(cn)) break;
       int an; const int *av = nt_call_args(nt, id, &an);
-      leaf = an ? ct_lit_name(nt, av[0]) : NULL;
+      leaf = an ? an_literal_name(nt, av[0]) : NULL;
       if (!leaf) { ct_idx_push(&x->unsp, &x->nunsp, &x->cunsp, id); continue; }
       break;
     }
@@ -1527,7 +1520,7 @@ static int ct_hand_misses(const NodeTable *nt, const CtConstIdx *x, int id, cons
   int used = 0, ac = 0;
   if (x->own_get || !ct_eq(call_sent_name(nt, id, &used), "const_get")) return 0;
   const int *av = nt_call_args(nt, id, &ac);
-  const char *w = ac > used ? ct_lit_name(nt, av[used]) : NULL;
+  const char *w = ac > used ? an_literal_name(nt, av[used]) : NULL;
   return w && !ct_eq(ct_leaf(w), name);
 }
 static void ct_const_idx_free(CtConstIdx *x) {
@@ -4504,7 +4497,7 @@ static void ct_ivs_far_names(Compiler *c, struct CtMacroFacts *f) {
   if (nt->count < f->far_count) f->far_count = 0;
   for (int id = f->far_count; id < nt->count; id++) {
     NodeKind k = nt_kind(nt, id);
-    const char *w = k == NK_DefNode ? nt_str(nt, id, "name") : ct_lit_name(nt, id);
+    const char *w = k == NK_DefNode ? nt_str(nt, id, "name") : an_literal_name(nt, id);
     ct_far_add(f, &f->spelled, w);
     if (w && k == NK_SymbolNode) {   /* (`attr_accessor :x` makes x= too) */
       char set[256];

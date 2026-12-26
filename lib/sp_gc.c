@@ -1628,15 +1628,24 @@ static sp_fd_retired_t sp_fd_retired[1];
 #define SP_FD_RETIRED_LISTS 1
 #endif
 static int sp_fd_nretired;   /* any list non-empty since the last full sweep */
-/* The bytes the lists hold. Past SP_FD_RETIRED_BUDGET a full cycle is due:
-   no minor one frees a retired block, and the growth that made it moved the
-   live count by the difference alone (sp_fd_grow), so the blocks of a
-   String grown and dropped once per request piled up to the next scheduled
-   full cycle, gigabytes at a large live heap. The count is pushed past the
-   trigger once, so the cycle comes where nothing else allocates too. */
+/* The bytes the lists hold. Past a budget a full cycle is due: no minor one
+   frees a retired block, and the growth that made it moved the live count by
+   the difference alone (sp_fd_grow), so the blocks of a String grown and
+   dropped once per request piled up to the next scheduled full cycle,
+   gigabytes at a large live heap. The count is pushed past the trigger once,
+   so the cycle comes where nothing else allocates too.
+   The budget is twice what the old generation held live at the last full
+   cycle (a full cycle's cost grows with what it marks), and at least
+   SP_FD_RETIRED_BUDGET or the object heap's trigger, whichever is smaller.
+   The floor was SP_FD_RETIRED_BUDGET alone: a program with a few MB live,
+   building each page by appending, held 16 MB of retired blocks on top of its
+   trigger between two full cycles, uncounted, and on a heap that small a
+   full cycle costs little more than a minor one. A larger heap keeps the
+   budget it had. */
 #define SP_FD_RETIRED_BUDGET ((size_t)16 << 20)
 static size_t sp_fd_retired_bytes;
 static int sp_fd_retired_kicked;
+size_t sp_fd_retired_held(void) { return SP_GC_CTR_GET(sp_fd_retired_bytes); }
 void sp_fd_retire(char *base, size_t bytes) {
   sp_str_hdr *fh = (sp_str_hdr *)base;
   sp_str_hash_word_store(fh, 0);
@@ -1659,9 +1668,9 @@ void sp_fd_retire(char *base, size_t bytes) {
   if (!sp_fd_nretired) sp_fd_nretired = 1;
   SP_GC_CTR_ADD(sp_fd_retired_bytes, bytes);
   size_t total = SP_GC_CTR_GET(sp_fd_retired_bytes);
-  /* (as much again as the old generation held live at the last full cycle,
-     where that is more: a full cycle's cost grows with what it marks) */
-  size_t budget = 2 * sp_gc_old_live > SP_FD_RETIRED_BUDGET ? 2 * sp_gc_old_live : SP_FD_RETIRED_BUDGET;
+  size_t trigger = SP_GC_CTR_GET(sp_gc_threshold);
+  size_t floor = trigger < SP_FD_RETIRED_BUDGET ? trigger : SP_FD_RETIRED_BUDGET;
+  size_t budget = 2 * sp_gc_old_live > floor ? 2 * sp_gc_old_live : floor;
   /* (workers retire at once: one of them takes the latch and adds the bytes) */
   if (total > budget && !SP_ATOMIC_LOAD(&sp_fd_retired_kicked, __ATOMIC_RELAXED) &&
       !SP_ATOMIC_EXCHANGE(&sp_fd_retired_kicked, 1, __ATOMIC_RELAXED)) {
@@ -1682,6 +1691,15 @@ static void sp_fd_retired_sweep(void) {
       else free(r->v[i]);
     }
     r->n = keep;
+    /* (a burst doubled the list; give the room back once it is mostly empty) */
+    if (r->cap > 64 && r->n < r->cap / 4) {
+      int nc = r->n * 2 > 64 ? r->n * 2 : 64;
+      char **nv = (char **)realloc(r->v, sizeof(char *) * (size_t)nc);
+      if (nv) r->v = nv;
+      size_t *ns = (size_t *)realloc(r->sz, sizeof(size_t) * (size_t)nc);
+      if (ns) r->sz = ns;
+      r->cap = nc;   /* (a shrink that fails leaves the larger block: room for nc either way) */
+    }
   }
   /* (what a view still reaches is kept, and counts toward the next budget) */
   size_t held = 0;

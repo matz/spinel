@@ -111,6 +111,8 @@ SP_COLD SP_NOINLINE int sp_fd_grow_inline(sp_String *s, int64_t need);
    owner link through it. sp_fd_retire marks it 0xf9 and keeps it until a
    full cycle's mark reaches no view of it (lib/sp_gc.c). */
 void sp_fd_retire(char *base, size_t bytes);
+/* The bytes the retired lists hold: GC.stat["retired_bytes"]. */
+size_t sp_fd_retired_held(void);
 /* The growth of a payload outside its handle: a fresh block, the old room
    copied, the old block retired. Only the test for room is inline, so an
    append does not carry the allocation (lib/sp_string.c). */

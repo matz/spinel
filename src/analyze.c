@@ -32118,6 +32118,48 @@ static void mark_mixed_key_hash_locals(Compiler *c) {
   g_hkb_wix = NULL;
   free(uses); mp_free(&uix); mp_free(&wix);
 }
+/* Marks value `v`, a Hash literal or a Hash.new, to be built as the general
+   Hash, and each literal it may be a copy of. */
+static void hash_value_widen(Compiler *c, int v) {
+  v = nt_paren_single(c->nt, v);
+  if (v < 0 || v >= c->node_cap) return;
+  if (nt_kind(c->nt, v) == NK_CallNode && an_empty_container_kind(c, v) == 2) {
+    comp_set_hash_want(c, v, TY_POLY_POLY_HASH);
+    return;
+  }
+  int srcs[32], ns = hash_literal_sources(c, v, srcs, 32);
+  for (int q = 0; q < ns; q++)
+    if (srcs[q] < c->node_cap) comp_set_hash_want(c, srcs[q], TY_POLY_POLY_HASH);
+}
+/* A Hash a storing Method is taken on (`h.method(:store)`, `@h.method(:[]=)`)
+   may be handed a key or a value of any class wherever that Method goes, and
+   the store its wrapper makes names no variable to widen: the general Hash,
+   from the start. */
+static void mark_method_stored_hashes(Compiler *c) {
+  if (!c->hash_want) return;
+  const NodeTable *nt = c->nt;
+  static const char *const stores[] = { "store", "[]=", "merge!", "update", "replace" };
+  for (int id = an_calls_named_first(c, "method"); id >= 0; id = an_calls_named_next(id)) {
+    if (nt_kind(nt, id) != NK_CallNode) continue;
+    int r = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+    const char *sym = r >= 0 ? method_sym_arg(c, id) : NULL;
+    int hit = 0;
+    for (size_t k = 0; sym && k < sizeof stores / sizeof stores[0]; k++) hit |= sp_streq(sym, stores[k]);
+    if (!hit) continue;
+    NodeKind rk = nt_kind(nt, r);
+    hash_value_widen(c, r);
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode) continue;
+    int iv = rk == NK_InstanceVariableReadNode;
+    const char *nm = nt_str(nt, r, "name");
+    const Scope *rs = comp_scope_of(c, r);
+    if (!nm || !rs) continue;
+    NT_FOREACH_KIND(nt, iv ? NK_InstanceVariableWriteNode : NK_LocalVariableWriteNode, w) {
+      const Scope *ws = comp_scope_of(c, w);
+      if (ws && sp_streq(nt_str(nt, w, "name"), nm) && (iv ? ws->class_id == rs->class_id : ws == rs))
+        hash_value_widen(c, nt_ref(nt, w, "value"));
+    }
+  }
+}
 
 /* A bare `{}` indexed or fetched with a statically-typed key takes the variant
    that key selects, instead of the StrPolyHash fallback that would coerce a
@@ -59339,6 +59381,7 @@ static void an_phase_class_structure(Compiler *c) {
      the node table with method lookups underneath. */
   comp_scope_index_set_frozen(1);
   AN_STEP_V("mark_mixed_key_hash_locals", mark_mixed_key_hash_locals(c));
+  AN_STEP_V("mark_method_stored_hashes", mark_method_stored_hashes(c));
   AN_STEP_V("mark_empty_hash_cmp_peers", mark_empty_hash_cmp_peers(c));
   g_eh_pre_infer = 1; comp_touch_global();   /* (a mode inference reads) */
   (void)mark_empty_hash_key_ctx(c);

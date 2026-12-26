@@ -1,0 +1,4 @@
+syswrite w+: 4000 records, 4000 of them different, 32000 bytes
+syswrite w: 4000 records, 4000 of them different, 32000 bytes
+write w+: 4000 records, 4000 of them different, 32000 bytes
+write and flush w+: 4000 records, 4000 of them different, 32000 bytes

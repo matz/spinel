@@ -1765,6 +1765,18 @@ static sp_int sp_sock_write(sp_File *f, const char *s, size_t n) { return sp_soc
    read/write switching hazard on the shared FILE*. A handle whose writes
    park (sp_io_write_parks) keeps sp_sock_write, which already writes
    straight to the descriptor. */
+/* The stream's lock, for steps on the stream and its descriptor that another
+   thread's call must not come between. Not for a pipe or a terminal: a thread
+   can hold the lock there while it waits to read, and there is no offset to
+   keep. Taken with a use held; nothing raises or parks under it. */
+static int sp_io_steps_lock(sp_File *f) {
+  if (sp_io_parkable(f)) return 0;
+  flockfile(f->fp);
+  return 1;
+}
+static void sp_io_steps_unlock(sp_File *f, int locked) {
+  if (locked) funlockfile(f->fp);
+}
 /* A read(2) has moved the descriptor: stdio forgets the offset that a seek
    left it, and asks the descriptor for the next ftello. */
 static int sp_io_mode_allows(sp_File *f, int writing);
@@ -1796,10 +1808,12 @@ static void sp_io_read_drop(FILE *fp) {
 void sp_io_read_settle(sp_File *f) {
   /* (a use, as another thread can close the handle; the call that follows raises then) */
   if (f->own_buf || !sp_io_mode_allows(f, 0) || !sp_io_try_use(f)) return;
+  const int locked = sp_io_steps_lock(f);
   if (sp_io_pending(f) || sp_io_in_backup(f->fp)) {
     off_t held = (off_t)(sp_io_pending(f) + sp_io_behind_backup(f->fp));
     if (lseek(fileno(f->fp), -held, SEEK_CUR) >= 0 || errno == EINVAL) sp_io_read_drop(f->fp);
   }
+  sp_io_steps_unlock(f, locked);
   sp_io_unuse(f);
 }
 static int sp_io_seek_used(sp_File *f, off_t off, int whence);
@@ -1808,7 +1822,9 @@ static int sp_io_seek_used(sp_File *f, off_t off, int whence);
 int sp_io_seek(sp_File *f, off_t off, int whence) {
   sp_io_write_settle(f);
   sp_io_use(f);
+  const int locked = sp_io_steps_lock(f);
   int r = sp_io_seek_used(f, off, whence), e = errno;
+  sp_io_steps_unlock(f, locked);
   sp_io_unuse(f);
   errno = e;
   return r;
@@ -1834,6 +1850,7 @@ void sp_io_write_settle(sp_File *f) {
   int e = 0;
   /* (a stream that only reads has no output, and most reads end here) */
   if (f->own_buf || !sp_io_mode_allows(f, 1) || !sp_io_try_use(f)) return;
+  const int locked = sp_io_steps_lock(f);
 #if defined(__GLIBC__)
   /* glibc stays in its mode for writing after a flush, and an ungetc in that
      mode breaks its buffers: a seek to where it is ends the mode */
@@ -1842,7 +1859,7 @@ void sp_io_write_settle(sp_File *f) {
   const int putting = 0;
 #endif
   const int output = sp_io_output(f->fp, &base) > 0;
-  if ((output || putting) && !sp_io_parkable(f)) {   /* a pipe has no offset, and its flush can wait */
+  if ((output || putting) && locked) {   /* a pipe has no offset, and its flush can wait */
     if (output && fflush(f->fp) != 0) {
       e = errno;
       clearerr(f->fp);
@@ -1853,11 +1870,13 @@ void sp_io_write_settle(sp_File *f) {
       if (putting) fseeko(f->fp, 0, SEEK_CUR);
     }
   }
+  sp_io_steps_unlock(f, locked);
   sp_io_unuse(f);
   if (e) sp_io_raise_write(f, e);
 }
 static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   FILE *fp = sp_io_enter(f);
+  const int locked = sp_io_steps_lock(f);
   int fd = fileno(fp);
   size_t off = 0;
   /* Flush whatever stdio still holds: a previous buffered write would
@@ -1880,6 +1899,7 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
      a terminal) has none to share, where the relative seek raised ESPIPE. */
   off_t pos = bad ? -1 : lseek(fd, 0, SEEK_CUR);
   if (pos >= 0 && fseeko(fp, pos, SEEK_SET) != 0) bad = 1;
+  sp_io_steps_unlock(f, locked);
   sp_io_leave(f);
   if (bad) sp_file_raise_errno("write", "file");
   sp_io_read_settle(f);
@@ -7175,7 +7195,9 @@ sp_int sp_File_tell(sp_File *f) {
   SP_IO_OPEN(f);
   sp_io_write_settle(f);   /* (where a write in append mode goes is known once it is out) */
   sp_io_use(f);
+  const int locked = sp_io_steps_lock(f);
   const off_t at = sp_io_tell_used(f);
+  sp_io_steps_unlock(f, locked);
   sp_io_unuse(f);
   return (sp_int)at;
 }

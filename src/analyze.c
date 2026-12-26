@@ -16238,11 +16238,13 @@ static int desugar_kernel_recv(Compiler *c) {
     if (!rn) continue;
     const char *mn = nt_str(nt, id, "name");
     if (!mn) continue;
-    /* `Process.fork` is the same function as `Kernel#fork` (CRuby defines
-       both from rb_f_fork), so it is Kernel's bare call too */
+    /* `Process.fork`, `exit`, `exit!` and `abort` are the same functions as
+       Kernel's (CRuby defines both from rb_f_fork / rb_f_exit / rb_f_exit_bang
+       / rb_f_abort), so they are Kernel's bare calls too */
     int kernel_fn = sp_streq(rn, "Kernel") && is_kernel_module_function(mn);
-    int process_fork = sp_streq(rn, "Process") && sp_streq(mn, "fork");
-    if ((!kernel_fn && !process_fork) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
+    int process_fn = sp_streq(rn, "Process") &&
+                     (sp_streq(mn, "fork") || sp_streq(mn, "exit") || sp_streq(mn, "exit!") || sp_streq(mn, "abort"));
+    if ((!kernel_fn && !process_fn) || cplan_const_user(c, id, recv, 1).mi >= 0) continue;
     /* not a respond_to? probe (desugar_respond_to_probe), whose receiver is
        the asking call's own node: blanked here, `Kernel.respond_to?(:puts)`
        asked it of nil */

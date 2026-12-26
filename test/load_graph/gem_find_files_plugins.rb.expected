@@ -1,0 +1,4 @@
+[:alpha, :beta]
+["alpha_plugin.rb", "beta_plugin.rb"]
+[]
+multi+jobs

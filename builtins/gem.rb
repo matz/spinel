@@ -30,6 +30,12 @@ module Gem
   def self.try_activate(path) = false
   # a compiled program has no gem directory to search or to install into
   def self.path = []
+  # the program's own files a glob names from the load path: a literal glob of
+  # one `*` is answered when the program compiles (desugar_gem_find_files, the
+  # plugins `Gem.find_files("x/*_plugin.rb").each { |f| require f }` loads);
+  # any other names none
+  def self.find_files(glob, check_load_path = true) = []
+  def self.find_latest_files(glob, check_load_path = true) = []
   def self.default_dir = ""
 
   # Gem::Version: the runs of digits and of letters ("1.0.rc10" is

@@ -14136,7 +14136,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     emit_indent(b, indent);
     buf_printf(b, "{ sp_RbVal _t%d = sp_poly_for_subject(", tw);
     emit_boxed(c, coll, b);
-    buf_puts(b, ");\n");
+    buf_printf(b, "); SP_GC_ROOT_RBVAL(_t%d);\n", tw);
     emit_indent(b, indent + 1);
     buf_printf(b, "sp_Range _t%d = sp_poly_for_range(_t%d); sp_PolyArray *_t%d = sp_poly_for_items(_t%d); SP_GC_ROOT(_t%d); sp_int _t%d = 0, _t%d = 0;\n",
                tr, tw, ta, tw, ta, tb, ti);
@@ -14160,7 +14160,7 @@ static void emit_for(Compiler *c, int id, Buf *b, int indent, const char *result
     emit_for_body(c, body, b, indent + 2, result);
     /* a `break` leaves the chunk early, and the walk with it */
     emit_indent(b, indent + 1);
-    buf_printf(b, "} while (_t%d >= _t%d->len && sp_poly_for_next(&_t%d, _t%d, &_t%d) == 0);\n", ti, ta, tr, ta, tb);
+    buf_printf(b, "} while (_t%d >= _t%d->len && sp_poly_for_next_v(&_t%d, _t%d, &_t%d, &_t%d) == 0);\n", ti, ta, tr, ta, tb, tw);
     emit_indent(b, indent); buf_puts(b, "}\n");
     return;
   }

@@ -6092,6 +6092,22 @@ sp_int sp_poly_for_next(const sp_Range *r, sp_PolyArray *a, sp_int *base) {
   return a->len > 0 ? 0 : -1;
 }
 
+sp_int sp_poly_for_next_v(const sp_Range *r, sp_PolyArray *a, sp_int *base, sp_RbVal *subj) {
+  sp_RbVal v = *subj;
+  if (!(v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p)) return sp_poly_for_next(r, a, base);
+  sp_StrRange sr = *(sp_StrRange *)v.v.p;
+  const char *cur = sp_srange_first(sr);
+  if (!cur) return -1;
+  SP_GC_ROOT(a); SP_GC_ROOT_STR(cur);
+  a->len = 0;
+  for (sp_int k = 0; k < 64; k++) {
+    sp_PolyArray_push(a, sp_box_str_new(sp_str_from_bytes(cur, sp_str_byte_len(cur))));   /* (a String of its own) */
+    cur = sp_str_succ(cur);
+  }
+  *subj = sp_box_srange(sp_srange_new_box(sp_box_str_new(cur), sp_box_nil(), sr.excl));
+  return 0;
+}
+
 sp_RbVal sp_poly_each_elem_slow(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   SP_GC_ROOT_RBVAL(a);   /* the boxing arms below allocate */
   if (a.tag != SP_TAG_OBJ) return sp_box_nil();

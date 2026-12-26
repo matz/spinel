@@ -9983,6 +9983,11 @@ static SP_O0_INLINE sp_RbVal sp_poly_for_subject(sp_RbVal v) {
   if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE))
     sp_poly_iter_check(v, "each");
   if (sp_poly_range_walks(v)) return v;
+  /* (an endless String Range is walked by succ, in chunks too: sp_poly_for_next_v) */
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_STR_RANGE && v.v.p) {
+    const sp_StrRange *sr = (const sp_StrRange *)v.v.p;
+    if (sr->first && !sr->last && !sr->sym) return v;
+  }
   return sp_box_poly_array(sp_poly_to_a_arr(v));
 }
 /* ... the Range it walks, by value (a beginless one when it is none) ... */
@@ -9998,6 +10003,9 @@ static SP_INLINE sp_PolyArray *sp_poly_for_items(sp_RbVal v) {
    the next members from *base on and answer 0, the index the loop restarts
    at; -1 when there are none, or when the loop reads an Array. */
 sp_int sp_poly_for_next(const sp_Range *r, sp_PolyArray *a, sp_int *base);
+/* sp_poly_for_next, where the walk may be an endless String Range's (sp_poly_for_subject): its next members by
+   succ, *subj then the Range of the rest */
+sp_int sp_poly_for_next_v(const sp_Range *r, sp_PolyArray *a, sp_int *base, sp_RbVal *subj);
 sp_int sp_poly_arr_len_ex_slow(sp_RbVal a);
 /* sp_poly_each_elem: return the i-th element for sequential each-iteration.
    For arrays: element at index i. For hashes: the i-th insertion-order

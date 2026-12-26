@@ -10920,6 +10920,28 @@ static int fwd_nil_test(NodeTable *nt, int recv) {
   nt_mark_builtin_call(nt, q);
   return q;
 }
+
+/* Call id becomes `(tname = recv; ifn)`, and the nodes made since `base` stand
+   where it does */
+static void disp_into_paren(Compiler *c, int id, int base, const char *tname, int recv, int ifn) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int tw = nt_new_node(nt, "LocalVariableWriteNode");
+  nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
+  nt_node_set_ref(nt, tw, "value", recv);
+  int body = nt_new_node(nt, "StatementsNode");
+  { int two[2] = { tw, ifn }; nt_node_set_arr(nt, body, "body", two, 2); }
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  scope_local_intern(comp_scope_of(c, id), tname);
+}
+
 /* The constant naming class ci, a chain of reads for a namespaced one. */
 static int sus_class_const(Compiler *c, int ci) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -10991,29 +11013,8 @@ int reduce_sym_split_by_owner(Compiler *c, int id, const char *nm) {
     else { int o = nt_new_node(nt, "OrNode"); nt_node_set_ref(nt, o, "left", cond); nt_node_set_ref(nt, o, "right", test); cond = o; }
   }
   free(owners);
-  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &keep, 1);
-  nt_node_set_arr(nt, ns, "body", &fold, 1);
-  nt_node_set_ref(nt, el, "statements", ns);
-  nt_node_set_ref(nt, ifn, "predicate", cond);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  int tw = nt_new_node(nt, "LocalVariableWriteNode");
-  nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
-  nt_node_set_ref(nt, tw, "value", recv);
-  int body = nt_new_node(nt, "StatementsNode");
-  { int two[2] = { tw, ifn }; nt_node_set_arr(nt, body, "body", two, 2); }
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", body);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-  }
-  scope_local_intern(comp_scope_of(c, id), tname);
+  int ifn = disp_choose(nt, cond, keep, fold);
+  disp_into_paren(c, id, base, tname, recv, ifn);
   return fold;
 }
 /* `r.send(:m, args)` on a boxed receiver no class set describes, in a program
@@ -11159,21 +11160,7 @@ static int send_split_by_owner(Compiler *c, int id, const char *nm) {
     nt_node_set_ref(nt, last, "subsequent", el);
     ifn = exact;
   }
-  int tw = nt_new_node(nt, "LocalVariableWriteNode");
-  nt_node_set_str(nt, tw, "name", tname); nt_node_set_int(nt, tw, "depth", 0);
-  nt_node_set_ref(nt, tw, "value", recv);
-  int body = nt_new_node(nt, "StatementsNode");
-  { int two[2] = { tw, ifn }; nt_node_set_arr(nt, body, "body", two, 2); }
-  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
-  nt_node_set_ref(nt, id, "body", body);
-  comp_grow_node_arrays(c);
-  for (int j = base; j < nt->count; j++) {
-    c->nscope[j] = c->nscope[id];
-    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
-    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
-  }
-  scope_local_intern(comp_scope_of(c, id), tname);
+  disp_into_paren(c, id, base, tname, recv, ifn);
   free(owners);
   return 1;
 }
@@ -12123,15 +12110,7 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
     if (armk[i] < 0 && sp_streq(arms[i], "Enumerator") && sp_streq(nm, "produce")) produce_arm = arm;
     int test = armk[i] == -2 ? cvb_try_convert_test(c, recv, kc, arms[i], cls_typed) : fwd_new_call(nt, nt_clone_subtree(nt, recv), "equal?", kc);
     if (armk[i] != -2) nt_mark_builtin_call(nt, test);   /* the compiler's identity test: a program's own `equal?` on the value's class does not answer it */
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &arm, 1);
-    nt_node_set_arr(nt, ns, "body", &tail, 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, ifn, "predicate", test);
-    nt_node_set_ref(nt, ifn, "statements", ys);
-    nt_node_set_ref(nt, ifn, "subsequent", el);
-    tail = ifn;
+    tail = disp_choose(nt, test, arm, tail);
   }
   int stmts[2] = { hoist, tail };
   int body = hoist >= 0 ? ast_stmts(nt, stmts, 2) : ast_stmts(nt, &tail, 1);
@@ -13153,14 +13132,7 @@ int desugar_ostruct_boxed_writer(Compiler *c) {
     nt_node_set_int(nt, aset, "ostruct_kept", 1);
     int kept = ast_call_args(nt, r3, nm, &v2, 1);
     nt_node_set_int(nt, kept, "ostruct_kept", 1);
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &aset, 1);
-    nt_node_set_arr(nt, ns, "body", &kept, 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, ifn, "predicate", isa);
-    nt_node_set_ref(nt, ifn, "statements", ys);
-    nt_node_set_ref(nt, ifn, "subsequent", el);
+    int ifn = disp_choose(nt, isa, aset, kept);
     int body[4] = { wr, wv, ifn, v3 };
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", body, 4);
@@ -13249,14 +13221,7 @@ int desugar_ostruct_member_shadow(Compiler *c) {
     nt_mark_builtin_call(nt, test);
     (void)rr[3]; (void)boxed;
     int member = ast_call_args(nt, rr[2], "[]", &ks2, 1);
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &member, 1);
-    nt_node_set_arr(nt, ns, "body", &kept, 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, ifn, "predicate", test);
-    nt_node_set_ref(nt, ifn, "statements", ys);
-    nt_node_set_ref(nt, ifn, "subsequent", el);
+    int ifn = disp_choose(nt, test, member, kept);
     int body[2], nb = 0;
     if (rheld) {
       int w = ast_lvar_write(nt, rn, recv); nt_node_set_int(nt, w, "depth", 0);
@@ -27386,17 +27351,6 @@ static int raise_kw_split_raise(Compiler *c, NodeTable *nt, int id, const int *p
   nt_copy_loc(nt, r, id);
   return r;
 }
-static int raise_kw_split_if(NodeTable *nt, int pred, int yes, int no) {
-  int ys = nt_new_node(nt, "StatementsNode"), nst = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), f = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &yes, 1);
-  nt_node_set_arr(nt, nst, "body", &no, 1);
-  nt_node_set_ref(nt, el, "statements", nst);
-  nt_node_set_ref(nt, f, "predicate", pred);
-  nt_node_set_ref(nt, f, "statements", ys);
-  nt_node_set_ref(nt, f, "subsequent", el);
-  return f;
-}
 static int raise_kw_split_sym(NodeTable *nt, const char *v) {
   int s = ast_sym(nt, v);
   return s;
@@ -27477,18 +27431,18 @@ static int raise_kw_split(Compiler *c, int id, const int *av, int npos) {
     nt_node_set_str(nt, sc, "name", "String");
     int iss = fwd_new_call(nt, x0, "is_a?", sc);
     nt_copy_loc(nt, iss, id);
-    left = raise_kw_split_if(nt, iss, raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL),
-                             raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, tc));
+    left = disp_choose(nt, iss, raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL),
+                       raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, tc));
   }
-  int ce = raise_kw_split_if(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
-                             raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, tc), left);
+  int ce = disp_choose(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
+                       raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, tc), left);
   int cpar = raise_kw_wrap_pair(nt, id, cw, ce);
   /* no cause */
-  int ne = raise_kw_split_if(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
-                             raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, NULL),
-                             raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL));
+  int ne = disp_choose(nt, fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1),
+                       raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 0, NULL),
+                       raise_kw_split_raise(c, nt, id, pv, pnm, npos, th, 1, NULL));
   int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
-  stm[ns++] = raise_kw_split_if(nt, has, cpar, ne);
+  stm[ns++] = disp_choose(nt, has, cpar, ne);
   return raise_kw_finish(c, nt, id, base, stm, ns);
 }
 /* `raise(**h)` (or `raise(cause: c)`, `raise(k => v)`): keywords and no
@@ -27532,14 +27486,14 @@ static int raise_kw_only(Compiler *c, int id, int kh) {
   nt_mark_builtin_call(nt, del);
   int e1 = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1);
   nt_mark_builtin_call(nt, e1);
-  int ce = raise_kw_split_if(nt, e1, ar, on_t);
+  int ce = disp_choose(nt, e1, ar, on_t);
   int cpar = raise_kw_wrap_pair(nt, id, del, ce);
   int e2 = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "empty?", -1);
   nt_mark_builtin_call(nt, e2);
-  int ne = raise_kw_split_if(nt, e2, bare, on_t2);
+  int ne = disp_choose(nt, e2, bare, on_t2);
   int has = fwd_new_call(nt, rbt_var(c, nt, id, th, -1), "key?", raise_kw_split_sym(nt, "cause"));
   nt_mark_builtin_call(nt, has);
-  stm[ns++] = raise_kw_split_if(nt, has, cpar, ne);
+  stm[ns++] = disp_choose(nt, has, cpar, ne);
   return raise_kw_finish(c, nt, id, base, stm, ns);
 }
 int desugar_raise_own_exception(Compiler *c) {
@@ -27718,7 +27672,7 @@ static int concurrency_raise_kwsplat(Compiler *c, int id, int recv, const int *a
   int size = fwd_new_call(nt, nt_clone_subtree(nt, h), "size", -1);
   nt_mark_builtin_call(nt, size);
   int lone = fwd_new_call(nt, size, "==", one);
-  int st = raise_kw_split_if(nt, none, arm[0], raise_kw_split_if(nt, has, raise_kw_split_if(nt, lone, arm[1], arm[3]), arm[2]));
+  int st = disp_choose(nt, none, arm[0], disp_choose(nt, has, disp_choose(nt, lone, arm[1], arm[3]), arm[2]));
   raise_kw_finish(c, nt, id, base, &st, 1);
   expand_static_splat_args(c, base, nt->count);   /* (the splat on each arm, by its length) */
   return 1;
@@ -27808,7 +27762,7 @@ static int concurrency_raise_value(Compiler *c, int id, int recv, const int *av,
     nt_node_set_int(nt, arm[k], "raise_own_kept", 1);
     nt_copy_loc(nt, arm[k], id);
   }
-  int st = raise_kw_split_if(nt, both, arm[0], arm[1]);
+  int st = disp_choose(nt, both, arm[0], arm[1]);
   return raise_kw_finish(c, nt, id, base, &st, 1);
 }
 
@@ -43859,15 +43813,7 @@ static int display_port_split(Compiler *c, int id, int t, int port, int write) {
   }
   int keep = ast_call(nt, nt_clone_subtree(nt, t), "display", kargs);
   nt_node_set_int(nt, keep, "display_kept", 1);
-  int ys = nt_new_node(nt, "StatementsNode"), es = nt_new_node(nt, "StatementsNode");
-  int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-  nt_node_set_arr(nt, ys, "body", &keep, 1);
-  nt_node_set_arr(nt, es, "body", &write, 1);
-  nt_node_set_ref(nt, el, "statements", es);
-  nt_node_set_ref(nt, ifn, "predicate", cond);
-  nt_node_set_ref(nt, ifn, "statements", ys);
-  nt_node_set_ref(nt, ifn, "subsequent", el);
-  return ifn;
+  return disp_choose(nt, cond, keep, write);
 }
 /* Kernel#Rational, #Complex, #Integer and #Float of a value whose class is
    a builtin's subclass or a reopened builtin (or that a module reaches)
@@ -64868,14 +64814,7 @@ int desugar_nil_count_arg(Compiler *c) {
     else test_of = nt_clone_subtree(nt, arg);
     int test = ast_call(nt, test_of, "nil?", -1);
     nt_mark_builtin_call(nt, test);
-    int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
-    int el = nt_new_node(nt, "ElseNode"), ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_arr(nt, ys, "body", &without, 1);
-    nt_node_set_arr(nt, ns, "body", &with, 1);
-    nt_node_set_ref(nt, el, "statements", ns);
-    nt_node_set_ref(nt, ifn, "predicate", test);
-    nt_node_set_ref(nt, ifn, "statements", ys);
-    nt_node_set_ref(nt, ifn, "subsequent", el);
+    int ifn = disp_choose(nt, test, without, with);
     body[nb++] = ifn;
     int stmts = nt_new_node(nt, "StatementsNode");
     nt_node_set_arr(nt, stmts, "body", body, nb);

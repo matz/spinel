@@ -137,30 +137,34 @@ static int ivar_recv_class_id(Compiler *c, int recv) {
   Scope *s = comp_scope_of(c, recv);
   return s ? s->class_id : -1;
 }
-/* Is `recv` a read of a block parameter that an Integer counting enumerator
-   yields Integers to: the element or index of `n.times.with_index { |x, i| }`
-   (also upto, downto, step, each_with_index, and with_object's element),
-   with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
-   is the shift: read as a push, before that desugar gave the block its
-   element type, it typed the parameter an Array. */
+/* The call whose literal block, in *blk, a local's read recv stands in with no
+   def, lambda or class between; -1 for any other node */
+static int local_read_block_call(Compiler *c, int recv, int *blk) {
+  const NodeTable *nt = c->nt;
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return -1;
+  const char *rn = nt_str(nt, recv, "name");
+  const int *par = rn ? comp_parent_map(c) : NULL;
+  if (!par) return -1;
+  int b = par[recv];
+  for (int d = 0; b >= 0 && nt_kind(nt, b) != NK_BlockNode && d < 256; d++) {
+    NodeKind k = nt_kind(nt, b);
+    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return -1;
+    b = par[b];
+  }
+  int call = b >= 0 && nt_kind(nt, b) == NK_BlockNode ? par[b] : -1;
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != b) return -1;
+  *blk = b;
+  return call;
+}
 /* The first parameter of the block of an Integer's or a Bignum's own count
    walk (`k.times { |i| }`, upto, downto): an Integer, whose `<<` is a shift.
    A Bignum's walk leaves the parameter untyped, and `i << 1` took it as an
    Array's push. */
 static int int_walk_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  int blk, call = local_read_block_call(c, recv, &blk);
+  if (call < 0) return 0;
   const char *rn = nt_str(nt, recv, "name");
-  const int *par = rn ? comp_parent_map(c) : NULL;
-  if (!par) return 0;
-  int blk = par[recv];
-  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
-    NodeKind k = nt_kind(nt, blk);
-    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
-    blk = par[blk];
-  }
-  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
   const char *cn = nt_str(nt, call, "name");
   int cr = nt_ref(nt, call, "receiver");
   if (!cn || cr < 0 || !(sp_streq(cn, "times") || sp_streq(cn, "upto") || sp_streq(cn, "downto"))) return 0;
@@ -178,18 +182,9 @@ static int int_walk_block_param(Compiler *c, int recv) {
    that `map` hands it raised TypeError. */
 static int forwarded_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  int blk, call = local_read_block_call(c, recv, &blk);
+  if (call < 0) return 0;
   const char *rn = nt_str(nt, recv, "name");
-  const int *par = rn ? comp_parent_map(c) : NULL;
-  if (!par) return 0;
-  int blk = par[recv];
-  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
-    NodeKind k = nt_kind(nt, blk);
-    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
-    blk = par[blk];
-  }
-  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
   int named = 0;
   for (int i = 0; i < 8 && !named; i++) {
     const char *pi = block_param_name(c, blk, i);
@@ -213,20 +208,17 @@ static int forwarded_block_param(Compiler *c, int recv) {
   return 0;
 }
 
+/* Is `recv` a read of a block parameter that an Integer counting enumerator
+   yields Integers to: the element or index of `n.times.with_index { |x, i| }`
+   (also upto, downto, step, each_with_index, and with_object's element),
+   with the `.each` desugar_int_enum_with_index interposes or not? Its `<<`
+   is the shift: read as a push, before that desugar gave the block its
+   element type, it typed the parameter an Array. */
 static int int_enum_block_param(Compiler *c, int recv) {
   const NodeTable *nt = c->nt;
-  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode || nt_int(nt, recv, "depth", 0) != 0) return 0;
+  int blk, call = local_read_block_call(c, recv, &blk);
+  if (call < 0) return 0;
   const char *rn = nt_str(nt, recv, "name");
-  const int *par = rn ? comp_parent_map(c) : NULL;
-  if (!par) return 0;
-  int blk = par[recv];
-  for (int d = 0; blk >= 0 && nt_kind(nt, blk) != NK_BlockNode && d < 256; d++) {
-    NodeKind k = nt_kind(nt, blk);
-    if (k == NK_DefNode || k == NK_LambdaNode || nt_is_class_or_mod_kind(k)) return 0;
-    blk = par[blk];
-  }
-  int call = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? par[blk] : -1;
-  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != blk) return 0;
   const char *cn = nt_str(nt, call, "name");
   /* (an iterator over the blockless chain yields the pairs too: `n.times.with_index.map { |x, i| }`) */
   int wc = nt_ref(nt, call, "receiver");
@@ -24506,6 +24498,19 @@ int infer_hash_params(Compiler *c) {
   return changed;
 }
 
+/* The parameter call id's receiver reads, in a scope that takes hints (elig), or NULL */
+static LocalVar *param_hint_receiver(Compiler *c, int id, const unsigned char *elig, int ns) {
+  const NodeTable *nt = c->nt;
+  Scope *s = comp_scope_of(c, id);
+  if (!s) return NULL;
+  int si = (int)(s - c->scopes);
+  if (si < ns && !elig[si]) return NULL;
+  int recv = nt_ref(nt, id, "receiver");
+  if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) return NULL;
+  const char *rnm = nt_str(nt, recv, "name");
+  LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
+  return lv && lv->is_param ? lv : NULL;
+}
 /* Infer a still-unknown parameter as poly_array when the body calls an
    array-only method on it: push/pop/shift/unshift/concat/length/size/empty?.
    Does NOT fire on << (overlaps with Integer/String) or arithmetic ops.
@@ -24528,15 +24533,8 @@ int infer_array_params(Compiler *c) {
   };
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    Scope *s = comp_scope_of(c, id);
-    if (!s) continue;
-    int si = (int)(s - c->scopes);
-    if (si < ns && !elig[si]) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *rnm = nt_str(nt, recv, "name");
-    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
-    if (!lv || !lv->is_param || lv->rbs_seeded || lv->key_operand ||
+    LocalVar *lv = param_hint_receiver(c, id, elig, ns);
+    if (!lv || lv->rbs_seeded || lv->key_operand ||
         !(lv->type == TY_UNKNOWN || ty_is_hash(lv->type))) continue;
     const char *name = nt_str(nt, id, "name");
     if (!name) continue;
@@ -24559,15 +24557,8 @@ int infer_string_params(Compiler *c) {
   if (!elig) return 0;
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
-    Scope *s = comp_scope_of(c, id);
-    if (!s) continue;
-    int si = (int)(s - c->scopes);
-    if (si < ns && !elig[si]) continue;
-    int recv = nt_ref(nt, id, "receiver");
-    if (recv < 0 || nt_kind(nt, recv) != NK_LocalVariableReadNode) continue;
-    const char *rnm = nt_str(nt, recv, "name");
-    LocalVar *lv = rnm ? scope_local(s, rnm) : NULL;
-    if (!lv || !lv->is_param || lv->type != TY_UNKNOWN) continue;
+    LocalVar *lv = param_hint_receiver(c, id, elig, ns);
+    if (!lv || lv->type != TY_UNKNOWN) continue;
     const char *name = nt_str(nt, id, "name");
     if (name && is_string_only_method(name)) { lv_set_type(lv, TY_STRING); changed = 1; }
   }

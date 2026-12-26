@@ -3269,6 +3269,33 @@ static void strict_rbs_check_ivars(Compiler *c) {
   free(marks);
 }
 
+/* Every value method scope s can answer with: the body's tail, and each
+   explicit return inside it, a conditional one branch at a time. Fills up to
+   64 sites with what each can reach, and in narrow the class a
+   `return v if v.is_a?(K)` answers, or -1. */
+static int seed_ret_sites(Compiler *c, int s, int *sites, unsigned *reach, int *narrow) {
+  const NodeTable *nt = c->nt;
+  int nsites = 0;
+  seed_ret_branch_sites(nt, c->scopes[s].body, sites, reach, &nsites, 64);
+  for (int k = 0; k < 64; k++) narrow[k] = -1;
+  NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
+    if (nsites >= 64) break;
+    if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
+    int rv = nt_ref(nt, id, "arguments");
+    if (rv < 0) continue;
+    int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
+    if (!av || an != 1) continue;
+    int from = nsites;
+    seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
+    /* (the guard's IfNode: the return is the only statement of its then-arm) */
+    const int *par = comp_parent_map(c);
+    int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
+    int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
+    if (kc >= 0 && rn == id)
+      for (int k = from; k < nsites; k++) narrow[k] = kc;
+  }
+  return nsites;
+}
 static void strict_rbs_check_returns(Compiler *c) {
   const NodeTable *nt = c->nt;
   char _sn1[192], _sn2[192];
@@ -3283,25 +3310,8 @@ static void strict_rbs_check_returns(Compiler *c) {
     }
     TyKind decl = sc->ret_rbs_type;
     int dropped = !strict_rbs_slot_equiv(decl, sc->ret);
-    int sites[64]; unsigned reach[64]; int nsites = 0;
-    int narrow[64];
-    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
-    for (int k = 0; k < 64; k++) narrow[k] = -1;
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      if (nsites >= 64) break;
-      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
-      int rv = nt_ref(nt, id, "arguments");
-      if (rv < 0) continue;
-      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
-      if (!av || an != 1) continue;
-      int from = nsites;
-      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
-      const int *par = comp_parent_map(c);
-      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
-      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
-      if (kc >= 0 && rn == id)
-        for (int k = from; k < nsites; k++) narrow[k] = kc;
-    }
+    int sites[64], narrow[64]; unsigned reach[64];
+    int nsites = seed_ret_sites(c, s, sites, reach, narrow);
     int reported_scope = 0, nonempty_sites = 0;
     const char *cn = (sc->class_id >= 0 && sc->class_id < c->nclasses)
                        ? c->classes[sc->class_id].name : NULL;
@@ -3748,28 +3758,8 @@ void check_seed_contradictions(Compiler *c) {
       if (eff >= 0 && eff != s) continue;
     }
     TyKind slot = sc->ret;
-    /* every value the method can answer with: the body's tail, and each
-       explicit return inside this scope -- a conditional one branch at a time */
-    int sites[64]; unsigned reach[64]; int nsites = 0;
-    int narrow[64];   /* by site: the class a `return v if v.is_a?(K)` answers, or -1 */
-    seed_ret_branch_sites(nt, sc->body, sites, reach, &nsites, 64);
-    for (int k = 0; k < 64; k++) narrow[k] = -1;
-    NT_FOREACH_KIND(nt, NK_ReturnNode, id) {
-      if (nsites >= 64) break;
-      if (c->nscope[id] != s || return_in_lambda(c, id)) continue;
-      int rv = nt_ref(nt, id, "arguments");
-      if (rv < 0) continue;
-      int an = 0; const int *av = nt_arr(nt, rv, "arguments", &an);
-      if (!av || an != 1) continue;
-      int from = nsites;
-      seed_ret_branch_sites(nt, av[0], sites, reach, &nsites, 64);
-      /* (the guard's IfNode: the return is the only statement of its then-arm) */
-      const int *par = comp_parent_map(c);
-      int st = par[id], g = st >= 0 ? par[st] : -1, rn = -1;
-      int kc = g >= 0 ? isa_guard_class(c, g, &rn) : -1;
-      if (kc >= 0 && rn == id)
-        for (int k = from; k < nsites; k++) narrow[k] = kc;
-    }
+    int sites[64], narrow[64]; unsigned reach[64];
+    int nsites = seed_ret_sites(c, s, sites, reach, narrow);
     for (int k = 0; k < nsites; k++) {
       /* The left of `||` answers only when truthy and the left of `&&` only
          when falsy; a left of both is never the value. A truthy answer of

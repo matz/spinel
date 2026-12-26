@@ -5243,6 +5243,24 @@ static int rsl_read_keeps_hash(Compiler *c, const int *par, int r, int h, int va
   for (int i = 0; VALUE[i]; i++) if (sp_streq(m, VALUE[i])) return !values || rsl_read_keeps_list(c, par, p);
   return 0;
 }
+/* The value of the one write of constant cn, itself in *wnode; -1 where the
+   program writes it another way, twice or never */
+static int rsl_const_one_write(const NodeTable *nt, const char *cn, int *wnode) {
+  int src = -1;
+  *wnode = -1;
+  for (int w = 0; cn && w < nt->count; w++) {
+    NodeKind wk = nt_kind(nt, w);
+    if (wk != NK_ConstantWriteNode && wk != NK_ConstantOperatorWriteNode && wk != NK_ConstantOrWriteNode &&
+        wk != NK_ConstantAndWriteNode && wk != NK_ConstantTargetNode) continue;
+    const char *wn = nt_str(nt, w, "name");
+    if (!wn || !sp_streq(wn, cn)) continue;
+    /* `KEYS += [:c]`, `KEYS ||= ...`, `KEYS, X = ...`: a second write */
+    if (src >= 0 || wk != NK_ConstantWriteNode) return -1;
+    src = nt_ref(nt, w, "value");
+    *wnode = w;
+  }
+  return src;
+}
 /* `Lock::DEFAULTS` (#11729): does the path read node reach the constant
    wnode writes? The one write of the name stands in the body of a class
    or module the path's parent names by its last name, or at a file's top
@@ -5293,17 +5311,7 @@ static int rsl_hash_literal(Compiler *c, int node, int depth, int values) {
   }
   if (!nt_is_const_ref_kind(k)) return -1;
   const char *cn = nt_str(nt, node, "name");
-  int src = -1, wnode = -1;
-  for (int w = 0; cn && w < nt->count; w++) {
-    NodeKind wk = nt_kind(nt, w);
-    if (wk != NK_ConstantWriteNode && wk != NK_ConstantOperatorWriteNode && wk != NK_ConstantOrWriteNode &&
-        wk != NK_ConstantAndWriteNode && wk != NK_ConstantTargetNode) continue;
-    const char *wn = nt_str(nt, w, "name");
-    if (!wn || !sp_streq(wn, cn)) continue;
-    if (src >= 0 || wk != NK_ConstantWriteNode) return -1;
-    src = nt_ref(nt, w, "value");
-    wnode = w;
-  }
+  int wnode, src = rsl_const_one_write(nt, cn, &wnode);
   if (src < 0) return -1;
   const int *par = comp_parent_map(c);
   if (k == NK_ConstantPathNode && !rsl_path_reaches_write(c, node, wnode)) return -1;
@@ -5374,18 +5382,7 @@ int resolve_symbol_list(Compiler *c, int node, const char **out, int cap, int de
      path reaches that write (rsl_path_reaches_write) */
   if (nt_kind(nt, node) == NK_ConstantReadNode || nt_kind(nt, node) == NK_ConstantPathNode) {
     const char *cn = nt_str(nt, node, "name");
-    int src = -1, wnode = -1;
-    for (int w = 0; cn && w < nt->count; w++) {
-      NodeKind wk = nt_kind(nt, w);
-      if (wk != NK_ConstantWriteNode && wk != NK_ConstantOperatorWriteNode && wk != NK_ConstantOrWriteNode &&
-          wk != NK_ConstantAndWriteNode && wk != NK_ConstantTargetNode) continue;
-      const char *wn = nt_str(nt, w, "name");
-      if (!wn || !sp_streq(wn, cn)) continue;
-      /* `KEYS += [:c]`, `KEYS ||= ...`, `KEYS, X = ...`: a second write */
-      if (src >= 0 || wk != NK_ConstantWriteNode) return -1;
-      src = nt_ref(nt, w, "value");
-      wnode = w;
-    }
+    int wnode, src = rsl_const_one_write(nt, cn, &wnode);
     if (src < 0) return -1;
     if (nt_kind(nt, node) == NK_ConstantPathNode && !rsl_path_reaches_write(c, node, wnode)) return -1;
     if (!rsl_frozen_literal(nt, src) && rsl_list_may_change(c, cn, NULL)) return -1;

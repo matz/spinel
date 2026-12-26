@@ -36167,7 +36167,8 @@ static int seed_proc_params(Compiler *c, int create, int check_forwarded) {
   }
   changed |= proc_params_poly(nt, bs, pn, "posts");
   changed |= proc_params_poly(nt, bs, pn, "optionals");
-  if (check_forwarded && a_proc_forwarded_with_amp(c, create))
+  /* (or a Symbol's lambda an arm of a send by a run-time name made, whose value is the send's, boxed: dsend_build_arm) */
+  if (check_forwarded && (a_proc_forwarded_with_amp(c, create) || nt_int(nt, create, "stp_boxed", 0)))
     changed |= proc_params_poly(nt, bs, pn, "requireds");
   /* Keyword params (`proc { |a:, b: 5| }`, `->(a:, b: 5) {}`): the call-site
      kwargs arrive as a boxed hash on the proc ABI, so the param binds a boxed

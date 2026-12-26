@@ -21125,9 +21125,16 @@ static int dsend_build_arm(Compiler *c, NodeTable *nt, const DsendSite *st, int 
   if (na >= 0) nt_node_set_ref(nt, call, "arguments", na);
   if (st->computed && nt_ref(nt, id, "block") >= 0 && !drop_blk && !arm_unused_blk && !drops && nt_ref(nt, call, "block") < 0)
     nt_node_set_ref(nt, call, "block", nt_ref(nt, id, "block"));
-  if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
+  /* (a Symbol literal's to_proc is its lambda, as a written one is, desugar_sym_to_proc_lambda_at, whose
+     parameters take the boxed values a call of the send's value passes; Symbol#to_proc is public) */
+  int first = nt->count, stp = desugar_sym_to_proc_lambda_at(c, NULL, call);
+  if (stp) {
+    comp_stamp_scope_from(c, first, id);
+    nt_node_set_int(nt, call, "stp_boxed", 1);
+  }
+  else if (sp_streq(nm, "public_send")) nt_node_set_str(nt, call, "vis_enforce", "1");
   else nt_node_set_str(nt, call, "send_blind", "1");
-  nt_set_ignore_visibility(nt, call, !nt_str(nt, call, "vis_enforce") && nt_ignore_visibility(nt, id));
+  if (!stp) nt_set_ignore_visibility(nt, call, !nt_str(nt, call, "vis_enforce") && nt_ignore_visibility(nt, id));
   int kc = nt_ref(nt, call, "dsend_kernel_else");
   if (kc >= 0 && nt_ref(nt, call, "block") >= 0) nt_node_set_ref(nt, kc, "block", nt_ref(nt, call, "block"));
   arms[(*narm)++] = call;

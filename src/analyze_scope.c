@@ -18029,7 +18029,7 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
           dst->mixin_plain_late = stmt_here && !layered && !dst->mixin_guarded;
           dst->mixin_unversioned = stmt_here && !here;
           { dst->origin_module_ci = mod_id + 1; comp_touch_scope(dst->idx); }   /* #owner names the module */
-          if (sc->is_module_function && active_mi < 0 && !class_declares_vis(&c->classes[ci], comp_scope_user_name(dst)))
+          if (sc->is_module_function && active_mi < 0)   /* (in front of a word the class has on an inherited method) */
             comp_method_vis_set(&c->classes[ci], comp_scope_user_name(dst), comp_modfn_inst_vis(&c->classes[mod_id], comp_scope_user_name(sc)));
           scope_set_ret(dst, sc->ret);
           /* the module body's ivars belong to the prepending class's layout */

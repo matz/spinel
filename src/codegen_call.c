@@ -1130,7 +1130,7 @@ static int brk_recv_is_pure(Compiler *c, int recv) {
    the variable (`x.each { x = y; break if c }`), so the no-break result is
    the value read before the loop. The loop keeps reading the variable
    itself, which the iteration emitters specialize on. */
-static int brk_recv_is_read(Compiler *c, int recv) {
+int brk_recv_is_read(Compiler *c, int recv) {
   NodeKind k = nt_kind(c->nt, recv);
   return nt_is_lvar_or_ivar_read_kind(k) ||
          k == NK_ClassVariableReadNode || k == NK_GlobalVariableReadNode;
@@ -34630,7 +34630,8 @@ static int emit_call_float_range_iter_guard(Compiler *c, int id, Buf *b) {
   }
   const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
   if (rty == TY_FLOAT_RANGE) {
-    buf_puts(b, "({ sp_frange_iter_raise("); emit_expr(c, rcv, b); buf_printf(b, ", 0); %s; })", dv ? dv : "0");
+    buf_puts(b, "({ sp_frange_iter_raise("); emit_expr(c, rcv, b);
+    buf_printf(b, ", %d); %s; })", sp_streq(cn, "reverse_each") ? 2 : 0, dv ? dv : "0");
     return 1;
   }
   buf_printf(b, "({ sp_raise_cls(\"TypeError\", \"can't iterate from Float\"); %s; })", dv ? dv : "0");

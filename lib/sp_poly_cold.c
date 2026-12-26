@@ -18982,16 +18982,21 @@ sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
   return v;
 }
 
+/* reverse_each starts from the end: a Range with none raises */
+static void sp_rev_end_check(sp_RbVal v) {
+  if (v.tag != SP_TAG_OBJ || !v.v.p) return;
+  if (v.cls_id == SP_BUILTIN_RANGE ? ((sp_Range *)v.v.p)->noend && !((sp_Range *)v.v.p)->fe
+      : v.cls_id == SP_BUILTIN_STR_RANGE ? !sp_srange_value(v.v.p).last
+      : v.cls_id == SP_BUILTIN_OBJ_RANGE && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
+    sp_range_nil_begin_raise();
+}
 void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   /* a Float range cannot be enumerated (from Float, or from NilClass when it
      is beginless), and neither can a beginless Integer one: CRuby's
      TypeError, where the walk below started at the stored extreme */
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_FLOAT_RANGE && v.v.p)
-    sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, 0);
-  /* reverse_each starts at the end: an endless Integer Range has none */
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p && ((sp_Range *)v.v.p)->noend &&
-      !((sp_Range *)v.v.p)->fe && strcmp(m, "reverse_each") == 0)
-    sp_range_nil_begin_raise();
+    sp_frange_iter_raise(*(sp_FloatRange *)v.v.p, strcmp(m, "reverse_each") == 0 ? 2 : 0);
+  if (strcmp(m, "reverse_each") == 0) sp_rev_end_check(v);
   if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
       ((sp_Range *)v.v.p)->nobeg && sp_range_step(*(sp_Range *)v.v.p) > 0)
     sp_range_nil_begin_raise();
@@ -24017,6 +24022,7 @@ sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr) {
 }
 sp_RbVal sp_poly_hop_recv(sp_RbVal v, const char *m) {
   if (v.tag != SP_TAG_OBJ && !sp_rbval_is_string(v)) sp_raise_poly_nomethod(m, v);
+  if (strcmp(m, "reverse_each") == 0) sp_rev_end_check(v);
   return v;
 }
 sp_PolyArray *sp_poly_to_a_yielded(sp_RbVal v, sp_bool as_args) {

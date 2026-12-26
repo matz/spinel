@@ -14651,6 +14651,9 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
       buf_printf(b, "({ sp_StrRange _t%d = ", tr); emit_expr(c, recv, b);
       if (nt_int(nt, id, "to_set", 0))
         buf_printf(b, "; if (!_t%d.last) sp_raise_cls(\"RangeError\", \"cannot convert endless range to a set\")", tr);
+      /* reverse_each's hop: it starts from the end, and there may be none */
+      if (nt_int(nt, id, "reverse_hop", 0))
+        buf_printf(b, "; if (!_t%d.last) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\")", tr);
       buf_printf(b, "; sp_srange_to_a(_t%d); })", tr); return 1;
     }
   }

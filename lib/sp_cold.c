@@ -8047,12 +8047,14 @@ sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e) {
                      strncmp(e->meth, "gsub(", 5) == 0 || strncmp(e->meth, "gsub!(", 6) == 0);
 }
 /* whether e walks a beginless Range, directly or through the Enumerators it
-   was made over (a reverse_each walks it from its end) */
+   was made over; a reverse_each walks from the end, so there it is an endless
+   Range */
 static sp_bool sp_enum_over_nobeg(sp_Enumerator *e) {
   for (int depth = 0; e && depth < 64; depth++) {
-    if (e->meth && !strncmp(e->meth, "reverse_each", 12)) return FALSE;
     sp_RbVal s = e->source;
     if (s.tag != SP_TAG_OBJ || !s.v.p) return FALSE;
+    if (e->meth && !strncmp(e->meth, "reverse_each", 12))
+      return s.cls_id == SP_BUILTIN_RANGE && ((sp_Range *)s.v.p)->noend && !((sp_Range *)s.v.p)->fe;
     if (s.cls_id == SP_BUILTIN_RANGE) return ((sp_Range *)s.v.p)->nobeg;
     if (s.cls_id != SP_BUILTIN_ENUMERATOR) return FALSE;
     e = (sp_Enumerator *)s.v.p;

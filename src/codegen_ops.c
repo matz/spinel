@@ -818,6 +818,17 @@ static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const ch
   if (recv < 0 && rt != BOP_KERNEL) return 0;
   /* (grapheme_clusters, renamed chars: emit_scalar_call walks clusters) */
   if (rt == TY_STRING && name && sp_streq(name, "chars") && node_is_grapheme(c->nt, id)) return 0;
+  /* reverse_each's to_a hop over a Range of objects: it starts from the end, and there may be none */
+  if (rt == TY_OBJ_RANGE && nt_int(c->nt, id, "reverse_hop", 0)) {
+    int tr = ++g_tmp;
+    buf_printf(b, "({ sp_ObjRange *_t%d = ", tr);
+    if (rtext) buf_puts(b, rtext);
+    else if (t0) buf_printf(b, "_t%d", t0);
+    else emit_expr(c, recv, b);
+    buf_printf(b, "; if (_t%d->last.tag == SP_TAG_NIL) sp_raise_cls(\"TypeError\", \"can't iterate from NilClass\");"
+                  " sp_orange_to_a(_t%d); })", tr, tr);
+    return 1;
+  }
   int argc = 0;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
   if (rt == TY_POLY && stage && op && bop_returns_handle(op)) {

@@ -4965,6 +4965,18 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
      answer */
   int to = objn >= 0 ? iter_recv_bind_once(c, objn) : 0;
   buf_puts(b, "({ ");
+  /* ...and a variable is copied for the answer, as the block may assign it another value */
+  int tkeep = 0;
+  if (objn >= 0 && !to && brk_recv_is_read(c, objn) && repr_of(c, objn).as_ty != TY_UNKNOWN) {
+    Repr kr = repr_of(c, objn);
+    tkeep = ++g_tmp;
+    emit_ctype(c, kr.as_ty, b);
+    buf_printf(b, " _t%d = ", tkeep);
+    emit_expr(c, objn, b);
+    buf_puts(b, ";");
+    emit_operand_root(c, kr.kind == RK_BOXED ? TY_POLY : kr.as_ty, 1, tkeep, b);
+    buf_puts(b, " ");
+  }
   emit_ctype(c, rt, b);
   buf_printf(b, " _t%d = ", ta);
   emit_expr(c, recv, b);
@@ -4985,7 +4997,8 @@ int emit_iter_value_expr(Compiler *c, int id, Buf *b) {
      `obj` is already materialized inside the `obj.__enum_to_a` emission above
      (hoisted into a temp for GC when non-trivial, else a plain lvalue), so
      re-emitting it here references that same value rather than re-evaluating. */
-  if (objn >= 0) { buf_puts(b, " "); emit_expr(c, objn, b); buf_puts(b, "; })"); }
+  if (tkeep) buf_printf(b, " _t%d; })", tkeep);
+  else if (objn >= 0) { buf_puts(b, " "); emit_expr(c, objn, b); buf_puts(b, "; })"); }
   /* a boxed Enumerator's `each { }` answers its walk's result -- the
      collection an `each` Enumerator was made from -- not the Enumerator */
   else if (walked) buf_printf(b, " _t%d; })", twres);

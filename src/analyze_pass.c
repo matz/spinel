@@ -9283,8 +9283,6 @@ int an_bam_repin_capture(Compiler *c, int cap) {
     if (!plv || !plv->rbs_seeded) continue;
     TyKind pt = plv->type;
     if (rt == pt || !((ty_is_array(rt) && ty_is_array(pt)) || (ty_is_hash(rt) && ty_is_hash(pt)))) continue;
-    /* (only to a wider one, the general one included: a narrower read of the receiver is a round's) */
-    if (ty_unify(pt, rt) != rt && rt != TY_POLY_POLY_HASH && rt != TY_POLY_ARRAY) continue;
     lv_set_type(plv, rt);
     moved = 1;
   }

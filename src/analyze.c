@@ -11969,12 +11969,12 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 static int ts_arg_may_nil(Compiler *c, int a);
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
-  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now, where a store
-     through its Method widened it: an_bam_repin_capture) */
+  /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now: a store through
+     its Method widened it, or the receiver settled since, `items.flat_map { |i| i.tags }` an Array of
+     Strings once the reader is typed: an_bam_repin_capture) */
   for (int s = 0; s < c->nscopes; s++) {
     int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
-    if (site > 0 && bam_recv_wrapper(c, s) && an_store_call_name(nt_str(c->nt, dn, "bam_sym")))
-      rebound |= an_bam_repin_capture(c, site - 1);
+    if (site > 0 && bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
   for (int id = an_calls_named_first(c, "bind"); id >= 0; id = an_calls_named_next(id))
     if (nt_kind(c->nt, id) == NK_CallNode && bam_priv_rebind(c, id)) rebound = 1;

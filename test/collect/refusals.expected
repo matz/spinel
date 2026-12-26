@@ -4332,10 +4332,6 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_before_super.rb [promote] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_before_super.rb:14: a mixin hook that assigns to its parameter ahead of its super
-== test/reject/mixin_feature_hook_assigns_param_in_and.rb [default] rc=1
-spinel: test/reject/mixin_feature_hook_assigns_param_in_and.rb:14: a mixin hook that assigns to its parameter ahead of its super
-== test/reject/mixin_feature_hook_assigns_param_in_and.rb [promote] rc=1
-spinel: test/reject/mixin_feature_hook_assigns_param_in_and.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_begin.rb [default] rc=1
 spinel: test/reject/mixin_feature_hook_assigns_param_in_begin.rb:14: a mixin hook that assigns to its parameter ahead of its super
 == test/reject/mixin_feature_hook_assigns_param_in_begin.rb [promote] rc=1

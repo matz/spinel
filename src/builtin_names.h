@@ -556,6 +556,7 @@ int is_method_missing_name(const char *n); /* method_missing respond_to_missing?
 extern const char METHOD_MISSING_NAME[];   /* "method_missing", the name a lookup of that method asks */
 int is_method_missing_method(const char *n);   /* method_missing itself, not respond_to_missing? (is_method_missing_name) */
 extern const char RESPOND_TO_MISSING_NAME[];   /* "respond_to_missing?", what a Method capture asks of a name it finds no method by */
+extern const char MISSING_TO_STR_NAME[];   /* "__missing to_str", to_str by a class's method_missing (desugar_missing_to_ary) */
 int is_respond_to_missing_method(const char *n);   /* respond_to_missing? itself */
 int definition_form_hooks(const char *form, int sg, const char **out); /* the hooks a definition form fires: included and append_features for include, method_added for attr_accessor, ... (up to 2) */
 static inline int is_const_missing_name(const char *n) { return n && sp_streq(n, "const_missing"); } /* const_missing */

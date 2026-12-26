@@ -148,7 +148,9 @@ int method_name_implicitly_invoked(const char *nm) {
     /* the materializer synthesized for a class that includes Enumerable: the
        generated sp_obj_to_a dispatch calls it for an instance the poly
        machinery meets, and nothing in the program names it (#3761) */
-    "__enum_to_a", NULL };
+    "__enum_to_a",
+    MISSING_TO_STR_NAME,   /* Array#join asks it by sp_obj_missing_to_str_fn */
+    NULL };
   if (!nm) return 0;
   return str_in(nm, implicit);
 }
@@ -58802,6 +58804,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_SAFE_NAV_ATTR_WRITE);        /* r&.a op= v -> (t = r; t.nil? ? nil : t.a op= v) */
   lower_run(c, &lc, LW_CONST_ATTR_OP_ASSIGN);       /* Klass.a op= v -> Klass.a = Klass.a op v (a class-level accessor) */
                 /* `extend self` -> a def self.m twin per def */
+  AN_STEP_V("desugar_missing_to_ary", desugar_missing_to_ary(c));            /* class with method_missing and respond_to_missing? -> a private to_ary that asks them */
   AN_STEP_V("desugar_iter_block_vis_words", desugar_iter_block_vis_words(c));  /* class C; 1.times { private :m } -> a flag, then `private :m if flag` */
   AN_STEP_V("desugar_kernel_reopen", desugar_kernel_reopen(c));              /* module Kernel; def m -> a top-level def m */
   AN_STEP_V("desugar_top_public_object", desugar_top_public_object(c));      /* public self-reading / subclass-widened top-level def -> Object */

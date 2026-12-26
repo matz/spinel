@@ -8765,6 +8765,11 @@ int cplan_to_ary_method(Compiler *c, int id, int op, int cid) {
   if (comp_ary_is_array_proper(c, cid)) return -1;
   return cplan_implied_target(c, id, op, cid, "to_ary", 0, NULL);
 }
+/* See call_plan.h. */
+int cplan_made_to_ary(const Compiler *c, int mi) {
+  int d = mi >= 0 ? c->scopes[mi].def_node : -1;
+  return d >= 0 && nt_int(c->nt, d, "missing_to_ary", 0);
+}
 static int cplan_to_ary_candidate(Compiler *c, int id, int op, const PolyCand *pc, int early);
 static int cplan_to_ary_string_class(Compiler *c);
 /* See call_plan.h. The classes are cplan_boxed_to_ary_classes' (a box can

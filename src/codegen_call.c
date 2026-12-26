@@ -16015,7 +16015,7 @@ int splice_to_ary_mi(Compiler *c, int op, TyKind rhs_ty) {
   int cid = ty_object_class(rhs_ty);
   if (c->classes[cid].is_value_type) return -1;
   int mi = cplan_to_ary_method(c, ic_operand_host(c, op), op, cid);
-  if (mi < 0) return -1;
+  if (mi < 0 || cplan_made_to_ary(c, mi)) return -1;
   return ty_is_array((TyKind)c->scopes[mi].ret) ? mi : -1;
 }
 

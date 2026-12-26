@@ -4137,6 +4137,131 @@ static int basic_object_reopen(Compiler *c, NodeTable *nt) {
   if (changed) comp_grow_node_arrays(c);
   return changed;
 }
+/* ---- to_ary by method_missing ----
+   CRuby converts an object to an Array (a multiple assignment, a block's parameters, flatten, puts, ...) by asking
+   respond_to_missing?(:to_ary, true) and then method_missing(:to_ary), where the class defines no to_ary. The
+   conversions here run the to_ary a class defines, so a class whose body defines both hooks is given
+     private
+     def to_ary = respond_to_missing?(:to_ary, true) ? method_missing(:to_ary) : nil
+   where nil keeps the object whole, and a `__missing to_str` that asks for to_str the same way, which Array#join takes
+   ahead of the to_ary. Reflection does not see the def (comp_method_is_private_helper), and a call of
+   to_ary from outside the class goes to method_missing, as in CRuby. */
+static int mta_is_to_ary(const NodeTable *nt, int n) {
+  const char *s = n >= 0 ? vis_arg_name(nt, n) : NULL;
+  return s && sp_streq(s, "to_ary");
+}
+static int mta_is_hook(const NodeTable *nt, int n) {
+  const char *s = n >= 0 ? vis_arg_name(nt, n) : NULL;
+  return s && (is_method_missing_method(s) || sp_streq(s, RESPOND_TO_MISSING_NAME));
+}
+/* Does the program have a to_ary of its own, call one on self or by send, define respond_to? or method_added, list
+   private methods, or take a hook away, which the def above would change or run against? */
+static int mta_program_differs(const NodeTable *nt) {
+  static const char *const edits[] = { "attr", "attr_reader", "attr_accessor", "define_method", "define_singleton_method", "alias_method",
+    "def_delegator", "def_delegators", "def_instance_delegator", "def_instance_delegators", "delegate", "undef_method", "remove_method",
+    "private", "public", "protected", "new", "define", "send", "__send__", "public_send", "instance_method", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    /* (builtins/enumerable.rb sends to_ary itself) */
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN) continue;
+    const char *nm = k == NK_DefNode || k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (k == NK_DefNode && nm && (sp_streq(nm, "to_ary") || sp_streq(nm, "respond_to?") || sp_streq(nm, "method_added"))) return 1;
+    if (k == NK_AliasMethodNode && mta_is_to_ary(nt, nt_ref(nt, id, "new_name"))) return 1;
+    if (k == NK_UndefNode) {
+      int un = 0; const int *uv = nt_arr(nt, id, "names", &un);
+      for (int i = 0; i < un; i++) if (mta_is_to_ary(nt, uv[i]) || mta_is_hook(nt, uv[i])) return 1;
+    }
+    if (k != NK_CallNode || !nm) continue;
+    int r = nt_ref(nt, id, "receiver");
+    if (sp_streq(nm, "private_methods") || sp_streq(nm, "private_instance_methods")) return 1;
+    if (sp_streq(nm, "to_ary") && (r < 0 || nt_kind(nt, r) == NK_SelfNode)) return 1;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    for (int i = 0; i < an; i++)
+      if ((mta_is_to_ary(nt, av[i]) && str_in(nm, edits)) ||
+          (mta_is_hook(nt, av[i]) && (sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")))) return 1;
+  }
+  return 0;
+}
+/* Can def d be called with n arguments? */
+static int mta_takes(const NodeTable *nt, int d, int n) {
+  int ps = nt_ref(nt, d, "parameters"), rq = 0, op = 0, po = 0;
+  if (ps < 0) return n == 0;
+  if (nt_kind(nt, ps) != NK_ParametersNode) return 0;
+  nt_arr(nt, ps, "requireds", &rq); nt_arr(nt, ps, "optionals", &op); nt_arr(nt, ps, "posts", &po);
+  int kn = 0; const int *kw = nt_arr(nt, ps, "keywords", &kn);
+  for (int i = 0; i < kn; i++) if (nt_kind(nt, kw[i]) == NK_RequiredKeywordParameterNode) return 0;
+  return n >= rq + po && (n <= rq + po + op || nt_ref(nt, ps, "rest") >= 0);
+}
+static int mta_def_of(const NodeTable *nt, const int *bb, int bn, const char *name) {
+  int d = -1;
+  for (int i = 0; i < bn; i++) {
+    int e = nt_kind(nt, bb[i]) == NK_DefNode ? bb[i] : kr_worded_def(nt, bb[i]);
+    if (e >= 0 && nt_ref(nt, e, "receiver") < 0 && nt_str(nt, e, "name") && sp_streq(nt_str(nt, e, "name"), name)) d = e;
+  }
+  return d;
+}
+/* Is n the name a method_missing was called with, read in that def, which neither assigns it nor gives a parameter
+   its name? It is one the program spells, or sends elsewhere. */
+static int dsend_mm_param_hidden(const NodeTable *nt, int n, const char *nm);
+static int mta_missed_name(Compiler *c, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_LocalVariableReadNode) return 0;
+  const int *par = nt_parents(nt);
+  int d = par[n];
+  while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
+  if (d < 0 || !is_method_missing_method(nt_str(nt, d, "name"))) return 0;
+  int rn = 0, ps = nt_ref(nt, d, "parameters");
+  const int *rq = ps >= 0 ? nt_arr(nt, ps, "requireds", &rn) : NULL;
+  const char *vn = rn > 0 ? nt_str(nt, rq[0], "name") : NULL;
+  if (!vn || !sp_streq(vn, nt_str(nt, n, "name"))) return 0;
+  int body = nt_ref(nt, d, "body");
+  return !subtree_writes_var(c, body, vn, VW_LOCAL) && !dsend_mm_param_hidden(nt, body, vn);
+}
+/* May the program join an Array: a `join` spelled in it, a `*` by what is no number, or a name made at run time? */
+static int mta_program_joins(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  static const char *const runs[] = { "send", "__send__", "public_send", "method", "public_method", "instance_method",
+    "public_instance_method", "to_proc", "inject", "reduce", NULL };
+  for (int id = 0; id < nt->count; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (nt_int(nt, id, "node_bi", 0) > 0 || nt_file_tier(nt, (int)nt_int(nt, id, "node_file", -1)) == SP_LIB_BUILTIN) continue;
+    if ((k == NK_SymbolNode || k == NK_StringNode) && vis_arg_name(nt, id) && sp_streq(vis_arg_name(nt, id), "join")) return 1;
+    const char *nm = k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
+    if (!nm) continue;
+    if (sp_streq(nm, "join")) return 1;
+    int an = 0; const int *av = nt_call_args(nt, id, &an);
+    NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NONE;
+    if (sp_streq(nm, "*") && ak != NK_IntegerNode && ak != NK_FloatNode) return 1;
+    if (str_in(nm, runs) && ak != NK_SymbolNode && ak != NK_StringNode && !mta_missed_name(c, an > 0 ? av[0] : -1)) return 1;
+  }
+  return 0;
+}
+static int fwd_new_call(NodeTable *nt, int recv, const char *name, int arg);
+static int cdef_stmts(NodeTable *nt, int st);
+/* def name = respond_to_missing?(:conv, true) ? method_missing(:conv) : nil */
+static int mta_make_def(NodeTable *nt, int mm, const char *name, const char *conv) {
+  int ask = fwd_new_node_like(nt, mm, "CallNode"), an = fwd_new_node_like(nt, mm, "ArgumentsNode"), av[2];
+  nt_node_set_str(nt, ask, "name", RESPOND_TO_MISSING_NAME);
+  for (int i = 0; i < 2; i++) av[i] = fwd_new_node_like(nt, mm, i ? "TrueNode" : "SymbolNode");
+  nt_node_set_str(nt, av[0], "value", conv);
+  nt_node_set_arr(nt, an, "arguments", av, 2);
+  nt_node_set_ref(nt, ask, "arguments", an);
+  int sy = fwd_new_node_like(nt, mm, "SymbolNode");
+  nt_node_set_str(nt, sy, "value", conv);
+  int run = fwd_new_call(nt, -1, METHOD_MISSING_NAME, sy);
+  nt_node_set_int(nt, run, "no_splice", 1);   /* (called, as desugar_conv_method_missing has it) */
+  int ifn = fwd_new_node_like(nt, mm, "IfNode"), els = fwd_new_node_like(nt, mm, "ElseNode");
+  nt_node_set_ref(nt, ifn, "predicate", ask);
+  nt_node_set_ref(nt, ifn, "statements", cdef_stmts(nt, run));
+  nt_node_set_ref(nt, els, "statements", cdef_stmts(nt, fwd_new_node_like(nt, mm, "NilNode")));
+  nt_node_set_ref(nt, ifn, "subsequent", els);
+  int def = fwd_new_node_like(nt, mm, "DefNode");
+  nt_node_set_str(nt, def, "name", name);
+  nt_node_set_ref(nt, def, "receiver", -1);
+  nt_node_set_ref(nt, def, "parameters", -1);
+  nt_node_set_ref(nt, def, "body", cdef_stmts(nt, ifn));
+  return def;
+}
 
 int desugar_kernel_reopen(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -18411,10 +18536,8 @@ static int dsend_mm_scope_keeps_name(Compiler *c, int si) {
   const int *req = ps >= 0 ? nt_arr(nt, ps, "requireds", &nr) : NULL;
   if (nr < 1 || !req || nt_kind(nt, req[0]) != NK_RequiredParameterNode || !sp_streq(nt_str(nt, req[0], "name"), vn))
     return 0;
-  for (int id = 0; id < nt->count; id++) {
-    if (c->nscope[id] != si) continue;
-    NodeKind k = nt_kind(nt, id);
-    if (!comp_is_local_write(k) || nt_is_param_kind(k)) continue;
+  for (int id = comp_lvw_first_sc(c, si, vn); id >= 0; id = comp_lvw_next_sc(c, id)) {
+    if (c->nscope[id] != si || nt_is_param_kind(nt_kind(nt, id))) continue;
     const char *wn = key_name(c, id);
     if (wn && sp_streq(wn, vn)) return 0;
   }
@@ -18506,7 +18629,8 @@ static int dsend_mm_param_names(Compiler *c, int arg, char ***names, int *n, Dse
       }
     int an = 0; const int *av = nt_call_args(nt, id, &an);
     if (an < 1 || !av || nt_is_str_or_sym_kind(nt_kind(nt, av[0]))) continue;
-    if (an_send_name_is_computed(c, av[0]) && !dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) &&
+    /* (its own name first: whether that is computed asks the method's callers) */
+    if (!dsend_is_mm_name_param(c, dsend_name_local(c, av[0])) && an_send_name_is_computed(c, av[0]) &&
         dsend_computed_reaches_mm(c, id, av[0])) ok = 0;
   }
   NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, fs) {
@@ -53721,6 +53845,208 @@ static void rod_index_free(RodIndex *x, int n0) {
   free(x->qn); free(x->qs);
   anh_free(&x->byq); anh_free(&x->byleaf);
   free(x->qhead); free(x->lhead); free(x->qnext); free(x->lnext); free(x->seen);
+}
+static int inh_scope_of(const NodeTable *nt, const int *parent, int id);
+/* The first header of the class or module named q, or in, where that is no NULL, of the one it holds as w; -1 for none. */
+static int mta_header(const RodIndex *x, const char *in, const char *w) {
+  char q[1024];
+  snprintf(q, sizeof q, "%s%s%s", in ? in : "", in ? "::" : "", w);
+  int e = anh_find(&x->byq, q);
+  return e >= 0 ? x->qhead[e] : -1;
+}
+/* The lookups of desugar_missing_to_ary: x the program's headers, and by the node of a constant that an include or a
+   superclass names, the header found + 2 (1: none, 0: not looked up, -1: its lookup is running). mixed: the last names of
+   those constants. */
+typedef struct { const RodIndex *x; const NodeTable *nt; const int *par; int *found, *seen, *stamp; ANameHash mixed; } MtaLook;
+static int mta_look(const MtaLook *l, int s, const char *w, int stmt, int depth);
+/* The header that constant node v names in the body of header s, ahead of the include `stmt` there (-1: anywhere); -1 for
+   none, or while its own lookup runs. */
+static int mta_named(const MtaLook *l, int v, int s, int stmt, int depth) {
+  char w[512];
+  int rooted = 0, *f = &l->found[v];
+  if (*f) return *f > 0 ? *f - 2 : -1;
+  if (!nt_is_const_ref_kind(nt_kind(l->nt, v)) || !cbs_path_text(l->nt, v, w, sizeof w, &rooted)) { *f = 1; return -1; }
+  *f = -1;
+  int m = mta_look(l, rooted ? -1 : s, w, stmt, depth + 1);
+  *f = m + 2;
+  return m;
+}
+/* The arguments of statement st where it is an include or a prepend of a class body, *n of them (0: another statement) */
+static const int *mta_mixed(const NodeTable *nt, int st, int *n) {
+  const char *nm = nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0 ? nt_str(nt, st, "name") : NULL;
+  *n = 0;
+  return nm && (xs_is_include(nt, st) || is_prepend_alias(nm)) ? nt_call_args(nt, st, n) : NULL;
+}
+static void mta_mixed_names(MtaLook *l, int n0) {
+  for (int id = 0; id < n0; id++) {
+    int n = 0, sp = nt_kind(l->nt, id) == NK_ClassNode ? nt_ref(l->nt, id, "superclass") : -1;
+    const int *av = sp >= 0 ? (n = 1, &sp) : mta_mixed(l->nt, id, &n);
+    for (int a = 0; a < n; a++) {
+      const char *nm = nt_is_const_ref_kind(nt_kind(l->nt, av[a])) ? nt_str(l->nt, av[a], "name") : NULL;
+      if (nm && anh_find(&l->mixed, nm) < 0) anh_add(&l->mixed, nm);
+    }
+  }
+}
+/* Does a class or module that an include or a superclass may name hold a w? */
+static int mta_lent(const MtaLook *l, const char *w) {
+  const RodIndex *x = l->x;
+  const char *leaf = w, *p;
+  while ((p = strstr(leaf, "::"))) leaf = p + 2;
+  size_t len = strlen(w);
+  int e = anh_find(&x->byleaf, leaf);
+  for (int m = e >= 0 ? x->lhead[e] : -1; m >= 0; m = x->lnext[m]) {
+    size_t ql = x->qn[m] ? strlen(x->qn[m]) : 0;
+    char in[1024];
+    if (ql < len + 3 || ql - len - 2 >= sizeof in || !sp_streq(x->qn[m] + ql - len, w)) continue;
+    snprintf(in, sizeof in, "%.*s", (int)(ql - len - 2), x->qn[m]);
+    const char *last = in;
+    while ((p = strstr(last, "::"))) last = p + 2;
+    if (anh_find(&l->mixed, last) >= 0) return 1;
+  }
+  return 0;
+}
+/* The header of constant w that module header md or what it mixes in holds, in ancestor order: its prepends, itself,
+   its includes, the last first; -1 for none. Each module is searched once for a lookup (l->seen). */
+static int mta_in_module(const MtaLook *l, int md, const char *w, int depth) {
+  const RodIndex *x = l->x;
+  const NodeTable *nt = l->nt;
+  int first = mta_header(x, NULL, x->qn[md]);
+  if (first < 0 || l->seen[first] == *l->stamp) return -1;
+  l->seen[first] = *l->stamp;
+  int (*mx)[3] = NULL, n = 0, cap = 0;
+  for (int h = first; h >= 0; h = x->qnext[h]) {
+    int bn = 0, an = 0;
+    const int *bv = nt_arr(nt, nt_ref(nt, h, "body"), "body", &bn);
+    for (int i = 0; i < bn; i++) {
+      const int *av = mta_mixed(nt, bv[i], &an);
+      for (int a = an - 1; a >= 0; a--) {
+        SP_VEC_ENSURE(mx, cap, n + 1, 8);
+        mx[n][0] = av[a]; mx[n][1] = h; mx[n++][2] = bv[i];
+      }
+    }
+  }
+  int found = -1;
+  for (int pass = 0; pass < 3 && found < 0; pass++) {
+    if (pass == 1) { found = mta_header(x, x->qn[md], w); continue; }
+    for (int i = n - 1; i >= 0 && found < 0; i--) {
+      if (!is_prepend_alias(nt_str(nt, mx[i][2], "name")) != (pass == 2)) continue;
+      int sub = mta_named(l, mx[i][0], mx[i][1], mx[i][2], depth);
+      if (sub >= 0 && x->qn[sub]) found = mta_in_module(l, sub, w, depth);
+    }
+  }
+  free(mx);
+  return found;
+}
+/* The header of the class or module constant w names in the body of header s, as CRuby looks it up: the scopes around, the
+   ancestors of the innermost (the modules it takes, then its superclass, and theirs), the top level. An include (stmt)
+   looks its name up while the class has the modules of the includes ahead of it alone. */
+static int mta_look(const MtaLook *l, int s, const char *w, int stmt, int depth) {
+  const RodIndex *x = l->x;
+  const NodeTable *nt = l->nt;
+  for (int t = s; t >= 0; t = inh_scope_of(nt, l->par, t)) {
+    int m = x->qn[t] ? mta_header(x, x->qn[t], w) : -1;
+    if (m >= 0) return m;
+  }
+  if (!mta_lent(l, w)) return mta_header(x, NULL, w);
+  for (int k = s, d = 0; k >= 0 && x->qn[k] && d < 64 && depth < 64; d++) {
+    int up = -1;
+    for (int h = mta_header(x, NULL, x->qn[k]), last = 0; h >= 0 && !last; h = x->qnext[h]) {
+      int bn = 0, an = 0, end = 0;
+      const int *bv = nt_arr(nt, nt_ref(nt, h, "body"), "body", &bn);
+      last = k == s && stmt >= 0 && h == s;
+      while (end < bn && !(last && bv[end] == stmt)) end++;
+      /* (from the first on: each finds those ahead of it looked up) */
+      for (int i = 0; i < end; i++) {
+        const int *av = mta_mixed(nt, bv[i], &an);
+        for (int a = 0; a < an; a++) mta_named(l, av[a], h, bv[i], depth);
+      }
+      /* (the prepends ahead of the includes, each the last first) */
+      for (int pass = 0; pass < 2; pass++)
+        for (int i = end - 1; i >= 0; i--) {
+          const int *av = mta_mixed(nt, bv[i], &an);
+          if (an && !is_prepend_alias(nt_str(nt, bv[i], "name")) != (pass == 1)) continue;
+          for (int a = 0; a < an; a++) {
+            int md = mta_named(l, av[a], h, bv[i], depth), m = -1;
+            if (md >= 0 && x->qn[md]) { ++*l->stamp; m = mta_in_module(l, md, w, depth); }
+            if (m >= 0) return m;
+          }
+        }
+      int sp = nt_kind(nt, h) == NK_ClassNode ? nt_ref(nt, h, "superclass") : -1;
+      if (up >= 0 || sp < 0) continue;
+      up = x->qs[h] ? mta_header(x, NULL, x->qs[h]) : mta_named(l, sp, inh_scope_of(nt, l->par, h), -1, depth);
+    }
+    int m = up >= 0 ? mta_header(x, x->qn[up], w) : -1;
+    if (m >= 0) return m;
+    k = up;
+  }
+  return mta_header(x, NULL, w);
+}
+int desugar_missing_to_ary(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, asked = 0, changed = 0;
+  for (int id = 0; id < n0 && asked < 3; id++)
+    if (nt_kind(nt, id) == NK_DefNode && nt_str(nt, id, "name"))
+      asked |= is_method_missing_method(nt_str(nt, id, "name")) ? 1 : sp_streq(nt_str(nt, id, "name"), RESPOND_TO_MISSING_NAME) ? 2 : 0;
+  if (asked < 3 || mta_program_differs(nt)) return 0;
+  /* (by qualified name, `module N; class Array` being no Array; a superclass no lookup finds is taken by its leaf) */
+  const int *par = nt_parents(nt);
+  RodIndex x;
+  rod_index_build(&x, nt, n0);
+  char **qn = x.qn, **qs = x.qs;
+  int stamp = 0;
+  MtaLook l = { .x = &x, .nt = nt, .par = par, .found = sp_xcalloc((size_t)n0 + 1, sizeof(int)),
+                .seen = sp_xcalloc((size_t)n0 + 1, sizeof(int)), .stamp = &stamp };
+  mta_mixed_names(&l, n0);
+  for (int id = 0; id < n0; id++) {
+    int sp = nt_kind(nt, id) == NK_ClassNode && !qs[id] ? nt_ref(nt, id, "superclass") : -1;
+    int m = sp >= 0 ? mta_named(&l, sp, inh_scope_of(nt, par, id), -1, 0) : -1;
+    if (m >= 0) qs[id] = sp_xstrdup(qn[m]);
+  }
+  free(l.found); free(l.seen); anh_free(&l.mixed);
+  /* (the classes that have Array's to_ary by a superclass the program writes, and whether there is one) */
+  ANameHash arrays = {0};
+  int any_array = 0;
+  anh_add(&arrays, "Array");
+  for (int more = 1; more; ) {
+    more = 0;
+    for (int id = 0; id < n0; id++) {
+      if (nt_kind(nt, id) != NK_ClassNode) continue;
+      int sp = nt_ref(nt, id, "superclass");
+      const char *cn = qn[id], *sn = qs[id] ? qs[id] : sp >= 0 && nt_is_const_ref_kind(nt_kind(nt, sp)) ? nt_str(nt, sp, "name") : NULL;
+      if (cn && sp_streq(cn, "Array")) any_array = 1;
+      if (!cn || !sn || !anh_has(&arrays, sn)) continue;
+      any_array = 1;
+      if (!anh_has(&arrays, cn)) { anh_add(&arrays, cn); more = 1; }
+    }
+  }
+  const int joins = mta_program_joins(c);
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k != NK_ClassNode && k != NK_ModuleNode) continue;
+    int body = nt_ref(nt, id, "body"), bn = 0;
+    const char *cn = qn[id];
+    if (!cn || builtin_class_id(cn) != 0 || anh_has(&arrays, cn) || (k == NK_ModuleNode && any_array) ||
+        body < 0 || nt_kind(nt, body) != NK_StatementsNode) continue;
+    const int *bb = nt_arr(nt, body, "body", &bn);
+    int mm = mta_def_of(nt, bb, bn, METHOD_MISSING_NAME), rtm = mta_def_of(nt, bb, bn, RESPOND_TO_MISSING_NAME);
+    if (mm < 0 || rtm < 0 || !mta_takes(nt, mm, 1) || !mta_takes(nt, rtm, 2)) continue;
+    int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + 3));
+    memcpy(nb, bb, sizeof(int) * (size_t)bn);
+    nb[bn] = fwd_new_call(nt, -1, "private", -1);
+    nb[bn + 1] = mta_make_def(nt, mm, "to_ary", "to_ary");
+    nt_node_set_int(nt, nb[bn + 1], "missing_to_ary", 1);
+    if (joins) {
+      nb[bn + 2] = mta_make_def(nt, mm, MISSING_TO_STR_NAME, "to_str");
+      nt_node_set_int(nt, nb[bn + 2], "missing_to_ary", 1);
+    }
+    nt_node_set_arr(nt, body, "body", nb, bn + 2 + joins);
+    free(nb);
+    changed = 1;
+  }
+  anh_free(&arrays);
+  rod_index_free(&x, n0);
+  if (changed) comp_grow_node_arrays(c);
+  return changed;
 }
 /* May the walk follow the constant name `leaf` to its headers? Every
    header of the name must open one qualified name, and with `top` that

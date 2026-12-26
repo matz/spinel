@@ -5574,7 +5574,31 @@ static inline void sp_join_enc_step(int *st, int *acc_non_ascii,
   }
 }
 
-const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
+/* What the #to_str of e, an object of a class of the program's, gives a join: one it defines, or one of its
+   method_missing; NULL for none */
+static const char *sp_join_to_str(sp_RbVal e) {
+  SP_GC_ROOT_RBVAL(e);
+  const char *part = sp_poly_check_str(e);
+  if (part || !sp_obj_missing_to_str_fn) return part;
+  sp_RbVal ms = sp_obj_missing_to_str_fn(e);
+  return ms.tag == SP_TAG_NIL ? NULL : sp_obj_to_str_answer(ms, sp_poly_class_name(e));
+}
+/* Has the program a #to_str that a join could ask? The answer of a dispatcher is kept, as a call costs more than
+   the joins of a few short Strings show. */
+static inline int sp_join_may_ask(void) {
+  static sp_RbVal (*asked)(int, void *, int *) = NULL;
+  static int has = 0;
+  if (SP_UNLIKELY(sp_obj_to_str_fn != asked)) {
+    int found = 0;
+    (void)sp_obj_to_str_fn(-1, NULL, &found);
+    has = found;
+    asked = sp_obj_to_str_fn;
+  }
+  return has || sp_obj_missing_to_str_fn != NULL;
+}
+static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested);
+/* nested: a is an element of an Array that is being joined */
+static const char *sp_PolyArray_join_in(sp_PolyArray *a, const char *sep, int nested) {
   if (SP_UNLIKELY(!a)) sp_nil_recv("join");
   SP_GC_ROOT(a); SP_GC_ROOT_STR(sep);
   /* A run that contains itself has no finite text, so CRuby raises here rather
@@ -5664,6 +5688,22 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
     }
   }
 
+  /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
+     #to_str / #to_ary may mutate or grow it in place; track the owning handle
+     and refresh length/encoding on each separator append. */
+  sp_String *sep_hdl = (sep && ((const unsigned char *)sep)[-1] == SP_STR_MARKER_PAYLOAD)
+                       ? (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(sep))->next : NULL;
+  SP_GC_ROOT(sep_hdl);
+
+  /* CRuby's join looks for the first element that is no String and asks it for #to_str, then starts over with that
+     element and asks it again: the first answer is dropped. A nested array's elements are asked once. A program
+     with no #to_str has nobody to ask, and joins without the search. */
+  for (sp_int i = 0, n = !nested && SP_UNLIKELY(sp_join_may_ask()) ? a->len : 0; i < n && i < a->len; i++) {
+    sp_RbVal e = a->data[i];
+    if (sp_rbval_is_string(e) || (e.tag == SP_TAG_OBJ && e.cls_id == SP_BUILTIN_STRBUF)) continue;
+    if (sp_poly_is_user_obj(e) && e.v.p) sp_join_to_str(e);
+    break;
+  }
   int rmark = sp_poly_recur_push(SP_POLY_RECUR_JOIN, a, NULL);
   sp_String *s = sp_String_new("");
   SP_GC_ROOT(s);
@@ -5674,12 +5714,6 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   }
   int st = -1;   /* the joined encoding, part by part (sp_join_enc_step) */
   int acc_non_ascii = 0;
-  /* If sep is a mutable String handle's payload (0xfd), an element's #to_s /
-     #to_str / #to_ary may mutate or grow it in place; track the owning handle
-     and refresh length/encoding on each separator append. */
-  sp_String *sep_hdl = (sep && ((const unsigned char *)sep)[-1] == SP_STR_MARKER_PAYLOAD)
-                       ? (sp_String *)(void *)((sp_str_hdr *)sp_fd_base(sep))->next : NULL;
-  SP_GC_ROOT(sep_hdl);
   const char *part = NULL;
   SP_GC_ROOT_STR(part);
   for (sp_int i = 0; i < a->len; i++) {
@@ -5735,7 +5769,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
        to #to_s, any other non-Array is the TypeError), and #to_s last. */
     part = NULL;
     if (SP_UNLIKELY(sp_poly_is_user_obj(e) && e.v.p)) {
-      part = sp_poly_check_str(e);
+      part = sp_join_to_str(e);
       if (!part) {
         void *obj = e.v.p;
         /* the guard reads the object by its address: a #to_ary that drops it
@@ -5749,14 +5783,14 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
           if (sp_poly_recur_seen(SP_POLY_RECUR_JOIN, obj, NULL))
             sp_poly_recur_raise(SP_POLY_RECUR_JOIN, "recursive array join");
           int omark = sp_poly_recur_push(SP_POLY_RECUR_JOIN, obj, NULL);
-          part = sp_poly_join(e, sep_hdl ? sep_hdl->data : sep);
+          part = sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1);
           sp_poly_recur_pop(omark);
         }
       }
     }
     /* a nested array joins recursively with the same separator (CRuby) */
     if (!part) part = (e.tag == SP_TAG_OBJ && sp_poly_is_array_kind(e.cls_id))
-                        ? sp_poly_join(e, sep_hdl ? sep_hdl->data : sep)
+                        ? sp_poly_join_in(e, sep_hdl ? sep_hdl->data : sep, 1)
                         : sp_poly_to_s(e);
     if (part) {
       size_t plen = sp_str_byte_len(part);
@@ -5780,6 +5814,7 @@ const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) {
   if (!acc_non_ascii && r) sp_str_mark_ascii7(r);
   return r;
 }
+const char *sp_PolyArray_join(sp_PolyArray *a, const char *sep) { return sp_PolyArray_join_in(a, sep, 0); }
 
 sp_int sp_rbval_hash_key(sp_RbVal v) {
   switch (v.tag) {
@@ -9309,7 +9344,7 @@ void sp_poly_arr_writeback(sp_RbVal orig, sp_PolyArray *work) { orig = sp_arr_re
   }
 }
 
-const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
+static const char *sp_poly_join_in(sp_RbVal a, const char *sep, int nested) { a = sp_arr_res(a);
   if (a.tag != SP_TAG_OBJ) return sp_poly_to_s(a);
   /* Rooted the way sp_PolyArray_join below already roots its own pair: every
      arm here allocates -- the int arm builds a string and converts a number
@@ -9326,11 +9361,11 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
      #to_s: the poly arm converts each element through it) */
   if (SP_UNLIKELY(sp_builtin_display_fn != NULL) &&
       (a.cls_id == SP_BUILTIN_INT_ARRAY || a.cls_id == SP_BUILTIN_FLT_ARRAY) && a.v.p)
-    return sp_PolyArray_join(sp_poly_to_poly_array(a), sep);
+    return sp_PolyArray_join_in(sp_poly_to_poly_array(a), sep, nested);
   switch (a.cls_id) {
     case SP_BUILTIN_STR_ARRAY: return sp_StrArray_join((sp_StrArray *)a.v.p, sep);
-    case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_join((sp_PolyArray *)a.v.p, sep);
-    case SP_BUILTIN_PTR_ARRAY: return sp_PolyArray_join(sp_PtrArray_to_poly((sp_PtrArray *)a.v.p), sep);
+    case SP_BUILTIN_POLY_ARRAY: return sp_PolyArray_join_in((sp_PolyArray *)a.v.p, sep, nested);
+    case SP_BUILTIN_PTR_ARRAY: return sp_PolyArray_join_in(sp_PtrArray_to_poly((sp_PtrArray *)a.v.p), sep, nested);
     case SP_BUILTIN_INT_ARRAY: {
       sp_IntArray *ar = (sp_IntArray *)a.v.p;
       if (!ar || ar->len == 0) {
@@ -9390,10 +9425,11 @@ const char *sp_poly_join(sp_RbVal a, const char *sep) { a = sp_arr_res(a);
     /* a Float or Symbol array had no arm and joined as its inspect text: a
        row of a nested Float table is boxed as one (#4486) */
     case SP_BUILTIN_FLT_ARRAY: case SP_BUILTIN_SYM_ARRAY:
-      return sp_PolyArray_join(sp_poly_to_poly_array(a), sep);
+      return sp_PolyArray_join_in(sp_poly_to_poly_array(a), sep, nested);
     default: return sp_poly_to_s(a);
   }
 }
+const char *sp_poly_join(sp_RbVal a, const char *sep) { return sp_poly_join_in(a, sep, 0); }
 
 sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = sp_arr_res(keys);
   if (keys.tag == SP_TAG_NIL) return sp_md_named_captures_sym(m);

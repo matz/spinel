@@ -1330,6 +1330,8 @@ int cplan_hook_at(Compiler *c, int id, int cid, const char *name);
    optional, a rest, a keyword; a block parameter unless blk_ok, which asks
    Method#arity's question: a block parameter does not count). */
 int ver_plain_arity(Compiler *c, int s, int blk_ok);
+/* Is method mi the to_ary, or the `__missing to_str`, desugar_missing_to_ary makes of a class's method_missing? */
+int cplan_made_to_ary(const Compiler *c, int mi);
 /* The #to_ary a call node id makes on its operand op, an instance of class
    cid (rb_check_array_type), as cplan_implied_target answers it: -1 for an
    Array subclass, which is an Array already and never calls its own. */

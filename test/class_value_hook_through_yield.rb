@@ -19,3 +19,14 @@ end
 y([Hooked, Array, 3..4]) { |v| v }.each do |k|
   p((k.glow rescue $!.name))
 end
+# a name a builtin's value may answer (Enumerator#peek): the class values
+# take their hooks, the builtin values their own methods
+module Hm
+  def self.method_missing(name, *args) = [:hm, name]
+end
+y([Hooked, Array, Hm, Comparable, 3..4, "s", [1].each, 5]) { |v| v }.each do |k|
+  p((k.peek(1) rescue $!.class == NoMethodError ? [$!.name, $!.args] : $!.class))
+end
+y([Hooked, 3..4, 7]) { |v| v }.each do |k|
+  p((k.peek rescue [$!.class, $!.name]))
+end

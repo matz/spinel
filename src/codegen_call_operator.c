@@ -1707,6 +1707,8 @@ static int emit_rel_cmp_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       free(selfb.p);
       return 1;
     }
+    /* (a subclass's own operator may answer: the value was typed as what the run's dispatch gives) */
+    if (repr_of(c, id).kind == RK_BOXED && emit_subclass_dispatch(c, id, recv, rt, name, b)) return 1;
     if (class_is_comparable(c, cid)) {
       if (cplan_implied_target(c, id, recv, cid, "<=>", 0, NULL) >= 0) {
         if (user_cmp_invalid_ret(c, id, recv, cid) != TY_UNKNOWN)

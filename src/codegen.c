@@ -24861,6 +24861,13 @@ static void emit_exc_reopen_op_arms(Compiler *c, Buf *b, int eql) {
 }
 /* The operator table behind both: a cls_id switch, then each operator in
    `uops` the class defines; `derive_eq` adds Comparable's `==` from `<=>`. */
+/* Does class k, which has Comparable, close its operator op with no method in its place (comp_comparable_closed)?
+   A protected one is called all the same: whether the caller may is not the operator table's to tell. */
+static int class_closes_cmp_op(Compiler *c, int k, const char *op) {
+  if (!class_is_comparable(c, k) || user_op_arm_scope(c, k, op, 0, 0, NULL) >= 0) return 0;
+  int closed = comp_comparable_closed(c, k, op);
+  return closed == 1 + SP_VIS_PROTECTED ? 0 : closed;
+}
 static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const char *const *uops, int derive_eq) {
   const int xops = exc_op_table_any(c, !derive_eq);
   if (xops) buf_puts(b, "SP_UNUSED static int sp_exc_user_cls_id(sp_RbVal v);\n");
@@ -24917,6 +24924,8 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     /* (a class that undefines ==: Object's ==, which `!=` and `===` call too, is gone, CRuby's NoMethodError) */
     int eq_undef = derive_eq && !bcase && cplan_undefined(c, k, 0, "==");
     if (eq_undef) any = 1;
+    int closed[4] = {0};   /* (a comparison of Comparable's the class undefines or makes private) */
+    for (int u = 0; derive_eq && !bcase && u < 4; u++) if ((closed[u] = class_closes_cmp_op(c, k, cmp_lack_ops[u]))) any = 1;
     /* a comparison the class has none of its own of reaches Object's */
     const char *objops[8];
     int nobj = derive_eq && !bcase ? class_object_cmp_ops(c, k, object_reopen_class(c), objops) : 0;
@@ -24926,6 +24935,13 @@ static void emit_user_op_dispatch(Compiler *c, Buf *b, const char *fname, const 
     if (bcase) buf_printf(b, "    case %s: {\n", bcase);
     else buf_printf(b, "    case %d: {\n", cid);
     if (eq_undef) buf_puts(b, "      if (strcmp(op, \"==\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"==\", a, 1, (sp_RbVal[]){b}));\n");
+    for (int u = 0; u < 4; u++) {
+      if (closed[u] == 1 + SP_VIS_PRIVATE)
+        buf_printf(b, "      if (strcmp(op, \"%s\") == 0) sp_raise_private_call(\"%s\", a, NULL);\n", cmp_lack_ops[u], cmp_lack_ops[u]);
+      else if (closed[u])
+        buf_printf(b, "      if (strcmp(op, \"%s\") == 0) sp_raise_nomethod(sp_nomethod_msg_args(\"%s\", a, 1, (sp_RbVal[]){b}));\n",
+                   cmp_lack_ops[u], cmp_lack_ops[u]);
+    }
     emit_class_op_arms(c, b, k, uops, bcase, bself, str_reopen, prim);
     if (nobj) emit_class_op_arms(c, b, object_reopen_class(c), objops, "SP_BUILTIN_OBJECT", "a", 0, 0);
     /* Comparable's `==` is derived from `<=>`: a class that defines the
@@ -34332,6 +34348,7 @@ static int class_has_user_binop(Compiler *c, int k) {
   int breopen = kn && is_builtin_reopen(kn) && (is_range_or_time_class(kn) || sp_streq(kn, "MatchData"));
   if (!c->classes[k].instantiated && !breopen) return 0;
   if (!breopen && cplan_undefined(c, k, 0, "==")) return 1;
+  for (int u = 0; !breopen && u < 4; u++) if (class_closes_cmp_op(c, k, cmp_lack_ops[u])) return 1;
   const char *const *uops = user_binop_ops();
   for (int u = 0; uops[u]; u++)
     if (user_op_arm_scope(c, k, uops[u], breopen, 0, NULL) >= 0) return 1;

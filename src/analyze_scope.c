@@ -13487,6 +13487,13 @@ static int mod_defines_object_name(Compiler *c, int mod_id, int depth) {
     if (mod_defines_object_name(c, c->classes[mod_id].included_mods[k], depth + 1)) return 1;
   return 0;
 }
+/* Does a statement of `list` ahead of `stmt` run a call? */
+static int body_calls_before(const NodeTable *nt, int list, int stmt) {
+  int n = 0;
+  const int *b = list >= 0 ? nt_arr(nt, list, "body", &n) : NULL;
+  for (int i = 0; i < n && b[i] != stmt; i++) if (body_stmt_calls(nt, b[i])) return 1;
+  return 0;
+}
 void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   const NodeTable *nt = c->nt;
   /* (a core class's or module's reopening keeps its includes as they were:
@@ -13506,8 +13513,10 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
   int sc = class_def_super(nt, c->classes[ci].def_node);
   NodeKind sk = sc >= 0 ? nt_kind(nt, sc) : NK_NONE;
   if ((nt_is_const_ref_kind(sk)) &&
-      is_comparable_builtin_name(key_name(c, sc)))
-    c->classes[ci].cmp_inc_at = 1;
+      is_comparable_builtin_name(key_name(c, sc)) && !c->classes[ci].cmp_unplaced) {
+    c->classes[ci].cmp_inc_at = c->classes[ci].cmp_unplaced = 1;
+    c->mixin_gen++;
+  }
   int n = 0, cond_late = -2;
   BodyMix *mx = body_mixins(c, ci, body_node, only_stmt, 1u << LR_INCLUDE | 1u << LR_PREPEND, &n);
   for (int j = 0; j < n; j++) {
@@ -13531,17 +13540,24 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;
+    if ((is_comparable_module_name(mname) || (mod_id >= 0 && comp_comparable_reaches(c, mod_id))) &&
+        (jlate >= 0 || unplaced || (mod_id >= 0 && c->classes[mod_id].cmp_unplaced) || body_calls_before(nt, list, mx[j].stmt)))
+      c->classes[ci].cmp_unplaced = 1;
     if (mx[j].kind == LR_PREPEND) {
+      int cmp_prep = c->classes[ci].cmp_prepended;
       if (is_comparable_module_name(mname)) c->classes[ci].cmp_prepended = 1;
       else if (!c->classes[ci].cmp_prepended && comp_comparable_reaches(c, mod_id))
         c->classes[ci].cmp_prepended = 2;
+      if (c->classes[ci].cmp_prepended != cmp_prep) c->mixin_gen++;
       if (is_enumerable_module_name(mname)) c->classes[ci].enum_prepended = 1;
       if (mod_id >= 0) class_note_prepended_mod(c, ci, mod_id);
       else if (ak == NK_ConstantPathNode && mname) class_note_path_mod_name(c, ci, arg, mname);
       continue;
     }
-    if (is_comparable_module_name(mname) && !c->classes[ci].cmp_inc_at)
+    if (is_comparable_module_name(mname) && !c->classes[ci].cmp_inc_at) {
       c->classes[ci].cmp_inc_at = c->classes[ci].nincluded_mods + 1;
+      c->mixin_gen++;
+    }
     /* where Enumerable sits among the includes (a later include goes in
        front): after the program's modules included so far */
     if (!c->classes[ci].enum_inc_at && is_enumerable_module_name(mname))

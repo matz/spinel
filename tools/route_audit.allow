@@ -72,6 +72,7 @@ src/compiler.c pc_build which classes answer the name
 # is a name defined (or listable) for a class, module or the program
 src/analyze_strict.c ps_op_reopened an operator's presence
 src/analyze.c rd_builtin_string_method a name's presence
+src/analyze.c desugar_random_draws_typed whether the program gives Array the name itself
 src/analyze_desugar.c fwd_io_one_param_iter a name's presence in a File or IO reopening
 src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened Array, Hash, Range or Enumerable
 src/analyze_desugar.c send_split_by_owner the classes that define a send-family name of their own

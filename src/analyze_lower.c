@@ -115,6 +115,8 @@ static const Lowering lowerings[LW__COUNT] = {
     desugar_system_options_at, desugar_system_options_left, "`system(cmd, out: ..)`", desugar_system_options_gate },
   [LW_KERNEL_GEM] = { "desugar_kernel_gem", 0, { NK_CallNode },
     desugar_kernel_gem_at, desugar_kernel_gem_left, "`gem \"name\"`", desugar_kernel_gem_gate },
+  [LW_RANDOM_DRAWS] = { "desugar_random_draws", 0, { NK_CallNode },
+    desugar_random_draws_at, desugar_random_draws_left, "`sample(random: g)` and `shuffle(random: g)`", desugar_random_draws_gate },
   [LW_BACKTRACE_LOCATIONS] = { "desugar_backtrace_locations", 0, { NK_CallNode },
     desugar_backtrace_locations_at, desugar_backtrace_locations_left, "`e.backtrace_locations`", desugar_backtrace_locations_gate },
   [LW_IO_POPEN_BLOCK] = { "desugar_io_popen_block", 0, { NK_CallNode },

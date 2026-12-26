@@ -20868,6 +20868,91 @@ int desugar_kernel_gem_at(Compiler *c, LowerCtx *lc, int id) {
   return 1;
 }
 
+/* sample(random: g) -> sample(random: __sp_random_draws(g)), builtins/random_draws.rb: a g that is no Random is
+   asked for each index by its own `rand`, where the global generator drew. Only in a program with a `rand` of its
+   own (a def of the name, which SecureRandom's file has, or the name as a Symbol, which define_method takes). Where
+   the program defines a method of the call's name, whose keyword is its own, the call waits for its receiver's type
+   (desugar_random_draws_typed). */
+enum { RD_NONE, RD_ALL, RD_TYPED };
+static int random_draws_scope(const NodeTable *nt, int n0) {
+  const LowerRow *row = lower_row_of(LR_RANDOM_DRAWS);
+  int helper = 0, rand = 0, own = 0;
+  for (int id = 0; id < n0; id++) {
+    NodeKind k = nt_kind(nt, id);
+    const char *n = k == NK_DefNode ? nt_str(nt, id, "name") : k == NK_SymbolNode ? nt_str(nt, id, "value") : NULL;
+    if (!n) continue;
+    if (k == NK_DefNode && sp_streq(n, row->target)) helper = 1;
+    if (sp_streq(n, "rand")) rand = 1;
+    if (lower_row_named(LR_RANDOM_DRAWS, n)) own = 1;
+  }
+  return !helper || !rand ? RD_NONE : own ? RD_TYPED : RD_ALL;
+}
+int desugar_random_draws_gate(Compiler *c, LowerCtx *lc) {
+  int scope = random_draws_scope(c->nt, lc->n0);
+  c->an.random_draws_typed = scope == RD_TYPED;
+  return scope == RD_ALL;
+}
+/* The `random:` pair such a call passes, or -1: the keyword alone, whose value is not written as a Random. */
+static int random_draws_pair(const NodeTable *nt, int id) {
+  const LowerRow *r = lower_row_nt(nt, id, LR_RANDOM_DRAWS);
+  if (!r) return -1;
+  int argc = 0, n = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  int kw = argv[argc - 1];
+  if (nt_kind(nt, kw) != NK_KeywordHashNode) return -1;
+  const int *pairs = nt_arr(nt, kw, "elements", &n);
+  if (n != 1 || nt_kind(nt, pairs[0]) != NK_AssocNode) return -1;
+  int key = nt_ref(nt, pairs[0], "key"), value = nt_ref(nt, pairs[0], "value");
+  const char *kn = key >= 0 && nt_kind(nt, key) == NK_SymbolNode ? nt_str(nt, key, "value") : NULL;
+  if (!kn || !sp_streq(kn, "random") || value < 0) return -1;
+  NodeKind vk = nt_kind(nt, value);
+  int made = vk == NK_CallNode ? nt_ref(nt, value, "receiver") : value;
+  const char *vn = vk == NK_CallNode ? nt_str(nt, value, "name") : NULL;
+  if (vn && sp_streq(vn, r->target)) return -1;
+  if (made >= 0 && nt_kind(nt, made) == NK_ConstantReadNode && sp_streq(nt_str(nt, made, "name"), "Random") &&
+      (vk != NK_CallNode || (vn && sp_streq(vn, "new")))) return -1;
+  return pairs[0];
+}
+int desugar_random_draws_left(Compiler *c, LowerCtx *lc, int id) {
+  return random_draws_pair(c->nt, id) >= 0;
+}
+int desugar_random_draws_at(Compiler *c, LowerCtx *lc, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int pair = random_draws_pair(nt, id);
+  if (pair < 0) return 0;
+  int value = nt_ref(nt, pair, "value");
+  int args = nt_new_node(nt, "ArgumentsNode"), call = nt_new_node(nt, "CallNode");
+  if (args < 0 || call < 0) return 0;
+  nt_node_set_arr(nt, args, "arguments", &value, 1);
+  nt_node_set_str(nt, call, "name", lower_row_of(LR_RANDOM_DRAWS)->target);
+  nt_node_set_ref(nt, call, "receiver", -1);
+  nt_node_set_ref(nt, call, "arguments", args);
+  nt_node_set_int(nt, call, "node_line", nt_int(nt, id, "node_line", 0));
+  nt_node_set_int(nt, call, "node_file", nt_int(nt, id, "node_file", 0));
+  nt_node_set_ref(nt, pair, "value", call);
+  return 1;
+}
+
+/* The same for a program with a `sample` or a `shuffle` of its own: a call on an Array, once its type is known.
+   (An Array's own reopen keeps its keyword.) */
+int desugar_random_draws_typed(Compiler *c) {
+  if (!c->an.random_draws_typed) return 0;
+  NodeTable *nt = (NodeTable *)c->nt;
+  int changed = 0, ary = comp_builtin_class_named(c, "Array");
+  for (int id = 0, n0 = nt->count; id < n0; id++) {
+    if (nt_kind(nt, id) != NK_CallNode || random_draws_pair(nt, id) < 0) continue;
+    int recv = nt_ref(nt, id, "receiver");
+    if (recv < 0 || !ty_is_array(infer_type(c, recv))) continue;
+    if (ary >= 0 && comp_method_in_chain(c, ary, nt_str(nt, id, "name"), NULL) >= 0) continue;
+    int base = nt->count;
+    int sc = c->nscope[id];
+    if (!desugar_random_draws_at(c, NULL, id)) continue;
+    comp_stamp_new_scope(c, base, sc);
+    changed = 1;
+  }
+  return changed;
+}
+
 /* The call __sp_gem_of_feature("x") for the require `ld`, or -1 where `ld` is no require of a named feature. */
 static int gem_activation_of(NodeTable *nt, int ld) {
   const char *how = nt_kind(nt, ld) == NK_LoadNode ? nt_str(nt, ld, "method") : NULL;
@@ -58126,6 +58211,7 @@ static void an_phase_desugar_register(Compiler *c) {
   lower_run(c, &lc, LW_MARSHAL_RESTORE);            /* Marshal.restore -> Marshal.load */
   lower_run(c, &lc, LW_SOCKET_OPEN);                /* TCPSocket.open(h, p) -> TCPSocket.new(h, p) */
   lower_run(c, &lc, LW_SYSTEM_OPTIONS);             /* system(..., out:) -> spawn + wait */
+  lower_run(c, &lc, LW_RANDOM_DRAWS);               /* sample(random: g) -> builtins/random_draws.rb */
   lower_run(c, &lc, LW_KERNEL_GEM);                 /* gem "name" -> builtins/kernel_gem.rb */
   desugar_gem_requires(c);
   lower_run(c, &lc, LW_BACKTRACE_LOCATIONS);        /* e.backtrace_locations -> __sp_backtrace_locations(e) */
@@ -60610,6 +60696,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
          widest hash the way any yielding method's does */
       AN_PASS_V("mark_empty_literal_args", mark_empty_literal_args(c));
     }
+    ch |= AN_PASS("desugar_random_draws_typed", desugar_random_draws_typed(c));   /* ary.sample(random: g), the program having a sample */
     ch |= AN_PASS("desugar_ewi_block_answer", desugar_ewi_block_answer(c));           /* an each of the program's reads the block's answer */
     ch |= AN_PASS("desugar_builtin_scalar_calls", desugar_builtin_scalar_calls(c));     /* recv.m(a) -> __int_m(recv, a) etc */
     ch |= AN_PASS("narrow_empty_array_args_by_yield", narrow_empty_array_args_by_yield(c)); /* f([]) { |m| m << 1 }: the [] is an int array */

@@ -29697,6 +29697,37 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
+/* Does node, a statement a mixin hook's copy makes, define a method: a
+   def, or a definer call (`define_method`, `attr_*`, `alias_method`)? */
+static int lr_splice_defines(const NodeTable *nt, int node) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (is_define_method_name(nm) || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") ||
+               sp_streq(nm, "attr_writer") || sp_streq(nm, "attr") || sp_streq(nm, "alias_method")))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_splice_defines(nt, ch)) return 1;
+  return 0;
+}
+/* A mixin hook's copy goes where the mixin is, and the conditional-def
+   lowering (desugar_conditional_defs) ran before the copy was made, so a
+   def the copy holds is defined whether the mixin ran or not. Where the
+   mixin's statement may not run (`include M if c`, a loop or an iterator's
+   block that may run no time), such a copy is refused. */
+static void lr_splice_defs_need_run(Compiler *c, int node, const int *ids, int n) {
+  const LrStmt *st = lr_stmt_of(c->lrec, node);
+  if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
+  for (int q = 0; q < n; q++)
+    if (lr_splice_defines(c->nt, ids[q]))
+      unsupported_feature(c, node, "a mixin hook that defines a method, for a mixin that may not run "
+                                   "(under a condition, in a loop or in a block): the method would be there "
+                                   "whether the mixin ran or not");
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30006,6 +30037,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
+  if (!feat) lr_splice_defs_need_run(c, node, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);

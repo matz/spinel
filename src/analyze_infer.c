@@ -4956,6 +4956,8 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
   if (!ys || ys->is_proc_form || ys->is_lowered_yield) return 0;
   int ymi = (int)(ys - c->scopes);
   int few[32], *tails = few, any = 0, every = 1;
+  YieldAsk ask;
+  if (!yield_ask_enter(&ask, ymi, YA_RECEIVER)) return 0;
   int nsite = yield_block_tails_all(c, ymi, &tails, 32);
   for (int s = 0; s < nsite && every; s++) {
     TyKind bt = tails[s] >= 0 ? infer_type(c, tails[s]) : TY_NIL, rr;
@@ -4963,6 +4965,7 @@ static int yield_recv_builtin_every_site(Compiler *c, int call) {
     any = 1;
     every = yield_recv_chain_kind(c, call, bt, &rr);
   }
+  yield_ask_leave(&ask);
   if (tails != few) free(tails);
   return any && every;
 }
@@ -14952,6 +14955,12 @@ static void yu_collect(const NodeTable *nt, int v, int w, int kind) {
   YuCollect y = { nt, w, kind };
   for_each_value_position(nt, v, YU_ARMS, yu_collect_leaf, &y);
 }
+/* Is `w` `(...; yield).itself`, as a literal's instance_eval is rewritten: a
+   call that answers its receiver r, whose value arms hold the yield? */
+static int yu_itself_over(const NodeTable *nt, int w, int r) {
+  return nt_kind(nt, w) == NK_CallNode && nt_ref(nt, w, "receiver") == r && nt_kind(nt, r) != NK_YieldNode &&
+         nt_name_is(nt, w, SYM_ITSELF) && nt_ref(nt, w, "arguments") < 0 && nt_ref(nt, w, "block") < 0;
+}
 static void yu_build_full(Compiler *c, const NodeTable *nt) {
   for (int wk = 0; wk < (int)(sizeof yu_write_kinds / sizeof yu_write_kinds[0]); wk++)
     NT_FOREACH_KIND(nt, yu_write_kinds[wk], w) yu_collect(nt, nt_ref(nt, w, "value"), w, YU_WRITE);
@@ -14962,6 +14971,7 @@ static void yu_build_full(Compiler *c, const NodeTable *nt) {
   NT_FOREACH_KIND(nt, NK_CallNode, w) {
     int r = nt_ref(nt, w, "receiver");
     if (r >= 0 && r < nt->count && nt_kind(nt, r) == NK_YieldNode) yu_add(r, w, YU_RECEIVER);
+    else if (r >= 0 && r < nt->count && yu_itself_over(nt, w, r)) yu_collect(nt, r, w, YU_RETURN);
     int bk = nt_ref(nt, w, "block");
     if (bk >= 0 && bk < nt->count && nt_kind(nt, bk) == NK_BlockNode)
       yu_collect(nt, nt_ref(nt, bk, "body"), w, YU_BLOCK);
@@ -14972,7 +14982,8 @@ static void yu_build_full(Compiler *c, const NodeTable *nt) {
   }
   NT_FOREACH_KIND(nt, NK_RescueModifierNode, w)
     yu_collect(nt, nt_ref(nt, w, "expression"), w, YU_FRAME);
-  NT_FOREACH_KIND(nt, NK_ReturnNode, w) {
+  static const NodeKind jumps[] = { NK_ReturnNode, NK_BreakNode, NK_NextNode };
+  for (int j = 0; j < 3; j++) NT_FOREACH_KIND(nt, jumps[j], w) {
     int ac; const int *av = nt_call_args(nt, w, &ac);
     if (ac == 1) yu_collect(nt, av[0], w, YU_RETURN);
   }
@@ -15058,7 +15069,7 @@ static int yu_build_bottom_up(Compiler *c, const NodeTable *nt, const int *ys, i
           if (gpk == NK_CallNode && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
             for (int e = 0; e < ac; e++) if (av[e] == cur) { yu_add(y, gp, YU_ARGUMENT); break; }
-          } else if (gpk == NK_ReturnNode && nt_ref(nt, gp, "arguments") == p) {
+          } else if ((gpk == NK_ReturnNode || gpk == NK_BreakNode || gpk == NK_NextNode) && nt_ref(nt, gp, "arguments") == p) {
             int ac = 0; const int *av = nt_arr(nt, p, "arguments", &ac);
             if (ac == 1 && av[0] == cur) yu_add(y, gp, YU_RETURN);
           }
@@ -15078,6 +15089,7 @@ static int yu_build_bottom_up(Compiler *c, const NodeTable *nt, const int *ys, i
         }
         break;
       }
+      if (yu_itself_over(nt, p, cur)) { yu_add(y, p, YU_RETURN); break; }
       if (pk == NK_RescueModifierNode && nt_ref(nt, p, "expression") == cur)
         yu_add(y, p, YU_FRAME);
       if (!vp_is_value_edge(nt, p, cur, YU_ARMS)) break;
@@ -15887,6 +15899,8 @@ static int yvd_once(Compiler *c, int ymi, int *dv) {
    slot. */
 static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, TyKind rt) {
   int local[32], *tails = local, cap = (int)(sizeof local / sizeof local[0]), n, differ = 0;
+  YieldAsk ask;
+  if (!yield_ask_enter(&ask, ymi, YA_OPERAND)) return 0;
   int sv = yield_block_tails_next; yield_block_tails_next = 1;
   while ((n = yield_block_tails(c, ymi, tails, cap)) == cap) {
     cap *= 2;
@@ -15902,6 +15916,7 @@ static int yield_operand_answers_differ(Compiler *c, int ymi, const char *op, Ty
     if (seen != TY_UNKNOWN && r != seen) differ = 1;
     seen = r;
   }
+  yield_ask_leave(&ask);
   if (tails != local) free(tails);
   return differ;
 }
@@ -16033,7 +16048,9 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
            emitted the String into an sp_int. Poly boxes each site's. */
         const char *wn = nt_str(nt, w, "name");
         if (wn && call_may_reach_user_method(c, w, wn)) { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
-        if (wn && ((sp_streq(wn, "synchronize") && nt_ref(nt, w, "receiver") >= 0) || file_open_answer_block(c, w) >= 0))
+        /* (then and instance_eval answer their block's value in a slot of their own) */
+        if (wn && (((sp_streq(wn, "synchronize") || is_then_alias(wn)) && nt_ref(nt, w, "receiver") >= 0) ||
+                   is_instance_eval_family(wn) || file_open_answer_block(c, w) >= 0))
           { if (yvd_once(c, ymi, &dv)) poly = 1; break; }
         break;
       }
@@ -16081,7 +16098,8 @@ static int infer_yield_node(Compiler *c, int id, const NodeTable *nt, NodeKind n
         /* A `return yield(x)` likewise: the method's return type took the
            first site's block value, and a call whose block answers another
            type read its result from it (a nil block at one site gave nil
-           at another). */
+           at another). So does a `break`'s or a `next`'s value: the loop's
+           or the block's slot. */
         if (yvd_once(c, ymi, &dv)) poly = 1;
         break;
       case YU_FRAME: {

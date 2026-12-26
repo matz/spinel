@@ -210,6 +210,10 @@ static int node_is_oint_call_special(Compiler *c, const NodeTable *nt, int node,
   if (kernel && is_tap_name(nm) && blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && r >= 0 && oint_kind(rt)) {
     *ans = node_is_oint_ctx(c, r, ctx); return 1;
   }
+  /* (a yield is typed nil where this site's block answers nil) */
+  if (kernel && is_self_copy(nm) && an == 0 && blk < 0 && r >= 0 && repr_as_ty(c, r) == TY_NIL) {
+    *ans = 1; return 1;
+  }
   if (kernel && is_self_copy(nm) && an == 0 && blk < 0 && r >= 0 && oint_kind(rt)) {
     *ans = node_is_oint_ctx(c, r, ctx); return 1;
   }

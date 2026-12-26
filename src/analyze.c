@@ -39591,8 +39591,11 @@ static int elem_slots_walk(Compiler *c, int v, int tail, int depth, ElemSlotFn f
   int recv = mutated_array(c, v);
   if (recv < 0) return r;
   if (nt_kind(nt, recv) == NK_YieldNode) {
+    YieldAsk ask;
+    if (!yield_ask_enter(&ask, c->nscope[recv], YA_ELEMS)) return r;
     int n, *tails = yield_value_tails(c, recv, &n);
     for (int k = 0; k < n; k++) r |= elem_slots_d(c, tails[k], 1, depth + 1, fn, ud);
+    yield_ask_leave(&ask);
     free(tails);
     return r;
   }
@@ -39693,13 +39696,17 @@ static int box_mark_leaf(const VpLeaf *leaf, void *ud) {
   if (leaf->kind != VPK_EXPR) return 0;
   /* a `yield` boxes what its blocks answer (`def each = (@got = yield)`);
      past the depth limit, every array counts as one a nil can reach */
-  if (nt_kind(m->c->nt, leaf->node) == NK_YieldNode && m->depth >= 8) {
-    if (!nie_gave_up) { nie_gave_up = 1; m->changed = 1; }
-    return 0;
-  }
   if (nt_kind(m->c->nt, leaf->node) == NK_YieldNode) {
+    YieldAsk ask;
+    if (!yield_ask_enter(&ask, m->c->nscope[leaf->node], YA_BOXED)) return 0;
+    if (m->depth >= 8) {
+      if (!nie_gave_up) { nie_gave_up = 1; m->changed = 1; }
+      yield_ask_leave(&ask);
+      return 0;
+    }
     int n, *tails = yield_value_tails(m->c, leaf->node, &n);
     for (int k = 0; k < n; k++) m->changed |= mark_boxed_value_d(m->c, tails[k], m->depth + 1);
+    yield_ask_leave(&ask);
     free(tails);
     return 0;
   }
@@ -43201,17 +43208,19 @@ static int niv_call_block_nullable(Compiler *c, const NodeTable *nt, int v,
     int lb = nt_ref(nt, v, "block");
     if (lb >= 0 && nt_kind(nt, lb) == NK_BlockNode && block_jumps_nil(c, lb)) return 1;
     Scope *fs = ft < 0 && call_forwards_own_block(c, v) ? comp_scope_of(c, v) : NULL;
-    if (fs) {
-      int tails[64];
+    YieldAsk ask;
+    if (fs && yield_ask_enter(&ask, (int)(fs - c->scopes), YA_NIL)) {
+      int tails[64], null = 0;
       int sv_ybn = yield_block_tails_next;
       yield_block_tails_next = is_instance_eval_family(cn) ? 2 : 1;
       int n = yield_block_tails(c, (int)(fs - c->scopes), tails, (int)(sizeof tails / sizeof tails[0]));
       yield_block_tails_next = sv_ybn;
-      if (n >= (int)(sizeof tails / sizeof tails[0])) return 1;
-      for (int i = 0; i < n; i++)
-        if (nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
-                                                   : nullable_int_value(c, tails[i]))
-          return 1;
+      if (n >= (int)(sizeof tails / sizeof tails[0])) null = 1;
+      for (int i = 0; i < n && !null; i++)
+        null = nt_kind(nt, tails[i]) == NK_BreakNode ? jump_value_nil(c, tails[i])
+                                                     : nullable_int_value(c, tails[i]);
+      yield_ask_leave(&ask);
+      if (null) return 1;
     }
   }
   if (rcv >= 0 && cn && is_find_alias(cn) && nullable_int_elem_expr(c, rcv)) return 1;
@@ -43397,22 +43406,16 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   case NK_YieldNode: {
     Scope *ys = comp_scope_of(c, v);
     int ymi = ys ? (int)(ys - c->scopes) : -1;
-    if (ymi < 0) return 0;
-    /* (a method whose block comes back to it, `front(n - 1) { yield }` where front hands its block on to the method:
-       the blocks being asked already are not asked again, and add nothing) */
-    static const struct YieldAsk { int mi; const struct YieldAsk *up; } *asked;
-    for (const struct YieldAsk *a = asked; a; a = a->up)
-      if (a->mi == ymi) { infer_memo_recursion_cut(); return 0; }
-    struct YieldAsk me = { ymi, asked };
+    YieldAsk ask;
+    if (ymi < 0 || !yield_ask_enter(&ask, ymi, YA_NIL)) return 0;
     int few[64], *tails = few, null = 0;
     int sv_ybn = yield_block_tails_next; yield_block_tails_next = 1;
     int n = yield_block_tails_all(c, ymi, &tails, 64);
     yield_block_tails_next = sv_ybn;
     /* no literal block in sight (an escaping &blk called through the proc ABI):
        its value arrives boxed, so nothing unboxed carries a nil */
-    asked = &me;
     for (int i = 0; i < n && !null; i++) null = nullable_int_value(c, tails[i]);
-    asked = me.up;
+    yield_ask_leave(&ask);
     if (tails != few) free(tails);
     return null;
   }
@@ -64278,10 +64281,10 @@ static void an_phase_post_fixpoint(Compiler *c) {
 /* The yielding methods that can call themselves through other yielding
    methods (`a` calls `b`, `b` calls `a`, each on implicit self): spliced,
    each copy splices the next without end, as a call to itself does. One that
-   only hands its block on (`def a(&k) = b(&k)`) is spliced too, and is no
-   cand: the way may lead through it. Marked in the returned array (ns
-   entries, caller frees) from the calls the methods make on implicit or
-   explicit self. */
+   only hands its block on (`def a(&k) = b(&k)`, `def self.m(&b) = super`) is
+   spliced too, and is no cand: the way may lead through it. Marked in the
+   returned array (ns entries, caller frees) from the calls the methods make
+   on implicit or explicit self, and from their supers. */
 static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *cand) {
   const NodeTable *nt = c->nt;
   int ns = c->nscopes;
@@ -64291,6 +64294,16 @@ static unsigned char *an_yield_call_cycles(Compiler *c, const unsigned char *can
   typedef struct { int to, next; } Edge;
   Edge *e = NULL;
   int ne = 0, ce = 0;
+  static const NodeKind supers[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int k = 0; k < 2; k++) NT_FOREACH_KIND(nt, supers[k], id) {
+    int si = id < c->node_cap ? c->nscope[id] : -1;
+    if (si < 1 || si >= ns || c->scopes[si].class_id < 0 || !c->scopes[si].yields || !c->scopes[si].reachable) continue;
+    int to = cplan_super_target(c, id, &c->scopes[si], NULL);
+    if (to < 1 || to >= ns || !c->scopes[to].yields) continue;
+    SP_VEC_ENSURE(e, ce, ne + 1, 16);
+    e[ne] = (Edge){ to, ehead[si] };
+    ehead[si] = ne++;
+  }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     int si = id < c->node_cap ? c->nscope[id] : -1;
     if (si < 1 || si >= ns || !(cand[si] || c->scopes[si].yields)) continue;

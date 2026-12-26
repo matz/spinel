@@ -358,6 +358,7 @@ struct LoadRecord {
   ANameHash path_w_names; struct { unsigned const_ver; int count, ndropped; unsigned char built; } path_w_of;   /* lr_path_names_none: all constant-path write/target/dropped leaf names */
   int *sghist_head, *sghist_next; int sghist_ncls, sghist_nhist; unsigned long sghist_hgen;   /* per-class singleton history lists for elab_singleton_made */
   unsigned char *removes; int removes_ncls, removes_nhist; unsigned long removes_hgen;   /* elab_class_removes: 1 its instance side, 2 its class side */
+  char multi_name[32]; int multi_nhist, multi_ans; unsigned long multi_hgen;   /* cached elab_name_has_multi answer */
   struct LrSgMaker { int node, cls; unsigned char sure; } *sgm; int nsgm, csgm;   /* lr_sg_makers, with the modules a singleton chain may hold (any of them: sgchain_any) */
   unsigned char *sgchain; int sgchain_any; struct { int recorded, nclasses; unsigned ver; } sgm_of;
   /* elab_class_unsettled's answers from the record, the tables and the
@@ -16787,16 +16788,28 @@ int elab_name_has_undef(const Compiler *c, const char *name) {
   return anh_has(&r->undef_names, name);
 }
 int elab_name_has_multi(const Compiler *c, const char *name) {
-  const LoadRecord *r = c ? c->lrec : NULL;
+  LoadRecord *r = c ? c->lrec : NULL;
   if (!r || (!r->recorded && !r->walk) || !name) return 0;
-  int seen = 0;
-  for (int i = 0; i < r->nhist; i++) {
-    const LrHist *h = &r->hist[i];
-    if (h->b != 0 || !sp_streq(h->name, name)) continue;
-    if (h->n >= 2) return 1;
-    if (h->n > 0 && ++seen >= 2) return 1;
+  size_t len = strlen(name);
+  if (r->recorded && len < sizeof r->multi_name && r->multi_name[0] &&
+      r->multi_hgen == r->hgen && r->multi_nhist == r->nhist && sp_streq(r->multi_name, name))
+    return r->multi_ans;
+  int ans = 0;
+  if (r->walk || lr_defines(r, name) || r->names_any || r->names_def_any || r->defs_computed) {
+    int seen = 0;
+    for (int i = 0; i < r->nhist; i++) {
+      const LrHist *h = &r->hist[i];
+      if (h->b != 0 || !sp_streq(h->name, name)) continue;
+      if (h->n >= 2 || (h->n > 0 && ++seen >= 2)) { ans = 1; break; }
+    }
   }
-  return 0;
+  if (r->recorded && len < sizeof r->multi_name) {
+    memcpy(r->multi_name, name, len + 1);
+    r->multi_nhist = r->nhist;
+    r->multi_hgen = r->hgen;
+    r->multi_ans = ans;
+  }
+  return ans;
 }
 /* See analyze.h. lr_sg_chain_find's walk, with a mixin's undef stopping it as in CRuby. */
 int elab_cmethod_stops_at(Compiler *c, int cls, const char *name, LoadPoint p) {

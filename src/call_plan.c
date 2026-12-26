@@ -39207,6 +39207,43 @@ done:
   free(vs);
 }
 
+static void each_yield_scope_add(int **list, int *n, int *cap, int s) {
+  if (s < 0) return;
+  for (int i = 0; i < *n; i++) if ((*list)[i] == s) return;
+  if (*n == *cap) {
+    *cap = *cap ? *cap * 2 : 4;
+    *list = sp_xrealloc(*list, (size_t)*cap * sizeof **list);
+  }
+  (*list)[(*n)++] = s;
+}
+
+/* All reachable instance `#each` scopes for class `ci` (own defs, recorded
+   versions/aliases, and the final target) so collector yield-shape discovery
+   still sees earlier definitions even when version pinning is declined. */
+int cplan_each_yield_scopes(Compiler *c, int ci, int **out) {
+  int *list = NULL, n = 0, cap = 0;
+  *out = NULL;
+  if (ci < 0 || ci >= c->nclasses) return 0;
+  each_yield_scope_add(&list, &n, &cap, call_target(c, -1, ci, "each", CT_OWN | CT_SHARED, NULL));
+  for (int si = 0; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->class_id != ci || s->is_cmethod || !s->name) continue;
+    if (sp_streq(s->name, "each") || strncmp(s->name, "each#__cond", 11) == 0)
+      each_yield_scope_add(&list, &n, &cap, si);
+  }
+  ElabVersion *vs = NULL;
+  int nv = elab_own_versions(c, ci, 0, "each", &vs);
+  for (int i = 0; i < nv; i++) {
+    const LrDef *v = vs[i].v;
+    if (!v || v->kind == LR_UNDEF || v->kind == LR_REMOVE) continue;
+    int owner = -1;
+    each_yield_scope_add(&list, &n, &cap, ct_def_version(c, ci, "each", 0, v, &owner));
+  }
+  free(vs);
+  *out = list;
+  return n;
+}
+
 /* The helper runs after the caller has ruled out the native and missing
    arms. Bind each Ruby arm to its own body, including earlier definitions. */
 int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) {

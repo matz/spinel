@@ -4355,6 +4355,7 @@ typedef struct {
   struct { int scope, value; } *arms;
 } RangeEachVersions;
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out);
+int cplan_each_yield_scopes(Compiler *c, int ci, int **out);
 int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call);
 int cplan_range_each_source(Compiler *c, int mi);
 int cplan_range_each_deferred(Compiler *c, int id);

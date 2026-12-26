@@ -7479,8 +7479,15 @@ static void synth_enum_to_a(Compiler *c) {
     int ycount = -1, ymixed = 0;
     RangeEachVersions versions;
     cplan_range_each_versions(c, cls[k], &versions);
-    for (int v = 0; v < (versions.n ? versions.n : 1); v++) {
-      int esi = versions.n ? versions.arms[v].scope : call_target(c, -1, cls[k], "each", CT_OWN | CT_SHARED, NULL);
+    int *escopes = NULL, nescopes = 0;
+    if (versions.n) {
+      escopes = sp_xmalloc((size_t)versions.n * sizeof *escopes);
+      for (int v = 0; v < versions.n; v++) escopes[nescopes++] = versions.arms[v].scope;
+    } else {
+      nescopes = cplan_each_yield_scopes(c, cls[k], &escopes);
+    }
+    for (int v = 0; v < nescopes; v++) {
+      int esi = escopes[v];
       if (esi >= 0)
         NT_FOREACH_KIND(nt, NK_YieldNode, nid) {
           if (c->nscope[nid] != esi) continue;
@@ -7488,7 +7495,7 @@ static void synth_enum_to_a(Compiler *c) {
           int yn2 = 0;
           const int *yav = ya >= 0 ? nt_arr(nt, ya, "arguments", &yn2) : NULL;
           if (nt_argv_has_splat(nt, yav, yn2)) ysplat = 1;
-          if (versions.n && ymany && yn2 != yarity) ysplat = 1;
+          if ((versions.n || nescopes > 1) && ymany && yn2 != yarity) ysplat = 1;
           if (ycount >= 0 && yn2 != ycount) ymixed = 1;
           ycount = yn2;
           if (yn2 >= 2) ymany = 1; else yone = 1;
@@ -7512,7 +7519,7 @@ static void synth_enum_to_a(Compiler *c) {
           int cn2 = 0;
           const int *cav = ca2 >= 0 ? nt_arr(nt, ca2, "arguments", &cn2) : NULL;
           if (nt_argv_has_splat(nt, cav, cn2)) ysplat = 1;
-          if (versions.n && ymany && cn2 != yarity) ysplat = 1;
+          if ((versions.n || nescopes > 1) && ymany && cn2 != yarity) ysplat = 1;
           if (ycount >= 0 && cn2 != ycount) ymixed = 1;
           ycount = cn2;
           if (cn2 >= 2) ymany = 1; else yone = 1;
@@ -7520,6 +7527,7 @@ static void synth_enum_to_a(Compiler *c) {
         }
       }
     }
+    free(escopes);
     if (yarity > 8) yarity = 8;
     c->classes[cls[k]].enum_yield_arity = yarity;
     int packed = ysplat || (ymany && (yone || ymixed)) || (ymixed && yone) || mm_each;

@@ -88,3 +88,19 @@ class BaseAlias
   def each; yield :b2; end
 end
 p SubAlias.new.to_a, BaseAlias.new.to_a
+
+# yield-shape discovery stays packed across earlier each versions when pinning is declined
+class BaseYield
+  include Enumerable
+  def each; yield 1, 2; end
+end
+class SubYield < BaseYield
+  def each; yield 9; end
+end
+p BaseYield.new.to_a, SubYield.new.to_a
+if !ARGV.empty?
+  class BaseYield
+    def each; yield 3; end
+  end
+end
+p BaseYield.new.to_a

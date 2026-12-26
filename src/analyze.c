@@ -56332,17 +56332,51 @@ int desugar_own_methods_list_at(Compiler *c, LowerCtx *lc, int id) {
    the class it makes have run, so `P = Data.send(:define, :x)` left P
    undefined and its first use raised NameError. Retarget these here, as
    the later pass would. So is `TCPSocket.send(:open, h, p)`, which has to be
-   the call LW_SOCKET_OPEN reads (it runs again after this). */
+   the call LW_SOCKET_OPEN reads (it runs again after this). And a method list or a method_defined? on any receiver
+   (`K.public_send(:instance_methods)`, `x.send(:methods)`): the load record reads which of them the program holds, and
+   where each runs, from the calls themselves, so one retargeted after it answered as of the load's end. Not where the
+   program defines a method of the send's name, nor a send or __send__ of a list's it defines or names in a word that
+   may make it private, which only the send reaches (`class Object; private :methods; end`). */
+static int may_name_private(const NodeTable *nt, const char *mn) {
+  NT_FOREACH_KIND(nt, NK_CallNode, q) {
+    const char *w = nt_str(nt, q, "name");
+    if (!w || !(sp_streq(w, "private") || sp_streq(w, "protected") || sp_streq(w, "private_class_method") ||
+                sp_streq(w, "module_function") || sp_streq(w, "define_method") || sp_streq(w, "define_singleton_method") ||
+                sp_streq(w, "alias_method"))) continue;
+    int n, en;
+    const int *av = nt_call_args(nt, q, &n);
+    for (int i = 0; i < n; i++) {
+      const int *ev = nt_kind(nt, av[i]) == NK_ArrayNode ? nt_arr(nt, av[i], "elements", &en) : (en = 1, av + i);
+      for (int j = 0; j < en; j++) {
+        const char *lit = vis_arg_name(nt, ev[j]);
+        if (lit ? sp_streq(lit, mn) : nt_kind(nt, ev[j]) != NK_DefNode) return 1;
+      }
+    }
+  }
+  return 0;
+}
+static int send_method_list(const NodeTable *nt, int id, const char *mn) {
+  if (!is_method_list(mn) && !is_method_defined_query(mn)) return 0;
+  const char *sn = nt_str(nt, id, "name");
+  int pub = sp_streq(sn, "public_send");
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (sp_streq(dn, sn) || (!pub && sp_streq(dn, mn))) return 0;
+  }
+  return pub || !may_name_private(nt, mn);
+}
 int desugar_send_class_makers_left(Compiler *c, LowerCtx *lc, int id) {
   const NodeTable *ntm = c->nt;
   const char *nm = nt_str(ntm, id, "name");
   if (!nm || !(is_send_family(nm))) return 0;
   int rv = nt_ref(ntm, id, "receiver");
-  if (rv < 0 || nt_kind(ntm, rv) != NK_ConstantReadNode) return 0;
-  const char *rn = key_name(c, rv);
+  if (rv < 0) return 0;
+  const char *rn = nt_kind(ntm, rv) == NK_ConstantReadNode ? key_name(c, rv) : NULL;
   int sac; const int *sav = nt_call_args(ntm, id, &sac);
-  if (sac < 1 || sac - 1 > 64 || nt_kind(ntm, sav[0]) != NK_SymbolNode) return 0;
-  const char *mn = nt_str(ntm, sav[0], "value");
+  if (sac < 1 || sac - 1 > 64) return 0;
+  const char *mn = vis_arg_name(ntm, sav[0]);
+  if (mn && send_method_list(ntm, id, mn)) return 1;
+  if (nt_kind(ntm, sav[0]) != NK_SymbolNode) return 0;
   if (!rn || !mn) return 0;
   return (sp_streq(mn, "new") && (sp_streq(rn, "Struct") || sp_streq(rn, "Class"))) ||
          (sp_streq(mn, "define") && sp_streq(rn, "Data")) ||
@@ -56353,7 +56387,7 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *ntm = (NodeTable *)c->nt;
   if (!desugar_send_class_makers_left(c, lc, id)) return 0;
   int sac; const int *sav = nt_call_args(ntm, id, &sac);
-  const char *mn = nt_str(ntm, sav[0], "value");
+  const char *mn = vis_arg_name(ntm, sav[0]);
   int rest[64], nrest = sac - 1;
   for (int k = 0; k < nrest; k++) rest[k] = sav[k + 1];
   int na = nt_new_node(ntm, "ArgumentsNode");
@@ -56361,7 +56395,7 @@ int desugar_send_class_makers_at(Compiler *c, LowerCtx *lc, int id) {
   comp_grow_node_arrays(c);
   c->nscope[na] = c->nscope[id];
   nt_node_set_arr(ntm, na, "arguments", rest, nrest);
-  char mbuf[16]; snprintf(mbuf, sizeof mbuf, "%s", mn);
+  char mbuf[64]; snprintf(mbuf, sizeof mbuf, "%s", mn);
   nt_node_set_str(ntm, id, "name", mbuf);
   nt_node_set_ref(ntm, id, "arguments", nrest > 0 ? na : -1);
   return 1;

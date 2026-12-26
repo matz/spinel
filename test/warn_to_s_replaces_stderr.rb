@@ -1,22 +1,26 @@
-# warn renders its messages before it reads $stderr, so a to_s that replaces
-# it sends them all to the new stream
-require 'stringio'
-class Swap
-  def initialize(io) = @io = io
-  def to_s
-    $stderr = @io
-    "swap"
-  end
+# warn renders its message before it reads $stderr: a to_s that replaces the stream writes to the new one
+require "stringio"
+A = StringIO.new
+B = StringIO.new
+class M
+  def to_s = ($stderr = B; "swapped")
 end
-one = StringIO.new
-two = StringIO.new
-$stderr = one
-str = [+"x", +"y"].last
-warn(Swap.new(two), str)
-p one.string, two.string
-$stderr = one
-warn(str, Swap.new(two), category: :experimental)
-p one.string, two.string
-$stderr = one
-warn(str, Swap.new(two), category: [nil, 1][0])
-p one.string, two.string
+def swap = ($stderr = B; "called")
+def try(l)
+  A.truncate(0); A.rewind; B.truncate(0); B.rewind
+  $stderr = A
+  yield
+  $stderr = STDERR
+  p [l, A.string, B.string]
+end
+Warning[:deprecated] = true
+try("one") { warn(M.new) }
+try("argument") { warn(swap) }
+try("Array") { warn([M.new, "x"]) }
+try("interpolated") { warn("<#{M.new}>") }
+try("category") { warn(M.new, category: :deprecated) }
+try("uplevel") { warn(M.new, uplevel: 0) }
+try("two") { warn("x", M.new) }
+try("to the first") { warn("plain") }
+try("back") { $stderr = B; warn("plain") }
+try("empty") { warn([]) }

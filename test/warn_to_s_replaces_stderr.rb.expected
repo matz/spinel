@@ -1,6 +1,10 @@
-""
-"swap\ny\n"
-""
-"swap\ny\ny\nswap\n"
-""
-"swap\ny\ny\nswap\ny\nswap\n"
+["one", "", "swapped\n"]
+["argument", "", "called\n"]
+["Array", "", "swapped\nx\n"]
+["interpolated", "", "<swapped>\n"]
+["category", "", "swapped\n"]
+["uplevel", "", "test/warn_to_s_replaces_stderr.rb:22: warning: swapped\n"]
+["two", "", "x\nswapped\n"]
+["to the first", "plain\n", ""]
+["back", "", "plain\n"]
+["empty", "", ""]

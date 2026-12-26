@@ -57730,9 +57730,37 @@ static int send_decl_name(const char *mn) {
 static int send_decl_kernel_name(const char *nm) {
   return nm && (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__"));
 }
+/* How many places in the program may bind a method named nm: a def, an alias, or a define_method, alias_method,
+   define_singleton_method or attribute word that names it (one with a name it can't read counts for every name)? */
+static int send_decl_bindings(const NodeTable *nt, const char *nm) {
+  static const char *const binders[] = { "define_method", "alias_method", "define_singleton_method", "attr",
+    "attr_reader", "attr_writer", "attr_accessor", NULL };
+  int n = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), nm)) n++;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, al) {
+    int nn = nt_ref(nt, al, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v || sp_streq(v, nm)) n++;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    int b = 0;
+    for (int i = 0; cn && binders[i] && !b; i++) b = sp_streq(cn, binders[i]);
+    if (!b) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm)) { n++; break; }
+      if (!sp_streq(cn, "attr") && strncmp(cn, "attr_", 5) != 0) break;   /* (only the attribute words name more than one) */
+    }
+  }
+  return n;
+}
 /* May the method body n hand the call on to Kernel's send, or run a declaration itself? It may when it holds a
-   super, a call to any method the program defines (a helper that hands on), or a call that can reach a method by
-   name: a send-family call, method objects, to_proc, the eval and exec forms, declarations. */
+   super, a call to any method the program defines or aliases (a helper that hands on), or a call that can reach a
+   method by name: a send-family call, method objects, to_proc, the eval and exec forms, declarations. */
 static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
   static const char *const hand_on[] = {
     "send", "public_send", "__send__", "method", "public_method", "instance_method", "public_instance_method",
@@ -57747,8 +57775,7 @@ static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
     const char *cn = nt_str(nt, n, "name");
     if (!cn) return 1;
     for (int i = 0; hand_on[i]; i++) if (sp_streq(cn, hand_on[i])) return 1;
-    NT_FOREACH_KIND(nt, NK_DefNode, d)
-      if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), cn)) return 1;
+    if (send_decl_bindings(nt, cn)) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
@@ -57770,7 +57797,7 @@ static int send_decl_gives(const NodeTable *nt, int x, const char *nm, int at) {
   }
   if (k == NK_DefNode)
     return nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), nm) &&
-           !send_decl_may_hand_on(nt, nt_ref(nt, x, "body"), 0);
+           !send_decl_may_hand_on(nt, nt_ref(nt, x, "body"), 0) && !send_decl_may_hand_on(nt, nt_ref(nt, x, "parameters"), 0);
   return 0;   /* (an alias counts never: its target may be Kernel's send under another name) */
 }
 /* Does the call x define nm with a block that does not hand on (`Object.define_method(:send) { |*a| ... }`)? */
@@ -57780,7 +57807,7 @@ static int send_decl_define_method_gives(const NodeTable *nt, int x, const char 
   NodeKind ak = an == 1 ? nt_kind(nt, av[0]) : NK_NilNode;
   return bl >= 0 && nt_kind(nt, bl) == NK_BlockNode && (ak == NK_SymbolNode || ak == NK_StringNode) &&
          sp_streq(nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"), nm) &&
-         !send_decl_may_hand_on(nt, nt_ref(nt, bl, "body"), 0);
+         !send_decl_may_hand_on(nt, nt_ref(nt, bl, "body"), 0) && !send_decl_may_hand_on(nt, nt_ref(nt, bl, "parameters"), 0);
 }
 /* Is n the top-level constant cn (`::cn` too)? */
 static int send_decl_root_const(const NodeTable *nt, int n, const char *cn) {
@@ -57802,6 +57829,8 @@ static int send_decl_root_of(const NodeTable *nt, int n, int is_mod) {
 static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int is_mod) {
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 0; }
   NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) { (void)u; return 0; }   /* (a BEGIN body runs ahead of the text order) */
+  /* (one binding of nm only: a second one may replace it with a send that hands on, `def send(*a) = __send__(*a)`) */
+  if (send_decl_bindings(nt, nm) != 1) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
     if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;

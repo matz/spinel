@@ -22750,11 +22750,26 @@ static int call_in_class_new_block(const NodeTable *nt, int id) {
   }
   return 0;
 }
+/* Is call id in an instance method of a reopened builtin class whose
+   instances are no class or module (`class Array; def add_first(x) =
+   prepend(x); end`)? Its self is an Array or a String, whose own `prepend`
+   or `include?` the call is, and no mixin: Object, BasicObject, Module and
+   Class are left out, since their instance methods may run on a class. */
+static int call_in_builtin_instance_method(Compiler *c, int id) {
+  const Scope *s = comp_scope_of(c, id);
+  if (!s || s->is_cmethod || s->class_id < 0 || s->class_id >= c->nclasses) return 0;
+  const ClassInfo *ki = &c->classes[s->class_id];
+  if (!ki->name || comp_class_is_module(c, ki) || !is_builtin_reopen(ki->name)) return 0;
+  static const char *const may_be_module[] = { "Object", "BasicObject", "Module", "Class" };
+  for (size_t i = 0; i < sizeof may_be_module / sizeof may_be_module[0]; i++)
+    if (sp_streq(ki->name, may_be_module[i])) return 0;
+  return 1;
+}
 static int mixin_args_untracked(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   int pre = is_prepend_name(nt_str(c->nt, id, "name"));
-  if (call_in_class_new_block(c->nt, id)) return 0;
+  if (call_in_class_new_block(c->nt, id) || call_in_builtin_instance_method(c, id)) return 0;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(c->nt, av[i]);
     if (!nt_is_const_ref_kind(k)) {

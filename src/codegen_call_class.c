@@ -10144,8 +10144,9 @@ int emit_dedit_observer(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, in
    the check a call from outside makes where a visibility edit may have
    taken the method out of its reach (emit_dedit_site). */
 static void emit_dedit_runtime_vis(Buf *b) {
-  /* (the names that have a cell, dedit_settle's, in their order) */
-  buf_puts(b, "static const char *const sp_dedit_names[] = {");
+  /* (the names that have a cell, dedit_settle's, in their order; the count spelled out, as a --jobs split
+     declares the array `extern` in the parts that use it, where sp_dedit_cell_of's sizeof needs it complete) */
+  buf_printf(b, "static const char *const sp_dedit_names[%d] = {", g_de.nnames ? g_de.nnames : 1);
   for (int i = 0; i < g_de.nnames; i++) { buf_puts(b, i ? ", \"" : "\""); emit_c_escaped(b, g_de.names[i]); buf_puts(b, "\""); }
   if (!g_de.nnames) buf_puts(b, "\"\"");
   buf_puts(b, "};\n");

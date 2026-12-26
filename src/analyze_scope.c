@@ -12825,10 +12825,11 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        `Rt.peek` is a real call whoever also includes Rt, so the source is
        not copied AWAY, only copied FROM. */
     if (!src->is_module_function) src->is_transplanted_source = 1;
-    /* the includer's copy of a module_function is private, unless the
-       includer declares the name's visibility itself */
+    /* the includer's copy of a module_function has the visibility the
+       module leaves it (comp_modfn_inst_vis), unless the includer declares
+       the name's itself */
     else if (!class_declares_vis(&c->classes[ci], dst_name))
-      comp_method_vis_set(&c->classes[ci], dst_name, SP_VIS_PRIVATE);
+      comp_method_vis_set(&c->classes[ci], dst_name, comp_modfn_inst_vis(&c->classes[src->class_id], comp_scope_user_name(src)));
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the
@@ -15511,7 +15512,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
          (elab_version_met), and the tables hold one visibility per name. */
       if (cp >= 0 && !own_name)
         comp_cmethod_extend_vis_set(&c->classes[ci], src->name, src->is_module_function && ci != mod_id
-                                    ? SP_VIS_PRIVATE : comp_method_vis_in_chain(c, mod_id, src->name));
+                                    ? comp_modfn_inst_vis(&c->classes[mod_id], src->name) : comp_method_vis_in_chain(c, mod_id, src->name));
       if (own_name) {
         if (cp >= 0) { comp_scope_set_name(c, cp, sp_xstrdup(behind), 1); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
         comp_scope_set_name(c, own, own_name, 1);

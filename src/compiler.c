@@ -4799,6 +4799,12 @@ int comp_method_vis(ClassInfo *ci, const char *name) {
   return i >= 0 ? ci->vis_kinds[i] : SP_VIS_PUBLIC;
 }
 
+/* See compiler.h. */
+int comp_modfn_inst_vis(ClassInfo *mod, const char *name) {
+  int i = name ? vis_find(mod, name) : -1;
+  return i >= 0 ? mod->vis_kinds[i] : SP_VIS_PRIVATE;
+}
+
 int comp_method_vis_in_chain(Compiler *c, int class_id, const char *name) {
   if (g_method_table_check) mtab_read(c, MT_METHOD_VIS_IN_CHAIN, class_id, MTS_INST, name);
   return comp_method_vis_declared(c, class_id, name, NULL);

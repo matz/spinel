@@ -14572,13 +14572,13 @@ static int module_carries(Compiler *c, int m, const char *nm) {
 static int module_defines(Compiler *c, int m, const char *nm, int *vis) {
   int si = comp_method_in_class(c, m, nm);
   if (si >= 0 && c->scopes[si].origin_module_ci == 0) {
-    *vis = c->scopes[si].is_module_function || c->scopes[si].is_cmethod ? SP_VIS_PRIVATE : -1;
+    *vis = c->scopes[si].is_module_function ? comp_modfn_inst_vis(&c->classes[m], nm) : c->scopes[si].is_cmethod ? SP_VIS_PRIVATE : -1;
     return 1;
   }
   for (int k = 0; k < c->nscopes; k++) {
     Scope *s = &c->scopes[k];
     if (s->class_id == m && s->is_module_function && s->name && sp_streq(s->name, nm) &&
-        s->origin_module_ci == 0) { *vis = SP_VIS_PRIVATE; return 1; }
+        s->origin_module_ci == 0) { *vis = comp_modfn_inst_vis(&c->classes[m], nm); return 1; }
   }
   if (!module_carries(c, m, nm)) return 0;
   for (int k = 0; k < c->nclasses; k++)

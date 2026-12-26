@@ -3080,6 +3080,18 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     int tr = ++g_tmp, tk = ++g_tmp, big = bpow && r.big;
     buf_printf(b, "%s = ({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", lval, tr, captured, tr);
     if (big) { buf_printf(b, "sp_Bigint *_t%d = ", tk); emit_expr(c, v, b); buf_printf(b, "; SP_GC_ROOT(_t%d)", tk); }
+    /* (one whose conversion can raise is held as it is, and converted after the receiver's nil test) */
+    else if (r.kind == RK_BOXED || (oint_kind(vt) && nullable_int_value(c, v))) {
+      int th = ++g_tmp, opt = r.kind != RK_BOXED, mark = g_argov.n;
+      buf_printf(b, "__auto_type _t%d = ", th);
+      if (opt) emit_oint_expr(c, v, vt, b); else emit_expr(c, v, b);
+      if (!opt) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", th);
+      buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); int64_t _t%d = (int64_t)(", tr, op, tk);
+      view_bind_temp_form(v, th, opt);
+      emit_int_expr(c, v, b);
+      view_unbind(mark);
+      buf_puts(b, ")");
+    }
     else { buf_printf(b, "int64_t _t%d = (int64_t)(", tk); emit_int_expr(c, v, b); buf_puts(b, ")"); }
     buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", tr, op);
     if (big && rnil) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", tk);

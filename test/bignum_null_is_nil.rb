@@ -25,6 +25,9 @@ end
   try("**=") { y = pick(n); y **= 2; y }
   try("<<=") { y = pick(n); y <<= 2; y }
   try(">>=") { y = pick(n); y >>= 2; y }
+  # Both nil: the receiver's error.
+  try("**= nil") { y = pick(n); e = n == 2 ? 3 : nil; y **= e; y }
+  try("<<= nil") { y = pick(n); e = n == 2 ? 3 : nil; y <<= e; y }
   try("a += y") { y = pick(n); a = 2**80; a += y; a }
   try("a &= y") { y = pick(n); a = 2**80; a &= y; a }
   try("f += y") { y = pick(n); a = 1.5; a += y; a }

@@ -23424,16 +23424,41 @@ int an_range_size_args(NodeTable *nt, int recv) {
   return ast_args(nt, &callback, 1);
 }
 
+/* ...and each_slice(n)'s and each_cons(n)'s, the windows counted from the receiver's size, as CRuby counts them:
+   `(size + n - 1) / n` and `[size - n + 1, 0].max` (an endless Range's Infinity stays Infinity) */
+static int an_range_window_size_args(NodeTable *nt, int recv, int count, int cons) {
+  int size = ast_call(nt, recv, "size", -1), v;
+  if (cons) {
+    int one = ast_int(nt, 1);
+    int w = ast_call_args(nt, ast_call_args(nt, size, "-", &count, 1), "+", &one, 1);
+    int pair[2] = { w, ast_int(nt, 0) };
+    v = ast_call_args(nt, ast_array(nt, pair, 2), "max", NULL, 0);
+  }
+  else {
+    int one = ast_int(nt, 1), n2 = nt_clone_subtree(nt, count);
+    int less = ast_call_args(nt, count, "-", &one, 1);
+    v = ast_call_args(nt, ast_call_args(nt, size, "+", &less, 1), "/", &n2, 1);
+  }
+  int block = nt_new_node(nt, "BlockNode");
+  nt_node_set_ref(nt, block, "body", ast_stmts(nt, &v, 1));
+  int callback = ast_builtin_lambda(nt, block);
+  return ast_args(nt, &callback, 1);
+}
 /* An Enumerator saves its arguments at creation and starts its walk
    with the live iterator when the generator runs. */
 static int ene_range_resume(Compiler *c, int id, int recv, const int *args, int ac,
-                            const char *yielder, RangeEachPlan live) {
+                            const char *yielder, RangeEachPlan live, int boxed) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* The pair-producing iterators pass the index or memo separately.
      A slice or group is a single value even when it is an Array. */
   int n = enum_pair_source_call(nt, id) ? 2 : 1;
   const char *method = nt_str(nt, id, "name");
   int source = nt_clone_subtree(nt, recv);
+  /* (a boxed value the arm's test found an Integer Range: read as one, so the walk is a Range local's) */
+  if (boxed) {
+    source = ast_call_args(nt, -1, "__range_of", &source, 1);
+    nt_mark_builtin_call(nt, source);
+  }
   if (live == RANGE_EACH_RUBY)
     source = ast_call_args(nt, source, "__to_range_walk#each", NULL, 0);
   /* The generator yields the walk's inputs and takes its answers from
@@ -23606,7 +23631,7 @@ int desugar_enum_no_each_call(Compiler *c) {
                an_range_uses_each(c, id, nm) && an_reopen_owner(c, id, CORE_RANGE) < 0 &&
                !cplan_has_method_missing(c, id, range_cls, 0)) {
         resume = cplan_range_each_guards(c, id, 1, &native, &live);
-        if (resume >= 0 || native >= 0) { q[nq++] = (EneArm){ range_cls, 1 }; range_arm = 1; deferred = 1; }
+        if (resume >= 0 || native >= 0) { q[nq++] = (EneArm){ range_cls, 2 }; range_arm = 1; deferred = 1; }
       }
       if (nq == 0) continue;
       }
@@ -23790,9 +23815,9 @@ int desugar_enum_no_each_call(Compiler *c) {
       char yn[160];
       snprintf(yn, sizeof yn, "__ene_y_%s", comp_node_tag(c, id));
       if (deferred) {
-        int walk = ene_range_resume(c, id, r, cargs, ac, yn, live);
+        int walk = ene_range_resume(c, id, r, cargs, ac, yn, live, range_arm);
         if (native >= 0) {
-          int builtin = ene_range_resume(c, id, r, cargs, ac, yn, RANGE_EACH_NATIVE);
+          int builtin = ene_range_resume(c, id, r, cargs, ac, yn, RANGE_EACH_NATIVE, range_arm);
           walk = disp_choose(nt, native, builtin, walk);
         }
         each = resume >= 0 ? disp_choose(nt, resume, each, walk) : walk;
@@ -23810,6 +23835,8 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_str(nt, ek, "name", "Enumerator");
       int size_arg = -1;
       if ((range || range_arm) && is_map_alias(nm)) size_arg = an_range_size_args(nt, ast_lvar_read(nt, tn));
+      else if ((range || range_arm) && deferred && ac == 1 && is_each_window(nm))
+        size_arg = an_range_window_size_args(nt, ast_lvar_read(nt, tn), nt_clone_subtree(nt, cargs[0]), nm[5] == 'c');
       each = ast_call(nt, ek, "new", size_arg);
       nt_node_set_ref(nt, each, "block", eblk);
       /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a
@@ -23846,7 +23873,9 @@ int desugar_enum_no_each_call(Compiler *c) {
       for (int g = 0; g < nq; g++) {
         int rd = ast_lvar_read(nt, tn); nt_node_set_int(nt, rd, "depth", 0);
         int kc = sus_class_const(c, q[g].cls);
-        int t = ast_call_args(nt, rd, q[g].exact ? "instance_of?" : "is_a?", &kc, 1);
+        /* (exact 2: an Integer Range's value, __int_range_p, which the walk reads as a Range, ene_range_resume) */
+        int t = q[g].exact == 2 ? ast_call_args(nt, -1, "__int_range_p", &rd, 1)
+                                : ast_call_args(nt, rd, q[g].exact ? "instance_of?" : "is_a?", &kc, 1);
         nt_mark_builtin_call(nt, t);
         if (guard < 0) { guard = t; continue; }
         int or = nt_new_node(nt, "OrNode");

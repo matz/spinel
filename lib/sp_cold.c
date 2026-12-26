@@ -31,6 +31,7 @@
 #include <spawn.h>
 #endif
 #include <fnmatch.h>
+#include <sys/ioctl.h>   /* IO#ioctl, and FIONREAD for the FIFO open */
 #include <sys/stat.h>
 #include <sys/types.h>
 #if defined(__linux__)
@@ -50,9 +51,6 @@
 #include "sp_format.h" /* sp_float_to_rational for sp_float_denominator/numerator */
 #include <sys/select.h>  /* IO.select and the IO#wait_* readiness family */
 #include <poll.h>        /* POLLIN/POLLOUT for the scheduler park behind them */
-#if defined(__NetBSD__)
-#include <sys/ioctl.h>   /* FIONREAD for the FIFO open */
-#endif
 #include <sys/socket.h> /* SOCK_STREAM / SOCK_DGRAM for Addrinfo */
 
 /* lib/sp_gc.c. Declared here rather than in sp_gc.h: that header is included
@@ -4392,6 +4390,57 @@ sp_RbVal sp_File_flock(sp_File *f, sp_int op) {
   /* a LOCK_NB request on a held lock answers false, as CRuby's does */
   if ((op & LOCK_NB) && (errno == EWOULDBLOCK || errno == EAGAIN)) return sp_box_bool(0);
   sp_file_raise_errno("rb_file_flock", f->path);
+}
+/* The length CRuby takes for a request: the one that the request encodes. The old requests of Linux (TIOCGWINSZ is
+   0x5413) encode none, and a driver may write more than it says, so 256 is the least there. */
+size_t sp_io_ioctl_len(sp_int req) {
+#if defined(IOCPARM_LEN)
+  return IOCPARM_LEN((unsigned long)req);
+#elif defined(_IOC_SIZE)
+  size_t n = ((unsigned long)req & 0xffff0000UL) ? _IOC_SIZE((unsigned int)req) : 0;
+  return n < 256 ? 256 : n;
+#else
+  (void)req;
+  return 256;
+#endif
+}
+/* the request as the kernel compares it: Linux takes its low 32 bits */
+#if defined(__linux__)
+typedef unsigned int sp_ioctl_req;
+#else
+typedef unsigned long sp_ioctl_req;
+#endif
+/* IO#ioctl's call; -1 with errno for a failed one */
+int sp_io_ioctl(sp_File *f, sp_int req, sp_int n, char *buf) {
+  SP_GC_ROOT(f);
+  SP_IO_OPEN(f);
+#if defined(FIONBIO) && defined(F_GETFL) && !defined(_WIN32) && !defined(__wasi__)
+  /* FIONBIO sets the flag that F_SETFL sets, with what the handles keep about it */
+  if (buf && (sp_ioctl_req)req == (sp_ioctl_req)FIONBIO) {
+    int on;
+    memcpy(&on, buf, sizeof on);
+    sp_io_set_nonblock(f, on);
+    return 0;
+  }
+#endif
+#if defined(_WIN32)
+  /* lib/win32's ioctl reads or writes at the argument of these, where a kernel checks the address */
+  if (!buf && ((sp_ioctl_req)req == (sp_ioctl_req)FIONREAD || (sp_ioctl_req)req == (sp_ioctl_req)FIONBIO ||
+               (sp_ioctl_req)req == (sp_ioctl_req)TIOCGWINSZ)) {
+    errno = EFAULT;
+    return -1;
+  }
+#endif
+  int fd = sp_io_fd_use(f);
+  /* a request may wait (TIOCDRAIN), so a GC goes on without this thread, as in flock */
+  int others = sp_sched_other_threads_live();
+  if (others) sp_native_enter();
+  int r = buf ? ioctl(fd, (unsigned long)req, buf) : ioctl(fd, (unsigned long)req, (long)n);
+  int e = errno;
+  if (others) sp_native_leave();
+  sp_io_fd_unuse(f);
+  errno = e;
+  return r;
 }
 sp_int sp_File_fsync(sp_File *f) {
   SP_IO_OPEN(f);

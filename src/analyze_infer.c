@@ -6875,6 +6875,7 @@ static int infer_poly_numeric_conc_fallback(Compiler *c, int id, const NodeTable
     { "isatty",              0, APR_AC_ANY, 0, TY_BOOL },
     { "sync",                0, APR_AC_ANY, 0, TY_BOOL },
     { "timeout",             0, 0,          APR_DIRECT, TY_POLY },
+    { "ioctl",               0, APR_AC_ANY, 0, TY_INT },
     { NULL, 0, 0, 0, TY_UNKNOWN }
   };
   static AnPolyRuleTable conc_tbl = { .rules = AN_POLY_CONC_RULES };

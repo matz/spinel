@@ -747,6 +747,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_IO_SELECT] = emit_op_io_select,
   [BOPE_IO_COPY_STREAM] = emit_op_io_copy_stream,
   [BOPE_IO_SYSOPEN] = emit_op_io_sysopen,
+  [BOPE_IO_IOCTL_LIST] = emit_op_io_ioctl_list,
   [BOPE_IO_SET_WINSIZE] = emit_op_io_set_winsize,
   [BOPE_CLASS_NEW] = emit_op_class_new,
 };

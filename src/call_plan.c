@@ -9964,10 +9964,14 @@ static int sg_accessor_shadowed(Compiler *c, int id, int ci, const char *name) {
   }
   return 0;
 }
-/* Does ci or any ancestor have a class-side `undef_method` / `remove_method`? */
+/* Does ci or any ancestor have a class-side `undef_method` / `remove_method`, or extend a module that takes an
+   instance method away (its own, or one of a module it mixes in)? */
 static int class_chain_has_cm_rm_undef(Compiler *c, int ci) {
   for (int k = ci, g = 0; k >= 0 && k < c->nclasses && g < 256; k = c->classes[k].parent, g++) {
     if (c->classes[k].has_cm_undef_remove) return 1;
+    for (int e = 0; e < c->classes[k].nextended_mods; e++)
+      for (int j = 0; j < c->nclasses; j++)
+        if (c->classes[j].has_im_undef_remove && comp_mixes_in(c, c->classes[k].extended_mods[e], j, 1)) return 1;
     if (k == c->classes[k].parent) break;
   }
   return 0;
@@ -12010,6 +12014,11 @@ static void class_value_class_arm(Compiler *c, int id, int k, const char *qm, in
            (priv_bi && (pk = cplan_presence(c, id, k, CT_CMETHOD, qm, &pr)) == PR_ABSENT &&
             !cplan_undefined(c, k, CT_CMETHOD, qm)))
     presence_arm(c, out, k, NULL, !mask || pk == PR_ABSENT || !pr.table || class_value_vis_counts(c, id, k, qm, &pr, mask) ? PRA_YES : PRA_NO);
+  /* (a method the table holds that the record has gone where the reader runs, an extended module's remove: a no
+     of the class's, which the run time's lists would not give) */
+  else if (cplan_sg_cm_absent_at(c, id, k, qm, 0) && (cplan_table_presence(c, k, CT_CMETHOD, qm, &pr), pr.table) &&
+           !cplan_class_builtin_responds(c, k, qm))
+    presence_arm(c, out, k, NULL, PRA_NO);
   else return;
   *any |= !uni;   /* (a class's no is an answer too: its method is closed to the reader there) */
   /* (and a class of the program that answers Class's surface, new or name,
@@ -37461,6 +37470,8 @@ static int cplan_respond_to_has_cells(Compiler *c, int id, TyKind rt, const char
   cplan_presence_list_free(&l);
   if (is_obj) return 1;
   CplanCells cs;
+  /* (not where the record has the method gone at the call, whichever mixin ran: an extended module's remove) */
+  if (ci >= 0 && cplan_sg_cm_absent_at(c, id, ci, qm, 0)) return 0;
   return ci >= 0 && cplan_cmethod_presence(c, id, ci, qm, all ? 7 : 1, 0, &cs) && cplan_cells_testable(c, &cs);
 }
 

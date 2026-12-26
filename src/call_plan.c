@@ -18170,6 +18170,22 @@ static void capture_root_visibility(Compiler *c, int id, const char *sym, CplanC
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym) {
   CplanCaptureGuard g = { .root_vis = -1 };
   capture_root_visibility(c, id, sym, &g);
+  /* (a class whose method of the name the run may not have made where the capture runs: its cells answer, as a
+     respond_to? of the name on the boxed value reads them, cplan_presence_list's PRL_BOXED) */
+  const char *mk = nt_str(c->nt, id, "name");
+  int mask = mk && sp_streq(mk, "public_method") ? core_bit_of_vis(SP_VIS_PUBLIC) : 7, ccap = 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    CplanPresence pr;
+    CplanCells cs;
+    if (presence_at(c, id, k, CT_REACH, sym, &pr) != PR_CELLS || !cplan_presence_cells(c, id, k, CT_REACH, sym, mask, &cs)) continue;
+    if (g.ncells == ccap) {
+      ccap = ccap ? 2 * ccap : 4;
+      g.cell_cls = sp_xrealloc(g.cell_cls, sizeof *g.cell_cls * (size_t)ccap);
+      g.cells = sp_xrealloc(g.cells, sizeof *g.cells * (size_t)ccap);
+    }
+    g.cell_cls[g.ncells] = k;
+    g.cells[g.ncells++] = cs;
+  }
   g.class_value = !builtin_object_method_known(sym) && !object_instance_method_name(sym) &&
                   !class_object_private_method(sym, 0) && !class_object_private_method(sym, 1) &&
                   !cls_side_program_answers(c, id, sym, CT_CAPTURE) &&

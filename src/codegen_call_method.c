@@ -4795,8 +4795,17 @@ static void emit_capture_miss(Compiler *c, int id, CplanCaptureGuard g, const ch
      class method of the name, of any visibility, answers for it (the
      respond_to?(sym, true) a class value takes) */
   int cv = g.class_value;
-  if (!g.n && !g.builtin && !cv) return;
+  if (!g.n && !g.builtin && !cv && !g.ncells) return;
   buf_puts(b, "if (");
+  /* (a class whose method of the name has cells: none where the run has made no version of it yet) */
+  for (int i = 0; i < g.ncells; i++) {
+    buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == %d && !(", tv, tv, g.cell_cls[i]);
+    emit_cells_answer(c, &g.cells[i], b);
+    buf_puts(b, ")) || ");
+  }
+  free(g.cell_cls);
+  free(g.cells);
+  if (!g.n && !g.builtin && !cv) buf_puts(b, "0");
   if (cv) {
     CplanPresList l;
     cplan_class_value_presence_mask(c, id, sym, 7, &l);

@@ -1,0 +1,33 @@
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to drop negative size
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to take negative size
+ArgumentError: attempt to drop negative size
+ArgumentError: attempt to take negative size
+[]
+[]
+[1, 3]
+[[1, 0], [2, 1]]
+[[1, 0], [2, 1]]
+TypeError: no implicit conversion of String into Integer
+[[1, -3], [2, -2]]
+[0, 2, 6]
+lo
+hi
+"attempt to take negative size"
+lo
+"attempt to take negative size"
+lo
+hi
+"attempt to drop negative size"
+enum
+"attempt to take negative size"
+arr
+"attempt to drop negative size"
+lo
+hi
+n
+[2, 4]

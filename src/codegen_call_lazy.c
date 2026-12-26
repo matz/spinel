@@ -535,6 +535,32 @@ static Buf lazy_count_buf(Compiler *c, int node) {
   emit_int_expr(c, node, &b);
   return b;
 }
+/* take(n), drop(n) and first(n) raise CRuby's ArgumentError for a negative
+   count, whatever the stages ahead of them are: `lazy.take(-1)` */
+static void lazy_count_sign_check(int t, const char *verb) {
+  emit_indent(g_pre, g_indent);
+  buf_printf(g_pre, "if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to %s negative size\");\n", t, verb);
+}
+/* with_index's offset: an Integer is the first index, and nil is 0. CRuby
+   pairs the first element with any other offset as it is (2.7, then 3, 4)
+   once the offset converts as NUM2LONG does: that keeps no sp_int, so it
+   raises NotImplementedError after the conversion (which raises CRuby's
+   TypeError or RangeError for an offset that does not convert). */
+static Buf lazy_offset_buf(Compiler *c, int node) {
+  TyKind t = repr_as_ty(c, node);
+  if (t == TY_INT) return expr_buf(c, node);
+  if (t == TY_FLOAT) unsupported(c, node, "a lazy with_index offset that is a Float (CRuby pairs the first element with it as it is)");
+  Buf vb = {0}, b = {0};
+  emit_boxed(c, node, &vb);
+  /* (a Bignum is an Integer: its conversion gives the value, or CRuby's RangeError) */
+  buf_printf(&b, "({ sp_RbVal _wo = %s; _wo.tag == SP_TAG_NIL ? (sp_int)0 : _wo.tag == SP_TAG_INT ? _wo.v.i : "
+                 "_wo.tag == SP_TAG_BIGINT ? sp_poly_arg_int_chk(_wo) : "
+                 "((void)sp_poly_arg_int_chk(_wo), sp_raise_cls(\"NotImplementedError\", "
+                 "\"a lazy with_index offset that is not an Integer or nil\"), (sp_int)0); })",
+             vb.p ? vb.p : "sp_box_nil()");
+  free(vb.p);
+  return b;
+}
 /* (int-range | int-array).lazy.<map/select/reject/filter/take_while...>
    .{first(n) | take(n) | to_a | force}: fuse the whole lazy chain into one int
    loop collecting into an sp_IntArray, short-circuiting at the terminal count.
@@ -566,7 +592,7 @@ typedef struct {
   int lazy_src;
   int src_is_range, src_is_intarr, src_is_enum, src_is_poly, src_is_srange, src_is_arr;
   int excl, endless, right, left_n, src_range_literal, trange;
-  int tres, tn, thi, tsrc, tloop, tv, tenum, tenum_fib;
+  int tres, tn, tlo, thi, tsrc, tesrc, tloop, tv, tenum, tenum_fib;
   char vbuf[24];
   char cbuf[64];
   char source_pair[24];
@@ -752,8 +778,52 @@ static int lazy_pipe_classify_src(LazyPipeCtx *P) {
   return 1;
 }
 
+/* Read the source ahead of the stages, as Ruby does: its expressions run
+   before any count is read or checked. A literal range reads its start,
+   then its end. An Enumerator source is made here; its walk starts at the
+   loop head. */
+static void lazy_pipe_emit_src_reads(LazyPipeCtx *P) {
+  Compiler *c = P->c;
+  if (P->src_is_range && P->src_range_literal) {
+    Buf lb = {0}; emit_int_expr(c, P->left_n, &lb);
+    P->tlo = ++g_tmp; emit_indent(g_pre, g_indent);
+    buf_printf(g_pre, "sp_int _t%d = %s;\n", P->tlo, lb.p ? lb.p : "0"); free(lb.p);
+  }
+  if (P->src_is_range && !P->endless) {
+    P->thi = ++g_tmp; emit_indent(g_pre, g_indent);
+    if (P->src_range_literal) {
+      Buf hb = {0}; emit_int_expr(c, P->right, &hb);
+      buf_printf(g_pre, "sp_int _t%d = %s;\n", P->thi, hb.p ? hb.p : "0"); free(hb.p);
+    }
+    else buf_printf(g_pre, "sp_int _t%d = _t%d.last;\n", P->thi, P->trange);
+  }
+  if (P->src_is_intarr) {
+    Buf sb = expr_buf(c, P->lazy_src);
+    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
+    emit_root_ptr(g_pre, "sp_IntArray", P->tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
+  }
+  if (P->src_is_arr) {
+    /* snapshot the source's elements boxed (shared element walker) */
+    Buf sb = {0};
+    emit_boxed(c, P->lazy_src, &sb);
+    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
+    emit_root_ptrf(g_pre, "sp_PolyArray", P->tsrc, "\n", "sp_enum_items_from(%s)", sb.p ? sb.p : "0"); free(sb.p);
+  }
+  if (!P->src_is_range && !P->src_is_intarr && !P->src_is_arr) {
+    Buf sb = expr_buf(c, P->lazy_src);
+    P->tesrc = ++g_tmp; emit_indent(g_pre, g_indent);
+    if (P->src_is_srange)
+      emit_root_ptrf(g_pre, "sp_Enumerator", P->tesrc, "\n", "sp_poly_lazy_src(sp_box_srange(%s))", sb.p ? sb.p : "(sp_StrRange){0}");
+    else if (P->src_is_poly)
+      emit_root_ptrf(g_pre, "sp_Enumerator", P->tesrc, "\n", "sp_poly_lazy_src(%s)", sb.p ? sb.p : "sp_box_nil()");
+    else
+      emit_root_ptr(g_pre, "sp_Enumerator", P->tesrc, sb.p ? sb.p : "0", "\n");
+    free(sb.p);
+  }
+}
+
 /* Emit prelude temporaries: result PolyArray, per-stage counters/sets/zip
-   walks, terminal count limit, range high bound, and array source snapshot. */
+   walks and the terminal count limit, then check the counts' signs. */
 static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
                                        const CgSelfState *ie_in, const CgSelfState *ie_out, int *ie_mv) {
   Compiler *c = P->c;
@@ -802,7 +872,7 @@ static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
     }
     else if (op->kind == OP_WITHINDEX) {
       op->cnt = ++g_tmp; emit_indent(g_pre, g_indent);
-      Buf ob = op->arg >= 0 ? lazy_count_buf(c, op->arg) : (Buf){0};
+      Buf ob = op->arg >= 0 ? lazy_offset_buf(c, op->arg) : (Buf){0};
       buf_printf(g_pre, "sp_int _t%d = %s;\n", op->cnt, ob.p ? ob.p : "0");
       free(ob.p);
     }
@@ -828,26 +898,11 @@ static void lazy_pipe_emit_stage_inits(LazyPipeCtx *P, int ie_cnt, int ie_sw,
     }
     else buf_printf(g_pre, "sp_int _t%d = 1;\n", P->tn);   /* bare first */
   }
-  if (P->src_is_range && !P->endless) {
-    P->thi = ++g_tmp; emit_indent(g_pre, g_indent);
-    if (P->src_range_literal) {
-      Buf hb = {0}; emit_int_expr(c, P->right, &hb);
-      buf_printf(g_pre, "sp_int _t%d = %s;\n", P->thi, hb.p ? hb.p : "0"); free(hb.p);
-    }
-    else buf_printf(g_pre, "sp_int _t%d = _t%d.last;\n", P->thi, P->trange);
-  }
-  if (P->src_is_intarr) {
-    Buf sb = expr_buf(c, P->lazy_src);
-    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    emit_root_ptr(g_pre, "sp_IntArray", P->tsrc, sb.p ? sb.p : "0", "\n"); free(sb.p);
-  }
-  if (P->src_is_arr) {
-    /* snapshot the source's elements boxed (shared element walker) */
-    Buf sb = {0};
-    emit_boxed(c, P->lazy_src, &sb);
-    P->tsrc = ++g_tmp; emit_indent(g_pre, g_indent);
-    emit_root_ptrf(g_pre, "sp_PolyArray", P->tsrc, "\n", "sp_enum_items_from(%s)", sb.p ? sb.p : "0"); free(sb.p);
-  }
+  /* the checks run in the chain's order: ops runs from the terminal back */
+  for (int oi = P->nops - 1; oi >= 0; oi--)
+    if (P->ops[oi].kind == OP_TAKE || P->ops[oi].kind == OP_DROP)
+      lazy_count_sign_check(P->ops[oi].lim, P->ops[oi].kind == OP_TAKE ? "take" : "drop");
+  if (P->count_node >= 0) lazy_count_sign_check(P->tn, "take");
 }
 
 /* Emit the source loop header, item binding into _t<P->tv>, and (for
@@ -858,7 +913,7 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
   Buf lo_b = {0};
   /* the bounds are C ints: a poly endpoint (a lazy block param) unboxes (#3583) */
   if (P->src_is_range) {
-    if (P->src_range_literal) emit_int_expr(c, P->left_n, &lo_b);
+    if (P->src_range_literal) buf_printf(&lo_b, "_t%d", P->tlo);
     else buf_printf(&lo_b, "_t%d.first", P->trange);
   }
   P->cbuf[0] = 0;
@@ -913,17 +968,8 @@ static const char *lazy_pipe_emit_loop_head(LazyPipeCtx *P) {
     /* Enumerator source: drive a fresh run one value at a time -- a generator
        via its fiber, a materialized enumerator via a local cursor -- so an
        infinite generator streams through first(n) without materializing. */
-    int te = ++g_tmp, tf = ++g_tmp, tidx = ++g_tmp;
+    int te = P->tesrc, tf = ++g_tmp, tidx = ++g_tmp;
     P->tenum = te; P->tenum_fib = tf;
-    Buf sb = expr_buf(c, P->lazy_src);
-    emit_indent(g_pre, g_indent);
-    if (P->src_is_srange)
-      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(sp_box_srange(%s))", sb.p ? sb.p : "(sp_StrRange){0}");
-    else if (P->src_is_poly)
-      emit_root_ptrf(g_pre, "sp_Enumerator", te, "\n", "sp_poly_lazy_src(%s)", sb.p ? sb.p : "sp_box_nil()");
-    else
-      emit_root_ptr(g_pre, "sp_Enumerator", te, sb.p ? sb.p : "0", "\n");
-    free(sb.p);
     /* the walk starts here, where an Enumerator over a
        String handle lays its items out from the String; the walk reads a
        copy holding them, which a walk nested in it leaves as it is
@@ -1239,7 +1285,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
     .tname = nt_str(nt, id, "name"),
     .count_node = -1, .lazy_src = -1,
     .right = -1, .left_n = -1, .trange = -1,
-    .tn = -1, .thi = -1, .tsrc = -1,
+    .tn = -1, .tlo = -1, .thi = -1, .tsrc = -1, .tesrc = -1,
   };
   P.is_first = is_lazy_first(P.tname);
   P.is_toa = is_lazy_force(P.tname);
@@ -1267,6 +1313,7 @@ static int emit_lazy_pipeline_expr_1(Compiler *c, int id, Buf *b) {
   if (!lazy_pipe_collect_ops(&P, recv)) return 0;
   lazy_pipe_bind_hoisted_src(&P);
   if (!lazy_pipe_classify_src(&P)) return 0;
+  lazy_pipe_emit_src_reads(&P);
   lazy_pipe_emit_stage_inits(&P, ie_cnt, ie_sw, &ie_in, &ie_out, &ie_mv);
 
   const char *pair = lazy_pipe_emit_loop_head(&P);

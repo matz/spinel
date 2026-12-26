@@ -1355,6 +1355,9 @@ typedef struct {
                           1 also marks a builtin Comparable superclass. */
   int cmp_prepended;    /* 1: direct prepend Comparable; 2: a prepended module
                           reaches it, behind that module's own methods. */
+  int cmp_unplaced;     /* the includes do not tell where Comparable stands for a call: it came by an include or
+                          prepend a call may run ahead of (a reopening's, or a module's that has it so), or from a
+                          builtin superclass, whose reopening's methods come first */
   int cmp_extended;     /* Comparable is on its singleton chain: `extend
                           Comparable` in a body, `include Comparable` in its
                           `class << self`, `K.extend(Comparable)` */
@@ -2210,6 +2213,9 @@ typedef struct {
      poly_ivar_set_reaches), built on first use and freed with the compiler */
   struct PivsFacts *pivs;
   unsigned mixin_gen;   /* bumped when a class records an include or a prepend */
+  signed char *cmp_reach;   /* by class, whether its own includes bring Comparable: -1 not asked (mixin_reaches) */
+  int cmp_reach_n;          /* its length, the classes there were */
+  unsigned cmp_reach_gen;   /* and the mixin_gen it was filled at */
   struct BuiltinGiven *builtin_given; /* the names the program gives to builtin scopes (analyze_util.c) */
   /* an ivar of a builtin value can be written (desugar_builtin_ivars): a
      reflective read, list or copy of an Array, a Hash or a Random asks the
@@ -3725,6 +3731,17 @@ int        comp_is_own_reader(ClassInfo *ci, const char *name);
 /* id: the call whose name is asked of cid (-1: none) */
 int        comp_enum_answers_first(Compiler *c, int id, int cid, const char *name);
 int        comp_comparable_answers_first(Compiler *c, int id, int cid, const char *name);
+/* Is `name` one of Comparable's methods that class cid's lookup finds in Comparable ahead of the program's method
+   (`Kid < Base`, Kid includes Comparable, Base defines `<`)? By the include order alone, with no question of
+   call_target, which asks it. 0 where a method of the class or of a module it includes later comes first, where the
+   includes do not tell (cmp_unplaced), where every class has Comparable (Object includes it), where the class closes
+   the name itself (`private :clamp`), and for a receiverless call, whose Comparable method (`clamp(a, b)` in the
+   class's own method) no route of the compiler answers. */
+int        comp_comparable_precedes(Compiler *c, int id, int cid, const char *name);
+/* Does class cid, or one between it and the class that brings Comparable, close Comparable's method `name`? 0: no, or
+   by a word that a call may run ahead of (a reopening's); else 1 + the visibility its word gives it,
+   1 + SP_VIS_PUBLIC for an undef */
+int        comp_comparable_closed(Compiler *c, int cid, const char *name);
 int        comp_comparable_reaches(Compiler *c, int cid);
 int        comp_enum_reaches(Compiler *c, int cid);   /* Enumerable among its ancestors */
 int        comp_enum_prepended(Compiler *c, int cid);   /* Enumerable prepended by it or a superclass */

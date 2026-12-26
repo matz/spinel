@@ -8687,6 +8687,16 @@ sp_RbVal sp_poly_binop_bad(const char *op, sp_RbVal recv, sp_RbVal arg) { recv =
     sp_RbVal _r = sp_user_binop_hook(op, recv, arg, &_h);
     if (_h) return _r;
   }
+  /* an operator Comparable answers, which no arm of the hook names (`objs.inject(op)`); one the class closes has an arm,
+     which raises */
+  if (sp_poly_is_user_obj(recv) && sp_obj_comparable_hook && sp_obj_comparable_hook(recv.cls_id)) {
+    if (!strcmp(op, "==")) return sp_box_bool(sp_poly_eq(recv, arg));
+    int less = op[0] == '<', or_equal = op[0] && op[1] == '=';
+    if ((less || op[0] == '>') && !op[1 + or_equal]) {
+      sp_int order = sp_poly_cmp_ck(recv, arg);
+      return sp_box_bool(order == 0 ? or_equal : less ? order < 0 : order > 0);
+    }
+  }
   /* a Time or Range whose reopening defines the operator, once:
      the builtin it captured runs inside and comes back here (SP_POLY_RECUR_BHOOK) */
   if (recv.tag == SP_TAG_OBJ && sp_user_binop_hook &&

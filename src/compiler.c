@@ -3442,7 +3442,17 @@ static void cmc_bump_epoch(void) {
     cmc_epoch = 1;
   }
 }
+/* Per reopened builtin class k, the program classes below a builtin under it (core_above_classes of each reaches k),
+   which no parent link joins to k: comp_chain_classes reads them for every name k defines. Built on first ask, gone
+   with the memo (cmc_clear) or when the classes grow. */
+static int **cab_below, *cab_n, cab_ncl = -1;
+static void cab_clear(void) {
+  for (int i = 0; cab_below && i < cab_ncl; i++) free(cab_below[i]);
+  free(cab_below); free(cab_n);
+  cab_below = NULL; cab_n = NULL; cab_ncl = -1;
+}
 static void cmc_clear(void) {
+  cab_clear();
   free(cmc_slots); free(cmc_snext); free(cmc_sbits); free(cmc_acc_mask);
   cmc_slots = NULL; cmc_snext = NULL; cmc_sbits = NULL; cmc_acc_mask = NULL; cmc_cap = cmc_nnames = cmc_n = 0;
   for (int i = 0; i < cmc_resp_cap; i++) free(cmc_resp[i].resp);
@@ -3670,6 +3680,31 @@ static int cmc_slot(Compiler *c, const char *name, int is_cm) {
    class it is a method of (sm_owns_side), on the sides cmc_def_populate noted for it: so the classes that may
    answer are the classes of those scopes and their descendants. */
 static int core_above_classes(Compiler *c, int from, int root, int *out, int cap);
+/* cab_below's list for reopened builtin class k into *out; its length */
+static int cab_classes_below(Compiler *c, int k, const int **out) {
+  if (cab_ncl != c->nclasses) {
+    cab_clear();
+    cab_ncl = c->nclasses;
+    cab_below = sp_xcalloc((size_t)cab_ncl + 1, sizeof *cab_below);
+    cab_n = sp_xcalloc((size_t)cab_ncl + 1, sizeof *cab_n);
+    int *caps = sp_xcalloc((size_t)cab_ncl + 1, sizeof *caps);
+    for (int q = 0; q < cab_ncl; q++) {
+      if (comp_class_is_module(c, &c->classes[q])) continue;
+      int root = q, g = 0;
+      while (c->classes[root].parent >= 0 && g++ <= cab_ncl) root = c->classes[root].parent;
+      int ks[32], nk = core_above_classes(c, q, root, ks, 32);
+      for (int i = 0; i < nk; i++) {
+        int a = ks[i];
+        if (a == q || a < 0 || a >= cab_ncl) continue;
+        SP_VEC_ENSURE(cab_below[a], caps[a], cab_n[a] + 1, 4);
+        cab_below[a][cab_n[a]++] = q;
+      }
+    }
+    free(caps);
+  }
+  *out = k >= 0 && k < cab_ncl ? cab_below[k] : NULL;
+  return k >= 0 && k < cab_ncl ? cab_n[k] : 0;
+}
 int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int *n) {
   *out = NULL; *n = 0;
   if (is_cm < 0 || is_cm > 2) return 0;
@@ -3688,17 +3723,12 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
     for (int i = 0; i < nd; i++) v[cnt++] = ds[i];
     /* (a reopened builtin class answers too for the program classes below a builtin under it, which no parent link
        joins to it: `class Exception; def m` for `class E < RuntimeError`, chain_lookup_core_above) */
-    if (c->classes[k].core_slot >= 0 && !comp_class_is_module(c, &c->classes[k]))
-      for (int q = 0; q < c->nclasses; q++) {
-        if (q == k || comp_class_is_module(c, &c->classes[q])) continue;
-        int root = q, g = 0;
-        while (c->classes[root].parent >= 0 && g++ <= c->nclasses) root = c->classes[root].parent;
-        int ks[32], nk = core_above_classes(c, q, root, ks, 32), hit = 0;
-        for (int i = 0; i < nk && !hit; i++) hit = ks[i] == k;
-        if (!hit) continue;
-        SP_VEC_ENSURE(v, cap, cnt + 1, 8);
-        v[cnt++] = q;
-      }
+    if (c->classes[k].core_slot >= 0 && !comp_class_is_module(c, &c->classes[k])) {
+      const int *bs = NULL;
+      int nb = cab_classes_below(c, k, &bs);
+      SP_VEC_ENSURE(v, cap, cnt + nb, 8);
+      for (int i = 0; i < nb; i++) v[cnt++] = bs[i];
+    }
   }
   if (cnt > 1) {
     qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);

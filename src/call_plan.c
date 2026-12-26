@@ -14023,12 +14023,19 @@ int cplan_runs_once(Compiler *c, int node) {
 /* See call_plan.h. Asked in the plan frame, as cplan_undef_before is: outside it, each ask after a pass changed
    the table rebuilt the record's map (#12194), and desugar_missing_method_calls, which splits a call between its
    asks, rebuilt it once per String call site (#12542). */
-int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
+/* The record's instance method name of cls where call id runs (elab_method_at; *d the version found), ELAB_UNKNOWN
+   where the call has no point or may run more than once */
+static int method_at_call(Compiler *c, int id, int cls, const char *name, const LrDef **d) {
   int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN;
   LoadPoint p = elab_point_of(c, id);
-  const LrDef *d = NULL;
-  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
+  *d = NULL;
+  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, d);
   if (framed) elab_plan_leave(c);
+  return o;
+}
+int cplan_undef_at(Compiler *c, int id, int cls, const char *name) {
+  const LrDef *d;
+  int o = method_at_call(c, id, cls, name, &d);
   if (o == ELAB_UNKNOWN || (o == ELAB_NO && d && d->body)) return -1;
   return o == ELAB_NO && d && d->kind == LR_UNDEF;
 }
@@ -14140,11 +14147,8 @@ int cplan_respond_runtime_cells(Compiler *c, int id, int cls, const char *name, 
    is live there or the record cannot tell (a call in a method body, in a loop, under a block that runs later). */
 static int pr_undef_not_yet(Compiler *c, int id, int cls, const char *name) {
   if (cls < 0 || cls >= c->nclasses || !elab_name_has_undef(c, name)) return 0;
-  int framed = elab_plan_enter(c, id), o = ELAB_UNKNOWN;
-  LoadPoint p = elab_point_of(c, id);
-  const LrDef *d = NULL;
-  if (p.region >= 0 && cplan_runs_once(c, id)) o = elab_method_at(c, cls, name, 0, p, &d);
-  if (framed) elab_plan_leave(c);
+  const LrDef *d;
+  int o = method_at_call(c, id, cls, name, &d);
   if (o == ELAB_YES && d) return 2;
   return o == ELAB_NO && (!d || (d->kind != LR_UNDEF && !d->body)) ? 1 : 0;
 }

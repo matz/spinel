@@ -19,6 +19,7 @@
 #include "sp_str.h"  /* sp_const_name_p */
 #include "sp_exc.h"  /* byte-counted exception messages */
 #include "sp_gc.h"   /* sp_mark_string */
+#include "sp_sched.h" /* SP_SAFEPOINT_POLL, between sendfile calls */
 #include "sp_string.h" /* sp_String, for readpartial into a buffer */
 #include <stdlib.h>
 #include <stddef.h>   /* offsetof, for the static-stream layout assertion */
@@ -31,6 +32,9 @@
 #include <termios.h>   /* io/console's IO#raw / IO#noecho */
 #endif
 #include <sys/socket.h> /* the Socket:: constants */
+#ifdef __linux__
+#include <sys/sendfile.h>
+#endif
 #include <netinet/in.h>
 #include <arpa/inet.h>   /* inet_pton: Addrinfo.tcp of a numeric address */
 #include <netinet/tcp.h>
@@ -1614,48 +1618,99 @@ static unsigned char sp_sock_wstream(sp_File *f, int fd) {
   return ws;
 }
 
-#ifdef __APPLE__
-/* Darwin can report bytes sent together with EAGAIN. Drop both handles
-   and the flag lock before waiting for the next writable event. */
-static sp_int sp_sendfile_once(sp_File *src, sp_File *dst, sp_int offset, sp_int length, int *again) {
+#ifdef SP_IO_SENDFILE
+/* What sp_sendfile_call leaves to do: nothing (the buffered loop takes
+   the rest), call again, wait for room and call again, or raise errno. */
+enum { SP_SF_STOP, SP_SF_MORE, SP_SF_WAIT, SP_SF_FAIL };
+
+#ifndef __APPLE__
+/* one call sends at most this much, so a safepoint comes between calls */
+#define SP_SF_CHUNK ((sp_int)4 << 20)
+
+/* these say sendfile does not take the pair; another error is the copy's,
+   and writing again would raise a second SIGPIPE for one failure */
+static int sp_sendfile_failed(int e) {
+  return e != EINTR && e != EINVAL && e != ENOSYS && e != EOPNOTSUPP;
+}
+#endif
+
+static sp_int sp_sendfile_call(int in, int out, sp_int offset, sp_int length, int *next) {
+  *next = SP_SF_STOP;
+#if defined(__APPLE__)
+  /* Darwin can report bytes sent together with EAGAIN. */
+  off_t sent = length;
+  if (sendfile(in, out, (off_t)offset, &sent, NULL, 0) < 0) {
+    if (errno == EAGAIN) { if (sent) *next = SP_SF_WAIT; }
+    else if (errno != EINTR) sent = 0;
+  }
+  return (sp_int)sent;
+#else
+  off_t at = (off_t)offset;
+  if ((sp_int)at != offset) return 0;
+  if (length > SP_SF_CHUNK) length = SP_SF_CHUNK;
+  ssize_t sent = sendfile(out, in, &at, (size_t)length);
+  if (sent > 0) *next = SP_SF_MORE;   /* 0 is the end of the file */
+  else if (sent < 0 && errno == EAGAIN) *next = SP_SF_WAIT;
+  else if (sent < 0 && sp_sendfile_failed(errno)) *next = SP_SF_FAIL;
+  return sent > 0 ? (sp_int)sent : 0;
+#endif
+}
+
+/* Both handles and the flag lock are dropped before the caller waits for
+   the next writable event. */
+static sp_int sp_sendfile_once(sp_File *src, sp_File *dst, sp_int offset, sp_int length, int *next, int *err) {
   FILE *in = sp_io_use(src);
   FILE *out = sp_io_try_use(dst);
-  off_t sent = 0;
+  sp_int sent = 0;
+  *next = SP_SF_STOP;
   if (out) {
     int fd = fileno(out);
-    struct stat st;
-    if (fstat(fileno(in), &st) == 0 && S_ISREG(st.st_mode)) {
 #ifdef SP_THREADS
-      int stripe = sp_io_nb_rdlock();
+    int stripe = sp_io_nb_rdlock();
 #endif
-      if (sp_io_own_nb_locked(dst, fd)) {
-        sent = length;
-        int rc = sendfile(fileno(in), fd, (off_t)offset, &sent, NULL, 0);
-        if (rc < 0) {
-          if (errno == EAGAIN) *again = 1;
-          else if (errno != EINTR) sent = 0;
-        }
-      }
-#ifdef SP_THREADS
-      sp_io_nb_rdunlock(stripe);
-#endif
+    if (sp_io_own_nb_locked(dst, fd) && sp_sock_wstream(dst, fd) == 1) {
+      sent = sp_sendfile_call(fileno(in), fd, offset, length, next);
+      *err = errno;
     }
+#ifdef SP_THREADS
+    sp_io_nb_rdunlock(stripe);
+#endif
     sp_io_unuse(dst);
   }
   sp_io_unuse(src);
-  return (sp_int)sent;
+  return sent;
 }
 
 sp_int sp_io_sendfile(sp_File *src, sp_File *dst, sp_int offset, sp_int length) {
   SP_GC_ROOT(src); SP_GC_ROOT(dst);
   if (dst->own_buf != SP_OWN_SOCK) return 0;
+  /* only a regular file with bytes at the offset: the rest is the buffered
+     loop's, which raises nothing where it has nothing to write */
+  struct stat st;
+  int reg = fstat(fileno(sp_io_use(src)), &st) == 0 && S_ISREG(st.st_mode);
+  sp_io_unuse(src);
+  if (!reg || offset >= st.st_size) return 0;
+  /* as sp_sock_write_op: a bad IO#timeout raises before a byte goes out,
+     and the deadline is renewed only by progress */
+  double deadline = sp_io_deadline(dst);
   sp_int total = 0;
   while (total < length) {
-    int again = 0;
-    sp_int sent = sp_sendfile_once(src, dst, offset + total, length - total, &again);
+    int next, err = 0;
+    sp_int sent = sp_sendfile_once(src, dst, offset + total, length - total, &next, &err);
     total += sent;
-    if (!again || !sent || total == length) break;
-    sp_io_write_wait(dst, sp_io_deadline(dst));
+    if (next == SP_SF_FAIL) {
+      /* the SIGPIPE trap runs before the raise, whatever the errno */
+      extern void sp_sig_after_wait(void);
+      sp_sig_after_wait();
+      errno = err;
+      sp_file_raise_errno("sendfile", "socket");
+    }
+    if (next == SP_SF_STOP || total == length) break;
+    if (sent) deadline = sp_io_deadline(dst);
+    if (next == SP_SF_WAIT) sp_io_write_wait(dst, deadline);
+#ifdef SP_THREADS
+    else if (SP_SAFEPOINT_POLL()) sp_safepoint();
+#endif
   }
   return total;
 }

@@ -6484,7 +6484,7 @@ sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons);   /* sp_p
 sp_RbVal sp_enum_size_rat_int(sp_RbVal size);   /* sp_poly_cold.c */
 /* The windows of n over a source of size z, as CRuby counts them: (z + n - 1).div(n) slices, or z - n + 1 runs, none
    where that is negative. nil and an infinite count of slices stay as they are. */
-static sp_RbVal sp_enum_window_count(sp_RbVal z, sp_int n, sp_bool cons) {
+sp_RbVal sp_enum_window_count(sp_RbVal z, sp_int n, sp_bool cons) {
   if (z.tag == SP_TAG_FLT) {
     sp_float f = z.v.f;
     if (cons && f != f) sp_raise_cls("ArgumentError", "comparison of Float with 0 failed");
@@ -6524,6 +6524,16 @@ static sp_RbVal sp_enum_derived_size(sp_Enumerator *e) {
   return windows ? sp_enum_window_count(z, run->arg, run->cons) : z;
 }
 
+sp_Enumerator *sp_enum_own(sp_Enumerator *e, sp_RbVal v) {
+  if (!e) return e;
+  if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_enum_regroup_pull) {
+    const sp_EnumDerivedRun *run = (const sp_EnumDerivedRun *)e->gen_cap;
+    return sp_enum_own_windows(e, v, run->arg, run->cons);
+  }
+  sp_gc_wb((void *)e);
+  e->size_own = 3; e->size_nil = FALSE; e->size = v;
+  return e;
+}
 sp_Enumerator *sp_Enumerator_regroup_gen(sp_Enumerator *e, sp_int n, sp_bool cons) {
   SP_GC_ROOT(e);
   /* an arithmetic sequence knows its size without a walk, and so do its groups */
@@ -8069,6 +8079,7 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
   if (e->size_nil) return sp_box_nil();
   if (SP_UNLIKELY(e->size_own)) {
     if (e->size_own == 1) return sp_enum_own_size(e);
+    if (e->size_own == 3) return sp_enum_owner_size(e->size);
     sp_raise_cls("NotImplementedError", "size of an Enumerator over a cycle of an object with a size of its own");
   }
   if (SP_UNLIKELY(e->is_aseq)) {

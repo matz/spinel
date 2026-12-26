@@ -1288,11 +1288,13 @@ typedef struct {
   int re_init_needed, exc_reinit_hook; /* exc_reinit_hook: builtin exc reopened with initialize (sp_user_exc_reinit) */
   unsigned char *pruned_consts, *pruned_const_nodes;
   int pruned_consts_n, pruned_const_nodes_n, pruned_const_any;
+  unsigned char *cycle_sizes;   /* by class, how the size hook answers its objects' (cycle_size_arm), where has_cycle_size */
 } CgProgFlags;
 extern CgProgFlags g_cgp;
 static inline void cg_prog_flags_reset(void) {
   free(g_cgp.pruned_consts);
   free(g_cgp.pruned_const_nodes);
+  free(g_cgp.cycle_sizes);
   memset(&g_cgp, 0, sizeof g_cgp);
   g_cgp.tu_poly_values = 1;
 }
@@ -3835,6 +3837,9 @@ int str_each_recv_shares(Compiler *c, int recv);
 int str_each_enum_keeps(Compiler *c, int id);   /* a String iterator's Enumerator holds the handle */
 int str_enum_h_made(Compiler *c);                   /* ...does the program make one anywhere */
 int emit_unresolved_call(Compiler *c, int id, Buf *b);
+int class_size_hooked(Compiler *c, int k);   /* codegen.c */
+int program_range_sub_each(Compiler *c);   /* has the program a subclass of Range with an #each of its own? */
+void emit_range_sub_walk(Compiler *c, int site, int tv, Buf *b);
 void refuse_top_def_on_other_self(Compiler *c, int id, const char *name);
 /* The raise of a receiverless call on an object self that an undef stops:
    CRuby's NameError for a bare name, NoMethodError otherwise, naming self

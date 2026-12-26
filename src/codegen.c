@@ -6327,13 +6327,30 @@ void emit_poly_iter_recv_reject(Compiler *c, int call, const char *name, Buf *rb
 }
 
 /* (the arms below written for a value _t0, which the shared function takes) */
+int program_has_rangesub(Compiler *c);
+static int g_iter_norm_max;   /* emit_poly_iter_obj_walk's: each walks alone, with the bounded collector */
+/* (that walk is of an instance of a subclass of Range with an #each of its own too, whose box has a Range's class id) */
+static int iter_norm_bsub(Compiler *c) { return g_iter_norm_max && program_range_sub_each(c); }
+int program_range_sub_each(Compiler *c) {
+  if (!program_has_arysub(c) || !program_has_rangesub(c)) return 0;
+  for (int k = 0; k < c->nclasses; k++) if (an_range_sub_own_each(c, k)) return 1;
+  return 0;
+}
+/* The boxed _t<tv> a map walks, where it is such an instance: the Array of what its #each yields, not the Range's
+   members */
+void emit_range_sub_walk(Compiler *c, int site, int tv, Buf *b) {
+  if (!program_range_sub_each(c)) return;
+  buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && sp_poly_is_range_kind(_t%d.cls_id)) { ", tv, tv);
+  emit_poly_iter_obj_walk(c, site, tv, b);
+  buf_puts(b, "}\n");
+}
 static void iter_norm_make(Compiler *c, void *ud, const char *fname, Buf *proto, Buf *def) {
-  (void)c;
   buf_printf(proto, "static SP_UNUSED SP_NOINLINE sp_RbVal sp_pd_%s(sp_RbVal _t0);\n", fname);
   buf_printf(def, "/* a boxed user object as the walk reads it: its to_a, or what its each yields */\n"
                   "static sp_RbVal sp_pd_%s(sp_RbVal _t0) {\n  SP_GC_SAVE(); SP_GC_ROOT_RBVAL(_t0);\n"
-                  "  if (_t0.tag == SP_TAG_OBJ && _t0.cls_id >= 0) switch (_t0.cls_id) {%s }\n  return _t0;\n}\n",
-             fname, (const char *)ud);
+                  "  if (_t0.tag == SP_TAG_OBJ%s) switch (%s) {%s }\n  return _t0;\n}\n",
+             fname, iter_norm_bsub(c) ? "" : " && _t0.cls_id >= 0",
+             iter_norm_bsub(c) ? "sp_bsub_cls_of(_t0) >= 0 ? sp_bsub_cls_of(_t0) : _t0.cls_id" : "_t0.cls_id", (const char *)ud);
 }
 static int g_iter_norm_args;   /* (iter_norm_arms laid out a to_a's parameters, whose defaults run in the caller) */
 static void iter_norm_arms(Compiler *c, int site, int tv, Buf *arms);
@@ -6353,7 +6370,6 @@ static int iter_norm_reads_caller(const char *s) {
     if (p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) return 1;
   return 0;
 }
-static int g_iter_norm_max;   /* emit_poly_iter_obj_walk's: each walks alone, with the bounded collector */
 void emit_poly_iter_obj_walk(Compiler *c, int site, int tv, Buf *b) {
   g_iter_norm_max = 1;
   emit_poly_iter_obj_normalize(c, site, tv, b);
@@ -6375,8 +6391,11 @@ void emit_poly_iter_obj_normalize(Compiler *c, int site, int tv, Buf *b) {
   free(arms.p); memset(&arms, 0, sizeof arms);
   iter_norm_arms(c, site, tv, &arms);
   if (arms.p && arms.p[0])
-    buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) switch (_t%d.cls_id) {%s }\n",
-               tv, tv, tv, arms.p);
+  {
+    if (iter_norm_bsub(c)) buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ) switch (sp_bsub_cls_of(_t%d) >= 0 ? sp_bsub_cls_of(_t%d) : _t%d.cls_id) {%s }\n",
+                                      tv, tv, tv, tv, arms.p);
+    else buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0) switch (_t%d.cls_id) {%s }\n", tv, tv, tv, arms.p);
+  }
   free(arms.p);
 }
 static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
@@ -6384,6 +6403,8 @@ static void iter_norm_arms(Compiler *c, int site, int tv, Buf *b) {
   for (int k = 0; k < c->nclasses; k++) {
     /* a never-instantiated class can't be the runtime class (#1608) */
     if (!c->classes[k].instantiated) continue;
+    /* (an Array or Hash subclass's box is its builtin's, which the walk reads) */
+    if (g_iter_norm_max && comp_ary_root(c, k) >= 0 && !an_range_sub_own_each(c, k)) continue;
     int mi = cplan_implied_target(c, site, -1, k, "to_a", 0, NULL);
     /* a to_a forwarding its block has a proc-form clone; that is the emitted
        function for a call from poly dispatch (#3399) */
@@ -25523,7 +25544,8 @@ static int native_size_of(Compiler *c, int k, int *nc) {
    refuse a size that is not one of these; NONE where the class has no size. */
 typedef enum { CYSZ_NONE, CYSZ_METHOD, CYSZ_ATTR, CYSZ_NATIVE, CYSZ_MEMBERS, CYSZ_REFUSED } CycleSize;
 static CycleSize cycle_size_arm(Compiler *c, int k) {
-  if (!c->classes[k].instantiated || (!comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
+  int range = an_range_sub_own_each(c, k);   /* (its walks have Range's size, or the one it writes over it) */
+  if (!c->classes[k].instantiated || (!range && !comp_enum_reaches(c, k) && struct_members_of(c, k) < 0)) return CYSZ_NONE;
   int nc = -1, nm = native_size_of(c, k, &nc);
   if (nm >= 0)   /* (StringIO: the package's binding, or one the program writes over it) */
     return call_target(c, -1, k, "size", CT_METHODS | CT_SHARED, NULL) < 0 && sp_streq(c->native_methods[nm].ret, "int") ? CYSZ_NATIVE : CYSZ_REFUSED;
@@ -25539,8 +25561,15 @@ static CycleSize cycle_size_arm(Compiler *c, int k) {
     TyKind t = ivx >= 0 ? c->classes[rl.def_class].ivar_types[ivx] : TY_UNKNOWN;
     return t == TY_POLY || t == TY_INT || t == TY_FLOAT ? CYSZ_ATTR : CYSZ_REFUSED;
   }
+  if (range) return CYSZ_NONE;
   if (struct_members_of(c, k) >= 0) return CYSZ_MEMBERS;
   return call_target(c, -1, k, METHOD_MISSING_NAME, CT_METHODS | CT_SHARED, NULL) >= 0 ? CYSZ_REFUSED : CYSZ_NONE;
+}
+/* Does the hook answer the size of an object of class k (sp_enum_own), rather than refuse it or find none? */
+int class_size_hooked(Compiler *c, int k) {
+  if (!g_cgp.has_cycle_size) return 0;
+  CycleSize how = (CycleSize)g_cgp.cycle_sizes[k];
+  return how != CYSZ_NONE && how != CYSZ_REFUSED;
 }
 /* ...the arms that are no call of a method; 0 for one that is */
 static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
@@ -25575,10 +25604,12 @@ static int emit_cycle_size_arm(Compiler *c, int k, CycleSize how, Buf *b) {
 static void emit_obj_unary_dispatch(Compiler *c, Buf *b, const char *fname, const char *name) {
   buf_printf(b, "static sp_RbVal %s(sp_RbVal v, sp_bool *ok) {\n", fname);
   emit_hook_object_root(b, "SP_GC_ROOT_RBVAL", "v");
-  buf_puts(b, "  *ok = TRUE;\n  switch (v.cls_id) {\n");
+  buf_puts(b, "  *ok = TRUE;\n");
+  if (sp_streq(name, "size") && program_has_arysub(c)) buf_puts(b, "  int bk = sp_bsub_cls_of(v);\n  switch (bk >= 0 ? bk : v.cls_id) {\n");
+  else buf_puts(b, "  switch (v.cls_id) {\n");
   for (int k = 0; k < c->nclasses; k++) {
     CplanClassHook h = cplan_unary_hook(c, k, name);
-    if (sp_streq(name, "size") && emit_cycle_size_arm(c, k, cycle_size_arm(c, k), b)) continue;
+    if (sp_streq(name, "size") && emit_cycle_size_arm(c, k, (CycleSize)g_cgp.cycle_sizes[k], b)) continue;
     if (h.mi < 0) continue;
     int mi = h.mi, defcls = h.def_class;
     char self[160];
@@ -35121,7 +35152,14 @@ static void prepare_program_hooks(Compiler *c) {
   int cycles = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (comp_cycle_asks_size(c, id, 1)) { cycles = 1; break; }
   if (cycles) cycle_size_owns_make(c);
-  for (int k = 0; cycles && k < c->nclasses && !g_cgp.has_cycle_size; k++) g_cgp.has_cycle_size = cycle_size_arm(c, k) != CYSZ_NONE;
+  if (cycles && c->nclasses) {
+    /* (each class's answer is settled here: a call's emission reads it) */
+    g_cgp.cycle_sizes = sp_xmalloc((size_t)c->nclasses);
+    for (int k = 0; k < c->nclasses; k++) {
+      g_cgp.cycle_sizes[k] = (unsigned char)cycle_size_arm(c, k);
+      if (g_cgp.cycle_sizes[k] != CYSZ_NONE) g_cgp.has_cycle_size = 1;
+    }
+  }
   for (int k = 0; g_cgp.has_user_coerce && k < c->nclasses; k++) {
     int fmi = cplan_unary_hook(c, k, "floor").mi;
     if (fmi >= 0 && c->scopes[fmi].reachable && c->classes[k].instantiated) { g_cgp.has_user_floor = 1; break; }

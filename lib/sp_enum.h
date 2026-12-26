@@ -81,7 +81,8 @@ typedef struct {
   unsigned char size_own;                /* #size is made of a program object's own, asked when it is
                                             (sp_enum_own_size): 1 a cycle over the object, `size` its count
                                             or nil; 2 an Enumerator built on one with no walk of its
-                                            own (sp_enum_derived_size), whose size is refused */
+                                            own (sp_enum_derived_size), whose size is refused; 3 a walk
+                                            of the object, held in `size` (sp_enum_own) */
   sp_bool endless;                       /* an argless #cycle: the items are one round, and
                                              #next / #peek start over at their end, so the
                                              enumerator never stops (sp_gc_alloc zero-fills) */
@@ -368,12 +369,19 @@ sp_Enumerator *sp_enum_sizeless_copy(sp_Enumerator *e, sp_RbVal ifnone);
 sp_bool sp_enum_meth_sizeless(const sp_Enumerator *e);
 /* What a cycle over a program object is long, made of the size s of the object (lib/sp_poly_cold.c) */
 sp_RbVal sp_enum_own_size(sp_Enumerator *e);
+/* e, a blockless walk of v (a program object with a size, or a Range whose class has an #each of its own), has v's size,
+   or the count of v's windows for each_slice and each_cons */
+sp_Enumerator *sp_enum_own(sp_Enumerator *e, sp_RbVal v);
+sp_Enumerator *sp_enum_own_windows(sp_Enumerator *e, sp_RbVal v, sp_int n, sp_bool cons);
+sp_RbVal sp_enum_owner_size(sp_RbVal v);
+sp_RbVal sp_enum_window_count(sp_RbVal z, sp_int n, sp_bool cons);   /* lib/sp_cold.c */
 sp_RbVal sp_enum_cycle_size(sp_RbVal s, sp_RbVal n);
 /* An Enumerator built on `e` (with_index, each_slice, cycle, ...) has the size
    its source has: unknown, when the source's is. */
 static inline sp_Enumerator *sp_enum_inherit_size(sp_Enumerator *r, const sp_Enumerator *e) {
   if (e && (e->size_nil || sp_enum_meth_sizeless(e))) r->size_nil = TRUE;
-  if (e && e->size_own) r->size_own = 2;
+  if (e && e->size_own == 3) sp_enum_own(r, e->size);
+  else if (e && e->size_own) r->size_own = 2;
   return r;
 }
 

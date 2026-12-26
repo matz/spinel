@@ -2231,13 +2231,35 @@ static int cr_dead_inits_update(Compiler *c) {
 }
 
 static void compute_reachable_once(Compiler *c, int typed);
-/* A blockless cycle on a receiver that may be a boxed object of the program: the Enumerator's size asks the object's
-   own (sp_obj_size_hook), which no call names. Before inference (typed 0) any receiver may be one. */
+/* Is recv the hop (__enum_to_a, a window's __to_enum#each) of an object of a Range subclass with an #each of its own? */
+static int walk_range_sub_hop(Compiler *c, int recv) {
+  const char *hn = nt_kind(c->nt, recv) == NK_CallNode ? nt_str(c->nt, recv, "name") : NULL;
+  const NodeTable *nt = c->nt;
+  if (hn && nt_str(nt, recv, "enum_hop") && sp_streq(hn, "to_a") && nt_ref(nt, recv, "receiver") >= 0) {
+    recv = nt_ref(nt, recv, "receiver");
+    hn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  }
+  int obj = hn && (sp_streq(hn, "__enum_to_a") || sp_streq(hn, "__to_enum#each")) ? nt_ref(c->nt, recv, "receiver") : -1;
+  TyKind t = obj >= 0 ? comp_ntype(c, obj) : TY_UNKNOWN;
+  return ty_is_untyped(t) ? obj >= 0 : ty_is_object(t) && an_range_sub_own_each(c, ty_object_class(t));
+}
+/* A blockless cycle or walk (map, each_entry, a builtins/ copy of one) on a receiver that may be a boxed object of the
+   program: the Enumerator's size asks the object's own (sp_obj_size_hook), which no call names. Before inference
+   (typed 0) any receiver may be one. */
 int comp_cycle_asks_size(Compiler *c, int id, int typed) {
   const NodeTable *nt = c->nt;
   int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0 || nt_ref(nt, id, "block") >= 0 || !sp_streq(nt_str(nt, id, "name"), "cycle")) return 0;
-  return !typed || ty_is_untyped(comp_ntype(c, recv)) || comp_cycle_object(c, recv) >= 0;
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || nt_ref(nt, id, "block") >= 0) return 0;
+  if (recv < 0 && strncmp(nm, "__enum_", 7) == 0) {   /* (the walked value first) */
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    recv = an > 0 ? av[0] : -1;
+  }
+  else if (!sp_streq(nm, "cycle") && !is_each_walk_or_with_index(nm) && !poly_blockless_enum_name(nm) &&
+           !poly_blockless_walk_enum_name(nm) && !sp_streq(nm, "each_with_object")) return 0;
+  if (recv < 0 || sp_streq(nm, "each")) return 0;
+  return !typed || ty_is_untyped(comp_ntype(c, recv)) || comp_cycle_object(c, recv) >= 0 || walk_range_sub_hop(c, recv);
 }
 /* The program object under `recv`, the __enum_to_a hop a cycle's receiver takes: a blockless cycle goes over the object
    itself, as a boxed one's does (sp_poly_cycle), for the hop walks the whole #each and has the Array's size. -1 where
@@ -6980,7 +7002,6 @@ int an_enum_reaches(Compiler *c, int ci) {
 
 /* Does class ci have method name from Enumerable through the builtin class its chain stands on: a Hash subclass's
    map, not its select, which is Hash's own and walks the table whatever #each the subclass defines? */
-static int an_range_sub_own_each(Compiler *c, int k);
 /* (Range's to_a, entries and first(n) are Enumerable's on a subclass with an #each of its own: CRuby's call super,
    which walks that #each) */
 static int range_sub_enum_name(Compiler *c, int ci, const char *name) {
@@ -6994,7 +7015,7 @@ static int an_builtin_root_enum(Compiler *c, int ci, const char *name) {
 }
 /* Is class k a subclass of Range (not a reopening of it) with an #each written below Range, which the Enumerable
    methods it has from Range then walk? */
-static int an_range_sub_own_each(Compiler *c, int k) {
+int an_range_sub_own_each(Compiler *c, int k) {
   int self = 0;
   const char *root = comp_super_builtin_root(c, k, &self);
   if (!root || self || builtin_core_class_slot(root) != CORE_RANGE) return 0;

@@ -7725,8 +7725,10 @@ int emit_op_kernel_numeric(Compiler *c, const BopCtx *x, Buf *b) {
 }
 
 static int class_has_size(Compiler *c, int id, int k);
-/* ...or may its method_missing give one? (An aliased size is the count of the walk.) */
+/* ...or may its method_missing give one? (An aliased size is the count of the walk.) Not one the hook answers, which
+   the walk's Enumerator asks (sp_enum_own). */
 static int class_may_answer_size(Compiler *c, int id, int ci) {
+  if (class_size_hooked(c, ci) || an_range_sub_own_each(c, ci)) return 0;
   int sized = class_has_size(c, id, ci);
   return sized == 1 || sized == -1;
 }
@@ -7794,7 +7796,10 @@ static int each_surely_ends(Compiler *c, int node) {
    known to end? */
 static int class_each_only_yields(Compiler *c, int id, int k) {
   int mi = call_target(c, id, k, "each", 0, NULL);
-  if (mi < 0 || !c->scopes[mi].yields || c->scopes[mi].blk_param || c->scopes[mi].def_node < 0) return 0;
+  if (mi < 0 || c->scopes[mi].def_node < 0) return 0;
+  /* (one written as a function, for another walk of the class, has its block in __yblk__) */
+  const Scope *m = &c->scopes[mi];
+  if (m->is_lowered_yield ? !m->blk_param || !sp_streq(m->blk_param, "__yblk__") : !m->yields || m->blk_param) return 0;
   int body = nt_ref(c->nt, c->scopes[mi].def_node, "body");
   return body >= 0 && !nt_subtree_has_kind(c->nt, body, NK_DefinedNode) && !an_subtree_asks_block_given(c->nt, body) &&
          each_surely_ends(c, body);
@@ -7819,13 +7824,16 @@ static int emit_boxed_each_enum(Compiler *c, int id, int ea, const char *lab, in
   buf_printf(b, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d); if (!(_t%d.tag == SP_TAG_OBJ && (0", tr, tr, tv);
   for (int k = 0; k < c->nclasses; k++)
     if (!c->classes[k].is_native_class && !comp_class_is_module(c, &c->classes[k]) && class_each_only_yields(c, ea, k) &&
-        !(lab && class_may_answer_size(c, id, k))) buf_printf(b, " || _t%d.cls_id == %d", tv, k);
+        !(lab && class_may_answer_size(c, id, k))) buf_printf(b, an_range_sub_own_each(c, k) ? " || sp_bsub_cls_of(_t%d) == %d" : " || _t%d.cls_id == %d", tv, k);
   buf_printf(b, "))) _t%d = ", tr); emit_boxed(c, ea, b);
   buf_printf(b, "; sp_Enumerator *_t%d = NULL; SP_GC_ROOT(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR && _t%d.v.p) _t%d = ",
              te, te, tr, tr, tr, te);
   if (lab) buf_printf(b, "sp_enum_named((sp_Enumerator *)_t%d.v.p, SPL(\"%s\"))", tr, lab);
   else buf_printf(b, "sp_enum_sizeless_copy((sp_Enumerator *)_t%d.v.p, _t%d)", tr, ti);
-  buf_printf(b, "; else if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id >= 0", tv, tv);
+  buf_printf(b, "; else if (_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id >= 0", tv, tv);
+  for (int k = 0; k < c->nclasses; k++)
+    if (an_range_sub_own_each(c, k)) buf_printf(b, " || sp_bsub_cls_of(_t%d) == %d", tv, k);
+  buf_puts(b, ")");
   for (int k = 0; k < c->nclasses; k++)
     if (lab && !c->classes[k].is_native_class && class_may_answer_size(c, id, k)) buf_printf(b, " && _t%d.cls_id != %d", tv, k);
   int tw = ++g_tmp;
@@ -19964,7 +19972,72 @@ static int enum_over_sizeless_obj(Compiler *c, int id) {
    answers an Enumerator, that Enumerator has no size, as the Range's own is
    nil, and so has one over the members of an object with none. The
    Enumerators built on it inherit that (sp_enum_inherit_size). */
+static int enum_name_sizeless(const char *nm);
+static int emit_own_sized_test(Compiler *c, const char *nm, int tv, Buf *b);
+/* The object whose own size the Enumerator of blockless call id has, as CRuby's Enumerable makes it: the one under the
+   call's __enum_to_a hop (or a window's __to_enum#each), of a class whose size the hook answers or of a Range subclass
+   with an #each of its own, whose size is Range's; -1 for none. A class's own windows are counted from its size where
+   they are made (__to_win_enum#each). */
+static int enum_own_sized_obj(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int recv = nt_ref(nt, id, "receiver"), an = 0;
+  if (!nm || nt_ref(nt, id, "block") >= 0 || nt_int(nt, id, "struct_own_each", 0) || sp_streq(nm, "cycle") || enum_name_sizeless(nm)) return -1;
+  int copy = recv < 0 && strncmp(nm, "__enum_", 7) == 0;
+  if (copy) {
+    char cn[64];   /* (the copy's name is the method's and a number) */
+    snprintf(cn, sizeof cn, "%s", nm + 7);
+    char *us = strstr(cn, "__");
+    if (us) *us = 0;
+    if (enum_name_sizeless(cn)) return -1;
+    const int *av = nt_call_args(nt, id, &an);
+    recv = an > 0 ? av[0] : -1;
+  }
+  const char *hn = recv >= 0 && nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  if (hn && nt_str(nt, recv, "enum_hop") && sp_streq(hn, "to_a") && nt_ref(nt, recv, "receiver") >= 0) {
+    recv = nt_ref(nt, recv, "receiver");
+    hn = nt_kind(nt, recv) == NK_CallNode ? nt_str(nt, recv, "name") : NULL;
+  }
+  int win = !copy && is_each_window(nm), obj = nt_ref(nt, recv < 0 ? id : recv, "receiver");
+  if (!hn || obj < 0 || !(sp_streq(hn, "__enum_to_a") || (win && sp_streq(hn, "__to_enum#each")))) return -1;
+  TyKind t = repr_as_ty(c, obj);
+  if (repr_of(c, obj).kind == RK_BOXED) return emit_own_sized_test(c, nm, 0, NULL) ? obj : -1;
+  int k = ty_is_object(t) ? ty_object_class(t) : -1;
+  if (k < 0 || comp_ty_value_obj(c, t)) return -1;
+  if (an_range_sub_own_each(c, k)) return sp_streq(nm, "reverse_each") || (call_answers(c, id, k, "size", 0, NULL) && !class_size_hooked(c, k)) ? -1 : obj;
+  return !win && comp_ary_root(c, k) < 0 && class_size_hooked(c, k) ? obj : -1;
+}
+/* Blockless call id with that size: the object is held first where reading it runs code, as the walk and the size both
+   read it */
+static int emit_enum_own_sized(Compiler *c, int id, int obj, Buf *b) {
+  const char *nm = nt_str(c->nt, id, "name");
+  NodeKind k = nt_kind(c->nt, obj);
+  int sv = g_argov.n;
+  if (k != NK_LocalVariableReadNode && k != NK_InstanceVariableReadNode && k != NK_SelfNode) {
+    if (!g_pre || g_argov.n + 1 > MAX_ARG_OVERRIDE || !fetch_hold_operand(c, obj)) { view_unbind(sv); return 0; }
+  }
+  if (repr_of(c, obj).kind == RK_BOXED) {   /* (a boxed object: where it is one of those) */
+    int tv = ++g_tmp, te = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, obj, tv, " ", b);
+    buf_printf(b, "sp_Enumerator *_t%d = ", te); emit_call_unwrapped(c, id, b);
+    buf_puts(b, "; if "); emit_own_sized_test(c, nm, tv, b);
+    buf_printf(b, " sp_enum_own(_t%d, _t%d); _t%d; })", te, tv, te);
+    view_unbind(sv);
+    return 1;
+  }
+  buf_puts(b, "sp_enum_own(");
+  emit_call_unwrapped(c, id, b);
+  buf_puts(b, ", ");
+  emit_boxed(c, obj, b);
+  buf_puts(b, ")");
+  view_unbind(sv);
+  return 1;
+}
 static int emit_srange_enum_wrap(Compiler *c, int id, Buf *b) {
+  if (repr_as_ty(c, id) == TY_ENUMERATOR && repr_of(c, id).kind != RK_BOXED) {
+    int obj = enum_own_sized_obj(c, id);
+    if (obj >= 0 && emit_enum_own_sized(c, id, obj, b)) return 1;
+  }
   if ((!nt_int(c->nt, id, "range_enum_nosize", 0) && !enum_over_sizeless_obj(c, id)) || repr_as_ty(c, id) != TY_ENUMERATOR ||
       repr_of(c, id).kind == RK_BOXED) return 0;
   Buf nb; memset(&nb, 0, sizeof nb);
@@ -20818,7 +20891,28 @@ static int enum_own_each_src(Compiler *c, int e) {
    it there, each_with_object (nm NULL) keeps that count, each_entry and its kin where a class takes such an alias for
    certain, and the others are nil. A class whose method_missing may give one (`@a.size`, of a class that hands calls on
    to its Array) keeps the count in each_entry and its kin. A long list of classes is one function's. */
+/* Is the boxed _t<tv> an object whose own size its walks have: of a class whose size the hook answers, or a Range, which may
+   be of a subclass with an #each of its own? 0, and no text, where the program has none (b NULL: only that). */
+static int emit_own_sized_test(Compiler *c, const char *nm, int tv, Buf *b) {
+  int own = 0, range = 0, own_rev = nm && sp_streq(nm, "reverse_each");   /* (Range has a reverse_each of its own) */
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!own_rev && an_range_sub_own_each(c, k)) range = 1;
+    if (c->classes[k].is_native_class || comp_ary_root(c, k) >= 0 || !class_size_hooked(c, k)) continue;
+    if (b) buf_printf(b, own ? " || _t%d.cls_id == %d" : "(_t%d.tag == SP_TAG_OBJ && (_t%d.cls_id == %d", tv, own ? k : tv, k);
+    own++;
+  }
+  if (range && b && own) buf_printf(b, " || sp_poly_is_range_kind(_t%d.cls_id)", tv);
+ else if (range && b) buf_printf(b, "(_t%d.tag == SP_TAG_OBJ && (sp_poly_is_range_kind(_t%d.cls_id)", tv, tv);
+  if (b && own + range) buf_puts(b, "))");
+  return own + range;
+}
 static void emit_user_nosize_mark(Compiler *c, int id, const char *nm, int tv, int te, Buf *b) {
+  /* (a class whose size the hook answers, and a Range, which may be of a subclass with an #each of its own) */
+  if (!nm || !enum_name_sizeless(nm)) {
+    Buf t; memset(&t, 0, sizeof t);
+    if (emit_own_sized_test(c, nm, tv, &t)) buf_printf(b, "if %s sp_enum_own(_t%d, _t%d); else ", t.p, te, tv);
+    free(t.p);
+  }
   int counted = !nm || is_each_walk(nm), made = size_alias_made(c), n = 0;
   unsigned long h = 5381;
   Buf l; memset(&l, 0, sizeof l);

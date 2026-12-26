@@ -27726,6 +27726,11 @@ void bind_case_callable_subjects(Compiler *c, int nullable, int *changed) {
         else if (ct == TY_METHOD || ct == TY_PROC) {
           int *nodes;
           int n = ct == TY_METHOD ? method_recv_nodes(c, cond, &nodes) : proc_to_proc_method_nodes(c, cond, &nodes);
+          /* (one held in a constant, an ivar or a container can be any the program captures) */
+          if (!nullable && ct == TY_METHOD && !method_recv_all_named(c, cond, n)) {
+            if (ncaps < 0) caps = method_caps_boxed(c, &ncaps);
+            *changed |= bind_boxed_case_subject(c, pred, caps, ncaps);
+          }
           for (int j = 0; j < n; j++) {
             int mi = method_obj_target_mi(c, nodes[j]);
             if (mi < 0) continue;

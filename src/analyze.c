@@ -13949,7 +13949,7 @@ static void reduce_keep_init(NodeTable *nt, int id, int argn, const int *av, int
   else nt_node_set_ref(nt, id, "arguments", -1);
 }
 
-/* `arr.inject(init, s)` / `arr.reduce(s)`, s a local whose value is no one Symbol literal: the method the run
+/* `arr.inject(init, s)` / `arr.reduce(s)`, s a variable or a constant whose value is no one Symbol literal: the method the run
    names, which may be a program method the boxed fold (operators only) does not reach, called as
    `arr.inject(init) { |a, b| a.public_send(s, b) }`. Read off the program as written, ahead of the scopes, so the
    block is typed with the rest; where the program defines a reduce or inject of its own, left as it is. */
@@ -13963,6 +13963,55 @@ static int rrs_single_symbol_write(const NodeTable *nt, const char *vn) {
   }
   return writes == 1 && sym == 1;
 }
+/* The name the String literal s gives a fold, or NULL: an empty one, or one with a NUL, names no method */
+static const char *reduce_string_name(const NodeTable *nt, int s) {
+  const char *v = nt_kind(nt, s) == NK_StringNode ? nt_str(nt, s, "content") : NULL;
+  return v && *v && strlen(v) == nt_str_len(nt, s, "content") ? v : NULL;
+}
+/* Hand fold id the Symbol its last argument, a String literal, names. The arguments are made anew:
+   the arms of a computed send share the literal. */
+static void reduce_string_to_symbol(NodeTable *nt, int id, const int *av, int an) {
+  int first = av[0], s = av[an - 1];
+  char *name = strdup(nt_str(nt, s, "content"));
+  int sy = nt_new_node(nt, "SymbolNode");
+  nt_node_set_str(nt, sy, "value", name);
+  free(name);
+  int nv[2] = { an == 2 ? first : sy, sy };
+  nt_node_set_ref(nt, id, "arguments", ast_args(nt, nv, an));
+}
+/* Is s a read of a variable or a constant that holds the operator: for a constant, one not written
+   as a Symbol literal, which the fold resolves itself? */
+static int rrs_held_operator(const NodeTable *nt, int s) {
+  NodeKind k = nt_kind(nt, s);
+  if (k == NK_InstanceVariableReadNode || k == NK_GlobalVariableReadNode || k == NK_ClassVariableReadNode) return 1;
+  if (k != NK_ConstantReadNode) return 0;
+  const char *cn = nt_str(nt, s, "name");
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) {
+    int v = nt_ref(nt, w, "value");
+    if (sp_streq(nt_str(nt, w, "name"), cn) && v >= 0 && nt_kind(nt, v) == NK_SymbolNode) return 0;
+  }
+  return 1;
+}
+/* Does the program give a reduce or inject of its own: a def, an alias, an alias_method or a define_method? */
+static int rrs_program_names_reduce(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_str(nt, d, "name") && is_reduce_alias(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int n = nt_ref(nt, a, "new_name");
+    const char *v = n >= 0 ? nt_str(nt, n, "value") : NULL;
+    if (v && is_reduce_alias(v)) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || !(sp_streq(nm, "alias_method") || sp_streq(nm, "define_method") || sp_streq(nm, "define_singleton_method"))) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    NodeKind k = an > 0 && av ? nt_kind(nt, av[0]) : NK_NONE;
+    const char *v = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+    if (v && is_reduce_alias(v)) return 1;
+  }
+  return 0;
+}
 static int desugar_reduce_runtime_symbol(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, own = -1, n0 = nt->count;
@@ -13974,14 +14023,19 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
     if (!av || an < 1 || an > 2) continue;
     int s = av[an - 1];
+    /* (a String literal names the method as the Symbol does) */
+    const char *lit = reduce_string_name(nt, s);
     const char *vn = nt_kind(nt, s) == NK_LocalVariableReadNode ? nt_str(nt, s, "name") : NULL;
-    if (!vn || rrs_single_symbol_write(nt, vn)) continue;
+    if (!lit && (vn ? rrs_single_symbol_write(nt, vn) : !rrs_held_operator(nt, s))) continue;
     if (own < 0) {
-      own = 0;
-      NT_FOREACH_KIND(nt, NK_DefNode, d)
-        if (nt_str(nt, d, "name") && is_reduce_alias(nt_str(nt, d, "name"))) own = 1;
+      own = rrs_program_names_reduce(nt);
     }
     if (own) break;
+    if (lit) {
+      reduce_string_to_symbol(nt, id, av, an);
+      changed = 1;
+      continue;
+    }
     char pa[64], pb[64];
     snprintf(pa, sizeof pa, "__rrs_a_%s", comp_node_tag(c, id));
     snprintf(pb, sizeof pb, "__rrs_b_%s", comp_node_tag(c, id));
@@ -13993,8 +14047,8 @@ static int desugar_reduce_runtime_symbol(Compiler *c) {
     nt_node_set_arr(nt, params, "requireds", preq, 2);
     int bparams = nt_new_node(nt, "BlockParametersNode");
     nt_node_set_ref(nt, bparams, "parameters", params);
-    int sr = ast_lvar_read(nt, vn);
-    nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
+    int sr = vn ? ast_lvar_read(nt, vn) : nt_clone_subtree(nt, s);
+    if (vn) nt_node_set_int(nt, sr, "depth", nt_int(nt, s, "depth", 0) + 1);
     nt_node_set_int(nt, id, "rrs_pending", 1);
     int sa[2] = { sr, ast_lvar_read(nt, pb) };
     int call = ast_call(nt, ast_lvar_read(nt, pa), "public_send", ast_args(nt, sa, 2));
@@ -14018,7 +14072,8 @@ static int rrs_hold_operator(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int recv = nt_ref(nt, id, "receiver"), ac = 0;
   TyKind rt = infer_type(c, recv);
-  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt)) {
+  if (nt_kind(nt, nt_paren_single(nt, recv)) != NK_ArrayNode && !ty_is_array(rt) && !ty_is_obj_array(rt) &&
+      rt != TY_RANGE && !ty_is_hash(rt)) {
     if (!ty_is_object(rt)) return 0;
     int ci = ty_object_class(rt);
     if (an_enum_reaches(c, ci) != 1 || cplan_enum_may_undef(c, ci, nt_str(nt, id, "name"), 1)) return 0;
@@ -14124,6 +14179,17 @@ static int desugar_reduce_method_symbol(Compiler *c) {
     int an = 0;
     const int *av = argn >= 0 ? nt_arr(nt, argn, "arguments", &an) : NULL;
     if (bsym ? an > 1 : !av || an < 1 || an > 2) continue;
+    /* (a String literal left by desugar_reduce_runtime_symbol: a class of the program has an inject of its
+       own, or the call was made from a send) */
+    if (!bsym && reduce_string_name(nt, av[an - 1]) && !rms_builtin_reopened(c, id, nm) &&
+        rms_builtin_receiver(c, id, nm)) {
+      int sbase = nt->count;
+      reduce_string_to_symbol(nt, id, av, an);
+      comp_stamp_scope_from(c, sbase, id);
+      argn = nt_ref(nt, id, "arguments");
+      av = nt_arr(nt, argn, "arguments", &an);
+      changed = 1;
+    }
     const char *sym = bsym ? bsym : sym_static_value(c, av[an - 1]);
     if (!sym || !*sym) continue;
     /* only an identifier-named method, a comparison, or an operator they lack: the other operators keep their fold emitters */

@@ -20585,6 +20585,7 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
   /* (a name made of a few literals alone, `f ? :a : :b`, is one of them: sent_literal_names) */
   const char *only[8];
   int nonly = sent_literal_names(nt, arg0, only, 0, 8);
+  for (int q = 0; q < nonly; q++) if (lr_name_makes_code(only[q])) nonly = -1;   /* (a name that hands back code: as before) */
   for (int k = 0; k < ncand; k++) {
     int in = nonly < 0;
     for (int q = 0; q < nonly && !in; q++) in = sp_streq(only[q], cand[k]);

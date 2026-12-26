@@ -3552,14 +3552,26 @@ static char **sp_feature_roots = NULL;
 static int sp_feature_roots_n = 0;
 static int sp_feature_roots_cap = 0;
 
+/* (the roots change from statement to statement, sp_roots_set: these are all there were) */
+static char **sp_feature_seen = NULL;
+static int sp_feature_seen_n = 0;
+static int sp_feature_seen_cap = 0;
+static void sp_feature_root_note(const char *dir) {
+  for (int i = 0; i < sp_feature_seen_n; i++) if (strcmp(sp_feature_seen[i], dir) == 0) return;
+  sp_feature_seen = sp_grow_strs(sp_feature_seen, sp_feature_seen_n, &sp_feature_seen_cap, 16);
+  sp_feature_seen[sp_feature_seen_n++] = sp_xstrdup(dir);
+}
 static void sp_feature_root_at(const char *dir, int first) {
   if (!dir) return;
   sp_feature_roots = sp_grow_strs(sp_feature_roots, sp_feature_roots_n, &sp_feature_roots_cap, 16);
   if (first) memmove(sp_feature_roots + 1, sp_feature_roots, sizeof *sp_feature_roots * (size_t)sp_feature_roots_n);
   sp_feature_roots[first ? 0 : sp_feature_roots_n] = sp_xstrdup(dir);
   sp_feature_roots_n++;
+  sp_feature_root_note(dir);
 }
 void sp_add_feature_root(const char *dir) { sp_feature_root_at(dir, 0); }
+/* Every directory that was a root of the load path at some statement of the program, once each */
+int sp_feature_root_list(const char *const **out) { *out = (const char *const *)sp_feature_seen; return sp_feature_seen_n; }
 
 /* Resolve a path to its canonical form for dedup. realpath() returns NULL
    on missing files; in that case fall back to an allocated copy of the

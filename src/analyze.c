@@ -12707,6 +12707,10 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (main_sg || bsm) nt_mark_builtin_call(nt, call);   /* the builtin's, whatever Object's (or the class's) table holds */
     if (nt_int(nt, id, "dyn_of", -1) >= 0) nt_node_set_int(nt, call, "dyn_arm", 1);
     if (cargs >= 0) nt_node_set_ref(nt, call, "arguments", cargs);
+    /* (a boxed receiver's Enumerable call is the call the program made through the Method, whose each the
+       program may define after it, `r.method(:each_slice).call(2)` before a `class Range; def each`: the
+       rewrites that walk a written call's each live take it as written) */
+    if (poly_self && core_method_vis("Enumerable", sym, 0, NULL) == 1) nt_node_set_int(nt, call, "stands_written", 1);
     /* (a boxed receiver's too, where no class of the program's defines the name) */
     if (!priv_wrap && poly_self && rt == TY_POLY && !binop && builtin_private_method("Object", sym) &&
         !an_user_defines_method(c, sym)) priv_wrap = 1;

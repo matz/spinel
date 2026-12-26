@@ -687,6 +687,11 @@ int a_call_lifts_block(Compiler *c, int id) {
           if (npc > 0) return 1;
         }
         int prearm = bn2 == 0 && poly_blk_prearm_name(name);
+        /* ...and with no program method of the name, a walk no earlier pass spliced (the receiver may be an
+           object of a program class) hands its block to the run time as a proc (emit_enum_proc_call) */
+        if (prearm && !nt_safe_nav(nt, id) &&
+            (sp_streq(name, "max_by") || sp_streq(name, "min_by") || sp_streq(name, "find_index") || sp_streq(name, "count")))
+          return 1;
         int nim = -1;
         const int *rim = !a_node_has_ver_pin(c, id) ? comp_name_responders_nodep(c, name, 0, &nim) : NULL;
         if (nim >= 0) {

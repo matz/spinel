@@ -12562,7 +12562,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       }
     }
     char wname[48];
-    snprintf(wname, sizeof wname, "__bam_%s", comp_node_tag(c, id));
+    /* (one made again for a receiver that settled as another kind, an_bam_repin_capture, takes a name of its own) */
+    snprintf(wname, sizeof wname, "__bam_%s%s", comp_node_tag(c, id), nt_int(nt, id, "bam_remade", 0) ? "_k" : "");
     if (call_target(c, -1, -1, wname, CT_TOP | CT_SHARED, NULL) >= 0) continue;   /* synthesized on a prior pass */
     /* def __bam_<id>(__bam_r) = __bam_r.<sym>; for a binary operator
        def __bam_<id>(__bam_r, __bam_a) = __bam_r <op> __bam_a; and for a

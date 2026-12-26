@@ -9275,6 +9275,21 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   if (mi < 0 || !bam_recv_wrapper(c, mi)) return 0;
   TyKind rt = infer_type(c, recv);
   int moved = 0;
+  /* A receiver that settled as another kind than the wrapper was made for, a block's parameter guessed an Array
+     of Strings from its `s << w.to_s` and then the String its yield hands it: the wrapper takes no such receiver,
+     so the capture names the builtin again and the next round makes the wrapper of the kind it is. Once: a
+     receiver that went on changing keeps the second. */
+  LocalVar *rlv = scope_local(&c->scopes[mi], "__bam_r");
+  TyKind rpt = rlv && rlv->rbs_seeded ? rlv->type : TY_UNKNOWN;
+  int an = 0; const int *av = nt_call_args(nt, cap, &an);
+  const char *bsym = an == 1 && av ? nt_str(nt, av[0], "bam_sym") : NULL;
+  if (bsym && rpt != TY_UNKNOWN && rt != rpt && !ty_is_nil_void_or_unknown(rt) && rt != TY_POLY &&
+      (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt)) && (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt)) &&
+      !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
+    nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
+    nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
+    return 1;
+  }
   /* (and the wrapper's proc-form clone, which the dispatch arms call with the same receiver) */
   int pf = scope_proc_form_of(c, mi);
   for (int k = 0; k < 2; k++) {

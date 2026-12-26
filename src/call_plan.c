@@ -6300,7 +6300,7 @@ static int super_through_guard(Compiler *c, int t) {
   int to[VER_MAX_ARMS + 1];
   return guard_chain(c, t, to, NULL, NULL) > 1;
 }
-static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one);
+static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one, int *gone);
 static int ver_closed_to(int vis, int face);
 /* Has class k prepended module (also through another module's include) for every call: in its first body,
    unconditionally? A conditional prepend or a later reopening's may run after a call */
@@ -6663,7 +6663,7 @@ static int ct_guard(Compiler *c, int id, int mi, unsigned flags, MethodLookup *m
     if (p.region >= 0 && elab_method_at(c, m->class_id, name, m->is_cmethod, p, &d) == ELAB_YES && d)
       for (int i = 0; i < n; i++) {
         ElabVersion vs[VER_MAX_ARMS];
-        int vt[VER_MAX_ARMS], nv = c->scopes[to[i]].mixin_guarded ? mixin_copy_versions(c, to[i], m->class_id, vt, vs, 0) : 0;
+        int vt[VER_MAX_ARMS], nv = c->scopes[to[i]].mixin_guarded ? mixin_copy_versions(c, to[i], m->class_id, vt, vs, 0, NULL) : 0;
         if (!nv) vt[nv++] = to[i];
         for (int k = 0; k < nv; k++)
           if (c->scopes[vt[k]].def_node == d->node) {
@@ -17910,11 +17910,15 @@ static int boxed_named_parents(Compiler *c, int e, int *out) {
    plain step up mi's class's chain to a method the program has a function
    of, or to none with no builtin's behind it; -1 for a builtin's method,
    whose Method no capture made; 0 otherwise (a version layer) */
+static int pos_gone_only(Compiler *c, int t);
 int cplan_boxed_super_step(Compiler *c, int mi, int *st) {
   const Scope *m = &c->scopes[mi];
   int to[2 * (VER_MAX_ARMS + 1)], tests[4 * (VER_MAX_ARMS + 1)], ao = 0;
   int sn = cplan_super_method_arms(c, mi, to, tests, &ao);
   if (sn > 1 || ao || (sn == 1 && (tests[0] >= 0 || tests[1] >= 0))) {
+    /* (a hidden copy its module's undef or removal may take away: one step holds one parent, the copy) */
+    int t = ao ? -1 : cplan_super_target(c, -1, m, NULL);
+    if (t >= 0 && c->scopes[t].entry == ENTRY_NONE && pos_gone_only(c, t) && scope_is_emitted(c, t)) return *st = t, 1;
     /* A subclass may see a different installation on each lookup. */
     *st = !ao && c->has_capture_definitions ? cplan_super_method_target(c, mi) : -1;
     return cplan_versioned_capture(c, *st);
@@ -31149,7 +31153,35 @@ static int mcv_first(Compiler *c, int class_id, const char *name, int is_cm) {
   }
   return mcv_head[mcv_hash(class_id, name, is_cm) % (unsigned)mcv_nb];
 }
-static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one) {
+/* The undefs and removals of the name in a module's chain cv that are of the position of its hidden copies vs, and may
+   leave a super none of them: POS_UNDEF and POS_REMOVED. Where another module has a def of the name too, its undefs and
+   removals are of that def's position, another copy's, and so are those farther from vs than it. With un, the undefs,
+   each with the place among vs it is ahead of (at): *nun of them */
+enum { POS_LATE = 1, POS_UNDEF = 2, POS_REMOVED = 4 };
+static int chain_gone(Compiler *c, const ElabVersion *cv, int ncv, const ElabVersion *vs, int nv, ElabVersion *un, int *at, int *nun) {
+  int gone = 0, k = 0, n = 0;
+  for (int i = 0, end; i < ncv; i = end) {   /* (a history at a time: the nearest first, its oldest version first) */
+    int own = 0, def = 0;
+    for (end = i; end < ncv && cv[end].hist == cv[i].hist; end++)
+      def |= cv[end].v->kind != LR_UNDEF && cv[end].v->kind != LR_REMOVE && !elab_version_never_runs(c, &cv[end]);
+    for (int j = 0; j < nv && !own; j++) own = vs[j].hist == cv[i].hist;
+    if (def && !own) {
+      if (k) break;
+      gone = n = 0;
+      continue;
+    }
+    for (int j = i; j < end; j++) {
+      if (k < nv && cv[j].v == vs[k].v) { k++; continue; }
+      if ((cv[j].v->kind != LR_UNDEF && cv[j].v->kind != LR_REMOVE) || elab_version_never_runs(c, &cv[j])) continue;
+      gone |= cv[j].v->kind == LR_UNDEF ? POS_UNDEF : POS_REMOVED;
+      if (un && cv[j].v->kind == LR_UNDEF) un[n] = cv[j], at[n++] = k;
+    }
+  }
+  if (nun) *nun = n;
+  return gone;
+}
+/* (*gone: chain_gone's answer for the copies) */
+static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersion *vs, int one, int *gone) {
   const Scope *m = &c->scopes[mi];
   ElabVersion cv[VER_MAX_ARMS];
   int side = m->is_extend_copy && from == m->origin_module_ci - 1 ? 0 : m->is_cmethod;
@@ -31175,6 +31207,7 @@ static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersi
     vs[n] = cv[i];
     to[n++] = at[i];
   }
+  if (gone) *gone = chain_gone(c, cv, nv, vs, n, NULL, NULL, NULL);
   return ns > !one && n == ns ? n : 0;
 }
 /* The module whose versions mi, the table's answer in its class, is one of
@@ -31186,7 +31219,7 @@ static int mixin_copy_versions(Compiler *c, int mi, int from, int *to, ElabVersi
 static int mixin_copies_module(Compiler *c, int mi, int *to, ElabVersion *vs, int *n) {
   const Scope *m = &c->scopes[mi];
   if (!m->versioned || !(m->is_include_copy || m->is_extend_copy) || m->mixin_guarded || m->mixin_unversioned || m->origin_module_ci <= 0) return -1;
-  *n = mixin_copy_versions(c, mi, m->origin_module_ci - 1, to, vs, 0);
+  *n = mixin_copy_versions(c, mi, m->origin_module_ci - 1, to, vs, 0, NULL);
   return *n ? m->origin_module_ci - 1 : -1;
 }
 static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t);
@@ -31246,6 +31279,117 @@ static int pos_ran_before(Compiler *c, const Scope *s, const Scope *t) {
   g->n++;
   return r;
 }
+static int pos_next(Compiler *c, int t);
+/* Does the lookup past position a find position b, through nothing but copies of the defs of history hist, of the
+   chain cv? */
+static int pos_run_reaches(Compiler *c, int a, int b, const ElabVersion *cv, int nc, int hist) {
+  for (int d = 0, p = pos_next(c, a); p >= 0 && d < VER_MAX_ARMS; d++, p = pos_next(c, p)) {
+    if (p == b) return 1;
+    int own = 0;
+    for (int i = 0; i < nc && !own; i++) own = cv[i].hist == hist && cv[i].v->node == c->scopes[p].def_node;
+    if (!own) return 0;
+  }
+  return 0;
+}
+/* May a module's undef or removal make its hidden copy t, of versions to[0..n), a layer (pos_versions)? The copy runs as
+   if the module still had it where this answers no: what stands behind t, or in the module, is then nothing an entry's
+   arms hold.
+   - A method the lookup may run there takes a block: the super's block is spliced into the copy, and the entry's own
+     proc form would stand in front of the class's method.
+   - A definition hook: behind it is CRuby's no-op, for which there is no arm.
+   - method_missing: the undef arm's raise, and the builtin's behind a removal, would ask the class's own again.
+   - The name is an accessor, an alias or a define_method somewhere in the class's lookup: no copy stands for it.
+   - The undef or removal finds no method, CRuby's NameError, and changes nothing.
+   - A def of the module's own is not among the copies: its copy has another hidden name (a nested include's, an
+     alias's), and the entry would pass it by while it is the live one. One the lookup finds right ahead of t or right
+     behind it, with no other method between, is reached (pos_run_reaches).
+   - The first method behind the copies is a superclass's, its own or a mixin's copy on it, of more than one version, or
+     main's.
+   - An undef, where a superclass has the module already, so CRuby puts none on the class, and the lookup finds another
+     method of the superclass's first: the undef arm would raise ahead of it.
+   - A `defined?(super)` in a method of the name: it does not ask the entry, and would send the super into the raise.
+   - A class's own to_s or inspect: the raise names the class by it. */
+static int pos_gone_taken(Compiler *c, int t, const int *to, int n) {
+  const NodeTable *nt = c->nt;
+  const Scope *m = &c->scopes[t];
+  const char *name = comp_scope_user_name(m);
+  if (is_definition_hook_name(name) || sp_streq(name, "method_missing")) return 0;
+  if (m->is_cmethod && (sp_streq(name, "to_s") || sp_streq(name, "inspect"))) return 0;
+  for (int i = 0; i < n; i++) if (c->scopes[to[i]].yields || c->scopes[to[i]].blk_param) return 0;
+  ElabVersion cv[VER_MAX_ARMS];
+  int nc = elab_chain_versions(c, m->origin_module_ci - 1, m->is_extend_copy ? 0 : m->is_cmethod, name, cv, VER_MAX_ARMS);
+  if (nc <= 0) return 0;
+  int undef = 0;
+  for (int i = 0; i < nc; i++) undef |= cv[i].v->kind == LR_UNDEF;
+  for (int i = 0; i < nc; i++) {   /* (the nearest history first, and the oldest version first in each) */
+    if ((i && cv[i - 1].hist == cv[i].hist) || (cv[i].v->kind != LR_REMOVE && cv[i].v->kind != LR_UNDEF)) continue;
+    if (cv[i].v->kind == LR_REMOVE || cv[nc - 1].hist == cv[i].hist) return 0;
+  }
+  for (int i = 0; i < nc; i++) {
+    int own = 0, held = cv[i].v->kind != LR_DEF || elab_version_never_runs(c, &cv[i]);
+    for (int j = 0; j < nc && !own; j++) own = cv[j].hist == cv[i].hist && cv[j].v->node == m->def_node;
+    for (int j = 0; j < n && !held; j++) held = c->scopes[to[j]].def_node == cv[i].v->node;
+    if (!own || held) continue;
+    int nm, *at = comp_scopes_user_named(c, name, &nm);
+    for (int j = 0; j < nm && !held; j++) {
+      const Scope *q = &c->scopes[at[j]];
+      held = q->class_id == m->class_id && q->is_cmethod == m->is_cmethod && q->shadow && q->def_node == cv[i].v->node &&
+             (pos_run_reaches(c, t, at[j], cv, nc, cv[i].hist) || pos_run_reaches(c, at[j], t, cv, nc, cv[i].hist));
+    }
+    free(at);
+    if (!held) return 0;
+  }
+  nc = elab_chain_versions(c, m->class_id, m->is_cmethod, name, cv, VER_MAX_ARMS);
+  if (nc < 0) return 0;
+  for (int i = 0; i < nc; i++) {
+    LrKind k = cv[i].v->kind;
+    if (k != LR_DEF && k != LR_UNDEF && k != LR_REMOVE && k != LR_VIS) return 0;
+  }
+  int first = 1, p = pos_next(c, t);
+  for (int d = 0; p >= 0 && d < VER_MAX_ARMS; d++, p = pos_next(c, p)) {
+    const Scope *b = &c->scopes[p];
+    if (b->yields || b->blk_param) return 0;
+    if (!first || ((b->is_include_copy || b->is_extend_copy || b->mixin_guarded) && b->class_id == m->class_id)) continue;
+    first = 0;
+    for (int i = 0; i < nc; i++)
+      for (int j = 0; cv[i].v->node == b->def_node && j < nc; j++) if (j != i && cv[j].hist == cv[i].hist) return 0;
+  }
+  p = pos_next(c, t);
+  if (undef && p >= 0 && c->scopes[p].class_id != m->class_id && c->scopes[p].origin_module_ci != m->origin_module_ci) {
+    int had = 0;
+    for (int k = m->class_id >= 0 ? c->classes[m->class_id].parent : -1, d = 0; k >= 0 && !had && d < c->nclasses; k = c->classes[k].parent, d++) {
+      int nx = 0;
+      const LrMixin *mx = elab_class_mixins(c, k, &nx);
+      for (int i = 0; i < nx && !had; i++)
+        had = elab_mix_on_singleton(mx[i].kind) == (m->is_extend_copy != 0) &&
+              comp_mixes_in(c, elab_mixin_module(c, &mx[i]), m->origin_module_ci - 1, 1);
+    }
+    if (had) return 0;
+  }
+  if (first && !m->is_cmethod) {
+    int nm, top = 0, *at = comp_scopes_user_named(c, name, &nm);
+    for (int i = 0; i < nm && !top; i++) top = c->scopes[at[i]].class_id < 0 && c->scopes[at[i]].def_node >= 0;
+    free(at);
+    if (top) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v < 0 || (nt_kind(nt, v) != NK_ForwardingSuperNode && nt_kind(nt, v) != NK_SuperNode)) continue;
+    const Scope *q = comp_scope_of(c, d);
+    if (q && q->name && sp_streq(comp_scope_user_name(q), name)) return 0;
+  }
+  return 1;
+}
+/* The undefs a hidden copy t of versions vs is a layer of (chain_gone): how many, into un and at (*removed: whether it is one
+   of removals) */
+static int pos_undefs(Compiler *c, int t, const int *to, const ElabVersion *vs, int nv, ElabVersion *un, int *at, int *removed) {
+  const Scope *m = &c->scopes[t];
+  if (m->mixin_guarded || !m->shadow || !(m->is_include_copy || m->is_extend_copy) || !pos_gone_taken(c, t, to, nv)) return 0;
+  ElabVersion cv[VER_MAX_ARMS];
+  int n = 0, ncv = elab_chain_versions(c, m->origin_module_ci - 1, m->is_extend_copy ? 0 : m->is_cmethod, comp_scope_user_name(m), cv, VER_MAX_ARMS);
+  *removed = (chain_gone(c, cv, ncv, vs, nv, un, at, &n) & POS_REMOVED) != 0;
+  return n;
+}
 /* The versions a position t, a mixin's copy in a class's lookup chain, stands
    for, into to and vs (mixin_copy_versions: those of its class's chain where
    a later mixin guards the copy, its module's otherwise), nearest first:
@@ -31258,11 +31402,15 @@ static int pos_ran_before(Compiler *c, const Scope *s, const Scope *t) {
    super of s (NULL: none, the arm of a guard entry or the method behind its
    arms), a guarded copy below s's that always ran before s's mixin did
    (layer_ran_before): its cell is set wherever s runs, and only its
-   module's version tells which of its copies runs. */
+   module's version tells which of its copies runs. An undef or a removal
+   in the module's chain makes an include's or an extend's hidden copy a
+   layer too, of one version even: past a removal the lookup goes on
+   behind the copy, as where none has run (*late), and an undef ends it
+   (pos_entry's arm for it, pos_undefs). */
 static int layer_ran_before(Compiler *c, const Scope *s, const Scope *t);
 static int pos_versions(Compiler *c, const Scope *s, int t, int *to, ElabVersion *vs, int *late) {
   const Scope *m = &c->scopes[t];
-  int from, many;
+  int from, many, gone = 0;
   *late = 0;
   pos_memos_sync(c);
   if (m->mixin_guarded) {
@@ -31287,15 +31435,36 @@ static int pos_versions(Compiler *c, const Scope *s, int t, int *to, ElabVersion
   else {
     ElabVersion lv[VER_MAX_ARMS];
     ElabVersion *v = vs ? vs : lv;
-    n = mixin_copy_versions(c, t, from, to, v, 1);
-    *late = n && elab_versions_late(c, comp_scope_user_name(m), v, n) == 2;
+    /* (a hidden copy of an include's or an extend's: the class's own version entry has no arm for what its module's
+       undef or removal leaves the super behind it) */
+    n = mixin_copy_versions(c, t, from, to, v, 1, m->mixin_guarded || !many ? NULL : &gone);
+    *late = !n ? 0 : (elab_versions_late(c, comp_scope_user_name(m), v, n) == 2 ? POS_LATE : 0) | gone;
     if (!vs && pos_memo_fill()) {
       key[0] = *late;
       memcpy(key + 1, to, sizeof *to * (size_t)n);
       guard_memo_put(&c->posv_memo, t, key, n + 1);
     }
   }
-  return *late || (many && n > 1) ? n : 0;
+  /* (asked outside the memo: a method's yields may be found after it is filled) */
+  gone = *late;
+  if (gone & ~POS_LATE && !pos_gone_taken(c, t, to, n)) gone &= POS_LATE;
+  *late = (gone & (POS_LATE | POS_REMOVED)) != 0;
+  return gone || (many && n > 1) ? n : 0;
+}
+/* Is position t a layer only for its module's undef or removal? */
+static int pos_gone_only(Compiler *c, int t) {
+  const Scope *m = &c->scopes[t];
+  int to[VER_MAX_ARMS];
+  ElabVersion vs[VER_MAX_ARMS];
+  if (m->mixin_guarded || !m->shadow || !(m->is_include_copy || m->is_extend_copy)) return 0;
+  int gone = 0, n = mixin_copy_versions(c, t, m->origin_module_ci - 1, to, vs, 1, &gone);
+  return gone && n == 1 && elab_versions_late(c, comp_scope_user_name(m), vs, n) != 2;
+}
+/* See call_plan.h. */
+int cplan_entry_gone_only(Compiler *c, int e) {
+  for (int i = 0; c->scopes[e].entry != ENTRY_NONE && i < c->nver_entries; i++)
+    if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].scope == e) return pos_gone_only(c, c->ver_entries[i].from - 1);
+  return 0;
 }
 /* Is mi, the method a class's table answers, a late layer (pos_versions) in front of its chain: a prepend's copy of
    a module's version that a call may meet none of live? (An include's or an extend's, which stands in front of no
@@ -31471,14 +31640,27 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   int made = pos_made(c, t, ar, face);
   if (made >= 0) return made;
   nv = pos_versions(c, s, t, to, vs, &late);
-  for (int k = 0; k < nv; k++) {
+  ElabVersion un[VER_MAX_ARMS];
+  int ato[VER_MAX_ARMS], uat[VER_MAX_ARMS], na = 0, removed = 0, nun = pos_undefs(c, t, to, vs, nv, un, uat, &removed), u = 0;   /* (nv + nun: versions of one chain) */
+  for (int k = 0; k <= nv; k++) {
+    /* (an undef's arm: its raise, made below) */
+    for (; u < nun && uat[u] == k; u++, na++) {
+      ver_cell_name(un[u].cell, sel[na]);
+      arm[na] = (DispArm){ sel[na], un[u].n, comp_scope_user_name(&c->scopes[t]), un[u].cell + 1, -1 };
+      avis[na] = (VerArmVis){ 0, 0 };
+      ato[na] = -1;
+    }
+    if (k == nv) break;
     blk |= c->scopes[to[k]].blk_param || c->scopes[to[k]].yields;
     spliced &= c->scopes[to[k]].yields;
-    ver_cell_name(vs[k].cell, sel[k]);
-    arm[k] = (DispArm){ sel[k], vs[k].n, c->scopes[to[k]].name, vs[k].cell + 1 };
+    ver_cell_name(vs[k].cell, sel[na]);
+    arm[na] = (DispArm){ sel[na], vs[k].n, c->scopes[to[k]].name, vs[k].cell + 1 };
     int fv = ver_face_closes(face) ? elab_version_vis(c, &vs[k]) : SP_VIS_PUBLIC;
-    avis[k] = (VerArmVis){ fv >= 0 && ver_closed_to(fv, face) ? fv : 0, fv < 0 ? face : 0 };
+    avis[na] = (VerArmVis){ fv >= 0 && ver_closed_to(fv, face) ? fv : 0, fv < 0 ? face : 0 };
+    ato[na++] = to[k];
   }
+  /* (only a super reaches a hidden copy: its raise, and its reason to a method_missing, a subclass's own too) */
+  int why = !face && (nun || removed) ? 2 : ver_face_raise(face);
   int past = late ? pos_next(c, t) : -1, els_to = to[nv - 1], els = -1, kind = VK_KEEP;
   int cls = c->scopes[t].class_id, sg = c->scopes[t].is_cmethod;
   const char *name = comp_scope_user_name(&c->scopes[t]);
@@ -31494,12 +31676,20 @@ static int pos_entry(Compiler *c, const Scope *s, int t, int ar, int face) {
   int end_arm = end_here || (past >= 0 && pos_end_arm(c, els_to));   /* (the lookup past t ends so) */
   if (end_here) {
     kind = cplan_mm_owner(c, -1, cls, sg).hook >= 0 ? VK_MM : VK_NOMETHOD;
-    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, ver_face_raise(face), &blk, &spliced);
+    els = ver_absent_else(c, kind, cls, sg, name, past >= 0 ? &past : to, past >= 0 ? 1 : nv, ar, why, &blk, &spliced);
   }
-  if (end_arm) els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, end_here, els_to, to[nv - 1], els, ver_face_raise(face));
+  if (end_arm) els = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, end_here, els_to, to[nv - 1], els, why);
   if (ver_face_closes(face))
-    ver_wire_face_mm(c, cls, sg, name, to, nv, &blk, &spliced, to, avis, nv, 0);
-  int e = ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, to, ver_face_closes(face) ? avis : NULL, nv, els_to, els, 0);
+    ver_wire_face_mm(c, cls, sg, name, to, nv, &blk, &spliced, ato, avis, na, 0);
+  for (int k = 0; k < na; k++) {
+    if (ato[k] >= 0) continue;
+    int raise = cplan_mm_owner(c, -1, cls, sg).hook >= 0 ? ver_absent_else(c, VK_MM, cls, sg, name, to, nv, ar, why, &blk, &spliced)
+                                                         : ver_no_method_raise(c, cls, sg, name, ar, why);
+    raise = ver_end_mm_arms(c, cls, sg, name, ar, &blk, &spliced, 1, els_to, to[nv - 1], raise, why);
+    nt_node_set_int((NodeTable *)c->nt, raise, "undef_arm", 1);   /* (cplan_method_arms) */
+    arm[k].stmt = 1 + raise;
+  }
+  int e = ver_entry_emit(c, cls, sg, name, ar, blk, spliced, arm, ato, ver_face_closes(face) ? avis : NULL, na, els_to, els, 0);
   ver_entry_add(c, name, (struct VerEntry){ NULL, VER_ENTRY_LAYER, cls, sg, ar, e, .finds = ver_else_finds(c, kind, cls, sg, name, SP_VIS_PUBLIC, -1), .from = t + 1, .end_arm = end_arm, .face = face });
   return e;
 }
@@ -31773,7 +31963,12 @@ int cplan_super_method_target(Compiler *c, int mi) {
         return super_entry_reaches_builtin(c, c->ver_entries[i].scope) ? -1 : c->ver_entries[i].scope;
   if (t < 0 || !c->ver_built || !pos_versions(c, comp_super_site(c, &c->scopes[from]), t, to, vs, &late)) return t;
   for (int i = 0; i < c->nver_entries; i++)
-    if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].from == t + 1 && c->ver_entries[i].face == VF_NONE) return c->ver_entries[i].scope;
+    if (c->ver_entries[i].guard == VER_ENTRY_LAYER && c->ver_entries[i].from == t + 1 && c->ver_entries[i].face == VF_NONE)
+      /* (a hidden copy with a builtin's method behind its module's removal: no Method of the builtin's is held, and
+         the copy's is the one before the removal) */
+      return late && pos_gone_only(c, t) && pos_next(c, t) < 0 &&
+             cplan_other_answers(c, c->scopes[t].class_id, c->scopes[t].is_cmethod, comp_scope_user_name(&c->scopes[t]), 1) ?
+             t : c->ver_entries[i].scope;
   return t;
 }
 /* The Methods a super_method of the Method of scope mi holds. Of the Method of an entry (a guard's or a late layer's),
@@ -31850,12 +32045,27 @@ int cplan_super_defined_arms(Compiler *c, int sup, int *out, int *tests) {
   }
   return none ? n : 0;
 }
+/* Does the super id run t, a layer only for its module's undef or removal, as the copy it is? A `super(...)` does: it passes
+   each parameter of its method by itself, which an entry of `*r, **k`, the one a `...` asks for (ver_call_n), does not take.
+   So does a super in a method of another name: t is then also the copy of an alias in its module (`alias baz bar`), which
+   the undef or removal of the def's name leaves. */
+static int super_runs_gone_copy(Compiler *c, int id, int t) {
+  const Scope *s = comp_scope_of(c, id);
+  int ac, own = 1;
+  const int *av = nt_call_args(c->nt, id, &ac);
+  for (int i = 0; i < ac; i++) own &= nt_kind(c->nt, av[i]) != NK_ForwardingArgumentsNode;
+  if (s && s->name) {
+    const char *dn = s->def_node >= 0 && nt_kind(c->nt, s->def_node) == NK_DefNode ? nt_str(c->nt, s->def_node, "name") : NULL;
+    own &= sp_streq(dn ? dn : comp_scope_user_name(s), comp_scope_user_name(&c->scopes[t]));
+  }
+  return !own && pos_gone_only(c, t);
+}
 /* ...the entry over a layer a super of node id reaches, made for its
    arguments at the entries' build (ver_entries_build, by the position and
    the program's name); -1 for none */
 static int super_layer_entry(Compiler *c, int id, int t) {
   int to[VER_MAX_ARMS], layer, n = pos_runs(c, comp_scope_of(c, id), t, to, &layer);
-  if (!layer) return -1;
+  if (!layer || super_runs_gone_copy(c, id, t)) return -1;
   const Scope *m = &c->scopes[t];
   /* (a variable-like call's twin's super: the layer's entry of that face, ver_vcall_twins) */
   int ar = ver_arity(c, id, to, n), face = nt_int(c->nt, id, "vcall_face", 0) ? VF_VCALL : VF_NONE;
@@ -35576,16 +35786,16 @@ void ver_entries_build(Compiler *c) {
       Scope *s = comp_scope_of(c, id);
       int to[VER_MAX_ARMS], layer = 0, t = s && s->class_id >= 0 && s->name ? cplan_super_target(c, id, s, NULL) : -1;
       int n = t >= 0 ? pos_runs(c, s, t, to, &layer) : 0;
-      if (!layer) n = 0;
+      /* A module's instance methods run as copies on its includers.
+         Singleton methods run on the module itself, so their super
+         calls still need the guard for the next method. */
+      int runs = s && (s->is_cmethod || s->class_id < 0 || !comp_class_is_module(c, &c->classes[s->class_id]));
+      if (!layer || !runs || super_runs_gone_copy(c, id, t)) n = 0;
       const Scope *m = n ? &c->scopes[t] : NULL;
       VerNeed w = { VER_ENTRY_LAYER, m ? m->class_id : -1, m ? m->is_cmethod : 0, t, n ? ver_arity(c, id, to, n) : 0, m ? comp_scope_user_name(m) : NULL,
                     t + 1 };
       if (n && !ver_need_has(c, &o, w)) ver_need_add(&o, w);
-      /* A module's instance methods run as copies on its includers.
-         Singleton methods run on the module itself, so their super
-         calls still need the guard for the next method. */
-      if (!n && t >= 0 && super_through_guard(c, t) &&
-          (s->is_cmethod || !comp_class_is_module(c, &c->classes[s->class_id]))) {
+      if (!n && t >= 0 && runs && super_through_guard(c, t)) {
         m = &c->scopes[t];
         int gt[VER_MAX_ARMS + 1], gn = guard_chain(c, t, gt, NULL, NULL);
         w = (VerNeed){ VER_ENTRY_GUARD, m->class_id, m->is_cmethod, t, ver_call_n(c, id, comp_scope_user_name(m)), comp_scope_user_name(m), t + 1,

@@ -312,6 +312,9 @@ int cplan_super_runs(Compiler *c, Scope *s, int *to);
 int cplan_super_method_target(Compiler *c, int mi);
 /* A definition or dispatch entry retained for a saved Method. */
 int cplan_versioned_capture(Compiler *c, int mi);
+/* Is scope e the version entry over a mixin's hidden copy that is a layer only for its module's undef or removal? It
+   stands in the class of the method whose super runs it, and is no def of that class's. */
+int cplan_entry_gone_only(Compiler *c, int e);
 /* Parent functions an escaped capture can hold, including versions
    of a redefined method or a method-body alias. Caller frees *out. */
 int cplan_capture_parents(Compiler *c, int mi, int **out);

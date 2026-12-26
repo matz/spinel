@@ -2346,6 +2346,9 @@ int an_zero_arg_builtin_shadowed(Compiler *c, const char *name, int argc);
    required keyword? */
 int def_params_all_optional(const NodeTable *nt, int pn);
 int an_user_recv_defines_method(Compiler *c, const char *name);
+/* Can a value the program makes answer lazy with a method of the program's (a class of it that has one is
+   instantiated, a module, a reopened builtin or the top level)? A boxed source's lazy chain fuses where not. */
+int an_lazy_user_live(Compiler *c);
 /* `<boxed>.binding.receiver` keeps the ordinary dispatch where a class of the
    program has a `binding` of its own: the fused read answers a Proc's
    alone (proc_binding_selves) */

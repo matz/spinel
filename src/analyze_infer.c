@@ -6563,6 +6563,8 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
         }
         *out = bt; return 1;
       }
+      /* (a builtin's lazy, which a chain forced after it fuses: a boxed value, not the union of the program's) */
+      if (sp_streq(name, "lazy") && argc == 0 && !an_lazy_user_live(c)) { *out = TY_POLY; return 1; }
     }
     pcs = all; npc = nall;
     every = 1;
@@ -9026,7 +9028,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
           st == TY_POLY_ARRAY || st == TY_STR_ARRAY || st == TY_FLOAT_ARRAY) { *out = res; return 1; }
       /* a source only known at run time streams as an Enumerator over it
          (sp_poly_lazy_src), unless the program defines a lazy of its own */
-      if (st == TY_POLY && !an_user_recv_defines_method(c, "lazy")) { *out = res; return 1; }
+      if (st == TY_POLY && !an_lazy_user_live(c)) { *out = res; return 1; }
       /* an empty array literal has no element type and so types UNKNOWN, but
          the pipeline over it is still well defined -- it yields [] (#2996) */
       if (st == TY_UNKNOWN &&
@@ -14696,7 +14698,7 @@ static TyKind infer_call_inner(Compiler *c, int id) {
   { TyKind r; if (infer_exception_call(c, id, nt, name, recv, argc, rt, &r)) return r; }
   if (rt == TY_POLY && recv >= 0 && argc <= 1 &&
       (sp_streq(name, "to_a") || sp_streq(name, "force") || sp_streq(name, "first")) &&
-      recv_is_lazy_chain(c, recv) && !an_user_recv_defines_method(c, "lazy"))
+      recv_is_lazy_chain(c, recv) && !an_lazy_user_live(c))
     { TyKind r; if (infer_range_lazy_call(c, id, nt, name, recv, argc, argv, rt, &r)) return r; }
   { TyKind r; if (infer_poly_operand_call(c, id, nt, name, recv, argc, argv, rt, a0, &r)) return an_class_concrete(c, id, name, r); }
   if (recv >= 0 && rt == TY_SYMBOL) { TyKind st = infer_symbol_call(c, id, nt, name, argc, argv); if (st != TY_UNKNOWN) return st; }

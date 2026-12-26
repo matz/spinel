@@ -5685,6 +5685,9 @@ SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, c
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */
 SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v);
+/* NameError with message msg, an expression's value: a `method(name).call`'s builtin arm whose receiver does not
+   answer the name, which the capture names as CRuby's Kernel#method does (sp_nomethod_class_msg) */
+SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg);
 /* The NoMethodError of a call on nil, as sp_raise_nomethod(sp_nomethod_msg(m,
    nil)) raises it (the receiver staged, a Kernel private name spelled as
    one); it does not return, so the C compiler takes a nil test's raise as
@@ -14191,6 +14194,7 @@ sp_Enumerator *sp_enum_with_src(sp_Enumerator *e, sp_RbVal src, const char *meth
    block runs the substitution on src (sp_enum_gsub_each) */
 sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, const char *meth);
 sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v);
+sp_Enumerator *sp_range_bsearch_enum(sp_RbVal rng);
 /* The items each_with_index walks on a boxed receiver: an Array's elements,
    and a Hash's [key, value] pairs, a Range's members or an Enumerator's
    values (sp_enum_items_from); anything else, as before, none. */
@@ -15278,6 +15282,7 @@ sp_PolyArray *sp_Enumerator_peek_values(sp_Enumerator *e);
 sp_RbVal sp_Enumerator_feed(sp_Enumerator *e, sp_RbVal v);
 
 sp_Enumerator *sp_Enumerator_rewind(sp_Enumerator *e);
+sp_Enumerator *sp_enum_ary_bsearch(sp_Enumerator *e);   /* sp_poly_cold.c: the walk a with_index runs of an Array's bsearch */
 sp_Enumerator *sp_enum_bsearch_walk(sp_Enumerator *e);   /* sp_cold.c: the walk a boxed each runs of a blockless bsearch */
 /* Enumerator#size, defined after sp_proc_call so a callable size can be driven
    through the boxed-return channel. */

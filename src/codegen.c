@@ -5914,7 +5914,8 @@ static void emit_iter_recv(Compiler *c, int k, int mi, int tv, Buf *b) {
   /* a method of Object reached from outside the class's own chain */
   const char *dn = c->classes[c->scopes[mi].class_id].c_name;
   if (sp_streq(dn, "Object")) cn = dn;
-  if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric"))
+  /* (and a method that takes its self boxed: a reopened Range's, where Range has a subclass, repr_self_boxed) */
+  if (sp_streq(cn, "Object") || sp_streq(cn, "Array") || sp_streq(cn, "Numeric") || repr_self_boxed(c, mi))
     buf_printf(b, "_t%d", tv);
   /* (a method of a class laid out by value takes its self as the struct) */
   else if (repr_scope_abi(c, mi).self_kind == SA_SELF_VOBJ)
@@ -6309,16 +6310,25 @@ static void fi_alias_index(Compiler *c) {
    is the arm a boxed `size < other.size` inside proper_subset? calls (under
    promote), and forcing that method inline asked gcc to inline it into
    itself. */
+/* May a value of a builtin class run method m: a top-level def, or one of a builtin class the program reopens or of a
+   module it mixes into one? */
+static int fi_builtin_value_method(Compiler *c, const Scope *m) {
+  int k = m->class_id;
+  if (k < 0) return 1;
+  if (m->is_cmethod) return 0;
+  return c->classes[k].core_slot >= 0 || class_is_builtin_class_reopen(c, k) ||
+         (comp_class_is_module(c, &c->classes[k]) && builtin_reopen_includes_module(c, k));
+}
 static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max) {
   const NodeTable *nt = c->nt;
   const char *nm = nt_str(nt, callnode, "name");
   if (!nm) return;
   int rcv = nt_ref(nt, callnode, "receiver");
-  int cid = -1;
+  int cid = -1, builtin = 0;
   if (rcv >= 0) {
     TyKind rt = repr_as_ty(c, rcv);
     if (ty_is_object(rt)) cid = ty_object_class(rt);
-    else if (rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_CLASS) return;  /* builtin */
+    else builtin = rt != TY_POLY && rt != TY_UNKNOWN && rt != TY_CLASS;
   }
   int first = fi_first_scope_named(c, nm);
   int indexed = first != -2;
@@ -6330,6 +6340,8 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
        si = indexed ? g_fi_nm_next[si] : si + 1) {
     Scope *m = &c->scopes[si];
     if (!m->name || !sp_streq(m->name, nm)) continue;
+    /* (a builtin value runs a method of its reopened class, or Object's: `b.call` in the program's Proc#call) */
+    if (builtin && !fi_builtin_value_method(c, m)) continue;
     if (cid >= 0 && m->class_id != cid) {
       if (tgt == -2) tgt = call_target(c, callnode, cid, nm, 0, NULL);
       if (tgt != si) continue;
@@ -6356,7 +6368,7 @@ static void fi_callees_walk(Compiler *c, int callnode, int *out, int *n, int max
   for (int a = 0; a < g_fi_nal && *n < max; a++) {
     if (!sp_streq(g_fi_al_nm[a], nm)) continue;
     int si = call_target(c, callnode, cid >= 0 ? cid : g_fi_al_cls[a], nm, 0, NULL);
-    if (si < 0) continue;
+    if (si < 0 || (builtin && !fi_builtin_value_method(c, &c->scopes[si]))) continue;
     int dup = 0;
     for (int q = 0; q < *n && !dup; q++) dup = out[q] == si;
     if (!dup) out[(*n)++] = si;

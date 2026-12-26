@@ -456,6 +456,10 @@ static const BuiltinOp bop_rows[] = {
     "sp_to_h_pair_chk($b0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__enum_sum_result", 1, 1, BF_NONE, TY_POLY, BOPE_TEMPLATE,
     "sp_enum_sum_result($b0)", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__int_range_p", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
+    "({ sp_RbVal _irv = $b0; _irv.tag == SP_TAG_OBJ && _irv.cls_id == SP_BUILTIN_RANGE && _irv.v.p; })", 0, 0, BOPF_INTERNAL },
+  { BOP_KERNEL, "__range_of", 1, 1, BF_NONE, TY_RANGE, BOPE_TEMPLATE,
+    "sp_poly_range_recv($b0, \"each\")", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_sum_walk", 1, 1, BF_NONE, TY_BOOL, BOPE_TEMPLATE,
     "sp_range_sum_walk($e0)", 0, 0, BOPF_INTERNAL },
   { BOP_KERNEL, "__range_min_count", 2, 2, BF_NONE, TY_INT, BOPE_TEMPLATE,
@@ -1405,6 +1409,7 @@ static const BuiltinOp bop_rows[] = {
      remain value fields. Zero is the frozen state of a fresh constructor.
      Stage 1 sits at the Object freeze/copy protocol, before its identity arm. */
   { TY_RANGE, "to_h", 0, 0, BF_NONE, TY_POLY, BOPE_TEMPLATE, "sp_poly_to_h_m(sp_box_range($r))", 0, 0, 0, 1 },   /* {} or a TypeError: no Integer is a pair */
+  { TY_RANGE, "bsearch", 0, 0, BF_NONE, TY_ENUMERATOR, BOPE_TEMPLATE, "sp_range_bsearch_enum(sp_box_range($r))", 0, 0, 0, 1 },
   { TY_RANGE, "frozen?", 0, 0, BF_ANY, TY_BOOL, BOPE_TEMPLATE, "!($r).unfrozen", 0, 0, 0, 1 },
   { TY_RANGE, "dup", 0, 0, BF_ANY, TY_RANGE, BOPE_TEMPLATE, "({ sp_Range _t$t = $r; _t$t.unfrozen = 1; _t$t; })", 0, 0, 0, 1 },
   { TY_RANGE, "clone", 0, 0, BF_ANY, TY_RANGE, BOPE_TEMPLATE, "$r", 0, 0, BOPF_KEYWORDS, 1 },
@@ -1720,6 +1725,7 @@ static const BuiltinOp bop_rows[] = {
   { TY_FLOAT_RANGE, "step",             0, 127, BF_REQUIRED, TY_FLOAT_RANGE, BOPE_NONE },  /* with a block: the receiver, as CRuby */
   { TY_FLOAT_RANGE, "step",             0, 127, BF_ANY,      TY_FLOAT_ARRAY, BOPE_NONE },
   { TY_FLOAT_RANGE, "bsearch",          0, 127, BF_REQUIRED, TY_FLOAT,       BOPE_NONE },
+  { TY_FLOAT_RANGE, "bsearch",          0,   0, BF_NONE,     TY_ENUMERATOR,  BOPE_TEMPLATE, "sp_range_bsearch_enum(sp_box_frange($r))" },
   { TY_FLOAT_RANGE, "class",            0, 127, BF_ANY,      TY_CLASS,       BOPE_NONE },
   { TY_FLOAT_RANGE, "freeze",           0, 127, BF_ANY,      TY_FLOAT_RANGE, BOPE_NONE },
   { TY_FLOAT_RANGE, "itself",           0, 127, BF_ANY,      TY_FLOAT_RANGE, BOPE_NONE },

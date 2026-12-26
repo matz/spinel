@@ -1603,6 +1603,17 @@ const char *sp_re_scan_next(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   sp_re_scan_step(it, h, caps);
   return sp_str_bin_like(str, m);
 }
+/* ...and for a pattern only the run time knows: the next match as sp_re_scan_poly's element is, the whole
+   match a String without groups, the row of groups with them. 0 past the last. */
+static sp_PolyArray *sp_re_scan_next_row_g(mrb_regexp_pattern *pat, sp_re_scan_it *it, int *grouped);
+int sp_re_scan_next_box(mrb_regexp_pattern *pat, sp_re_scan_it *it, sp_RbVal *out) {
+  int grouped = 0;
+  sp_PolyArray *row = sp_re_scan_next_row_g(pat, it, &grouped);
+  if (!row) return 0;
+  /* (a match without groups: the row is the whole match alone) */
+  *out = grouped ? sp_box_poly_array(row) : row->data[0];
+  return 1;
+}
 /* Each participating span makes its own mutable String, even when empty.
    Construct the handle directly from the byte span and its encoding. */
 static sp_RbVal sp_re_capture_box(const char *str, int start, int end) {
@@ -1617,6 +1628,10 @@ static sp_RbVal sp_re_capture_box(const char *str, int start, int end) {
 /* ...and for a pattern with groups: the next match's row of groups, each a
    String of its own or nil, as sp_re_scan_poly's rows are */
 sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
+  int grouped;
+  return sp_re_scan_next_row_g(pat, it, &grouped);
+}
+static sp_PolyArray *sp_re_scan_next_row_g(mrb_regexp_pattern *pat, sp_re_scan_it *it, int *grouped) {
   sp_String *h = it->h;
   if (!h) sp_nil_recv("scan");
   SP_GC_ROOT(h);
@@ -1627,6 +1642,7 @@ sp_PolyArray *sp_re_scan_next_row(mrb_regexp_pattern *pat, sp_re_scan_it *it) {
   if (!n) return NULL;
   int pairs = n / 2;
   int start_gi = pairs <= 1 ? 0 : 1;
+  *grouped = pairs > 1;
   int end_gi = pairs <= 1 ? 1 : pairs;
   sp_PolyArray *row = sp_PolyArray_new_cap(end_gi - start_gi);
   SP_GC_ROOT(row);

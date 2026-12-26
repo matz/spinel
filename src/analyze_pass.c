@@ -8224,7 +8224,10 @@ static int value_is_hash_new(const NodeTable *nt, int id) {
    or an ivar that holds Arrays already, boxed or typed as one: there it
    widens the arrays the slot can hold, as the direct call does, and an Array
    of Integers that may take a String through the send is built as the
-   general Array (a method_missing's `@a.__send__(n, *args)` too). Elsewhere
+   general Array (a method_missing's `@a.__send__(n, *args)` too). A typed
+   Hash's arm of a name the program spells is one too (`g.send(m, other)`
+   with m :replace: the keys other brings widen g as `g.replace(other)`
+   does). Elsewhere
    an arm would type its receiver from a name the run may never pick
    (dynamic_send_push_arm_receiver). */
 /* Does the program's own code (not lib/, builtins or a package) call `name`
@@ -8261,14 +8264,14 @@ static int dyn_arm_boxed_local(Compiler *c, int id) {
   NodeKind rk = nt_kind(nt, recv);
   if (rk == NK_InstanceVariableReadNode) {
     TyKind t = infer_type(c, recv);
-    return (t == TY_POLY || ty_is_array(t)) && dyn_arm_name_called(c, nt_str(nt, id, "name"));
+    return (t == TY_POLY || ty_is_array(t) || ty_is_hash(t)) && dyn_arm_name_called(c, nt_str(nt, id, "name"));
   }
   if (rk != NK_LocalVariableReadNode) return 0;
   const char *nm = nt_str(nt, recv, "name");
   Scope *sc = nm ? comp_scope_of(c, recv) : NULL;
   LocalVar *lv = sc ? scope_local(sc, nm) : NULL;
   if (!lv) return 0;
-  return lv->type == TY_POLY || (ty_is_array(lv->type) && dyn_arm_name_called(c, nt_str(nt, id, "name")));
+  return lv->type == TY_POLY || ((ty_is_array(lv->type) || ty_is_hash(lv->type)) && dyn_arm_name_called(c, nt_str(nt, id, "name")));
 }
 
 typedef struct {
@@ -9275,6 +9278,21 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   if (mi < 0 || !bam_recv_wrapper(c, mi)) return 0;
   TyKind rt = infer_type(c, recv);
   int moved = 0;
+  /* A receiver that settled as another kind than the wrapper was made for, a block's parameter guessed an Array
+     of Strings from its `s << w.to_s` and then the String its yield hands it: the wrapper takes no such receiver,
+     so the capture names the builtin again and the next round makes the wrapper of the kind it is. Once: a
+     receiver that went on changing keeps the second. */
+  LocalVar *rlv = scope_local(&c->scopes[mi], "__bam_r");
+  TyKind rpt = rlv && rlv->rbs_seeded ? rlv->type : TY_UNKNOWN;
+  int an = 0; const int *av = nt_call_args(nt, cap, &an);
+  const char *bsym = an == 1 && av ? nt_str(nt, av[0], "bam_sym") : NULL;
+  if (bsym && rpt != TY_UNKNOWN && rt != rpt && !ty_is_nil_void_or_unknown(rt) && rt != TY_POLY &&
+      (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt)) && (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt)) &&
+      !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
+    nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
+    nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
+    return 1;
+  }
   /* (and the wrapper's proc-form clone, which the dispatch arms call with the same receiver) */
   int pf = scope_proc_form_of(c, mi);
   for (int k = 0; k < 2; k++) {
@@ -9283,8 +9301,6 @@ int an_bam_repin_capture(Compiler *c, int cap) {
     if (!plv || !plv->rbs_seeded) continue;
     TyKind pt = plv->type;
     if (rt == pt || !((ty_is_array(rt) && ty_is_array(pt)) || (ty_is_hash(rt) && ty_is_hash(pt)))) continue;
-    /* (only to a wider one, the general one included: a narrower read of the receiver is a round's) */
-    if (ty_unify(pt, rt) != rt && rt != TY_POLY_POLY_HASH && rt != TY_POLY_ARRAY) continue;
     lv_set_type(plv, rt);
     moved = 1;
   }
@@ -26357,6 +26373,18 @@ int rejoin_changed_pattern_locals(Compiler *c, const NodeTypes *before) {
    (widen_boxed_array_sources). Without this `when M` with
    `def self.===(x) = x << "s"` left the subject an Array[Integer], and the
    store raised TypeError where CRuby appends. */
+/* For a `===` mi whose rest takes the case subject (def ===(*r), called with the one value): its element writes
+   through r[0] reach the subject, as a written call's do (widen_rest_arg_arrays), so the arrays that the
+   subject pred may hold are widened for them. 1 if one changed. */
+static int widen_eqq_rest_subject(Compiler *c, int mi, int pred) {
+  if (mi >= 0 && c->scopes[mi].yields) mi = scope_proc_form_of(c, mi);
+  if (mi < 0 || c->scopes[mi].rest_idx != 0) return 0;
+  Scope *m = &c->scopes[mi];
+  LocalVar *rp = m->pnames[0] ? scope_local(m, m->pnames[0]) : NULL;
+  if (!rp || rp->rbs_seeded || g_infer_optimistic) return 0;
+  TyKind need = rest_elem_need(rp, 0, 1);
+  return need == TY_UNKNOWN ? 0 : widen_boxed_array_sources(c, pred, need, 0);
+}
 static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
   const NodeTable *nt = c->nt;
   int ch = 0;
@@ -26376,14 +26404,44 @@ static int bind_case_eqq_subjects(Compiler *c, int *changed, int *any) {
       for (int j = 0; j < nc; j++) {
         NodeKind ck = nt_kind(nt, conds[j]);
         LocalVar *p = NULL;
-        if (nt_kind(nt, arms[w]) == NK_WhenNode)
+        int rmi = -1;   /* (a === whose rest takes the subject) */
+        if (nt_kind(nt, arms[w]) == NK_WhenNode) {
           p = when_eqq_param(c, arms[w], conds[j]);
+          TyKind wt = p ? TY_UNKNOWN : infer_type(c, conds[j]);
+          if (ty_is_object(wt)) rmi = cplan_eqq_method(c, arms[w], conds[j], ty_object_class(wt), NULL);
+        }
         if (!p && nt_is_const_ref_kind(ck)) {
           int ci = const_node_class_index(c, conds[j]);
           int mi = ci >= 0 ? class_own_cmethod_eqq(c, arms[w], conds[j], ci) : -1;
           if (mi >= 0) p = cmethod_eqq_value_local(c, mi);
+          if (mi >= 0 && !p) rmi = mi;
         }
-        if (!p) continue;
+        if (!p && rmi < 0 && !nt_is_const_ref_kind(ck)) {
+          /* (a pattern that may hold one of several classes or objects: a class value in a local or a call, a
+             union of objects; any program's === whose rest takes the subject may run) */
+          int pv = conds[j];
+          if (ck == NK_PinnedVariableNode || ck == NK_PinnedExpressionNode) pv = nt_ref(nt, pv, "expression");
+          TyKind wt = pv >= 0 ? infer_type(c, pv) : TY_UNKNOWN;
+          if (wt == TY_CLASS || wt == TY_POLY) {
+            int n = 0, *xs = comp_scopes_user_named(c, "===", &n);
+            for (int i = 0; i < n; i++) {
+              if (c->scopes[xs[i]].rest_idx != 0) continue;
+              *changed |= ch; ch = 0;
+              wbas_share_step(changed, any);
+              ch |= widen_eqq_rest_subject(c, xs[i], pred);
+            }
+            free(xs);
+          }
+          continue;
+        }
+        if (!p) {
+          if (rmi >= 0) {
+            *changed |= ch; ch = 0;
+            wbas_share_step(changed, any);
+            ch |= widen_eqq_rest_subject(c, rmi, pred);
+          }
+          continue;
+        }
         ch |= widen_seeded_array_arg(c, p, pred);
         if (p->type != TY_POLY) continue;
         if (at != TY_POLY) {

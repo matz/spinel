@@ -15060,7 +15060,9 @@ sp_int sp_poly_object_id(sp_RbVal v) {
     /* (a class value's identity is its id or its name's bytes, not an
        object's address: taken whole, as the typed arm takes it, so that
        two classes stay apart on a 32-bit word) */
-    case SP_TAG_CLASS: return (sp_int)(uintptr_t)sp_poly_identity_ptr(v);
+    /* (one known by its name: the name's text, not where it lies. Two literals of one name are one only where the C
+       compiler merges them, which -O0 does not) */
+    case SP_TAG_CLASS: return v.cls_id == SP_CLASS_BY_NAME ? (sp_int)((uintptr_t)sp_rbval_hash_key(v) >> 1) : (sp_int)(uintptr_t)sp_poly_identity_ptr(v);
     default: return sp_identity_object_id(sp_poly_identity_ptr(v));
   }
 }
@@ -23033,8 +23035,91 @@ sp_Enumerator *sp_enum_with_gsub(sp_Enumerator *e, sp_RbVal src, sp_RbVal pat, c
   e->sub_pat = pat;
   return e;
 }
+/* A blockless bsearch of an Integer or Float Range: the members the search probes, each chosen by the answer for the
+   one before, so a Range of any length or without an end is searched as the block form searches it. The walk answers
+   the member found, or nil. */
+typedef struct { sp_RbVal rng; } sp_range_bsearch_cap;
+static void sp_range_bsearch_cap_scan(void *p) { sp_mark_rbval(((sp_range_bsearch_cap *)p)->rng); }
+static void sp_range_bsearch_gen(sp_Fiber *f) {
+  sp_RbVal rng = ((sp_range_bsearch_cap *)f->user_data)->rng, found = sp_box_nil();
+  SP_GC_ROOT_RBVAL(rng); SP_GC_ROOT_RBVAL(found);
+  int smaller = 0, sat = 0;
+  sp_FloatRange fr = {0};
+  int flt = rng.cls_id == SP_BUILTIN_FLOAT_RANGE;
+  if (flt) fr = sp_poly_frange_recv(rng, "bsearch");
+  else {
+    sp_Range r = sp_poly_range_recv(rng, "bsearch");
+    /* (an Integer begin and a Float end) */
+    if (r.fe) { flt = 1; fr.first = (sp_float)r.first; fr.last = r.fend; fr.excl = r.fe == 2; if (r.nobeg) fr.first = -1.0 / 0.0; }
+    else {
+      sp_IntBsearch s = sp_int_bsearch_new(r);
+      while (sp_int_bsearch_more(&s)) {
+        sp_int mid = sp_int_bsearch_mid(&s);
+        int end = sp_bsearch_answer(sp_Fiber_yield(sp_box_int(mid)), &smaller, &sat);
+        if (end || sat) found = sp_box_int(mid);
+        if (end || !(smaller ? sp_int_bsearch_down(&s, mid) : sp_int_bsearch_up(&s, mid))) break;
+      }
+    }
+  }
+  if (flt) {
+    int64_t lo = sp_f2key(fr.first) - 1, hi = sp_f2key(fr.last) + (fr.excl ? 0 : 1);
+    while (lo + 1 < hi) {
+      int64_t key = sp_bsearch_key_mid(lo, hi);
+      sp_float mid = sp_key2f(key);
+      int end = sp_bsearch_answer(sp_Fiber_yield(sp_box_float(mid)), &smaller, &sat);
+      if (end || sat) found = sp_box_float(mid);
+      if (end) break;
+      if (smaller) hi = key; else lo = key;
+    }
+  }
+  sp_gc_wb(f);
+  f->yielded_value = found;
+}
+sp_Enumerator *sp_range_bsearch_enum(sp_RbVal rng) {
+  SP_GC_ROOT_RBVAL(rng);
+  if (rng.cls_id == SP_BUILTIN_RANGE) {
+    sp_Range r = sp_poly_range_recv(rng, "bsearch");
+    if (r.nobeg && r.noend && !r.fe) sp_raise_cls("TypeError", "can't do binary search for NilClass");
+  }
+  sp_range_bsearch_cap *cap = (sp_range_bsearch_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_range_bsearch_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = rng;
+  sp_Enumerator *e = sp_Enumerator_new_gen(sp_range_bsearch_gen, cap, sp_box_nil());
+  SP_GC_ROOT(e);
+  sp_enum_with_src(e, rng, SPL("bsearch"));
+  return sp_enum_size_nil(e);
+}
+/* An Array's bsearch, for a with_index over its Enumerator: each step reads the Array as the block left it, and so does
+   the element found */
+static void sp_ary_bsearch_gen(sp_Fiber *f) {
+  sp_RbVal ary = ((sp_range_bsearch_cap *)f->user_data)->rng, found = sp_box_nil();
+  SP_GC_ROOT_RBVAL(ary); SP_GC_ROOT_RBVAL(found);
+  int smaller = 0, sat = 0, end = 0;
+  sp_int lo = 0, hi = sp_poly_length(ary), at = -1;
+  while (lo < hi && !end) {
+    sp_int mid = lo + (hi - lo) / 2;
+    end = sp_bsearch_answer(sp_Fiber_yield(sp_poly_arr_get(ary, mid)), &smaller, &sat);
+    if (end || sat) at = mid;
+    if (smaller) hi = mid;
+    else lo = mid + 1;
+  }
+  if (at >= 0) found = sp_poly_arr_get(ary, at);
+  sp_gc_wb(f);
+  f->yielded_value = found;
+}
+sp_Enumerator *sp_enum_ary_bsearch(sp_Enumerator *e) {
+  SP_GC_ROOT(e);
+  sp_range_bsearch_cap *cap = (sp_range_bsearch_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_range_bsearch_cap_scan);
+  SP_GC_ROOT(cap);
+  cap->rng = e->source;
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_ary_bsearch_gen, cap, sp_box_nil());
+  SP_GC_ROOT(w);
+  sp_enum_with_src(w, e->source, SPL("bsearch"));
+  return w;
+}
 sp_Enumerator *sp_poly_bsearch_enum(sp_RbVal v) {
   SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && (v.cls_id == SP_BUILTIN_RANGE || v.cls_id == SP_BUILTIN_FLOAT_RANGE)) return sp_range_bsearch_enum(v);
   sp_PolyArray *items = sp_enum_items_from(v); SP_GC_ROOT(items);
   /* (the elements a search visits when every answer is nil, as each of CRuby's Enumerable walks answers: the
      upper half each time) */
@@ -26066,6 +26151,10 @@ sp_RbVal sp_poly_md_group(sp_MatchData *m, sp_RbVal k) {
   return g ? sp_box_str_new(g) : sp_box_nil();
 }
 
+SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg) {
+  sp_raise_cls("NameError", msg);
+  return sp_box_nil();
+}
 SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   /* (NameError#receiver is that class; a class value's is its singleton class, not staged) */
   if (v.tag != SP_TAG_CLASS) sp_exc_stage_recv(sp_box_class(sp_poly_class_val(v)));

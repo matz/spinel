@@ -7200,6 +7200,10 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
       TyKind gt = gx >= 0 ? repr_as_ty(c, gx) : TY_UNKNOWN;
       if (gm && (sp_streq(gm, "gsub") || sp_streq(gm, "gsub!")) && (gt == TY_STRING || gt == TY_POLY)) return 0;
     }
+    /* (nor `r.bsearch.with_index { }`: the block's answers steer the search, which the expression path's walk
+       feeds back) */
+    if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
+        sp_streq(nt_str(nt, recv, "name"), "bsearch")) return 0;
     /* (nor `a.map!.with_index { }`: the block's values change the receiver,
        which the expression path's sp_enum_with_index_kept applies) */
     if (nt_kind(nt, recv) == NK_CallNode && nt_ref(nt, recv, "block") < 0 &&
@@ -7207,9 +7211,10 @@ static int iter_enum_poly_walk_arms(Compiler *c, int id, Buf *b, int indent, con
         repr_of(c, nt_ref(nt, recv, "receiver")).kind == RK_BOXED) return 0;
     /* (nor a receiver that is no call, a local or a sequence holding the
        Enumerator: it may be a gsub!'s or a map!'s, whose block's values
-       the expression path's walk writes back, as it asks at run time) */
+       the expression path's walk writes back, as it asks at run time; nor
+       a method of the program's own, which may answer any of these) */
     { int rv = nt_paren_single(nt, recv);
-      if (nt_kind(nt, rv) != NK_CallNode) return 0; }
+      if (nt_kind(nt, rv) != NK_CallNode || an_user_defines_method(c, nt_str(nt, rv, "name"))) return 0; }
     int wargc; const int *wargv = nt_call_args(nt, id, &wargc);
     if (wargc <= 1) {
       const char *p1_orig = block_param_name(c, block, 1);
@@ -7974,9 +7979,10 @@ static int iter_ewi_zip_poly_arms(Compiler *c, int id, Buf *b, int indent, const
   /* poly_val.each { |v| ... }: runtime-dispatch over a boxed array or hash.
      Not where the program defines the name on Array or Hash (`class Array;
      def each`): the walk never reaches that method, and the dispatch picks
-     it or the builtin by the value's class. */
+     it or the builtin by the value's class. Nor where it defines #each on Range: a boxed Range walks it. */
   if (row && (row->flags & ITF_POLY_EACH_WALK) &&
-      rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0) {
+      rt == TY_POLY && block >= 0 && an_poly_builtin_owner(c, id, name) < 0 &&
+      !(is_each_name(name) && an_builtin_reopen_owner(c, id, CORE_RANGE, name) >= 0)) {
     /* each/each_pair walk the elements (sp_poly_each_elem renders a hash
        entry as a boxed [k, v] pair); each_value/each_key bind one half of
        that pair (the receiver is a hash when these names dispatch);

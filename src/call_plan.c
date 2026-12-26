@@ -11346,7 +11346,12 @@ int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const c
     if (pr.undef) return -1;
     if (pk != PR_ABSENT && pr.table) {
       if (cid >= 0) bcls = refl_builtin_root(c, cid);
-      return root_guard_admits(c, k, qm, bcls) ? pr.vis : -1;
+      if (!root_guard_admits(c, k, qm, bcls)) return -1;
+      /* (a class of the chain that changes the root method's visibility with no def of its own, `class Pub;
+         public :hidden_mark; end`: its word, as a literal respond_to? answers) */
+      int vat = -1, cv = cid >= 0 ? cplan_method_vis(c, id, cid, qm, 0, &vat) : -1;
+      if (cv >= 0 && vat >= 0 && vat != k && comp_core_class(c, CORE_OBJECT) != vat) return cv;
+      return pr.vis;
     }
   }
   return -1;
@@ -13845,6 +13850,42 @@ int cplan_list_omits(Compiler *c, int id, int cls, unsigned side, const char *na
    an alias resumes at an ancestor, and the walk is up the parents), so only those scopes are asked, in the order every
    scope was. The names are noted after the walk, outside the question's bracket: the reader's own reads stay its own. */
 static int scope_id_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static int scope_ids_uniq(int *v, int n) {
+  int w = 0;
+  for (int i = 0; i < n; i++) if (!w || v[w - 1] != v[i]) v[w++] = v[i];
+  return w;
+}
+/* The program classes that reopen a builtin class or module of the builtin ancestry cls's chain goes on in (its
+   root's builtin superclass, from the core table), into a new array of *n entries, which the caller frees. */
+static int *chain_core_reopenings(Compiler *c, int cls, int *n) {
+  int *out = sp_xmalloc(sizeof(int) * 64), cnt = 0;
+  const char *bn = cls >= 0 && cls < c->nclasses && !comp_class_is_module(c, &c->classes[cls])
+                   ? builtin_class_name_of_id(class_builtin_parent(c, cls)) : NULL;
+  const char *a;
+  for (int i = 0; bn && cnt < 64 && (a = builtin_ancestor_at(bn, i)); i++) {
+    int k = comp_core_class(c, builtin_core_class_slot(a));
+    if (k < 0 || k == cls) continue;
+    int dup = 0;
+    for (int j = 0; j < cnt; j++) dup |= out[j] == k;
+    for (int p = cls; p >= 0 && !dup; p = c->classes[p].parent) dup |= p == k;
+    if (!dup) out[cnt++] = k;
+  }
+  /* (with the modules they mix in, whose methods the lookup reaches there too) */
+  for (int i = 0; i < cnt && cnt < 64; i++) {
+    const ClassInfo *ci = &c->classes[out[i]];
+    for (int pass = 0; pass < 2; pass++) {
+      int nm = pass ? ci->nincluded_mods : ci->nprepended_mods;
+      const int *ms = pass ? ci->included_mods : ci->prepended_mods;
+      for (int j = 0; j < nm && cnt < 64; j++) {
+        int dup = ms[j] < 0 || ms[j] >= c->nclasses;
+        for (int q = 0; q < cnt && !dup; q++) dup |= out[q] == ms[j];
+        if (!dup) out[cnt++] = ms[j];
+      }
+    }
+  }
+  *n = cnt;
+  return out;
+}
 void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
   int ncand = 0, nown = 0, *cand = sp_xmalloc(sizeof(int) * (size_t)(c->nscopes + 1)), *own = cand;
   /* (the scopes of the top level and of the class and its ancestors, in scope order) */
@@ -13854,7 +13895,20 @@ void cplan_chain_names(Compiler *c, int cls, CplanNameFn fn, void *ud) {
     ncand += nk;
     free(ks);
   }
+  /* (and the program's reopenings of the builtin classes and modules the chain goes on in: `class Exception; def m`
+     or `module Enumerable; prepend H; end` above `class E < RuntimeError`, which no parent link names) */
+  int ncore = 0, *core = chain_core_reopenings(c, cls, &ncore);
+  for (int i = 0; i < ncore; i++) {
+    int nk = 0, *ks = comp_class_scopes(c, core[i], &nk);
+    cand = sp_xrealloc(cand, sizeof(int) * (size_t)(ncand + nk + 1));
+    memcpy(cand + ncand, ks, sizeof(int) * (size_t)nk);
+    ncand += nk;
+    free(ks);
+  }
+  free(core);
+  own = cand;
   qsort(cand, (size_t)ncand, sizeof *cand, scope_id_cmp);
+  ncand = scope_ids_uniq(cand, ncand);
   mtab_enter(c);
   for (int q = 0; q < ncand; q++) {
     int s = cand[q];
@@ -16007,6 +16061,25 @@ int cplan_undef_stops(Compiler *c, int id, int cls, const char *name) {
   int e = call_target(c, id, cls, name, 0, &ml);
   return e < 0 || ml.kind != ML_ENTRY || c->scopes[e].entry != ENTRY_DISPATCH;
 }
+/* Does an undef of uname on cls's chain stand in force at every state super id may run in: the record places one
+   where the super's window opens (elab_instance_removal_at at its start), and no version of the name comes over the
+   window (elab_call_span: none in each stretch), with no removal the record does not place? The method then runs
+   only after the undef, though its def came before it. */
+static int undef_every_span(Compiler *c, int id, int cls, const char *uname) {
+  const LrDef *ds[VER_MAX_ARMS];
+  ElabWindow w;
+  int framed = elab_plan_enter(c, id), all = 0;
+  int n = ct_chain_unplaced_removal(c, cls, uname) ? 0
+        : elab_call_span(c, id, cls, uname, 0, ct_after_point(c, id), &w, ds, VER_MAX_ARMS);
+  if (n > 0 && n <= VER_MAX_ARMS && !w.never && w.from.region >= 0) {
+    all = 1;
+    for (int k = 0; all && k < n; k++) all = ds[k] == NULL;
+    const LrDef *stop = all ? elab_instance_removal_at(c, cls, uname, w.from) : NULL;
+    all = stop && stop->kind == LR_UNDEF;
+  }
+  if (framed) elab_plan_leave(c);
+  return all;
+}
 /* Has an undef of uname on cls run where the def at node def does? */
 static int undef_at_def(Compiler *c, int def, int cls, const char *uname) {
   const LrDef *d = NULL;
@@ -16048,7 +16121,7 @@ static int super_undefined(Compiler *c, int id, int par, const char *uname) {
   if (u >= 0) return u;
   const Scope *s = comp_scope_of(c, id);
   if (!s || s->def_node < 0 || !cplan_undef_stops(c, id, par, uname)) return 0;
-  return undef_at_def(c, s->def_node, par, uname);
+  return undef_at_def(c, s->def_node, par, uname) || undef_every_span(c, id, par, uname);
 }
 /* See call_plan.h. */
 int cplan_level_answers(Compiler *c, int id, int k, const char *name) {
@@ -29579,9 +29652,15 @@ static int ver_builtin_instance_answers(Compiler *c, int cls, const char *name, 
 static int ver_object_builtin_answers(Compiler *c, int cls, const char *name, int ar, int blk) {
   const char *root = cls >= 0 ? cu_class_root(c, cls) : NULL, *le, *he;
   int lo, hi;
-  return root && is_object_base_name(root) && !bop_kernel_answers(name, -1, 0) && elab_class_kernel(c, cls) == KERN_HAS &&
+  /* (...or the reopened core class itself, String's tap where String has no method of its own: Object's on self, as
+     the value the reopening's self is answers it) */
+  const ClassInfo *ci = cls >= 0 ? &c->classes[cls] : NULL;
+  int core = ci && ci->is_builtin_const && root && !is_object_base_name(root) && ci->name && sp_streq(ci->name, root) &&
+             !comp_class_is_module(c, ci) && !sp_streq(root, "Module") && !sp_streq(root, "Class") &&
+             !builtin_method_known(root, name) && object_self_only_method(name);
+  return root && (is_object_base_name(root) || core) && !bop_kernel_answers(name, -1, 0) && (core || elab_class_kernel(c, cls) == KERN_HAS) &&
          builtin_object_method_known(name) && builtin_class_arity_spec("Object", name, &lo, &hi, &le, &he) && ar >= lo && ar <= hi &&
-         (blk || !object_method_reads_block(name) || is_tap_alias(name)) && cplan_object_self_path(c, cls, 0, name, NULL);
+         (blk || !object_method_reads_block(name) || is_tap_alias(name)) && (core || cplan_object_self_path(c, cls, 0, name, NULL));
 }
 static int ver_cond_accessor(Compiler *c, const ElabVersion *v);
 static int ver_builtin_chain(Compiler *c, int cls, int sg, const char *name, int ar, int blk) {
@@ -29785,6 +29864,9 @@ static int ver_entry_make(Compiler *c, int late, int rcls, int into, int sg, con
      has: with no version run, the builtin's own, #11819) */
   else if (late && nd && ar >= 0 && ct_versioned_string_reader(c, rcls, sg, name)) kind = VK_BUILTIN;
   else if (late && nd && vis && !sg && ver_builtin_instance_answers(c, rcls, name, ar)) kind = VK_BUILTIN;
+  /* (...and one of Object's the core class has none of its own for, String's tap: Object's on self) */
+  else if (late && nd && vis && !sg && rcls >= 0 && c->classes[rcls].is_builtin_const && ar >= 0 &&
+           ver_object_builtin_answers(c, rcls, name, ar, blk)) kind = VK_BUILTIN;
   /* An optional Symbol conversion is absent until its first override.
      Model the absence even if the call sites only name the converting builtin. */
   else if (late && nd && vis && !(mm & 1) && ver_symbol_conversion_callback(c, rcls, sg, name, ar))

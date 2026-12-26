@@ -12,6 +12,11 @@ i = box[:k].each_with_index
 t = box[:j].each_char
 p m.to_a, c.to_a, s.to_a
 p m.next, i.to_a
+# (each_slice and each_cons count their windows from the Range's size; inspect names the call)
+wb = { k: (1..5), e: (1..), j: "emi" }
+es = [wb[:k].each_slice(2), wb[:k].each_cons(2), wb[:e].each_slice(2), wb[:e].each_cons(3),
+      (1..5).each_slice(2), (1..5).each_cons(2), (1..1).each_cons(3), wb[:k].each_cons(9)]
+p es.map(&:size), es.map(&:inspect)
 class Range
   def each
     yield 9
@@ -26,3 +31,5 @@ p m.map { |x| x * 2 }
 p t.to_a
 p box[:k].map.to_a, box[:k].select.with_index { |x, j| j > 0 }
 p m.size
+p es.map(&:size), es.map(&:inspect)
+p es[0].to_a, es[1].to_a

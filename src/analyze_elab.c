@@ -13694,6 +13694,15 @@ static int lr_core_own_known(Compiler *c, int a, const char *n) {
   if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class")) return 0;
   return builtin_method_known(cn, n) && !builtin_object_method_known(n);
 }
+/* ...or one of Object's methods that answer from self alone, the core class having none of its own (String's tap,
+   then, itself; not != or ===, which call the receiver's ==): a reopening's def of it, made after a call, is late as
+   on a program's class, and the entry's else arm calls Object's on self (ver_object_builtin_answers) */
+static int lr_core_object_known(Compiler *c, int a, const char *n) {
+  if (a < 0 || a >= c->nclasses || !n || !c->classes[a].is_builtin_const || comp_class_is_module(c, &c->classes[a])) return 0;
+  const char *cn = c->classes[a].name;
+  if (!cn || is_object_base_name(cn) || sp_streq(cn, "Module") || sp_streq(cn, "Class") || builtin_method_known(cn, n)) return 0;
+  return object_self_only_method(n);
+}
 static int lr_runs_in(const LoadRecord *r, int a, int b);
 /* May code of the program run between the first header of class cls and its first `new`, def d, both at sure points? A
    call there builds with the class's own constructor */
@@ -13714,7 +13723,8 @@ enum { LR_ASK_SUPER = 2 };   /* (*maker: asked of a super alone, no call or read
 static int lr_late_asked(Compiler *c, const LrVers *x, const LrHist *h, int nh, int *maker) {
   const LoadRecord *r = c->lrec;
   int cside = h->a >= 0 && h->b;
-  int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name));
+  int str_reader = !cside && h->a >= 0 && ((h->a == comp_core_class(c, CORE_STRING) && is_string_boxed_reader(x->name)) || lr_core_own_known(c, h->a, x->name) ||
+                                         lr_core_object_known(c, h->a, x->name));
   /* (a method of a reopened Module or Class, which a class has on its own side: as that side's) */
   /* (nor Module's def of a method Class has, superclass, which no class reaches) */
   int of_class = !cside && h->a >= 0 && ((h->a == lr_core(r, CORE_MODULE) && !class_only_method(x->name)) || h->a == comp_core_class(c, CORE_CLASS_REOPEN));
@@ -16373,6 +16383,18 @@ static int lr_builtin_singleton_ends(Compiler *c, int cls, int sg, const char *n
    instance methods every singleton's ancestors end in (lr_sg_tail). With
    vis, an ancestor's visibility change of the name is found as well, for
    the visibility it gives. */
+static const char *lr_core_above(Compiler *c, int cls);
+static int lr_tail_core_name(const char *a);
+static int lr_search_core_above_m(Compiler *c, int cls, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure, unsigned flags, LrModMemo *memo) {
+  const char *bn = lr_core_above(c, cls), *a;
+  for (int i = 0; bn && (a = builtin_ancestor_at(bn, i)) && !lr_tail_core_name(a); i++) {
+    int k = comp_core_class(c, builtin_core_class_slot(a));
+    if (k < 0 || k == cls || !lr_class(c->lrec, k)) continue;
+    int o = lr_search_one_m(c, k, 0, name, mod, p, late, vis, out, depth + 1, unsure, flags, memo);
+    if (o != ELAB_NO) return o;
+  }
+  return ELAB_NO;
+}
 static int lr_search_found_m(Compiler *c, int cls, int sg, const char *name, int mod, LoadPoint p, int late, int vis, const LrDef **out, int depth, int *unsure_out, unsigned flags, LrModMemo *memo) {
   /* the superclass steps are a loop, not a call each: a chain is as deep as
      the program makes it, and the native stack is not */
@@ -16389,6 +16411,9 @@ static int lr_search_found_m(Compiler *c, int cls, int sg, const char *name, int
         (o = lr_search_one_m(c, oc, sg, name, mod, p, late, vis, out, depth, &unsure, flags | LR_SHADOW, memo)) != ELAB_NO) break;
     if ((o = lr_search_one_m(c, cls, sg, name, mod, p, late, vis, out, depth, &unsure, flags, memo)) != ELAB_NO) break;
     if (lr_builtin_singleton_ends(c, cls, sg, name)) break;
+    /* (a chain that goes on in a builtin whose ancestors the program reopens short of Object: those reopenings, in
+       CRuby's order, lr_core_above) */
+    if (!sg && (o = lr_search_core_above_m(c, cls, name, mod, p, late, vis, out, depth, &unsure, flags, memo)) != ELAB_NO) break;
     /* main's top level ends the chain of a class that reaches Object by no superclass: the modules Object includes
        follow it (a search that starts at main asks main's own) */
     if (cls == LR_MAIN && oc >= 0 && !obj_seen) {
@@ -16702,6 +16727,46 @@ static int lr_tail_core(int i) {
     default: return -1;
   }
 }
+static const char *lr_builtin_super(Compiler *c, int cls);
+/* Is a is_core reopening one whose step the tail takes (Object, Kernel, BasicObject)? */
+static int lr_tail_core_name(const char *a) {
+  return sp_streq(a, "Object") || sp_streq(a, "Kernel") || sp_streq(a, "BasicObject");
+}
+/* The builtin superclass of cls, whose chain ends in it, where the program reopens one of that builtin's ancestors
+   above it, short of Object (`class Exception` above `class E < RuntimeError`, `module Enumerable` above
+   `class Z < Array`), and every such ancestor has a core slot whose own table a walker reads; NULL otherwise. */
+static const char *lr_core_above(Compiler *c, int cls) {
+  if (cls < 0 || cls >= c->nclasses || comp_class_is_module(c, &c->classes[cls]) || lr_record_root(c, cls)) return NULL;
+  const char *bn = lr_builtin_super(c, cls), *a;
+  if (!bn) return NULL;
+  int any = 0;
+  for (int i = 0; (a = builtin_ancestor_at(bn, i)) && !lr_tail_core_name(a); i++) {
+    int slot = builtin_core_class_slot(a);
+    if (slot < 0) return NULL;
+    int k = comp_core_class(c, slot);
+    if (k < 0 || k == cls || !lr_class(c->lrec, k)) continue;
+    /* (a reopened builtin module reaches the host's subclasses only where the host gets copies of its methods,
+       Enumerable's: a reopened Comparable's methods and mixins answer no call there, so the walk keeps the
+       builtin's whole ancestry as one step, as before) */
+    if (builtin_core_is_module(slot) && slot != CORE_ENUMERABLE) return NULL;
+    any = 1;
+  }
+  return any ? bn : NULL;
+}
+/* The steps of builtin bn's ancestors short of Object (lr_core_above), in CRuby's order: for each, the program's
+   reopening's prepends, its own table and the builtin's (w->core), then its includes. */
+static int lr_walk_core_above_m(Compiler *c, const LrWalker *w, void *ud, const char *bn, int cls, int depth, LrModMemo *seen) {
+  const char *a;
+  int rc;
+  for (int i = 0; (a = builtin_ancestor_at(bn, i)) && !lr_tail_core_name(a); i++) {
+    int slot = builtin_core_class_slot(a), k = comp_core_class(c, slot);
+    if (k == cls || (k >= 0 && !lr_class(c->lrec, k))) k = -1;
+    if (k >= 0 && ((rc = lr_walk_mixins_m(c, w, ud, k, 0, 0, depth + 1, seen)) || (rc = w->own(ud, k, 0)))) return rc;
+    if ((rc = w->core(ud, slot))) return rc;
+    if (k >= 0 && (rc = lr_walk_mixins_m(c, w, ud, k, 0, 2, depth + 1, seen))) return rc;
+  }
+  return 0;
+}
 static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, int depth, LrModMemo *seen) {
   int sup, tail[LR_TAIL_N], rc;
   for (;; depth++, cls = sup) {   /* (the superclass steps a loop, as lr_search's) */
@@ -16712,6 +16777,13 @@ static int lr_walk_m(Compiler *c, const LrWalker *w, void *ud, int cls, int sg, 
       break;
     }
     if ((rc = lr_walk_one_m(c, w, ud, cls, sg, depth, seen))) return rc;
+    /* (a chain that goes on in a builtin whose ancestors the program reopens: each ancestor's step in turn, where the
+       walker reads a core table's own entries, then the tail) */
+    const char *above = !sg && w->core ? lr_core_above(c, cls) : NULL;
+    if (above) {
+      if ((rc = lr_walk_core_above_m(c, w, ud, above, cls, depth, seen))) return rc;
+      break;
+    }
     if (w->builtin && (rc = w->builtin(ud, cls, sg))) return rc;
     sup = lr_super(c, cls);
     if (sg && sup == LR_MAIN) sup = LR_UNKNOWN_CLASS;
@@ -25274,7 +25346,10 @@ static int lr_hook_guard_fold_stmt(Compiler *c, int s, const char *param, int cl
       if ((bn && core_method_vis(bn, m, 1, NULL) != 0) || lr_record_root(c, cls)) return 0;
       v = -1;
     }
-    if (v >= 0) {   /* (-3 falls to the record's own answer below) */
+    /* (where a module mixed into a core reopening on the chain holds the name, the record cannot place it: a
+       condition, decided where the hook runs) */
+    if (v == -3) return 0;
+    if (v >= 0) {
       ans = pub ? v == SP_VIS_PUBLIC : v != SP_VIS_PRIVATE;
       comp_def_asked_add(c, m);
       nt_node_reset(nt, e, ans ? "TrueNode" : "FalseNode");

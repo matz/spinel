@@ -8816,6 +8816,10 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       if (op) { *out = bop_result(op, rt); return 1; }
     }
     if (sp_streq(name, "bsearch")) {
+      if (argc == 0 && nt_ref(nt, id, "block") < 0) {
+        const BuiltinOp *op = an_bop_find(c, id, rt, name, 0, 0);
+        if (op) { *out = bop_result(op, rt); return 1; }
+      }
       /* a float-bounded range yields a float member (or nil); an int range an
          int member. The bound types are on the receiver's RangeNode. */
       int brn = nt_paren_single(nt, recv);

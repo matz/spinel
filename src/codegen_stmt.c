@@ -3026,8 +3026,10 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
                   : sp_streq(op, "**") ? "sp_float_pow"
                   : sp_streq(op, "%") ? (vt == TY_INT ? "sp_fmod_intdiv" : "sp_fmod") : NULL;
   /* a Bignum's `<<=` / `>>=`: the binary shift's sp_bigint_shl / shr below */
-  int bshift = t == TY_BIGINT && is_shift_op(op);
-  if (!fn && !bitop && !fop && !bshift) return 0;
+  int bshift = t == TY_BIGINT && is_shift_op(op), bpow = t == TY_BIGINT && is_pow_op(op);
+  if (!fn && !bitop && !fop && !bshift && !bpow) return 0;
+  /* a Bignum operand whose NULL is nil: the coercion TypeError, after the receiver's own nil test */
+  int rnil = bigint_node_may_nil(c, v);
   /* `<<=` and `>>=` take the binary form's helpers (emit_call_compare_arms):
      a literal `<<`, and a literal `>>` count outside the word, go through
      sp_int_shl / sp_int_shr, whose overflow check is the only one there is;
@@ -3058,6 +3060,11 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     buf_printf(&srcbuf, "({ if (SP_UNLIKELY(%s)) sp_nil_recv(\"%s\"); %s; })", bit, op, src);
     src = srcbuf.p;
   }
+  else if (t == TY_BIGINT) {
+    /* (a Bignum slot's NULL is nil; the shift and the power test theirs after the operand) */
+    buf_printf(&srcbuf, "({ if (SP_UNLIKELY(!%s)) sp_nil_recv(\"%s\"); %s; })", src, op, src);
+    src = srcbuf.p;
+  }
   /* An operand with no number in it (a String, a Symbol, nil, a boolean, a
      Class, a container): the operator fails to coerce it, as the binary form
      raises it (emit_int_operand_fail), after reading the receiver. The C
@@ -3084,12 +3091,28 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     goto done;
   }
   /* `n = n >> k` as the binary shift emits it: the count converted as it
-     converts it (emit_int_expr), the old value rooted across it */
-  if (bshift) {
-    int tr = ++g_tmp, tk = ++g_tmp;
-    buf_printf(b, "%s = ({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); int64_t _t%d = (int64_t)(", lval, tr, src, tr, tk);
-    emit_int_expr(c, v, b);
-    buf_printf(b, "); %s(_t%d, _t%d); });", op[0] == '>' ? "sp_bigint_shr" : "sp_bigint_shl", tr, tk);
+     converts it (emit_int_expr), the old value rooted across it; `n = n ** k`
+     the same way */
+  if (bshift || bpow) {
+    int tr = ++g_tmp, tk = ++g_tmp, big = bpow && r.big;
+    buf_printf(b, "%s = ({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", lval, tr, captured, tr);
+    if (big) { buf_printf(b, "sp_Bigint *_t%d = ", tk); emit_expr(c, v, b); buf_printf(b, "; SP_GC_ROOT(_t%d)", tk); }
+    /* (one whose conversion can raise is held as it is, and converted after the receiver's nil test) */
+    else if (r.kind == RK_BOXED || (oint_kind(vt) && nullable_int_value(c, v))) {
+      int th = ++g_tmp, opt = r.kind != RK_BOXED, mark = g_argov.n;
+      buf_printf(b, "__auto_type _t%d = ", th);
+      if (opt) emit_oint_expr(c, v, vt, b); else emit_expr(c, v, b);
+      if (!opt) buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d)", th);
+      buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); int64_t _t%d = (int64_t)(", tr, op, tk);
+      view_bind_temp_form(v, th, opt);
+      emit_int_expr(c, v, b);
+      view_unbind(mark);
+      buf_puts(b, ")");
+    }
+    else { buf_printf(b, "int64_t _t%d = (int64_t)(", tk); emit_int_expr(c, v, b); buf_puts(b, ")"); }
+    buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"%s\"); ", tr, op);
+    if (big && rnil) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"nil can't be coerced into Integer\"); ", tk);
+    buf_printf(b, "%s(_t%d, _t%d); });", big ? "sp_bigint_pow_big" : bpow ? "sp_bigint_pow" : op[0] == '>' ? "sp_bigint_shr" : "sp_bigint_shl", tr, tk);
     if (bclr) buf_printf(b, " %s;", bclr);
     goto done;
   }
@@ -3104,8 +3127,9 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
   /* Evaluate an effectful argument before a nil receiver raises, but
      convert it only after that check. Unwrapping a nil argument early
      would mask NoMethodError with TypeError. */
-  int hold = (bnil || onil) && (oint_kind(vt) || r.kind == RK_BOXED) &&
-             (captured != lval || operand_op_may_raise(c, v));
+  int hold = rnil || (t == TY_BIGINT ? nt_kind(nt, v) != NK_IntegerNode && (oint_kind(vt) || r.kind == RK_BOXED || r.big)
+                                     : (bnil || onil) && (oint_kind(vt) || r.kind == RK_BOXED) &&
+                                       (captured != lval || operand_op_may_raise(c, v)));
   int mark = g_argov.n;
   char left[24];
   if (hold) {
@@ -3117,6 +3141,7 @@ int emit_scalar_op_assign(Compiler *c, const char *lval, TyKind t, const char *o
     snprintf(left, sizeof left, "_t%d", ++g_tmp);
     buf_printf(b, "; __auto_type %s = %s; ", left, src);
     src = left;
+    if (rnil) buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"nil can't be coerced into %s\"); ", tmp, t == TY_FLOAT ? "Float" : "Integer");
     view_bind_temp_form(v, tmp, opt);
   }
   Buf rb; memset(&rb, 0, sizeof rb);
@@ -9027,13 +9052,15 @@ static int when_eqq_param_ok(Compiler *c, LocalVar *wp, TyKind pt, TyKind ety) {
 static int when_subject_may_nil(Compiler *c, int cond, int t, TyKind pt) {
   char oref[24];
   if (case_subject_oint(t, pt, oref, sizeof oref)) return 1;
-  /* (the case or case/in around the arm: a pin's pattern sits a few nodes below its case/in) */
+  /* (the case or case/in around the arm, where the arm tests the case's whole subject: a pin, an alternation or
+     a capture of it. A pin inside an array, hash or find pattern tests an element, which may be nil.) */
   const int *up = comp_parent_map(c);
   int pred = -1;
-  for (int n = ic_operand_host(c, cond), d = 0; n >= 0 && d < 8 && pred < 0; n = up[n], d++) {
+  for (int n = ic_operand_host(c, cond); n >= 0 && pred < 0; n = up[n]) {
     NodeKind k = nt_kind(c->nt, n);
     if (k == NK_CaseNode || k == NK_CaseMatchNode) { pred = nt_ref(c->nt, n, "predicate"); break; }
-    if (k == NK_DefNode || k == NK_BlockNode || k == NK_LambdaNode) break;
+    if (k != NK_WhenNode && k != NK_InNode && k != NK_PinnedVariableNode && k != NK_PinnedExpressionNode &&
+        k != NK_AlternationPatternNode && k != NK_CapturePatternNode) break;
   }
   return pred < 0 || repr_of(c, pred).may_nil;
 }
@@ -9067,12 +9094,14 @@ static int emit_when_eqq_boxed(Compiler *c, int cond, int t, TyKind pt, Buf *b) 
   char sref[24], oref[24];
   snprintf(sref, sizeof sref, "_t%d", t);
   int oint_subj = case_subject_oint(t, pt, oref, sizeof oref);
-  buf_printf(b, "({ sp_RbVal _t%d = ", tc);
-  emit_boxed(c, cond, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", tc, ts);
+  /* (the subject is boxed and rooted first: boxing cond, a value object's copy, allocates, and the case may leave
+     the subject's temporary unrooted) */
+  buf_printf(b, "({ sp_RbVal _t%d = ", ts);
   if (oint_subj) buf_printf(b, "%s(%s)", oint_box(pt), oref);
   else emit_boxed_text(c, pt, sref, b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", ts, tc, ts);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ts, tc);
+  emit_boxed(c, cond, b);
+  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_poly_case_eq(_t%d, _t%d); })", tc, tc, ts);
   return 1;
 }
 static int emit_when_user_eq(Compiler *c, int cond, int t, TyKind pt, TyKind ety, Buf *b) {
@@ -25550,7 +25579,8 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
                         /* `a.map.with_index { }` answers its collection,
                            `a.each.with_index { }` a, which only the value
                            form gives (with_index_answer_known) */
-                        (sp_streq(tv_name, "with_index") && with_index_answer_known(c, id)));
+                        (sp_streq(tv_name, "with_index") && with_index_answer_known(c, id)) ||
+                        nt_int(nt, id, "enum_self_result", -1) >= 0);
   /* An iterator whose value is its receiver, called on something that is NOT
      a plain read (`s.keys.each { }`, `s.dup.each { }`): the statement form
      below produces the tail value by RE-READING the receiver, which it cannot

@@ -458,11 +458,9 @@ expect_nome("toproc_req_kw")   { KwProc.new.method(:req).to_proc.call(1, c: 9) }
 expect_nome("toproc_req_nokw") { KwProc.new.method(:req).to_proc.call(1) }
 
 # A class value that is not a statically-known constant
-# (`self.class.method(:m)` in a class with a subclass) resolves no target, so the bind site stamps a NULL
-# fn. Invoking it -- directly, through a poly slot, or through #to_proc -- must
-# decline with NoMethodError rather than jump through NULL. CRuby answers this
-# specific shape, so the decline is a documented limitation; the guarantee
-# pinned here is that it raises instead of crashing.
+# (`self.class.method(:m)` in a class with a subclass) binds the method of the
+# class the run gives, called directly, through a poly slot, or through
+# #to_proc.
 class ClassValueTarget
   def self.cm(a) = a
   def direct = self.class.method(:cm).call(3)

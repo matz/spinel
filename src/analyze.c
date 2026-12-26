@@ -11883,6 +11883,9 @@ static int bam_dyn_class_cmethod(Compiler *c, int id, int recv) {
   const char *sym = method_sym_arg(c, id);
   if (!sym || !sym[0] || sym[0] == '_' || nt_is_const_ref_kind(nt_kind(c->nt, recv)) || nt_kind(c->nt, recv) == NK_SelfNode) return 0;
   if (class_recv_static_ci(c, recv) >= 0) return 0;
+  /* (an instance variable every store gives one class binds that class's method, method_obj_lookup) */
+  int ik = class_ivar_static_ci(c, recv);
+  if (ik >= 0 && call_target(c, id, ik, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) return 0;
   return cplan_any_cmethod_at(c, -1, sym);
 }
 

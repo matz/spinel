@@ -31,3 +31,6 @@ p same
 
 def ordered((x, y), seed: (x = 3), before: x) = [seed, before, x, y]
 p ordered([7, 8])
+# self.block_given? in a default asks the method's own block too
+def pd_self_bg(x = self.block_given?) = x
+p pd_self_bg {}, pd_self_bg

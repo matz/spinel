@@ -75036,9 +75036,9 @@ static int pdl_needs_callee(const NodeTable *nt, int node) {
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k)) return 0;
   if (k == NK_ReturnNode || k == NK_YieldNode) return 1;
-  /* (not where the program defines a method of the name, which the bare call may reach) */
-  if (k == NK_CallNode && nt_ref(nt, node, "receiver") < 0 && yic_names_block_given(nt_str(nt, node, "name")) &&
-      !yic_program_defines_block_given(nt)) return 1;
+  /* (`block_given?` or `self.block_given?`, not where the program defines a method of the name, which the
+     call may reach) */
+  if (k == NK_CallNode && yic_is_block_given(nt, node)) return 1;
   int child;
   for (NtChildIter it = nt_children(nt, node); nt_child_next(nt, &it, &child); )
     if (pdl_needs_callee(nt, child)) return 1;

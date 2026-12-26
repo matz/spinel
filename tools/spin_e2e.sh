@@ -467,6 +467,15 @@ expect "carried-C with a wrapped CC" "40" "$(echo "$OUT" | tail -1)"
   "$SPIN" new sigdump >/dev/null
   cd sigdump
   printf 'def app(o) = o << "!"\np app([1, 2])\np app(+"ok")\n' > bin/sigdump.rb
+  mkdir -p build/tool sig/build
+  printf 'class (\n' > build/tool/broken.rbs
+  FLAGS=$("$SPIN" flags)
+  case "$FLAGS" in *--rbs*) fail "sigdump: spin flags picked up build/tool/broken.rbs" ;; esac
+  # A real sidecar must not send the extractor back through the project root.
+  printf 'class Sig\nend\n' > sig/build/kept.rbs
+  FLAGS=$("$SPIN" flags)
+  case "$FLAGS" in *--rbs*) ;; *) fail "sigdump: spin flags lost sig/build/kept.rbs" ;; esac
+  "$COMPILER" bin/sigdump.rb $FLAGS -o "$WORK/typed" >/dev/null 2>&1 || fail "sigdump: build/ reached through --rbs"
   "$COMPILER" bin/sigdump.rb --emit-rbs >/dev/null 2>&1 || fail "sigdump: --emit-rbs"
   [ -f sigdump.rbs ] || fail "sigdump: --emit-rbs wrote no sigdump.rbs"
   OUT=$("$SPIN" run 2>"$WORK/sigdump.err" | tail -2 | tr '\n' ' ')
@@ -1677,6 +1686,12 @@ printf 'class Sig\n  def a: (Integer) -> Integer\nend\n' > test/sig.rbs
 sleep 1.1; "$TE_BIN/spin" build >/dev/null 2>&1 || fail "testedit: build with a .rbs under test/"
 OUT=$("$TE_BIN/spin" build 2>&1 | tail -1)
 case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a .rbs under test/ left alone rebuilt the executable: $OUT" ;; esac
+# A tool checkout in build/ can carry deliberately broken test signatures.
+# Adding one must leave the binary fresh and the next real build must ignore it.
+mkdir -p build/tool/test
+printf 'class (\n' > build/tool/test/broken.rbs
+OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: a .rbs under build/ broke the build: $OUT"
+case "$OUT" in *"(up to date)"*) ;; *) fail "testedit: a .rbs under build/ rebuilt the executable: $OUT" ;; esac
 sleep 1.1; touch test/sig.rbs
 OUT=$("$TE_BIN/spin" build 2>&1) || fail "testedit: the build after an edit of a .rbs under test/ failed: $OUT"
 case "$OUT" in *"(up to date)"*) fail "testedit: an edit of a .rbs under test/ did not rebuild" ;; "build testedit"*) ;; *) fail "testedit: the build after an edit of a .rbs under test/: $OUT" ;; esac

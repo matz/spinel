@@ -1523,31 +1523,22 @@ class Project
     f = "--strict-require"
     @dep_paths.each { |d| f += " -I #{d}" }
     f += " -I #{@root}"
-    # Feed .rbs sidecars to the compiler's --rbs seed machinery when the project
-    # carries any (issue #1788). `.rbs` participates by extension, so a package's
-    # type sidecars pin its public surfaces (e.g. a Router#match that would
-    # otherwise infer poly) under `spin build`/`test`. The extractor scans a
-    # --rbs dir recursively, so the project root covers every sidecar -- unless
-    # the tree holds a `spinel --emit-rbs` dump (by default it lands in the
-    # directory it ran in): that is what the compiler inferred, not what the
-    # author declared, and seeding with it changed the next build. Then each
-    # other sidecar is named instead and the dump is left out, out loud.
-    sigs = Dir.glob(File.join(@root, "**", "*.rbs"))
-    own = ""
-    emitted = false
-    sigs.each do |p|
-      if spinel_emitted_rbs?(p)
-        emitted = true
-        $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
-        $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
-      else
-        own += " --rbs #{p}"
+    # The extractor walks directories recursively. Pass each source tree
+    # separately so it cannot walk back into the project's build/ directory.
+    each_rbs_tree do |path, sigs|
+      own = sigs.reject do |p|
+        emitted = spinel_emitted_rbs?(p)
+        if emitted
+          $stderr.puts "spin: " + p[@root.length + 1..-1].to_s + " is spinel's --emit-rbs output and does NOT seed the build."
+          $stderr.puts "spin:   delete its first line to declare its signatures as this package's."
+        end
+        emitted
       end
-    end
-    if !emitted && sigs.any?
-      f += " --rbs #{@root}"
-    else
-      f += own
+      if own.size == sigs.size
+        f += " --rbs #{sh_word(path)}"
+      else
+        own.each { |p| f += " --rbs #{sh_word(p)}" }
+      end
     end
     # Reading these compiles any carried C and runs any declared native build
     # that is not already cached, which is what makes the --link paths real.
@@ -1571,9 +1562,28 @@ class Project
     f
   end
 
-  # The .rbs files that seed the build, wherever in the project they lie
-  # (compile_flags).
-  def seed_sigs = Dir.glob(File.join(@root, "**", "*.rbs")).sort.reject { |p| spinel_emitted_rbs?(p) }
+  # Only the project's own build/ is disposable. Signatures under test/
+  # and in vendored packages still participate in builds and freshness checks.
+  def each_rbs_tree
+    Dir.children(@root).sort.each do |name|
+      next if name == "build" || name.start_with?(".")
+      path = File.join(@root, name)
+      if File.directory?(path)
+        sigs = Dir.glob("**/*.rbs", base: path).map { |file| File.join(path, file) }
+        yield path, sigs unless sigs.empty?
+      elsif name.end_with?(".rbs")
+        yield path, [path]
+      end
+    end
+  end
+
+  def seed_sigs
+    files = []
+    each_rbs_tree do |_, sigs|
+      sigs.each { |p| files.push(p) unless spinel_emitted_rbs?(p) }
+    end
+    files.sort
+  end
 
   # The carried C's objects compile_flags links, a line each with the time of
   # both variants: a change of flags compiles them again at the same path.

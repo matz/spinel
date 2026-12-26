@@ -28436,7 +28436,7 @@ static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   int alias = !on_arm && nt_int(nt, id, "alias_recv", 0);
   if (!on_arm && !alias && !nt_int(nt, id, "cvb_split", 0)) return 0;
   const char *rn = recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode ? nt_str(nt, recv, "name") : NULL;
-  if (!on_arm && (!rn || !(alias || in_send || cget_builtin_arm_name(c, rn)))) return 0;
+  if (!on_arm && (!rn || !(alias || in_send || nt_int(nt, id, "cvb_chance", 0) || cget_builtin_arm_name(c, rn)))) return 0;
   int sv = g_cvb_probe_id, sv_tmp = g_tmp;
   g_cvb_probe_id = id;
   /* (the buffers live on the heap: the emission writes them after the

@@ -28829,7 +28829,7 @@ static int bigint_nil_answers(Compiler *c, int id, const char *nm) {
 /* What a NULL operand of a call does: raise ahead of the typed emission, or
    take the boxed dispatch. Only an answer true or false takes the dispatch:
    its two sides then have one C type. */
-typedef enum { BNS_NONE, BNS_NO_METHOD, BNS_ARITY, BNS_COERCE, BNS_INDEX, BNS_ZERO, BNS_BOXED } BigintNilSplit;
+typedef enum { BNS_NONE, BNS_NO_METHOD, BNS_ARITY, BNS_COERCE, BNS_INDEX, BNS_FLOAT, BNS_ZERO, BNS_ZERO_F, BNS_BOXED } BigintNilSplit;
 /* Can receiver n be held in a temp of its own type ahead of the argument? */
 static int bigint_split_holds(Compiler *c, int n) {
   Repr r = repr_of(c, n);
@@ -28849,6 +28849,7 @@ static BigintNilSplit bigint_nil_split_kind(Compiler *c, int id, int recv_done, 
     *operand = recv;
     if (!bigint_nil_answers(c, id, nm)) return BNS_NO_METHOD;
     if (is_to_i_name(nm) && repr_of(c, id).big) return BNS_ZERO;
+    if (sp_streq(nm, "to_f") && args < 0 && repr_as_ty(c, id) == TY_FLOAT && repr_of(c, id).kind != RK_BOXED) return BNS_ZERO_F;
     if (is_to_s_name(nm) && args >= 0) return BNS_ARITY;
     /* Not nil's own answer, true or false: the call is typed a Bignum, which has no room for it. */
     if (is_bit_op(nm) && repr_of(c, id).big) return BNS_NO_METHOD;
@@ -28862,7 +28863,8 @@ static BigintNilSplit bigint_nil_split_kind(Compiler *c, int id, int recv_done, 
       (subtree_has_side_effect(c, recv) || subtree_has_side_effect(c, argv[0]))) return BNS_NONE;
   *operand = argv[0];
   if (ty_is_numeric(rt) && (is_arith_op(nm) || is_int_bit_op(nm))) return BNS_COERCE;
-  if (ty_is_array(rt) && sp_streq(nm, "[]")) return BNS_INDEX;
+  if ((ty_is_array(rt) || rt == TY_INT || rt == TY_BIGINT) && sp_streq(nm, "[]")) return BNS_INDEX;
+  if (ty_is_numeric(rt) && sp_streq(nm, "coerce")) return BNS_FLOAT;
   return boxed && (is_cmp_op(nm) || is_eq_or_ne(nm) || sp_streq(nm, "===") || sp_streq(nm, "eql?") || sp_streq(nm, "equal?"))
          ? BNS_BOXED : BNS_NONE;
 }
@@ -28962,6 +28964,8 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
                repr_as_ty(c, recv) == TY_FLOAT ? "Float" : "Integer");
   else if (k == BNS_INDEX)
     buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"no implicit conversion from nil to integer\"); ", t);
+  else if (k == BNS_FLOAT)
+    buf_printf(b, "if (SP_UNLIKELY(!_t%d)) sp_raise_cls(\"TypeError\", \"can't convert nil into Float\"); ", t);
   else buf_printf(b, "SP_LIKELY(_t%d != NULL) ? ", t);
   g_bigint_split_id = id; g_bigint_split_done = n != recv;
   for (int i = 0; i < nheld; i++)
@@ -28970,6 +28974,7 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
   emit_bigint_nil_arm(c, id, b);
   view_unbind(g_argov.n - 1);
   if (k == BNS_ZERO) buf_puts(b, " : sp_bigint_new_int(0)");
+  if (k == BNS_ZERO_F) buf_puts(b, " : SP_FLT(0.0)");
   if (k == BNS_BOXED) {
     buf_puts(b, " : ");
     view_bind(n, "sp_box_nil()");
@@ -28984,6 +28989,42 @@ static int emit_bigint_nil_split(Compiler *c, int id, Buf *b) {
   g_bigint_split_id = svb; g_bigint_split_done = svd;
   buf_puts(b, "; })");
   if (held) { view_unbind(g_argov.n - 1); buf_puts(b, "; })"); }
+  return 1;
+}
+
+/* An argument of a Kernel function typed Bignum whose NULL is nil goes to it boxed: what nil means there is the
+   function's (`sleep(nil)`, `Float(nil)`'s TypeError), and its boxed form knows. Not a method's argument: the
+   conversions to a word and to a Float raise for the NULL, and a boxed form's answer can have another C type. Nor
+   one beside a side effect, which the temp would run ahead of. */
+static int emit_bigint_nil_args_boxed(Compiler *c, int id, Buf *b) {
+  const NodeTable *nt = c->nt;
+  int argc; const int *argv = nt_call_args(nt, id, &argc);
+  if (nt_ref(nt, id, "receiver") >= 0 || argc < 1 || argc > BIGINT_SPLIT_ARGS || g_subdispatch_id == id || g_argov.n + BIGINT_SPLIT_ARGS >= MAX_ARG_OVERRIDE) return 0;
+  int any = 0;
+  for (int i = 0; i < argc; i++) any |= bigint_node_may_nil(c, argv[i]);
+  if (!any) return 0;
+  /* (an answer typed Bignum is the typed form's: the boxed one's has another C type) */
+  if (nt_args_has_splat(nt, nt_ref(nt, id, "arguments")) || cplan_user(c, id).mi >= 0 || repr_of(c, id).big) return 0;
+  for (int i = 0; i < argc; i++) if (subtree_has_side_effect(c, argv[i])) return 0;
+  int base = g_argov.n, vw[BIGINT_SPLIT_ARGS], nv = 0, svs = g_subdispatch_id;
+  Buf val = {0};
+  buf_puts(b, "({ ");
+  for (int i = 0; i < argc; i++) {
+    if (!bigint_node_may_nil(c, argv[i])) continue;
+    int t = ++g_tmp;
+    Buf ov = expr_buf(c, argv[i]);
+    buf_printf(b, "sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, ov.p ? ov.p : "NULL", t);
+    free(ov.p);
+    view_bind(argv[i], "sp_box_bigint_or_nil(_t%d)", t);
+    vw[nv++] = view_push(c, argv[i], TY_POLY);
+  }
+  g_subdispatch_id = id;
+  emit_bigint_nil_arm(c, id, &val);
+  g_subdispatch_id = svs;
+  while (nv > 0) view_pop(c, vw[--nv]);
+  while (g_argov.n > base) view_unbind(g_argov.n - 1);
+  buf_printf(b, "%s; })", val.p ? val.p : "0");
+  free(val.p);
   return 1;
 }
 
@@ -29145,6 +29186,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     return;
   }
   if (emit_bigint_nil_split(c, id, b)) return;
+  if (emit_bigint_nil_args_boxed(c, id, b)) return;
   if (emit_pinned_vis_raise(c, id, b)) return;
   if (emit_forwarding_vis_guard(c, id, b)) return;
   if (emit_protected_self_guard(c, id, b)) return;

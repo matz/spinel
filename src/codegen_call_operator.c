@@ -1140,6 +1140,16 @@ static int emit_spaceship_arms(Compiler *c, int id, Buf *b, const NodeTable *nt,
   TyKind lrt = ty_is_untyped(rt) ? rvty : rt;
   Repr latr = repr_of(c, argv[0]);
   TyKind lat = latr.as_ty;
+  if (lat == TY_NIL && latr.kind != RK_BOXED && bigint_node_may_nil(c, recv)) {
+    /* (a Bignum's NULL is nil too, and nil <=> nil is 0) */
+    int tr = ++g_tmp;
+    oint_unwrap_open(c, id, TY_INT, b);
+    buf_printf(b, "({ sp_Bigint *_t%d = ", tr); emit_expr(c, recv, b);
+    buf_puts(b, "; (void)("); emit_expr(c, argv[0], b);
+    buf_printf(b, "); _t%d ? sp_oint_nil() : sp_oint_of(0); })", tr);
+    oint_unwrap_close(c, id, b);
+    return 1;
+  }
   /* NULL in a String slot is nil, including nil <=> nil == 0. */
   if (lrt == TY_STRING && (lat == TY_STRING || lat == TY_NIL) &&
       !(nt_kind(nt, recv) == NK_StringNode && nt_kind(nt, argv[0]) == NK_StringNode)) {

@@ -8046,6 +8046,9 @@ static int tmc_includes(const Compiler *c, int k, int mod) {
       if (mx[i].kind != LR_INCLUDE && mx[i].kind != LR_PREPEND) continue;
       int x = elab_mixin_module((Compiler *)c, &mx[i]);
       int nsure = csure && mx[i].applied && !mx[i].cond && !mx[i].may && !mx[i].unplaced;
+      /* (a builtin class's reopening that may not run: the class is there either way) */
+      if (nsure && c->classes[cur].name && is_builtin_reopen_name(c->classes[cur].name) && elab_point_may((Compiler *)c, mx[i].node))
+        nsure = 0;
       if (x == mod) {
         if (nsure) { definite = 1; break; }
         uncertain = 1;

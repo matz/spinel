@@ -3628,6 +3628,9 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
+/* The module of a conditional include of class k's, one that may not run, whose def of sym is the copy the class
+   has of it (`class String; include M if c`); -1 where there is none, or a prepend that may not run defines it too */
+int cplan_guarded_include_module(Compiler *c, int k, const char *sym);
 /* ...of class cls's class method name, where a mixin that may not have run brings it: the cells a reader with no site
    tests (the switch a respond_to? of a run-time name takes, emit_class_value_responds_helper), for the visibilities
    mask counts; 0 where none are to be read, and the table answers */

@@ -18,3 +18,5 @@ nil
 undefined method 'n' for class 'Never'
 "a1"
 3
+:ahead
+:ahead

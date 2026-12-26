@@ -39165,12 +39165,17 @@ static void alias_src_walk(AliasSrcs *x, int id, int st, int cond, int odd) {
                     (k == NK_CallNode && visibility_of_name(nt_str(nt, id, "name")) && cdef_call_names(nt, id, x->want))))
     x->bad = 1;
 }
-/* Does statement list b (n of them) of a class body hold a mixin the alias's lookup may meet ahead of the class's own
-   method (any, for a name the class may not have itself)? */
+/* Do the n nodes b of a class body hold, under whatever condition, a mixin the alias's lookup may meet ahead of the
+   class's own method (any, for a name the class may not have itself)? */
 static int alias_src_mixed(const NodeTable *nt, const int *b, int n, int any) {
   for (int i = 0; i < n; i++) {
-    const char *nm = nt_kind(nt, b[i]) == NK_CallNode ? nt_str(nt, b[i], "name") : NULL;
+    NodeKind k = nt_kind(nt, b[i]);
+    if (k == NK_DefNode || k == NK_SingletonClassNode || nt_is_class_or_mod_kind(k)) continue;
+    const char *nm = k == NK_CallNode ? nt_str(nt, b[i], "name") : NULL;
     if (nm && (sp_streq(nm, "prepend") || (any && (sp_streq(nm, "include") || is_send_family(nm))))) return 1;
+    int ch;
+    for (NtChildIter it = nt_children(nt, b[i]); nt_child_next(nt, &it, &ch); )
+      if (alias_src_mixed(nt, &ch, 1, any)) return 1;
   }
   return 0;
 }

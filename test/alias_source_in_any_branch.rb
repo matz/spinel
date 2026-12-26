@@ -94,3 +94,17 @@ case ARGV.size when 9 then def go(x) = 2 end
 alias go2 go
 def go(x) = 3
 p go2(1), go(1)
+
+# a module prepended under a condition answers ahead of the class's own method
+module Ahead; def m = :ahead; end
+class Under
+  prepend Ahead if ARGV.empty?
+  begin
+    def m = :own
+  rescue
+    def m = :other
+  end
+  def m = :own_again
+  alias saved m
+end
+p Under.new.saved, Under.new.m

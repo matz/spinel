@@ -1392,6 +1392,8 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/obj_array_walk_late_typed_param.rb -c --no-line-map -o "$$tmp/oawl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_walk_late_typed_param: -c)"; ok=0; }; \
 	! grep -q 'sp_brk_push' "$$tmp/oawl.c" || { echo "infer-test: FAIL (an object Array a walk on a late-typed parameter fills took its each_with_index onto the Enumerable copy with a setjmp scope: the walk's block value counted as read while the parameter was untyped)"; ok=0; }; \
 	$(SPINEL) --int-overflow=promote test/obj_array_tail_dropped.rb -c --no-line-map -o "$$tmp/oatdp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (obj_array_tail_dropped under --int-overflow=promote: a walk on a boxed Integer parameter boxed its Array in the last round, and the each_with_index lowered onto the copy then failed)"; ok=0; }; \
+	$(SPINEL) test/yield_write_value_kept.rb -c --no-line-map -o "$$tmp/ywvk.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (yield_write_value_kept: -c)"; ok=0; }; \
+	for v in ta ba ca; do grep -Eq "sp_PolyArray \* lv_$$v( |;)" "$$tmp/ywvk.c" || { echo "infer-test: FAIL (a yield stored in a local whose value is consumed by an implicit read, a captured read, or an assignment expression still narrowed its array: lv_$$v)"; ok=0; }; done; \
 	$(SPINEL) test/ivar_never_set_reads_nil.rb -c --no-line-map -o "$$tmp/insn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ivar_never_set_reads_nil: -c)"; ok=0; }; \
 	awk '/^struct sp_Board_s \{/,/^\}/' "$$tmp/insn.c" | grep -Fq 'sp_int iv_size;' && grep -Eq '^static (inline SP_ALWAYS_INLINE )?void sp_Game_initialize\(sp_Game \*self, sp_oint lv_size' "$$tmp/insn.c" && grep -q 'sp_int sp_Game_limit(sp_Game \*self)' "$$tmp/insn.c" || { echo "infer-test: FAIL (an ivar nothing sets read untyped and boxed what it reached)"; ok=0; }; \
 	$(SPINEL) test/infer/object_array_unnamed_method.rb -c --no-line-map -o "$$tmp/oau.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_unnamed_method)"; exit 1; }; \
@@ -1516,9 +1518,9 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	  { echo "infer-test: FAIL (fill on an Integer or Float Array stores slot by slot again instead of its span: sp_<K>Array_fill_span)"; ok=0; }; \
 	$(SPINEL) test/each_counter_reads_in_place.rb -c --no-line-map -o "$$tmp/ecr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (each_counter_reads_in_place: -c)"; ok=0; }; \
 	[ "$$(grep -cE '^static [^(]* sp_(rb_)?(dot_ewi|idot_ewi|dot_count)\(.*\{$$' "$$tmp/ecr.c")" = 3 ] || { echo "infer-test: FAIL (each_counter_reads_in_place: dot_ewi, idot_ewi or dot_count not found)"; ok=0; }; \
-	[ "$$(awk '/^static [^(]* sp_(rb_)?dot_ewi\(.*\{$$/,/^\}/' "$$tmp/ecr.c" | grep -oE '_hcv[0-9]+_[0-9]+\[' | sort -u | wc -l | tr -d ' ')" = 2 ] || \
+	[ "$$(awk '/^static [^(]* sp_(rb_)?dot_ewi\(.*\{$$/,/^}$$/' "$$tmp/ecr.c" | grep -oE '_hcv[0-9]+_[0-9]+\[' | sort -u | wc -l | tr -d ' ')" = 2 ] || \
 	  { echo "infer-test: FAIL (an each_with_index no longer reads its element and the other array at the counter in place: hcv_begin_walk, dot_ewi)"; ok=0; }; \
-	[ "$$(awk '/^static [^(]* sp_(rb_)?idot_ewi\(.*\{$$/,/^\}/' "$$tmp/ecr.c" | grep -oE '_hcv[0-9]+_[0-9]+\[' | sort -u | wc -l | tr -d ' ')" = 2 ] || \
+	[ "$$(awk '/^static [^(]* sp_(rb_)?idot_ewi\(.*\{$$/,/^}$$/' "$$tmp/ecr.c" | grep -oE '_hcv[0-9]+_[0-9]+\[' | sort -u | wc -l | tr -d ' ')" = 2 ] || \
 	  { echo "infer-test: FAIL (an each_with_index no longer reads its element and the other array at the counter in place: hcv_begin_walk, idot_ewi)"; ok=0; }; \
 	[ "$$(awk '/^static [^(]* sp_(rb_)?dot_count\(.*\{$$/,/^\}/' "$$tmp/ecr.c" | grep -oE '_hcv[0-9]+_[0-9]+\[' | sort -u | wc -l | tr -d ' ')" = 2 ] || \
 	  { echo "infer-test: FAIL (a counted each no longer reads its element and the other array at the counter in place: hcv_begin_walk, dot_count)"; ok=0; }; \
@@ -1897,11 +1899,11 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/loop_chunked_polls.rb --int-overflow=wrap -c --no-line-map -o "$$tmp/lcw.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (loop_chunked_polls: -c wrap)"; ok=0; }; \
 	awk '/^[a-z].* sp_Box_sum_to\(.*\{$$/,/^}/' "$$tmp/lcw.c" | grep -qF '= SP_CHUNK_RUN(lv_j, self->iv_n, 1024, 1LL, 1, 0);' || { echo "infer-test: FAIL (a chunked loop's run is not SP_CHUNK_RUN, whose wrap form counts its passes so a variable that wraps past its bound reaches a poll)"; ok=0; }; \
 	$(SPINEL) test/iter_chunked_polls.rb -c --no-line-map -o "$$tmp/icp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c)"; ok=0; }; \
-	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop the region holds polls at each pass, not once per run: $$f)"; ok=0; }; done; \
+	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}$$/" "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop the region holds polls at each pass, not once per run: $$f)"; ok=0; }; done; \
 	awk '/^[a-z].* sp_lens\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' && { echo "infer-test: FAIL (a block loop whose pass counts a String's characters runs 1024 of them between polls)"; ok=0; }; \
 	awk '/^[a-z].* sp_(rb_)?fill\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' || { echo "infer-test: FAIL (a times whose block stores into an array has no plain loop, though no store grows its count)"; ok=0; }; \
-	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
-	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
+	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}$$/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an each_with_index whose block stores into an array polls at each pass)"; ok=0; }; \
+	awk '/^[a-z].* sp_(rb_)?copy\(.*\{$$/,/^}$$/' "$$tmp/icp.c" | grep -q 'SP_CHUNK_FITS(' && { echo "infer-test: FAIL (an each_with_index whose block stores into an array runs a plain loop with no poll, though the store may grow the length it walks)"; ok=0; }; \
 	awk '/^[a-z].* sp_until_zero\(.*\{$$/,/^}/' "$$tmp/icp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (a block loop whose pass may raise polls at each pass, so a raise mid-run is not tested)"; ok=0; }; \
 	$(SPINEL) test/range_each_chunked_polls.rb -c --no-line-map -o "$$tmp/rcp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (range_each_chunked_polls: -c)"; ok=0; }; \
 	for f in rsum revens rfill runtil_zero; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/rcp.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (an Integer Range's each in a block loop's region polls at each pass, not once per run: $$f)"; ok=0; }; done; \
@@ -1914,7 +1916,7 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	awk '/^[a-z].* sp_take_lit\(.*\{$$/,/^}/' "$$tmp/rlo.c" | grep -q 'sp_range_first_n(' || { echo "infer-test: FAIL (another method's parameter of the same name keeps a Range local from reading as its literal: its take leaves the literal's prefix)"; ok=0; }; \
 	grep -q '/\*@CP' "$$tmp/icp.c" "$$tmp/lcr.c" "$$tmp/lcw.c" "$$tmp/rcp.c" "$$tmp/iwc.c" "$$tmp/rlo.c" && { echo "infer-test: FAIL (a block loop's poll marks were left in the C)"; ok=0; }; \
 	$(SPINEL) test/iter_chunked_polls.rb -c -o "$$tmp/icl.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c with the line map)"; ok=0; }; \
-	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}/" "$$tmp/icl.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (with the line map's #line directives in its body, a block loop polls at each pass: $$f)"; ok=0; }; done; \
+	for f in isum wsum byte_total; do awk "/^[a-z].* sp_$$f\\(.*\\{\$$/,/^}$$/" "$$tmp/icl.c" | grep -q 'sp_chunk_run_end(' || { echo "infer-test: FAIL (with the line map's #line directives in its body, a block loop polls at each pass: $$f)"; ok=0; }; done; \
 	$(SPINEL) test/iter_chunked_polls.rb --int-overflow=promote -c --no-line-map -o "$$tmp/icpp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (iter_chunked_polls: -c promote)"; ok=0; }; \
 	awk '/^[a-z].* sp_fsum\(.*\{$$/,/^}/' "$$tmp/icpp.c" | grep -q '_hcl' || { echo "infer-test: FAIL (a Float Array's walk under promote is not held by a region)"; ok=0; }; \
 	awk '/^[a-z].* sp_fsum\(.*\{$$/,/^}/' "$$tmp/icpp.c" | grep -q 'sp_chunk_run_end(' && { echo "infer-test: FAIL (a block loop under promote, where no region loop takes runs (hc_subtree_slow), runs 1024 passes between polls)"; ok=0; }; \

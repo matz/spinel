@@ -555,6 +555,7 @@ module Enumerable
         recv.each do |x|
           y << [x, j]
           j += 1
+          nil
         end
         # (Enumerator#each answers what each_with_index answers: the receiver)
         recv
@@ -568,6 +569,7 @@ module Enumerable
       each do |x|
         break unless yield x
         out << __enum_item(self, x)
+        nil
       end
       out
     else
@@ -582,6 +584,7 @@ module Enumerable
       each do |x|
         dropping = false if dropping && !yield(x)
         out << x unless dropping
+        nil
       end
       out
     else
@@ -599,6 +602,7 @@ module Enumerable
       recv.each do |v|
         break unless y.yield(v)
         kept << v
+        nil
       end
       kept
     end, recv, :take_while)
@@ -612,6 +616,7 @@ module Enumerable
       recv.each do |v|
         skip = false if skip && !y.yield(v)
         rest << v unless skip
+        nil
       end
       rest
     end, recv, :drop_while)

@@ -51,16 +51,16 @@ entity Drum: owner main leaf Drum
 const Chime: write#1
 Chime#ring: def#2 runs=#5 end=yes
 const Sent: write#3
-Sent#ring: def#4 runs=#5 def#26 runs=#5 end=yes
+Sent#ring: def#4 runs=#5 def#26 runs=#26 end=yes
 const Sent::FIRST: write#5
 const Public: write#7
-Public#ring: def#8 runs=#9 def#28 runs=#9 end=yes
+Public#ring: def#8 runs=#9 def#28 runs=#28 end=yes
 const Public::FIRST: write#9
 const Bare: write#11
-Bare#ring: def#12 runs=#13 def#30 runs=#13 end=yes
+Bare#ring: def#12 runs=#13 def#30 runs=#30 end=yes
 const Bare::FIRST: write#13
 const Bell: write#15
-Bell#ring: def#16 runs=#20 def#32 runs=#20 end=yes
+Bell#ring: def#16 runs=#20 def#32 runs=#32 end=yes
 Bell.make: def#17 end=yes
 const Drum: write#18
 Drum#ring: def#19 runs=#36 def#34 runs=#36 end=yes
@@ -77,8 +77,8 @@ extent def ring line 27: from=#13 sure=never count=many kept=no
 extent def ring line 34: from=#20 sure=never count=many kept=no
 extent def make line 35: from=#20 sure=#20 count=once kept=no
 extent def ring line 39: from=#36 sure=never count=many kept=no
-extent def ring line 53: from=#5 sure=never count=many kept=no
-extent def ring line 57: from=#9 sure=never count=many kept=no
-extent def ring line 61: from=#13 sure=never count=many kept=no
-extent def ring line 65: from=#20 sure=never count=many kept=no
+extent def ring line 53: from=#26 sure=never count=many kept=no
+extent def ring line 57: from=#28 sure=never count=many kept=no
+extent def ring line 61: from=#30 sure=never count=many kept=no
+extent def ring line 65: from=#32 sure=never count=many kept=no
 extent def ring line 69: from=#36 sure=never count=many kept=no

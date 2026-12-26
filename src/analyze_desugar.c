@@ -37041,7 +37041,7 @@ static int disp_raise_parts_named(Compiler *c, const char *name, int name_node, 
      program's own: a path where a class or module body defines the name */
   int shadowed = rsc_shadowed(c->rsc_names, c->n_rsc_names, cls);
   int ec = nt_new_node(nt, shadowed ? "ConstantPathNode" : "ConstantReadNode"), sym = name ? nt_new_node(nt, "SymbolNode") : name_node;
-  int forwarded = args < 0;
+  int forwarded = !vcall && args < 0;
   if (forwarded) args = nt_new_node(nt, "ArrayNode");
   int key = nt_new_node(nt, "SymbolNode"), as = nt_new_node(nt, "AssocNode"), kh = nt_new_node(nt, "KeywordHashNode");
   if (forwarded) {
@@ -37089,9 +37089,6 @@ static int disp_raise_parts_named(Compiler *c, const char *name, int name_node, 
 static int disp_raise_parts(Compiler *c, const char *name, int em, int recv, int args, int ar, int vcall) {
   return disp_raise_parts_named(c, name, -1, em, recv, args, ar, vcall);
 }
-static int disp_raise_with(Compiler *c, const char *name, int em, int ar, int vcall) {
-  return disp_raise_parts(c, name, em, -1, -1, ar, vcall);
-}
 /* A nil receiver fails after evaluating its arguments, before any
    protocol conversion owned by the method. */
 int disp_raise_nil_call(Compiler *c, const char *name, const int *args, int n) {
@@ -37122,12 +37119,15 @@ int disp_raise_undef_absent(Compiler *c, int cls, int recv, const char *name) {
   nt_mark_builtin_call(nt, fail);
   return fail;
 }
-int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall) {
+int disp_raise_no_method_args(Compiler *c, const char *name, const char *msg, int args, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = ast_str(nt, msg);
-  return disp_raise_with(c, name, em, ar, vcall);
+  return disp_raise_parts(c, name, em, -1, args, ar, vcall);
 }
-int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall) {
+int disp_raise_no_method(Compiler *c, const char *name, const char *msg, int ar, int vcall) {
+  return disp_raise_no_method_args(c, name, msg, -1, ar, vcall);
+}
+int disp_raise_no_method_self_args(Compiler *c, const char *name, const char *head, int inst, int args, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = nt_new_node(nt, "InterpolatedStringNode"), hd = nt_new_frozen_str_like(nt, -1, head);
   int es = nt_new_node(nt, "EmbeddedStatementsNode"), self = nt_new_node(nt, "SelfNode");
@@ -37136,7 +37136,10 @@ int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, i
   nt_node_set_ref(nt, es, "statements", cdef_stmts(nt, who));
   int parts[2] = { hd, es };
   nt_node_set_arr(nt, em, "parts", parts, 2);
-  return disp_raise_with(c, name, em, ar, vcall);
+  return disp_raise_parts(c, name, em, -1, args, ar, vcall);
+}
+int disp_raise_no_method_self(Compiler *c, const char *name, const char *head, int inst, int ar, int vcall) {
+  return disp_raise_no_method_self_args(c, name, head, inst, -1, ar, vcall);
 }
 /* `begin; <body>; rescue NoMethodError; <answer>; end`: a method_missing an implied conversion calls, whose
    NoMethodError CRuby takes as no method found (check_funcall_failed), the conversion's answer for none */
@@ -37152,11 +37155,14 @@ int disp_rescue_no_method(Compiler *c, int body, int answer) {
   nt_node_set_ref(nt, bg, "rescue_clause", rs);
   return bg;
 }
-int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
+int disp_raise_no_method_recv_desc_args(Compiler *c, const char *name, const char *head, int args, int ar, int vcall) {
   NodeTable *nt = (NodeTable *)c->nt;
   int em = ast_str(nt, head);
   nt_node_set_int(nt, em, "disp_recv_desc", 1);
-  return disp_raise_with(c, name, em, ar, vcall);
+  return disp_raise_parts(c, name, em, -1, args, ar, vcall);
+}
+int disp_raise_no_method_recv_desc(Compiler *c, const char *name, const char *head, int ar, int vcall) {
+  return disp_raise_no_method_recv_desc_args(c, name, head, -1, ar, vcall);
 }
 
 /* `callee(<args>)`, a dispatcher arm's call: the dispatcher's ar required

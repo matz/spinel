@@ -13723,7 +13723,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       if (hold) {
         buf_printf(b, "if (!_u%d) ", ht);
         if (ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))
-          buf_printf(b, "_u%d = (void *)\"%s\"; else ", ht, is_inspect_name(name) ? "nil" : "");
+          buf_printf(b, "_u%d = (void *)SPL(\"%s\"); else ", ht, is_inspect_name(name) ? "nil" : "");
         else buf_printf(b, "sp_raise_cls(\"NoMethodError\", \"undefined method '%s' for nil\"); ", name);
       }
       {

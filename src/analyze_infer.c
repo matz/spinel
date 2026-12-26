@@ -2714,6 +2714,40 @@ int *an_parent_map(const NodeTable *nt) {
    (cplan_block_value_ignored), climbing from the node through the places a
    value is passed on (vp_climb, over AN_DROP_CLIMB). parent is c->nt's, or
    a lowering's map of it. */
+/* A local a `r = yield ...` writes whose reads all throw their value away
+   (each_with_index hands the program block's answer to the receiver's each,
+   whose builtin walk drops it): the yield's answer is dropped too, so a
+   store or push its block ends with is a statement, as it is when the yield
+   is one). */
+static int an_yield_write_value_dropped(Compiler *c, const int *parent, int w) {
+  const NodeTable *nt = c->nt;
+  const char *wn = nt_str(nt, w, "name");
+  int si = w >= 0 && w < c->node_cap && c->nscope ? c->nscope[w] : -1;
+  if (!wn || si < 0 || si >= c->nscopes || parent != comp_parent_map(c)) return 0;
+  Scope *sc = &c->scopes[si];
+  LocalVar *lv = scope_local(sc, wn);
+  if (!lv || lv->is_cell || sc->has_env_child || sc->env_host > 0) return 0;   /* (a captured read lives in another scope) */
+  for (int wi = comp_lvw_first_sc(c, si, wn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    NodeKind wk = nt_kind(nt, wi);
+    if (!nt_is_lvar_write_kind(wk) || c->nscope[wi] != si) continue;
+    const char *wni = nt_str(nt, wi, "name");
+    if (!wni || !sp_streq(wni, wn)) continue;
+    /* an operator or logical assignment reads the old value implicitly */
+    if (wk == NK_LocalVariableOperatorWriteNode || wk == NK_LocalVariableOrWriteNode ||
+        wk == NK_LocalVariableAndWriteNode) return 0;
+  }
+  int seen = 0;
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, wn, si); e >= 0; e = comp_vsite_next(c, e)) {
+    int r = comp_vsite_var(c, e);
+    if (r < 0 || r >= c->node_cap || nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
+    if (!c->nscope || c->nscope[r] != si) continue;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || !sp_streq(rn, wn)) continue;
+    seen = 1;
+    if (!an_value_dropped(c, parent, r)) return 0;
+  }
+  return seen > 0;
+}
 int an_value_dropped(Compiler *c, const int *parent, int node) {
   const NodeTable *nt = c->nt;
   VpUp up;
@@ -2726,6 +2760,12 @@ int an_value_dropped(Compiler *c, const int *parent, int node) {
   if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_ProgramNode) return 1;
   /* a begin's body beside an else, and an ensure clause, are run for their effect */
   if (vp_up_effect_clause(nt, &up)) return 1;
+  /* a yield stored into a local whose every read drops its value, where the
+     assignment's own value is dropped too */
+  if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_LocalVariableWriteNode &&
+      nt_ref(nt, up.parent, "value") == up.node && nt_kind(nt, up.node) == NK_YieldNode &&
+      an_value_dropped(c, parent, up.parent) &&
+      an_yield_write_value_dropped(c, parent, up.parent)) return 1;
   int call = vp_up_block_call(nt, parent, &up);
   return call >= 0 && cplan_block_value_ignored(c, call);
 }
@@ -5275,6 +5315,12 @@ TyKind infer_call(Compiler *c, int id) {
   if (!an_builtin_only && !ty_is_untyped(t) &&
       (cplan_cls_value_arm(c, id) || poly_is_cls_reflect_name(nt_str(c->nt, id, "name"))))
     t = an_class_concrete(c, id, nt_str(c->nt, id, "name"), t);
+  /* (a call on a bare `binding` raises with it: cplan_late_code_why) */
+  if (t == TY_UNKNOWN) {
+    int r = nt_ref(c->nt, id, "receiver");
+    if (r >= 0 && nt_kind(c->nt, r) == NK_CallNode && nt_vcall(c->nt, r) && nt_str(c->nt, r, "name") &&
+        sp_streq(nt_str(c->nt, r, "name"), "binding") && an_scopes_named_first(c, "binding") < 0 && an_late_code_site(c, r)) return TY_POLY;
+  }
   if (t == TY_UNKNOWN && boxed_struct_aref_may_construct(c, id)) return TY_POLY;
   /* a boxed receiver's ancestors, included_modules or subclasses has the class value's arm beside the program's
      (poly_class_reflect_arm), an Array: an answer of another type, the program's Array subclass, is boxed with it */
@@ -10341,6 +10387,8 @@ static int infer_kernel_conv_recv(Compiler *c, int id, const NodeTable *nt, cons
      conversion names ever pay the receiver inference. */
   /* Kernel#Integer/#Float take `exception: false`; the keyword hash is not one
      of the value arguments, so it must not shift the arity (#3718) */
+  if (is_kernel_eval_name(name) && argc >= 1 && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Kernel") && an_late_code_site(c, id)) { *out = TY_POLY; return 1; }
   int kw_argc = kernel_kw_argc(nt, argc, argv);
   if (recv >= 0 && (kw_argc == 1 || kw_argc == 2) && name[0] >= 'A' && name[0] <= 'Z' &&
       is_kernel_conversion_name(name)) {
@@ -10643,6 +10691,8 @@ static int infer_kernel_bare(Compiler *c, int id, const NodeTable *nt, const cha
     /* (a count above the row's is the emitter's, as emission has it; below, the row states no result) */
     if (kr && argc >= kr->argc_min && !(kr->flags & BOPF_INFERRED) && kr->result != TY_UNKNOWN && kr->result != TY_VOID &&
         (int)kr->result >= 0 && !cplan_kernel_owned_in_tree(c, id)) { *out = kr->result; return 1; } }
+  /* (an eval or a binding that raises where it runs answers no value: boxed) */
+  if ((is_kernel_eval_name(name) ? argc >= 1 : sp_streq(name, "binding") && argc == 0) && an_late_code_site(c, id)) { *out = TY_POLY; return 1; }
   /* ARGF's next line, or nil; readline's raises EOFError at the end */
   if (is_line_read(name) && argc == 0 && comp_bare_gets_is_argf(c, id, cplan_send_kernel_fn(c, id)))
     { *out = TY_STRING; return 1; }

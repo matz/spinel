@@ -6793,14 +6793,14 @@ static int class_body_includes_enumerable(const Compiler *c, const NodeTable *nt
    which the call is renamed onto (desugar_enum_method_recv). */
 enum { ES_SELECT, ES_REJECT, ES_MAP, ES_EACH_SLICE, ES_EACH_CONS, ES_INJECT, ES_SUM, ES_SUM_INIT,
        ES_SORT_BY, ES_EACH_ENTRY, ES_TO_H, ES_UNIQ, ES_ZIP, ES_MIN, ES_MAX, ES_MINMAX, ES_RANGE_FIRST, ES_SUM_OBJECT,
-       ES_SUM_VALUES, ES_SUM_VALUES_INIT, ES_SUM_VALUES_OBJECT, ES_EACH_WITH_INDEX, ES_EACH_RAW, ES_N };
+       ES_SUM_VALUES, ES_SUM_VALUES_INIT, ES_SUM_VALUES_OBJECT, ES_EACH_WITH_INDEX, ES_EACH_RAW, ES_EACH_ONE, ES_N };
 static const char *const enum_stream_helper_names[ES_N] = {
   "__enum_s_select", "__enum_s_reject", "__enum_s_map", "__enum_s_each_slice", "__enum_s_each_cons",
   "__enum_s_inject", "__enum_s_sum", "__enum_s_sum_init", "__enum_s_sort_by", "__enum_s_each_entry",
   "__enum_s_to_h", "__enum_s_uniq", "__enum_s_zip", "__enum_s_min", "__enum_s_max", "__enum_s_minmax", "__enum_s_range_first", "__enum_s_sum_object",
-  "__enum_s_sum_values", "__enum_s_sum_values_init", "__enum_s_sum_values_object", "__enum_s_each_with_index", "__enum_s_each_raw" };
+  "__enum_s_sum_values", "__enum_s_sum_values_init", "__enum_s_sum_values_object", "__enum_s_each_with_index", "__enum_s_each_raw", "__enum_s_each_one" };
 /* The arguments the helper of each kind takes */
-static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0 };
+static const int enum_stream_nargs[ES_N] = { 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0 };
 /* The names served, with their kinds; a name may serve two kinds by its
    argument count (sum, sum(init)). inject and reduce with no argument, and
    the methods builtins/enumerable.rb defines, walk #each there
@@ -6849,7 +6849,7 @@ static int enum_walk_wanted(Compiler *c) {
   static const char *const blockless[] = { "tally", "grep", "grep_v", "minmax", NULL };
   int want = 0;
   for (int i = 0; enum_walk_rows[i].name; i++) {
-    int bit = 1 << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ENTRY : ES_EACH_RAW);
+    int bit = 1 << (enum_walk_rows[i].takes == EW_ONE ? ES_EACH_ONE : ES_EACH_RAW);
     int any = str_in(enum_walk_rows[i].name, blockless);
     for (int id = an_calls_named_first(c, enum_walk_rows[i].name); id >= 0 && !(want & bit); id = an_calls_named_next(id))
       if (any || nt_ref(c->nt, id, "block") >= 0) want |= bit;
@@ -7042,7 +7042,7 @@ static int es_size_check(NodeTable *nt, const char *op, const char *msg) {
      sum         acc = []; each { acc << yield(v) }; acc.sum (sum(n): acc.sum(n))
      sort_by     acc = []; k = []; each { acc << v; k << yield(v) }
                  (0...acc.size).sort_by { |j| k[j] }.map { |j| acc[j] }
-     each_entry  each { yield(v) }; self (each_raw: yield(e))
+     each_entry  each { yield(v); nil }; self (each_one: yield(v), each_raw: yield(e))
      to_h        acc = []; each { acc << yield(e) }; acc.to_h
      uniq        acc = []; h = {}
                  each { k = yield(e); if !h.key?(k) then h[k] = true; acc << v end }; acc
@@ -7134,7 +7134,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
     int nbase = nt->count;
     int st[8], nst = 0, bst[8], nbst = 0;
     int takes_n = enum_stream_nargs[kind];
-    int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY || kind == ES_EACH_WITH_INDEX || kind == ES_EACH_RAW;
+    int answers_self = kind == ES_EACH_SLICE || kind == ES_EACH_CONS || kind == ES_EACH_ENTRY || kind == ES_EACH_WITH_INDEX || kind == ES_EACH_RAW || kind == ES_EACH_ONE;
     if (kind == ES_EACH_SLICE || kind == ES_EACH_CONS)
       st[nst++] = es_size_check(nt, "<=", kind == ES_EACH_SLICE ? "invalid slice size" : "invalid size");
     if (kind == ES_INJECT || kind == ES_SUM_OBJECT) st[nst++] = te_lvwrite(nt, "__enum_acc", te_lvread(nt, "__enum_n"));
@@ -7154,7 +7154,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       st[nst++] = te_lvwrite(nt, "__enum_i", nt_new_int(nt, 0));
     }
     else if (kind == ES_EACH_WITH_INDEX) st[nst++] = te_lvwrite(nt, "__enum_i", nt_new_int(nt, 0));
-    else if (kind != ES_EACH_ENTRY && kind != ES_EACH_RAW) st[nst++] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
+    else if (kind != ES_EACH_ENTRY && kind != ES_EACH_RAW && kind != ES_EACH_ONE) st[nst++] = te_lvwrite(nt, "__enum_acc", ast_array(nt, NULL, 0));
     if (kind == ES_SORT_BY) st[nst++] = te_lvwrite(nt, "__enum_k", ast_array(nt, NULL, 0));
     if (kind == ES_UNIQ) st[nst++] = te_lvwrite(nt, "__enum_h", nt_new_node(nt, "HashNode"));
     if (kind == ES_RANGE_FIRST) {
@@ -7238,7 +7238,7 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = es_push(nt, "__enum_acc", te_lvread(nt, "__enum_v"));
       bst[nbst++] = es_push(nt, "__enum_k", es_yield(nt, te_args1(nt, te_lvread(nt, "__enum_v"))));
     }
-    else if (kind == ES_EACH_ENTRY)
+    else if (kind == ES_EACH_ENTRY || kind == ES_EACH_ONE)
       bst[nbst++] = es_yield(nt, te_args1(nt, es_elem(nt, yarity, packed, 0)));
     else if (kind == ES_EACH_WITH_INDEX) {
       int ya[2] = { es_elem(nt, yarity, packed, 0), te_lvread(nt, "__enum_i") };
@@ -7279,11 +7279,11 @@ static void synth_enum_stream(Compiler *c, int ci, int yarity, int packed, int w
       bst[nbst++] = n;
     }
     /* The iterator sees the callback's return: nil, as CRuby's callbacks
-       answer, and not the accumulator. each_entry and each_raw are also the
-       walks builtins/enumerable.rb's blocks run through, whose answer they
-       hand on; each_slice, each_cons and each_with_index answer the
+       answer, and not the accumulator. each_one and each_raw are the walks
+       builtins/enumerable.rb's blocks run through, whose answer they hand
+       on; each_slice, each_cons and each_with_index answer the
        program's block's. */
-    if (kind != ES_EACH_ENTRY && kind != ES_EACH_RAW && kind != ES_EACH_SLICE && kind != ES_EACH_CONS &&
+    if (kind != ES_EACH_ONE && kind != ES_EACH_RAW && kind != ES_EACH_SLICE && kind != ES_EACH_CONS &&
         kind != ES_EACH_WITH_INDEX && kind != ES_TO_H)
       bst[nbst++] = nt_new_node(nt, "NilNode");
     int blk = nt_new_node(nt, "BlockNode");
@@ -7771,7 +7771,7 @@ static void synth_to_enum_generators(Compiler *c) {
     }
     int mcall = te_call(nt, -1, m, margs, inner_blk);
     if (sp_streq(m, "each")) self_each_call(c, ci, mcall);
-    if (range_walk) {
+    if (range_walk || (nreq == 0 && sp_streq(m, "each"))) {
       RangeEachVersions versions;
       cplan_range_each_versions(c, ci, &versions);
       mcall = cplan_range_each_call(c, &versions, mcall);
@@ -18888,7 +18888,7 @@ static int enum_stream_split(Compiler *c, int id, DemrPass *ctx) {
   const char *nm = nt_str(nt, id, "name");
   /* (the walk of a copy, whose block takes one value: an arm for a class whose #each yields several, enum_copy_each_bind) */
   int takes = enum_copy_walk_takes(nt, id);
-  int kind = takes == EW_ONE ? ES_EACH_ENTRY : takes == EW_RAW ? ES_EACH_RAW : enum_stream_kind(nm, an);
+  int kind = takes == EW_ONE ? ES_EACH_ONE : takes == EW_RAW ? ES_EACH_RAW : enum_stream_kind(nm, an);
   /* (a boxed zip's block takes pairs of another type than the helper's,
      and the arms share its parameter; minmax has the builtin copy's walk) */
   if (kind < 0 || kind == ES_ZIP || kind == ES_MINMAX) return 0;
@@ -19245,7 +19245,7 @@ static int enum_root_split(Compiler *c, int id, DemrPass *ctx) {
 }
 /* The helper a walk that takes a yield so (EW_ONE, EW_RAW) is bound through */
 static const char *enum_walk_helper(int takes) {
-  return enum_stream_helper_names[takes == EW_ONE ? ES_EACH_ENTRY : ES_EACH_RAW];
+  return enum_stream_helper_names[takes == EW_ONE ? ES_EACH_ONE : ES_EACH_RAW];
 }
 /* Do call id's arguments fit the walk of enum_walk_rows[row]: the
    definition's argument counts, written out, with no keywords or block
@@ -26889,6 +26889,38 @@ static int oa_ignores_block_value(Compiler *c, int call) {
    builtin walk does: a program's own `each` may read what its block
    answers (`x = yield; x << "s"`), which an_value_dropped, knowing the
    walk by its name alone, takes as thrown away */
+/* A local a `r = yield ...` writes whose reads all throw their value away:
+   the yield's answer is dropped too (the same shape an_value_dropped reads,
+   with oa_ignores_block_value deciding the inner walk). */
+static int oa_yield_write_value_dropped(Compiler *c, int w) {
+  const NodeTable *nt = c->nt;
+  const char *wn = nt_str(nt, w, "name");
+  int si = w >= 0 && w < c->node_cap && c->nscope ? c->nscope[w] : -1;
+  if (!wn || si < 0 || si >= c->nscopes) return 0;
+  Scope *sc = &c->scopes[si];
+  LocalVar *lv = scope_local(sc, wn);
+  if (!lv || lv->is_cell || sc->has_env_child || sc->env_host > 0) return 0;   /* (a captured read lives in another scope) */
+  for (int wi = comp_lvw_first_sc(c, si, wn); wi >= 0; wi = comp_lvw_next_sc(c, wi)) {
+    NodeKind wk = nt_kind(nt, wi);
+    if (!nt_is_lvar_write_kind(wk) || c->nscope[wi] != si) continue;
+    const char *wni = nt_str(nt, wi, "name");
+    if (!wni || !sp_streq(wni, wn)) continue;
+    /* an operator or logical assignment reads the old value implicitly */
+    if (wk == NK_LocalVariableOperatorWriteNode || wk == NK_LocalVariableOrWriteNode ||
+        wk == NK_LocalVariableAndWriteNode) return 0;
+  }
+  int seen = 0;
+  for (int e = comp_vsite_first(c, VS_READ, NK_LocalVariableReadNode, wn, si); e >= 0; e = comp_vsite_next(c, e)) {
+    int r = comp_vsite_var(c, e);
+    if (r < 0 || r >= c->node_cap || nt_kind(nt, r) != NK_LocalVariableReadNode) continue;
+    if (!c->nscope || c->nscope[r] != si) continue;
+    const char *rn = nt_str(nt, r, "name");
+    if (!rn || !sp_streq(rn, wn)) continue;
+    seen = 1;
+    if (!oa_value_dropped(c, r)) return 0;
+  }
+  return seen > 0;
+}
 static int oa_value_dropped(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   const int *par = comp_parent_map(c);
@@ -26900,6 +26932,10 @@ static int oa_value_dropped(Compiler *c, int id) {
      reads a file's value */
   if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_ProgramNode) return 1;
   if (vp_up_effect_clause(nt, &up)) return 1;
+  if (ended == VPU_ENDED && nt_kind(nt, up.parent) == NK_LocalVariableWriteNode &&
+      nt_ref(nt, up.parent, "value") == up.node && nt_kind(nt, up.node) == NK_YieldNode &&
+      oa_value_dropped(c, up.parent) &&
+      oa_yield_write_value_dropped(c, up.parent)) return 1;
   int call = vp_up_block_call(nt, par, &up);
   return call >= 0 && oa_ignores_block_value(c, call);
 }
@@ -34526,13 +34562,47 @@ static struct {
   ANameHash lit;
   int *sup_sc; int nsup_sc, cap_sup_sc;
   unsigned char *memo; int cap;
+  /* by method name (so_written_calls): the calls that may run a method of
+     the name, a computed send's arms left out, and whether there are arms */
+  ANameHash names; struct SoCalls { int *v, n, arms; } *calls; int ccalls;
 } so_idx;
+/* The calls the program wrote that may run a method of scope m's name
+   (an_scope_call_candidates without the arms a computed send was lowered
+   to, one per name it may take), a list of the caller's own; *arms: does the
+   name have such an arm? Read once for a name while the index holds. */
+static int *so_written_calls(Compiler *c, Scope *m, int *n, int *arms) {
+  const NodeTable *nt = c->nt;
+  int at = anh_find(&so_idx.names, m->name);
+  if (at < 0) {
+    int cnt = 0, keep = 0, any = 0;
+    int *v = an_scope_call_candidates(c, m, &cnt);
+    const int *par = comp_parent_map(c);
+    for (int i = 0; i < cnt; i++) {
+      /* (the mark stays on an arm a later step puts in a statement list or copies) */
+      int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, mark = nt_int(nt, u, "dyn_arm", 0) != 0, arm = mark;
+      const int *da = !arm && pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
+      for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
+      any |= mark;
+      if (!arm) v[keep++] = u;
+    }
+    at = so_idx.names.n;
+    SP_VEC_ENSURE(so_idx.calls, so_idx.ccalls, at + 1, 16);
+    so_idx.calls[at].v = v; so_idx.calls[at].n = keep; so_idx.calls[at].arms = any;
+    anh_add(&so_idx.names, sp_xstrdup(m->name));
+  }
+  *n = so_idx.calls[at].n; *arms = so_idx.calls[at].arms;
+  int *r = sp_xmalloc(sizeof(int) * (size_t)(*n + 1));
+  if (*n) memcpy(r, so_idx.calls[at].v, sizeof(int) * (size_t)*n);
+  return r;
+}
 int an_scope_send_only(Compiler *c, int mi) {
   const NodeTable *nt = c->nt;
   if (mi <= 0 || mi >= c->nscopes) return 0;
   if (so_idx.nt != nt || so_idx.count != nt->count || so_idx.edits != nt->edits ||
       so_idx.nscopes != c->nscopes || so_idx.gen != comp_table_gen || mi >= so_idx.cap) {
     anh_free(&so_idx.lit); free(so_idx.sup_sc); free(so_idx.memo);
+    for (int i = 0; i < so_idx.names.n; i++) { free((char *)so_idx.names.key[i]); free(so_idx.calls[i].v); }
+    anh_free(&so_idx.names); free(so_idx.calls);
     memset(&so_idx, 0, sizeof so_idx);
     so_idx.nt = nt; so_idx.count = nt->count; so_idx.edits = nt->edits;
     so_idx.nscopes = c->nscopes; so_idx.gen = comp_table_gen;
@@ -34577,9 +34647,8 @@ int an_scope_send_only(Compiler *c, int mi) {
        is that send's call and not one the program wrote) */
     Scope as = *s;
     if (pass) { if (nm == s->name) break; as.name = (char *)nm; }
-    int n = 0;
-    int *v = an_scope_call_candidates(c, &as, &n);
-    const int *par = comp_parent_map(c);
+    int n = 0, arms;
+    int *v = so_written_calls(c, &as, &n, &arms);
     /* Follow same-method forwarders back to an external call. An uncalled
        wrapper's receiver can be wide enough to reach the mixin itself. */
     int *work = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
@@ -34587,10 +34656,7 @@ int an_scope_send_only(Compiler *c, int mi) {
     work[0] = mi;
     for (int j = 0; j < count && only; j++) {
       for (int i = 0; i < n && only; i++) {
-        int u = v[i], pu = par && u >= 0 && u < nt->count ? par[u] : -1, dn = 0, arm = 0;
-        const int *da = pu >= 0 && nt_kind(nt, pu) == NK_CallNode ? nt_arr(nt, pu, "dyn_send_arms", &dn) : NULL;
-        for (int q = 0; q < dn && !arm; q++) arm = da[q] == u;
-        if (arm) continue;
+        int u = v[i];
         if (pass) { only = 0; break; }
         if (!an_call_may_target_scope(c, u, work[j])) continue;
         if (s->shadow) { only = 0; break; }
@@ -34616,6 +34682,14 @@ int an_scope_send_only(Compiler *c, int mi) {
   }
   so_idx.memo[mi] = (unsigned char)(only + 1);
   return only;
+}
+/* Is call id, an eval or a bare binding, written in such a method, one a
+   send in the program has an arm for? */
+int an_late_code_site(Compiler *c, int id) {
+  int mi = id >= 0 && id < c->node_cap ? c->nscope[id] : -1, n = 0, arms = 0;
+  if (mi <= 0 || nt_int(c->nt, id, "dyn_arm", 0) || !an_scope_send_only(c, mi)) return 0;
+  free(so_written_calls(c, &c->scopes[mi], &n, &arms));
+  return arms;
 }
 
 const char *proc_param_name(Compiler *c, int create, int idx);
@@ -49465,12 +49539,85 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
   return body;
 }
 
+/* The names a method of the program's with no named `&` parameter answers
+   to: its def's, and any an alias, or an alias of that one, gives it. */
+static void bo_dropping_names(Compiler *c, ANameHash *names) {
+  const NodeTable *nt = c->nt;
+  anh_add(names, "");   /* (no name: the set is collected) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || anh_has(names, dn)) continue;
+    int params = nt_ref(nt, d, "parameters"), bp = params >= 0 ? nt_ref(nt, params, "block") : -1;
+    if (bp >= 0 && nt_kind(nt, bp) == NK_BlockParameterNode && nt_str(nt, bp, "name")) continue;
+    anh_add(names, dn);
+  }
+  for (int i = 0; i < names->n; i++)
+    for (int e = an_alias_by_old_first(c, names->key[i]); e >= 0; e = ao_next[e])
+      if (!anh_has(names, ao_new[e])) anh_add(names, ao_new[e]);
+}
+/* Is call `id` of `name`, a name a builtin has too, the builtin's: on self
+   or on a class, where no method of the program's answers it? A def of the
+   name in some other class (`def puts` beside a top-level `puts("a", &e)`)
+   says nothing of the call. */
+static int bo_calls_builtin(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  NodeKind rk = recv >= 0 ? nt_kind(nt, recv) : NK_SelfNode;
+  if (!builtin_core_method_name(name)) return 0;
+  if (nt_is_const_ref_kind(rk)) {
+    int k = const_node_class_index(c, recv);
+    if (k >= 0) return call_target(c, id, k, name, CT_CMETHOD, NULL) < 0;
+    return const_recv_core_class(c, recv) >= 0 || is_builtin_class_name(nt_str(nt, recv, "name"));
+  }
+  if (rk != NK_SelfNode) return 0;
+  if (comp_self_call_mi(c, id, name) >= 0 || comp_cbody_call_mi(c, id, name) >= 0 ||
+      call_target(c, id, -1, name, CT_INCLUDED, NULL) >= 0) return 0;
+  Scope *self = comp_scope_of(c, id);
+  return !self || self->class_id < 0 ||
+         (!act_has_override(c, self->class_id, name, self->is_cmethod) && !act_has_override(c, self->class_id, name, 0));
+}
+/* May call `id` reach a method of the program's that takes no `&` parameter,
+   and so leave its acting block expression `be` (-1 for none) unrun: a call
+   of one of `names` (bo_dropping_names, collected at the first ask), or a
+   send of a name the run gives. Any other call keeps its form: a builtin's
+   (`puts("a", &e)`, `attr_reader(:a, &e)`, `Struct.new(:a, &e)`) is known
+   by it, in parentheses no more, and so is a call `defined?` reads. Nor is
+   a mixin or `binding`, which runs the operand or is refused for it, nor a
+   sequence that ends in `true` or `false`, whose conversion is the
+   literal's. */
+static int bo_may_be_dropped(Compiler *c, int id, int be, ANameHash *names) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  if (be < 0 || !name || is_mixin_call(name) || sp_streq(name, "binding")) return 0;
+  int tail = be;
+  while (nt_kind(nt, tail) == NK_ParenthesesNode) {
+    int body = nt_ref(nt, tail, "body"), n = 0;
+    const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
+    if (n < 1) break;
+    tail = st[n - 1];
+  }
+  if (nt_kind(nt, tail) == NK_TrueNode || nt_kind(nt, tail) == NK_FalseNode) return 0;
+  if (is_send_family(name)) {
+    int an; const int *av = nt_call_args(nt, id, &an);
+    if (an < 1) return 0;
+    NodeKind k = nt_kind(nt, av[0]);
+    name = k == NK_SymbolNode ? nt_str(nt, av[0], "value") : k == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
+  }
+  if (name) {
+    if (!names->n) bo_dropping_names(c, names);
+    if (!anh_has(names, name) || bo_calls_builtin(c, id, name)) return 0;
+  }
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) if (nt_subtree_contains(nt, d, id)) return 0;
+  return 1;
+}
+
 /* `recv.m(args, &expr)`: Ruby evaluates the receiver, then the arguments, then
    the block expression. The emitted C passes the block as one more function
    argument (or hoists it ahead of a Class-value dispatch, #4992), and C leaves
    the order of function arguments to the compiler: `run(say(1), &blk(1))`
    printed the block's side effect first. When the block expression can act
-   and something ahead of it can too, the call becomes
+   and something ahead of it can too, or the method called may take no block
+   (bo_may_be_dropped), the call becomes
      (__bo_N_0 = recv; __bo_N_1 = arg; ...; __bo_N_b = expr; __bo_N_0.m(__bo_N_1, ..., &__bo_N_b))
    so the order is the statements'. A safe navigation guards the argument
    statements and call with a nil test on the held receiver. An operand
@@ -49479,6 +49626,8 @@ const int *an_instance_lookup_prelude(Compiler *c, int site, int *count) {
    the parentheses, keeping its id, line and scope. */
 static void desugar_block_arg_order(Compiler *c, int from, int count) {
   NodeTable *nt = (NodeTable *)c->nt;
+  ANameHash names;
+  memset(&names, 0, sizeof names);
   for (int id = from; id < count; id++) {
     /* a `super(a, &s)` too, where an argument rebinds s (below) */
     int is_super = nt_kind(nt, id) == NK_SuperNode;
@@ -49546,9 +49695,10 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
        an effectful block argument at the lookup even for a constant
        receiver and a literal name. */
     int lookup = !is_super && is_instance_method_name(nt_str(nt, id, "name"));
-    /* An ordinary << can lower to a mutation that ignores the block.
-       Evaluate its block operand even when the argument is inert. */
-    if (!plain || (!ahead && !seq && !rebound && !lookup && !push)) continue;
+    /* An ordinary << can lower to a mutation that ignores the block, and
+       a method that takes none leaves the operand out of its call.
+       Evaluate its block operand even when nothing ahead of it acts. */
+    if (!plain || (!ahead && !seq && !rebound && !lookup && !push && !bo_may_be_dropped(c, id, effect, &names))) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc) continue;
     int *av = an > 0 ? sp_xmalloc(sizeof(int) * (size_t)an) : NULL;
@@ -49636,6 +49786,7 @@ static void desugar_block_arg_order(Compiler *c, int from, int count) {
     nt_node_set_ref(nt, site, "body", stmts);
     comp_stamp_nodes_from(c, first, site);
   }
+  anh_free(&names);
 }
 
 /* In a program that reads a Hash's default_proc, `Hash.new { |h, k| }` is
@@ -62899,24 +63050,38 @@ static int slot_widened_since(Compiler *c, const SlotTypesSnap *sn, int v) {
 }
 /* A copy of each_with_index counts after its yield (`yield x, i; i += 1`, builtins/enumerable.rb), so an each of the
    program's got the counter where CRuby hands it what the block answered. In a copy whose receiver is an object of
-   the program's the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a Range's walk reads no answer, and
-   one kept in a local would cost it the element read at the counter and box what the block pushes. */
+   the program's, or a boxed one that may be, the block is `v = yield x, i; i += 1; v`; an Array's, a Hash's or a
+   Range's walk reads no answer, and one kept in a local would cost it the element read at the counter and box what
+   the block pushes. The walk of a class whose #each yields several values is bound to its helper
+   (enum_copy_each_bind). The blockless form's Enumerator hands an each of the program's what its own block answers,
+   `v = y.yield([x, j]); j += 1; v`: a walk of a Range subclass's builtin each cannot capture y where that is read. */
 static int desugar_ewi_block_answer(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
+  const char *const walks[] = { "each", enum_walk_helper(EW_ONE) };
   int ch = 0;
-  for (int id = an_calls_named_first(c, "each"), next; id >= 0; id = next) {
+  for (int w = 0; w < 2; w++) for (int id = an_calls_named_first(c, walks[w]), next; id >= 0; id = next) {
     next = an_calls_named_next(id);
     int blk = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
     int body = blk >= 0 && nt_kind(nt, blk) == NK_BlockNode ? nt_ref(nt, blk, "body") : -1, n = 0;
     const int *st = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &n) : NULL;
-    if (n != 2 || nt_kind(nt, st[0]) != NK_YieldNode || nt_kind(nt, st[1]) != NK_LocalVariableOperatorWriteNode) continue;
+    /* (a parameter renamed into the copy is assigned first: `x = <the block's>`) */
+    int at = n > 2 && nt_kind(nt, st[0]) == NK_LocalVariableWriteNode ? 1 : 0;
+    if (n < at + 2 || nt_kind(nt, st[at + 1]) != NK_LocalVariableOperatorWriteNode) continue;
+    /* (the blockless form's Enumerator: `y << [x, j]; j += 1; nil`) */
+    int push = n == at + 3 && nt_kind(nt, st[at]) == NK_CallNode && nt_name_is(nt, st[at], SYM_LSHIFT) &&
+               nt_kind(nt, st[at + 2]) == NK_NilNode;
+    if (!push && (n != at + 2 || nt_kind(nt, st[at]) != NK_YieldNode)) continue;
     Scope *sc = comp_scope_of(c, id);
     if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0 || sc->nparams < 1) continue;
     LocalVar *p = scope_local(sc, sc->pnames[0]);
-    if (!p || !ty_is_object(p->type)) continue;
-    int y = st[0], count = st[1], base = nt->count;
-    int three[3] = { te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
-    nt_node_set_arr(nt, body, "body", three, 3);
+    if (!p || !(ty_is_object(p->type) || (!push && p->type == TY_POLY && prog_defines_method_named(nt, "each")))) continue;
+    if (push) {
+      if (call_target(c, id, ty_object_class(p->type), "each", CT_METHODS, NULL) < 0) continue;
+      nt_node_set_str(nt, st[at], "name", "yield");
+    }
+    int first = st[0], y = st[at], count = st[at + 1], base = nt->count;
+    int four[4] = { first, te_lvwrite(nt, "__enum_v", y), count, te_lvread(nt, "__enum_v") };
+    nt_node_set_arr(nt, body, "body", four + 1 - at, 3 + at);
     comp_stamp_nodes_from(c, base, id);
     scope_local_intern(&c->scopes[comp_scope_of(c, id)->idx], "__enum_v");
     ch = 1;

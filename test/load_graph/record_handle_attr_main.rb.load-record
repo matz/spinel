@@ -55,6 +55,6 @@ extent def hi line 28: from=#24 sure=never count=many kept=no
 extent def x line 14: from=#8 sure=never count=many kept=no
 extent def x= line 14: from=#7 sure=never count=many kept=no
 extent def tag line 20: from=#13 sure=never count=many kept=no
-extent def ie line 23: from=#16 sure=never count=many kept=no
+extent def ie line 23: from=#26 sure=never count=many kept=no
 extent def own_x line 26: from=#24 sure=never count=many kept=no
 extent def own_x= line 26: from=#23 sure=never count=many kept=no

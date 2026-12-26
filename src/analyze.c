@@ -36996,7 +36996,19 @@ int new_recv_every_class(Compiler *c, int recv) {
      k.new(:x)` with k a Class value, holds what its writes hold) */
   if (((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && const_node_class_index(c, recv) >= 0) ||
       rk == NK_SelfNode) return 0;
-  if ((rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) && infer_type(c, recv) != TY_POLY) return 0;
+  /* (a constant a Class value of no known class names, `B = y(Data) { |v| v }.define(:x)`, is one: its dispatch
+     builds each record the call plan finds it may hold, whose members take the arguments) */
+  if (rk == NK_ConstantReadNode || rk == NK_ConstantPathNode) {
+    TyKind ct = infer_type(c, recv);
+    if (ct != TY_POLY && ct != TY_CLASS) return 0;
+    /* (a Class one only where the program writes it once, with a value that is no record call: a builtin's
+       constant, `Struct.new(:a)`, and `S = Struct.new(:a) do ... end` before the walk names its class, build
+       what they name, where taken for every class each built every record of the program) */
+    if (ct == TY_CLASS) {
+      int w = rk == NK_ConstantReadNode ? const_writes_single(c, nt_str(c->nt, recv, "name")) : -1;
+      if (w < 0 || class_def_record(c->nt, w) >= 0) return 0;
+    }
+  }
   if (rk == NK_CallNode && class_def_is_record_call(c->nt, recv)) return 0;
   if (self_class_static_ci(c, recv) >= 0 || class_var_static_ci(c, recv) >= 0) return 0;
   TyKind rt = infer_type(c, recv);
@@ -41484,6 +41496,17 @@ static int nullable_int_leaf(const VpLeaf *leaf, void *ud) {
 static inline TyKind nn_node_type(Compiler *c, int id) {
   return c->repr_sealed ? comp_ntype(c, id) : infer_type(c, id);
 }
+/* Under promote an Integer that may grow past 63 bits is boxed: `o.to_i` (or
+   to_int) of a boxed o, where no class of the program defines the name, is
+   such an Integer, never nil, as the default mode's sp_int is. */
+static int nn_promote_integer(Compiler *c, int v) {
+  const NodeTable *nt = c->nt;
+  if (!g_promote_mode || v < 0 || nt_kind(nt, v) != NK_CallNode || nt_ref(nt, v, "arguments") >= 0 ||
+      nt_ref(nt, v, "receiver") < 0 || nt_ref(nt, v, "block") >= 0 || nt_safe_nav(nt, v)) return 0;
+  const char *nm = nt_str(nt, v, "name");
+  if (!nm || !(sp_streq(nm, "to_i") || sp_streq(nm, "to_int")) || an_user_defines_method(c, nm)) return 0;
+  return nn_node_type(c, v) == TY_POLY;
+}
 /* A MatchData offset can carry nil regardless of its selector's form. A
    boxed call reaches that builtin when its name and arity select this face
    and the receiver can reach its builtin arm. The rows own the result contract. */
@@ -41733,8 +41756,8 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
         TyKind lt = nn_node_type(c, cr), at = nn_node_type(c, cav[0]);
         /* a Float side can be NaN, which compares to nothing; a String
            side other than a literal can be the nil a String slot holds */
-        int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL;
-        int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL;
+        int num_l = lt == TY_INT || lt == TY_FLOAT || lt == TY_BIGINT || lt == TY_RATIONAL || nn_promote_integer(c, cr);
+        int num_r = at == TY_INT || at == TY_FLOAT || at == TY_BIGINT || at == TY_RATIONAL || nn_promote_integer(c, cav[0]);
         int flo = lt == TY_FLOAT || at == TY_FLOAT;
         int str_lit = nn_str_literal(nt, cr) && nn_str_literal(nt, cav[0]);
         /* ... and a nil number on either side answers nil */

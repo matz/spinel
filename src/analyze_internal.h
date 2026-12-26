@@ -2170,6 +2170,7 @@ void scope_forwarding_params(Compiler *c);
 extern const ANameHash *g_cr_typed, *g_cr_untyped;
 extern int g_enum_late;
 int promote_boxed_var_read(Compiler *c, int v);
+int call_answer_may_be_nil(Compiler *c, int v);
 void cr_literal_locals_build(Compiler *c);
 void infer_subtree(Compiler *c, int id);   /* analyze_infer.c */
 

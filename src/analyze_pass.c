@@ -29220,6 +29220,8 @@ static TyKind bs_join_val(Compiler *c, TyKind a, int v, char *flags) {
      the parameter as the box's (Struct#each yielding a member left nil) */
   else if (g_promote_mode && (t == TY_POLY || t == TY_INT || t == TY_FLOAT) && promote_boxed_var_read(c, v))
     *flags |= BS_NIL;
+  /* ... and so is a method's Integer answer, once the types settle, too late for the parameter */
+  else if (g_promote_mode && t == TY_INT && call_answer_may_be_nil(c, v)) *flags |= BS_NIL;
   return bs_join(a, t);
 }
 
@@ -29350,6 +29352,7 @@ void block_site_types(Compiler *c, const BlockSig *s, const int *av, int ac,
     BlockKwPlace kw;
     block_kw_place(c, s, kwh, k, &kw);
     TyKind t = kw.vn >= 0 ? bs_value(c, kw.vn) : TY_UNKNOWN;
+    if (g_promote_mode && t == TY_INT && call_answer_may_be_nil(c, kw.vn)) t = TY_POLY;   /* (as bs_join_val's) */
     int en = 0, x; const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &en) : NULL;
     for (int e = 0; e < en; e++) {
       if (!block_kw_spread(nt, els[e], &x)) continue;

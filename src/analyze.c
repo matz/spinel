@@ -41993,7 +41993,7 @@ int nullable_int_value_for(Compiler *c, int v, int builtin_call) {
   if (nt_kind(nt, v) == NK_ConstantReadNode || nt_kind(nt, v) == NK_ConstantPathNode) {
     const char *cn = const_key_at(c, v);
     LocalVar *k = cn ? comp_const(c, cn) : NULL;
-    if (k && k->type == TY_NIL) return 1;
+    if (k && k->type == TY_NIL && const_path_reaches_leaf_const(c, v)) return 1;
   }
   /* A constant holds nil where a write of it can leave one: it is boxed so
      only after inference (widen_nullable_keyed_hash_literals), and a

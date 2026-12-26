@@ -18574,7 +18574,7 @@ static int const_get_literal_write(Compiler *c, int v) {
   if (!nm || !sp_streq(nm, "const_get") || recv < 0 || argc < 1 || nt_ref(nt, v, "block") >= 0) return -1;
   NodeKind ak = nt_kind(nt, argv[0]);
   const char *cgn = ak == NK_SymbolNode ? nt_str(nt, argv[0], "value") : ak == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
-  if (!cgn) return -1;
+  if (!cgn || const_get_io_const(c, recv, argv, argc, cgn)) return -1;
   int rk = const_get_recv_class_for(c, v, recv, cgn);
   if (const_get_own_arg(c, recv, argv, argc, cgn, rk) && (rk == CG_NONE || !const_owned_by_class(c, rk, cgn))) return -1;
   int cls = -1;

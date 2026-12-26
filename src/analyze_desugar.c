@@ -30189,13 +30189,21 @@ static const char *rbc_top_name(const NodeTable *nt, const int *par, int def) {
   return nt_str(nt, cp, "name");
 }
 
-/* A name Socket::NAME reads from the system headers: the address, socket type, protocol, level and flag families. */
-static int rbc_socket_name(const char *nm) {
+/* A name Socket::NAME reads from the system headers: a family of the run time's table (lib/sp_io.c),
+   where `narrow` one of the first 15. */
+static int rbc_socket_name(const char *nm, int narrow) {
   static const char *const pre[] = { "AF_", "PF_", "SOCK_", "IPPROTO_", "SOL_", "SO_", "SHUT_", "IP_", "IPV6_",
-                                     "TCP_", "MSG_", "INADDR_", "NI_", "AI_", "EAI_", NULL };
-  for (int i = 0; pre[i]; i++)
+                                     "TCP_", "MSG_", "INADDR_", "NI_", "AI_", "EAI_", "UDP_", "IF_NAMESIZE", "IFF_",
+                                     "IFNAMSIZ", "INET_", "INET6_", "IPPORT_", "IPX_TYPE", "LOCAL_", "MCAST_", "SCM_",
+                                     "SOMAXCONN", "SOPRI_", NULL };
+  for (int i = 0; pre[i] && !(narrow && i >= 15); i++)
     if (strncmp(nm, pre[i], strlen(pre[i])) == 0) return 1;
   return 0;
+}
+
+static int rbc_socket_class(const char *own) {
+  static const char *const cls[] = { "Socket", "BasicSocket", "IPSocket", "TCPSocket", "TCPServer", "UDPSocket", "UNIXSocket", "UNIXServer", NULL };
+  return str_in(own, cls) && sp_feature_required("socket");
 }
 
 /* Do the constants of builtin `own` come from the system's headers, so that one of them may be missing here? */
@@ -30274,6 +30282,24 @@ static int rbc_enclosing(const NodeTable *nt, const int *par, int at) {
   return -1;
 }
 
+/* Is constant read `id` in the class or module definition `at` itself, with no `class << self` between? */
+static int rbc_innermost(const NodeTable *nt, const int *par, int id, int at) {
+  for (int prev = id, a = par[id]; a >= 0 && a != at; prev = a, a = par[a])
+    if (nt_kind(nt, a) == NK_SingletonClassNode && nt_ref(nt, a, "expression") != prev) return 0;
+  return 1;
+}
+
+/* Does builtin `own` have constant NM from a class or module above it, IO or File::Constants? The lexical lookup asks
+   each scope for its own constants alone, and the innermost one's ancestors after them. */
+static int rbc_inherits(Compiler *c, const char *own, const char *nm) {
+  static const char *const io[] = { "SEEK_SET", "SEEK_CUR", "SEEK_END", "SEEK_DATA", "SEEK_HOLE", "READABLE", "PRIORITY", "WRITABLE", NULL };
+  static const char *const file[] = { "SEPARATOR", "Separator", "ALT_SEPARATOR", "PATH_SEPARATOR", NULL };
+  int is_file = sp_streq(own, "File"), is_io = sp_streq(own, "IO");
+  if (!is_file && !is_io && !rbc_socket_class(own)) return 0;
+  return builtin_scoped_const_type(c, -1, is_file ? own : "IO", nm) != TY_UNKNOWN && !(is_io && str_in(nm, io)) &&
+         !(is_file && str_in(nm, file));
+}
+
 /* The program's constant writes, gathered once: each written name in `names`, and in `scopes` "name\1scope" for a
    write in a class or module of that name and "name\1" for a qualified one. */
 static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *names, SpStrSet *scopes) {
@@ -30291,9 +30317,277 @@ static void rbc_gather_writes(const NodeTable *nt, const int *par, SpStrSet *nam
   }
 }
 
-/* May an `if` stand where constant read `id` does? Not where the constant itself is asked for: the operand of
-   defined?, the head of a path, a class's name or superclass, a class to rescue, a pattern. */
-static int rbc_takes_if(const NodeTable *nt, const int *par, int id) {
+static int rbc_builtin_name(const char *nm) { return nm && (is_builtin_class_name(nm) || is_builtin_module_name(nm)); }
+/* The program's mixins, gathered once: module `mod` that a class or module `into` includes ('i') or prepends ('p'),
+   in its body or by `File.include(M)`. The names are the nodes' last ones. */
+typedef struct { struct { const char *into, *mod; char how; int at; } *v; int n, cap; SpStrSet odd; char *has, *dry, has_nm[192]; } RbcMixins;
+/* Is `name`, written at node n, a class or module defined inside a namespace that n stands in? */
+static int rbc_sees_nested(const NodeTable *nt, const int *par, int n, const char *name) {
+  static const NodeKind kinds[] = { NK_ClassNode, NK_ModuleNode };
+  for (int a = rbc_enclosing(nt, par, n); a >= 0; a = rbc_enclosing(nt, par, a)) {
+    const char *an = scg_const_name(nt, nt_ref(nt, a, "constant_path"));
+    for (int k = 0; an && k < 2; k++)
+      NT_FOREACH_KIND(nt, kinds[k], d) {
+        int up = rbc_enclosing(nt, par, d);
+        if (up >= 0 && sp_streq(scg_const_name(nt, nt_ref(nt, d, "constant_path")), name) &&
+            sp_streq(scg_const_name(nt, nt_ref(nt, up, "constant_path")), an)) return 1;
+      }
+  }
+  return 0;
+}
+static void rbc_gather_mixins(const NodeTable *nt, const int *par, RbcMixins *mx) {
+  NT_FOREACH_KIND(nt, NK_CallNode, w) {
+    const char *m = nt_str(nt, w, "name");
+    if (!m || !(sp_streq(m, "include") || sp_streq(m, "prepend"))) continue;
+    int rv = nt_ref(nt, w, "receiver"), ac = 0;
+    const int *av = nt_call_args(nt, w, &ac);
+    const char *into = scg_const_name(nt, rv);
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      int at = rbc_enclosing(nt, par, w);
+      into = at >= 0 ? scg_const_name(nt, nt_ref(nt, at, "constant_path")) : "Object";
+      if (at >= 0 && !rbc_innermost(nt, par, w, at)) continue;   /* (`class << self; include M`) */
+      if (at >= 0 && !rbc_top_name(nt, par, at) && rbc_builtin_name(into)) continue;   /* (Outer::File is no File) */
+    }
+    else if (rbc_builtin_name(into) && (nt_kind(nt, rv) == NK_ConstantPathNode ? nt_ref(nt, rv, "parent") >= 0
+                                                                               : rbc_sees_nested(nt, par, w, into))) continue;
+    for (int i = ac - 1; into && i >= 0; i--) {   /* (`include A, B` puts A first) */
+      const char *mn = scg_const_name(nt, av[i]);
+      if (!mn) continue;
+      SP_VEC_ENSURE(mx->v, mx->cap, mx->n + 1, 8);
+      mx->v[mx->n].into = into; mx->v[mx->n].mod = mn; mx->v[mx->n].at = w; mx->v[mx->n++].how = m[0];
+    }
+  }
+}
+/* Is node n a statement of a class or module body, or of the program, that always runs? */
+static int rbc_plain_statement(const NodeTable *nt, const int *par, int n) {
+  for (int a = par[n]; a >= 0; a = par[a]) {
+    NodeKind k = nt_kind(nt, a);
+    if (k != NK_StatementsNode && k != NK_ClassNode && k != NK_ModuleNode && k != NK_ProgramNode) return 0;
+  }
+  return 1;
+}
+/* The modules of the program that it may mix in some other way than by a plain `include Mx` or `prepend Mx` of a
+   top-level module, in a body or on a class: into `odd`, by last name. One nested, defined under a condition or
+   given to another call, a write or a literal is among them; a test of a class (`is_a?`, `when`) is not. */
+static void rbc_gather_odd(const NodeTable *nt, const int *par, RbcMixins *mx) {
+  static const char *const tests[] = { "is_a?", "kind_of?", "instance_of?", "include?", "===", "==", "<", "<=", ">", ">=", "p", "puts", "extend", NULL };
+  SpStrSet mods = {0};
+  NT_FOREACH_KIND(nt, NK_ModuleNode, d) {
+    const char *nm = scg_const_name(nt, nt_ref(nt, d, "constant_path"));
+    if (!nm) continue;
+    int again = sp_strset_has(&mods, nm);   /* (its constants may come after the mixin) */
+    sp_strset_add_copy(&mods, nm, 16);
+    if (again || !rbc_top_name(nt, par, d) || !rbc_plain_statement(nt, par, d)) sp_strset_add_copy(&mx->odd, nm, 16);
+  }
+  static const NodeKind kinds[] = { NK_ConstantReadNode, NK_ConstantPathNode };
+  for (int k = 0; k < 2; k++)
+    NT_FOREACH_KIND(nt, kinds[k], r) {
+      const char *nm = nt_str(nt, r, "name");
+      int up = par[r], call = up >= 0 && nt_kind(nt, up) == NK_ArgumentsNode ? par[up] : -1;
+      if (!nm || up < 0 || !sp_strset_has(&mods, nm)) continue;
+      const char *m = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_str(nt, call, "name") : NULL;
+      if (m && (sp_streq(m, "include") || sp_streq(m, "prepend"))) {
+        int rv = nt_ref(nt, call, "receiver");
+        if (k == 0 && rbc_plain_statement(nt, par, call) && (rv < 0 || nt_kind(nt, rv) == NK_SelfNode || nt_kind(nt, rv) == NK_ConstantReadNode)) continue;
+      }
+      else if (m ? str_in(m, tests) : nt_kind(nt, up) == NK_ConstantPathNode || nt_kind(nt, up) == NK_ModuleNode || nt_kind(nt, up) == NK_WhenNode ||
+                                      nt_kind(nt, up) == NK_StatementsNode || nt_kind(nt, up) == NK_DefinedNode) continue;
+      else if (nt_kind(nt, up) == NK_CallNode) {   /* (the receiver) */
+        const char *cm = nt_str(nt, up, "name");
+        if (cm && !sp_streq(cm, "append_features") && !sp_streq(cm, "prepend_features") && strcmp(cm, "send") && strcmp(cm, "__send__")) continue;
+      }
+      sp_strset_add_copy(&mx->odd, nm, 16);
+    }
+  /* (a module's own hook may leave it out; one written elsewhere may be any module's) */
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    const char *dn = nt_str(nt, d, "name");
+    if (!dn || !(sp_streq(dn, "append_features") || sp_streq(dn, "prepend_features"))) continue;
+    int at = rbc_enclosing(nt, par, d);
+    const char *nm = at >= 0 ? scg_const_name(nt, nt_ref(nt, at, "constant_path")) : NULL;
+    int own = nm && ((nt_ref(nt, d, "receiver") >= 0 && nt_kind(nt, nt_ref(nt, d, "receiver")) == NK_SelfNode) || !rbc_innermost(nt, par, d, at));
+    if (own) sp_strset_add_copy(&mx->odd, nm, 16);
+    for (int i = 0; !own && i < mx->n; i++) sp_strset_add_copy(&mx->odd, mx->v[i].mod, 16);
+  }
+  /* (what a class of the program mixes in is on no builtin's way) */
+  int kept = 0;
+  for (int i = 0; i < mx->n; i++)
+    if (rbc_builtin_name(mx->v[i].into) || sp_strset_has(&mods, mx->v[i].into)) mx->v[kept++] = mx->v[i];
+  mx->n = kept;
+  sp_strset_free_owned(&mods);
+}
+static void rbc_mixins_free(RbcMixins *mx) {
+  free(mx->v); free(mx->has); free(mx->dry);
+  sp_strset_free_owned(&mx->odd);
+}
+/* Does the module of mixin i, or one mixed into that module, write constant NM? The answers for the name last asked of
+   are kept, as modules may share those they mix in. */
+static int rbc_mod_has(RbcMixins *mx, const SpStrSet *scopes, int i, const char *nm) {
+  enum { NO = 1, YES = 2 };
+  if (!mx->has || !sp_streq(mx->has_nm, nm)) {
+    if (strlen(nm) >= sizeof mx->has_nm) return 0;
+    if (!mx->has) {
+      mx->has = sp_xmalloc((size_t)mx->n);
+      mx->dry = sp_xmalloc((size_t)mx->n);
+    }
+    memset(mx->has, 0, (size_t)mx->n);
+    memset(mx->dry, 0, (size_t)mx->n);
+    snprintf(mx->has_nm, sizeof mx->has_nm, "%s", nm);
+  }
+  if (mx->has[i]) return mx->has[i] == YES;
+  mx->has[i] = NO;   /* (a module that is mixed into itself) */
+  char key[384];
+  snprintf(key, sizeof key, "%s\1%s", nm, mx->v[i].mod);
+  int yes = sp_strset_has(scopes, key);
+  for (int j = 0; j < mx->n && !yes; j++) yes = sp_streq(mx->v[j].into, mx->v[i].mod) && rbc_mod_has(mx, scopes, j, nm);
+  mx->has[i] = yes ? YES : NO;
+  return yes;
+}
+/* Does a module mixed into `into` (one it prepends alone, where `pre`), or one mixed into that module, write constant NM? */
+static int rbc_mixed_has(RbcMixins *mx, const SpStrSet *scopes, const char *into, const char *nm, int pre) {
+  for (int i = 0; i < mx->n; i++)
+    if ((!pre || mx->v[i].how == 'p') && sp_streq(mx->v[i].into, into) && rbc_mod_has(mx, scopes, i, nm)) return 1;
+  return 0;
+}
+
+/* The first module with NM of those mixed into `into`, in the order of its ancestors, into *mod: 1; 0 for none, 2 where
+   one of them is mixed in at two places, whose order these entries do not tell. */
+static int rbc_mixed_from(RbcMixins *mx, const SpStrSet *scopes, const char *into, const char *nm, int pre, int depth, const char **mod) {
+  for (int inc = 0; inc < (pre ? 1 : 2); inc++)
+    for (int i = mx->n - 1; i >= 0 && depth < 16; i--) {
+      if (mx->v[i].how != (inc ? 'i' : 'p') || !sp_streq(mx->v[i].into, into) || !rbc_mod_has(mx, scopes, i, nm)) continue;
+      const char *m = mx->v[i].mod;
+      char key[384];
+      snprintf(key, sizeof key, "%s\1%s", nm, m);
+      if (sp_strset_has(scopes, key)) {
+        for (int j = 0; j < mx->n; j++) if (j != i && sp_streq(mx->v[j].mod, m)) return 2;
+        *mod = m;
+        return 1;
+      }
+      /* (nothing within the depth limit from here, at this depth or a lesser one: a module shared by many is
+         walked once a depth, not once a path) */
+      if (mx->dry[i] && depth >= mx->dry[i] - 1) continue;
+      int in = rbc_mixed_from(mx, scopes, m, nm, 0, depth + 1, mod);
+      if (in) return in;
+      mx->dry[i] = (char)(depth + 1);
+    }
+  return 0;
+}
+
+/* Is n1 written ahead of n2 in one file, as two statements of a body or in two of them? */
+static int rbc_written_before(const NodeTable *nt, const int *par, int n1, int n2) {
+  int d1 = 0, d2 = 0;
+  for (int a = n1; par[a] >= 0; a = par[a]) d1++;
+  for (int a = n2; par[a] >= 0; a = par[a]) d2++;
+  int a = n1, b = n2;
+  while (d1 > d2) a = par[a], d1--;
+  while (d2 > d1) b = par[b], d2--;
+  while (a != b && par[a] >= 0 && par[a] != par[b]) a = par[a], b = par[b];
+  if (a == b || par[a] < 0 || par[b] < 0) return 0;
+  int n = 0;
+  const int *st = nt_kind(nt, par[a]) == NK_StatementsNode ? nt_arr(nt, par[a], "body", &n) : NULL;
+  for (int i = 0; i < n; i++) {
+    if (st[i] == a) return 1;
+    if (st[i] == b) return 0;
+  }
+  return 0;
+}
+/* Does each mixin that brings constant NM stand ahead of read `id`? */
+static int rbc_mixed_before(const NodeTable *nt, const int *par, RbcMixins *mx, const SpStrSet *scopes, const char *nm, int id) {
+  for (int i = 0; i < mx->n; i++)
+    if (rbc_mod_has(mx, scopes, i, nm) && !rbc_written_before(nt, par, mx->v[i].at, id)) return 0;
+  return 1;
+}
+
+/* ...into builtin class `own` or one above it up to IO, ahead of the builtin's own NM, which `own` inherits. */
+static int rbc_mixed_ahead(Compiler *c, RbcMixins *mx, const SpStrSet *scopes, const char *own, const char *nm, const char **mod) {
+  const char *a = own;
+  for (int i = 1; mx->n && a && !sp_streq(a, "IO"); a = builtin_ancestor_at(own, i++)) {
+    int in = rbc_mixed_from(mx, scopes, a, nm, 0, 0, mod);
+    if (in) return in;
+  }
+  return rbc_mixed_from(mx, scopes, "IO", nm, !rbc_inherits(c, "IO", nm), 0, mod);
+}
+
+/* May constant NM come from a module mixed in some other way than plainly (rbc_gather_odd), or from two that are mixed
+   one into the other? */
+static int rbc_mixed_oddly(RbcMixins *mx, const SpStrSet *scopes, const char *nm) {
+  char key[384];
+  for (int i = 0; i < mx->odd.cap; i++) {
+    const char *mod = mx->odd.slots[i];
+    if (!mod) continue;
+    snprintf(key, sizeof key, "%s\1%s", nm, mod);
+    if (sp_strset_has(scopes, key) || rbc_mixed_has(mx, scopes, mod, nm, 0)) return 1;
+  }
+  for (int i = 0; i < mx->n; i++) {
+    snprintf(key, sizeof key, "%s\1%s", nm, mx->v[i].mod);
+    if (sp_strset_has(scopes, key) && rbc_mixed_has(mx, scopes, mx->v[i].mod, nm, 0)) return 1;
+  }
+  return 0;
+}
+
+/* The bits of io_consts_mixed for the constants the program writes into IO or File itself, by a write, `&&=` or `+=`
+   (`||=` keeps the builtin's) or a const_set of the literal name: File finds IO's SEEK_DATA and SEEK_HOLE, and its own Separator. */
+static int rbc_io_writes(NodeTable *nt, const int **par) {
+  int bits = 0;
+  for (int w = 0; w < nt->count; w++) {
+    NodeKind k = nt_kind(nt, w);
+    const char *nm = NULL;
+    int rv = -1, ac = 0;
+    if (k == NK_CallNode) {
+      if (!nt_name_is(nt, w, SYM_CONST_SET)) continue;
+      const int *av = nt_call_args(nt, w, &ac);
+      nm = ac > 0 ? an_literal_name(nt, av[0]) : NULL;
+      rv = nt_ref(nt, w, "receiver");
+    }
+    else if (k == NK_ConstantWriteNode || k == NK_ConstantTargetNode || k == NK_ConstantAndWriteNode ||
+             k == NK_ConstantOperatorWriteNode) nm = nt_str(nt, w, "name");
+    else if (k == NK_ConstantPathWriteNode || k == NK_ConstantPathTargetNode || k == NK_ConstantPathAndWriteNode ||
+             k == NK_ConstantPathOperatorWriteNode) {
+      int t = k != NK_ConstantPathTargetNode ? nt_ref(nt, w, "target") : w;
+      nm = t >= 0 ? nt_str(nt, t, "name") : NULL;
+      rv = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+      if (rv < 0) continue;
+    }
+    int bit = io_const_mixed_bit(nm);
+    if (!bit) continue;
+    if (!*par) *par = nt_parents(nt);
+    const char *into = NULL;
+    if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
+      int at = rbc_enclosing(nt, *par, w);
+      into = at >= 0 && rbc_innermost(nt, *par, w, at) ? rbc_top_name(nt, *par, at) : NULL;
+    }
+    else if (nt_kind(nt, rv) == NK_ConstantPathNode ? nt_ref(nt, rv, "parent") < 0
+                                                    : nt_kind(nt, rv) == NK_ConstantReadNode && !rbc_sees_nested(nt, *par, w, nt_str(nt, rv, "name")))
+      into = nt_str(nt, rv, "name");
+    int io = into && sp_streq(into, "IO"), file = into && (sp_streq(into, "File") || (io && !sp_streq(nm, "Separator")));
+    bits |= (io ? bit : 0) | (file ? bit << IO_MIXED_FILE : 0);
+  }
+  return bits;
+}
+
+/* Is node id a value that a pattern matches against? */
+static int rbc_in_pattern(const NodeTable *nt, const int *par, int id) {
+  int up = par[id];
+  switch (up >= 0 ? nt_kind(nt, up) : NK_NilNode) {
+    case NK_InNode: case NK_MatchPredicateNode: case NK_MatchRequiredNode:
+      return nt_ref(nt, up, "pattern") == id;
+    case NK_StatementsNode:
+      up = par[up];
+      return up >= 0 && par[up] >= 0 && nt_kind(nt, par[up]) == NK_InNode && nt_ref(nt, par[up], "pattern") == up;
+    case NK_AssocNode:
+      return par[up] >= 0 && nt_kind(nt, par[up]) == NK_HashPatternNode;
+    case NK_ArrayPatternNode: case NK_FindPatternNode: case NK_AlternationPatternNode: case NK_CapturePatternNode:
+      return 1;
+    case NK_ParenthesesNode:
+      return rbc_in_pattern(nt, par, up);
+    default:
+      return 0;
+  }
+}
+
+/* rbc_takes_if for a name that a module may bring in unseen: the places where the read is certain to be the builtin's
+   are fewer. */
+static int rbc_takes_if_narrow(const NodeTable *nt, const int *par, int id) {
   int p = par[id];
   while (p >= 0 && (nt_kind(nt, p) == NK_AssocNode || nt_kind(nt, p) == NK_ParenthesesNode ||
                     nt_kind(nt, p) == NK_StatementsNode))
@@ -30310,6 +30604,26 @@ static int rbc_takes_if(const NodeTable *nt, const int *par, int id) {
   }
 }
 
+/* How an `if` can stand where constant read `id` does: 1 as it is, 2 pinned (`^(if ...)`, a value in a pattern), 0 where
+   the constant itself is asked for: the operand of defined?, the head of a path, a class's name or superclass, the class
+   of a pattern's parentheses. */
+static int rbc_takes_if(const NodeTable *nt, const int *par, int id) {
+  int p = par[id];
+  while (p >= 0 && (nt_kind(nt, p) == NK_ParenthesesNode || (nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_ParenthesesNode))) id = p, p = par[p];
+  if (p < 0) return 0;
+  switch (nt_kind(nt, p)) {
+    case NK_DefinedNode: case NK_ConstantPathNode: case NK_ClassNode: case NK_ModuleNode:
+      return 0;
+    case NK_StatementsNode:   /* (`in NAME if guard`: the guard's `if` holds the pattern as its body) */
+      p = par[p];
+      return p >= 0 && par[p] >= 0 && nt_kind(nt, par[p]) == NK_InNode && nt_ref(nt, par[p], "pattern") == p ? 2 : 1;
+    case NK_ArrayPatternNode: case NK_HashPatternNode: case NK_FindPatternNode:
+      return nt_ref(nt, p, "constant") == id ? 0 : 2;
+    default:
+      return rbc_in_pattern(nt, par, id) ? 2 : 1;
+  }
+}
+
 /* The path ::OWN::NM, at the place of node `like`; -1 when out of nodes. */
 static int rbc_path_like(NodeTable *nt, int like, const char *own, const char *nm) {
   int recv = fwd_new_node_like(nt, like, "ConstantReadNode");
@@ -30323,8 +30637,8 @@ static int rbc_path_like(NodeTable *nt, int like, const char *own, const char *n
 }
 
 /* Constant read `id` of a name this system may not have in OWN, which the program writes elsewhere too:
-   `defined?(::OWN::NM) ? ::OWN::NM : NM`, asked where the program runs. */
-static void rbc_read_if_here(NodeTable *nt, int id, const char *own) {
+   `defined?(::OWN::NM) ? ::OWN::NM : NM`, asked where the program runs; pinned in a pattern. */
+static void rbc_read_if_here(NodeTable *nt, int id, const char *own, int pin) {
   char nm[192];
   snprintf(nm, sizeof nm, "%s", nt_str(nt, id, "name"));
   int asked = rbc_path_like(nt, id, own, nm), read = rbc_path_like(nt, id, own, nm);
@@ -30337,7 +30651,14 @@ static void rbc_read_if_here(NodeTable *nt, int id, const char *own) {
   nt_node_set_arr(nt, st, "body", &read, 1);
   nt_node_set_arr(nt, est, "body", &mine, 1);
   nt_node_set_ref(nt, els, "statements", est);
-  nt_node_reset_keep_loc(nt, id, "IfNode");
+  int at = id;
+  if (pin) {
+    id = fwd_new_node_like(nt, at, "IfNode");
+    if (id < 0) return;
+    nt_node_reset_keep_loc(nt, at, "PinnedExpressionNode");
+    nt_node_set_ref(nt, at, "expression", id);
+  }
+  else nt_node_reset_keep_loc(nt, id, "IfNode");
   nt_node_set_ref(nt, id, "predicate", def);
   nt_node_set_ref(nt, id, "statements", st);
   nt_node_set_ref(nt, id, "subsequent", els);
@@ -30352,18 +30673,56 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
   const int *par = NULL;
-  if (n0 <= 0 || !rbc_reopens_builtin(nt, &par)) return;
+  if (n0 <= 0) return;
   SpStrSet set = {0}, names = {0}, scopes = {0};
-  if (rbc_writes_unseen(nt, &set)) { sp_strset_free_owned(&set); return; }
+  RbcMixins mx = {0};
+  int bits = 0;
+  c->an.io_consts_mixed |= rbc_io_writes(nt, &par);
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w) bits |= io_const_mixed_bit(nt_str(nt, w, "name"));
+  int reopens = rbc_reopens_builtin(nt, &par);
+  if (!reopens && !bits) return;
+  if (!par) par = nt_parents(nt);
   rbc_gather_writes(nt, par, &names, &scopes);
+  rbc_gather_mixins(nt, par, &mx);
+  rbc_gather_odd(nt, par, &mx);
+  static const char *const io_new[] = { "SEEK_DATA", "SEEK_HOLE", "Separator", NULL };
+  for (int i = 0; bits && io_new[i]; i++) {
+    /* (a class finds its own constant ahead of a module's, a prepended one too; File finds a module that IO prepends ahead
+       of IO) */
+    int sep = sp_streq(io_new[i], "Separator"), bit = io_const_mixed_bit(io_new[i]);
+    int odd = rbc_mixed_oddly(&mx, &scopes, io_new[i]);
+    int in_io = sep && (odd || rbc_mixed_has(&mx, &scopes, "IO", io_new[i], 0));
+    int in_file = !sep && (odd || rbc_mixed_has(&mx, &scopes, "File", io_new[i], 0) || rbc_mixed_has(&mx, &scopes, "IO", io_new[i], 1));
+    c->an.io_consts_mixed |= (in_io ? bit : 0) | (in_file ? bit << IO_MIXED_FILE : 0);
+  }
+  if (!reopens || rbc_writes_unseen(nt, &set)) {
+    rbc_mixins_free(&mx);
+    sp_strset_free_owned(&set);
+    sp_strset_free_owned(&names);
+    sp_strset_free_owned(&scopes);
+    return;
+  }
   int *reads = sp_xmalloc(sizeof(int) * (size_t)n0);
   const char **owns = sp_xmalloc(sizeof(char *) * (size_t)n0);
   char *maybe = sp_xmalloc((size_t)n0);
-  int nr = 0;
+  int nr = 0, odd_was = 0;
+  const char *odd_nm = NULL;   /* the name last asked of rbc_mixed_oddly, and what it gave */
   NT_FOREACH_KIND(nt, NK_ConstantReadNode, id) {
     const char *nm = nt_str(nt, id, "name");
     if (!nm || nt_int(nt, id, "root_anchored", 0) || sp_strset_has(&set, nm)) continue;
-    for (int at = rbc_enclosing(nt, par, id); at >= 0; at = rbc_enclosing(nt, par, at)) {
+    const char *found = NULL, *above = NULL, *own_in = NULL, *mod = NULL;
+    int at = rbc_enclosing(nt, par, id), odd = 0;
+    int in = at;
+    while (in >= 0 && !((own_in = rbc_top_name(nt, par, in)) && (is_builtin_class_name(own_in) || is_builtin_module_name(own_in))))
+      in = rbc_enclosing(nt, par, in);
+    if (in < 0) continue;
+    own_in = NULL;
+    if (sp_strset_has(&names, nm)) {
+      if (!odd_nm || !sp_streq(odd_nm, nm)) odd_was = rbc_mixed_oddly(&mx, &scopes, odd_nm = nm);
+      odd = odd_was;
+    }
+  again:
+    for (int inner = at; at >= 0; at = rbc_enclosing(nt, par, at)) {
       const char *scope = scg_const_name(nt, nt_ref(nt, at, "constant_path"));
       char key[384];
       snprintf(key, sizeof key, "%s\1", nm);
@@ -30372,24 +30731,50 @@ void desugar_reopened_builtin_constants(Compiler *c) {
       if (scope && sp_strset_has(&scopes, key)) break;
       const char *own = rbc_top_name(nt, par, at);
       if (!own || !(is_builtin_class_name(own) || is_builtin_module_name(own))) continue;
+      if (!odd && rbc_inherits(c, own, nm)) {
+        if (at == inner && rbc_innermost(nt, par, id, at)) above = rbc_socket_class(own) ? "IO" : own, own_in = own;
+        continue;
+      }
       char q[192];
       snprintf(q, sizeof q, "%s::%s", own, nm);
       if (builtin_scoped_const_type(c, -1, own, nm) == TY_UNKNOWN && !is_builtin_class_name(q) &&
           !is_builtin_module_name(q) && !is_builtin_exception_name(q) &&
-          !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm)))
+          !(sp_streq(own, "Socket") && sp_feature_required("socket") && rbc_socket_name(nm, odd)))
         continue;
-      /* (where this system may not have it, CRuby reads the program's own of that name) */
-      maybe[nr] = rbc_header_owner(own) && sp_strset_has(&names, nm);
-      if (maybe[nr] && !rbc_takes_if(nt, par, id)) break;
-      reads[nr] = id;
-      owns[nr++] = own;
+      /* (a path on a class that a module with the constant is mixed into finds the module's) */
+      if (!odd && !io_const_mixed_bit(nm) && rbc_mixed_from(&mx, &scopes, own, nm, 1, 0, &mod)) {
+        odd = 1; mod = above = NULL; at = rbc_enclosing(nt, par, id);
+        goto again;
+      }
+      found = own;
       break;
     }
+    if (at < 0) found = above;
+    /* (a module the program mixes in stands ahead of IO and File::Constants: that constant is the program's) */
+    int mixed = at < 0 && found ? rbc_mixed_ahead(c, &mx, &scopes, own_in, nm, &mod) : 0;
+    /* (...where the mixin surely runs first) */
+    if (mixed == 1 && !rbc_mixed_before(nt, par, &mx, &scopes, nm, id)) mixed = 2;
+    if (mixed > 1) {
+      odd = 1; found = mod = above = NULL; at = rbc_enclosing(nt, par, id);
+      goto again;
+    }
+    if (mixed) {
+      maybe[nr] = 0;
+      reads[nr] = id;
+      owns[nr++] = mod;
+      continue;
+    }
+    if (!found) continue;
+    /* (where this system may not have it, CRuby reads the program's own of that name) */
+    maybe[nr] = rbc_header_owner(found) && sp_strset_has(&names, nm);
+    if (maybe[nr] && !(maybe[nr] = (char)(odd ? rbc_takes_if_narrow(nt, par, id) : rbc_takes_if(nt, par, id)))) continue;
+    reads[nr] = id;
+    owns[nr++] = found;
   }
   /* rewritten after the walk: a new node moves the parent map */
   for (int i = 0; i < nr; i++) {
     if (maybe[i]) {
-      rbc_read_if_here(nt, reads[i], owns[i]);
+      rbc_read_if_here(nt, reads[i], owns[i], maybe[i] == 2);
       continue;
     }
     int recv = fwd_new_node_like(nt, reads[i], "ConstantReadNode");
@@ -30402,6 +30787,7 @@ void desugar_reopened_builtin_constants(Compiler *c) {
   free(reads);
   free(owns);
   free(maybe);
+  rbc_mixins_free(&mx);
   sp_strset_free_owned(&set);
   sp_strset_free_owned(&names);
   sp_strset_free_owned(&scopes);
@@ -67403,8 +67789,9 @@ int desugar_builtin_reopen_const_reads(Compiler *c) {
    ahead of the constant keeps its path, and its NameError. */
 static const char *bq_leaf(const NodeTable *nt, int cp);
 static int bq_builtin(const char *q);
-/* at: the top-level statement that makes it readable; mixed: a mixin brought it; maybe: under a condition or in a block */
-typedef struct { const char *nm; int at, mixed, maybe; } BicName;
+/* at: the top-level statement that makes it readable; mixed: a mixin brought it, from the module mod, which is prepended
+   where pre; maybe: under a condition or in a block */
+typedef struct { const char *nm, *mod; int at, mixed, pre, maybe; } BicName;
 /* ix: the names by their place in v (a builtin reopened K times holds names of the order of K, and each bare read in
    its bodies asks them) */
 typedef struct { BicName *v; int n, cap; ANameHash ix; } BicNames;
@@ -67423,7 +67810,7 @@ static void bic_add(BicNames *w, const char *nm, int at) {
   int f = anh_find(&w->ix, nm);
   if (f >= 0) { if (at < w->v[f].at) w->v[f].at = at; return; }
   SP_VEC_ENSURE(w->v, w->cap, w->n + 1, 8);
-  w->v[w->n].nm = nm; w->v[w->n].mixed = w->v[w->n].maybe = 0; w->v[w->n++].at = at;
+  w->v[w->n].nm = nm; w->v[w->n].mod = NULL; w->v[w->n].mixed = w->v[w->n].pre = w->v[w->n].maybe = 0; w->v[w->n++].at = at;
   anh_add(&w->ix, nm);
 }
 /* did a mixin that ran for sure bring nm? */
@@ -67527,7 +67914,11 @@ static void bic_call(const Bic *x, int n, int at, BicHeld *out) {
     if (nt_kind(nt, av[a]) == NK_ConstantReadNode && nt_str(nt, av[a], "name") && !anh_has(&x->shadow, nt_str(nt, av[a], "name"))) {
       int had = out->own.n;
       bic_collect(x, nt_str(nt, av[a], "name"), at, 1, out);
-      for (int g = had; g < out->own.n; g++) out->own.v[g].mixed = 1;
+      for (int g = had; g < out->own.n; g++) {
+        BicName *b = &out->own.v[g];
+        b->mixed = 1; b->pre = sp_streq(nm, "prepend");
+        if (!b->mod) b->mod = nt_str(nt, av[a], "name");
+      }
     }
     /* (a `Module.new` with no block holds none) */
     else if (nt_kind(nt, av[a]) != NK_CallNode || !nt_name_is(nt, av[a], SYM_NEW) || nt_ref(nt, av[a], "block") >= 0 ||
@@ -67659,6 +68050,9 @@ static const char *bic_holder(Bic *x, const char *cn, const char *nm, int i, int
     int at = bic_at(&h->own, nm);
     if (at < 0 && !bic_unsure(h, nm) && !bic_ruby_has(x->c, an, nm)) continue;
     if (at < 0 || at >= x->tn || (!later && at >= i)) return NULL;
+    /* (a mixin's constant that an has too: a path on an reads an's own, and cn finds a prepended module's ahead of it) */
+    const BicName *b = &h->own.v[anh_find(&h->own.ix, nm)];
+    if (b->mixed && bic_ruby_has(x->c, an, nm)) return b->pre && !b->maybe ? b->mod : NULL;
     /* (`Integer::Q ||= v` writes where nothing above Integer has Q yet, or has a nil or a false one) */
     if (bic_unsure(&x->v[k].h, nm) && (at >= bic_at(&x->v[k].h.ors, nm) || !bic_true(x, nm))) return NULL;
     return an;

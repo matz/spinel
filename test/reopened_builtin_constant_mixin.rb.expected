@@ -1,0 +1,6 @@
+["later", "read"]
+["seek", "/"]
+["first", true, "last"]
+[true, "last"]
+["sockets", true]
+NameError

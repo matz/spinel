@@ -3605,6 +3605,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
     if (bn) par_nm = bn;
     else if (const_node_class_index(c, par_id) >= 0) par_nm = NULL;
   }
+  if (is_io_class_name(par_nm) && io_const_mixed(c, par_nm, nm)) return 0;
   if (par_nm && sp_streq(par_nm, "Float")) {
     static const BuiltinScopedConstRow rows[] = {
       {"MAX",        "SP_FLT_MAX",                 SC_RAW},
@@ -3690,6 +3691,7 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
        answered false. */
     static const BuiltinScopedConstRow rows[] = {
       {"SEPARATOR",      "/",                 SC_FROZEN_STR},
+      {"Separator",      "/",                 SC_FROZEN_STR},
       {"PATH_SEPARATOR", ":",                 SC_FROZEN_STR},
       {"ALT_SEPARATOR",  "((const char *)0)", SC_RAW}, /* nil off Windows (#2781) */
     };
@@ -3734,6 +3736,9 @@ int emit_builtin_scoped_const(Compiler *c, int par_id, const char *par_nm, const
       {"SEEK_SET",      "((sp_int)0)",                SC_RAW},
       {"SEEK_CUR",      "((sp_int)1)",                SC_RAW},
       {"SEEK_END",      "((sp_int)2)",                SC_RAW},
+      /* (the system's own values, where it has them) */
+      {"SEEK_DATA",     "sp_File_seek_const(0)",      SC_RAW},
+      {"SEEK_HOLE",     "sp_File_seek_const(1)",      SC_RAW},
       /* IO#wait's event masks, CRuby's RUBY_IO_* values */
       {"READABLE",      "((sp_int)1)",                SC_RAW},
       {"PRIORITY",      "((sp_int)2)",                SC_RAW},
@@ -3811,6 +3816,7 @@ static void bct_row(Compiler *c, const char *ow, const char *nm, const char *gat
   else if (sp_streq(ow, "Math") ? !emit_math_const(nm, &vb) : !emit_builtin_scoped_const(c, -1, ow, nm, &vb)) { free(vb.p); return; }
   buf_printf(def, "  if (%s!strcmp(n, \"%s\")) { ", gate, nm);
   /* (a clock or rlimit the platform may lack is defined where the run time has it) */
+  if (strncmp(nm, "SEEK_", 5) == 0 && (nm[5] == 'D' || nm[5] == 'H')) buf_printf(def, "if (def) return sp_File_seek_defined(%d); ", nm[5] == 'H');
   if (opt) buf_printf(def, "if (def) return sp_process_%s_defined(\"%s\"); ", opt, nm + (opt[0] == 'r' ? 7 : 6));
   buf_puts(def, "if (!def) *out = ");
   emit_boxed_text(c, t, vb.p ? vb.p : "0", def);
@@ -4819,6 +4825,9 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     buf_printf(b, " %sif (sp_class_eq(_t%d, ", i ? "else " : "", tk);
     emit_builtin_class_value(c, ow[i], b);
     buf_printf(b, ")) _t%d_r = ", tk);
+    /* (where this system has it) */
+    int seek = io_const_mixed_bit(nm) & 3;
+    if (seek) buf_printf(b, "!sp_File_seek_defined(%d) ? NULL : ", seek >> 1);
     emit_defined_label(b, "constant"); buf_puts(b, ";");
   }
   buf_printf(b, " break; } _t%d_r; })", tk);
@@ -5047,6 +5056,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       switch (process_platform_path(c, v)) {
         case SP_PPATH_CLOCK: buf_printf(b, "(sp_process_clock_defined(\"%s\") ? ", pn + 6); break;
         case SP_PPATH_RLIMIT: buf_printf(b, "(sp_process_rlimit_defined(\"%s\") ? ", pn + 7); break;
+        case SP_PPATH_SEEK: buf_printf(b, "(sp_File_seek_defined(%d) ? ", sp_streq(pn, "SEEK_HOLE")); break;
         default:
           buf_printf(b, "(sp_process_rlim_defined(%d) ? ",
                      process_platform_path(c, v) == SP_PPATH_RLIM_SAVED_MAX ? 1 : 2);

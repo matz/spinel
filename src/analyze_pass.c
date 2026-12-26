@@ -5016,6 +5016,21 @@ static int class_owns_getter(Compiler *c, int k, const char *mname) {
   return comp_name_responder(c, k, mname, CT_OWN) >= 0;
 }
 
+/* A zero-argument `call` (named *mname, its receiver *recv) of a Method made on the spot, `obj.method(:getter)`:
+   the getter's call it stands for, whose answer it is, *mname the getter's name and *recv obj (-1 for self). The
+   Symbol names the Method's wrapper once it is made, and keeps the getter's name beside (bam_retarget). */
+static void method_call_getter(Compiler *c, const char **mname, int *recv) {
+  const NodeTable *nt = c->nt;
+  int mo = nt_paren_single(nt, *recv), man = 0;
+  const int *mav = mo >= 0 && *mname && sp_streq(*mname, "call") ? nt_call_args(nt, mo, &man) : NULL;
+  if (!mav || man != 1 || nt_kind(nt, mo) != NK_CallNode || nt_ref(nt, mo, "block") >= 0 ||
+      !sp_streq(nt_str(nt, mo, "name"), "method") || nt_kind(nt, mav[0]) != NK_SymbolNode)
+    return;
+  const char *bs = nt_str(nt, mav[0], "bam_sym"), *sym = bs ? bs : nt_str(nt, mav[0], "value");
+  if (!sym) return;
+  *mname = sym;
+  *recv = nt_ref(nt, mo, "receiver");
+}
 /* The getter call or ivar read a hash local aliases: `x` read at `recv`,
    whose only write in its scope is `x = @c` or `x = recv.getter`, where the
    getter answers an ivar (getter_ivar_targets). -1 otherwise. */
@@ -9938,6 +9953,9 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       }
       const char *mname = nt_str(nt, recv, "name");
       if (!mname) continue;
+      int grecv = nt_ref(nt, recv, "receiver");
+      /* (`obj.method(:getter).call << x`: the getter called through the Method it makes) */
+      method_call_getter(c, &mname, &grecv);
       /* The class the getter belongs to: the RECEIVER's when the push names one
          (`dest.synapses_in << s` from outside), else the enclosing class for
          the implicit-self form (`list << msg`). Without the receiver case an
@@ -9945,7 +9963,6 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
          and every element read back as an Integer (#3781). */
       int gcid = -1, cside = 0;
       int all_owners = 0, tl_getter = -1;
-      int grecv = nt_ref(nt, recv, "receiver");
       if (grecv >= 0 && nt_kind(nt, grecv) == NK_ConstantReadNode) {
         /* `Tbl.cache[k] = v`: the class-side getter */
         const char *cnm = nt_str(nt, grecv, "name");
@@ -17623,11 +17640,13 @@ void ivar_slots_free(IvarSlots *sl) {
 }
 /* The classes whose attribute `nm` the call `v` in scope sc reaches, by
    its reader or (fl CT_WRITER) its writer, into sl, and their count, with
-   the ivar's name in *ivn, as ivar_src_slots answers for a reader's call. */
+   the ivar's name in *ivn, as ivar_src_slots answers for a reader's call: a reader's called through the Method it
+   makes too (method_call_getter). */
 static int ivar_attr_call_slots(Compiler *c, int v, Scope *sc, const char *nm, unsigned fl, const char **ivn,
                                 IvarSlots *sl) {
-  const char *ivb = ivar_name_of(nm);
   int r = nt_ref(c->nt, v, "receiver"), cls = -1, n = 0;
+  if (!fl) method_call_getter(c, &nm, &r);
+  const char *ivb = ivar_name_of(nm);
   if (r < 0) cls = sc->is_cmethod ? -1 : sc->class_id;
   else {
     TyKind rt = infer_type(c, r);

@@ -33,3 +33,9 @@ class F
   def f = 1
 end
 p F.public_method_defined?(:f)
+# The moved .call stays after an earlier call that reads the word.
+class G
+  x = [attr_reader(:a), -> { private }[], -> { private }.call]
+  public
+end
+p G.public_method_defined?(:a)

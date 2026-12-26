@@ -11081,6 +11081,40 @@ static int cvb_names_proc(const NodeTable *nt, int n) {
   for (int a = 0; a < g_cvb_nalias; a++) if (sp_streq(cn, g_cvb_alias[a])) return 1;
   return 0;
 }
+/* Is the constant reference n `Object` or `::Object`? */
+static int cvb_is_object_ref(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  return (k == NK_ConstantReadNode || (k == NK_ConstantPathNode && nt_ref(nt, n, "parent") < 0)) &&
+         sp_streq(nt_str(nt, n, "name"), "Object");
+}
+/* Does the program set a constant named nm (`O = Object`)? */
+static int cvb_writes_const(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, w)
+    if (nt_str(nt, w, "name") && sp_streq(nt_str(nt, w, "name"), nm)) return 1;
+  return 0;
+}
+/* Does the `class Proc` node cl surely open a class of the program's own, not Proc: `class M::Proc`, or `class Proc`
+   whose nearest enclosing namespace is a module, a class other than Object, or a singleton class? */
+static int cvb_own_proc_class(const NodeTable *nt, int cl) {
+  int cp = nt_ref(nt, cl, "constant_path");
+  if (cp >= 0 && nt_kind(nt, cp) == NK_ConstantPathNode) {
+    int par = nt_ref(nt, cp, "parent");
+    NodeKind pk = par >= 0 ? nt_kind(nt, par) : NK_NilNode;
+    if (pk != NK_ConstantReadNode && pk != NK_ConstantPathNode) return 0;
+    return !cvb_is_object_ref(nt, par) && !cvb_writes_const(nt, nt_str(nt, par, "name"));
+  }
+  if (cp < 0 || nt_kind(nt, cp) != NK_ConstantReadNode) return 0;
+  static const NodeKind nks[] = { NK_ClassNode, NK_ModuleNode, NK_SingletonClassNode };
+  int inner = -1;
+  for (int q = 0; q < 3; q++)
+    NT_FOREACH_KIND(nt, nks[q], x) {
+      if (x == cl || !nt_subtree_contains(nt, nt_ref(nt, x, "body"), cl)) continue;
+      if (inner < 0 || nt_subtree_contains(nt, nt_ref(nt, inner, "body"), x)) inner = x;
+    }
+  if (inner < 0) return 0;
+  if (nt_kind(nt, inner) != NK_ClassNode) return 1;
+  return !cvb_is_object_ref(nt, nt_ref(nt, inner, "constant_path"));
+}
 /* The answers of cvb_proc_may_define for call, [] and yield, worked out once in a pass: bit 2i set when known, bit
    2i+1 the answer */
 static unsigned g_cvb_proc_known;
@@ -11094,30 +11128,46 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   int ans = g_cvb_alias_full, n = 0;
   const int *v = nt_nodes_of_kind(nt, NK_ClassNode, &n);
   for (int i = 0; i < n && !ans; i++)
-    ans = cvb_names_proc(nt, nt_ref(nt, v[i], "constant_path")) && cvb_gives_name(nt, nt_ref(nt, v[i], "body"), nm);
+    ans = cvb_names_proc(nt, nt_ref(nt, v[i], "constant_path")) && !cvb_own_proc_class(nt, v[i]) &&
+          cvb_gives_name(nt, nt_ref(nt, v[i], "body"), nm);
   v = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n && !ans; i++)
     ans = cvb_names_proc(nt, nt_paren_single(nt, nt_ref(nt, v[i], "receiver"))) && cvb_giver_names(nt, v[i], nm);
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
+/* The text of a Symbol or String literal n, else NULL. */
+static const char *cvb_sym_or_str(const NodeTable *nt, int n) {
+  NodeKind k = n >= 0 ? nt_kind(nt, n) : NK_NilNode;
+  if (k != NK_SymbolNode && k != NK_StringNode) return NULL;
+  return nt_str(nt, n, k == NK_SymbolNode ? "value" : "content");
+}
 /* Does the program define or alias a method named mk (the literal's `proc` or `lambda`) anywhere? */
 static int cvb_own_maker(const NodeTable *nt, const char *mk) {
   NT_FOREACH_KIND(nt, NK_DefNode, d)
     if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), mk)) return 1;
+  /* (an alias of the other maker runs a block with words as Kernel's does: `alias lambda proc`) */
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
-    int nn = nt_ref(nt, a, "new_name");
-    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!v || sp_streq(v, mk)) return 1;
+    int nn = nt_ref(nt, a, "new_name"), on = nt_ref(nt, a, "old_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL, *o = on >= 0 ? nt_str(nt, on, "value") : NULL;
+    if (!v || (sp_streq(v, mk) && !(o && (sp_streq(o, "proc") || sp_streq(o, "lambda"))))) return 1;
   }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
-    if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "define_singleton_method"))) continue;
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
-    NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
-    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
-    const char *v = nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content");
+    /* (`send(:define_method, :lambda) { }` defines it too) */
+    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "__send__") || sp_streq(cn, "public_send"))) {
+      const char *sv = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
+      if (!sv) continue;
+      cn = sv; av++; an--;
+    }
+    if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "define_singleton_method"))) continue;
+    const char *v = cvb_sym_or_str(nt, an > 0 ? av[0] : -1);
+    if (v && sp_streq(cn, "alias_method") && sp_streq(v, mk)) {
+      const char *o = cvb_sym_or_str(nt, an > 1 ? av[1] : -1);
+      if (o && (sp_streq(o, "proc") || sp_streq(o, "lambda"))) continue;
+    }
     if (!v || sp_streq(v, mk)) return 1;
   }
   return 0;
@@ -11219,13 +11269,15 @@ static int cvb_body_words(const NodeTable *nt, int blk, int *words) {
   for (int k = 0; k < sn; k++) *words += cvb_bare_word_stmt(nt, ss[k]);
   return sn;
 }
-/* Count the calls named call, [] or yield in a subtree: each may run a literal or a stored lambda that sets a word. */
+/* Count the calls in a subtree outside the bodies of literals, and leave out the `lambda` and `proc` that make one:
+   each other call may run a literal or a stored lambda, or read or set the word (`attr_reader(:a)`). */
 static NtWalkAction cvb_count_runs_cb(const NodeTable *nt, int id, int depth, void *ud) {
   (void)depth;
-  if (nt_kind(nt, id) == NK_CallNode) {
-    const char *cn = nt_str(nt, id, "name");
-    if (cn && (sp_streq(cn, "call") || sp_streq(cn, "[]") || sp_streq(cn, "yield"))) (*(int *)ud)++;
-  }
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_LambdaNode || k == NK_BlockNode) return NT_WALK_SKIP;
+  if (k == NK_CallNode && !(nt_ref(nt, id, "receiver") < 0 && nt_ref(nt, id, "arguments") < 0 &&
+                            nt_name_is2(nt, id, SYM_PROC_M, SYM_LAMBDA) && nt_ref(nt, id, "block") >= 0))
+    (*(int *)ud)++;
   return NT_WALK_CONTINUE;
 }
 static int cvb_count_runs(const NodeTable *nt, int root) {
@@ -11608,7 +11660,7 @@ int desugar_called_visibility_block(Compiler *c) {
       int call = cvb_find_nested(nt, st, -1, &par);
       if (nt_subtree_has_kind(nt, st, NK_DefNode) || call == -2) continue;
       /* (after a kept literal, only a later `.call` whose body surely runs a bare word sets the word again, and only
-         where nothing else in the statement may run a literal or a stored lambda; else the kept literal's word, or a
+         where the statement makes no other call, which may run a literal or a stored lambda or read the word; else the kept literal's word, or a
          later one, may be the last one, and the statement stays as written: `[l.call, -> { public }[]]`,
          `[-> { private }[], -> { private }.call, -> { public }[]]`) */
       if (g_cvb_kept) {

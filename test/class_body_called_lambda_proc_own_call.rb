@@ -17,3 +17,24 @@ class B
 end
 p B::V
 p B.public_method_defined?(:g)
+# A module's own Proc class is not Proc.
+module M
+  class Proc
+    def call = :mine
+  end
+end
+class C
+  V = -> { private; 5 }.call
+  def h = 1
+end
+p C::V
+p C.public_method_defined?(:h)
+# An alias of lambda to proc runs the block as lambda does.
+class D
+  class << self
+    alias lambda proc
+  end
+  lambda { private }[]
+  def f = 1
+end
+p D.public_method_defined?(:f)

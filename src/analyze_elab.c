@@ -6141,6 +6141,14 @@ int elab_word_elem_cell(Compiler *c, int node, int cls, int k) {
          lr_word_cellable(c, node) && lr_has_state(c, cls, 0, nm, elab_point_of(c, node), 0) == LR_HAS_CELL;
 }
 
+/* See analyze.h. */
+int elab_word_elem_missing(Compiler *c, int node, int cls, int sg, int k) {
+  int def = 0;
+  const char *nm = c->lrec && c->lrec->recorded && cls >= 0 ? elab_word_elem(c->nt, node, k, &def) : NULL;
+  return nm && !def && !lr_word_is_mf(c->nt, node) && !lr_word_defines(c->nt, node, nm, sg) &&
+         lr_has_state(c, cls, sg, nm, elab_point_of(c, node), 0) < 0;
+}
+
 /* ...does the reach (lr_word_reach) of word node end at a name the record knows no method of at the word's point (a name the
    word raises NameError for: the names past it stay as they were), not at one it merely cannot tell? */
 static int lr_word_end_missing(Compiler *c, int node, int cls, int sg, int reach) {

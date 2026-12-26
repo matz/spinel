@@ -877,6 +877,9 @@ int elab_method_vis_tied(Compiler *c, int cls, const char *name, int def_cls, Lo
    (LR_HAS_CELL): its versions a method's body makes may or may not have run, each with a cell that tells? The word then tests the
    cells, raises NameError where the name is absent, and changes the names from there on only where it passes (cplan_word_elem_presence) */
 int elab_word_elem_cell(Compiler *c, int node, int cls, int k);
+/* does the k-th element of visibility word node name a method class cls (side sg) surely has none of where the word runs:
+   one nothing makes, or one only method bodies make that run later or never? */
+int elab_word_elem_missing(Compiler *c, int node, int cls, int sg, int k);
 /* does word node take any name the run's cells decide on instance-side class cls (elab_word_elem_cell)? */
 int elab_word_has_cell(Compiler *c, int node, int cls);
 /* visibility word node's elements, and the name of the k-th (NULL for none or for one that is no name; *def says it is a def) */

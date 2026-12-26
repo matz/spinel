@@ -1,0 +1,13 @@
+"undefined method 'zz' for class 'A'"
+"undefined method 'zz' for class 'B'"
+"undefined method 'zz' for class 'C'"
+:tail
+"undefined method 'zz' for class 'D'"
+:zz
+NoMethodError
+"undefined method 'tail' for class 'E'"
+NoMethodError
+"undefined method 'zz' for module 'M'"
+"undefined method 'zz' for class 'G'"
+:zz
+"undefined method 'zz' for class 'H'"

@@ -37,5 +37,5 @@ extent block each line 13: from=#8 sure=#8 count=once kept=no
 extent block tap line 14: from=#10 sure=#10 count=once kept=no
 extent block proc line 15: from=#15 sure=never count=once kept=yes
 extent block at_exit line 16: from=post sure=never count=once kept=yes
-extent def z line 17: from=#3 sure=never count=many kept=no
+extent def z line 17: from=#14 sure=never count=many kept=no
 extent block map line 19: from=#16 sure=never count=many kept=yes

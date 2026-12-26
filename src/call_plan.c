@@ -5182,6 +5182,24 @@ static int symbol_conversion_implies(Compiler *c, int id, int cls, const char *n
   return 0;
 }
 
+/* Does a builtin of call id's name convert its arguments with #to_str
+   (`"x" + s`, `"abc".sub("b", s)`), where the program defines the name more
+   than once? The call then runs the version live at it, as a call of the name
+   would. The arguments go to *av, their number is answered; 0 for none. */
+static int args_to_str(Compiler *c, int id, const int **av) {
+  const NodeTable *nt = c->nt;
+  int argc = 0, hit = 0;
+  if (nt_kind(nt, id) != NK_CallNode || nt_ref(nt, id, "receiver") < 0) return 0;
+  int s = an_scopes_named_first(c, "to_str");
+  if (s < 0 || an_scopes_named_next(c, "to_str", s) < 0) return 0;
+  const BopCallback *cb;
+  int n = bop_name_callbacks(nt_str(nt, id, "name"), &cb);
+  for (int i = 0; i < n && !hit; i++) hit = (cb[i].roles & BCR_ARG) && sp_streq(cb[i].name, "to_str");
+  if (!hit) return 0;
+  *av = call_args(nt, id, &argc);
+  return call_plain_argc(c, id) == argc && ic_node_runs_builtin(c, id) ? argc : 0;
+}
+
 /* See call_plan.h. */
 IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *count) {
   /* A single argument to Array.new is first offered to to_ary. The
@@ -5198,6 +5216,16 @@ IcCall *call_node_implied_names(Compiler *c, int id, IcCall *buf, int cap, int *
       *count = 1;
       return out;
     }
+  }
+  const int *sv = NULL;
+  int ns = args_to_str(c, id, &sv);
+  if (ns > 0) {
+    IcCall *out = ns > cap ? sp_xmalloc(sizeof *out * (size_t)ns) : buf;
+    *count = 0;
+    for (int i = 0; i < ns; i++)
+      if (!nt_is_simple_literal_kind(nt_kind(c->nt, sv[i])))
+        out[(*count)++] = (IcCall){ .name = "to_str", .operand = sv[i], .side = NTS_INST };
+    return out;
   }
   NtImplied rb[16], *rows = rb;
   int nr = nt_implied_calls(c->nt, id, rb, 16), n = 0;
@@ -8403,7 +8431,8 @@ static int ct_implied_at(Compiler *c, int id, int cls, const char *name, int sg,
     if ((m->kind == ML_ENTRY || (n == ELAB_SPAN_ANY && m->kind == ML_METHOD && !disp)) && mi >= 0) vi = mi;
     else *m = (MethodLookup){ .kind = ML_TABLE, .why = MLW_MOVES, .def_class = -1 };
   }
-  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) &&
+  /* (a builtin's #to_str, args_to_str, answers no method each in its own way: the table's, as ever) */
+  else if (!sg && (some == 1 || (some == 2 && !nt_implied_conversion(name))) && !sp_streq(name, "to_str") &&
            (vi = ct_late_entry(c, id, cls, name)) >= 0)
     *m = (MethodLookup){ .kind = ML_ENTRY, .n = 2, .def_class = cls };
   /* (what the analysis makes after the record, which holds no history of
@@ -29556,12 +29585,13 @@ static int ver_entry_emit(Compiler *c, int rcls, int sg, const char *name, int a
    the receiver's class by its Ruby name, read at run time when cls has
    subclasses, is a module or is a Class.new class (which may have no name,
    or take one only at run time) */
-static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
   char msg[512];
   int super = vcall == 2, priv = vcall == 3, prot = vcall == 4;   /* (2: super reaching no method; 3: private method called; 4: protected method called) */
   const char *what = prot ? "protected method" : priv ? "private method" : super ? "super: no superclass method" : vcall ? "undefined local variable or method" : "undefined method";
   const char *verb = priv || prot ? " called" : "";
   vcall = vcall == 1;
+  if (vcall) args = -1;   /* (NameError takes no arguments array) */
   int mod = cls >= 0 && comp_class_is_module(c, &c->classes[cls]), nd = 0;
   comp_sym_intern(c, name);   /* (the error's name, a Symbol made after the literals were interned) */
   if (cls >= 0) comp_descendants(c, cls, &nd);
@@ -29570,23 +29600,26 @@ static int ver_no_method_node(Compiler *c, int cls, int sg, const char *name, in
                    cls == comp_core_class(c, CORE_KERNEL) || cls == comp_core_class(c, CORE_NILCLASS) ||
                    sp_streq(class_ruby_name(c, cls), "TrueClass") || sp_streq(class_ruby_name(c, cls), "FalseClass"))) {
     snprintf(msg, sizeof msg, "%s '%s'%s for ", what, name, verb);
-    return disp_raise_no_method_recv_desc(c, name, msg, ar, vcall);
+    return disp_raise_no_method_recv_desc_args(c, name, msg, args, ar, vcall);
   }
   else if (nd || (mod && !sg) || comp_class_anonymous(c, cls)) {
     snprintf(msg, sizeof msg, "%s '%s'%s for %s", what, name, verb, sg ? "class " : "an instance of ");
-    return disp_raise_no_method_self(c, name, msg, !sg, ar, vcall);
+    return disp_raise_no_method_self_args(c, name, msg, !sg, args, ar, vcall);
   }
   else if (sg) snprintf(msg, sizeof msg, "%s '%s'%s for %s %s", what, name, verb, mod ? "module" : "class", class_ruby_name(c, cls));
   else snprintf(msg, sizeof msg, "%s '%s'%s for an instance of %s", what, name, verb, class_ruby_name(c, cls));
-  return disp_raise_no_method(c, name, msg, ar, vcall);
+  return disp_raise_no_method_args(c, name, msg, args, ar, vcall);
 }
 /* The raise of the NoMethodError (or NameError) of cls's side sg for `name`. On a builtin's own singleton, where the
    program may define `Kernel.raise` itself, it is the builtin's raise, as `Kernel.raise` written so is once
    desugar_kernel_recv has dropped its receiver. */
-static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
-  int r = ver_no_method_node(c, cls, sg, name, ar, vcall);
+static int ver_no_method_raise_args(Compiler *c, int cls, int sg, const char *name, int args, int ar, int vcall) {
+  int r = ver_no_method_node(c, cls, sg, name, args, ar, vcall);
   if (sg && cls >= 0 && c->classes[cls].is_builtin_const && nt_kind(c->nt, r) == NK_CallNode) nt_set_kernel_fn_call((NodeTable *)c->nt, r);
   return r;
+}
+static int ver_no_method_raise(Compiler *c, int cls, int sg, const char *name, int ar, int vcall) {
+  return ver_no_method_raise_args(c, cls, sg, name, -1, ar, vcall);
 }
 /* See analyze_internal.h. */
 int cplan_no_method_raise(Compiler *c, int cls, int sg, const char *name) {
@@ -38795,15 +38828,21 @@ int cplan_range_each_source(Compiler *c, int mi) {
 
 void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   *out = (RangeEachVersions){0};
-  if (ci != comp_core_class(c, CORE_RANGE)) return;
+  int range = ci == comp_core_class(c, CORE_RANGE);
+  if (!range && (ci < 0 || is_builtin_reopen(c->classes[ci].name) || c->classes[ci].is_builtin_const)) return;
   ElabVersion *vs;
   int nv = range_each_chain(c, ci, &vs);
   if (nv < 2) { free(vs); return; }
   out->arms = sp_xmalloc((size_t)nv * sizeof *out->arms);
-  int n = 0;
-  for (int i = 0; i < nv; i++) {
+  int n = 0, from = nv - 1;
+  /* (a version ahead of one made before any object of the class exists runs for none) */
+  while (!range && from > 0 && !vs[from].v->early) from--;
+  if (!range && from == nv - 1) goto done;
+  for (int i = range ? 0 : from; i < nv; i++) {
     const LrDef *v = vs[i].v;
     if (vs[i].hist != vs[0].hist || v->body) goto done;
+    /* (a class of the program has no iterator behind its own: only defs that all run, one after the other) */
+    if (!range && (v->kind != LR_DEF || v->may || v->arm1)) goto done;
     if (v->kind == LR_UNDEF) continue;
     if (v->kind != LR_DEF && v->kind != LR_ALIAS) goto done;
     int owner = -1;
@@ -38818,6 +38857,7 @@ void cplan_range_each_versions(Compiler *c, int ci, RangeEachVersions *out) {
   if (!n) goto done;
   out->cell = vs[0].cell;
   out->n = n;
+  out->lacks = !range && !from && !vs[0].v->early && call_target(c, -1, ci, "method_missing", 0, NULL) < 0 ? ci + 1 : 0;
   ver_need_history_guard(c, ci, 0, "each");
 done:
   free(vs);
@@ -38832,8 +38872,21 @@ int cplan_range_each_call(Compiler *c, const RangeEachVersions *plan, int call) 
   ver_cell_name(plan->cell, cell);
   int result = call;
   ver_pin(c, call, plan->arms[plan->n - 1].scope, 0);
-  for (int i = plan->n - 2; i >= 0; i--) {
-    int arm = nt_clone_subtree(nt, call);
+  if (plan->lacks) {
+    int args = -1, an = nt_ref(nt, call, "arguments"), argc = 0;
+    const int *argv = an >= 0 ? nt_arr(nt, an, "arguments", &argc) : NULL;
+    if (argc > 0) {
+      int *el = sp_xmalloc((size_t)argc * sizeof *el), ne = 0;
+      for (int i = 0; i < argc; i++)
+        if (nt_kind(nt, argv[i]) != NK_BlockArgumentNode) el[ne++] = argv[i];
+      for (int i = 0; i < ne; i++) el[i] = nt_clone_subtree(nt, el[i]);
+      if (ne > 0) args = ast_array(nt, el, ne);
+      free(el);
+    }
+    result = ver_no_method_raise_args(c, plan->lacks - 1, 0, "each", args, 0, 0);
+  }
+  for (int i = plan->n - (plan->lacks ? 1 : 2); i >= 0; i--) {
+    int arm = i == plan->n - 1 ? call : nt_clone_subtree(nt, call);
     ver_pin(c, arm, plan->arms[i].scope, 0);
     DispArm test = { cell, plan->arms[i].value, "each", plan->cell + 1, 0 };
     result = disp_choose(nt, disp_cell_any(nt, &test, 1), arm, result);

@@ -29,9 +29,9 @@ const Point: write#1
 Point#twice: def#2 end=yes
 const Chime: write#3
 Chime#ring: def#4 runs=#7 end=yes
-Point#ring: def#6 runs=#7 def#15 runs=#7 end=yes
+Point#ring: def#6 runs=#7 def#15 runs=#15 end=yes
 const Lone: write#9
-Lone#ring: def#10 runs=#13 def#17 runs=#13 end=yes
+Lone#ring: def#10 runs=#13 def#17 runs=#17 end=yes
 const Lone::ORIGIN: write#11
 versions Point#ring: def#6..#15 seen=def#6, def#15..end seen=def#15; 5 of the name
 versions Lone#ring: def#10..#17 seen=def#10, def#17..end seen=def#17; 5 of the name
@@ -41,5 +41,5 @@ extent def twice line 7: from=#18 sure=never count=many kept=no
 extent def ring line 11: from=#7 sure=never count=many kept=no
 extent def ring line 15: from=#7 sure=never count=many kept=no
 extent def ring line 21: from=#13 sure=never count=many kept=no
-extent def ring line 29: from=#7 sure=never count=many kept=no
-extent def ring line 33: from=#13 sure=never count=many kept=no
+extent def ring line 29: from=#15 sure=never count=many kept=no
+extent def ring line 33: from=#17 sure=never count=many kept=no

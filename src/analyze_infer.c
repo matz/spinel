@@ -6564,7 +6564,10 @@ static int infer_poly_user_dispatch(Compiler *c, int id, const NodeTable *nt,
         *out = bt; return 1;
       }
       /* (a builtin's lazy, which a chain forced after it fuses: a boxed value, not the union of the program's) */
-      if (sp_streq(name, "lazy") && argc == 0 && !an_lazy_user_live(c)) { *out = TY_POLY; return 1; }
+      if (sp_streq(name, "lazy") && argc == 0 && an_user_recv_defines_method(c, "lazy") && !an_lazy_user_live(c)) {
+        *out = TY_POLY;
+        return 1;
+      }
     }
     pcs = all; npc = nall;
     every = 1;

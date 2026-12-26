@@ -3342,9 +3342,9 @@ static int lazy_name_is_programs(Compiler *c, int call) {
     int bc = comp_builtin_class_named(c, bn);
     return bc >= 0 && bc < c->nclasses && call_target(c, call, bc, "lazy", 0, NULL) >= 0;
   }
-  /* (a boxed receiver may be one of the program's, where the program makes one; one not typed yet is asked again
-     once it is) */
-  return t == TY_POLY && an_lazy_user_live(c);
+  /* (a boxed receiver may be one of the program's, where the program makes one, or one taking the lazy of a module
+     the builtins give, Enumerable's; one not typed yet is asked again once it is) */
+  return t == TY_POLY && (!an_user_recv_defines_method(c, "lazy") || an_lazy_user_live(c));
 }
 /* lazy_alias_chain resolves an alias by calling back in here, so the hop bound
    inside has to span the RECURSION and not just one call's own walk: on a

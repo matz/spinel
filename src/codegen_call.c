@@ -14967,6 +14967,13 @@ static int elem_eq_bits(TyKind t) {
   TyKind e = ty_is_hash(t) ? ty_hash_val(t) : t == TY_INT_ARRAY ? TY_INT : t == TY_FLOAT_ARRAY ? TY_FLOAT : TY_POLY;
   return e == TY_INT ? 1 | 8 : e == TY_FLOAT ? 2 | 8 : e == TY_SYMBOL ? 4 | 8 : ty_is_string(e) ? 8 : ~0;
 }
+/* Is class k a Data or a Struct class, or below one: its builtin == compares the members (Struct#==, Data#==), not
+   BasicObject's identity */
+static int eq_chain_is_record(Compiler *c, int k) {
+  for (int g = 0; k >= 0 && k < c->nclasses && g <= c->nclasses; k = c->classes[k].parent, g++)
+    if (c->classes[k].is_struct || c->classes[k].is_data) return 1;
+  return 0;
+}
 static int eq_empty_hash_literal(const NodeTable *nt, int n) {
   if (nt_kind(nt, n) != NK_HashNode) return 0;
   int en = 0;
@@ -15725,7 +15732,8 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   /* Object#equal? (and BasicObject#== builtin_only) pointer identity */
   if (argc == 1 && recv >= 0 && ty_is_object(rt) && !comp_ty_value_obj(c, rt) &&
       (is_equal_name(name) ? cplan_builtin_call(c, id) || !call_answers(c, -1, ty_object_class(rt), "equal?", 0, &ml)
-                           : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name))) {
+                           : nt_name_is(nt, id, SYM_EQ) && cplan_builtin_call(c, id) && !comp_chain_core_answers(c, ty_object_class(rt), name) &&
+                             !eq_chain_is_record(c, ty_object_class(rt)))) {
     if (ty_is_object(a0) && !comp_ty_value_obj(c, a0)) {
       buf_puts(b, "((void *)("); emit_expr(c, recv, b); buf_puts(b, ") == (void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, "))");

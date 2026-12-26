@@ -48,6 +48,12 @@ pid = Process.fork do
 end
 _, st = Process.wait2(pid)
 puts "exit_bang:#{st.exitstatus}"
+# With none, exit! is a failure, where exit is a success.
+def bang(k) = k.exit!
+[-> { Process.exit! }, -> { exit! }, -> { v = exit!; p v }, -> { bang(Process) }].each do |bare|
+  _, st = Process.wait2(Process.fork { bare.call })
+  puts "exit_bang0:#{st.exitstatus}"
+end
 
 # Through a held class value, including wrong arity.
 def call_exit(k)

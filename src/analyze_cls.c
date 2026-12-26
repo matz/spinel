@@ -4649,9 +4649,11 @@ static void cf_call_known(CF *f, int v, int pidx, int recv_el, const char *nm, c
     int mi = cf_lookup_inst(c, v, k, nm, k_mi, k_flags, v_pinned, ob_ci, &ml);
     if (mi >= 0) {
       /* A versioned Object public method whose absent-fallback entry is built
-         later (ver_late_make) returns ML_TABLE here; before that version is
-         installed, Object's builtin answers the call too. */
-      if (!CF_UT(mi) || (ml.kind == ML_TABLE && !class_is_blank_slate(c, k) && object_public_method_name(nm))) builtin = 1;
+         later (ver_late_make) returns ML_TABLE here, or the entry that build
+         makes again (one a send of a computed name asked for early); before
+         that version is installed, Object's builtin answers the call too. */
+      int late = ml.kind == ML_TABLE || (ml.kind == ML_ENTRY && cplan_entry_remade_late(c, mi));
+      if (!CF_UT(mi) || (late && !class_is_blank_slate(c, k) && object_public_method_name(nm))) builtin = 1;
       /* a singleton's override runs its parent's method through its own C
          function until its def has run, and in a #dup of the object
          (emit_method's early-call arm): the call's value is that one's too */

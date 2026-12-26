@@ -3619,6 +3619,9 @@ int cplan_env_per_class_ok(Compiler *c, int id);
    only where the mixin has run. Answers are visibility masks (public 1,
    protected 2, private 4), or 0 for an absent method. A null output asks
    only whether the selector decides the answer. */
+/* Is method mi an instance method's version entry that ver_late_make builds again after the class facts, its
+   else arm then the absent fallback (Object's builtin, where no version has run)? */
+int cplan_entry_remade_late(const Compiler *c, int mi);
 int cplan_guarded_presence(Compiler *c, int cls, const char *name, int own, CplanCells *out);
 /* ...of class cls's class method name, where a mixin that may not have run brings it: the cells a reader with no site
    tests (the switch a respond_to? of a run-time name takes, emit_class_value_responds_helper), for the visibilities

@@ -23388,6 +23388,11 @@ static void sp_reenum_gen(sp_Fiber *f) {
     return;
   }
 }
+/* the Enumerator that to_enum, enum_for or each made e over, at any level: e itself for another */
+sp_Enumerator *sp_enum_reenum_base(sp_Enumerator *e) {
+  while (e && e->gen == sp_reenum_gen) e = ((const sp_reenum_cap *)e->gen_cap)->src;
+  return e;
+}
 sp_Enumerator *sp_enum_reenum(sp_Enumerator *e) {
   SP_GC_ROOT(e);
   if (!e) return e;

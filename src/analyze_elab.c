@@ -19827,7 +19827,10 @@ static const char *lr_quiet_call(Compiler *c, int id, int depth) {
   if (!lr_quiet_number(core) || ac > 1) return NULL;
   const char *arg = ac ? lr_quiet_value(c, av[0], depth + 1) : core;
   if (!lr_quiet_number(arg)) return NULL;
-  return cmp ? "TrueClass" : sp_streq(core, "Float") || sp_streq(arg, "Float") ? "Float" : "Integer";
+  if (cmp) return "TrueClass";
+  /* (a shift answers an Integer by a Float too: `1 << 1.0`) */
+  int shift = sp_streq(nm, "<<") || sp_streq(nm, ">>");
+  return !shift && (sp_streq(core, "Float") || sp_streq(arg, "Float")) ? "Float" : "Integer";
 }
 /* Is call id, whose name the program defines no method by, a declaration
    that calls nothing: a native binding's (native_func, ffi_func), read as

@@ -3975,6 +3975,7 @@ int synth_stands_for(const char *name, int i, const char **proto) {
     { "__mmc to_r",      mmc_to_r,      1 },
     { "__mmc to_r?",     mmc_to_r,      1 },
     { "__mmc to_c",      mmc_to_c,      1 },
+    { "__to_win_enum#each",  to_enum_each,  (int)(sizeof to_enum_each / sizeof to_enum_each[0]) },
   };
   if (!name || i < 0) return 0;
   for (size_t k = 0; k < sizeof tbl / sizeof tbl[0]; k++) {

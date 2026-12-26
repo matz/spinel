@@ -23432,6 +23432,26 @@ void sp_enum_raise_size_ck(const sp_Enumerator *e) {
   const sp_enum_raise_cap *cap = (const sp_enum_raise_cap *)e->gen_cap;
   sp_raise_cls(cap->cls, cap->msg);
 }
+/* A Rational size given to Enumerator.new as its Integer; any other object as it is */
+sp_RbVal sp_enum_size_rat_int(sp_RbVal size);
+sp_RbVal sp_enum_size_rat_int(sp_RbVal size) {
+  return sp_poly_is_rational(size) || sp_poly_is_brat(size) ? sp_poly_truncate(size) : size;
+}
+/* sp_enum_window_count over a size Proc's Rational: its count of runs, or for slices its floor, whose count is the same;
+   nil for an object that is no number */
+sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons);
+sp_RbVal sp_enum_window_count_num(sp_RbVal z, sp_int n, sp_bool cons) {
+  if (!sp_poly_is_rational(z) && !sp_poly_is_brat(z)) return sp_box_nil();
+  if (!cons) return sp_poly_floor(z);
+  /* (over Bignums: sp_poly_add depends on the overflow mode, and this file is compiled once for all of them) */
+  SP_GC_ROOT_RBVAL(z);
+  sp_Bigint *num, *den;
+  sp_poly_to_brat(z, &num, &den); SP_GC_ROOT(num); SP_GC_ROOT(den);
+  sp_Bigint *m = sp_bigint_new_int(1 - n); SP_GC_ROOT(m);
+  m = sp_bigint_mul(m, den);
+  num = sp_bigint_add(num, m);
+  return sp_bigint_sign(num) < 0 ? sp_box_int(0) : sp_box_brat_norm(num, den);
+}
 sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   SP_GC_ROOT(e);
   if (!e) return e;
@@ -23441,8 +23461,9 @@ sp_Enumerator *sp_enum_reenum_named(sp_Enumerator *e, const char *meth) {
   sp_reenum_cap *cap = (sp_reenum_cap *)sp_gc_alloc(sizeof *cap, NULL, sp_reenum_cap_scan);
   SP_GC_ROOT(cap);
   cap->src = e; cap->sized = raises;
-  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, n);
+  sp_Enumerator *w = sp_Enumerator_new_gen(sp_reenum_gen, cap, sp_box_nil());
   SP_GC_ROOT(w);
+  w->size = n;   /* (as the size Proc answered it: the constructor's conversion is Enumerator.new's) */
   w->source = sp_box_obj(e, SP_BUILTIN_ENUMERATOR); w->has_src = TRUE; w->meth = meth;
   w->yields_pair = e->yields_pair;
   return w;

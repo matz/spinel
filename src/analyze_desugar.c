@@ -11697,8 +11697,10 @@ int desugar_called_visibility_block(Compiler *c) {
       if (g_cvb_kept) {
         int words = 0, klam;
         if (call < 0 || cvb_count_runs(nt, st) != g_cvb_kept + 1) continue;
-        cvb_body_words(nt, cvb_called_block(nt, call, &klam), &words);
-        if (!words) continue;
+        /* (...and whose body is bare words and nothing else, which the move cannot run ahead of an operand that
+           reads what it sets: `[@n, -> { private }[], -> { @n = 5; private }.call]`) */
+        int sn = cvb_body_words(nt, cvb_called_block(nt, call, &klam), &words);
+        if (!words || words != sn) continue;
       }
       if (call < 0) {
         /* (a literal called through a container or a variable stays, and its word follows the statement) */

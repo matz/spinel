@@ -48,3 +48,9 @@ class H
   def f = 1
 end
 p H.public_method_defined?(:f)
+# A moved .call's body that sets an ivar stays after an operand that reads it.
+class I
+  @n = 1
+  x = [@n, -> { private }[], -> { @n = 5; private }.call]
+  p x
+end

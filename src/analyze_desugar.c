@@ -20019,11 +20019,12 @@ static int dsend_block_is_sound(Compiler *c, int id, int blk) {
          !subtree_writes_var(c, nt_ref(nt, sc->def_node, "body"), sc->blk_param, VW_LOCAL) &&
          !dsend_param_hidden(nt, nt_ref(nt, sc->def_node, "body"), sc->blk_param);
 }
-/* Does a def of the program's spell `name`, itself or through an alias (`alias size= store`)? */
+/* Does a def of the program's spell `name`, itself or through an alias (`alias size= store`)? Not the method made of
+   an accessor (register_attr_versions: an attr_accessor a computed send may reach), which takes no block either. */
 static int dsend_name_has_def(Compiler *c, const char *name, int depth) {
   if (depth > 8) return 1;
   for (int i = 0; i < c->nscopes; i++)
-    if (c->scopes[i].name && sp_streq(c->scopes[i].name, name)) return 1;
+    if (c->scopes[i].name && sp_streq(c->scopes[i].name, name) && !scope_of_accessor(&c->scopes[i])) return 1;
   for (int k = 0; k < c->nclasses; k++)
     for (int a = 0; a < c->classes[k].naliases; a++)
       if (sp_streq(c->classes[k].alias_new[a], name) && !sp_streq(c->classes[k].alias_old[a], name) &&

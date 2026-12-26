@@ -14958,6 +14958,11 @@ sp_Enumerator *sp_Enumerator_new_indices(sp_RbVal arr);
    the other callers of sp_poly_to_a_arr (a `for` loop, `deconstruct`, the
    Enumerable names) keep a Time's NoMethodError, as CRuby raises. */
 sp_PolyArray *sp_poly_to_a_call(sp_RbVal v);
+/* The members a min(n) / max(n) comparator form sorts: an open Range has
+   none to sort, and CRuby's range_min / range_max refuse it by the open
+   side (the custom-comparison RangeError on the side a walk could start
+   from) before any member is read. */
+sp_PolyArray *sp_poly_minmax_to_a(sp_RbVal v, const char *m);
 /* The to_a the compiler routes an Enumerable call through (made_to_a,
    `v.count` over a slot that may hold an Enumerator): a value that is no
    object (nil, a number, true, false, a Symbol) has no such method, and

@@ -29705,8 +29705,7 @@ static int lr_splice_defines(const NodeTable *nt, int node) {
   if (k == NK_DefNode || k == NK_AliasMethodNode) return 1;
   if (k == NK_CallNode) {
     const char *nm = nt_str(nt, node, "name");
-    if (nm && (is_define_method_name(nm) || sp_streq(nm, "attr_accessor") || sp_streq(nm, "attr_reader") ||
-               sp_streq(nm, "attr_writer") || sp_streq(nm, "attr") || sp_streq(nm, "alias_method")))
+    if (nm && (is_define_method_name(nm) || is_attr_name(nm) || is_alias_method_name(nm)))
       return 1;
   }
   int ch;
@@ -30037,7 +30036,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
-  if (!feat) lr_splice_defs_need_run(c, node, ids, n);
+  lr_splice_defs_need_run(c, node, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);

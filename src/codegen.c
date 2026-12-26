@@ -23821,7 +23821,12 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         TyKind mt = sc->ivar_types[i];
         if (!ty_is_int_or_float(mt) && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_STRING) tm = ++g_tmp;
       }
-      buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s->cls_id;", to, k0, k0, k0, rt);
+      buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && ", to, k0, k0);
+      /* (an instance with a singleton method is still of its Struct class, as sp_poly_same_visible_cls) */
+      if (cls_id_masquerades(c, cid))
+        buf_printf(b, "(%s.cls_id == %s->cls_id || (%s.cls_id >= 0 && sp_cls_visible_fn && "
+                      "sp_cls_visible_fn(%s.cls_id) == sp_cls_visible_fn(%s->cls_id)));", k0, rt, k0, k0, rt);
+      else buf_printf(b, "%s.cls_id == %s->cls_id;", k0, rt);
       buf_printf(b, " if (_t%d && %s.v.p != (void *)%s", to, k0, rt);
       if (tm) buf_printf(b, " && !sp_poly_recur_seen(%s, %s, %s.v.p)", walk, rt, k0);
       buf_puts(b, ") {");

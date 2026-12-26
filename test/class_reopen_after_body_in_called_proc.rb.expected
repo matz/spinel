@@ -11,3 +11,6 @@ uninitialized constant Dock
 9
 "Hoist"
 false
+Right
+:right
+true

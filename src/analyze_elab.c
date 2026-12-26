@@ -24866,6 +24866,12 @@ int elab_unplaced_header_class(const Compiler *c, int owner, const char *leaf) {
    is that entity where there is one. -1 for none. The headers that
    stand in such a body are kept as the record adds headers, as g_lambda_hdrs. */
 static struct { const LoadRecord *r; int scanned, n, cap, *idx; } g_body_hdrs;
+/* Do class headers a and b write the same superclass, a constant's bare name, or none? */
+static int elab_same_superclass(const NodeTable *nt, int a, int b) {
+  int x = nt_ref(nt, a, "superclass"), y = nt_ref(nt, b, "superclass");
+  if (x < 0 || y < 0) return x < 0 && y < 0;
+  return nt_kind(nt, x) == NK_ConstantReadNode && nt_kind(nt, y) == NK_ConstantReadNode && sp_streq(nt_str(nt, x, "name"), nt_str(nt, y, "name"));
+}
 static int elab_unplaced_header_reopened(Compiler *c, int owner, const char *leaf, int node) {
   const LoadRecord *r = c->lrec;
   const NodeTable *nt = c->nt;
@@ -24886,10 +24892,11 @@ static int elab_unplaced_header_reopened(Compiler *c, int owner, const char *lea
     const LrHeader *o = &r->hdr[g_body_hdrs.idx[q]];
     if (o->owner == owner && o->node != node && o->cls >= 0 && o->cls < c->nclasses && o->leaf && sp_streq(o->leaf, leaf) &&
         (node < 0 || nt_kind(nt, o->node) == nt_kind(nt, node)) && o->node < r->n && r->at[o->node] >= 0 &&
-        r->st[r->at[o->node]].node != o->node)
+        r->st[r->at[o->node]].node != o->node && (node < 0 || elab_same_superclass(nt, o->node, node)))
       return o->cls;
   }
-  return -1;
+  /* (one that writes another superclass: only what a literal lambda's own call opened) */
+  return node >= 0 ? elab_unplaced_header_class(c, owner, leaf) : -1;
 }
 void elab_lambda_hdrs_reset(void) {
   g_lambda_hdrs.r = NULL; g_lambda_hdrs.scanned = g_lambda_hdrs.n = 0;

@@ -65,3 +65,15 @@ end
 p Hoist::REACH, Hoist.name
 later.call
 p Dock::Crane.const_defined?(:REACH)
+
+# a body that never runs opens nothing: the later header's superclass is the class's
+class Left; def side = :left; end
+class Right; def side = :right; end
+module Depot; end
+unused = lambda do
+  module Depot
+    class Box < Left; end
+  end
+end
+class Depot::Box < Right; end
+p Depot::Box.superclass, Depot::Box.new.side, unused.lambda?

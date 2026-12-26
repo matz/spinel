@@ -15631,6 +15631,38 @@ static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
     if (lr_kernel_entry(c, &mh->v[j]) && nt_int(c->nt, mh->v[j].node, "kernel_mf", 0)) return 1;
   return 0;
 }
+/* Does mixin m name Kernel (`include Kernel`, `prepend ::Kernel`), or a module of the program's that includes it, at
+   any depth? */
+static int lr_mix_reaches_kernel(Compiler *c, LrMixin *m, int depth) {
+  const char *kn = m->ref >= 0 ? key_name(c, m->ref) : NULL;
+  if (kn && (sp_streq(kn, "Kernel") || sp_streq(kn, "::Kernel"))) return 1;
+  int mod = depth < 16 ? lr_mixin_class(c, m) : -1;
+  LrClass *k = mod >= 0 ? lr_class(c->lrec, mod) : NULL;
+  for (int i = 0; k && i < k->nmix; i++)
+    if (k->mix[i].kind == LR_INCLUDE && lr_mix_reaches_kernel(c, &k->mix[i], depth + 1)) return 1;
+  return 0;
+}
+/* Does a class of the program find Kernel's methods ahead of Object's own: one that prepends Kernel (or a module that
+   includes it), or one below BasicObject that includes Kernel and has no Object at all? Kernel's copy in Object's
+   table is then the method that class's calls bind, and the histories cannot tell those calls from the others. */
+static int lr_kernel_ahead_somewhere(Compiler *c) {
+  static const Compiler *memo_c;
+  static int memo_n = -1, memo;
+  if (memo_c == c && memo_n == c->nclasses) return memo;
+  int ahead = 0;
+  for (int k = 0; !ahead && k < c->nclasses; k++) {
+    LrClass *lc = lr_class(c->lrec, k);
+    int blank = -1;
+    for (int i = 0; lc && !ahead && i < lc->nmix; i++) {
+      LrMixin *m = &lc->mix[i];
+      if (m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND) ahead = lr_mix_reaches_kernel(c, m, 0);
+      else if (m->kind == LR_INCLUDE && (blank < 0 ? (blank = class_is_blank_slate(c, k)) : blank))
+        ahead = lr_mix_reaches_kernel(c, m, 0);
+    }
+  }
+  memo_c = c, memo_n = c->nclasses, memo = ahead;
+  return ahead;
+}
 static int lr_has_kernel_entry(const Compiler *c, const LrHist *h) {
   for (int j = 0; h && j < h->n; j++)
     if (lr_kernel_entry(c, &h->v[j])) return 1;
@@ -15650,7 +15682,8 @@ static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, in
     /* (the two histories are one table here even where one of them holds only Kernel's defs, which lr_table_twin
        leaves out) */
     const LrHist *ot = t ? t : lr_hist(c->lrec, h->a == LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : LR_MAIN, 0, h->name, 0);
-    if ((o == ELAB_YES || lr_has_kernel_entry(c, h) || lr_has_kernel_entry(c, ot)) && !lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot)) {
+    if ((o == ELAB_YES || lr_has_kernel_entry(c, h) || lr_has_kernel_entry(c, ot)) && !lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot) &&
+        !lr_kernel_ahead_somewhere(c)) {
       lr_skip_kernel = 1;
       int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
       lr_skip_kernel = 0;

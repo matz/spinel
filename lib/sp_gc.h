@@ -539,7 +539,7 @@ void *sp_slab_alloc_raw(size_t need);    /* a payload: no sweep frees it, only s
    takes back a block sp_big_map made (kept for the next request of its size;
    a full cycle unmaps those it does not expect to reuse) and answers 1, or
    answers 0 for any other block, which the caller frees. lib/sp_slab.c. */
-#if defined(__APPLE__)
+#if defined(__APPLE__) && !defined(SP_NO_SLAB)   /* (SP_NO_SLAB frees every block outside a slab with free: all stay malloc's) */
 #define SP_BIG_MAP_MIN ((size_t)32 << 10)
 void *sp_big_map(size_t need, int zero);
 int sp_big_unmap(void *p);

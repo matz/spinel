@@ -59165,10 +59165,12 @@ int desugar_class_value_class_eval(Compiler *c) {
     int r = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
     if (r < 0 || blk < 0 || (nt_kind(nt, blk) != NK_BlockNode && nt_kind(nt, blk) != NK_BlockArgumentNode)) continue;
     NodeKind rk = nt_kind(nt, r);
-    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
-        rk != NK_ClassVariableReadNode && rk != NK_CallNode) continue;
     int exec = is_class_exec_name(nm), an = 0, a = nt_ref(nt, id, "arguments");
-    if (a >= 0) nt_arr(nt, a, "arguments", &an);
+    const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
+    /* (on a constant, only what the class's own body cannot take in place: a splat, bound at run time) */
+    int const_splat = exec && nt_is_const_ref_kind(rk) && nt_kind(nt, blk) == NK_BlockNode && nt_argv_has_splat(nt, av, an);
+    if (rk != NK_LocalVariableReadNode && rk != NK_InstanceVariableReadNode && rk != NK_GlobalVariableReadNode &&
+        rk != NK_ClassVariableReadNode && rk != NK_CallNode && !const_splat) continue;
     /* (an eval form with arguments takes a String) */
     if (!exec && an > 0) continue;
     if (nt_kind(nt, blk) == NK_BlockArgumentNode) {

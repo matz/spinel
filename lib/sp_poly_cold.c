@@ -26151,6 +26151,10 @@ sp_RbVal sp_poly_md_group(sp_MatchData *m, sp_RbVal k) {
   return g ? sp_box_str_new(g) : sp_box_nil();
 }
 
+SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg) {
+  sp_raise_cls("NameError", msg);
+  return sp_box_nil();
+}
 SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v) {
   /* (NameError#receiver is that class; a class value's is its singleton class, not staged) */
   if (v.tag != SP_TAG_CLASS) sp_exc_stage_recv(sp_box_class(sp_poly_class_val(v)));

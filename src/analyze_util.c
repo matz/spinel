@@ -8637,6 +8637,13 @@ static int method_obj_lookup(Compiler *c, int node, int *cls, int *sg) {
     k = class_ivar_static_ci(c, recv), side = 1;
     if (k >= 0 && call_target(c, node, k, sym, CT_CAPTURE | CT_CMETHOD, NULL) >= 0) goto found;
   }
+  /* `nil.method(:fmt)`, `1.method(:fmt)`: a builtin value's capture of a top-level def, Object's private method
+     behind the builtin's own (desugar_builtin_method_obj leaves the capture bare where nothing in front answers),
+     one that reads no self, which its lowering would take as main's */
+  if (rt != TY_POLY && rt != TY_CLASS && !ty_is_untyped(rt) && !cplan_top_name_reads_self(c, sym)) {
+    int t = call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
+    if (t >= 0 && c->scopes[t].class_id < 0 && !c->scopes[t].is_cmethod) return t;
+  }
   return -1;
 found:
   if (k < 0) return -1;
@@ -8644,7 +8651,13 @@ found:
   if (sg) *sg = side;
   int mi = call_target(c, node, k, sym, CT_CAPTURE | (side ? CT_CMETHOD : 0), NULL);
   /* (a class's own method_missing entry, on its class side too: missing_cmethod_obj) */
-  return mi >= 0 ? mi : cplan_capture_missing(c, node);
+  if (mi < 0) mi = cplan_capture_missing(c, node);
+  /* (an object's capture of a top-level def, Object's private method at the chain's end, one that reads no self) */
+  if (mi < 0 && !side && recv >= 0 && ty_is_object(infer_type(c, recv)) && !cplan_top_name_reads_self(c, sym)) {
+    int t = call_target(c, node, -1, sym, CT_CAPTURE | CT_TOP, NULL);
+    if (t >= 0 && c->scopes[t].class_id < 0 && !c->scopes[t].is_cmethod) mi = t;
+  }
+  return mi;
 }
 
 /* The class or module the alias a `method(:sym)` node names was made in, as
@@ -9415,6 +9428,9 @@ int method_call_param_shift(Compiler *c, int mn, int mi) {
   if (mn < 0 || mi < 0) return 0;
   if (nt_ref(c->nt, mn, "receiver") < 0) return 0;
   Scope *m = &c->scopes[mi];
+  /* (a top-level def of the program's a builtin value captures, `1.method(:fmt)` (method_obj_lookup), takes no
+     receiver: the compiler's wrappers are named `__`) */
+  if (m->name && strncmp(m->name, "__", 2) != 0 && !comp_scope_is_private_helper(c, mi)) return 0;
   return (m->class_id < 0 && !m->is_cmethod && m->nparams > 0 && m->pnames) ? 1 : 0;
 }
 

@@ -11346,7 +11346,12 @@ int root_reopen_method_vis(Compiler *c, int id, int cid, const char *qm, const c
     if (pr.undef) return -1;
     if (pk != PR_ABSENT && pr.table) {
       if (cid >= 0) bcls = refl_builtin_root(c, cid);
-      return root_guard_admits(c, k, qm, bcls) ? pr.vis : -1;
+      if (!root_guard_admits(c, k, qm, bcls)) return -1;
+      /* (a class of the chain that changes the root method's visibility with no def of its own, `class Pub;
+         public :hidden_mark; end`: its word, as a literal respond_to? answers) */
+      int vat = -1, cv = cid >= 0 ? cplan_method_vis(c, id, cid, qm, 0, &vat) : -1;
+      if (cv >= 0 && vat >= 0 && vat != k && comp_core_class(c, CORE_OBJECT) != vat) return cv;
+      return pr.vis;
     }
   }
   return -1;

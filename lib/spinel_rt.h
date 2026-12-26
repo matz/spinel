@@ -5685,6 +5685,9 @@ SP_NORETURN void sp_raise_singleton_alias_absent(sp_int cls, const char *name, c
    CRuby names the receiver's class ("undefined method 'm' for class
    'NilClass'"), where a call's NoMethodError describes the receiver. */
 SP_COLD const char *sp_nomethod_class_msg(const char *m, sp_RbVal v);
+/* NameError with message msg, an expression's value: a `method(name).call`'s builtin arm whose receiver does not
+   answer the name, which the capture names as CRuby's Kernel#method does (sp_nomethod_class_msg) */
+SP_COLD sp_RbVal sp_raise_method_name_error(const char *msg);
 /* The NoMethodError of a call on nil, as sp_raise_nomethod(sp_nomethod_msg(m,
    nil)) raises it (the receiver staged, a Kernel private name spelled as
    one); it does not return, so the C compiler takes a nil test's raise as

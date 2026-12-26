@@ -57730,17 +57730,25 @@ static int send_decl_name(const char *mn) {
 static int send_decl_kernel_name(const char *nm) {
   return nm && (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__"));
 }
-/* May the method body n hand the call on to Kernel's send: a super, a send-family call, or a method object
-   (`method(:send).super_method`)? */
+/* May the method body n hand the call on to Kernel's send, or run a declaration itself? It may when it holds a
+   super, a call to any method the program defines (a helper that hands on), or a call that can reach a method by
+   name: a send-family call, method objects, to_proc, the eval and exec forms, declarations. */
 static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
+  static const char *const hand_on[] = {
+    "send", "public_send", "__send__", "method", "public_method", "instance_method", "public_instance_method",
+    "singleton_method", "super_method", "to_proc", "call", "yield", "eval", "instance_eval", "instance_exec",
+    "class_eval", "class_exec", "module_eval", "module_exec", "define_method", "alias_method", "attr", "attr_reader",
+    "attr_writer", "attr_accessor", "method_missing", "tap", "then", "yield_self", NULL };
   if (n < 0) return 0;
   if (depth > 64) return 1;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode || k == NK_YieldNode || k == NK_BlockArgumentNode) return 1;
   if (k == NK_CallNode) {
     const char *cn = nt_str(nt, n, "name");
-    if (!cn || send_decl_kernel_name(cn) || sp_streq(cn, "method") || sp_streq(cn, "instance_method") ||
-        sp_streq(cn, "super_method")) return 1;
+    if (!cn) return 1;
+    for (int i = 0; hand_on[i]; i++) if (sp_streq(cn, hand_on[i])) return 1;
+    NT_FOREACH_KIND(nt, NK_DefNode, d)
+      if (nt_str(nt, d, "name") && sp_streq(nt_str(nt, d, "name"), cn)) return 1;
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
@@ -57748,7 +57756,7 @@ static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
   return 0;
 }
 /* Does the statement x surely give its self a method nm, written before the class body's call at: a plain def
-   (also as `private def`), an alias of another method, or a define_method with a block? Only a statement that runs
+   (also as `private def`)? Only a statement that runs
    as it stands counts: under a condition, a loop, `and`, `defined?` or a block the call keeps the old rewrite. */
 static int send_decl_gives(const NodeTable *nt, int x, const char *nm, int at) {
   if (x < 0 || !qc_written_before(nt, x, at)) return 0;
@@ -57763,12 +57771,7 @@ static int send_decl_gives(const NodeTable *nt, int x, const char *nm, int at) {
   if (k == NK_DefNode)
     return nt_ref(nt, x, "receiver") < 0 && nt_str(nt, x, "name") && sp_streq(nt_str(nt, x, "name"), nm) &&
            !send_decl_may_hand_on(nt, nt_ref(nt, x, "body"), 0);
-  if (k == NK_AliasMethodNode) {
-    int nn = nt_ref(nt, x, "new_name"), on = nt_ref(nt, x, "old_name");
-    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL, *ov = on >= 0 ? nt_str(nt, on, "value") : NULL;
-    return v && ov && sp_streq(v, nm) && !send_decl_kernel_name(ov) && !sp_streq(ov, "method_missing");
-  }
-  return 0;
+  return 0;   /* (an alias counts never: its target may be Kernel's send under another name) */
 }
 /* Does the call x define nm with a block that does not hand on (`Object.define_method(:send) { |*a| ... }`)? */
 static int send_decl_define_method_gives(const NodeTable *nt, int x, const char *nm) {
@@ -57798,6 +57801,7 @@ static int send_decl_root_of(const NodeTable *nt, int n, int is_mod) {
    that removes or undefines nm anywhere keeps the old rewrite. */
 static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int is_mod) {
   NT_FOREACH_KIND(nt, NK_UndefNode, u) { (void)u; return 0; }
+  NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) { (void)u; return 0; }   /* (a BEGIN body runs ahead of the text order) */
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
     if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;

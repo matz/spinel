@@ -66611,37 +66611,29 @@ static void rec_dep_free(RecDepList *d) {
   memset(d, 0, sizeof *d);
 }
 
-/* The final reconciliation and checks: hash literals and locals against their variables, operators on poly receivers, the rounds over the ivars' final types, lifted proc captures, array-or-nil slots, late poly arrays, then the seed contradictions and the late refusals (analyze_program's steps, in their order) */
-static void an_phase_reconcile_check(Compiler *c) {
-  /* Reconcile a hash literal's node type with the variable it initializes.
-     A literal like `{ begin: ... }` infers a narrow variant (SYM_POLY_HASH)
-     from its own keys, but the variable may later be promoted to a wider hash
-     (e.g. POLY_POLY_HASH from a mixed-key `dic[sym_or_int] = ...`). Codegen
-     emits the literal from its own node type, so without this the constructor
-     (sp_SymPolyHash_new) disagrees with the variable's declared C type
-     (sp_PolyPolyHash *) -- an incompatible-pointer assignment that corrupts
-     the hash at runtime. Align the literal to the variable's type so the right
-     constructor and key/value boxing are emitted. Widen only (the variable
-     type is the union over all writes, so it is never narrower). */
+/* Append every dependent of `key` in `d` onto the worklist vector `(q, qn, qcap)`. */
+static void rec_dep_enqueue(const RecDepList *d, int key, int **q, int *qn, int *qcap) {
+  if (!d->head) return;
+  for (int e = d->head[key]; e >= 0; e = d->next[e]) {
+    SP_VEC_ENSURE(*q, *qcap, *qn + 1, 32);
+    (*q)[(*qn)++] = d->to[e];
+  }
+}
+
+/* Reconcile a hash literal's node type with the local or ivar it initializes
+   (widen-only toward POLY_POLY_HASH, empty literals into any hash variant, or
+   Int-valued literal into same-key Poly-valued variant). */
+static void reconcile_hash_lit_writes(Compiler *c) {
   for (int id = 0; id < c->nt->count; id++) {
     NodeKind ty_k = nt_kind(c->nt, id);
     if (ty_k == NK_NONE) continue;
-    int is_lv = ty_k == NK_LocalVariableWriteNode ||
-                ty_k == NK_LocalVariableOrWriteNode ||
-                ty_k == NK_LocalVariableAndWriteNode ||
-                ty_k == NK_LocalVariableOperatorWriteNode;
-    int is_iv = ty_k == NK_InstanceVariableWriteNode ||
-                ty_k == NK_InstanceVariableOrWriteNode ||
-                ty_k == NK_InstanceVariableAndWriteNode ||
-                ty_k == NK_InstanceVariableOperatorWriteNode;
+    int is_lv = nt_is_lvar_only_write_kind(ty_k);
+    int is_iv = nt_is_ivar_write_kind(ty_k);
     if (!is_lv && !is_iv) continue;
     int v = nt_ref(c->nt, id, "value");
     if (v < 0) continue;
     NodeKind vk = nt_kind(c->nt, v);
-    /* `x ||= expr || {}`: the literal hides one level down in an or/and
-       arm; align that arm instead (doom's `@gfx_weapons ||= ...weapons
-       || {}`, whose {} otherwise defaulted to StrPolyHash against a
-       Sym-keyed slot). */
+    /* `x ||= expr || {}`: align the fallback hash arm one level down. */
     if (nt_is_logical_op_kind(vk)) {
       int alt = nt_ref(c->nt, v, "right");
       NodeKind ak = nt_kind(c->nt, alt);
@@ -66649,57 +66641,65 @@ static void an_phase_reconcile_check(Compiler *c) {
     }
     if (!nt_is_hash_kind(vk)) continue;
     TyKind litt = comp_ntype(c, v);
-    /* an EMPTY literal often has no inferred type at all (TY_UNKNOWN) --
-       `@near_linedefs ||= {}` -- and can adopt any variant, so let it
-       through; the widen-only guard below still applies. */
     int lit_n = 0; nt_arr(c->nt, v, "elements", &lit_n);
-    if (!ty_is_hash(litt) && !(lit_n == 0 && (ty_is_untyped(litt)))) continue;
+    if (!ty_is_hash(litt) && !(lit_n == 0 && ty_is_untyped(litt))) continue;
     const char *nm = nt_str(c->nt, id, "name");
     if (!nm) continue;
     TyKind dstt = TY_UNKNOWN;
+    Scope *s = comp_scope_of(c, id);
     if (is_lv) {
-      Scope *s = comp_scope_of(c, id);
       LocalVar *lv = s ? scope_local(s, nm) : NULL;
       if (lv) dstt = lv->type;
     }
-    else {
-      Scope *s = comp_scope_of(c, id);
-      if (s && s->class_id >= 0 && s->class_id < c->nclasses) {
-        int iv = comp_ivar_index(&c->classes[s->class_id], nm);
-        if (iv >= 0) dstt = c->classes[s->class_id].ivar_types[iv];
-      }
+    else if (s && s->class_id >= 0 && s->class_id < c->nclasses) {
+      int iv = comp_ivar_index(&c->classes[s->class_id], nm);
+      if (iv >= 0) dstt = c->classes[s->class_id].ivar_types[iv];
     }
-    /* Only widen toward POLY_POLY_HASH, the universally-boxed variant whose
-       constructor accepts any keys/values -- a safe target for any narrower
-       literal. Other cross-variant widenings are left alone. */
     if (dstt == TY_POLY_POLY_HASH && litt != TY_POLY_POLY_HASH)
       comp_set_ntype(c, v, dstt);
-    /* an empty literal adopts ANY destination hash variant (nothing to
-       re-box), fixing e.g. a Sym-keyed slot initialized with `... || {}` */
     else if (lit_n == 0 && ty_is_hash(dstt) && litt != dstt)
       comp_set_ntype(c, v, dstt);
-    /* an Integer-valued literal into the same keys' boxed-value variant: its
-       values box as they go in. The slot widens so after the fixpoint in
-       promote mode, where another write's value answers its Integers boxed
-       (`@h = { "a" => 1 }` beside `@h = { "z" => junk }`). */
     else if (ty_is_hash(litt) && ty_is_hash(dstt) && ty_hash_val(litt) == TY_INT &&
              ty_hash_val(dstt) == TY_POLY && ty_hash_key(litt) == ty_hash_key(dstt))
       comp_set_ntype(c, v, dstt);
   }
+}
 
-  int widened_a_read = 0;
-  /* Final safety pass: a hash-typed LOCAL assigned from a plain TY_POLY
-     value, or from a reader whose backing ivar finished on a different
-     type, cannot assume its variant -- codegen would cast the boxed
-     pointer to the inferred variant and index a different struct layout
-     (doom's `opts = @menu.options`: a PolyPolyHash_get over the actual
-     SymPolyHash object segfaulted in respawn_player). Runs LAST so it
-     sees final ivar types; widens the local to TY_POLY and repoints the
-     node-type cache so subscripts go through the runtime dispatch.
-     Rational and Complex need the same reconciliation: they are by-value
-     structs, so a local that kept the value type while the slot finished
-     poly is a C type error rather than a bad cast, and the program does not
-     build at all (#3500). */
+/* True if attr-reader call `v` can read a backing ivar whose settled type
+   differs from `lv_type` (excluding Hash-subclass embedded layout matches). */
+static int reconcile_reader_ivar_mismatches(Compiler *c, int v, TyKind lv_type) {
+  int vrecv = nt_ref(c->nt, v, "receiver"), vac = 0;
+  nt_call_args(c->nt, v, &vac);
+  const char *vnm = nt_str(c->nt, v, "name");
+  if (vrecv < 0 || vac != 0 || !vnm || nt_ref(c->nt, v, "block") >= 0) return 0;
+  TyKind rt3 = comp_ntype(c, vrecv);
+  if (!ty_is_object(rt3) && rt3 != TY_POLY) return 0;
+  int ci_lo = ty_is_object(rt3) ? ty_object_class(rt3) : 0;
+  int ci_hi = ty_is_object(rt3) ? ci_lo + 1 : c->nclasses;
+  if (ci_lo < 0) ci_lo = 0;
+  if (ci_hi > c->nclasses) ci_hi = c->nclasses;
+  for (int ci3 = ci_lo; ci3 < ci_hi; ci3++) {
+    if (!ty_is_object(rt3) && !c->classes[ci3].instantiated) continue;
+    MethodLookup pml3 = { .def_class = -1 };
+    if (!call_attr_target(c, -1, ci3, vnm, 0, &pml3)) continue;
+    int pdc3 = pml3.def_class;
+    const char *ivn3 = ivar_name_of(comp_resolve_alias(c, pdc3, vnm));
+    int ix3 = comp_ivar_index(&c->classes[pdc3], ivn3);
+    if (ix3 < 0) continue;
+    TyKind it3 = c->classes[pdc3].ivar_types[ix3];
+    /* an instance of a Hash subclass starts with its Hash by value: the
+       local's variant is the one the chain embeds, no other layout */
+    int emb3 = ty_is_object(it3) && comp_ary_is_hash(c, ty_object_class(it3)) &&
+               comp_ary_kind(c, ty_object_class(it3)) == lv_type;
+    if (it3 != lv_type && !emb3) return 1;
+  }
+  return 0;
+}
+
+/* Final safety fixpoint: widen hash/Rational/Complex locals assigned from
+   TY_POLY or from an attr_reader whose backing ivar settled differently,
+   repoint their reads, and propagate TY_POLY through arithmetic calls. */
+static void reconcile_poly_hash_val_locals(Compiler *c) {
   RecLocals wide_poly = { NULL, 0, 0 };
   RecNodeIx wp_ix = { NULL, 0, 0, 0 };
   RecDepList wp_deps = { 0 };
@@ -66719,43 +66719,13 @@ static void an_phase_reconcile_check(Compiler *c) {
       const char *nm = nt_str(c->nt, id, "name");
       Scope *lsc = comp_scope_of(c, id);
       LocalVar *lv = nm && lsc ? scope_local(lsc, nm) : NULL;
-      int val_struct = (lv && (lv->type == TY_RATIONAL || lv->type == TY_COMPLEX));
-      if (!lv || (!ty_is_hash(lv->type) && !val_struct)) continue;
+      if (!lv || (!ty_is_hash(lv->type) && lv->type != TY_RATIONAL && lv->type != TY_COMPLEX)) continue;
       int v = nt_ref(c->nt, id, "value");
       if (v < 0) continue;
       NodeKind vty2_k = nt_kind(c->nt, v);
       if (nt_is_hash_kind(vty2_k)) continue;
-      int widen2 = (comp_ntype(c, v) == TY_POLY);
-      if (!widen2 && vty2_k == NK_CallNode) {
-        int vrecv = nt_ref(c->nt, v, "receiver");
-        int vargs = nt_ref(c->nt, v, "arguments");
-        int vac = 0; if (vargs >= 0) nt_arr(c->nt, vargs, "arguments", &vac);
-        const char *vnm = nt_str(c->nt, v, "name");
-        if (vrecv >= 0 && vac == 0 && vnm && nt_ref(c->nt, v, "block") < 0) {
-          TyKind rt3 = comp_ntype(c, vrecv);
-          if (ty_is_object(rt3) || rt3 == TY_POLY) {
-            int ci_lo = ty_is_object(rt3) ? ty_object_class(rt3) : 0;
-            int ci_hi = ty_is_object(rt3) ? ci_lo + 1 : c->nclasses;
-            if (ci_lo < 0) ci_lo = 0;
-            if (ci_hi > c->nclasses) ci_hi = c->nclasses;
-            for (int ci3 = ci_lo; ci3 < ci_hi && !widen2; ci3++) {
-              if (!ty_is_object(rt3) && !c->classes[ci3].instantiated) continue;
-              MethodLookup pml3 = { .def_class = -1 };
-              if (!call_attr_target(c, -1, ci3, vnm, 0, &pml3)) continue;
-              int pdc3 = pml3.def_class;
-              const char *ivn3 = ivar_name_of(comp_resolve_alias(c, pdc3, vnm));
-              int ix3 = comp_ivar_index(&c->classes[pdc3], ivn3);
-              if (ix3 < 0) continue;
-              TyKind it3 = c->classes[pdc3].ivar_types[ix3];
-              /* an instance of a Hash subclass starts with its Hash by value: the
-                 local's variant is the one the chain embeds, no other layout */
-              int emb3 = ty_is_object(it3) && comp_ary_is_hash(c, ty_object_class(it3)) &&
-                         comp_ary_kind(c, ty_object_class(it3)) == lv->type;
-              if (it3 != lv->type && !emb3) widen2 = 1;
-            }
-          }
-        }
-      }
+      int widen2 = comp_ntype(c, v) == TY_POLY ||
+                   (vty2_k == NK_CallNode && reconcile_reader_ivar_mismatches(c, v, lv->type));
       if (widen2) {
         lv_set_type(lv, TY_POLY);
         rec_locals_add(&wide_poly, lsc, nm, lv);
@@ -66788,26 +66758,15 @@ static void an_phase_reconcile_check(Compiler *c) {
         for (int k = rec_node_ix_first(&wp_ix, wsc, wnm);
              k < wp_ix.n && wp_ix.v[k].sc == wsc && sp_streq(wp_ix.v[k].name, wnm); k++) {
           int nid2 = wp_ix.v[k].nid;
-          if (ty_is_hash(comp_ntype(c, nid2)) || comp_ntype(c, nid2) == TY_RATIONAL ||
-              comp_ntype(c, nid2) == TY_COMPLEX) {
+          TyKind nt2 = comp_ntype(c, nid2);
+          if (ty_is_hash(nt2) || nt2 == TY_RATIONAL || nt2 == TY_COMPLEX) {
             comp_set_ntype(c, nid2, TY_POLY);
-            for (int e = wp_deps.head[nid2]; e >= 0; e = wp_deps.next[e]) {
-              SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
-              wnext[wnextn++] = wp_deps.to[e];
-            }
+            rec_dep_enqueue(&wp_deps, nid2, &wnext, &wnextn, &wnextcap);
           }
-          widened_a_read = 1;
           arith_dirty = 1;
         }
       }
     }
-    /* The reads are repointed above, but what CONSUMED them still carries the
-       type it was inferred with. An arithmetic operator on a poly receiver
-       lowers to sp_poly_<op>, whose value is boxed, so a node still typed
-       Rational or Complex from before the widening met the emission at its
-       consumer and the C did not compile. Bring those in line with the rule
-       inference already states for a poly receiver, and requeue any local
-       write consuming a newly stamped call (`x = r1 + 1; y = x`). */
     if (!wnextn && arith_dirty) {
       arith_dirty = 0;
       for (int iter = 0; iter < 16; iter++) {
@@ -66815,19 +66774,14 @@ static void an_phase_reconcile_check(Compiler *c) {
         NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
           const char *nm = nt_str(c->nt, id, "name");
           if (!nm || !is_arith_op(nm)) continue;
-          int r2 = nt_ref(c->nt, id, "receiver");
-          int a2 = nt_ref(c->nt, id, "arguments");
-          int an2 = 0; if (a2 >= 0) nt_arr(c->nt, a2, "arguments", &an2);
+          int r2 = nt_ref(c->nt, id, "receiver"), an2 = 0;
+          nt_call_args(c->nt, id, &an2);
           if (r2 < 0 || an2 != 1) continue;
-          if (comp_ntype(c, r2) != TY_POLY || comp_ntype(c, id) == TY_POLY) continue;
-          if (comp_ntype(c, id) == TY_UNKNOWN || comp_ntype(c, id) == TY_VOID) continue;
-          comp_set_ntype(c, id, TY_POLY); ch2 = 1;
-          if (wp_deps.head) {
-            for (int e = wp_deps.head[id]; e >= 0; e = wp_deps.next[e]) {
-              SP_VEC_ENSURE(wnext, wnextcap, wnextn + 1, 32);
-              wnext[wnextn++] = wp_deps.to[e];
-            }
-          }
+          TyKind ct = comp_ntype(c, id);
+          if (comp_ntype(c, r2) != TY_POLY || ct == TY_POLY || ct == TY_UNKNOWN || ct == TY_VOID) continue;
+          comp_set_ntype(c, id, TY_POLY);
+          ch2 = 1;
+          rec_dep_enqueue(&wp_deps, id, &wnext, &wnextn, &wnextcap);
         }
         if (!ch2) break;
       }
@@ -66842,266 +66796,347 @@ static void an_phase_reconcile_check(Compiler *c) {
   free(wnext);
   free(wp_ix.v);
   free(wide_poly.v);
+}
 
-  /* A self-returning Array mutator answers its receiver, so a local capturing
-     one has the receiver's type -- including a widening the receiver took
-     after this local was first typed. `a = [1, 2]; c = a.push(:x)` widens a to
-     a poly array and left c an int array, so the capture read the same object
-     at the wrong layout and printed raw memory. Same shape as the ivar reader
-     below, and the same fix: run last, when the receiver's type is final. */
-  {
-    /* Only the mutators that ALWAYS answer the receiver. select!/reject!/
-       uniq!/compact!/flatten! answer nil when nothing changed, so their
-       capture is nilable and does not take the receiver's type. */
-    static const char *self_ret_mut[] = {
-      "push", "unshift", "<<", "concat", "insert", "append", "prepend",
-      "clear", "replace", "fill", "sort!", "reverse!", "shuffle!", "rotate!",
-      "map!", "collect!", "keep_if", "delete_if", NULL
-    };
-    RecLocals wide_mut = { NULL, 0, 0 };
-    NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
-      int v = nt_ref(c->nt, id, "value");
-      if (v >= 0) v = nt_paren_single(c->nt, v);      /* `c = (a << x)` */
-      if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) continue;
-      const char *cn = nt_str(c->nt, v, "name");
-      if (!cn) continue;
-      int hit = 0;
-      for (int k = 0; self_ret_mut[k]; k++)
-        if (sp_streq(cn, self_ret_mut[k])) { hit = 1; break; }
-      if (!hit) continue;
-      int r = nt_ref(c->nt, v, "receiver");
-      if (r < 0 || nt_kind(c->nt, r) != NK_LocalVariableReadNode) continue;
-      Scope *sc2 = comp_scope_of(c, id);
-      const char *rn = nt_str(c->nt, r, "name");
-      const char *wn = nt_str(c->nt, id, "name");
-      if (!sc2 || !rn || !wn) continue;
-      LocalVar *rv = scope_local(sc2, rn);
-      LocalVar *wv = scope_local(sc2, wn);
-      if (!rv || !wv || rv->type == wv->type) continue;
-      if (!ty_is_array(rv->type) && rv->type != TY_POLY) continue;
-      /* a local already unified to poly holds other kinds too
-         (`r = x.pop; r = x.concat([3])`); it stays poly */
-      if (!ty_is_array(wv->type)) continue;
-      lv_set_type(wv, rv->type);
-      comp_set_ntype(c, v, rv->type);
-      rec_locals_add(&wide_mut, sc2, wn, wv);
-    }
-    rec_locals_stamp_reads(c, &wide_mut);
-    free(wide_mut.v);
+/* Align a local capturing a self-returning Array mutator (`c = a.push(x)`) to
+   its receiver's final widened Array/TY_POLY type. */
+static void reconcile_array_mutator_locals(Compiler *c) {
+  static const char *const self_ret_mut[] = {
+    "push", "unshift", "<<", "concat", "insert", "append", "prepend",
+    "clear", "replace", "fill", "sort!", "reverse!", "shuffle!", "rotate!",
+    "map!", "collect!", "keep_if", "delete_if", NULL
+  };
+  RecLocals wide_mut = { NULL, 0, 0 };
+  NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, id) {
+    int v = nt_ref(c->nt, id, "value");
+    if (v >= 0) v = nt_paren_single(c->nt, v);      /* `c = (a << x)` */
+    if (v < 0 || nt_kind(c->nt, v) != NK_CallNode) continue;
+    const char *cn = nt_str(c->nt, v, "name");
+    if (!cn) continue;
+    int hit = 0;
+    for (int k = 0; self_ret_mut[k]; k++)
+      if (sp_streq(cn, self_ret_mut[k])) { hit = 1; break; }
+    if (!hit) continue;
+    int r = nt_ref(c->nt, v, "receiver");
+    if (r < 0 || nt_kind(c->nt, r) != NK_LocalVariableReadNode) continue;
+    Scope *sc2 = comp_scope_of(c, id);
+    const char *rn = nt_str(c->nt, r, "name");
+    const char *wn = nt_str(c->nt, id, "name");
+    if (!sc2 || !rn || !wn) continue;
+    LocalVar *rv = scope_local(sc2, rn);
+    LocalVar *wv = scope_local(sc2, wn);
+    if (!rv || !wv || rv->type == wv->type) continue;
+    if ((!ty_is_array(rv->type) && rv->type != TY_POLY) || !ty_is_array(wv->type)) continue;
+    lv_set_type(wv, rv->type);
+    comp_set_ntype(c, v, rv->type);
+    rec_locals_add(&wide_mut, sc2, wn, wv);
   }
+  rec_locals_stamp_reads(c, &wide_mut);
+  free(wide_mut.v);
+}
 
-  /* A method whose value is an instance variable read has to answer that
-     slot's FINAL type. The return fixpoint settles before the ivar types do,
-     so a slot seeded `@a = []` and later widened by the explicit
-     `@a = @a + [x]` form leaves its reader pinned to the seed's layout, and
-     codegen then casts the boxed slot to it -- `(sp_IntArray *)(self->iv_a).v.p`
-     reads an sp_RbVal at the wrong layout and every element comes back as its
-     raw bits (#3514). Only widening toward POLY, so a narrowing the passes
-     above established is never undone. */
-  /* Rounds, because the widening propagates: a method whose value IS one of
-     these calls answers the widened type too, and so does its own caller. One
-     pass left `def m = self.class.key` declared sp_sym while the dispatch it
-     returns had become sp_RbVal, which does not compile (#4053). */
-  {
-    unsigned char *widened_sc = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
-    int *squeue = NULL, sqn = 0, sqcap = 0, sq_head = 0;
-    RecDepList ts_deps = { 0 };
-    RecDepList recv_calls = { 0 };
-    RecDepList sc_callers = { 0 };
-    int *sc_tail = sp_xmalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * sizeof(int));
+/* True if 0-arg call `cid` (receiver `recv`, name `cn`) can reach any scope in
+   `widened_sc`; indexes non-widened resolved targets in `sc_callers` for later batches. */
+static int reconcile_call_hits_widened(Compiler *c, int cid, int recv, const char *cn,
+                                       const unsigned char *widened_sc, RecDepList *sc_callers) {
+  TyKind rt = comp_ntype(c, recv);
+  if (rt == TY_POLY) return 1;
+  if (ty_is_object(rt)) {
+    int t = call_target(c, cid, ty_object_class(rt), cn, 0, NULL);
+    if (t >= 0 && t < c->nscopes) {
+      if (widened_sc[t]) return 1;
+      rec_dep_add(sc_callers, t, cid);
+    }
+  }
+  if (rt == TY_CLASS) {
+    int rci = -1;
+    if (nt_is_const_ref_kind(nt_kind(c->nt, recv)))
+      rci = const_node_class_index(c, recv);
+    else if (nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_CLASS)) {
+      int robj = nt_ref(c->nt, recv, "receiver");
+      TyKind rot = comp_ntype(c, robj);
+      if (ty_is_object(rot)) rci = ty_object_class(rot);
+    }
+    if (rci >= 0) {
+      int t = call_target(c, cid, rci, cn, CT_CMETHOD, NULL);
+      if (t >= 0 && t < c->nscopes && c->scopes[t].is_cmethod) {
+        if (widened_sc[t]) return 1;
+        rec_dep_add(sc_callers, t, cid);
+      }
+    }
+  }
+  return 0;
+}
+
+/* Propagate settled TY_POLY ivar types through tail-reading methods and their
+   zero-arg callers until fixpoint (#3514, #4053). */
+static void reconcile_poly_ivar_returns(Compiler *c) {
+  unsigned char *widened_sc = sp_xcalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1), 1);
+  int *squeue = NULL, sqn = 0, sqcap = 0, sq_head = 0;
+  RecDepList ts_deps = { 0 }, recv_calls = { 0 }, sc_callers = { 0 };
+  int *sc_tail = sp_xmalloc((size_t)(c->nscopes > 0 ? c->nscopes : 1) * sizeof(int));
+  for (int s = 0; s < c->nscopes; s++) {
+    sc_tail[s] = -1;
+    Scope *sc = &c->scopes[s];
+    if (sc->ret == TY_POLY || sc->ret == TY_UNKNOWN || sc->ret == TY_VOID) continue;
+    if (sc->class_id < 0 || sc->class_id >= c->nclasses || sc->body < 0 || sc->ret_rbs_seeded) continue;
+    int bn = 0; const int *bb = nt_arr(c->nt, sc->body, "body", &bn);
+    if (!bb || bn < 1) continue;
+    int tail = bb[bn - 1];
+    NodeKind tk = nt_kind(c->nt, tail);
+    if (tk == NK_InstanceVariableReadNode) {
+      const char *ivn = nt_str(c->nt, tail, "name");
+      int iv = ivn ? comp_ivar_index(&c->classes[sc->class_id], ivn) : -1;
+      if (iv < 0 || c->classes[sc->class_id].ivar_types[iv] != TY_POLY) continue;
+      if (!class_ivar_pinned(&c->classes[sc->class_id], ivn) && ivar_never_set_in(c, ivn, sc->class_id)) continue;
+      sc_tail[s] = tail;
+      SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
+      squeue[sqn++] = s;
+    }
+    else if (tk == NK_CallNode) {
+      sc_tail[s] = tail;
+    }
+  }
+  if (sqn > 0) {
     for (int s = 0; s < c->nscopes; s++) {
-      sc_tail[s] = -1;
+      int tail = sc_tail[s];
+      if (tail >= 0 && nt_kind(c->nt, tail) == NK_CallNode) {
+        if (!ts_deps.head) rec_dep_init(&ts_deps, c->nt->count);
+        rec_dep_add(&ts_deps, tail, s);
+      }
+    }
+  }
+  ANameHash all_widened_names = { 0 };
+  int *cqueue = NULL, cqn = 0, cqcap = 0;
+  while (sq_head < sqn) {
+    ANameHash new_names = { 0 };
+    int batch_start = sq_head, batch_end = sqn;
+    for (; sq_head < batch_end; sq_head++) {
+      int s = squeue[sq_head];
+      if (widened_sc[s]) continue;
       Scope *sc = &c->scopes[s];
-      if (sc->ret == TY_POLY || sc->ret == TY_UNKNOWN || sc->ret == TY_VOID) continue;
-      if (sc->class_id < 0 || sc->class_id >= c->nclasses || sc->body < 0 || sc->ret_rbs_seeded) continue;
-      int bn = 0; const int *bb = nt_arr(c->nt, sc->body, "body", &bn);
-      if (!bb || bn < 1) continue;
-      int tail = bb[bn - 1];
-      NodeKind tk = nt_kind(c->nt, tail);
-      if (tk == NK_InstanceVariableReadNode) {
-        const char *ivn = nt_str(c->nt, tail, "name");
-        int iv = ivn ? comp_ivar_index(&c->classes[sc->class_id], ivn) : -1;
-        if (iv < 0 || c->classes[sc->class_id].ivar_types[iv] != TY_POLY) continue;
-        /* a slot only the backstop made poly, of an ivar never set: its
-           read answers nil (infer_uncached), and so does the method */
-        if (!class_ivar_pinned(&c->classes[sc->class_id], ivn) && ivar_never_set_in(c, ivn, sc->class_id)) continue;
-        sc_tail[s] = tail;
-        SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
-        squeue[sqn++] = s;
-      } else if (tk == NK_CallNode) {
-        /* Record the tail call id now; build ts_deps lazily below only if
-           at least one ivar-reader scope actually seeds propagation. */
-        sc_tail[s] = tail;
+      scope_set_ret(sc, TY_POLY);
+      widened_sc[s] = 1;
+      if (sc->name && !anh_has(&all_widened_names, sc->name)) {
+        anh_add(&all_widened_names, sc->name);
+        anh_add(&new_names, sc->name);
+      }
+      if (sc_tail[s] >= 0) comp_set_ntype(c, sc_tail[s], TY_POLY);
+      if (comp_ntype(c, sc->body) != TY_UNKNOWN) comp_set_ntype(c, sc->body, TY_POLY);
+    }
+    if (!recv_calls.head) {
+      rec_dep_init(&recv_calls, c->nt->count);
+      NT_FOREACH_KIND(c->nt, NK_CallNode, cid) {
+        int r = nt_ref(c->nt, cid, "receiver");
+        if (r >= 0) rec_dep_add(&recv_calls, r, cid);
       }
     }
-    if (sqn > 0) {
-      for (int s = 0; s < c->nscopes; s++) {
-        int tail = sc_tail[s];
-        if (tail >= 0 && nt_kind(c->nt, tail) == NK_CallNode) {
-          if (!ts_deps.head) rec_dep_init(&ts_deps, c->nt->count);
-          rec_dep_add(&ts_deps, tail, s);
-        }
+    if (!sc_callers.head) rec_dep_init(&sc_callers, c->nscopes);
+    cqn = 0;
+    for (int ni = 0; ni < new_names.n; ni++) {
+      for (int cid = an_calls_named_first(c, new_names.key[ni]); cid >= 0; cid = an_calls_named_next(cid)) {
+        SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
+        cqueue[cqn++] = cid;
       }
     }
-    ANameHash all_widened_names = { 0 };
-    int *cqueue = NULL, cqn = 0, cqcap = 0;
-    while (sq_head < sqn) {
-      ANameHash new_names = { 0 };
-      int batch_start = sq_head, batch_end = sqn;
-      for (; sq_head < batch_end; sq_head++) {
-        int s = squeue[sq_head];
-        if (widened_sc[s]) continue;
-        Scope *sc = &c->scopes[s];
-        scope_set_ret(sc, TY_POLY);
-        widened_sc[s] = 1;
-        if (sc->name && !anh_has(&all_widened_names, sc->name)) {
-          anh_add(&all_widened_names, sc->name);
-          anh_add(&new_names, sc->name);
+    for (int bi = batch_start; bi < batch_end; bi++) {
+      int s = squeue[bi];
+      rec_dep_enqueue(&sc_callers, s, &cqueue, &cqn, &cqcap);
+      sc_callers.head[s] = -1;
+    }
+    for (int qi = 0; qi < cqn; qi++) {
+      int cid = cqueue[qi];
+      if (nt_kind(c->nt, cid) != NK_CallNode) continue;
+      const char *cn = nt_str(c->nt, cid, "name");
+      if (!cn || !anh_has(&all_widened_names, cn)) continue;
+      int recv = nt_ref(c->nt, cid, "receiver"), ac = 0;
+      nt_call_args(c->nt, cid, &ac);
+      if (recv < 0 || ac != 0 || nt_ref(c->nt, cid, "block") >= 0) continue;
+      if (!reconcile_call_hits_widened(c, cid, recv, cn, widened_sc, &sc_callers)) continue;
+      TyKind ct = comp_ntype(c, cid);
+      if (ct == TY_UNKNOWN || ct == TY_VOID || ct == TY_POLY) continue;
+      comp_set_ntype(c, cid, TY_POLY);
+      if (ts_deps.head) {
+        for (int e = ts_deps.head[cid]; e >= 0; e = ts_deps.next[e]) {
+          int ds = ts_deps.to[e];
+          if (!widened_sc[ds]) {
+            SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
+            squeue[sqn++] = ds;
+          }
         }
-        int tail = sc_tail[s];
-        if (tail >= 0) comp_set_ntype(c, tail, TY_POLY);
-        if (comp_ntype(c, sc->body) != TY_UNKNOWN) comp_set_ntype(c, sc->body, TY_POLY);
       }
-      if (!recv_calls.head) {
-        rec_dep_init(&recv_calls, c->nt->count);
-        NT_FOREACH_KIND(c->nt, NK_CallNode, cid) {
-          int r = nt_ref(c->nt, cid, "receiver");
-          if (r >= 0) rec_dep_add(&recv_calls, r, cid);
-        }
-      }
-      if (!sc_callers.head) rec_dep_init(&sc_callers, c->nscopes);
-      /* Walk each widened method name's calls once ever (indexing non-hitting
-         object/class callers by target scope in sc_callers); for subsequent
-         scopes sharing a name, enqueue only their indexed callers. */
-      cqn = 0;
-      for (int ni = 0; ni < new_names.n; ni++) {
-        const char *cn = new_names.key[ni];
-        for (int cid = an_calls_named_first(c, cn); cid >= 0; cid = an_calls_named_next(cid)) {
+      for (int e = recv_calls.head[cid]; e >= 0; e = recv_calls.next[e]) {
+        int pc = recv_calls.to[e];
+        const char *pn = nt_str(c->nt, pc, "name");
+        if (pn && anh_has(&all_widened_names, pn)) {
           SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-          cqueue[cqn++] = cid;
+          cqueue[cqn++] = pc;
         }
       }
-      for (int bi = batch_start; bi < batch_end; bi++) {
-        int s = squeue[bi];
-        for (int e = sc_callers.head[s]; e >= 0; e = sc_callers.next[e]) {
-          SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-          cqueue[cqn++] = sc_callers.to[e];
-        }
-        sc_callers.head[s] = -1;
-      }
-      for (int qi = 0; qi < cqn; qi++) {
-        int cid = cqueue[qi];
-        if (nt_kind(c->nt, cid) != NK_CallNode) continue;
-        const char *cn = nt_str(c->nt, cid, "name");
-        if (!cn || !anh_has(&all_widened_names, cn)) continue;
-        int recv = nt_ref(c->nt, cid, "receiver");
-        int args = nt_ref(c->nt, cid, "arguments");
-        int ac = 0; if (args >= 0) nt_arr(c->nt, args, "arguments", &ac);
-        if (recv < 0 || ac != 0 || nt_ref(c->nt, cid, "block") >= 0) continue;
-        TyKind rt = comp_ntype(c, recv);
-        int hits = (rt == TY_POLY);
-        /* the receiver's own chain resolving the name HERE, rather than the
-           receiver being exactly this class: a subclass that inherits the method
-           unchanged calls this very scope, and its call was left at the old type */
-        if (!hits && ty_is_object(rt)) {
-          int t = call_target(c, cid, ty_object_class(rt), cn, 0, NULL);
-          if (t >= 0 && t < c->nscopes) {
-            if (widened_sc[t]) hits = 1;
-            else rec_dep_add(&sc_callers, t, cid);
-          }
-        }
-        /* `Klass.m` / `obj.class.m`: a class-method call reaching a widened scope. */
-        if (!hits && rt == TY_CLASS) {
-          int rci = -1;
-          if (nt_is_const_ref_kind(nt_kind(c->nt, recv)))
-            rci = const_node_class_index(c, recv);
-          else if (nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_CLASS)) {
-            int robj = nt_ref(c->nt, recv, "receiver");
-            TyKind rot = comp_ntype(c, robj);
-            if (ty_is_object(rot)) rci = ty_object_class(rot);
-          }
-          if (rci >= 0) {
-            int t = call_target(c, cid, rci, cn, CT_CMETHOD, NULL);
-            if (t >= 0 && t < c->nscopes && c->scopes[t].is_cmethod) {
-              if (widened_sc[t]) hits = 1;
-              else rec_dep_add(&sc_callers, t, cid);
-            }
-          }
-        }
-        if (!hits) continue;
-        if (comp_ntype(c, cid) != TY_UNKNOWN && comp_ntype(c, cid) != TY_VOID && comp_ntype(c, cid) != TY_POLY) {
-          comp_set_ntype(c, cid, TY_POLY);
-          if (ts_deps.head) {
-            for (int e = ts_deps.head[cid]; e >= 0; e = ts_deps.next[e]) {
-              int ds = ts_deps.to[e];
-              if (!widened_sc[ds]) {
-                SP_VEC_ENSURE(squeue, sqcap, sqn + 1, 32);
-                squeue[sqn++] = ds;
-              }
-            }
-          }
-          for (int e = recv_calls.head[cid]; e >= 0; e = recv_calls.next[e]) {
-            int pc = recv_calls.to[e];
-            const char *pn = nt_str(c->nt, pc, "name");
-            if (pn && anh_has(&all_widened_names, pn)) {
-              SP_VEC_ENSURE(cqueue, cqcap, cqn + 1, 32);
-              cqueue[cqn++] = pc;
-            }
-          }
-        }
-      }
-      anh_free(&new_names);
     }
-    anh_free(&all_widened_names);
-    rec_dep_free(&ts_deps);
-    rec_dep_free(&recv_calls);
-    rec_dep_free(&sc_callers);
-    free(sc_tail);
-    free(squeue);
-    free(cqueue);
-    free(widened_sc);
+    anh_free(&new_names);
   }
+  anh_free(&all_widened_names);
+  rec_dep_free(&ts_deps);
+  rec_dep_free(&recv_calls);
+  rec_dep_free(&sc_callers);
+  free(sc_tail);
+  free(squeue);
+  free(cqueue);
+  free(widened_sc);
+}
 
-  /* A proc form holds its block as a real parameter, so a nested block that
-     yields and is itself lifted to a standalone proc has to capture it -- the
-     same shape a lowered yield method has, and the same cell it needs. The
-     YieldNode is not a local read, so the capture pass cannot see it; mark the
-     parameter here and codegen's force adds it to the capture set. */
-  {
-    int any_pf = 0;
-    for (int s = 1; s < c->nscopes; s++) {
+/* Mark a proc-form scope's explicit block parameter as a cell when a nested
+   lifted/forwarded block inside it yields. */
+static void reconcile_proc_form_yield_captures(Compiler *c) {
+  int any_pf = 0;
+  for (int s = 1; s < c->nscopes; s++) {
+    Scope *d = &c->scopes[s];
+    if (d->is_proc_form && d->blk_param && d->blk_param[0]) { any_pf = 1; break; }
+  }
+  if (!any_pf) return;
+  const int *par = comp_parent_map(c);
+  unsigned char *pf_marked = sp_xcalloc((size_t)c->nscopes, 1);
+  unsigned char *seen = sp_xcalloc((size_t)c->nt->count, 1);
+  NT_FOREACH_KIND(c->nt, NK_YieldNode, yid) {
+    int prev = -1, prev2 = -1;
+    for (int cur = yid; cur >= 0 && cur < c->nt->count && cur < c->node_cap; prev2 = prev, prev = cur, cur = par[cur]) {
+      NodeKind ck = nt_kind(c->nt, cur);
+      int pb = (ck == NK_LambdaNode || ck == NK_CallNode || nt_is_super_kind(ck)) ? a_proc_body(c, cur) : -1;
+      unsigned char bit = (prev >= 0 && ((pb >= 0 && (pb == prev || pb == prev2)) ||
+                                         (ck == NK_BlockNode && nt_ref(c->nt, cur, "body") == prev))) ? 2u : 1u;
+      if (seen[cur] & bit) break;
+      seen[cur] |= bit;
+      if (bit != 2u) continue;
+      int s = c->nscope[cur];
+      if (s < 1 || s >= c->nscopes || pf_marked[s]) continue;
       Scope *d = &c->scopes[s];
-      if (d->is_proc_form && d->blk_param && d->blk_param[0]) { any_pf = 1; break; }
-    }
-    if (any_pf) {
-      const int *par = comp_parent_map(c);
-      unsigned char *pf_marked = sp_xcalloc((size_t)c->nscopes, 1);
-      unsigned char *seen = sp_xcalloc((size_t)c->nt->count, 1);
-      NT_FOREACH_KIND(c->nt, NK_YieldNode, yid) {
-        int prev = -1, prev2 = -1;
-        for (int cur = yid; cur >= 0 && cur < c->nt->count && cur < c->node_cap; prev2 = prev, prev = cur, cur = par[cur]) {
-          NodeKind ck = nt_kind(c->nt, cur);
-          int pb = (ck == NK_LambdaNode || ck == NK_CallNode || nt_is_super_kind(ck)) ? a_proc_body(c, cur) : -1;
-          unsigned char bit = (prev >= 0 && ((pb >= 0 && (pb == prev || pb == prev2)) ||
-                                             (ck == NK_BlockNode && nt_ref(c->nt, cur, "body") == prev))) ? 2u : 1u;
-          if (seen[cur] & bit) break;
-          seen[cur] |= bit;
-          if (bit != 2u) continue;
-          int s = c->nscope[cur];
-          if (s < 1 || s >= c->nscopes || pf_marked[s]) continue;
-          Scope *d = &c->scopes[s];
-          if (!d->is_proc_form || !d->blk_param || !d->blk_param[0]) continue;
-          if (!a_proc_create_or_lifted(c, cur) && !a_block_forwarded_to_proc(c, cur)) continue;
-          if (pb < 0 || (pb != prev && pb != prev2)) continue;
-          LocalVar *bl = scope_local_intern(d, d->blk_param);
-          if (bl) { bl->is_cell = 1; comp_touch_scope(bl->owner); }
-          pf_marked[s] = 1;
-        }
-      }
-      free(seen);
-      free(pf_marked);
+      if (!d->is_proc_form || !d->blk_param || !d->blk_param[0]) continue;
+      if (!a_proc_create_or_lifted(c, cur) && !a_block_forwarded_to_proc(c, cur)) continue;
+      if (pb < 0 || (pb != prev && pb != prev2)) continue;
+      LocalVar *bl = scope_local_intern(d, d->blk_param);
+      if (bl) { bl->is_cell = 1; comp_touch_scope(bl->owner); }
+      pf_marked[s] = 1;
     }
   }
+  free(seen);
+  free(pf_marked);
+}
+
+/* Widen late-disagreeing object -> TY_POLY (#4023) and primitive array ->
+   TY_POLY_ARRAY (#4009) locals to match their settled writes. */
+static void reconcile_late_poly_locals(Compiler *c) {
+  RecNodeIx wl_reads = { NULL, 0, 0, 0 };
+  RecDepList wl_deps = { 0 };
+  static const NodeKind read_kind[] = { NK_LocalVariableReadNode };
+  int *lq = NULL, lqn = 0, lqcap = 0;
+  int *lnext = NULL, lnextn = 0, lnextcap = 0;
+  int first_late = 1;
+  for (;;) {
+    int n_all_w = 0;
+    const int *all_w = first_late ? nt_nodes_of_kind(c->nt, NK_LocalVariableWriteNode, &n_all_w) : NULL;
+    int ncand = first_late ? n_all_w : lqn;
+    const int *cand = first_late ? all_w : lq;
+    first_late = 0;
+    lnextn = 0;
+    for (int wi = 0; wi < ncand; wi++) {
+      int id = cand[wi];
+      if (nt_kind(c->nt, id) != NK_LocalVariableWriteNode) continue;
+      const char *wn = nt_str(c->nt, id, "name");
+      int v = nt_ref(c->nt, id, "value");
+      if (!wn || v < 0) continue;
+      Scope *sc = comp_scope_of(c, id);
+      LocalVar *lv = sc ? scope_local(sc, wn) : NULL;
+      if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded || lv->oa_pin != TY_UNKNOWN) continue;
+      if (ty_is_object(lv->type) && comp_ntype(c, v) == TY_POLY) {
+        lv_set_type(lv, TY_POLY);
+        rec_node_ix_build(c, &wl_reads, read_kind, 1);
+        if (!wl_deps.head) {
+          rec_dep_init(&wl_deps, c->nt->count);
+          NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
+            int wv = nt_ref(c->nt, wid, "value");
+            if (wv >= 0) rec_dep_add(&wl_deps, wv, wid);
+          }
+        }
+        for (int k = rec_node_ix_first(&wl_reads, sc, wn);
+             k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++) {
+          int rid = wl_reads.v[k].nid;
+          if (comp_ntype(c, rid) == TY_POLY) continue;
+          comp_set_ntype(c, rid, TY_POLY);
+          rec_dep_enqueue(&wl_deps, rid, &lnext, &lnextn, &lnextcap);
+        }
+        continue;
+      }
+      if (!ty_is_prim_array(lv->type) || comp_ntype(c, v) != TY_POLY_ARRAY) continue;
+      if (nt_kind(c->nt, v) != NK_CallNode || nt_ref(c->nt, v, "block") < 0) continue;
+      lv_set_type(lv, TY_POLY_ARRAY);
+      rec_node_ix_build(c, &wl_reads, read_kind, 1);
+      for (int k = rec_node_ix_first(&wl_reads, sc, wn);
+           k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++)
+        comp_set_ntype(c, wl_reads.v[k].nid, TY_POLY_ARRAY);
+    }
+    if (!lnextn) break;
+    int *tl = lq; lq = lnext; lnext = tl;
+    int tc = lqcap; lqcap = lnextcap; lnextcap = tc;
+    lqn = lnextn;
+  }
+  rec_dep_free(&wl_deps);
+  free(wl_reads.v);
+  free(lq);
+  free(lnext);
+}
+
+/* Promote globals settled at TY_UNKNOWN / TY_NIL / TY_VOID to TY_POLY and
+   stamp their cached reads so codegen emits a valid boxed slot. */
+static void reconcile_untyped_globals(Compiler *c) {
+  int promoted = 0;
+  for (int i = 0; i < c->ngvars; i++) {
+    TyKind gt = c->gvars[i].type;
+    if (gt == TY_UNKNOWN || gt == TY_NIL || gt == TY_VOID) {
+      lv_set_type(&c->gvars[i], TY_POLY);
+      promoted = 1;
+    }
+  }
+  if (!promoted) return;
+  NodeTable *ntg = (NodeTable *)c->nt;
+  for (int id = 0; id < ntg->count && id < c->node_cap; id++) {
+    if (nt_kind(ntg, id) != NK_GlobalVariableReadNode) continue;
+    TyKind nt2 = comp_ntype(c, id);
+    if (nt2 != TY_UNKNOWN && nt2 != TY_NIL && nt2 != TY_VOID) continue;
+    const char *nm = nt_str(ntg, id, "name");
+    const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
+    LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
+    if (g && g->type == TY_POLY) comp_set_ntype(c, id, TY_POLY);
+  }
+}
+
+/* Rewrite late-typed Hash#store(k, v) calls to []= (matching desugar_enum_method_recv). */
+static void reconcile_hash_store_calls(Compiler *c) {
+  NT_FOREACH_KIND(c->nt, NK_CallNode, sid) {
+    const char *snm = nt_str(c->nt, sid, "name");
+    if (!snm || !sp_streq(snm, "store")) continue;
+    int sdrop = nt_ref(c->nt, sid, "block") >= 0;
+    if (sdrop && !store_block_unused(c, sid)) continue;
+    int src = nt_ref(c->nt, sid, "receiver"), sac = 0;
+    nt_call_args(c->nt, sid, &sac);
+    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0) {
+      if (comp_builtin_kind_reopen_mi(c, sid, comp_ntype(c, src), "[]=") >= 0)
+        nt_mark_builtin_call((NodeTable *)c->nt, sid);
+      if (!nt_str(c->nt, sid, "written_name"))
+        nt_node_set_str((NodeTable *)c->nt, sid, "written_name", "store");
+      nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
+      if (sdrop) nt_node_set_ref((NodeTable *)c->nt, sid, "block", -1);
+    }
+  }
+}
+
+/* The final reconciliation and checks: hash literals and locals against their variables, operators on poly receivers, the rounds over the ivars' final types, lifted proc captures, array-or-nil slots, late poly arrays, then the seed contradictions and the late refusals (analyze_program's steps, in their order) */
+static void an_phase_reconcile_check(Compiler *c) {
+  reconcile_hash_lit_writes(c);
+  reconcile_poly_hash_val_locals(c);
+  reconcile_array_mutator_locals(c);
+  reconcile_poly_ivar_returns(c);
+  reconcile_proc_form_yield_captures(c);
 
   /* An --rbs seed the settled types statically contradict is a compile error,
      not something to emit a reinterpretation for. */
@@ -67109,129 +67144,12 @@ static void an_phase_reconcile_check(Compiler *c) {
   sync_captured_nullable(c);
   AN_STEP_V("widen_nullable_keyed_hash_literals", widen_nullable_keyed_hash_literals(c));
   mark_array_or_nil_slots(c);
-  /* A local's array KIND has to agree with what its writes actually build. A
-     value whose type widens to a poly array LATE -- a map whose block value
-     became boxed because a Proc composition widened the method it calls -- left
-     the slot at the kind it had settled on, and the assignment did not compile
-     (#4009). Widen the slot to match; the reverse never happens, since a poly
-     array is the widest kind. */
-  {
-    RecNodeIx wl_reads = { NULL, 0, 0, 0 };
-    RecDepList wl_deps = { 0 };
-    static const NodeKind read_kind[] = { NK_LocalVariableReadNode };
-    int *lq = NULL, lqn = 0, lqcap = 0;
-    int *lnext = NULL, lnextn = 0, lnextcap = 0;
-    int first_late = 1;
-    for (;;) {
-      int n_all_w = 0;
-      const int *all_w = first_late ? nt_nodes_of_kind(c->nt, NK_LocalVariableWriteNode, &n_all_w) : NULL;
-      int ncand = first_late ? n_all_w : lqn;
-      const int *cand = first_late ? all_w : lq;
-      first_late = 0;
-      lnextn = 0;
-      for (int wi = 0; wi < ncand; wi++) {
-        int id = cand[wi];
-        if (nt_kind(c->nt, id) != NK_LocalVariableWriteNode) continue;
-        const char *wn = nt_str(c->nt, id, "name");
-        int v = nt_ref(c->nt, id, "value");
-        if (!wn || v < 0) continue;
-        Scope *sc = comp_scope_of(c, id);
-        LocalVar *lv = sc ? scope_local(sc, wn) : NULL;
-        if (!lv || lv->is_param || lv->is_block_param || lv->rbs_seeded) continue;
-        if (lv->oa_pin != TY_UNKNOWN) continue;   /* a narrowed slot keeps its kind */
-        /* An OBJECT slot whose write is boxed: an attribute that holds a base class
-           and its subclass reads as poly, and a slot that settled on one of the two
-           kept the pointer type while the read handed back an sp_RbVal (#4023). */
-        if (ty_is_object(lv->type) && comp_ntype(c, v) == TY_POLY) {
-          lv_set_type(lv, TY_POLY);
-          rec_node_ix_build(c, &wl_reads, read_kind, 1);
-          if (!wl_deps.head) {
-            rec_dep_init(&wl_deps, c->nt->count);
-            NT_FOREACH_KIND(c->nt, NK_LocalVariableWriteNode, wid) {
-              int wv = nt_ref(c->nt, wid, "value");
-              if (wv >= 0) rec_dep_add(&wl_deps, wv, wid);
-            }
-          }
-          for (int k = rec_node_ix_first(&wl_reads, sc, wn);
-               k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++) {
-            int rid = wl_reads.v[k].nid;
-            if (comp_ntype(c, rid) == TY_POLY) continue;
-            comp_set_ntype(c, rid, TY_POLY);
-            for (int e = wl_deps.head[rid]; e >= 0; e = wl_deps.next[e]) {
-              SP_VEC_ENSURE(lnext, lnextcap, lnextn + 1, 32);
-              lnext[lnextn++] = wl_deps.to[e];
-            }
-          }
-          continue;
-        }
-        if (!ty_is_prim_array(lv->type)) continue;
-        if (comp_ntype(c, v) != TY_POLY_ARRAY) continue;
-        /* only where the value is a BLOCK-collecting call: those build the array
-           fresh, so nothing else holds it at the old kind */
-        if (nt_kind(c->nt, v) != NK_CallNode || nt_ref(c->nt, v, "block") < 0) continue;
-        lv_set_type(lv, TY_POLY_ARRAY);
-        rec_node_ix_build(c, &wl_reads, read_kind, 1);
-        for (int k = rec_node_ix_first(&wl_reads, sc, wn);
-             k < wl_reads.n && wl_reads.v[k].sc == sc && sp_streq(wl_reads.v[k].name, wn); k++)
-          comp_set_ntype(c, wl_reads.v[k].nid, TY_POLY_ARRAY);
-      }
-      if (!lnextn) break;
-      int *tl = lq; lq = lnext; lnext = tl;
-      int tc = lqcap; lqcap = lnextcap; lnextcap = tc;
-      lqn = lnextn;
-    }
-    rec_dep_free(&wl_deps);
-    free(wl_reads.v);
-    free(lq);
-    free(lnext);
-  }
+  reconcile_late_poly_locals(c);
 
   AN_STEP_V("check_seed_contradictions", check_seed_contradictions(c));
 
-  /* A global the program only ever mentions holding nil -- `$log = nil` and
-     nothing else, which settles at TY_NIL (gvar_nil_write_type), or a read of
-     one never assigned at all, which settles at no type, or one assigned
-     only a value that never comes (`$g = raise("x")`) -- has no slot type,
-     so the reference does not compile. Ruby's answer for both is nil, which
-     the boxed form holds. Done after the fixpoint so a global that any write
-     gives a real type keeps it. */
-  { int promoted = 0;
-    for (int i = 0; i < c->ngvars; i++)
-      if (c->gvars[i].type == TY_UNKNOWN || c->gvars[i].type == TY_NIL || c->gvars[i].type == TY_VOID) { lv_set_type(&c->gvars[i], TY_POLY); promoted = 1; }
-    /* Stamp the reads too: a node's type is cached from the round that typed
-       it, and every round so far saw this global as having no type, or nil. */
-    if (promoted) {
-      NodeTable *ntg = (NodeTable *)c->nt;
-      for (int id = 0; id < ntg->count && id < c->node_cap; id++) {
-        if (nt_kind(ntg, id) != NK_GlobalVariableReadNode) continue;
-        if (comp_ntype(c, id) != TY_UNKNOWN && comp_ntype(c, id) != TY_NIL && comp_ntype(c, id) != TY_VOID) continue;
-        const char *nm = nt_str(ntg, id, "name");
-        const char *rn = nm ? comp_resolve_gvar(c, nm + 1) : NULL;
-        LocalVar *g = rn ? comp_gvar(c, rn) : NULL;
-        if (g && g->type == TY_POLY) comp_set_ntype(c, id, TY_POLY);
-      }
-    }
-  }
-
-  /* Hash#store is []= (desugar_enum_method_recv), but a receiver typed a
-     hash only after the fixpoint -- a boxed parameter every caller of which
-     the binding widened to one hash kind, retyped by the re-narrow -- kept
-     the name, and a typed hash has no other `store` arm. */
-  NT_FOREACH_KIND(c->nt, NK_CallNode, sid) {
-    const char *snm = nt_str(c->nt, sid, "name");
-    if (!snm || !sp_streq(snm, "store")) continue;
-    /* (a block store leaves unused goes with the rename: store_block_unused) */
-    int sdrop = nt_ref(c->nt, sid, "block") >= 0;
-    if (sdrop && !store_block_unused(c, sid)) continue;
-    int src = nt_ref(c->nt, sid, "receiver"), sa = nt_ref(c->nt, sid, "arguments"), sac = 0;
-    if (sa >= 0) nt_arr(c->nt, sa, "arguments", &sac);
-    if (src >= 0 && sac == 2 && ty_is_hash(comp_ntype(c, src)) && an_reopen_owner(c, sid, CORE_HASH) < 0) {
-      if (comp_builtin_kind_reopen_mi(c, sid, comp_ntype(c, src), "[]=") >= 0) nt_mark_builtin_call((NodeTable *)c->nt, sid);
-      if (!nt_str(c->nt, sid, "written_name")) nt_node_set_str((NodeTable *)c->nt, sid, "written_name", "store");
-      nt_node_set_str((NodeTable *)c->nt, sid, "name", "[]=");
-      if (sdrop) nt_node_set_ref((NodeTable *)c->nt, sid, "block", -1);
-    }
-  }
+  reconcile_untyped_globals(c);
+  reconcile_hash_store_calls(c);
   mark_scan_rtchecks(c);
   AN_STEP_V("mark_struct_aset_targets", mark_struct_aset_targets(c));
 
@@ -67241,21 +67159,10 @@ static void an_phase_reconcile_check(Compiler *c) {
   refuse_reinit_mismatch(c);
   refuse_initialize_call_value(c);
 
-  /* Last: the capture pass again, on the settled types. a_block_is_lifted asks
-     whether the receiver is poly, and a receiver that widened after the
-     earlier run answered no then and yes now -- so codegen routes the call to
-     the cls_id dispatch (a real proc) while analyze left its captures
-     uncelled, and the emit refuses. Only sets is_cell, and is idempotent. */
+  /* Last: the capture pass again, on the settled types. */
   AN_STEP_V("mark_proc_captures", mark_proc_captures(c));
   prog_refuse_nested_lambda_returns(c);
-  /* ...and a local it cells there may hold a value-type instance the
-     detection above let through: a receiver typed poly only by the late
-     widenings (a parameter every caller passes nil) lifts the block now.
-     Nothing between there and here reads is_value_type, so clearing it is
-     still in time for the emit. */
   an_heap_captured_classes(c);
-  /* A capped run emits from whatever the last round left, which need not be a
-     fixpoint; that is a compiler bug worth hearing about, not a quiet log. */
   if (g_fixpoint_capped)
     fprintf(stderr, "spinel: warning: type inference did not converge in %d rounds; "
             "the output may be built from unsettled types (please report this program)\n",

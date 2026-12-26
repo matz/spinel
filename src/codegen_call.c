@@ -27862,39 +27862,6 @@ static int emit_boxed_blank_slate_guard(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
-/* Does the program read the class Array or Hash as a value anywhere
-   (`@cls = Array`, `[Array, Hash]`, `make(Hash)`), other than as a call's
-   receiver, a class test's operand or a superclass? Only then can a box
-   hold one of them. Memoized per node table; the nodes appended since the
-   last question are the only ones read again. */
-static int core_aref_class_valued(Compiler *c) {
-  static const NodeTable *memo_nt;
-  static int memo_count, memo;
-  const NodeTable *nt = c->nt;
-  if (memo_nt != nt) { memo_nt = nt; memo_count = 0; memo = 0; }
-  if (memo || memo_count >= nt->count) return memo;
-  const int *par = comp_parent_map(c);
-  int r = 0;
-  for (int n = memo_count; n < nt->count; n++) {
-    if (nt_kind(nt, n) != NK_ConstantReadNode) continue;
-    const char *cn = nt_str(nt, n, "name");
-    if (!cn || !(sp_streq(cn, "Array") || sp_streq(cn, "Hash"))) continue;
-    int p = par ? par[n] : -1;
-    NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_ProgramNode;
-    if (pk == NK_ConstantPathNode || pk == NK_ClassNode || pk == NK_WhenNode || pk == NK_InNode ||
-        pk == NK_RescueNode) continue;
-    if (pk == NK_CallNode && nt_ref(nt, p, "receiver") == n) continue;
-    if (pk == NK_ArgumentsNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode) {
-      const char *pn = nt_str(nt, par[p], "name");
-      if (pn && (sp_streq(pn, "is_a?") || sp_streq(pn, "kind_of?") || sp_streq(pn, "instance_of?") ||
-                 sp_streq(pn, "==="))) continue;
-    }
-    r = 1;
-    break;
-  }
-  memo_count = nt->count; memo = r;
-  return r;
-}
 /* `k[args]` on a boxed receiver that may hold the class Array or Hash
    itself: those classes' own `[]` builds an Array of the arguments or a
    Hash of them (sp_builtin_class_aref); any other value takes the call as
@@ -27911,7 +27878,7 @@ static int emit_core_class_aref_test(Compiler *c, int id, Buf *b) {
   int argc = 0;
   const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS) ||
-      g_argov.n + argc + 2 > MAX_ARG_OVERRIDE || !core_aref_class_valued(c))
+      g_argov.n + argc + 2 > MAX_ARG_OVERRIDE || !cplan_core_aref_class_valued(c))
     return 0;
   /* The holds and the call's own statements are written into buffers of
      this expression's, not the statement's prelude: the call may be an

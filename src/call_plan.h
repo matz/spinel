@@ -4411,4 +4411,13 @@ int cplan_program_defines_builtin_aset(Compiler *c, int cn);
    without building an array). */
 int cplan_array_lit_plain(Compiler *c, int recv);
 
+/* Does the program read the class Array or Hash as a value anywhere
+   (`@cls = Array`, `[Array, Hash]`, `make(Hash)`), other than as a call's
+   receiver, a class test's operand or a superclass? Memoized per node table. */
+int cplan_core_aref_class_valued(Compiler *c);
+
+/* Leading statement count of block `body` that belongs to parameter setup
+   (`bp_rebind`, `destr_splice`, `bs_prologue`) and must be skipped on `redo`. */
+int cplan_block_param_rebind_len(const NodeTable *nt, int body);
+
 #endif

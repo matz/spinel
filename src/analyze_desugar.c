@@ -48973,7 +48973,7 @@ static int bs_bind_dynamic(BsB *b, const BsShape *s, const char *ary, int copy_d
 
 /* Prepend the statements pro[0..np) to the block's body. They bind the
    parameters, as the call's own binding does, so a `redo` re-runs the body
-   after them (block_param_rebind_len): before them, it evaluated a
+   after them (cplan_block_param_rebind_len): before them, it evaluated a
    default again (`|a, b = 7| b += 1; redo` set b back to 7). */
 static int bs_prepend(BsB *b, int blk, const int *pro, int np) {
   NodeTable *nt = b->nt;
@@ -55055,7 +55055,7 @@ int desugar_reassigned_block_params_at(Compiler *c, LowerCtx *lc, int id) {
     if (!rbp_split(nt, id, ps, body, rq[i])) continue;
     int w = rbp_rebind(nt, rq[i]);
     /* the iteration's setup, which a redo does not re-run
-       (block_param_rebind_len) */
+       (cplan_block_param_rebind_len) */
     nt_node_set_int(nt, w, "bp_rebind", 1);
     pre = sp_xrealloc(pre, sizeof(int) * (size_t)(npre + 1));
     pre[npre++] = w;

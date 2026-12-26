@@ -1008,7 +1008,6 @@ CgRestart restart_target(int label);
 int redo_label_push(int owner);
 void emit_redo_transfer(Buf *b);
 int block_of_body(Compiler *c, int body);
-int block_param_rebind_len(const NodeTable *nt, int body);
 
 /* When set inside a loop-as-expression, BreakNode assigns its value here. */
 /* Valued-break-from-block state (see codegen_util.c). */

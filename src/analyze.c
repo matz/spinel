@@ -17203,6 +17203,21 @@ static int demr_bang_enum_source(Compiler *c, int recv) {
   }
   return any;
 }
+/* Is recv a local every write of which is a blockless transform_values! or transform_keys! of the builtin (the
+   Enumerator sp_enum_bang_new makes, an_boxed_bang_enum)? */
+static int demr_bang_enum_hash_local(Compiler *c, int recv) {
+  const NodeTable *nt = c->nt;
+  recv = nt_paren_single(nt, recv);
+  if (nt_kind(nt, recv) != NK_LocalVariableReadNode || !demr_bang_enum_source(c, recv)) return 0;
+  const char *vn = nt_str(nt, recv, "name");
+  Scope *sc = comp_scope_of(c, recv);
+  for (int w = comp_lvw_first_sc(c, (int)(sc - c->scopes), vn); w >= 0; w = comp_lvw_next_sc(c, w)) {
+    if (comp_scope_of(c, w) != sc || !sp_streq(nt_str(nt, w, "name"), vn)) continue;
+    int v = nt_paren_single(nt, nt_ref(nt, w, "value"));
+    if (!is_hash_transform_bang(nt_str(nt, v, "name")) || !an_boxed_bang_enum(c, v)) return 0;
+  }
+  return 1;
+}
 /* Is call id, an each_entry, a reopened Enumerable's method? */
 static int demr_each_entry_reopened(Compiler *c, int id) {
   int r = nt_ref(c->nt, id, "receiver");
@@ -19876,6 +19891,9 @@ static int desugar_enum_method_recv(Compiler *c) {
     }
     else if (!ctx.has_any_e2a && blk < 0 && !demr_is_enum_blockless_name(nm)) continue;
     TyKind rt = demr_recv_ty(c, &rty);
+    /* (a local holding a Hash transform's blockless Enumerator, made on a receiver not typed yet: an Enumerator
+       already, whose each with a block writes back, demr_bang_enum_hash_local) */
+    if (rt == TY_UNKNOWN && blk >= 0 && sp_streq(nm, "each") && demr_bang_enum_hash_local(c, recv)) rt = TY_ENUMERATOR;
     if (rt == TY_POLY && ((blk >= 0 && enum_stream_split(c, id, &ctx)) || enum_root_split(c, id, &ctx))) { changed = 1; continue; }
     if (rt == TY_POLY && blk >= 0) {
       if (sym_proc_poly_pair_view(c, id)) changed = 1;

@@ -3352,8 +3352,9 @@ static int lazy_name_is_programs(Compiler *c, int call) {
     int bc = comp_builtin_class_named(c, bn);
     return bc >= 0 && bc < c->nclasses && call_target(c, call, bc, "lazy", 0, NULL) >= 0;
   }
-  /* (a boxed receiver may be one of the program's; one not typed yet is asked again once it is) */
-  return t == TY_POLY;
+  /* (a boxed receiver may be one of the program's, where the program makes one, or one taking the lazy of a module
+     the builtins give, Enumerable's; one not typed yet is asked again once it is) */
+  return t == TY_POLY && (!an_user_recv_defines_method(c, "lazy") || an_lazy_user_live(c));
 }
 /* lazy_alias_chain resolves an alias by calling back in here, so the hop bound
    inside has to span the RECURSION and not just one call's own walk: on a
@@ -6551,6 +6552,19 @@ int an_native_defines_method(Compiler *c, const char *name) {
 int an_user_recv_defines_method(Compiler *c, const char *name) {
   if (!an_user_defines_method(c, name)) return 0;
   return comp_name_responder(c, -1, name, 0) < 0 || comp_name_answered(c, name, 0);
+}
+/* See analyze.h. */
+int an_lazy_user_live(Compiler *c) {
+  if (!an_user_recv_defines_method(c, "lazy")) return 0;
+  if (call_target(c, -1, -1, "lazy", CT_TOP, NULL) >= 0) return 1;
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ci = &c->classes[k];
+    if (!(ci->instantiated || ci->ctor_reachable || comp_class_is_module(c, ci) || is_builtin_reopen(ci->name) ||
+          k == c->toplevel_class)) continue;
+    MethodLookup ml = { .def_class = -1 };
+    if (call_target(c, -1, k, "lazy", CT_METHODS, NULL) >= 0 || call_attr_target(c, -1, k, "lazy", 0, &ml)) return 1;
+  }
+  return 0;
 }
 /* See analyze.h. */
 int an_proc_binding_poly_user(Compiler *c) { return an_user_recv_defines_method(c, "binding"); }

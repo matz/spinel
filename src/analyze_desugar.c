@@ -23707,12 +23707,14 @@ int desugar_enum_no_each_call(Compiler *c) {
       nt_node_set_ref(nt, each, "block", eblk);
       /* (#inspect shows the call it stands for: `#<Enumerator: #<B>:map>`, `each_slice(2)`, but a
          generator's own for chunk_while and its kin, as CRuby's) */
-      /* (an argument is shown as it is read again: a pure one only) */
-      if (form != ENE_GEN && form != ENE_LAZY && (ac == 0 || (ac == 1 && !subtree_has_side_effect(c, av[0])))) {
+      /* (an argument is shown as it is read again: a pure one, or the local an argument with an effect was held
+         in) */
+      int held = ac == 1 && cargs[0] != av[0];
+      if (form != ENE_GEN && form != ENE_LAZY && (ac == 0 || (ac == 1 && (held || !subtree_has_side_effect(c, av[0]))))) {
         int sr = ast_lvar_read(nt, tn); nt_node_set_int(nt, sr, "depth", 0);
         nt_node_set_str(nt, each, "ene_insp_meth", nm);
         nt_node_set_ref(nt, each, "ene_insp_src", sr);
-        if (ac == 1) nt_node_set_ref(nt, each, "ene_insp_arg", nt_clone_subtree(nt, av[0]));
+        if (ac == 1) nt_node_set_ref(nt, each, "ene_insp_arg", nt_clone_subtree(nt, held ? cargs[0] : av[0]));
       }
       LocalVar *yv = scope_local_intern(comp_scope_of(c, id), yn);
       if (yv) yv->is_block_param = 1;

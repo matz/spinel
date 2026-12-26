@@ -330,6 +330,10 @@ int ctor_run_allocates(Compiler *c, int id, CtorRun run);
 int ctor_site_allocates(Compiler *c, int id, int ci, int initm);
 int emit_ctor_site_alloc(Compiler *c, int id, int ci, int argsn, const char *rtid, Buf *b);
 void emit_ctor_new_args(Compiler *c, int id, int ci, int initm, const char *rtid, Buf *b);
+/* The ArgumentError a construction `new` (call id of class ci) raises for a
+   count its initialize does not take, written into pre once the arguments
+   have run; 0 where none is raised. */
+int emit_new_arity_check(Compiler *c, int id, int ci, int argc, const int *argv, Buf *pre);
 void ctor_arity_add(CtorArityArms *g, int ci, const char *msg);
 void ctor_arity_emit(CtorArityArms *g, Buf *b);
 int ctor_arity_error(Compiler *c, int ci, int initm, int argc, char *msg, size_t n);

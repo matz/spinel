@@ -7927,6 +7927,8 @@ static void emit_bare_new_arm(Compiler *c, int id, int k, const CtorPlan *kcp_in
     else {
       Buf apre = {0}, acall = {0};
       CgPre sv_pre = cg_pre_enter(&apre, 0);
+      /* (no initialize on the class's chain takes no argument) */
+      if (kcp->table_initm < 0 && dargc > 0) emit_new_arity_check(c, id, k, dargc, dargv, &apre);
       buf_printf(&acall, "sp_%s_new(", c->classes[k].c_name);
       emit_ctor_new_args(c, id, k, kcp->table_initm, scls, &acall);
       buf_puts(&acall, ")");
@@ -8214,6 +8216,7 @@ int emit_call_class_method_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
         if (ncls->nsub_root > 0 && initm < 0 && argc > 0 && ctor_args_selectable(c, argc, argv) &&
             emit_native_sub_constructor(c, id, new_cls, argc, argv, b)) return 1;
         if (emit_ctor_site_alloc(c, id, new_cls, nt_ref(nt, id, "arguments"), scls, b)) return 1;
+        if (initm < 0 && argc > 0 && g_pre) emit_new_arity_check(c, id, new_cls, argc, argv, g_pre);
         buf_printf(b, "sp_%s_new(", ncls->c_name);
         emit_ctor_new_args(c, id, new_cls, initm, scls, b);
         buf_puts(b, ")");

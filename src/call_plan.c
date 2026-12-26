@@ -5083,6 +5083,31 @@ const char *call_sent_name(const NodeTable *nt, int id, int *used) {
   return nm;
 }
 /* See call_plan.h. */
+int sent_literal_names(const NodeTable *nt, int v, const char **out, int n, int cap) {
+  NodeKind k = v >= 0 ? nt_kind(nt, v) : NK_NONE;
+  if (n < 0 || n >= cap) return -1;
+  if (k == NK_SymbolNode || k == NK_StringNode) {
+    const char *s = nt_str(nt, v, k == NK_SymbolNode ? "value" : "content");
+    if (!s) return -1;
+    out[n] = s;
+    return n + 1;
+  }
+  if (k == NK_ParenthesesNode) return sent_literal_names(nt, nt_ref(nt, v, "body"), out, n, cap);
+  if (k == NK_StatementsNode) {
+    int bn = 0;
+    const int *bs = nt_arr(nt, v, "body", &bn);
+    return bn > 0 ? sent_literal_names(nt, bs[bn - 1], out, n, cap) : -1;
+  }
+  if (k == NK_ElseNode) return sent_literal_names(nt, nt_ref(nt, v, "statements"), out, n, cap);
+  if (k == NK_IfNode || k == NK_UnlessNode) {
+    int sub = nt_ref(nt, v, k == NK_IfNode ? "subsequent" : "else_clause");
+    if (sub < 0) return -1;   /* (no else: nil, no name) */
+    n = sent_literal_names(nt, nt_ref(nt, v, "statements"), out, n, cap);
+    return sent_literal_names(nt, sub, out, n, cap);
+  }
+  return -1;
+}
+/* See call_plan.h. */
 const char *vis_word_call(const NodeTable *nt, int id, int *skip) {
   const char *nm = nt_kind(nt, id) == NK_CallNode ? nt_str(nt, id, "name") : NULL;
   int used = 0, rv = nm ? nt_ref(nt, id, "receiver") : -1;

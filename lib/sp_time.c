@@ -1152,26 +1152,35 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     int upcase = 0, downcase = 0, pad0 = 0, padsp = 0, nopad = 0, colon = 0;
     /* the padding the last of `0` `_` `-` asks for, as CRuby keeps one */
     char padc = 0;
-    for (; p < fend; p++) {
-      if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
-      else if (*p == '0') { pad0 = 1; padc = '0'; }
-      else if (*p == '_') { padsp = 1; padc = ' '; }
-      else if (*p == '-') { nopad = 1; padc = 0; } else break;
-    }
-    /* the width comes before the colons (`%10:z`), as CRuby reads them */
     int width = -1;
-    if (p < fend && *p >= '0' && *p <= '9') {
-      width = 0;
-      while (p < fend && *p >= '0' && *p <= '9') {
-        if (width < 1000000) width = width * 10 + (*p - '0');
-        p++;
+    for (;;) {
+      for (; p < fend; p++) {
+        if (*p == '^') upcase = 1; else if (*p == '#') downcase = 1;
+        else if (*p == '0') { pad0 = 1; padc = '0'; }
+        else if (*p == '_') { padsp = 1; padc = ' '; }
+        else if (*p == '-') { nopad = 1; padc = 0; } else break;
       }
+      /* the width comes before the colons (`%10:z`), as CRuby reads them */
+      if (p < fend && *p >= '0' && *p <= '9') {
+        width = 0;
+        while (p < fend && *p >= '0' && *p <= '9') {
+          if (width < 1000000) width = width * 10 + (*p - '0');
+          p++;
+        }
+      }
+      /* CRuby reads four colons and goes on with what follows, flags and
+         width included, so `%::::H` is `%H`; four right before `z` are one
+         too many */
+      for (colon = 0; p < fend && *p == ':' && colon < 4; p++) colon++;
+      if (colon < 4 || (p < fend && *p == 'z')) break;
+      colon = 0;
     }
-    while (p < fend && *p == ':') { colon++; p++; }
     /* CRuby takes one to three colons only right before `z`; any other
        token with them is copied as written */
     int colon_bad = colon && (colon > 3 || p >= fend || *p != 'z');
     if (colon_bad && p >= fend) p = fend - 1;
+    /* (a `%` there starts a directive of its own) */
+    else if (colon_bad && *p == '%') p--;
     /* the E / O locale modifiers select an alternative representation the C
        locale does not have, so the unmodified directive is what they mean
        (#3705); before a directive that takes none (E: c C x X y Y, O: d e H
@@ -1179,10 +1188,10 @@ static const char *sp_timev_strftime_n(sp_Time t, const char *fmt, size_t flen) 
     if (!colon_bad && p + 1 < fend && (*p == 'E' || *p == 'O')) {
       const char *ok = *p == 'E' ? "cCxXyY" : "deHImMSuUVwWy";
       p++;
-      if (!strchr(ok, *p)) colon_bad = 1;
+      if (!strchr(ok, *p)) { colon_bad = 1; if (*p == '%') p--; }
     }
     /* a format ending in a bare `%` is invalid, not a literal one (#3705) */
-    if (p >= fend) sp_raise_cls("ArgumentError", "invalid format");
+    if (p >= fend) sp_raise_cls("ArgumentError", sp_sprintf("invalid format: %.*s", (int)flen, fmt));
     char d = colon_bad ? 0 : *p;
     char val[128];
     size_t vl = 0;

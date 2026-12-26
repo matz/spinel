@@ -45042,8 +45042,11 @@ static int enum_op_sym_block(Compiler *c, int id, int def) {
    (an_builtin_sub_own_each): CRuby's Array#find or Hash#any? walks the stored elements, not the subclass's #each.
    So each `each` in the copy on self or on a value it holds (`recv = self`, a local Array) is the builtin's own each
    (nt_mark_builtin_call). An `each` on a call's result (`to_a.reverse.each`) is left as it is. */
-static void enum_copy_walks_elements(NodeTable *nt, int copy) {
-  int end = copy >= 0 ? (int)nt_int(nt, copy, "enum_copy_end", -1) : -1;
+static void enum_copy_walks_elements(NodeTable *nt, int copy, int site) {
+  /* (only a builtin copy made for this call: not an enclosing copy that a nested call reuses, and not a body the
+     program wrote, a reopened Enumerable's method, whose other calls keep their own receivers' each) */
+  if (copy < 0 || nt_int(nt, copy, "enum_site", -1) != site || nt_pass_flag(nt, copy, NT_PF_ENUM_PROG_DEF)) return;
+  int end = (int)nt_int(nt, copy, "enum_copy_end", -1);
   for (int j = copy; j >= 0 && j < end && j < nt->count; j++) {
     if (nt_kind(nt, j) != NK_CallNode || !sp_streq(nt_str(nt, j, "name"), "each")) continue;
     int r = nt_ref(nt, j, "receiver");
@@ -45459,7 +45462,7 @@ static int desugar_builtin_enum_calls_held(Compiler *c) {
          Enumerable: one Hash or Array defines itself walks the elements) */
       /* (Array#minmax with a block hands the call to Enumerable's: that one walks the subclass's #each) */
       if (ok && an_builtin_sub_own_each(c, ci, qn) && !(sp_streq(qn, "minmax") && nt_ref(nt, id, "block") >= 0))
-        enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1));
+        enum_copy_walks_elements(nt, (int)nt_int(nt, id, "enum_copy", -1), id);
       /* A call on self can lose the outer name before the copy
          reaches each. Leave that lookup to the guarded self call. */
       if (ok && nt_kind(nt, recv) == NK_SelfNode && !cplan_builtin_call(c, id) &&

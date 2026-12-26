@@ -13525,6 +13525,10 @@ void process_include_body(Compiler *c, int ci, int body_node, int only_stmt) {
        it still finds the module's method, a wrong answer left as it was) */
     if (obj && !mx[j].conditional && (mod_defines_object_name(c, mod_id, 0) || !prog_code_runs_before(nt, mx[j].stmt)))
       jlate = -1;
+    /* (...but one in a reopening of Object that may not run, `class Object; include M; end if c`, is late from its
+       body, as a conditional include is: Object has the module only where the reopening ran) */
+    if (obj && !mx[j].conditional && jlate < 0 && !mod_defines_object_name(c, mod_id, 0) && reopening_may_not_run(c, mx[j].stmt))
+      jlate = mixin_body_late_stmt(c, ci, body_node);
     NodeKind ak = arg >= 0 ? nt_kind(nt, arg) : NK_NONE;
     const char *mname = arg < 0 ? c->classes[mod_id].name
                       : nt_is_const_ref_kind(ak) ? key_name(c, arg) : NULL;

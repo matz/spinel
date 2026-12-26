@@ -5320,6 +5320,18 @@ static int ver_face_twin_of(const Compiler *c, int r, const char *name) {
   i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, c->scopes[r].is_cmethod, name, ar, VF_PRIVATE);
   return i >= 0 ? c->ver_entries[i].scope : -1;
 }
+static int ver_protected_closed(Compiler *c, int id, int rcls, const char *name);
+/* ...or, for call id on cls, the public face twin of an open history with a protected version, where the protected
+   method is closed to the call (ver_protected_closed) */
+static int ver_face_twin_for(Compiler *c, int id, int r, int cls, const char *name) {
+  int tw = ver_face_twin_of(c, r, name);
+  if (tw >= 0 || c->scopes[r].is_cmethod || !ver_protected_closed(c, id, cls, name)) return tw;
+  int ar = 0, i = 0;
+  while (i < c->nver_entries && c->ver_entries[i].scope != r) i++;
+  if (i < c->nver_entries) ar = c->ver_entries[i].ar;
+  i = ver_entry_ix(c, VER_ENTRY_CHAIN, 0, c->scopes[r].class_id, 0, name, ar, VF_PUBLIC);
+  return i >= 0 && c->ver_entries[i].scope != r ? c->ver_entries[i].scope : -1;
+}
 /* Does class cls (its class side with sg) declare `name` public itself, or a class between it and method r's: a
    subclass's or includer's `public :m`, whose call no visibility of r's own versions closes? */
 static int ver_face_opened(Compiler *c, int r, int cls, int sg, const char *name) {
@@ -13411,7 +13423,7 @@ int call_target(Compiler *c, int id, int cls, const char *name, unsigned flags, 
   if (tw < 0 && rs && c->nvcall_twins && id >= 0 && cplan_call_enforces_vis(c, id) &&
       !(cplan_mm_hook_def(name, rs->is_cmethod) && nt_str(c->nt, id, "vis_enforce")))
     tw = ver_face_opened(c, r, cls, rs->is_cmethod, name) ||
-                 (rs->entry != ENTRY_NAMED && ver_face_boxed(c, id)) ? -1 : ver_face_twin_of(c, r, name);
+                 (rs->entry != ENTRY_NAMED && ver_face_boxed(c, id)) ? -1 : ver_face_twin_for(c, id, r, cls, name);
   if (tw >= 0) r = tw;
   if (r >= 0 && c->scopes[r].entry && ml->kind != ML_ENTRY) {   /* (an entry answered by name too) */
     ml->kind = ML_ENTRY;
@@ -31645,12 +31657,13 @@ static int ver_face_called(Compiler *c, const char *name) {
    table gives the name as if the def ran (cplan_guarded_call_visibility): the cells tell the run's. */
 static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
   NodeTable *nt = (NodeTable *)c->nt;
-  int nv = w->nv, closed = finds == VER_FINDS_PRIVATE;
+  int nv = w->nv, closed = finds == VER_FINDS_PRIVATE, prot = 0;
   if (w->cls < 0 || finds == VER_FINDS_PROTECTED || (w->els == VK_BASIC_MM && !closed)) return;
   for (int i = 0; i < nv; i++) {
     int v = w->to[i] < 0 ? SP_VIS_PUBLIC : elab_version_vis(c, &w->vs[i]);
-    if (v != SP_VIS_PUBLIC && v != SP_VIS_PRIVATE) return;
-    closed |= v == SP_VIS_PRIVATE;
+    if (v != SP_VIS_PUBLIC && v != SP_VIS_PRIVATE && v != SP_VIS_PROTECTED) return;
+    closed |= v != SP_VIS_PUBLIC;
+    prot |= v == SP_VIS_PROTECTED;
   }
   if (!closed || !ver_face_called(c, w->name)) return;
   MmOwner mm = cplan_mm_owner(c, -1, w->cls, w->sg);
@@ -31670,7 +31683,8 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
       nt_node_set_int(nt, arm[i].stmt - 1, "undef_arm", 1);
       continue;
     }
-    if (elab_version_vis(c, &w->vs[i]) == SP_VIS_PRIVATE) avis[i] = (VerArmVis){ SP_VIS_PRIVATE, 0, other };
+    int v = elab_version_vis(c, &w->vs[i]);
+    if (v == SP_VIS_PRIVATE || v == SP_VIS_PROTECTED) avis[i] = (VerArmVis){ v, 0, other };
     spliced &= c->scopes[w->to[i]].yields || !c->scopes[w->to[i]].blk_param;
   }
   int els;
@@ -31687,7 +31701,9 @@ static void ver_named_face_twin(Compiler *c, const VerNamed *w, int finds) {
   int t = ver_entry_emit(c, w->cls, w->sg, w->name, w->ar, blk, spliced, arm, w->to, avis, nv, w->last, els, 0);
   if (t < 0) return;
   ver_else_core_ctor(c, w->cls, w->sg, w->name, els);
-  ver_entry_add(c, c->scopes[t].name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, w->cls, w->sg, w->ar, t, .finds = finds, .face = VF_PRIVATE });
+  /* (one with a protected version is of the public face: its protected arms raise, which only a call the
+     protected method is closed to binds, ver_face_twin_for) */
+  ver_entry_add(c, c->scopes[t].name, (struct VerEntry){ NULL, VER_ENTRY_CHAIN, w->cls, w->sg, w->ar, t, .finds = finds, .face = prot ? VF_PUBLIC : VF_PRIVATE });
   c->nvcall_twins++;
 }
 /* ...its else arm, as ver_named_kind decided: NoMethodError's message

@@ -549,7 +549,25 @@ static int sp_fiber_null_fault_here(int sig, siginfo_t *si, void *uctx) {
   uintptr_t pc = sp_fiber_fault_pc(uctx);
   return pc >= sp_fiber_text_lo && pc < sp_fiber_text_hi && !(pc >= sp_fiber_ext_lo && pc < sp_fiber_ext_hi);
 }
+/* A SIGSEGV or SIGBUS a process sent (kill(1), Process.kill, sigqueue), as
+   si_code says on Linux and the BSDs: no fault, neither a stack overflow nor
+   a call on nil, whatever si_addr holds. macOS gives a sent SIGSEGV a fault's
+   code (SEGV_ACCERR); the handler's last resort below ends it there. */
+static int sp_fiber_sig_sent(const siginfo_t *si) {
+  if (!si) return 0;
+#ifdef SI_USER
+  if (si->si_code == SI_USER) return 1;
+#endif
+#ifdef SI_QUEUE
+  if (si->si_code == SI_QUEUE) return 1;
+#endif
+#ifdef SI_TKILL
+  if (si->si_code == SI_TKILL) return 1;
+#endif
+  return 0;
+}
 static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
+  if (sp_fiber_sig_sent(si)) { signal(sig, SIG_DFL); raise(sig); return; }
   sp_Fiber *f = sp_fiber_current;
   char *a = si ? (char *)si->si_addr : NULL;
   /* The thread's own stack ran past its end: the fault lands in the OS guard
@@ -613,7 +631,12 @@ static void sp_fiber_fault_handler(int sig, siginfo_t *si, void *uctx) {
                          "whose frames are far larger than -O2's); SPINEL_FIBER_STACK=<bytes> in the environment gives it more\n");
   }
   if (sp_fiber_fault_chain) { sp_fiber_fault_chain(sig); return; }   /* the verifier's report */
+  /* The default disposition, raised: a fault's instruction would fault
+     again when this returns, but a sent signal would not, and the process
+     went on running. Blocked while this runs, the signal ends the process
+     as it returns, in the context it interrupted. */
   signal(sig, SIG_DFL);
+  raise(sig);
 }
 #endif
 void (*sp_stack_overflow_raise_fn)(void) = 0;

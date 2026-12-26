@@ -9324,6 +9324,15 @@ int an_bam_repin_capture(Compiler *c, int cap) {
     nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
     return 1;
   }
+  /* A row a block takes, `rows.each { |r| r.method(:map!).call(&:to_s) }`, whose Arrays the store widened: the
+     parameter holds them boxed, and a wrapper of the one typed Array it was made for binds none of them (NameError).
+     The next round makes the boxed receiver's. */
+  if (bsym && rt == TY_POLY && (ty_is_array(rpt) || ty_is_hash(rpt)) && an_store_call_name(bsym) &&
+      !nt_int(nt, cap, "bam_remade", 0)) {
+    nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
+    nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
+    return 1;
+  }
   /* (and the wrapper's proc-form clone, which the dispatch arms call with the same receiver) */
   int pf = scope_proc_form_of(c, mi);
   for (int k = 0; k < 2; k++) {

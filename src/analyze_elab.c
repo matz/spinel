@@ -29295,13 +29295,27 @@ static int lr_feat_write_runs_before_super(const NodeTable *nt, int node, const 
   if (node < 0) return 0;
   NodeKind k = nt_kind(nt, node);
   int ch;
-  if (k == NK_WhenNode) {
-    /* (a when's conditions run ahead of its body: `when (base = x); super`) */
-    int cn = 0;
-    const int *cv = nt_arr(nt, node, "conditions", &cn);
-    for (int i = 0; i < cn; i++)
-      if (lr_feat_write_runs_before_super(nt, cv[i], param, wrote)) return 1;
-    return lr_feat_write_runs_before_super(nt, nt_ref(nt, node, "statements"), param, wrote);
+  /* (these run their parts in an order the child walk does not keep: a when's or a rescue's conditions run
+     ahead of its body, a case's whens ahead of its else, a multiple assignment's value ahead of its targets) */
+  static const char *const when_ord[] = { "@conditions", "statements", NULL };
+  static const char *const case_ord[] = { "predicate", "@conditions", "else_clause", NULL };
+  static const char *const in_ord[] = { "pattern", "statements", NULL };
+  static const char *const rescue_ord[] = { "@exceptions", "reference", "statements", "subsequent", NULL };
+  static const char *const masgn_ord[] = { "value", "@lefts", "rest", "@rights", NULL };
+  const char *const *ord = k == NK_WhenNode ? when_ord : k == NK_CaseNode || k == NK_CaseMatchNode ? case_ord :
+                           k == NK_InNode ? in_ord : k == NK_RescueNode ? rescue_ord :
+                           k == NK_MultiWriteNode ? masgn_ord : NULL;
+  if (ord) {
+    for (int o = 0; ord[o]; o++) {
+      if (ord[o][0] == '@') {
+        int an = 0;
+        const int *av = nt_arr(nt, node, ord[o] + 1, &an);
+        for (int i = 0; i < an; i++)
+          if (lr_feat_write_runs_before_super(nt, av[i], param, wrote)) return 1;
+      }
+      else if (lr_feat_write_runs_before_super(nt, nt_ref(nt, node, ord[o]), param, wrote)) return 1;
+    }
+    return 0;
   }
   if (!lr_feat_stops(k))
     for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )

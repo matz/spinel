@@ -1,0 +1,9 @@
+[:hooked, :zork, [1, "two"]]
+[:zork, [1, "two"], "\"s\""]
+[:range_hook, :zork]
+[:zork, [1, "two"], "5"]
+[:zork, [1, "two"], "String"]
+[:zork, [1, "two"], "Integer"]
+[:hooked, :glow, []]
+:glow
+[:range_hook, :glow]

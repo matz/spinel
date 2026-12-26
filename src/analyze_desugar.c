@@ -65960,7 +65960,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
   int n_cm_mm = -1;
   comp_name_responders_nodep(c, "method_missing", 1, &n_cm_mm);
   if (n_cm_mm == 0 && !ct_version_named(c, "method_missing")) return 0;
-  int n = 0, changed = 0, nhit = 0, *hit = NULL, nc = c->nclasses;
+  int n = 0, changed = 0, nhit = 0, *hit = NULL, nc = c->nclasses, bc_hook = -1;
   const int *ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; i < n; i++) {
     int id = ids[i], r = nt_ref(nt, id, "receiver");
@@ -65981,7 +65981,7 @@ int desugar_missing_cvalue_calls(Compiler *c) {
        asks below walk every scope (cplan_object_method_named), which per call grew with the program squared.
        An instance of a class among them keeps the dispatch too, the members below nc coming first) */
     const ClsSet *rs = cls_fact_node(c, fr);
-    if (!rs || rs->all || rs->os || rs->pr || rs->bc || rs->n == 0 || cls_set_next(rs, -1) < nc) continue;
+    if (!rs || rs->all || rs->os || rs->pr || rs->n == 0 || cls_set_next(rs, -1) < nc) continue;
     if (nt_is_const_ref_kind(nt_kind(nt, fr)) && const_node_class_index(c, fr) >= 0) continue;
     if (nt_int(nt, id, "mm_split", 0) || nt_int(nt, id, "defined_ask", 0) || nt_int(nt, id, "dyn_arm", 0) ||
         nt_int(nt, id, "attr_write", 0) || nt_safe_nav(nt, id)) continue;
@@ -66003,6 +66003,22 @@ int desugar_missing_cvalue_calls(Compiler *c) {
         from_builtin = k < 0 || k >= nc || class_builtin_parent(c, k) != -116;
       }
     if (from_builtin) continue;
+    /* (a builtin's Class object the value may also be, rs->bc, where no builtin class answers the name as its own
+       class method and none has a class method of the name or a class-side hook of the program's: it misses the
+       name as the rewrite's other values do) */
+    if (rs->bc) {
+      if (builtin_cmethod_name_any(nm)) continue;
+      if (bc_hook < 0) {
+        bc_hook = 0;
+        for (int k = 0; k < nc && !bc_hook; k++)
+          bc_hook = (c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0) &&
+                    call_target(c, id, k, "method_missing", CT_CMETHOD, NULL) >= 0;
+      }
+      int owned = bc_hook;
+      for (int k = 0; k < nc && !owned; k++)
+        owned = (c->classes[k].is_builtin_const || c->classes[k].core_slot >= 0) && call_target(c, id, k, nm, CT_CMETHOD, NULL) >= 0;
+      if (owned) continue;
+    }
     if (rs->bv) {
       /* (a builtin the core table does not list, where no builtin class has a method of the name and no
          reopened builtin defines it, or a hook, past a core one's, which the split call reaches on its value:

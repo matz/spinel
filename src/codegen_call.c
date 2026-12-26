@@ -3378,6 +3378,9 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     ;
   else if (!rdef8 && (ret == TY_BOOL || ret == TY_POLY) && cplan_asks_respond_to_missing(c, id))
     buf_printf(b, " default: _t%d = %s; break;", tr, ret == TY_POLY ? "sp_box_bool(0)" : "0");
+  /* (the method_missing a call was split into, on a Class value with no hook: the miss of the call as written) */
+  else if (!rdef8 && cls_value_raise_name(nt, id, name) != name && !(kw && kw->kwh >= 0) && argc == an)
+    emit_poly_cls_miss_raise(c, id, name, argc, argv, atmp, atmp_ty, atmp_h, tv, b);
   else if (!rdef8) buf_printf(b, " default: %s; break;", rraise8);
   buf_puts(b, " } }\nelse ");
   free(ccls8); free(cmi8); free(cexp8);

@@ -9404,6 +9404,16 @@ TyKind cg_natural_type(Compiler *c, int id) {
   an_pure_read_end();
   return t;
 }
+/* The type an arm's own text of call `id` has (cg_natural_type): inside the
+   call's break wrapper the values the block's breaks carry go to the
+   wrapper's slot (emit_brk_wrapped_call), so they are left out. */
+TyKind cg_arm_type(Compiler *c, int id) {
+  int sv = c->an.infer_ignore_brk;
+  if (g_cg.loop.brk_skip_id == id) c->an.infer_ignore_brk = 1;
+  TyKind t = cg_natural_type(c, id);
+  c->an.infer_ignore_brk = sv;
+  return t;
+}
 /* Whether class `cid` or a class below it answers nil from its class method
    `nm`, the name of call `call`: one with no value, or an Integer one that
    can be nil. */

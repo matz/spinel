@@ -1555,6 +1555,8 @@ static int conv_undef_test(Compiler *c, int k, const char *conv, Buf *test) {
   return live;
 }
 static void emit_obj_conv_call_inline(Compiler *c, int node, TyKind t, int def, int mi_c, const char *conv, int nil_w, Buf *b) {
+  /* (a trial arm may convert where the call's plan names no conversion: nothing keeps the method, so the arm drops) */
+  if (g_unsup.probe && mi_c >= 0 && !c->scopes[mi_c].reachable) longjmp(g_unsup.recover, 1);
   /* a boxed answer is judged, not merely read: a conversion that hands back
      something of the wrong kind is CRuby's TypeError, which is what these
      two raise -- the same judgement the bridge row makes for its own half */

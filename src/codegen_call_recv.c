@@ -16573,7 +16573,7 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   int nv = kind == PF_ARRAY || kind == PF_HASH || kind == PF_ENUM || kind == PF_STRING
            ? view_push_nil_tested(c, recv, 1) : -1;
   int av[4], an = face_view_index_ranges(c, id, av, 4);
-  TyKind nat = cg_natural_type(c, id);
+  TyKind nat = cg_arm_type(c, id);
   /* A numeric iterator with a block answers its receiver, and the arm's
      expression bridge renders exactly that, in the owner's own kind -- but
      a `break v` in the block makes the pinned inference say poly for the
@@ -16645,7 +16645,14 @@ static Repr emit_face_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
     handle = up.via == UC_REOPEN && up.dispatch == CP_DIRECT && up.mi >= 0 && repr_method_ret_is_handle(&c->scopes[up.mi]) &&
              !call_handle_read_as_bytes(c, id);
   }
+  /* the arm is emitted in the form its type was read in: under a boxed call's
+     own view an Array's rindex unwrapped the oint its value was boxed as, and
+     a miss's arm (poly_reentry_arm) of a Hash's blockless find boxed the
+     Enumerator itself */
+  int vo = outer.kind == RK_BOXED && (arm_o || (in_switch == 2 && nat != TY_POLY && !ty_is_unknown_or_void(nat)))
+           ? view_push(c, id, nat) : -1;
   emit_call(c, id, &cb);
+  if (vo >= 0) view_pop(c, vo);
   int went_live = live_ok && g_face_live.used;
   g_face_live = sv_fl;
   /* the typed emitter worked on the bytes of a String box, which the
@@ -16852,6 +16859,62 @@ static int face_probe_arm(Compiler *c, int id, unsigned kind, unsigned flags, in
   else { g_face_live = live; ok = 0; arm_probe_dropped(&ap); }
   arm_probe_end(c, &ap, ok);
   view_unbind(sv_argov);
+  return ok;
+}
+
+static void emit_face_value(Compiler *c, TyKind slot, Repr source, const char *val, Buf *b);
+/* The arm of a boxed call for a value of `kind`: the receiver, held in _t<tv>, read as that kind, and the call
+   emitted again, so the typed emitter is the implementation. Its answer is boxed, and its prelude stays inside
+   the arm. Answers 0, nothing written, where the typed emitter declines the call or only raises for it: no
+   route of the compiler's answers it for that kind either. */
+int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
+  int recv = nt_ref(c->nt, id, "receiver");
+  unsigned pf = kind == TY_STRING ? PF_STRING : kind == TY_POLY_ARRAY ? PF_ARRAY : kind == TY_POLY_POLY_HASH ? PF_HASH : 0;
+  /* A walk's block answers in the emitter's own form (the pair min_by found, the receiver of lines, what a match's
+     block gave), which the call's type does not name once a block's value widens it: a walk has the boxed dispatch's
+     arms and the runtime's, not this one. */
+  if (nt_ref(c->nt, id, "block") >= 0) {
+    const char *name = nt_str(c->nt, id, "name");
+    if (sp_streq(name, "match") || sp_streq(name, "lines")) return 0;
+    if (iter_row_named(name) && (pf || kind == TY_ENUMERATOR || ty_is_range(kind))) return 0;
+  }
+  Buf pre = {0, 0, 0}, val = {0, 0, 0}, out = {0, 0, 0};
+  volatile int ok = 1;
+  int vs = view_push(c, id, TY_POLY);
+  if (pf) {
+    Repr result = {0};
+    ok = face_probe_arm(c, id, pf, 0, tv, 2, &pre, &val, &result);
+    if (ok) emit_face_value(c, TY_POLY, result, val.p ? val.p : "0", &out);
+  }
+  else {
+    int sv_argov = g_argov.n;
+    char box[24]; snprintf(box, sizeof box, "_t%d", tv);
+    Buf rd = {0, 0, 0};
+    emit_unbox_text(c, kind, box, &rd);
+    ArmProbe ap; arm_probe_begin(c, &ap, &pre);
+    if (setjmp(g_unsup.recover) == 0) {
+      argov_reserve();
+      view_bind(recv, "%s", rd.p);
+      int fv = view_push_typed_face(c, recv, kind, 0);
+      TyKind got = cg_arm_type(c, id);
+      if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);
+      else {
+        int vg = view_push(c, id, got);
+        emit_boxed(c, id, &out);
+        view_pop(c, vg);
+      }
+      view_pop(c, fv);
+    }
+    else { ok = 0; arm_probe_dropped(&ap); }
+    arm_probe_end(c, &ap, ok);
+    view_unbind(sv_argov);
+    free(rd.p);
+  }
+  view_pop(c, vs);
+  if (ok && (!out.p || emitted_no_method(out.p) || (val.p && emitted_no_method(val.p)))) ok = 0;
+  if (ok && pre.len) buf_printf(b, "({ %s %s; })", pre.p, out.p);
+  else if (ok) buf_puts(b, out.p);
+  free(pre.p); free(val.p); free(out.p);
   return ok;
 }
 

@@ -5585,18 +5585,68 @@ static int an_root_default_answers(Compiler *c, int call_id, TyKind *out) {
   return 1;
 }
 
-/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call): an Integer's, a
-   Float's, or a Dir handle's where the program makes one, at a count CRuby takes */
+/* The builtin kinds a boxed value answers its own rows for (poly_kind_row), each with the class CRuby counts its
+   arguments by. A String, an Array and a Hash are read through their faces (types.h), which hand a copy of some of their
+   representations: only their readers are asked (poly_kind_answers). */
+const PolyRowKind poly_row_kinds[] = {
+  { TY_INT, "Integer", "_t%d.tag == SP_TAG_INT" },
+  { TY_FLOAT, "Float", "_t%d.tag == SP_TAG_FLT" },
+  { TY_SYMBOL, "Symbol", "_t%d.tag == SP_TAG_SYM" },
+  { TY_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RANGE" },
+  { TY_FLOAT_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_FLOAT_RANGE" },
+  { TY_STR_RANGE, "Range", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_STR_RANGE" },
+  { TY_TIME, "Time", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_TIME" },
+  { TY_RATIONAL, "Rational", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_RATIONAL" },
+  { TY_COMPLEX, "Complex", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_COMPLEX" },
+  { TY_REGEX, "Regexp", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX" },
+  { TY_MATCHDATA, "MatchData", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MATCHDATA" },
+  { TY_ENUMERATOR, "Enumerator", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_ENUMERATOR" },
+  /* (an UnboundMethod shares the id and has none of Method's rows) */
+  { TY_METHOD, "Method", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && !((sp_BoundMethod *)_t%d.v.p)->unbound" },
+  { TY_PROC, "Proc", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_PROC" },
+  { TY_QUEUE, "Queue", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_QUEUE" },
+  { TY_MUTEX, "Mutex", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_MUTEX" },
+  { TY_IO, "File", "_t%d.tag == SP_TAG_OBJ && sp_poly_io_owns(_t%d) && !sp_poly_io_is_stat(_t%d)" },
+  { TY_DIR, "Dir", "_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_DIR" },
+  { TY_STRING, "String", "sp_poly_face_str_ok(_t%d)" },
+  { TY_POLY_ARRAY, "Array", "sp_poly_face_array_ok(_t%d)" },
+  { TY_POLY_POLY_HASH, "Hash", "sp_poly_face_hash_ok(_t%d)" },
+  { TY_UNKNOWN, NULL, NULL }
+};
+
+/* A String, an Array or a Hash works on a copy under its face, which a mutator has to write back: the face table's rows
+   say how, so no other row or method of the name is asked */
+static int poly_kind_reads_copy(TyKind k, const char *name) {
+  if (k != TY_STRING && k != TY_POLY_ARRAY && k != TY_POLY_POLY_HASH) return 0;
+  size_t n = strlen(name);
+  return n == 0 || name[n - 1] == '!' || name[n - 1] == '=' || bop_name_mutates(name, 0);
+}
+
+/* The row of kind k a boxed value of that kind answers the call from (poly_kind_row_call), at a count CRuby
+   takes; a Dir handle's where the program makes one */
 const BuiltinOp *poly_kind_row(Compiler *c, TyKind k, const char *name, int argc, int has_block) {
   int mn, mx;
   const char *lo, *hi;
-  const char *cls = k == TY_INT ? "Integer" : k == TY_FLOAT ? "Float" : k == TY_DIR && an_program_makes_dir(c) ? "Dir" : NULL;
-  if (!cls || !builtin_class_arity_spec(cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
+  const PolyRowKind *p = poly_row_kinds;
+  while (p->cls && p->kind != k) p++;
+  if (!p->cls || (k == TY_DIR && !an_program_makes_dir(c)) || poly_kind_reads_copy(k, name)) return NULL;
+  if (!builtin_class_arity_spec(p->cls, name, &mn, &mx, &lo, &hi) || argc < mn || argc > mx) return NULL;
   const BuiltinOp *op = bop_find(k, name, argc, has_block);
   return op && !ty_is_unknown_or_void(op->result) ? op : NULL;
 }
 
-/* A boxed Integer, Float or Dir answers a name its kind's row states, when no rule
+/* Does the class of kind p have a public method of the name, by CRuby's own tables, that a call on a receiver typed
+   p can answer for a boxed one? The typed call counts the arguments itself. */
+int poly_kind_answers(Compiler *c, const PolyRowKind *p, const char *name) {
+  if (p->kind == TY_DIR && !an_program_makes_dir(c)) return 0;
+  /* (a method of every object's is served, or refused, for the boxed receiver itself: define_singleton_method) */
+  const char *own = NULL;
+  if (core_method_vis(p->cls, name, 1, &own) != 1 || !own) return 0;
+  if (sp_streq(own, "Kernel") || sp_streq(own, "Object") || sp_streq(own, "BasicObject")) return 0;
+  return !poly_kind_reads_copy(p->kind, name);
+}
+
+/* A boxed value of one of poly_row_kinds answers a name its kind's row states, when no rule
    typed the call and no class of the program answers it: the value is
    whichever kind the box holds, so the call is boxed (codegen's tag-guarded
    arms through the rows, poly_kind_arms_open). Typed here, so the
@@ -5610,9 +5660,13 @@ static int poly_kind_row_call(Compiler *c, int id) {
   int argc; const int *argv = call_args(nt, id, &argc);
   if (nt_argv_has(nt, argv, argc, NT_ARG_SPLAT | NT_ARG_BLOCK | NT_ARG_KEYWORDS)) return 0;
   int blk = nt_ref(nt, id, "block") >= 0;
-  return !an_user_defines_or_reads(c, name) && !cplan_boxed_own_arm(c, name, argc) &&
-         (poly_kind_row(c, TY_INT, name, argc, blk) || poly_kind_row(c, TY_FLOAT, name, argc, blk) ||
-          poly_kind_row(c, TY_DIR, name, argc, blk));
+  /* (`lazy` on a boxed value is the lazy lowering's, which asks for a call no rule typed) */
+  if (sp_streq(name, "lazy") || an_user_defines_or_reads(c, name) || cplan_boxed_own_arm(c, name, argc)) return 0;
+  /* (a scan of an operand that is no pattern is served by an emitter of its own, whose Array is not boxed) */
+  int scan = sp_streq(name, "scan");
+  for (const PolyRowKind *p = poly_row_kinds; p->cls && !(scan && p->kind == TY_STRING); p++)
+    if (poly_kind_row(c, p->kind, name, argc, blk) || poly_kind_answers(c, p, name)) return 1;
+  return 0;
 }
 
 void an_user_call_record(Compiler *c, int id, int mi, int via, int owner_ci) {

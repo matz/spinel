@@ -1,0 +1,23 @@
+1970
+false
+5
+0
+TypeError: no implicit conversion of Symbol into Integer
+true
+49
+"abAwh7.RciMzE"
+"ab"
+"a(b)?"
+[]
+0
+{"a" => 1}
+true
+[1, 2, 3]
+[2]
+NoMethodError: undefined method 'year' for an instance of Symbol
+NoMethodError: undefined method 'union' for an instance of Symbol
+1
+NoMethodError: undefined method 'yday' for nil
+1971
+NoMethodError
+NoMethodError

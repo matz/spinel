@@ -2096,6 +2096,44 @@ static int pm_lambda_called(Compiler *c, int lam) {
   }
 }
 
+static int bind_ie_bind_value(Compiler *c, int v, uint8_t *seen);
+/* A Proc that a pattern's pin or constant holds is called with the boxed
+   subject, so its parameters are poly, as for one handed on with `&`. */
+static int bind_pattern_procs(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_PinnedVariableNode, NK_PinnedExpressionNode, NK_ConstantReadNode, NK_ConstantPathNode };
+  const int *pm = NULL;
+  uint8_t *seen = NULL;
+  int changed = 0;
+  for (int k = 0; k < 4; k++)
+    NT_FOREACH_KIND(nt, kinds[k], id) {
+      int v = id;
+      if (k < 2) v = nt_ref(nt, id, "expression");
+      else {
+        if (!pm) pm = comp_parent_map(c);
+        int p = pm ? pm[id] : -1;
+        if (p >= 0 && nt_kind(nt, p) == NK_AssocNode) {
+          p = pm[p];
+          if (p >= 0 && nt_kind(nt, p) != NK_HashPatternNode) continue;
+        }
+        NodeKind pk = p >= 0 ? nt_kind(nt, p) : NK_NONE;
+        if (pk != NK_InNode && pk != NK_AlternationPatternNode && pk != NK_CapturePatternNode && pk != NK_ArrayPatternNode &&
+            pk != NK_FindPatternNode && pk != NK_HashPatternNode && pk != NK_MatchPredicateNode && pk != NK_MatchRequiredNode &&
+            pk != NK_StatementsNode) continue;   /* (a guarded arm's pattern is in statements) */
+      }
+      TyKind t = v >= 0 ? infer_type(c, v) : TY_UNKNOWN;
+      if (t != TY_PROC && t != TY_POLY) continue;
+      if (!seen) seen = sp_xcalloc((size_t)nt->count + 1, 1);
+      changed |= bind_ie_bind_value(c, v, seen);
+      /* (a path's constant by its last name: the walk above reads a bare one only) */
+      const char *cn = nt_kind(nt, v) == NK_ConstantPathNode ? nt_str(nt, v, "name") : NULL;
+      for (int w = cn ? comp_kind_first(c, NK_ConstantWriteNode) : -1; w >= 0; w = comp_kind_next(c, w))
+        if (sp_streq(nt_str(nt, w, "name"), cn)) changed |= bind_ie_bind_value(c, nt_ref(nt, w, "value"), seen);
+    }
+  free(seen);
+  return changed;
+}
+
 /* Both callers run this INSIDE infer_write_types, after its per-round reset of
    every non-param local to UNKNOWN -- so the sites here that type such a local
    must not report `changed` either, for the same reason and with the same
@@ -2108,6 +2146,7 @@ static int infer_case_pattern_locals(Compiler *c) {
      and array patterns (`in [first, *rest]` / `in Array(head, *tail)`). */
   NT_FOREACH_KIND(nt, NK_LambdaNode, lam)
     if (pm_lambda_called(c, lam)) changed |= widen_proc_required(c, a_proc_body(c, lam), a_proc_params_node(c, lam));
+  changed |= bind_pattern_procs(c);
   NT_FOREACH_KIND(nt, NK_CaseMatchNode, id) {
     int pred = nt_ref(nt, id, "predicate");
     if (pred < 0) continue;

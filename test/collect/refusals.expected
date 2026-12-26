@@ -4442,12 +4442,6 @@ spinel: 1 refusal, nothing written
 == test/reject/pattern_binds_kwrest_bare_super.rb [promote] rc=1
 spinel: test/reject/pattern_binds_kwrest_bare_super.rb:10: a pattern that binds a parameter to a value of another type, where a nested block or a bare super reads the parameter too; bind a local of another name
 spinel: 1 refusal, nothing written
-== test/reject/pattern_value_const_range.rb [default] rc=1
-spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
-spinel: 1 refusal, nothing written
-== test/reject/pattern_value_const_range.rb [promote] rc=1
-spinel: test/reject/pattern_value_const_range.rb:7: unsupported value constant pattern other than an Integer, Float, String or Symbol: node N (ConstantPathNode)
-spinel: 1 refusal, nothing written
 == test/reject/platform_guard_match_state_logical_write.rb [default] rc=1
 spinel: test/reject/platform_guard_match_state_logical_write.rb:5: unsupported global variable or/and-write (unregistered global): node N (GlobalVariableOrWriteNode)
 spinel: 1 refusal, nothing written

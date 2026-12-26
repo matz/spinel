@@ -15624,43 +15624,61 @@ enum { LR_ENTRY_VIS = 2 };
 static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
   return v && v->node >= 0 && (v->kword || nt_int(c->nt, v->node, "kernel_def", 0) || nt_int(c->nt, v->node, "kernel_word_copy", 0));
 }
-/* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf)? Kernel's
-   singleton then answers `Kernel.m` ahead of Object's table, which these histories cannot tell from an instance call. */
+/* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf), or does
+   Kernel's singleton hold a copy of the name that a module_function word made (one that names it by a String, or one
+   in a later reopening)? Kernel's singleton then answers `Kernel.m` ahead of Object's table, which these histories
+   cannot tell from an instance call. */
 static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
   for (int j = 0; mh && j < mh->n; j++)
     if (lr_kernel_entry(c, &mh->v[j]) && nt_int(c->nt, mh->v[j].node, "kernel_mf", 0)) return 1;
+  int kc = mh ? lr_core(c->lrec, CORE_KERNEL) : LR_UNKNOWN_CLASS;
+  const LrHist *sh = kc >= 0 ? lr_hist(c->lrec, kc, 1, mh->name, 0) : NULL;
+  for (int j = 0; sh && j < sh->n; j++)
+    if (sh->v[j].kind == LR_COPY) return 1;
   return 0;
 }
 /* Does mixin m name Kernel (`include Kernel`, `prepend ::Kernel`), or a module of the program's that includes it, at
-   any depth? */
-static int lr_mix_reaches_kernel(Compiler *c, LrMixin *m, int depth) {
+   any depth? seen holds a mark for each module of the program's: 1 for one the walk has entered, 2 for one that
+   reaches Kernel. The walk enters each module once. */
+static int lr_mix_reaches_kernel(Compiler *c, LrMixin *m, unsigned char *seen) {
   const char *kn = m->ref >= 0 ? key_name(c, m->ref) : NULL;
   if (kn && (sp_streq(kn, "Kernel") || sp_streq(kn, "::Kernel"))) return 1;
-  int mod = depth < 16 ? lr_mixin_class(c, m) : -1;
-  LrClass *k = mod >= 0 ? lr_class(c->lrec, mod) : NULL;
+  int mod = lr_mixin_class(c, m);
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  if (seen[mod]) return seen[mod] == 2;
+  seen[mod] = 1;
+  LrClass *k = lr_class(c->lrec, mod);
   for (int i = 0; k && i < k->nmix; i++)
-    if (k->mix[i].kind == LR_INCLUDE && lr_mix_reaches_kernel(c, &k->mix[i], depth + 1)) return 1;
+    if (k->mix[i].kind == LR_INCLUDE && lr_mix_reaches_kernel(c, &k->mix[i], seen)) return seen[mod] = 2, 1;
   return 0;
 }
 /* Does a class of the program find Kernel's methods ahead of Object's own: one that prepends Kernel (or a module that
    includes it), or one below BasicObject that includes Kernel and has no Object at all? Kernel's copy in Object's
-   table is then the method that class's calls bind, and the histories cannot tell those calls from the others. */
+   table is then the method that class's calls bind, and the histories cannot tell those calls from the others.
+   (the answer is kept for the record's state: a mixin the record adds later, or a rebuilt record, asks again) */
 static int lr_kernel_ahead_somewhere(Compiler *c) {
   static const Compiler *memo_c;
+  static const LoadRecord *memo_r;
+  static unsigned long memo_hgen;
+  static unsigned memo_mix;
   static int memo_n = -1, memo;
-  if (memo_c == c && memo_n == c->nclasses) return memo;
+  const LoadRecord *r = c->lrec;
+  if (!r) return 0;
+  if (memo_c == c && memo_r == r && memo_n == c->nclasses && memo_hgen == r->hgen && memo_mix == r->mix_edits) return memo;
   int ahead = 0;
-  for (int k = 0; !ahead && k < c->nclasses; k++) {
+  unsigned char *seen = c->nclasses > 0 ? (unsigned char *)sp_xcalloc((size_t)c->nclasses, 1) : NULL;
+  for (int k = 0; seen && !ahead && k < c->nclasses; k++) {
     LrClass *lc = lr_class(c->lrec, k);
     int blank = -1;
     for (int i = 0; lc && !ahead && i < lc->nmix; i++) {
       LrMixin *m = &lc->mix[i];
-      if (m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND) ahead = lr_mix_reaches_kernel(c, m, 0);
+      if (m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND) ahead = lr_mix_reaches_kernel(c, m, seen);
       else if (m->kind == LR_INCLUDE && (blank < 0 ? (blank = class_is_blank_slate(c, k)) : blank))
-        ahead = lr_mix_reaches_kernel(c, m, 0);
+        ahead = lr_mix_reaches_kernel(c, m, seen);
     }
   }
-  memo_c = c, memo_n = c->nclasses, memo = ahead;
+  free(seen);
+  memo_c = c, memo_r = r, memo_n = c->nclasses, memo_hgen = r->hgen, memo_mix = r->mix_edits, memo = ahead;
   return ahead;
 }
 static int lr_has_kernel_entry(const Compiler *c, const LrHist *h) {

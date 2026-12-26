@@ -22725,13 +22725,43 @@ static int module_has_mixin_hook(Compiler *c, int k, int is_prepend) {
    hook the mixin calls (`def self.included(base)`). Each of these was
    skipped without a word, so the program ran on as if the call had never
    been made. */
+/* Could a module the run computes bring something the class table must
+   hold: does some module of the program define an instance method or
+   answer the mixin's hook? A program whose modules hold only constants
+   reads those through the class as CRuby does (lr_* constant lookups). */
+static int program_module_may_bring(Compiler *c, int is_prepend) {
+  for (int k = 0; k < c->nclasses; k++) {
+    const ClassInfo *ki = &c->classes[k];
+    if (!comp_class_is_module(c, ki) || !ki->name || is_builtin_reopen(ki->name)) continue;
+    if (module_brings_methods(c, k) || module_has_mixin_hook(c, k, is_prepend)) return 1;
+  }
+  return 0;
+}
+/* Is call id in a block that `Class.new` or `Module.new` runs as the new
+   class's body (`k.new { include Comparable }`)? Its self is that class,
+   and the include is the body's. */
+static int call_in_class_new_block(const NodeTable *nt, int id) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[id]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_DefNode || nt_is_class_or_mod_kind(k) || k == NK_SingletonClassNode) return 0;
+    if (k == NK_BlockNode && par[p] >= 0 && nt_kind(nt, par[p]) == NK_CallNode &&
+        nt_ref(nt, par[p], "block") == p && nt_name_is(nt, par[p], SYM_NEW))
+      return 1;
+  }
+  return 0;
+}
 static int mixin_args_untracked(Compiler *c, int id) {
   int an = 0;
   const int *av = nt_call_args(c->nt, id, &an);
   int pre = is_prepend_name(nt_str(c->nt, id, "name"));
+  if (call_in_class_new_block(c->nt, id)) return 0;
   for (int i = 0; i < an; i++) {
     NodeKind k = nt_kind(c->nt, av[i]);
-    if (!nt_is_const_ref_kind(k)) return 1;
+    if (!nt_is_const_ref_kind(k)) {
+      if (program_module_may_bring(c, pre)) return 1;
+      continue;
+    }
     int ci = const_node_class_index(c, av[i]);
     /* (through a constant alias too: `MOD = Comparable`) */
     const char *cn = const_node_builtin_name(c, av[i]);

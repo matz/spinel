@@ -128,7 +128,7 @@ sp_String*sp_String_dup(sp_String*s){SP_GC_ROOT(s);return sp_String_new(s->data)
    out of sp_fd_grow so that one still inlines into every append. */
 int sp_fd_grow_inline(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
+  int64_t new_cap = sp_fd_grow_cap(s, need);
   sp_str_lcache_drop(s->data);
   char *raw = (char *)malloc(SP_FD_OVH + new_cap);
   if (!raw) return 0;
@@ -146,7 +146,7 @@ int sp_fd_grow_inline(sp_String *s, int64_t need){
 /* sp_fd_grow of a payload outside its handle (lib/sp_string.h). */
 int sp_fd_grow_outside(sp_String *s, int64_t need){
   sp_gc_hdr *h = (sp_gc_hdr *)((char *)s - sizeof(sp_gc_hdr));
-  int64_t new_cap = (need * 2) + 16;
+  int64_t new_cap = sp_fd_grow_cap(s, need);
   sp_str_lcache_drop_only(s->data);
   char *old = sp_fd_base(s->data);
   char *raw = (char *)malloc(SP_FD_OVH + new_cap);

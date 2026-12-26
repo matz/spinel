@@ -3398,6 +3398,31 @@ static int emit_kind_array_index(Compiler *c, int id, Buf *b, const NodeTable *n
   return 0;
 }
 
+/* Evaluate and hold typed-array arguments argv[start..argc-1] into temporaries `_u<t>_<a>`,
+   GC-rooting String handles so later stores cannot sweep or observe mutated state. */
+static void emit_kind_array_hold_args(Compiler *c, int t, int start, int argc,
+                                      const int *argv, TyKind rt, const char *ak, Buf *b) {
+  if (rt == TY_STR_ARRAY) {
+    int eh = typed_elem_is_handle(rt);
+    for (int a = start; a < argc; a++) {
+      char un[32]; snprintf(un, sizeof un, "_u%d_%d", t, a);
+      buf_puts(b, " "); emit_repr_ctype(c, repr_rendered(c, typed_elem_held(rt), eh), b);
+      buf_printf(b, " %s = ", un); emit_typed_elem_value(c, argv[a], rt, b);
+      buf_puts(b, "; ");
+      if (eh) buf_printf(b, "SP_GC_ROOT(%s);", un);
+      else emit_gc_root_var(c, typed_elem_held(rt), un, b);
+    }
+  } else {
+    const char *oc = rt == TY_INT_ARRAY ? "sp_oint" : "sp_ofloat";
+    const char *pc = rt == TY_INT_ARRAY ? "sp_int" : "sp_float";
+    for (int a = start; a < argc; a++) {
+      if (nil_store_sfx(c, ak, argv[a])[0]) { buf_printf(b, " %s _u%d_%d = ", oc, t, a); emit_elem_store_value(c, ak, argv[a], b); }
+      else { buf_printf(b, " %s _u%d_%d = ", pc, t, a); emit_typed_elem_value(c, argv[a], rt, b); }
+      buf_puts(b, ";");
+    }
+  }
+}
+
 /* Emit fresh-widening unshift/prepend/insert and typed unshift/prepend on an Array. */
 static int emit_kind_array_unshift(Compiler *c, int id, Buf *b, const NodeTable *nt,
                                    const char *name, int recv, int argc, const int *argv, TyKind rt) {
@@ -3432,30 +3457,14 @@ static int emit_kind_array_unshift(Compiler *c, int id, Buf *b, const NodeTable 
   buf_printf(b, "({ sp_%sArray *_t%d = ", ak, t);
   if (held) { emit_expr(c, recv, b); buf_puts(b, ";"); }
   else emit_recv_rooted(c, recv, t, rt, b);
+  emit_kind_array_hold_args(c, t, 0, argc, argv, rt, ak, b);
+  buf_puts(b, nilck);
   if (rt == TY_STR_ARRAY) {
-    for (int a = 0; a < argc; a++) {
-      char un[32]; snprintf(un, sizeof un, "_u%d_%d", t, a);
-      int eh = typed_elem_is_handle(rt);
-      buf_puts(b, " "); emit_repr_ctype(c, repr_rendered(c, typed_elem_held(rt), eh), b);
-      buf_printf(b, " %s = ", un); emit_typed_elem_value(c, argv[a], rt, b);
-      buf_puts(b, "; ");
-      if (eh) buf_printf(b, "SP_GC_ROOT(%s);", un);
-      else emit_gc_root_var(c, typed_elem_held(rt), un, b);
-    }
-    buf_puts(b, nilck);
     for (int a = 0; a < argc; a++) {
       buf_puts(b, " "); emit_elem_entry(b, 0, rt, "Str", "insert", "");
       buf_printf(b, "(_t%d, %d, _u%d_%d);", t, a, t, a);
     }
   } else {
-    const char *oc = rt == TY_INT_ARRAY ? "sp_oint" : "sp_ofloat";
-    const char *pc = rt == TY_INT_ARRAY ? "sp_int" : "sp_float";
-    for (int a = 0; a < argc; a++) {
-      if (nil_store_sfx(c, ak, argv[a])[0]) { buf_printf(b, " %s _u%d_%d = ", oc, t, a); emit_elem_store_value(c, ak, argv[a], b); }
-      else { buf_printf(b, " %s _u%d_%d = ", pc, t, a); emit_typed_elem_value(c, argv[a], rt, b); }
-      buf_puts(b, ";");
-    }
-    buf_puts(b, nilck);
     for (int a = argc - 1; a >= 0; a--) {
       buf_puts(b, " "); emit_elem_entry(b, 0, rt, ak, "unshift", nil_store_sfx(c, ak, argv[a]));
       buf_printf(b, "(_t%d, _u%d_%d);", t, t, a);
@@ -3595,7 +3604,9 @@ static int emit_kind_array_insert_delete(Compiler *c, int id, Buf *b, const Node
     buf_printf(b, "({ sp_%sArray *_t%d = ", k, t); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); sp_int _t%d = ", t, ti2);
     emit_index_after_frozen(c, argv[0], t, rt, 0, b);
-    buf_printf(b, "; sp_int _t%d = _t%d; if (_t%d < 0) { _t%d += (_t%d ? _t%d->len : 0) + 1;"
+    buf_puts(b, ";");
+    emit_kind_array_hold_args(c, t, 1, argc, argv, rt, k, b);
+    buf_printf(b, " sp_int _t%d = _t%d; if (_t%d < 0) { _t%d += (_t%d ? _t%d->len : 0) + 1;"
                   " if (_t%d < 0) { if (_t%d && _t%d->frozen) sp_raise_frozen_array_at(_t%d, %s);"
                   " sp_raise_cls(\"IndexError\","
                   " sp_sprintf(\"index %%lld too small for array; minimum: %%lld\","
@@ -3604,10 +3615,7 @@ static int emit_kind_array_insert_delete(Compiler *c, int id, Buf *b, const Node
     for (int a2 = 1; a2 < argc; a2++) {
       const char *isfx = nil_store_sfx(c, k, argv[a2]);
       buf_puts(b, " "); emit_elem_entry(b, 0, rt, k, "insert", isfx);
-      buf_printf(b, "(_t%d, _t%d + %d, ", t, ti2, a2 - 1);
-      if (isfx[0]) emit_elem_store_value(c, k, argv[a2], b);
-      else emit_typed_elem_value(c, argv[a2], rt, b);
-      buf_puts(b, ");");
+      buf_printf(b, "(_t%d, _t%d + %d, _u%d_%d);", t, ti2, a2 - 1, t, a2);
     }
     buf_printf(b, " _t%d; })", t);
     *out = 1;

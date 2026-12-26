@@ -9060,6 +9060,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         TyKind mai = infer_type(c, argv[ai]);
         if (mai == TY_CLASS || (conflict && !ty_is_hash(mai))) mai = TY_POLY_POLY_HASH;
         if (bsub_recv && mai == TY_POLY) mai = TY_POLY_POLY_HASH;
+        /* an object answering #to_hash merges the Hash it answers, as replace's does (a boxed answer any Hash) */
+        if (ty_is_object(mai) && !comp_ary_is_hash(c, ty_object_class(mai))) {
+          int hmi = cplan_implied_target(c, id, argv[ai], ty_object_class(mai), "to_hash", 0, NULL);
+          if (hmi >= 0 && ty_is_hash((TyKind)c->scopes[hmi].ret)) mai = (TyKind)c->scopes[hmi].ret;
+          else if (hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0) mai = TY_POLY_POLY_HASH;
+        }
         if (mai == TY_POLY) { boxed = 1; continue; }
         if (!ty_is_hash(mai)) { other = 1; continue; }
         kt = is_idx_write ? ty_unify(kt, ty_hash_key(mai)) : ty_hash_key(mai);

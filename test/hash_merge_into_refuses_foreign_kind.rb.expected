@@ -1,8 +1,5 @@
-merge!: TypeError: cannot store a String key with a Integer value into a hash Spinel typed as Symbol-keyed (the hash was not widened for this store)
-{a: 1}
-update: TypeError: cannot store a String key with a Integer value into a hash Spinel typed as Symbol-keyed (the hash was not widened for this store)
-{a: 1, x: 1}
+{a: 1, "s" => 2}
+{a: 1, x: 1, "s" => 2}
 boxed: TypeError: cannot store a String key with a Integer value into a hash Spinel typed as Symbol-keyed (the hash was not widened for this store)
 {a: 1}
-value: TypeError: cannot store a String key with a Integer value into a hash Spinel typed as Symbol-keyed (the hash was not widened for this store)
-{a: "v"}
+{a: "v", "s" => 2}

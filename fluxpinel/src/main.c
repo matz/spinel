@@ -114,14 +114,13 @@ static const char fx_irb_src[] =
    the directories of RUBYLIB. An empty entry is skipped. */
 static void fx_load_path_add(const char *list, int at) {
   if (!list) return;
-  sp_StrArray *lp = sp_get_load_path();
   for (const char *p = list; *p;) {
     const char *end = strchr(p, ':');
     size_t n = end ? (size_t)(end - p) : strlen(p);
     if (n) {
       const char *dir = sp_str_dup(sp_sprintf("%.*s", (int)n, p));
-      if (at < 0) fx_strs_push(lp, dir);
-      else fx_strs_insert(lp, at++, dir);
+      fx_load_path_put(dir, at);
+      if (at >= 0) at++;
     }
     p += n + (end ? 1 : 0);
   }
@@ -485,8 +484,7 @@ static void fx_main_requires(void) {
    program runs. With --irb, the libraries of -r load and IRB starts. */
 static void fx_run_main(void) {
   SP_GC_SAVE();
-  sp_StrArray *lp = sp_get_load_path();
-  for (int i = 0; i < fx_opt.ndirs; i++) fx_strs_insert(lp, i, sp_str_dup(fx_opt_dir(fx_opt.dirs[i])));
+  for (int i = 0; i < fx_opt.ndirs; i++) fx_load_path_put(sp_str_dup(fx_opt_dir(fx_opt.dirs[i])), i);
 #ifndef FX_PROGRAM
   /* (a binary of `xpin compile` is no ruby command: it reads no RUBYLIB) */
   fx_load_path_add(getenv("RUBYLIB"), fx_opt.ndirs);

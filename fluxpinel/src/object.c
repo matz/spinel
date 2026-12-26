@@ -2074,7 +2074,8 @@ static int fx_autoload_set(FxClass *c, sp_sym name, const char *path) {
   k->autoload = strdup(path);
   k->internal = 0;
   sp_StrArray *feats = sp_get_loaded_features();   /* (a frozen list is no place to look: the rebuild of CRuby's index raises) */
-  k->provided = feats && !feats->frozen && fx_autoload_provided(path);
+  const int provided = feats && !feats->frozen && fx_autoload_provided_quiet(path);
+  k->provided = provided;
   return 1;
 }
 
@@ -2092,7 +2093,10 @@ static const char *fx_autoload_entry(const FxClass *c, sp_sym name, int *stop) {
   FxConst *k = fx_const_own(c, name);
   if (!k || !k->autoload) return NULL;
   *stop = 1;
-  return k->loading || fx_autoload_provided(k->autoload) ? NULL : k->autoload;
+  if (k->loading) return NULL;
+  const char *path = sp_sprintf("%s", k->autoload);   /* (a to_path of $LOAD_PATH can take the autoload away) */
+  SP_GC_ROOT_STR(path);
+  return fx_autoload_provided(path) ? NULL : path;
 }
 
 /* autoload?(name, inherit = true): the path of an autoload that has not
@@ -2123,7 +2127,8 @@ static const char *fx_autoload_path(const FxClass *c, sp_sym name, int inherit) 
    as in CRuby; the landing goes on with the jump first. When the file does
    not define the constant, or a require loaded it already (a `class Set` in
    the file of Set, which a require runs now), the autoload goes and the
-   constant is not defined: NULL. */
+   constant is not defined: NULL. A to_path of $LOAD_PATH can define or remove
+   the constant while the file is looked for: the file runs all the same. */
 static void fx_autoload_require(const char *path) {
   SP_GC_SAVE();
   sp_RbVal arg = fx_new_string((const uint8_t *)path, strlen(path));
@@ -2147,12 +2152,19 @@ static void fx_autoloaded_add(const char *path) {
 }
 
 static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
-  if (!k->internal && fx_autoload_provided(k->autoload)) return NULL;
   /* a copy: the definition of the constant in the file frees k->autoload,
      and the require reads the path after the file ran */
-  char *path = strdup(k->autoload);
+  const char *own = sp_sprintf("%s", k->autoload);
+  SP_GC_ROOT_STR(own);
   const int internal = k->internal, priv = k->priv;
-  k->loading = 1;
+  if (!internal) {
+    const int provided = fx_autoload_provided(own);
+    k = fx_const_own(c, name);
+    if (provided || (k && k->loading)) return k && !k->autoload ? k : NULL;
+  }
+  const int waits = k && k->autoload, gone = !k;
+  char *path = strdup(waits ? k->autoload : own);
+  if (waits) k->loading = 1;
   const int depth = fx_fs()->depth;
   FX_TRY_PUSH();
   if (setjmp(sp_exc_stack[sp_exc_top - 1]) == 0) {
@@ -2168,7 +2180,7 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
     free(path);
   } else {
     FX_TRY_LANDED(depth);
-    k = fx_const_own(c, name);
+    k = waits ? fx_const_own(c, name) : NULL;
     if (k) {
       k->loading = 0;
       /* a file that raised leaves the autoload, also where it defined the constant first */
@@ -2182,7 +2194,12 @@ static FxConst *fx_const_load(FxClass *c, sp_sym name, FxConst *k) {
   }
   k = fx_const_own(c, name);   /* the file may have grown the table */
   /* the constant stays private whatever its file did to the visibility */
-  if (k && priv) k->priv = 1;
+  if (k && priv && waits) k->priv = 1;
+  if (!k && gone) {
+    sp_exc_stage_recv(fx_class_box(c));
+    sp_exc_stage_name(sp_sym_to_s(name));
+    sp_raise_cls("NameError", sp_sprintf("constant %s::%s not defined", c->name, sp_sym_to_s(name)));
+  }
   if (!k || !k->autoload) return k;
   free((char *)k->autoload);
   memmove(k, k + 1, sizeof *k * (size_t)(&c->consts[c->nconsts] - (k + 1)));
@@ -2203,8 +2220,9 @@ static FxConst *fx_const_find(const FxClass *c, sp_sym name, int load) {
   FxConst *k = fx_const_own(c, name);
   if (!k || !k->autoload) return k;
   if (k->loading) return NULL;
-  if (!load && fx_autoload_provided(k->autoload)) return NULL;
-  return load ? fx_const_load((FxClass *)c, name, k) : k;
+  if (load) return fx_const_load((FxClass *)c, name, k);
+  /* (a question is false for a provided feature, also where a to_path has just defined the constant, as in CRuby) */
+  return fx_autoload_provided(k->autoload) ? NULL : fx_const_own(c, name);
 }
 
 /* A direct subclass of Set includes Set::SubclassCompatible, as CRuby's does (the package defines the module) */
@@ -3991,6 +4009,9 @@ static void fx_hook_mark(void) {
   if (fx_class_ivars) sp_gc_mark(fx_class_ivars);
   if (fx_singletons) sp_gc_mark(fx_singletons);
   for (int i = 0; i < L.nglobals; i++) sp_mark_rbval(L.globals[i].value);
+  if (fx_lp.own) sp_gc_mark(fx_lp.own);   /* (an alias can take the slot of the variable) */
+  if (fx_lp.from) sp_gc_mark(fx_lp.from);
+  if (fx_lp.seen) sp_gc_mark(fx_lp.seen);
   for (int i = 0; i < L.nprocs; i++) sp_gc_mark(L.procs[i]);
   if (L.bt) sp_gc_mark(L.bt);
   sp_mark_rbval(L.bt_locs);
@@ -6139,6 +6160,7 @@ static int fx_class_core(FxFrame *f, sp_RbVal r, const char *name, int argc, sp_
   if ((argc == 1 || argc == 2) && !strcmp(name, "autoload?")) {
     int inherit = argc == 1 || sp_poly_truthy(argv[1]);
     const char *path = fx_autoload_path(kc, sp_sym_intern(fx_name_arg(argv[0])), inherit);
+    SP_GC_ROOT_STR(path);
     *out = path ? fx_new_string((const uint8_t *)path, strlen(path)) : sp_box_nil();
     return 1;
   }

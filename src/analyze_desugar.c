@@ -10178,7 +10178,11 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   const char *cn = nt_str(nt, st, "name");
   /* (`(proc { private }).call`: the literal in parentheses is the literal) */
   int r = nt_paren_single(nt, nt_ref(nt, st, "receiver"));
-  if (!cn || !sp_streq(cn, "call") || r < 0) return -1;
+  /* (`.call`, `.()`, `[]` and `.yield` with no argument each run the literal once, unless the program gives Proc a
+     method that the call may reach instead: mark_written_proc_calls) */
+  if (!cn || !(sp_streq(cn, "call") || sp_streq(cn, "[]") || sp_streq(cn, "yield")) || r < 0 ||
+      nt_int(nt, st, "wr_call", 0))
+    return -1;
   int blk = -1;
   if (nt_kind(nt, r) == NK_LambdaNode) *lam = blk = r;
   else if (nt_kind(nt, r) == NK_CallNode && nt_ref(nt, r, "receiver") < 0 && nt_ref(nt, r, "arguments") < 0 &&
@@ -10416,7 +10420,9 @@ static int cvb_stored_word(Compiler *c, int body, const int *bb, int i, int n) {
   }
   const char *cn = k == NK_CallNode ? nt_str(nt, n, "name") : NULL;
   int r = cn ? nt_ref(nt, n, "receiver") : -1, an = 0;
-  if (r < 0 || blk >= 0 || !(sp_streq(cn, "call") || sp_streq(cn, "yield") || sp_streq(cn, "[]"))) return w;
+  if (r < 0 || blk >= 0 || !(sp_streq(cn, "call") || sp_streq(cn, "yield") || sp_streq(cn, "[]")) ||
+      nt_int(nt, n, "wr_call", 0))
+    return w;
   nt_call_args(nt, n, &an);
   if (an > 0) return w;
   int v = body_static_value(c, body, bb, i, r, 0);
@@ -10462,13 +10468,18 @@ int desugar_called_visibility_block(Compiler *c) {
       const int *ss = sb >= 0 && nt_kind(nt, sb) == NK_StatementsNode ? nt_arr(nt, sb, "body", &sn) : NULL;
       int last = sn > 0 ? ss[sn - 1] : -1;
       int attr = cvb_attr_word_value(nt, last);
-      if (!attr && (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
+      /* (a literal after the word, `-> { private; 5 }.call`: the call's value is that literal's) */
+      NodeKind lk = last >= 0 ? nt_kind(nt, last) : NK_NilNode;
+      int lit = !attr && sn > 1 && (lk == NK_IntegerNode || lk == NK_FloatNode || lk == NK_SymbolNode ||
+                                    lk == NK_NilNode || lk == NK_TrueNode || lk == NK_FalseNode);
+      if (!attr && !lit && (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
           nt_ref(nt, last, "arguments") >= 0 || nt_ref(nt, last, "block") >= 0 ||
           !visibility_of_name(nt_str(nt, last, "name")) || visibility_of_name(nt_str(nt, last, "name")) == BVIS_MODULE_FUNCTION))
         continue;
       /* (the value in its place: a bare visibility word's nil, an attribute
          word's names of the methods it defines) */
-      int nil = attr ? cvb_attr_names_node(nt, last, call) : fwd_new_node_like(nt, call, "NilNode");
+      int nil = attr ? cvb_attr_names_node(nt, last, call) : lit ? nt_clone_subtree(nt, last)
+                                                              : fwd_new_node_like(nt, call, "NilNode");
       if (nil < 0) continue;
       grown = 1;
       nt_replace_child(nt, par, call, nil);

@@ -4741,6 +4741,8 @@ TyKind an_class_concrete(Compiler *c, int id, const char *name, TyKind t) {
        (cplan_target_binds), `def self.split(s, keys, values, present)` */
     if (!cplan_target_binds(c, id, targets[i])) continue;
     TyKind r = (TyKind)s->ret;
+    /* (one that yields answers what the call's block gives it, which its own type does not say) */
+    if (s->yields && r == TY_UNKNOWN) return an_class_concrete_ret(c, id, t, TY_POLY);
     if (r == j || ty_is_unknown_or_void(r)) continue;
     if (r == TY_NIL && an_ty_holds_nil(j)) continue;
     /* two Arrays meet in the boxed Array, which holds either: a String's

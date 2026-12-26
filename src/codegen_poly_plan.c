@@ -4871,6 +4871,21 @@ static void emit_poly_miss_raise(Compiler *c, int id, const char *name, const Po
   if (argc == 1) buf_puts(b, "sp_box_nil()");
   buf_puts(b, "})); break;");
 }
+/* The same raise, for the class-value switch's default of call id (emit_poly_cls_value_prearm): the receiver in
+   _t<tv>, the arguments in the temps atmp */
+void emit_poly_cls_miss_raise(Compiler *c, int id, const char *name, int argc, const int *argv, const int *atmp,
+                              const TyKind *atmp_ty, const unsigned char *atmp_h, int tv, Buf *b) {
+  PolyTemps T = {0};
+  T.argc = T.pos_argc = argc;
+  T.argv = argv;
+  T.atmp = atmp;
+  T.atmp_ty = atmp_ty;
+  T.atmp_h = atmp_h;
+  T.tv = tv;
+  T.id = id;
+  buf_puts(b, " default:");
+  emit_poly_miss_raise(c, id, name, &T, tv, b);
+}
 void emit_poly_defaults_n(Compiler *c, int id, int recv, const char *name, const PolySpecialsN *ps,
                           const PolyTemps *T, const PolyKw *kw, int splat_a, int is_aref, int is_aref2,
                           int is_fetch, int blk_tmp2, int is_setter_val, Buf *b) {

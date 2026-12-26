@@ -6275,14 +6275,34 @@ static int struct_iter_body(Compiler *c, int ci, const char *name) {
 }
 
 static int super_zsuper_args(Compiler *c, int at, Scope *s, const int *par, int strict);
+/* Has any method or alias of the program this name? */
+static int method_name_taken(const Compiler *c, const char *name) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].name && sp_streq(c->scopes[s].name, name)) return 1;
+  for (int k = 0; k < c->nclasses; k++)
+    for (int i = 0; i < c->classes[k].naliases; i++)
+      if (c->classes[k].alias_new[i] && sp_streq(c->classes[k].alias_new[i], name)) return 1;
+  return 0;
+}
 /* A super in Struct class ci's own each or each_pair, written as Struct's method. A bare one (or `super()`) that hands
    on the caller's block runs the iterator in place; one with a block of its own (or a `&` argument) calls it with that
-   block and its arguments, of which it takes none, under a name no program can write. */
+   block and its arguments, of which it takes none, under a name of its own. */
 static void struct_iter_super_rewrite(Compiler *c, int ci, const char *name) {
   NodeTable *nt = (NodeTable *)c->nt;
   int mi = call_target(c, -1, ci, name, CT_OWN, NULL);
   if (mi < 0 || mi >= c->nscopes || c->scopes[mi].def_node < 0 || c->scopes[mi].body < 0) return;
-  const char *own = sp_streq(name, "each_pair") ? "__struct each_pair" : "__struct each";
+  /* (one the program writes in an included module or a class above is what the super reaches) */
+  if (comp_prep_chain_target(c, ci, name)) return;
+  for (int a = c->classes[ci].parent, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) {
+    int pm = call_target(c, -1, a, name, CT_OWN, NULL);
+    if (pm < 0) continue;
+    int dn = pm < c->nscopes ? c->scopes[pm].def_node : -1;
+    if (dn >= 0 && nt_str(nt, dn, "synth")) break;
+    return;
+  }
+  char own[64];   /* (define_method and alias_method can write any name: one the program has not) */
+  snprintf(own, sizeof own, "__struct %s", name);
+  for (int i = 1; method_name_taken(c, own); i++) snprintf(own, sizeof own, "__struct %s %d", name, i);
   int nids = 0, root = c->scopes[mi].body, made = 0;
   int *ids = nt_subtree_ids(nt, &root, 1, &nids);
   for (int q = 0; q < nids; q++) {
@@ -6450,10 +6470,12 @@ static void synth_struct_each(Compiler *c) {
   for (int ci = 0; ci < ncls0; ci++) {
     ClassInfo *cls = &c->classes[ci];
     /* Data is not Enumerable: each/each_pair/each_with_index are Struct's */
-    if (!cls->is_struct || cls->is_data || cls->nmembers == 0) continue;
-    refuse_struct_each_super_below_written(c, ci);
+    if (!cls->is_struct || cls->is_data) continue;
+    if (cls->nmembers > 0) refuse_struct_each_super_below_written(c, ci);
     struct_iter_super_rewrite(c, ci, "each");
     struct_iter_super_rewrite(c, ci, "each_pair");
+    cls = &c->classes[ci];
+    if (cls->nmembers == 0) continue;
     int own_each = struct_iter_written(c, ci, "each");
     /* (a written each has Struct's each_pair beside it; one that yields other than the members no each_with_index
        made here) */
@@ -6487,7 +6509,8 @@ static void synth_struct_each(Compiler *c) {
     walk_scope(c, body, c->nscopes - 1, ci);
     }
     /* def each_pair; yield :m1, @m1; ...; self; end */
-    if (!struct_iter_written(c, ci, "each_pair") && !struct_has_member(cls, "each_pair")) {
+    if (!struct_iter_written(c, ci, "each_pair") && !struct_has_member(cls, "each_pair") &&
+        !call_attr_target(c, -1, ci, "each_pair", CT_ATTR, NULL)) {
       int *pst = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), pn = 0;
       for (int j = 0; j < cls->nmembers; j++) {
         int sy = ast_sym(nt, cls->ivars[j] + 1);
@@ -6535,7 +6558,8 @@ static void synth_struct_each(Compiler *c) {
     /* def each_with_index; yield @m1, 0; yield @m2, 1; ...; self; end
        (returns the receiver, unlike the __enum_to_a redirect which would
        return the flat member array). The index is a literal per member. */
-    if (!struct_iter_written(c, ci, "each_with_index") && !struct_each_hand_written(c, ci) && !struct_has_member(cls, "each_with_index")) {
+    if (!struct_iter_written(c, ci, "each_with_index") && !struct_each_hand_written(c, ci) &&
+        !struct_has_member(cls, "each_with_index") && !call_attr_target(c, -1, ci, "each_with_index", CT_ATTR, NULL)) {
       int *wst = sp_xmalloc(sizeof(int) * (size_t)(cls->nmembers + 1)), wn = 0;
       for (int j = 0; j < cls->nmembers; j++) {
         int ivr = ast_ivar_read(nt, cls->ivars[j]);
@@ -17196,9 +17220,10 @@ static int demr_rewrite_struct_iter(Compiler *c, NodeTable *nt, int id, const ch
      answers through its own methods */
   int okc = pcid >= 0 && pcid < c->nclasses;
   if (!okc || !c->classes[pcid].is_struct || c->classes[pcid].is_data) return 0;
-  int smi = call_target(c, id, pcid, nm, 0, NULL);
+  MethodLookup sml = { .def_class = -1 };
+  int smi = call_target(c, id, pcid, nm, 0, &sml);
   int cmi = wix ? call_target(c, id, pcid, "to_a", CT_METHODS, NULL) : -1;
-  int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || cmi >= 0 ||
+  int own = (smi >= 0 && !scope_is_struct_synth(c, smi)) || sml.kind == ML_ATTR || cmi >= 0 ||
             struct_has_member(&c->classes[pcid], nm);
   if (!own && an_interpose_recv_call(c, id, wix ? "to_a" : "to_h", -1) >= 0) {
     if (!wix) nt_node_set_str(nt, id, "name", "each");

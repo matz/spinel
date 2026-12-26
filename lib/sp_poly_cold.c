@@ -6162,6 +6162,7 @@ sp_RbVal sp_poly_arr_get_aon_cold(sp_RbVal a, sp_int i) { a = sp_arr_res(a);
   return sp_poly_each_elem(a, k2);
 }
 
+static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key);   /* defined below */
 sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming
      the index, where the read answered nil (here, out of the hot path, as the
@@ -6280,6 +6281,7 @@ sp_RbVal sp_poly_arr_get_hash_cold(sp_RbVal a, sp_int i) {
   /* nil, a Float and a boolean have no `[]` at all; only the Integer and
      String arms above are scalar receivers with one (#4485) */
   sp_poly_index_chk(a);
+  sp_poly_obj_aref_chk(a, sp_box_int(i));
   return sp_poly_arr_get(a, i);
 }
 
@@ -9449,10 +9451,11 @@ sp_SymPolyHash *sp_md_deconstruct_keys(sp_MatchData *m, sp_RbVal keys) { keys = 
 
 /* `o[k]` on a boxed program object whose class has no `[]` (the call
    takes this helper only when no program class defines one) and that is
-   no Struct, whose members the read answers: CRuby's
+   no Struct, whose members the read answers, and on an IO: CRuby's
    NoMethodError, where the read answered nil. */
-static void sp_poly_obj_aref_chk(sp_RbVal v) {
-  if (sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) sp_raise_poly_nomethod("[]", v);
+static void sp_poly_obj_aref_chk(sp_RbVal v, sp_RbVal key) {
+  if ((sp_poly_is_user_obj(v) && sp_poly_struct_size(v) < 0) || (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO))
+    sp_raise_nomethod(sp_nomethod_msg_args("[]", v, 1, &key));
 }
 sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
   /* a bare Object.new or BasicObject.new has no #[]: the NoMethodError naming the key */
@@ -9496,7 +9499,7 @@ sp_RbVal sp_poly_get_sym(sp_RbVal v, sp_sym key) { v = sp_arr_res(v);
        (sp_poly_set_sym): the read answered nil. */
     sp_raise_cls("TypeError", SPL("no implicit conversion of Symbol into Integer"));
   }
-  sp_poly_obj_aref_chk(v);
+  sp_poly_obj_aref_chk(v, sp_box_sym(key));
   return sp_box_nil();
 }
 
@@ -9652,7 +9655,7 @@ sp_RbVal sp_poly_get_str(sp_RbVal v, const char *key) { v = sp_arr_res(v);
   /* nor is a String an Array's index (sp_poly_set_str) */
   if (sp_poly_is_array_kind(v.cls_id))
     sp_raise_cls("TypeError", SPL("no implicit conversion of String into Integer"));
-  sp_poly_obj_aref_chk(v);
+  sp_poly_obj_aref_chk(v, sp_box_str_new(key));
   return sp_box_nil();
 }
 
@@ -18983,6 +18986,13 @@ sp_RbVal sp_poly_iter_subject(sp_RbVal v) {
 }
 
 void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
+  /* each_pair, each_key and each_value: an Array, a Range and an Enumerator have none, nor a program object but a
+     Struct's each_pair (one its class defines is dispatched before this) */
+  int pair = strcmp(m, "each_pair") == 0;
+  if ((pair || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0) && v.tag == SP_TAG_OBJ &&
+      (sp_poly_is_array_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) || v.cls_id == SP_BUILTIN_ENUMERATOR ||
+       (sp_poly_is_user_obj(v) && !(pair && sp_poly_struct_size(v) >= 0))))
+    sp_raise_poly_nomethod(m, v);
   /* a Float range cannot be enumerated (from Float, or from NilClass when it
      is beginless), and neither can a beginless Integer one: CRuby's
      TypeError, where the walk below started at the stored extreme */
@@ -19008,10 +19018,6 @@ void sp_poly_iter_check(sp_RbVal v, const char *m) { v = sp_arr_res(v);
   if (v.tag == SP_TAG_OBJ && v.v.p && (sp_poly_is_hash_kind(v.cls_id) || sp_poly_is_range_kind(v.cls_id) ||
                                        v.cls_id == SP_BUILTIN_ENUMERATOR) &&
       strcmp(m, "index") == 0)
-    sp_raise_poly_nomethod(m, v);
-  /* an Array has no each_pair, each_key or each_value either */
-  if (v.tag == SP_TAG_OBJ && sp_poly_is_array_kind(v.cls_id) &&
-      (strcmp(m, "each_pair") == 0 || strcmp(m, "each_key") == 0 || strcmp(m, "each_value") == 0))
     sp_raise_poly_nomethod(m, v);
   if (v.tag == SP_TAG_OBJ &&
       (v.cls_id >= 0 || sp_poly_is_array_kind(v.cls_id) ||

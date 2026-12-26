@@ -62843,7 +62843,8 @@ static int desugar_ewi_block_answer(Compiler *c) {
                nt_kind(nt, st[at + 2]) == NK_NilNode;
     if (!push && (n != at + 2 || nt_kind(nt, st[at]) != NK_YieldNode)) continue;
     Scope *sc = comp_scope_of(c, id);
-    if (!sc || !sc->name || strncmp(sc->name, "__enum_each_with_index__", 24) != 0 || sc->nparams < 1) continue;
+    const char *of = sc ? bw_enum_copy_of(c, sc->idx) : NULL;   /* (one the program defines itself keeps its body) */
+    if (!of || !sp_streq(of, "each_with_index")) continue;
     LocalVar *p = scope_local(sc, sc->pnames[0]);
     if (!p || !(ty_is_object(p->type) || (!push && p->type == TY_POLY && prog_defines_method_named(nt, "each")))) continue;
     if (push) {

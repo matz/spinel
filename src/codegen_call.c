@@ -22209,7 +22209,22 @@ static int emit_vis_refusal_x(Compiler *c, int id, Buf *b, int guard, int vis_ov
              anon_class_text(c, vcid, NULL, head, b)) buf_puts(b, ")");
     /* an object whose class has an instantiated subclass is named by its
        own class, the receiver staged above (sp_nomethod_recv_desc) */
-    else if (!at_main && !for_nil && vrecv >= 0 && vis_recv_class_varies(c, vcid)) {
+    else if (!at_main && !for_nil && vis_recv_class_varies(c, vcid)) {
+      /* (a subclass that has undefined the method by then has none to refuse) */
+      int nd = 0;
+      const int *ds = comp_descendants(c, vcid, &nd);
+      Buf gone; memset(&gone, 0, sizeof gone);
+      for (int i = 0; i < nd && ds; i++)
+        if (ds[i] != vcid && c->classes[ds[i]].instantiated && !c->classes[ds[i]].is_native_class) {
+          int n = 0, sure = cplan_undef_before(c, id, ds[i], vnm);
+          const LocalVar *g = sure ? NULL : cplan_undef_cell_var(c, ds[i], vcid, vnm, &n);
+          if (!sure && !g) continue;
+          buf_printf(&gone, "%s(sp_pending_exc_recv.cls_id == %d", gone.len ? " || " : "", ds[i]);
+          if (g) { buf_puts(&gone, " && "); emit_vis_cell_eq(c, g, n, &gone); }
+          buf_puts(&gone, ")");
+        }
+      if (gone.len) buf_printf(b, "(%s) ? sp_nomethod_msg(\"%s\", sp_pending_exc_recv) : ", gone.p, vnm);
+      free(gone.p);
       /* (the name is the format's argument, not its text: a `%` in it,
          `private def %`, is no conversion) */
       buf_printf(b, "sp_sprintf(\"%s method '%%s' called for %%s\", ", vis == SP_VIS_PRIVATE ? "private" : "protected");

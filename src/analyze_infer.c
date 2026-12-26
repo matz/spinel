@@ -5669,7 +5669,9 @@ TyKind an_user_call(Compiler *c, int id, int mi, int via, int owner_ci) {
    non-Boolean), and records the method that supplied it. */
 static TyKind an_user_operator_ret(Compiler *c, int id, int mi, int ci) {
   an_user_call_record(c, id, mi, UC_INST, ci);
-  return (TyKind)c->scopes[mi].ret;
+  /* (a subclass's own operator, or the method_missing that takes one it undefines, may answer another type) */
+  TyKind r = (TyKind)c->scopes[mi].ret;
+  return sp_streq(nt_str(c->nt, id, "name"), "==") ? dispatch_ret_over(c, ci, "==", 0, mi, r, id) : r;   /* (`!` and `!=` run ci's) */
 }
 
 /* A block's break widens the answer without changing the call's target.

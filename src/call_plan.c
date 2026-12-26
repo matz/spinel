@@ -9703,9 +9703,10 @@ static int ct_version_at(Compiler *c, int id, int cls, const char *name, unsigne
       none |= (late && (!ds[k] || ds[k]->kind == LR_UNDEF || ds[k]->kind == LR_REMOVE)) || (removed && !ds[k]);
       met |= ds[k] && ds[k]->kind != LR_UNDEF && ds[k]->kind != LR_REMOVE;
     }
-    /* (a class method undef'd or removed at load, in a window whose one version is none: the body runs once it has
-       taken effect, as a call at the top does) */
-    if (sg && n == 1 && !ds[0] && !late && !m.w.never && class_chain_has_cm_rm_undef(c, rcls)) none = 1;
+    /* (a class method undef'd or removed at load, or an instance method a class undefines, in a window whose one version
+       is none: the body runs once it has taken effect, as a call at the top does) */
+    if (n == 1 && !ds[0] && !late && !m.w.never &&
+        (sg ? class_chain_has_cm_rm_undef(c, rcls) : elab_name_has_undef(c, name) && cplan_chain_undef(c, rcls, name))) none = 1;
     /* (a method body's version may not be made yet; nor one the window opens
        on behind a part the record cannot place, elab_span_may_lack) */
     if (n == ELAB_SPAN_ANY) {
@@ -36306,6 +36307,21 @@ int cplan_top_def_live(Compiler *c, int call, const char *name, CplanTopLive *ou
   }
   out->cell = g;
   return 1;
+}
+/* See call_plan.h. */
+const LocalVar *cplan_undef_cell_var(Compiler *c, int cls, int above, const char *name, int *n) {
+  for (int k = cls, d = 0; k >= 0 && k != above && d <= c->nclasses; k = c->classes[k].parent, d++) {
+    ElabVersion vs[VER_MAX_ARMS];
+    int nv = elab_history_versions(c, k, 0, name, vs, VER_MAX_ARMS);
+    if (!nv) continue;
+    if (nv != 1 || vs[0].cell < 0 || vs[0].v->kind != LR_UNDEF) return NULL;
+    char cell[32];
+    ver_cell_name(vs[0].cell, cell);
+    const LocalVar *g = comp_gvar(c, cell + 1);
+    *n = vs[0].n;
+    return g && !cplan_cell_dropped(c, g) ? g : NULL;
+  }
+  return NULL;
 }
 /* Are the arguments of visibility word wn names written as literals (Symbols, Strings, an Array of them), which
    run nothing as they are read? */

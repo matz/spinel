@@ -24871,23 +24871,6 @@ int block_of_body(Compiler *c, int body) {
   return body >= 0 && body < c->blk_body_map_n ? c->blk_body_map[body] : -1;
 }
 
-/* How many statements open block body `body` by rebinding a parameter the
-   body assigns: desugar_reassigned_block_params turns `|x|` into `|P_<slot of x>|`
-   and prepends `x = P_<slot of x>`, marked `bp_rebind`. A destructured
-   parameter starts with a synthetic `destr_splice` assignment, and a block
-   whose parameters a builtin's values bind by a prologue (bs_prepend) with
-   its `bs_prologue` statements. They set up the iteration,
-   like the parameter binding itself, so a `redo` re-runs the body after
-   them: before them, it put the parameter back to the yielded value and lost
-   the body's write. */
-int block_param_rebind_len(const NodeTable *nt, int body) {
-  int n = 0; const int *st = body >= 0 ? nt_arr(nt, body, "body", &n) : NULL;
-  int k = 0;
-  while (k < n && (nt_int(nt, st[k], "bp_rebind", 0) || nt_int(nt, st[k], "destr_splice", 0) ||
-                   nt_int(nt, st[k], "bs_prologue", 0))) k++;
-  return k;
-}
-
 static int emit_body_stmt(Compiler *c, int st, Buf *b, int indent, int tail);
 /* The run hc_joint_run found, behind its joint guard: each index into a
    temp, in order (an index after the first through emit_int_index_late,
@@ -24999,7 +24982,7 @@ void emit_stmts(Compiler *c, int id, Buf *b, int indent) {
   if (ty_k == NK_StatementsNode) {
     int n = 0;
     const int *body = nt_arr(nt, id, "body", &n);
-    int head = redo_lbl ? block_param_rebind_len(nt, id) : 0;
+    int head = redo_lbl ? cplan_block_param_rebind_len(nt, id) : 0;
     for (int k = 0; k < n; k++) {
       if (redo_lbl && k == head) { emit_indent(b, indent); buf_printf(b, "_redo_%d: ;\n", redo_lbl); }
       g_cg.fn.stmt_cur = body[k]; g_cg.fn.stmt_prev = k ? body[k - 1] : -1;

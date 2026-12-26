@@ -16229,6 +16229,11 @@ sp_StrIntHash *sp_StrIntHash_from_poly_hash(sp_PolyPolyHash *src) {
     if (!key || v.tag != SP_TAG_INT) { sp_raise_cls("TypeError", "wrong Hash entry type for the parameter"); return h; }
     sp_StrIntHash_set(h, key, v.v.i);
   }
+  /* (its default comes along: nil is none) */
+  if (src && src->default_v.tag != SP_TAG_NIL) {
+    if (src->default_v.tag != SP_TAG_INT) { sp_raise_cls("TypeError", "wrong Hash default type for the parameter"); return h; }
+    h->default_v = src->default_v.v.i; h->default_nil = 0;
+  }
   return h;
 }
 
@@ -16243,6 +16248,12 @@ sp_StrStrHash *sp_StrStrHash_from_poly_hash(sp_PolyPolyHash *src) {
     if (!key || (v.tag != SP_TAG_NIL && !sp_rbval_is_string(v))) { sp_raise_cls("TypeError", "wrong Hash entry type for the parameter"); return h; }
     sp_StrStrHash_set_e(h, key, sp_poly_elem_e(v));
   }
+  if (src && src->default_v.tag != SP_TAG_NIL) {
+    if (!sp_rbval_is_string(src->default_v)) { sp_raise_cls("TypeError", "wrong Hash default type for the parameter"); return h; }
+    sp_strelem d = sp_poly_elem_e(src->default_v);
+    sp_gc_wb((void *)h);
+    h->default_v = d;
+  }
   return h;
 }
 
@@ -16255,6 +16266,11 @@ sp_IntIntHash *sp_IntIntHash_from_poly_hash(sp_PolyPolyHash *src) {
     if (k.tag != SP_TAG_INT || v.tag != SP_TAG_INT) { sp_raise_cls("TypeError", "wrong Hash entry type for the parameter"); return h; }
     sp_IntIntHash_set(h, k.v.i, v.v.i);
   }
+  /* (its default comes along: nil is none) */
+  if (src && src->default_v.tag != SP_TAG_NIL) {
+    if (src->default_v.tag != SP_TAG_INT) { sp_raise_cls("TypeError", "wrong Hash default type for the parameter"); return h; }
+    h->default_v = src->default_v.v.i; h->default_nil = 0;
+  }
   return h;
 }
 
@@ -16265,6 +16281,12 @@ sp_IntStrHash *sp_IntStrHash_from_poly_hash(sp_PolyPolyHash *src) {
     sp_RbVal k = src->keys[src->order[i]], v = sp_PolyPolyHash_get(src, k);
     if (k.tag != SP_TAG_INT || (v.tag != SP_TAG_NIL && !sp_rbval_is_string(v))) { sp_raise_cls("TypeError", "wrong Hash entry type for the parameter"); return h; }
     sp_IntStrHash_set_e(h, k.v.i, sp_poly_elem_e(v));
+  }
+  if (src && src->default_v.tag != SP_TAG_NIL) {
+    if (!sp_rbval_is_string(src->default_v)) { sp_raise_cls("TypeError", "wrong Hash default type for the parameter"); return h; }
+    sp_strelem d = sp_poly_elem_e(src->default_v);
+    sp_gc_wb((void *)h);
+    h->default_v = d;
   }
   return h;
 }

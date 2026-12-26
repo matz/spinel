@@ -1901,8 +1901,11 @@ static sp_int sp_File_write_len(sp_File *f, const char *s, size_t n) {SP_GC_ROOT
   if (SP_UNLIKELY(put < n)) sp_io_write_stopped(f);
   return (sp_int)put;
 }
-/* Kernel#warn's line on $stderr's handle: the same write as IO#write */
+/* Kernel#warn's line on $stderr's handle: the same write as IO#write, whose
+   IOError a closed or read-only stream gives. CRuby writes to the process's
+   own stderr with stdio, whether or not STDERR is closed. */
 void sp_File_write_bytes(sp_File *f, const char *s, size_t n) {SP_GC_ROOT(f);SP_GC_ROOT_STR(s);
+  if (n && f != sp_io_stderr()) sp_io_check_writable(f);
   sp_File_write_len(f, s, n);
 }
 

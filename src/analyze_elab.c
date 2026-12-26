@@ -4991,8 +4991,8 @@ static void lr_reopens_take(Compiler *c) {
         if (in_prog) {
           nm = builtin_explicit_mixin_name(nt, n, NULL);
           if (!nm && !nt_int(nt, par[p], "load_deferred", 0) && toplevel_include_object_eligible(c, n)) nm = "Object";
-        } else if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode &&
-                   par[p] >= 0 && nt_kind(nt, par[p]) == NK_DefNode) {
+        } else if (p >= 0 && nt_kind(nt, p) == NK_StatementsNode && par[p] >= 0 &&
+                   (nt_kind(nt, par[p]) == NK_DefNode || nt_is_class_or_mod_kind(nt_kind(nt, par[p])))) {
           nm = method_body_builtin_sclass_mixin(nt, n);
         }
       }
@@ -12138,12 +12138,15 @@ static void lr_body_extends(Compiler *c, LrBodyModIdx *ix) {
 
 /* Method-body `::Process.singleton_class.prepend(M)` (and Kernel/Math/GC/
    Signal/Warning): recorded unconditionally on the builtin module's singleton
-   side so register_extends installs it even when nb == 0. */
+   side so register_extends installs it even when nb == 0. The same statement
+   in a class or module body (`module M; ::Warning.singleton_class.prepend W;
+   end`), which runs once as the body does, is recorded the same way. */
 static void lr_body_builtin_sclass_mixins(Compiler *c) {
   const NodeTable *nt = c->nt;
   LoadRecord *r = c->lrec;
   for (int def_id = 0; def_id < r->n; def_id++) {
-    if (nt_kind(nt, def_id) != NK_DefNode) continue;
+    NodeKind dk = nt_kind(nt, def_id);
+    if (dk != NK_DefNode && !nt_is_class_or_mod_kind(dk)) continue;
     int body = nt_ref(nt, def_id, "body"), bn = 0;
     const int *bb = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
     if (!bb || !bn) continue;

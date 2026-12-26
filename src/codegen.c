@@ -32625,6 +32625,9 @@ static void emit_class_machinery(const NodeTable *nt, Compiler *c, Buf *b, char 
            is_a? reads (class_isa_user) */
         for (int mi = 0; mi < c->nclasses; mi++) {
           if (mi == i || !comp_class_is_module(c, &c->classes[mi]) || !class_isa_user(c, i, mi)) continue;
+          /* (one a mixin with an ancestry cell may bring is the run's answer, sp_user_exc_mod_match: listed here,
+             an include that did not run answered yes) */
+          if (module_has_guarded_mixin(c, mi)) continue;
           const char *mn = class_ruby_name(c, mi);
           if (!mn) mn = c->classes[mi].name;
           if (mn) buf_printf(b, "\"%s\", ", mn);

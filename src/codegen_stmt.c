@@ -15708,7 +15708,9 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
            qualified-name map above may keep a buffer of its own) */
         buf_printf(b, "(strcmp(_rcls_%d, \"%s\") == 0", rc, ename ? ename : "");
         if (uci >= 0) {
-          for (int k = 0; k < c->nclasses; k++) {
+          /* (a module a mixin with an ancestry cell may bring: the run's answer alone, below, as is_a? asks it) */
+          int guarded = module_has_guarded_mixin(c, uci);
+          for (int k = 0; !guarded && k < c->nclasses; k++) {
             if (!class_is_exc_subclass(c, k)) continue;
             /* directly or through a module it includes
                (`module Deep; include M; end`), as is_a? reads it */
@@ -15717,7 +15719,7 @@ static void emit_rescue(Compiler *c, int id, Buf *b, int indent, int fr, const c
             buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
                        rc, kq ? kq : c->classes[k].name);
           }
-          if (module_has_guarded_mixin(c, uci)) {
+          if (guarded) {
             const char *mq = class_ruby_name(c, uci);
             buf_printf(b, " || sp_exc_cls_matches(_rcls_%d, \"%s\")",
                        rc, mq ? mq : c->classes[uci].name);

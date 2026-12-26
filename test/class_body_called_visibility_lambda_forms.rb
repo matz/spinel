@@ -1,7 +1,12 @@
 # A visibility word in a lambda or proc that a class body calls at once sets
 # the default for the defs after it: also with `[]`, `.yield` and `.()`, and
 # where the call's value is read and the literal ends in an Integer, Symbol,
-# nil, true or false after the word.
+# nil, true or false after the word. The program gives Proc a method of
+# another name, which leaves these calls to the literal.
+
+class Proc
+  def other_name = :other
+end
 
 class A
   lambda { private }[]
@@ -21,7 +26,7 @@ class D
   P = z
 end
 class E
-  y = [-> { private; :s }[]]
+  y = -> { private; :s }[]
   def e = 1
   public
   def e2 = 2
@@ -52,3 +57,12 @@ end
   p [m, (k.new.public_send(m) rescue $!.class)]
 end
 p D::P, E::Q
+
+# a statement that runs something before the call keeps its order
+class L
+  x = [puts("l1"), -> { puts "l2"; private; 5 }.call]
+  def l = 1
+  @n = 0
+  y = [@n += 1, -> { @n *= 10; private; 5 }.call]
+  p @n
+end

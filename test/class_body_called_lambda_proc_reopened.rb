@@ -20,3 +20,4 @@ class A
 end
 o = A.new
 p [o.a, o.b, o.c, o.d]
+

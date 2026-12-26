@@ -12096,6 +12096,18 @@ static int bam_through_locals(Compiler *c, int n, int *via_local) {
   }
   return n;
 }
+/* The class of the method object recv answers, Method or, where it is written as one, UnboundMethod, if it has a method
+   sym; else NULL */
+static const char *bam_method_value_class(Compiler *c, int recv, const char *sym) {
+  int via = 0, n = bam_through_locals(c, recv, &via);
+  const char *nm = n >= 0 && nt_kind(c->nt, n) == NK_CallNode ? nt_str(c->nt, n, "name") : NULL;
+  const char *cls = nm && (sp_streq(nm, "unbind") || sp_streq(nm, "instance_method")) ? "UnboundMethod" : "Method";
+  /* (the emitter's, of a Method it can name, which the wrapper's receiver may not be) */
+  static const char *const named[] = { "bind", "bind_call", "owner", "parameters", "source_location", "super_method",
+                                       "original_name", NULL };
+  if (str_in(sym, named)) return NULL;
+  return builtin_super_owner(cls, sym, 0) ? cls : NULL;
+}
 /* `v.method(:initialize).unbind.bind(obj)`, `K.instance_method(:initialize).bind(obj)` and their
    bind_call(obj, args), a private builtin method (builtin_private_method), the UnboundMethod perhaps held
    in a local: the Method bound is the one obj's own capture makes, `(v; obj.method(:initialize))`, where
@@ -12663,9 +12675,10 @@ static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan
         p->sub_bcls = builtin_class_at(i)->name;
         break;
       }
+    /* (a module the class includes answers ahead of Object: Comparable#==) */
+    if (!p->sub_bcls) p->sub_bcls = bam_object_mixin(c, id, ocid, p->sym);
     if (!p->sub_bcls && builtin_object_method_known(p->sym) && cplan_root_method(c, id, "Object", p->sym, NULL) < 0)
       p->sub_bcls = "Object";
-    if (!p->sub_bcls) p->sub_bcls = bam_object_mixin(c, id, ocid, p->sym);
     if (!p->sub_bcls) {
       const char *rn = comp_resolve_alias(c, ocid, p->sym);
       if (rn && !sp_streq(rn, p->sym) && builtin_object_method_known(rn) &&
@@ -12866,6 +12879,9 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
     p->have_arity = 1;
   }
   if (rt == TY_NIL && p->sub_bcls) p->owner_name = "NilClass";
+  if (rt == TY_METHOD) p->owner_name = builtin_super_owner(bcls, sym, 0);
+  /* (Comparable's == of a class that includes it, bam_object_mixin, not BasicObject's) */
+  if (ty_is_object(rt) && !bsm && p->sub_bcls && sp_streq(p->sub_bcls, "Comparable")) p->owner_name = p->sub_bcls;
   if (rt == TY_BOOL && p->reopen_def && !p->owner_name)
     p->owner_name = c->classes[c->scopes[p->reopen_scope].class_id].name;
   /* (a guarded include's copy is its module's) */
@@ -12900,6 +12916,14 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
   if (!p->have_arity && is_gated_exception_accessor(sym) && (rt == TY_EXCEPTION || rt == TY_POLY || rt == TY_UNKNOWN)) {
     p->sym_arity = 0;
     p->have_arity = 1;
+  }
+  /* (an accessor's, where every method of the name on a boxed value is one) */
+  if (!p->have_arity && (rt == TY_POLY || rt == TY_EXCEPTION) && !an_user_defines_method(c, sym)) {
+    const char *wb = setter_base(sym);
+    if (wb ? comp_name_writer_any(c, wb) : comp_name_reader_any(c, sym) && !builtin_method_known_any(sym)) {
+      p->sym_arity = wb != NULL;
+      p->have_arity = 1;
+    }
   }
   if (!p->have_arity) {
     int mn = -1, mx = -1;
@@ -12966,8 +12990,11 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     else { nfwd = BAM_VARIADIC; p->sites_kw = 1; }
   }
   if (p->aset) nfwd = p->sites == 2 || p->sites == 3 ? p->sites : p->slice_recv && p->sites == BAM_VARIADIC ? BAM_VARIADIC : 2;
-  /* (a Proc's call, [], yield and === hand the Proc whatever they are given: a fixed count's sites check none) */
-  if (p->rt == TY_PROC) { p->binop = 0; nfwd = BAM_VARIADIC; p->sym_arity = -1; p->have_arity = 1; p->owner_name = "Proc"; }
+  /* (a Proc's call, [], yield and ===, and a Method's, hand the Proc whatever they are given: a fixed count's sites check none) */
+  if (p->rt == TY_PROC || (p->rt == TY_METHOD && is_proc_invoke(sym))) {
+    p->binop = 0; nfwd = BAM_VARIADIC; p->sym_arity = -1; p->have_arity = 1;
+    if (p->rt == TY_PROC) p->owner_name = "Proc";
+  }
   if (nfwd > 8 || p->sites_kw) nfwd = BAM_VARIADIC;
   if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
   if (reader_id) nfwd = p->sites_kw = 0;
@@ -13160,8 +13187,8 @@ static int bam_widen_stored_array(Compiler *c, const char *sym, int r, TyKind rt
 }
 /* Is the Method of capture id, on a container of type rt, unbound and bound again to a value of another type
    (`[1].method(:first).unbind.bind(["a"])`)? A wrapper that takes its receiver as rt read such a value's storage as
-   its own; it takes the receiver boxed instead. */
-static int bam_bound_to_other(Compiler *c, int id, TyKind rt) {
+   its own; it takes the receiver boxed instead. With `any`, bound again to a value of any type. */
+static int bam_bound_to_other(Compiler *c, int id, TyKind rt, int any) {
   const NodeTable *nt = c->nt;
   static const char *const users[] = { "bind", "bind_call" };
   if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_ENUMERATOR) return 0;
@@ -13169,7 +13196,7 @@ static int bam_bound_to_other(Compiler *c, int id, TyKind rt) {
     for (int bc = an_calls_named_first(c, users[u]); bc >= 0; bc = an_calls_named_next(bc)) {
       if (nt_kind(nt, bc) != NK_CallNode) continue;
       int an = 0; const int *av = nt_call_args(nt, bc, &an);
-      if (an >= 1 && infer_type(c, av[0]) != rt && bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, 1)) return 1;
+      if (an >= 1 && (any || infer_type(c, av[0]) != rt) && bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, 1)) return 1;
     }
   return 0;
 }
@@ -13254,7 +13281,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     else if (p.rt == TY_CLASS && !imcap && !bam_cmethod_named(c, p.sym) && (p.root_owner = bam_root_owner(c, id, "Class", p.sym)))
       p.rt = TY_POLY;
     else if ((ty_is_nil_void_or_unknown(p.rt) && p.rt != TY_NIL) ||
-               p.rt == TY_CLASS || p.rt == TY_METHOD || (p.rt == TY_PROC && !is_proc_invoke(p.sym)) || p.rt == TY_ENV) {
+               p.rt == TY_CLASS || (p.rt == TY_PROC && !is_proc_invoke(p.sym)) || p.rt == TY_ENV ||
+               (p.rt == TY_METHOD && !(p.sub_bcls = bam_method_value_class(c, recv, p.sym)))) {
       continue;
     }
     p.int_nil = p.rt == TY_INT && !imcap && nt_kind(nt, recv) != NK_SelfNode && ts_arg_may_nil(c, recv);
@@ -13265,11 +13293,12 @@ static int desugar_builtin_method_obj(Compiler *c) {
                   p.rt == TY_FLOAT_RANGE || p.rt == TY_COMPLEX || p.rt == TY_RATIONAL || p.rt == TY_NIL ||
                   (g_promote_mode && (p.rt == TY_INT || p.rt == TY_BIGINT)) ||
                   (p.rt == TY_EXCEPTION && is_gated_exception_accessor(p.sym)) ||
-                  (!imcap && !bsm && bam_bound_to_other(c, id, p.rt));
+                  (!imcap && !bsm && bam_bound_to_other(c, id, p.rt, 0));
     int split = bam_split_poly_versions(c, id, recv, p.sym, p.rt);
     if (split < 0) continue;
     if (split > 0) { changed = 1; continue; }
-    if ((p.rt == TY_INT_ARRAY || p.rt == TY_STR_ARRAY) && sp_streq(p.sym, "push")) continue;
+    /* (a typed Array's push is the emitter's adapter, which binds one receiver) */
+    if ((p.rt == TY_INT_ARRAY || p.rt == TY_STR_ARRAY) && sp_streq(p.sym, "push") && !bam_bound_to_other(c, id, p.rt, 1)) continue;
     int meta = bam_resolve_builtin_meta(c, id, recv, bsm, &p);
     if (meta <= 0) { if (meta < 0) changed = 1; continue; }
     char wname[48];

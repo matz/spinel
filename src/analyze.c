@@ -21459,7 +21459,9 @@ static void desugar_gem_find_files(Compiler *c) {
     for (int f = 1; f < nr; f++) {
       int root = nt_root(nt, f);
       const char *path = root >= 0 ? nt_str(nt, root, "file_path") : NULL;
-      if (!path || (root >= 0 && nt_int(nt, root, "node_bi", 0))) continue;
+      /* (not a builtins/ file, by the tier the parser gives the file: the files it leaves out of the loader's
+         require, SP_FILE_BUILTIN) */
+      if (!path || nt_file_tier(nt, f) == SP_LIB_BUILTIN) continue;
       /* (a feature of the file is its path past a directory of the load path: past some '/') */
       size_t fl = strlen(path);
       if (fl > 3 && !strcmp(path + fl - 3, ".rb")) fl -= 3;

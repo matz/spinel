@@ -7095,6 +7095,21 @@ static char *bam_names_split(const char *s, int *n) {
     if (*p == ' ') { *p = 0; (*n)++; }
   return v;
 }
+/* See call_plan.h. */
+int cplan_guarded_include_module(Compiler *c, int k, const char *sym) {
+  int nmx = 0, mod = -1;
+  if (k < 0 || k >= c->nclasses || !sym || !cplan_guarded_presence(c, k, sym, 0, NULL)) return -1;
+  const LrMixin *mx = elab_class_mixins(c, k, &nmx);
+  for (int i = 0; i < nmx; i++) {
+    int m = elab_mixin_may_not_run(&mx[i]) ? elab_mixin_module(c, &mx[i]) : -1;
+    if (m < 0 || m >= c->nclasses || !comp_class_is_module(c, &c->classes[m]) || call_target(c, -1, m, sym, CT_OWN, NULL) < 0)
+      continue;
+    /* (a prepend's of the name too: its copy is the one the class's entry calls first) */
+    if (mx[i].kind != LR_INCLUDE) return -1;
+    if (mod < 0) mod = m;
+  }
+  return mod;
+}
 /* (the version of sym the maker, node site, meets on the ancestors of
    builtin class cls up to own, or the whole chain where no class owns the
    builtin's method of the name (own NULL; a name only a reopening of an
@@ -7123,6 +7138,12 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
     /* (a builtin's entry no reopen wrote, def_node < 0, holds only the
        builtin's methods, which the record does not list: no def of the
        program's, as cu_name_absent reads such an entry) */
+    /* (a guarded include's copy in the class, `class String; include M if c`: the copy, whose capture asks the
+       include's cell) */
+    if (!none && !d && cplan_guarded_include_module(c, ks[i], sym) >= 0) {
+      int m = call_target(c, site, ks[i], sym, CT_OWN, NULL);
+      if (m >= 0) { r = m; break; }
+    }
     if (none || (!d && c->classes[ks[i]].is_builtin_const && c->classes[ks[i]].def_node < 0)) continue;
     int k = d && d->kind == LR_DEF ? c->node_cbody[d->node] : -1, in = 0;
     for (int j = i; j < nk && k >= 0; j++) in |= ks[j] == k;
@@ -16590,6 +16611,8 @@ int cplan_method_owner(Compiler *c, int mn, int mi, int unbound, int *sg, const 
   *bname = NULL;
   if (h >= 0) { *sg = *sg && !unbound; return h; }
   int rd = cplan_bam_reopen_target(c, mi);
+  /* (a guarded include's copy in a builtin, which the wrapper records as its module's) */
+  if (rd >= 0 && (h = bam_owner(c, mi, bname)) >= 0) { *sg = 0, *bname = NULL; return h; }
   if (rd >= 0) return cplan_method_owner(c, -1, rd, unbound, sg, bname);
   const Scope *m = &c->scopes[mi];
   *sg = 0;

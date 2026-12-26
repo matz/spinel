@@ -2361,14 +2361,40 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
   /* (cap: the capture that made the UnboundMethod, where recv names none, emit_bind_held) */
   int mn2 = cap >= 0 ? cap : method_recv_node(c, recv);
   if (t2 < 0) return 0;
+  /* (a guarded include's copy in a builtin, owned by its module: CRuby binds any value to it, which the copy's body,
+     made for the builtin's values, does not take) */
+  const char *gown = NULL;
+  int grd = cplan_bam_reopen_target(c, t2), goci = grd >= 0 ? bam_owner(c, t2, &gown) : -1;
   TyKind ot = repr_as_ty(c, argv[0]);
+  const char *gcls = builtin_class_of_type(ot);
+  int gmod = goci >= 0 && comp_class_is_module(c, &c->classes[goci]);
+  if (gmod && (!gcls || !sp_streq(gcls, c->classes[c->scopes[grd].class_id].name))) return 0;
+  /* (its capture, `(K.include?(M) || raise(NameError, ...); capture)` behind the unbind, runs its test first: the
+     bind reads only the method it names) */
+  static int guard_done;
+  int gsrc = recv;
+  for (const char *wn; gmod && nt_kind(nt, gsrc) == NK_CallNode && (wn = nt_str(nt, gsrc, "name")) &&
+       (is_object_copy(wn) || sp_streq(wn, "unbind")) && nt_ref(nt, gsrc, "receiver") >= 0; )
+    gsrc = nt_ref(nt, gsrc, "receiver");
+  int gb = gmod && !guard_done && nt_kind(nt, gsrc) == NK_ParenthesesNode ? nt_ref(nt, gsrc, "body") : -1, gn = 0;
+  const int *gst = gb >= 0 && nt_kind(nt, gb) == NK_StatementsNode ? nt_arr(nt, gb, "body", &gn) : NULL;
+  if (gn == 2) {
+    buf_puts(b, "({ (void)(");
+    emit_expr_for_effect(c, gst[0], b);
+    buf_puts(b, "); ");
+    guard_done = 1;
+    int r = emit_method_bind_target(c, x, b, t2, cap, source);
+    guard_done = 0;
+    buf_puts(b, "; })");
+    return r;
+  }
   /* A held visibility entry can bind more narrowly than the inherited
      function it calls. Test the saved owner after evaluating obj once,
      keeping the function's original self ABI. */
   int cls = bind_user_owner(c, t2);
   int saved_owner = cap >= 0 && source > 0 && cls >= 0 && !c->classes[cls].is_native_class &&
                     !cplan_rt_site(c, cls) && !method_call_param_shift(c, x->id, t2) && !bam_poly_wrapper(c, t2);
-  if (!saved_owner && !g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
+  if (!gmod && !saved_owner && !g_bind_owner_tested && bind_owner_mismatch(c, t2, argv[0], ot)) {
     /* obj of another class: CRuby's TypeError, at bind time, whether or
        not the Method is ever called. It was bound and called as one. */
     buf_puts(b, "({ (void)(");
@@ -2381,7 +2407,7 @@ static int emit_method_bind_target(Compiler *c, const BopCtx *x, Buf *b, int t2,
      of: bind tests it at run time, as CRuby's does on every object. A
      module's own binds anything, and an ownerless wrapper's is no class's
      test (bind_runtime_check_owner). */
-  const char *own = bind_runtime_check_owner(c, t2, argv[0], ot);
+  const char *own = gmod ? NULL : bind_runtime_check_owner(c, t2, argv[0], ot);
   /* (an obj proven by its node that a held bind_call reads from its boxed temp: unboxed after the test, as any) */
   if (!own && cap >= 0 && source > 0 && c->scopes[t2].class_id < 0 && rr0_boxed(c, argv[0]) && !bam_poly_wrapper(c, t2))
     own = bind_owner_name(c, t2);

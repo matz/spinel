@@ -12039,6 +12039,39 @@ static int bam_bool_def_unfit(Compiler *c, int recv, const char *sym, int rd) {
 }
 
 static int ts_arg_may_nil(Compiler *c, int a);
+/* The module of a guarded include's copy rd of sym in a builtin class (cplan_guarded_include_module); -1 where rd
+   is no such copy */
+static int bam_guarded_copy_module(Compiler *c, int rd, const char *sym) {
+  return cplan_guarded_include_module(c, c->scopes[rd].class_id, sym);
+}
+/* A capture id of sym on a builtin value whose class has it only from such a copy rd: CRuby's NameError where the
+   include has not run. The capture becomes `(K.include?(M) || raise(NameError, ...); capture)`, the capture made on
+   its next round as an ordinary one; 0 where rd is no such copy or the capture is that one */
+static int bam_guarded_copy_capture(Compiler *c, int id, int rd, const char *sym) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int k = c->scopes[rd].class_id, mod = nt_int(nt, id, "bam_guard_done", 0) ? -1 : bam_guarded_copy_module(c, rd, sym);
+  if (mod < 0) return 0;
+  const char *kn = class_ruby_name(c, k) ? class_ruby_name(c, k) : c->classes[k].name;
+  const char *mn = class_ruby_name(c, mod) ? class_ruby_name(c, mod) : c->classes[mod].name;
+  if (!kn || !mn) return 0;
+  int base = nt->count, fb = bo_shallow_copy(nt, id);
+  if (fb < 0) return 0;
+  nt_node_set_int(nt, fb, "bam_guard_done", 1);
+  char msg[256];
+  snprintf(msg, sizeof msg, "undefined method '%s' for class '%s'", sym, kn);
+  int ra[2] = { te_const(nt, "NameError"), nt_new_str_like(nt, -1, msg) };
+  int rargs = nt_new_node(nt, "ArgumentsNode");
+  nt_node_set_arr(nt, rargs, "arguments", ra, 2);
+  /* (`(K.include?(M) || raise(NameError, msg); capture)`: the Method's readers take the last statement) */
+  int test = nt_new_node(nt, "OrNode");
+  nt_node_set_ref(nt, test, "left", te_call(nt, te_class_test(nt, kn), "include?", te_args1(nt, te_class_test(nt, mn)), -1));
+  nt_node_set_ref(nt, test, "right", te_call(nt, -1, "raise", rargs, -1));
+  int body[2] = { test, fb };
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", ast_stmts(nt, body, 2));
+  comp_stamp_scope_from(c, base, id);
+  return 1;
+}
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   /* (a wrapper made in an earlier round takes its receiver as the type the receiver has now: a store through
@@ -12550,9 +12583,16 @@ static int desugar_builtin_method_obj(Compiler *c) {
         /* (a true-or-false receiver may be of either class: the def both of them meet) */
         int rd = cplan_builtin_reopen_def(c, id, rt != TY_BOOL ? bcls : bool_cls ? bool_cls : "TrueClass", sym, NULL);
         if (rt == TY_BOOL && !bool_cls && rd != cplan_builtin_reopen_def(c, id, "FalseClass", sym, NULL)) rd = -1;
-        if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) rd = -1;
+        if (rd >= 0 && nt_int(nt, id, "public_capture", 0) && !cplan_reopen_def_public(c, id, rd, sym)) {
+          /* (a guarded include's copy, which the class may not have there: public where its module's is) */
+          int gm = bam_guarded_copy_module(c, rd, sym);
+          if (gm < 0 || cplan_method_vis(c, id, gm, sym, 0, NULL) != SP_VIS_PUBLIC) rd = -1;
+        }
         if (rd >= 0 && rt == TY_BOOL && bam_bool_def_unfit(c, recv, sym, rd)) rd = -1;
         if (rd < 0 && !bpriv) continue;
+        /* (a guarded include's copy, `class String; include M if c`: the capture raises CRuby's NameError where the
+           include has not run, bam_guarded_copy_capture) */
+        if (rd >= 0 && bam_guarded_copy_capture(c, id, rd, sym)) { changed = 1; continue; }
         if (rd >= 0) {
           reopen_def = 1;
           reopen_scope = rd;
@@ -12579,6 +12619,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
       if (rt == TY_NIL && sub_bcls) owner_name = "NilClass";
       /* (a def the program gave TrueClass or FalseClass is that class's) */
       if (rt == TY_BOOL && reopen_def && !owner_name) owner_name = c->classes[c->scopes[reopen_scope].class_id].name;
+      /* (a guarded include's copy is its module's) */
+      if (reopen_def && owner_ci < 0) owner_ci = bam_guarded_copy_module(c, reopen_scope, sym);
       if (!owner_name && sub_bcls) owner_name = builtin_super_owner(bcls, sym, 0);
       /* (a private one, `Array.instance_method(:initialize)`: the class or module the private method facts
          name, and its arity) */

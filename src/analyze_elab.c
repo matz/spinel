@@ -5030,7 +5030,6 @@ static void lr_reopens_take(Compiler *c) {
    any value, to neither for the class side, whose class method a class
    value's arm answers by its cells (pres 3: cplan_class_value_presence). */
 enum { LR_REFL_TABLE, LR_REFL_MAKER, LR_REFL_CELL, LR_REFL_CAPT };
-static int lr_name_makes_code(const char *name);
 static int lr_may_bind(const char *name) {
   return is_method_bind_name(name) || is_send_family(name);
 }
@@ -7804,12 +7803,20 @@ static int lr_call_defines(Compiler *c, const char *nm, int direct, int depth, i
 /* Does a builtin method `name` hand back code to run later (a Proc, a
    Method, an Enumerator), whose call runs what no method of the name does?
    A Method made of such a name is asked as anything */
-static int lr_name_makes_code(const char *name) {
+int lr_name_makes_code(const char *name) {
   static const char *const makers[] = {
     "to_proc", "method", "public_method", "instance_method", "public_instance_method", "singleton_method",
     "curry", "proc", "lambda", "to_enum", "enum_for", "define_method", "define_singleton_method" };
   for (size_t i = 0; i < sizeof makers / sizeof *makers; i++) if (sp_streq(name, makers[i])) return 1;
   return is_send_family(name);
+}
+/* The literal names a send's name may be (sent_literal_names), or -1 where one of them hands back code
+   (lr_name_makes_code: `:m.send(f ? :x : :to_proc)` makes a Proc that runs m), asked as a name the
+   record cannot read */
+static int lr_sent_names(const NodeTable *nt, int v, const char **out, int cap) {
+  int n = sent_literal_names(nt, v, out, 0, cap);
+  for (int i = 0; i < n; i++) if (lr_name_makes_code(out[i])) return -1;
+  return n;
 }
 /* What may the Proc a `to_proc` of a value the record cannot read makes
    do when it is called? The value is code of the set already (a Proc, a
@@ -9080,6 +9087,14 @@ static int lr_call_node_defines(Compiler *c, int n, int direct, int depth) {
      its argument's method through the same dispatch, which reaches a
      program's method and no builtin definer) */
   if (!sent && nm && is_send_family(nm) && lr_send_runs_methods(c, n, av, an, used)) {
+    /* (...but one whose name is one of a few literals, `f ? :a : :b`, calls one of those: what each such call may) */
+    const char *ln[8];
+    int nl = used > 0 && used <= an ? lr_sent_names(nt, av[used - 1], ln, 8) : -1;
+    if (nl > 0) {
+      int lo = 0;
+      for (int i = 0; i < nl && lo != LR_OPAQUE_DEFINES; i++) lo = lr_most(lo, lr_call_defines(c, ln[i], direct, depth, 0));
+      return lo;
+    }
     if (c->lrec->watch_state) return LR_OPAQUE_DEFINES;
     int o = lr_any_proc_defines(c, direct, depth);
     return o == LR_OPAQUE_DEFINES ? o : lr_most(o, lr_held_code_defines(c, direct, depth));
@@ -14098,6 +14113,12 @@ static int lr_call_before(Compiler *c, const LrHist *y, int id, int conv, int *w
   return before && (!may_lack || !lr_hist_may_dominates(c->lrec, y, w->from));
 }
 static int lr_site_ahead_of_class(Compiler *c, int cls, int id);
+/* The Symbol and String literals of the program into *out: the names a send of a run-time name may take as it
+   dispatches (dsend_candidates) where the method of the name is not the program's own yet */
+static void lr_late_lits(const NodeTable *nt, ANameHash *out) {
+  NT_FOREACH_KIND(nt, NK_SymbolNode, n) { const char *v = nt_str(nt, n, "value"); if (v && !anh_has(out, v)) anh_add(out, v); }
+  NT_FOREACH_KIND(nt, NK_StringNode, n) { const char *v = nt_str(nt, n, "content"); if (v && !anh_has(out, v)) anh_add(out, v); }
+}
 static void lr_late_make(Compiler *c) {
   LoadRecord *r = c->lrec;
   lr_vers_index(r);
@@ -14128,8 +14149,10 @@ static void lr_late_make(Compiler *c) {
       else { x->pend++; if (x->late == 3) x->late = 1; }
     }
   }
+  ANameHash lits = {0};   /* (the names the program spells, which a send of a run-time name may take: lr_late_lits) */
+  int lits_made = 0;
   NT_FOREACH_KIND(c->nt, NK_CallNode, id) {
-    const char *nm[4];
+    const char *nm[12];
     int nn = call_node_names(c, id, nm);
     /* (a respond_to? asks respond_to_missing? where it runs, desugar_respond_to_missing) */
     if (nn > 0 && nm[0] && is_respond_to_name(nm[0])) nm[nn++] = RESPOND_TO_MISSING_NAME;
@@ -14154,8 +14177,20 @@ static void lr_late_make(Compiler *c) {
     int query = !pa && ((r->refl_method_query && lr_dynamic_method_query(c->nt, id, pq, pac, pav)) || rq);
     int all = query || (ls == 1 && (r->refl_cell_list & 1)) || (ls == 2 && (r->refl_cell_list & 2)) || ch;
     int rconst = rq && nt_is_const_ref_kind(nt_kind(c->nt, nt_ref(c->nt, id, "receiver")));
-    for (int k = 0; k < (all ? r->nvers : nn); k++) {
-      LrVers *x = all ? &r->vers[k] : lr_vers(r, nm[k]);
+    /* (a send of a run-time name, `r.public_send(n)`, may call any name its arms do (desugar_dynamic_send, made after
+       the record: the program's literals and methods), or one of the few literals its name is made of, `f ? :a : :b`:
+       it meets each such history still open where it runs, a def that may come after it) */
+    const char *dn[8];
+    int dyn = !all && !pq && pa > 0 && pa <= pac && is_send_family(nt_str(c->nt, id, "name"));
+    int ndn = dyn ? lr_sent_names(c->nt, pav[pa - 1], dn, 8) : -1;
+    if (ndn > 0) {
+      dyn = 0;
+      for (int i = 0; i < ndn && nn < 12; i++) nm[nn++] = dn[i];
+    }
+    for (int k = 0; k < (all || dyn ? r->nvers : nn); k++) {
+      LrVers *x = all || dyn ? &r->vers[k] : lr_vers(r, nm[k]);
+      if (dyn && !lits_made) { lits_made = 1; lr_late_lits(c->nt, &lits); }
+      if (dyn && (!x->pend || !anh_has(&lits, x->name))) continue;
       for (int h = x ? x->first : -1; h >= 0 && x->pend; h = r->hist[h].nlink) {
         LrHist *y = &r->hist[h];
         if (y->late != 1 && !(y->late == 4 && !all && k == mk && !lr_site_ahead_of_class(c, y->a, id))) continue;
@@ -14190,6 +14225,7 @@ static void lr_late_make(Compiler *c) {
       }
     }
   }
+  anh_free(&lits);
   /* (and a `class Object` body's method_missing: a call of a name that neither the program nor a builtin answers
      misses on any receiver and asks the hook where it runs, so it meets the history as a call of the hook's name
      would. Every receiver's chain reaches Object's hook, so this receiver-blind test is the exact answer of the rule
@@ -20098,9 +20134,10 @@ static void lr_rta_bind(LrRta *t, int id, const char *by, int rc) {
   if (e->bind < 0 && lr_rta_once(t, id) && !lr_stmt_repeats(r, t->c->nt, (LoadPoint){ 0, t->s, id })) e->bind = id, e->hist = hi;
 }
 
+static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const int *av, int ac, int used, int recv, NodeKind rk, int rc);
 static void lr_rta_node(LrRta *t, int id) {
   const NodeTable *nt = t->c->nt;
-  const char *nm, *hook[2], *by;
+  const char *nm, *by;
   NodeKind k = nt_kind(nt, id);
   int recv, an, ac = 0, d;
   const int *av;
@@ -20206,6 +20243,16 @@ static void lr_rta_node(LrRta *t, int id) {
   int used = 0;   /* (the arguments that name what a send sends) */
   by = nm && is_send_family(nm) ? (ac ? call_sent_name(nt, id, &used) : "")
      : nm && (is_method_object_maker(nm) || is_enumerator_maker(nm)) ? (ac ? vis_arg_name(nt, av[0]) : "") : nm;
+  /* (a send whose name is one of a few literals, `send(f ? :a : :b)`, is a send of each: sent_literal_names) */
+  const char *lits[8];
+  int nlit = !by && nm && is_send_family(nm) && used > 0 && used <= ac ? lr_sent_names(nt, av[used - 1], lits, 8) : -1;
+  for (int li = 0; li < nlit; li++) lr_rta_by(t, id, nm, lits[li], av, ac, used, recv, rk, rc);
+  if (nlit <= 0) lr_rta_by(t, id, nm, by, av, ac, used, recv, rk, rc);
+}
+/* lr_rta_node's call `id` (named nm, on recv of kind rk, class rc) as a call of `by`: a send's name, or nm */
+static void lr_rta_by(LrRta *t, int id, const char *nm, const char *by, const int *av, int ac, int used, int recv, NodeKind rk, int rc) {
+  const NodeTable *nt = t->c->nt;
+  const char *hook[2];
   if (!by || (ac && is_code_eval_name(nm)) || is_method_bind_name(by) || is_object_loader(rk == NK_ConstantReadNode ? lr_read_key(t->c, recv) : NULL, by, ac)) {
     lr_rta_all(t, 0);
     lr_rta_any(t);

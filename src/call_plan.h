@@ -449,6 +449,10 @@ typedef struct {
   int *missing, n, class_value;
   CplanCaptureVis *overrides;
   int root_vis, noverrides;
+  /* (the classes whose method of the name has cells, a version the run may not have made yet where the capture
+     runs: each class's cells, the respond_to? of the name reads them so, cplan_presence_cells; ncells of them) */
+  int *cell_cls, ncells;
+  struct CplanCells *cells;
 } CplanCaptureGuard;
 CplanCaptureGuard cplan_capture_guard(Compiler *c, int id, int wrapper, const char *sym);
 /* The method scope call `id` runs when it asks for `name`: on cls's
@@ -541,6 +545,10 @@ struct IcCall *call_node_implied_names(Compiler *c, int id, struct IcCall *buf, 
    literal first argument (a send of a send unwound); *used is the number
    of arguments the sends took. NULL when that name is computed or absent. */
 const char *call_sent_name(const NodeTable *nt, int id, int *used);
+/* The names a send's name argument v may be where every value it can answer is a Symbol or String literal
+   (`f ? :a : :b`: an if, unless or else of such, in parentheses or a statements list's last): at most cap of them
+   into out from out[n], their count, or -1 for any other argument */
+int sent_literal_names(const NodeTable *nt, int v, const char **out, int n, int cap);
 /* The method a reopened Random or Enumerator (rt) gives call id's receiver
    ahead of the builtin: public, and surely defined when the call runs; -1
    otherwise, where the call stays the builtin's arms' to answer. */

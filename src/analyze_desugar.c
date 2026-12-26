@@ -20622,8 +20622,15 @@ static void dsend_pick_literal_candidates(Compiler *c, NodeTable *nt, DsendSite 
                                           char **cand, int ncand, char **lits, char **picked,
                                           DsendMmBlocks *mm_blocks, const char *held[16], int *nheld_io) {
   int nlit = 0;
-  for (int k = 0; k < ncand; k++)
-    if (anh_has(&c->dsn.lits, cand[k])) lits[nlit++] = cand[k];
+  /* (a name made of a few literals alone, `f ? :a : :b`, is one of them: sent_literal_names) */
+  const char *only[8];
+  int nonly = sent_literal_names(nt, arg0, only, 0, 8);
+  for (int q = 0; q < nonly; q++) if (lr_name_makes_code(only[q])) nonly = -1;   /* (a name that hands back code: as before) */
+  for (int k = 0; k < ncand; k++) {
+    int in = nonly < 0;
+    for (int q = 0; q < nonly && !in; q++) in = sp_streq(only[q], cand[k]);
+    if (in && anh_has(&c->dsn.lits, cand[k])) lits[nlit++] = cand[k];
+  }
   st->use = lits; st->nuse = nlit;
   int nl = dsend_name_local(c, arg0);
   if (dsend_local_names(c, nl, &st->own, &st->nown) ||

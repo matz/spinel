@@ -1,0 +1,6 @@
+[:a, :b]
+[:a, :b]
+[:mine]
+[:mine]
+NoMethodError
+:late

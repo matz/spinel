@@ -17204,6 +17204,15 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        evaluate ahead of its raise, keeps the refusal.) */
     if (rt == TY_STRING && sp_streq(name, "-") && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK) &&
         (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode)) return 0;
+    /* A receiver that never answers (a method that only raises, in a class
+       no subclass overrides it for: typed as no value) is run for its raise;
+       the operator and its argument are never reached. */
+    if (recv >= 0 && rt == TY_VOID) {
+      const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
+      buf_puts(b, "({ "); emit_expr_for_effect(c, recv, b);
+      buf_printf(b, "; %s; })", dv ? dv : "0");
+      return 1;
+    }
     /* a nil receiver (`nil + 1`, an ivar nothing sets: held as nil) whose
        call the plan proves raises is the general call's, whose
        missing-method gate raises CRuby's NoMethodError after the operands,

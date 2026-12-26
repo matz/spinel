@@ -3382,7 +3382,7 @@ static void emit_block_invoke_spliced(Compiler *c, int site, Buf *b, int indent,
   SpliceNext nx;
   emit_block_next_enter(c, bbody, bd3, bn3, as_expr, want_poly, want_h, ywo, indent, &nx, b);
   int rd_lbl = (bbody >= 0 && vp_first_jump(nt, bbody, VJ_REDO) >= 0) ? redo_label_push(bbody) : 0;
-  int rd_head = rd_lbl ? block_param_rebind_len(nt, bbody) : 0;
+  int rd_head = rd_lbl ? cplan_block_param_rebind_len(nt, bbody) : 0;
   emit_block_spliced_body(c, bbody, bd3, bn3, as_expr, want_ty, want_poly, want_h, ywo, indent, rd_lbl, rd_head, &nx, b);
   if (rd_lbl) g_cg.fn.redo_depth--;
   if (nx.own) {

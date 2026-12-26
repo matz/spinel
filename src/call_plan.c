@@ -22673,28 +22673,41 @@ static int mixin_args_bring_methods(Compiler *c, int id) {
       return 1;
   return 0;
 }
-/* Does module k of the program, or a module it includes or prepends,
-   define one of the hooks a mixin of kind is_prepend calls on it
-   (`self.included` / `self.append_features`, or the prepend pair)? */
+/* Does module k of the program answer one of the hooks a mixin of kind
+   is_prepend calls on it (`self.included` / `self.append_features`, or the
+   prepend pair)? A hook is a method of k's singleton: k's own class method,
+   or an instance method of a module k extends (or one that module includes).
+   A hook of a module k includes is not k's: CRuby ran it when k included
+   that module. */
+static int scope_defines_hook(Compiler *c, int k, int cmethod, const char *h1, const char *h2) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].class_id == k && !c->scopes[s].is_cmethod == !cmethod && c->scopes[s].name &&
+        (sp_streq(c->scopes[s].name, h1) || sp_streq(c->scopes[s].name, h2)))
+      return 1;
+  return 0;
+}
 static int module_has_mixin_hook(Compiler *c, int k, int is_prepend) {
   if (k < 0 || k >= c->nclasses) return 0;
   const char *h1 = is_prepend ? "prepended" : "included";
   const char *h2 = is_prepend ? "prepend_features" : "append_features";
+  if (scope_defines_hook(c, k, 1, h1, h2)) return 1;
   unsigned char *seen = sp_xcalloc((size_t)c->nclasses, 1);
   int *work = sp_xmalloc(sizeof(int) * (size_t)c->nclasses);
   int top = 0, found = 0;
-  seen[k] = 1; work[top++] = k;
+  const ClassInfo *kc = &c->classes[k];
+  for (int i = 0; i < kc->nextended_mods; i++) {
+    int m = kc->extended_mods[i];
+    if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
+  }
   while (top > 0 && !found) {
     int cur = work[--top];
-    for (int s = 0; s < c->nscopes; s++)
-      if (c->scopes[s].class_id == cur && c->scopes[s].is_cmethod && c->scopes[s].name &&
-          (sp_streq(c->scopes[s].name, h1) || sp_streq(c->scopes[s].name, h2))) { found = 1; break; }
+    if (scope_defines_hook(c, cur, 0, h1, h2)) { found = 1; break; }
     const ClassInfo *ki = &c->classes[cur];
-    for (int i = 0; !found && i < ki->nincluded_mods; i++) {
+    for (int i = 0; i < ki->nincluded_mods; i++) {
       int m = ki->included_mods[i];
       if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
     }
-    for (int i = 0; !found && i < ki->nprepended_mods; i++) {
+    for (int i = 0; i < ki->nprepended_mods; i++) {
       int m = ki->prepended_mods[i];
       if (m >= 0 && m < c->nclasses && !seen[m]) { seen[m] = 1; work[top++] = m; }
     }
@@ -22720,8 +22733,9 @@ static int mixin_args_untracked(Compiler *c, int id) {
     NodeKind k = nt_kind(c->nt, av[i]);
     if (!nt_is_const_ref_kind(k)) return 1;
     int ci = const_node_class_index(c, av[i]);
-    const char *cn = k == NK_ConstantReadNode ? nt_str(c->nt, av[i], "name") : NULL;
-    if (ci >= 0 && ci < c->nclasses && c->classes[ci].name) cn = c->classes[ci].name;
+    /* (through a constant alias too: `MOD = Comparable`) */
+    const char *cn = const_node_builtin_name(c, av[i]);
+    if (!cn && ci >= 0 && ci < c->nclasses && is_builtin_reopen(c->classes[ci].name)) cn = c->classes[ci].name;
     if (cn && is_builtin_module_name(cn) && !sp_streq(cn, "Kernel")) return 1;
     if (module_has_mixin_hook(c, ci, pre)) return 1;
   }

@@ -27,3 +27,18 @@ class C
   include Plugin
 end
 p C.new.helper
+
+# A hook of a module that M includes ran when M included it. Including M
+# from a class method does not run it again, and M brings no method.
+module Quiet
+  def self.included(base) = puts("Quiet included in #{base}")
+end
+module Wrapper
+  include Quiet
+end
+class D
+  def self.setup = include(Wrapper)
+end
+class E < D; end
+D.setup
+puts "done"

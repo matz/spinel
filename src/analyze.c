@@ -4622,6 +4622,7 @@ static struct {
   ANameHash wnames;  int *wnode, *wown, nw;    /* the constant writes by name, each write's owner */
   ANameHash wkeys;                             /* the writes' keys (the name where none) */
   ANameHash natives;                           /* native_struct's "A::B::C" names */
+  ANameHash ntops;                             /* native_struct's top-level names ("StringScanner") */
   ANameHash opened;                            /* the builtins a body or library reopens (is_builtin_const) */
   char **keys;
 } qcr;
@@ -4666,10 +4667,11 @@ void qc_rule_prepare(Compiler *c, char **keys) {
     int an; const int *av = nt_call_args(nt, ns, &an);
     const char *cn = an > 0 && nt_kind(nt, av[0]) == NK_StringNode ? nt_str(nt, av[0], "content") : NULL;
     if (cn && strstr(cn, "::")) anh_add(&qcr.natives, cn);
+    else if (cn) anh_add(&qcr.ntops, cn);
   }
 }
 void qc_rule_release(void) {
-  anh_free(&qcr.leaves); anh_free(&qcr.wnames); anh_free(&qcr.wkeys); anh_free(&qcr.natives); anh_free(&qcr.opened);
+  anh_free(&qcr.leaves); anh_free(&qcr.wnames); anh_free(&qcr.wkeys); anh_free(&qcr.natives); anh_free(&qcr.ntops); anh_free(&qcr.opened);
   free(qcr.lcls); free(qcr.wnode); free(qcr.wown);
   memset(&qcr, 0, sizeof qcr);
 }
@@ -4726,7 +4728,10 @@ int qc_rule_qualifies(Compiler *c, int id, int k) {
                 /* a module of a builtin module's name (`M::Process`) beside a
                    top-level reopen of the builtin (the program's `module
                    Process`, or a library's): each is a class of its own */
-                (is_builtin_module_name(leaf) && anh_has(&qcr.opened, leaf));
+                (is_builtin_module_name(leaf) && anh_has(&qcr.opened, leaf)) ||
+                /* a top-level class a package declares native (strscan's StringScanner), whose class is made after
+                   the walk (register_ffi_decls): a nested class of its leaf is another */
+                anh_has(&qcr.ntops, leaf);
   /* the header's own path as the record keys a value constant of it */
   SP_NAME(qnn);
   { const char *rn = class_ruby_name(c, k); int head = 1;

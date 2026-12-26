@@ -13694,9 +13694,7 @@ int emit_object_call(Compiler *c, int id, Buf *b) {
       } else if (recv >= 0) {
         buf_puts(b, "(void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "); ");
       }
-      for (int i = 0; i < argc; i++) {
-        buf_puts(b, "(void)("); emit_expr_for_effect(c, argv[i], b); buf_puts(b, "); ");
-      }
+      emit_raise_operands(c, id, 0, 0, b);   /* the arguments, then any `&expr` */
       if (hold) {
         buf_printf(b, "if (!_u%d) ", ht);
         if (ret_ty == TY_STRING && argc == 0 && is_text_conversion(name))

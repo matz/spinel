@@ -36838,6 +36838,17 @@ static void cdef_insert_after(NodeTable *nt, int st, int after, int node) {
   nt_node_set_arr(nt, st, "body", nb, m);
   free(nb);
 }
+/* The n nodes of add ahead of statement `before` of statement list st */
+static void cdef_insert_before(NodeTable *nt, int st, int before, const int *add, int n) {
+  int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(bn + n)), m = 0;
+  for (int i = 0; i < bn; i++) {
+    if (b[i] == before) for (int j = 0; j < n; j++) nb[m++] = add[j];
+    nb[m++] = b[i];
+  }
+  nt_node_set_arr(nt, st, "body", nb, m);
+  free(nb);
+}
 /* The write that marks the def ran: a def that ended its statements still gives them its value, the name
    (`r = if c then def j = 2 end` is :j) */
 static void cdef_insert_ran(NodeTable *nt, int st, int def, int wk, const char *name) {
@@ -39060,10 +39071,203 @@ static int cdef_cond_alias_copies(const Compiler *c, NodeTable *nt, const CondDe
   }
   return made;
 }
+/* An alias of a name that an attr_* call or a def under a case, a loop, a rescue, an `&&` or a ternary's parentheses
+   may have made ahead of it in the class body (`begin; ... rescue; def m = 2; end; alias n m`): the conditional defs'
+   lowering forms no group of such a def, and bound by name the alias meets whatever the name means later, a def after
+   it or a subclass's. Each definition of m ahead of the alias gets a copy beside it under a name of its own,
+   `m#__condaN`, which nothing else defines, and the alias names that. */
+typedef struct { int node, st, cond, attr; } AliasSrc;   /* (node a def, one in a visibility word's argument, or an attr_* call) */
+typedef struct {
+  const NodeTable *nt;
+  int cls;              /* the class or module node whose body it is, -1 for a block's or the top level's */
+  const char *want;     /* the name asked for, NULL to note every name an odd place may define (odd) */
+  AliasSrc *v; int n, cap, bad;
+  ANameSet odd;
+} AliasSrcs;
+/* The accessor name m that attr call id makes, by its literal names: 1 a reader's, 2 a writer's, 0 not m */
+static int alias_src_attr(const NodeTable *nt, int id, const char *m) {
+  const char *cn = nt_str(nt, id, "name"), *base = setter_base(m);
+  if (!is_attr_name(cn) || nt_ref(nt, id, "receiver") >= 0 || nt_ref(nt, id, "block") >= 0 || !cdef_call_names(nt, id, m)) return 0;
+  return base ? (is_attr_writer_family(cn) ? 2 : 0) : (is_attr_writer_family(cn) && !is_attr_reader_family(cn) ? 0 : 1);
+}
+/* Statement (or value) id of a class body: its definitions of x->want, st the statement list holding it, cond where
+   the run decides whether it runs, odd where the conditional defs' lowering does not follow it */
+static void alias_src_walk(AliasSrcs *x, int id, int st, int cond, int odd) {
+  const NodeTable *nt = x->nt;
+  if (id < 0 || x->bad) return;
+  NodeKind k = nt_kind(nt, id);
+  switch (k) {
+  case NK_StatementsNode: {
+    int n = 0; const int *b = nt_arr(nt, id, "body", &n);
+    for (int i = 0; i < n; i++) alias_src_walk(x, b[i], id, cond, odd);
+    return;
+  }
+  case NK_IfNode: case NK_UnlessNode: case NK_WhileNode: case NK_UntilNode: case NK_CaseNode: {
+    odd |= k != NK_IfNode && k != NK_UnlessNode;
+    int p = nt_ref(nt, id, "predicate");
+    if (x->want && cdef_may_bind(nt, p, x->want, 1, 0)) x->bad = 1;
+    int n = 0; const int *w = k == NK_CaseNode ? nt_arr(nt, id, "conditions", &n) : NULL;
+    for (int i = 0; i < n; i++) alias_src_walk(x, w[i], -1, 1, odd);
+    alias_src_walk(x, nt_ref(nt, id, "statements"), -1, 1, odd);
+    alias_src_walk(x, nt_ref(nt, id, "subsequent"), -1, 1, odd);
+    alias_src_walk(x, nt_ref(nt, id, "else_clause"), -1, 1, odd);
+    return;
+  }
+  case NK_WhenNode: case NK_ElseNode:
+    alias_src_walk(x, nt_ref(nt, id, "statements"), -1, 1, odd);
+    return;
+  case NK_AndNode: case NK_OrNode:
+    alias_src_walk(x, nt_ref(nt, id, "left"), -1, cond, 1);
+    alias_src_walk(x, nt_ref(nt, id, "right"), -1, 1, 1);
+    return;
+  case NK_ParenthesesNode:
+    alias_src_walk(x, nt_ref(nt, id, "body"), -1, cond, 1);
+    return;
+  case NK_BeginNode: {
+    int rc = nt_ref(nt, id, "rescue_clause");
+    alias_src_walk(x, nt_ref(nt, id, "statements"), -1, cond || rc >= 0, odd || rc >= 0);
+    for (; rc >= 0; rc = nt_ref(nt, rc, "subsequent")) alias_src_walk(x, nt_ref(nt, rc, "statements"), -1, 1, 1);
+    alias_src_walk(x, nt_ref(nt, id, "else_clause"), -1, 1, 1);
+    int en = nt_ref(nt, id, "ensure_clause");
+    alias_src_walk(x, en >= 0 ? nt_ref(nt, en, "statements") : -1, -1, cond, 1);
+    return;
+  }
+  /* (a class's or module's own methods are not this body's, but where it opens this one again) */
+  case NK_ClassNode: case NK_ModuleNode: {
+    const char *nm = class_def_name(nt, id), *own = x->cls >= 0 ? class_def_name(nt, x->cls) : NULL;
+    if (x->want && (!nm || (own ? sp_streq(nm, own) : is_object_base_name(nm) || is_kernel_module_name(nm))) &&
+        cdef_may_bind(nt, id, x->want, 1, 0))
+      x->bad = 1;
+    return;
+  }
+  case NK_SingletonClassNode: return;
+  default: break;
+  }
+  int dn = k == NK_DefNode ? id : cdef_vis_def(nt, id), def = dn >= 0 && nt_ref(nt, dn, "receiver") < 0, attr = 0;
+  if (!x->want) {
+    if (!cond) return;
+    if (def && odd) aname_add(&x->odd, nt_str(nt, dn, "name"));
+    else if (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 && is_attr_name(nt_str(nt, id, "name"))) {
+      int n = 0; const int *av = nt_call_args(nt, id, &n);
+      for (int i = 0; i < n; i++) {
+        aname_add(&x->odd, vis_arg_name(nt, av[i]));   /* (the reader's name, which stands for the writer's) */
+      }
+    }
+    return;
+  }
+  if (def ? sp_streq(nt_str(nt, dn, "name"), x->want) : k == NK_CallNode && (attr = alias_src_attr(nt, id, x->want))) {
+    if (st < 0) { x->bad = 1; return; }
+    SP_VEC_ENSURE(x->v, x->cap, x->n + 1, 8);
+    x->v[x->n++] = (AliasSrc){ id, st, cond, attr };
+  }
+  /* (a visibility word naming it as well: the copy would keep the one the def had) */
+  else if (!def && (cdef_may_bind(nt, id, x->want, 1, 0) ||
+                    (k == NK_CallNode && visibility_of_name(nt_str(nt, id, "name")) && cdef_call_names(nt, id, x->want))))
+    x->bad = 1;
+}
+/* Does statement list b (n of them) of a class body hold a mixin the alias's lookup may meet ahead of the class's own
+   method (any, for a name the class may not have itself)? */
+static int alias_src_mixed(const NodeTable *nt, const int *b, int n, int any) {
+  for (int i = 0; i < n; i++) {
+    const char *nm = nt_kind(nt, b[i]) == NK_CallNode ? nt_str(nt, b[i], "name") : NULL;
+    if (nm && (sp_streq(nm, "prepend") || (any && (sp_streq(nm, "include") || is_send_family(nm))))) return 1;
+  }
+  return 0;
+}
+/* The alias al (statement at of body st, in class or module node cls, -1 for a block's or the top level's), its source
+   m: 1 where it is lowered */
+static int alias_src_lower(Compiler *c, int cls, int st, int at, int al, int od, const char *m) {
+  static int serial;
+  NodeTable *nt = (NodeTable *)c->nt;
+  AliasSrcs x = { .nt = nt, .cls = cls, .want = m };
+  int bn = 0, made = 0, sure = 0; const int *b = nt_arr(nt, st, "body", &bn);
+  for (int i = 0; i < at && !x.bad; i++) alias_src_walk(&x, b[i], st, 0, 0);
+  for (int i = 0; i < x.n && !x.bad; i++) {
+    sure |= !x.v[i].cond;
+    if (!x.v[i].attr && subtree_has_super(nt, x.v[i].node)) x.bad = 1;
+  }
+  /* (none that surely ran: an ancestor's method of the name, or an earlier body's, may be the one) */
+  if (x.bad || !x.n || alias_src_mixed(nt, b, at, !sure) ||
+      (!sure && (cls < 0 || class_def_super(nt, cls) >= 0 || is_object_method_name(m) || class_def_is_module(nt, cls) || cdef_builtin_class(c, cls)))) goto out;
+  if (!sure)
+    NT_FOREACH_KIND(nt, NK_ClassNode, k) if (k != cls && sp_streq(class_def_name(nt, k), class_def_name(nt, cls))) goto out;
+  char nm[512], sel[48];
+  snprintf(nm, sizeof nm, "%s#__conda%d", m, ++serial);
+  snprintf(sel, sizeof sel, "$__cond_asrc%d", serial);
+  for (int i = 0; i < x.n; i++) {
+    const char *base = setter_base(m);
+    int s = x.v[i].node, cp = x.v[i].attr ? attr_as_def(nt, s, base ? base : m, base != NULL) : nt_clone_subtree(nt, s);
+    int d = nt_kind(nt, cp) == NK_DefNode ? cp : cdef_vis_def(nt, cp);
+    nt_node_set_str(nt, d, "name", nm);
+    nt_node_set_str(nt, d, "cond_base", m);
+    cdef_method_name(nt, nt_ref(nt, d, "parameters"), m);
+    cdef_method_name(nt, nt_ref(nt, d, "body"), m);
+    /* (ahead of the definition, whose value may be its statement list's) */
+    int add[2] = { cp, sure ? -1 : ast_gvar_write(nt, sel, nt_new_node(nt, "TrueNode")) };
+    if (!sure) nt_node_set_int(nt, add[1], "disp_made", 1);
+    cdef_insert_before(nt, x.v[i].st, s, add, sure ? 1 : 2);
+  }
+  nt_node_set_str(nt, od, nt_kind(nt, od) == NK_SymbolNode ? "value" : "content", nm);
+  if (!sure) {
+    /* (none of them ran: CRuby's NameError, the alias's own) */
+    const char *cn = class_def_key(c, cls);
+    int rd = fwd_new_node_like(nt, al, "GlobalVariableReadNode");
+    nt_node_set_str(nt, rd, "name", sel);
+    int fa[4] = { nt_new_node(nt, "SelfNode"), ast_str(nt, m), ast_str(nt, "class"), ast_str(nt, cn ? cn : "") };
+    int fail = ast_call_args(nt, -1, "__undef_missing", fa, 4), chk = nt_new_node(nt, "UnlessNode");
+    nt_mark_builtin_call(nt, fail);
+    nt_node_set_ref(nt, chk, "predicate", rd);
+    nt_node_set_ref(nt, chk, "statements", cdef_stmts(nt, fail));
+    cdef_insert_before(nt, st, al, &chk, 1);
+  }
+  made = 1;
+out:
+  free(x.v);
+  return made;
+}
+/* The aliases of one body st, of class or module node cls (alias_src_lower) */
+static int cdef_alias_sources_in(Compiler *c, int cls, int st) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int bn = 0, made = 0, own = -1;   /* (own: does the module answer its own defs, asked once there is such an alias) */
+  const int *b = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &bn) : NULL;
+  AliasSrcs x = { .nt = nt, .cls = cls };
+  for (int i = 0; i < bn; i++) {
+    int nw, od = cdef_alias(nt, b[i], &nw);
+    const char *on = od >= 0 ? cdef_lit(nt, od) : NULL, *base = on ? setter_base(on) : NULL;
+    if (!on) { alias_src_walk(&x, b[i], st, 0, 0); continue; }
+    if (!(aname_has(&x.odd, on) || (base && aname_has(&x.odd, base))) || !cdef_lit(nt, nw) || sp_streq(on, cdef_lit(nt, nw))) continue;
+    if (own < 0) own = cls >= 0 && class_def_is_module(nt, cls) && module_answers_own_defs(nt, cls);
+    if (own) break;
+    int s = b[i];
+    if (!alias_src_lower(c, cls, st, i, s, od, on)) continue;
+    made = 1;
+    b = nt_arr(nt, st, "body", &bn);
+    while (i < bn && b[i] != s) i++;
+  }
+  sp_namelist_free(&x.odd);
+  return made;
+}
+static int cdef_alias_sources(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int made = 0, n0 = nt->count;
+  for (int r = 0; r < nt_nroots(nt); r++) made |= cdef_alias_sources_in(c, -1, prog_root_stmts(c, r));
+  for (int m = 0; m < n0; m++) {
+    NodeKind k = nt_kind(nt, m);
+    if (nt_is_class_or_mod_kind(k)) made |= cdef_alias_sources_in(c, m, class_def_body(nt, m));
+    else if (k == NK_CallNode) {
+      int blk = nt_ref(nt, m, "block"), rv = nt_ref(nt, m, "receiver");
+      if (blk >= 0 && nt_kind(nt, blk) == NK_BlockNode && rv >= 0 && nt_kind(nt, rv) == NK_ConstantReadNode &&
+          is_class_builder(nt_str(nt, rv, "name"), nt_str(nt, m, "name")))
+        made |= cdef_alias_sources_in(c, -1, nt_ref(nt, blk, "body"));
+    }
+  }
+  return made;
+}
 void analyze_cond_def_groups(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   CondDef *v = NULL;
   int n = 0;
+  if (cdef_alias_sources(c)) comp_grow_node_arrays(c);
   cdef_collect(c, nt, 0, 0, &v, &n);
   if (cdef_cond_alias_copies(c, nt, v, n)) comp_grow_node_arrays(c);
   cdef_free_vec(v, n);
@@ -39911,7 +40115,7 @@ int desugar_conditional_defs(Compiler *c) {
       /* register_module_functions finds the arms by this name */
       snprintf(nm[k], sizeof nm[k], "%s#__cond%d", base, serial + k + 1);
       arm[k] = (DispArm){ sel, k + 1, nm[k], 0 };
-      nt_node_set_str(nt, g[k].def, "cond_base", base);
+      if (!nt_str(nt, g[k].def, "cond_base")) nt_node_set_str(nt, g[k].def, "cond_base", base);   /* (an alias's copy has the def's, alias_src_lower) */
       nt_set_str(nt, g[k].def, "name", nm[k]);
       nt_node_set_int(nt, g[k].def, "cond_arm", 1);   /* (its own history is no open entry's: ver_named_one) */
       /* (an arm in a builtin class's reopening reads and writes the builtin value's instance variables through

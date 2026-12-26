@@ -25189,34 +25189,58 @@ static int yield_block_value_void(Compiler *c) {
 }
 
 
+/* Current tail destination slot (either a begin/rescue/inlined result var or the function's return). */
+typedef struct { TyKind ty; int poly, oint, handle; } TailSlot;
+
+static TailSlot tail_slot_cur(void) {
+  if (g_cg.fn.res.var)
+    return (TailSlot){ g_cg.fn.res.ty, g_cg.fn.res.poly, g_cg.fn.res.oint, g_cg.fn.res.handle };
+  return (TailSlot){ g_cg.fn.ret_type, g_cg.fn.ret_type == TY_POLY, g_cg.fn.ret_oint, g_cg.fn.ret_handle };
+}
+
 /* A tail write's slot, handed back as the method's value: boxed for a poly
    return, converted for a poly slot returned as a typed value (an RBS
    `-> Integer` over a slot some write left poly), read as it is otherwise.
    0 when the slot's type cannot reach the return slot this way. */
 static int tail_slot_reaches_ret(Compiler *c, TyKind slot) {
-  TyKind ret = g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type;
-  int want_poly = g_cg.fn.res.var ? g_cg.fn.res.poly : (ret == TY_POLY);
+  TailSlot ts = tail_slot_cur();
   if (ty_is_unknown_or_void(slot)) return 0;
-  if (want_poly || slot == ret) return 1;
+  if (ts.poly || slot == ts.ty) return 1;
   /* (an object of a class below the return's, read through its cast:
      emit_tail_slot) */
-  if (slot_takes_subclass(c, ret, slot)) return 1;
-  return slot == TY_POLY && !ty_is_nil_void_or_unknown(ret) && unbox_ret_converts(c, ret);
+  if (slot_takes_subclass(c, ts.ty, slot)) return 1;
+  return slot == TY_POLY && !ty_is_nil_void_or_unknown(ts.ty) && unbox_ret_converts(c, ts.ty);
 }
 static void emit_tail_slot(Compiler *c, TyKind slot, int slot_h, const char *ref, Buf *b, int node) {
-  TyKind ret = g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type;
-  int ret_h = g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle;
-  int want_poly = g_cg.fn.res.var ? g_cg.fn.res.poly : (ret == TY_POLY);
-  Buf bx; memset(&bx, 0, sizeof bx);
-  if (want_poly && slot != TY_POLY) emit_boxed_repr(c, repr_rendered(c, slot, slot_h), ref, &bx);
-  else if (!want_poly && slot == TY_POLY && ret != TY_POLY) emit_unbox_ret_text_h(c, ret, ret_h, ref, &bx);
-  else if (slot == TY_STRING && ret == TY_STRING && slot_h != ret_h)
-    buf_printf(&bx, "%s(%s)", ret_h ? "sp_strface_h_bytes" : "sp_strbuf_read", ref);
-  else if (!want_poly && slot_takes_subclass(c, ret, slot))
-    emit_coerce_text(c, node, slot, ret, CO_HOLD, ref, "a tail value", &bx);
+  TailSlot ts = tail_slot_cur();
+  Buf bx = {0};
+  if (ts.poly && slot != TY_POLY) emit_boxed_repr(c, repr_rendered(c, slot, slot_h), ref, &bx);
+  else if (!ts.poly && slot == TY_POLY && ts.ty != TY_POLY) emit_unbox_ret_text_h(c, ts.ty, ts.handle, ref, &bx);
+  else if (slot == TY_STRING && ts.ty == TY_STRING && slot_h != ts.handle)
+    buf_printf(&bx, "%s(%s)", ts.handle ? "sp_strface_h_bytes" : "sp_strbuf_read", ref);
+  else if (!ts.poly && slot_takes_subclass(c, ts.ty, slot))
+    emit_coerce_text(c, node, slot, ts.ty, CO_HOLD, ref, "a tail value", &bx);
   else buf_puts(&bx, ref);
   buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()");
   free(bx.p);
+}
+
+/* Oint-aware extension of `emit_tail_slot`: handles optional-int/float source
+   slots (`slot_o`) against the current tail slot (`ts.poly` / `ts.oint`).
+   When `checked_unwrap` is set, unwrapping an oint into a non-oint slot uses
+   `oint_arg` (raising on nil); otherwise `.v`. */
+static void emit_tail_slot_o(Compiler *c, TyKind slot, int slot_h, int slot_o, int checked_unwrap,
+                             const char *ref, Buf *b, int node) {
+  TailSlot ts = tail_slot_cur();
+  if (ts.poly && slot_o && oint_kind(slot)) { buf_printf(b, "%s(%s);\n", oint_box(slot), ref); return; }
+  if (!ts.poly && slot_o && oint_kind(slot)) {
+    if (ts.oint) buf_printf(b, "%s;\n", ref);
+    else if (checked_unwrap) buf_printf(b, "%s(%s);\n", oint_arg(slot), ref);
+    else buf_printf(b, "%s.v;\n", ref);
+    return;
+  }
+  if (!ts.poly && !slot_o && oint_kind(slot) && ts.oint) { buf_printf(b, "%s(%s);\n", oint_of(slot), ref); return; }
+  emit_tail_slot(c, slot, slot_h, ref, b, node);
 }
 
 /* The empty `[]` / `{}` (or bare `Array.new` / `Hash.new`) that `next`
@@ -25255,772 +25279,350 @@ static int paren_tail_diverging_kind(Compiler *c, int id) {
   NodeKind tk = nt_kind(c->nt, tail);
   return tk == NK_CallNode || tk == NK_ConstantReadNode || tk == NK_ConstantPathNode;
 }
-void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
-  const NodeTable *nt = c->nt;
-  NodeKind k = nt_kind(nt, id);
-  if (k == NK_NONE) unsupported(c, id, "tail statement (no type)");
-
-  /* Parentheses keep their last statement in tail position. In a mixed
-     String return its conditional leaves must publish or clear too. */
-  if (k == NK_ParenthesesNode &&
-      ((g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) || stmts_diverge(c, nt_ref(nt, id, "body")))) {
-    emit_stmts_tail(c, nt_ref(nt, id, "body"), b, indent);
-    return;
-  }
-
-  if (k == NK_IfNode)     { emit_if(c, id, b, indent, 0, 1); return; }
-  if (k == NK_UnlessNode) { emit_if(c, id, b, indent, 1, 1); return; }
-  if (k == NK_CaseMatchNode) { emit_case_match(c, id, b, indent, 1, -1); return; }
-  /* a class builder's write in a value's place (one the record opens its
-     class at, elab_header_class): the expression arm refuses it */
-  if (k == NK_ConstantWriteNode && elab_header_class(c, id, NULL, NULL) >= 0) { emit_expr(c, id, b); return; }
-  if (k == NK_ReturnNode) { emit_return(c, id, b, indent); return; }
-  /* a tail `retry` diverges (goto back to its begin); the value is dead */
-  if (k == NK_RetryNode) { emit_stmt_inner(c, id, b, indent); return; }
-  /* A tail break leaves through its statement owner: a loop, a block, a
-     lambda/proc, or LocalJumpError at a Fiber/Thread boundary. It never
-     supplies the surrounding begin's fall-through result. */
-  if (k == NK_BreakNode) {
-    emit_stmt_inner(c, id, b, indent);
-    return;
-  }
-  /* a call that never returns (raise, fail, throw, exit, abort, in parentheses
-     too) has no value to return; emit as a plain statement (throw unwinds to
-     its catch, so it never falls through with a value; #3087). A resolved user
-     method with that name can return normally (cplan_kernel_diverges). */
-  if (cplan_diverges(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id)) {
-    emit_stmt_inner(c, id, b, indent);
-    return;
-  }
-  /* a yield no block reaches raises LocalJumpError: no value either, and
-     its sentinel did not fit the slot of a rescue's value (`def m; yield;
-     rescue LocalJumpError; :lje; end`) */
-  if (k == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered) {
-    emit_stmt_inner(c, id, b, indent);
-    return;
-  }
-  /* A tail `case` whose every arm (and its else) DIVERGES has no value: the
-     arms return or raise, and the case's own type is therefore unknown, which
-     the value path widens to poly and then returns from a concretely typed
-     function. Emit the statement form instead, and let the method's trailing
-     default cover the unreachable fall-through -- what the if/elsif/else form
-     of the same dispatch already does through emit_if's tail mode (#4156). */
-  if (k == NK_CaseNode && case_arms_all_diverge(c, id)) {
-    emit_case(c, id, b, indent);
-    return;
-  }
-  if (k == NK_BeginNode) {
-    /* begin/rescue value -> a temp, assigned in both branches, then tail */
-    TyKind rt = repr_as_ty(c, id);
-    /* A jump or raise leaves no value to copy from the boxed begin
-       temporary into the caller's slot. The statement form still runs
-       the ensure and allows it to replace a pending jump. */
-    if (rt == TY_POLY && begin_diverges(c, id)) {
-      emit_begin(c, id, b, indent, NULL);
-      return;
-    }
-    /* a String value tailing into a box (a boxed return, a proc's value):
-       a String temp would lose a handle arm's identity. The temp is the box,
-       each arm boxed into it as its handle, so a frozen literal keeps its
-       own identity. */
-    int share_box = (ty_is_string(rt)) &&
-                    (g_cg.fn.res.var ? g_cg.fn.res.poly : g_cg.fn.ret_type == TY_POLY);
-    int rt_h = 0;
-    if (share_box) rt = TY_POLY;
-    /* a begin whose value the slot it tails reads as the
-       handle (a spliced block's under the demand) holds its arms' values as
-       handles: the temp is the handle, each arm stores its own */
-    else if (g_cg.fn.res.var && g_cg.fn.res.handle && (ty_is_string(rt)))
-      rt_h = 1;
-    /* (one representation: a method that answers the handle takes the
-       begin's String result as one, each arm storing its own) */
-    else if (!g_cg.fn.res.var && g_cg.fn.ret_handle && rt == TY_STRING)
-      rt_h = 1;
-    if (is_scalar_ret(rt)) {
-      int t = ++g_tmp;
-      char rv[32]; snprintf(rv, sizeof rv, "_t%d", t);
-      /* an Integer / Float begin some arm of which answers nil: the temp is
-         the oint (the arms store that form, g_result_oint) */
-      Repr result = repr_result_slot(c, id, rt, rt_h, NULL);
-      int bo = result.kind == RK_OPT;
-      emit_indent(b, indent); emit_result_ctype(c, result, b);
-      /* emit_ctype declares a BY-VALUE object class as a bare struct, and
-         default_value cannot know that: it takes a TyKind, and the value-ness
-         lives on the class. It answers NULL, which is not a struct, so a
-         method returning such a class with an ensure in its body did not
-         build (#4270). The ensure's own deferred-return slot makes the same
-         distinction (#4268); this is that question for the begin's result. */
-      if (bo) buf_printf(b, " _t%d = %s;", t, oint_nil(rt));
-      else if (comp_ty_value_obj(c, rt))
-        buf_printf(b, " _t%d = (sp_%s){0};", t, c->classes[ty_object_class(rt)].c_name);
-      else
-        buf_printf(b, " _t%d = %s;", t, rt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, rt));
-      /* the value sits in the temp while the ensure body runs, which may
-         allocate; the root goes in front of the region so the landing's
-         watermark restore keeps it. An empty ensure clause runs nothing between
-         the write and the read, so it gets no root. */
-      int ec = nt_ref(nt, id, "ensure_clause");
-      if (ec >= 0 && nt_ref(nt, ec, "statements") >= 0 && (rt_h || ty_gc_rootable(c, rt))) { buf_puts(b, " "); emit_gc_root_tmp_h(c, rt, rt_h, t, b); }
-      buf_puts(b, "\n");
-      int sp = g_cg.fn.res.poly; g_cg.fn.res.poly = (rt == TY_POLY);
-      TyKind srt = g_cg.fn.res.ty; g_cg.fn.res.ty = rt;   /* the arms' nil is this slot's */
-      int srh = g_cg.fn.res.handle; g_cg.fn.res.handle = rt_h;
-      int sro = g_cg.fn.res.oint; g_cg.fn.res.oint = cond_res_oint(c, id, rt);
-      emit_begin(c, id, b, indent, rv);
-      g_cg.fn.res.poly = sp; g_cg.fn.res.ty = srt; g_cg.fn.res.handle = srh; g_cg.fn.res.oint = sro;
-      emit_indent(b, indent); emit_tail_lead(b);
-      /* the begin's scalar result temp feeds a poly tail slot (return type or an
-         outer poly result var widened under promote): box it to match. */
-      int target_poly = g_cg.fn.res.var ? g_cg.fn.res.poly : (g_cg.fn.ret_type == TY_POLY);
-      int slot_o = g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint;
-      TyKind slot_t = g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type;
-      int slot_h = g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle;
-      if (target_poly && rt != TY_POLY && bo) buf_printf(b, "%s(_t%d);\n", oint_box(rt), t);
-      else if (target_poly && rt != TY_POLY) { emit_boxed_tmp_h(c, rt, 0, t, b); buf_puts(b, ";\n"); }
-      /* the oint temp into a plain slot is its value (TypeError for nil);
-         a plain temp into an oint slot is wrapped */
-      else if (bo && !slot_o) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), t);
-      else if (!bo && slot_o && oint_kind(rt)) buf_printf(b, "%s(_t%d);\n", oint_of(rt), t);
-      /* The mirror: a POLY begin value (its arms are a union -- a String and
-         nil) tailing into a CONCRETE return slot. The slot is what the --rbs
-         seed says, and `String?` is a NULL `const char *` here, so narrow the
-         accumulator rather than hand back the box. The if/else and ternary
-         forms of the same union already coerce per arm (#4154). A spliced
-         method's result var is such a slot too: `return to_enum unless
-         block_given?` types it Enumerator, and a begin around the loop
-         answers nil boxed. */
-      else if (rt == TY_POLY && !target_poly &&
-               slot_t != TY_POLY && slot_t != TY_VOID && slot_t != TY_UNKNOWN &&
-               is_scalar_ret(slot_t)) {
-        char ex[24]; snprintf(ex, sizeof ex, "_t%d", t);
-        Buf ux; memset(&ux, 0, sizeof ux);
-        if (slot_o) emit_unbox_nilable_repr(c, repr_rendered(c, slot_t, slot_h), ex, &ux);
-        else emit_unbox_repr(c, repr_rendered(c, slot_t, slot_h), ex, &ux);
-        buf_printf(b, "%s;\n", ux.p ? ux.p : "0"); free(ux.p);
-      }
-      /* a typed Array begin value into a general Array slot (an --rbs
-         `Array[untyped]` return answering an `Array[String]` parameter) is
-         rebuilt with its elements boxed, as a plain tail's is
-         (emit_ret_poly_array_conv): handed back as it was, the C build
-         stopped (#10680) */
-      else if (slot_t == TY_POLY_ARRAY && (ty_is_prim_array(rt)))
-        buf_printf(b, "sp_PolyArray_from_%s_array(_t%d);\n",
-                   rt == TY_INT_ARRAY ? "int" : rt == TY_STR_ARRAY ? "str" : "float", t);
-      /* an object into a slot typed another class of its line: cast, as a
-         plain tail's is (emit_obj_upcast_prefix), and the other way too --
-         the slot a subclass's copy of a `new` fills (a module an ancestor
-         extends writes it, `super` inside an ensure) is the subclass, while
-         the begin's own type is the class the method was analyzed on, the
-         ancestor; the object is the subclass's */
-      else if (ty_is_object(slot_t) && ty_is_object(rt) && obj_classes_related(c, slot_t, rt))
-        buf_printf(b, "(%s *)_t%d;\n", class_ctype(c, ty_object_class(slot_t)), t);
-      /* an Integer begin value into a Bignum slot (the other arm of the method's value a Bignum) */
-      else if (slot_t == TY_BIGINT && rt == TY_INT && !bo)
-        buf_printf(b, "sp_bigint_new_int(_t%d);\n", t);
-      /* a begin value whose class or kind no assignment joins to an inlined call's result var: the tail of a
-         yielding method past its early return where the call gives no block (`return c if !block_given?;
-         r = yield; begin; r; ensure; end`), as a local read there is (emit_stmt_tail_inner's value path):
-         the slot's zero, never read */
-      else if (g_cg.fn.res.var && !slot_o && rt != TY_UNKNOWN && slot_t != TY_UNKNOWN && rt != slot_t &&
-               !comp_ty_value_obj(c, slot_t) &&
-               (result_kinds_apart(slot_t, repr_rendered(c, rt, rt_h)) ||
-                (ty_is_object(slot_t) && !ty_is_object(rt) && !ty_is_untyped(rt))))
-      {
-        buf_printf(b, "((void)_t%d", t);
-        buf_emit_res_zero_tail(c, b);
-        buf_puts(b, ";\n");
-      }
-      else buf_printf(b, "_t%d;\n", t);
-      return;
-    }
-    /* Non-scalar (e.g. TY_VOID when body diverges with raise or return):
-       emit as a plain statement; any `return` inside uses deferred mechanism. */
+/* Tail `BeginNode`: assign body/rescue arms into a temp, then forward into the current tail slot. */
+static void emit_tail_begin(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
+  TyKind rt = repr_as_ty(c, id);
+  /* A jump or raise leaves no value to copy from the boxed begin temporary. */
+  if (rt == TY_POLY && begin_diverges(c, id)) {
     emit_begin(c, id, b, indent, NULL);
     return;
   }
-
-  /* statements that don't produce a usable tail value: emit normally; the
-     trailing default return covers the method's value. Local/instance operator
-     assignments (`x += 1`, `@x += 1`) are NOT here -- in Ruby they return the
-     updated value, so they fall through to the value path and are returned
-     (matz/spinel#1484, matching the class-variable form that already worked).
-     Plain `x = v` / `||=` / `&&=` stay statements for now: routing a tail ivar
-     write of nil through the value path perturbs nullable-scalar inference. */
-  /* A tail ivar write of an OBJECT value (`def m = @x = build`) is the
-     method's return value in Ruby: returning the statement default (NULL)
-     instead hands callers a null object (#3317). Route it through the
-     generic value path below (whose return-slot conversions apply); other
-     value shapes keep the statement form -- routing a scalar/nil tail ivar
-     write through the value path perturbs nullable-scalar inference, per
-     the note below. */
-  int _iv_tail_val = 0;
-  if (k == NK_InstanceVariableWriteNode) {
-    TyKind _ivt9 = repr_of(c, nt_ref(nt, id, "value")).as_ty;
-    if (ty_is_object(_ivt9)) _iv_tail_val = 1;
+  TailSlot cur = tail_slot_cur();
+  int share_box = ty_is_string(rt) && cur.poly;
+  int rt_h = 0;
+  if (share_box) rt = TY_POLY;
+  else if (g_cg.fn.res.var && g_cg.fn.res.handle && ty_is_string(rt)) rt_h = 1;
+  else if (!g_cg.fn.res.var && g_cg.fn.ret_handle && rt == TY_STRING) rt_h = 1;
+  if (!is_scalar_ret(rt)) {
+    emit_begin(c, id, b, indent, NULL);
+    return;
   }
-  /* A tail ivar write of a CONTAINER or scalar value is the method's value in
-     Ruby just as the object case above is; returning the statement default
-     handed back the slot type's nil -- NULL for an Array (segfaulting the
-     caller on the first `.length`), 0 for an Integer, "" for a String, {} for
-     a Hash. #3317 routed only the object case through the value path, and the
-     endless-def form `def m = (@x = v)` is parsed as a value so it was already
-     correct; the ordinary `def m; @x = v; end` was not.
-
-     Route it the way the tail LOCAL write below is routed rather than through
-     the value path: emitting the write itself as a value is what perturbs the
-     nullable-scalar inference the note above guards. Emit the write as a
-     statement, then hand back the SLOT -- same value, evaluated once, no
-     inference change -- and only when the slot's type reaches the return slot
-     without a conversion this text form cannot express. */
-  if (k == NK_InstanceVariableWriteNode && !_iv_tail_val) {
-    const char *inm9 = nt_str(nt, id, "name");
-    Scope *ics9 = comp_scope_of(c, id);
-    /* The plain instance-slot form (`self->iv_x`), the class-method form
-       (`civ_C_x`, a class-level ivar written in `def self.m`) and the
-       toplevel method's form (`civ_Toplevel_x`) are handled here; the
-       instance_eval rendering has its own slot text, so it stays on the
-       statement path. */
-    int plain9 = ics9 && ics9->class_id >= 0 && !ics9->is_cmethod &&
-                 g_cg.self.ie_class_id < 0 && g_cg.self.class_body_id < 0;
-    int cmeth9 = ics9 && ics9->class_id >= 0 && ics9->is_cmethod &&
-                 g_cg.self.ie_class_id < 0 && g_cg.self.class_body_id < 0;
-    /* a toplevel method's ivar lives on the Toplevel class (`civ_Toplevel_x`) */
-    int tl9 = ics9 && ics9->class_id < 0 && g_cg.self.ie_class_id < 0 &&
-              g_cg.self.class_body_id < 0 ? c->toplevel_class : -1;
-    /* (...and an instance_eval'd block's on an instance of the program's class, whose self is that instance:
-       the plain form, on the ie class) */
-    int ie9 = g_cg.self.ie_class_id >= 0 && g_cg.self.ie_class_id < c->nclasses && g_cg.self.class_body_id < 0 &&
-              g_cg.self.self && sp_streq(g_cg.self.self_deref, "->") && !comp_class_is_module(c, &c->classes[g_cg.self.ie_class_id]);
-    if (ie9) plain9 = 1, cmeth9 = 0, tl9 = -1;
-    if ((plain9 || cmeth9 || tl9 >= 0) && inm9) {
-      int icls9 = ie9 ? g_cg.self.ie_class_id : tl9 >= 0 ? tl9 : ics9->class_id;
-      HolderRef h9;
-      holder_ivar(c, id, icls9, cmeth9 || tl9 >= 0, &h9);
-      int iidx9 = h9.idx;
-      TyKind it9 = h9.r.as_ty;
-      if (iidx9 >= 0 && tail_slot_reaches_ret(c, it9)) {
-        emit_stmt(c, id, b, indent);
-        emit_indent(b, indent); emit_tail_lead(b);
-        Buf islot9; memset(&islot9, 0, sizeof islot9);
-        holder_slot_buf(c, &h9, &islot9);
-        /* a class-level / toplevel static is an oint, and so is an instance
-           field read beside its nil bit: boxed as one, read as its value
-           for a plain slot, handed over whole for an oint slot */
-        int civ8 = (cmeth9 || tl9 >= 0) && oint_kind(it9) && civ_is_oint(c, icls9, iidx9);
-        int slot_o8 = g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint;
-        int want_poly8 = g_cg.fn.res.var ? g_cg.fn.res.poly : ((g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type) == TY_POLY);
-        if (plain9 && oint_kind(it9) && (want_poly8 || slot_o8) && ivar_has_nilbit(c, icls9, iidx9) &&
-            repr_opt_producer(c, id)) {
-          char pfx8[128], bt8[160];
-          Buf f8; memset(&f8, 0, sizeof f8);
-          snprintf(pfx8, sizeof pfx8, "%s%s", g_cg.self.self, g_cg.self.self_deref);
-          ivar_nilbit_test(c, icls9, iidx9, pfx8, bt8, sizeof bt8);
-          buf_printf(&f8, "((%s){ %s, %s != 0 })", oint_ctype(it9), islot9.p, bt8);
-          free(islot9.p);
-          islot9 = f8;
-          civ8 = 1;
-        }
-        if (want_poly8 && civ8) buf_printf(b, "%s(%s);\n", oint_box(it9), islot9.p);
-        else if (!want_poly8 && civ8 && !slot_o8) buf_printf(b, "%s.v;\n", islot9.p);
-        else if (!want_poly8 && !civ8 && oint_kind(it9) && slot_o8) buf_printf(b, "%s(%s);\n", oint_of(it9), islot9.p);
-        else emit_tail_slot(c, it9, repr_storage_is_handle(it9), islot9.p, b, id);
-        free(islot9.p);
-        return;
-      }
-    }
+  int t = ++g_tmp;
+  char rv[32]; snprintf(rv, sizeof rv, "_t%d", t);
+  Repr result = repr_result_slot(c, id, rt, rt_h, NULL);
+  int bo = result.kind == RK_OPT;
+  emit_indent(b, indent); emit_result_ctype(c, result, b);
+  if (bo) buf_printf(b, " _t%d = %s;", t, oint_nil(rt));
+  else if (comp_ty_value_obj(c, rt))
+    buf_printf(b, " _t%d = (sp_%s){0};", t, c->classes[ty_object_class(rt)].c_name);
+  else
+    buf_printf(b, " _t%d = %s;", t, rt == TY_RANGE ? "(sp_Range){0}" : default_value_from_compiler(c, rt));
+  /* Root the temp across a non-empty ensure clause that may allocate. */
+  int ec = nt_ref(nt, id, "ensure_clause");
+  if (ec >= 0 && nt_ref(nt, ec, "statements") >= 0 && (rt_h || ty_gc_rootable(c, rt))) {
+    buf_puts(b, " "); emit_gc_root_tmp_h(c, rt, rt_h, t, b);
   }
-  /* A tail LOCAL write is the method's value in Ruby (`def m; x = v; end`
-     answers v), and returning the statement default instead answered "" for a
-     String method and 0 for an Integer one (#3388). Routing the write itself
-     through the value path is what perturbs the inference the note above
-     guards, so emit the write as a statement and then hand back the SLOT:
-     same value, evaluated once, no inference change. Only when the slot's
-     type reaches the return slot without a conversion this text form cannot
-     express -- otherwise keep the old statement-only shape. */
-  if (k == NK_LocalVariableWriteNode ||
-      k == NK_LocalVariableOrWriteNode ||
-      k == NK_LocalVariableAndWriteNode) {
-    HolderRef h9;
-    LocalVar *lv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
-    TyKind lt9 = lv9 ? lv9->type : TY_UNKNOWN;
-    int slot_ok = lv9 && tail_slot_reaches_ret(c, lt9);
+  buf_puts(b, "\n");
+  int sp = g_cg.fn.res.poly; g_cg.fn.res.poly = (rt == TY_POLY);
+  TyKind srt = g_cg.fn.res.ty; g_cg.fn.res.ty = rt;
+  int srh = g_cg.fn.res.handle; g_cg.fn.res.handle = rt_h;
+  int sro = g_cg.fn.res.oint; g_cg.fn.res.oint = cond_res_oint(c, id, rt);
+  emit_begin(c, id, b, indent, rv);
+  g_cg.fn.res.poly = sp; g_cg.fn.res.ty = srt; g_cg.fn.res.handle = srh; g_cg.fn.res.oint = sro;
+  emit_indent(b, indent); emit_tail_lead(b);
+  TailSlot dst = tail_slot_cur();
+  if (dst.poly && rt != TY_POLY && bo) buf_printf(b, "%s(_t%d);\n", oint_box(rt), t);
+  else if (dst.poly && rt != TY_POLY) { emit_boxed_tmp_h(c, rt, 0, t, b); buf_puts(b, ";\n"); }
+  else if (bo && !dst.oint) buf_printf(b, "%s(_t%d);\n", oint_arg(rt), t);
+  else if (!bo && dst.oint && oint_kind(rt)) buf_printf(b, "%s(_t%d);\n", oint_of(rt), t);
+  else if (rt == TY_POLY && !dst.poly &&
+           dst.ty != TY_POLY && dst.ty != TY_VOID && dst.ty != TY_UNKNOWN &&
+           is_scalar_ret(dst.ty)) {
+    Buf ux = {0};
+    if (dst.oint) emit_unbox_nilable_repr(c, repr_rendered(c, dst.ty, dst.handle), rv, &ux);
+    else emit_unbox_repr(c, repr_rendered(c, dst.ty, dst.handle), rv, &ux);
+    buf_printf(b, "%s;\n", ux.p ? ux.p : "0"); free(ux.p);
+  }
+  else if (dst.ty == TY_POLY_ARRAY && ty_is_prim_array(rt))
+    buf_printf(b, "sp_PolyArray_from_%s_array(_t%d);\n",
+               rt == TY_INT_ARRAY ? "int" : rt == TY_STR_ARRAY ? "str" : "float", t);
+  else if (ty_is_object(dst.ty) && ty_is_object(rt) && obj_classes_related(c, dst.ty, rt))
+    buf_printf(b, "(%s *)_t%d;\n", class_ctype(c, ty_object_class(dst.ty)), t);
+  else if (dst.ty == TY_BIGINT && rt == TY_INT && !bo)
+    buf_printf(b, "sp_bigint_new_int(_t%d);\n", t);
+  else if (g_cg.fn.res.var && !dst.oint && rt != TY_UNKNOWN && dst.ty != TY_UNKNOWN && rt != dst.ty &&
+           !comp_ty_value_obj(c, dst.ty) &&
+           (result_kinds_apart(dst.ty, repr_rendered(c, rt, rt_h)) ||
+            (ty_is_object(dst.ty) && !ty_is_object(rt) && !ty_is_untyped(rt)))) {
+    buf_printf(b, "((void)_t%d", t);
+    buf_emit_res_zero_tail(c, b);
+    buf_puts(b, ";\n");
+  }
+  else buf_printf(b, "_t%d;\n", t);
+}
+
+/* Tail non-object `InstanceVariableWriteNode`: emit the write as a statement
+   and read back its slot when it reaches the return slot (#3317). Returns 1 if handled. */
+static int emit_tail_ivar_write(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
+  const char *inm = nt_str(nt, id, "name");
+  Scope *ics = comp_scope_of(c, id);
+  int plain = ics && ics->class_id >= 0 && !ics->is_cmethod &&
+              g_cg.self.ie_class_id < 0 && g_cg.self.class_body_id < 0;
+  int cmeth = ics && ics->class_id >= 0 && ics->is_cmethod &&
+              g_cg.self.ie_class_id < 0 && g_cg.self.class_body_id < 0;
+  int tl = ics && ics->class_id < 0 && g_cg.self.ie_class_id < 0 &&
+           g_cg.self.class_body_id < 0 ? c->toplevel_class : -1;
+  int ie = g_cg.self.ie_class_id >= 0 && g_cg.self.ie_class_id < c->nclasses && g_cg.self.class_body_id < 0 &&
+           g_cg.self.self && sp_streq(g_cg.self.self_deref, "->") && !comp_class_is_module(c, &c->classes[g_cg.self.ie_class_id]);
+  if (ie) { plain = 1; cmeth = 0; tl = -1; }
+  if (!((plain || cmeth || tl >= 0) && inm)) return 0;
+  int icls = ie ? g_cg.self.ie_class_id : tl >= 0 ? tl : ics->class_id;
+  HolderRef h;
+  holder_ivar(c, id, icls, cmeth || tl >= 0, &h);
+  if (h.idx < 0 || !tail_slot_reaches_ret(c, h.r.as_ty)) return 0;
+  TyKind it = h.r.as_ty;
+  emit_stmt(c, id, b, indent);
+  emit_indent(b, indent); emit_tail_lead(b);
+  Buf islot = {0};
+  holder_slot_buf(c, &h, &islot);
+  TailSlot ts = tail_slot_cur();
+  int civ = (cmeth || tl >= 0) && oint_kind(it) && civ_is_oint(c, icls, h.idx);
+  if (plain && oint_kind(it) && (ts.poly || ts.oint) && ivar_has_nilbit(c, icls, h.idx) &&
+      repr_opt_producer(c, id)) {
+    char pfx[128], bt[160];
+    Buf f = {0};
+    snprintf(pfx, sizeof pfx, "%s%s", g_cg.self.self, g_cg.self.self_deref);
+    ivar_nilbit_test(c, icls, h.idx, pfx, bt, sizeof bt);
+    buf_printf(&f, "((%s){ %s, %s != 0 })", oint_ctype(it), islot.p, bt);
+    free(islot.p);
+    islot = f;
+    civ = 1;
+  }
+  emit_tail_slot_o(c, it, repr_storage_is_handle(it), civ, 0, islot.p, b, id);
+  free(islot.p);
+  return 1;
+}
+
+/* Tail Local/Global write: emit the write as a statement, then return its slot
+   through `emit_tail_slot_o` (#3388). */
+static void emit_tail_holder_write(Compiler *c, int id, Buf *b, int indent, int is_local) {
+  HolderRef h;
+  LocalVar *v = holder_of_node(c, id, &h) ? h.lv : NULL;
+  TyKind vt = v ? v->type : TY_UNKNOWN;
+  int slot_ok = v && tail_slot_reaches_ret(c, vt);
+  emit_stmt(c, id, b, indent);
+  if (!slot_ok) return;
+  Buf ref = {0};
+  holder_slot_buf(c, &h, &ref);
+  emit_indent(b, indent); emit_tail_lead(b);
+  int is_o = is_local ? (v && slot_is_oint(v)) : (h.r.kind == RK_OPT);
+  emit_tail_slot_o(c, vt, h.r.handle, is_o, 1, ref.p, b, id);
+  free(ref.p);
+}
+
+/* Tail `$0 = v` / `$PROGRAM_NAME = v` write. */
+static void emit_tail_progname_write(Compiler *c, int id, Buf *b, int indent) {
+  int v = nt_ref(c->nt, id, "value");
+  if (v < 0 || repr_of(c, v).as_ty != TY_STRING || !tail_slot_reaches_ret(c, TY_STRING)) {
     emit_stmt(c, id, b, indent);
-    if (!slot_ok) return;
-    Buf lref9; memset(&lref9, 0, sizeof lref9);
-    holder_slot_buf(c, &h9, &lref9);
+    if (!tail_slot_reaches_ret(c, TY_STRING)) return;
     emit_indent(b, indent); emit_tail_lead(b);
-    int want_poly9 = g_cg.fn.res.var ? g_cg.fn.res.poly : ((g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type) == TY_POLY);
-    int ores9 = g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint;
-    /* an Integer / Float slot holding its nil beside the value boxes as that
-       oint; against the result's form, an oint slot into a plain result
-       unwraps (a nil there is the analysis's miss, raised, not 0), a plain
-       slot into an oint result wraps */
-    if (want_poly9 && oint_kind(lt9) && lv9 && slot_is_oint(lv9)) buf_printf(b, "%s(%s);\n", oint_box(lt9), lref9.p);
-    else if (!want_poly9 && oint_kind(lt9) && lv9 && slot_is_oint(lv9) && !ores9)
-      buf_printf(b, "%s(%s);\n", oint_arg(lt9), lref9.p);
-    else if (!want_poly9 && oint_kind(lt9) && lv9 && !slot_is_oint(lv9) && ores9)
-      buf_printf(b, "%s(%s);\n", oint_of(lt9), lref9.p);
-    else emit_tail_slot(c, lt9, h9.r.handle, lref9.p, b, id);
-    free(lref9.p);
+    emit_tail_slot(c, TY_STRING, 0, "sp_program_name", b, id);
     return;
   }
-  /* A tail GLOBAL write answers the stored value too (`def m; $g = v; end`),
-     and the statement form returned nil. Same shape as the local write:
-     emit the write, then hand back the slot. */
-  if (k == NK_GlobalVariableWriteNode && nt_name_is2(c->nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) {
-    /* `$0 = v`: the assigned String, as the value form; $0 holds a frozen
-       copy of it */
-    int v9 = nt_ref(c->nt, id, "value");
-    if (v9 < 0 || repr_of(c, v9).as_ty != TY_STRING || !tail_slot_reaches_ret(c, TY_STRING)) {
-      emit_stmt(c, id, b, indent);
-      if (!tail_slot_reaches_ret(c, TY_STRING)) return;
-      emit_indent(b, indent); emit_tail_lead(b);
-      emit_tail_slot(c, TY_STRING, 0, "sp_program_name", b, id);
-      return;
-    }
-    int t9 = ++g_tmp;
-    char tn9[32]; snprintf(tn9, sizeof tn9, "_t%d", t9);
-    emit_indent(b, indent);
-    buf_printf(b, "{ const char *%s = ", tn9); emit_expr(c, v9, b);
-    buf_printf(b, "; SP_GC_ROOT_STR(%s); sp_program_name = sp_program_name_of(%s);\n", tn9, tn9);
-    emit_indent(b, indent); emit_tail_lead(b);
-    emit_tail_slot(c, TY_STRING, 0, tn9, b, id);
-    emit_indent(b, indent); buf_puts(b, "}\n");
-    return;
-  }
-  if (k == NK_GlobalVariableWriteNode) {
-    HolderRef h9;
-    LocalVar *gv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
-    TyKind gt9 = gv9 ? gv9->type : TY_UNKNOWN;
-    int slot_ok = gv9 && tail_slot_reaches_ret(c, gt9);
-    emit_stmt(c, id, b, indent);
-    if (!slot_ok) return;
-    Buf gref9 = {0};
-    holder_slot_buf(c, &h9, &gref9);
-    emit_indent(b, indent); emit_tail_lead(b);
-    int want_poly9g = g_cg.fn.res.var ? g_cg.fn.res.poly : ((g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type) == TY_POLY);
-    int ores9g = g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint;
-    /* an oint static boxes as that oint; against the result's form, as the
-       local arm above */
-    if (want_poly9g && oint_kind(gt9) && h9.r.kind == RK_OPT) buf_printf(b, "%s(%s);\n", oint_box(gt9), gref9.p);
-    else if (!want_poly9g && oint_kind(gt9) && h9.r.kind == RK_OPT && !ores9g)
-      buf_printf(b, "%s(%s);\n", oint_arg(gt9), gref9.p);
-    else if (!want_poly9g && oint_kind(gt9) && h9.r.kind != RK_OPT && ores9g)
-      buf_printf(b, "%s(%s);\n", oint_of(gt9), gref9.p);
-    else emit_tail_slot(c, gt9, h9.r.handle, gref9.p, b, id);
-    free(gref9.p);
-    return;
-  }
-  /* A tail CONSTANT write (a block's `{ A = v }`) answers the constant
-     after the write, where the value form does (comp_const_write_valued) */
-  if (k == NK_ConstantWriteNode) {
-    HolderRef h9;
-    LocalVar *cv9 = holder_of_node(c, id, &h9) ? h9.lv : NULL;
-    TyKind ct9 = cv9 ? cv9->type : TY_UNKNOWN;
-    if (comp_const_write_valued(cv9) && tail_slot_reaches_ret(c, ct9)) {
-      emit_stmt(c, id, b, indent);
-      Buf ref = {0};
-      buf_printf(&ref, "cst_%s", cv9->name);
-      emit_indent(b, indent); emit_tail_lead(b);
-      emit_tail_slot(c, ct9, repr_of_slot(c, cv9).handle, ref.p, b, id);
-      free(ref.p);
-      return;
-    }
-  }
-  if ((k == NK_InstanceVariableWriteNode && !_iv_tail_val) ||
-      k == NK_ConstantWriteNode ||
-      ((nt_is_while_or_until_kind(k)) &&
-       !loop_has_valued_break(c, nt_ref(nt, id, "statements"))) ||
-      (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
-       /* the statement form drops the call's value: only the outputs whose
-          value is nil take it; `system` answers the command's success and
-          `p` / `pp` their argument (#6553) */
-       !tail_output_has_value(nt_str(nt, id, "name")) &&
-       emit_output_call(c, id, -1, b, indent))) {
-    if (k != NK_CallNode) emit_stmt(c, id, b, indent);
-    return;
-  }
+  int t = ++g_tmp;
+  char tn[32]; snprintf(tn, sizeof tn, "_t%d", t);
+  emit_indent(b, indent);
+  buf_printf(b, "{ const char *%s = ", tn); emit_expr(c, v, b);
+  buf_printf(b, "; SP_GC_ROOT_STR(%s); sp_program_name = sp_program_name_of(%s);\n", tn, tn);
+  emit_indent(b, indent); emit_tail_lead(b);
+  emit_tail_slot(c, TY_STRING, 0, tn, b, id);
+  emit_indent(b, indent); buf_puts(b, "}\n");
+}
 
-  /* A local operator-assignment whose target is a captured/cell var has no value form in emit_expr, which reads a
-     local's slot, not its cell: the write is emitted as a statement and the value read back from the cell, into a
-     proc's result slot or a method's return. Ordinary locals/ivars fall through below. */
-  if (k == NK_LocalVariableOperatorWriteNode) {
-    const char *nm = nt_str(nt, id, "name");
-    LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
-    int celled = (lv && lv->is_cell) || (cg_is_captured(nm));
-    if (celled) {
-      /* Inside a proc/lambda body the cell op-write must still return the
-         POST-assignment value (`->{ n += 1 }.call` is `n+1`, not the stale
-         slot). Emit the mutation as a statement, then read the cell back and
-         publish it into the proc's result slot. */
-      if (g_cg.fn.in_proc_body && g_cg.fn.res.var) {
-        emit_stmt(c, id, b, indent);
-        Repr lvr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_INT };
-        TyKind ct = lvr.as_ty;
-        Buf rb; memset(&rb, 0, sizeof rb); emit_local_ref(c, id, nm, &rb);
-        emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.fn.res.var);
-        if (g_cg.fn.res.poly && ct != TY_POLY) {
-          Buf bx; memset(&bx, 0, sizeof bx);
-          /* an oint cell boxes as that oint */
-          if (lv && oint_kind(ct) && slot_is_oint(lv)) buf_printf(&bx, "%s(%s)", oint_box(ct), rb.p ? rb.p : "");
-          else emit_boxed_repr(c, repr_rendered(c, ct, lvr.handle), rb.p ? rb.p : "0", &bx);
-          buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
-        }
-        else {
-          /* the cell's form against the result's */
-          int co = lv && oint_kind(ct) && slot_is_oint(lv);
-          if (co && !g_cg.fn.res.oint) buf_printf(b, "%s.v;\n", rb.p ? rb.p : "0");
-          else if (!co && oint_kind(ct) && g_cg.fn.res.oint) buf_printf(b, "%s(%s);\n", oint_of(ct), rb.p ? rb.p : "0");
-          else if (ct == TY_STRING && lvr.handle != g_cg.fn.res.handle)
-            buf_printf(b, "%s(%s);\n", g_cg.fn.res.handle ? "sp_strface_h_bytes" : "sp_strbuf_read", rb.p ? rb.p : "0");
-          else buf_printf(b, "%s;\n", rb.p ? rb.p : "0");
-        }
-        free(rb.p);
-        return;
-      }
-      /* In a method body (a define_method's, or the def whose locals a proc closes over) the value is the cell's
-         after the write, as in a proc's: a nilable number's cell answers through its oint */
-      if (lv && tail_slot_reaches_ret(c, lv->type)) {
-        emit_stmt(c, id, b, indent);
-        Buf rb; memset(&rb, 0, sizeof rb); emit_local_ref(c, id, nm, &rb);
-        emit_indent(b, indent); emit_tail_lead(b);
-        if (slot_is_oint(lv)) {
-          if (g_cg.fn.res.var ? g_cg.fn.res.poly : g_cg.fn.ret_type == TY_POLY) buf_printf(b, "%s(%s);\n", oint_box(lv->type), rb.p ? rb.p : "0");
-          else if (g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint) buf_printf(b, "%s;\n", rb.p ? rb.p : "0");
-          else buf_printf(b, "%s.v;\n", rb.p ? rb.p : "0");
-        }
-        else if (oint_kind(lv->type) && !(g_cg.fn.res.var ? g_cg.fn.res.poly : g_cg.fn.ret_type == TY_POLY) && (g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint))
-          buf_printf(b, "%s(%s);\n", oint_of(lv->type), rb.p ? rb.p : "0");   /* (a plain cell, into a method that answers nil too) */
-        else emit_tail_slot(c, lv->type, repr_of_slot(c, lv).handle, rb.p ? rb.p : "0", b, id);
-        free(rb.p);
-        return;
-      }
-      emit_stmt(c, id, b, indent); return;
+/* Tail captured/celled `LocalVariableOperatorWriteNode`: emit as statement, then
+   read the cell back into the proc result slot or method return. Returns 1 if celled. */
+static int emit_tail_celled_op_write(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
+  const char *nm = nt_str(nt, id, "name");
+  LocalVar *lv = nm ? scope_local(comp_scope_of(c, id), nm) : NULL;
+  if (!((lv && lv->is_cell) || cg_is_captured(nm))) return 0;
+  if (g_cg.fn.in_proc_body && g_cg.fn.res.var) {
+    emit_stmt(c, id, b, indent);
+    Repr lvr = lv ? repr_of_slot(c, lv) : (Repr){ .as_ty = TY_INT };
+    TyKind ct = lvr.as_ty;
+    Buf rb = {0}; emit_local_ref(c, id, nm, &rb);
+    const char *rp = rb.p ? rb.p : "0";
+    emit_indent(b, indent); buf_printf(b, "%s = ", g_cg.fn.res.var);
+    int co = lv && oint_kind(ct) && slot_is_oint(lv);
+    if (g_cg.fn.res.poly && ct != TY_POLY) {
+      Buf bx = {0};
+      if (co) buf_printf(&bx, "%s(%s)", oint_box(ct), rb.p ? rb.p : "");
+      else emit_boxed_repr(c, repr_rendered(c, ct, lvr.handle), rp, &bx);
+      buf_printf(b, "%s;\n", bx.p ? bx.p : "sp_box_nil()"); free(bx.p);
     }
+    else if (co && !g_cg.fn.res.oint) buf_printf(b, "%s.v;\n", rp);
+    else if (!co && oint_kind(ct) && g_cg.fn.res.oint) buf_printf(b, "%s(%s);\n", oint_of(ct), rp);
+    else if (ct == TY_STRING && lvr.handle != g_cg.fn.res.handle)
+      buf_printf(b, "%s(%s);\n", g_cg.fn.res.handle ? "sp_strface_h_bytes" : "sp_strbuf_read", rp);
+    else buf_printf(b, "%s;\n", rp);
+    free(rb.p);
+    return 1;
   }
-  /* iteration calls with a block are side-effect statements at tail position;
-     emit them without wrapping in a return (the method returns nil implicitly).
-     A break-carrying iterator is the exception: its value (the break value, or
-     the normal result if no break is taken) IS the method's return, so it must
-     take the value path below (the break wrapper in emit_call), not the
-     statement form here. */
-  /* Kernel#loop {} at tail position: a valued `break` is the method's return,
-     so route it through the value handler (emit_call) rather than the statement
-     form, which would drop the break value and return nil. */
-  int is_tail_loop = k == NK_CallNode && cplan_kernel_loop(c, id);
-  /* tap / then / yield_self at tail position carry a value (the receiver /
-     the block's value) that IS the method's return -- the statement form
-     would drop it and return nil. Route them to the value path below. The
-     in-place filters answer nil or the receiver by what they removed, which
-     only their value form knows. */
+  if (lv && tail_slot_reaches_ret(c, lv->type)) {
+    emit_stmt(c, id, b, indent);
+    Buf rb = {0}; emit_local_ref(c, id, nm, &rb);
+    emit_indent(b, indent); emit_tail_lead(b);
+    emit_tail_slot_o(c, lv->type, repr_of_slot(c, lv).handle, slot_is_oint(lv), 0, rb.p ? rb.p : "0", b, id);
+    free(rb.p);
+    return 1;
+  }
+  emit_stmt(c, id, b, indent);
+  return 1;
+}
+
+/* Tail block-iteration statement (`each`, `times`, `upto`, ...): emit statement
+   loop and re-read a plain receiver as the tail value (#3517). Returns 1 if handled. */
+static int emit_tail_iter_call(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
+  if (nt_ref(nt, id, "block") < 0 || cplan_kernel_loop(c, id) || call_breaks(c, id)) return 0;
   const char *tv_name = key_name(c, id);
-  int is_tail_valued = k == NK_CallNode && tv_name &&
-                       nt_ref(nt, id, "block") >= 0 &&
-                       (sp_streq(tv_name, "tap") ||
-                        sp_streq(tv_name, "then") ||
+  int is_tail_valued = tv_name &&
+                       (sp_streq(tv_name, "tap") || sp_streq(tv_name, "then") ||
                         sp_streq(tv_name, "yield_self") ||
                         sp_streq(tv_name, "select!") || sp_streq(tv_name, "filter!") ||
                         sp_streq(tv_name, "reject!") || sp_streq(tv_name, "keep_if") ||
                         sp_streq(tv_name, "delete_if") ||
-                        /* `a.map.with_index { }` answers its collection,
-                           `a.each.with_index { }` a, which only the value
-                           form gives (with_index_answer_known) */
                         (sp_streq(tv_name, "with_index") && with_index_answer_known(c, id)) ||
                         nt_int(nt, id, "enum_self_result", -1) >= 0);
-  /* An iterator whose value is its receiver, called on something that is NOT
-     a plain read (`s.keys.each { }`, `s.dup.each { }`): the statement form
-     below produces the tail value by RE-READING the receiver, which it cannot
-     do for a call without evaluating it twice, so it emitted the loop and let
-     the method fall through to nil. The value path hoists the receiver into a
-     temp before the loop and yields that temp, so route these there. A
-     `"lit".scan(re) { }` is one of them: its subject is a literal, a
-     constant or a call, and the method fell through to nil. */
-  int is_tail_recv_val = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
-                         (iter_value_answers_recv(c, id) || num_iter_answers_recv(c, id) ||
+  int is_tail_recv_val = (iter_value_answers_recv(c, id) || num_iter_answers_recv(c, id) ||
                           (tv_name && is_scan_name(tv_name))) &&
                          tail_iter_receiver(c, id) < 0;
-  /* A callable forwarded to an iterator on a boxed receiver goes to the
-     enumerable driver, whose answer the statement form drops: `b ? a.sum(&b)
-     : 0` answered nil. The value form hands the answer back, from the driver
-     or from the arm of a class with an each of its own. */
-  int is_tail_fwd_proc = k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
-                         iter_fwd_proc_to_driver(c, id);
-  /* p, pp and putc with a block their value form drops answer their argument, as without one */
-  int is_tail_output = output_tail_drops_block(c, id);
-  if (!is_tail_loop && !is_tail_valued && !is_tail_recv_val && !is_tail_fwd_proc && !is_tail_output &&
-      k == NK_CallNode && nt_ref(nt, id, "block") >= 0 &&
-      !call_breaks(c, id) &&
-      emit_iteration_stmt(c, id, b, indent)) {
-    /* CRuby's iterators answer their receiver -- `each`, `each_pair`, `times`,
-       `upto` and the rest -- and at tail position that value is the method's
-       return. Without this the method returns a zero value of the receiver's
-       type: `{}` for a Hash, nil for an Array, `0..0` for a Range (#3517).
-       Emitted AFTER the loop rather than by routing the call through the value
-       path: the loop keeps the statement form the surrounding code expects,
-       and the receiver is re-read rather than re-evaluated, so this is limited
-       to receivers that are a plain read. */
-    int _rr = tail_iter_receiver(c, id);
-    int _named = _rr >= 0;
-    if (_named && g_cg.fn.res.var && proc_ret_slot() && !strcmp(g_cg.fn.res.var, proc_ret_slot())) {
-      /* a proc answers through the boxed slot, not through its carrier */
-      emit_indent(b, indent);
-      buf_printf(b, "{ %s = ", g_cg.fn.res.var);
-      emit_boxed(c, _rr, b);
-      buf_puts(b, "; return 0; }\n");
-    }
-    /* The slot is the method's return, or a begin/rescue result variable
-       when there is one: a `return` out of the rescue frame skipped its pop,
-       and an Integer result took the loop counter. */
-    else if (_named && (g_cg.fn.res.var ? g_cg.fn.res.poly : g_cg.fn.ret_type == TY_POLY) &&
-             repr_of(c, _rr).kind != RK_BOXED) {
-      /* A poly slot -- the iterator's block `return`s something else, so the
-         method answers either that or the receiver: box the receiver into it,
-         as the value path below does. Without this it fell to the bare
-         expression and the method answered nil (`n.times { return s if c }`). */
-      emit_indent(b, indent);
-      emit_tail_lead(b);
-      emit_boxed(c, _rr, b);
-      buf_puts(b, ";\n");
-    }
-    else if (_named && tail_receiver_matches_slot(repr_of(c, id),
-                                                  g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type)) {
-      emit_indent(b, indent);
-      emit_tail_lead(b);
-      /* a slot holding its nil (`def c(v) = v&.upto(3) { }`) takes the
-         receiver's oint */
-      TyKind tct = repr_as_ty(c, id);
-      if ((g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint) && repr_of(c, _rr).kind != RK_BOXED)
-        emit_oint_expr(c, _rr, tct, b);
-      else if (g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) emit_strbuf_handle_of(c, _rr, b);
-      else emit_tail_recv_value(c, id, _rr, b);
-      buf_puts(b, ";\n");
-    }
-    else if (_named) {
-      /* A block's tail is the block's value, and a spliced block is read as
-         the value of a statement expression -- so the receiver goes there as
-         an expression rather than a return. Without it the expression's value
-         is the loop's, which is void, and the slot it is assigned to rejects
-         it (or, for an Array receiver, takes the loop counter). */
-      emit_indent(b, indent);
-      emit_tail_recv_value(c, id, _rr, b);
-      buf_puts(b, ";\n");
-    }
-    return;
+  if (is_tail_valued || is_tail_recv_val || iter_fwd_proc_to_driver(c, id) ||
+      output_tail_drops_block(c, id) || !emit_iteration_stmt(c, id, b, indent))
+    return 0;
+  int rr = tail_iter_receiver(c, id);
+  if (rr < 0) return 1;
+  TailSlot ts = tail_slot_cur();
+  if (g_cg.fn.res.var && proc_ret_slot() && !strcmp(g_cg.fn.res.var, proc_ret_slot())) {
+    emit_indent(b, indent);
+    buf_printf(b, "{ %s = ", g_cg.fn.res.var);
+    emit_boxed(c, rr, b);
+    buf_puts(b, "; return 0; }\n");
   }
-
-  /* No carve-out for a setter call at tail position (obj.x = v): it yields
-     the ASSIGNED VALUE, like `[]=` (#3316), through the generic value path
-     below, whose return-slot conversions apply. */
-
-  /* string << at tail position: mutate receiver, then return it */
-  if (k == NK_CallNode) {
-    int _srecv = nt_ref(nt, id, "receiver");
-    const char *_snm = nt_str(nt, id, "name");
-    /* (a receiver that may be nil, a shared parameter an
-       argument binds nil, runs behind its nil test, as the statement form
-       does) */
-    /* concat, replace, insert and prepend answer the receiver too: a
-       block ending in one hands on the String it changed, where the
-       statement form left the splice no value to take (#8400). Those read
-       a plain local as the base again. */
-    int _sself = _snm && (sp_streq(_snm, "concat") || sp_streq(_snm, "replace") ||
-                          sp_streq(_snm, "insert") || sp_streq(_snm, "prepend")) &&
-                 _srecv >= 0 && nt_kind(nt, _srecv) == NK_LocalVariableReadNode;
-    /* (a link that reaches a method of the program's own
-       answers what that method answers, through the value path below) */
-    /* (a chain over a call, `id(s) << x << y`, reads no
-       base again: the value path below publishes the handle the chain
-       answers, its base run once) */
-    int _scb = nt_paren_single(c->nt, str_append_chain_base(c, id));
-    NodeKind _scbk = _scb >= 0 ? nt_kind(nt, _scb) : NK_NONE;
-    int _scall = _scb >= 0 && _scb != nt_paren_single(c->nt, id) && !repr_var_read_kind(_scbk);
-    if (_srecv >= 0 && _snm && (sp_streq(_snm, "<<") || _sself) &&
-        !_scall && repr_of(c, _srecv).as_ty == TY_STRING &&
-        !((strbuf_chain_user_target(c, id, _srecv, 0) ||
-                                 strbuf_chain_user_target(c, _srecv, str_append_chain_base(c, _srecv), 0))) &&
-        ((emit_nil_target_stmt(c, id, b, indent)) ||
-         emit_array_mutate_stmt(c, id, b, indent))) {
-      /* return the chain's BASE receiver: for `buf << a << b` the immediate
-         receiver is the inner `<<` call, and re-emitting it would run the
-         inner links a second time (doubling the appended text -- and writing
-         the doubled string back to the receiver) */
-      int _sbase = sp_streq(_snm, "<<") ? str_append_chain_base(c, id) : _srecv;
-      emit_indent(b, indent); emit_tail_lead(b);
-      int _wp = g_cg.fn.res.var ? g_cg.fn.res.poly : (g_cg.fn.ret_type == TY_POLY);
-      if (_wp) emit_boxed(c, _sbase, b);
-      else if (g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) emit_strbuf_handle_of(c, _sbase, b);
-      else emit_expr(c, _sbase, b);
-      buf_puts(b, ";\n");
-      return;
-    }
+  else if (ts.poly && repr_of(c, rr).kind != RK_BOXED) {
+    emit_indent(b, indent); emit_tail_lead(b);
+    emit_boxed(c, rr, b); buf_puts(b, ";\n");
   }
+  else if (tail_receiver_matches_slot(repr_of(c, id), ts.ty)) {
+    emit_indent(b, indent); emit_tail_lead(b);
+    TyKind tct = repr_as_ty(c, id);
+    if (ts.oint && repr_of(c, rr).kind != RK_BOXED) emit_oint_expr(c, rr, tct, b);
+    else if (ts.handle) emit_strbuf_handle_of(c, rr, b);
+    else emit_tail_recv_value(c, id, rr, b);
+    buf_puts(b, ";\n");
+  }
+  else {
+    emit_indent(b, indent);
+    emit_tail_recv_value(c, id, rr, b);
+    buf_puts(b, ";\n");
+  }
+  return 1;
+}
 
-  /* a value expression: return it (or assign to the begin/rescue result) */
+/* Tail String mutator (`<<`, `concat`, `replace`, `insert`, `prepend`): mutate
+   receiver as a statement and return its base receiver (#8400). Returns 1 if handled. */
+static int emit_tail_str_mutate_call(Compiler *c, int id, Buf *b, int indent, const NodeTable *nt) {
+  int srecv = nt_ref(nt, id, "receiver");
+  const char *snm = nt_str(nt, id, "name");
+  if (srecv < 0 || !snm) return 0;
+  int sself = (sp_streq(snm, "concat") || sp_streq(snm, "replace") ||
+               sp_streq(snm, "insert") || sp_streq(snm, "prepend")) &&
+              nt_kind(nt, srecv) == NK_LocalVariableReadNode;
+  int scb = nt_paren_single(nt, str_append_chain_base(c, id));
+  NodeKind scbk = scb >= 0 ? nt_kind(nt, scb) : NK_NONE;
+  int scall = scb >= 0 && scb != nt_paren_single(nt, id) && !repr_var_read_kind(scbk);
+  if (!(sp_streq(snm, "<<") || sself) || scall || repr_of(c, srecv).as_ty != TY_STRING ||
+      strbuf_chain_user_target(c, id, srecv, 0) ||
+      strbuf_chain_user_target(c, srecv, str_append_chain_base(c, srecv), 0))
+    return 0;
+  if (!emit_nil_target_stmt(c, id, b, indent) && !emit_array_mutate_stmt(c, id, b, indent))
+    return 0;
+  int sbase = sp_streq(snm, "<<") ? str_append_chain_base(c, id) : srecv;
+  TailSlot ts = tail_slot_cur();
+  emit_indent(b, indent); emit_tail_lead(b);
+  if (ts.poly) emit_boxed(c, sbase, b);
+  else if (ts.handle) emit_strbuf_handle_of(c, sbase, b);
+  else emit_expr(c, sbase, b);
+  buf_puts(b, ";\n");
+  return 1;
+}
+
+/* Generic tail value expression with return/result-slot coercions. */
+static void emit_tail_value_expr(Compiler *c, int id, NodeKind k, Buf *b, int indent) {
   emit_indent(b, indent);
   emit_tail_lead(b);
   Repr vtyr = repr_of(c, id);
   TyKind vty = vtyr.as_ty;
   int nx_empty = tail_next_empty_value(c, id);
-  int want_poly = g_cg.fn.res.var ? g_cg.fn.res.poly : (g_cg.fn.ret_type == TY_POLY);
-  TyKind tail_slot_ty = g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type;
-  /* A bare `nil` in tail position feeding a nullable Integer/Float slot is
-     that type's oint nil (the nil join of ty_unify), not the plain `0`
-     emit_expr gives nil in every other numeric context: an Enumerable
-     method written `return i if match; ...; nil` (find_index) fell through
-     this generic value path and answered 0 instead of nil for "not found"
-     on a typed receiver. Mirrors the local-write carve-out above. */
+  TailSlot ts = tail_slot_cur();
   if (emit_tail_void_call(c, id, b)) { buf_puts(b, ";\n"); return; }
-  if (!want_poly && k == NK_NilNode &&
-      (ty_is_int_or_float(tail_slot_ty))) {
-    if (!(g_cg.fn.res.var ? g_cg.fn.res.oint : g_cg.fn.ret_oint))
-      refuse_nil_store(c, id, tail_slot_ty, "the value of a method answering a number");
-    buf_puts(b, nil_sentinel(tail_slot_ty));
+  if (!ts.poly && k == NK_NilNode && ty_is_int_or_float(ts.ty)) {
+    if (!ts.oint) refuse_nil_store(c, id, ts.ty, "the value of a method answering a number");
+    buf_puts(b, nil_sentinel(ts.ty));
     buf_puts(b, ";\n");
     return;
   }
-  /* A yield whose literal block ends in a void call (a puts) hands back nil:
-     the inline of `return c if ok; yield` given `{ puts "x" }` has a String
-     slot for the return, and the block's void was assigned to it. Run the
-     yield, then answer the slot's nil. */
-  if (g_cg.fn.res.var && !want_poly && k == NK_YieldNode && yield_block_value_void(c)) {
+  if (g_cg.fn.res.var && !ts.poly && k == NK_YieldNode && yield_block_value_void(c)) {
     buf_puts(b, "("); emit_expr(c, id, b);
     buf_emit_res_zero_tail(c, b);
   }
-  /* a begin read as the handle holds
-     its arms' values as handles */
-  else if ((g_cg.fn.res.var ? g_cg.fn.res.handle : g_cg.fn.ret_handle) && !want_poly)
+  else if (ts.handle && !ts.poly)
     emit_string_return_value(c, id, b);
-  /* a `next {}` the block's boxed value is: the empty literal boxed as the
-     general container of its kind (typed as the `next`, no kind, it boxed
-     nil) */
-  else if (want_poly && nx_empty >= 0) {
+  else if (ts.poly && nx_empty >= 0) {
     int vt = view_push(c, nx_empty, an_empty_container_kind(c, nx_empty) == 1 ? TY_POLY_ARRAY : TY_POLY_POLY_HASH);
     emit_boxed(c, nx_empty, b);
     view_pop(c, vt);
   }
-  else if (want_poly && vtyr.kind != RK_BOXED) emit_boxed(c, id, b);
+  else if (ts.poly && vtyr.kind != RK_BOXED) emit_boxed(c, id, b);
   else if (!g_cg.fn.res.var && emit_ret_hash_widen_conv(c, g_cg.fn.ret_type, vty, id, b)) { }
-  /* (a result variable's slot too: a yield-inlined copy's local is typed
-     from the block, `out.push(yield x)` a String Array, where the call's
-     slot is the general Array an --rbs `Array[untyped]` return says) */
-  else if (emit_ret_poly_array_conv(c, g_cg.fn.res.var ? g_cg.fn.res.ty : g_cg.fn.ret_type, vty, id, b)) { }
-  /* A `loop` whose body leaves only by `return` has no value of its own: it
-     types nil, and its emitter answers the boxed StopIteration result. Under
-     a nullable pointer return slot (the returns' `sp_PolyArray *` joined
-     with that nil) the boxed value was returned as it stood, and the C did
-     not compile (#4836). Run it, then answer the slot's nil. */
-  else if (!g_cg.fn.res.var && !want_poly && (vty == TY_NIL || vty == TY_UNKNOWN) &&
+  else if (emit_ret_poly_array_conv(c, ts.ty, vty, id, b)) { }
+  else if (!g_cg.fn.res.var && !ts.poly && (vty == TY_NIL || vty == TY_UNKNOWN) &&
            cplan_kernel_loop(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), ");
     emit_ret_nil(c, g_cg.fn.ret_type, b); buf_puts(b, ")");
   }
-  /* A tail call that never returns (`engines.map { ... }` where `engines`
-     only raises) answers the no-method token, an sp_RbVal, whatever slot the
-     method's other returns typed: run it, then answer the slot's nil, which
-     is never reached. */
-  else if (!g_cg.fn.res.var && !want_poly && g_cg.fn.ret_type != TY_POLY && g_cg.fn.ret_type != TY_VOID &&
+  else if (!g_cg.fn.res.var && !ts.poly && g_cg.fn.ret_type != TY_POLY && g_cg.fn.ret_type != TY_VOID &&
            call_never_returns(c, id)) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, id, b); buf_puts(b, "), ");
-    /* (a by-value object slot takes a struct, as a raising tail's does) */
     if (comp_ty_value_obj(c, g_cg.fn.ret_type)) buf_puts(b, raise_tail_value_c(c, g_cg.fn.ret_type));
     else emit_ret_nil(c, g_cg.fn.ret_type, b);
     buf_puts(b, ")");
   }
-  /* a poly tail value feeding a narrower (non-poly) return slot -- a scalar
-     method(:sym) target, or an RBS-typed String/object method whose body yields
-     poly -- needs coercing. (Only for a real return slot, not a begin/rescue
-     result var, which stays poly.) */
   else if (!g_cg.fn.res.var && tail_needs_unbox(vty, g_cg.fn.ret_type)) emit_unbox_node(c, g_cg.fn.ret_type, id, b);
-  /* an untyped `Array.new` / `Hash.new` is built at the result slot's type,
-     not taken for a raising call; so is the empty `[]` / `{}` a `next` that
-     is the block's value hands (`next [] if c`), which carries no kind of
-     its own: the slot took its kind from the block's other values */
   else if (g_cg.fn.res.var && !g_cg.fn.res.poly && (vty == TY_UNKNOWN || nx_empty >= 0) &&
            (ty_is_array(g_cg.fn.res.ty) || ty_is_hash(g_cg.fn.res.ty)) &&
            emit_empty_container_for_slot(c, nx_empty >= 0 ? nx_empty : id, g_cg.fn.res.ty, b)) { }
-  /* A boxed value feeding a typed result slot (an inlined method whose
-     tail forwards its block into a builtin answering boxed) is unboxed into
-     it, as a return slot's is, not dropped for the slot's nil below. So is a
-     boxed yield into a literal block whose own value is boxed: the block's
-     parameter took a boxed value from another path to the yield (a proc
-     form's), and the slot this site's call was typed for takes it. (A block
-     with a concrete value splices it as that type, and a forwarded proc's
-     yield answers the slot's type already.) Not a bare call that raises
-     where it runs (cplan_bare_raises_at): it has no value, and takes the
-     diverging tail's arm below. */
   else if (g_cg.fn.res.var && !g_cg.fn.res.poly && vtyr.kind == RK_BOXED &&
            (k != NK_YieldNode || yield_block_value_boxed(c)) && !cplan_bare_raises_at(c, id, g_cg.self.ie_class_id) &&
-           g_cg.fn.res.ty != TY_UNKNOWN &&
-           !ty_is_nil_or_void(g_cg.fn.res.ty))
+           g_cg.fn.res.ty != TY_UNKNOWN && !ty_is_nil_or_void(g_cg.fn.res.ty))
     emit_unbox_node(c, g_cg.fn.res.ty, id, b);
-  /* A void tail value (a rescue arm ending in `puts`, or a void-returning
-     method call) feeding a non-poly result slot: the begin/rescue value
-     unified to a nullable pointer, so evaluate the tail for effect and yield
-     NULL (nil), rather than assigning a void expression to the typed temp. A
-     poly slot is already handled by the want_poly boxing above. (#2900) */
-  /* Same shape when the tail DIVERGES: a call spinel folds into an
-     unconditional raise yields whatever C type that raise helper returns
-     (an int for the constant-folded arms, an sp_RbVal for sp_raise_nomethod),
-     which need not match the merged result slot. Evaluate it for effect and
-     yield the slot's zero; control never reaches the assignment anyway.
-     (#3021, #3060) */
-  /* an unknown constant read emits a raise too, and its sp_Class result type
-     mismatches the slot the same way a raising call's does (#3748). The
-     QUALIFIED spelling raises identically and was not in this list, so
-     `begin; NoSuchMod::Missing; rescue NameError; "s"; end` assigned an
-     sp_Class to a `const char *` and did not build -- a program CRuby runs. */
-  /* (a poly Array tail into a slot of a scalar Array kind is converted by
-     emit_tail_value, not dropped: an inlined chain of yielding methods
-     answers the poly one where the site's slot is the Integer array) */
-  /* (a local read too, where its class and the slot's differ and neither
-     converts: the tail of an inlined `connect` that returns the connection
-     without a block and the block's value with one, at the site that has
-     no block -- the tail is past the return there) */
-  /* (not an object of a class below the slot's: it is the slot's value, cast
-     below, where a rescue arm or a begin holds two subclasses of one class) */
   else if (g_cg.fn.res.var && !g_cg.fn.res.poly &&
            !(ty_is_object(vty) && ty_is_object(g_cg.fn.res.ty) && repr_store_fits(c, vty, g_cg.fn.res.ty)) &&
            (k == NK_CallNode || k == NK_ConstantReadNode ||
             k == NK_ConstantPathNode || paren_tail_diverging_kind(c, id) ||
             (k == NK_LocalVariableReadNode && g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
-             /* (or of kinds no assignment joins, the call without a block answering an Integer and the
-                block's value a String: result_kinds_apart) */
              (ty_is_object(g_cg.fn.res.ty) || ty_is_object(vty) || result_kinds_apart(g_cg.fn.res.ty, vtyr)) &&
              vty != TY_POLY && vty != TY_UNKNOWN && vty != TY_NIL &&
              !(ty_is_object(g_cg.fn.res.ty) && ty_is_object(vty) && is_descendant(c, ty_object_class(vty), ty_object_class(g_cg.fn.res.ty))))) &&
            (ty_is_nil_or_void(vty) ||
             (g_cg.fn.res.ty != TY_UNKNOWN && vty != g_cg.fn.res.ty &&
-             !(vty == TY_POLY_ARRAY && (ty_is_prim_array(g_cg.fn.res.ty))) &&
-             /* a numeric slot takes an int-ish raise result, but not a struct
-                one (an sp_Class from an unknown constant) */
+             !(vty == TY_POLY_ARRAY && ty_is_prim_array(g_cg.fn.res.ty)) &&
              (!ty_is_numeric(g_cg.fn.res.ty) || !ty_is_numeric(vty))))) {
-    /* Cast the nil default to the result slot's type: a bare 0 in the comma
-       expression is an int, not a null-pointer constant, so assigning it to a
-       pointer slot is -Wint-conversion. typeof gives NULL for a pointer and 0
-       for an int uniformly. */
     buf_puts(b, "("); emit_tail_value(c, id, b);
     buf_emit_res_zero_tail(c, b);
   }
   else {
-    /* An object tail value returned through an ANCESTOR-typed slot (an RBS
-       signature declaring the base class, an override widened to the parent):
-       the layouts match by construction, but C needs the cast spelled (#3418). */
     if (!g_cg.fn.res.var) emit_obj_upcast_prefix(c, g_cg.fn.ret_type, vty, b);
     else if (g_cg.fn.res.ty != TY_UNKNOWN) emit_obj_upcast_prefix(c, g_cg.fn.res.ty, vty, b);
-    /* A `super` no method answers raises where it runs, and its token (a boxed nil) is no value of a
-       typed result slot (emit_unresolved_coerced_text yields the slot's default) */
-    if (g_cg.fn.res.var && !g_cg.fn.res.poly && g_cg.fn.res.ty != TY_UNKNOWN && (nt_is_super_kind(k))) {
-      Buf tb; memset(&tb, 0, sizeof tb);
+    if (g_cg.fn.res.var && !g_cg.fn.res.poly && g_cg.fn.res.ty != TY_UNKNOWN && nt_is_super_kind(k)) {
+      Buf tb = {0};
       emit_tail_value(c, id, &tb);
       emit_unresolved_coerced_text(c, id, g_cg.fn.res.ty, tb.p ? tb.p : "", b);
       free(tb.p);
     }
-    /* a Hash or Array subclass value built in place (Sub[a: 1] is its replace's receiver, typed as the
-       builtin) is cast to the slot's class */
     else if (g_cg.fn.res.var && !g_cg.fn.res.poly && g_cg.fn.res.ty != TY_UNKNOWN && ty_is_object(g_cg.fn.res.ty) &&
              ty_object_class(g_cg.fn.res.ty) >= 0 &&
              (comp_ary_is_hash(c, ty_object_class(g_cg.fn.res.ty)) || c->classes[ty_object_class(g_cg.fn.res.ty)].ary_root > 0)) {
-      Buf tb; memset(&tb, 0, sizeof tb);
+      Buf tb = {0};
       emit_tail_value(c, id, &tb);
       if (tb.p && !strncmp(tb.p, "({", 2)) buf_printf(b, "(sp_%s *)", c->classes[ty_object_class(g_cg.fn.res.ty)].c_name);
       buf_puts(b, tb.p ? tb.p : "");
@@ -26029,6 +25631,65 @@ void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
     else emit_tail_value(c, id, b);
   }
   buf_puts(b, ";\n");
+}
+
+void emit_stmt_tail_inner(Compiler *c, int id, Buf *b, int indent) {
+  const NodeTable *nt = c->nt;
+  NodeKind k = nt_kind(nt, id);
+  if (k == NK_NONE) unsupported(c, id, "tail statement (no type)");
+  if (k == NK_ParenthesesNode && (tail_slot_cur().handle || stmts_diverge(c, nt_ref(nt, id, "body")))) {
+    emit_stmts_tail(c, nt_ref(nt, id, "body"), b, indent);
+    return;
+  }
+  if (k == NK_IfNode)        { emit_if(c, id, b, indent, 0, 1); return; }
+  if (k == NK_UnlessNode)    { emit_if(c, id, b, indent, 1, 1); return; }
+  if (k == NK_CaseMatchNode) { emit_case_match(c, id, b, indent, 1, -1); return; }
+  if (k == NK_ConstantWriteNode && elab_header_class(c, id, NULL, NULL) >= 0) { emit_expr(c, id, b); return; }
+  if (k == NK_ReturnNode)    { emit_return(c, id, b, indent); return; }
+  if (k == NK_RetryNode || k == NK_BreakNode ||
+      cplan_diverges(c, id, g_cg.self.ie_class_id, g_cg.self.emitting_class_id) ||
+      (k == NK_YieldNode && g_cg.yield.block_id < 0 && !g_cg.yield.proc_ref && !g_cg.fn.current_scope_is_lowered)) {
+    emit_stmt_inner(c, id, b, indent);
+    return;
+  }
+  if (k == NK_CaseNode && case_arms_all_diverge(c, id)) { emit_case(c, id, b, indent); return; }
+  if (k == NK_BeginNode) { emit_tail_begin(c, id, b, indent, nt); return; }
+
+  int iv_tail_val = k == NK_InstanceVariableWriteNode && ty_is_object(repr_of(c, nt_ref(nt, id, "value")).as_ty);
+  if (k == NK_InstanceVariableWriteNode && !iv_tail_val && emit_tail_ivar_write(c, id, b, indent, nt)) return;
+  if (k == NK_LocalVariableWriteNode || k == NK_LocalVariableOrWriteNode || k == NK_LocalVariableAndWriteNode) {
+    emit_tail_holder_write(c, id, b, indent, 1);
+    return;
+  }
+  if (k == NK_GlobalVariableWriteNode) {
+    if (nt_name_is2(nt, id, SYM_GVAR_PROGRAM_NAME, SYM_GVAR_ZERO)) emit_tail_progname_write(c, id, b, indent);
+    else emit_tail_holder_write(c, id, b, indent, 0);
+    return;
+  }
+  if (k == NK_ConstantWriteNode) {
+    HolderRef h;
+    LocalVar *cv = holder_of_node(c, id, &h) ? h.lv : NULL;
+    TyKind ct = cv ? cv->type : TY_UNKNOWN;
+    if (comp_const_write_valued(cv) && tail_slot_reaches_ret(c, ct)) {
+      emit_stmt(c, id, b, indent);
+      Buf ref = {0}; buf_printf(&ref, "cst_%s", cv->name);
+      emit_indent(b, indent); emit_tail_lead(b);
+      emit_tail_slot(c, ct, repr_of_slot(c, cv).handle, ref.p, b, id);
+      free(ref.p);
+      return;
+    }
+  }
+  if ((k == NK_InstanceVariableWriteNode && !iv_tail_val) || k == NK_ConstantWriteNode ||
+      (nt_is_while_or_until_kind(k) && !loop_has_valued_break(c, nt_ref(nt, id, "statements"))) ||
+      (k == NK_CallNode && nt_ref(nt, id, "receiver") < 0 &&
+       !tail_output_has_value(nt_str(nt, id, "name")) && emit_output_call(c, id, -1, b, indent))) {
+    if (k != NK_CallNode) emit_stmt(c, id, b, indent);
+    return;
+  }
+  if (k == NK_LocalVariableOperatorWriteNode && emit_tail_celled_op_write(c, id, b, indent, nt)) return;
+  if (k == NK_CallNode && emit_tail_iter_call(c, id, b, indent, nt)) return;
+  if (k == NK_CallNode && emit_tail_str_mutate_call(c, id, b, indent, nt)) return;
+  emit_tail_value_expr(c, id, k, b, indent);
 }
 
 /* A lookup that raises never assigns a value. Its unreachable

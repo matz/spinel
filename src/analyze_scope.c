@@ -12801,10 +12801,11 @@ static void include_module_methods(Compiler *c, int ci, int mod_id, int guard, i
        `Rt.peek` is a real call whoever also includes Rt, so the source is
        not copied AWAY, only copied FROM. */
     if (!src->is_module_function) src->is_transplanted_source = 1;
-    /* the includer's copy of a module_function is private, unless the
-       includer declares the name's visibility itself */
+    /* the includer's copy of a module_function has the visibility the
+       module leaves it (comp_modfn_inst_vis), unless the includer declares
+       the name's itself */
     else if (!class_declares_vis(&c->classes[ci], dst_name))
-      comp_method_vis_set(&c->classes[ci], dst_name, SP_VIS_PRIVATE);
+      comp_method_vis_set(&c->classes[ci], dst_name, comp_modfn_inst_vis(&c->classes[src->class_id], comp_scope_user_name(src)));
     src = &c->scopes[ms]; dst = &c->scopes[dst_idx];
     /* a copy a later include makes: a call reaches the method behind it
        until the include's statement has run (Scope.mixin_guarded), and the
@@ -15487,7 +15488,7 @@ static int extend_class_with(Compiler *c, int ci, int mod_id, int inherited, int
          (elab_version_met), and the tables hold one visibility per name. */
       if (cp >= 0 && !own_name)
         comp_cmethod_extend_vis_set(&c->classes[ci], src->name, src->is_module_function && ci != mod_id
-                                    ? SP_VIS_PRIVATE : comp_method_vis_in_chain(c, mod_id, src->name));
+                                    ? comp_modfn_inst_vis(&c->classes[mod_id], src->name) : comp_method_vis_in_chain(c, mod_id, src->name));
       if (own_name) {
         if (cp >= 0) { comp_scope_set_name(c, cp, sp_xstrdup(behind), 1); comp_scope_set_shadow(c, cp, SHADOW_INC, src->name); }
         comp_scope_set_name(c, own, own_name, 1);
@@ -17883,7 +17884,14 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
       int *made = sp_xcalloc((size_t)(snap > 0 ? snap : 1), sizeof(int));
       for (int ms = 0; ms < snap; ms++) {
         Scope *sc = &c->scopes[ms];
-        if (sc->class_id != mod_id || sc->is_cmethod || !sc->name) continue;
+        /* (a module function is the module's instance method too, as include_module_methods takes it) */
+        if (sc->class_id != mod_id || (sc->is_cmethod && !sc->is_module_function) || !sc->name) continue;
+        /* (of a module function and an instance def of the name, a prepend in a later body takes the last alone) */
+        if (stmt_here && !sc->shadow) {
+          int live = comp_self_method_in_chain(c, mod_id, sc->name, NULL);
+          if (live >= 0 && live != ms && c->scopes[live].is_cmethod != sc->is_cmethod &&
+              (sc->is_module_function || c->scopes[live].is_module_function)) continue;
+        }
         const char *method_name = sc->name;
         char hidden[256];
         /* a hidden copy the module holds comes over under one of ci's own
@@ -17952,7 +17960,8 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
             for (int vi = 0; vi < cif->nvis; vi++)
               if (sp_streq(cif->vis_names[vi], method_name)) { had = cif->vis_kinds[vi]; break; }
             if (had >= 0) comp_method_vis_set(cif, shadow, had);
-            comp_method_vis_set(cif, method_name, comp_method_vis(&c->classes[mod_id], method_name));
+            comp_method_vis_set(cif, method_name, sc->is_module_function ? comp_modfn_inst_vis(&c->classes[mod_id], method_name)
+                                                                         : comp_method_vis(&c->classes[mod_id], method_name));
           }
         }
         /* CLONE the module method into class ci rather than MOVING it. The
@@ -17996,11 +18005,14 @@ static void process_prepend_body(Compiler *c, int ci, int body, int only_stmt) {
           dst->mixin_plain_late = stmt_here && !layered && !dst->mixin_guarded;
           dst->mixin_unversioned = stmt_here && !here;
           { dst->origin_module_ci = mod_id + 1; comp_touch_scope(dst->idx); }   /* #owner names the module */
+          if (sc->is_module_function && active_mi < 0)   /* (in front of a word the class has on an inherited method) */
+            comp_method_vis_set(&c->classes[ci], comp_scope_user_name(dst), comp_modfn_inst_vis(&c->classes[mod_id], comp_scope_user_name(sc)));
           scope_set_ret(dst, sc->ret);
           /* the module body's ivars belong to the prepending class's layout */
           intern_scope_ivars(c, ms_i, ci);
           sc = &c->scopes[ms_i];
-          sc->is_transplanted_source = 1;
+          /* (a module function still answers on the module) */
+          if (!sc->is_module_function) sc->is_transplanted_source = 1;
           made[ms_i] = dst_i + 1;
           if (guard) prepend_copy_name(c, dst_i);
         }

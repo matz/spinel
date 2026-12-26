@@ -9337,6 +9337,17 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     int nrows = 0;
     unsigned init_emitted = 0;
     md_chain_class(c, &mc, k);
+    /* (a module's own module functions, ahead of the names its includes bring) */
+    int nks = 0, *ks = comp_class_is_module(c, &c->classes[k]) ? comp_class_scopes(c, k, &nks) : NULL;
+    for (int i = 0; i < nks; i++) {
+      int mb = cplan_module_function_bits(c, k, ks[i]);
+      if (mb < 0 || md_name_find(&mc, c->scopes[ks[i]].name) < 0) continue;
+      buf_puts(&rows, "      if (!strcmp(name, \"");
+      emit_c_escaped(&rows, c->scopes[ks[i]].name);
+      buf_printf(&rows, "\")) return (%d & mask) != 0;\n", mb);
+      nrows++;
+    }
+    free(ks);
     for (int i = 0; i < nn; i++) {
       const char *qm = names[i];
       if (!md_chain_has(c, &mc, k, i)) continue;

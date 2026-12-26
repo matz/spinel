@@ -1,0 +1,22 @@
+"pre:1"
+["pre:2", "prepri:2", "pre>own:2"]
+"sub>pre:3"
+["sub>pre:4", "prepri:4", "pre>own:4"]
+true
+false
+true
+true
+Pre
+Pre
+"pre:5"
+"prepri:6"
+NoMethodError
+NoMethodError
+"pre:8"
+"prepri:7"
+false
+"pre:9"
+11
+11
+"late:1"
+"pre:2"

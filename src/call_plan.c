@@ -11578,13 +11578,16 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
     return pr.vis;
   /* the names the class answers without a method-table entry: an
      Enumerable includer's, a Comparable's, a Struct's or a Data's
-     core names (#2663) */
-  if (!found && pr.implied) return pr.vis;
-  /* ...and an includer's Enumerable or Comparable names whether or not it
-     has the `each` or `<=>` they would call: the module's methods are in
-     the class's ancestry all the same (a call of one raises for the
-     missing each or <=>) */
-  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) return pr.vis;
+     core names (#2663), and an includer's Enumerable or Comparable names
+     whether or not it has the `each` or `<=>` they would call: the
+     module's methods are in the class's ancestry all the same (a call of
+     one raises for the missing each or <=>). Each answers by the class's
+     visibility word where the call runs (`private :map`, and a later
+     reopening's `public :map`). */
+  if (!found && (pr.implied || (cid >= 0 && cplan_mixin_name(c, cid, qm)))) {
+    int word = inherited_visibility_word(c, id, cid, qm);
+    return word >= 0 ? word : pr.vis;
+  }
   /* a class-gated accessor of the builtin exception the class descends from (K-055) */
   /* (a `private :key` the class declares on it is the class's own visibility word) */
   if (!found && exc_subclass_inherits_gated_acc(c, cid, qm)) return pr.vis;
@@ -18662,7 +18665,10 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
     *bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
                   : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
     if (*bits < 0) *bits = 0;
-  } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) *bits = core_bit_of_vis(pr.vis);
+  } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) {
+    int word = inherited_visibility_word(c, id, ci, qm);
+    *bits = core_bit_of_vis(word >= 0 ? word : pr.vis);
+  }
   else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
     *bits = refl_explicit_vis(&c->classes[ci], qm);
     if (!*bits) *bits = 1;

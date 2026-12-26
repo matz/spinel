@@ -72,3 +72,9 @@ p [F1.private_method_defined?(:map), F4.protected_method_defined?(:between?), F1
 p [F1.new.respond_to?(:select), F1.method_defined?(:select)]
 p [F5.new.respond_to?(:map), F5.method_defined?(:map), F6.new.respond_to?(:first), F6.method_defined?(:first)]
 p F7.new.respond_to?(:clamp)
+
+# the word in force where the call runs, before a later reopening's word
+class B1; include Enumerable; def each = yield(1); private :map; end
+p [B1.new.respond_to?(:map), B1.method_defined?(:map)]
+class B1; public :map; end
+p [B1.new.respond_to?(:map), B1.method_defined?(:map)]

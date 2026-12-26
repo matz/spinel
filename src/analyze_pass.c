@@ -7942,6 +7942,9 @@ static int widen_boxed_ivar_hash_sources(Compiler *c, const IvarWriteIndex *ivw,
     int nl = value_leaves(c, nt_ref(nt, wi, "value"), wl, 0, 16);
     for (int i = 0; i < nl; i++) {
       TyKind lt = infer_type(c, wl[i]), now = lt;
+      /* (a boxed value written there, a local the ivar is read back into, `@h = h; h = @h`: the Hashes it can be,
+         as a store through the local widens them) */
+      if (lt == TY_POLY) { changed |= widen_boxed_store_hash_sources(c, wl[i], kt, vt, 0); continue; }
       /* (an empty literal written there takes its kind from the ivar's
          own fold: an ivar boxed only for a round kept its hash widened) */
       if (!ty_is_hash(lt) || lt == TY_POLY_POLY_HASH) continue;
@@ -8935,8 +8938,10 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
           }
         }
         /* (or a getter that answers an ivar, `def store = (@store ||= {})`,
-           whose ivar the store loop's getter branch finds) */
+           whose ivar the store loop's getter branch finds; or a global's or a class variable's Hash, widened
+           where it is built as their index writes widen it) */
         else if (rpk != NK_InstanceVariableReadNode &&
+                 !((rpk == NK_GlobalVariableReadNode || rpk == NK_ClassVariableReadNode) && ty_is_hash(ot)) &&
                  !(rpk == NK_CallNode && nt_ref(nt, recv, "block") < 0 && nt_ref(nt, recv, "arguments") < 0 &&
                    ty_is_hash(ot)))
           return 0;
@@ -8951,7 +8956,12 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
            other's keys and values are the evidence a merge! of it is, and
            the fold below widens the Hash where it is built (a boxed other
            is of kinds nothing here knows) */
-        if (!boxed_local && rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv))) return 0;
+        /* (a boxed ivar's, global's or class variable's too, whose writes the boxed walk follows as it does for
+           their index writes) */
+        if (!boxed_local && rpk != NK_CallNode && !ty_is_hash(infer_type(c, recv)) &&
+            !((rpk == NK_InstanceVariableReadNode || rpk == NK_GlobalVariableReadNode || rpk == NK_ClassVariableReadNode) &&
+              infer_type(c, recv) == TY_POLY && ty_is_hash(ot)))
+          return 0;
         is_idx_write = 1; is_merge = 1;
         kt = ty_is_hash(ot) ? ty_hash_key(ot) : TY_POLY;
         vt = ty_is_hash(ot) ? ty_hash_val(ot) : TY_POLY;
@@ -9881,6 +9891,10 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
       if (bs && *bs == TY_POLY && (is_push || is_splice || kt == TY_INT || kt == TY_POLY) && !concat_scalar &&
           push_widens_arrays(nt, id, splice_store_elem(is_splice, (TyKind)vt)))
         changed |= widen_boxed_array_sources(c, recv, splice_store_elem(is_splice, (TyKind)vt), 0);
+      /* ...and its Hashes a merge's or a replace's keys and values, which the store through the box cannot
+         convert */
+      if (bs && *bs == TY_POLY && is_merge && kt != TY_UNKNOWN && vt != TY_UNKNOWN)
+        changed |= widen_boxed_store_hash_sources(c, recv, (TyKind)kt, (TyKind)vt, 0);
       continue;
     }
     else if ((is_push || (is_idx_write && !is_splice && kt == TY_INT)) && !concat_scalar &&

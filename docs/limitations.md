@@ -2571,6 +2571,19 @@ A method named `autoload` made by a form the source does not spell (a
 `class_eval` or `instance_eval`) is not looked for: the calls are taken as
 the builtin's.
 
+#### `Gem.find_files`
+
+A compiled program does not search the installed gems as it runs
+(`Gem.path` is empty). `Gem.find_files("minitest/*_plugin.rb")`, by which a
+library loads its plugins, answers the files of the program that the glob
+names, and no other. A file of the load path that the glob names and the
+program does not require is named in a warning when the program compiles;
+`require` it to have it found. The compiler does not look in gem directories
+that are not on the load path, so a plugin only there is left out without a
+warning. The glob must be a literal with one `*`, in its last part;
+any other raises NotImplementedError when the call runs. The same holds for
+`Gem.find_latest_files`.
+
 #### Flip-flop operator
 
 CRuby supports the flip-flop operator (a `Range` used as a condition, toggled

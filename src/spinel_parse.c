@@ -3552,14 +3552,26 @@ static char **sp_feature_roots = NULL;
 static int sp_feature_roots_n = 0;
 static int sp_feature_roots_cap = 0;
 
+/* (the roots change from statement to statement, sp_roots_set: these are all there were) */
+static char **sp_feature_seen = NULL;
+static int sp_feature_seen_n = 0;
+static int sp_feature_seen_cap = 0;
+static void sp_feature_root_note(const char *dir) {
+  for (int i = 0; i < sp_feature_seen_n; i++) if (strcmp(sp_feature_seen[i], dir) == 0) return;
+  sp_feature_seen = sp_grow_strs(sp_feature_seen, sp_feature_seen_n, &sp_feature_seen_cap, 16);
+  sp_feature_seen[sp_feature_seen_n++] = sp_xstrdup(dir);
+}
 static void sp_feature_root_at(const char *dir, int first) {
   if (!dir) return;
   sp_feature_roots = sp_grow_strs(sp_feature_roots, sp_feature_roots_n, &sp_feature_roots_cap, 16);
   if (first) memmove(sp_feature_roots + 1, sp_feature_roots, sizeof *sp_feature_roots * (size_t)sp_feature_roots_n);
   sp_feature_roots[first ? 0 : sp_feature_roots_n] = sp_xstrdup(dir);
   sp_feature_roots_n++;
+  sp_feature_root_note(dir);
 }
 void sp_add_feature_root(const char *dir) { sp_feature_root_at(dir, 0); }
+/* Every directory that was a root of the load path at some statement of the program, once each */
+int sp_feature_root_list(const char *const **out) { *out = (const char *const *)sp_feature_seen; return sp_feature_seen_n; }
 
 /* Resolve a path to its canonical form for dedup. realpath() returns NULL
    on missing files; in that case fall back to an allocated copy of the
@@ -4069,6 +4081,7 @@ typedef struct {
                              `each` or `each_with_index` block over a literal Array of
                              Strings the call stands in directly, every word naming one
                              (SpPaths.per_word) */
+  int gem_glob;           /* the require of a plugin RubyGems finds (sp_gem_glob_pattern) */
 } SpLoadEdge;
 
 /* a require of a file's tree: its edge, the call node it
@@ -6597,6 +6610,78 @@ static int sp_au_outcome(const SpAuSelf *self0) {
   return AU_OUT_AMBIG;
 }
 
+/* ---- the plugins RubyGems finds ----
+ *
+ * `Gem.find_files("minitest/*_plugin.rb").each { |path| require path }`:
+ * RubyGems answers the files the glob names under each directory of the load
+ * path, and the require loads one of them. A compiled program finds those of
+ * its own files (desugar_gem_find_files), so the require names one of them:
+ * the set the glob's head and tail name, not any file. A glob of one `*`, in
+ * its last segment. */
+
+/* The glob of `Gem.find_files(GLOB).each { |p| ... }` (find_latest_files,
+   each_with_index) when scope `si` is such a block whose first parameter is
+   `want`, else NULL */
+static const pm_string_t *sp_gem_files_glob(const SpReqCtx *x, int si, pm_constant_id_t want) {
+  const pm_node_t *s = x->stack[si];
+  if (si < 1 || PM_NODE_TYPE(s) != PM_BLOCK_NODE || PM_NODE_TYPE(x->stack[si - 1]) != PM_CALL_NODE) return NULL;
+  const pm_call_node_t *c = (const pm_call_node_t *)x->stack[si - 1];
+  const pm_node_t *bp = ((const pm_block_node_t *)s)->parameters;
+  char name[24];
+  if (c->block != s || c->arguments || !c->receiver || PM_NODE_TYPE(c->receiver) != PM_CALL_NODE ||
+      !sp_name_buf(x->pp, c->name, name, sizeof name) || !is_each_or_index(name) || !bp ||
+      PM_NODE_TYPE(bp) != PM_BLOCK_PARAMETERS_NODE) return NULL;
+  const pm_call_node_t *ff = (const pm_call_node_t *)c->receiver;
+  const pm_node_t *gem = ff->receiver;
+  if (!gem || ff->block || !ff->arguments || ff->arguments->arguments.size < 1 || ff->arguments->arguments.size > 2 ||
+      !sp_name_buf(x->pp, ff->name, name, sizeof name) || (strcmp(name, "find_files") && strcmp(name, "find_latest_files")))
+    return NULL;
+  pm_constant_id_t gid = PM_NODE_TYPE(gem) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)gem)->name
+                       : PM_NODE_TYPE(gem) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)gem)->parent
+                         ? ((const pm_constant_path_node_t *)gem)->name : 0;
+  if (!gid || !sp_pm_name_is(x->pp, gid, "Gem")) return NULL;
+  const pm_node_t *glob = ff->arguments->arguments.nodes[0];
+  const pm_parameters_node_t *pa = ((const pm_block_parameters_node_t *)bp)->parameters;
+  if (PM_NODE_TYPE(glob) != PM_STRING_NODE || !pa || !pa->requireds.size ||
+      PM_NODE_TYPE(pa->requireds.nodes[0]) != PM_REQUIRED_PARAMETER_NODE ||
+      ((const pm_required_parameter_node_t *)pa->requireds.nodes[0])->name != want) return NULL;
+  return &((const pm_string_node_t *)glob)->unescaped;
+}
+
+/* When local `rd` of a require is the parameter of such a loop and nothing
+   else writes it: the glob's head and tail around its `*` (".rb" off) as the
+   edge's pattern, which flatten narrows to the program's files it names
+   (sp_graph_site_take), and 1; 0 otherwise. */
+static int sp_gem_glob_pattern(const SpReqCtx *x, const pm_local_variable_read_node_t *rd, SpLoadEdge *e) {
+  int si = -1, hop = 0;
+  for (int i = x->depth - 1; i >= 0 && si < 0; i--) {
+    pm_node_type_t t = PM_NODE_TYPE(x->stack[i]);
+    if (!sp_scope_node(t)) continue;
+    if (hop++ == (int)rd->depth) si = i;
+    else if (t != PM_BLOCK_NODE && t != PM_LAMBDA_NODE) break;
+  }
+  const pm_string_t *gs = si >= 0 ? sp_gem_files_glob(x, si, rd->name) : NULL;
+  if (!gs) return 0;
+  SpLocalScan sc = { rd->name, 0, 0, 0, 0, NULL, NULL, (const pm_node_t *)rd, NULL };
+  const pm_node_t *body = sp_scope_body(x->stack[si]);
+  if (body) pm_visit_node(body, sp_local_scan, &sc);
+  if (sc.other || sc.nwrite) return 0;
+  char glob[512];
+  size_t gl = pm_string_length(gs);
+  if (gl == 0 || gl >= sizeof glob) return 0;
+  memcpy(glob, pm_string_source(gs), gl);
+  glob[gl] = 0;
+  if (gl > 3 && strcmp(glob + gl - 3, ".rb") == 0) glob[gl -= 3] = 0;
+  /* (one `*`, in the last segment; no other pattern, no absolute or relative head) */
+  char *star = strchr(glob, '*'), *seg = strrchr(glob, '/');
+  if (!star || strchr(star + 1, '*') || strpbrk(glob, "?[{\\") || (seg && seg > star) || glob[0] == '/' || glob[0] == '.')
+    return 0;
+  *star = 0;
+  e->pat_pre = sp_xstrdup(glob);
+  e->pat_suf = sp_xstrdup(star + 1);
+  return 1;
+}
+
 static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char *method, int line) {
   SpLoadGraph *g = w->g;
   char *dir = strdup(g->file[w->f]), *sl = dir ? strrchr(dir, '/') : NULL;
@@ -6607,6 +6692,20 @@ static int sp_graph_computed(SpSiteWalk *w, const pm_call_node_t *n, const char 
   const pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
   SpPaths kv = { { NULL }, 0, 0 };
   int plain = auto_load || strcmp(method, "require") == 0, beside = 0, e;
+  if (!auto_load && plain && PM_NODE_TYPE(arg) == PM_LOCAL_VARIABLE_READ_NODE) {   /* a plugin RubyGems finds */
+    SpLoadEdge pe;
+    memset(&pe, 0, sizeof pe);
+    if (sp_gem_glob_pattern(&x, (const pm_local_variable_read_node_t *)arg, &pe)) {
+      free(dir);
+      sp_load_edge(&g->edge, &g->nedge, &g->edgecap, w->f, line, plain, "(computed)", SP_LOAD_SET, -1);
+      e = g->nedge - 1;
+      g->edge[e].open = 1;
+      g->edge[e].pat_pre = pe.pat_pre;
+      g->edge[e].pat_suf = pe.pat_suf;
+      g->edge[e].gem_glob = 1;
+      return e;
+    }
+  }
   sp_req_paths(&x, arg, &kv);
   if (kv.open && plain) {
     sp_paths_free(&kv); kv.open = 0; beside = 1;
@@ -6685,9 +6784,20 @@ static void sp_site_walk_push(SpSiteWalk *w, const pm_node_t *node) {
   w->stack[w->depth++] = node;
 }
 
+/* Does a file of the program, not builtins/, open a class or module Gem of its own? Its find_files
+   is then the program's, which may name any file: a plugin loader's require stays open. */
+static int sp_gem_own;
 static bool sp_graph_site_visit(const pm_node_t *node, void *data) {
   SpSiteWalk *w = data;
   if (!w->builtin) sp_au_note(w->f, w->stack, w->depth, node);
+  if (!w->builtin && (PM_NODE_TYPE(node) == PM_MODULE_NODE || PM_NODE_TYPE(node) == PM_CLASS_NODE)) {
+    const pm_node_t *cp = PM_NODE_TYPE(node) == PM_MODULE_NODE ? ((const pm_module_node_t *)node)->constant_path
+                                                               : ((const pm_class_node_t *)node)->constant_path;
+    pm_constant_id_t cn = !cp ? 0 : PM_NODE_TYPE(cp) == PM_CONSTANT_READ_NODE ? ((const pm_constant_read_node_t *)cp)->name
+                        : PM_NODE_TYPE(cp) == PM_CONSTANT_PATH_NODE && !((const pm_constant_path_node_t *)cp)->parent
+                          ? ((const pm_constant_path_node_t *)cp)->name : 0;
+    if (cn && sp_pm_name_is(g_parser, cn, "Gem")) sp_gem_own = 1;
+  }
   if (PM_NODE_TYPE(node) == PM_CLASS_NODE) {
     const pm_class_node_t *n = (const pm_class_node_t *)node;
     sp_site_walk_push(w, node);
@@ -7081,14 +7191,17 @@ static int sp_graph_site_take(int id, const pm_node_t *call) {
         PM_NODE_TYPE(((const pm_call_node_t *)call)->arguments->arguments.nodes[auto_load ? 1 : 0]) != PM_STRING_NODE)
       emit_str(id, "path", e->name);
     /* a set: the files it may name (prog_load_cand), or any (open) */
-    if (e->how == SP_LOAD_SET && e->open && e->pat_pre) {
+    /* (a plugin loader's: not with a Gem of the program's own, and never the entry or a builtins/ file, which
+       Gem.find_files does not answer: desugar_gem_find_files) */
+    if (e->how == SP_LOAD_SET && e->open && e->pat_pre && !(e->gem_glob && sp_gem_own)) {
       SpLoadGraph *g = g_flat_sites.g;
       free(e->cand);
       e->cand = malloc(sizeof(int) * (size_t)(g->nfile + 1));
       if (!e->cand) { fprintf(stderr, "spinel_parse: out of memory\n"); exit(1); }
       e->ncand = 0;
       for (int f = 0; f < g->nfile; f++)
-        if (sp_req_pattern_names(e->pat_pre, e->pat_suf, g->file[f])) e->cand[e->ncand++] = f;
+        if ((!e->gem_glob || (f > 0 && !(*sp_load_flags(g, f) & SP_FILE_BUILTIN))) &&
+            sp_req_pattern_names(e->pat_pre, e->pat_suf, g->file[f])) e->cand[e->ncand++] = f;
       e->open = 0;
     }
     if (e->how == SP_LOAD_SET) {

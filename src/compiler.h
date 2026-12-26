@@ -34,6 +34,7 @@ int        sp_feature_required(const char *name); /* require was actually writte
 int        sp_features_required_count(void);
 /* Add a `-I <dir>` feature search root. */
 void sp_add_feature_root(const char *dir);
+int sp_feature_root_list(const char *const **out);
 
 /* Method visibility (see ClassInfo.vis_names). Default/absent is public. */
 enum { SP_VIS_PUBLIC = 0, SP_VIS_PRIVATE = 1, SP_VIS_PROTECTED = 2 };

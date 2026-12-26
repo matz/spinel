@@ -114,6 +114,13 @@ grep -q "cannot load such file" "$tmp/rescue_runs_main.c.out" &&
 grep -q "load_error_uncaught_main.rb:5: cannot load such file -- load_error_uncaught_no_such_lib" "$tmp/load_error_uncaught_main.c.out" ||
   fail "a require of no file did not warn"
 
+# Gem.find_files does not find a plugin the program does not require: the
+# compiler names it, and says nothing where every match is in the program
+grep -q 'gem_find_files_left_out.rb:[0-9]*: Gem.find_files("gfl/\*_plugin.rb") does not find what the program does not require: gfl/one_plugin.rb, gfl/two_plugin.rb$' "$tmp/gem_find_files_left_out.c.out" ||
+  fail "the plugins Gem.find_files leaves out are not named"
+grep -q "Gem.find_files" "$tmp/gem_find_files_plugins.c.out" &&
+  fail "Gem.find_files warned of plugins the program has"
+
 # ---- the load record: a test/load_graph program with a .load-record dumps
 # those points (--dump-load-record, analyze_elab.c) ----
 for e in test/load_graph/*.rb.load-record; do

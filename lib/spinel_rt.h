@@ -9435,7 +9435,8 @@ const char *sp_warning_sym_name(sp_sym y);
 /* The category name of a boxed Warning[] / Warning[]= argument: a Symbol's
    name, or CRuby's TypeError for another value */
 const char *sp_warning_cat_name(sp_RbVal v);
-/* The name warn's `category: v` gives: NULL for a nil, a String's own; a TypeError for another value */
+/* The name warn's `category: v` gives: NULL for a nil, a String's own, that of an object's #to_sym (the bridge's row 12);
+   a TypeError for another value */
 const char *sp_warn_opt_cat_name(sp_RbVal v);
 /* warn's options as a Hash (a `**` of the call), checked in CRuby's order: a
    keyword it lacks and a category it refuses raise, and then, where warn has

@@ -11842,7 +11842,7 @@ static int conv_vis_cell(Compiler *c, const char *name, const ElabVersion *v) {
          elab_physical_version_vis(c, v) < 0;
 }
 /* The implicit conversions' names, whose cells a bridge row reads (cplan_conv_live_cells) */
-static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c",
+static const char *const conv_hook_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_proc", "to_regexp", "to_r", "to_c", "to_sym",
                                                 "deconstruct", "deconstruct_keys", NULL };
 static int conv_versions_gone(Compiler *c, int ci, const char *name, ElabVersion *vs, int *nv) {
   *nv = hook_versions(c, ci, name, vs, VER_MAX_ARMS);

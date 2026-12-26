@@ -2800,6 +2800,28 @@ static unsigned cr_conv_def_bit(const char *nm) {
   return 0;
 }
 
+/* Does a warn of the program take a category that may be an object to convert with #to_sym: one that is no literal,
+   or one that a `**` may give? */
+static int warn_category_may_convert(Compiler *c) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_str(nt, id, "name") || !sp_streq(nt_str(nt, id, "name"), "warn")) continue;
+    int args = nt_ref(nt, id, "arguments"), an = 0;
+    const int *av = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if (an < 1 || nt_kind(nt, av[an - 1]) != NK_KeywordHashNode) continue;
+    int en = 0;
+    const int *el = nt_arr(nt, av[an - 1], "elements", &en);
+    for (int e = 0; e < en; e++) {
+      if (nt_kind(nt, el[e]) == NK_AssocSplatNode) return 1;
+      int key = nt_ref(nt, el[e], "key"), val = nt_ref(nt, el[e], "value");
+      if (key < 0 || val < 0) continue;
+      if (nt_kind(nt, key) == NK_SymbolNode && !sp_streq(nt_str(nt, key, "value"), "category")) continue;
+      NodeKind vk = nt_kind(nt, val);
+      if (vk != NK_SymbolNode && vk != NK_StringNode && vk != NK_NilNode) return 1;
+    }
+  }
+  return 0;
+}
 /* Record which implicit conversion bridges the program needs (Kernel#Integer,
    Float, Rational, Complex, format/printf/%, Hash/Regexp/Time conversions,
    native String args, json) and mark their target conversion methods live. */
@@ -2874,6 +2896,9 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
       if (nt_str(nt, tid, "name") && sp_streq(nt_str(nt, tid, "name"), "Time")) { c->uses_time_conv = c->uses_rat_conv = 1; break; }
   c->uses_c_conv = has_kcpx && ((conv_defs & CR_CONV_CPX) || an_prog_names_method("to_c"));
 
+  c->uses_sym_conv = (c->has_conv_mm || an_prog_names_method("to_sym") || an_scopes_named_first(c, "to_sym") >= 0) &&
+                     warn_category_may_convert(c);
+
   if (has_kint) { cr_mark_conv(R, "to_int"); cr_mark_conv(R, "to_str"); cr_mark_conv(R, "to_i"); }
   if (has_dkey || has_kenc) cr_mark_conv(R, "to_str");
   /* a native binding's String parameter, or one of its rest, takes a program object through #to_str */
@@ -2898,6 +2923,7 @@ static void cr_mark_implicit_conversions(CrReachCtx *R) {
   if (c->uses_re_conv) cr_mark_conv(R, "to_regexp");
   if (c->uses_rat_conv) { cr_mark_conv(R, "to_r"); cr_mark_conv(R, "to_int"); }
   if (c->uses_c_conv) cr_mark_conv(R, "to_c");
+  if (c->uses_sym_conv) cr_mark_conv(R, "to_sym");
   cr_drain_bfs(R);
   if (sp_feature_required("json")) {
     cr_mark_name(R, "to_json");
@@ -13551,7 +13577,7 @@ static int desugar_missing_method_obj(Compiler *c) {
 
 /* The conversions a run-time conversion makes through the bridge (sp_obj_conv_sw, emit_conv_bridge) that a
    method_missing of the program may answer, as CRuby's rb_check_funcall calls it */
-static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", NULL };
+static const char *const conv_mm_names[] = { "to_int", "to_i", "to_f", "to_str", "to_hash", "to_r", "to_c", "to_sym", NULL };
 /* Does the program convert a value anywhere through the bridge, or call a conversion by its name? As the reachability
    pass reads the program for the bridge's rows (uses_kconv and the flags after it): without one no row calls a
    method_missing, and no class needs a method for it. Asked once for the program, not for each class. */
@@ -13562,7 +13588,9 @@ static int conv_mm_wanted(Compiler *c) {
   static const char *const hash[] = { "merge", "merge!", "update", "Hash", "replace", "transform_keys", "<", "<=", ">", ">=",
                                       "try_convert", "==", "!=", "eql?", NULL };
   for (int i = 0; kernel[i]; i++) if (an_calls_named_first(c, kernel[i]) >= 0) return 1;
-  for (int i = 0; conv_mm_names[i]; i++) if (an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
+  for (int i = 0; conv_mm_names[i]; i++)
+    if (!sp_streq(conv_mm_names[i], "to_sym") && an_calls_named_first(c, conv_mm_names[i]) >= 0) return 1;
+  if (warn_category_may_convert(c)) return 1;
   if (an_prog_names_method("to_hash") || an_scopes_named_first(c, "to_hash") >= 0) {
     for (int i = 0; hash[i]; i++) if (an_calls_named_first(c, hash[i]) >= 0) return 1;
     NT_FOREACH_KIND(c->nt, NK_AssocSplatNode, id) if (nt_ref(c->nt, id, "value") >= 0) return 1;
@@ -13599,6 +13627,7 @@ static int desugar_conv_method_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, nsc = c->nscopes;
   if (an_scopes_named_first(c, METHOD_MISSING_NAME) < 0 || !conv_mm_wanted(c)) return 0;
+  int sym = warn_category_may_convert(c);   /* (#to_sym's is warn's alone) */
   for (int s = 0; s < nsc; s++) {
     const Scope *mm = &c->scopes[s];
     int k = mm->class_id;
@@ -13617,6 +13646,7 @@ static int desugar_conv_method_missing(Compiler *c) {
     int rt = call_target(c, -1, k, "respond_to?", CT_METHODS | CT_SHARED, NULL) >= 0;
     for (int w = 0; conv_mm_names[w]; w++) {
       const char *x = conv_mm_names[w];
+      if (!sym && sp_streq(x, "to_sym")) continue;
       char hname[64];
       snprintf(hname, sizeof hname, "__mmc %s", x);
       MethodLookup attr = { .def_class = -1 };

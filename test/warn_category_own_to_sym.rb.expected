@@ -1,0 +1,32 @@
+to_sym
+m1
+obj: nil
+to_sym
+off: nil
+to_sym
+unknown: ArgumentError: unknown category: nope
+to_sym
+nil: TypeError: can't convert Cat to Symbol (Cat#to_sym gives NilClass)
+to_sym
+String: TypeError: can't convert Cat to Symbol (Cat#to_sym gives String)
+to_sym
+Integer: TypeError: can't convert Cat to Symbol (Cat#to_sym gives Integer)
+Plain: TypeError: no implicit conversion of Plain into Symbol
+raises: ArgumentError: no
+m9
+private: nil
+m10
+missing: nil
+to_sym
+m11
+m12
+two: nil
+to_sym
+none: nil
+to_sym
+m13
+splat: nil
+to_sym
+uplevel: nil
+to_sym
+VERBOSE nil: nil

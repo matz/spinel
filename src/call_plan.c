@@ -12059,6 +12059,20 @@ void cplan_method_query_names(Compiler *c, int id, int ci, CplanNameFn fn, void 
   if (mixed) cplan_chain_names(c, ci, fn, ud);
 }
 /* See call_plan.h. */
+int cplan_module_function_bits(Compiler *c, int k, int s) {
+  const Scope *m = &c->scopes[s];
+  if (!m->is_module_function || !m->name || m->class_id != k || m->origin_module_ci || !comp_class_is_module(c, &c->classes[k])) return -1;
+  mtab_enter(c);
+  int bits = -1;
+  CplanPresence own;
+  if (comp_cmethod_in_class(c, k, m->name) == s && !cplan_undefined(c, k, 0, m->name)) {
+    cplan_table_presence(c, k, CT_OWN, m->name, &own);
+    if (!own.table) bits = core_bit_of_vis(comp_modfn_inst_vis(&c->classes[k], m->name));
+  }
+  mtab_leave(c);
+  return bits;
+}
+/* See call_plan.h. */
 int cplan_object_query_bits(Compiler *c, int id, int ci, const char *name) {
   if (ci != comp_core_class(c, CORE_OBJECT) || !cplan_kernel_def(c, name)) return -1;
   if (id >= 0 && ct_runs_at_point_only(c, id))

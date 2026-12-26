@@ -3015,6 +3015,9 @@ int cplan_object_include_method(Compiler *c, const char *name);
 int cplan_program_method_vis(Compiler *c, int node, int ci, const char *m, int inherit);
 /* The physical Object entry behind a Kernel copy, -1 if not applicable. */
 int cplan_object_query_bits(Compiler *c, int id, int ci, const char *name);
+/* The visibility bits (core_bit_of_vis) of the instance method that module_function scope s leaves in its own module k,
+   which no instance scope holds; -1 where s is no such scope, or the module holds an instance method of the name */
+int cplan_module_function_bits(Compiler *c, int k, int s);
 /* Whether an entry found on ci counts as local for method_defined?.
    Excludes inherited-only words and copies hoisted from Kernel. */
 int cplan_method_query_local(Compiler *c, int ci, const char *m);

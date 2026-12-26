@@ -57726,32 +57726,56 @@ static int send_decl_name(const char *mn) {
    `class << self`)? A module it extends may too, which the plain names do
    not tell: any module of the program that defines an instance method `nm`
    counts for every class. */
-/* Does the subtree n give a method nm to the object its self is, outside a nested class, module, method or
-   singleton body or a block (`Class.new do def send ... end`, whose self the block's call picks): a def, an alias,
-   or a define_method or alias_method that names nm (`private def send`, a def under an `if`)? */
-static int send_decl_gives(const NodeTable *nt, int n, const char *nm, int depth) {
+/* Is nm one of Kernel's own send names, so that a def or alias that hands on to it still runs the declaration? */
+static int send_decl_kernel_name(const char *nm) {
+  return nm && (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__"));
+}
+/* Does the subtree n hold a super (a def that hands on to Kernel's send)? */
+static int send_decl_has_super(const NodeTable *nt, int n, int depth) {
   if (n < 0 || depth > 64) return 0;
   NodeKind k = nt_kind(nt, n);
-  if (k == NK_DefNode) return nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), nm);
-  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode ||
-      k == NK_BlockNode || k == NK_LambdaNode) return 0;
+  if (k == NK_SuperNode || k == NK_ForwardingSuperNode) return 1;
+  int ch;
+  for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
+    if (send_decl_has_super(nt, ch, depth + 1)) return 1;
+  return 0;
+}
+/* Does the subtree n surely give a method nm to the object its self is, ahead of the class body's call at: a def
+   without super, an alias or alias_method of another method, or a define_method that names nm, written before at
+   (`private def send` too)? A def in a nested class, module, method, singleton body or block, or under a condition
+   or a loop, does not count: the call keeps the old rewrite there. */
+static int send_decl_gives(const NodeTable *nt, int n, const char *nm, int at, int depth) {
+  if (n < 0 || depth > 64) return 0;
+  NodeKind k = nt_kind(nt, n);
+  if (k == NK_DefNode)
+    return nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), nm) &&
+           qc_written_before(nt, n, at) && !send_decl_has_super(nt, nt_ref(nt, n, "body"), 0);
+  if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode || k == NK_BlockNode ||
+      k == NK_LambdaNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_CaseNode || k == NK_CaseMatchNode ||
+      k == NK_WhileNode || k == NK_UntilNode || k == NK_ForNode || k == NK_RescueNode || k == NK_EnsureNode)
+    return 0;
   if (k == NK_AliasMethodNode) {
-    int nn = nt_ref(nt, n, "new_name");
-    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
-    if (!v || sp_streq(v, nm)) return 1;
+    int nn = nt_ref(nt, n, "new_name"), on = nt_ref(nt, n, "old_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL, *ov = on >= 0 ? nt_str(nt, on, "value") : NULL;
+    return v && ov && sp_streq(v, nm) && !send_decl_kernel_name(ov) && qc_written_before(nt, n, at);
   }
   if (k == NK_CallNode && nt_ref(nt, n, "receiver") < 0 && nt_str(nt, n, "name") &&
       (sp_streq(nt_str(nt, n, "name"), "define_method") || sp_streq(nt_str(nt, n, "name"), "alias_method"))) {
+    int dm = sp_streq(nt_str(nt, n, "name"), "define_method");
     int an = 0;
     const int *av = nt_call_args(nt, n, &an);
-    NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
-    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
-    const char *v = nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content");
-    if (!v || sp_streq(v, nm)) return 1;
+    if (an < 1 || an > 2 || !qc_written_before(nt, n, at)) return 0;
+    const char *v[2] = { NULL, NULL };
+    for (int i = 0; i < an; i++) {
+      NodeKind ak = nt_kind(nt, av[i]);
+      if (ak == NK_SymbolNode || ak == NK_StringNode) v[i] = nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content");
+    }
+    if (!v[0] || !sp_streq(v[0], nm)) return 0;
+    return dm ? an == 1 && nt_ref(nt, n, "block") >= 0 : an == 2 && v[1] && !send_decl_kernel_name(v[1]);
   }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
-    if (send_decl_gives(nt, ch, nm, depth + 1)) return 1;
+    if (send_decl_gives(nt, ch, nm, at, depth + 1)) return 1;
   return 0;
 }
 /* Is n `Object`, `Module` or `Class` as the top level names it (`::Object` too)? */
@@ -57762,42 +57786,47 @@ static int send_decl_root_const(const NodeTable *nt, int n) {
   const char *cn = nt_str(nt, n, "name");
   return cn && (sp_streq(cn, "Object") || sp_streq(cn, "Module") || sp_streq(cn, "Class"));
 }
-/* Does the program give every class body's self a method nm that comes ahead of Kernel's: a top-level def (Object's
-   private method), or a def in a top-level reopening of Object, Module or Class, or one that a call on such a
-   constant gives (`Module.define_method(:send)`, `Object.class_eval { def send }`)? */
-static int send_decl_root_has(const NodeTable *nt, const char *nm) {
+/* Does the program surely give every class body's self a method nm ahead of Kernel's before the class body's call
+   at runs: a top-level def (Object's private method), a def in a top-level reopening of Object, Module or Class, or
+   one that a class_eval block or a define_method on such a constant gives (`Module.define_method(:send) { }`)? */
+static int send_decl_root_has(const NodeTable *nt, const char *nm, int at) {
   NT_FOREACH_KIND(nt, NK_ProgramNode, pg) {
     int st = nt_ref(nt, pg, "statements"), sn = 0;
     const int *ss = st >= 0 && nt_kind(nt, st) == NK_StatementsNode ? nt_arr(nt, st, "body", &sn) : NULL;
     for (int i = 0; i < sn; i++) {
       int x = ss[i];
       if (nt_kind(nt, x) == NK_ClassNode) {
-        if (send_decl_root_const(nt, nt_ref(nt, x, "constant_path")) && send_decl_gives(nt, nt_ref(nt, x, "body"), nm, 0))
+        if (send_decl_root_const(nt, nt_ref(nt, x, "constant_path")) && send_decl_gives(nt, nt_ref(nt, x, "body"), nm, at, 0))
           return 1;
         continue;
       }
-      if (nt_kind(nt, x) == NK_ModuleNode) continue;
-      if (send_decl_gives(nt, x, nm, 0)) return 1;
+      if (send_decl_gives(nt, x, nm, at, 0)) return 1;
     }
   }
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
-    if (!send_decl_root_const(nt, nt_paren_single(nt, nt_ref(nt, cl, "receiver")))) continue;
+    if (!send_decl_root_const(nt, nt_paren_single(nt, nt_ref(nt, cl, "receiver"))) || !qc_written_before(nt, cl, at)) continue;
     const char *cn = nt_str(nt, cl, "name");
-    if (!cn || sp_streq(cn, "new")) continue; /* `Class.new do def send ... end`: the def goes to the new class */
-    int an = 0;
-    const int *av = nt_call_args(nt, cl, &an);
-    for (int a = 0; a < an; a++) {
-      NodeKind ak = nt_kind(nt, av[a]);
-      if ((ak == NK_SymbolNode || ak == NK_StringNode) &&
-          sp_streq(nt_str(nt, av[a], ak == NK_SymbolNode ? "value" : "content"), nm)) return 1;
-    }
+    if (!cn) continue;
     int bl = nt_ref(nt, cl, "block");
-    if (bl >= 0 && send_decl_gives(nt, nt_ref(nt, bl, "body"), nm, 0)) return 1;
+    if (sp_streq(cn, "define_method")) {
+      int an = 0;
+      const int *av = nt_call_args(nt, cl, &an);
+      NodeKind ak = an == 1 ? nt_kind(nt, av[0]) : NK_NilNode;
+      if (bl >= 0 && (ak == NK_SymbolNode || ak == NK_StringNode) &&
+          sp_streq(nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content"), nm)) return 1;
+      continue;
+    }
+    if (bl < 0 || nt_kind(nt, bl) != NK_BlockNode) continue;
+    if (!sp_streq(cn, "class_eval") && !sp_streq(cn, "module_eval") && !sp_streq(cn, "class_exec") && !sp_streq(cn, "module_exec")) continue;
+    int bb = nt_ref(nt, bl, "body"), ch;
+    if (bb >= 0)
+      for (NtChildIter ci = nt_children(nt, bb); nt_child_next(nt, &ci, &ch); )
+        if (send_decl_gives(nt, ch, nm, at, 0)) return 1;
   }
   return 0;
 }
-static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm) {
-  if (send_decl_root_has(nt, nm)) return 1;
+static int send_decl_class_has(const NodeTable *nt, int owner, const char *nm, int at) {
+  if (send_decl_root_has(nt, nm, at)) return 1;
   NT_FOREACH_KIND(nt, NK_ModuleNode, m) {
     int b = class_def_body(nt, m), bn = 0;
     const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
@@ -57914,7 +57943,7 @@ int desugar_body_send_decl_left(Compiler *c, LowerCtx *lc, int id) {
       lc->send_defined[w] = ct_method_defined_from(nt, nm, lc->send_scanned[w]);
       lc->send_scanned[w] = nt->count;
     }
-    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm)) return 0;
+    if (lc->send_defined[w] && send_decl_class_has(nt, owner, nm, id)) return 0;
   }
   int sac; const int *sav = nt_call_args(nt, id, &sac);
   if (sac < 1 || sac - 1 > 64 || (nt_kind(nt, sav[0]) != NK_SymbolNode && nt_kind(nt, sav[0]) != NK_StringNode)) return 0;

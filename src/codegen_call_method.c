@@ -4219,19 +4219,23 @@ static int emit_proc_compose_arm(Compiler *c, Buf *b, CallableOp cop, int recv, 
       (!rbox || !abox)) {
     int fwd = cop == CALLABLE_OP_RSHIFT;
     int t1 = ++g_tmp, t2 = ++g_tmp;
-    buf_printf(b, "({ sp_Proc *_t%d = ", t1);
-    emit_proc_operand(c, fwd ? arg0 : recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Proc *_t%d = ", t1, t2);
     if (fwd && rbox) {
       int tu = ++g_tmp;
       buf_printf(b, "({ sp_RbVal _t%d = ", tu); emit_boxed(c, recv, b);
-      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
-                    "((sp_BoundMethod *)_t%d.v.p)->unbound) sp_raise_poly_nomethod0(\">>\", _t%d); sp_poly_to_proc(_t%d); })",
-                 tu, tu, tu, tu, tu, tu, tu);
+      buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_Proc *_t%d = ", tu, t2);
+      emit_proc_operand(c, arg0, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_METHOD && _t%d.v.p && "
+                    "((sp_BoundMethod *)_t%d.v.p)->unbound) sp_raise_poly_nomethod0(\">>\", _t%d); "
+                    "sp_Proc *_t%d = sp_poly_to_proc(_t%d); SP_GC_ROOT(_t%d); sp_proc_compose(_t%d, _t%d); })",
+                 t2, tu, tu, tu, tu, tu, t1, tu, t1, t2, t1);
     } else {
-      emit_proc_operand(c, fwd ? recv : arg0, b);
+      buf_printf(b, "({ sp_Proc *_t%d = ", t1);
+      emit_proc_operand(c, recv, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_Proc *_t%d = ", t1, t2);
+      emit_proc_operand(c, arg0, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_compose(_t%d, _t%d); })",
+                 t2, fwd ? t2 : t1, fwd ? t1 : t2);
     }
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_proc_compose(_t%d, _t%d); })", t2, t1, t2);
     return 1;
   }
   if ((rty == TY_PROC || rty == TY_CURRY || rty == TY_METHOD) &&

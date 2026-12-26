@@ -1,0 +1,4 @@
+[:rshift, [:r1, :a1], 40]
+[:lshift, [:r2, :a2], 31]
+[:boxed_bound, [:rb, :ab], 18]
+[:boxed_unbound, [:ru, :au], "NoMethodError"]

@@ -3,4 +3,9 @@
 # def's name in Object behind it.
 def upcase = "top"
 class Object; undef upcase; end
-p(("x".upcase((class String; undef upcase; end; :ascii)) rescue :gone))
+done = false
+begin
+  "x".upcase((class String; undef upcase; end; done = true; :ascii))
+rescue NoMethodError
+  p(done ? :gone : :missed_argument)
+end

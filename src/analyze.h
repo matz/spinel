@@ -540,6 +540,9 @@ int elab_own_has_undef(Compiler *c, int cls, const char *name);
    argument or a block: `"x".upcase((class String; undef upcase; end; 1))`), or one the record does not place? A
    query at a point may not order it. */
 int elab_own_undef_in_call(Compiler *c, int cls, const char *name);
+/* Does some class or module prepend module m, itself or through one that brings it (1 where the record is not made
+   yet)? */
+int elab_mod_prepended(Compiler *c, int m);
 /* The undef or removal leaving no method of the program at p, including
    mixins. Only an undef stops lookup before a builtin ancestor. */
 const LrDef *elab_instance_removal_at(Compiler *c, int cls, const char *name, LoadPoint p);

@@ -31918,6 +31918,9 @@ static int lr_mod_prepended(Compiler *c, int m) {
   }
   return m >= 0 && m < r->nprepended && r->prepended[m];
 }
+int elab_mod_prepended(Compiler *c, int m) {
+  return c->lrec ? lr_mod_prepended(c, m) : 1;
+}
 
 /* See analyze.h. */
 ElabEntry *elab_replaced_attrs(Compiler *c, int *n) {

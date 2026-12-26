@@ -7495,13 +7495,14 @@ static int cplan_chain_undef_ask(Compiler *c, int cls, const char *name) {
 /* See call_plan.h. */
 /* Is method name builtin class ci's own (String#upcase, not Kernel's frozen?)? An undef in Object, Kernel or
    BasicObject stands behind it on the chain and takes nothing away. An undef or a removal on ci's own level, or in
-   any module of the program other than Kernel (one ci may prepend), keeps the chain's answer. */
+   any module of the program (one ci may prepend; Kernel only where something prepends it), keeps the chain's answer. */
 static int builtin_own_method(Compiler *c, int ci, const char *name) {
   return builtin_owns_instance_method(c->classes[ci].name, name);
 }
 static int builtin_module_undef(Compiler *c, const char *name) {
   for (int k = 0; k < c->nclasses; k++)
-    if (comp_class_is_module(c, &c->classes[k]) && c->classes[k].core_slot != CORE_KERNEL && elab_own_has_undef(c, k, name))
+    if (comp_class_is_module(c, &c->classes[k]) && (c->classes[k].core_slot != CORE_KERNEL || elab_mod_prepended(c, k)) &&
+        elab_own_has_undef(c, k, name))
       return 1;
   return 0;
 }
@@ -27243,7 +27244,12 @@ int cplan_builtin_missing(Compiler *c, int id, int core, const char *name, int *
     int own = 0;
     /* (a removal there takes the builtin's method away too, a def that replaced it and then remove_method: the chain's
        undef behind it then stops the call) */
-    if (p.region >= 0) own = elab_own_undef_at(c, ci, name, p) || elab_own_removed_at(c, ci, name, p);
+    /* (a block or a lambda with no point of its own runs no earlier than the statement that makes it, as
+       instance_removal_before asks; no version of the name may come after that statement) */
+    int made = p.region < 0 && !elab_in_method_body(c, id);
+    if (made) p = elab_point_from(c, id);
+    if (p.region >= 0) own = (elab_own_undef_at(c, ci, name, p) || elab_own_removed_at(c, ci, name, p)) &&
+                             !(made && elab_method_recorded_after(c, ci, name, p));
     /* (in a method body, as instance_removal_before asks: the undef has run where the def does, and no version of
        the name comes after it) */
     else if (elab_in_method_body(c, id)) {

@@ -7979,6 +7979,8 @@ static struct {
   int text_open, text_mix;                 /* an evaluated text takes a statement from a value; a literal holds one that mixes in */
   SpAuBody *top; int ntop;                 /* each file's top-level code */
   SpSymId *target; int ntarget, ctarget;   /* the names registered at file level */
+  SpSymId *target_owner; int ctarget_owner;   /* ... and the module each is registered on, its last name ("Object" on
+                                                 main), SP_AU_OWNER_ANY for more than one or one not known */
   SpAuReachOf *ro;
   SpAuPlace *place; int nplace, cplace;
   SpAuStmt *stmt; int nstmt, cstmt;        /* the statements asked so far in the file at hand, by address (sp_au_stmt_kept) */
@@ -7986,7 +7988,9 @@ static struct {
 } g_aur;
 typedef struct { SpAuBody *into; int meth; const pm_node_t *skip; int probe; int closed; /* in a class or module of the program's own */
   SpSymId self, own; unsigned char ok;   /* the class or module self is, 0 not told; the owner of a def here, or in a def the def's */
-  const pm_def_node_t *def; } SpAuWalk;
+  const pm_def_node_t *def;
+  int nest; } SpAuWalk;   /* nest: the class and module bodies around, in the file (a header at 0 opens Object's constant) */
+#define SP_AU_OWNER_ANY ((SpSymId)-1)
 
 static SpSymId sp_au_sym(pm_constant_id_t id) {
   const pm_constant_t *c = sp_pm_constant(g_parser, id);
@@ -8055,6 +8059,15 @@ static void sp_au_body_name(SpAuBody *b, SpSymId s) {
   }
 }
 static void sp_au_body_const(SpAuBody *b, pm_constant_id_t id) { sp_au_body_name(b, sp_au_sym(id)); }
+/* Name s as a class or module header in module `in` (its last name) opens
+   it: a target registered on that module, or on one not known */
+static void sp_au_body_header_name(SpAuBody *b, SpSymId s, SpSymId in) {
+  for (int t = 0; t < g_aur.ntarget; t++)
+    if (g_aur.target[t] == s) {
+      if (g_aur.target_owner[t] == SP_AU_OWNER_ANY || g_aur.target_owner[t] == in) sp_au_body_name(b, s);
+      return;
+    }
+}
 static SpSymId sp_au_lit_sym(const pm_node_t *n) {
   const pm_string_t *u = NULL;
   if (n && PM_NODE_TYPE(n) == PM_SYMBOL_NODE) u = &((const pm_symbol_node_t *)n)->unescaped;
@@ -8323,6 +8336,7 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
       SpAuWalk in = *w;
       if (w->def) { in.self = in.own = 0; in.ok = AU_OWN_ANY; in.def = NULL; }
       else sp_au_enter(&in, node);
+      in.nest++;
       pm_visit_node(sc->expression, sp_au_reach_visit, w);
       if (sc->body && sc->body != w->skip) pm_visit_node(sc->body, sp_au_reach_visit, &in);
       return false;
@@ -8361,10 +8375,16 @@ static bool sp_au_reach_visit(const pm_node_t *node, void *data) {
         if (sup) sp_au_body_call(b, sp_au_sym_s("inherited"));   /* (Class has one: no method_missing takes it) */
       }
       else { path = ((const pm_module_node_t *)node)->constant_path; body = ((const pm_module_node_t *)node)->body; }
-      pm_visit_node(path, sp_au_reach_visit, w);
+      /* (a bare name opens the constant of the module the header stands in,
+         Object's at a file's top level: it reaches no autoload another
+         module registered for its own constant of the name) */
+      if (PM_NODE_TYPE(path) == PM_CONSTANT_READ_NODE && (!w->nest || w->self))
+        sp_au_body_header_name(b, sp_au_sym(((const pm_constant_read_node_t *)path)->name), w->nest ? w->self : sp_au_sym_s("Object"));
+      else pm_visit_node(path, sp_au_reach_visit, w);
       if (sup) pm_visit_node(sup, sp_au_reach_visit, w);
       if (body && body != w->skip) {
         SpAuWalk in = *w;
+        in.nest++;
         in.closed = !sp_au_builtin_owner(path);
         sp_au_enter(&in, node);
         in.def = NULL;
@@ -8634,7 +8654,7 @@ static void sp_au_stmt_read(SpAuBody *b, const pm_node_t *stmt, const pm_node_t 
   SpAuWalk w = { b, -1, skip, 1, 0, 0, 0, AU_OWN_ANY, NULL };
   for (int k = 0; k < depth; k++) {
     pm_node_type_t t = PM_NODE_TYPE(stack[k]);
-    if (t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) sp_au_enter(&w, stack[k]);
+    if (t == PM_CLASS_NODE || t == PM_MODULE_NODE || t == PM_SINGLETON_CLASS_NODE) { sp_au_enter(&w, stack[k]); w.nest++; }
     else if (t == PM_BLOCK_NODE || t == PM_LAMBDA_NODE || t == PM_DEF_NODE) { w.self = w.own = 0; w.ok = AU_OWN_ANY; }
   }
   pm_visit_node(stmt, sp_au_reach_visit, &w);
@@ -8772,7 +8792,17 @@ static void sp_au_place_sites(SpLoadGraph *g) {
       SpSymId s = nt_sym_intern(out_nt, st->au_name, strlen(st->au_name));
       int t = 0;
       while (t < g_aur.ntarget && g_aur.target[t] != s) t++;
-      if (t == g_aur.ntarget) { SP_VEC_ENSURE(g_aur.target, g_aur.ctarget, g_aur.ntarget + 1, 8); g_aur.target[g_aur.ntarget++] = s; }
+      /* (the module it is registered on: main's is Object's, a module's own in its body or on its constant) */
+      const SpAuSelf *o = &st->au_self;
+      SpSymId owner = o->kind == AU_SELF_MAIN ? sp_au_sym_s("Object")
+                    : (o->kind == AU_SELF_MOD || o->kind == AU_SELF_CONST) && o->name ? sp_au_sym_s(o->name) : SP_AU_OWNER_ANY;
+      if (t == g_aur.ntarget) {
+        SP_VEC_ENSURE(g_aur.target, g_aur.ctarget, g_aur.ntarget + 1, 8);
+        SP_VEC_ENSURE(g_aur.target_owner, g_aur.ctarget_owner, g_aur.ntarget + 1, 8);
+        g_aur.target_owner[g_aur.ntarget] = owner;
+        g_aur.target[g_aur.ntarget++] = s;
+      }
+      else if (g_aur.target_owner[t] != owner) g_aur.target_owner[t] = SP_AU_OWNER_ANY;
     }
   }
   if (!g_aur.ntarget) return;
@@ -8900,7 +8930,7 @@ static void sp_au_place_sites(SpLoadGraph *g) {
   g_parser = saved;
 }
 static void sp_au_place_reset(void) {
-  free(g_aur.target); free(g_aur.place);
+  free(g_aur.target); free(g_aur.target_owner); free(g_aur.place);
   memset(&g_aur, 0, sizeof g_aur);
 }
 

@@ -79664,6 +79664,46 @@ static int vwa_local_literal(const NodeTable *nt, const int *bb, int i, int rd) 
   }
   return lit;
 }
+/* ...any other one argument (`private [:m, 1][0]`, `private "fir" + "st"`, a local written more than once) names
+   the method only at run time: the word is a case over the names the body defines ahead of it, each arm the word of
+   that literal name, and NotImplementedError for any other value (a name defined elsewhere, an Array) */
+static int vwa_runtime_arg(const NodeTable *nt, int x) {
+  NodeKind k = nt_kind(nt, x);
+  if (k == NK_SymbolNode || k == NK_StringNode || k == NK_ArrayNode || k == NK_SplatNode || k == NK_DefNode ||
+      k == NK_ParenthesesNode || k == NK_BlockArgumentNode || k == NK_KeywordHashNode ||
+      k == NK_ConstantReadNode || k == NK_ConstantPathNode) return 0;   /* (a constant: desugar_visibility_names) */
+  const char *cn = k == NK_CallNode ? nt_str(nt, x, "name") : NULL;
+  return !cn || !(is_attr_name(cn) || is_define_method_name(cn) || is_alias_method_name(cn) ||
+                  is_define_singleton_method_name(cn) || nt_ref(nt, x, "block") >= 0);
+}
+static int vwa_runtime_case(Compiler *c, const int *bb, int i, int word, int x) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  const char *w = nt_str(nt, word, "name");
+  Buf src = {0};
+  buf_printf(&src, "case nil\n");
+  for (int j = 0; j < i; j++) {
+    int d = bb[j], dn = 0;
+    const int *dv = nt_kind(nt, d) == NK_CallNode && visibility_of_name(nt_str(nt, d, "name")) ? nt_call_args(nt, d, &dn) : NULL;
+    if (dn == 1) d = dv[0];   /* (`private def m`) */
+    const char *nm = nt_kind(nt, d) == NK_DefNode && nt_ref(nt, d, "receiver") < 0 ? nt_str(nt, d, "name") : NULL;
+    if (nm && !strchr(nm, '"') && !strchr(nm, '\\'))
+      buf_printf(&src, "when :\"%s\", \"%s\" then %s :\"%s\"\n", nm, nm, w, nm);
+  }
+  buf_printf(&src, "else Kernel.raise(NotImplementedError, \"%s of a method whose name is known only at run time "
+                   "(use a literal Symbol or String)\")\nend\n", w);
+  SnipFrame sf; memset(&sf, 0, sizeof sf); sf.line = 1;
+  NodeTable *tmp = sp_parse_snippet_in(src.p, &sf);
+  free(src.p);
+  if (!tmp) return -1;
+  int ss = nt_ref(tmp, tmp->root_id, "statements"), tn = 0;
+  const int *ts = ss >= 0 ? nt_arr(tmp, ss, "body", &tn) : NULL;
+  int from = nt->count, cs = tn == 1 ? comp_import_subtree(c, tmp, ts[0]) : -1;
+  nt_free(tmp);
+  if (cs < 0 || nt_kind(nt, cs) != NK_CaseNode) return -1;
+  for (int id = from; id < nt->count; id++) nt_copy_loc(nt, id, word);
+  nt_node_set_ref(nt, cs, "predicate", x);
+  return cs;
+}
 int desugar_vis_word_args(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0, n0 = nt->count;
@@ -79715,6 +79755,19 @@ int desugar_vis_word_args(Compiler *c) {
           changed = 1;
         }
         av = nt_arr(nt, a, "arguments", &an);
+      }
+      const char *w = nt_str(nt, st, "name");
+      if (an == 1 && (sp_streq(w, "private") || sp_streq(w, "public") || sp_streq(w, "protected")) &&
+          vwa_runtime_arg(nt, av[0])) {
+        int cs = vwa_runtime_case(c, bb, i, st, av[0]);
+        if (cs < 0) continue;
+        int *nb = sp_xmalloc(sizeof(int) * (size_t)bn);
+        memcpy(nb, bb, sizeof(int) * (size_t)bn);
+        nb[i] = cs;
+        nt_node_set_arr(nt, body, "body", nb, bn);
+        free(nb);
+        bb = nt_arr(nt, body, "body", &bn);
+        changed = 1;
       }
     }
   }

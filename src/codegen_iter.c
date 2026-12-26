@@ -891,7 +891,10 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
      call was found to run it (pf_settle_blk_cell_clones) -- the splice is the only code there is, and the table grows
      to hold it) */
   int pfm = scope_proc_form_of(c, mi);
-  if (g_ren.n + m->nlocals >= MAX_RENAME && pfm >= 0 && proc_form_live(c, pfm)) { free(yprocbuf.p); return 0; }
+  if ((g_ren.n + m->nlocals >= MAX_RENAME || nt_int(nt, id, "no_splice", 0)) && pfm >= 0 && proc_form_live(c, pfm)) {
+    free(yprocbuf.p);
+    return 0;
+  }
   /* Pre-check: every body local must have an emittable type. Bail BEFORE
      writing anything (a mid-emit bail would leave an unbalanced `{`). */
   for (int i = 0; i < m->nlocals; i++) {

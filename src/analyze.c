@@ -57726,10 +57726,6 @@ static int send_decl_name(const char *mn) {
    `class << self`)? A module it extends may too, which the plain names do
    not tell: any module of the program that defines an instance method `nm`
    counts for every class. */
-/* Is nm one of Kernel's own send names, so that a def or alias that hands on to it still runs the declaration? */
-static int send_decl_kernel_name(const char *nm) {
-  return nm && (sp_streq(nm, "send") || sp_streq(nm, "public_send") || sp_streq(nm, "__send__"));
-}
 /* How many places in the program may bind a method named nm: a def, an alias, or a define_method, alias_method,
    define_singleton_method or attribute word that names it (one with a name it can't read counts for every name)? */
 static int send_decl_bindings(const NodeTable *nt, const char *nm) {
@@ -57760,13 +57756,14 @@ static int send_decl_bindings(const NodeTable *nt, const char *nm) {
 }
 /* May the method body n hand the call on to Kernel's send, or run a declaration itself? It may when it holds a
    super, a call to any method the program defines or aliases (a helper that hands on), or a call that can reach a
-   method by name: a send-family call, method objects, to_proc, the eval and exec forms, declarations. */
+   method by name: a send-family call, method objects, to_proc, the eval and exec forms, declarations, and the
+   calls that run a Proc or a Method held in a value (`F[self, *a]`, `F === a`). */
 static int send_decl_may_hand_on(const NodeTable *nt, int n, int depth) {
   static const char *const hand_on[] = {
     "send", "public_send", "__send__", "method", "public_method", "instance_method", "public_instance_method",
     "singleton_method", "super_method", "to_proc", "call", "yield", "eval", "instance_eval", "instance_exec",
     "class_eval", "class_exec", "module_eval", "module_exec", "define_method", "alias_method", "attr", "attr_reader",
-    "attr_writer", "attr_accessor", "method_missing", "tap", "then", "yield_self", NULL };
+    "attr_writer", "attr_accessor", "method_missing", "tap", "then", "yield_self", "[]", "===", NULL };
   if (n < 0) return 0;
   if (depth > 64) return 1;
   NodeKind k = nt_kind(nt, n);
@@ -57831,11 +57828,19 @@ static int send_decl_root_has(const NodeTable *nt, const char *nm, int at, int i
   NT_FOREACH_KIND(nt, NK_PreExecutionNode, u) { (void)u; return 0; }   /* (a BEGIN body runs ahead of the text order) */
   /* (one binding of nm only: a second one may replace it with a send that hands on, `def send(*a) = __send__(*a)`) */
   if (send_decl_bindings(nt, nm) != 1) return 0;
+  /* (a removal by name, `Object.__send__(:remove_method, :send)` or `method(:undef_method)`, and a send whose name
+     is computed, which may be one, keep the old rewrite too) */
+  NT_FOREACH_KIND(nt, NK_SymbolNode, sy)
+    if (nt_str(nt, sy, "value") && (sp_streq(nt_str(nt, sy, "value"), "remove_method") || sp_streq(nt_str(nt, sy, "value"), "undef_method"))) return 0;
+  NT_FOREACH_KIND(nt, NK_StringNode, sr)
+    if (nt_str(nt, sr, "content") && (sp_streq(nt_str(nt, sr, "content"), "remove_method") || sp_streq(nt_str(nt, sr, "content"), "undef_method"))) return 0;
   NT_FOREACH_KIND(nt, NK_CallNode, cl) {
     const char *cn = nt_str(nt, cl, "name");
-    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
     int an = 0;
     const int *av = nt_call_args(nt, cl, &an);
+    if (cn && (sp_streq(cn, "send") || sp_streq(cn, "public_send") || sp_streq(cn, "__send__")) &&
+        (an == 0 || (nt_kind(nt, av[0]) != NK_SymbolNode && nt_kind(nt, av[0]) != NK_StringNode))) return 0;
+    if (!cn || (!sp_streq(cn, "remove_method") && !sp_streq(cn, "undef_method"))) continue;
     for (int i = 0; i < an; i++) {
       NodeKind ak = nt_kind(nt, av[i]);
       if ((ak != NK_SymbolNode && ak != NK_StringNode) || sp_streq(nt_str(nt, av[i], ak == NK_SymbolNode ? "value" : "content"), nm))

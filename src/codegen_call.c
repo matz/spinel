@@ -11283,6 +11283,10 @@ static int emit_poly_builtin_default_at(Compiler *c, int id, int recv, const cha
     int smi = comp_builtin_kind_reopen_mi(c, id, TY_STRING, name);
     if (smi >= 0 && c->scopes[smi].ret == TY_POLY) bt = TY_POLY;
   }
+  /* an operator on an instance of a builtin's subclass (`class S < String`): re-entered on the boxed receiver it is
+     the boxed operator, whose answer is boxed too */
+  if (ret == TY_POLY && argc == 1 && repr_of(c, recv).kind == RK_BOXED && (ty_is_string(bt) || ty_is_array(bt)) &&
+      poly_binop_answers_boxed(name)) bt = TY_POLY;
   /* (an arm run for its effect, a setter's whose value is
      its argument's temp (tr < 0), answers into no slot of the call's type:
      a setter read as the handle keeps its synthesized writers'
@@ -15163,12 +15167,13 @@ static int emit_eq_nil_arm(Compiler *c, int id, const NodeTable *nt, int recv, i
 
 /* Struct#== / Struct#eql? member-wise comparison. */
 static void emit_eq_struct_arm(Compiler *c, int id, int scid, int recv, int arg,
-                               TyKind rt, TyKind a0, CplanValueEq op, int eq, Buf *b) {
+                               CplanValueEq op, int eq, Buf *b) {
   ClassInfo *sci = &c->classes[scid];
   const int open_eq = g_cgp.prim_eq_open && op != CVE_STRICT;
   const char *peq = op == CVE_STRICT ? "sp_poly_eql" : open_eq ? "sp_poly_rb_equal" : "sp_poly_eq";
   int ta = ++g_tmp, tb2 = ++g_tmp;
-  int boxed = rt != a0 && repr_of(c, id).kind == RK_BOXED;
+  /* (a call of two classes, or beside a NilClass#==, is read boxed: its answer is boxed) */
+  int boxed = repr_of(c, id).kind == RK_BOXED;
   if (boxed) buf_puts(b, "sp_box_bool(");
   buf_puts(b, eq ? "(" : "(!(");
   buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(", sci->c_name, ta, sci->c_name); emit_expr(c, recv, b);
@@ -15733,8 +15738,9 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   Repr a0r = repr_of(c, argc >= 1 ? argv[0] : -1);
   TyKind a0 = argc >= 1 ? a0r.as_ty : TY_UNKNOWN;
   MethodLookup ml = { .def_class = -1 };
-  /* `a != b` on a primitive whose class the program gives an == (and no !=) */
-  if (argc == 1 && recv >= 0 && is_eq_or_ne(name) && name[0] == '!' && prim_reopened_eq(c, rt, id)) {
+  /* `a != b` on an Integer, Float, Symbol, nil, true or false whose class the program gives an == (and no !=): the
+     negation of that == (BasicObject#!=), asked of the boxed pair as the poly path asks it */
+  if (argc == 1 && recv >= 0 && is_eq_or_ne(name) && name[0] == '!' && ne_negates_reopened_eq(c, id, recv, rt)) {
     int ta = ++g_tmp, tb = ++g_tmp;
     buf_printf(b, "({ sp_RbVal _t%d = ", ta); emit_boxed(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _t%d = ", ta, tb); emit_boxed(c, argv[0], b);
@@ -15816,7 +15822,7 @@ static int emit_case_eq_call(Compiler *c, int id, Buf *b) {
   {
     int scid = cplan_struct_equality(c, id, rt, a0, op);
     if (scid >= 0) {
-      emit_eq_struct_arm(c, id, scid, recv, argv[0], rt, a0, op, eq, b);
+      emit_eq_struct_arm(c, id, scid, recv, argv[0], op, eq, b);
       return 1;
     }
   }
@@ -17217,6 +17223,15 @@ static int emit_array_arith_call(Compiler *c, int id, Buf *b) {
        evaluate ahead of its raise, keeps the refusal.) */
     if (rt == TY_STRING && sp_streq(name, "-") && !nt_argv_has(nt, argv, argc, NT_ARG_BLOCK) &&
         (nt_ref(nt, id, "block") < 0 || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode)) return 0;
+    /* A receiver that never answers (a method that only raises, in a class
+       no subclass overrides it for: typed as no value) is run for its raise;
+       the operator and its argument are never reached. */
+    if (recv >= 0 && rt == TY_VOID) {
+      const char *dv = default_value_from_compiler(c, repr_as_ty(c, id));
+      buf_puts(b, "({ "); emit_expr_for_effect(c, recv, b);
+      buf_printf(b, "; %s; })", dv ? dv : "0");
+      return 1;
+    }
     /* a nil receiver (`nil + 1`, an ivar nothing sets: held as nil) whose
        call the plan proves raises is the general call's, whose
        missing-method gate raises CRuby's NoMethodError after the operands,
@@ -28436,6 +28451,25 @@ static void emit_builtin_arm_value_raise(Compiler *c, int id, int recv, Buf *b) 
   if (repr_of(c, id).kind == RK_BOXED || rt == TY_POLY || ty_is_unknown_or_void(rt)) buf_puts(b, "sp_box_nil(); })");
   else buf_printf(b, "%s; })", default_value_from_compiler(c, rt));
 }
+/* A call on a String that is never nil, or an == on an object that is not
+   nil (cplan_nil_object_eq_boxed), of a name the program's NilClass has:
+   the inference typed it boxed while the receiver might still be nil
+   (cplan_nil_scalar_boxed). No method of nil's is reached, so the
+   receiver's own method answers in its own type, and that answer is
+   boxed. */
+static int emit_call_nonnil_string_boxed(Compiler *c, int id, int recv, Buf *b) {
+  if (repr_of(c, id).kind != RK_BOXED || !c->nonnil_str_ty || id >= c->node_cap) return 0;
+  Repr rr = repr_of(c, recv);
+  TyKind bt = c->nonnil_str_ty[id];
+  const char *nm = nt_str(c->nt, id, "name");
+  if (rr.kind == RK_BOXED || (rr.may_nil && !view_nil_tested(c, recv)) || ty_is_untyped(bt) || bt == TY_VOID ||
+      !(ty_is_string(rr.as_ty) ? !rr.may_nil && cplan_nil_scalar_boxed(c, id, nm, recv, rr.as_ty) && cplan_user(c, id).mi < 0
+                               : cplan_nil_object_eq_boxed(c, id, nm, rr.as_ty))) return 0;
+  int tok = view_push(c, id, bt);
+  emit_boxed(c, id, b);
+  view_pop(c, tok);
+  return 1;
+}
 static int emit_call_builtin_split_arm(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   /* (in an arm of a send of a run-time name, itself under the probe: refused there, a builtin's call took the whole
@@ -29157,6 +29191,17 @@ static int emit_bigint_nil_args_boxed(Compiler *c, int id, Buf *b) {
   return 1;
 }
 
+/* A nil split's `nil == r` where the program gives nil an == (desugar_nilable_object_nil_methods): is r nil? */
+static int emit_nil_split_test(Compiler *c, int id, Buf *b) {
+  if (!nt_int(c->nt, id, "nil_split_test", 0)) return 0;
+  int argc = 0;
+  const int *argv = nt_call_args(c->nt, id, &argc);
+  buf_puts(b, "((");
+  emit_boxed(c, argv[0], b);
+  buf_puts(b, ").tag == SP_TAG_NIL)");
+  return 1;
+}
+
 /* A marked remove_const (an_const_removals): the value, the flag cleared
    (the slot keeps the value rooted) */
 /* Does a method of the program's answer `name` on an object of Time subclass cid, or an operator name calls:
@@ -29293,6 +29338,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     if (nt_ref(c->nt, id, "arguments") >= 0 && emit_or_take_back(c, id, b, emit_operands_in_order)) return;
     if (emit_dedit_site(c, id, b)) return;
   }
+  if (emit_nil_split_test(c, id, b)) return;
   if (emit_call_builtin_split_arm(c, id, b)) return;
   if (upl_call_site(c, id)) { emit_upl_value(c, id, emit_call, b); return; }
   if (emit_core_class_aref_test(c, id, b)) return;
@@ -29314,6 +29360,7 @@ void emit_call_in_frame(Compiler *c, int id, Buf *b) {
     emit_call_reboxed(c, id, nrv, b);
     return;
   }
+  if (nrv >= 0 && emit_call_nonnil_string_boxed(c, id, nrv, b)) return;
   if (emit_bigint_nil_split(c, id, b)) return;
   if (emit_bigint_nil_args_boxed(c, id, b)) return;
   if (emit_pinned_vis_raise(c, id, b)) return;

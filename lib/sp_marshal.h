@@ -134,6 +134,10 @@ sp_RbVal sp_marshal_load(const char *s, sp_int len);
    call leaves there is what a later link answers. */
 typedef sp_RbVal (*sp_mar_each_fn)(void *ctx, sp_RbVal v, int link, sp_RbVal *obj);
 sp_RbVal sp_marshal_load_each(const char *s, sp_int len, sp_mar_each_fn each, void *ctx);
+/* one value read from a stream, whose bytes after it are left there. fill puts the next n bytes of io in out and
+   answers how many there were; each may be NULL. */
+typedef sp_int (*sp_mar_fill_fn)(void *io, char *out, sp_int n);
+sp_RbVal sp_marshal_load_io(void *io, sp_mar_fill_fn fill, sp_mar_each_fn each, void *ctx);
 /* the typed copy this load already made of loaded container v for ivar kind `kind`, or NULL */
 void *sp_mar_memo_get(sp_RbVal v, int kind);
 /* records dst as that copy, which bx boxes (from the address of a slot that

@@ -1654,8 +1654,7 @@ int emit_marshal_value_call(Compiler *c, int id, Buf *b) {
   emit_root_boxed_node(c, argv[0], ta, " ", b);
   buf_printf(b, "sp_Class _c%d = _t%d.tag == SP_TAG_CLASS ? sp_unbox_class(_t%d) : (sp_Class){0, NULL}; if (!(_t%d.tag == SP_TAG_CLASS && _c%d.cls_id < 0 && _c%d.name && !strcmp(_c%d.name, \"Marshal\"))) sp_raise_nomethod(sp_nomethod_msg(\"%s\", _t%d)); ", tr, tr, tr, tr, tr, tr, tr, name, tr);
   if (dump) buf_printf(b, "sp_box_str_new(sp_marshal_dump(_t%d)); })", ta);
-  else buf_printf(b, "const char *_s%d = sp_poly_arg_str_chk(_t%d); "
-                     "sp_marshal_load(_s%d, (sp_int)sp_str_byte_len(_s%d)); })", ta, ta, ta, ta);
+  else buf_printf(b, "sp_marshal_load_src(_t%d, NULL, NULL); })", ta);
   return 1;
 }
 
@@ -2109,24 +2108,24 @@ int emit_call_module_fn_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
             (kw >= 0 && (fz < 0 || kn != 1))) break;
         /* Marshal.load takes either the bytes or an IO to read them from. The
            stream form used to reach emit_str_expr, which handed the sp_File*
-           over as though the handle itself were the bytes (#4112). A value
-           that may be either is asked when it runs, and an IO beside other
-           arguments is read once they are evaluated. */
-        int t = ++g_tmp, io = repr_as_ty(c, argv[0]) == TY_IO, box = !io && repr_of(c, argv[0]).kind == RK_BOXED;
-        if (io || box) {
-          buf_printf(b, io ? "({ sp_File *_s%d = " : "({ sp_RbVal _s%d = ", t);
-          if (io) emit_expr(c, argv[0], b); else emit_boxed(c, argv[0], b);
-          buf_printf(b, "; %s(_s%d); const char *_t%d = NULL", io ? "SP_GC_ROOT" : "SP_GC_ROOT_RBVAL", t, t);
-        }
-        else { buf_printf(b, "({ const char *_t%d = ", t); emit_str_expr(c, argv[0], b); }
-        buf_printf(b, "; SP_GC_ROOT_STR(_t%d);", t);
+           over as though the handle itself were the bytes (#4112). Both an
+           IO, whose next value alone is read, and a value that may be either
+           go to the runtime boxed, once the other arguments are evaluated. */
+        int t = ++g_tmp, box = repr_as_ty(c, argv[0]) == TY_IO || repr_of(c, argv[0]).kind == RK_BOXED;
+        buf_printf(b, box ? "({ sp_RbVal _t%d = " : "({ const char *_t%d = ", t);
+        if (box) emit_boxed(c, argv[0], b); else emit_str_expr(c, argv[0], b);
+        buf_printf(b, "; %s(_t%d);", box ? "SP_GC_ROOT_RBVAL" : "SP_GC_ROOT_STR", t);
         if (argc > 1) {
           buf_printf(b, " sp_marshal_each _e%d = { sp_box_nil(), 0, sp_str_uminus_val }; SP_GC_ROOT_RBVAL(_e%d.proc);", t, t);
           if (pr >= 0) { buf_printf(b, " _e%d.proc = ", t); emit_boxed(c, pr, b); buf_puts(b, ";"); }
           if (fz >= 0) { buf_printf(b, " _e%d.freeze = ", t); emit_cond(c, fz, b); buf_puts(b, ";"); }
           if (pr >= 0) buf_printf(b, " sp_marshal_proc_arg(_e%d.proc);", t);
         }
-        if (io || box) buf_printf(b, " _t%d = %s(_s%d);", t, io ? "sp_File_read" : "sp_marshal_src", t);
+        if (box) {
+          if (argc > 1) buf_printf(b, " sp_marshal_load_src(_t%d, sp_marshal_each_value, &_e%d); })", t, t);
+          else buf_printf(b, " sp_marshal_load_src(_t%d, NULL, NULL); })", t);
+          return 1;
+        }
         if (argc > 1) {
           buf_printf(b, " sp_marshal_load_each(_t%d, (sp_int)sp_str_byte_len(_t%d), sp_marshal_each_value, &_e%d); })", t, t, t);
           return 1;

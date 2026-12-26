@@ -1,0 +1,8 @@
+list: App.cols must be overridden
+rest: App.cols must be overridden
+twice: App.cols must be overridden
+less: App.count
+share: App.count
+power: App.count
+text: App.count
+rescued: ["rescued"]

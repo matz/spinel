@@ -67229,7 +67229,7 @@ static int upl_uplevel_of(const NodeTable *nt, int id) {
   int argc; const int *argv = nt_call_args(nt, id, &argc);
   if (argc < 1 || nt_kind(nt, argv[argc - 1]) != NK_KeywordHashNode) return 0;
   int en = 0; const int *elems = nt_arr(nt, argv[argc - 1], "elements", &en);
-  for (int e = 0; e < en; e++) {
+  for (int e = en - 1; e >= 0; e--) {   /* (of a repeated keyword the last value counts) */
     if (nt_kind(nt, elems[e]) != NK_AssocNode) continue;
     int key = nt_ref(nt, elems[e], "key"), val = nt_ref(nt, elems[e], "value");
     if (nt_kind(nt, key) != NK_SymbolNode || !sp_streq(nt_str(nt, key, "value"), "uplevel")) continue;

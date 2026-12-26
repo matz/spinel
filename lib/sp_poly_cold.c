@@ -15794,7 +15794,8 @@ sp_PolyArray *sp_PolyArray_difference_eql(sp_PolyArray *a, sp_PolyArray *b) {
 
 sp_bool sp_poly_intersect_p_eql(sp_RbVal a, sp_RbVal b) {
   SP_GC_ROOT_RBVAL(a);
-  sp_PolyArray *pb = sp_poly_to_poly_array(b); SP_GC_ROOT(pb);
+  if (a.tag == SP_TAG_NIL || !a.v.p) sp_nil_recv("intersect?");
+  sp_PolyArray *pb = sp_poly_set_operand(b); SP_GC_ROOT(pb);
   sp_RbVal bb = sp_box_poly_array(pb);
   sp_int na = sp_poly_arr_len(a), nb = pb ? pb->len : 0;
   if (!na || !nb) return 0;
@@ -24594,6 +24595,35 @@ const char *sp_warn_opt_cat_name(sp_RbVal v) {
   sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Symbol", sp_convert_src_name(v)));
   return NULL;
 }
+int sp_warn_opts(sp_RbVal kw, int prints, sp_int *level) {
+  SP_GC_ROOT_RBVAL(kw);
+  sp_PolyArray *keys = sp_poly_keys(kw);
+  SP_GC_ROOT(keys);
+  sp_RbVal up = sp_box_nil(), cat = sp_box_nil();
+  const char *unknown = sp_str_empty;
+  SP_GC_ROOT_STR(unknown);
+  sp_int cnt = 0;
+  *level = -1;
+  for (sp_int i = 0; i < keys->len; i++) {
+    sp_RbVal k = keys->data[i];
+    const char *n = k.tag == SP_TAG_SYM ? sp_sym_to_s((sp_sym)k.v.i) : NULL;
+    if (n && sp_kw_key_names(n, "uplevel")) up = sp_poly_get_sym(kw, (sp_sym)k.v.i);
+    else if (n && sp_kw_key_names(n, "category")) cat = sp_poly_get_sym(kw, (sp_sym)k.v.i);
+    else unknown = sp_sprintf("%s%s%s", unknown, cnt++ ? ", " : "", sp_poly_inspect(k));
+  }
+  if (cnt) sp_raise_cls("ArgumentError", sp_sprintf("unknown keyword%s: %s", cnt > 1 ? "s" : "", unknown));
+  const char *cn = sp_warn_opt_cat_name(cat);
+  if ((cn && !sp_warning_aref(cn)) || !prints) return 0;
+  if (up.tag != SP_TAG_NIL) {
+    *level = sp_poly_arg_int(up);
+    if (*level < 0) sp_raise_cls("ArgumentError", sp_sprintf("negative level (%lld)", (long long)*level));
+  }
+  return !cn || sp_warning_aref(cn);   /* (the level's conversion may turn it off) */
+}
+const char *sp_warn_upl_unknown(void) {
+  sp_raise_cls("NotImplementedError", "warn(uplevel:) of a level that a ** operand gives, other than 0");
+  return NULL;
+}
 void sp_warning_str_cat(void) {
   sp_raise_cls("TypeError", SPL("wrong argument type String (expected Symbol)"));
 }
@@ -24836,10 +24866,26 @@ sp_RbVal sp_marshal_each_value(void *ctx, sp_RbVal v, int link, sp_RbVal *obj) {
   }
   return e->proc.tag == SP_TAG_NIL ? v : sp_poly_call_aref(e->proc, v);
 }
-/* Marshal.load's source, boxed: an IO's bytes, or a String */
-const char *sp_marshal_src(sp_RbVal v) {
-  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_File_read((sp_File *)v.v.p);
-  return sp_poly_arg_str_chk(v);
+static sp_int sp_marshal_io_fill(void *io, char *out, sp_int n) {
+  sp_File *f = (sp_File *)io;
+  if (n == 1 && !SP_ATOMIC_LOAD(&f->timeout, __ATOMIC_ACQUIRE)) {   /* (the read below keeps the IO's timeout) */
+    sp_oint c = sp_File_getbyte(f);
+    if (c.nil) return 0;
+    *out = (char)c.v;
+    return 1;
+  }
+  const char *s = sp_File_read_n(f, n);
+  if (!s) return 0;
+  sp_int got = (sp_int)sp_str_byte_len(s);
+  memcpy(out, s, (size_t)got);
+  return got;
+}
+/* Marshal.load of a boxed source: the next value of an IO, or a String's */
+sp_RbVal sp_marshal_load_src(sp_RbVal v, sp_mar_each_fn each, void *ctx) {
+  SP_GC_ROOT_RBVAL(v);
+  if (v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_IO) return sp_marshal_load_io(v.v.p, sp_marshal_io_fill, each, ctx);
+  const char *s = sp_poly_arg_str_chk(v);
+  return sp_marshal_load_each(s, (sp_int)sp_str_byte_len(s), each, ctx);
 }
 /* The proc argument, checked: nil is none */
 void sp_marshal_proc_arg(sp_RbVal v) {

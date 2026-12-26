@@ -1709,6 +1709,9 @@ typedef struct {
   SP_TY_FIELD TyKind *poly_builtin_ty; /* [node_cap] for a container read on a poly receiver a
                               user class also owns: the type the builtin surface
                               alone would give, so codegen can shape its arm (#3459) */
+  SP_TY_FIELD TyKind *nonnil_str_ty; /* [node_cap] for a call on a String typed boxed because it
+                              may reach a method of the program's NilClass: the String
+                              method's own answer, for a receiver found never nil */
   const struct BuiltinOp **bop_inf; /* [node_cap] the builtin-op row inference
                                        answered the call with (--plan-check only) */
   UCallInf *ucall_inf; /* [node_cap] the user method inference bound the call
@@ -4018,6 +4021,7 @@ static inline uint64_t comp_node_marks_digest(const Compiler *c, uint64_t h, int
   if (c->arr_want) h = mix(h, c->arr_want, (size_t)n * sizeof *c->arr_want);
   if (c->lw_joined) h = mix(h, c->lw_joined, (size_t)n * sizeof *c->lw_joined);
   if (c->poly_builtin_ty) h = mix(h, c->poly_builtin_ty, (size_t)n * sizeof *c->poly_builtin_ty);
+  if (c->nonnil_str_ty) h = mix(h, c->nonnil_str_ty, (size_t)n * sizeof *c->nonnil_str_ty);
   if (c->bop_inf) h = mix(h, c->bop_inf, (size_t)n * sizeof *c->bop_inf);
   return h;
 }
@@ -4066,6 +4070,10 @@ static inline TyKind comp_set_arr_want(Compiler *c, int id, TyKind v) {
 }
 static inline TyKind comp_set_poly_builtin_ty(Compiler *c, int id, TyKind v) {
   if (c->poly_builtin_ty[id] != v) { ((TyKind *)c->poly_builtin_ty)[id] = v; comp_touch_node(c, id); }
+  return v;
+}
+static inline TyKind comp_set_nonnil_str_ty(Compiler *c, int id, TyKind v) {
+  if (c->nonnil_str_ty[id] != v) { ((TyKind *)c->nonnil_str_ty)[id] = v; comp_touch_node(c, id); }
   return v;
 }
 static inline TyKind comp_set_nilnarrow(Compiler *c, int id, TyKind t) {

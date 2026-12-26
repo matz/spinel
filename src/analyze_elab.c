@@ -2350,7 +2350,7 @@ enum { LR_FS_NONE, LR_FS_SCLASS, LR_FS_IEVAL, LR_FS_IEVAL_SCLASS, LR_FS_OBJECT }
 /* elab_program's state: each statement's frame class (fc) and singleton
    flag (fs), each frame's visibility state (vs) and each file's top
    level's (vmain) */
-typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey, vcls; unsigned char vans; unsigned char cut; unsigned char multi; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vcls, vans: the last answer of lr_body_def_version (node * 2 + sg + 1, on class vcls), which a definer call asks once for each name it defines */
+typedef struct ElabRec { Compiler *c; LoadRecord *r; int *fc; unsigned char *fs, *vs, *vmain; int cap; unsigned char unplaced; int nbody, cur, cfc; unsigned char cfs; int body; int vkey, vcls; unsigned char vans; unsigned char cut; unsigned char multi; unsigned char kword; } ElabRec;   /* cur: the statement being recorded, in the frame cfc / cfs; body: the def whose body makes the versions (LrDef.body); nbody: the forms are a body in a value's, placed at its statement (lr_nested_body), its index in LoadRecord.nb + 1; vkey, vcls, vans: the last answer of lr_body_def_version (node * 2 + sg + 1, on class vcls), which a definer call asks once for each name it defines */
 
 /* The constant name a class or module header (or a read) names, as the
    program wrote it: a header keeps the name written beside the C name the
@@ -4291,7 +4291,7 @@ static void lr_method(ElabRec *x, int cls, int sg, const char *name, int node, L
   if (body && !core_new && !exc_init && lr_chain_open(x->c, cls)) return;
   int sc = kind == LR_DEF || kind == LR_DEFINE_METHOD ? lr_def_scope(x->r, node) : 0;
   lr_version(x->r, cls, sg, name, (LrDef){ node, (unsigned char)kind, (unsigned char)vis, (unsigned char)may, 0, target, .owner = cls, .unplaced = body ? 0 : x->unplaced, .scope = sc, .body = body,
-                                                       .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered });
+                                                       .arm1 = kind == LR_DEF ? nt_int(x->c->nt, node, "cond_first_arm", 0) : 0, .cut = x->cut, .multi = x->multi, .ordered_remove = ordered, .kword = x->kword });
   if (kind == LR_VIS && cls >= 0 && !may && !x->body && !x->cut && !x->unplaced &&
       bvis != BVIS_MODULE_FUNCTION) {
     LrHist *h = lr_hist(x->r, cls, sg, name, 0);
@@ -10272,8 +10272,11 @@ static void lr_call(ElabRec *x, int node, int fc, int fs, unsigned char *vs, int
         lr_method(x, cls, bvis ? sg : 1, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
         /* (a word of a Kernel body that is no statement of it, `1.times { private :m }`, which the reopening does not
            copy into Object's: it runs on the copy of a def the reopening hoists as well, kernel_copy) */
-        if (bvis && !sg && lr_kernel_word_on_copy(x, cls, node, vis_arg_name(nt, ev[k])))
+        if (bvis && !sg && lr_kernel_word_on_copy(x, cls, node, vis_arg_name(nt, ev[k]))) {
+          x->kword = 1;
           lr_method(x, lr_core(x->r, CORE_OBJECT), 0, vis_arg_name(nt, ev[k]), node, LR_VIS, wv, may, NULL);
+          x->kword = 0;
+        }
         x->cut = 0;
       }
     else if ((attr_r || attr_w) && !(cls >= 0 && !sg && lr_in_kept_block(x->c, node, cls, elab_point_of(x->c, node)))) {
@@ -15683,6 +15686,9 @@ static int lr_in_point_stmt(const LoadRecord *r, int node, LoadPoint p) {
   const LrStmt *s = &r->st[e];
   return s->top == p.seq && s->region == r->st[p.seq].region && !s->kept && s->rep < 0 && s->frame > p.seq;
 }
+/* (set while lr_own reads the entries of Object's own table alone: lr_kernel_entry) */
+static int lr_skip_kernel;
+static int lr_kernel_entry(const Compiler *c, const LrDef *v);
 static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int skip_vis, const LrDef **out) {
   int unsure = 0;
   LoadRecord *r = c->lrec;
@@ -15700,7 +15706,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
       for (int i = h ? h->n - 1 : -1, j = t ? t->n - 1 : -1; i >= 0 || j >= 0;) {
         const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
         const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
-        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+        if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
         int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
         int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
         int other = in && v->node != p.node;
@@ -15743,7 +15749,7 @@ static int lr_last_before(Compiler *c, const LrHist *h, const LrHist *t, LoadPoi
     const LrHist *vh = j < 0 || (i >= 0 && lr_entry_key(r, &h->v[i]) > lr_entry_key(r, &t->v[j])) ? h : t;
     const LrDef *v = vh == h ? &h->v[i--] : &t->v[j--];
     if (take && v->unplaced) r->cand_bad = 1;
-    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent) continue;
+    if ((skip_vis && v->kind == LR_VIS) || v->unplaced || v->absent || (lr_skip_kernel && lr_kernel_entry(c, v))) continue;
     int in = at && !v->body && lr_in_point_stmt(r, v->node, p);
     int o = in ? lr_run_order(c, v->node, p.node) : PROG_UNKNOWN;
     /* (one asked at its own node is ordered by the statement; one after the node in a statement that runs again
@@ -15835,9 +15841,99 @@ enum { LR_ENTRY_VIS = 2 };
    on; a visibility change (`private :m`) counts only when vis asks for it.
    An entry after p that may run before it on the body's next run leaves
    the answer unknown. */
+/* Is v the entry of a def that a reopened Kernel's body makes, which desugar_kernel_reopen puts in main's table and
+   in Object's (kernel_def, on the def and on its copy), or of a visibility word it copies into Object's
+   (kernel_word_copy), or of a word in that body that runs on the copy in Object's (kword)? */
+static int lr_kernel_entry(const Compiler *c, const LrDef *v) {
+  return v && v->node >= 0 && (v->kword || nt_int(c->nt, v->node, "kernel_def", 0) || nt_int(c->nt, v->node, "kernel_word_copy", 0));
+}
+/* Does main's history mh hold a Kernel def that module_function makes Kernel's own as well (kernel_mf), or does
+   Kernel's singleton hold a copy of the name that a module_function word made (one that names it by a String, or one
+   in a later reopening)? Kernel's singleton then answers `Kernel.m` ahead of Object's table, which these histories
+   cannot tell from an instance call. */
+static int lr_kernel_mf_in(const Compiler *c, const LrHist *mh) {
+  for (int j = 0; mh && j < mh->n; j++)
+    if (lr_kernel_entry(c, &mh->v[j]) && nt_int(c->nt, mh->v[j].node, "kernel_mf", 0)) return 1;
+  int kc = mh ? lr_core(c->lrec, CORE_KERNEL) : LR_UNKNOWN_CLASS;
+  const LrHist *sh = kc >= 0 ? lr_hist(c->lrec, kc, 1, mh->name, 0) : NULL;
+  for (int j = 0; sh && j < sh->n; j++)
+    if (sh->v[j].kind == LR_COPY) return 1;
+  return 0;
+}
+/* Does mixin m name Kernel (`include Kernel`, `prepend ::Kernel`, a constant that holds it), or a module of the
+   program's that includes it, at any depth? seen holds a mark for each module of the program's: 1 for one the walk has entered, 2 for one that
+   reaches Kernel. The walk enters each module once. */
+static int lr_mix_reaches_kernel(Compiler *c, LrMixin *m, unsigned char *seen) {
+  const char *kn = m->ref >= 0 ? key_name(c, m->ref) : NULL;
+  if (kn && (sp_streq(kn, "Kernel") || sp_streq(kn, "::Kernel"))) return 1;
+  int mod = lr_mixin_class(c, m);
+  /* (the module the name resolves to: a constant that holds Kernel, `K = Kernel; include K`) */
+  if ((mod >= 0 && mod == lr_core(c->lrec, CORE_KERNEL)) || (mod < LR_MAIN && mod == builtin_mixin_module_id("Kernel"))) return 1;
+  if (mod < 0 || mod >= c->nclasses) return 0;
+  if (seen[mod]) return seen[mod] == 2;
+  seen[mod] = 1;
+  LrClass *k = lr_class(c->lrec, mod);
+  for (int i = 0; k && i < k->nmix; i++)
+    if (k->mix[i].kind == LR_INCLUDE && lr_mix_reaches_kernel(c, &k->mix[i], seen)) return seen[mod] = 2, 1;
+  return 0;
+}
+/* Does a class of the program find Kernel's methods ahead of Object's own: one that prepends Kernel (or a module that
+   includes it), or one below BasicObject that includes Kernel and has no Object at all? Kernel's copy in Object's
+   table is then the method that class's calls bind, and the histories cannot tell those calls from the others.
+   (the answer is kept for the record's state: a mixin the record adds later, or a rebuilt record, asks again) */
+static int lr_kernel_ahead_somewhere(Compiler *c) {
+  static const Compiler *memo_c;
+  static const LoadRecord *memo_r;
+  static unsigned long memo_hgen;
+  static unsigned memo_mix;
+  static int memo_n = -1, memo;
+  const LoadRecord *r = c->lrec;
+  if (!r) return 0;
+  if (memo_c == c && memo_r == r && memo_n == c->nclasses && memo_hgen == r->hgen && memo_mix == r->mix_edits) return memo;
+  int ahead = 0;
+  unsigned char *seen = c->nclasses > 0 ? (unsigned char *)sp_xcalloc((size_t)c->nclasses, 1) : NULL;
+  for (int k = 0; seen && !ahead && k < c->nclasses; k++) {
+    LrClass *lc = lr_class(c->lrec, k);
+    int blank = -1;
+    for (int i = 0; lc && !ahead && i < lc->nmix; i++) {
+      LrMixin *m = &lc->mix[i];
+      if (m->kind == LR_PREPEND || m->kind == LR_SG_PREPEND) ahead = lr_mix_reaches_kernel(c, m, seen);
+      else if (m->kind == LR_INCLUDE && (blank < 0 ? (blank = class_is_blank_slate(c, k)) : blank))
+        ahead = lr_mix_reaches_kernel(c, m, seen);
+    }
+  }
+  free(seen);
+  memo_c = c, memo_r = r, memo_n = c->nclasses, memo_hgen = r->hgen, memo_mix = r->mix_edits, memo = ahead;
+  return ahead;
+}
+static int lr_has_kernel_entry(const Compiler *c, const LrHist *h) {
+  for (int j = 0; h && j < h->n; j++)
+    if (lr_kernel_entry(c, &h->v[j])) return 1;
+  return 0;
+}
 static int lr_own(Compiler *c, const LrHist *h, const LrHist *t, LoadPoint p, int late, int vis, const LrDef **out) {
   const LrDef *v = NULL;
   int o = lr_last_before(c, h, t, p, late, !vis, &v);
+  /* A lookup reads Object's own table before Kernel's, so a Kernel def made after an own def of Object's (or of
+     main's, whose table is Object's) does not replace it: the answer is the last own entry ahead of p, where one
+     is there and is no removal. Where that entry may not have run, the answer is unknown. */
+  /* (an answer the record cannot tell because of a Kernel entry, a word of Kernel's body in a block, is the own
+     entry's too, where that one is sure) */
+  if (((o == ELAB_YES && v && v->kind != LR_UNDEF && v->kind != LR_REMOVE && lr_kernel_entry(c, v)) || o == ELAB_UNKNOWN) &&
+      !lr_skip_kernel && h && !h->b && (h->a == LR_MAIN || h->a == lr_core(c->lrec, CORE_OBJECT))) {
+    const LrDef *w = NULL;
+    /* (the two histories are one table here even where one of them holds only Kernel's defs, which lr_table_twin
+       leaves out) */
+    const LrHist *ot = t ? t : lr_hist(c->lrec, h->a == LR_MAIN ? lr_core(c->lrec, CORE_OBJECT) : LR_MAIN, 0, h->name, 0);
+    if ((o == ELAB_YES || lr_has_kernel_entry(c, h) || lr_has_kernel_entry(c, ot)) && !lr_kernel_mf_in(c, h->a == LR_MAIN ? h : ot) &&
+        !lr_kernel_ahead_somewhere(c)) {
+      lr_skip_kernel = 1;
+      int ow = lr_last_before(c, h, ot, p, late, !vis, &w);
+      lr_skip_kernel = 0;
+      if (ow == ELAB_UNKNOWN) return ELAB_UNKNOWN;
+      if (ow == ELAB_YES && w && w->kind != LR_REMOVE) { o = ow; v = w; }
+    }
+  }
   if (out && v) *out = v;
   if (!late && (lr_hist_runs_again(c, h, p, !vis) || lr_hist_runs_again(c, t, p, !vis))) return ELAB_UNKNOWN;
   if (vis == LR_ENTRY_VIS && o == ELAB_YES && v->inherited)
@@ -17825,6 +17921,9 @@ static int lr_version_vis(Compiler *c, const LrHist *h, const LrDef *v, int *unm
     for (int i = 0, n = k ? (t ? t->n : 0) : h->n; i < n; i++) {
       const LrDef *w = k ? &t->v[i] : &h->v[i], *at = NULL;
       if (w->kind != LR_VIS) continue;
+      /* (a word that a reopened Kernel's body copies into Object's table runs on Kernel's copy of a def only, not on
+         an own def of Object's that lr_own answers ahead of it) */
+      if ((w->kword || nt_int(nt, w->node, "kernel_word_copy", 0)) && !lr_kernel_entry(c, v)) continue;
       LoadPoint p = elab_point_of(c, w->node);
       int o = w->unplaced || w->body || v->body || p.region < 0 ? ELAB_UNKNOWN : lr_own(c, h, t, p, 0, 0, &at);
       if (o == ELAB_NO || o == LR_STOP || (o == ELAB_YES && at != v)) continue;   /* (it runs on another version, or on none) */
@@ -18077,6 +18176,9 @@ int elab_version_word(Compiler *c, const ElabVersion *ev, int i, int *node, int 
   const LrDef *w = !wh ? NULL : wh == h ? &h->v[i] : &t->v[i - h->n];
   if (!w) return -1;
   if (w->kind != LR_VIS) return 0;
+  /* (a word of a reopened Kernel's body that runs on Kernel's copy of a def in Object's table does not write the cell
+     of an own def of Object's, as lr_version_vis skips it) */
+  if ((w->kword || nt_int(c->nt, w->node, "kernel_word_copy", 0)) && ev->v && !lr_kernel_entry(c, ev->v)) return 0;
   *node = w->node, *vis = w->vis;
   if (only) *only = w->multi ? wh->a : -1;
   /* (the element of the word that names it, the first of the elements it is: a word runs the names in order) */

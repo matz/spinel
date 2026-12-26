@@ -1,0 +1,6 @@
+test/warn_uplevel_repeated.rb:12: warning: x
+test/warn_uplevel_repeated.rb:10: warning: y
+test/warn_uplevel_repeated.rb:12: warning: z
+test/warn_uplevel_repeated.rb:7: warning: w
+test/warn_uplevel_repeated.rb:20: warning: v
+test/warn_uplevel_repeated.rb:15: warning: u

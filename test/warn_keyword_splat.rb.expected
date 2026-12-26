@@ -1,0 +1,74 @@
+a
+=> nil
+test/warn_keyword_splat.rb:16: warning: b
+=> nil
+=> nil
+d
+=> nil
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown category: nope
+test/warn_keyword_splat.rb:21: warning: g
+h
+=> nil
+=> nil
+=> nil
+=> nil
+k
+=> nil
+ArgumentError: negative level (-1)
+ArgumentError: unknown keyword: "x"
+n
+=> nil
+o
+=> nil
+=> nil
+test/warn_keyword_splat.rb:34: warning: q
+=> nil
+r
+s
+=> nil
+test/warn_keyword_splat.rb:35: warning: t
+=> nil
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keywords: :foo, "y"
+ArgumentError: unknown keyword: :foo
+ArgumentError: unknown keyword: :"category\x00x"
+ArgumentError: unknown keyword: :"uplevel\x00"
+test/warn_keyword_splat.rb:46: warning: 1
+=> nil
+TypeError: no implicit conversion of String into Integer
+3
+=> nil
+TypeError: no implicit conversion of Integer into Symbol
+v "5"
+v "6"
+v {foo: 1}
+ArgumentError: unknown keyword: :foo
+=> nil
+ArgumentError: unknown category: nope
+test/warn_keyword_splat.rb:55: warning: 7
+8
+=> nil
+test/warn_keyword_splat.rb:60: warning: 9
+=> nil
+test/warn_keyword_splat.rb:62: warning: 10
+=> nil
+11
+=> nil
+test/warn_keyword_splat.rb:68: warning: 12
+=> nil
+test/warn_keyword_splat.rb:69: warning: 13
+=> nil
+=> nil
+ArgumentError: unknown category: nope
+=> nil
+=> nil
+TypeError: no implicit conversion of Integer into Symbol
+=> nil
+ArgumentError: unknown category: nope
+ArgumentError: unknown keyword: :foo
+test/warn_keyword_splat.rb:86: warning: 17
+=> nil
+=> nil
+=> nil

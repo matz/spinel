@@ -1797,8 +1797,15 @@ void sp_io_read_settle(sp_File *f) {
   /* (a use, as another thread can close the handle; the call that follows raises then) */
   if (f->own_buf || !sp_io_mode_allows(f, 0) || !sp_io_try_use(f)) return;
   if (sp_io_pending(f) || sp_io_in_backup(f->fp)) {
-    off_t held = (off_t)(sp_io_pending(f) + sp_io_behind_backup(f->fp));
-    if (lseek(fileno(f->fp), -held, SEEK_CUR) >= 0 || errno == EINVAL) sp_io_read_drop(f->fp);
+    /* (under the stream's lock, asked again: dropped in the middle of another thread's syswrite, the
+       offset that one sets the stream to was EINVAL) */
+    FILE *fp = f->fp;
+    flockfile(fp);
+    if (sp_io_pending(f) || sp_io_in_backup(fp)) {
+      off_t held = (off_t)(sp_io_pending(f) + sp_io_behind_backup(fp));
+      if (lseek(fileno(fp), -held, SEEK_CUR) >= 0 || errno == EINVAL) sp_io_read_drop(fp);
+    }
+    funlockfile(fp);
   }
   sp_io_unuse(f);
 }
@@ -1807,8 +1814,10 @@ static int sp_io_seek_used(sp_File *f, off_t off, int whence);
    and leave a sysread after the seek short. Answers -1 with errno. */
 int sp_io_seek(sp_File *f, off_t off, int whence) {
   sp_io_write_settle(f);
-  sp_io_use(f);
+  FILE *fp = sp_io_use(f);
+  flockfile(fp);
   int r = sp_io_seek_used(f, off, whence), e = errno;
+  funlockfile(fp);
   sp_io_unuse(f);
   errno = e;
   return r;
@@ -1842,7 +1851,9 @@ void sp_io_write_settle(sp_File *f) {
   const int putting = 0;
 #endif
   const int output = sp_io_output(f->fp, &base) > 0;
+  FILE *fp = f->fp;
   if ((output || putting) && !sp_io_parkable(f)) {   /* a pipe has no offset, and its flush can wait */
+    flockfile(fp);
     if (output && fflush(f->fp) != 0) {
       e = errno;
       clearerr(f->fp);
@@ -1852,6 +1863,7 @@ void sp_io_write_settle(sp_File *f) {
       sp_io_offset_moved(f->fp);
       if (putting) fseeko(f->fp, 0, SEEK_CUR);
     }
+    funlockfile(fp);
   }
   sp_io_unuse(f);
   if (e) sp_io_raise_write(f, e);
@@ -1860,6 +1872,7 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
   FILE *fp = sp_io_enter(f);
   int fd = fileno(fp);
   size_t off = 0;
+  flockfile(fp);   /* (the descriptor's offset and the stream's move together) */
   /* Flush whatever stdio still holds: a previous buffered write would
      otherwise land after this direct write and reorder the bytes. A
      flush failure is the same error path as a write failure. */
@@ -1880,6 +1893,9 @@ static sp_int sp_io_write_raw(sp_File *f, const char *s, size_t n) {
      a terminal) has none to share, where the relative seek raised ESPIPE. */
   off_t pos = bad ? -1 : lseek(fd, 0, SEEK_CUR);
   if (pos >= 0 && fseeko(fp, pos, SEEK_SET) != 0) bad = 1;
+  int e = errno;
+  funlockfile(fp);
+  errno = e;
   sp_io_leave(f);
   if (bad) sp_file_raise_errno("write", "file");
   sp_io_read_settle(f);

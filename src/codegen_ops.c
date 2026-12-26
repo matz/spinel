@@ -127,31 +127,59 @@ static int op_operand_is_plain_read(Compiler *c, int id) {
   }
 }
 
-/* Expand a zero-arg BuiltinOp row satisfying bop_is_zero_template() for a
-   pre-rendered receiver expression. want_handle=0 emits the row's native
-   return face (unwrapped; still sp_String * when bop_returns_handle(row) is
-   true); want_handle=1 promotes a bytes-face TY_STRING result to sp_String *
-   via sp_strface_h_bytes(). */
-void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
-                            const char *recv_handle, int want_handle, Buf *b) {
+/* Expand a plain BuiltinOp row satisfying bop_is_plain_template() for
+   pre-rendered receiver, container-kind, and 0..2 argument expressions.
+   want_handle=0 emits the row's native return face (unwrapped; still
+   sp_String * when bop_returns_handle(row) is true); want_handle=1 promotes a
+   bytes-face TY_STRING result to sp_String * via sp_strface_h_bytes(). */
+void bop_emit_plain_template(const BuiltinOp *row, const BopPlainArgs *a,
+                             int want_handle, Buf *b) {
 #ifndef NDEBUG
-  int uh = 0;
-  assert(bop_is_zero_template(row, &uh));
-  assert(uh ? recv_handle != NULL : recv_bytes != NULL);
+  BopPlainTmpl pt;
+  assert(a && bop_is_plain_template(row, &pt));
+  assert(pt.uses_handle ? a->recv_handle != NULL : a->recv_bytes != NULL);
+  if (pt.uses_arr) assert(a->arr_cname != NULL);
+  if (pt.uses_hash) assert(a->hash_cname != NULL);
+  for (int k = 0; k < pt.nargs; k++) assert(a->args[k] != NULL);
 #endif
   int wrap_handle = (want_handle && row->result == TY_STRING && !bop_returns_handle(row));
   if (wrap_handle) buf_puts(b, "sp_strface_h_bytes(");
   const char *p = row->arg, *seg = p;
   for (; *p; p++) {
-    if (*p == '$' && (p[1] == 'r' || p[1] == 'S')) {
+    if (*p != '$') continue;
+    char c1 = p[1];
+    if (c1 == 'r' || c1 == 'S' || c1 == 'A' || c1 == 'H') {
       if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
-      buf_puts(b, p[1] == 'r' ? recv_bytes : recv_handle);
+      const char *sub = (c1 == 'r') ? a->recv_bytes
+                      : (c1 == 'S') ? a->recv_handle
+                      : (c1 == 'A') ? a->arr_cname : a->hash_cname;
+      buf_puts(b, sub ? sub : "");
       p++;
+      seg = p + 1;
+    }
+    else if ((c1 == 'i' || c1 == 's' || c1 == 'f' || c1 == 'b') &&
+             (p[2] == '0' || p[2] == '1')) {
+      if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
+      const char *sub = a->args[p[2] - '0'];
+      buf_puts(b, sub ? sub : "");
+      p += 2;
       seg = p + 1;
     }
   }
   if (p > seg) buf_putn(b, seg, (size_t)(p - seg));
   if (wrap_handle) buf_puts(b, ")");
+}
+
+/* Expand a zero-arg BuiltinOp row satisfying bop_is_zero_template() for a
+   pre-rendered receiver expression. */
+void bop_emit_zero_template(const BuiltinOp *row, const char *recv_bytes,
+                            const char *recv_handle, int want_handle, Buf *b) {
+#ifndef NDEBUG
+  int uh = 0;
+  assert(bop_is_zero_template(row, &uh));
+#endif
+  BopPlainArgs pa = { recv_bytes, recv_handle, NULL, NULL, { NULL, NULL } };
+  bop_emit_plain_template(row, &pa, want_handle, b);
 }
 
 static int op_row_boxed(Compiler *c, const BopCtx *x);
@@ -190,11 +218,11 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
               !strstr(tmpl, "$[") && !strstr(tmpl, "$<") && !strstr(tmpl, "$O") && !strstr(tmpl, "$N") &&
               !strstr(tmpl, "oint") && !strstr(tmpl, "_o(") && !strstr(tmpl, "_opt");
   if (tlift) buf_printf(b, "%s(", oint_of(x->op->result));
-  int uses_handle = 0;
-  if (tmpl == x->op->arg && argc == 0 && !held &&
-      bop_is_zero_template(x->op, &uses_handle)) {
-    Buf rb = {0};
-    if (uses_handle) {
+  BopPlainTmpl pt;
+  if (tmpl == x->op->arg && !held &&
+      bop_is_plain_template(x->op, &pt) && argc >= pt.nargs) {
+    Buf rb = {0}, ab[2] = { {0}, {0} };
+    if (pt.uses_handle) {
       if (x->rtext) buf_printf(&rb, x->t0 ? "%s" : "sp_strface_h_bytes(%s)", x->rtext);
       else emit_str_form_handle(c, x->recv, &rb);
     }
@@ -207,9 +235,23 @@ static int emit_op_template(Compiler *c, const BopCtx *x, Buf *b) {
     else {
       emit_expr(c, x->recv, &rb);
     }
+    for (int k = 0; k < pt.nargs; k++) {
+      if (pt.arg_kind[k] == 'i') emit_int_expr(c, argv[k], &ab[k]);
+      else if (pt.arg_kind[k] == 's') emit_str_expr(c, argv[k], &ab[k]);
+      else if (pt.arg_kind[k] == 'f') emit_float_expr(c, argv[k], &ab[k]);
+      else emit_boxed(c, argv[k], &ab[k]);
+    }
     const char *rs = rb.p ? rb.p : "";
-    bop_emit_zero_template(x->op, uses_handle ? "" : rs, uses_handle ? rs : "", 0, b);
-    free(rb.p);
+    const char *ak = pt.uses_arr ? (x->rt == TY_POLY_ARRAY ? "Poly" : (array_kind(x->rt) ? array_kind(x->rt) : "")) : NULL;
+    const char *hk = pt.uses_hash ? ty_hash_cname(x->rt) : NULL;
+    BopPlainArgs pa = {
+      pt.uses_handle ? NULL : rs,
+      pt.uses_handle ? rs : NULL,
+      ak, hk,
+      { ab[0].p ? ab[0].p : "", ab[1].p ? ab[1].p : "" }
+    };
+    bop_emit_plain_template(x->op, &pa, 0, b);
+    free(rb.p); free(ab[0].p); free(ab[1].p);
     if (tlift) buf_puts(b, ")");
     return 1;
   }

@@ -26,7 +26,7 @@
 # ordered map (!!omap), dumping a value Psych would tag (a Date, Time, Range,
 # a program's own object), and a collection as a mapping key in a dump.
 # Psych.parse and the event and node APIs (Psych::Nodes, Psych::Handler) are
-# not provided.
+# in psych_nodes.rb, which a program that names them gets beside this file.
 
 module Psych
   VERSION = "5.3.1"
